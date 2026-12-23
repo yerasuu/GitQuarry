@@ -23,7 +23,7 @@ use crate::app::{AppContext, ResolvedRepo};
 use crate::auth::access;
 use crate::auth::entities::{Permission, User};
 use crate::crypto::Cipher;
-use crate::owner_quota::{self, OverQuota};
+use crate::owner_quota::{self, HeldRoom, OverQuota};
 use crate::storage::entities::{Label, OwnerRef, RepoConfig, Visibility};
 use crate::storage::remote::{Manifest, Remote};
 use crate::storage::uid::Uid;
@@ -331,22 +331,23 @@ impl std::fmt::Display for MoveOverQuota {
 impl std::error::Error for MoveOverQuota {}
 
 /// `Err(MoveOverQuota)` if moving the repo described by `config` to
-/// `new_owner` would take that owner past their limit. Like
+/// `new_owner` would take that owner past their limit, else the room for it,
+/// to hold until the move is indexed under them. Like
 /// [`crate::domain::release::check_asset_quota`] the size is known up front,
 /// so it is weighed against the room left rather than the push gate's
 /// "already over".
-async fn check_move_quota(
-    ctx: &AppContext,
+async fn hold_move_room<'a>(
+    ctx: &'a AppContext,
     resolved: &ResolvedRepo,
     config: &RepoConfig,
     new_owner: &OwnerRef,
-) -> Result<()> {
+) -> Result<Option<HeldRoom<'a>>> {
     if config.owner.as_ref() == Some(new_owner) {
-        return Ok(());
+        return Ok(None);
     }
     let backend = ctx.backend();
     let incoming = storage::settings::repo_bytes(backend.as_ref(), &ctx.cipher, &resolved.uid, config);
-    owner_quota::check_room(ctx, new_owner, incoming)
+    owner_quota::hold_room(ctx, new_owner, incoming)
         .await
         .map_err(|e| match e.downcast_ref::<OverQuota>() {
             // Whoever moves the repo may not be let see the owner's usage.
@@ -358,22 +359,23 @@ async fn check_move_quota(
         })
 }
 
-/// Refuses a copy of `source`, whose config is `config`, that `owner` has no
-/// room for. The copy is counted as its source is: git, LFS and release
-/// assets, trashed ones too, which it gets all of.
+/// Holds room in `owner`'s quota for a copy of `source`, whose config is
+/// `config`, to keep until the copy is stored. The copy is counted as its
+/// source is: git, LFS and release assets, trashed ones too, which it gets all
+/// of.
 ///
 /// # Errors
 ///
 /// [`OverQuota`], or a read failed.
-pub(crate) async fn check_copy_quota(
-    ctx: &AppContext,
+pub(crate) async fn hold_copy_room<'a>(
+    ctx: &'a AppContext,
     source: &ResolvedRepo,
     config: &RepoConfig,
     owner: &OwnerRef,
-) -> Result<()> {
+) -> Result<Option<HeldRoom<'a>>> {
     let backend = ctx.backend();
     let incoming = storage::settings::repo_bytes(backend.as_ref(), &ctx.cipher, &source.uid, config);
-    owner_quota::check_room(ctx, owner, incoming).await
+    owner_quota::hold_room(ctx, owner, incoming).await
 }
 
 /// `expected_etag: None` takes whatever config is current at the read.
@@ -408,7 +410,7 @@ async fn relocate(
     if crate::auth::access::namespace_reserved(ctx.backend().as_ref(), &ctx.cipher, new_full_name).await? {
         return Ok(None);
     }
-    check_move_quota(ctx, resolved, &current_config, &new_owner).await?;
+    let _room = hold_move_room(ctx, resolved, &current_config, &new_owner).await?;
     let Some(_held) = ctx.names_in_creation.hold(new_full_name) else {
         return Ok(None);
     };
@@ -767,7 +769,7 @@ pub async fn fork(
     // its visibility.
     let _slot = ctx.copy_slots.take(acting_username).await?;
     let (source_config, _etag) = source.remote.get_repo_config().await?;
-    check_copy_quota(ctx, source, &source_config, &dest_owner).await?;
+    let _room = hold_copy_room(ctx, source, &source_config, &dest_owner).await?;
     let manifest = manifest_to_copy(source, locale).await?;
     let Some(dest) = ctx.create_repo(dest_full_name).await? else {
         return Ok(None);
@@ -879,7 +881,7 @@ pub async fn create_from_template(
     if !source_config.is_template {
         bail!("{}", gitquarry_i18n::shared::repo::repo_not_a_template(locale));
     }
-    check_copy_quota(ctx, source, &source_config, &dest_owner).await?;
+    let _room = hold_copy_room(ctx, source, &source_config, &dest_owner).await?;
     let manifest = manifest_to_copy(source, locale).await?;
     let Some(dest) = ctx.create_repo(dest_full_name).await? else {
         return Ok(None);

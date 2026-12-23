@@ -262,7 +262,7 @@ async fn run_fork(
                 if taken(ctx, &dest).await? {
                     return Err(already_exists(&dest));
                 }
-                domain::repo::check_copy_quota(ctx, &source_resolved, &source_config, &owner)
+                let _room = domain::repo::hold_copy_room(ctx, &source_resolved, &source_config, &owner)
                     .await
                     .map_err(|e| copy_error(&e))?;
                 let config = RepoConfig {

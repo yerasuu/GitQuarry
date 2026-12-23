@@ -365,6 +365,9 @@ serves for the running version.
 - A fork or a repo from a template that doesn't fit in what is left of its
   owner's storage quota is refused before anything is copied, a dry run of the
   API's fork included. Before, it was only counted.
+- Several forks, repos from a template or moves to one owner at the same time
+  can no longer go past their storage quota together: each one counts those
+  still under way.
 - At most 2 copies of repos (forks, repos from a template, forks from a peer)
   run at once per user, and 4 on the whole server. One more waits up to 30
   seconds for its turn and is then refused; before, there was no limit.

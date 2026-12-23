@@ -585,6 +585,7 @@ pub async fn run(rest: &[String]) -> Result<()> {
         locks: Locks::default(),
         names_in_creation: Default::default(),
         copy_slots: Default::default(),
+        incoming_bytes: Default::default(),
         cipher,
         mirror_max_age,
         mirror_max_size_bytes,

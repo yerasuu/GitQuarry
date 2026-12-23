@@ -38,13 +38,28 @@ impl HeldWrite {
         })
     }
 
+    /// Makes the next write of a key ending in `suffix` wait for
+    /// [`Self::let_go`], for a test that drives the writes itself.
+    pub fn arm(&self, suffix: &'static str) {
+        *self.suffix.lock().expect("suffix mutex poisoned") = Some(suffix);
+    }
+
+    /// Resolves once the armed write is waiting.
+    pub async fn reached(&self) {
+        self.reached.notified().await;
+    }
+
+    pub fn let_go(&self) {
+        self.resume.notify_one();
+    }
+
     /// Sends `post` to `app`, disconnects once it writes a key ending in
     /// `suffix`, starts a drain of `ctx`, and only then lets the write go on.
     /// Returns when the drain has nothing left to wait for, so what the
     /// bucket holds then is final. `ctx` must use this backend; its drain
     /// can't be undone, so this works once per context.
     pub async fn leave_during(&self, ctx: &AppContext, app: axum::Router, suffix: &'static str, post: Post<'_>) {
-        *self.suffix.lock().expect("suffix mutex poisoned") = Some(suffix);
+        self.arm(suffix);
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("binding");
         let url = format!(
             "http://{}{}",
@@ -77,7 +92,7 @@ impl HeldWrite {
         )
         .await;
         ctx.shutdown.begin_drain();
-        self.resume.notify_one();
+        self.let_go();
         within(ctx.shutdown.wait_idle(), "the drain never finished").await;
         server.abort();
     }

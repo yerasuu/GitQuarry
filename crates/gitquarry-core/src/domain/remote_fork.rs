@@ -106,7 +106,7 @@ pub async fn seed_from_remote(
         .await?
         .with_context(|| format!("{source_repo_name} of {peer_label} has refs but no objects"))?;
     let pack_bytes = tokio::fs::metadata(&pack.pack_path).await?.len();
-    owner_quota::check_room(ctx, &dest_owner, std::future::ready(Ok(pack_bytes))).await?;
+    let _room = owner_quota::hold_room(ctx, &dest_owner, std::future::ready(Ok(pack_bytes))).await?;
 
     // Claimed only now because another create of the same name may take it
     // over until the manifest is written (`AppContext::create_repo`), and

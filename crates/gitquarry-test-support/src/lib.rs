@@ -86,6 +86,7 @@ pub fn ctx(root: &Path) -> AppContext {
         locks: Default::default(),
         names_in_creation: Default::default(),
         copy_slots: Default::default(),
+        incoming_bytes: Default::default(),
         cipher: cipher(),
         mirror_max_age: Duration::from_secs(60),
         mirror_max_size_bytes: 0,

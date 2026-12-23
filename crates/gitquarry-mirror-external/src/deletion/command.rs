@@ -341,6 +341,7 @@ pub(crate) async fn open(bucket: Option<String>, mirrors_root: &std::path::Path)
         locks: Default::default(),
         names_in_creation: Default::default(),
         copy_slots: Default::default(),
+        incoming_bytes: Default::default(),
         cipher: Arc::new(cipher),
         mirror_max_age: std::time::Duration::from_secs(60),
         mirror_max_size_bytes: 0,

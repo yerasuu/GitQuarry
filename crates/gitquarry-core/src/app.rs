@@ -62,6 +62,9 @@ pub struct AppContext {
     pub names_in_creation: crate::names_in_creation::NamesInCreation,
     /// Taken by every copy of a whole repo, see [`crate::copy_slots`].
     pub copy_slots: crate::copy_slots::CopySlots,
+    /// Held by every copy and move of a repo until its new owner is charged
+    /// for it, see [`crate::owner_quota`].
+    pub incoming_bytes: crate::owner_quota::IncomingBytes,
     /// Encrypts everything this process uploads to the bucket. Derived once
     /// at startup (see [`crate::crypto::bootstrap::get_or_create_cipher`])
     /// and shared between the ssh:// server and the web UI (browsing + git
