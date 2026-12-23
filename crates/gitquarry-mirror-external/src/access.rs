@@ -15,9 +15,10 @@
 use crate::validate::{
     validate_mirror_label, validate_mirror_tag_patterns, validate_mirror_token, validate_mirror_url,
 };
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use gitquarry_core::crypto::Cipher;
 use gitquarry_core::storage::history::forget_deleted_history;
+use gitquarry_core::storage::removal::delete_confirmed;
 use gitquarry_core::storage::uid::Uid;
 use gitquarry_core::storage::{Backend, Cas, REPOS_PREFIX};
 use s3db::Collection;
@@ -690,8 +691,15 @@ pub async fn list_external_mirrors_with_etags(
     Ok(mirrors)
 }
 
-pub async fn delete_external_mirror(backend: &dyn Backend, cipher: &Cipher, uid: &Uid, mirror_id: &str) {
-    let _ = mirrors_collection(uid).delete(backend, cipher, mirror_id).await;
+/// Deletes the mirror's own record, stored token included.
+///
+/// # Errors
+///
+/// The mirror is still configured, and a sync may still use its token.
+pub async fn delete_external_mirror(backend: &dyn Backend, cipher: &Cipher, uid: &Uid, mirror_id: &str) -> Result<()> {
+    delete_confirmed(backend, cipher, &mirrors_collection(uid), mirror_id)
+        .await
+        .context("couldn't delete the mirror, it is still configured")
 }
 
 /// Links one local `gitquarry_core::storage::merge_requests::MergeRequestMeta`

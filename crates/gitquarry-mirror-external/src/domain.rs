@@ -175,7 +175,7 @@ pub async fn delete(
     let backend = ctx.backend();
     let prefix = records_prefix(uid, mirror_id);
     let mut purged = purge(backend.as_ref(), &prefix).await?;
-    access::delete_external_mirror(backend.as_ref(), &ctx.cipher, uid, mirror_id).await;
+    access::delete_external_mirror(backend.as_ref(), &ctx.cipher, uid, mirror_id).await?;
     // Again after the mirror is gone: a sync that read it before may have
     // written a record since the first purge, and no later run would
     // remove that one.

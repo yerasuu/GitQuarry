@@ -35,7 +35,7 @@ async fn set_get_list_and_delete_round_trip() {
     let all = list_external_mirrors(backend, &cipher, &uid).await.unwrap();
     assert_eq!(all.len(), 1);
 
-    delete_external_mirror(backend, &cipher, &uid, "m1").await;
+    delete_external_mirror(backend, &cipher, &uid, "m1").await.unwrap();
     let (gone, _) = get_external_mirror(backend, &cipher, &uid, "m1").await.unwrap();
     assert!(gone.is_none());
 }

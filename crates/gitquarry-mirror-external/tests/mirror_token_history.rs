@@ -90,7 +90,9 @@ async fn deleting_a_mirror_purges_the_copy_an_earlier_deletion_left() {
     let uid = ctx.create_repo("alice/mirrored").await.unwrap().unwrap().uid;
     let old = external(&ctx, &uid).await;
     // Deleted the way a server without the purge did, keeping the archive.
-    access::delete_external_mirror(ctx.backend().as_ref(), &ctx.cipher, &uid, &old.id).await;
+    access::delete_external_mirror(ctx.backend().as_ref(), &ctx.cipher, &uid, &old.id)
+        .await
+        .unwrap();
     assert!(!keys_holding(&ctx, &uid, "mirrors", OLD_TOKEN).await.is_empty());
     let kept = domain::create(
         &ctx,

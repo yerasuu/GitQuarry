@@ -34,6 +34,7 @@ use crate::validate::{
 use anyhow::{Context, Result, bail};
 use gitquarry_core::app::AppContext;
 use gitquarry_core::storage::history::forget_deleted_history;
+use gitquarry_core::storage::removal::delete_confirmed;
 use gitquarry_core::storage::uid::Uid;
 use gitquarry_core::storage::{Cas, REPOS_PREFIX};
 use s3db::Collection;
@@ -344,7 +345,9 @@ pub async fn list_with_etags(ctx: &AppContext, uid: &Uid) -> Result<Vec<(Publish
 pub async fn delete(ctx: &AppContext, uid: &Uid, mirror_id: &str) -> Result<()> {
     let backend = ctx.backend();
     let collection = publish_mirrors_collection(uid);
-    collection.delete(backend.as_ref(), &ctx.cipher, mirror_id).await?;
+    delete_confirmed(backend.as_ref(), &ctx.cipher, &collection, mirror_id)
+        .await
+        .context("couldn't delete the publish mirror, it is still configured")?;
     forget_deleted_history(backend.as_ref(), &collection)
         .await
         .context("forgetting the deleted publish mirror's archived copies")?;
