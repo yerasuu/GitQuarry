@@ -13,7 +13,7 @@
 //! A second signal at any step exits at once with status 1.
 
 use anyhow::{Result, bail};
-use gitquarry_core::shutdown::{Grace, InFlight, Shutdown, Unready};
+use gitquarry_core::shutdown::{Grace, Shutdown, Unready};
 use std::time::Duration;
 use tokio::time::Instant;
 use tracing::{info, warn};
@@ -87,7 +87,7 @@ pub(crate) async fn withdraw(shutdown: &Shutdown, unready: Unready, signals: &mu
     tokio::select! {
         () = tokio::time::sleep(unready.duration()) => Ok(()),
         () = signals.recv() => {
-            log_cut(shutdown.in_flight(), "second shutdown signal: exiting without waiting");
+            log_cut(shutdown, "second shutdown signal: exiting without waiting");
             bail!("second shutdown signal received before the drain, exited without waiting");
         }
     }
@@ -128,19 +128,18 @@ pub(crate) async fn drain(shutdown: &Shutdown, grace: Grace, signals: &mut Signa
                     ssh_sessions = now.ssh_sessions,
                     http_connections = now.http_connections,
                     tasks = now.tasks,
+                    running = %shutdown.running_tasks(),
                     "draining"
                 );
             }
             () = signals.recv() => {
-                let left = shutdown.in_flight();
-                log_cut(left, "second shutdown signal: exiting without waiting");
+                log_cut(shutdown, "second shutdown signal: exiting without waiting");
                 bail!("second shutdown signal received during the drain, exited without waiting");
             }
         }
     }
 
-    let left = shutdown.in_flight();
-    log_cut(left, "drain grace expired: cutting what is still running");
+    log_cut(shutdown, "drain grace expired: cutting what is still running");
     shutdown.force();
     tokio::select! {
         flushed = tokio::time::timeout(DISCONNECT_FLUSH, shutdown.wait_ssh_sessions()) => {
@@ -154,11 +153,13 @@ pub(crate) async fn drain(shutdown: &Shutdown, grace: Grace, signals: &mut Signa
     Ok(())
 }
 
-fn log_cut(left: InFlight, message: &str) {
+fn log_cut(shutdown: &Shutdown, message: &str) {
+    let left = shutdown.in_flight();
     warn!(
         ssh_sessions_cut = left.ssh_sessions,
         http_connections_cut = left.http_connections,
         tasks_cut = left.tasks,
+        running = %shutdown.running_tasks(),
         "{message}"
     );
 }

@@ -38,10 +38,11 @@ On SIGTERM or SIGINT the server drains instead of dropping everything:
    behind (its audit entry, language and search index), get up to
    `--shutdown-grace` seconds to finish (`shutdown_grace_secs` in
    `gitquarry.toml`; default 120, 1 to 3600). The periodic sweeps start no
-   new pass. Progress is logged every 10 s.
+   new pass. Progress is logged every 10 s, with the tasks still running in
+   `running`.
 4. Whatever is still running then is cut: ssh clients read `server
    restarting, retry the operation`, HTTP connections are closed. The log
-   says how many of each were cut.
+   says how many of each were cut, and names the tasks.
 
 A second signal during the unready phase or the drain exits at once, with
 status 1. A container's stop timeout must cover unready + grace + 5 s.

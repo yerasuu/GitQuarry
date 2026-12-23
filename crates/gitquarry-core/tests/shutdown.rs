@@ -139,3 +139,34 @@ async fn a_drain_waits_for_the_post_action_tasks_that_use_it() {
             .unwrap();
     assert_eq!(recent, std::slice::from_ref(&repo.uid));
 }
+
+async fn waits_for_ever() {
+    std::future::pending().await
+}
+
+#[tokio::test]
+async fn the_running_tasks_are_named_after_their_functions_until_they_end() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = gitquarry_test_support::ctx(dir.path());
+    assert_eq!(ctx.shutdown.running_tasks(), "");
+    ctx.shutdown.spawn(waits_for_ever());
+    ctx.shutdown.spawn(waits_for_ever());
+    let (finish, finished) = tokio::sync::oneshot::channel::<()>();
+    ctx.shutdown.spawn(async move {
+        let _ = finished.await;
+    });
+
+    let running = ctx.shutdown.running_tasks();
+    assert!(running.contains("waits_for_ever x2"), "{running}");
+    assert!(
+        running.contains("the_running_tasks_are_named_after_their_functions_until_they_end"),
+        "{running}"
+    );
+
+    finish.send(()).unwrap();
+    while ctx.shutdown.in_flight().tasks > 2 {
+        tokio::task::yield_now().await;
+    }
+    let running = ctx.shutdown.running_tasks();
+    assert!(!running.contains("named_after"), "{running}");
+}

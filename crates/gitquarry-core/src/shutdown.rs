@@ -13,12 +13,14 @@
 //! and [`TaskTracker`](https://docs.rs/tokio-util/0.7.20/tokio_util/task/task_tracker/struct.TaskTracker.html).
 
 use anyhow::{Context, Result, bail};
+use std::collections::BTreeMap;
 use std::future::Future;
 use std::io;
 use std::net::SocketAddr;
 use std::pin::Pin;
 use std::str::FromStr;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::task::{self, Poll};
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
@@ -29,12 +31,38 @@ use tokio_util::task::task_tracker::TaskTrackerToken;
 
 #[derive(Debug, Default, Clone)]
 pub struct Shutdown {
-    withdrawn: std::sync::Arc<AtomicBool>,
+    withdrawn: Arc<AtomicBool>,
     drain: CancellationToken,
     force: CancellationToken,
     ssh_sessions: TaskTracker,
     http_connections: TaskTracker,
     tasks: TaskTracker,
+    running: Arc<Mutex<BTreeMap<&'static str, usize>>>,
+}
+
+/// One task's entry in [`Shutdown::running_tasks`], removed on drop so a task
+/// that panics leaves the list too.
+struct Running {
+    name: &'static str,
+    all: Arc<Mutex<BTreeMap<&'static str, usize>>>,
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        let mut all = self.all.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(count) = all.get_mut(self.name) {
+            *count -= 1;
+            if *count == 0 {
+                all.remove(self.name);
+            }
+        }
+    }
+}
+
+/// The path of the function `F` was written in. Diagnostic only: the compiler
+/// doesn't promise what a type name looks like.
+fn task_name<F>() -> &'static str {
+    std::any::type_name::<F>().trim_end_matches("::{{closure}}")
 }
 
 /// What a drain is still waiting for.
@@ -118,7 +146,27 @@ impl Shutdown {
     where
         F: Future<Output = ()> + Send + 'static,
     {
-        self.tasks.spawn(task);
+        self.spawn_named(task_name::<F>(), task);
+    }
+
+    fn spawn_named<F>(&self, name: &'static str, task: F)
+    where
+        F: Future<Output = ()> + Send + 'static,
+    {
+        *self
+            .running
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .entry(name)
+            .or_default() += 1;
+        let running = Running {
+            name,
+            all: Arc::clone(&self.running),
+        };
+        self.tasks.spawn(async move {
+            let _running = running;
+            task.await;
+        });
     }
 
     /// [`Self::spawn`] and wait for what `task` returns. If the caller is
@@ -134,7 +182,7 @@ impl Shutdown {
         T: Send + 'static,
     {
         let (done, outcome) = tokio::sync::oneshot::channel();
-        self.spawn(async move {
+        self.spawn_named(task_name::<F>(), async move {
             // Fails only when the caller is gone, which is the case this exists for.
             let _ = done.send(task.await);
         });
@@ -163,6 +211,22 @@ impl Shutdown {
             http_connections: self.http_connections.len(),
             tasks: self.tasks.len(),
         }
+    }
+
+    /// The tasks [`InFlight::tasks`] counts, as `path::of::function` or
+    /// `path::of::function x3`, comma-separated: what a drain that doesn't
+    /// end is waiting for.
+    pub fn running_tasks(&self) -> String {
+        self.running
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .map(|(name, count)| match count {
+                1 => (*name).to_string(),
+                _ => format!("{name} x{count}"),
+            })
+            .collect::<Vec<_>>()
+            .join(", ")
     }
 
     /// Resolves once nothing is in flight. Only resolves after
