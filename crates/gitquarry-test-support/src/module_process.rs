@@ -113,7 +113,9 @@ impl ModuleProcess {
             .spawn()
             .expect("spawning the module");
         let mut module = ModuleProcess { child, port, log };
-        let deadline = Instant::now() + Duration::from_secs(60);
+        // The module derives its key first: seconds of CPU in a debug build,
+        // minutes on a machine running many of them at once.
+        let deadline = Instant::now() + Duration::from_secs(300);
         while !module.is_listening() {
             if let Some(status) = module.child.try_wait().expect("polling the module") {
                 // Died at startup — most likely the port was claimed
