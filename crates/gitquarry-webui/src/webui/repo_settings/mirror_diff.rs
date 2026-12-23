@@ -128,7 +128,7 @@ pub(super) async fn view_diff(
         };
         anyhow::Ok(ShownDiff {
             mirror_id: mirror.id.clone(),
-            mirror_label: mirror.label.clone(),
+            mirror_label: mirror.display_name(),
             mirror_direction: mirror.direction,
             divergence,
             offsets: request.offsets,

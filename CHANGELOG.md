@@ -147,6 +147,7 @@ serves for the running version.
 - A merge refused because `CODEOWNERS` asks for someone with no access granted on the repo, or with no account, now names them (the first 20 people it asks for are checked) and says to grant them access or change the file. It only said their approval was missing.
 - A connection closed before the SSH handshake started, such as a TCP health check, is no longer logged as the error `SSH session failed error=Disconnected`, only at debug.
 - External mirror log lines identify the mirror by repo uid and mirror id (with its label) as structured fields, instead of by a label that can be empty.
+- A mirror or publish mirror with no label is shown as the host and path of its remote, without credentials, instead of an empty name.
 - Merging a merge request no longer undoes pushes that landed just before it:
   branches and tags created, moved or deleted meanwhile are kept, and if the
   target branch itself moved the merge is refused as a race.

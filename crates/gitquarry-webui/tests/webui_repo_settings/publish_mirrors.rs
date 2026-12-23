@@ -625,3 +625,19 @@ async fn a_move_to_another_host_with_a_blank_token_is_refused() {
         }
     }
 }
+
+#[tokio::test]
+async fn a_publish_mirror_with_no_label_is_listed_by_its_remote() {
+    let gq = Instance::new().await;
+    let uid = gq.resolved().await.uid;
+    let mirror = PublishMirror {
+        remote_url: "https://github.com/acme/public.git".to_string(),
+        publish_branches: ["main".to_string()].into(),
+        ..Default::default()
+    };
+    publish::create(&gq.ctx, &uid, mirror).await.unwrap();
+    let root = gq.login("root").await;
+    let page = gq.get(&settings_url("settings_publish"), Some(&root)).await;
+    assert!(page.body.contains("<td>github.com/acme/public"), "{}", page.body);
+    assert!(page.body.contains(r#"name="label" value="""#), "{}", page.body);
+}

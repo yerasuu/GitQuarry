@@ -157,6 +157,52 @@ pub fn effective_allowed_hosts(settings: &gitquarry_core::storage::entities::Ser
     hosts
 }
 
+/// What a person reads as a mirror's name: its label, or `host/path` of
+/// its remote when the label is blank, or `id` when the URL can't be read.
+/// The URL may be unvalidated, so nothing that could be a credential
+/// (userinfo, query, fragment) is ever part of the result.
+pub(crate) fn display_name(label: &str, remote_url: &str, id: &str) -> String {
+    match label.trim() {
+        "" => remote_location(remote_url).unwrap_or_else(|| id.to_string()),
+        label => label.to_string(),
+    }
+}
+
+fn remote_location(url: &str) -> Option<String> {
+    let url = url.trim();
+    let (host, path) = match url.split_once("://") {
+        Some((_, rest)) => {
+            let authority = rest.split(['/', '?', '#']).next()?;
+            (mirror_host(url)?, &rest[authority.len()..])
+        }
+        // scp-like, `user@host:path`. Without the `@`, `user:token` would
+        // read as a host and its path.
+        None => {
+            let (head, path) = url.split_once(':')?;
+            let (_, host) = head.rsplit_once('@')?;
+            let plain = host
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'));
+            (
+                Some(host.to_ascii_lowercase()).filter(|h| plain && !h.is_empty())?,
+                path,
+            )
+        }
+    };
+    // An `@` past the authority means an unencoded `/`, `?` or `#` in a
+    // password cut the URL short, and what was taken for the host is userinfo.
+    if path.contains('@') || path.contains(|c: char| c.is_control() || c == '\\') {
+        return None;
+    }
+    let path = path.split(['?', '#']).next().unwrap_or("").trim_matches('/');
+    let path = path.strip_suffix(".git").unwrap_or(path).trim_end_matches('/');
+    let host = if host.contains(':') { format!("[{host}]") } else { host };
+    Some(match path {
+        "" => host,
+        path => format!("{host}/{path}"),
+    })
+}
+
 /// Host part of an already-[`validate_mirror_url`]-checked URL, lowercased
 /// and without any port or userinfo — what [`check_host_allowed`] matches
 /// against. `None` when the string carries no `scheme://` at all, or when the

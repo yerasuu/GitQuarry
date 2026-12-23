@@ -148,7 +148,7 @@ pub(super) async fn save_force(
                 FlashOutcome::Ok(t::previewed(locale)),
                 Some(ShownForce {
                     mirror_id: mirror.id.clone(),
-                    mirror_label: mirror.label.clone(),
+                    mirror_label: mirror.display_name(),
                     retention_days: mirror
                         .applied_retention_days
                         .unwrap_or(gitquarry_mirror_external::access::DEFAULT_APPLIED_RETENTION_DAYS),

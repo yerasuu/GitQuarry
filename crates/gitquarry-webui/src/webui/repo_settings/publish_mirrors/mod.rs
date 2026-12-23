@@ -79,7 +79,7 @@ pub(super) async fn save_publish_mirror(
             };
             match publish::create(ctx, &resolved.uid, mirror).await {
                 Ok(created) => {
-                    audit("publish_mirror.add", created.label).await;
+                    audit("publish_mirror.add", created.display_name()).await;
                     Ok((FlashOutcome::Ok(t::added(locale)), None))
                 }
                 Err(e) => Ok((FlashOutcome::Invalid(e.to_string()), None)),
@@ -104,13 +104,13 @@ pub(super) async fn save_publish_mirror(
                 Ok(Cas::Ok) if bumped => {
                     audit(
                         "publish_mirror.epoch_bump",
-                        format!("{} epoch {}", mirror.label, mirror.filter_epoch),
+                        format!("{} epoch {}", mirror.display_name(), mirror.filter_epoch),
                     )
                     .await;
                     Ok((FlashOutcome::Ok(t::epoch_bumped(locale, mirror.filter_epoch)), None))
                 }
                 Ok(Cas::Ok) => {
-                    audit("publish_mirror.edit", mirror.label).await;
+                    audit("publish_mirror.edit", mirror.display_name()).await;
                     Ok((FlashOutcome::Ok(t::updated(locale)), None))
                 }
                 Ok(Cas::Conflict) => Ok((FlashOutcome::Conflict, None)),
@@ -154,7 +154,7 @@ pub(super) async fn save_publish_mirror(
                 Ok(run) => run,
                 Err(e) => return Ok((FlashOutcome::Invalid(e.to_string()), None)),
             };
-            audit("publish_mirror.publish", mirror.label).await;
+            audit("publish_mirror.publish", mirror.display_name()).await;
             let message = match run.outcome {
                 RunOutcome::Unchanged => t::published_unchanged(locale),
                 _ => t::published(locale),
@@ -211,7 +211,7 @@ pub(super) fn render_publish_mirrors_section(
                         }
                         tr {
                             td {
-                                (mirror.label)
+                                (mirror.display_name())
                                 @if mirror.mode == PublishMode::History {
                                     " " span class="badge" { (t::history_badge(locale, mirror.filter_epoch)) }
                                 }
@@ -242,14 +242,14 @@ pub(super) fn render_publish_mirrors_section(
                                     button type="submit" { (t::preview_button(locale)) }
                                 }
                                 " "
-                                form method="post" action=(&action_url) class="inline-form" data-confirm=(t::publish_confirm(locale, &mirror.label)) {
+                                form method="post" action=(&action_url) class="inline-form" data-confirm=(t::publish_confirm(locale, &mirror.display_name())) {
                                     (PreEscaped(csrf))
                                     input type="hidden" name="conf_action" value="publish_mirror_now";
                                     input type="hidden" name="publish_mirror_id" value=(mirror.id);
                                     button type="submit" { (t::publish_button(locale)) }
                                 }
                                 " "
-                                form method="post" action=(&action_url) class="inline-form" data-confirm=(t::delete_confirm(locale, &mirror.label)) {
+                                form method="post" action=(&action_url) class="inline-form" data-confirm=(t::delete_confirm(locale, &mirror.display_name())) {
                                     (PreEscaped(csrf))
                                     input type="hidden" name="conf_action" value="delete_publish_mirror";
                                     input type="hidden" name="publish_mirror_id" value=(mirror.id);
@@ -262,7 +262,7 @@ pub(super) fn render_publish_mirrors_section(
                 (render_runs(&log.runs, locale))
                 @if let Some(shown) = shown.filter(|s| s.mirror_id == mirror.id) {
                     (render_preview(
-                        &mirror.label,
+                        &mirror.display_name(),
                         &shown.preview,
                         mirror.mode == PublishMode::History,
                         locale,

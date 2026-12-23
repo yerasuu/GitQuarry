@@ -390,7 +390,9 @@ async fn render_mirror(
     let _ = writeln!(
         out,
         "mirror {} ({}), deletions {:?}, records kept {days} days",
-        mirror.id, mirror.label, mirror.deletions
+        mirror.id,
+        mirror.display_name(),
+        mirror.deletions
     );
     let records = list_pending(ctx, &resolved.uid, &mirror.id).await?;
     if records.is_empty() {

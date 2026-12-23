@@ -1,3 +1,5 @@
+use gitquarry_mirror_external::access::ExternalMirror;
+use gitquarry_mirror_external::publish::PublishMirror;
 use gitquarry_mirror_external::validate::*;
 
 #[test]
@@ -281,4 +283,40 @@ fn a_diff_path_takes_odd_names_but_nothing_a_tree_cannot_hold() {
     for bad in ["", "/abs", "dir/", "a//b", "../x", "a/./b", "nul\0byte"] {
         assert!(validate_diff_path(bad).is_err(), "{bad:?}");
     }
+}
+
+#[test]
+fn a_blank_label_shows_the_remote_without_credentials() {
+    let shown = |label: &str, url: &str| {
+        ExternalMirror {
+            id: "m1".to_string(),
+            label: label.to_string(),
+            remote_url: url.to_string(),
+            ..Default::default()
+        }
+        .display_name()
+    };
+    assert_eq!(shown("backup", "https://github.com/acme/demo.git"), "backup");
+    for (url, expected) in [
+        ("https://github.com/acme/demo.git", "github.com/acme/demo"),
+        (
+            "https://user:s3cret@GitHub.com:443/acme/demo.git/?x=s3cret#s3cret",
+            "github.com/acme/demo",
+        ),
+        ("git@github.com:acme/demo.git", "github.com/acme/demo"),
+        ("https://[::1]:8443/demo", "[::1]/demo"),
+        ("https://gitea.internal", "gitea.internal"),
+        ("https://user:s3/cret@github.com/acme/demo", "m1"),
+        ("https://user:s3?cret@github.com/acme/demo", "m1"),
+        ("user:s3cret@github.com:acme/demo", "m1"),
+        ("user:s3cret", "m1"),
+        ("", "m1"),
+    ] {
+        assert_eq!(shown("  ", url), expected, "{url}");
+    }
+    let publish = PublishMirror {
+        remote_url: "https://s3cret@github.com/acme/public.git".to_string(),
+        ..Default::default()
+    };
+    assert_eq!(publish.display_name(), "github.com/acme/public");
 }

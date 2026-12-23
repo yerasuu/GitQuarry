@@ -188,7 +188,7 @@ pub(super) async fn save_mirror(
                 actor,
                 "mirror.add",
                 name,
-                non_empty(created.label.clone()),
+                non_empty(created.display_name()),
             )
             .await;
             Ok(FlashOutcome::Ok(t::mirror_added_token_saved(locale)))
@@ -238,7 +238,7 @@ pub(super) async fn save_mirror(
                         actor,
                         "mirror.edit",
                         name,
-                        non_empty(mirror.label.clone()),
+                        non_empty(mirror.display_name()),
                     )
                     .await;
                     FlashOutcome::Ok(if rotated_token {
@@ -285,7 +285,7 @@ pub(super) async fn save_mirror(
                 actor,
                 "mirror.sync",
                 name,
-                non_empty(mirror.label.clone()),
+                non_empty(mirror.display_name()),
             )
             .await;
             Ok(FlashOutcome::Ok("sync triggered.".to_string()))
@@ -329,6 +329,7 @@ pub(super) async fn delete_mirror(
     } else {
         DeleteConfirmation::Unconfirmed
     };
+    let display_name = mirror.display_name();
     let records = match domain::delete(ctx, &resolved.uid, &mirror.id, confirmation).await {
         Ok(Some(records)) => records,
         // Deleted by someone else between the read above and the delete.
@@ -339,7 +340,7 @@ pub(super) async fn delete_mirror(
             };
             let shown = ShownMirrorDelete {
                 mirror_id: mirror.id,
-                mirror_label: mirror.label,
+                mirror_label: display_name,
                 records: *records,
             };
             return Ok((
@@ -355,7 +356,7 @@ pub(super) async fn delete_mirror(
         "mirror.delete",
         name,
         Some(format!(
-            "{}: purged {} record(s) ({} restorable deletion(s), {} restorable forced overwrite(s), {} pending deletion(s))",
+            "{display_name} ({}): purged {} record(s) ({} restorable deletion(s), {} restorable forced overwrite(s), {} pending deletion(s))",
             mirror.id, records.total, records.restorable_deletions, records.restorable_forces, records.pending
         )),
     )
@@ -664,7 +665,7 @@ pub(crate) fn render_mirrors_section(
                 }
                 @for (mirror, etag) in mirrors {
                     tr {
-                        td { (mirror.label) }
+                        td { (mirror.display_name()) }
                         td { (provider_label(mirror.provider)) }
                         td { (direction_label(mirror.direction, locale)) }
                         td {
@@ -694,7 +695,7 @@ pub(crate) fn render_mirrors_section(
                                 button type="submit" { (t::sync_now_button(locale)) }
                             }
                             " "
-                            form method="post" action=(&action_url) class="inline-form" data-async data-async-target="#mirrors-section" data-confirm=(t::delete_mirror_confirm(locale, &mirror.label)) {
+                            form method="post" action=(&action_url) class="inline-form" data-async data-async-target="#mirrors-section" data-confirm=(t::delete_mirror_confirm(locale, &mirror.display_name())) {
                                 (PreEscaped(csrf))
                                 input type="hidden" name="conf_action" value="delete_mirror";
                                 input type="hidden" name="mirror_id" value=(mirror.id);

@@ -192,6 +192,14 @@ pub struct PublishMirror {
     pub secret_allowlist: Vec<SecretAllow>,
 }
 
+impl PublishMirror {
+    /// The name to show a person; see `validate::display_name`. Never
+    /// stored: an edit form shows [`Self::label`] as it is.
+    pub fn display_name(&self) -> String {
+        crate::validate::display_name(&self.label, &self.remote_url, &self.id)
+    }
+}
+
 /// Every field of `mirror` that came from a form, checked before it is stored.
 pub fn validate_publish_mirror(mirror: &PublishMirror) -> Result<()> {
     validate_mirror_url(&mirror.remote_url)?;

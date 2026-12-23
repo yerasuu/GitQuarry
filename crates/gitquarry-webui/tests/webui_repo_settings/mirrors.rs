@@ -515,3 +515,19 @@ async fn the_edit_form_says_a_new_host_needs_the_token_again() {
         "{html}"
     );
 }
+
+#[tokio::test]
+async fn a_mirror_with_no_label_is_listed_by_its_remote() {
+    let gq = Instance::new().await;
+    seed(
+        &gq,
+        ExternalMirror {
+            label: String::new(),
+            ..sample_mirror()
+        },
+    )
+    .await;
+    let html = mirrors_page(&gq).await;
+    assert!(html.contains("<td>github.com/acme/demo</td>"), "{html}");
+    assert!(html.contains(r#"name="label" value="""#), "{html}");
+}

@@ -478,6 +478,12 @@ pub const MAX_MR_EXPORT_ATTEMPTS: u32 = 5;
 pub const DEFAULT_MAX_DELETIONS_PER_RUN: u32 = 5;
 
 impl ExternalMirror {
+    /// The name to show a person; see `validate::display_name`. Never
+    /// stored: an edit form shows [`Self::label`] as it is.
+    pub fn display_name(&self) -> String {
+        crate::validate::display_name(&self.label, &self.remote_url, &self.id)
+    }
+
     /// Most deletions one sync run may apply: `max_deletions_per_run` when
     /// set, otherwise [`DEFAULT_MAX_DELETIONS_PER_RUN`] or a tenth of the
     /// refs in `last_synced`, whichever is smaller (decision #278).
