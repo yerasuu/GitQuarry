@@ -307,10 +307,14 @@ const MANIFEST_PUT_MAX_ATTEMPTS: u32 = 4;
 /// Whether a fresh manifest won by a concurrent push leaves our push
 /// mergeable: every ref we touch still sits at the very `old` tip every
 /// gate in [`receive`] validated against, so applying our updates on top
-/// loses nothing. A ref we touch that moved (including one we create), or
-/// one we delete that became HEAD, is a genuine lost race.
+/// loses nothing. A ref we touch that moved (including one we create),
+/// one we delete that became HEAD, or one that can't exist next to a ref the
+/// other push created, is a genuine lost race.
 fn merges_cleanly(fresh: &Manifest, updates: &[RefUpdate]) -> bool {
+    let mut merged = fresh.clone();
+    apply_updates(&mut merged, updates);
     deleted_head(fresh, updates).is_none()
+        && git_refusal::conflict(&merged.refs, updates).is_none()
         && updates.iter().all(|u| {
             fresh
                 .refs

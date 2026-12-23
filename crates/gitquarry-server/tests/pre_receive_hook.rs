@@ -873,3 +873,81 @@ async fn a_push_to_a_repo_that_lost_its_config_is_refused() {
     }
     assert!(f.reader_backend().get(&config).await.unwrap().1.is_none());
 }
+
+/// A `reference-transaction` hook in the mirror that says it got there and
+/// waits, which stops the hook under test after it read `refs.json` and
+/// before it writes it: `meanwhile` is what another host does in between.
+async fn push_while(
+    f: &Fixture,
+    input: &str,
+    meanwhile: impl FnOnce(&mut Manifest),
+) -> (std::process::Output, Manifest) {
+    use std::os::unix::fs::PermissionsExt;
+    let (reached, go) = (f.dir.path().join("reached"), f.dir.path().join("go"));
+    let hook = f.git_dir.join("hooks/reference-transaction");
+    std::fs::create_dir_all(f.git_dir.join("hooks")).unwrap();
+    std::fs::write(
+        &hook,
+        format!(
+            "#!/bin/sh\n[ \"$1\" = prepared ] || exit 0\n: > '{}'\nfor i in $(seq 300); do [ -e '{}' ] && exit 0; sleep 0.1; done\nexit 1\n",
+            reached.display(),
+            go.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+    let child = f.spawn_hook(Some("alice"), input);
+    for _ in 0..300 {
+        if reached.exists() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    assert!(reached.exists(), "the hook never asked git about the refs");
+    let backend = f.reader_backend();
+    let cipher = Arc::new(bootstrap::open_cipher(backend.as_ref(), PASSPHRASE).await.unwrap());
+    let remote = Remote::new(backend, format!("repos/{}", f.repo_uid), cipher);
+    let (mut manifest, etag) = remote.get_manifest().await.unwrap();
+    meanwhile(&mut manifest);
+    remote.put_manifest(&manifest, etag.as_deref()).await.unwrap();
+    std::fs::write(&go, "").unwrap();
+    let out = child.wait_with_output().unwrap();
+    (out, remote.get_manifest().await.unwrap().0)
+}
+
+#[tokio::test]
+async fn a_ref_another_host_deletes_during_a_push_stays_deleted() {
+    let f = Fixture::with_engine("sha1", Owner::Alice, "files").await;
+    let input = format!("{} {} refs/heads/new\n", f.zero(), f.child);
+
+    let (out, manifest) = push_while(&f, &input, |m| {
+        m.refs.remove("refs/heads/dev");
+    })
+    .await;
+
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(manifest.refs["refs/heads/new"], f.child);
+    assert!(!manifest.refs.contains_key("refs/heads/dev"), "the delete was undone");
+}
+
+#[tokio::test]
+async fn a_push_that_no_longer_fits_what_another_host_did_meanwhile_is_refused() {
+    let f = Fixture::with_engine("sha1", Owner::Alice, "files").await;
+    let (base, zero) = (f.base.clone(), f.zero());
+    let (out, manifest) = push_while(&f, &format!("{zero} {} refs/heads/new\n", f.child), |m| {
+        m.refs.insert("refs/heads/new/nested".to_string(), base);
+    })
+    .await;
+    assert!(!out.status.success());
+    assert!(!manifest.refs.contains_key("refs/heads/new"));
+
+    let f = Fixture::with_engine("sha1", Owner::Alice, "files").await;
+    let (out, manifest) = push_while(&f, &format!("{} {zero} refs/heads/dev\n", f.base), |m| {
+        m.head = Some("refs/heads/dev".to_string());
+    })
+    .await;
+    assert!(!out.status.success());
+    assert_eq!(manifest.head.as_deref(), Some("refs/heads/dev"));
+    assert!(manifest.refs.contains_key("refs/heads/dev"));
+}

@@ -163,6 +163,7 @@ serves for the running version.
 - `/_search` says it shows only the first 100 commit matches when a single repository has more.
 - `gitquarry-webui` builds again with `--no-default-features`.
 - A push git refuses after the server accepted it (a branch that isn't a commit, `a/b` next to `a`, a name too long or malformed, a locked ref) is no longer stored. The client saw it fail, the bucket kept the ref, and one no clone could hold left the repository unreadable. One such ref now refuses the whole push, with the reason.
+- A branch deleted from another host while a push was being stored no longer comes back.
 - A server whose copy of a repository was behind can follow a branch replaced by one inside its name (`a` by `a/b`); it failed to open the repository.
 - `POST /_api/pulls` with a branch that doesn't exist answers 422 with the
   reason instead of 200 with an empty merge request, and a comment or merge on
