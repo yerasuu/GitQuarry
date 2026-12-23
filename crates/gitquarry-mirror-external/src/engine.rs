@@ -175,7 +175,9 @@ pub async fn sync_repo_mirrors(ctx: &AppContext, resolved: &ResolvedRepo, trigge
                 continue;
             }
         };
-        let (mut failure, deletions_spent) = match sync_mirror_once(ctx, resolved, &mirror, trigger).await {
+        let refs = sync_mirror_once(ctx, resolved, &mirror, trigger).await;
+        let refs_synced = refs.is_ok();
+        let (mut failure, deletions_spent) = match refs {
             // A per-ref failure never makes this an `Err` — see
             // [`SyncReport`] — so the report is where "the sweep ran but
             // nothing moved" has to be read off.
@@ -218,6 +220,9 @@ pub async fn sync_repo_mirrors(ctx: &AppContext, resolved: &ResolvedRepo, trigge
                     failure.get_or_insert(error);
                 }
             }
+        }
+        if refs_synced {
+            allow_deletions_from_now_on(ctx, &resolved.uid, &mirror, trigger).await;
         }
         record_sync_outcome(ctx, &resolved.uid, &mirror.id, failure).await;
     }
@@ -280,6 +285,7 @@ pub async fn sync_one_mirror_now(
         bail!("no such external mirror: {}", mirror.id);
     };
     let mirror = &mirror;
+    let mut refs_synced = false;
     let outcome = async {
         // A ref that failed to push is exactly what this click needs to
         // hear about, and `sync_mirror_once` deliberately doesn't `Err` on
@@ -287,6 +293,7 @@ pub async fn sync_one_mirror_now(
         // Without this, a mirror whose every push was rejected still came
         // back as a plain success.
         let report = sync_mirror_once(ctx, resolved, mirror, SyncTrigger::Manual).await?;
+        refs_synced = true;
         if let Some(failure) = report.failure_summary() {
             bail!("{failure}");
         }
@@ -310,6 +317,9 @@ pub async fn sync_one_mirror_now(
     }
     .await
     .map_err(|e| anyhow::anyhow!(redacted(&e, mirror)));
+    if refs_synced {
+        allow_deletions_from_now_on(ctx, &resolved.uid, mirror, SyncTrigger::Manual).await;
+    }
     // Recorded here too, not just on the periodic/push-triggered path: this
     // click and that sweep write the same `last_error`, so a manual sync
     // that succeeds has to clear what the last automatic one left behind.
@@ -671,6 +681,10 @@ async fn apply_pulls(
 /// diverged ref is only reported. The release phase still to come (#266)
 /// branches on it the same way.
 ///
+/// A mirror whose `deletions_ready` is still `false` propagates no deletion,
+/// and forgets the refs missing here ([`forget_refs_missing_here`]). The
+/// caller sets it once the run is over ([`allow_deletions_from_now_on`]).
+///
 /// Under [`SyncTrigger::Sweep`] and [`SyncTrigger::Manual`] a diverged branch
 /// or tag whose class level isn't `Manual` is forced after the ref loop,
 /// through `crate::force`'s checks, record, lease and audit (see
@@ -703,7 +717,8 @@ pub async fn sync_mirror_once(
     // (an unreachable or throttling forge). Taking the repo's lock first
     // would make every clone and push of this repo wait behind it.
     let mut remote_refs = crate::git_remote::ls_remote_refs(&url, &token).await?;
-    let prefetch = prefetch_remote_objects(ctx, resolved, mirror, &remote_refs).await?;
+    let first_deleting_run = is_first_deleting_run(mirror, trigger);
+    let prefetch = prefetch_remote_objects(ctx, resolved, mirror, &remote_refs, first_deleting_run).await?;
 
     let local_mirror = ctx.open_mirror(resolved).await?;
     let bare_repo = &local_mirror.path;
@@ -720,6 +735,11 @@ pub async fn sync_mirror_once(
         local_refs.remove(&r.name);
         remote_refs.remove(&r.name);
     }
+    let without_missing = match first_deleting_run {
+        true => Some(forget_refs_missing_here(ctx, resolved, mirror, &local_refs).await?),
+        false => None,
+    };
+    let mirror = without_missing.as_ref().unwrap_or(mirror);
     let missing = gitquarry_core::git::missing_objects(
         bare_repo,
         remote_refs.iter().filter_map(|(name, sha)| {
@@ -789,7 +809,8 @@ pub async fn sync_mirror_once(
         record_error(&mut changes, &r.name, error, &mut report);
         settled.insert(r.name);
     }
-    if trigger.may_change_history_or_delete() && mirror.deletions != access::RefDeletionMode::Off {
+    if trigger.may_change_history_or_delete() && mirror.deletions != access::RefDeletionMode::Off && !first_deleting_run
+    {
         match crate::deletion::run_deletions(
             ctx,
             resolved,
@@ -1032,6 +1053,75 @@ pub async fn sync_mirror_once(
     Ok(report)
 }
 
+/// Whether this run would delete if [`access::ExternalMirror::deletions_ready`]
+/// didn't hold it back.
+fn is_first_deleting_run(mirror: &access::ExternalMirror, trigger: SyncTrigger) -> bool {
+    trigger.may_change_history_or_delete()
+        && mirror.deletions != access::RefDeletionMode::Off
+        && !mirror.deletions_ready
+}
+
+/// Drops what `mirror` last synced of every ref this repo doesn't have, and
+/// returns the mirror without it. Whether such a ref was deleted here or was
+/// pulled and never stored can't be told apart any more, and only the first
+/// may be deleted on the forge: a mirror that pulls brings them all back, and
+/// one that only pushes leaves them there. Holding the deletions back for one
+/// run without this would only have the next one make them.
+///
+/// Whatever the patterns: widening them later would bring the entry back.
+///
+/// # Errors
+///
+/// The mirror's record can't be written.
+async fn forget_refs_missing_here(
+    ctx: &AppContext,
+    resolved: &ResolvedRepo,
+    mirror: &access::ExternalMirror,
+    local_refs: &std::collections::HashMap<String, String>,
+) -> Result<access::ExternalMirror> {
+    let mut kept = mirror.clone();
+    let mut changes = RefChanges::default();
+    kept.last_synced.retain(|name, _| {
+        let here = local_refs.contains_key(name);
+        if !here {
+            changes.forget(name);
+        }
+        here
+    });
+    let forgotten = mirror.last_synced.len() - kept.last_synced.len();
+    warn!(repo = %resolved.uid, mirror = %mirror.id, forgotten, "first sync that may delete: nothing is deleted, refs missing here are taken as never synced");
+    // On its own and first: the refs' outcomes, written at the end, are at
+    // most one change per ref and don't all touch what was last synced.
+    changes.write(ctx, &resolved.uid, &mirror.id).await?;
+    Ok(kept)
+}
+
+/// Ends the state [`is_first_deleting_run`] is about, after a run whose ref
+/// sync got to the end. Logged, not returned: without it the next run holds
+/// its deletions back too.
+async fn allow_deletions_from_now_on(
+    ctx: &AppContext,
+    uid: &Uid,
+    mirror: &access::ExternalMirror,
+    trigger: SyncTrigger,
+) {
+    if !is_first_deleting_run(mirror, trigger) {
+        return;
+    }
+    let ready = access::update_mirror(
+        ctx.backend().as_ref(),
+        &ctx.cipher,
+        uid,
+        &mirror.id,
+        "deletions_ready",
+        |mirror| mirror.deletions_ready = true,
+    )
+    .await;
+    if let Err(e) = ready {
+        warn!(repo = %uid, mirror = %mirror.id, error = %format!("{e:#}"), "couldn't record the mirror's first deleting run");
+    }
+}
+
 /// Most refs one run fetches objects for. Whoever can push to the remote can
 /// create refs by the thousand; the rest wait for the next run, which finds
 /// the ones fetched now already here.
@@ -1099,6 +1189,9 @@ impl Prefetch {
 /// A mirror that can't pull fetches nothing: see the ref loop of
 /// [`sync_mirror_once`] for what it does with a remote sha it lacks.
 ///
+/// `first_deleting_run`: refs missing here are about to be forgotten, so they
+/// are fetched as new ones.
+///
 /// # Errors
 ///
 /// The two sides' object formats differ ([`check_object_formats`]), or the
@@ -1109,6 +1202,7 @@ async fn prefetch_remote_objects(
     resolved: &ResolvedRepo,
     mirror: &access::ExternalMirror,
     remote_refs: &std::collections::HashMap<String, String>,
+    first_deleting_run: bool,
 ) -> Result<Prefetch> {
     let served = ctx.open_mirror_read(resolved).await?;
     let format = gitquarry_core::git::object_format(&served.path).await?;
@@ -1120,12 +1214,14 @@ async fn prefetch_remote_objects(
     let mut wanted: Vec<(&String, &String)> = remote_refs
         .iter()
         .filter(|(name, sha)| {
+            let local = local_refs.get(*name).map(String::as_str);
+            let last_synced = mirror.last_synced.get(*name).map(String::as_str);
             crate::deletion::in_scope(mirror, name)
                 && crate::validate::validate_mirror_ref_name(name).is_ok()
                 && needs_remote_objects(
-                    local_refs.get(*name).map(String::as_str),
+                    local,
                     Some(sha),
-                    mirror.last_synced.get(*name).map(String::as_str),
+                    last_synced.filter(|_| local.is_some() || !first_deleting_run),
                     mirror.direction,
                 )
         })

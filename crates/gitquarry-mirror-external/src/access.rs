@@ -304,7 +304,8 @@ pub enum RefStatusReason {
 ///   class `Manual`, `sync_priority` 50, no reasons, and the default 30
 ///   days of `applied_retention_days` — exactly what the older binary did.
 ///   `release_trash_retention_days` is the exception: missing, it means 30
-///   days too, and older binaries never purged the release trash.
+///   days too, and older binaries never purged the release trash. So is
+///   `deletions_ready`: missing, the next sync deletes nothing.
 /// - An older binary reading a mirror saved by a newer one ignores the
 ///   fields it doesn't know, and drops them the next time it rewrites the
 ///   mirror, which every sync tick does (`update_mirror`). After a
@@ -346,6 +347,14 @@ pub struct ExternalMirror {
     pub tag_patterns: BTreeSet<String>,
     #[serde(default)]
     pub deletions: RefDeletionMode,
+    /// Whether a sync may propagate deletions yet. `false` on a record whose
+    /// `last_synced` may name refs that were pulled and never stored, as
+    /// versions before this field could leave it: missing here, those read as
+    /// deleted here. The first sweep or "sync now" with `deletions` on drops
+    /// such entries, deletes nothing, and sets it
+    /// (`engine::sync_mirror_once`). [`crate::domain::create`] sets it too.
+    #[serde(default)]
+    pub deletions_ready: bool,
     /// Lets a sync move a tag on the other side when it moved on one side
     /// since `last_synced`, with a lease on the old sha. Never applies to a
     /// protected tag, to a tag on a tree or a blob, or to a pre-serve sync

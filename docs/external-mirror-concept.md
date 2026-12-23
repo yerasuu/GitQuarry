@@ -665,6 +665,16 @@ when the trigger may delete (`SyncTrigger::Sweep` and `Manual`; never
 no extra read, no reason, the behaviour from before. Manual and Sweep do the
 same.
 
+0. A mirror's first such run deletes and queues nothing
+   (`ExternalMirror::deletions_ready` is `false` on a record written before the
+   field existed; `domain::create` sets it). A ref missing here may have been
+   deleted or pulled by an earlier version and never stored, and nothing tells
+   which, so the run drops every `last_synced` entry of a ref missing here
+   (`engine::forget_refs_missing_here`): a mirror that pulls brings the ref back,
+   a push-only one leaves it on the forge. A ref missing on the forge keeps its
+   entry, and its deletion here is planned by the next run. Release deletions
+   are held back too. The field is set after the run if its ref sync got to the
+   end.
 1. Read the repo config (protected refs) and the manifest (`HEAD`), and plan
    with the refs the run already listed (`plan_deletions`).
 2. `Blocked(RemoteEmpty | Capped)`: nothing is applied or queued. The run's

@@ -242,6 +242,32 @@ async fn a_release_deleted_on_the_forge_goes_to_the_trash_here_and_can_be_restor
 }
 
 #[tokio::test]
+async fn the_first_sweep_after_upgrading_deletes_no_release() {
+    for deletions in [RefDeletionMode::Auto, RefDeletionMode::Confirm] {
+        let w = world(deletions, SyncDirection::Bidirectional, None).await;
+        w.synced(&["v1"]).await;
+        let (mut mirror, etag) = domain::get(&w.ctx, &w.repo.uid, &w.mirror.id).await.unwrap().unwrap();
+        mirror.deletions_ready = false;
+        assert_eq!(
+            domain::update(&w.ctx, &w.repo.uid, &mirror, &etag).await.unwrap(),
+            Cas::Ok
+        );
+        w.delete_on_forge("v1").await;
+
+        w.sweep().await;
+
+        assert!(w.has_local("v1").await, "{deletions:?}");
+        let last_error = w.stored().await.last_error.unwrap();
+        assert!(last_error.contains("first sync"), "{last_error}");
+
+        w.sweep().await;
+
+        assert_eq!(w.has_local("v1").await, deletions == RefDeletionMode::Confirm);
+        assert_eq!(w.stored().await.last_error, None, "{deletions:?}");
+    }
+}
+
+#[tokio::test]
 async fn a_release_deleted_here_is_deleted_on_the_forge_from_a_fresh_listing() {
     let w = world(RefDeletionMode::Auto, SyncDirection::Bidirectional, None).await;
     w.synced(&["v1"]).await;

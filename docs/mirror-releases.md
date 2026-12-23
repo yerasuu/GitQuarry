@@ -155,6 +155,9 @@ What a deletion does:
 
 Safeguards, which hold in `confirm` as well, before anything is queued:
 
+- First sync after an upgrade: a mirror created by an earlier version deletes
+  nothing in its first sync with deletions on. If that holds a release
+  deletion back, the mirror's error says so until the next sync.
 - Per-run cap: release and asset deletions share the mirror's
   `max_deletions_per_run` with the ref phase of the same run. More candidates
   than what is left holds all of them back and is audited once as

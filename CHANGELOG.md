@@ -655,7 +655,13 @@ serves for the running version.
 
 ### Upgrade notes
 
-- Before the first external mirror sweep after upgrading, set `deletions` to `Confirm` on two-way mirrors that have it at `Auto`: a branch or tag pulled earlier but never saved, whose local copy has since been rebuilt, looks deleted here, and `Auto` would delete it on the forge.
+- The first sync of each external mirror with `deletions` on after upgrading
+  deletes nothing, on the forge or here, releases included. It runs when the
+  server starts. A branch or tag missing here may have been deleted, or pulled
+  by an earlier version and never saved, so the first sync takes it as new: a
+  mirror that pulls brings it back, and a push-only one leaves it on the forge
+  for good. If you had deleted it on purpose, delete it again (on the forge for
+  a push-only mirror). Later syncs delete as configured.
 
 ## [0.7.0] — 2026-12-19
 

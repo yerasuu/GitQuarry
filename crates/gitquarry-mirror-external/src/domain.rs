@@ -14,6 +14,7 @@ use gitquarry_core::storage::{Backend, Cas, REPOS_PREFIX, list_all_keys, uid::Ui
 pub async fn create(ctx: &AppContext, uid: &Uid, mut mirror: ExternalMirror) -> Result<ExternalMirror> {
     check_host_allowed(ctx, &mirror.remote_url).await?;
     mirror.id = access::generate_mirror_id();
+    mirror.deletions_ready = true;
     match access::set_external_mirror(ctx.backend().as_ref(), &ctx.cipher, uid, &mirror, None).await? {
         Cas::Ok => {
             refresh_mirrors_enabled_index(ctx, uid).await?;

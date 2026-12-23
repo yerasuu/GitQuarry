@@ -8,6 +8,7 @@ use anyhow::{Result, bail};
 use gitquarry_core::app::AppContext;
 use gitquarry_core::storage::remote::Manifest;
 use gitquarry_core::storage::uid::Uid;
+use std::collections::HashMap;
 
 #[derive(Debug)]
 pub struct DeletionPreview {
@@ -32,7 +33,7 @@ pub struct DeletionPreview {
 pub async fn preview_deletions(ctx: &AppContext, uid: &Uid, mirror_id: &str) -> Result<DeletionPreview> {
     let backend = ctx.backend();
     let (mirror, _etag) = access::get_external_mirror(backend.as_ref(), &ctx.cipher, uid, mirror_id).await?;
-    let Some(mirror) = mirror else {
+    let Some(mut mirror) = mirror else {
         bail!("no such external mirror: {mirror_id}");
     };
     let (settings, _etag) = gitquarry_core::storage::settings::get_settings(backend.as_ref(), &ctx.cipher).await?;
@@ -51,7 +52,11 @@ pub async fn preview_deletions(ctx: &AppContext, uid: &Uid, mirror_id: &str) -> 
         })?;
 
     let released_tags = super::apply::released_tags(&repo).await?;
-    let local_refs = refs.into_iter().collect();
+    let local_refs: HashMap<String, String> = refs.into_iter().collect();
+    if !mirror.deletions_ready {
+        // The next run forgets these instead of deleting them on the forge.
+        mirror.last_synced.retain(|name, _| local_refs.contains_key(name));
+    }
     let plan = plan_deletions(
         &mirror,
         &local_refs,

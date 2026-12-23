@@ -7,7 +7,7 @@ use gitquarry_core::storage::{Backend, Cas};
 use gitquarry_mirror_external::engine::{
     SyncReport, SyncTrigger, sync_mirror_once, sync_one_mirror_now, sync_repo_mirrors,
 };
-use gitquarry_mirror_external::{access, domain};
+use gitquarry_mirror_external::{access, deletion, domain};
 use gitquarry_test_support::{Work, ctx, git};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -924,4 +924,86 @@ async fn a_push_the_cache_does_not_know_of_yet_is_not_rolled_back() {
     assert_eq!(report.failure_summary(), None);
     assert_eq!(ref_of(&served, "refs/heads/main").await, Some(pushed.clone()));
     assert_eq!(w.forge_holds("refs/heads/main").await, Some(pushed));
+}
+
+/// A mirror's record as a version before `deletions_ready` wrote it.
+fn as_older_version_wrote(mirror: &access::ExternalMirror) -> serde_json::Value {
+    let mut record = serde_json::to_value(mirror).unwrap();
+    record.as_object_mut().unwrap().remove("deletions_ready");
+    record
+}
+
+#[tokio::test]
+async fn the_preview_after_upgrading_leaves_out_what_the_first_sweep_will_not_delete() {
+    let w = World::new().await;
+    git(&w.target, &["update-ref", LOST, &w.base]).await;
+    w.store_local(|m| {
+        m.direction = access::SyncDirection::PushOnly;
+        m.deletions = access::RefDeletionMode::Auto;
+        m.last_synced.insert(LOST.to_string(), w.base.clone());
+    })
+    .await;
+    let current = w.stored().await;
+
+    for (record, planned) in [
+        (as_older_version_wrote(&current), 0),
+        (serde_json::to_value(&current).unwrap(), 1),
+    ] {
+        w.store(&w.mirror_id, &record).await;
+        let preview = deletion::preview_deletions(&w.ctx, &w.repo.uid, &w.mirror_id)
+            .await
+            .unwrap();
+        assert_eq!(preview.plan.candidates.len(), planned, "{preview:?}");
+    }
+}
+
+/// Pulled by an older version, never stored, and already dropped from the
+/// served mirror: only `last_synced` remembers it, as it would of a branch
+/// deleted here.
+#[tokio::test]
+async fn the_first_sweep_after_upgrading_deletes_nothing() {
+    for direction in [access::SyncDirection::PushOnly, access::SyncDirection::Bidirectional] {
+        for deletions in [access::RefDeletionMode::Auto, access::RefDeletionMode::Confirm] {
+            let case = format!("{direction:?} {deletions:?}");
+            let w = World::new().await;
+            let gone = "refs/heads/gone";
+            let lost = w.forge_gets(&[LOST], "pulled\n").await;
+            w.edit_manifest(|m| {
+                m.refs.insert(gone.to_string(), w.base.clone());
+            })
+            .await;
+            w.store_local(|m| {
+                m.direction = direction;
+                m.deletions = deletions;
+                m.last_synced.insert(LOST.to_string(), lost.clone());
+                m.last_synced.insert(gone.to_string(), w.base.clone());
+            })
+            .await;
+            let older = as_older_version_wrote(&w.stored().await);
+            w.store(&w.mirror_id, &older).await;
+
+            // Before serving a request nothing is deleted anyway, so it is no
+            // first sweep.
+            sync_repo_mirrors(&w.ctx, &w.repo, SyncTrigger::PreServe).await.unwrap();
+            w.sweep().await;
+
+            assert_eq!(w.forge_holds(LOST).await, Some(lost.clone()), "{case}");
+            assert_eq!(w.holds(gone).await, Some(w.base.clone()), "{case}");
+
+            w.sweep().await;
+
+            assert_eq!(w.forge_holds(LOST).await, Some(lost.clone()), "{case}");
+            let queue = deletion::list_pending(&w.ctx, &w.repo.uid, &w.mirror_id).await.unwrap();
+            assert!(queue.iter().all(|e| e.ref_name != LOST), "{case}: {queue:?}");
+            if direction == access::SyncDirection::Bidirectional {
+                assert_eq!(w.holds(LOST).await, Some(lost.clone()), "{case}");
+                let kept = (deletions == access::RefDeletionMode::Confirm).then(|| w.base.clone());
+                assert_eq!(
+                    w.holds(gone).await,
+                    kept,
+                    "{case}: deletions work from the second sweep on"
+                );
+            }
+        }
+    }
 }

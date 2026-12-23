@@ -249,7 +249,8 @@ pub(super) struct Run<'a> {
 /// Why `candidates` must all be held back, or `None`: more of them than the
 /// cap the ref phase left, or a listing [`Run::vanished`] calls
 /// untrustworthy. Holds for `Confirm` as for `Auto`, so a listing gone wrong
-/// can't flood the queue either.
+/// can't flood the queue either. So does the mirror's first run that may
+/// delete (`ExternalMirror::deletions_ready`).
 ///
 /// Unlike refs, an empty forge listing alone is no circuit breaker:
 /// deleting a repo's last release or two is ordinary. The cap alone isn't
@@ -259,6 +260,11 @@ pub(super) fn breaker(run: &Run<'_>, candidates: &[Candidate]) -> Option<String>
     let cap = run.mirror.deletion_cap().saturating_sub(run.spent);
     let over_cap = u32::try_from(candidates.len()).unwrap_or(u32::MAX) > cap;
     match &run.vanished {
+        _ if !run.mirror.deletions_ready => Some(format!(
+            "release deletions held back: this is the mirror's first sync since this server was upgraded or its \
+             deletions were turned on, and it deletes nothing; the next one may. Held back: {}",
+            held_back(candidates)
+        )),
         Some(reason) => Some(format!("{reason} Held back: {}", held_back(candidates))),
         None if over_cap => Some(format!(
             "release deletions blocked: {} release(s) to delete is over the {cap} left of this mirror's cap this \

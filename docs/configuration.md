@@ -346,7 +346,7 @@ set, except the two retentions, which run at 30 days:
 | `branch_patterns` | empty (every branch) | Short branch names or globs (`main`, `release/*`) the mirror syncs. |
 | `tag_patterns` | empty (every tag) | Short tag names or globs (`v*`, `release/**`); a full `refs/...` name is refused. At most 64. |
 | `move_tags` | off | Move a tag on the other side when it moved on one side. Never a protected tag. |
-| `deletions` | `off` | `off` leaves a ref deleted on one side alone on the other; `confirm` queues each deletion for approval; `auto` applies it on the next sync. Valid with every direction: `push_only` only ever deletes on the forge, `pull_only` only here. |
+| `deletions` | `off` | `off` leaves a ref deleted on one side alone on the other; `confirm` queues each deletion for approval; `auto` applies it on the next sync. Valid with every direction: `push_only` only ever deletes on the forge, `pull_only` only here. On a mirror created before upgrading to the version that added this check, the first sync with deletions on deletes nothing. |
 | `max_deletions_per_run` | unset: 5 or a tenth of the synced refs (rounded up), whichever is smaller | 1 to 1000. A run that would delete more applies none. |
 | `applied_retention_days` | unset: 30 | 1 to 365. How long the record of a deletion the mirror applied is kept: until then `gitquarry mirror restore` can recreate the ref and `gitquarry repack` keeps its objects. |
 | `release_trash_retention_days` | unset: 30 | 0 to 365. Days a release or asset this mirror deleted here stays in the release trash; then its sync **deletes the bytes for good**. 0 never purges. See [mirror-releases.md](mirror-releases.md#release-trash). |
