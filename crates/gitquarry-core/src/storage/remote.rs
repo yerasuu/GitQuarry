@@ -1,11 +1,11 @@
 use super::{Backend, Cas, get_json, list_all_keys, put_json};
 use crate::crypto::Cipher;
 use anyhow::{Context, Result};
-use futures::stream::{self, TryStreamExt};
+use futures::stream::{self, StreamExt};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use tracing::warn;
 
 mod pack_catalog;
@@ -298,11 +298,26 @@ impl Remote {
             stages[stage].push((src_key.as_str(), dest.key(suffix)));
         }
         for pairs in &stages {
-            stream::iter(pairs.iter().map(Ok::<_, anyhow::Error>))
-                .try_for_each_concurrent(Some(COPY_CONCURRENCY), |(src_key, dest_key)| async move {
-                    self.reencrypt_object(src_key, dest, dest_key).await
+            // Every copy already started ends before a failure is returned: an
+            // upload dropped half-way can still land after the caller has
+            // removed what was copied.
+            let failure = OnceLock::new();
+            stream::iter(pairs)
+                .for_each_concurrent(Some(COPY_CONCURRENCY), |(src_key, dest_key)| {
+                    let failure = &failure;
+                    async move {
+                        if failure.get().is_none()
+                            && let Err(e) = self.reencrypt_object(src_key, dest, dest_key).await
+                        {
+                            // Only the first one is reported.
+                            let _ = failure.set(e);
+                        }
+                    }
                 })
-                .await?;
+                .await;
+            if let Some(e) = failure.into_inner() {
+                return Err(e);
+            }
         }
         Ok(())
     }
