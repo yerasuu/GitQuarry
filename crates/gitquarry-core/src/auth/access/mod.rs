@@ -31,6 +31,7 @@
 //! One file per concern (mirrors the layout [`crate::git::browse`] uses for
 //! its own per-concern split): [`users`]/[`groups`] (CRUD), [`permissions`]
 //! (the actual grant-resolution logic), [`pubkey`] (SSH fingerprint index),
+//! [`username_claim`] (settling a claim on a key or an address),
 //! [`namespace`] (the shared user/group name reservation), [`repo_index`]
 //! (per-repo permission-grant index), [`login_throttle`] (password-login
 //! counter). Every `pub` item each one declares is re-exported here so
@@ -51,6 +52,7 @@ mod permissions;
 mod pubkey;
 mod quota;
 mod repo_index;
+mod username_claim;
 mod users;
 
 pub use email::*;

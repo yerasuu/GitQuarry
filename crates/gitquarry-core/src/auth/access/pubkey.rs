@@ -1,5 +1,6 @@
 //! SSH pubkey fingerprint index, plus fingerprint computation itself.
 
+use super::username_claim;
 use super::users::get_user;
 use crate::auth::entities::User;
 use crate::crypto::Cipher;
@@ -65,6 +66,9 @@ pub async fn resolve_by_email(backend: &dyn Backend, cipher: &Cipher, email: &st
 /// caller may now add the key to that user's own `pubkeys` — or `Ok(false)`
 /// if the fingerprint is genuinely already in use by a *different* real key
 /// on another user (reject the add).
+///
+/// Not final until [`confirm_pubkey`]: another account may take the claim over
+/// for as long as `username`'s record doesn't hold the key.
 pub async fn claim_pubkey(backend: &dyn Backend, cipher: &Cipher, fingerprint: &str, username: &str) -> Result<bool> {
     PUBKEY_INDEX
         .claim_self_healing(
@@ -82,13 +86,27 @@ pub async fn claim_pubkey(backend: &dyn Backend, cipher: &Cipher, fingerprint: &
         .await
 }
 
-/// Best-effort delete of a fingerprint's index entry — call only *after*
-/// the fingerprint has already been removed from the owning user's
-/// `pubkeys` (the authoritative, fail-closed step). A failure here just
-/// leaves a stale hint that the next [`resolve_by_fingerprint`]/
-/// [`claim_pubkey`] self-heals.
-pub async fn release_pubkey(backend: &dyn Backend, fingerprint: &str) {
-    let _ = PUBKEY_INDEX.release(backend, fingerprint).await;
+/// Settles [`claim_pubkey`] once `username`'s record holds the key. `false`
+/// if another account took the fingerprint over in the meantime: the caller
+/// must take the key off `username`'s record again.
+///
+/// # Errors
+///
+/// The claim couldn't be read or written, or kept changing.
+pub async fn confirm_pubkey(backend: &dyn Backend, cipher: &Cipher, fingerprint: &str, username: &str) -> Result<bool> {
+    username_claim::confirm(&PUBKEY_INDEX, backend, cipher, fingerprint, username).await
+}
+
+/// Best-effort delete of `username`'s claim on a fingerprint, unless their
+/// record holds the key or the claim is another account's — call only *after*
+/// the key has already been removed from `pubkeys` (the authoritative,
+/// fail-closed step), or was never stored. A failure here just leaves a stale
+/// hint that the next [`resolve_by_fingerprint`]/[`claim_pubkey`] self-heals.
+pub async fn release_pubkey(backend: &dyn Backend, cipher: &Cipher, fingerprint: &str, username: &str) {
+    username_claim::release_unused(&PUBKEY_INDEX, backend, cipher, fingerprint, username, |user| {
+        user.fingerprints().any(|fp| fp == fingerprint)
+    })
+    .await;
 }
 
 /// Normalized SHA256 fingerprint of an openssh line (`ssh-ed25519 AAAA...

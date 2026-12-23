@@ -4,6 +4,7 @@
 use gitquarry_core::storage::{Backend, Cas};
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// The call an [`Interrupted`] bucket is interrupted at.
 #[derive(Clone, Copy, PartialEq)]
@@ -21,6 +22,8 @@ pub struct Interrupted {
     inner: Arc<dyn Backend>,
     call: Before,
     key: String,
+    skips: usize,
+    calls: AtomicUsize,
     action: tokio::sync::Mutex<Option<Action>>,
 }
 
@@ -35,8 +38,15 @@ impl Interrupted {
             inner,
             call,
             key: key.into(),
+            skips: 0,
+            calls: AtomicUsize::new(0),
             action: tokio::sync::Mutex::new(Some(Box::pin(action))),
         }
+    }
+
+    /// Lets that many of the calls go by before the one `action` precedes.
+    pub fn skipping(self, calls: usize) -> Self {
+        Self { skips: calls, ..self }
     }
 
     /// Whether the action has run.
@@ -46,6 +56,9 @@ impl Interrupted {
 
     async fn reached(&self, call: Before, key: &str) {
         if call == self.call && key == self.key {
+            if self.calls.fetch_add(1, Ordering::SeqCst) < self.skips {
+                return;
+            }
             let action = self.action.lock().await.take();
             if let Some(action) = action {
                 action.await;

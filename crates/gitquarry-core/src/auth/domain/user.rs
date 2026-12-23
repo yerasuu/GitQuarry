@@ -68,18 +68,18 @@ pub async fn create(ctx: &AppContext, new_user: NewUser<'_>) -> Result<Option<Ca
         },
     )?];
 
-    let pubkeys = match pubkey {
-        None => Vec::new(),
-        Some(pk) => {
-            let fingerprint = access::key_fingerprint(pk)?;
+    let fingerprint = pubkey.map(access::key_fingerprint).transpose()?;
+    let pubkeys = match (pubkey, &fingerprint) {
+        (Some(pk), Some(fingerprint)) => {
             ops.push(TxnOp::create(
-                access::PUBKEY_INDEX.key(&fingerprint)?,
+                access::PUBKEY_INDEX.key(fingerprint)?,
                 &access::UsernamePointer {
                     username: username.to_string(),
                 },
             )?);
             vec![pk.to_string()]
         }
+        _ => Vec::new(),
     };
 
     let password_hash = password_plain.map(password::hash_password).transpose()?;
@@ -129,6 +129,18 @@ pub async fn create(ctx: &AppContext, new_user: NewUser<'_>) -> Result<Option<Ca
     }
     if has_password {
         access::bump_password_login_count(ctx.backend().as_ref(), &ctx.cipher, 1).await;
+    }
+    // Without native transactions the key is claimed before the user exists,
+    // and until then another account can take it over.
+    if let Some(fingerprint) = &fingerprint
+        && !access::confirm_pubkey(ctx.backend().as_ref(), &ctx.cipher, fingerprint, username)
+            .await
+            .context("user created, but the claim on their key couldn't be confirmed: add the key again")?
+    {
+        delete(ctx, username)
+            .await
+            .context("another account took the key meanwhile, and the user just created couldn't be removed")?;
+        return Ok(None);
     }
     Ok(Some(cas))
 }
@@ -184,7 +196,7 @@ pub async fn delete(ctx: &AppContext, username: &str) -> Result<()> {
     let _ = user.release_uid(ctx.backend().as_ref()).await;
     for pubkey in &user.pubkeys {
         if let Ok(fp) = access::key_fingerprint(pubkey) {
-            access::release_pubkey(ctx.backend().as_ref(), &fp).await;
+            access::release_pubkey(ctx.backend().as_ref(), &ctx.cipher, &fp, username).await;
         }
     }
     let _ = user.release_email(ctx.backend().as_ref()).await;
@@ -450,16 +462,71 @@ pub async fn toggle_federation_moderator(
     access::put_user(ctx.backend().as_ref(), &ctx.cipher, &user, etag.as_deref()).await
 }
 
-/// `Err` if `pubkey` doesn't parse or is already claimed by a different
-/// user.
+/// Adds `pubkey` to `username`'s record. One the record already holds isn't
+/// stored twice, and adding it again finishes an add that failed halfway.
+///
+/// # Errors
+///
+/// `pubkey` doesn't parse, `username` doesn't exist, or the key is another
+/// account's, also when that one added it at the same time and took the claim
+/// first: `username` is left without it then. A claim that couldn't be
+/// confirmed is an error too, with the key stored.
 pub async fn add_pubkey(ctx: &AppContext, username: &str, pubkey: &str, locale: gitquarry_i18n::Locale) -> Result<Cas> {
     let fingerprint = access::key_fingerprint(pubkey)?;
     if !access::claim_pubkey(ctx.backend().as_ref(), &ctx.cipher, &fingerprint, username).await? {
         bail!("{}", gitquarry_i18n::shared::auth::key_already_associated(locale));
     }
-    let (mut user, etag) = require_user(ctx, username, locale).await?;
-    user.pubkeys.push(pubkey.to_string());
-    access::put_user(ctx.backend().as_ref(), &ctx.cipher, &user, etag.as_deref()).await
+    let backend = ctx.backend();
+    let holds = |user: &User| user.fingerprints().any(|fp| fp == fingerprint);
+    let stored = async {
+        let (mut user, etag) = require_user(ctx, username, locale).await?;
+        if holds(&user) {
+            return Ok(Cas::Ok);
+        }
+        user.pubkeys.push(pubkey.to_string());
+        access::put_user(backend.as_ref(), &ctx.cipher, &user, etag.as_deref()).await
+    }
+    .await;
+    if !matches!(stored, Ok(Cas::Ok)) {
+        access::release_pubkey(backend.as_ref(), &ctx.cipher, &fingerprint, username).await;
+        return stored;
+    }
+    let confirmed = access::confirm_pubkey(backend.as_ref(), &ctx.cipher, &fingerprint, username)
+        .await
+        .context("key stored, but its claim couldn't be confirmed: add it again")?;
+    if !confirmed {
+        withdraw(ctx, username, |user| {
+            user.pubkeys
+                .retain(|k| access::key_fingerprint(k).map_or(true, |fp| fp != fingerprint));
+        })
+        .await
+        .context("another account took the key meanwhile, and it couldn't be taken off this one: remove it")?;
+        bail!("{}", gitquarry_i18n::shared::auth::key_already_associated(locale));
+    }
+    Ok(Cas::Ok)
+}
+
+/// Takes off `username`'s record, with `remove`, a value whose claim another
+/// account won. An account that is gone holds nothing.
+///
+/// # Errors
+///
+/// The record couldn't be read or written, or kept changing: it still holds
+/// the value.
+async fn withdraw(ctx: &AppContext, username: &str, remove: impl Fn(&mut User)) -> Result<()> {
+    const MAX_ATTEMPTS: u32 = 5;
+    let backend = ctx.backend();
+    for attempt in 1..=MAX_ATTEMPTS {
+        let (Some(mut user), etag) = access::get_user(backend.as_ref(), &ctx.cipher, username).await? else {
+            return Ok(());
+        };
+        remove(&mut user);
+        match access::put_user(backend.as_ref(), &ctx.cipher, &user, etag.as_deref()).await? {
+            Cas::Ok => return Ok(()),
+            Cas::Conflict => crate::storage::cas_retry_backoff(attempt).await,
+        }
+    }
+    bail!("the account {username} kept changing concurrently")
 }
 
 pub async fn remove_pubkey(
@@ -476,7 +543,7 @@ pub async fn remove_pubkey(
     user.session_epoch = user.session_epoch.wrapping_add(1);
     let cas = access::put_user(ctx.backend().as_ref(), &ctx.cipher, &user, etag.as_deref()).await?;
     if cas == Cas::Ok {
-        access::release_pubkey(ctx.backend().as_ref(), fingerprint).await;
+        access::release_pubkey(ctx.backend().as_ref(), &ctx.cipher, fingerprint, username).await;
     }
     Ok(cas)
 }
@@ -843,7 +910,8 @@ pub async fn disable_totp(ctx: &AppContext, username: &str, locale: gitquarry_i1
 
 /// `Err` if `email` doesn't parse or is already claimed by a different
 /// user (as either their primary `email` or one of their own
-/// `secondary_emails`) — same shape [`add_pubkey`] has for fingerprints.
+/// `secondary_emails`), also by one adding it at the same time — same shape
+/// [`add_pubkey`] has for fingerprints.
 pub async fn add_secondary_email(
     ctx: &AppContext,
     username: &str,
@@ -854,13 +922,30 @@ pub async fn add_secondary_email(
     if !access::claim_secondary_email(ctx.backend().as_ref(), &ctx.cipher, &email, username).await? {
         bail!("{}", gitquarry_i18n::shared::auth::email_already_associated(locale));
     }
-    let (mut user, etag) = require_user(ctx, username, locale).await?;
-    user.secondary_emails.insert(email);
-    let cas = access::put_user(ctx.backend().as_ref(), &ctx.cipher, &user, etag.as_deref()).await?;
-    if cas == Cas::Ok {
-        invalidate_cached_signatures(ctx).await;
+    let backend = ctx.backend();
+    let stored = async {
+        let (mut user, etag) = require_user(ctx, username, locale).await?;
+        user.secondary_emails.insert(email.clone());
+        access::put_user(backend.as_ref(), &ctx.cipher, &user, etag.as_deref()).await
     }
-    Ok(cas)
+    .await;
+    if !matches!(stored, Ok(Cas::Ok)) {
+        access::release_secondary_email(backend.as_ref(), &ctx.cipher, &email, username).await;
+        return stored;
+    }
+    invalidate_cached_signatures(ctx).await;
+    let confirmed = access::confirm_secondary_email(backend.as_ref(), &ctx.cipher, &email, username)
+        .await
+        .context("address stored, but its claim couldn't be confirmed: add it again")?;
+    if !confirmed {
+        withdraw(ctx, username, |user| {
+            user.secondary_emails.remove(&email);
+        })
+        .await
+        .context("another account took the address meanwhile, and it couldn't be taken off this one: remove it")?;
+        bail!("{}", gitquarry_i18n::shared::auth::email_already_associated(locale));
+    }
+    Ok(Cas::Ok)
 }
 
 pub async fn remove_secondary_email(
@@ -873,7 +958,7 @@ pub async fn remove_secondary_email(
     user.secondary_emails.remove(email);
     let cas = access::put_user(ctx.backend().as_ref(), &ctx.cipher, &user, etag.as_deref()).await?;
     if cas == Cas::Ok {
-        access::release_secondary_email(ctx.backend().as_ref(), email).await;
+        access::release_secondary_email(ctx.backend().as_ref(), &ctx.cipher, email, username).await;
         invalidate_cached_signatures(ctx).await;
     }
     Ok(cas)

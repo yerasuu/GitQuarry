@@ -6,6 +6,7 @@
 //! the same reason: a `BTreeSet` of values, each independently claimed, is
 //! outside what `#[entity(index)]`'s one-field-one-index derive can express.
 
+use super::username_claim;
 use super::users::get_user;
 use crate::auth::entities::User;
 use crate::crypto::Cipher;
@@ -79,10 +80,26 @@ pub async fn claim_secondary_email(
         .await
 }
 
-/// Best-effort delete of a secondary email's index entry — call only
-/// *after* it's already been removed from the owning user's
-/// `secondary_emails`, same ordering [`super::pubkey::release_pubkey`]
-/// documents.
-pub async fn release_secondary_email(backend: &dyn Backend, email: &str) {
-    let _ = SECONDARY_EMAIL_INDEX.release(backend, email).await;
+/// Settles [`claim_secondary_email`] once `username`'s record lists the
+/// address — same contract [`super::pubkey::confirm_pubkey`] has.
+///
+/// # Errors
+///
+/// The claim couldn't be read or written, or kept changing.
+pub async fn confirm_secondary_email(
+    backend: &dyn Backend,
+    cipher: &Cipher,
+    email: &str,
+    username: &str,
+) -> Result<bool> {
+    username_claim::confirm(&SECONDARY_EMAIL_INDEX, backend, cipher, email, username).await
+}
+
+/// Best-effort delete of `username`'s claim on a secondary email — same
+/// conditions and ordering [`super::pubkey::release_pubkey`] documents.
+pub async fn release_secondary_email(backend: &dyn Backend, cipher: &Cipher, email: &str, username: &str) {
+    username_claim::release_unused(&SECONDARY_EMAIL_INDEX, backend, cipher, email, username, |user| {
+        user.secondary_emails.contains(email)
+    })
+    .await;
 }
