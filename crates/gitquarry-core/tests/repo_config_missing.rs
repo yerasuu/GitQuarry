@@ -7,13 +7,15 @@ use axum::extract::{Query, State};
 use axum::http::{StatusCode, header};
 use gitquarry_core::app::{AppContext, ResolvedRepo};
 use gitquarry_core::auth::access;
+use gitquarry_core::domain::merge_request::{self, NewMergeRequest, Rejection, RejectionKind};
 use gitquarry_core::domain::repo::{self, ConfPatch};
 use gitquarry_core::internal_api;
 use gitquarry_core::migrations::{self, Mode};
 use gitquarry_core::storage::entities::{OwnerRef, Visibility};
+use gitquarry_core::storage::merge_requests::MergeStrategy;
 use gitquarry_core::storage::settings;
 use gitquarry_i18n::Locale;
-use gitquarry_test_support::{PASSWORD, Work};
+use gitquarry_test_support::{PASSWORD, Work, git};
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::path::Path;
@@ -189,4 +191,70 @@ async fn the_startup_migrations_step_over_it() {
         .await
         .unwrap();
     assert!(!has_config(&ctx, &resolved).await);
+}
+
+/// The merge request lives on the target, which still has its config, and
+/// must not hand out or land what the fork holds.
+#[tokio::test]
+async fn a_merge_request_from_a_fork_that_lost_it_shows_nothing_and_cannot_be_merged() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = gitquarry_test_support::ctx(dir.path());
+    let alice = gitquarry_test_support::account(&ctx, "alice", None).await;
+    let owner = OwnerRef::User(alice.uid);
+    let target = repo::create(&ctx, REPO, None, Some(owner.clone()), None, Visibility::Public)
+        .await
+        .unwrap()
+        .unwrap();
+    let work = Work::new().await;
+    work.commit(&[("a.txt", "a\n")], "first").await;
+    work.push(&target, "refs/heads/main").await;
+    let fork = repo::fork(&ctx, &target, "alice/copy", None, owner, "alice", Locale::En)
+        .await
+        .unwrap()
+        .unwrap();
+    git(work.path(), &["checkout", "-q", "-b", "feature"]).await;
+    work.commit(&[("secret.txt", "s3cr3t\n")], "from the fork").await;
+    work.push(&fork, "refs/heads/main").await;
+    let new = NewMergeRequest {
+        source_repo: &fork.uid,
+        source_branch: "feature",
+        target_branch: "main",
+        title: "t",
+        description: "d",
+        author: "alice",
+    };
+    let mr = merge_request::create(&ctx, &target, new, Locale::En).await.unwrap();
+
+    let head = merge_request::source_head(&ctx, &target, &mr).await.unwrap();
+    assert!(head.is_some());
+    let preview = merge_request::preview_merge(&ctx, &target, mr.number, &MergeStrategy::Merge, Locale::En).await;
+    assert!(preview.is_ok(), "mergeable while the fork has its config");
+
+    lose_config(&ctx, &fork).await;
+    let head = merge_request::source_head(&ctx, &target, &mr).await.unwrap();
+    assert_eq!(head, None);
+    {
+        let mirror = ctx.open_mirror_read(&target).await.unwrap();
+        let shown = merge_request::diff(&ctx, &target, &mirror.path, &mr, u64::MAX)
+            .await
+            .unwrap();
+        assert_eq!((shown.diff.as_str(), shown.commits.len()), ("", 0));
+        assert_eq!(shown.head_sha, None);
+        let fast_forwardable = merge_request::fast_forwardable(&ctx, &target, &mirror.path, &mr).await;
+        assert!(!fast_forwardable.unwrap());
+        // The page asks for these too, and must not fail over a lost fork.
+        let conflicts = merge_request::conflicts(&ctx, &target, &mirror.path, &mr).await;
+        assert_eq!(conflicts.unwrap(), None);
+    }
+
+    let (before, _etag) = target.remote.get_manifest().await.unwrap();
+    let merged = merge_request::merge(&ctx, &target, mr.number, "alice", MergeStrategy::Merge, Locale::En).await;
+    let refused = merged.err().expect("the merge is refused");
+    assert_eq!(
+        Rejection::of(&refused).map(Rejection::kind),
+        Some(RejectionKind::Blocked),
+        "{refused:#}"
+    );
+    let (after, _etag) = target.remote.get_manifest().await.unwrap();
+    assert_eq!(after.refs, before.refs);
 }

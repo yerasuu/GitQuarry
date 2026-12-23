@@ -763,6 +763,7 @@ async fn diff_supports_a_cross_fork_mr() {
     .await;
     git(&fork_git_dir, &["update-ref", "refs/heads/feature", &fork_sha]).await;
 
+    gitquarry_test_support::repo_config(ctx.backend().as_ref(), &ctx.cipher, &fork_uid, "team/fork").await;
     let fork_remote = ctx.remote_for_uid(&fork_uid);
     let mut fork_manifest = Manifest::default();
     fork_manifest.refs.insert("refs/heads/feature".to_string(), fork_sha);

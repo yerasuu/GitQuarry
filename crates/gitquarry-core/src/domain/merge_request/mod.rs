@@ -658,17 +658,32 @@ pub async fn delete_comment(
 /// The commit `mr.source_branch` points at now, read from the source repo's
 /// manifest (the fork's, for a cross-fork MR) rather than a mirror, so it
 /// needs no mirror lock and is safe to call from any handler. `None` when
-/// the branch, or the fork holding it, is gone.
+/// the branch, or the fork holding it, is gone; a fork with no `config.json`
+/// is gone ([`source_fork`]).
 pub async fn source_head(ctx: &AppContext, target: &ResolvedRepo, mr: &MergeRequestMeta) -> Result<Option<String>> {
-    let fork_remote;
+    let fork;
     let remote = if mr.source_repo == target.uid {
         &target.remote
     } else {
-        fork_remote = ctx.remote_for_uid(&mr.source_repo);
-        &fork_remote
+        let Some(found) = source_fork(ctx, mr).await? else {
+            return Ok(None);
+        };
+        fork = found;
+        &fork.remote
     };
     let (mut manifest, _etag) = remote.get_manifest().await?;
     Ok(manifest.refs.remove(&format!("refs/heads/{}", mr.source_branch)))
+}
+
+/// The fork a cross-fork `mr` comes from, `None` if it has no `config.json`:
+/// every other path answers that such a repo doesn't exist, and a merge
+/// request must not be the way to read or land what it holds.
+async fn source_fork(ctx: &AppContext, mr: &MergeRequestMeta) -> Result<Option<ResolvedRepo>> {
+    let remote = ctx.remote_for_uid(&mr.source_repo);
+    Ok(remote.find_repo_config().await?.map(|_| ResolvedRepo {
+        uid: mr.source_repo.clone(),
+        remote,
+    }))
 }
 
 /// [`source_head`] for an event's `head_sha`: a failed read leaves it out
@@ -825,7 +840,8 @@ pub struct MrDiff {
 /// `git_dir` — no fetch needed. For a cross-fork one, opens the fork's own
 /// mirror and [`crate::git::fetch_local`]s `source_branch` into `git_dir`,
 /// returning the commit to diff/merge against instead. Only adds objects, so
-/// holding the target's lock shared is enough.
+/// holding the target's lock shared is enough. `None` if [`source_fork`]
+/// finds no fork.
 ///
 /// Waiting for the fork's lock with the target's held can't deadlock: it is
 /// always taken after its parent's ([`create`] only accepts a fork of the
@@ -835,13 +851,12 @@ async fn fetch_source_ref(
     target: &ResolvedRepo,
     git_dir: &std::path::Path,
     mr: &MergeRequestMeta,
-) -> Result<String> {
+) -> Result<Option<String>> {
     if mr.source_repo == target.uid {
-        return Ok(mr.source_branch.clone());
+        return Ok(Some(mr.source_branch.clone()));
     }
-    let source = ResolvedRepo {
-        uid: mr.source_repo.clone(),
-        remote: ctx.remote_for_uid(&mr.source_repo),
+    let Some(source) = source_fork(ctx, mr).await? else {
+        return Ok(None);
     };
     let source_mirror = ctx.open_mirror_read(&source).await?;
     git::fetch_local(
@@ -850,6 +865,7 @@ async fn fetch_source_ref(
         &format!("refs/heads/{}", mr.source_branch),
     )
     .await
+    .map(Some)
 }
 
 /// The diff/commit-list an MR proposes: `target_branch` (base) vs
@@ -877,7 +893,7 @@ pub async fn diff(
     // the source fork's mirror and fetches from it, and that fork may be
     // gone by now — which is the same "nothing to compare" case as a
     // deleted branch, not a server error.
-    let head_sha = match fetch_source_ref(ctx, target, git_dir, mr).await.ok() {
+    let head_sha = match fetch_source_ref(ctx, target, git_dir, mr).await.ok().flatten() {
         Some(head_ref) => git::browse::resolve_commit(git_dir, &head_ref).await?,
         None => None,
     };
@@ -973,7 +989,9 @@ pub async fn conflicts(
     git_dir: &std::path::Path,
     mr: &MergeRequestMeta,
 ) -> Result<Option<Vec<String>>> {
-    let head_ref = fetch_source_ref(ctx, target, git_dir, mr).await?;
+    let Some(head_ref) = fetch_source_ref(ctx, target, git_dir, mr).await? else {
+        return Ok(None);
+    };
     let (manifest, _etag) = target.remote.get_manifest().await?;
     let Some(target_sha) = manifest.refs.get(&format!("refs/heads/{}", mr.target_branch)).cloned() else {
         return Ok(None);
@@ -1000,7 +1018,7 @@ pub async fn fast_forwardable(
     git_dir: &std::path::Path,
     mr: &MergeRequestMeta,
 ) -> Result<bool> {
-    let Ok(head_ref) = fetch_source_ref(ctx, target, git_dir, mr).await else {
+    let Ok(Some(head_ref)) = fetch_source_ref(ctx, target, git_dir, mr).await else {
         return Ok(false);
     };
     let (manifest, _etag) = target.remote.get_manifest().await?;
@@ -1287,6 +1305,7 @@ async fn ready(
         .get(&target_ref)
         .cloned()
         .ok_or_else(|| gone(&mr.target_branch))?;
+    let head_ref = head_ref.ok_or_else(|| gone(&mr.source_branch))?;
     let head_sha = git::browse::resolve_commit(git_dir, &head_ref)
         .await?
         .ok_or_else(|| gone(&mr.source_branch))?;
