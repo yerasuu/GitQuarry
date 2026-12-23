@@ -32,13 +32,15 @@
 //! the cost of history, and it's why this is pointed at the small mutable set
 //! rather than at everything.
 
+use crate::backup::deletion::{self, RestoredDeletion};
 use crate::backup::heads::{self, BrokenDirs, Copied, Destination};
 use crate::backup::inventory::{self, Class, Selection, is_package_version};
 use crate::backup::pager::{KeyPages, PAGE_SIZE};
 use crate::backup::report::BackupRun;
 use crate::backup::restore_blobs::{BlobReport, BlobRestore};
 use crate::crypto::{Cipher, CompressionStrategy};
-use crate::storage::{Backend, Cas, get_json, put_json};
+use crate::storage::uid::Uid;
+use crate::storage::{Backend, Cas, get_json, put_json, settings};
 use anyhow::{Context, Result, bail};
 use futures::stream::{self, StreamExt};
 use serde::{Deserialize, Serialize};
@@ -133,7 +135,7 @@ pub struct SnapshotManifest {
     pub complete: bool,
 }
 
-fn now_secs() -> u64 {
+pub(crate) fn now_secs() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
@@ -546,6 +548,8 @@ pub struct RestoreReport {
     /// The package blobs brought back from the replica beside the snapshot,
     /// not counted in `restored` or `bytes`.
     pub blobs: BlobReport,
+    /// The repos the snapshot holds as deleted, and what becomes of each.
+    pub deletions: Vec<RestoredDeletion>,
 }
 
 /// Writes snapshot `id` back over the live data at `dest`, re-sealed under
@@ -565,6 +569,11 @@ pub struct RestoreReport {
 /// from the replica at `snapshot`, each written before the version that
 /// needs it (see [`super::restore_blobs`]); a blob that is live is never
 /// overwritten.
+///
+/// A repo that the snapshot holds as deleted keeps its live state if it isn't
+/// deleted now, and otherwise starts its grace window again
+/// ([`RestoreReport::deletions`]): with the snapshot's own `deleted_at`,
+/// `mirror::deleted_repo_sweep` could purge it right after the restore.
 #[allow(clippy::too_many_arguments)] // Same as `capture`: two (backend, cipher) pairs are the real shape of this operation.
 pub async fn restore(
     snapshot: &Arc<dyn Backend>,
@@ -603,11 +612,16 @@ pub async fn restore(
         dry_run,
         seen: HashSet::new(),
     };
+    let deleted_index = settings::deleted_index_prefix();
     let mut keys = KeyPages::new(Arc::clone(snapshot), &prefix);
     while let Some((snapshot_key, size)) = keys.next().await? {
         let Some(live_key) = snapshot_key.strip_prefix(&prefix) else {
             continue;
         };
+        // Follows from each repo's config, settled below against the live one.
+        if live_key.starts_with(&deleted_index) {
+            continue;
+        }
         let repo = live_key.strip_prefix("repos/").and_then(|rest| rest.split_once('/'));
         if let Some((uid, tail)) = repo
             && (tail == crate::storage::remote::MANIFEST_SUFFIX || tail == crate::storage::remote::PACK_CATALOG_SUFFIX)
@@ -625,6 +639,32 @@ pub async fn restore(
         {
             report.failures.push(format!("{live_key}: {e:#}"));
             continue;
+        }
+        if let Some((uid, ".conf/config.json")) = repo {
+            let uid = Uid::from(uid.to_string());
+            let settled = deletion::restore_config(
+                snapshot.as_ref(),
+                snapshot_cipher,
+                &snapshot_key,
+                dest,
+                dest_cipher,
+                &uid,
+                dry_run,
+            )
+            .await;
+            match settled {
+                Ok(None) => {}
+                Ok(Some(deletion)) => {
+                    report.restored += 1;
+                    report.bytes += size;
+                    report.deletions.push(deletion);
+                    continue;
+                }
+                Err(e) => {
+                    report.failures.push(format!("{live_key}: {e:#}"));
+                    continue;
+                }
+            }
         }
         let outcome = if dry_run {
             verify_one(snapshot.as_ref(), snapshot_cipher, &snapshot_key, size).await

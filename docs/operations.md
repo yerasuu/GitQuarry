@@ -137,6 +137,12 @@ neither the live bucket nor the replica holds are listed as a warning and don't
 fail the restore; finding them rebuilds the repo in the temporary directory
 (`TMPDIR`), which needs room for its packs.
 
+A repo that was deleted when the snapshot was taken stays live if it is live
+when restoring; otherwise it comes back deleted, with its 30-day window starting
+again, so the sweep doesn't purge it at the next start. The dry run lists them.
+At the replica, a repo purged here stays deleted and is never purged on its own,
+even if gitquarry is started on it.
+
 Retention at the destination (days to keep objects deleted here, snapshots to
 keep, audit months) runs only after a backup with no failures, so a run that
 keeps ending as partial also keeps everything it should have pruned: fix what

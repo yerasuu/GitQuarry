@@ -52,9 +52,12 @@
 //! That's not an oversight: it's what makes an accidental `repack`, an
 //! erroneous repo purge, or a malicious deletion recoverable from the
 //! replica instead of instantly mirrored into it. Removing them is a
-//! separate, opt-in, grace-guarded prune.
+//! separate, opt-in, grace-guarded prune. The one exception is the
+//! `.conf/index/repo-deleted/` entry of a repo the source purged, which would
+//! get the replica's copy purged too; see [`super::deletion`].
 
 use crate::backup::authenticate;
+use crate::backup::deletion;
 use crate::backup::heads::{self, BrokenDirs, Copied, Destination};
 use crate::backup::inventory::{self, Class, Selection};
 use crate::backup::pager::KeyPages;
@@ -135,8 +138,8 @@ pub async fn ensure_same_data_key(src: &dyn Backend, dest: &dyn Backend) -> Resu
 
 /// Copies every selected object from `src` to `dest` at its own key,
 /// recording what happened in `run`. See the module doc for the skip rule
-/// and for why nothing is ever deleted. `cipher` is the one both buckets are
-/// sealed under; it is only used to check, never to seal.
+/// and for why nothing but an index entry is ever deleted. `cipher` is the one both buckets are
+/// sealed under.
 ///
 /// `Err` only for a failure that makes the whole run meaningless (a listing
 /// that fails); a single object's failure is counted in `run` and the pass
@@ -209,6 +212,9 @@ pub async fn sync(
         }
     })
     .await?;
+    if selection.includes(Class::Entities) {
+        deletion::release_purged(src.as_ref(), dest, cipher, run).await?;
+    }
     Ok(())
 }
 

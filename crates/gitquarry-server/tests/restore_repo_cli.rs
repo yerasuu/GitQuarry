@@ -1,12 +1,14 @@
-//! `gitquarry backup` and `gitquarry restore --repo` run as the real binary:
-//! the operator is told what the restored repo needs and the backup lacks.
+//! `gitquarry backup` and `gitquarry restore` run as the real binary: the
+//! operator is told what the restored repo needs and the backup lacks, and what
+//! becomes of the repos a snapshot holds as deleted.
 
 use gitquarry_core::app::AppContext;
+use gitquarry_core::backup::snapshot;
 use gitquarry_core::crypto::bootstrap;
 use gitquarry_core::domain::repo;
 use gitquarry_core::storage::entities::Visibility;
 use gitquarry_test_support::{Work, ctx};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::Arc;
 
@@ -20,29 +22,39 @@ fn gitquarry(config: &Path, args: &[&str]) -> Output {
         .unwrap()
 }
 
-#[tokio::test]
-async fn restoring_a_repo_names_the_lfs_objects_the_backup_lacks() {
-    let dir = tempfile::tempdir().unwrap();
-    let config = dir.path().join("gitquarry.toml");
+fn write_config(dir: &Path) -> PathBuf {
+    let config = dir.join("gitquarry.toml");
     gitquarry_test_support::private_file::write_private(
         &config,
         format!(
             "[buckets.main]\ndriver = \"local\"\nengine = \"redb\"\nbucket = {:?}\npassphrase = {PASSPHRASE:?}\n",
-            dir.path().join("bucket").to_string_lossy()
+            dir.join("bucket").to_string_lossy()
         ),
     )
     .unwrap();
+    config
+}
+
+/// The instance of [`write_config`]. Drop it before the binary runs: redb holds
+/// an exclusive lock.
+async fn instance(dir: &Path) -> AppContext {
+    let base = ctx(dir);
+    let cipher = bootstrap::get_or_create_cipher(base.backend.as_ref(), PASSPHRASE)
+        .await
+        .unwrap();
+    AppContext {
+        cipher: Arc::new(cipher),
+        ..base
+    }
+}
+
+#[tokio::test]
+async fn restoring_a_repo_names_the_lfs_objects_the_backup_lacks() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = write_config(dir.path());
     let oid = "ab".repeat(32);
-    // Dropped before the binary runs: redb holds an exclusive lock.
     let uid = {
-        let base = ctx(dir.path());
-        let cipher = bootstrap::get_or_create_cipher(base.backend.as_ref(), PASSPHRASE)
-            .await
-            .unwrap();
-        let ctx = AppContext {
-            cipher: Arc::new(cipher),
-            ..base
-        };
+        let ctx = instance(dir.path()).await;
         let repo = repo::create(&ctx, "alice/big", None, None, None, Visibility::Public)
             .await
             .unwrap()
@@ -64,4 +76,41 @@ async fn restoring_a_repo_names_the_lfs_objects_the_backup_lacks() {
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(out.status.success(), "{stderr}");
     assert!(stderr.contains(&format!("repos/{uid}/lfs/{oid}")), "{stderr}");
+}
+
+#[tokio::test]
+async fn a_dry_run_lists_the_repos_the_snapshot_holds_as_deleted() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = write_config(dir.path());
+    let mut uids = Vec::new();
+    {
+        let ctx = instance(dir.path()).await;
+        for name in ["alice/undeleted", "alice/deleted"] {
+            let repo = repo::create(&ctx, name, None, None, None, Visibility::Public)
+                .await
+                .unwrap()
+                .unwrap();
+            repo::delete(&ctx, &repo, name).await.unwrap();
+            uids.push(repo.uid);
+        }
+    }
+    let out = gitquarry(&config, &["backup", "--dest", "self"]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let id = {
+        let ctx = instance(dir.path()).await;
+        let repo = ctx.resolve_repo("alice/undeleted").await.unwrap().unwrap();
+        repo::restore(&ctx, &repo).await.unwrap();
+        snapshot::list(&ctx.backend(), &ctx.cipher).await.unwrap()[0].id.clone()
+    };
+
+    let out = gitquarry(&config, &["restore", &id, "--from", "self"]);
+
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{stderr}");
+    for line in [
+        format!("alice/undeleted ({}): not deleted now, stays live", uids[0]),
+        format!("alice/deleted ({}): deleted, with a new 30-day window", uids[1]),
+    ] {
+        assert!(stderr.contains(&line), "{line}: {stderr}");
+    }
 }

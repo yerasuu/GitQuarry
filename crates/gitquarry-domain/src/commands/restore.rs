@@ -19,6 +19,7 @@
 //! there's a snapshot of when it wasn't.
 
 use anyhow::{Context, Result, bail};
+use gitquarry_core::backup::deletion::{DeletionOutcome, RestoredDeletion};
 use gitquarry_core::backup::dest::{self, Dest, Resolved, Source};
 use gitquarry_core::backup::restore_blobs::BlobReport;
 use gitquarry_core::backup::restore_repo::{self, EntitySource, RepoRestoreReport};
@@ -39,7 +40,9 @@ usage:
 Writes a snapshot's objects back over the live data, at their original
 keys: the config set, plus git data, LFS objects and release files when the
 snapshot holds them (--list shows its classes). A repo whose pack fails to
-restore keeps its live refs.json. A restored package whose files are not in
+restore keeps its live refs.json. A repo that was deleted when the snapshot was
+taken stays live if it is live now; otherwise it comes back deleted, with a new
+30-day window to recover it. A restored package whose files are not in
 the live bucket gets them from the replica at the same destination; the ones
 it doesn't hold are listed. Dry-run unless --apply is passed.
 
@@ -216,6 +219,7 @@ pub async fn run(rest: &[String]) -> Result<()> {
             );
         }
         warn_missing_blobs(&report.blobs);
+        list_deletions(&report.deletions);
         if !report.failures.is_empty() {
             warn!("objects that would fail ({}):", report.failures.len());
             for failure in &report.failures {
@@ -241,6 +245,7 @@ pub async fn run(rest: &[String]) -> Result<()> {
         );
     }
     warn_missing_blobs(&report.blobs);
+    list_deletions(&report.deletions);
     if !report.failures.is_empty() {
         warn!("failures ({}):", report.failures.len());
         for failure in &report.failures {
@@ -285,6 +290,23 @@ fn warn_missing_blobs(blobs: &BlobReport) {
     );
     for missing in &blobs.missing {
         warn!("  - {missing}");
+    }
+}
+
+fn list_deletions(deletions: &[RestoredDeletion]) {
+    if deletions.is_empty() {
+        return;
+    }
+    info!(
+        "repos that were deleted when the snapshot was taken ({}):",
+        deletions.len()
+    );
+    for RestoredDeletion { uid, name, outcome } in deletions {
+        let outcome = match outcome {
+            DeletionOutcome::KeptLive => "not deleted now, stays live",
+            DeletionOutcome::GraceRestarted => "deleted, with a new 30-day window to recover it",
+        };
+        info!("  - {name} ({uid}): {outcome}");
     }
 }
 

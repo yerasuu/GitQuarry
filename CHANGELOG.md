@@ -213,6 +213,13 @@ serves for the running version.
   restored repo needs and that neither the live bucket nor the replica holds,
   dry run included. It used to say nothing. The check downloads the repo's packs
   once more, into the temporary directory.
+- Restoring a snapshot taken while a repo was deleted no longer gets the repo
+  purged at the next start once 30 days have passed. If the repo is live now it
+  stays live; otherwise it comes back deleted with a new 30-day window. `gitquarry
+  restore` lists those repos, dry run included.
+- Starting gitquarry on a backup replica no longer wipes the repos that had been
+  purged from the original instance: they stay there, deleted and recoverable.
+  It takes one more backup with this version for an existing replica.
 - A live object that got truncated or corrupted no longer replaces the good copy
   in the backup replica: a backup opens it before it overwrites anything, keeps
   the replica's copy if it doesn't decrypt, and ends as partial naming it. The

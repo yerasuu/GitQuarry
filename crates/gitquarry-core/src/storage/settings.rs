@@ -431,8 +431,17 @@ pub async fn list_visible_repo_uids(backend: &dyn Backend) -> Result<Vec<Uid>> {
         .collect())
 }
 
+/// Where [`set_deleted_index`]'s entries are, with its trailing `/`.
+pub(crate) fn deleted_index_prefix() -> String {
+    format!("{}/", deleted_index_root())
+}
+
+fn deleted_index_root() -> String {
+    format!("{}/repo-deleted", super::INDEX_PREFIX)
+}
+
 fn deleted_index() -> Collection {
-    Collection::new_owned(format!("{}/repo-deleted", super::INDEX_PREFIX))
+    Collection::new_owned(deleted_index_root())
 }
 
 /// Keeps `.conf/index/repo-deleted/<repo-uid>.json` in sync with whether a
