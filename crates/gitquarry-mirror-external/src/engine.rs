@@ -209,7 +209,7 @@ pub async fn sync_repo_mirrors(ctx: &AppContext, resolved: &ResolvedRepo, trigge
             Ok(report) => (report.failure_summary(), report.deletions_spent()),
             Err(e) => {
                 let error = redacted(&e, &mirror);
-                warn!("mirror '{}' ({}) sync failed: {error}", mirror.label, mirror.id);
+                warn!(repo = %resolved.uid, mirror = %mirror.id, label = ?mirror.label, %error, "mirror sync failed");
                 (Some(error), u32::MAX)
             }
         };
@@ -223,7 +223,7 @@ pub async fn sync_repo_mirrors(ctx: &AppContext, resolved: &ResolvedRepo, trigge
             && let Err(e) = crate::mr_sync::sync_merge_requests_once(ctx, resolved, &mirror).await
         {
             let error = redacted(&e, &mirror);
-            warn!("MR sync for mirror '{}' ({}) failed: {error}", mirror.label, mirror.id);
+            warn!(repo = %resolved.uid, mirror = %mirror.id, label = ?mirror.label, %error, "MR sync failed");
             // Only if the ref sync above didn't already fail: that one is
             // the more fundamental failure, and it's usually the cause of
             // this one rather than a second, separate problem.
@@ -238,10 +238,7 @@ pub async fn sync_repo_mirrors(ctx: &AppContext, resolved: &ResolvedRepo, trigge
                 }
                 Err(e) => {
                     let error = redacted(&e, &mirror);
-                    warn!(
-                        "release sync for mirror '{}' ({}) failed: {error}",
-                        mirror.label, mirror.id
-                    );
+                    warn!(repo = %resolved.uid, mirror = %mirror.id, label = ?mirror.label, %error, "release sync failed");
                     failure.get_or_insert(error);
                 }
             }
@@ -273,7 +270,7 @@ pub fn sort_by_sync_priority(mirrors: &mut [access::ExternalMirror]) {
 /// aborting the sweep over the remaining mirrors.
 async fn record_sync_outcome(ctx: &AppContext, uid: &Uid, mirror_id: &str, failure: Option<String>) {
     if let Err(e) = access::set_mirror_error(ctx.backend().as_ref(), &ctx.cipher, uid, mirror_id, failure).await {
-        warn!("couldn't record sync status for mirror {mirror_id}: {e:#}");
+        warn!(repo = %uid, mirror = %mirror_id, error = %format!("{e:#}"), "couldn't record sync status");
     }
 }
 
@@ -281,7 +278,7 @@ async fn record_sync_outcome(ctx: &AppContext, uid: &Uid, mirror_id: &str, failu
 /// an error handed back to a user. git's own errors already come without a
 /// credentialed URL, but the far side's text inside them (a `remote:` line,
 /// an API error body) is whatever the forge chose to send.
-fn redacted(e: &anyhow::Error, mirror: &access::ExternalMirror) -> String {
+pub(crate) fn redacted(e: &anyhow::Error, mirror: &access::ExternalMirror) -> String {
     crate::git_remote::redact_secrets(&format!("{e:#}"), &[mirror.token.expose()])
 }
 
@@ -1018,9 +1015,16 @@ pub async fn sync_mirror_once(
             Some(RefAction::Diverged(reason)) => {
                 if trigger.may_change_history_or_delete()
                     && let (Some(local), Some(remote)) = (local_sha, remote_sha)
-                    && let Some(candidate) =
-                        crate::conflict::candidate(bare_repo, mirror, &ref_name, (local, remote), last_synced, reason)
-                            .await
+                    && let Some(candidate) = crate::conflict::candidate(
+                        &resolved.uid,
+                        bare_repo,
+                        mirror,
+                        &ref_name,
+                        (local, remote),
+                        last_synced,
+                        reason,
+                    )
+                    .await
                 {
                     to_resolve.push(candidate);
                     continue;

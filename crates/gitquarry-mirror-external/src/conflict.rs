@@ -20,6 +20,7 @@ use crate::divergence::{DiffLimits, DivergenceRefused, MirrorRefName, Pins};
 use crate::force::{self, ForceDirection, ForceRefused, ForceRequest, ForcedStatus};
 use anyhow::Result;
 use gitquarry_core::app::{AppContext, ResolvedRepo};
+use gitquarry_core::storage::uid::Uid;
 use std::collections::BTreeSet;
 use std::path::Path;
 use std::time::Duration;
@@ -73,6 +74,7 @@ pub(crate) fn level_for(mirror: &ExternalMirror, ref_name: &str) -> OnDiverge {
 /// [`OnDiverge::NewestWins`] without a later date it trusts ([`winner`]).
 /// `reason` is the one the planner gave the ref.
 pub(crate) async fn candidate(
+    uid: &Uid,
     bare_repo: &Path,
     mirror: &ExternalMirror,
     ref_name: &str,
@@ -94,7 +96,7 @@ pub(crate) async fn candidate(
     let direction = match winner(bare_repo, level, local, remote).await {
         Ok(direction) => direction?,
         Err(e) => {
-            warn!(mirror = %mirror.id, ref_name, error = %format!("{e:#}"), "couldn't compare the two sides of a diverged ref, leaving it");
+            warn!(repo = %uid, mirror = %mirror.id, ref_name, error = %format!("{e:#}"), "couldn't compare the two sides of a diverged ref, leaving it");
             return None;
         }
     };

@@ -18,6 +18,7 @@
 //! tick), inbound comments by `synced_remote_comment_ids`.
 
 use crate::access::{self, ExternalMirror, ExternalMirrorProvider, ExternalPrLink};
+use crate::engine::redacted;
 use anyhow::{Result, bail};
 use gitquarry_core::app::{AppContext, ResolvedRepo};
 use gitquarry_core::domain::merge_request::{self, NewMergeRequest};
@@ -150,10 +151,7 @@ async fn sync_merge_requests_once_with(
                 linked_locals.insert(local_number);
             }
             Err(e) => {
-                warn!(
-                    "couldn't mirror external MR #{} (mirror '{}') locally: {e:#}",
-                    remote_mr.number, mirror.label
-                );
+                warn!(repo = %uid, mirror = %mirror.id, label = ?mirror.label, external_number = remote_mr.number, error = %redacted(&e, mirror), "couldn't mirror an external MR locally");
                 let updated = remote_mr.updated_at.as_str();
                 oldest_failed =
                     Some(oldest_failed.map_or(updated, |o| if crate::stamp::later(o, updated) { updated } else { o }));
@@ -170,18 +168,12 @@ async fn sync_merge_requests_once_with(
             && let Err(e) =
                 access::set_mr_discovery_cursor(ctx.backend().as_ref(), &ctx.cipher, uid, &mirror.id, next).await
         {
-            warn!(
-                "couldn't record the MR discovery cursor (mirror '{}'): {e:#}",
-                mirror.label
-            );
+            warn!(repo = %uid, mirror = %mirror.id, label = ?mirror.label, error = %redacted(&e, mirror), "couldn't record the MR discovery cursor");
         }
     }
 
     if unmirrored_branches > 0 {
-        info!(
-            "{unmirrored_branches} merge request(s) on mirror '{}' aren't importable: their branches aren't mirrored here (an MR opened from a fork can't be)",
-            mirror.label
-        );
+        info!(repo = %uid, mirror = %mirror.id, label = ?mirror.label, count = unmirrored_branches, "merge requests aren't importable: their branches aren't mirrored here (an MR opened from a fork can't be)");
     }
 
     let local_mrs = merge_requests::list_merge_requests(&ctx.backend(), &ctx.cipher, uid).await?;
@@ -220,32 +212,23 @@ async fn sync_merge_requests_once_with(
                 // a *second* one on the external side.
                 match access::put_mr_link(ctx.backend().as_ref(), &ctx.cipher, uid, &mirror.id, &link, None).await {
                     Ok(Cas::Ok) => {}
-                    Ok(Cas::Conflict) => warn!(
-                        "created MR #{} on mirror '{}' but a link for it already existed — \
-                         it won't be synced, remove the stale link to recover",
-                        mr.number, mirror.label
-                    ),
-                    Err(e) => warn!(
-                        "created MR #{} on mirror '{}' but couldn't persist its link: {e:#}",
-                        mr.number, mirror.label
-                    ),
+                    Ok(Cas::Conflict) => {
+                        warn!(repo = %uid, mirror = %mirror.id, label = ?mirror.label, number = mr.number, "created an external MR but a link for it already existed, it won't be synced: remove the stale link to recover")
+                    }
+                    Err(e) => {
+                        warn!(repo = %uid, mirror = %mirror.id, label = ?mirror.label, number = mr.number, error = %redacted(&e, mirror), "created an external MR but couldn't persist its link")
+                    }
                 }
                 linked_by_external.insert(created.number, mr.number);
                 linked_locals.insert(mr.number);
             }
             Err(e) => {
-                warn!(
-                    "couldn't create MR #{} (mirror '{}') on the external side: {e:#}",
-                    mr.number, mirror.label
-                );
+                warn!(repo = %uid, mirror = %mirror.id, label = ?mirror.label, number = mr.number, error = %redacted(&e, mirror), "couldn't create the MR on the external side");
                 if let Err(e) =
                     access::record_mr_export_failure(ctx.backend().as_ref(), &ctx.cipher, uid, &mirror.id, mr.number)
                         .await
                 {
-                    warn!(
-                        "couldn't record the failed export of MR #{} (mirror '{}'): {e:#}",
-                        mr.number, mirror.label
-                    );
+                    warn!(repo = %uid, mirror = %mirror.id, label = ?mirror.label, number = mr.number, error = %redacted(&e, mirror), "couldn't record the failed export of an MR");
                 }
             }
         }
@@ -253,7 +236,7 @@ async fn sync_merge_requests_once_with(
 
     for local_number in linked_locals {
         if let Err(e) = sync_one_linked_mr(ctx, resolved, mirror, forge, local_number).await {
-            warn!("MR #{local_number} sync failed (mirror '{}'): {e:#}", mirror.label);
+            warn!(repo = %uid, mirror = %mirror.id, label = ?mirror.label, number = local_number, error = %redacted(&e, mirror), "MR sync failed");
         }
     }
     Ok(())
@@ -351,10 +334,7 @@ async fn record_synced_comment(
     )
     .await;
     if let Err(e) = outcome {
-        warn!(
-            "a comment on MR #{local_number} synced with mirror '{}' but recording it failed, it may be synced twice: {e:#}",
-            mirror.label
-        );
+        warn!(repo = %uid, mirror = %mirror.id, label = ?mirror.label, number = local_number, error = %redacted(&e, mirror), "a comment synced but recording it failed, it may be synced twice");
     }
 }
 
@@ -403,10 +383,7 @@ async fn sync_one_linked_mr(
         // tolerance `domain::merge_request::merge`'s own CAS-conflict warning
         // already applies to its metadata write).
         if let Err(e) = forge.accept_merge_request(link.external_number).await {
-            warn!(
-                "couldn't propagate merge of MR #{local_number} (mirror '{}') externally: {e:#}",
-                mirror.label
-            );
+            warn!(repo = %uid, mirror = %mirror.id, label = ?mirror.label, number = local_number, error = %redacted(&e, mirror), "couldn't propagate the merge externally");
         }
     } else {
         // Parsed instants, not raw strings: the two sides don't agree on
@@ -433,10 +410,7 @@ async fn sync_one_linked_mr(
             .await?
                 == Cas::Conflict
             {
-                warn!(
-                    "MR #{local_number} field sync from mirror '{}' hit a concurrent local edit, retrying next tick",
-                    mirror.label
-                );
+                warn!(repo = %uid, mirror = %mirror.id, label = ?mirror.label, number = local_number, "MR field sync hit a concurrent local edit, retrying next tick");
             }
         } else if local_is_newer && allows_push {
             let state = match (local_mr.status, remote_mr.state) {
@@ -455,10 +429,7 @@ async fn sync_one_linked_mr(
                 )
                 .await
             {
-                warn!(
-                    "couldn't push MR #{local_number} field edits to mirror '{}': {e:#}",
-                    mirror.label
-                );
+                warn!(repo = %uid, mirror = %mirror.id, label = ?mirror.label, number = local_number, error = %redacted(&e, mirror), "couldn't push MR field edits");
             }
         }
     }
@@ -490,10 +461,9 @@ async fn sync_one_linked_mr(
                 // again on the next tick.
                 record_synced_comment(ctx, uid, mirror, local_number, Some(key), remote_comment.id).await;
             }
-            Err(e) => warn!(
-                "couldn't export a comment on MR #{local_number} to mirror '{}': {e:#}",
-                mirror.label
-            ),
+            Err(e) => {
+                warn!(repo = %uid, mirror = %mirror.id, label = ?mirror.label, number = local_number, error = %redacted(&e, mirror), "couldn't export an MR comment")
+            }
         }
     }
 
@@ -520,10 +490,7 @@ async fn sync_one_linked_mr(
         if let Err(e) =
             merge_requests::add_mr_comment(ctx.backend().as_ref(), &ctx.cipher, uid, local_number, &comment).await
         {
-            warn!(
-                "couldn't import a comment on MR #{local_number} from mirror '{}': {e:#}",
-                mirror.label
-            );
+            warn!(repo = %uid, mirror = %mirror.id, label = ?mirror.label, number = local_number, error = %redacted(&e, mirror), "couldn't import an MR comment");
             continue;
         }
         link.synced_remote_comment_ids.insert(rc.id);

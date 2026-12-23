@@ -123,13 +123,13 @@ async fn clean_failed_upload(target: &Target<'_>, release_id: u64, name: &str, s
             .collect(),
         Ok(None) => return,
         Err(e) => {
-            warn!(mirror = %target.mirror.id, tag = target.tag, asset = name, error = %super::redact(target.mirror, &e), "couldn't list the release to clean a failed upload");
+            warn!(repo = %target.resolved.uid, mirror = %target.mirror.id, tag = target.tag, asset = name, error = %super::redact(target.mirror, &e), "couldn't list the release to clean a failed upload");
             return;
         }
     };
     for id in leftovers {
         if let Err(e) = target.api.delete_asset(id).await {
-            warn!(mirror = %target.mirror.id, tag = target.tag, asset = name, error = %super::redact(target.mirror, &e), "couldn't delete what a failed upload left");
+            warn!(repo = %target.resolved.uid, mirror = %target.mirror.id, tag = target.tag, asset = name, error = %super::redact(target.mirror, &e), "couldn't delete what a failed upload left");
         }
     }
 }
@@ -140,7 +140,7 @@ async fn clean_failed_upload(target: &Target<'_>, release_id: u64, name: &str, s
 /// where without the entry it copies that side over again.
 async fn forget_after_failed_replace(target: &Target<'_>, name: &str) {
     if let Err(e) = target.put_asset_entry(name, None).await {
-        warn!(mirror = %target.mirror.id, tag = target.tag, asset = name, error = %format!("{e:#}"), "couldn't drop the entry of a failed asset replacement");
+        warn!(repo = %target.resolved.uid, mirror = %target.mirror.id, tag = target.tag, asset = name, error = %format!("{e:#}"), "couldn't drop the entry of a failed asset replacement");
     }
 }
 

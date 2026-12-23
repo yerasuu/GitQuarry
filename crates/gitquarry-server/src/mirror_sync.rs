@@ -73,17 +73,10 @@ impl MirrorSyncHook for MirrorExternalHook {
         {
             Ok(Ok(())) => {}
             Ok(Err(e)) => {
-                warn!(
-                    "pre-serve mirror sync for {} failed, serving with what's local: {e:#}",
-                    resolved.uid
-                );
+                warn!(repo = %resolved.uid, error = %format!("{e:#}"), "pre-serve mirror sync failed, serving with what's local");
             }
             Err(_elapsed) => {
-                warn!(
-                    "pre-serve mirror sync for {} timed out after {SYNC_BEFORE_SERVE_TIMEOUT:?}, \
-                     serving with what's local",
-                    resolved.uid
-                );
+                warn!(repo = %resolved.uid, timeout = ?SYNC_BEFORE_SERVE_TIMEOUT, "pre-serve mirror sync timed out, serving with what's local");
             }
         }
     }
