@@ -56,13 +56,15 @@ impl Setup {
     }
 
     /// Bootstraps the bucket the way a server's first start does.
-    fn initialise(&self, config: &Path) {
-        let out = self
-            .command("migrate")
-            .env("GITQUARRY_CONFIG", config)
-            .output()
+    fn initialise(&self) {
+        let backend = gitquarry_test_support::files_backend(&self.path("bucket"));
+        tokio::runtime::Runtime::new()
+            .unwrap()
+            .block_on(gitquarry_core::crypto::bootstrap::get_or_create_cipher(
+                backend.as_ref(),
+                PASSPHRASE,
+            ))
             .unwrap();
-        assert!(out.status.success(), "{}", text(&out));
     }
 
     fn check(&self, config: &Path, configure: impl FnOnce(&mut Command)) -> Output {
@@ -125,7 +127,7 @@ fn fail_lines(out: &Output) -> Vec<String> {
 #[test]
 fn a_good_config_reports_every_check_ok() {
     let s = Setup::new();
-    s.initialise(&s.config(PASSPHRASE, ""));
+    s.initialise();
     let secret = s.path("passphrase");
     write_private(&secret, format!("{PASSPHRASE}\n")).unwrap();
     let tracker = format!(
@@ -169,7 +171,7 @@ fn a_good_config_reports_every_check_ok() {
 #[test]
 fn a_previous_token_is_reported_and_one_equal_to_the_current_warns() {
     let s = Setup::new();
-    s.initialise(&s.config(PASSPHRASE, ""));
+    s.initialise();
     let previous = s.path("previous-token");
     write_private(&previous, format!("{TOKEN}\n")).unwrap();
     let tracker = format!(
@@ -216,7 +218,7 @@ fn a_previous_token_is_reported_and_one_equal_to_the_current_warns() {
 #[test]
 fn a_wrong_passphrase_fails_once_without_naming_either() {
     let s = Setup::new();
-    s.initialise(&s.config(PASSPHRASE, ""));
+    s.initialise();
     let config = s.config(WRONG_PASSPHRASE, "");
 
     let out = s.check(&config, |_| {});
@@ -319,7 +321,7 @@ fn bad_arguments_exit_two() {
 #[test]
 fn the_webhooks_policy_is_reported_and_a_bad_cidr_fails_the_load() {
     let s = Setup::new();
-    s.initialise(&s.config(PASSPHRASE, ""));
+    s.initialise();
     let good = s.config(
         PASSPHRASE,
         "\n[webhooks]\nallow_hosts = [\"ci.internal\"]\nallow_cidrs = [\"10.20.0.0/16\"]\n",
@@ -351,7 +353,7 @@ fn the_webhooks_policy_is_reported_and_a_bad_cidr_fails_the_load() {
 #[test]
 fn mirrors_asset_trusted_cidrs_are_reported_and_a_hostname_fails() {
     let s = Setup::new();
-    s.initialise(&s.config(PASSPHRASE, ""));
+    s.initialise();
     let good = s.config(
         PASSPHRASE,
         "\n[mirrors.forges.\"ghes.example.com\"]\nasset_trusted_cidrs = [\"10.0.0.0/8\"]\n",
@@ -386,7 +388,7 @@ fn mirrors_asset_trusted_cidrs_are_reported_and_a_hostname_fails() {
 #[test]
 fn the_former_global_asset_trusted_cidrs_fails_naming_the_new_shape() {
     let s = Setup::new();
-    s.initialise(&s.config(PASSPHRASE, ""));
+    s.initialise();
     let old = s.config(PASSPHRASE, "\n[mirrors]\nasset_trusted_cidrs = [\"10.0.0.0/8\"]\n");
 
     let out = s.check(&old, |_| {});
@@ -432,7 +434,7 @@ fn a_module_url_that_sends_the_internal_secret_in_clear_warns() {
 #[test]
 fn the_federation_module_config_is_held_to_its_own_startup_rules() {
     let s = Setup::new();
-    s.initialise(&s.config(PASSPHRASE, ""));
+    s.initialise();
     let core = format!(
         "\n[federation]\ninternal_bind = \"127.0.0.1:1\"\ninternal_token = {TOKEN:?}\nfederation_url = \"http://127.0.0.1:2\"\n"
     );
@@ -489,7 +491,7 @@ fn the_federation_module_config_is_held_to_its_own_startup_rules() {
 fn a_broken_config_never_echoes_its_secrets() {
     const NUMERIC: &str = "8675309";
     let s = Setup::new();
-    s.initialise(&s.config(PASSPHRASE, ""));
+    s.initialise();
     let good = s.config(PASSPHRASE, "");
     for module in ["federation", "tracker", "artifacts"] {
         let file = s.path(&format!("gitquarry-{module}.toml"));

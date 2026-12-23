@@ -19,6 +19,16 @@ fn empty_bucket(dir: &Path) -> (PathBuf, PathBuf) {
     (config, bucket)
 }
 
+/// [`empty_bucket`] as a server leaves it on its first start.
+async fn started_bucket(dir: &Path) -> (PathBuf, PathBuf) {
+    let (config, bucket) = empty_bucket(dir);
+    let backend = gitquarry_test_support::backend(&bucket);
+    gitquarry_core::crypto::bootstrap::get_or_create_cipher(backend.as_ref(), "hunter2")
+        .await
+        .unwrap();
+    (config, bucket)
+}
+
 fn migrate(config: &Path, args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_gitquarry"))
         .arg("migrate")
@@ -49,10 +59,10 @@ fn log_of(out: &Output) -> String {
     )
 }
 
-#[test]
-fn a_migration_with_nothing_to_do_says_so() {
+#[tokio::test]
+async fn a_migration_with_nothing_to_do_says_so() {
     let dir = tempfile::tempdir().unwrap();
-    let (config, _bucket) = empty_bucket(dir.path());
+    let (config, _bucket) = started_bucket(dir.path()).await;
 
     let out = migrate(&config, &[]);
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
@@ -83,10 +93,10 @@ fn the_contract_step_needs_the_previous_release_retired() {
 
 /// The dry run lists every pending migration and names the command that
 /// applies them; the real run applies them once, and a rerun finds nothing.
-#[test]
-fn the_contract_step_lists_then_applies_once() {
+#[tokio::test]
+async fn the_contract_step_lists_then_applies_once() {
     let dir = tempfile::tempdir().unwrap();
-    let (config, _bucket) = empty_bucket(dir.path());
+    let (config, _bucket) = started_bucket(dir.path()).await;
 
     let out = migrate(&config, &["--contract"]);
     assert!(out.status.success(), "{}", log_of(&out));
@@ -114,7 +124,7 @@ fn the_contract_step_lists_then_applies_once() {
 #[tokio::test]
 async fn a_contract_apply_enters_the_audit_trail_but_a_rolling_one_does_not() {
     let dir = tempfile::tempdir().unwrap();
-    let (config, _bucket) = empty_bucket(dir.path());
+    let (config, _bucket) = started_bucket(dir.path()).await;
 
     let out = migrate_as(
         &config,

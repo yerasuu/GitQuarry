@@ -177,8 +177,7 @@ pub async fn run(rest: &[String]) -> Result<()> {
     let backend = storage::build_backend(&bucket_cfg)?.backend;
     if git_check {
         let cipher =
-            gitquarry_core::crypto::bootstrap::get_or_create_cipher(backend.as_ref(), bucket_cfg.passphrase.expose())
-                .await?;
+            gitquarry_core::crypto::bootstrap::open_cipher(backend.as_ref(), bucket_cfg.passphrase.expose()).await?;
         gitquarry_core::migrations::ensure_readable(backend.as_ref(), &cipher).await?;
         let limits = git::Limits {
             tmp_dir,

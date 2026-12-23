@@ -23,6 +23,16 @@ fn empty_bucket(dir: &Path) -> (PathBuf, PathBuf) {
     (config, bucket)
 }
 
+/// [`empty_bucket`] as a server leaves it on its first start.
+async fn started_bucket(dir: &Path) -> (PathBuf, PathBuf) {
+    let (config, bucket) = empty_bucket(dir);
+    let backend = gitquarry_test_support::backend(&bucket);
+    gitquarry_core::crypto::bootstrap::get_or_create_cipher(backend.as_ref(), "hunter2")
+        .await
+        .unwrap();
+    (config, bucket)
+}
+
 fn record(config: &Path, args: &[&str]) -> Output {
     record_as(config, "deploy-runner", args)
 }
@@ -51,7 +61,7 @@ async fn entries(bucket: &Path) -> Vec<AuditEntry> {
 #[tokio::test]
 async fn a_deploy_and_its_rollback_enter_the_audit_trail() {
     let dir = tempfile::tempdir().unwrap();
-    let (config, bucket) = empty_bucket(dir.path());
+    let (config, bucket) = started_bucket(dir.path()).await;
 
     let deploy = "--action deploy --result rolled-back --tag v1.1.0 --previous v1.0.0 --approved-by alice --digest";
     let mut args: Vec<&str> = deploy.split(' ').collect();
@@ -96,7 +106,7 @@ async fn a_deploy_and_its_rollback_enter_the_audit_trail() {
 #[tokio::test]
 async fn the_actor_enters_the_trail_as_one_short_line() {
     let dir = tempfile::tempdir().unwrap();
-    let (config, bucket) = empty_bucket(dir.path());
+    let (config, bucket) = started_bucket(dir.path()).await;
     let args: Vec<&str> = "--action deploy --result ok --tag v1.1.0 --previous v1.0.0"
         .split(' ')
         .collect();
@@ -116,7 +126,7 @@ async fn the_actor_enters_the_trail_as_one_short_line() {
 #[tokio::test]
 async fn a_value_outside_the_grammar_is_refused_and_not_echoed() {
     let dir = tempfile::tempdir().unwrap();
-    let (config, bucket) = empty_bucket(dir.path());
+    let (config, bucket) = started_bucket(dir.path()).await;
     let good = [
         ("--action", "deploy"),
         ("--result", "ok"),
