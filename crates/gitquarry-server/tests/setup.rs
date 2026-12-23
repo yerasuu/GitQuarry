@@ -4,52 +4,76 @@
 
 use gitquarry::setup::{self, Prefill, WizardOutcome};
 use gitquarry_core::config::{BackendConfig, BucketConfig, LocalEngine, LocalParams, S3Params};
-use gitquarry_test_support::module_process::{free_port, listens};
 use std::path::Path;
 use std::time::Duration;
 use tokio::task::JoinHandle;
 
-/// What the server would have logged with the setup URL.
-const TOKEN: &str = "0123456789abcdef";
-
 struct Wizard {
     base: String,
     url: String,
+    /// What the server would have logged with the setup URL.
+    token: String,
     http: reqwest::Client,
     handle: JoinHandle<anyhow::Result<WizardOutcome>>,
 }
 
-/// The wizard on a fresh port, once this process is the one listening on it.
-/// Started again when it ends first: another process can take the port between
-/// the pick and the bind, and would then answer in its place.
+/// `setup::run` takes an address, not a listener, so the port is free for a
+/// moment between picking it and binding it, and a wizard from another test
+/// can take it. Its own token tells this wizard from that one; losing the
+/// port means starting over on another.
 async fn start(config_path: &Path, prefill: Option<Prefill>) -> Wizard {
-    for _ in 0..4 {
-        let port = free_port();
-        let bind = format!("127.0.0.1:{port}");
-        let config_path = config_path.to_path_buf();
-        let prefill = prefill.as_ref().map(|p| Prefill {
-            name: p.name.clone(),
-            bucket_cfg: p.bucket_cfg.clone(),
+    let token = gitquarry_auth_crypto::random_token();
+    // Redirects are asserted on, not followed.
+    let http = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap();
+    for _ in 0..10 {
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let base = format!("http://127.0.0.1:{port}");
+        let url = format!("{base}/_setup");
+        let handle = tokio::spawn({
+            let config_path = config_path.to_path_buf();
+            let prefill = prefill.as_ref().map(|p| Prefill {
+                name: p.name.clone(),
+                bucket_cfg: p.bucket_cfg.clone(),
+            });
+            let token = token.clone();
+            async move { setup::run(&config_path, &format!("127.0.0.1:{port}"), prefill, token).await }
         });
-        let handle = tokio::spawn(async move { setup::run(&config_path, &bind, prefill, TOKEN.to_string()).await });
-        for _ in 0..100 {
-            if handle.is_finished() {
-                break;
-            }
-            if listens(std::process::id(), port) {
-                return Wizard {
-                    base: format!("http://127.0.0.1:{port}"),
-                    url: format!("http://127.0.0.1:{port}/_setup"),
-                    // Redirects are asserted on, not followed.
-                    http: reqwest::Client::builder()
-                        .redirect(reqwest::redirect::Policy::none())
-                        .build()
-                        .unwrap(),
-                    handle,
-                };
-            }
-            tokio::time::sleep(Duration::from_millis(20)).await;
+        if serves(&http, &format!("{url}?token={token}"), &handle).await {
+            return Wizard {
+                base,
+                url,
+                token,
+                http,
+                handle,
+            };
         }
+        let error = handle.await.unwrap().err().expect("the wizard ended without a submit");
+        let lost_port = error
+            .downcast_ref::<std::io::Error>()
+            .is_some_and(|e| e.kind() == std::io::ErrorKind::AddrInUse);
+        assert!(lost_port, "{error:#}");
+    }
+    panic!("setup wizard lost its port every time");
+}
+
+/// Waits until the wizard behind `handle` answers; false once it has ended
+/// instead.
+async fn serves(http: &reqwest::Client, url: &str, handle: &JoinHandle<anyhow::Result<WizardOutcome>>) -> bool {
+    for _ in 0..500 {
+        if handle.is_finished() {
+            return false;
+        }
+        if http.get(url).send().await.is_ok_and(|resp| resp.status().is_success()) {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
     }
     panic!("setup wizard never started listening");
 }
@@ -73,7 +97,7 @@ fn encode(fields: &[(&str, &str)]) -> String {
 impl Wizard {
     async fn get(&self) -> String {
         self.http
-            .get(format!("{}?token={TOKEN}", self.url))
+            .get(format!("{}?token={}", self.url, self.token))
             .send()
             .await
             .unwrap()
@@ -83,7 +107,7 @@ impl Wizard {
     }
 
     async fn post(&self, fields: &[(&str, &str)]) -> (u16, String) {
-        let mut with_token = vec![("token", TOKEN)];
+        let mut with_token = vec![("token", self.token.as_str())];
         with_token.extend_from_slice(fields);
         self.post_raw(&with_token).await
     }
