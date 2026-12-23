@@ -861,3 +861,31 @@ async fn a_ref_git_refuses_here_is_neither_deleted_on_the_forge_nor_pulled_over(
         assert_eq!(manifest.refs[new_there], h.c);
     }
 }
+
+/// The served mirror keeps such a ref at the commit it had, which is not a
+/// pull that was never stored: taking it for one would have git refuse the ref
+/// again and end the run there.
+#[tokio::test]
+async fn a_synced_branch_that_became_a_blob_here_fails_alone() {
+    let h = history().await;
+    let blob = git(h.work.path(), &["rev-parse", &format!("{}:f.txt", h.a)]).await;
+    let turned = "refs/heads/turned";
+    let new_there = "refs/heads/new-there";
+    let mut case = Case::new(&h, RefDeletionMode::Auto).with(turned, &h.a, Some(&h.a), Some(&h.a));
+    case.remote.push((new_there, &h.c));
+    let f = Fixture::new(&h, case).await;
+    let (mut manifest, etag) = f.repo.remote.get_manifest().await.unwrap();
+    manifest.refs.insert(turned.to_string(), blob.clone());
+    f.repo.remote.put_manifest(&manifest, etag.as_deref()).await.unwrap();
+
+    for run in 0..2 {
+        let report = f.sync().await;
+
+        let failed: Vec<_> = report.errors.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(failed, [turned], "run {run}");
+        assert_eq!(f.local(turned).await, Some(blob.clone()));
+        assert_eq!(f.remote(turned).await, Some(h.a.clone()));
+        assert_eq!(f.local(new_there).await, Some(h.c.clone()));
+        assert_eq!(f.stored().await.last_synced.get(turned), Some(&h.a));
+    }
+}

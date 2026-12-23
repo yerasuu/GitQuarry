@@ -58,6 +58,12 @@ pub(crate) async fn take_back_unsaved_refs(
         return Ok(Unsaved::default());
     }
     let mut unsaved = crate::git_remote::list_refs_with_sha(bare_repo).await?;
+    // Behind the manifest, not ahead of it: git doesn't let the served mirror
+    // follow it there, so putting one back would fail this run and every later
+    // one.
+    for refused in gitquarry_core::mirror::refused_refs(bare_repo).await? {
+        unsaved.remove(&refused.name);
+    }
     unsaved.retain(|name, sha| synced_to.refs.get(name) != Some(sha));
     if unsaved.is_empty() {
         return Ok(Unsaved::default());
