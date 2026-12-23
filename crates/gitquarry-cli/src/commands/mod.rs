@@ -59,7 +59,7 @@ pub async fn run(cli: Cli, out: Output) -> Result<()> {
         Command::Milestone(command) => milestone::run(command, &ctx).await,
         Command::Board(command) => board::run(command, &ctx).await,
         Command::Api(args) => api::run(args, &ctx).await,
-        Command::Mcp => mcp::run(&ctx).await,
+        Command::Mcp(args) => mcp::run(&args, &ctx).await,
         Command::Completion { shell } => {
             output::completion(shell, &mut Cli::command());
             Ok(())

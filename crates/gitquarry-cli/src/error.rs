@@ -90,6 +90,28 @@ impl Error {
         self.class == Class::NotFound
     }
 
+    /// Whether the request got no usable answer, so that a write may or may
+    /// not have been made. Repeating it under the same `Idempotency-Key`
+    /// settles it.
+    pub fn is_answer_lost(&self) -> bool {
+        self.class == Class::Network || matches!(self.code.as_str(), "idempotency_key_in_use" | "invalid_response")
+    }
+
+    pub fn is_server_failure(&self) -> bool {
+        self.class == Class::Server
+    }
+
+    /// The `Retry-After` of a 429, which refused the request before running
+    /// it. Not a 503's: a write behind one may have been made.
+    pub fn rate_limit_wait(&self) -> Option<&str> {
+        self.retry_after.as_deref().filter(|_| self.class == Class::RateLimited)
+    }
+
+    pub fn map_hint(mut self, change: impl FnOnce(String) -> String) -> Error {
+        self.hint = Some(change(self.hint.unwrap_or_default()));
+        self
+    }
+
     pub fn with_hint(mut self, hint: impl Into<String>) -> Error {
         self.hint = Some(hint.into());
         self

@@ -17,12 +17,14 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 /// Between two reads of a response, not for the whole of it: a large asset
 /// download may take any time as long as bytes keep coming.
 const READ_TIMEOUT: Duration = Duration::from_secs(120);
-/// The longest `Retry-After` a read waits out by itself; past it the 429 is
+/// The longest `Retry-After` waited out without asking; past it the 429 is
 /// reported so the caller can decide.
 const MAX_RETRY_WAIT: Duration = Duration::from_secs(30);
 /// How much of an error answer is read; the API's error bodies are tiny,
 /// and a proxy's error page needs no more to be recognised.
 const MAX_ERROR_BODY: usize = 64 * 1024;
+/// How long to wait before each repeat of a write whose answer was lost.
+const LOST_ANSWER_WAITS: [Duration; 2] = [Duration::from_secs(1), Duration::from_secs(3)];
 const IDEMPOTENCY_HEADER: &str = "idempotency-key";
 
 /// A repo as `namespace/name`, any number of namespace segments. Checked
@@ -161,7 +163,8 @@ impl Client {
     }
 
     /// The JSON a `GET` answers. A 429 is waited out once when its
-    /// `Retry-After` is short; reads are safe to repeat, writes never are.
+    /// `Retry-After` is short; a read is always safe to repeat, a write only as
+    /// [`Self::write_retried`] does it.
     pub async fn get(&self, url: Url) -> Result<Value> {
         json(self.read(url).await?).await
     }
@@ -227,6 +230,27 @@ impl Client {
             request = request.json(body);
         }
         json(checked(self.send(request).await?).await?).await
+    }
+
+    /// [`Self::write`], repeated a few times when its answer is lost or a 429
+    /// asks for a short wait. Every attempt carries the one key in `write`,
+    /// which must be there: it is what keeps a repeat from writing twice.
+    pub async fn write_retried(&self, method: Method, url: &Url, body: &Value, write: &WriteArgs) -> Result<Value> {
+        for wait in LOST_ANSWER_WAITS {
+            let error = match self.write(method.clone(), url.clone(), Some(body), write).await {
+                Ok(answer) => return Ok(answer),
+                Err(e) => e,
+            };
+            let wait = match error.rate_limit_wait().and_then(short_wait) {
+                Some(asked) => asked,
+                None if error.is_answer_lost() => wait,
+                None => return Err(error),
+            };
+            self.out
+                .trace(&format!("{error}; repeating the write in {}s", wait.as_secs()));
+            tokio::time::sleep(wait).await;
+        }
+        self.write(method, url.clone(), Some(body), write).await
     }
 
     /// A write whose body is `file`, streamed; `len` is sent as
@@ -321,8 +345,12 @@ fn retry_wait(response: &Response) -> Option<Duration> {
     if response.status() != StatusCode::TOO_MANY_REQUESTS {
         return None;
     }
-    let seconds = retry_after(response)?.parse::<u64>().ok()?;
-    let wait = Duration::from_secs(seconds.max(1));
+    short_wait(&retry_after(response)?)
+}
+
+/// The wait a `Retry-After` in seconds asks for, if it is one to sit out.
+fn short_wait(retry_after: &str) -> Option<Duration> {
+    let wait = Duration::from_secs(retry_after.parse::<u64>().ok()?.max(1));
     (wait <= MAX_RETRY_WAIT).then_some(wait)
 }
 

@@ -25,7 +25,7 @@ async fn main() -> ExitCode {
     let out = Output {
         // `gq mcp` owns stdout for JSON-RPC, so its failures go to stderr alone.
         json: match cli.command {
-            cli::Command::Mcp => false,
+            cli::Command::Mcp(_) => false,
             cli::Command::Api(_) => true,
             _ => cli.global.json,
         },

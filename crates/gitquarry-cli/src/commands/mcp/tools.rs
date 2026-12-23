@@ -1,5 +1,5 @@
-//! The tools: what each is called and takes, and the `/_api/v1` read it
-//! makes. An argument struct is both the parser and the published schema, so
+//! The tools that read: what each is called and takes, and the `/_api/v1`
+//! read it makes. An argument struct is both the parser and the published schema, so
 //! the two can't disagree; its doc comments are what the model reads.
 
 use super::cut;
@@ -295,9 +295,9 @@ struct ListIssueCommentsArgs {
     cursor: Option<String>,
 }
 
-/// What a token's scopes let it read.
+/// The areas a token's scopes let it read, or write.
 #[derive(Debug, Clone, Copy)]
-pub struct Reads {
+pub struct Areas {
     pub repos: bool,
     pub tracker: bool,
 }
@@ -343,7 +343,7 @@ impl Tool {
 
     /// Whether a token that reads `reads` can use the tool. The API keeps the
     /// two areas apart: `repo:*` doesn't reach issues, nor `tracker:*` code.
-    pub fn is_usable(self, reads: Reads) -> bool {
+    pub fn is_usable(self, reads: Areas) -> bool {
         match self {
             Tool::Whoami => true,
             Tool::ListIssues | Tool::GetIssue | Tool::ListIssueComments => reads.tracker,
@@ -631,7 +631,7 @@ fn item_limit(limit: Option<u32>) -> Result<u32> {
     Ok(limit)
 }
 
-fn parse<T: DeserializeOwned>(args: JsonObject) -> Result<T> {
+pub fn parse<T: DeserializeOwned>(args: JsonObject) -> Result<T> {
     serde_json::from_value(Value::Object(args)).map_err(|e| Error::usage(format!("invalid arguments: {e}")))
 }
 
@@ -655,11 +655,11 @@ async fn whole_page(client: &Client, mut url: Url, limit: Option<u32>, cursor: O
     client.get(url).await
 }
 
-fn repo_name(raw: &str) -> Result<RepoName> {
+pub fn repo_name(raw: &str) -> Result<RepoName> {
     raw.parse().map_err(|e: String| Error::usage(e))
 }
 
-async fn repo_uid(client: &Client, repo: &RepoName) -> Result<String> {
+pub async fn repo_uid(client: &Client, repo: &RepoName) -> Result<String> {
     client.repo_uid(repo).await.map_err(|e| {
         if e.is_not_found() {
             e.with_hint("check the name (namespace/name); list_repos shows the repos this token can read")
@@ -669,7 +669,7 @@ async fn repo_uid(client: &Client, repo: &RepoName) -> Result<String> {
     })
 }
 
-async fn repo_url(client: &Client, repo: &str, segments: &[&str]) -> Result<Url> {
+pub async fn repo_url(client: &Client, repo: &str, segments: &[&str]) -> Result<Url> {
     let uid = repo_uid(client, &repo_name(repo)?).await?;
     let mut path = vec!["repos", uid.as_str()];
     path.extend_from_slice(segments);
@@ -679,7 +679,7 @@ async fn repo_url(client: &Client, repo: &str, segments: &[&str]) -> Result<Url>
 /// `<repo>/issues/<segments>`. `GET /repos` lists nothing to a token without
 /// a `repo:*` scope, so the repo is then looked for among those `whoami`
 /// says the token names.
-async fn issues_url(client: &Client, repo: &str, segments: &[&str]) -> Result<Url> {
+pub async fn issues_url(client: &Client, repo: &str, segments: &[&str]) -> Result<Url> {
     let name = repo_name(repo)?;
     let uid = match repo_uid(client, &name).await {
         Err(e) if e.is_not_found() => named_uid(client, &name).await?.ok_or(e)?,

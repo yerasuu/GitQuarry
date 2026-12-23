@@ -1,6 +1,8 @@
 //! `gq mcp` driven as an MCP client drives it: JSON-RPC lines on its stdin
 //! and stdout, against a real server.
 
+mod write;
+
 use crate::server::{REPO, Run, Server, run_gq};
 use gitquarry_core::auth::entities::ApiScope;
 use gitquarry_core::storage::entities::Visibility;
@@ -42,6 +44,11 @@ struct Session {
 
 impl Session {
     fn spawn(server: &Server, token: &str, args: &[&str]) -> Session {
+        Session::spawn_at(server, &server.url, token, args)
+    }
+
+    /// [`Self::spawn`] with `url` as the server, for a proxy in front of it.
+    fn spawn_at(server: &Server, url: &str, token: &str, args: &[&str]) -> Session {
         let home = server.home.path();
         let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_gq"))
             .arg("mcp")
@@ -49,7 +56,7 @@ impl Session {
             .env_clear()
             .env("HOME", home)
             .env("XDG_CONFIG_HOME", home.join("config"))
-            .env("GQ_HOST", &server.url)
+            .env("GQ_HOST", url)
             .env("GQ_TOKEN", token)
             .current_dir(home)
             .stdin(Stdio::piped())

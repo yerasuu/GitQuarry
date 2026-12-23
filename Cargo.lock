@@ -1951,6 +1951,7 @@ dependencies = [
  "axum",
  "clap",
  "clap_complete",
+ "futures",
  "gitquarry-core",
  "gitquarry-test-support",
  "rand 0.10.3",

@@ -107,9 +107,10 @@ pub enum Command {
     /// Call any /_api/v1 endpoint and print its raw JSON; `gq api spec` prints the OpenAPI document,
     /// `gq api batch` runs several GETs in one request
     Api(api::Args),
-    /// Serve read-only code tools to an AI client over stdio, as an MCP server
+    /// Serve tools for code, merge requests and issues to an AI client over stdio, as an MCP server;
+    /// read-only unless --allow-write
     #[command(after_help = mcp::HELP)]
-    Mcp,
+    Mcp(mcp::Args),
     /// Print a shell completion script
     #[command(
         after_help = "Examples:\n  gq completion bash > ~/.local/share/bash-completion/completions/gq\n  gq completion zsh > \"${fpath[1]}/_gq\""
