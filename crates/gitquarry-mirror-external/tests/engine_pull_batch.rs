@@ -8,6 +8,7 @@ use gitquarry_mirror_external::engine::{SyncReport, SyncTrigger, sync_mirror_onc
 use gitquarry_mirror_external::{access, domain};
 use gitquarry_test_support::{Work, ctx, git};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 /// What happens to the next manifest write.
@@ -17,11 +18,13 @@ enum Trap {
     Fails,
 }
 
-/// Records the packs and manifests written, and springs one [`Trap`].
+/// Records the packs, manifests and mirror records written, and springs one
+/// [`Trap`].
 struct Watched {
     inner: Arc<dyn Backend>,
     writes: Mutex<Vec<&'static str>>,
     trap: Mutex<Option<Trap>>,
+    record_writes: AtomicUsize,
 }
 
 impl std::fmt::Debug for Watched {
@@ -47,6 +50,12 @@ impl Backend for Watched {
                 Some(Trap::Fails) => anyhow::bail!("the bucket is down"),
                 None => {}
             }
+        }
+        if key
+            .rsplit_once("/mirrors/")
+            .is_some_and(|(_, record)| !record.contains('/'))
+        {
+            self.record_writes.fetch_add(1, Ordering::Relaxed);
         }
         self.inner.put_cas(key, body, expected_etag).await
     }
@@ -99,6 +108,7 @@ impl World {
             inner: Arc::clone(&other_host.backend),
             writes: Mutex::default(),
             trap: Mutex::default(),
+            record_writes: AtomicUsize::default(),
         });
         let ctx = AppContext {
             backend: Arc::clone(&watched) as Arc<dyn Backend>,
@@ -156,6 +166,7 @@ impl World {
         };
         world.sync().await;
         world.take_writes();
+        world.take_record_writes();
         world
     }
 
@@ -195,6 +206,11 @@ impl World {
 
     fn take_writes(&self) -> Vec<&'static str> {
         std::mem::take(&mut self.watched.writes.lock().unwrap())
+    }
+
+    /// How many times the mirror's own record was written since the last call.
+    fn take_record_writes(&self) -> usize {
+        self.watched.record_writes.swap(0, Ordering::Relaxed)
     }
 
     async fn edit_manifest(&self, change: impl FnOnce(&mut Manifest)) {
@@ -423,6 +439,50 @@ async fn a_served_mirror_ahead_of_the_manifest_recovers_on_the_next_sweep() {
 }
 
 #[tokio::test]
+async fn a_sweep_writes_the_mirror_record_once_and_only_when_something_changed() {
+    let w = World::new().await;
+    // One ref of each outcome: pulled, already agreed on, diverged, refused.
+    let names: Vec<String> = (0..12).map(|i| format!("refs/heads/b{i:02}")).collect();
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    let pulled = w.forge_gets(&names, "pulled\n").await;
+    w.forge_gets(&["refs/heads/main"], "theirs\n").await;
+    git(&w.target, &["update-ref", "refs/heads/dir/new", &w.base]).await;
+    git(&w.target, &["update-ref", "refs/heads/agreed", &w.base]).await;
+    w.commit("ours\n").await;
+    w.work.push(&w.repo, "refs/heads/main").await;
+    let ours = git(w.work.path(), &["rev-parse", "HEAD"]).await;
+    let base = w.base.clone();
+    w.edit_manifest(|m| {
+        m.refs = [("main", &ours), ("dir", &base), ("agreed", &base)]
+            .map(|(name, sha)| (format!("refs/heads/{name}"), sha.clone()))
+            .into();
+    })
+    .await;
+    w.take_record_writes();
+
+    let report = w.sync().await;
+
+    assert_eq!(report.pulled, 12, "{report:?}");
+    assert_eq!(report.diverged, ["refs/heads/main"]);
+    assert_eq!(report.errors.len(), 1, "{report:?}");
+    assert_eq!(w.take_record_writes(), 1);
+    let stored = w.stored().await;
+    assert_eq!(stored.last_synced.get("refs/heads/b11"), Some(&pulled));
+    assert_eq!(stored.last_synced.get("refs/heads/agreed"), Some(&w.base));
+    assert_eq!(
+        stored.ref_status.get("refs/heads/main"),
+        Some(&access::RefSyncStatus::Diverged)
+    );
+    assert!(matches!(
+        stored.ref_status.get("refs/heads/dir/new"),
+        Some(access::RefSyncStatus::Error(_))
+    ));
+
+    w.sync().await;
+    assert_eq!(w.take_record_writes(), 0, "nothing changed since");
+}
+
+#[tokio::test]
 async fn a_pulled_tag_never_becomes_head() {
     let w = World::new().await;
     git(&w.target, &["update-ref", "-d", "refs/heads/main"]).await;
@@ -452,4 +512,46 @@ async fn a_head_left_on_a_tag_moves_to_the_next_branch_pulled() {
     assert_eq!(w.sync().await.pulled, 1);
 
     assert_eq!(w.manifest().await.head.as_deref(), Some("refs/heads/dev"));
+}
+
+/// A ref name of 200 characters, for reaching size limits with few refs.
+fn long_name(kind: &str, i: usize) -> String {
+    let name = format!("refs/{kind}/{i:04}");
+    // Several components: no filesystem takes 200 characters in one.
+    let padding = "/pppppppppppppppppppppppp".repeat(8);
+    format!("{name}{}", &padding[..200 - name.len()])
+}
+
+async fn create_refs(git_dir: &Path, names: impl Iterator<Item = String>, sha: &str) {
+    let names: Vec<String> = names.collect();
+    for chunk in names.chunks(100) {
+        let refspecs: Vec<String> = chunk.iter().map(|name| format!("{sha}:{name}")).collect();
+        let dir = git_dir.to_string_lossy();
+        let mut args = vec!["push", "-q", &*dir];
+        args.extend(refspecs.iter().map(String::as_str));
+        git(git_dir, &args).await;
+    }
+}
+
+/// The record holds each ref's name twice, so it fills up before the manifest.
+#[tokio::test]
+async fn a_mirror_record_that_cannot_hold_every_ref_keeps_what_fits() {
+    let w = World::new().await;
+    create_refs(&w.target, (0..800).map(|i| long_name("tags", i)), &w.base).await;
+
+    let report = w.sync().await;
+
+    assert_eq!(report.failure_summary(), None);
+    assert_eq!(report.pulled, 800);
+    let stored = w.stored().await;
+    assert!(stored.last_synced.len() > 400, "{}", stored.last_synced.len());
+    access::set_mirror_error(
+        w.ctx.backend().as_ref(),
+        &w.ctx.cipher,
+        &w.repo.uid,
+        &w.mirror_id,
+        Some("e".repeat(500)),
+    )
+    .await
+    .expect("the mirror's own state still has room");
 }

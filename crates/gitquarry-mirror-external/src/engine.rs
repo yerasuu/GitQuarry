@@ -11,6 +11,7 @@
 use crate::access::{self, RefStatusReason, RefSyncStatus};
 use crate::git_remote::peels_to_commit;
 use crate::pulled_refs::{Persisted, PulledRef, persist_pulled_refs};
+use crate::ref_state::RefChanges;
 use anyhow::{Result, bail};
 use futures::stream::{self, TryStreamExt};
 use gitquarry_core::app::{AppContext, ResolvedRepo};
@@ -560,84 +561,37 @@ async fn check_inbound(
     }
 }
 
-/// Best-effort per-ref status write, with the reason that explains it (or
-/// none). Deliberately not `?` at the call sites: this sweep's contract is
-/// that one ref's trouble never stops the rest, and a bucket write failing
-/// while *recording* trouble is the worst possible reason to abandon every
-/// remaining ref.
-async fn record_ref_status(
-    ctx: &AppContext,
-    resolved: &ResolvedRepo,
-    mirror: &access::ExternalMirror,
-    ref_name: &str,
-    status: RefSyncStatus,
-    reason: Option<RefStatusReason>,
-) {
-    if let Err(e) = access::set_ref_status_with_reason(
-        ctx.backend().as_ref(),
-        &ctx.cipher,
-        &resolved.uid,
-        &mirror.id,
-        ref_name,
-        status,
-        reason,
-    )
-    .await
-    {
-        warn!("couldn't record status for '{ref_name}' on mirror {}: {e:#}", mirror.id);
+/// Records what became of a ref this sweep tried to sync: `outcome` is the
+/// sha both sides hold now, or why they don't.
+fn record_outcome(changes: &mut RefChanges, ref_name: &str, outcome: Result<String>, report: &mut SyncReport) {
+    match outcome {
+        Ok(sha) => changes.synced(ref_name, &sha),
+        Err(e) => record_error(changes, ref_name, e.to_string(), report),
     }
 }
 
-/// Records what became of a ref this sweep tried to sync: `outcome` is the
-/// sha both sides hold now, or why they don't.
-async fn record_outcome(
+fn record_error(changes: &mut RefChanges, ref_name: &str, error: String, report: &mut SyncReport) {
+    changes.status(ref_name, RefSyncStatus::Error(error.clone()), None);
+    report.errors.push((ref_name.to_string(), error));
+}
+
+/// Logged, not propagated: the refs themselves did sync. Losing the
+/// bookkeeping only has the next run compare and record them again.
+async fn write_ref_state(
     ctx: &AppContext,
     resolved: &ResolvedRepo,
     mirror: &access::ExternalMirror,
-    ref_name: &str,
-    outcome: Result<String>,
-    report: &mut SyncReport,
+    changes: RefChanges,
 ) {
-    match outcome {
-        Ok(sha) => {
-            // Logged, not propagated: the ref itself did sync. Losing
-            // the bookkeeping only costs a redundant `Record` next
-            // tick, which is no reason to drop the refs still queued.
-            if let Err(e) = access::update_last_synced(
-                ctx.backend().as_ref(),
-                &ctx.cipher,
-                &resolved.uid,
-                &mirror.id,
-                ref_name,
-                &sha,
-            )
-            .await
-            {
-                warn!(
-                    "'{ref_name}' synced but recording it on mirror {} failed: {e:#}",
-                    mirror.id
-                );
-            }
-        }
-        Err(e) => {
-            let error = e.to_string();
-            record_ref_status(
-                ctx,
-                resolved,
-                mirror,
-                ref_name,
-                RefSyncStatus::Error(error.clone()),
-                None,
-            )
-            .await;
-            report.errors.push((ref_name.to_string(), error));
-        }
+    if let Err(e) = changes.write(ctx, &resolved.uid, &mirror.id).await {
+        warn!(repo = %resolved.uid, mirror = %mirror.id, error = %format!("{e:#}"), "couldn't record the refs' state");
     }
 }
 
 /// Writes the refs the loop decided to pull, then brings the served mirror in
 /// line. The manifest goes first: a ref moved here and not there would look
 /// in sync to the next run, which would then record it and never write it.
+/// Returns each ref with the sha it holds now, or why it wasn't pulled.
 async fn apply_pulls(
     ctx: &AppContext,
     resolved: &ResolvedRepo,
@@ -645,11 +599,11 @@ async fn apply_pulls(
     bare_repo: &Path,
     pulls: &[PulledRef],
     moved_tags: &BTreeSet<String>,
-    report: &mut SyncReport,
-) {
+) -> Vec<(String, Result<String>)> {
     if pulls.is_empty() {
-        return;
+        return Vec::new();
     }
+    let mut results = Vec::with_capacity(pulls.len());
     let outcomes = persist_pulled_refs(ctx, resolved, bare_repo, pulls).await;
     if outcomes.iter().any(Result::is_err) {
         let failed = pulls.iter().zip(&outcomes).filter(|(_, o)| o.is_err());
@@ -667,7 +621,6 @@ async fn apply_pulls(
             if let Err(e) = gitquarry_core::git::update_ref(bare_repo, ref_name, sha).await {
                 warn!(repo = %resolved.uid, ref_name, error = %format!("{e:#}"), "pulled into the manifest, not yet into the bare repo");
             }
-            report.pulled += 1;
             if persisted == Persisted::Written
                 && moved_tags.contains(ref_name)
                 && let Some(old) = expected
@@ -676,8 +629,9 @@ async fn apply_pulls(
             }
         }
         let outcome = outcome.map(|_| sha.clone()).map_err(anyhow::Error::msg);
-        record_outcome(ctx, resolved, mirror, ref_name, outcome, report).await;
+        results.push((ref_name.clone(), outcome));
     }
+    results
 }
 
 /// Puts refs the served mirror already had back at what the manifest holds. A
@@ -817,6 +771,7 @@ pub async fn sync_mirror_once(
     // Deletions first, so the loop below sees which refs they settled. `Off`
     // skips the phase altogether: no extra read, no reason, exactly the
     // behaviour from before deletions could be propagated.
+    let mut changes = RefChanges::default();
     let mut deletion_reasons = BTreeMap::new();
     let mut settled = BTreeSet::new();
     if trigger.may_change_history_or_delete() && mirror.deletions != access::RefDeletionMode::Off {
@@ -833,17 +788,8 @@ pub async fn sync_mirror_once(
         {
             Ok(run) => {
                 for (ref_name, error) in run.failed {
-                    record_ref_status(
-                        ctx,
-                        resolved,
-                        mirror,
-                        &ref_name,
-                        RefSyncStatus::Error(error.clone()),
-                        None,
-                    )
-                    .await;
-                    settled.insert(ref_name.clone());
-                    report.errors.push((ref_name, error));
+                    record_error(&mut changes, &ref_name, error, &mut report);
+                    settled.insert(ref_name);
                 }
                 settled.extend(run.applied.iter().cloned());
                 report.deletions_applied = run.applied;
@@ -875,20 +821,7 @@ pub async fn sync_mirror_once(
         let last_synced = mirror.last_synced.get(&ref_name).map(String::as_str);
 
         if local_sha.is_none() && remote_sha.is_none() {
-            if let Err(e) = access::forget_ref(
-                ctx.backend().as_ref(),
-                &ctx.cipher,
-                &resolved.uid,
-                &mirror.id,
-                &ref_name,
-            )
-            .await
-            {
-                warn!(
-                    "couldn't forget '{ref_name}' gone from both sides of mirror {}: {e:#}",
-                    mirror.id
-                );
-            }
+            changes.forget(&ref_name);
             continue;
         }
 
@@ -907,14 +840,15 @@ pub async fn sync_mirror_once(
                 // that is merely ahead can't be told from a divergence, and
                 // forcing the first would throw its commits away.
                 let reason = tag.then_some(RefStatusReason::TagMoved);
-                record_ref_status(ctx, resolved, mirror, &ref_name, RefSyncStatus::Diverged, reason).await;
+                changes.status(&ref_name, RefSyncStatus::Diverged, reason);
                 report.diverged.push(ref_name.clone());
                 continue;
             }
             if prefetch.deferred.contains(&ref_name) {
-                // No status write: the refs past the cap are the ones a
-                // remote with thousands of new refs makes plentiful, and each
-                // write is a bucket round trip. The next run fetches them.
+                // No status: the refs past the cap are the ones a remote with
+                // thousands of new refs makes plentiful, and their messages
+                // would crowd synced refs out of the mirror's record. The next
+                // run fetches them.
                 report.errors.push((
                     ref_name.clone(),
                     format!("deferred to the next run: more than {MAX_FETCH_REFS_PER_SWEEP} refs needed objects"),
@@ -925,16 +859,7 @@ pub async fn sync_mirror_once(
                 .as_deref()
                 .unwrap_or("the remote's objects for this ref weren't fetched")
                 .to_string();
-            record_ref_status(
-                ctx,
-                resolved,
-                mirror,
-                &ref_name,
-                RefSyncStatus::Error(error.clone()),
-                None,
-            )
-            .await;
-            report.errors.push((ref_name.clone(), error));
+            record_error(&mut changes, &ref_name, error, &mut report);
             continue;
         }
 
@@ -949,16 +874,7 @@ pub async fn sync_mirror_once(
         let action = match plan_ref_sync(bare_repo, local_sha, remote_sha, last_synced, mirror.direction, class).await {
             Ok(action) => action,
             Err(e) => {
-                record_ref_status(
-                    ctx,
-                    resolved,
-                    mirror,
-                    &ref_name,
-                    RefSyncStatus::Error(e.to_string()),
-                    None,
-                )
-                .await;
-                report.errors.push((ref_name.clone(), e.to_string()));
+                record_error(&mut changes, &ref_name, e.to_string(), &mut report);
                 continue;
             }
         };
@@ -1037,7 +953,7 @@ pub async fn sync_mirror_once(
                     to_resolve.push(candidate);
                     continue;
                 }
-                record_ref_status(ctx, resolved, mirror, &ref_name, RefSyncStatus::Diverged, reason).await;
+                changes.status(&ref_name, RefSyncStatus::Diverged, reason);
                 report.diverged.push(ref_name.clone());
                 continue;
             }
@@ -1049,15 +965,20 @@ pub async fn sync_mirror_once(
                     (_, true) => deletion_reasons.get(&ref_name).copied(),
                     (_, false) => mirror.ref_status_reasons.get(&ref_name).copied(),
                 };
-                record_ref_status(ctx, resolved, mirror, &ref_name, RefSyncStatus::Diverged, reason).await;
+                changes.status(&ref_name, RefSyncStatus::Diverged, reason);
                 report.deleted.push(ref_name.clone());
                 continue;
             }
         };
 
-        record_outcome(ctx, resolved, mirror, &ref_name, outcome, &mut report).await;
+        record_outcome(&mut changes, &ref_name, outcome, &mut report);
     }
-    apply_pulls(ctx, resolved, mirror, bare_repo, &pulls, &moved_tags, &mut report).await;
+    for (ref_name, outcome) in apply_pulls(ctx, resolved, mirror, bare_repo, &pulls, &moved_tags).await {
+        report.pulled += usize::from(outcome.is_ok());
+        record_outcome(&mut changes, &ref_name, outcome, &mut report);
+    }
+    // Before the conflicts: a force records its own ref.
+    write_ref_state(ctx, resolved, mirror, changes).await;
     // The quarantine sits inside the served mirror: removed while its lock
     // is still held.
     drop(prefetch);
@@ -1236,33 +1157,26 @@ async fn resolve_conflicts(
     report: &mut SyncReport,
 ) {
     use crate::conflict::Settled;
+    let mut changes = RefChanges::default();
     for (candidate, settled) in crate::conflict::resolve(ctx, resolved, mirror, candidates).await {
         let ref_name = candidate.ref_name;
         match settled {
             Settled::Resolved => report.resolved.push(ref_name),
             Settled::Left(reason) => {
-                record_ref_status(ctx, resolved, mirror, &ref_name, RefSyncStatus::Diverged, reason).await;
+                changes.status(&ref_name, RefSyncStatus::Diverged, reason);
                 report.diverged.push(ref_name);
             }
             Settled::Capped(reason) => {
-                record_ref_status(ctx, resolved, mirror, &ref_name, RefSyncStatus::Diverged, reason).await;
+                changes.status(&ref_name, RefSyncStatus::Diverged, reason);
                 report.resolutions_capped.push(ref_name.clone());
                 report.diverged.push(ref_name);
             }
             Settled::Failed(error) => {
-                record_ref_status(
-                    ctx,
-                    resolved,
-                    mirror,
-                    &ref_name,
-                    RefSyncStatus::Error(error.clone()),
-                    None,
-                )
-                .await;
-                report.errors.push((ref_name, error));
+                record_error(&mut changes, &ref_name, error, report);
             }
         }
     }
+    write_ref_state(ctx, resolved, mirror, changes).await;
 }
 
 /// Action of the audit entry for a tag a sync moved to follow the other side.

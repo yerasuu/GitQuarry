@@ -812,11 +812,8 @@ pub async fn list_mr_links(
 }
 
 /// CAS get/modify/put retry loop that records `sha` as the last-synced sha
-/// for `ref_name` and marks it [`RefSyncStatus::InSync`] — its own retry
-/// loop (not the caller's) so two refs of the same mirror syncing
-/// concurrently (`crate::engine::sync_mirror_once`, one task per ref) never
-/// clobber each other's update to the shared `last_synced`/`ref_status`
-/// maps.
+/// for `ref_name` and marks it [`RefSyncStatus::InSync`]. For one ref on its
+/// own: a sync writes all of its refs together (`ref_state::RefChanges`).
 pub async fn update_last_synced(
     backend: &dyn Backend,
     cipher: &Cipher,
@@ -880,16 +877,8 @@ pub async fn set_ref_status_with_reason(
     status: RefSyncStatus,
     reason: Option<RefStatusReason>,
 ) -> Result<()> {
-    // Same redaction and cap `set_mirror_error` applies one level up, for
-    // the same reason: a per-ref error carries the far side's own text too.
     update_mirror(backend, cipher, uid, mirror_id, ref_name, move |mirror| {
-        let status = match &status {
-            RefSyncStatus::Error(msg) => RefSyncStatus::Error(cap_error(&crate::git_remote::redact_secrets(
-                msg,
-                &[mirror.token.expose()],
-            ))),
-            other => other.clone(),
-        };
+        let status = stored_status(mirror, &status);
         mirror.ref_status.insert(ref_name.to_string(), status);
         match reason {
             Some(reason) => mirror.ref_status_reasons.insert(ref_name.to_string(), reason),
@@ -897,6 +886,19 @@ pub async fn set_ref_status_with_reason(
         };
     })
     .await
+}
+
+/// `status` as it may be stored on `mirror`: the redaction and cap
+/// [`set_mirror_error`] applies one level up, for the same reason. A per-ref
+/// error carries the far side's own text too.
+pub(crate) fn stored_status(mirror: &ExternalMirror, status: &RefSyncStatus) -> RefSyncStatus {
+    match status {
+        RefSyncStatus::Error(msg) => RefSyncStatus::Error(cap_error(&crate::git_remote::redact_secrets(
+            msg,
+            &[mirror.token.expose()],
+        ))),
+        RefSyncStatus::InSync | RefSyncStatus::Diverged => status.clone(),
+    }
 }
 
 /// One more failed attempt at opening local MR `local_number` on the
@@ -991,13 +993,32 @@ pub(crate) async fn update_mirror(
     what: &str,
     apply: impl Fn(&mut ExternalMirror),
 ) -> Result<()> {
+    update_mirror_if(backend, cipher, uid, mirror_id, what, |mirror| {
+        apply(mirror);
+        Ok(true)
+    })
+    .await
+}
+
+/// [`update_mirror`] that writes nothing when `apply` answers `false`. `apply`
+/// runs again, on a fresh copy, after each conflict.
+pub(crate) async fn update_mirror_if(
+    backend: &dyn Backend,
+    cipher: &Cipher,
+    uid: &Uid,
+    mirror_id: &str,
+    what: &str,
+    mut apply: impl FnMut(&mut ExternalMirror) -> Result<bool>,
+) -> Result<()> {
     let collection = mirrors_collection(uid);
     for attempt in 1..=UPDATE_MAX_RETRIES {
         let (mirror, etag) = collection.get::<ExternalMirror>(backend, cipher, mirror_id).await?;
         let Some(mut mirror) = mirror else {
             bail!("no such external mirror: {mirror_id}");
         };
-        apply(&mut mirror);
+        if !apply(&mut mirror)? {
+            return Ok(());
+        }
         match collection
             .put(backend, cipher, mirror_id, &mirror, etag.as_deref())
             .await?

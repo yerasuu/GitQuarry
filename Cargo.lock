@@ -2115,6 +2115,7 @@ dependencies = [
  "icu_normalizer",
  "rand 0.10.3",
  "regex-lite",
+ "rmp-serde",
  "s3db",
  "serde",
  "serde_json",

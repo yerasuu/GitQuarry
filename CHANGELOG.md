@@ -202,6 +202,10 @@ serves for the running version.
 - A mirror pull or a restore into a repo without a default branch no longer
   makes a tag the default "branch", which left clones on a detached `HEAD`. One
   already left that way moves to the next branch the mirror pulls.
+- A mirror sweep saves the state of all its refs in one write instead of one
+  per ref, and writes nothing when nothing changed. A mirror with so many refs
+  that their state doesn't fit keeps what fits, and its settings and last error
+  can still be saved.
 - `gitquarry healthcheck` ignores the proxy settings Docker can put in a container's environment, which made a healthy server look down.
 - A branch, tag or commit that doesn't exist answers 404 in every view and download, and a submodule opened as a file or folder says what it is, instead of a 500.
 - The file list shows the last commit of files and folders whose name has quotes, tabs or non-ASCII letters; it was blank.

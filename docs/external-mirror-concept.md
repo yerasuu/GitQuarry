@@ -175,9 +175,15 @@ Two properties of the last row matter for branches:
   deletion phase's (§7.2, #258), and only under `deletions` `Confirm` or
   `Auto`.
 
-After a successful `Push` or `Pull` the engine records the sha with
-`update_last_synced` (CAS retry). A failure to record is only logged: it costs a
-redundant `Record` next tick.
+What the run learned of every ref (the sha both sides hold after a `Push`,
+`Pull` or `Record`, a `Diverged` or `Error` status, an entry to forget) is
+gathered in `ref_state::RefChanges` and written to the mirror's record in one
+CAS after the ref loop, plus one more when conflicts were settled, and not at
+all when nothing changed. A failure to record is only logged: it costs a
+redundant `Record` next tick. The record is one object of at most 256 KiB:
+entries that don't fit are left out and logged, statuses before shas, and 16 KiB
+of it are never taken by refs so that `last_error` and the settings can still be
+saved.
 
 ### 2.4 Pull and push mechanics `[V]`
 
