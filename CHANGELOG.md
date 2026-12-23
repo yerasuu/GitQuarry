@@ -205,6 +205,7 @@ serves for the running version.
 - A folder opened as a file (`view=blob`, `/_raw/plain`) answers 404 instead of showing git's raw listing with a 200.
 - A folder named like an issue or merge request template no longer pre-fills the form with git's listing, and one named `CODEOWNERS` no longer asks for made-up reviewers. A merge stops with an error when `CODEOWNERS` can't be read, instead of going through without its reviewers.
 - A `CODEOWNERS` that is a symlink or over 3 MiB stops the merge with the reason, instead of its reviewers being skipped or the whole file being read; push a regular file to the target branch to fix it.
+- A `.gitmodules` over 1 MiB is not read: its submodules are listed without their address.
 - An `ssh://` peer that never finishes connecting, or whose host goes away, is given up on after about a minute instead of ten.
 
 ### Security

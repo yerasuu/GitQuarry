@@ -1,25 +1,30 @@
 //! `.gitmodules` lookup, to link gitlink tree entries to their remote.
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use std::collections::HashMap;
 use std::path::Path;
-use tokio::process::Command;
+
+/// Far over any real `.gitmodules`; it is read whole for every folder page.
+const MAX_GITMODULES_BYTES: u64 = 1024 * 1024;
 
 /// `path -> url` entries from `.gitmodules` at `rev`, to link gitlink tree
 /// entries to their submodule remote instead of treating them as blobs.
-/// Returns an empty map if the repo has no `.gitmodules` at that rev.
+/// Returns an empty map if there is no such file at that rev, or it is over
+/// 1 MiB: the links are only a hint, so the page goes on without them.
+///
+/// # Errors
+///
+/// [`super::NoSuchPath`] when `rev` names nothing, or git failing.
 pub async fn read_gitmodules(git_dir: &Path, rev: &str) -> Result<HashMap<String, String>> {
-    let spec = format!("{rev}:.gitmodules");
-    let out = Command::from(gitquarry_config::child_command("git"))
-        .env("GIT_DIR", git_dir)
-        .args(["cat-file", "-p", "--end-of-options", &spec])
-        .output()
-        .await
-        .context("could not run git cat-file for .gitmodules")?;
-    if !out.status.success() {
+    let entries = super::ls_tree(git_dir, rev, "").await?;
+    let Some(entry) = entries.iter().find(|e| e.name == ".gitmodules" && e.kind == "blob") else {
+        return Ok(HashMap::new());
+    };
+    let (bytes, cut_short) = super::read_blob_capped(git_dir, &entry.sha, MAX_GITMODULES_BYTES).await?;
+    if cut_short {
         return Ok(HashMap::new());
     }
-    Ok(parse_gitmodules(&String::from_utf8_lossy(&out.stdout)))
+    Ok(parse_gitmodules(&String::from_utf8_lossy(&bytes)))
 }
 
 /// Minimal `.gitmodules` INI parser: only cares about `path` and `url` keys

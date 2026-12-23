@@ -43,3 +43,24 @@ async fn no_or_unparseable_gitmodules_means_no_submodules() {
         assert!(modules.is_empty(), "{gitmodules:?}");
     }
 }
+
+#[tokio::test]
+async fn an_oversize_gitmodules_is_not_read() {
+    let mut text = "[submodule \"lib\"]\n\tpath = lib\n\turl = https://example.com/lib.git\n".to_string();
+    text.push_str(&"# filler\n".repeat(120 * 1024));
+    let repo = repo_with(Some(&text)).await;
+    let modules = read_gitmodules(&repo.git_dir(), "main").await.unwrap();
+    assert!(modules.is_empty(), "{modules:?}");
+}
+
+#[tokio::test]
+async fn a_folder_named_gitmodules_means_no_submodules() {
+    let work = Work::new().await;
+    work.commit(
+        &[(".gitmodules/path = lib", "x\n"), (".gitmodules/url = u", "x\n")],
+        "init",
+    )
+    .await;
+    let modules = read_gitmodules(&work.git_dir(), "main").await.unwrap();
+    assert!(modules.is_empty(), "{modules:?}");
+}
