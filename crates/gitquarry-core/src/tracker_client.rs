@@ -518,8 +518,8 @@ pub async fn list_milestones(tracker: &TrackerLink, uid: &Uid) -> Result<Vec<Mil
 }
 
 /// [`list_milestones`] with the stored issue counters recomputed from the
-/// issues first. That reads every issue of the repo, so only the milestones
-/// page asks for it, not every view that just needs the milestone titles.
+/// issues first. That can make tracker read every issue of the repo, so only
+/// the milestone pages ask for it, not every view that just needs the titles.
 pub async fn list_milestones_reconciled(tracker: &TrackerLink, uid: &Uid) -> Result<Vec<MilestoneSummaryDto>> {
     let mut url = endpoint(tracker, uid, &["milestones"])?;
     url.query_pairs_mut().append_pair("reconcile", "1");

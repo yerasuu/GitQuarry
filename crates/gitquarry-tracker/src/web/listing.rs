@@ -1,6 +1,6 @@
 //! Issue listings kept in memory for a moment: a listing reads and decrypts
-//! every issue of the repo, and the issue list, the `#` completion and the
-//! API's list each ask for one per request.
+//! every issue of the repo, and the issue list, the milestone pages, the `#`
+//! completion and the API's list each ask for one per request.
 //!
 //! Holds no permission decision. Core checks the requester's access to the
 //! repo before every call it makes here, so a revoked grant never gets as
@@ -38,6 +38,13 @@ struct Loaded {
 /// Empty while its scan runs; whoever asks meanwhile waits for that scan.
 type Slot = Arc<OnceCell<Loaded>>;
 
+pub(super) struct Listing {
+    pub(super) issues: Arc<Vec<IssueMeta>>,
+    /// Read for this very call, not kept from an earlier one or shared with
+    /// one already running.
+    pub(super) fresh: bool,
+}
+
 #[derive(Default)]
 pub(super) struct IssueListings {
     slots: Mutex<HashMap<Uid, Slot>>,
@@ -66,10 +73,12 @@ impl IssueListings {
     /// # Errors
     ///
     /// When the bucket can't be listed; the next call tries again.
-    pub(super) async fn issues(&self, state: &TrackerState, target: &TrackerTarget) -> Result<Arc<Vec<IssueMeta>>> {
+    pub(super) async fn issues(&self, state: &TrackerState, target: &TrackerTarget) -> Result<Listing> {
         let slot = self.slot(&target.uid);
+        let mut fresh = false;
         let loaded = slot
             .get_or_try_init(|| async {
+                fresh = true;
                 let issues = issues::list_issues(&state.backend, &state.cipher, &target.uid).await?;
                 let bytes = issues
                     .iter()
@@ -83,7 +92,10 @@ impl IssueListings {
             })
             .await?;
         self.shed(&slot);
-        Ok(Arc::clone(&loaded.issues))
+        Ok(Listing {
+            issues: Arc::clone(&loaded.issues),
+            fresh,
+        })
     }
 
     /// Drops the oldest listings until the rest fit [`MAX_BYTES`], never

@@ -1,27 +1,38 @@
 //! Milestone handlers.
 
 use super::dto::milestone_summary;
+use super::listing::IssueListings;
 use super::*;
+use axum::Extension;
 
 // ---- milestones ----
 
+/// `?reconcile` takes the counters from the issues themselves, which may
+/// come from [`IssueListings`]; without it they are the stored ones.
 pub(super) async fn handler_milestone_list(
     State(state): State<Arc<TrackerState>>,
+    Extension(listings): Extension<Arc<IssueListings>>,
     Query(params): Query<HashMap<String, String>>,
 ) -> Response {
     let target = match target_from(&params) {
         Ok(t) => t,
         Err(resp) => return *resp,
     };
-    let listed = if params.contains_key("reconcile") {
-        milestone::list_reconciled(&state, &target).await
-    } else {
-        milestone::list(&state, &target).await
+    let mut milestones = match milestone::list(&state, &target).await {
+        Ok(milestones) => milestones,
+        Err(e) => return error_response(e),
     };
-    match listed {
-        Ok(milestones) => Json(milestones.into_iter().map(milestone_summary).collect::<Vec<_>>()).into_response(),
-        Err(e) => error_response(e),
+    if params.contains_key("reconcile") {
+        match listings.issues(&state, &target).await {
+            Ok(listing) => {
+                milestone::reconcile(&state, &target, &mut milestones, &listing.issues, listing.fresh).await;
+            }
+            Err(e) => {
+                tracing::warn!(target: "gitquarry_tracker::milestone", error = %format!("{e:#}"), "couldn't read the issues, showing the stored milestone counts");
+            }
+        }
     }
+    Json(milestones.into_iter().map(milestone_summary).collect::<Vec<_>>()).into_response()
 }
 
 pub(super) async fn handler_milestone_get(

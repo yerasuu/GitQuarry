@@ -44,8 +44,9 @@ pub(super) async fn handler_issue_list(
                 .map(|issue| issue_summary(issue, &states))
                 .collect::<Vec<_>>()
         }),
-        None => listings.issues(&state, &target).await.map(|issues| {
-            issues
+        None => listings.issues(&state, &target).await.map(|listing| {
+            listing
+                .issues
                 .iter()
                 .filter(|issue| wanted(issue))
                 .map(|issue| issue_summary(issue.clone(), &states))

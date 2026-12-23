@@ -10,7 +10,7 @@
 //! [`MilestoneMeta::open_issues`]/`closed_issues`, maintained incrementally
 //! by [`bump_counts`] from `domain::issue::edit` (milestone reassignment)
 //! and `domain::issue::transition` (status change), and recomputed from the
-//! issues by [`recount`]/[`list_reconciled`] when they have drifted.
+//! issues by [`recount`]/[`reconcile`] when they have drifted.
 
 use crate::domain::{DomainError, check_version, validate_line, validate_text};
 use crate::i18n;
@@ -24,7 +24,7 @@ use s3db::Cas;
 mod counts;
 mod date;
 
-pub use counts::{bump_counts, list_reconciled, recount};
+pub use counts::{bump_counts, reconcile, recount};
 pub use date::{is_iso_date, is_overdue, today};
 
 /// Same cap as an issue title: both are one heading-sized line.

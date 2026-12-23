@@ -1,13 +1,16 @@
-//! What repeated `GET /_internal/issues` cost in storage reads, and that a
-//! listing answered from memory never hides a write or crosses repos.
+//! What repeated `GET /_internal/issues` and reconciled milestone listings
+//! cost in storage reads, and that an answer from memory never hides a write,
+//! crosses repos or damages a stored milestone counter.
 
 mod common;
 mod counting;
 
 use common::{test_state, test_target};
 use counting::CountingBackend;
+use gitquarry_i18n::Locale;
+use gitquarry_tracker::domain::{issue, milestone};
 use gitquarry_tracker::state::{TrackerState, TrackerTarget};
-use gitquarry_wire::tracker::IssueSummary;
+use gitquarry_wire::tracker::{IssueSummary, MilestoneSummaryDto};
 use s3db::Backend;
 use std::sync::Arc;
 
@@ -42,7 +45,7 @@ impl Served {
 
     async fn seed(&self, target: &TrackerTarget, issues: usize) {
         for n in 1..=issues {
-            gitquarry_tracker::domain::issue::create(&self.state, target, &format!("Issue {n}"), "b", "alice")
+            issue::create(&self.state, target, &format!("Issue {n}"), "b", "alice")
                 .await
                 .unwrap();
         }
@@ -54,6 +57,34 @@ impl Served {
             .unwrap();
         assert_eq!(resp.status(), reqwest::StatusCode::OK);
         resp.json().await.unwrap()
+    }
+
+    /// `(open, closed)` of the repo's only milestone, as the milestone pages
+    /// ask for it or, not `reconciled`, as stored.
+    async fn milestone_counts(&self, target: &TrackerTarget, reconciled: bool) -> (u32, u32) {
+        let extra = if reconciled { "&reconcile=1" } else { "" };
+        let resp = reqwest::get(format!("{}/milestones?uid={}{extra}", self.base, target.uid))
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), reqwest::StatusCode::OK);
+        let listed: Vec<MilestoneSummaryDto> = resp.json().await.unwrap();
+        assert_eq!(listed.len(), 1);
+        (listed[0].open_issues, listed[0].closed_issues)
+    }
+
+    /// Files an issue, which gets `number`, and puts it on milestone 1.
+    async fn issue_on_milestone(&self, target: &TrackerTarget, number: u64) {
+        let uid = &target.uid;
+        self.post(
+            &format!("issues?uid={uid}"),
+            serde_json::json!({ "title": "On it", "body": "", "actor": "alice" }),
+        )
+        .await;
+        self.post(
+            &format!("issues/{number}/change?uid={uid}"),
+            serde_json::json!({ "actor": "alice", "change": { "op": "set_milestone", "value": 1 } }),
+        )
+        .await;
     }
 
     async fn post(&self, path: &str, body: serde_json::Value) {
@@ -185,4 +216,79 @@ async fn one_repos_listing_never_answers_for_another() {
     served.seed(&secret, 3).await;
     assert_eq!(served.list(&secret, "").await.len(), 3);
     assert!(served.list(&other, "").await.is_empty());
+}
+
+#[tokio::test]
+async fn repeated_milestone_views_read_the_issues_once() {
+    const VIEWS: usize = 5;
+    let dir = tempfile::tempdir().unwrap();
+    let served = Served::over(dir.path()).await;
+    let target = test_target();
+    served.seed(&target, ISSUES).await;
+    milestone::create(&served.state, &target, "v1", "", "", "")
+        .await
+        .unwrap();
+
+    let before = served.gets();
+    for _ in 0..VIEWS {
+        assert_eq!(served.milestone_counts(&target, true).await, (0, 0));
+        assert_eq!(served.list(&target, "").await.len(), ISSUES);
+    }
+    let reads = served.gets() - before;
+    assert!(
+        reads <= ISSUES + VIEWS,
+        "{VIEWS} milestone views over {ISSUES} issues took {reads} reads"
+    );
+}
+
+#[tokio::test]
+async fn milestone_counts_follow_every_write_at_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let served = Served::over(dir.path()).await;
+    let target = test_target();
+    let uid = &target.uid;
+    milestone::create(&served.state, &target, "v1", "", "", "")
+        .await
+        .unwrap();
+    assert_eq!(served.milestone_counts(&target, true).await, (0, 0));
+
+    served.issue_on_milestone(&target, 1).await;
+    assert_eq!(served.milestone_counts(&target, true).await, (1, 0));
+    served.issue_on_milestone(&target, 2).await;
+    assert_eq!(served.milestone_counts(&target, true).await, (2, 0));
+
+    let actor = serde_json::json!({ "actor": "alice" });
+    served.post(&format!("issues/1/close?uid={uid}"), actor.clone()).await;
+    assert_eq!(served.milestone_counts(&target, true).await, (1, 1));
+    served.post(&format!("issues/1/reopen?uid={uid}"), actor).await;
+    assert_eq!(served.milestone_counts(&target, true).await, (2, 0));
+
+    served
+        .post(
+            &format!("issues/1/edit?uid={uid}"),
+            serde_json::json!({ "actor": "alice", "title": "Off it", "body": "", "labels_csv": "", "assignees_csv": "", "milestone": null }),
+        )
+        .await;
+    assert_eq!(served.milestone_counts(&target, true).await, (1, 0));
+    assert_eq!(served.milestone_counts(&target, false).await, (1, 0));
+}
+
+/// Closing through the domain leaves the kept listing in place, as a write
+/// from another process does, or one still running when the page is viewed.
+#[tokio::test]
+async fn a_view_from_a_kept_listing_leaves_the_stored_counters_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let served = Served::over(dir.path()).await;
+    let target = test_target();
+    milestone::create(&served.state, &target, "v1", "", "", "")
+        .await
+        .unwrap();
+    served.issue_on_milestone(&target, 1).await;
+    assert_eq!(served.milestone_counts(&target, true).await, (1, 0));
+
+    issue::close(&served.state, &target, 1, "alice", Locale::En)
+        .await
+        .unwrap();
+    served.milestone_counts(&target, true).await;
+    assert_eq!(served.milestone_counts(&target, false).await, (0, 1));
 }

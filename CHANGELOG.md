@@ -215,6 +215,8 @@ serves for the running version.
   completion and `GET /_api/v1/repos/{uid}/issues`. A change made through it
   shows at once, one made to the bucket by another process within those 10
   seconds, and access to the repo is still checked on every request.
+- The milestone pages, public ones included, count from that same kept list
+  instead of reading every issue on each view.
 - The new-issue form reads a commit's templates from git once instead of on
   every view, and ignores a root `ISSUE_TEMPLATE.md` over 64 KiB, as it did
   those in `.gitquarry/ISSUE_TEMPLATE/`.
