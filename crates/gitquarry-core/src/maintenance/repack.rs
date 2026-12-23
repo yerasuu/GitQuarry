@@ -111,7 +111,8 @@ pub async fn repack_repo(
     let tmp = tempfile::tempdir().context("creating temp directory")?;
     let mirror_path = tmp.path();
     git::init_bare(mirror_path, crate::mirror::stored_object_format(&remote).await?).await?;
-    crate::mirror::sync_bare_repo_from_s3(&remote, mirror_path).await?;
+    let refused = crate::mirror::sync_bare_repo_from_s3(&remote, mirror_path).await?;
+    keep_refused(mirror_path, &refused).await?;
     let kept = kept_objects(backend.as_ref(), cipher, repo_uid).await?;
     let kept = keep(mirror_path, &kept).await?;
     info!(repo = %repo_uid, packs = before.count, kept, "running git repack");
@@ -194,6 +195,31 @@ pub async fn pack_stats(backend: &dyn Backend, repo_uid: &Uid) -> Result<PackSta
 /// which is deleted with its temporary directory: the manifest never names
 /// them, so no reader sees them.
 const KEEP_REF_PREFIX: &str = "refs/gitquarry-keep/";
+
+/// Points a ref of the throwaway mirror at the object of each ref of the
+/// manifest that git refused there, which `git repack -a -d` would drop. The
+/// manifest keeps naming it, and without it every sync of the repo fails.
+///
+/// # Errors
+///
+/// One of the objects is missing, or can't be kept either.
+async fn keep_refused(mirror_path: &Path, refused: &[git::RefusedRef]) -> Result<()> {
+    let keep: Vec<_> = refused
+        .iter()
+        .enumerate()
+        .map(|(i, object)| (format!("{KEEP_REF_PREFIX}refused/{i}"), object.sha.clone()))
+        .collect();
+    let left_out = git::apply_ref_changes(mirror_path, &keep, &[])
+        .await
+        .context("keeping the objects of the refs git refuses to write")?;
+    if !left_out.is_empty() {
+        bail!(
+            "couldn't keep the objects of {} ref(s) git refuses to write -- nothing was deleted",
+            left_out.len()
+        );
+    }
+    Ok(())
+}
 
 /// Points a ref of the throwaway mirror at each kept object, so that
 /// `git repack -a -d` keeps it and all it reaches, and returns how many.

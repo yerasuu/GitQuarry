@@ -39,6 +39,7 @@ pub use lfs::LfsLimits;
 pub(crate) use lfs_pointers::lfs_pointers;
 pub use object_format::{ObjectFormat, object_format, remote_object_format};
 pub use peer_fetch::{PeerFetchLimits, fetch_remote_url};
+pub use ref_changes::RefusedRef;
 pub(crate) use ref_changes::apply_ref_changes;
 
 use anyhow::{Context, Result, bail};

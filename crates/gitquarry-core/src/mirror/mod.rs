@@ -224,20 +224,61 @@ pub async fn stored_object_format(remote: &crate::storage::remote::Remote) -> Re
 }
 
 /// Name of the marker file inside a mirror recording the manifest etag it
-/// was last fully synced to — see [`sync_bare_repo_from_s3`]'s fast path.
+/// was last fully synced to — see [`sync_bare_repo_from_s3`]'s fast path —
+/// after a `<sha> <name>` line per ref git refused in that sync. In one file, so
+/// that a binary that knows only the etag never leaves the refs of another sync
+/// behind; and the etag last, so that a write cut short matches none.
 const SYNC_MARKER: &str = ".gitquarry-synced-etag";
 
-/// Downloads missing packs and makes the local mirror's refs/HEAD match the
-/// S3 manifest exactly (creates, moves, and deletes as needed).
+struct SyncMarker {
+    etag: String,
+    refused: Vec<git::RefusedRef>,
+}
+
+impl SyncMarker {
+    async fn read(bare_repo: &Path) -> std::io::Result<Self> {
+        let text = tokio::fs::read_to_string(bare_repo.join(SYNC_MARKER)).await?;
+        let (refused, etag) = text.trim_end().rsplit_once('\n').unwrap_or(("", text.trim_end()));
+        Ok(SyncMarker {
+            etag: etag.trim().to_string(),
+            // Not `lines`, which would take a final `\r` off a name.
+            refused: refused
+                .split('\n')
+                .filter_map(|line| line.split_once(' '))
+                .map(|(sha, name)| git::RefusedRef {
+                    name: name.to_string(),
+                    sha: sha.to_string(),
+                })
+                .collect(),
+        })
+    }
+
+    async fn write(&self, bare_repo: &Path) -> std::io::Result<()> {
+        let mut text = String::new();
+        for git::RefusedRef { name, sha } in &self.refused {
+            text.push_str(&format!("{sha} {name}\n"));
+        }
+        text.push_str(&self.etag);
+        tokio::fs::write(bare_repo.join(SYNC_MARKER), text).await
+    }
+}
+
+/// The refs of the manifest that git refused in the last sync of `bare_repo`:
+/// the mirror has them at an older object or not at all, which doesn't mean that
+/// anybody moved or deleted them. Only accurate while the caller holds the lock
+/// it synced the mirror under.
 ///
-/// This runs on every `info/refs`, `upload-pack` *and* every webui page
-/// view of a repo (`AppContext::open_mirror`), not just a push, so for a
-/// repo nobody has pushed to since the last time it was opened, the fast
-/// path below matters more than the batching in the rest of this function:
-/// it skips the S3 `list_pack_names` call (never cached by
-/// `s3db::CachedBackend`, which only caches point `get`s) and the ref diff
-/// entirely, leaving only the manifest `get` -- itself usually a memory hit
-/// off that same cache -- between a browse/clone and local-disk speed.
+/// # Errors
+///
+/// The record exists and can't be read.
+pub async fn refused_refs(bare_repo: &Path) -> Result<Vec<git::RefusedRef>> {
+    match SyncMarker::read(bare_repo).await {
+        Ok(marker) => Ok(marker.refused),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) => Err(e).with_context(|| format!("reading the sync marker of {}", bare_repo.display())),
+    }
+}
+
 /// `true` when `bare_repo` already matches the manifest the bucket holds —
 /// exactly the condition [`sync_bare_repo_from_s3`]'s fast path checks, but
 /// asked *before* taking a write lock, so a reader that needs no sync never
@@ -252,11 +293,26 @@ pub async fn is_synced(remote: &crate::storage::remote::Remote, bare_repo: &Path
     let Some(etag) = etag else {
         return Ok(false);
     };
-    let marker = tokio::fs::read_to_string(bare_repo.join(SYNC_MARKER)).await;
-    Ok(marker.is_ok_and(|m| m.trim() == etag))
+    Ok(SyncMarker::read(bare_repo).await.is_ok_and(|m| m.etag == etag))
 }
 
-pub async fn sync_bare_repo_from_s3(remote: &crate::storage::remote::Remote, bare_repo: &Path) -> Result<()> {
+/// Downloads missing packs and makes the local mirror's refs/HEAD match the
+/// S3 manifest exactly (creates, moves, and deletes as needed), except the refs
+/// it returns: those the manifest has and git refuses to write. Whoever deletes
+/// or reports by what the mirror's refs reach has to account for them.
+///
+/// This runs on every `info/refs`, `upload-pack` *and* every webui page
+/// view of a repo (`AppContext::open_mirror`), not just a push, so for a
+/// repo nobody has pushed to since the last time it was opened, the fast
+/// path below matters more than the batching in the rest of this function:
+/// it skips the S3 `list_pack_names` call (never cached by
+/// `s3db::CachedBackend`, which only caches point `get`s) and the ref diff
+/// entirely, leaving only the manifest `get` -- itself usually a memory hit
+/// off that same cache -- between a browse/clone and local-disk speed.
+pub async fn sync_bare_repo_from_s3(
+    remote: &crate::storage::remote::Remote,
+    bare_repo: &Path,
+) -> Result<Vec<git::RefusedRef>> {
     let store = remote.store();
     let (manifest, etag) = store.get_manifest().await?;
 
@@ -269,12 +325,11 @@ pub async fn sync_bare_repo_from_s3(remote: &crate::storage::remote::Remote, bar
     // mirror, and it can't do that without taking this file down with it --
     // an in-process cache disconnected from the mirror's real on-disk state
     // could otherwise skip a sync into a mirror eviction had just emptied.
-    let marker_path = bare_repo.join(SYNC_MARKER);
     if let Some(etag) = etag.as_deref()
-        && let Ok(marker) = tokio::fs::read_to_string(&marker_path).await
-        && marker.trim() == etag
+        && let Ok(marker) = SyncMarker::read(bare_repo).await
+        && marker.etag == etag
     {
-        return Ok(());
+        return Ok(marker.refused);
     }
 
     // Every ref write a killed git left unfinished has the marker behind the
@@ -305,24 +360,31 @@ pub async fn sync_bare_repo_from_s3(remote: &crate::storage::remote::Remote, bar
         .filter(|name| !manifest.refs.contains_key(*name))
         .cloned()
         .collect();
-    git::apply_ref_changes(bare_repo, &updates, &deletes).await?;
+    let refused = git::apply_ref_changes(bare_repo, &updates, &deletes).await?;
     if let Some(head) = &manifest.head
         && manifest.refs.contains_key(head)
     {
         git::set_head(bare_repo, head).await?;
     }
 
-    // After the refs: every object they name is in a listed pack, so dropping the rest loses nothing.
+    // After the refs: every object they name is in a listed pack, also those of
+    // the refused ones, so dropping the rest loses nothing.
     let listed: std::collections::HashSet<String> = remote_packs.into_iter().collect();
     hygiene::prune_unlisted_packs(bare_repo, &listed).await?;
 
     // Best-effort: a failure to write the marker just means the next call
-    // takes the slow path again instead of wrongly skipping a real sync.
-    if let Some(etag) = &etag {
-        let _ = tokio::fs::write(&marker_path, etag).await;
+    // takes the slow path again instead of wrongly skipping a real sync. Not
+    // with refused refs, which `refused_refs` would then not know about.
+    if let Some(etag) = etag {
+        let marker = SyncMarker { etag, refused };
+        let written = marker.write(bare_repo).await;
+        if !marker.refused.is_empty() {
+            written.with_context(|| format!("writing the sync marker of {}", bare_repo.display()))?;
+        }
+        return Ok(marker.refused);
     }
 
-    Ok(())
+    Ok(refused)
 }
 
 /// Name of the file the `pre-receive` hook leaves inside a mirror when its
@@ -361,7 +423,8 @@ pub(crate) async fn resync_after_push(remote: &crate::storage::remote::Remote, b
     // the mirror, not the bucket, and the push it belongs to already landed.
     let synced = sync_bare_repo_from_s3(remote, bare_repo).await;
     apply_pushed_head(bare_repo).await?;
-    synced
+    synced?;
+    Ok(())
 }
 
 async fn apply_pushed_head(bare_repo: &Path) -> Result<()> {
@@ -416,7 +479,8 @@ pub(crate) struct FromBucket<'a> {
 
 impl SyncStrategy for FromBucket<'_> {
     async fn sync(&self, bare_repo: &Path) -> Result<()> {
-        sync_bare_repo_from_s3(self.remote, bare_repo).await
+        sync_bare_repo_from_s3(self.remote, bare_repo).await?;
+        Ok(())
     }
 
     async fn object_format(&self) -> Result<git::ObjectFormat> {

@@ -115,6 +115,46 @@ async fn repack_keeps_what_the_caller_names_although_no_ref_reaches_it() {
     assert!(git::objects_complete(copy.path(), &orphan).await.unwrap());
 }
 
+/// git writes no branch that isn't a commit, so the repack's own copy of the
+/// repo lacks these refs, but the manifest still names what they point at.
+#[tokio::test]
+async fn repack_keeps_the_objects_of_refs_git_refuses_to_write() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = ctx(dir.path());
+    let (repo, work, _head, orphan) = two_packs(&ctx).await;
+    let run = gitquarry_test_support::git;
+    run(work.path(), &["tag", "-a", "-m", "note", "v1", &orphan]).await;
+    let tag = run(work.path(), &["rev-parse", "v1"]).await;
+    run(work.path(), &["tag", "-d", "v1"]).await;
+    std::fs::write(work.path().join("loose.txt"), "only a ref names this\n").unwrap();
+    let blob = run(work.path(), &["hash-object", "-w", "loose.txt"]).await;
+    for (name, oid) in [("a-tag", &tag), ("a-blob", &blob)] {
+        std::fs::write(work.git_dir().join("refs/heads").join(name), format!("{oid}\n")).unwrap();
+    }
+    work.push(&repo, MAIN).await;
+
+    for _ in 0..2 {
+        repack_repo(
+            &ctx.backend,
+            &ctx.cipher,
+            &repo.uid,
+            git::DEFAULT_MAX_PACK_SIZE_BYTES,
+            &ctx.locks,
+            nothing_kept,
+        )
+        .await
+        .unwrap();
+
+        let copy = tempfile::tempdir().unwrap();
+        fresh_copy(&repo, copy.path()).await;
+        for oid in [&tag, &orphan, &blob] {
+            assert!(git::objects_complete(copy.path(), oid).await.unwrap(), "{oid}");
+        }
+        work.commit(&[("c.txt", "c\n")], "third").await;
+        work.push(&repo, MAIN).await;
+    }
+}
+
 #[tokio::test]
 async fn repack_of_a_single_pack_writes_nothing() {
     let dir = tempfile::tempdir().unwrap();

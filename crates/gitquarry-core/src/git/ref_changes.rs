@@ -14,6 +14,14 @@ const MAX_NAME_PART: usize = 255 - ".lock".len();
 /// Longest path the system takes, less that `.lock`, a `/` and the final zero.
 const MAX_PATH: usize = 4096 - 8;
 
+/// A ref [`apply_ref_changes`] left as it was because git would refuse it, with
+/// the object it should point at.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RefusedRef {
+    pub name: String,
+    pub sha: String,
+}
+
 /// Points each `(name, id)` of `updates` at its object and removes `deletes`,
 /// in one `git update-ref --stdin` instead of one process per ref:
 /// [`crate::mirror::sync_bare_repo_from_s3`] runs on every `info/refs` and
@@ -25,15 +33,21 @@ const MAX_PATH: usize = 4096 - 8;
 ///
 /// A ref git would refuse is left as it was, with a warning, and the others
 /// are written: whoever a mirror follows could otherwise keep all of it from
-/// being synced with a single one.
+/// being synced with a single one. Those are returned: nothing in the mirror
+/// reaches their objects, so a caller that drops unreachable ones, or that takes
+/// a ref the mirror lacks for a deleted one, has to look at them.
 ///
 /// # Errors
 ///
 /// git failing, for instance because the object of a ref is missing, or a name
 /// or id with a line end, which would be another command for git.
-pub(crate) async fn apply_ref_changes(git_dir: &Path, updates: &[(String, String)], deletes: &[String]) -> Result<()> {
+pub(crate) async fn apply_ref_changes(
+    git_dir: &Path,
+    updates: &[(String, String)],
+    deletes: &[String],
+) -> Result<Vec<RefusedRef>> {
     if updates.is_empty() && deletes.is_empty() {
-        return Ok(());
+        return Ok(Vec::new());
     }
     let fields = updates.iter().flat_map(|(name, oid)| [name, oid]).chain(deletes);
     if let Some(field) = fields.into_iter().find(|field| field.contains('\n')) {
@@ -53,16 +67,20 @@ pub(crate) async fn apply_ref_changes(git_dir: &Path, updates: &[(String, String
             "refs that git doesn't let anybody write were left out of a sync"
         );
     }
-    let updates: Vec<_> = updates
-        .iter()
-        .filter(|(name, _)| !refused.contains(name.as_str()))
-        .collect();
+    let (left_out, updates): (Vec<_>, Vec<_>) = updates.iter().partition(|(name, _)| refused.contains(name.as_str()));
 
     // git doesn't write `a/b` in the transaction that removes `a`, nor the
     // other way round.
     let (first, rest) = split_deletes(deletes, updates.iter().map(|(name, _)| name.as_str()));
     write_refs(git_dir, &[], &first).await?;
-    write_refs(git_dir, &updates, &rest).await
+    write_refs(git_dir, &updates, &rest).await?;
+    Ok(left_out
+        .into_iter()
+        .map(|(name, sha)| RefusedRef {
+            name: name.clone(),
+            sha: sha.clone(),
+        })
+        .collect())
 }
 
 async fn write_refs(git_dir: &Path, updates: &[&(String, String)], deletes: &[&str]) -> Result<()> {
