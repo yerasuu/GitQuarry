@@ -290,7 +290,7 @@ fn discovery() -> Vec<(&'static str, Value)> {
                 })),
                 "scopes": page(object(json!({
                     "repo_uid": uid(),
-                    "repo": { "type": ["string", "null"], "description": "`null` once the repo is gone." },
+                    "repo": { "type": ["string", "null"], "description": "`null` while the repo is soft-deleted and once it is gone." },
                     "ceiling": reference("Permission"),
                     "permission": or_null(reference("Permission")),
                     "tracker_permission": or_null(reference("Permission")),

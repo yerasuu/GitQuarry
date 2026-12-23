@@ -37,8 +37,8 @@ struct TokenInfo<'a> {
     scopes: Option<&'a BTreeSet<ApiScope>>,
 }
 
-/// `repo` and the permissions are `null` once the repo is gone; the token
-/// keeps naming its uid until revoked. `ceiling` is the token's per-repo
+/// `repo` and the permissions are `null` while the repo is soft-deleted and
+/// once it is gone; the token keeps naming its uid until revoked. `ceiling` is the token's per-repo
 /// ceiling before its scopes apply; `paths` is `null` when the whole repo is
 /// open to the token.
 #[derive(Serialize)]
@@ -72,7 +72,7 @@ pub(super) async fn handler(
         let (config, _) = settings::get_repo_config(backend.as_ref(), repo_uid.as_str(), &ctx.cipher)
             .await
             .map_err(|e| ApiError::internal(&e))?;
-        let (repo, permission, tracker_permission) = if config.full_name.is_empty() {
+        let (repo, permission, tracker_permission) = if config.deleted_at.is_some() || config.full_name.is_empty() {
             (None, None, None)
         } else {
             let permission = principal

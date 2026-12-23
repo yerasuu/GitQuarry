@@ -895,3 +895,41 @@ async fn repo_bodies_carry_the_stored_stamps_as_rfc3339_or_null() {
     assert!(stored.updated_at.unwrap() > 1_000_000_000);
     assert_eq!(json(&patched)["updated_at"], stamp(stored.updated_at));
 }
+
+#[tokio::test]
+async fn whoami_says_nothing_of_a_deleted_repo_until_it_is_restored() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = Env::new(dir.path());
+    let alice = account(&env.ctx, "alice", None).await;
+    let gone = env.repo("alice/gone", Visibility::Private).await;
+    let bearer = env
+        .token(
+            &alice.uid,
+            &[ApiScope::RepoRead, ApiScope::TrackerRead],
+            BTreeMap::from([(gone.clone(), Permission::Owner)]),
+        )
+        .await;
+    let resolved = env.ctx.resolve_repo("alice/gone").await.unwrap().unwrap();
+    let scope = async || {
+        let page = env.get("/_api/v1/whoami", &bearer).await;
+        assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+        json(&page)["scopes"]["items"][0].take()
+    };
+
+    gitquarry_core::domain::repo::delete(&env.ctx, &resolved, "alice/gone")
+        .await
+        .unwrap();
+    let deleted = scope().await;
+    assert_eq!(deleted["repo_uid"], gone.as_str());
+    for key in ["repo", "permission", "tracker_permission"] {
+        assert_eq!(deleted[key], Value::Null, "{key}: {deleted}");
+    }
+
+    gitquarry_core::domain::repo::restore(&env.ctx, &resolved)
+        .await
+        .unwrap();
+    let restored = scope().await;
+    assert_eq!(restored["repo"], "alice/gone");
+    assert_eq!(restored["permission"], "reporter");
+    assert_eq!(restored["tracker_permission"], "reporter");
+}
