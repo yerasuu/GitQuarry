@@ -187,8 +187,8 @@ pub(crate) async fn require_repo_authority(
 
 /// Whether `config`'s repo is soft-deleted and so out of reach for `me`, who
 /// already passed [`require_repo_authority`]: the grants outlive the deletion
-/// for a restore, but only an admin works on the repo before it. `None` is
-/// the bootstrap-grant holder, who acts as one.
+/// for a restore, but only an admin opens the repo's settings before it.
+/// `None` is the bootstrap-grant holder, who acts as one.
 pub(crate) fn hidden_by_deletion(config: &RepoConfig, me: Option<&User>) -> bool {
     config.deleted_at.is_some() && me.is_some_and(|user| !user.is_admin)
 }
@@ -219,7 +219,9 @@ pub(crate) async fn handler_repo_conf_post(
         return Err(not_found());
     };
     let (config, _etag) = resolved.remote.get_repo_config().await?;
-    if form.action != "restore_repo" && hidden_by_deletion(&config, me.as_ref()) {
+    let refused_by_deletion =
+        config.deleted_at.is_some() && !matches!(form.action.as_str(), "restore_repo" | "purge_repo");
+    if refused_by_deletion && hidden_by_deletion(&config, me.as_ref()) {
         return Err(not_found());
     }
     let users = access::list_all_users(&ctx.backend(), &ctx.cipher).await?;
@@ -233,6 +235,7 @@ pub(crate) async fn handler_repo_conf_post(
     let mut shown_delete = None;
     let mut shown_secret = None;
     let outcome = match form.action.as_str() {
+        _ if refused_by_deletion => FlashOutcome::Invalid(gitquarry_i18n::shared::repo::repo_is_deleted(locale, &name)),
         "delete_repo" if form.confirm_name.trim() != name => FlashOutcome::Invalid(
             gitquarry_i18n::shared::repo::type_name_to_confirm_deletion(locale, &name),
         ),

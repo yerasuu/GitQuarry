@@ -22,7 +22,7 @@
 //! own call).
 
 use super::login;
-use crate::webui::repo::{can_list_repo, can_view_repo};
+use crate::webui::repo::{can_list_repo, require_writable_repo};
 use crate::webui::{
     AppError, Flash, State_, account_settings_page, csrf_field, effective_density, effective_locale, effective_theme,
     federation_ui_active, is_local_redirect, layout, render_flash, require_csrf, require_login, settings_section,
@@ -302,12 +302,7 @@ pub(crate) async fn handler_account_favorites_post(
     // to after starring it.
     if !me.starred.contains(&resolved.uid) {
         let (repo_config, _etag) = resolved.remote.get_repo_config().await?;
-        if !can_view_repo(&ctx, &headers, &repo, &repo_config).await? {
-            return Err(AppError::not_found(anyhow::anyhow!(
-                "{}",
-                gitquarry_i18n::shared::repo::repo_not_found(locale, &repo)
-            )));
-        }
+        require_writable_repo(&ctx, &headers, &repo, &repo_config, locale).await?;
     }
 
     // domain::repo::toggle_star re-reads the user's etag right before

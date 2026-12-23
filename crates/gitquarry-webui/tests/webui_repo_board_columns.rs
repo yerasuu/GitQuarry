@@ -64,6 +64,36 @@ async fn adding_a_card_already_on_the_board_is_refused_with_a_message() {
     assert!(b.columns[1].cards.is_empty());
 }
 
+/// Tracker routes have a gate of their own, one per file.
+#[tokio::test]
+async fn an_admin_cannot_change_the_tracker_of_a_deleted_repo() {
+    let f = tracker_fixture(&[]).await;
+    columns(&f, &["todo"]).await;
+    gitquarry_test_support::user(&f.ctx, "root", true).await;
+    let app = gitquarry_webui::webui::router(Arc::clone(&f.ctx));
+    let root = Session::login(&app, "root").await;
+    gitquarry_core::domain::repo::delete(&f.ctx, &f.repo, "team/proj")
+        .await
+        .unwrap();
+
+    let repo = ("repo", "team/proj");
+    let writes: &[(&str, &[(&str, &str)])] = &[
+        ("/_board/add_column", &[repo, ("name", "done")]),
+        ("/_issues", &[repo, ("title", "Bug")]),
+        ("/_milestones", &[repo, ("title", "v1")]),
+    ];
+    for (route, fields) in writes {
+        let page = root.post(&app, route, fields).await;
+        assert_eq!(page.status, StatusCode::BAD_REQUEST, "POST {route}: {}", page.body);
+        assert!(
+            page.body.contains("is deleted: restore it first"),
+            "POST {route}: {}",
+            page.body
+        );
+    }
+    assert_eq!(column_names(&f).await, ["todo"]);
+}
+
 #[tokio::test]
 async fn the_same_note_text_can_be_added_twice() {
     let f = tracker_fixture(&[]).await;

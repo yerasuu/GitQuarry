@@ -4,7 +4,7 @@
 
 use crate::auth::web::login;
 use crate::webui::repo::bulk::BulkForm;
-use crate::webui::repo::can_view_repo;
+use crate::webui::repo::require_writable_repo;
 use crate::webui::{
     ASYNC_HEADER, AppError, State_, csrf_field, effective_density, effective_locale, effective_theme, layout,
     repo_link, require_csrf, require_login, url_encode,
@@ -25,7 +25,7 @@ use gitquarry_i18n::Locale;
 /// on the `Reporter` bar), not `Developer`, but it does need *that*.
 /// Checked here rather than inherited: these are top-level routes, not
 /// nested under the repo's own `/{*repo}` path (see [`super`]'s doc
-/// comment), so `handler_repo`'s own [`can_view_repo`] gate never runs in
+/// comment), so `handler_repo`'s own [`can_view_repo`](crate::webui::repo::can_view_repo) gate never runs in
 /// front of them — without this, any session could open an MR against, or
 /// comment on, a private repo it has no grant on. Close/reopen check the
 /// MR's own author-or-`Developer` bar on top of this, via
@@ -51,9 +51,7 @@ async fn resolve_repo_by_name(
         return Err(not_found());
     };
     let (config, _etag) = resolved.remote.get_repo_config().await?;
-    if !can_view_repo(ctx, headers, &name, &config).await? {
-        return Err(not_found());
-    }
+    require_writable_repo(ctx, headers, &name, &config, locale).await?;
     Ok((resolved, name))
 }
 

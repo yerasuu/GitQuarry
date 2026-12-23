@@ -36,11 +36,9 @@ async fn require_write_target(
         return Err(not_found());
     };
     // Before the permission: a soft-deleted repo keeps its grants for a
-    // restore, and a refused write must not confirm that a private one exists.
+    // restore.
     let (config, _etag) = resolved.remote.get_repo_config().await?;
-    if !super::can_view_repo(ctx, headers, &name, &config).await? {
-        return Err(not_found());
-    }
+    super::require_writable_repo(ctx, headers, &name, &config, locale).await?;
     let perm =
         gitquarry_core::auth::access::effective_permission_for_user(ctx.backend().as_ref(), &ctx.cipher, me, &name)
             .await?;

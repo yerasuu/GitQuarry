@@ -280,6 +280,16 @@ msg!(
 );
 
 msg!(
+    /// `webui::repo::require_writable_repo`: a write, or a copy, of a
+    /// soft-deleted repo. Only for someone who may know it exists (an admin);
+    /// everyone else gets [`repo_not_found`].
+    repo_is_deleted(repo: &str) {
+        Locale::Es => "el repo '{repo}' está borrado: restáuralo primero",
+        Locale::En => "repo '{repo}' is deleted: restore it first",
+    }
+);
+
+msg!(
     /// `webui::repo_settings::require_repo_authority`: the actor has some
     /// permission on this repo but not enough for the action attempted
     /// (below `Maintainer` for settings, below `Owner` for delete/transfer/

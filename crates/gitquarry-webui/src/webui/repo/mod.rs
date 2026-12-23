@@ -663,6 +663,37 @@ pub(crate) async fn can_view_repo(
     can_list_repo(ctx, headers, name, config).await
 }
 
+/// Whether the current request may go on to change the repo `config` is of, or
+/// copy it: what every handler of such a write calls before looking at grants.
+///
+/// # Errors
+///
+/// 404 when it can't see the repo ([`can_view_repo`]): a refused write must not
+/// confirm that a private one exists. 400 when the repo is soft-deleted, which
+/// only an admin gets to hear: they see its page to restore or purge it, and
+/// anything else written meanwhile would come back with it unannounced.
+pub(crate) async fn require_writable_repo(
+    ctx: &AppContext,
+    headers: &HeaderMap,
+    name: &str,
+    config: &RepoConfig,
+    locale: gitquarry_i18n::Locale,
+) -> Result<(), AppError> {
+    if !can_view_repo(ctx, headers, name, config).await? {
+        return Err(AppError::not_found(anyhow::anyhow!(
+            "{}",
+            gitquarry_i18n::shared::repo::repo_not_found(locale, name)
+        )));
+    }
+    if config.deleted_at.is_some() {
+        return Err(AppError::bad_request(anyhow::anyhow!(
+            "{}",
+            gitquarry_i18n::shared::repo::repo_is_deleted(locale, name)
+        )));
+    }
+    Ok(())
+}
+
 /// `true` if the current request may see this repo *named in a listing*
 /// someone else put together (a public favorites list): a soft-deleted one
 /// never, not even to an admin; `Public` always; `Limited` needs *a* session, no specific grant on this repo; `Private`

@@ -210,8 +210,37 @@ async fn a_fork_stops_naming_its_deleted_source() {
     assert!(!page.body.contains("alice/proj"), "{}", page.body);
 }
 
-/// Every form a `Developer` may submit on a live repo. `v1` has a release
-/// with the asset `a.bin`, `v2` is a bare tag.
+/// Every form but the asset upload that a `Developer` may submit on a live
+/// repo, by route. `v1` has a release with the asset `a.bin`, `v2` is a bare
+/// tag.
+fn developer_writes(uid: &str) -> Vec<(&'static str, Vec<(&'static str, &str)>)> {
+    let repo_uid = ("repo_uid", uid);
+    let number = ("number", "1");
+    vec![
+        ("/_tags/create", vec![("tag", "v3"), ("source", "main")]),
+        ("/_tags/delete", vec![("tag", "v2")]),
+        ("/_branches/delete", vec![("branch", "feature")]),
+        ("/_releases/create", vec![("tag", "v2"), ("title", "Second")]),
+        ("/_releases/generate_notes", vec![("tag", "v2")]),
+        ("/_releases/edit", vec![("tag", "v1"), ("title", "Renamed")]),
+        ("/_releases/asset_delete", vec![("tag", "v1"), ("filename", "a.bin")]),
+        ("/_releases/delete", vec![("tag", "v1")]),
+        (
+            "/_merges/create",
+            vec![
+                repo_uid,
+                ("source_branch", "feature"),
+                ("target_branch", "main"),
+                ("title", "Again"),
+            ],
+        ),
+        ("/_merges/comment", vec![repo_uid, number, ("body", "hi")]),
+        ("/_merges/edit_metadata", vec![repo_uid, number, ("title", "Renamed")]),
+        ("/_merges/close", vec![repo_uid, number]),
+        ("/_merges/merge", vec![repo_uid, number]),
+    ]
+}
+
 #[tokio::test]
 async fn a_developer_cannot_write_to_a_deleted_repo() {
     let gq = Instance::new().await;
@@ -232,33 +261,8 @@ async fn a_developer_cannot_write_to_a_deleted_repo() {
     assert!(before.refs.contains_key("refs/tags/v2"));
 
     gq.delete().await;
-    let repo_uid = ("repo_uid", uid.as_str());
-    let number = ("number", "1");
-    let writes: &[(&str, &[(&str, &str)])] = &[
-        ("/_tags/create", &[("tag", "v3"), ("source", "main")]),
-        ("/_tags/delete", &[("tag", "v2")]),
-        ("/_branches/delete", &[("branch", "feature")]),
-        ("/_releases/create", &[("tag", "v2"), ("title", "Second")]),
-        ("/_releases/generate_notes", &[("tag", "v2")]),
-        ("/_releases/edit", &[("tag", "v1"), ("title", "Renamed")]),
-        ("/_releases/asset_delete", &[("tag", "v1"), ("filename", "a.bin")]),
-        ("/_releases/delete", &[("tag", "v1")]),
-        (
-            "/_merges/create",
-            &[
-                repo_uid,
-                ("source_branch", "feature"),
-                ("target_branch", "main"),
-                ("title", "Again"),
-            ],
-        ),
-        ("/_merges/comment", &[repo_uid, number, ("body", "hi")]),
-        ("/_merges/edit_metadata", &[repo_uid, number, ("title", "Renamed")]),
-        ("/_merges/close", &[repo_uid, number]),
-        ("/_merges/merge", &[repo_uid, number]),
-    ];
-    for (route, fields) in writes {
-        let page = bob.post(&gq.app, &format!("{route}/alice/proj"), fields).await;
+    for (route, fields) in developer_writes(&uid) {
+        let page = bob.post(&gq.app, &format!("{route}/alice/proj"), &fields).await;
         assert_eq!(page.status, StatusCode::NOT_FOUND, "POST {route}: {}", page.body);
     }
     let asset = gq.upload_asset(&bob, "v1").await;
@@ -323,4 +327,104 @@ async fn an_admin_restores_a_deleted_repo() {
     assert_eq!(restored.status, StatusCode::SEE_OTHER, "{}", restored.body);
     let page = Session::get_as(&gq.app, "/alice/proj", None).await;
     assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+}
+
+const DELETED: &str = "is deleted: restore it first";
+
+/// An admin sees the repo's page, so they are told why instead of a 404.
+#[tokio::test]
+async fn an_admin_cannot_write_to_a_deleted_repo_either() {
+    let gq = Instance::new().await;
+    // Being an admin gives no write permission, and without it every write
+    // would be refused for that instead.
+    repo::set_permission(&gq.ctx, &gq.repo.uid, "root", Some(Permission::Owner), Locale::En)
+        .await
+        .unwrap();
+    let root = Session::login(&gq.app, "root").await;
+    for tag in ["v1", "v2"] {
+        let page = root
+            .post(&gq.app, "/_tags/create/alice/proj", &[("tag", tag), ("source", "main")])
+            .await;
+        assert!(!page.status.is_client_error(), "{}", page.body);
+    }
+    gq.delete().await;
+    let (refs, _etag) = gq.repo.remote.get_manifest().await.unwrap();
+    let (config, _etag) = gq.repo.remote.get_repo_config().await.unwrap();
+
+    let uid = gq.repo.uid.to_string();
+    let mut writes = developer_writes(&uid);
+    writes.push(("/_watch", vec![]));
+    writes.push(("/_fork", vec![("namespace", "root"), ("name", "copy")]));
+    for (route, fields) in writes {
+        let page = root.post(&gq.app, &format!("{route}/alice/proj"), &fields).await;
+        assert_eq!(page.status, StatusCode::BAD_REQUEST, "POST {route}: {}", page.body);
+        assert!(page.body.contains(DELETED), "POST {route}: {}", page.body);
+    }
+    let asset = gq.upload_asset(&root, "v1").await;
+    assert_eq!(asset.status, StatusCode::BAD_REQUEST, "{}", asset.body);
+    let star = [("star_action", "toggle_star"), ("repo", "alice/proj")];
+    let starred = root.post(&gq.app, "/_account/favorites", &star).await;
+    assert_eq!(starred.status, StatusCode::BAD_REQUEST, "{}", starred.body);
+
+    let saves: &[&[(&str, &str)]] = &[
+        &[("conf_action", "set_topics"), ("topics", "changed")],
+        &[("visibility", "private"), ("description", "changed")],
+        &[("conf_action", "set_perm"), ("username", "alice"), ("perm", "reporter")],
+        &[("conf_action", "delete_repo"), ("confirm_name", "alice/proj")],
+    ];
+    for fields in saves {
+        let page = root.post(&gq.app, "/alice/proj", fields).await;
+        assert!(page.body.contains(DELETED), "{fields:?}: {}", page.body);
+    }
+
+    let (refs_after, _etag) = gq.repo.remote.get_manifest().await.unwrap();
+    assert_eq!(refs_after.refs, refs.refs);
+    let (after, _etag) = gq.repo.remote.get_repo_config().await.unwrap();
+    assert_eq!(after.description, config.description);
+    assert_eq!(after.topics, config.topics);
+    assert_eq!(after.deleted_at, config.deleted_at);
+    assert_eq!(
+        (after.star_count, after.watcher_count, after.fork_count),
+        (config.star_count, config.watcher_count, config.fork_count)
+    );
+    assert!(gq.ctx.resolve_repo("root/copy").await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn a_deleted_template_cannot_be_copied() {
+    let gq = Instance::new().await;
+    let (mut config, etag) = gq.repo.remote.get_repo_config().await.unwrap();
+    config.is_template = true;
+    gitquarry_core::storage::settings::put_repo_config(
+        gq.ctx.backend().as_ref(),
+        gq.repo.uid.as_str(),
+        &config,
+        etag.as_deref(),
+        &gq.ctx.cipher,
+    )
+    .await
+    .unwrap();
+    let root = Session::login(&gq.app, "root").await;
+    let form = [("namespace", "root"), ("name", "copy"), ("template", "alice/proj")];
+
+    gq.delete().await;
+    let page = root.post(&gq.app, "/_new", &form).await;
+    assert!(page.body.contains(DELETED), "{}", page.body);
+    assert!(gq.ctx.resolve_repo("root/copy").await.unwrap().is_none());
+
+    repo::restore(&gq.ctx, &gq.repo).await.unwrap();
+    let page = root.post(&gq.app, "/_new", &form).await;
+    assert_eq!(page.status, StatusCode::SEE_OTHER, "{}", page.body);
+}
+
+/// The only write left to an admin besides the restore.
+#[tokio::test]
+async fn an_admin_still_purges_a_deleted_repo() {
+    let gq = Instance::new().await;
+    gq.delete().await;
+    let root = Session::login(&gq.app, "root").await;
+    let purge = [("conf_action", "purge_repo"), ("confirm_name", "alice/proj")];
+    let page = root.post(&gq.app, "/alice/proj", &purge).await;
+    assert_eq!(page.status, StatusCode::SEE_OTHER, "{}", page.body);
+    assert!(gq.ctx.resolve_repo("alice/proj").await.unwrap().is_none());
 }

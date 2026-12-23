@@ -110,6 +110,12 @@ pub(crate) async fn handler_new_post(
             let group_names = access::list_group_names(ctx.backend().as_ref()).await?;
             return Ok(error_page(&ctx, &headers, &me.username, &group_names, "template repo not found.").await);
         };
+        let (config, _etag) = source.remote.get_repo_config().await?;
+        if config.deleted_at.is_some() {
+            let group_names = access::list_group_names(ctx.backend().as_ref()).await?;
+            let refusal = gitquarry_i18n::shared::repo::repo_is_deleted(locale, template);
+            return Ok(error_page(&ctx, &headers, &me.username, &group_names, &refusal).await);
+        }
         Some(source)
     };
     let from_template = source.is_some();

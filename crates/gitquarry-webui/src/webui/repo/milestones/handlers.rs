@@ -4,7 +4,7 @@
 //! explains why).
 
 use crate::webui::repo::bulk::BulkForm;
-use crate::webui::repo::can_view_repo;
+use crate::webui::repo::require_writable_repo;
 use crate::webui::{
     AppError, State_, effective_locale, repo_link, require_csrf, require_login, tracker_client, url_encode,
 };
@@ -26,7 +26,7 @@ fn tracker_unavailable(locale: Locale) -> AppError {
 
 /// Resolves `repo` and checks the caller can see it, the same gate
 /// `issues::handlers::resolve_target` applies: these top-level routes never
-/// pass through `handler_repo`'s own [`can_view_repo`]. A rejection is 404,
+/// pass through `handler_repo`'s own [`can_view_repo`](crate::webui::repo::can_view_repo). A rejection is 404,
 /// not 403, so a refused write doesn't confirm that a private repo exists.
 async fn resolve_target(
     ctx: &AppContext,
@@ -45,9 +45,7 @@ async fn resolve_target(
         return Err(not_found());
     };
     let (config, _etag) = resolved.remote.get_repo_config().await?;
-    if !can_view_repo(ctx, headers, &name, &config).await? {
-        return Err(not_found());
-    }
+    require_writable_repo(ctx, headers, &name, &config, locale).await?;
     Ok((resolved, name))
 }
 

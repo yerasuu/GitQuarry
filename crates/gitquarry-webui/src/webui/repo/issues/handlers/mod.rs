@@ -2,7 +2,7 @@
 //! Top-level routes, not nested under the repo's own `/{*repo}` path — see
 //! [`super`]'s own doc comment on why.
 
-use crate::webui::repo::can_view_repo;
+use crate::webui::repo::require_writable_repo;
 use crate::webui::{AppError, tracker_client};
 use axum::http::HeaderMap;
 use gitquarry_core::app::{AppContext, ResolvedRepo};
@@ -48,7 +48,7 @@ fn tracker_unavailable(locale: Locale) -> AppError {
 /// Resolves `repo` and checks the caller can actually see it — same
 /// reasoning as `pulls::handlers::resolve_target`: filing or commenting on
 /// an issue needs only view access, but these are top-level routes that
-/// `handler_repo`'s own [`can_view_repo`] gate never runs in front of, so
+/// `handler_repo`'s own [`can_view_repo`](crate::webui::repo::can_view_repo) gate never runs in front of, so
 /// the check has to happen here or not at all. Close/reopen/edit check the
 /// issue's own author-or-`Developer` bar on top of this, via
 /// [`require_manage_permission`] below. A rejection is 404, not 403, so a
@@ -70,9 +70,7 @@ async fn resolve_target(
         return Err(not_found());
     };
     let (config, _etag) = resolved.remote.get_repo_config().await?;
-    if !can_view_repo(ctx, headers, &name, &config).await? {
-        return Err(not_found());
-    }
+    require_writable_repo(ctx, headers, &name, &config, locale).await?;
     Ok((resolved, name))
 }
 
