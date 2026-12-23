@@ -34,8 +34,9 @@ const PEER_FETCH_QUEUE_WAIT: Duration = Duration::from_secs(30);
 /// is down gets the same pace as a working one.
 pub const PEER_REFETCH_INTERVAL: Duration = Duration::from_secs(60);
 
-/// A fetch that fails after holding its slot for this long keeps its peer from
-/// getting another for as long as it held that one. Otherwise a peer that
+/// A fetch that fails, or whose caller goes away, after holding its slot for
+/// this long keeps its peer from getting another for as long as it held that
+/// one. Otherwise a peer that
 /// stalls takes the slot back at once, one repo after another; this way it
 /// has one at most half the time. Under every limit that ends a stalled run,
 /// and over what a repo the peer doesn't have takes to be refused. A peer that
@@ -96,24 +97,56 @@ pub(super) struct FetchSlot<'a> {
 
 impl FetchSlot<'_> {
     /// Runs `fetch`, and makes the peer wait if it fails slowly or by flooding
-    /// git ([`RemoteFlood`]).
+    /// git ([`RemoteFlood`]), or is dropped after as long as a slow failure.
     pub(super) async fn run<T>(&self, fetch: impl Future<Output = Result<T>>) -> Result<T> {
-        let started = Instant::now();
+        let mut turn = Turn {
+            label: self.label,
+            started: Instant::now(),
+            end: TurnEnd::Failed,
+        };
         let fetched = fetch.await;
-        let mut held = started.elapsed();
-        if let Err(e) = &fetched
-            && e.chain().any(|cause| cause.is::<RemoteFlood>())
-        {
-            held = held.max(SLOW_FAILURE);
-        }
-        if fetched.is_err() && held >= SLOW_FAILURE {
-            let mut resting = RESTING_PEERS.lock().unwrap_or_else(PoisonError::into_inner);
-            resting.retain(|_, until| *until > Instant::now());
-            // The peer's other fetch may have failed too, after longer.
-            let until = resting.entry(self.label.to_owned()).or_insert_with(Instant::now);
-            *until = (*until).max(Instant::now() + held);
+        if let Err(e) = &fetched {
+            if e.chain().any(|cause| cause.is::<RemoteFlood>()) {
+                turn.end = TurnEnd::Flooded;
+            }
+        } else {
+            turn.end = TurnEnd::Fetched;
         }
         fetched
+    }
+}
+
+enum TurnEnd {
+    Fetched,
+    Failed,
+    Flooded,
+}
+
+/// A peer's use of a slot, settled on drop: a visitor who leaves drops the
+/// fetch, and a peer that stalls would otherwise get its slot back at once
+/// for as long as its visitors don't wait for the failure.
+struct Turn<'a> {
+    label: &'a str,
+    started: Instant,
+    /// [`TurnEnd::Failed`] until the fetch says otherwise.
+    end: TurnEnd,
+}
+
+impl Drop for Turn<'_> {
+    fn drop(&mut self) {
+        let held = match self.end {
+            TurnEnd::Fetched => return,
+            TurnEnd::Failed => self.started.elapsed(),
+            TurnEnd::Flooded => self.started.elapsed().max(SLOW_FAILURE),
+        };
+        if held < SLOW_FAILURE {
+            return;
+        }
+        let mut resting = RESTING_PEERS.lock().unwrap_or_else(PoisonError::into_inner);
+        resting.retain(|_, until| *until > Instant::now());
+        // The peer's other fetch may have failed too, after longer.
+        let until = resting.entry(self.label.to_owned()).or_insert_with(Instant::now);
+        *until = (*until).max(Instant::now() + held);
     }
 }
 

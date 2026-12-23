@@ -688,6 +688,43 @@ async fn a_peer_that_stalled_is_left_alone_for_as_long_as_it_held_its_slot() {
     assert!(dialing(&lines), "the peer was never dialed again");
 }
 
+/// Its visitors don't have to wait for the failure: each one that leaves would
+/// give the peer its slot back at once.
+#[tokio::test]
+async fn a_stalled_peer_is_left_alone_also_when_its_visitor_goes_away() {
+    use gitquarry_core::mirror::peer::PeerFetchBusy;
+
+    let _turn = HANGING_PEERS.lock().await;
+    let addr = silent_peer().await.to_string();
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = Arc::new(gitquarry_test_support::lab_peers(dir.path()));
+    let base = format!("http://{addr}");
+    let open = |name: &'static str| {
+        let (ctx, base) = (Arc::clone(&ctx), base.clone());
+        tokio::spawn(async move { ctx.open_remote_mirror_at("left-alone", &base, name).await.map(drop) })
+    };
+    let dialing = |lines: &[String]| lines.iter().any(|line| line.contains("remote-http"));
+
+    // One who leaves soon says nothing about the peer.
+    let hasty = open("acme/one");
+    assert!(dialing(&wait_for_processes(&addr, dialing).await));
+    hasty.abort();
+    assert!(hasty.await.unwrap_err().is_cancelled());
+    assert!(wait_for_processes(&addr, |lines| lines.is_empty()).await.is_empty());
+    let patient = open("acme/one");
+    assert!(dialing(&wait_for_processes(&addr, dialing).await));
+
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(40)).await;
+    patient.abort();
+    assert!(patient.await.unwrap_err().is_cancelled());
+    tokio::time::resume();
+
+    let next = tokio::time::timeout(Duration::from_secs(10), open("acme/two")).await;
+    let err = next.expect("the peer was dialed again").unwrap().unwrap_err();
+    assert!(err.chain().any(|cause| cause.is::<PeerFetchBusy>()), "{err:#}");
+}
+
 /// Fetches from a peer that sends `flood`, with too little time for a flood
 /// that nothing else stops.
 async fn fetch_flood(flood: Flood, max_memory_bytes: u64) -> anyhow::Error {
