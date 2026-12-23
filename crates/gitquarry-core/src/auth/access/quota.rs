@@ -13,7 +13,8 @@
 //! even if it pushes the owner over; the *next* one is. A release asset's
 //! size is known before it is stored, so its uploads weigh it against the
 //! room left instead (`domain::release::check_asset_quota`, and the external
-//! mirror's asset sync).
+//! mirror's asset sync), as a fork from a peer does with its pack
+//! (`domain::remote_fork`).
 
 use super::{resolve_group_uid, resolve_user_uid};
 use crate::crypto::Cipher;

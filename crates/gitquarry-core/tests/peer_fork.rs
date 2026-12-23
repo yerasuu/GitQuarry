@@ -8,11 +8,14 @@ use axum::http::{Method, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use gitquarry_core::app::{AppContext, ResolvedRepo};
+use gitquarry_core::auth::domain::user::set_storage_quota;
 use gitquarry_core::domain::remote_fork::{SeedFromRemote, seed_from_remote};
 use gitquarry_core::internal_api::handler_fork_from_remote;
 use gitquarry_core::storage::entities::{OwnerRef, RepoConfig, Visibility};
 use gitquarry_core::storage::remote::Manifest;
+use gitquarry_core::storage::uid::Uid;
 use gitquarry_core::storage::{Backend, Cas, settings};
+use gitquarry_i18n::Locale;
 use gitquarry_test_support::{Work, account, ctx, git, lab_peers};
 use std::net::SocketAddr;
 use std::path::Path;
@@ -126,8 +129,30 @@ impl Peer {
             description: None,
             peer_label: PEER,
         };
-        seed_from_remote(ctx, seed, gitquarry_i18n::Locale::En).await
+        seed_from_remote(ctx, seed, Locale::En).await
     }
+}
+
+/// Alice's request for `alice/demo`, as federation sends it to core.
+fn fork_request(peer_url: &str, alice: &Uid) -> Bytes {
+    let body = serde_json::json!({
+        "source_git_base_url": peer_url,
+        "source_repo_name": REPO,
+        "dest_full_name": "alice/demo",
+        "dest_owner_kind": "user",
+        "dest_owner_uid": alice,
+        "description": null,
+        "peer_label": PEER,
+        "acting_username": "alice",
+    });
+    Bytes::from(serde_json::to_vec(&body).unwrap())
+}
+
+/// What core answers to [`fork_request`].
+async fn ask_core(ctx: &Arc<AppContext>, peer_url: &str, alice: &Uid) -> serde_json::Value {
+    let response = handler_fork_from_remote(State(Arc::clone(ctx)), fork_request(peer_url, alice)).await;
+    let body = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    serde_json::from_slice(&body).unwrap()
 }
 
 async fn main_of(bare: &Path) -> String {
@@ -274,20 +299,10 @@ async fn a_fork_finishes_after_whoever_asked_for_it_left() {
     let sha = peer.commit("hello\n").await;
     let ctx = Arc::new(lab_peers(&dir.path().join("a")));
     let alice = account(&ctx, "alice", None).await;
-    let body = serde_json::to_vec(&serde_json::json!({
-        "source_git_base_url": peer.url,
-        "source_repo_name": REPO,
-        "dest_full_name": "alice/demo",
-        "dest_owner_kind": "user",
-        "dest_owner_uid": alice.uid,
-        "description": null,
-        "peer_label": PEER,
-        "acting_username": "alice",
-    }))
-    .unwrap();
+    let body = fork_request(&peer.url, &alice.uid);
 
     peer.verdict.send_replace(Verdict::Hold);
-    let call = tokio::spawn(handler_fork_from_remote(State(Arc::clone(&ctx)), Bytes::from(body)));
+    let call = tokio::spawn(handler_fork_from_remote(State(Arc::clone(&ctx)), body));
     peer.asked.notified().await;
     call.abort();
     assert!(call.await.unwrap_err().is_cancelled());
@@ -332,6 +347,44 @@ async fn a_retry_does_not_repeat_a_fork_still_being_fetched() {
     assert_eq!(named.uid, first.uid);
     let (manifest, _etag) = first.remote.get_manifest().await.unwrap();
     assert_eq!(manifest.refs.get("refs/heads/main"), Some(&sha));
+}
+
+#[tokio::test]
+async fn a_fork_larger_than_what_is_left_of_the_quota_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let peer = Peer::start(&dir.path().join("b")).await;
+    peer.commit("hello\n").await;
+    let ctx = Arc::new(lab_peers(&dir.path().join("a")));
+    let alice = account(&ctx, "alice", None).await;
+    set_storage_quota(&ctx, "alice", Some(1), Locale::En).await.unwrap();
+
+    let refused = ask_core(&ctx, &peer.url, &alice.uid).await;
+
+    assert_eq!(refused["ok"], false, "{refused}");
+    assert!(refused["reason"].as_str().unwrap().contains("quota"), "{refused}");
+    assert!(ctx.resolve_repo("alice/demo").await.unwrap().is_none());
+    assert_eq!(ctx.backend.list_prefix("repos/").await.unwrap(), Vec::new());
+
+    set_storage_quota(&ctx, "alice", Some(1 << 20), Locale::En)
+        .await
+        .unwrap();
+    let made = ask_core(&ctx, &peer.url, &alice.uid).await;
+    assert_eq!(made["ok"], true, "{made}");
+}
+
+/// The peer here can't be reached, so only a check made before the fetch can
+/// answer with the quota.
+#[tokio::test]
+async fn an_owner_with_no_quota_left_is_refused_before_the_peer_is_asked() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = Arc::new(lab_peers(dir.path()));
+    let alice = account(&ctx, "alice", None).await;
+    set_storage_quota(&ctx, "alice", Some(0), Locale::En).await.unwrap();
+
+    let refused = ask_core(&ctx, "http://127.0.0.1:1", &alice.uid).await;
+
+    assert_eq!(refused["ok"], false, "{refused}");
+    assert!(refused["reason"].as_str().unwrap().contains("quota"), "{refused}");
 }
 
 /// The real backend, except that no repo's config can be written.

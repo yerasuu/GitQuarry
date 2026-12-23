@@ -24,7 +24,7 @@ use crate::auth::access;
 use crate::auth::domain::pat::MAX_LIFETIME_DAYS;
 use crate::auth::entities::Permission;
 use crate::domain::merge_request;
-use crate::domain::remote_fork::{EmptySource, SeedFromRemote, seed_from_remote};
+use crate::domain::remote_fork::{EmptySource, ForkOverQuota, SeedFromRemote, seed_from_remote};
 use crate::storage;
 use crate::storage::entities::{OwnerRef, Visibility};
 use crate::storage::uid::Uid;
@@ -539,8 +539,8 @@ fn fork_rejected(reason: impl Into<String>) -> Response {
 
 /// What the user who asked for the fork is told. A fetch failure carries
 /// git's command line and stderr, the peer's address and local paths, so
-/// only this server being busy and the repo being empty are passed on as
-/// they are.
+/// only this server being busy, the repo being empty and the owner's quota
+/// are passed on as they are.
 fn fork_failure_reason(peer: &str, repo: &str, error: &anyhow::Error) -> String {
     if let Some(busy) = error
         .chain()
@@ -550,6 +550,9 @@ fn fork_failure_reason(peer: &str, repo: &str, error: &anyhow::Error) -> String 
     }
     if let Some(empty) = error.downcast_ref::<EmptySource>() {
         return empty.to_string();
+    }
+    if let Some(over_quota) = error.downcast_ref::<ForkOverQuota>() {
+        return over_quota.to_string();
     }
     tracing::warn!(target: "gitquarry::internal_api", peer, repo, error = %format!("{error:#}"), "couldn't fork from a peer");
     "couldn't copy the repo from the peer, try again later".to_string()

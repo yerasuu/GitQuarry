@@ -362,6 +362,9 @@ serves for the running version.
   being created is refused as a name already taken. Before, the second request
   took the name over and the first copy was thrown away once finished, so each
   retry of a slow fork started another whole copy.
+- A fork from a peer that doesn't fit in what is left of its owner's storage
+  quota is refused, and the reason says so. Its size was counted but never
+  checked, so forking went past any quota.
 - Only a repo the peer lists as public can be forked from it. Before, anyone
   who knew the name of a peer's unlisted repo could fork it, which made a
   public, listed copy here.
