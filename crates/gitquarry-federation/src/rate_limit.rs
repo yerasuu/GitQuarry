@@ -130,9 +130,10 @@ impl PeerRateLimiter {
 
     /// Whether a bearer token from `client` is still worth a storage lookup:
     /// `false` once `client` has sent `max` tokens within `window` that
-    /// resolved to nothing ([`Self::record_unresolved_token`]). Past that its
-    /// requests are public ones, whatever token they carry — a real token
-    /// sent from the same address included, until the window frees up.
+    /// resolved to nothing ([`Self::record_unresolved_token`]). Past that no
+    /// token from it is looked up until the window frees up, a real one sent
+    /// from the same address included, so whoever asks must not be told that
+    /// its token is wrong.
     pub fn may_look_up_token(&self, client: &str, max: u32, window: Duration) -> bool {
         self.unresolved.has_room(client, max, window)
     }

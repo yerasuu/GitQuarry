@@ -83,18 +83,22 @@ fn core_calls(method: &Method, path: &str) -> CoreCalls {
 async fn check(state: &FederationState, bearer: Option<String>, ip: String, cost: CoreCalls) -> bool {
     let (public_max, public_window) = (state.rate_limit_public_max, state.rate_limit_public_window);
     if let Some(secret) = bearer {
-        if let Ok(Some((owner, token))) = access::resolve_by_token(state.backend.as_ref(), &state.cipher, &secret).await
-        {
-            return state.rate_limiter.check_token(
-                &owner,
-                cost.with_token(token.repos.len()),
-                state.rate_limit_token_max,
-                state.rate_limit_token_window,
-            );
+        match access::resolve_by_token(state.backend.as_ref(), &state.cipher, &secret).await {
+            Ok(Some((owner, token))) => {
+                return state.rate_limiter.check_token(
+                    &owner,
+                    cost.with_token(token.repos.len()),
+                    state.rate_limit_token_max,
+                    state.rate_limit_token_window,
+                );
+            }
+            Ok(None) => state
+                .rate_limiter
+                .record_unresolved_token(&ip, public_max, public_window),
+            // Nobody knows whether this one is a token, so it says nothing
+            // against whoever shares the address; the handler reports the error.
+            Err(_) => {}
         }
-        state
-            .rate_limiter
-            .record_unresolved_token(&ip, public_max, public_window);
     }
     // No bearer token, or one that didn't resolve — the public bucket,
     // keyed by IP either way: a garbage `Authorization` header must not
@@ -112,11 +116,21 @@ async fn check(state: &FederationState, bearer: Option<String>, ip: String, cost
 }
 
 /// Whether `ip` has sent so many unknown tokens that whatever token it sends
-/// now is ignored.
+/// now is not looked up.
 fn ignores_token(state: &FederationState, ip: &str) -> bool {
     !state
         .rate_limiter
         .may_look_up_token(ip, state.rate_limit_public_max, state.rate_limit_public_window)
+}
+
+/// Whether the answer on `path` depends on the access token sent with it. Must
+/// follow which handlers of [`super::api`] and [`super::api_pulls`] read one.
+fn takes_token(path: &str) -> bool {
+    path.starts_with("/_api/repos") || path.starts_with("/_api/pulls")
+}
+
+fn too_many_requests() -> Response {
+    (StatusCode::TOO_MANY_REQUESTS, "rate limit exceeded").into_response()
 }
 
 type BoxResponseFuture = Pin<Box<dyn Future<Output = Response> + Send>>;
@@ -125,23 +139,27 @@ type BoxResponseFuture = Pin<Box<dyn Future<Output = Response> + Send>>;
 /// captured — same pattern `web::require_internal_token`'s own caller
 /// uses for its captured secret.
 pub(super) fn layer(state: Arc<FederationState>) -> impl Fn(Request, Next) -> BoxResponseFuture + Clone {
-    move |mut req: Request, next: Next| {
+    move |req: Request, next: Next| {
         let state = Arc::clone(&state);
         let ip = client_ip(req.headers());
-        let mut bearer = bearer_token(&req);
+        // Elsewhere the header holds a sister's secret, which is no access
+        // token: looked up as one it would count as unknown, against the tokens
+        // of everybody on that instance. Its routes check it themselves.
+        let mut bearer = bearer_token(&req).filter(|_| req.uri().path().starts_with("/_api/"));
         if bearer.is_some() && ignores_token(&state, &ip) {
-            bearer = None;
-            // The handlers look the token up themselves, so an ignored one
-            // must not reach them. A sister's secret comes in the same header
-            // and is no access token: its routes keep it.
-            if req.uri().path().starts_with("/_api/") {
-                req.headers_mut().remove(header::AUTHORIZATION);
+            // It may be a real token, of somebody behind the same address as
+            // whoever sent the unknown ones. Answered as if it weren't there, its
+            // owner would read a 401 as a revoked token and a list without its
+            // repos as repos that are gone.
+            if takes_token(req.uri().path()) {
+                return Box::pin(async { too_many_requests() });
             }
+            bearer = None;
         }
         let cost = core_calls(req.method(), req.uri().path());
         Box::pin(async move {
             if !check(&state, bearer, ip, cost).await {
-                return (StatusCode::TOO_MANY_REQUESTS, "rate limit exceeded").into_response();
+                return too_many_requests();
             }
             next.run(req).await
         })

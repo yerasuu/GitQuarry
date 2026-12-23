@@ -318,9 +318,9 @@ async fn a_token_s_repo_listing_counts_for_each_repo_core_is_asked_about() {
     assert_eq!(one("/_api/repos/acme/elsewhere").await.status, StatusCode::NOT_FOUND);
 }
 
-/// A client past its share of unknown tokens is a public caller whatever it
-/// sends, although its own ceiling (a peer's override here) still has room.
-/// Only access tokens: a sister's secret is a credential of another kind.
+/// A client past its share of unknown tokens has none looked up, although its
+/// own ceiling (a peer's override here) still has room. Only access tokens: a
+/// sister's secret is a credential of another kind.
 #[tokio::test]
 async fn an_ignored_token_opens_nothing_and_a_sister_secret_still_does() {
     let dir = tempfile::tempdir().unwrap();
@@ -354,15 +354,125 @@ async fn an_ignored_token_opens_nothing_and_a_sister_secret_still_does() {
         send(&router(Arc::clone(&state)), req).await.status
     };
 
+    let bans = async || {
+        let req = Request::get("/_federation/sister/bans")
+            .header("x-forwarded-for", "1.2.3.4")
+            .header(header::AUTHORIZATION, "Bearer sister-secret")
+            .body(Body::empty())
+            .unwrap();
+        send(&router(Arc::clone(&state)), req).await.status
+    };
+
+    // Nor is it an unknown token, which would spend the share of its instance.
+    assert_eq!(bans().await, StatusCode::OK);
+    assert_eq!(merge("1.2.3.4").await, StatusCode::BAD_GATEWAY);
+
     assert!(allowed(&state, "1.2.3.4", Some("token_garbage")).await);
-    assert_eq!(merge("1.2.3.4").await, StatusCode::UNAUTHORIZED);
+    assert_eq!(merge("1.2.3.4").await, StatusCode::TOO_MANY_REQUESTS);
     // From elsewhere the same token resolves, and core is asked (and is down).
     assert_eq!(merge("9.9.9.9").await, StatusCode::BAD_GATEWAY);
 
-    let bans = Request::get("/_federation/sister/bans")
-        .header("x-forwarded-for", "1.2.3.4")
-        .header(header::AUTHORIZATION, "Bearer sister-secret")
-        .body(Body::empty())
-        .unwrap();
-    assert_eq!(send(&router(Arc::clone(&state)), bans).await.status, StatusCode::OK);
+    assert_eq!(bans().await, StatusCode::OK);
+}
+
+/// Whoever shares an address with a client that sent unknown tokens is told to
+/// come back later: a 401 would say that its token was revoked, and a list
+/// without its repos that they are gone.
+#[tokio::test]
+async fn a_real_token_behind_a_spent_address_is_never_answered_as_a_wrong_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let (core, calls) = spawn_counting_core().await;
+    // Room left in the public bucket, so that only the unknown tokens count.
+    let state = Arc::new(FederationState {
+        rate_limit_public_max: 100,
+        ..Arc::unwrap_or_clone(federation_state(dir.path(), &core))
+    });
+    let (_, secret) = gitquarry_federation::domain::token::create(
+        state.backend.as_ref(),
+        &state.cipher,
+        "alice",
+        "listing",
+        [gitquarry_wire::Uid::from("mine".to_string())].into_iter().collect(),
+        true,
+        None,
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let get = async |path: &str, ip: &str, bearer: Option<&str>| {
+        let mut req = Request::get(path).header("x-forwarded-for", ip);
+        if let Some(bearer) = bearer {
+            req = req.header(header::AUTHORIZATION, format!("Bearer {bearer}"));
+        }
+        send(&router(Arc::clone(&state)), req.body(Body::empty()).unwrap()).await
+    };
+    let page = get("/_api/repos", "5.6.7.8", Some(&secret)).await;
+    assert!(page.body.contains("acme/mine"), "{}", page.body);
+
+    for _ in 0..100 {
+        state
+            .rate_limiter
+            .record_unresolved_token("5.6.7.8", 100, state.rate_limit_public_window);
+    }
+    let before = calls.load(Ordering::Relaxed);
+    for path in [
+        "/_api/repos",
+        "/_api/repos/acme/mine",
+        "/_api/pulls?repo=acme/mine",
+        "/_api/pulls/detail?repo=acme/mine&number=1",
+    ] {
+        let page = get(path, "5.6.7.8", Some(&secret)).await;
+        assert_eq!(page.status, StatusCode::TOO_MANY_REQUESTS, "{path}: {}", page.body);
+    }
+    assert_eq!(calls.load(Ordering::Relaxed), before, "core was asked");
+
+    // What needs no token is still answered, and so is the token elsewhere.
+    let page = get("/_api/repos", "5.6.7.8", None).await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    let page = get("/_api/instance", "5.6.7.8", Some(&secret)).await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    let page = get("/_api/repos", "9.9.9.9", Some(&secret)).await;
+    assert!(page.body.contains("acme/mine"), "{}", page.body);
+}
+
+/// While the bucket can't be read nobody knows which tokens are real, so none
+/// counts as unknown against the address it came from.
+#[tokio::test]
+async fn a_token_that_could_not_be_looked_up_does_not_count_as_unknown() {
+    let dir = tempfile::tempdir().unwrap();
+    let (core, _) = spawn_counting_core().await;
+    let state = Arc::new(FederationState {
+        rate_limit_public_max: 1,
+        ..Arc::unwrap_or_clone(federation_state(dir.path(), &core))
+    });
+    let (_, secret) = gitquarry_federation::domain::token::create(
+        state.backend.as_ref(),
+        &state.cipher,
+        "alice",
+        "listing",
+        [gitquarry_wire::Uid::from("mine".to_string())].into_iter().collect(),
+        false,
+        None,
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    // Shares the rate limiter, and fails to open whatever it reads.
+    let unreadable = Arc::new(FederationState {
+        cipher: Arc::new(s3db::Cipher::derive("another passphrase", &Default::default()).unwrap()),
+        ..state.as_ref().clone()
+    });
+    let list = async |state: &Arc<FederationState>| {
+        let req = Request::get("/_api/repos")
+            .header("x-forwarded-for", "5.6.7.8")
+            .header(header::AUTHORIZATION, format!("Bearer {secret}"))
+            .body(Body::empty())
+            .unwrap();
+        send(&router(Arc::clone(state)), req).await
+    };
+    assert_eq!(list(&unreadable).await.status, StatusCode::BAD_GATEWAY);
+
+    let page = list(&state).await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    assert!(page.body.contains("acme/mine"), "{}", page.body);
 }

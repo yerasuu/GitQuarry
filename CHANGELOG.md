@@ -629,7 +629,7 @@ serves for the running version.
 - Federation's public rate limit no longer reads the bucket for each
   request: the peers' rate limit overrides are read at most every 30 s, and
   a client that sent as many unknown bearer tokens as the public limit allows
-  has its tokens ignored until the window frees up.
+  has no token looked up until the window frees up.
 - A peer's own public rate limit now reaches a peer linked by DNS name or
   by IPv6 address, not only one linked by IPv4 address: its URL hosts are
   resolved when the overrides are read (at most 8 addresses each, public
@@ -665,9 +665,12 @@ serves for the running version.
   Creating tokens on `/_account/tokens` is limited per user in the same way, and a
   token names at most 256 repos.
 - A federation access token sent by a client that has used up its unknown-token
-  allowance is now ignored everywhere, as documented: `/_api/*` answers as to
-  anyone without a token. Such a token was still looked up, and still worked,
-  for a client whose own limit on `/_peers` is above the public one.
+  allowance is never looked up: `/_api/repos*` and `/_api/pulls*` answer it with
+  a 429. Such a token still worked for a client whose own limit on `/_peers` is
+  above the public one, and otherwise got a 401 or a list without its repos,
+  which told the owner of a good token behind the same address that it was
+  revoked or its repos gone. A sister's calls and a bucket that can't be read no
+  longer use up that allowance.
 - Anonymous gossip announces can make an instance check at most 128 candidates
   at once, however many addresses they come from; the ones past that are skipped
   until they are announced again. The rate limit only counted per address. Each

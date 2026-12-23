@@ -461,9 +461,11 @@ tokens, as a sliding window kept in memory (it resets on restart):
 - **Token form**: creating a token on `/_account/tokens` counts 1 plus 2 per repo
   named against a limit of its own per user, with the token bucket's numbers.
 - An unknown bearer token falls into the public bucket. A client that sent as
-  many unknown tokens as the public limit allows has its tokens ignored until the
-  window frees up, so token guessing cannot cost a bucket read each time: `/_api/*`
-  answers it as a caller without a token. A sister's secret is not such a token.
+  many unknown tokens as the public limit allows has no token looked up until the
+  window frees up, so token guessing cannot cost a bucket read each time:
+  `/_api/repos*` and `/_api/pulls*` answer any token from it with 429, since it may
+  be a good one of somebody behind the same address. A sister's secret is not such
+  a token.
 - **Per-peer override**: `/_peers` can set a linked peer's own public limit
   (requests per window; empty returns it to the instance limit). It applies to
   callers whose address equals the host of that peer's web or git URL. That is a
