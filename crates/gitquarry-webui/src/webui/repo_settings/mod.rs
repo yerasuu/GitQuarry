@@ -411,6 +411,8 @@ pub(crate) async fn handler_repo_conf_post(
     let owner_display =
         access::resolve_owner_display(ctx.backend().as_ref(), &ctx.cipher, config.owner.as_ref()).await?;
     let granted = access::list_repo_permissions(&ctx.backend(), &ctx.cipher, &resolved.uid).await?;
+    let reviewers_without_grant =
+        fetch_reviewers_without_grant(&ctx, &resolved.uid, &config, section_for_action(&form.action)).await?;
     let mirrors_list = gitquarry_mirror_external::domain::list_with_etags(&ctx, &resolved.uid).await?;
     let mr_links_by_mirror = mirrors::fetch_mr_links_by_mirror(&ctx, &resolved.uid, &mirrors_list).await?;
     let deletion_records = mirror_deletions::fetch_deletion_records(&ctx, &resolved.uid, &mirrors_list).await?;
@@ -480,6 +482,7 @@ pub(crate) async fn handler_repo_conf_post(
                     RepoState {
                         manifest: &manifest,
                         granted: &granted,
+                        reviewers_without_grant: &reviewers_without_grant,
                         mirrors: &mirrors_list,
                         mr_links: &mr_links_by_mirror,
                         deletion_records: &deletion_records,
@@ -536,6 +539,7 @@ pub(crate) async fn handler_repo_conf_post(
         RepoState {
             manifest: &manifest,
             granted: &granted,
+            reviewers_without_grant: &reviewers_without_grant,
             mirrors: &mirrors_list,
             mr_links: &mr_links_by_mirror,
             deletion_records: &deletion_records,
@@ -907,6 +911,7 @@ pub(crate) use mirrors::fetch_mr_links_by_mirror;
 pub(crate) use publish_mirrors::list_publish_mirrors;
 pub(crate) use release_status::fetch_release_links;
 pub(crate) use release_trash::fetch_release_trash;
+pub(crate) use required_reviewers::fetch_reviewers_without_grant;
 pub(crate) use webhooks::{DeliveryLog, fetch_delivery_log};
 
 /// `manifest`/`granted` always travel together into [`render_settings_section`]
@@ -916,6 +921,8 @@ pub(crate) use webhooks::{DeliveryLog, fetch_delivery_log};
 pub(crate) struct RepoState<'a> {
     pub manifest: &'a Manifest,
     pub granted: &'a [(User, Permission)],
+    /// See `required_reviewers::fetch_reviewers_without_grant`.
+    pub reviewers_without_grant: &'a std::collections::BTreeSet<String>,
     /// Each mirror with its current etag — the edit form's CAS guard, see
     /// `mirrors::render_mirror_form`.
     pub mirrors: &'a [(gitquarry_mirror_external::access::ExternalMirror, String)],
@@ -1133,6 +1140,7 @@ pub(crate) fn render_settings_section(
     let RepoState {
         manifest,
         granted,
+        reviewers_without_grant,
         mirrors,
         mr_links,
         deletion_records,
@@ -1212,6 +1220,7 @@ pub(crate) fn render_settings_section(
             (required_reviewers::render_required_reviewers_form(
                 repo_name,
                 config,
+                reviewers_without_grant,
                 csrf,
                 retry_for("set_required_reviewers"),
                 locale,

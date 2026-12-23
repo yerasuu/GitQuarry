@@ -132,6 +132,10 @@ serves for the running version.
 - An assignee, reviewer or required reviewer who no longer holds a grant on
   the repo no longer makes saving the merge request, issue or repo setting
   fail: stored names are kept, and only newly added ones need a grant.
+- A required reviewer who lost access to the repo no longer blocks its merges
+  without explanation: the refused merge and the repo's required reviewers
+  page name them. Their approval is still required until they are removed from
+  the list.
 - A repo's owners and maintainers can open its required reviewers page
   (`?view=settings_reviewers`), which they could already save but only
   instance admins could open.

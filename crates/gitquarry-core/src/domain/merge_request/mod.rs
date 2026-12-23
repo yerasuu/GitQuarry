@@ -1263,10 +1263,16 @@ async fn ready(
     if let Some(missing) =
         missing_required_reviewers(&repo_config, git_dir, &mr, &target_sha, &head_sha, &summary).await?
     {
-        return Err(reject(
-            RejectionKind::Blocked,
-            msg::merge_request_missing_required_reviewers(locale, &missing.join(", ")),
-        ));
+        let mut message = msg::merge_request_missing_required_reviewers(locale, &missing.join(", "));
+        let mut without_grant =
+            crate::domain::repo::required_reviewers_without_grant(ctx, &target.uid, &repo_config).await?;
+        without_grant.retain(|name| missing.contains(name));
+        if !without_grant.is_empty() {
+            let names = without_grant.into_iter().collect::<Vec<_>>().join(", ");
+            message.push_str("; ");
+            message.push_str(&msg::required_reviewers_without_grant(locale, &names));
+        }
+        return Err(reject(RejectionKind::Blocked, message));
     }
     if *strategy == MergeStrategy::FastForward && !git::is_ancestor(git_dir, &target_sha, &head_sha).await? {
         return Err(reject(

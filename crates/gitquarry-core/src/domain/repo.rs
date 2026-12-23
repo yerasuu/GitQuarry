@@ -1420,6 +1420,29 @@ pub(crate) async fn holds_grant(ctx: &AppContext, full_name: &str, uid: &Uid, us
     }
 }
 
+/// The `required_reviewers` of `config` who hold no grant on the repo `uid`
+/// any more, sorted. They still have to approve before a merge: dropping the
+/// requirement here would let through what the repo's owner asked to have
+/// reviewed. This is for telling whoever can edit the list that a name on it
+/// may never approve (a private repo hides the merge request from it).
+///
+/// # Errors
+///
+/// When an account or the repo's group chain can't be read.
+pub async fn required_reviewers_without_grant(
+    ctx: &AppContext,
+    uid: &Uid,
+    config: &RepoConfig,
+) -> Result<BTreeSet<String>> {
+    let mut without = BTreeSet::new();
+    for username in &config.required_reviewers {
+        if !holds_grant(ctx, &config.full_name, uid, username).await? {
+            without.insert(username.clone());
+        }
+    }
+    Ok(without)
+}
+
 /// Parses `"alice, bob, ..."`, hard-validating each name not already stored
 /// is an account holding a grant on the repo — unlike [`set_topics`]'s
 /// silently-drop-the-bad-token tolerance, a typo'd required reviewer would
@@ -1428,7 +1451,8 @@ pub(crate) async fn holds_grant(ctx: &AppContext, full_name: &str, uid: &Uid, us
 /// "nobody by that name can ever satisfy this"), so this bails on the first
 /// name that doesn't qualify and names it, same as `domain::issue::edit`'s
 /// assignee validation. A stored name is kept even after losing its grant,
-/// so that it can't block saving the rest of the list.
+/// so that it can't block saving the rest of the list; it keeps blocking
+/// merges until it is taken off (see [`required_reviewers_without_grant`]).
 pub async fn set_required_reviewers(
     ctx: &AppContext,
     resolved: &ResolvedRepo,

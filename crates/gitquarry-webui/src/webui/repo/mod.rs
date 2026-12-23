@@ -864,6 +864,8 @@ pub(crate) async fn handler_repo(
         let group_names = gitquarry_core::auth::access::list_group_names(ctx.backend().as_ref()).await?;
         let granted =
             gitquarry_core::auth::access::list_repo_permissions(&ctx.backend(), &ctx.cipher, &resolved.uid).await?;
+        let reviewers_without_grant =
+            repo_settings::fetch_reviewers_without_grant(&ctx, &resolved.uid, &config, view).await?;
         let (manifest, _etag) = resolved.remote.get_manifest().await?;
         let mirrors_list = gitquarry_mirror_external::domain::list_with_etags(&ctx, &resolved.uid).await?;
         let mr_links_by_mirror = repo_settings::fetch_mr_links_by_mirror(&ctx, &resolved.uid, &mirrors_list).await?;
@@ -898,6 +900,7 @@ pub(crate) async fn handler_repo(
             repo_settings::RepoState {
                 manifest: &manifest,
                 granted: &granted,
+                reviewers_without_grant: &reviewers_without_grant,
                 mirrors: &mirrors_list,
                 mr_links: &mr_links_by_mirror,
                 deletion_records: &deletion_records,

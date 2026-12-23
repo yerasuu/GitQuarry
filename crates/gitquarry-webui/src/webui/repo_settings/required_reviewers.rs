@@ -9,6 +9,7 @@ use gitquarry_core::domain;
 use gitquarry_core::storage::Cas;
 use gitquarry_core::storage::entities::RepoConfig;
 use maud::{Markup, PreEscaped, html};
+use std::collections::BTreeSet;
 
 /// `form.required_reviewers` is comma-separated, each name checked against
 /// real users (`domain::repo::set_required_reviewers`'s own doc comment on
@@ -43,9 +44,24 @@ pub(super) async fn save_required_reviewers(
     })
 }
 
+/// The required reviewers the form warns about; empty without reading
+/// anything unless `section` is the one that shows them.
+pub(crate) async fn fetch_reviewers_without_grant(
+    ctx: &gitquarry_core::app::AppContext,
+    uid: &gitquarry_core::storage::uid::Uid,
+    config: &RepoConfig,
+    section: &str,
+) -> anyhow::Result<BTreeSet<String>> {
+    if section != "settings_reviewers" {
+        return Ok(BTreeSet::new());
+    }
+    domain::repo::required_reviewers_without_grant(ctx, uid, config).await
+}
+
 pub fn render_required_reviewers_form(
     repo_name: &str,
     config: &RepoConfig,
+    without_grant: &BTreeSet<String>,
     csrf: &str,
     retry: Option<&RepoConfForm>,
     locale: gitquarry_i18n::Locale,
@@ -55,6 +71,11 @@ pub fn render_required_reviewers_form(
     let current = retry.map_or(stored.as_str(), |f| f.required_reviewers.as_str());
     html! {
         (settings_section(&t::required_reviewers_heading(locale), Some(&t::required_reviewers_prose(locale)), html! {
+            @if !without_grant.is_empty() {
+                p class="alert alert-warn" id="reviewers-without-grant" {
+                    (t::required_reviewers_without_grant(locale, &without_grant.iter().cloned().collect::<Vec<_>>().join(", ")))
+                }
+            }
             form method="post" action=(repo_link(repo_name, "settings", "").to_string()) data-async data-async-target="#repo-settings-body" data-confirm=(t::save_required_reviewers_confirm(locale)) {
                 (PreEscaped(csrf))
                 input type="hidden" name="conf_action" value="set_required_reviewers";

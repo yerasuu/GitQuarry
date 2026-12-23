@@ -1,6 +1,7 @@
 use crate::support::*;
 use axum::http::StatusCode;
 use gitquarry_core::auth::entities::Permission;
+use gitquarry_i18n::Locale;
 
 #[tokio::test]
 async fn required_reviewers_form_is_empty_until_reviewers_are_saved() {
@@ -23,6 +24,35 @@ async fn required_reviewers_form_is_empty_until_reviewers_are_saved() {
 }
 
 const REVIEWERS: &str = "settings_reviewers";
+const NOTICE: &str = r#"id="reviewers-without-grant""#;
+
+#[tokio::test]
+async fn a_required_reviewer_who_lost_the_grant_is_pointed_out_until_removed() {
+    let gq = Instance::new().await;
+    gq.user_with_perm("maint", Permission::Maintainer).await;
+    gq.user_with_perm("carol", Permission::Reporter).await;
+    let maint = gq.login("maint").await;
+    let require = |names: &'static str| [("conf_action", "set_required_reviewers"), ("required_reviewers", names)];
+
+    let page = gq.save(&maint, &require("alice, carol")).await;
+    assert!(page.body.contains(r#"value="alice, carol""#), "{}", page.body);
+    assert!(!page.body.contains(NOTICE), "{}", page.body);
+
+    let uid = gq.resolved().await.uid;
+    gitquarry_core::domain::repo::set_permission(&gq.ctx, &uid, "carol", None, Locale::En)
+        .await
+        .unwrap();
+
+    let page = gq.get(&settings_url(REVIEWERS), Some(&maint)).await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    let notice = page.body.split_once(NOTICE).expect("no notice").1;
+    let notice = notice.split_once("</p>").unwrap().0;
+    assert!(notice.contains("carol") && !notice.contains("alice"), "{notice}");
+
+    let page = gq.save(&maint, &require("alice")).await;
+    assert!(page.body.contains(r#"value="alice""#), "{}", page.body);
+    assert!(!page.body.contains(NOTICE), "{}", page.body);
+}
 
 /// The section a `Maintainer` may post to has to open for them too, or they
 /// are told to remove a reviewer on a page that refuses them.

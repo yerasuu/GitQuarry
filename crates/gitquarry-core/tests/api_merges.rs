@@ -671,6 +671,57 @@ async fn merge_lands_with_each_strategy() {
     assert_eq!(code(&page), "invalid_state", "{}", page.body);
 }
 
+/// carol was required when she lost her grant: on this private repo she can't
+/// even see the merge request, so the block never lifts by itself. It must
+/// hold (nobody reviewed), and say why and how it is lifted.
+#[tokio::test]
+async fn a_required_reviewer_without_a_grant_blocks_and_the_refusal_says_so() {
+    let dir = tempfile::tempdir().unwrap();
+    let fx = fixture(dir.path()).await;
+    let bob = fx.token("bob", WRITE).await;
+    let carol = fx.token("carol", WRITE).await;
+    let number = fx.open(&bob, "topic-merge").await;
+    let merge = format!("/_api/v1/repos/:uid/merges/{number}/merge");
+    let require = async |names: &str| {
+        gitquarry_core::domain::repo::set_required_reviewers(&fx.ctx, &fx.resolved, names, Locale::En)
+            .await
+            .unwrap()
+    };
+    require("alice, carol").await;
+
+    let page = fx.post(&merge, &bob, json!({})).await;
+    assert_eq!(code(&page), "merge_blocked", "{}", page.body);
+    assert!(page.body.contains("alice, carol"), "{}", page.body);
+    assert!(!page.body.contains("without access"), "{}", page.body);
+
+    gitquarry_core::domain::repo::set_permission(&fx.ctx, &fx.repo, "carol", None, Locale::En)
+        .await
+        .unwrap();
+    let review = fx
+        .post(
+            &format!("/_api/v1/repos/:uid/merges/{number}/reviews"),
+            &carol,
+            json!({"verdict": "approved", "head_sha": fx.tips["topic-merge"]}),
+        )
+        .await;
+    assert_eq!(review.status, StatusCode::NOT_FOUND, "{}", review.body);
+
+    for uri in [merge.clone(), format!("{merge}?dry_run=true")] {
+        let page = fx.post(&uri, &bob, json!({})).await;
+        assert_eq!(code(&page), "merge_blocked", "{uri}: {}", page.body);
+        assert!(
+            page.body.contains("without access granted on this repo: carol"),
+            "{uri}: {}",
+            page.body
+        );
+        assert!(page.body.contains("required reviewers"), "{uri}: {}", page.body);
+    }
+
+    require("").await;
+    let page = fx.post(&merge, &bob, json!({})).await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+}
+
 #[tokio::test]
 async fn fast_forward_moves_main_to_the_source_tip() {
     let dir = tempfile::tempdir().unwrap();

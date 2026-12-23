@@ -95,6 +95,17 @@ msg!(
 );
 
 msg!(
+    /// Follows `merge_request_missing_required_reviewers` when some of those
+    /// names lost their grant on the repo after being required: on a private
+    /// repo they can't open the merge request to approve it, so waiting for
+    /// them never ends.
+    required_reviewers_without_grant(names: &str) {
+        Locale::Es => "sin acceso concedido en este repo: {names} (un maintainer puede quitarlos en los ajustes del repo, reviewers requeridos)",
+        Locale::En => "without access granted on this repo: {names} (a maintainer can remove them in the repo's settings, required reviewers)",
+    }
+);
+
+msg!(
     /// `domain::merge_request::edit_metadata`: a submitted reviewer username
     /// isn't an account with a grant on the repo. Says the same for a missing
     /// account and an ungranted one, so the field can't probe usernames; same

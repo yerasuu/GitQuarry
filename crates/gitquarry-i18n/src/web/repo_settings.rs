@@ -91,6 +91,10 @@ msg!(required_reviewers_prose() {
     Locale::Es => "Deben aprobar antes de poder mergear un MR, ademas de lo que pida un CODEOWNERS en la raiz del repo para los archivos que toque.",
     Locale::En => "Must approve before an MR can merge, on top of whatever a CODEOWNERS file at the repo root additionally requires for the files it touches.",
 });
+msg!(required_reviewers_without_grant(names: &str) {
+    Locale::Es => "Ya no tienen acceso concedido en este repo: {names}. Su aprobacion se sigue exigiendo y puede que nunca llegue; quitalos de la lista para dejar de pedirla.",
+    Locale::En => "No longer have access granted on this repo: {names}. Their approval is still required and may never come; remove them from the list to stop asking for it.",
+});
 msg!(required_reviewers_placeholder() { Locale::Es => "alice, bob", Locale::En => "alice, bob" });
 
 msg!(close_issues_heading() { Locale::Es => "cierre de issues al mergear", Locale::En => "closing issues on merge" });
