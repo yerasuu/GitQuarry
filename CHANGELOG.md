@@ -385,6 +385,7 @@ serves for the running version.
 - The shutdown log names the background tasks a drain is waiting for, and those it cuts, in `running`.
 - Stopping the server no longer waits the whole grace for a mirror sync, a backup or other periodic work that is stuck: it is cut 30 seconds after the drain starts, and the next start does it again.
 - A request that an S3 or R2 bucket accepts and never answers now fails instead of blocking what asked for it until a restart. A read, write or delete gets 2 minutes per attempt and is retried; an upload gets longer the bigger it is, and a download fails after 2 minutes without data.
+- One external mirror whose sync never ends no longer stops every later sync until a restart: a repo's part of a sweep is cut after 4 hours.
 
 ### Security
 

@@ -37,7 +37,8 @@ gitquarry-test-support = { workspace = true }
 async-trait = { workspace = true }
 axum = { workspace = true }
 serde_json = { workspace = true }
-tokio = { workspace = true, features = ["net"] }
+# tests/sync_stuck.rs runs the hours a stuck sync takes on tokio's paused clock.
+tokio = { workspace = true, features = ["net", "test-util"] }
 
 [lints.rust]
 unsafe_code = "forbid"

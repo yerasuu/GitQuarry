@@ -31,7 +31,7 @@ const SYNC_INTERVAL: Duration = Duration::from_secs(15 * 60);
 
 /// Runs [`sync_all_repos_once`] on [`SYNC_INTERVAL`] until a drain starts —
 /// `gitquarry-server` spawns this in-process at startup
-/// (`Shutdown::spawn`), same as `mirror::gc::run_periodic_sweep`'s own tick.
+/// (`Shutdown::spawn_periodic`), same as `mirror::gc::run_periodic_sweep`'s own tick.
 /// Never exits on a tick failure, same discipline that sweep already
 /// establishes.
 pub async fn run_periodic_sync(ctx: Arc<AppContext>) {
@@ -56,8 +56,9 @@ pub enum SyncTrigger {
     /// never a deletion, a forced or non-fast-forward update, release work or
     /// any other step that a timeout mid-way could leave half done.
     PreServe,
-    /// The periodic [`run_periodic_sync`] tick. Runs to the end, so it may
-    /// take every phase the mirror's own configuration enables.
+    /// The periodic [`run_periodic_sync`] tick. Cut only by a drain or by
+    /// [`REPO_SYNC_LIMIT`], as a process exit would cut it, so it may take
+    /// every phase the mirror's own configuration enables.
     Sweep,
     /// A user's "sync now" click ([`sync_one_mirror_now`]). Same set as
     /// [`Self::Sweep`]; it differs only in surfacing the failure to the user.
@@ -85,6 +86,12 @@ impl SyncTrigger {
 /// somebody's rate limit.
 const REPO_SYNC_CONCURRENCY: usize = 4;
 
+/// The most one repo's part of a sweep may take. The next tick waits for
+/// every repo of this one, so a single call that never returns would end all
+/// syncing until a restart. Above what one release asset of 2 GiB takes at
+/// the slowest rate a transfer is allowed (a little over two hours).
+const REPO_SYNC_LIMIT: Duration = Duration::from_secs(4 * 60 * 60);
+
 /// One sweep: every repo indexed as having an enabled mirror (see
 /// `gitquarry_core::storage::settings::list_repos_with_enabled_mirrors`'s
 /// "hint, not a fact" doctrine). A repo failing (its mirrors collection
@@ -96,23 +103,38 @@ async fn sync_all_repos_once(ctx: &AppContext) -> Result<()> {
     let uids = gitquarry_core::storage::settings::list_repos_with_enabled_mirrors(ctx.backend().as_ref()).await?;
     stream::iter(uids.into_iter().map(Ok::<_, anyhow::Error>))
         .try_for_each_concurrent(Some(REPO_SYNC_CONCURRENCY), |uid| async move {
-            let resolved = ResolvedRepo {
-                remote: ctx.remote_for_uid(&uid),
-                uid: uid.clone(),
-            };
-            if let Err(e) = sync_repo_mirrors(ctx, &resolved, SyncTrigger::Sweep).await {
-                warn!("sync failed for repo {uid}: {e:#}");
+            if ctx.shutdown.is_draining() {
+                return Ok(());
             }
-            // Here and not in `sync_repo_mirrors`, which the pre-serve hook
-            // also calls: a publish changes nothing a clone is served, and a
-            // run cut short by that hook's few-second timeout would leave no
-            // record of what it did.
-            if let Err(e) = crate::publish::run::publish_repo_mirrors(ctx, &resolved).await {
-                warn!(repo = %uid, error = %format!("{e:#}"), "publish sweep failed");
+            if tokio::time::timeout(REPO_SYNC_LIMIT, sweep_repo(ctx, &uid))
+                .await
+                .is_err()
+            {
+                warn!(repo = %uid, limit_secs = REPO_SYNC_LIMIT.as_secs(), "mirror sweep took too long, cut");
             }
             Ok(())
         })
         .await
+}
+
+async fn sweep_repo(ctx: &AppContext, uid: &Uid) {
+    let resolved = ResolvedRepo {
+        remote: ctx.remote_for_uid(uid),
+        uid: uid.clone(),
+    };
+    if let Err(e) = sync_repo_mirrors(ctx, &resolved, SyncTrigger::Sweep).await {
+        warn!("sync failed for repo {uid}: {e:#}");
+    }
+    if ctx.shutdown.is_draining() {
+        return;
+    }
+    // Here and not in `sync_repo_mirrors`, which the pre-serve hook
+    // also calls: a publish changes nothing a clone is served, and a
+    // run cut short by that hook's few-second timeout would leave no
+    // record of what it did.
+    if let Err(e) = crate::publish::run::publish_repo_mirrors(ctx, &resolved).await {
+        warn!(repo = %uid, error = %format!("{e:#}"), "publish sweep failed");
+    }
 }
 
 /// Lock key for a whole sweep of one repo — deliberately *not* the repo's
@@ -162,6 +184,9 @@ pub async fn sync_repo_mirrors(ctx: &AppContext, resolved: &ResolvedRepo, trigge
     let mut mirrors = crate::domain::list(ctx, &resolved.uid).await?;
     sort_by_sync_priority(&mut mirrors);
     for listed in mirrors {
+        if ctx.shutdown.is_draining() {
+            break;
+        }
         // Read again now that the ones before it are done: syncing one mirror
         // can correct what every other last synced, and running from the copy
         // listed above would take a ref the other took back for one deleted
