@@ -66,6 +66,12 @@ const SEED_RETRY_ATTEMPTS: u32 = 10;
 /// to up to 8 peers at once, so this bounds its dials at 8 times this.
 const VERIFY_CONCURRENCY: usize = 16;
 
+/// Dials that every inbound announce being answered may hold at once, all of
+/// them together. They are anonymous and the rate limit counts per address, so
+/// callers from many addresses could otherwise make this instance dial without
+/// bound. Room for a few full lists of candidates that all hang.
+const ANNOUNCED_CONCURRENCY: usize = 128;
+
 /// Dials the auto-link tick's corroboration makes at once, every linked
 /// peer's list fetch and candidate checks together: each linked peer hands
 /// it up to [`MAX_RELAYED_CANDIDATES`] candidates, and nothing bounds how
@@ -141,6 +147,16 @@ pub struct GossipTable {
     /// in it is neither dialed nor kept, whatever name it is announced under.
     banned: RwLock<HashSet<String>>,
     unreachable: Backoff,
+    announced: AnnouncedDials,
+}
+
+/// One permit per dial an inbound announce causes, see [`ANNOUNCED_CONCURRENCY`].
+struct AnnouncedDials(Semaphore);
+
+impl Default for AnnouncedDials {
+    fn default() -> Self {
+        Self(Semaphore::new(ANNOUNCED_CONCURRENCY))
+    }
 }
 
 impl GossipTable {
@@ -520,9 +536,37 @@ fn eviction_victim(map: &HashMap<String, Candidate>) -> Option<String> {
         .map(|(name, _)| name.clone())
 }
 
+/// Where the candidates of one [`Checks`] are listed.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ListedIn {
+    /// Another instance's announce to this one. Its dials count towards
+    /// [`ANNOUNCED_CONCURRENCY`], and a candidate past that is skipped, not
+    /// queued: whoever announced it does so again on its next tick, and a
+    /// queue would grow with the flood that filled them.
+    Announce,
+    /// The answer to an announce this instance made.
+    Answer,
+    /// What the linked peers list, which the auto-link tick fetches.
+    LinkedPeers,
+}
+
+impl ListedIn {
+    /// Dials at once from one [`Checks`].
+    const fn concurrency(self) -> usize {
+        match self {
+            // The whole list: the caller gives up on its announce after 10 s,
+            // the time one candidate that hangs takes.
+            Self::Announce => MAX_RELAYED_CANDIDATES,
+            Self::Answer => VERIFY_CONCURRENCY,
+            Self::LinkedPeers => CORROBORATE_CONCURRENCY,
+        }
+    }
+}
+
 /// Candidates checked together, each dialed once however many lists it is on.
 struct Checks {
     gossip: Arc<GossipTable>,
+    listed_in: ListedIn,
     transport: PeerTransport,
     /// One per dial in flight.
     permits: Semaphore,
@@ -532,11 +576,12 @@ struct Checks {
 }
 
 impl Checks {
-    fn new(gossip: Arc<GossipTable>, concurrency: usize, transport: PeerTransport) -> Self {
+    fn new(gossip: Arc<GossipTable>, listed_in: ListedIn, transport: PeerTransport) -> Self {
         Self {
             gossip,
+            listed_in,
             transport,
-            permits: Semaphore::new(concurrency),
+            permits: Semaphore::new(listed_in.concurrency()),
             confirmed: Mutex::default(),
         }
     }
@@ -571,10 +616,20 @@ impl Checks {
         );
         if *confirmed
             .get_or_init(|| async {
-                match self.permits.acquire().await {
-                    Ok(_permit) => self.gossip.confirms(name, web_base_url, self.transport).await,
-                    Err(tokio::sync::AcquireError { .. }) => false,
-                }
+                let Ok(_permit) = self.permits.acquire().await else {
+                    return false;
+                };
+                let _shared = match self.listed_in {
+                    ListedIn::Answer | ListedIn::LinkedPeers => None,
+                    ListedIn::Announce => {
+                        let Ok(shared) = self.gossip.announced.0.try_acquire() else {
+                            tracing::debug!(target: "gitquarry_federation::gossip", name, "skipped an announced candidate: too many are being checked");
+                            return false;
+                        };
+                        Some(shared)
+                    }
+                };
+                self.gossip.confirms(name, web_base_url, self.transport).await
             })
             .await
         {
@@ -593,16 +648,15 @@ fn bounded(mut candidates: Vec<GossipCandidateWire>) -> Vec<GossipCandidateWire>
     candidates
 }
 
-/// Checks what an announce or its answer listed, `concurrency` at a time, and
-/// keeps what answers, vouched for by nobody: whoever sent the list can't be
-/// held to it.
+/// Checks what an announce or its answer listed and keeps what answers,
+/// vouched for by nobody: whoever sent the list can't be held to it.
 pub(crate) async fn ingest(
     gossip: &Arc<GossipTable>,
     candidates: Vec<GossipCandidateWire>,
-    concurrency: usize,
+    listed_in: ListedIn,
     transport: PeerTransport,
 ) {
-    let checks = Arc::new(Checks::new(Arc::clone(gossip), concurrency, transport));
+    let checks = Arc::new(Checks::new(Arc::clone(gossip), listed_in, transport));
     let mut set = tokio::task::JoinSet::new();
     for candidate in bounded(candidates) {
         let checks = Arc::clone(&checks);
@@ -729,7 +783,7 @@ async fn announce_and_verify(
         }
     };
     candidates.retain(|candidate| candidate.name != self_info.name);
-    ingest(gossip, candidates, VERIFY_CONCURRENCY, transport).await;
+    ingest(gossip, candidates, ListedIn::Answer, transport).await;
     true
 }
 
@@ -833,7 +887,7 @@ pub async fn run_auto_link_tick(
             .collect(),
         ignored: banned.iter().cloned().chain(own.clone()).collect(),
     });
-    let checks = Arc::new(Checks::new(Arc::clone(gossip), CORROBORATE_CONCURRENCY, transport));
+    let checks = Arc::new(Checks::new(Arc::clone(gossip), ListedIn::LinkedPeers, transport));
     let mut set = tokio::task::JoinSet::new();
     for peer in peers.iter().filter(|p| open(p)) {
         set.spawn(corroborate_from(

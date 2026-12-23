@@ -10,7 +10,7 @@
 //! feeding fabricated candidates can't poison this instance's
 //! [`crate::gossip::GossipTable`] with entries that don't actually answer.
 
-use crate::gossip::{AnnounceRequest, AnnounceResponse, MAX_RELAYED_CANDIDATES, ingest};
+use crate::gossip::{AnnounceRequest, AnnounceResponse, ListedIn, ingest};
 use crate::state::{FederationState, State_};
 use crate::validate::instance_key;
 use axum::body::Bytes;
@@ -48,15 +48,7 @@ pub(crate) async fn handler_announce(State(state): State_, body: Bytes) -> Respo
     // only comes from lists this instance fetches itself
     // (`gossip::run_auto_link_tick`).
     req.known_peers.insert(0, req.instance);
-    // All at once: the caller gives up on the whole announce after 10 s, the
-    // time one candidate that hangs takes.
-    ingest(
-        &state.gossip,
-        req.known_peers,
-        MAX_RELAYED_CANDIDATES,
-        state.peer_transport,
-    )
-    .await;
+    ingest(&state.gossip, req.known_peers, ListedIn::Announce, state.peer_transport).await;
 
     json_response(
         StatusCode::OK,

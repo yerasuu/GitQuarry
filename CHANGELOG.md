@@ -558,6 +558,9 @@ serves for the running version.
   allowance is now ignored everywhere, as documented: `/_api/*` answers as to
   anyone without a token. Such a token was still looked up, and still worked,
   for a client whose own limit on `/_peers` is above the public one.
+- Anonymous gossip announces can make an instance check at most 128 candidates
+  at once, however many addresses they come from; the ones past that are skipped
+  until they are announced again. The rate limit only counted per address.
 - `/_api/repos` with a token counts against `rate_limit_token_max` as 1 plus 1 per
   repo the token names, instead of as one request, since core is asked about each.
   `/_api/repos/{name}` no longer asks about the token's other repos, and counts as 3.
