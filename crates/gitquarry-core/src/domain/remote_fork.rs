@@ -83,6 +83,7 @@ pub async fn seed_from_remote(
     let pack = crate::git::pack_all_objects(&mirror.path, pack_dir.path())
         .await?
         .with_context(|| format!("{source_repo_name} of {peer_label} has refs but no objects"))?;
+    let pack_bytes = tokio::fs::metadata(&pack.pack_path).await?.len();
 
     // Claimed only now because another create of the same name may take it
     // over until the manifest is written (`AppContext::create_repo`), and
@@ -105,7 +106,7 @@ pub async fn seed_from_remote(
         last_push: None,
         last_push_commits: None,
         last_push_branch: None,
-        pack_bytes: 0,
+        pack_bytes,
         lfs_bytes: 0,
         required_reviewers: Default::default(),
         close_issues_on: Default::default(),

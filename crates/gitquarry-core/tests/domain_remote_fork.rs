@@ -106,6 +106,14 @@ async fn seed_from_remote_copies_a_real_repo_from_a_real_remote() {
     );
     assert_eq!(new_config.forked_from, None);
     assert!(new_config.created_at.is_some(), "a seeded repo is stamped as created");
+    let used = storage::settings::sum_owner_repo_bytes(
+        ctx_a.backend().as_ref(),
+        &ctx_a.cipher,
+        &gitquarry_core::storage::entities::OwnerRef::User(Uid::from("alice-uid".to_string())),
+    )
+    .await
+    .unwrap();
+    assert!(used > 0, "the fork must count against its owner's quota");
 
     let (manifest, _etag) = dest.remote.get_manifest().await.unwrap();
     assert_eq!(manifest.refs.get("refs/heads/main"), Some(&sha));
