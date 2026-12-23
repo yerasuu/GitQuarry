@@ -4,9 +4,10 @@
 
 use gitquarry_core::git::remote_output::RemoteFlood;
 use gitquarry_core::git::{PeerFetchLimits, fetch_remote_url};
-use gitquarry_core::peer_guard::{PeerTransport, check};
+use gitquarry_core::peer_guard::{CheckedPeerUrl, PeerTransport, check};
 use gitquarry_core::storage::entities::{RepoConfig, Visibility};
 use gitquarry_test_support::{FLOOD_ERROR, Flood, ManyRefs, Work, ctx, flooding_remote, git, many_refs_remote};
+use rustix::process::{Pid, Signal, kill_process};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -531,21 +532,89 @@ async fn blocking_sleep(time: Duration) {
         .unwrap();
 }
 
-/// The size of the pack in `mirror` once it has stopped growing.
-async fn wait_until_received(mirror: &Path) -> u64 {
-    let started = Instant::now();
-    let mut last = None;
-    loop {
-        blocking_sleep(Duration::from_millis(50)).await;
-        let size = partial_pack(mirror).filter(|size| *size > 0);
-        if let Some(size) = size
-            && last == Some(size)
-        {
-            return size;
-        }
-        assert!(started.elapsed() < Duration::from_secs(20), "no pack came");
-        last = size;
+/// How large the pack of `peer`'s repo gets while git still works on it: all
+/// but the checksum at its end, which git writes last. Learned from a fetch of
+/// its own into `scratch`.
+async fn unfinished_pack_size(scratch: &Path, peer: &CheckedPeerUrl) -> u64 {
+    let mirror = bare(scratch).await;
+    fetch_remote_url(&mirror, peer, &PeerFetchLimits::default())
+        .await
+        .unwrap();
+    let pack = std::fs::read_dir(mirror.join("objects/pack"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| path.extension().is_some_and(|extension| extension == "pack"))
+        .unwrap();
+    pack.metadata().unwrap().len() - 20
+}
+
+/// A git process stopped where it was, until dropped.
+struct Frozen(Pid);
+
+impl Drop for Frozen {
+    fn drop(&mut self) {
+        // It is gone if the fetch was killed meanwhile.
+        kill_process(self.0, Signal::CONT).ok();
     }
+}
+
+/// The process that writes the pack in `mirror`.
+fn pack_writer(mirror: &Path) -> Option<Pid> {
+    let packs = mirror.join("objects/pack");
+    std::fs::read_dir("/proc")
+        .unwrap()
+        .filter_map(|entry| {
+            let entry = entry.ok()?;
+            let pid = entry.file_name().to_str()?.parse().ok()?;
+            let mut files = std::fs::read_dir(entry.path().join("fd")).ok()?;
+            files
+                .any(|file| {
+                    file.and_then(|file| std::fs::read_link(file.path()))
+                        .is_ok_and(|to| to.starts_with(&packs))
+                })
+                .then_some(pid)
+        })
+        .find_map(Pid::from_raw)
+}
+
+/// Clock ticks of processor time `pid` has used.
+fn processor_time(pid: Pid) -> u64 {
+    let stat = std::fs::read_to_string(format!("/proc/{}/stat", pid.as_raw_nonzero())).unwrap();
+    // The name before the last `)` may hold spaces; user and system time are
+    // the 12th and 13th fields after it.
+    let (_, fields) = stat.rsplit_once(')').unwrap();
+    fields
+        .split_whitespace()
+        .skip(11)
+        .take(2)
+        .map(|ticks| ticks.parse::<u64>().unwrap())
+        .sum()
+}
+
+/// Stops git once all `size` bytes of the pack are in `mirror` and it has
+/// started to index them. A pack that merely stops growing for a moment may be
+/// one the network, or a busy machine, holds up. Blocking, so that the paused
+/// clock can start from here.
+async fn freeze_while_indexing(mirror: &Path, size: u64) -> Frozen {
+    let mirror = mirror.to_path_buf();
+    tokio::task::spawn_blocking(move || {
+        let started = Instant::now();
+        while partial_pack(&mirror) != Some(size) {
+            assert!(started.elapsed() < Duration::from_secs(60), "the pack never came whole");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let git = pack_writer(&mirror).expect("the pack was indexed too fast to tell");
+        // git says that it resolves deltas before it works on the first one.
+        // Counted in its own time, because a busy machine may not run it.
+        let received = processor_time(git);
+        while processor_time(git) < received + 3 {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        kill_process(git, Signal::STOP).unwrap();
+        Frozen(git)
+    })
+    .await
+    .unwrap()
 }
 
 /// The pack stops growing once it is all here, and a large one then takes
@@ -562,11 +631,12 @@ async fn indexing_a_received_pack_is_not_taken_for_a_stalled_peer() {
     let url = serve(&dir.path().join("peer"), &work).await;
     let mirror = bare(dir.path()).await;
     let peer = check(&url, PeerTransport::AllowInsecure).await.unwrap();
+    let size = unfinished_pack_size(&dir.path().join("before"), &peer).await;
     let fetch = tokio::spawn({
         let mirror = mirror.clone();
         async move { fetch_remote_url(&mirror, &peer, &PeerFetchLimits::default()).await }
     });
-    let received = wait_until_received(&mirror).await;
+    let git = freeze_while_indexing(&mirror, size).await;
     tokio::time::pause();
     // One look at the pack as it is now, then one after it hasn't grown for
     // longer than a peer may take.
@@ -576,9 +646,10 @@ async fn indexing_a_received_pack_is_not_taken_for_a_stalled_peer() {
     }
     let still_indexing = partial_pack(&mirror);
     tokio::time::resume();
+    drop(git);
 
     fetch.await.unwrap().unwrap();
-    assert_eq!(still_indexing, Some(received), "the pack was indexed too fast to tell");
+    assert_eq!(still_indexing, Some(size), "the pack was indexed too fast to tell");
 }
 
 /// Otherwise a stalling peer takes its slot back as soon as it loses it, one
