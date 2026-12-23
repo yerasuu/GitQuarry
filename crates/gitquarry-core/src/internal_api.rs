@@ -642,7 +642,7 @@ async fn fork_from_remote(ctx: &AppContext, req: ForkFromRemoteRequest) -> Respo
                 reason: None,
             },
         ),
-        Ok(None) => fork_rejected(format!("{} already exists", req.dest_full_name)),
+        Ok(None) => fork_rejected(format!("{} already exists or is being created", req.dest_full_name)),
         Err(e) => fork_rejected(fork_failure_reason(&req.peer_label, &req.source_repo_name, &e)),
     }
 }

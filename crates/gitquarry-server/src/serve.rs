@@ -583,6 +583,7 @@ pub async fn run(rest: &[String]) -> Result<()> {
         exe_path,
         backend,
         locks: Locks::default(),
+        names_in_creation: Default::default(),
         cipher,
         mirror_max_age,
         mirror_max_size_bytes,

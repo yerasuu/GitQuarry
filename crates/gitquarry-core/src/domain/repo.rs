@@ -201,6 +201,9 @@ pub async fn create(
     description: Option<String>,
     visibility: Visibility,
 ) -> Result<Option<ResolvedRepo>> {
+    let Some(_held) = ctx.names_in_creation.hold(full_name) else {
+        return Ok(None);
+    };
     let Some(resolved) = ctx.create_repo(full_name).await? else {
         return Ok(None);
     };
@@ -385,6 +388,9 @@ async fn relocate(
         return Ok(None);
     }
     check_move_quota(ctx, resolved, &current_config, &new_owner).await?;
+    let Some(_held) = ctx.names_in_creation.hold(new_full_name) else {
+        return Ok(None);
+    };
     let claimed = storage::settings::claim_repo_name_self_healing(
         ctx.backend().as_ref(),
         &ctx.cipher,
@@ -712,7 +718,7 @@ async fn manifest_to_copy(source: &ResolvedRepo, locale: gitquarry_i18n::Locale)
 /// a fork of an archived repo isn't itself read-only, and branch/tag
 /// protection is the new owner's own call to make). Bumps the source's own
 /// `fork_count`. `None` if `dest_full_name` is already claimed by a live
-/// repo, or another create took it over during the copy. Same-bucket only —
+/// repo or one being created, or another create took it over during the copy. Same-bucket only —
 /// federation layer 2's cross-instance equivalent is
 /// [`crate::domain::remote_fork::seed_from_remote`], kept in its own
 /// module rather than here since it seeds from a peer-synced mirror instead
@@ -731,6 +737,9 @@ pub async fn fork(
     locale: gitquarry_i18n::Locale,
 ) -> Result<Option<ResolvedRepo>> {
     let (source_config, _etag) = source.remote.get_repo_config().await?;
+    let Some(_held) = ctx.names_in_creation.hold(dest_full_name) else {
+        return Ok(None);
+    };
     let manifest = manifest_to_copy(source, locale).await?;
     let Some(dest) = ctx.create_repo(dest_full_name).await? else {
         return Ok(None);
@@ -836,6 +845,9 @@ pub async fn create_from_template(
     if !source_config.is_template {
         bail!("{}", gitquarry_i18n::shared::repo::repo_not_a_template(locale));
     }
+    let Some(_held) = ctx.names_in_creation.hold(dest_full_name) else {
+        return Ok(None);
+    };
     let manifest = manifest_to_copy(source, locale).await?;
     let Some(dest) = ctx.create_repo(dest_full_name).await? else {
         return Ok(None);

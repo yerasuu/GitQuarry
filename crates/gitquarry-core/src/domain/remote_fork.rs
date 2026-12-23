@@ -38,8 +38,8 @@ impl std::fmt::Display for EmptySource {
 
 impl std::error::Error for EmptySource {}
 
-/// `None` if `dest_full_name` is already claimed by a live repo, or another
-/// create took it over before this one finished.
+/// `None` if `dest_full_name` is already claimed by a live repo or one being
+/// created, or another create took it over before this one finished.
 /// `description` is whatever the caller already had cached — best-effort,
 /// never re-fetched here; this function only touches git content plus this
 /// bucket's own storage, never the peer's HTTP API again. Always
@@ -65,6 +65,11 @@ pub async fn seed_from_remote(
         description,
         peer_label,
     } = seed;
+    // From before the fetch: a second try would otherwise fetch and pack the
+    // same repo again beside the first.
+    let Some(_held) = ctx.names_in_creation.hold(dest_full_name) else {
+        return Ok(None);
+    };
     let mirror = ctx
         .open_remote_mirror_at(peer_label, source_git_base_url, source_repo_name)
         .await?;

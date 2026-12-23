@@ -218,6 +218,7 @@ async fn open(bucket: Option<String>) -> Result<AppContext> {
         exe_path: std::env::current_exe().context("locating the gitquarry binary")?,
         backend,
         locks: Default::default(),
+        names_in_creation: Default::default(),
         cipher: Arc::new(cipher),
         mirror_max_age: std::time::Duration::from_secs(60),
         mirror_max_size_bytes: 0,

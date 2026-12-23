@@ -308,6 +308,32 @@ async fn a_fork_finishes_after_whoever_asked_for_it_left() {
     assert_eq!(manifest.refs.get("refs/heads/main"), Some(&sha));
 }
 
+/// Asked for again while the peer is still sending, a fork is refused at once
+/// rather than fetched and packed a second time.
+#[tokio::test]
+async fn a_retry_does_not_repeat_a_fork_still_being_fetched() {
+    let dir = tempfile::tempdir().unwrap();
+    let peer = Peer::start(&dir.path().join("b")).await;
+    let sha = peer.commit("hello\n").await;
+    let ctx = lab_peers(&dir.path().join("a"));
+
+    peer.verdict.send_replace(Verdict::Hold);
+    let (first, retry) = tokio::join!(peer.fork(&ctx), async {
+        peer.asked.notified().await;
+        let retry = tokio::time::timeout(Duration::from_secs(10), peer.fork(&ctx)).await;
+        peer.verdict.send_replace(Verdict::Serve);
+        retry
+    });
+
+    let retry = retry.expect("the retry waited for the fork under way");
+    assert!(retry.unwrap().is_none());
+    let first = first.unwrap().expect("the retry took the name of the fork under way");
+    let named = ctx.resolve_repo("alice/demo").await.unwrap().unwrap();
+    assert_eq!(named.uid, first.uid);
+    let (manifest, _etag) = first.remote.get_manifest().await.unwrap();
+    assert_eq!(manifest.refs.get("refs/heads/main"), Some(&sha));
+}
+
 /// The real backend, except that no repo's config can be written.
 #[derive(Debug)]
 struct NoConfigWrites(Arc<dyn Backend>);

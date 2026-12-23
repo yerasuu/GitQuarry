@@ -84,6 +84,7 @@ pub fn ctx(root: &Path) -> AppContext {
         exe_path: root.join("gitquarry"),
         backend: backend(&root.join("bucket")),
         locks: Default::default(),
+        names_in_creation: Default::default(),
         cipher: cipher(),
         mirror_max_age: Duration::from_secs(60),
         mirror_max_size_bytes: 0,

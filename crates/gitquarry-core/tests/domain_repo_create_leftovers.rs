@@ -257,6 +257,52 @@ async fn a_creation_overtaken_before_its_manifest_answers_that_the_name_is_taken
     }
 }
 
+/// Someone who gives up on a slow copy and asks for it again gets told the name
+/// is taken, and the copy under way is the one that ends up there.
+#[tokio::test]
+async fn a_retry_on_the_same_instance_leaves_the_creation_under_way_alone() {
+    for how in EVERY_WAY {
+        let lab = Lab::new().await;
+        let (fault, reached, resume) = pause();
+        let slow = lab.faulty("slow", |key, _| key.ends_with("/refs.json"), fault);
+        let (first, retry) = within(async {
+            tokio::join!(lab.make(&slow, how), async {
+                reached.notified().await;
+                let retry = lab.make(&slow, how).await;
+                resume.notify_one();
+                retry
+            })
+        })
+        .await;
+        assert!(retry.unwrap().is_none(), "{how:?}");
+        lab.assert_only(&first.unwrap().unwrap()).await;
+    }
+}
+
+#[tokio::test]
+async fn a_move_does_not_take_the_name_of_a_creation_under_way() {
+    let lab = Lab::new().await;
+    let (fault, reached, resume) = pause();
+    let slow = lab.faulty("slow", |key, _| key.ends_with("/refs.json"), fault);
+    let source = ResolvedRepo {
+        uid: lab.source.uid.clone(),
+        remote: slow.remote_for_uid(&lab.source.uid),
+    };
+    let (first, moved) = within(async {
+        tokio::join!(lab.make(&slow, How::Fork), async {
+            reached.notified().await;
+            let moved = repo::rename(&slow, &source, "team/proj", NAME, alice(), None, Locale::En).await;
+            resume.notify_one();
+            moved
+        })
+    })
+    .await;
+    assert!(moved.unwrap().is_none());
+    lab.assert_only(&first.unwrap().unwrap()).await;
+    let unmoved = lab.healthy.resolve_repo("team/proj").await.unwrap().unwrap();
+    assert_eq!(unmoved.uid, lab.source.uid);
+}
+
 /// The other order: the second create saw no repo, but the first one's landed
 /// before the second wrote over its claim.
 #[tokio::test]

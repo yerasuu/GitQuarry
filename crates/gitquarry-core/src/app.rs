@@ -57,6 +57,9 @@ pub struct AppContext {
     pub exe_path: PathBuf,
     pub backend: Arc<dyn Backend>,
     pub locks: Locks,
+    /// Held by every repo creation and move while it takes a name, see
+    /// [`crate::names_in_creation`].
+    pub names_in_creation: crate::names_in_creation::NamesInCreation,
     /// Encrypts everything this process uploads to the bucket. Derived once
     /// at startup (see [`crate::crypto::bootstrap::get_or_create_cipher`])
     /// and shared between the ssh:// server and the web UI (browsing + git
@@ -720,8 +723,9 @@ impl AppContext {
     /// Only the identity: no `RepoConfig` is written, so until the caller
     /// writes one the repo has no `full_name` and renders unlinked. The claim
     /// isn't safe either before the repo has a manifest: another call may take
-    /// it for a dead one. Go through `domain::repo::create`, or `fork` and the
-    /// others in `domain`, which settle both.
+    /// it for a dead one, unless the caller holds the name in
+    /// [`Self::names_in_creation`]. Go through `domain::repo::create`, or
+    /// `fork` and the others in `domain`, which settle all of it.
     pub async fn create_repo(&self, full_name: &str) -> Result<Option<ResolvedRepo>> {
         if crate::auth::access::namespace_reserved(self.backend().as_ref(), &self.cipher, full_name).await? {
             return Ok(None);

@@ -358,6 +358,10 @@ serves for the running version.
 - A fork's page and a merge request from a fork no longer name the other repository to someone who can't see it listed. In `/_api/v1`, a merge request's `source_repo` is `null` when the fork is deleted or the token can't see it; `source_repo_uid` is unchanged.
 - `GET /_api/v1/whoami` no longer gives the name of a deleted repository the token names, or the permissions on it: they are `null` until it is restored.
 - `tracker_url`, `artifacts_url`, `federation_url` and the modules' `core_internal_url` log a warning at startup when they are `http://` to another host, since every request carries the internal secret; `gitquarry config check` shows it for the three in `gitquarry.toml`. Use `https://` or a private network. `gitquarry-federation`'s warnings for `allow_non_loopback` now say the same, and an `https://` `core_internal_url` no longer triggers one.
+- Asking again for a fork, a repo from a template or a new repo that is still
+  being created is refused as a name already taken. Before, the second request
+  took the name over and the first copy was thrown away once finished, so each
+  retry of a slow fork started another whole copy.
 - Only a repo the peer lists as public can be forked from it. Before, anyone
   who knew the name of a peer's unlisted repo could fork it, which made a
   public, listed copy here.
