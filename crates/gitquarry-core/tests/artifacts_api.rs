@@ -7,6 +7,7 @@ use gitquarry_core::auth::domain::group;
 use gitquarry_core::auth::entities::{Group, User};
 use gitquarry_core::storage::audit;
 use gitquarry_i18n::Locale;
+use gitquarry_test_support::module_process::free_port;
 use gitquarry_wire::ipc::{AcceptedTokens, SignedRequestBuilderExt};
 use reqwest::StatusCode;
 use serde_json::{Value, json};
@@ -25,13 +26,8 @@ impl Server {
     async fn start() -> Self {
         let bucket = tempfile::tempdir().unwrap();
         let ctx = Arc::new(gitquarry_test_support::ctx(bucket.path()));
-        // run_server only takes an address, so a free port is found by
-        // binding and releasing it first.
-        let port = std::net::TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port();
+        // run_server only takes an address, so the port is picked first.
+        let port = free_port();
         let server_ctx = Arc::clone(&ctx);
         tokio::spawn(async move {
             gitquarry_core::artifacts_api::run_server(

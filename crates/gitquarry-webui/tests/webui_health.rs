@@ -3,6 +3,7 @@
 
 use axum::http::{StatusCode, header};
 use gitquarry_core::app::AppContext;
+use gitquarry_test_support::module_process::free_port;
 use gitquarry_test_support::{Session, ctx};
 use std::sync::Arc;
 
@@ -58,14 +59,6 @@ async fn metrics_zero_lockouts_still_shows_the_gauge() {
     let (_, body) = get(&ctx, "/_metrics").await;
     assert!(body.contains("\ngitquarry_login_penalised_active 0\n"), "{body}");
     assert!(body.contains("\ngitquarry_git_rate_limited_active 0\n"), "{body}");
-}
-
-fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
 }
 
 /// `ctx` with its ssh:// listener running, as the server has it once

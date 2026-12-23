@@ -12,6 +12,7 @@ use gitquarry_core::auth::entities::{ApiGrant, ApiScope, Permission};
 use gitquarry_core::storage::entities::Visibility;
 use gitquarry_core::storage::uid::Uid;
 use gitquarry_i18n::Locale;
+use gitquarry_test_support::module_process::free_port;
 use gitquarry_test_support::{Page, account, send};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -62,11 +63,8 @@ async fn fixture(tracker: Tracker) -> Fixture {
 }
 
 async fn dead_link() -> TrackerLink {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    drop(listener);
     TrackerLink {
-        base_url: format!("http://{addr}"),
+        base_url: format!("http://127.0.0.1:{}", free_port()),
         internal_token: "unused".to_string(),
         http: reqwest::Client::new(),
     }

@@ -10,6 +10,7 @@ use gitquarry_core::crypto::Cipher;
 use gitquarry_core::migrations::{CURRENT_DATA_VERSION, DataVersion};
 use gitquarry_core::readiness::{self, CACHE_FOR, CHECK_TIMEOUT, Module, Reason, Verdict};
 use gitquarry_core::storage::{Backend, Cas};
+use gitquarry_test_support::module_process::free_port;
 use gitquarry_test_support::{cipher, ctx};
 use s3db::Singleton;
 use std::sync::Arc;
@@ -68,14 +69,6 @@ impl Backend for Switchable {
     fn as_any(&self) -> &dyn std::any::Any {
         self
     }
-}
-
-fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
 }
 
 /// `ctx` with its ssh:// listener running, as the server has it once

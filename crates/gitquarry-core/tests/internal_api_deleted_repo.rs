@@ -10,6 +10,7 @@ use gitquarry_core::app::{AppContext, ResolvedRepo};
 use gitquarry_core::domain::{merge_request, repo};
 use gitquarry_core::storage::entities::{OwnerRef, Visibility};
 use gitquarry_i18n::Locale;
+use gitquarry_test_support::module_process::free_port;
 use gitquarry_test_support::{Work, federation_state, send};
 use gitquarry_wire::ipc::AcceptedTokens;
 use std::sync::Arc;
@@ -52,10 +53,7 @@ impl Lab {
         };
         merge_request::create(&ctx, &repo, new, Locale::En).await.unwrap();
 
-        // `run_server` binds by itself, so the port is picked here and freed.
-        let probe = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let bind = probe.local_addr().unwrap().to_string();
-        drop(probe);
+        let bind = format!("127.0.0.1:{}", free_port());
         let served = Arc::clone(&ctx);
         let core_bind = bind.clone();
         tokio::spawn(async move {

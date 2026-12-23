@@ -4,6 +4,7 @@
 mod common;
 
 use common::{test_state, test_target};
+use gitquarry_test_support::module_process::free_port;
 use gitquarry_wire::ipc::{AcceptedTokens, INTERNAL_TOKEN_HEADER};
 use gitquarry_wire::shutdown::{Grace, ModuleShutdown};
 use gitquarry_wire::{WIRE_PROTOCOL_VERSION, WIRE_VERSION_HEADER};
@@ -16,11 +17,7 @@ async fn serve_with_token() -> (String, tempfile::TempDir) {
     let dir = tempfile::tempdir().unwrap();
     let (state, _fake) = test_state(dir.path()).await;
     // `run_server` binds its own listener, so reserve a free port and hand it over.
-    let port = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
+    let port = free_port();
     let bind = format!("127.0.0.1:{port}");
     tokio::spawn({
         let bind = bind.clone();

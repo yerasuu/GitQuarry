@@ -4,6 +4,7 @@ use axum::http::{HeaderMap, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use gitquarry_core::app::TrackerLink;
 use gitquarry_core::tracker_client::{self, TrackerRefusal};
+use gitquarry_test_support::module_process::free_port;
 use gitquarry_wire::Uid;
 use gitquarry_wire::ipc::INTERNAL_TOKEN_HEADER;
 use std::sync::{Arc, Mutex};
@@ -249,10 +250,7 @@ async fn a_boolean_write_returns_what_tracker_answers() {
 
 #[tokio::test]
 async fn a_connection_refused_error_does_not_carry_the_token() {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let addr = listener.local_addr().unwrap();
-    drop(listener);
-    let tracker = link(format!("http://{addr}"));
+    let tracker = link(format!("http://127.0.0.1:{}", free_port()));
     let err = tracker_client::list_milestones(&tracker, &uid()).await.unwrap_err();
     assert!(err.downcast_ref::<TrackerRefusal>().is_none());
     assert!(err.to_string().contains("couldn't reach gitquarry-tracker"), "{err}");
