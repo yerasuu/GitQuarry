@@ -217,6 +217,8 @@ serves for the running version.
   with a `refs.json` or a package version whose pack or file it lacks. If a pack
   of a repo can't be copied, the replica keeps that repo's previous `refs.json`,
   a snapshot leaves it out, and the run ends as partial and names it.
+- A package version deleted while a backup runs is no longer in that snapshot,
+  from which a restore brought it back without its files.
 - The same now holds for releases: a backup taken while an asset is uploaded or
   deleted no longer ends up with a release that lists an asset it lacks. A
   repack or a deletion that falls between two pages of the bucket listing, which

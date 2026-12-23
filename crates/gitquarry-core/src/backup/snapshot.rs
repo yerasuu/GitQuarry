@@ -164,8 +164,9 @@ fn manifest_key(id: &str) -> Result<String> {
 /// counted in `run` and don't stop the pass — the manifest just comes back
 /// `complete: false`.
 ///
-/// With packs, assets or blobs among the `classes`, what names them is read
-/// first and written last (see [`super::heads`]). A repo with a pack that
+/// What names packs, assets or blobs is read first and written last (see
+/// [`super::heads`]), package versions even when the `classes` leave their
+/// blobs out: one deleted during the run is then left out too. A repo with a pack that
 /// couldn't be captured is left without its `packs.json` and `refs.json`, and a
 /// release with such an asset without its metadata: restoring the snapshot then
 /// keeps the live ones.
@@ -204,7 +205,7 @@ pub async fn capture(
 
     let failures_before = run.failures_total;
     let batch_size = concurrency.max(1);
-    let captures_named = [Class::Git, Class::Lfs, Class::Releases]
+    let captures_named = [Class::Entities, Class::Git, Class::Lfs, Class::Releases]
         .iter()
         .any(|class| classes.contains(class));
     let heads = if captures_named {

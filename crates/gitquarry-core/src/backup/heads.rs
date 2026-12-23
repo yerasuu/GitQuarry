@@ -18,12 +18,17 @@
 //! no directory ties to a version) and [`write`] withholds a head unless the
 //! backup holds all of it.
 //!
+//! A package version deleted during the run takes its blobs and maybe its
+//! package with it, and a restore would bring back its record alone, so
+//! [`write`] leaves out the ones the source no longer has.
+//!
 //! In between they wait, still sealed, in an unlinked scratch file: a run's
 //! memory must not grow with the number of repos.
 
 use crate::backup::inventory::{self, Class};
 use crate::backup::pager::KeyPages;
 use crate::backup::report::BackupRun;
+use crate::backup::restore_blobs::stored;
 use crate::storage::Backend;
 use crate::storage::remote::MANIFEST_SUFFIX;
 use anyhow::{Context, Result, anyhow, bail};
@@ -81,6 +86,7 @@ const READ_ATTEMPTS: usize = 5;
 
 /// The heads [`read`] took, in listing order.
 pub(crate) struct Heads {
+    src: Arc<dyn Backend>,
     spool: BufReader<File>,
     left: u64,
 }
@@ -153,6 +159,7 @@ pub(crate) async fn read(
         .await
         .context("rewinding the scratch file for refs")?;
     Ok(Heads {
+        src: Arc::clone(src),
         spool: BufReader::new(spool),
         left,
     })
@@ -229,6 +236,11 @@ impl Destination<'_> {
     }
 }
 
+/// Whether `key` is a package version that `src` no longer has.
+async fn deleted_since(src: &dyn Backend, key: &str) -> Result<bool> {
+    Ok(inventory::is_package_version(key) && !stored(src, key).await?)
+}
+
 /// Stores `heads` through `copy`, `concurrency` at a time, a repo's
 /// `packs.json` before its `refs.json` (decision #588). One whose packs or
 /// assets are in `broken`, or aren't all at `dest`, is withheld and counted as
@@ -273,8 +285,13 @@ where
                     continue;
                 }
                 let store = copy(key.clone(), sealed);
-                let dest = &dest;
+                let (src, dest) = (heads.src.as_ref(), &dest);
                 copies.push(async move {
+                    match deleted_since(src, &key).await {
+                        Ok(false) => {}
+                        Ok(true) => return (key, Ok(Copied::Vanished)),
+                        Err(e) => return (key, Err(e)),
+                    }
                     match dest.lacks(beside).await {
                         Ok(None) => store.await,
                         Ok(Some(named)) => {

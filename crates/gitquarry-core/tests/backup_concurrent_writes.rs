@@ -25,6 +25,8 @@ const OLD_ASSET: &str = "repos/r1/releases/v1/assets/aa-tool.tgz";
 const NEW_ASSET: &str = "repos/r1/releases/v1/assets/bb-tool.tgz";
 const RELEASE: &str = "repos/r1/releases/v1/meta.json";
 const VERSION: &str = "artifacts/pkg/raw/tool/versions/1.0.0";
+/// Listed after every package version.
+const USAGE: &str = "artifacts/quota/usage/user-alice";
 
 async fn put(b: &dyn Backend, c: &Cipher, key: &str, body: &[u8]) {
     let sealed = c.seal(key, body, CompressionStrategy::None).unwrap();
@@ -281,6 +283,39 @@ async fn a_publish_during_a_replica_run_leaves_no_version_without_its_blob() {
     replicate(&Busy::over(&live, When::Reading(OLD_BLOB), publish), &backup).await;
 
     assert_eq!(read(backup.as_ref(), &cipher(), VERSION).await.unwrap(), "names aaaa");
+}
+
+/// Its blobs are gone from the live bucket too, so the record alone would come
+/// back from a restore as a version that can't be downloaded.
+#[tokio::test]
+async fn a_version_deleted_during_a_snapshot_is_not_in_it() {
+    let deletion = Event::Changed {
+        written: &[],
+        deleted: &[VERSION, OLD_BLOB],
+    };
+    for classes in [&[Class::Entities][..], &[Class::Entities, Class::Lfs]] {
+        let Buckets { live, backup, _dirs } = buckets().await;
+        put(live.as_ref(), &cipher(), USAGE, b"usage").await;
+        let mut run = BackupRun::starting("path:/tmp/replica", Trigger::Cli);
+
+        let manifest = snapshot::capture(
+            &Busy::over(&live, When::Reading(USAGE), deletion),
+            &cipher(),
+            &backup,
+            &cipher(),
+            "snap1",
+            classes,
+            1,
+            &mut run,
+        )
+        .await
+        .unwrap();
+
+        assert!(manifest.complete, "{classes:?}: {:?}", run.failures);
+        let captured = async |key: &str| read(backup.as_ref(), &cipher(), &format!(".conf/backups/snap1/{key}")).await;
+        assert_eq!(captured(USAGE).await.unwrap(), "usage");
+        assert_eq!(captured(VERSION).await, None, "{classes:?}");
+    }
 }
 
 #[tokio::test]
