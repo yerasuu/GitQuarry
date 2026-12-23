@@ -677,7 +677,7 @@ pub async fn sync_mirror_once(
     // needs no local repo at all, and it's the one most likely to be slow
     // (an unreachable or throttling forge). Taking the repo's lock first
     // would make every clone and push of this repo wait behind it.
-    let remote_refs = crate::git_remote::ls_remote_refs(&url, &token).await?;
+    let mut remote_refs = crate::git_remote::ls_remote_refs(&url, &token).await?;
     let prefetch = prefetch_remote_objects(ctx, resolved, mirror, &remote_refs).await?;
 
     let local_mirror = ctx.open_mirror(resolved).await?;
@@ -685,7 +685,16 @@ pub async fn sync_mirror_once(
     let fetch_error = prefetch.adopt_into(bare_repo).await;
     let corrected = take_back_unsaved_refs(ctx, resolved, mirror, bare_repo, &remote_refs).await?;
     let mirror = corrected.as_ref().unwrap_or(mirror);
-    let local_refs = crate::git_remote::list_refs_with_sha(bare_repo).await?;
+    let mut local_refs = crate::git_remote::list_refs_with_sha(bare_repo).await?;
+    // This repo has these refs, but not where the plan looks for them: one that
+    // is missing there would be taken for deleted here, and deleted on the
+    // forge, or for new on the forge, and overwritten here.
+    let mut refused = gitquarry_core::mirror::refused_refs(bare_repo).await?;
+    refused.retain(|r| crate::deletion::in_scope(mirror, &r.name));
+    for r in &refused {
+        local_refs.remove(&r.name);
+        remote_refs.remove(&r.name);
+    }
     let missing = gitquarry_core::git::missing_objects(
         bare_repo,
         remote_refs.iter().filter_map(|(name, sha)| {
@@ -747,6 +756,14 @@ pub async fn sync_mirror_once(
     let mut changes = RefChanges::default();
     let mut deletion_reasons = BTreeMap::new();
     let mut settled = BTreeSet::new();
+    for r in refused {
+        let error = format!(
+            "not synced: git refuses to write this ref at {}, which this repo has",
+            r.sha
+        );
+        record_error(&mut changes, &r.name, error, &mut report);
+        settled.insert(r.name);
+    }
     if trigger.may_change_history_or_delete() && mirror.deletions != access::RefDeletionMode::Off {
         match crate::deletion::run_deletions(
             ctx,

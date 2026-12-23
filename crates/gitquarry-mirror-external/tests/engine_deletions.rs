@@ -831,3 +831,33 @@ async fn a_cancelled_deletion_stays_cancelled_under_auto() {
     assert_eq!(f.remote(DELETED_HERE).await, Some(h.b.clone()));
     assert_eq!(f.state(DELETED_HERE).await.1, Some(RefStatusReason::DeletedOneSide));
 }
+
+/// git writes no branch that isn't a commit, so the served mirror lacks a ref
+/// the manifest has. Twice, because only the second run writes to the served
+/// mirror when it opens it: the pull of the first one changed the manifest.
+#[tokio::test]
+async fn a_ref_git_refuses_here_is_neither_deleted_on_the_forge_nor_pulled_over() {
+    let h = history().await;
+    let blob = git(h.work.path(), &["rev-parse", &format!("{}:f.txt", h.a)]).await;
+    let mut case = Case::new(&h, RefDeletionMode::Auto).with(DELETED_HERE, &h.a, Some(&blob), Some(&h.a));
+    let never_synced = "refs/heads/never-synced";
+    case.local.push((never_synced, &blob));
+    case.remote.push((never_synced, &h.b));
+    let new_there = "refs/heads/new-there";
+    case.remote.push((new_there, &h.c));
+    let f = Fixture::new(&h, case).await;
+
+    for run in 0..2 {
+        let report = f.sync().await;
+
+        assert!(report.deletions_applied.is_empty(), "{report:?}");
+        assert!(report.deleted.is_empty(), "{report:?}");
+        let failed: Vec<_> = report.errors.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(failed, [DELETED_HERE, never_synced], "run {run}");
+        assert_eq!(git(&f.target, &["rev-parse", DELETED_HERE]).await, h.a);
+        let (manifest, _) = f.repo.remote.get_manifest().await.unwrap();
+        assert_eq!(manifest.refs[DELETED_HERE], blob);
+        assert_eq!(manifest.refs[never_synced], blob);
+        assert_eq!(manifest.refs[new_there], h.c);
+    }
+}
