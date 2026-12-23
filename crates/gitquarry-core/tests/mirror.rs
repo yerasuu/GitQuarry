@@ -24,7 +24,16 @@ async fn pre_receive_hook_runs_an_exe_whose_path_has_spaces_and_quotes() {
 
     let hook = bare.join("hooks/pre-receive");
     assert_eq!(std::fs::metadata(&hook).unwrap().permissions().mode() & 0o777, 0o700);
-    let status = std::process::Command::new(&hook).status().unwrap();
+    // A child that another test thread forks inherits the hook's descriptor, still
+    // open for writing, until it execs, and the kernel runs no such file.
+    let status = loop {
+        match std::process::Command::new(&hook).status() {
+            Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy => {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+            status => break status.unwrap(),
+        }
+    };
     assert!(status.success());
     assert_eq!(std::fs::read_to_string(&out).unwrap(), "pre-receive-hook");
 }
