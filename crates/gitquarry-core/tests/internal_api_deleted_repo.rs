@@ -77,7 +77,10 @@ impl Lab {
             "alice",
             "pulls",
             covers,
-            true,
+            gitquarry_federation::domain::token::Ceiling {
+                write: true,
+                merge: true,
+            },
             None,
         )
         .await

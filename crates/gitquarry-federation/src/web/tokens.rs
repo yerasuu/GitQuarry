@@ -121,6 +121,8 @@ pub(crate) struct TokenForm {
     #[serde(default)]
     write: String,
     #[serde(default)]
+    merge: String,
+    #[serde(default)]
     expires_days: String,
     #[serde(default)]
     peer: String,
@@ -272,14 +274,17 @@ async fn create_token(
             Err(e) => return Err(core_unavailable(&e)),
         }
     }
-    let write = form.write == "on";
+    let ceiling = domain::token::Ceiling {
+        write: form.write == "on",
+        merge: form.merge == "on",
+    };
     match domain::token::create(
         state.backend.as_ref(),
         &state.cipher,
         username,
         form.label.trim(),
         repos,
-        write,
+        ceiling,
         Some(expires_in_days),
     )
     .await
@@ -316,7 +321,12 @@ pub fn render_page(data: &PageData, csrf: &str, message: Option<&str>, pending_s
         token_rows.push_str("<tr><td colspan=\"7\"><em>no tokens yet.</em></td></tr>");
     }
     for token in &data.tokens {
-        let scope = if token.write { "read+write" } else { "read-only" };
+        let scope = match (token.write, token.merge) {
+            (false, false) => "read-only",
+            (true, false) => "read+write",
+            (false, true) => "read+merge",
+            (true, true) => "read+write+merge",
+        };
         token_rows.push_str(&format!(
             "<tr><td>{}</td><td>{}</td><td>{scope}</td><td>{}</td><td>{}</td><td>{}</td><td>\
              <form method=\"post\" class=\"inline-form\">\
@@ -387,7 +397,8 @@ pub fn render_page(data: &PageData, csrf: &str, message: Option<&str>, pending_s
          <input type=\"hidden\" name=\"action\" value=\"create\">\
          <div class=\"field\"><label for=\"token-label\">label</label><input id=\"token-label\" name=\"label\" size=\"40\"></div>\
          <div class=\"field\"><label for=\"token-repos\">repos (comma-separated)</label><input id=\"token-repos\" name=\"repos\" size=\"60\"></div>\
-         <p><label><input type=\"checkbox\" name=\"write\"> read+write</label></p>\
+         <p><label><input type=\"checkbox\" name=\"write\"> read+write (push, open merge requests, comment)</label></p>\
+         <p><label><input type=\"checkbox\" name=\"merge\"> merge (land merge requests; read+write alone doesn't)</label></p>\
          <div class=\"field\"><label for=\"token-expires\">expires in days ({lifetime_range}default {default_lifetime})</label><input id=\"token-expires\" name=\"expires_days\" type=\"number\" min=\"1\"{lifetime_max}></div>\
          <button type=\"submit\">create</button></form></section>\
          <section class=\"card card-pad settings-section\"><h3>linked peer credentials</h3>\

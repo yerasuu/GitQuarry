@@ -7,6 +7,7 @@ use axum::extract::Query;
 use axum::http::{Request, StatusCode, header};
 use axum::response::IntoResponse;
 use gitquarry_federation::domain;
+use gitquarry_federation::entities::AccessToken;
 use gitquarry_federation::web::router;
 use gitquarry_test_support::{federation_state, send};
 use gitquarry_wire::Uid;
@@ -64,7 +65,10 @@ async fn alice_token(state: &gitquarry_federation::state::FederationState) -> St
     token_of_alice(state, true).await
 }
 
-async fn token_of_alice(state: &gitquarry_federation::state::FederationState, write: bool) -> String {
+async fn token_of_alice(
+    state: &gitquarry_federation::state::FederationState,
+    ceiling: impl Into<domain::token::Ceiling>,
+) -> String {
     let repos = [DEMO_UID, SECRET_UID]
         .into_iter()
         .map(|uid| Uid::from(uid.to_string()))
@@ -75,7 +79,7 @@ async fn token_of_alice(state: &gitquarry_federation::state::FederationState, wr
         "alice",
         "pr api",
         repos,
-        write,
+        ceiling,
         None,
     )
     .await
@@ -235,11 +239,16 @@ async fn refusing_core(status: StatusCode, message: &'static str) -> String {
     base
 }
 
-/// Every write of the API, as alice with a read+write token.
+const WRITE_AND_MERGE: domain::token::Ceiling = domain::token::Ceiling {
+    write: true,
+    merge: true,
+};
+
+/// Every write of the API, as alice with a token that allows them all.
 async fn every_write_against(core: &str) -> Vec<(StatusCode, String)> {
     let dir = tempfile::tempdir().unwrap();
     let state = federation_state(dir.path(), core);
-    let secret = alice_token(&state).await;
+    let secret = token_of_alice(&state, WRITE_AND_MERGE).await;
     let mut answers = Vec::new();
     for (path, body) in [
         (
@@ -348,4 +357,115 @@ async fn an_empty_repo_name_is_the_caller_s_mistake() {
         let page = send(&router(Arc::clone(&state)), get_with(path, &secret)).await;
         assert_eq!(page.status, StatusCode::BAD_REQUEST, "{path}: {}", page.body);
     }
+}
+
+/// A core that allows its caller everything and counts the merges it is asked.
+async fn merging_core(merged: Arc<AtomicU32>) -> String {
+    let app = axum::Router::new()
+        .route(
+            "/_internal/repos/uid-for-name",
+            axum::routing::get(|| async { axum::Json(serde_json::json!({ "uid": DEMO_UID })) }),
+        )
+        .route(
+            "/_internal/authorize",
+            axum::routing::post(|| async { axum::Json(serde_json::json!({ "ok": true })) }),
+        )
+        .route(
+            "/_internal/merge-requests/comment",
+            axum::routing::post(|| async { axum::Json(serde_json::json!({ "ok": true })) }),
+        )
+        .route(
+            "/_internal/merge-requests/merge",
+            axum::routing::post(move || async move {
+                merged.fetch_add(1, Ordering::SeqCst);
+                axum::Json(serde_json::json!({ "merged": true, "sha": "abc" }))
+            }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}/_internal", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    base
+}
+
+/// The status of a comment and of a merge sent with `secret`.
+async fn comment_and_merge(
+    state: &Arc<gitquarry_federation::state::FederationState>,
+    secret: &str,
+) -> (StatusCode, StatusCode) {
+    let comment = serde_json::json!({ "repo": "alice/demo", "number": 1, "body": "hi" });
+    let merge = serde_json::json!({ "repo": "alice/demo", "number": 1 });
+    let app = router(Arc::clone(state));
+    (
+        send(&app, post_json("/_api/pulls/comment", secret, comment))
+            .await
+            .status,
+        send(&app, post_json("/_api/pulls/merge", secret, merge)).await.status,
+    )
+}
+
+/// Core would let the owner merge, so only the token's own ceiling decides.
+#[tokio::test]
+async fn writing_and_merging_are_granted_apart() {
+    let dir = tempfile::tempdir().unwrap();
+    let merged = Arc::new(AtomicU32::new(0));
+    let state = federation_state(dir.path(), &merging_core(Arc::clone(&merged)).await);
+
+    let proposer = token_of_alice(&state, true).await;
+    assert_eq!(
+        comment_and_merge(&state, &proposer).await,
+        (StatusCode::OK, StatusCode::FORBIDDEN)
+    );
+    assert_eq!(merged.load(Ordering::SeqCst), 0);
+
+    let only_merge = domain::token::Ceiling {
+        write: false,
+        merge: true,
+    };
+    let merger = token_of_alice(&state, only_merge).await;
+    assert_eq!(
+        comment_and_merge(&state, &merger).await,
+        (StatusCode::FORBIDDEN, StatusCode::OK)
+    );
+    assert_eq!(merged.load(Ordering::SeqCst), 1);
+
+    // Core lets a git push through on `write` alone.
+    let ask = serde_json::json!({ "secret": merger, "repo_uid": DEMO_UID });
+    let ask = Request::post("/_internal-out/tokens/resolve")
+        .body(Body::from(ask.to_string()))
+        .unwrap();
+    let resolved = send(&router(Arc::clone(&state)), ask).await;
+    let resolved: serde_json::Value = serde_json::from_str(&resolved.body).unwrap();
+    assert_eq!(resolved["ok"], true, "{resolved}");
+    assert_eq!(resolved["write"], false, "{resolved}");
+}
+
+/// Such a token could merge when it was made; its record says nothing of it.
+#[tokio::test]
+async fn a_write_token_stored_before_the_merge_permission_only_writes() {
+    let dir = tempfile::tempdir().unwrap();
+    let merged = Arc::new(AtomicU32::new(0));
+    let state = federation_state(dir.path(), &merging_core(Arc::clone(&merged)).await);
+    let (backend, cipher) = (state.backend.as_ref(), &state.cipher);
+    let secret = token_of_alice(&state, WRITE_AND_MERGE).await;
+
+    let token = domain::token::list_for_owner(backend, cipher, "alice")
+        .await
+        .unwrap()
+        .remove(0);
+    let records = AccessToken::COLLECTION;
+    let (record, etag) = records
+        .get::<serde_json::Value>(backend, cipher, token.uid.as_str())
+        .await
+        .unwrap();
+    let mut record = record.expect("the token's record");
+    let removed = record.as_object_mut().unwrap().remove("merge");
+    assert_eq!(removed, Some(true.into()), "{record}");
+    let stored = records.put(backend, cipher, token.uid.as_str(), &record, etag.as_deref());
+    assert_eq!(stored.await.unwrap(), s3db::Cas::Ok);
+
+    assert_eq!(
+        comment_and_merge(&state, &secret).await,
+        (StatusCode::OK, StatusCode::FORBIDDEN)
+    );
+    assert_eq!(merged.load(Ordering::SeqCst), 0);
 }

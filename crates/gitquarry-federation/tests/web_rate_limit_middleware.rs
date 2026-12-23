@@ -339,7 +339,10 @@ async fn an_ignored_token_opens_nothing_and_a_sister_secret_still_does() {
         "alice",
         "pulls",
         [gitquarry_wire::Uid::from("uid".to_string())].into_iter().collect(),
-        true,
+        gitquarry_federation::domain::token::Ceiling {
+            write: true,
+            merge: true,
+        },
         None,
     )
     .await

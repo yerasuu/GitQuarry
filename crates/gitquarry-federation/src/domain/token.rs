@@ -12,11 +12,26 @@ use gitquarry_wire::time::format_unix_secs;
 use s3db::{Backend, Cas, Cipher, txn};
 use std::collections::BTreeSet;
 
+/// What a new token may do besides reading; see [`AccessToken::write`] and
+/// [`AccessToken::merge`].
+#[derive(Debug, Clone, Copy)]
+pub struct Ceiling {
+    pub write: bool,
+    pub merge: bool,
+}
+
+/// A lone `write` flag never grants merging.
+impl From<bool> for Ceiling {
+    fn from(write: bool) -> Self {
+        Ceiling { write, merge: false }
+    }
+}
+
 /// Creates a token owned by `owner`, scoped to `repos` (already resolved to
 /// core's own repo uids — see this crate's doc comment on why a *name* is
 /// never resolved here: that needs a live lookup against core, which the
 /// caller — a web handler with a `core_client::CoreClient` in hand — does
-/// before calling this) plus a `write` ceiling and an optional expiry.
+/// before calling this) plus a [`Ceiling`] and an optional expiry.
 /// Returns the stored record and the one-time plaintext secret — the only
 /// moment it's ever available; only `AccessToken::token_hash` survives past
 /// this call. `Ok(None)` only on a fresh-uid collision (`Cas::Conflict`,
@@ -28,7 +43,7 @@ pub async fn create(
     owner: &str,
     label: &str,
     repos: BTreeSet<Uid>,
-    write: bool,
+    ceiling: impl Into<Ceiling>,
     expires_in_days: Option<u32>,
 ) -> Result<Option<(AccessToken, String)>> {
     access::validate_token_label(label).map_err(UserError::from_check)?;
@@ -36,6 +51,7 @@ pub async fn create(
         return Err(UserError::new("a token needs at least one repo").into());
     }
 
+    let Ceiling { write, merge } = ceiling.into();
     let secret = access::generate_secret();
     let expires_at = expires_in_days.map(|days| format_unix_secs(now_secs() + u64::from(days) * 86400));
     let token = AccessToken {
@@ -45,6 +61,7 @@ pub async fn create(
         token_hash: access::hash_token(&secret),
         repos,
         write,
+        merge,
         created_at: format_unix_secs(now_secs()),
         expires_at,
         last_used_at: None,

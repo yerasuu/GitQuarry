@@ -6,11 +6,11 @@
 //! forwarding to core.
 //!
 //! Two checks, both required, mirroring the single-binary predecessor's
-//! `effective_permission_for_token`: (1) *locally*, `token.write`'s
-//! ceiling — a read-only token never authorizes a write (opening a merge
-//! request, commenting, merging) regardless of what its owner could
-//! otherwise do, so this never even calls core for that case; (2) via `POST /_internal/authorize` on core,
-//! the owner's real, live permission. Both must pass.
+//! `effective_permission_for_token`: (1) *locally*, the token's
+//! ceiling — opening a merge request or commenting takes `token.write` and
+//! merging takes `token.merge`, regardless of what its owner could otherwise
+//! do, so this never even calls core without them; (2) via
+//! `POST /_internal/authorize` on core, the owner's real, live permission. Both must pass.
 
 use crate::access;
 use crate::core_client::CoreRefusal;
@@ -43,22 +43,28 @@ impl Action {
     }
 }
 
-/// `token.write == false` leaves a token nothing but reads; `true` lifts the
-/// local ceiling entirely — the *real* cap in that case is whatever core's
-/// own `/_internal/authorize` says the owner genuinely has, never anything
+/// Only what the token itself allows — the *real* cap is whatever core's own
+/// `/_internal/authorize` says the owner genuinely has, never anything
 /// decided here.
 fn ceiling_covers(token: &AccessToken, action: Action) -> bool {
-    token.write || action == Action::Read
+    match action {
+        Action::Read => true,
+        Action::Propose => token.write,
+        Action::Merge => token.merge,
+    }
 }
 
 const NO_ACCESS: &str = "token lacks sufficient access to this repo";
+/// Says what is missing, unlike [`NO_ACCESS`]: it depends on the token alone,
+/// so it tells its holder nothing about the repo.
+const NO_MERGE: &str = "this token can't merge: merging needs a token created with \"merge\"";
 
 fn bearer_token(headers: &HeaderMap) -> Option<String> {
     let value = headers.get(header::AUTHORIZATION)?.to_str().ok()?;
     Some(value.strip_prefix("Bearer ")?.trim().to_string())
 }
 
-/// Resolves the bearer token, checks its local write ceiling, resolves
+/// Resolves the bearer token, checks its local ceiling, resolves
 /// `repo` to a uid via core (a token scopes itself by uid, not name — see
 /// `entities::AccessToken::repos`'s own doc comment), checks the uid is
 /// actually listed, then asks core for the real permission decision.
@@ -92,7 +98,8 @@ async fn authorize(
         }
     };
     if !ceiling_covers(&token, action) {
-        return Err(Box::new(json_error(StatusCode::FORBIDDEN, NO_ACCESS)));
+        let message = if action == Action::Merge { NO_MERGE } else { NO_ACCESS };
+        return Err(Box::new(json_error(StatusCode::FORBIDDEN, message)));
     }
     let uid = match state.core.uid_for_name(repo).await {
         Ok(Some(uid)) => uid,

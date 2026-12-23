@@ -169,6 +169,26 @@ async fn read_only_and_read_write_tokens_render_distinct_scope_labels() {
 }
 
 #[tokio::test]
+async fn merging_has_a_box_of_its_own_that_read_write_does_not_tick() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = federation_state(dir.path(), &fake_core().await);
+    assert!(page(&state).await.contains(r#"name="merge""#));
+    for (boxes, scope, granted) in [
+        ("&write=on", "read+write", (true, false)),
+        ("&merge=on", "read+merge", (false, true)),
+        ("&write=on&merge=on", "read+write+merge", (true, true)),
+    ] {
+        let html = post(&state, &format!("action=create&label=peer+A&repos=alice%2Fdemo{boxes}")).await;
+        assert!(html.contains(&format!("<td>{scope}</td>")), "{boxes}: {html}");
+        let made = tokens_of_alice(&state).await.remove(0);
+        assert_eq!((made.write, made.merge), granted, "{boxes}");
+        domain::token::revoke(state.backend.as_ref(), &state.cipher, "alice", made.uid.as_str())
+            .await
+            .unwrap();
+    }
+}
+
+#[tokio::test]
 async fn a_created_token_is_shown_once_and_resolves_to_its_owner() {
     let dir = tempfile::tempdir().unwrap();
     let state = federation_state(dir.path(), &fake_core().await);

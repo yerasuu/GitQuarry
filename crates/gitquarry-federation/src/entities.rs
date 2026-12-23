@@ -176,9 +176,9 @@ impl Peer {
 }
 
 /// Fine-grained personal access token (federation layer 4) — created by a
-/// user, scoped to an explicit repo list plus a `read`/`read+write`
-/// ceiling. Never a permission grant of its own: the *real* access
-/// decision is always made by `gitquarry-core` via `POST /_internal/authorize`,
+/// user, scoped to an explicit repo list plus a ceiling: reads, and
+/// whichever of [`Self::write`] and [`Self::merge`] it was given. Never a
+/// permission grant of its own: the *real* access decision is always made by `gitquarry-core` via `POST /_internal/authorize`,
 /// which re-checks `owner`'s actual current permission on every request —
 /// this token can't outlive or exceed whatever access `owner` genuinely has
 /// at the moment it's used, and federation never even receives that
@@ -215,14 +215,20 @@ pub struct AccessToken {
     /// can touch.
     #[serde(default)]
     pub repos: BTreeSet<Uid>,
-    /// `false` = read-only, capped at core's `Permission::Reporter`
-    /// regardless of `owner`'s real tier. `true` = read+write, capped only
-    /// at `owner`'s own real permission — never higher. The actual
+    /// `false` = can't push, open a merge request or comment, whatever
+    /// `owner`'s real tier. `true` = can, capped only at `owner`'s own real
+    /// permission — never higher. Merging is [`Self::merge`]'s. The actual
     /// enforcement of this ceiling lives in whichever web handler calls
     /// `/_internal/authorize` (federation never computes a `Permission`
     /// itself, see this struct's own doc comment).
     #[serde(default)]
     pub write: bool,
+    /// Lands merge requests through `/_api/pulls/merge`, if `owner` may. Not
+    /// implied by [`Self::write`], so a token can propose changes without
+    /// landing them, nor implying it. Absent, so `false`, in a token stored
+    /// before this existed: merging is only ever granted on purpose.
+    #[serde(default)]
+    pub merge: bool,
     /// `format_unix_secs`-formatted, same as `Peer::linked_at`.
     #[serde(default)]
     pub created_at: String,
