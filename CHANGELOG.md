@@ -516,6 +516,7 @@ serves for the running version.
 - The new merge request form ignores a `MERGE_REQUEST_TEMPLATE.md` over 64 KiB.
 - `/_search` answers 429 past 30 searches a minute per anonymous address or 120 per account, and lists at most 100 repos of linked peers.
 - Issue, milestone and board changes made through the web answer 429 past 120 a minute per account.
+- A `CODEOWNERS` pattern, or a publish mirror's path pattern, with many `**` no longer hangs the server or, when very long, crashes it: matching no longer retries every combination, and a merge does it without holding up other requests. Which paths a pattern names doesn't change.
 
 ## [0.7.0] — 2026-12-19
 
