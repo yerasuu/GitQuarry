@@ -889,3 +889,21 @@ async fn a_synced_branch_that_became_a_blob_here_fails_alone() {
         assert_eq!(f.stored().await.last_synced.get(turned), Some(&h.a));
     }
 }
+
+/// The first run that may delete forgets what it last synced of the refs
+/// missing here, and one that git refuses is only missing from the served
+/// mirror.
+#[tokio::test]
+async fn the_first_deleting_run_remembers_a_ref_git_refuses_here() {
+    let h = history().await;
+    let blob = git(h.work.path(), &["rev-parse", &format!("{}:f.txt", h.a)]).await;
+    let case = Case::new(&h, RefDeletionMode::Auto).with(DELETED_HERE, &h.a, Some(&blob), Some(&h.a));
+    let f = Fixture::new(&h, case).await;
+    let (mut mirror, etag) = domain::get(&f.ctx, &f.repo.uid, &f.mirror_id).await.unwrap().unwrap();
+    mirror.deletions_ready = false;
+    domain::update(&f.ctx, &f.repo.uid, &mirror, &etag).await.unwrap();
+
+    f.sync().await;
+
+    assert_eq!(f.stored().await.last_synced.get(DELETED_HERE), Some(&h.a));
+}

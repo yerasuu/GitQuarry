@@ -730,16 +730,16 @@ pub async fn sync_mirror_once(
     // is missing there would be taken for deleted here, and deleted on the
     // forge, or for new on the forge, and overwritten here.
     let mut refused = gitquarry_core::mirror::refused_refs(bare_repo).await?;
+    let without_missing = match first_deleting_run {
+        true => Some(forget_refs_missing_here(ctx, resolved, mirror, &local_refs, &refused).await?),
+        false => None,
+    };
+    let mirror = without_missing.as_ref().unwrap_or(mirror);
     refused.retain(|r| crate::deletion::in_scope(mirror, &r.name));
     for r in &refused {
         local_refs.remove(&r.name);
         remote_refs.remove(&r.name);
     }
-    let without_missing = match first_deleting_run {
-        true => Some(forget_refs_missing_here(ctx, resolved, mirror, &local_refs).await?),
-        false => None,
-    };
-    let mirror = without_missing.as_ref().unwrap_or(mirror);
     let missing = gitquarry_core::git::missing_objects(
         bare_repo,
         remote_refs.iter().filter_map(|(name, sha)| {
@@ -1070,6 +1070,10 @@ fn is_first_deleting_run(mirror: &access::ExternalMirror, trigger: SyncTrigger) 
 ///
 /// Whatever the patterns: widening them later would bring the entry back.
 ///
+/// A ref in `refused` is here although `local_refs`, read from the served
+/// mirror, may lack it: its entry stays, or deleting it here later would have
+/// the forge bring it back.
+///
 /// # Errors
 ///
 /// The mirror's record can't be written.
@@ -1078,11 +1082,12 @@ async fn forget_refs_missing_here(
     resolved: &ResolvedRepo,
     mirror: &access::ExternalMirror,
     local_refs: &std::collections::HashMap<String, String>,
+    refused: &[gitquarry_core::git::RefusedRef],
 ) -> Result<access::ExternalMirror> {
     let mut kept = mirror.clone();
     let mut changes = RefChanges::default();
     kept.last_synced.retain(|name, _| {
-        let here = local_refs.contains_key(name);
+        let here = local_refs.contains_key(name) || refused.iter().any(|r| r.name == *name);
         if !here {
             changes.forget(name);
         }
