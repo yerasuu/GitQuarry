@@ -307,6 +307,24 @@ async fn only_a_maintainer_deletes_and_who_cannot_read_learns_nothing() {
     assert!(env.reported().is_empty());
 }
 
+/// Core answers 404 for a namespace that doesn't exist, so a 400 for a bad name
+/// would say that this one does.
+#[tokio::test]
+async fn a_bad_name_is_refused_only_to_who_may_delete() {
+    let env = Env::new().await;
+    let missing = env.delete("/_internal/packages/npm/nope", "guest").await;
+    assert_eq!(missing.0, StatusCode::NOT_FOUND);
+    for uri in [
+        "/_internal/packages/npm/UPPER%20case",
+        "/_internal/packages/maven/pad",
+        "/_internal/packages/npm/pad/versions/a%20b",
+        "/_packages/npm/UPPER%20case/-rev/1-a",
+    ] {
+        assert_eq!(env.delete(uri, "guest").await, missing, "{uri}");
+        assert_eq!(env.delete(uri, "max").await.0, StatusCode::BAD_REQUEST, "{uri}");
+    }
+}
+
 #[tokio::test]
 async fn the_internal_routes_preview_and_then_delete() {
     let env = Env::new().await;

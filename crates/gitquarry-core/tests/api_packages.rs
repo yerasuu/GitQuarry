@@ -105,6 +105,10 @@ impl Env {
     }
 
     async fn delete(&self, uri: &str, secret: Option<&str>, key: Option<&str>) -> Page {
+        self.delete_with(uri, secret, key, "").await
+    }
+
+    async fn delete_with(&self, uri: &str, secret: Option<&str>, key: Option<&str>, body: &'static str) -> Page {
         let app = api::router(&self.ctx).with_state(Arc::clone(&self.ctx));
         let mut request = Request::delete(uri).header(header::HOST, "git.example.com");
         if let Some(secret) = secret {
@@ -113,7 +117,7 @@ impl Env {
         if let Some(key) = key {
             request = request.header("idempotency-key", key);
         }
-        send(&app, request.body(Body::empty()).unwrap()).await
+        send(&app, request.body(Body::from(body)).unwrap()).await
     }
 
     fn answers(&self, status: StatusCode, body: Value) {
@@ -217,6 +221,32 @@ async fn what_is_missing_answers_alike() {
     assert_eq!(answers[0]["hint"], NO_SUCH_PACKAGE_HINT);
     assert!(answers.iter().all(|answer| *answer == answers[0]), "{answers:?}");
     assert_eq!(env.asked().len(), 2);
+}
+
+/// What is wrong with the request itself is answered the same whether the
+/// namespace exists or not.
+#[tokio::test]
+async fn a_bad_request_does_not_tell_which_namespaces_exist() {
+    let env = Env::new().await;
+    let (_, secret) = env.token(ApiScope::PackagesWrite).await;
+    let unknown = "/_api/v1/packages/nobody/npm/pad";
+
+    let mut answers = Vec::new();
+    for uri in [PACKAGE, unknown] {
+        let page = env.delete_with(uri, Some(&secret), None, r#"{"force":true}"#).await;
+        assert_eq!(page.status, StatusCode::BAD_REQUEST, "{uri}: {}", page.body);
+        answers.push(body(&page));
+    }
+    assert_eq!(answers[0], answers[1]);
+
+    let used = env.delete(VERSION, Some(&secret), Some("used")).await;
+    assert_eq!(used.status, StatusCode::OK, "{}", used.body);
+    let [known, unknown] = [
+        env.delete(PACKAGE, Some(&secret), Some("used")).await,
+        env.delete(unknown, Some(&secret), Some("used")).await,
+    ];
+    assert!(known.status.is_client_error(), "{}", known.body);
+    assert_eq!((known.status, body(&known)), (unknown.status, body(&unknown)));
 }
 
 #[tokio::test]

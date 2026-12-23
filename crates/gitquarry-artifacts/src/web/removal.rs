@@ -144,11 +144,13 @@ async fn remove(
     options: &Options,
 ) -> Result<Json<PackageRemoval>, ApiError> {
     let caller = Caller::from_headers(headers, state)?;
+    // Before the names are looked at: a 400 for a bad one would tell a caller
+    // who can't read the namespace that it exists.
+    let username = caller.authorize_delete(state).await?.to_string();
     validate_package_name(&format, &name).map_err(|e| ApiError::invalid(&e))?;
     if let Scope::Version(version) = &scope {
         validate_version(version).map_err(|e| ApiError::invalid(&e))?;
     }
-    let username = caller.authorize_delete(state).await?.to_string();
     if options.dry_run {
         return Ok(Json(preview(state, &caller, format, name, scope).await?));
     }

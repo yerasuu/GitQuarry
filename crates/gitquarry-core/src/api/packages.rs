@@ -141,22 +141,13 @@ async fn delete(
             "the package registry is not configured on this instance",
         )
     })?;
-    if validate::validate_package_namespace(&target.namespace).is_err() {
-        return Err(no_such_package());
-    }
-    let owner = match resolve_owner_ref(ctx, &target.namespace)
-        .await
-        .map_err(|e| ApiError::internal(&e))?
-    {
-        Some(OwnerRef::User(uid)) => NamespaceOwner::User(uid),
-        Some(OwnerRef::Group(uid)) => NamespaceOwner::Group(uid),
-        None => return Err(no_such_package()),
-    };
-    let owner = &owner;
+    // The namespace is looked up last, inside `run`: a bad body or a reused
+    // `Idempotency-Key` refused only for one that exists would tell it apart.
     let response = write
         .run(ctx, principal, |mode, body| async move {
             parse::<NoFields>(&body)?;
-            let removal = call(link, principal, owner, target.url(link, mode)?).await?;
+            let owner = namespace_owner(ctx, &target.namespace).await?;
+            let removal = call(link, principal, &owner, target.url(link, mode)?).await?;
             if mode == Mode::Apply {
                 let action = removal_action(&removal);
                 // The instance-wide trail has it from artifacts already.
@@ -166,6 +157,20 @@ async fn delete(
         })
         .await;
     Ok(response)
+}
+
+async fn namespace_owner(ctx: &AppContext, namespace: &str) -> Result<NamespaceOwner, ApiError> {
+    if validate::validate_package_namespace(namespace).is_err() {
+        return Err(no_such_package());
+    }
+    let owner = resolve_owner_ref(ctx, namespace)
+        .await
+        .map_err(|e| ApiError::internal(&e))?;
+    match owner {
+        Some(OwnerRef::User(uid)) => Ok(NamespaceOwner::User(uid)),
+        Some(OwnerRef::Group(uid)) => Ok(NamespaceOwner::Group(uid)),
+        None => Err(no_such_package()),
+    }
 }
 
 /// The audit action a delete is recorded under, in both trails.

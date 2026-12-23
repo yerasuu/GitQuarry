@@ -81,8 +81,9 @@ async fn authorized(
     name: &str,
 ) -> Result<(Caller, String), ApiError> {
     let caller = Caller::from_headers(headers, state)?;
-    validate_package_name(FORMAT, name).map_err(|e| ApiError::invalid(&e))?;
+    // Before the name is looked at, as in `removal::remove`.
     let username = caller.authorize_delete(state).await?.to_string();
+    validate_package_name(FORMAT, name).map_err(|e| ApiError::invalid(&e))?;
     removal::require_package(state, &caller, FORMAT, name).await?;
     Ok((caller, username))
 }

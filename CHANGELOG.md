@@ -202,6 +202,8 @@ serves for the running version.
   `gitquarry-artifacts` processes (a client that timed out and tried again) no
   longer remove what is published under that name once the first one ends. The
   one that ends last answers 404.
+- Deleting a package with an invalid name, version or body no longer tells an
+  existing namespace you can't read (400) from one that doesn't exist (404).
 - `gitquarry restore <snapshot-id>` copies from the replica the package files
   that the restored packages need and the live bucket lacks, after verifying
   them, and lists the ones the backup doesn't hold. It used to bring back
