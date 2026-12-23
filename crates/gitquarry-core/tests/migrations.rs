@@ -2,8 +2,9 @@ use gitquarry_core::auth::access;
 use gitquarry_core::auth::entities::{Group, Permission, Team, User};
 use gitquarry_core::crypto::Cipher;
 use gitquarry_core::migrations;
+use gitquarry_core::storage::entities::RepoConfig;
 use gitquarry_core::storage::uid::Uid;
-use gitquarry_core::storage::{Backend, Cas};
+use gitquarry_core::storage::{Backend, Cas, settings};
 use gitquarry_test_support::{backend, cipher};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -447,4 +448,52 @@ async fn a_scoped_grant_that_loses_its_write_is_made_by_the_next_pass() {
 
     let (stored, _etag) = access::get_user(backend.as_ref(), &cipher, "alice").await.unwrap();
     assert_eq!(stored.unwrap().repos.get(&web), Some(&Permission::Maintainer));
+}
+
+/// An explicit grant wins over the group's, so one made for the team would
+/// have left the owner with the team's tier.
+#[tokio::test]
+async fn a_scoped_team_never_lowers_what_the_group_already_gives() {
+    let dir = tempfile::tempdir().unwrap();
+    let backend = backend(dir.path());
+    let cipher = cipher();
+    let alice = store_user(&backend, &cipher, "alice").await;
+    let web = Uid::new();
+    let config = RepoConfig {
+        uid: web.clone(),
+        full_name: "acme/sites/web".to_string(),
+        ..Default::default()
+    };
+    settings::put_repo_config(backend.as_ref(), web.as_str(), &config, None, &cipher)
+        .await
+        .unwrap();
+    let claimed =
+        settings::claim_repo_name_self_healing(backend.as_ref(), &cipher, "acme/sites/web", &web, |_| async {
+            Ok(false)
+        })
+        .await
+        .unwrap();
+    assert!(claimed);
+    store_legacy_group(&backend, &cipher, "acme", &[&alice], Vec::new()).await;
+    store_legacy_group(
+        &backend,
+        &cipher,
+        "acme/sites",
+        &[],
+        vec![Team {
+            name: "readers".to_string(),
+            members: BTreeSet::from([alice.uid.clone()]),
+            permission: Permission::Reporter,
+            repos: Some(BTreeSet::from([web.clone()])),
+        }],
+    )
+    .await;
+    let tier = || access::effective_permission_for(backend.as_ref(), &cipher, "alice", "acme/sites/web");
+    assert_eq!(tier().await.unwrap(), Some(Permission::Owner));
+
+    migrations::run_pending(&backend, &cipher, migrations::Step::Rolling)
+        .await
+        .unwrap();
+
+    assert_eq!(tier().await.unwrap(), Some(Permission::Owner));
 }

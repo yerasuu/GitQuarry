@@ -27,7 +27,7 @@ use crate::auth::access;
 use crate::auth::entities::{Group, Permission};
 use crate::crypto::Cipher;
 use crate::storage::uid::Uid;
-use crate::storage::{Backend, Cas};
+use crate::storage::{Backend, Cas, settings};
 use anyhow::Result;
 use std::sync::Arc;
 
@@ -150,6 +150,11 @@ async fn grant_repo_permission(
     if stored.repos.get(repo_uid).copied() >= Some(perm) {
         return Ok(true);
     }
+    // An explicit grant wins over the group chain's, even a higher one, so
+    // writing this would take access away from who already has more.
+    if inherited(backend.as_ref(), cipher, user_uid, repo_uid).await? >= Some(perm) {
+        return Ok(true);
+    }
     stored.repos.insert(repo_uid.clone(), perm);
     if !matches!(
         access::put_user(backend.as_ref(), cipher, &stored, etag.as_deref()).await?,
@@ -159,6 +164,24 @@ async fn grant_repo_permission(
     }
     access::add_repo_permission_index(backend.as_ref(), cipher, repo_uid, user_uid).await;
     Ok(true)
+}
+
+/// The highest group-wide tier `user_uid` holds on `repo_uid` through the
+/// groups of its namespace. `None` also for a repo with no config.
+async fn inherited(
+    backend: &dyn Backend,
+    cipher: &Cipher,
+    user_uid: &Uid,
+    repo_uid: &Uid,
+) -> Result<Option<Permission>> {
+    let Some((config, _etag)) = settings::find_repo_config(backend, repo_uid.as_str(), cipher).await? else {
+        return Ok(None);
+    };
+    let Some((namespace, _slug)) = config.full_name.rsplit_once('/') else {
+        return Ok(None);
+    };
+    let chain = access::ancestor_group_chain(backend, cipher, namespace).await?;
+    Ok(chain.iter().filter_map(|group| group.role_of(user_uid)).max())
 }
 
 /// Whether `user_uid` already has a pointer to `group_uid`. One listing per
