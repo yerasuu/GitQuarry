@@ -106,6 +106,16 @@ msg!(
 );
 
 msg!(
+    /// Follows `merge_request_missing_required_reviewers` when someone named
+    /// there did approve but holds no grant on the repo: the page lists that
+    /// approval, so the refusal says why it isn't enough.
+    merge_request_approvals_without_grant(names: &str) {
+        Locale::Es => "no cuentan las aprobaciones de quien no tiene acceso concedido en este repo: {names}",
+        Locale::En => "approvals from people without access granted on this repo don't count: {names}",
+    }
+);
+
+msg!(
     /// `domain::merge_request::merge`: the fork a cross-fork merge request
     /// comes from is deleted (it can still be restored until it is purged) or
     /// lost its `config.json`.

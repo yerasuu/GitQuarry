@@ -796,6 +796,9 @@ pub struct ReviewSummary {
 /// to be given again. A change request blocks whatever head it was made on —
 /// pushing new commits is not how a request for changes gets dismissed; the
 /// reviewer does that with a later review.
+///
+/// `approved_by` is everyone who approved, with a grant on the repo or not;
+/// for a required reviewer [`merge`] counts only an approval with one.
 pub fn review_summary(reviews: &[MrReview], head_sha: Option<&str>) -> ReviewSummary {
     let mut latest = std::collections::HashMap::new();
     for review in reviews {
@@ -1218,25 +1221,23 @@ async fn codeowners_rules(
     Ok(git::codeowners::parse(&String::from_utf8_lossy(&bytes)))
 }
 
-/// `None` if every required approver (the repo's own `RepoConfig::required_reviewers`
-/// plus whoever `CODEOWNERS` names for a path this MR actually touches) has
-/// approved; `Some(missing)` — sorted, deduped — otherwise. The MR's own
-/// author is never counted as "missing" here even if named: self-approval
-/// is already blocked elsewhere ([`add_review`]), so requiring it would
-/// make such an MR permanently unmergeable. `CODEOWNERS` is read from the
-/// *target* branch's tree at `target_sha` (the state this MR would land
-/// against), same "target's rules apply" convention GitHub's own feature
+/// Everyone who has to approve `mr` before it merges: the repo's own
+/// `RepoConfig::required_reviewers` plus whoever `CODEOWNERS` names for a
+/// path it touches. The MR's own author is left out even if named:
+/// self-approval is already blocked elsewhere ([`add_review`]), so requiring
+/// it would make such an MR permanently unmergeable. `CODEOWNERS` is read
+/// from the *target* branch's tree at `target_sha` (the state this MR would
+/// land against), same "target's rules apply" convention GitHub's own feature
 /// uses; [`codeowners_rules`] says which files it refuses.
-async fn missing_required_reviewers(
+async fn required_reviewers(
     repo_config: &RepoConfig,
     git_dir: &Path,
     mr: &MergeRequestMeta,
     target_sha: &str,
     head_sha: &str,
-    summary: &ReviewSummary,
     locale: gitquarry_i18n::Locale,
-) -> Result<Option<Vec<String>>> {
-    let mut required: BTreeSet<String> = repo_config.required_reviewers.clone();
+) -> Result<BTreeSet<String>> {
+    let mut required = repo_config.required_reviewers.clone();
 
     let rules = codeowners_rules(git_dir, &mr.target_branch, target_sha, locale).await?;
     if !rules.is_empty() {
@@ -1250,12 +1251,49 @@ async fn missing_required_reviewers(
     }
 
     required.remove(&mr.author);
-    let approved: std::collections::BTreeSet<&str> = summary.approved_by.iter().map(String::as_str).collect();
-    let missing: Vec<String> = required
-        .into_iter()
-        .filter(|r| !approved.contains(r.as_str()))
-        .collect();
-    Ok((!missing.is_empty()).then_some(missing))
+    Ok(required)
+}
+
+/// Both sorted.
+struct MissingReviewers {
+    names: Vec<String>,
+    /// Those of `names` who did approve, but hold no grant on the repo.
+    approved_without_grant: Vec<String>,
+}
+
+/// Which of `required` still have to approve. An approval counts only while
+/// its author holds a grant on the repo ([`crate::domain::repo::holds_grant`]):
+/// anyone who can read a public repo can review it, and a review names its
+/// author by username, so otherwise a revoked reviewer, or a new account under
+/// the name of a deleted one, would satisfy the requirement.
+///
+/// # Errors
+///
+/// When an account or the repo's group chain can't be read.
+async fn missing_required_reviewers(
+    ctx: &AppContext,
+    target: &ResolvedRepo,
+    repo_config: &RepoConfig,
+    required: BTreeSet<String>,
+    summary: &ReviewSummary,
+) -> Result<MissingReviewers> {
+    let mut names = Vec::new();
+    let mut approved_without_grant = Vec::new();
+    for name in required {
+        // Looked up only for names that approved: `CODEOWNERS` can name any
+        // number of people, and each lookup reads the bucket.
+        if summary.approved_by.binary_search(&name).is_ok() {
+            if crate::domain::repo::holds_grant(ctx, &repo_config.full_name, &target.uid, &name).await? {
+                continue;
+            }
+            approved_without_grant.push(name.clone());
+        }
+        names.push(name);
+    }
+    Ok(MissingReviewers {
+        names,
+        approved_without_grant,
+    })
 }
 
 /// What every gate of [`merge`] passed with, read once so the write lands
@@ -1327,17 +1365,28 @@ async fn ready(
     }
 
     let (repo_config, _etag) = target.remote.get_repo_config().await?;
-    if let Some(missing) =
-        missing_required_reviewers(&repo_config, git_dir, &mr, &target_sha, &head_sha, &summary, locale).await?
-    {
+    let required = required_reviewers(&repo_config, git_dir, &mr, &target_sha, &head_sha, locale).await?;
+    let MissingReviewers {
+        names: missing,
+        mut approved_without_grant,
+    } = missing_required_reviewers(ctx, target, &repo_config, required, &summary).await?;
+    if !missing.is_empty() {
         let mut message = msg::merge_request_missing_required_reviewers(locale, &missing.join(", "));
         let mut without_grant =
             crate::domain::repo::required_reviewers_without_grant(ctx, &target.uid, &repo_config).await?;
         without_grant.retain(|name| missing.contains(name));
+        approved_without_grant.retain(|name| !without_grant.contains(name));
         if !without_grant.is_empty() {
             let names = without_grant.into_iter().collect::<Vec<_>>().join(", ");
             message.push_str("; ");
             message.push_str(&msg::required_reviewers_without_grant(locale, &names));
+        }
+        if !approved_without_grant.is_empty() {
+            message.push_str("; ");
+            message.push_str(&msg::merge_request_approvals_without_grant(
+                locale,
+                &approved_without_grant.join(", "),
+            ));
         }
         return Err(reject(RejectionKind::Blocked, message));
     }

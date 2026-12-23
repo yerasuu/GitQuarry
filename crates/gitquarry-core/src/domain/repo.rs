@@ -1550,8 +1550,8 @@ pub(crate) async fn holds_grant(ctx: &AppContext, full_name: &str, uid: &Uid, us
 /// The `required_reviewers` of `config` who hold no grant on the repo `uid`
 /// any more, sorted. They still have to approve before a merge: dropping the
 /// requirement here would let through what the repo's owner asked to have
-/// reviewed. This is for telling whoever can edit the list that a name on it
-/// may never approve (a private repo hides the merge request from it).
+/// reviewed. This is for telling whoever can edit the list that an approval by
+/// a name on it doesn't count (on a private repo it can't even be given).
 ///
 /// # Errors
 ///

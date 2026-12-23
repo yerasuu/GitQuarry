@@ -92,8 +92,8 @@ msg!(required_reviewers_prose() {
     Locale::En => "Must approve before an MR can merge, on top of whatever a CODEOWNERS file at the repo root additionally requires for the files it touches.",
 });
 msg!(required_reviewers_without_grant(names: &str) {
-    Locale::Es => "Ya no tienen acceso concedido en este repo: {names}. Su aprobacion se sigue exigiendo y puede que nunca llegue; quitalos de la lista para dejar de pedirla.",
-    Locale::En => "No longer have access granted on this repo: {names}. Their approval is still required and may never come; remove them from the list to stop asking for it.",
+    Locale::Es => "Ya no tienen acceso concedido en este repo: {names}. Su aprobación se sigue exigiendo y no cuenta mientras no tengan acceso; quítalos de la lista para dejar de pedirla.",
+    Locale::En => "No longer have access granted on this repo: {names}. Their approval is still required and doesn't count while they have no access; remove them from the list to stop asking for it.",
 });
 msg!(required_reviewers_placeholder() { Locale::Es => "alice, bob", Locale::En => "alice, bob" });
 

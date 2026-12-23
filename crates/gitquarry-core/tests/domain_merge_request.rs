@@ -1,5 +1,7 @@
 use gitquarry_core::app::{AppContext, ResolvedRepo};
+use gitquarry_core::auth::entities::Permission;
 use gitquarry_core::domain::merge_request::*;
+use gitquarry_core::domain::repo;
 use gitquarry_core::events::{MergeRequestAction, RepoEvent};
 use gitquarry_core::mirror;
 use gitquarry_core::storage::Cas;
@@ -289,6 +291,17 @@ async fn review_current_head(
         seen_head: head.as_deref(),
     };
     add_review(ctx, target, number, new, gitquarry_i18n::Locale::En).await
+}
+
+async fn set_grant(ctx: &AppContext, target: &ResolvedRepo, name: &str, permission: Option<Permission>) {
+    let cas = repo::set_permission(ctx, &target.uid, name, permission, gitquarry_i18n::Locale::En).await;
+    assert_eq!(cas.unwrap(), Cas::Ok);
+}
+
+/// An account that can review `target` with its approval counting.
+async fn reviewer(ctx: &AppContext, target: &ResolvedRepo, name: &str) {
+    gitquarry_test_support::account(ctx, name, None).await;
+    set_grant(ctx, target, name, Some(Permission::Reporter)).await;
 }
 
 #[tokio::test]
@@ -1641,6 +1654,7 @@ async fn merge_rejects_until_a_required_reviewer_approves() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = ctx(dir.path());
     let target = test_target(&ctx).await;
+    reviewer(&ctx, &target, "carol").await;
     init_target_mirror(&ctx, &target, false).await;
 
     let (mut config, etag) = target.remote.get_repo_config().await.unwrap();
@@ -1706,6 +1720,7 @@ async fn an_approval_stops_counting_once_the_source_is_force_pushed() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = ctx(dir.path());
     let target = test_target(&ctx).await;
+    reviewer(&ctx, &target, "carol").await;
     let (main_sha, _feature_sha) = init_target_mirror(&ctx, &target, false).await;
 
     let (mut config, etag) = target.remote.get_repo_config().await.unwrap();
@@ -1836,6 +1851,7 @@ async fn merge_rejects_until_the_codeowner_of_a_touched_path_approves() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = ctx(dir.path());
     let target = test_target(&ctx).await;
+    reviewer(&ctx, &target, "dave").await;
     let git_dir = ctx.mirrors_root.join(target.uid.as_str());
     let (main_sha, feature_sha) = init_mirror_with_branches_and_codeowners(&git_dir).await;
     let mut manifest = Manifest::default();
@@ -1887,6 +1903,115 @@ async fn merge_rejects_until_the_codeowner_of_a_touched_path_approves() {
         .unwrap(),
         MergeOutcome::Merged(_)
     ));
+}
+
+/// `feature` into `main`, whose `CODEOWNERS` requires dave, on a public repo:
+/// anyone with an account can review it.
+async fn open_mr_requiring_dave(ctx: &AppContext, target: &ResolvedRepo) {
+    let git_dir = ctx.mirrors_root.join(target.uid.as_str());
+    let (main_sha, feature_sha) = init_mirror_with_branches_and_codeowners(&git_dir).await;
+    put_branch(target, "main", &main_sha).await;
+    put_branch(target, "feature", &feature_sha).await;
+    let new = NewMergeRequest {
+        source_repo: &target.uid,
+        source_branch: "feature",
+        target_branch: "main",
+        title: "Add widget",
+        description: "d",
+        author: "alice",
+    };
+    create(ctx, target, new, gitquarry_i18n::Locale::En).await.unwrap();
+}
+
+/// Why merge request 1 can't be merged now.
+async fn merge_refusal(ctx: &AppContext, target: &ResolvedRepo) -> String {
+    let merged = merge(ctx, target, 1, "bob", MergeStrategy::Merge, gitquarry_i18n::Locale::En).await;
+    let error = merged.err().expect("the merge is refused");
+    assert_eq!(Rejection::of(&error).map(Rejection::kind), Some(RejectionKind::Blocked));
+    assert_eq!(get(ctx, target, 1).await.unwrap().unwrap().status, MrStatus::Open);
+    error.to_string()
+}
+
+#[tokio::test]
+async fn a_codeowners_approval_counts_only_while_its_author_holds_a_grant() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = ctx(dir.path());
+    let target = test_target(&ctx).await;
+    gitquarry_test_support::account(&ctx, "dave", None).await;
+    open_mr_requiring_dave(&ctx, &target).await;
+    review_current_head(&ctx, &target, 1, "dave", ReviewVerdict::Approved, "")
+        .await
+        .unwrap();
+
+    let refusal = merge_refusal(&ctx, &target).await;
+    assert!(refusal.contains("missing approval from: dave"), "{refusal}");
+    assert!(refusal.contains("don't count: dave"), "{refusal}");
+
+    set_grant(&ctx, &target, "dave", Some(Permission::Reporter)).await;
+    set_grant(&ctx, &target, "dave", None).await;
+    merge_refusal(&ctx, &target).await;
+
+    set_grant(&ctx, &target, "dave", Some(Permission::Reporter)).await;
+    let merged = merge(
+        &ctx,
+        &target,
+        1,
+        "bob",
+        MergeStrategy::Merge,
+        gitquarry_i18n::Locale::En,
+    )
+    .await;
+    assert!(matches!(merged.unwrap(), MergeOutcome::Merged(_)));
+}
+
+#[tokio::test]
+async fn a_configured_reviewer_who_lost_the_grant_no_longer_satisfies_the_requirement() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = ctx(dir.path());
+    let target = test_target(&ctx).await;
+    init_target_mirror(&ctx, &target, false).await;
+    reviewer(&ctx, &target, "carol").await;
+    repo::set_required_reviewers(&ctx, &target, "carol", gitquarry_i18n::Locale::En)
+        .await
+        .unwrap();
+    let new = NewMergeRequest {
+        source_repo: &target.uid,
+        source_branch: "feature",
+        target_branch: "main",
+        title: "Add widget",
+        description: "d",
+        author: "alice",
+    };
+    create(&ctx, &target, new, gitquarry_i18n::Locale::En).await.unwrap();
+    review_current_head(&ctx, &target, 1, "carol", ReviewVerdict::Approved, "")
+        .await
+        .unwrap();
+    set_grant(&ctx, &target, "carol", None).await;
+
+    let refusal = merge_refusal(&ctx, &target).await;
+    assert!(
+        refusal.contains("without access granted on this repo: carol"),
+        "{refusal}"
+    );
+    assert!(!refusal.contains("don't count"), "carol is named twice: {refusal}");
+}
+
+/// The review only stores a username, and a freed one can be taken again.
+#[tokio::test]
+async fn an_approval_does_not_count_for_a_new_account_under_a_deleted_ones_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = ctx(dir.path());
+    let target = test_target(&ctx).await;
+    reviewer(&ctx, &target, "dave").await;
+    open_mr_requiring_dave(&ctx, &target).await;
+    review_current_head(&ctx, &target, 1, "dave", ReviewVerdict::Approved, "")
+        .await
+        .unwrap();
+
+    gitquarry_core::auth::domain::user::delete(&ctx, "dave").await.unwrap();
+    merge_refusal(&ctx, &target).await;
+    gitquarry_test_support::account(&ctx, "dave", None).await;
+    merge_refusal(&ctx, &target).await;
 }
 
 /// The read-only probe the merge-request page renders its conflict notice
