@@ -212,6 +212,7 @@ fn transient_and_self_referential_keys_are_never_copied() {
     assert_eq!(classify(".conf/snapshots/s1.json"), Class::Never);
     assert_eq!(classify(".conf/backups/run1/repos/x.json"), Class::Never);
     assert_eq!(classify(".conf/backup-runs/r1.json"), Class::Never);
+    assert_eq!(classify(".conf/replica.json"), Class::Never);
     // Console-created folder placeholder.
     assert_eq!(classify("repos/abc123/objects/pack/"), Class::Never);
 }

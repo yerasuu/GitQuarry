@@ -148,8 +148,14 @@ object at the replica and the next backup copies it again.
 A repo that was deleted when the snapshot was taken stays live if it is live
 when restoring; otherwise it comes back deleted, with its 30-day window starting
 again, so the sweep doesn't purge it at the next start. The dry run lists them.
-At the replica, a repo purged here stays deleted and is never purged on its own,
-even if gitquarry is started on it.
+Every backup marks its replica with the object `.conf/replica.json`. While it is
+there, a server started on the replica never purges a deleted repo on its own,
+whatever its window: neither one purged here nor one this instance had yet to
+purge. An admin can still purge one by hand (repo settings or `gitquarry repos
+purge`). A replica written by an older version is marked by its next backup, so
+run one after upgrading. If a replica takes over from its source for good, first
+stop the backups that write to it, then delete `.conf/replica.json` with the
+provider's tools: the next sweep purges every deleted repo whose window is over.
 
 Retention at the destination (days to keep objects deleted here, snapshots to
 keep, audit months) runs only after a backup with no failures, so a run that

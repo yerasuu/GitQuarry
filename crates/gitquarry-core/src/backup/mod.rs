@@ -30,6 +30,7 @@ pub mod inventory;
 mod pager;
 pub mod prune;
 pub mod replica;
+pub mod replica_mark;
 pub mod report;
 pub mod restore_blobs;
 mod restore_missing;

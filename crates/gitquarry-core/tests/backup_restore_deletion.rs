@@ -4,12 +4,13 @@
 use gitquarry_core::app::{AppContext, ResolvedRepo};
 use gitquarry_core::backup::deletion::DeletionOutcome;
 use gitquarry_core::backup::report::{BackupRun, Outcome, Trigger};
-use gitquarry_core::backup::{schedule, snapshot};
+use gitquarry_core::backup::{replica_mark, schedule, snapshot};
 use gitquarry_core::domain::repo;
 use gitquarry_core::mirror::deleted_repo_sweep;
 use gitquarry_core::storage::entities::{RepoConfig, ServerSettings, Visibility};
 use gitquarry_core::storage::settings;
 use gitquarry_test_support::{backend, ctx};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -87,6 +88,33 @@ async fn restore(ctx: &AppContext, dry_run: bool) -> snapshot::RestoreReport {
     .unwrap();
     assert!(report.failures.is_empty(), "{:?}", report.failures);
     report
+}
+
+/// Sets a new `replica` directory under `root` as the backup destination of
+/// `live`, and returns it.
+async fn replicated_to(live: &AppContext, root: &Path) -> PathBuf {
+    gitquarry_core::crypto::bootstrap::get_or_create_cipher(live.backend().as_ref(), "test passphrase")
+        .await
+        .unwrap();
+    let replica = root.join("replica");
+    std::fs::create_dir(&replica).unwrap();
+    settings::put_settings(
+        live.backend().as_ref(),
+        &ServerSettings {
+            backup_dest: Some(format!("path:{}", replica.display())),
+            ..Default::default()
+        },
+        None,
+        &live.cipher,
+    )
+    .await
+    .unwrap();
+    replica
+}
+
+async fn backup(live: &AppContext) {
+    let run = schedule::run_once(live, Trigger::Cli).await.unwrap();
+    assert_eq!(run.outcome, Outcome::Ok, "{:?}", run.failures);
 }
 
 /// Runs the sweep until it has purged a repo planted for it, which it
@@ -180,37 +208,67 @@ async fn a_repo_restored_as_deleted_gets_its_whole_grace_window_again() {
     }
 }
 
+/// The source dies with the repo in its grace window, and its replica is
+/// started once that window is over.
+#[tokio::test]
+async fn a_replica_put_in_service_late_keeps_the_repos_the_original_had_not_purged() {
+    let dir = tempfile::tempdir().unwrap();
+    let live = ctx(&dir.path().join("live"));
+    let replica = replicated_to(&live, dir.path()).await;
+    let expired = long_deleted(&live, "team/expired").await;
+    backup(&live).await;
+    assert!(
+        !replica_mark::is_replica(live.backend().as_ref()).await.unwrap(),
+        "the backup marked its own source"
+    );
+
+    let served = Arc::new(AppContext {
+        backend: backend(&replica),
+        ..ctx(&dir.path().join("served"))
+    });
+    assert!(replica_mark::is_replica(served.backend().as_ref()).await.unwrap());
+    assert_eq!(
+        settings::list_deleted_repo_uids(served.backend().as_ref())
+            .await
+            .unwrap(),
+        std::slice::from_ref(&expired.uid)
+    );
+    let running = tokio::spawn(deleted_repo_sweep::run_periodic_sweep(Arc::clone(&served)));
+    // Nothing shows that a pass which does nothing is over.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    running.abort();
+    assert!(
+        has_config(&served, &expired).await,
+        "the sweep purged a repo at the replica"
+    );
+
+    // The mark is all that kept it: without it the same pass purges the repo.
+    served.backend().delete(replica_mark::KEY).await.unwrap();
+    let running = tokio::spawn(deleted_repo_sweep::run_periodic_sweep(Arc::clone(&served)));
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while has_config(&served, &expired).await {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the sweep never purged the repo of an unmarked bucket");
+    running.abort();
+}
+
 #[tokio::test]
 async fn a_replica_put_in_service_keeps_the_repos_purged_from_the_original() {
     let dir = tempfile::tempdir().unwrap();
     let live = ctx(&dir.path().join("live"));
-    gitquarry_core::crypto::bootstrap::get_or_create_cipher(live.backend().as_ref(), "test passphrase")
-        .await
-        .unwrap();
-    let replica = dir.path().join("replica");
-    std::fs::create_dir(&replica).unwrap();
-    settings::put_settings(
-        live.backend().as_ref(),
-        &ServerSettings {
-            backup_dest: Some(format!("path:{}", replica.display())),
-            ..Default::default()
-        },
-        None,
-        &live.cipher,
-    )
-    .await
-    .unwrap();
+    let replica = replicated_to(&live, dir.path()).await;
     let purged = long_deleted(&live, "team/purged").await;
     let deleted = repo::create(&live, "team/deleted", None, None, None, Visibility::Public)
         .await
         .unwrap()
         .unwrap();
     repo::delete(&live, &deleted, "team/deleted").await.unwrap();
-    let run = schedule::run_once(&live, Trigger::Cli).await.unwrap();
-    assert_eq!(run.outcome, Outcome::Ok, "{:?}", run.failures);
+    backup(&live).await;
     repo::purge(&live, &purged, "team/purged").await.unwrap();
-    let run = schedule::run_once(&live, Trigger::Cli).await.unwrap();
-    assert_eq!(run.outcome, Outcome::Ok, "{:?}", run.failures);
+    backup(&live).await;
 
     let promoted = AppContext {
         backend: backend(&replica),
@@ -222,6 +280,8 @@ async fn a_replica_put_in_service_keeps_the_repos_purged_from_the_original() {
             .unwrap(),
         std::slice::from_ref(&deleted.uid)
     );
+    // With the mark on, the sweep wouldn't reach anything at all.
+    promoted.backend().delete(replica_mark::KEY).await.unwrap();
     let promoted = sweep(promoted).await;
     assert!(
         has_config(&promoted, &purged).await,

@@ -282,6 +282,10 @@ fn classify_conf(rest: &str) -> Class {
         // to a live bucket and backed up onward would otherwise carry it as
         // real data.
         || rest.starts_with("backup-orphans/")
+        // Says that the bucket holding it is a replica
+        // (`crate::backup::replica_mark`), which is never true of a copy of
+        // that bucket by being copied: each destination gets its own.
+        || rest == "replica.json"
         || rest.starts_with("snapshots/")
         || rest.starts_with("txn/")
         || rest.starts_with("wal/")

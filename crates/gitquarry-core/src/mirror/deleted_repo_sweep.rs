@@ -6,14 +6,18 @@
 //! Scans `.conf/index/repo-deleted` rather than every repo in the bucket —
 //! same reasoning [`crate::storage::settings::list_visible_repo_uids`]
 //! already has for the anonymous repo listing.
+//!
+//! Never runs on a bucket marked as a backup's replica
+//! ([`crate::backup::replica_mark`]).
 
 use crate::app::{AppContext, ResolvedRepo};
+use crate::backup::replica_mark;
 use crate::domain;
 use crate::storage::{self, Cas};
 use anyhow::Result;
 use std::sync::Arc;
 use std::time::Duration;
-use tracing::{debug, warn};
+use tracing::{debug, info, warn};
 
 /// Much coarser than [`super::gc::run_periodic_sweep`]'s interval:
 /// purging a repo is a rare, deliberate-consequence event, not a cache
@@ -35,6 +39,15 @@ pub async fn run_periodic_sweep(ctx: Arc<AppContext>) {
 
 async fn sweep_once(ctx: &AppContext) -> Result<()> {
     let backend = ctx.backend();
+    // A mark that can't be read skips the pass too: the next one is hours
+    // away, a purge is for good.
+    if replica_mark::is_replica(backend.as_ref()).await? {
+        info!(
+            mark = replica_mark::KEY,
+            "deleted-repo sweep skipped: this bucket is a backup's replica, so deleted repos stay until purged by hand"
+        );
+        return Ok(());
+    }
     for uid in storage::settings::list_deleted_repo_uids(backend.as_ref()).await? {
         let resolved = ResolvedRepo {
             remote: ctx.remote_for_uid(&uid),

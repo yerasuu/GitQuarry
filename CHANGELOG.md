@@ -114,6 +114,9 @@ serves for the running version.
 
 ### Changed
 
+- A backup marks its replica with `.conf/replica.json`, and a server started on
+  a marked bucket never purges deleted repos on its own; purging one by hand
+  still works. See `docs/operations.md` for a replica that takes over for good.
 - The container image builds with Rust 1.98, like the release binaries, instead
   of 1.99.
 - `/_peers` and `/_account/tokens` are full pages of the site, with its menus

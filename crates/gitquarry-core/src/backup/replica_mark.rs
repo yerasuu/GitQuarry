@@ -1,0 +1,63 @@
+//! The object that says a bucket is a backup's replica.
+//!
+//! A replica outlives what its source deletes, and it is a bucket the server
+//! can be started on. The deleted-repo sweep (`crate::mirror::deleted_repo_sweep`)
+//! would then judge each repo by a `deleted_at` copied from the source: a
+//! replica started more than a grace window after its last backup would wipe
+//! repos the source may never have got to purge. So every backup marks its
+//! replica, and the sweep leaves a marked bucket alone. A replica last written by
+//! a version without the mark gets it from its next backup.
+//!
+//! Nothing here takes the mark off: a bucket that took over from its source
+//! for good still holds the only copies, and whether they may start to go is
+//! its operator's call.
+
+use crate::crypto::Cipher;
+use crate::storage::Backend;
+use anyhow::{Context, Result};
+use s3db::Singleton;
+use serde::{Deserialize, Serialize};
+
+const MARK: Singleton = Singleton::new(".conf/replica.json");
+
+pub const KEY: &str = MARK.key;
+
+/// Its content is for whoever inspects the bucket; what counts is that the
+/// object is there.
+#[derive(Default, Serialize, Deserialize)]
+struct ReplicaMark {
+    /// Unix seconds of the first backup that marked the bucket.
+    #[serde(default)]
+    marked_at: u64,
+}
+
+/// Marks `dest` as a replica. A bucket already marked is left as it is.
+///
+/// # Errors
+///
+/// The mark couldn't be read or written.
+pub(crate) async fn set(dest: &dyn Backend, cipher: &Cipher) -> Result<()> {
+    if is_replica(dest).await? {
+        return Ok(());
+    }
+    let mark = ReplicaMark {
+        marked_at: crate::backup::snapshot::now_secs(),
+    };
+    // A `Conflict` is another backup that marked it first.
+    MARK.put(dest, cipher, &mark, None)
+        .await
+        .context("marking the destination as a replica")?;
+    Ok(())
+}
+
+/// Whether `backend` is marked as a replica. A mark that doesn't decrypt still
+/// counts: the caller is about to delete, and an unreadable mark is no
+/// permission to.
+///
+/// # Errors
+///
+/// The bucket couldn't be read. A caller that deletes must not go on then.
+pub async fn is_replica(backend: &dyn Backend) -> Result<bool> {
+    let (_mark, etag) = backend.get(KEY).await.context("reading the replica mark")?;
+    Ok(etag.is_some())
+}

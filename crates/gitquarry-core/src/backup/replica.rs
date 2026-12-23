@@ -66,6 +66,7 @@ use crate::backup::deletion;
 use crate::backup::heads::{self, BrokenDirs, Copied, Destination};
 use crate::backup::inventory::{self, Class, Selection};
 use crate::backup::pager::KeyPages;
+use crate::backup::replica_mark;
 use crate::backup::report::BackupRun;
 use crate::crypto::Cipher;
 use crate::storage::Backend;
@@ -144,10 +145,11 @@ pub async fn ensure_same_data_key(src: &dyn Backend, dest: &dyn Backend) -> Resu
 /// Copies every selected object from `src` to `dest` at its own key,
 /// recording what happened in `run`. See the module doc for the skip rule
 /// and for why nothing but an index entry is ever deleted. `cipher` is the one both buckets are
-/// sealed under.
+/// sealed under. `dest` is marked as a replica ([`replica_mark`]), so it must
+/// never be the live bucket.
 ///
 /// `Err` only for a failure that makes the whole run meaningless (a listing
-/// that fails); a single object's failure is counted in `run` and the pass
+/// that fails, a destination that can't be marked); a single object's failure is counted in `run` and the pass
 /// continues — one unreadable pack must not cost the other ten thousand.
 pub async fn sync(
     src: &Arc<dyn Backend>,
@@ -158,6 +160,9 @@ pub async fn sync(
     run: &mut BackupRun,
 ) -> Result<()> {
     ensure_same_data_key(src.as_ref(), dest.as_ref()).await?;
+    // Before any copy: a run cut half-way may already have carried a deleted
+    // repo and its `repo-deleted` entry over.
+    replica_mark::set(dest.as_ref(), cipher).await?;
 
     let batch = concurrency.max(1) * 4;
     let heads = heads::read(src, Some(dest), |class| selection.includes(class), batch, run).await?;
