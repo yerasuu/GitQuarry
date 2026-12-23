@@ -13,6 +13,10 @@ serves for the running version.
 
 ## [Unreleased]
 
+### Upgrade notes
+
+- Before the first external mirror sweep after upgrading, set `deletions` to `Confirm` on two-way mirrors that have it at `Auto`: a branch or tag pulled earlier but never saved, whose local copy has since been rebuilt, looks deleted here, and `Auto` would delete it on the forge.
+
 ### Breaking
 
 - Merging through the API needs the new `repo:merge` scope (or `repo:admin`); `repo:write` no longer merges. Existing `repo:write` tokens keep everything else but get a 403 on merge: create a new token with `repo:merge` where merging is wanted. An older server can't read a token that has the new scope, so revoke those before downgrading.
