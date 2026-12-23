@@ -239,7 +239,7 @@ impl Engine {
 
     /// The worker loop: [`Self::recover`] now and every
     /// [`RECOVERY_INTERVAL`], [`Self::poll`] every [`POLL_INTERVAL`], until
-    /// the process drains. Meant for `ctx.shutdown.spawn`.
+    /// the process drains. Meant for `ctx.shutdown.spawn_periodic`.
     pub async fn run(self) {
         let ctx = Arc::clone(&self.inner.ctx);
         let mut ticker = tokio::time::interval(POLL_INTERVAL);

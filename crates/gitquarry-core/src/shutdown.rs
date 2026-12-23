@@ -29,6 +29,11 @@ use tokio_util::sync::{CancellationToken, WaitForCancellationFutureOwned};
 use tokio_util::task::TaskTracker;
 use tokio_util::task::task_tracker::TaskTrackerToken;
 
+/// How long a periodic task's pass may go on once a drain starts. Short of
+/// [`Grace::DEFAULT`], so a pass stuck on a peer that never answers doesn't
+/// use up a grace meant for the clients still connected.
+const PASS_WRAP_UP: Duration = Duration::from_secs(30);
+
 #[derive(Debug, Default, Clone)]
 pub struct Shutdown {
     withdrawn: Arc<AtomicBool>,
@@ -139,9 +144,10 @@ impl Shutdown {
 
     /// Runs `task` detached but counted, so a drain waits for it within the
     /// grace. For work a client already got its answer for and that must
-    /// still happen (a push's audit entry, its search index update), and
-    /// for the periodic sweeps. Spawning keeps working after the drain has
-    /// started: a push that finishes during the drain still records itself.
+    /// still happen (a push's audit entry, its search index update); a
+    /// periodic sweep goes through [`Self::spawn_periodic`]. Spawning keeps
+    /// working after the drain has started: a push that finishes during the
+    /// drain still records itself.
     pub fn spawn<F>(&self, task: F)
     where
         F: Future<Output = ()> + Send + 'static,
@@ -166,6 +172,32 @@ impl Shutdown {
         self.tasks.spawn(async move {
             let _running = running;
             task.await;
+        });
+    }
+
+    /// [`Self::spawn`] for a periodic sweep, or anything else the next start
+    /// does again: once a drain starts, `task` has [`PASS_WRAP_UP`] to return
+    /// and is then dropped wherever it is. `task` must therefore survive being
+    /// cut at any await, as it must survive the process being killed.
+    pub fn spawn_periodic<F>(&self, task: F)
+    where
+        F: Future<Output = ()> + Send + 'static,
+    {
+        let name = task_name::<F>();
+        let drain = self.drain.clone();
+        self.spawn_named(name, async move {
+            let overdue = async {
+                drain.cancelled().await;
+                tokio::time::sleep(PASS_WRAP_UP).await;
+            };
+            tokio::select! {
+                () = task => {}
+                () = overdue => tracing::warn!(
+                    task = name,
+                    wrap_up_secs = PASS_WRAP_UP.as_secs(),
+                    "periodic task still busy after the drain started, cut"
+                ),
+            }
         });
     }
 
@@ -247,7 +279,7 @@ impl Shutdown {
 
     /// The next tick of a periodic sweep, or `false` once draining, so a
     /// sweep never starts a new pass during a drain. A pass already running
-    /// finishes, or is cut when the grace ends.
+    /// is [`Self::spawn_periodic`]'s to bound.
     pub async fn next_tick(&self, ticker: &mut tokio::time::Interval) -> bool {
         tokio::select! {
             biased;

@@ -116,7 +116,7 @@ struct MirrorInfo {
 /// Runs [`sweep_once`] on [`SWEEP_INTERVAL`] until a drain starts. A sweep
 /// failure (a transient I/O error walking `mirrors_root`, say) is logged and
 /// retried next tick — it must never take down ssh:// or the web UI, so this
-/// is meant to run detached ([`crate::shutdown::Shutdown::spawn`]), not
+/// is meant to run detached ([`crate::shutdown::Shutdown::spawn_periodic`]), not
 /// inside the same `tokio::select!` as the servers.
 pub async fn run_periodic_sweep(ctx: Arc<AppContext>) {
     let mut ticker = tokio::time::interval(SWEEP_INTERVAL);
@@ -136,7 +136,7 @@ const PREWARM_CONCURRENCY: usize = 4;
 
 /// Syncs the repos that were in use before this process started, right
 /// after startup, so the first request to one doesn't pay for a cold sync.
-/// Meant to run detached (`Shutdown::spawn`, same as [`run_periodic_sweep`]):
+/// Meant to run detached (`Shutdown::spawn_periodic`, same as [`run_periodic_sweep`]):
 /// with many mirrors this can mean real pack downloads, and startup
 /// accepting connections should never wait on that.
 ///

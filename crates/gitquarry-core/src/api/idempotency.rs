@@ -389,7 +389,7 @@ pub async fn sweep_expired(ctx: &AppContext) -> Result<usize> {
 
 /// Runs [`sweep_expired`] hourly until a drain starts, so a key outlives
 /// [`KEY_TTL`] by at most an hour. Meant to run detached
-/// ([`crate::shutdown::Shutdown::spawn`]), like the
+/// ([`crate::shutdown::Shutdown::spawn_periodic`]), like the
 /// other sweeps: a failure logs and waits for the next tick.
 pub async fn run_periodic_sweep(ctx: Arc<AppContext>) {
     let mut ticker = tokio::time::interval(SWEEP_INTERVAL);

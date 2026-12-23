@@ -25,7 +25,7 @@ use tracing::{debug, info, warn};
 const SWEEP_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
 
 /// Runs [`sweep_once`] on [`SWEEP_INTERVAL`] until a drain starts. Meant to
-/// run detached ([`crate::shutdown::Shutdown::spawn`]), same as [`super::gc::run_periodic_sweep`] and
+/// run detached ([`crate::shutdown::Shutdown::spawn_periodic`]), same as [`super::gc::run_periodic_sweep`] and
 /// `gitquarry_mirror_external::engine::run_periodic_sync` — a sweep failure must never take
 /// down ssh://, git-smart-HTTP, or the web UI.
 pub async fn run_periodic_sweep(ctx: Arc<AppContext>) {

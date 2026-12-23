@@ -144,13 +144,35 @@ async fn waits_for_ever() {
     std::future::pending().await
 }
 
+#[tokio::test(start_paused = true)]
+async fn a_drain_cuts_a_periodic_task_that_does_not_end_and_leaves_the_others_their_grace() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = gitquarry_test_support::ctx(dir.path());
+    let (finish, finished) = tokio::sync::oneshot::channel::<()>();
+    ctx.shutdown.spawn_periodic(waits_for_ever());
+    ctx.shutdown.spawn(async move {
+        let _ = finished.await;
+    });
+    assert_eq!(ctx.shutdown.in_flight().tasks, 2);
+
+    // Without a drain it runs for as long as it wants.
+    tokio::time::sleep(Duration::from_secs(3600)).await;
+    assert_eq!(ctx.shutdown.in_flight().tasks, 2);
+
+    ctx.shutdown.begin_drain();
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    assert_eq!(ctx.shutdown.in_flight().tasks, 1);
+    finish.send(()).unwrap();
+    ctx.shutdown.wait_idle().await;
+}
+
 #[tokio::test]
 async fn the_running_tasks_are_named_after_their_functions_until_they_end() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = gitquarry_test_support::ctx(dir.path());
     assert_eq!(ctx.shutdown.running_tasks(), "");
     ctx.shutdown.spawn(waits_for_ever());
-    ctx.shutdown.spawn(waits_for_ever());
+    ctx.shutdown.spawn_periodic(waits_for_ever());
     let (finish, finished) = tokio::sync::oneshot::channel::<()>();
     ctx.shutdown.spawn(async move {
         let _ = finished.await;

@@ -226,7 +226,7 @@ async fn execute(
 
 /// Checks every [`CHECK_INTERVAL`] whether a backup is due, and runs one when
 /// it is, until a drain starts. Meant to run detached
-/// ([`crate::shutdown::Shutdown::spawn`]), same as
+/// ([`crate::shutdown::Shutdown::spawn_periodic`]), same as
 /// `mirror::gc::run_periodic_sweep` and `mirror::deleted_repo_sweep` — a
 /// failed backup must never take down ssh://, git-smart-HTTP or the web UI.
 pub async fn run_periodic(ctx: Arc<AppContext>) {

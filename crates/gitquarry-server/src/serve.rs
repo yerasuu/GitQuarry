@@ -687,25 +687,27 @@ pub async fn run(rest: &[String]) -> Result<()> {
     // request pay for a cold sync, but with many mirrors this can mean
     // real pack downloads, and startup accepting connections must never
     // wait on that.
-    ctx.shutdown.spawn(gc::prewarm_recent_mirrors(Arc::clone(&ctx)));
+    ctx.shutdown
+        .spawn_periodic(gc::prewarm_recent_mirrors(Arc::clone(&ctx)));
 
     // Detached, not part of the `select!` below: a sweep failure logs and
     // retries next tick, it must never take ssh:///web down with it. Every
     // sweep is tracked and stops at its next tick once a drain starts.
-    ctx.shutdown.spawn(gc::run_periodic_sweep(Arc::clone(&ctx)));
+    ctx.shutdown.spawn_periodic(gc::run_periodic_sweep(Arc::clone(&ctx)));
     // The one-shot sweep above only catches a transaction crashed before
     // *this* startup — one abandoned mid-run, hours into a long-lived
     // process, would otherwise sit there until the next restart. Same
     // detached, log-and-retry treatment as every sweep around it.
     ctx.shutdown
-        .spawn(run_periodic_stale_transaction_sweep(Arc::clone(&ctx)));
+        .spawn_periodic(run_periodic_stale_transaction_sweep(Arc::clone(&ctx)));
     ctx.shutdown
-        .spawn(deleted_repo_sweep::run_periodic_sweep(Arc::clone(&ctx)));
+        .spawn_periodic(deleted_repo_sweep::run_periodic_sweep(Arc::clone(&ctx)));
     ctx.shutdown
-        .spawn(gitquarry_core::api::idempotency::run_periodic_sweep(Arc::clone(&ctx)));
-    ctx.shutdown.spawn(webhook_engine.run());
+        .spawn_periodic(gitquarry_core::api::idempotency::run_periodic_sweep(Arc::clone(&ctx)));
+    ctx.shutdown.spawn_periodic(webhook_engine.run());
     if let Some(spool) = spool {
-        ctx.shutdown.spawn(run_periodic_spool_recovery(Arc::clone(&ctx), spool));
+        ctx.shutdown
+            .spawn_periodic(run_periodic_spool_recovery(Arc::clone(&ctx), spool));
     }
     // `[federation]` absent (the common case today) means no
     // `gitquarry-federation` process will ever call in — don't bind a
@@ -755,10 +757,11 @@ pub async fn run(rest: &[String]) -> Result<()> {
     }
 
     ctx.shutdown
-        .spawn(gitquarry_mirror_external::engine::run_periodic_sync(Arc::clone(&ctx)));
+        .spawn_periodic(gitquarry_mirror_external::engine::run_periodic_sync(Arc::clone(&ctx)));
     // Same detached treatment, and it stays a no-op on every tick until an
     // admin configures a destination and turns it on (`backup_enabled`).
-    ctx.shutdown.spawn(backup::schedule::run_periodic(Arc::clone(&ctx)));
+    ctx.shutdown
+        .spawn_periodic(backup::schedule::run_periodic(Arc::clone(&ctx)));
 
     let mut ssh_server = tokio::spawn({
         let ctx = Arc::clone(&ctx);
