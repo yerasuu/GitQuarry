@@ -1,5 +1,6 @@
 use gitquarry_core::git::ObjectFormat;
 use gitquarry_core::mirror::ensure_bare_repo;
+use gitquarry_test_support::{Work, git};
 
 // The hook script embeds the binary's absolute path; a space or a `'` in it
 // must neither split the command nor inject into it, so run the installed
@@ -279,4 +280,45 @@ async fn opening_a_mirror_turns_git_maintenance_off_even_for_an_existing_one() {
             assert_eq!(got.trim(), want, "{key}");
         }
     }
+}
+
+const REFS: [&str; 2] = ["for-each-ref", "--format=%(refname) %(objectname)"];
+
+/// The manifest can name a branch that is no commit: git runs the hook, which
+/// writes it, before it refuses to move the ref itself.
+#[tokio::test]
+async fn a_ref_git_refuses_does_not_keep_the_rest_of_a_repo_from_being_opened() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = gitquarry_test_support::ctx(dir.path());
+    let repo = ctx.create_repo("acme/demo").await.unwrap().unwrap();
+    let work = Work::new().await;
+    work.commit(&[("a.txt", "a")], "init").await;
+    let good = git(work.path(), &REFS).await;
+    let blob = git(work.path(), &["rev-parse", "HEAD:a.txt"]).await;
+    std::fs::write(work.git_dir().join("refs/heads/a-blob"), format!("{blob}\n")).unwrap();
+    work.push(&repo, "refs/heads/main").await;
+
+    let mirror = ctx.open_mirror(&repo).await.unwrap();
+
+    assert_eq!(git(&mirror.path, &REFS).await, good);
+}
+
+/// Another host took the push, so this mirror learns of both changes at once.
+#[tokio::test]
+async fn a_branch_replaced_by_a_folder_of_branches_is_synced_from_the_bucket() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = gitquarry_test_support::ctx(dir.path());
+    let repo = ctx.create_repo("acme/demo").await.unwrap().unwrap();
+    let work = Work::new().await;
+    work.commit(&[("a.txt", "a")], "init").await;
+    git(work.path(), &["branch", "a"]).await;
+    work.push(&repo, "refs/heads/main").await;
+    drop(ctx.open_mirror(&repo).await.unwrap());
+    git(work.path(), &["branch", "-D", "a"]).await;
+    git(work.path(), &["branch", "a/b"]).await;
+    work.push(&repo, "refs/heads/main").await;
+
+    let mirror = ctx.open_mirror(&repo).await.unwrap();
+
+    assert_eq!(git(&mirror.path, &REFS).await, git(work.path(), &REFS).await);
 }

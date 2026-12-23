@@ -780,10 +780,7 @@ struct CappedMirror {
 
 impl CappedMirror {
     async fn new(prefix: &str) -> Self {
-        let refs = Arc::new(ManyRefs {
-            count: 0.into(),
-            prefix: prefix.to_string(),
-        });
+        let refs = ManyRefs::new(0, prefix);
         let dir = tempfile::tempdir().unwrap();
         CappedMirror {
             url: format!("{}/acme/demo", many_refs_remote(Arc::clone(&refs)).await),
@@ -886,10 +883,7 @@ async fn a_branch_that_became_a_folder_of_branches_is_followed() {
 #[tokio::test]
 async fn a_mirror_whose_peer_goes_over_the_ref_limit_is_removed() {
     let max = usize::try_from(PeerFetchLimits::default().max_refs).unwrap();
-    let refs = Arc::new(ManyRefs {
-        count: 2.into(),
-        prefix: "refs/heads/b".to_string(),
-    });
+    let refs = ManyRefs::new(2, "refs/heads/b");
     let base = many_refs_remote(Arc::clone(&refs)).await;
     let dir = tempfile::tempdir().unwrap();
     let ctx = gitquarry_test_support::lab_peers(dir.path());
@@ -913,4 +907,19 @@ async fn a_mirror_whose_peer_goes_over_the_ref_limit_is_removed() {
     let err = err.unwrap_err();
     assert!(format!("{err:#}").contains(&format!("{max} refs")), "{err:#}");
     assert!(!ctx.mirrors_root.join("_remote/other/acme/demo").exists());
+}
+
+/// The refs that can be written are, and the mirror follows the peer in the
+/// next fetches too.
+#[tokio::test]
+async fn refs_git_refuses_do_not_keep_the_others_from_being_written() {
+    let mirror = CappedMirror::new("refs/heads/b").await;
+    mirror.refs.refused.store(true, Ordering::SeqCst);
+    for count in [3, 6, 2] {
+        mirror.fetch(count).await.unwrap();
+
+        let expected: Vec<_> = (0..count).map(|n| format!("refs/heads/b{n:07}")).collect();
+        let held = git(&mirror.path, &["for-each-ref", "--format=%(refname)"]).await;
+        assert_eq!(held.lines().collect::<Vec<_>>(), expected);
+    }
 }

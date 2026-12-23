@@ -2,7 +2,7 @@
 
 use crate::git::Work;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
@@ -44,12 +44,36 @@ pub struct ManyRefs {
     pub count: AtomicUsize,
     /// What every ref's name starts with.
     pub prefix: String,
+    /// Whether it also lists [`refused_refs`]. Read at every request.
+    pub refused: AtomicBool,
+}
+
+impl ManyRefs {
+    pub fn new(count: usize, prefix: &str) -> Arc<Self> {
+        Arc::new(ManyRefs {
+            count: count.into(),
+            prefix: prefix.to_string(),
+            refused: false.into(),
+        })
+    }
+}
+
+/// Refs that git lists and fetches but refuses to write, with what they name:
+/// a branch that is no commit, one inside another branch, and one whose name
+/// is no possible file name.
+fn refused_refs(prefix: &str, commit: &str, blob: &str) -> [(String, String); 3] {
+    [
+        ("refs/heads/a-blob".to_string(), blob.to_string()),
+        (format!("{prefix}{:07}/inside", 0), commit.to_string()),
+        (format!("refs/heads/{}", "long".repeat(80)), commit.to_string()),
+    ]
 }
 
 /// Serves `refs` for every repository, and returns the base URL.
 pub async fn many_refs_remote(refs: Arc<ManyRefs>) -> String {
     let work = Work::new().await;
     let oid = work.commit(&[("a.txt", "a")], "init").await;
+    let blob = crate::git::git(work.path(), &["rev-parse", "HEAD:a.txt"]).await;
     let packs = tempfile::tempdir().unwrap();
     let pack = gitquarry_core::git::pack_all_objects(&work.git_dir(), packs.path())
         .await
@@ -60,25 +84,31 @@ pub async fn many_refs_remote(refs: Arc<ManyRefs>) -> String {
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move {
         while let Ok((socket, _)) = listener.accept().await {
-            let (refs, oid, pack) = (Arc::clone(&refs), oid.clone(), Arc::clone(&pack));
-            tokio::spawn(async move { answer_many_refs(socket, &refs, &oid, &pack).await.ok() });
+            let listed: Vec<_> = (0..refs.count.load(Ordering::SeqCst))
+                .map(|n| (format!("{}{n:07}", refs.prefix), oid.clone()))
+                .chain(
+                    refused_refs(&refs.prefix, &oid, &blob)
+                        .into_iter()
+                        .filter(|_| refs.refused.load(Ordering::SeqCst)),
+                )
+                .collect();
+            let pack = Arc::clone(&pack);
+            tokio::spawn(async move { answer_many_refs(socket, &listed, &pack).await.ok() });
         }
     });
     format!("http://{addr}")
 }
 
-async fn answer_many_refs(mut socket: TcpStream, refs: &ManyRefs, oid: &str, pack: &[u8]) -> std::io::Result<()> {
+async fn answer_many_refs(mut socket: TcpStream, refs: &[(String, String)], pack: &[u8]) -> std::io::Result<()> {
     let mut answer = Vec::new();
     if start_answer(&mut socket).await? {
         for part in pack.chunks(60_000) {
             answer.extend(packet(&[b"\x01", part].concat()));
         }
     } else {
-        for n in 0..refs.count.load(Ordering::SeqCst) {
+        for (n, (name, oid)) in refs.iter().enumerate() {
             let capabilities = if n == 0 { "\0side-band-64k ofs-delta" } else { "" };
-            answer.extend(packet(
-                format!("{oid} {}{n:07}{capabilities}\n", refs.prefix).as_bytes(),
-            ));
+            answer.extend(packet(format!("{oid} {name}{capabilities}\n").as_bytes()));
         }
     }
     answer.extend(b"0000");

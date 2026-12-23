@@ -93,6 +93,9 @@ const MAX_UPDATES: usize = 2 * MAX_STDOUT;
 /// `mirror::sync_bare_repo_from_s3` gets for free from its own
 /// manifest-diff loop.
 ///
+/// A ref the peer has and git refuses to write is left out, with a warning,
+/// and doesn't fail the fetch: see [`apply_ref_changes`].
+///
 /// The URL is peer-controlled, so it goes after `--end-of-options` like
 /// every other untrusted arg this module passes to git.
 ///
@@ -178,9 +181,7 @@ async fn apply_updates(bare_repo: &Path, printed: &str, limits: &PeerFetchLimits
     let deleted = weigh_refs(deletes.iter());
     limits.check_refs((held + added).saturating_sub(deleted))?;
 
-    // First and on their own: a new `a/b` can't be written while `a` exists.
-    apply_ref_changes(bare_repo, &[], &deletes).await?;
-    apply_ref_changes(bare_repo, &updates, &[]).await?;
+    apply_ref_changes(bare_repo, &updates, &deletes).await?;
     // Otherwise every ref stays a file, in every mirror. Without looking at
     // `updates`, because an earlier fetch may have been dropped before this.
     run(Some(bare_repo), &[OsStr::new("pack-refs"), OsStr::new("--all")]).await?;
