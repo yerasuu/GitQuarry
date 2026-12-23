@@ -14,12 +14,11 @@ use std::path::{Path, PathBuf};
 /// What a caller with no page to protect passes as `diff`'s `max_bytes`.
 const NO_CAP: u64 = u64::MAX;
 
-fn test_target(ctx: &AppContext) -> ResolvedRepo {
+async fn test_target(ctx: &AppContext) -> ResolvedRepo {
+    let uid = Uid::from("team/proj".to_string());
+    gitquarry_test_support::repo_config(ctx.backend().as_ref(), &ctx.cipher, &uid, "team/proj").await;
     let remote = Remote::new(ctx.backend(), "repos/team/proj".to_string(), ctx.cipher.clone());
-    ResolvedRepo {
-        uid: Uid::from("team/proj".to_string()),
-        remote,
-    }
+    ResolvedRepo { uid, remote }
 }
 
 async fn seed_label(ctx: &AppContext, target: &ResolvedRepo, name: &str, color: &str) {
@@ -53,7 +52,7 @@ async fn put_branch(target: &ResolvedRepo, branch: &str, sha: &str) {
 async fn create_rejects_a_nonexistent_branch_and_says_a_fresh_push_may_need_a_retry() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = ctx(dir.path());
-    let target = test_target(&ctx);
+    let target = test_target(&ctx).await;
     put_branch(&target, "main", &"a".repeat(40)).await;
     let new = NewMergeRequest {
         source_repo: &target.uid,
@@ -75,7 +74,7 @@ async fn create_rejects_a_nonexistent_branch_and_says_a_fresh_push_may_need_a_re
 async fn create_rejects_a_branch_into_itself() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = ctx(dir.path());
-    let target = test_target(&ctx);
+    let target = test_target(&ctx).await;
     put_branch(&target, "main", &"a".repeat(40)).await;
     let new = NewMergeRequest {
         source_repo: &target.uid,
@@ -99,7 +98,7 @@ async fn create_rejects_a_branch_into_itself() {
 async fn create_then_get_roundtrips_and_numbers_increment() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = ctx(dir.path());
-    let target = test_target(&ctx);
+    let target = test_target(&ctx).await;
     put_branch(&target, "main", &"a".repeat(40)).await;
     put_branch(&target, "feature", &"b".repeat(40)).await;
 
@@ -129,7 +128,7 @@ async fn create_then_get_roundtrips_and_numbers_increment() {
 async fn list_returns_newest_first_and_filters_by_status() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = ctx(dir.path());
-    let target = test_target(&ctx);
+    let target = test_target(&ctx).await;
     put_branch(&target, "main", &"a".repeat(40)).await;
     put_branch(&target, "feature", &"b".repeat(40)).await;
 
@@ -160,7 +159,7 @@ async fn list_returns_newest_first_and_filters_by_status() {
 async fn close_then_reopen_roundtrips_and_rejects_wrong_transitions() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = ctx(dir.path());
-    let target = test_target(&ctx);
+    let target = test_target(&ctx).await;
     put_branch(&target, "main", &"a".repeat(40)).await;
     put_branch(&target, "feature", &"b".repeat(40)).await;
     let new = NewMergeRequest {
@@ -202,7 +201,7 @@ async fn close_then_reopen_roundtrips_and_rejects_wrong_transitions() {
 async fn transition_on_a_nonexistent_number_errs() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = ctx(dir.path());
-    let target = test_target(&ctx);
+    let target = test_target(&ctx).await;
     assert!(
         close(&ctx, &target, 999, None, gitquarry_i18n::Locale::Es)
             .await
@@ -214,7 +213,7 @@ async fn transition_on_a_nonexistent_number_errs() {
 async fn add_comment_rejects_a_nonexistent_number() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = ctx(dir.path());
-    let target = test_target(&ctx);
+    let target = test_target(&ctx).await;
     assert!(
         add_comment(&ctx, &target, 999, "alice", "hi", gitquarry_i18n::Locale::Es)
             .await
@@ -226,7 +225,7 @@ async fn add_comment_rejects_a_nonexistent_number() {
 async fn add_comment_then_list_comments_roundtrips() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = ctx(dir.path());
-    let target = test_target(&ctx);
+    let target = test_target(&ctx).await;
     put_branch(&target, "main", &"a".repeat(40)).await;
     put_branch(&target, "feature", &"b".repeat(40)).await;
     let new = NewMergeRequest {
@@ -296,7 +295,7 @@ async fn review_current_head(
 async fn add_line_comment_rejects_a_malformed_anchor() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = ctx(dir.path());
-    let target = test_target(&ctx);
+    let target = test_target(&ctx).await;
     create_mr_authored_by_alice(&ctx, &target).await;
 
     let anchor = |path: &str, line| CommentAnchor {
@@ -330,7 +329,7 @@ async fn add_line_comment_rejects_a_malformed_anchor() {
 async fn a_line_comment_lands_on_the_same_thread_as_a_plain_one() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = ctx(dir.path());
-    let target = test_target(&ctx);
+    let target = test_target(&ctx).await;
     create_mr_authored_by_alice(&ctx, &target).await;
 
     add_comment(&ctx, &target, 1, "bob", "plain", gitquarry_i18n::Locale::Es)
@@ -362,7 +361,7 @@ async fn a_line_comment_lands_on_the_same_thread_as_a_plain_one() {
 async fn add_review_rejects_a_nonexistent_number() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = ctx(dir.path());
-    let target = test_target(&ctx);
+    let target = test_target(&ctx).await;
     let new = NewReview {
         author: "bob",
         verdict: ReviewVerdict::Approved,
@@ -380,7 +379,7 @@ async fn add_review_rejects_a_nonexistent_number() {
 async fn an_author_may_comment_on_but_never_approve_their_own_mr() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = ctx(dir.path());
-    let target = test_target(&ctx);
+    let target = test_target(&ctx).await;
     create_mr_authored_by_alice(&ctx, &target).await;
 
     for verdict in [ReviewVerdict::Approved, ReviewVerdict::ChangesRequested] {
@@ -405,7 +404,7 @@ async fn an_author_may_comment_on_but_never_approve_their_own_mr() {
 async fn a_review_of_a_head_the_branch_has_moved_on_from_is_rejected() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = ctx(dir.path());
-    let target = test_target(&ctx);
+    let target = test_target(&ctx).await;
     create_mr_authored_by_alice(&ctx, &target).await;
     let seen = "b".repeat(40);
     put_branch(&target, "feature", &"c".repeat(40)).await;
@@ -433,7 +432,7 @@ async fn a_review_of_a_head_the_branch_has_moved_on_from_is_rejected() {
 async fn add_review_then_list_reviews_roundtrips_chronologically() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = ctx(dir.path());
-    let target = test_target(&ctx);
+    let target = test_target(&ctx).await;
     create_mr_authored_by_alice(&ctx, &target).await;
 
     assert!(list_reviews(&ctx, &target, 1).await.unwrap().is_empty());
@@ -654,7 +653,7 @@ async fn init_mirror_with_multi_commit_feature(git_dir: &Path) -> (String, Strin
 async fn diff_returns_the_commits_and_the_diff_between_branches() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = ctx(dir.path());
-    let target = test_target(&ctx);
+    let target = test_target(&ctx).await;
     let git_dir = init_repo_with_branches(dir.path()).await;
     let mr = MergeRequestMeta {
         number: 1,
@@ -676,7 +675,7 @@ async fn diff_returns_the_commits_and_the_diff_between_branches() {
 async fn diff_stops_at_max_bytes_and_says_so() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = ctx(dir.path());
-    let target = test_target(&ctx);
+    let target = test_target(&ctx).await;
     let git_dir = init_repo_with_branches(dir.path()).await;
     let mr = MergeRequestMeta {
         number: 1,
@@ -703,7 +702,7 @@ async fn diff_stops_at_max_bytes_and_says_so() {
 async fn diff_is_empty_when_the_forks_branch_doesnt_exist() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = ctx(dir.path());
-    let target = test_target(&ctx);
+    let target = test_target(&ctx).await;
     let git_dir = init_repo_with_branches(dir.path()).await;
     // `AppContext::open_mirror` creates an empty bare repo on demand for
     // a uid it's never seen — this fork has no `feature` branch at all.
@@ -724,7 +723,7 @@ async fn diff_is_empty_when_the_forks_branch_doesnt_exist() {
 async fn diff_supports_a_cross_fork_mr() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = ctx(dir.path());
-    let target = test_target(&ctx);
+    let target = test_target(&ctx).await;
     let target_git_dir = init_repo_with_branches(dir.path()).await;
 
     // A separate fork repo (distinct uid), its mirror pre-placed exactly
@@ -787,7 +786,7 @@ async fn diff_supports_a_cross_fork_mr() {
 async fn create_rejects_a_cross_repo_mr_when_source_isnt_a_fork_of_the_target() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = ctx(dir.path());
-    let target = test_target(&ctx);
+    let target = test_target(&ctx).await;
     put_branch(&target, "main", &"a".repeat(40)).await;
 
     // An unrelated repo (never forked from `target`) with its own
@@ -851,7 +850,7 @@ async fn init_target_mirror(ctx: &AppContext, target: &ResolvedRepo, conflicting
 async fn diff_survives_a_source_branch_deleted_after_the_merge() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = ctx(dir.path());
-    let target = test_target(&ctx);
+    let target = test_target(&ctx).await;
     init_target_mirror(&ctx, &target, false).await;
     let new = NewMergeRequest {
         source_repo: &target.uid,
@@ -898,7 +897,7 @@ async fn diff_survives_a_source_branch_deleted_after_the_merge() {
 async fn diff_shows_what_a_merge_landed_when_the_branch_outlives_it() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = ctx(dir.path());
-    let target = test_target(&ctx);
+    let target = test_target(&ctx).await;
     init_target_mirror(&ctx, &target, false).await;
     let new = NewMergeRequest {
         source_repo: &target.uid,
@@ -947,7 +946,7 @@ async fn diff_shows_what_a_merge_landed_when_the_branch_outlives_it() {
 async fn diff_is_empty_rather_than_an_error_when_nothing_survives() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = ctx(dir.path());
-    let target = test_target(&ctx);
+    let target = test_target(&ctx).await;
     init_target_mirror(&ctx, &target, false).await;
     let new = NewMergeRequest {
         source_repo: &target.uid,
@@ -978,7 +977,7 @@ async fn diff_is_empty_rather_than_an_error_when_nothing_survives() {
 async fn fast_forward_moves_the_branch_without_creating_a_commit() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = ctx(dir.path());
-    let target = test_target(&ctx);
+    let target = test_target(&ctx).await;
     let (_main_sha, feature_sha) = init_target_mirror(&ctx, &target, false).await;
     let new = NewMergeRequest {
         source_repo: &target.uid,
@@ -1016,7 +1015,7 @@ async fn fast_forward_moves_the_branch_without_creating_a_commit() {
 async fn fast_forward_refuses_a_diverged_branch() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = ctx(dir.path());
-    let target = test_target(&ctx);
+    let target = test_target(&ctx).await;
     // The conflicting fixture's two branches each carry their own commit,
     // so neither is an ancestor of the other.
     init_target_mirror(&ctx, &target, true).await;
@@ -1052,7 +1051,7 @@ async fn fast_forwardable_tracks_whether_the_branches_diverged() {
     for (conflicting, expected) in [(false, true), (true, false)] {
         let dir = tempfile::tempdir().unwrap();
         let ctx = ctx(dir.path());
-        let target = test_target(&ctx);
+        let target = test_target(&ctx).await;
         init_target_mirror(&ctx, &target, conflicting).await;
         let new = NewMergeRequest {
             source_repo: &target.uid,
@@ -1080,7 +1079,7 @@ async fn fast_forwardable_tracks_whether_the_branches_diverged() {
 async fn a_merge_commit_is_signed_by_the_instance_and_authored_by_the_merger() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = ctx(dir.path());
-    let target = test_target(&ctx);
+    let target = test_target(&ctx).await;
     init_target_mirror(&ctx, &target, false).await;
     let new = NewMergeRequest {
         source_repo: &target.uid,
@@ -1132,7 +1131,7 @@ async fn a_merge_commit_reads_back_as_signed_by_the_instance() {
 
     let dir = tempfile::tempdir().unwrap();
     let ctx = ctx(dir.path());
-    let target = test_target(&ctx);
+    let target = test_target(&ctx).await;
     init_target_mirror(&ctx, &target, false).await;
     let new = NewMergeRequest {
         source_repo: &target.uid,
@@ -1186,7 +1185,7 @@ async fn a_merge_commit_reads_back_as_signed_by_the_instance() {
 async fn merge_rejects_a_nonexistent_number() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = ctx(dir.path());
-    let target = test_target(&ctx);
+    let target = test_target(&ctx).await;
     assert!(
         merge(
             &ctx,
@@ -1205,7 +1204,7 @@ async fn merge_rejects_a_nonexistent_number() {
 async fn merge_rejects_a_mr_thats_not_open() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = ctx(dir.path());
-    let target = test_target(&ctx);
+    let target = test_target(&ctx).await;
     init_target_mirror(&ctx, &target, false).await;
     let new = NewMergeRequest {
         source_repo: &target.uid,
@@ -1236,7 +1235,7 @@ async fn merge_rejects_a_mr_thats_not_open() {
 async fn merge_succeeds_cleanly_and_updates_the_manifest_and_mr_status() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = ctx(dir.path());
-    let target = test_target(&ctx);
+    let target = test_target(&ctx).await;
     let (main_sha, _feature_sha) = init_target_mirror(&ctx, &target, false).await;
     let new = NewMergeRequest {
         source_repo: &target.uid,
@@ -1325,7 +1324,7 @@ async fn open_mr_against_codeowners(ctx: &AppContext, target: &ResolvedRepo, ent
 async fn a_folder_named_codeowners_asks_for_no_reviewers() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = ctx(dir.path());
-    let target = test_target(&ctx);
+    let target = test_target(&ctx).await;
     open_mr_against_codeowners(&ctx, &target, "040000 tree", "x").await;
 
     let outcome = merge(
@@ -1345,7 +1344,7 @@ async fn a_folder_named_codeowners_asks_for_no_reviewers() {
 async fn an_unreadable_codeowners_stops_the_merge() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = ctx(dir.path());
-    let target = test_target(&ctx);
+    let target = test_target(&ctx).await;
     let git_dir = open_mr_against_codeowners(&ctx, &target, "100644 blob", "100644 dave\n").await;
     let blob = plumb(&git_dir, &["rev-parse", "main:CODEOWNERS"], "", TEST).await;
     let object = git_dir.join("objects").join(&blob[..2]).join(&blob[2..]);
@@ -1370,7 +1369,7 @@ async fn an_unreadable_codeowners_stops_the_merge() {
 async fn assert_codeowners_blocks_merge(entry: &str, content: &str, reason: &str) {
     let dir = tempfile::tempdir().unwrap();
     let ctx = ctx(dir.path());
-    let target = test_target(&ctx);
+    let target = test_target(&ctx).await;
     open_mr_against_codeowners(&ctx, &target, entry, content).await;
 
     let merged = merge(
@@ -1453,7 +1452,7 @@ async fn merged_notification(
         }),
         ..ctx(dir.path())
     };
-    let target = test_target(&ctx);
+    let target = test_target(&ctx).await;
     let (main_sha, _) = init_target_mirror(&ctx, &target, false).await;
     put_branch(&target, default_branch, &main_sha).await;
     let (mut manifest, etag) = target.remote.get_manifest().await.unwrap();
@@ -1547,7 +1546,7 @@ async fn merge_into_another_branch_closes_issues_with_any_branch() {
 async fn merging_into_the_default_branch_stamps_last_push() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = ctx(dir.path());
-    let target = test_target(&ctx);
+    let target = test_target(&ctx).await;
     let git_dir = ctx.mirrors_root.join(target.uid.as_str());
     let (main_sha, _feature_sha) = init_mirror_with_branches(&git_dir).await;
     let mut manifest = Manifest::default();
@@ -1597,7 +1596,7 @@ async fn merging_into_the_default_branch_stamps_last_push() {
 async fn merging_into_a_non_default_branch_stamps_last_push_too() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = ctx(dir.path());
-    let target = test_target(&ctx);
+    let target = test_target(&ctx).await;
     let git_dir = ctx.mirrors_root.join(target.uid.as_str());
     let (main_sha, _feature_sha) = init_mirror_with_branches(&git_dir).await;
     let mut manifest = Manifest::default();
@@ -1640,7 +1639,7 @@ async fn merging_into_a_non_default_branch_stamps_last_push_too() {
 async fn merge_rejects_until_a_required_reviewer_approves() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = ctx(dir.path());
-    let target = test_target(&ctx);
+    let target = test_target(&ctx).await;
     init_target_mirror(&ctx, &target, false).await;
 
     let (mut config, etag) = target.remote.get_repo_config().await.unwrap();
@@ -1705,7 +1704,7 @@ async fn merge_rejects_until_a_required_reviewer_approves() {
 async fn an_approval_stops_counting_once_the_source_is_force_pushed() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = ctx(dir.path());
-    let target = test_target(&ctx);
+    let target = test_target(&ctx).await;
     let (main_sha, _feature_sha) = init_target_mirror(&ctx, &target, false).await;
 
     let (mut config, etag) = target.remote.get_repo_config().await.unwrap();
@@ -1789,7 +1788,7 @@ async fn an_approval_stops_counting_once_the_source_is_force_pushed() {
 async fn merge_never_requires_the_prs_own_author_to_approve_themselves() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = ctx(dir.path());
-    let target = test_target(&ctx);
+    let target = test_target(&ctx).await;
     init_target_mirror(&ctx, &target, false).await;
 
     let (mut config, etag) = target.remote.get_repo_config().await.unwrap();
@@ -1835,7 +1834,7 @@ async fn merge_never_requires_the_prs_own_author_to_approve_themselves() {
 async fn merge_rejects_until_the_codeowner_of_a_touched_path_approves() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = ctx(dir.path());
-    let target = test_target(&ctx);
+    let target = test_target(&ctx).await;
     let git_dir = ctx.mirrors_root.join(target.uid.as_str());
     let (main_sha, feature_sha) = init_mirror_with_branches_and_codeowners(&git_dir).await;
     let mut manifest = Manifest::default();
@@ -1897,7 +1896,7 @@ async fn merge_rejects_until_the_codeowner_of_a_touched_path_approves() {
 async fn conflicts_reports_the_same_paths_a_merge_attempt_would() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = ctx(dir.path());
-    let target = test_target(&ctx);
+    let target = test_target(&ctx).await;
     init_target_mirror(&ctx, &target, true).await;
     let new = NewMergeRequest {
         source_repo: &target.uid,
@@ -1921,7 +1920,7 @@ async fn conflicts_reports_the_same_paths_a_merge_attempt_would() {
 async fn conflicts_is_none_when_the_branches_merge_cleanly() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = ctx(dir.path());
-    let target = test_target(&ctx);
+    let target = test_target(&ctx).await;
     init_target_mirror(&ctx, &target, false).await;
     let new = NewMergeRequest {
         source_repo: &target.uid,
@@ -1942,7 +1941,7 @@ async fn conflicts_is_none_when_the_branches_merge_cleanly() {
 async fn merge_reports_conflicts_without_mutating_anything() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = ctx(dir.path());
-    let target = test_target(&ctx);
+    let target = test_target(&ctx).await;
     let (main_sha, _feature_sha) = init_target_mirror(&ctx, &target, true).await;
     let new = NewMergeRequest {
         source_repo: &target.uid,
@@ -1981,7 +1980,7 @@ async fn merge_reports_conflicts_without_mutating_anything() {
 async fn merge_with_squash_strategy_makes_a_single_parent_commit_with_a_combined_message() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = ctx(dir.path());
-    let target = test_target(&ctx);
+    let target = test_target(&ctx).await;
     let git_dir = ctx.mirrors_root.join(target.uid.as_str());
     let (main_sha, _f1_sha, f2_sha) = init_mirror_with_multi_commit_feature(&git_dir).await;
     let mut manifest = Manifest::default();
@@ -2033,7 +2032,7 @@ async fn merge_with_squash_strategy_makes_a_single_parent_commit_with_a_combined
 async fn merge_with_rebase_strategy_replays_each_commit_linearly_and_keeps_its_author() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = ctx(dir.path());
-    let target = test_target(&ctx);
+    let target = test_target(&ctx).await;
     let git_dir = ctx.mirrors_root.join(target.uid.as_str());
     let (main_sha, _f1_sha, f2_sha) = init_mirror_with_multi_commit_feature(&git_dir).await;
     let mut manifest = Manifest::default();
@@ -2089,7 +2088,7 @@ async fn merge_with_rebase_strategy_replays_each_commit_linearly_and_keeps_its_a
 async fn mark_merged_externally_records_status_without_touching_git() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = ctx(dir.path());
-    let target = test_target(&ctx);
+    let target = test_target(&ctx).await;
     init_target_mirror(&ctx, &target, false).await;
     let new = NewMergeRequest {
         source_repo: &target.uid,
@@ -2115,7 +2114,7 @@ async fn mark_merged_externally_records_status_without_touching_git() {
 async fn mark_merged_externally_is_idempotent_once_already_merged() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = ctx(dir.path());
-    let target = test_target(&ctx);
+    let target = test_target(&ctx).await;
     init_target_mirror(&ctx, &target, false).await;
     let new = NewMergeRequest {
         source_repo: &target.uid,
@@ -2139,7 +2138,7 @@ async fn mark_merged_externally_is_idempotent_once_already_merged() {
 async fn mark_merged_externally_rejects_a_nonexistent_number() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = ctx(dir.path());
-    let target = test_target(&ctx);
+    let target = test_target(&ctx).await;
     assert!(
         mark_merged_externally(&ctx, &target, 999, "deadbeef", None)
             .await
@@ -2167,7 +2166,7 @@ async fn create_test_mr(ctx: &AppContext, target: &ResolvedRepo) -> MergeRequest
 async fn edit_metadata_rejects_an_unknown_label() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = ctx(dir.path());
-    let target = test_target(&ctx);
+    let target = test_target(&ctx).await;
     put_branch(&target, "main", &"a".repeat(40)).await;
     put_branch(&target, "feature", &"b".repeat(40)).await;
     let mr = create_test_mr(&ctx, &target).await;
@@ -2215,7 +2214,7 @@ async fn edit_people_error(ctx: &AppContext, target: &ResolvedRepo, assignees: &
 async fn mr_with_ungranted_dave() -> (tempfile::TempDir, AppContext, ResolvedRepo) {
     let dir = tempfile::tempdir().unwrap();
     let ctx = ctx(dir.path());
-    let target = test_target(&ctx);
+    let target = test_target(&ctx).await;
     gitquarry_test_support::account(&ctx, "dave", None).await;
     put_branch(&target, "main", &"a".repeat(40)).await;
     put_branch(&target, "feature", &"b".repeat(40)).await;
@@ -2248,7 +2247,7 @@ async fn edit_metadata_answers_alike_for_an_unknown_and_an_ungranted_reviewer() 
 async fn edit_metadata_updates_labels_assignees_and_reviewers() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = ctx(dir.path());
-    let target = test_target(&ctx);
+    let target = test_target(&ctx).await;
     seed_label(&ctx, &target, "bug", "#d73a4a").await;
     gitquarry_test_support::account(&ctx, "bob", None).await;
     gitquarry_test_support::account(&ctx, "carol", None).await;
@@ -2296,7 +2295,7 @@ async fn edit_metadata_updates_labels_assignees_and_reviewers() {
 async fn mark_draft_then_mark_ready_roundtrips_and_rejects_wrong_transitions() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = ctx(dir.path());
-    let target = test_target(&ctx);
+    let target = test_target(&ctx).await;
     put_branch(&target, "main", &"a".repeat(40)).await;
     put_branch(&target, "feature", &"b".repeat(40)).await;
     let mr = create_test_mr(&ctx, &target).await;
@@ -2337,7 +2336,7 @@ async fn mark_draft_then_mark_ready_roundtrips_and_rejects_wrong_transitions() {
 async fn merge_rejects_a_draft_mr() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = ctx(dir.path());
-    let target = test_target(&ctx);
+    let target = test_target(&ctx).await;
     init_target_mirror(&ctx, &target, false).await;
     let mr = create_test_mr(&ctx, &target).await;
     mark_draft(&ctx, &target, mr.number, gitquarry_i18n::Locale::En)
@@ -2362,7 +2361,7 @@ async fn merge_rejects_a_draft_mr() {
 async fn merge_rejects_a_mr_with_pending_changes_requested() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = ctx(dir.path());
-    let target = test_target(&ctx);
+    let target = test_target(&ctx).await;
     init_target_mirror(&ctx, &target, false).await;
     let mr = create_test_mr(&ctx, &target).await;
     review_current_head(
@@ -2420,7 +2419,7 @@ async fn merge_rejects_a_mr_with_pending_changes_requested() {
 async fn edit_comment_updates_the_body_but_rejects_a_non_author() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = ctx(dir.path());
-    let target = test_target(&ctx);
+    let target = test_target(&ctx).await;
     put_branch(&target, "main", &"a".repeat(40)).await;
     put_branch(&target, "feature", &"b".repeat(40)).await;
     let mr = create_test_mr(&ctx, &target).await;
@@ -2465,7 +2464,7 @@ async fn edit_comment_updates_the_body_but_rejects_a_non_author() {
 async fn delete_comment_removes_it_but_rejects_a_non_author() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = ctx(dir.path());
-    let target = test_target(&ctx);
+    let target = test_target(&ctx).await;
     put_branch(&target, "main", &"a".repeat(40)).await;
     put_branch(&target, "feature", &"b".repeat(40)).await;
     let mr = create_test_mr(&ctx, &target).await;
@@ -2506,7 +2505,7 @@ async fn delete_comment_removes_it_but_rejects_a_non_author() {
 async fn delete_comment_allows_a_moderator_to_remove_someone_elses() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = ctx(dir.path());
-    let target = test_target(&ctx);
+    let target = test_target(&ctx).await;
     put_branch(&target, "main", &"a".repeat(40)).await;
     put_branch(&target, "feature", &"b".repeat(40)).await;
     let mr = create_test_mr(&ctx, &target).await;
@@ -2558,7 +2557,7 @@ async fn target_with_message(ctx: &AppContext, target: &ResolvedRepo, subject: &
 async fn create_falls_back_to_the_tip_commits_subject_and_body() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = ctx(dir.path());
-    let target = test_target(&ctx);
+    let target = test_target(&ctx).await;
     target_with_message(
         &ctx,
         &target,
@@ -2591,7 +2590,7 @@ async fn create_falls_back_to_the_tip_commits_subject_and_body() {
 async fn create_keeps_whatever_the_submitter_actually_typed() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = ctx(dir.path());
-    let target = test_target(&ctx);
+    let target = test_target(&ctx).await;
     target_with_message(&ctx, &target, "add the widget", "commit body").await;
 
     let mr = create(
@@ -2619,7 +2618,7 @@ async fn create_keeps_whatever_the_submitter_actually_typed() {
 async fn create_leaves_the_description_empty_when_the_commit_has_no_body() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = ctx(dir.path());
-    let target = test_target(&ctx);
+    let target = test_target(&ctx).await;
     target_with_message(&ctx, &target, "just a subject", "").await;
 
     let mr = create(
@@ -2654,7 +2653,7 @@ fn record_events(ctx: &AppContext) -> std::sync::Arc<std::sync::Mutex<Vec<RepoEv
 async fn closing_and_reopening_emit_their_events_and_draft_toggles_emit_none() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = ctx(dir.path());
-    let target = test_target(&ctx);
+    let target = test_target(&ctx).await;
     create_mr_authored_by_alice(&ctx, &target).await;
     let seen = record_events(&ctx);
 
@@ -2687,7 +2686,7 @@ async fn closing_and_reopening_emit_their_events_and_draft_toggles_emit_none() {
 async fn opening_a_merge_request_names_its_author_as_the_actor() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = ctx(dir.path());
-    let target = test_target(&ctx);
+    let target = test_target(&ctx).await;
     let seen = record_events(&ctx);
     create_mr_authored_by_alice(&ctx, &target).await;
 
@@ -2706,7 +2705,7 @@ async fn opening_a_merge_request_names_its_author_as_the_actor() {
 async fn comments_and_reviews_emit_events_naming_their_author() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = ctx(dir.path());
-    let target = test_target(&ctx);
+    let target = test_target(&ctx).await;
     create_mr_authored_by_alice(&ctx, &target).await;
     let seen = record_events(&ctx);
 
@@ -2748,7 +2747,7 @@ async fn comments_and_reviews_emit_events_naming_their_author() {
 async fn a_merge_recorded_from_upstream_emits_merged_once_without_an_actor() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = ctx(dir.path());
-    let target = test_target(&ctx);
+    let target = test_target(&ctx).await;
     create_mr_authored_by_alice(&ctx, &target).await;
     let seen = record_events(&ctx);
 
@@ -2779,7 +2778,7 @@ async fn a_merge_recorded_from_upstream_emits_merged_once_without_an_actor() {
 async fn closing_reopening_and_editing_name_who_acted_not_the_author() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = ctx(dir.path());
-    let target = test_target(&ctx);
+    let target = test_target(&ctx).await;
     create_mr_authored_by_alice(&ctx, &target).await;
     let seen = record_events(&ctx);
 
@@ -2834,7 +2833,7 @@ async fn closing_reopening_and_editing_name_who_acted_not_the_author() {
 async fn opening_carries_the_source_head_and_merging_the_merge_commit() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = ctx(dir.path());
-    let target = test_target(&ctx);
+    let target = test_target(&ctx).await;
     let (main_sha, feature_sha) = init_target_mirror(&ctx, &target, false).await;
     let seen = record_events(&ctx);
     let new = NewMergeRequest {

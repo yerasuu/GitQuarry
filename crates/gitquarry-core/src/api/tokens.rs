@@ -97,11 +97,12 @@ fn repo_uids(raw: &[String]) -> Result<BTreeSet<Option<Uid>>, ApiError> {
 /// The current name of the repo `uid`, `not_found` once it is gone or
 /// soft-deleted.
 async fn live_name(ctx: &AppContext, uid: &Uid) -> Result<String, ApiError> {
-    let (config, _) = ctx
+    let (config, _etag) = ctx
         .remote_for_uid(uid)
-        .get_repo_config()
+        .find_repo_config()
         .await
-        .map_err(|e| ApiError::internal(&e))?;
+        .map_err(|e| ApiError::internal(&e))?
+        .ok_or_else(no_such_repo)?;
     if config.deleted_at.is_some() || config.full_name.is_empty() {
         return Err(no_such_repo());
     }

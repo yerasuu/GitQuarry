@@ -64,7 +64,7 @@ impl Fixture {
         )
         .unwrap();
         let ctx = instance(dir.path(), "mirrors").await;
-        let repo = ctx.create_repo(REPO).await.unwrap().unwrap();
+        let repo = gitquarry_test_support::repo(&ctx, REPO).await;
         let work = Work::new().await;
         let base = work.commit(&[("f.txt", "base\n")], "base").await;
         git(work.path(), &["branch", "dev"]).await;

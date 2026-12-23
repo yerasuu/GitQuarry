@@ -234,7 +234,7 @@ struct World {
 async fn world(direction: SyncDirection, gitlab: FakeGitLab) -> World {
     let dir = tempfile::tempdir().unwrap();
     let ctx = ctx(dir.path());
-    let repo = ctx.create_repo("team/proj").await.unwrap().unwrap();
+    let repo = gitquarry_test_support::repo(&ctx, "team/proj").await;
     push_main_and_feature(&repo).await;
 
     let (mut settings, etag) = gitquarry_core::storage::settings::get_settings(ctx.backend().as_ref(), &ctx.cipher)

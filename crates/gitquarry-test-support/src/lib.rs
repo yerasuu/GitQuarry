@@ -27,11 +27,14 @@ pub use tracker::{
 };
 pub use web::{Page, Session, post_form, send};
 
-use gitquarry_core::app::AppContext;
+use gitquarry_core::app::{AppContext, ResolvedRepo};
 use gitquarry_core::auth::domain::user::{self, NewUser};
 use gitquarry_core::config::{LocalEngine, LocalParams};
 use gitquarry_core::crypto::Cipher;
-use gitquarry_core::storage::Backend;
+use gitquarry_core::storage::entities::RepoConfig;
+use gitquarry_core::storage::settings;
+use gitquarry_core::storage::uid::Uid;
+use gitquarry_core::storage::{Backend, Cas};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -123,6 +126,33 @@ pub fn lab_peers(root: &Path) -> AppContext {
         }),
         ..ctx(root)
     }
+}
+
+/// The live, public repo `full_name`, with its config but no manifest, as one
+/// nothing was pushed to: a test puts its own refs with a create-only write.
+/// `AppContext::create_repo` alone leaves no config, and nothing serves that.
+pub async fn repo(ctx: &AppContext, full_name: &str) -> ResolvedRepo {
+    let resolved = ctx
+        .create_repo(full_name)
+        .await
+        .expect("claiming the repo's name")
+        .expect("the repo's name is free");
+    repo_config(ctx.backend().as_ref(), &ctx.cipher, &resolved.uid, full_name).await;
+    resolved
+}
+
+/// Stores the default config, a live and public repo's, for one a test built
+/// from a bare `Remote`.
+pub async fn repo_config(backend: &dyn Backend, cipher: &Cipher, uid: &Uid, full_name: &str) {
+    let config = RepoConfig {
+        uid: uid.clone(),
+        full_name: full_name.to_string(),
+        ..Default::default()
+    };
+    let stored = settings::put_repo_config(backend, uid.as_str(), &config, None, cipher)
+        .await
+        .expect("writing the repo's config");
+    assert_eq!(stored, Cas::Ok, "{full_name} already has a config");
 }
 
 /// A user who logs in with [`PASSWORD`]. The first one switches login

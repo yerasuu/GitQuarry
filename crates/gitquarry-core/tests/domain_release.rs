@@ -6,9 +6,11 @@ use gitquarry_core::storage::uid::Uid;
 use gitquarry_test_support::ctx;
 use std::sync::Arc;
 
-fn test_resolved(ctx: &AppContext) -> ResolvedRepo {
+async fn test_resolved(ctx: &AppContext) -> ResolvedRepo {
+    let uid = Uid::from("team/proj".to_string());
+    gitquarry_test_support::repo_config(ctx.backend().as_ref(), &ctx.cipher, &uid, "team/proj").await;
     ResolvedRepo {
-        uid: Uid::from("team/proj".to_string()),
+        uid,
         remote: Remote::new(ctx.backend(), "repos/team/proj".to_string(), Arc::clone(&ctx.cipher)),
     }
 }
@@ -23,7 +25,7 @@ async fn put_tag(resolved: &ResolvedRepo, tag: &str) {
 async fn create_rejects_a_nonexistent_tag() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = ctx(dir.path());
-    let resolved = test_resolved(&ctx);
+    let resolved = test_resolved(&ctx).await;
     assert!(
         create(
             &ctx,
@@ -45,7 +47,7 @@ async fn create_rejects_a_nonexistent_tag() {
 async fn create_then_get_roundtrips_and_conflicts_on_a_second_create() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = ctx(dir.path());
-    let resolved = test_resolved(&ctx);
+    let resolved = test_resolved(&ctx).await;
     put_tag(&resolved, "v1.0").await;
     assert_eq!(
         create(
@@ -90,7 +92,7 @@ async fn create_then_get_roundtrips_and_conflicts_on_a_second_create() {
 async fn edit_requires_an_existing_release() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = ctx(dir.path());
-    let resolved = test_resolved(&ctx);
+    let resolved = test_resolved(&ctx).await;
     assert!(
         edit(
             &resolved,
@@ -141,7 +143,7 @@ async fn edit_requires_an_existing_release() {
 async fn create_and_edit_roundtrip_the_prerelease_flag() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = ctx(dir.path());
-    let resolved = test_resolved(&ctx);
+    let resolved = test_resolved(&ctx).await;
     put_tag(&resolved, "v1.0").await;
     create(
         &ctx,
@@ -178,7 +180,7 @@ async fn create_and_edit_roundtrip_the_prerelease_flag() {
 async fn updated_at_moves_on_a_change_and_not_on_a_save_that_changes_nothing() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = ctx(dir.path());
-    let resolved = test_resolved(&ctx);
+    let resolved = test_resolved(&ctx).await;
     put_tag(&resolved, "v1.0").await;
     let locale = gitquarry_i18n::Locale::Es;
     create(&ctx, &resolved, "v1.0", "First", "notes", false, false, "alice", locale)
@@ -206,7 +208,7 @@ async fn updated_at_moves_on_a_change_and_not_on_a_save_that_changes_nothing() {
 async fn add_asset_then_remove_asset_roundtrips() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = ctx(dir.path());
-    let resolved = test_resolved(&ctx);
+    let resolved = test_resolved(&ctx).await;
     put_tag(&resolved, "v1.0").await;
     create(
         &ctx,
@@ -289,7 +291,7 @@ async fn add_asset_then_remove_asset_roundtrips() {
 async fn concurrent_uploads_of_one_filename_never_pair_bytes_with_the_other_metadata() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = ctx(dir.path());
-    let resolved = test_resolved(&ctx);
+    let resolved = test_resolved(&ctx).await;
     let src_dir = tempfile::tempdir().unwrap();
     let path_a = src_dir.path().join("a");
     let path_b = src_dir.path().join("b");
@@ -362,7 +364,7 @@ async fn concurrent_uploads_of_one_filename_never_pair_bytes_with_the_other_meta
 async fn delete_removes_the_release_and_its_assets() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = ctx(dir.path());
-    let resolved = test_resolved(&ctx);
+    let resolved = test_resolved(&ctx).await;
     put_tag(&resolved, "v1.0").await;
     create(
         &ctx,
@@ -391,7 +393,7 @@ async fn delete_removes_the_release_and_its_assets() {
 async fn generate_source_archives_uploads_both_as_real_release_assets() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = ctx(dir.path());
-    let resolved = test_resolved(&ctx);
+    let resolved = test_resolved(&ctx).await;
 
     let git_dir = ctx.mirrors_root.join("team/proj");
     let run = |args: &[&str]| {
@@ -525,7 +527,7 @@ fn git_commit(git_dir: &std::path::Path, tree_sha: &str, message: &str, seconds:
 /// [`generate_notes`] walks `git log` ranges, not the S3 manifest.
 async fn setup_two_tags(root: &std::path::Path) -> (ResolvedRepo, AppContext) {
     let ctx = ctx(root);
-    let resolved = test_resolved(&ctx);
+    let resolved = test_resolved(&ctx).await;
     let git_dir = ctx.mirrors_root.join("team/proj");
     std::fs::create_dir_all(&git_dir).unwrap();
     let status = std::process::Command::new("git")
@@ -593,7 +595,7 @@ async fn generate_notes_on_the_first_tag_has_no_previous_tag_to_diff_against() {
 async fn create_rejects_a_title_or_notes_over_the_cap() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = ctx(dir.path());
-    let resolved = test_resolved(&ctx);
+    let resolved = test_resolved(&ctx).await;
     put_tag(&resolved, "v1").await;
     let locale = gitquarry_i18n::Locale::En;
     for (title, notes) in [

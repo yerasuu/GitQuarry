@@ -35,7 +35,7 @@ struct World {
 async fn world(deletions: RefDeletionMode, direction: SyncDirection, cap: Option<u32>) -> World {
     let dir = tempfile::tempdir().unwrap();
     let ctx = ctx(dir.path());
-    let repo = ctx.create_repo("team/proj").await.unwrap().unwrap();
+    let repo = gitquarry_test_support::repo(&ctx, "team/proj").await;
     let work = Work::new().await;
     work.commit(&[("f.txt", "one\n")], "one").await;
     for tag in ["v1", "v2", "v3", "v4", "v5", "v6"] {

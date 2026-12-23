@@ -44,7 +44,7 @@ impl Fixture {
     async fn with(configure: impl FnOnce(&mut ExternalMirror)) -> Fixture {
         let root = tempfile::tempdir().unwrap();
         let ctx = ctx(root.path());
-        let repo = ctx.create_repo("alice/forced").await.unwrap().unwrap();
+        let repo = gitquarry_test_support::repo(&ctx, "alice/forced").await;
         let local_work = Work::new().await;
         local_work.commit(&[("f.txt", "base\n")], "base").await;
 
@@ -303,8 +303,7 @@ async fn local_wins_overwrites_the_remote_records_it_and_audits_it() {
     let audit = f.audited(AUDIT_REF_FORCE).await;
     assert_eq!(audit.len(), 1);
     assert_eq!(audit[0].actor, "alice");
-    // `create_repo` stores no full name, so the target falls back to the uid.
-    assert_eq!(audit[0].target, f.repo.uid.as_str());
+    assert_eq!(audit[0].target, "alice/forced");
     let detail = audit[0].detail.clone().unwrap();
     assert_eq!(
         detail,

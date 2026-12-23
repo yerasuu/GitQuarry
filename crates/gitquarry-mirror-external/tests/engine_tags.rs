@@ -96,7 +96,7 @@ impl Fixture {
     async fn new(o: &Objects, case: Case<'_>) -> Fixture {
         let root = tempfile::tempdir().unwrap();
         let ctx = ctx(root.path());
-        let repo = ctx.create_repo("alice/tags").await.unwrap().unwrap();
+        let repo = gitquarry_test_support::repo(&ctx, "alice/tags").await;
         o.work.push(&repo, "refs/heads/main").await;
         let (mut manifest, etag) = repo.remote.get_manifest().await.unwrap();
         manifest.refs = case
@@ -377,7 +377,7 @@ async fn a_moved_tag_is_audited_with_both_shas_on_either_side() {
             .collect();
         assert_eq!(moves.len(), 1, "{moves:?}");
         assert_eq!(moves[0].actor, format!("mirror:{}", f.mirror_id));
-        assert_eq!(moves[0].target, f.repo.uid.as_str());
+        assert_eq!(moves[0].target, "alice/tags");
         let detail = moves[0].detail.as_deref().unwrap();
         assert_eq!(detail, format!("{}: {side} {V1} {old} -> {new}", f.mirror_id));
         assert!(!detail.contains("example.invalid"), "{detail}");

@@ -32,7 +32,7 @@ async fn a_failed_raw_request_is_plain_text_not_html() {
 async fn a_client_error_still_explains_itself() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = gitquarry_test_support::ctx(dir.path());
-    ctx.create_repo("acme/demo").await.unwrap().unwrap();
+    gitquarry_test_support::repo(&ctx, "acme/demo").await;
     let page = get(ctx, "/_raw/patch/acme/demo?sha=not-a-sha").await;
     assert_eq!(page.status, StatusCode::BAD_REQUEST, "{}", page.body);
     assert_eq!(content_type(&page), "text/plain; charset=utf-8");

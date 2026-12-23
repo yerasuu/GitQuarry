@@ -43,7 +43,7 @@ async fn create_user(ctx: &AppContext, username: &str, password: Option<&str>) {
 }
 
 async fn create_repo(ctx: &AppContext, full_name: &str, visibility: Visibility) -> Uid {
-    let resolved = ctx.create_repo(full_name).await.unwrap().unwrap();
+    let resolved = gitquarry_test_support::repo(ctx, full_name).await;
     let backend = ctx.backend();
     let (mut config, etag) =
         gitquarry_core::storage::settings::get_repo_config(backend.as_ref(), resolved.uid.as_str(), &ctx.cipher)

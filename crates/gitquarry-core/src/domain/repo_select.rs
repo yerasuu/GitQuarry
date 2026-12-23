@@ -85,16 +85,17 @@ pub async fn select(ctx: &AppContext, selector: &Selector) -> Result<Vec<RepoRow
     let mut reads = stream::iter(uids.into_iter().map(|uid| {
         let backend = backend.clone();
         async move {
-            let read = crate::storage::settings::get_repo_config(backend.as_ref(), uid.as_str(), &ctx.cipher).await;
+            let read = crate::storage::settings::find_repo_config(backend.as_ref(), uid.as_str(), &ctx.cipher).await;
             (uid, read)
         }
     }))
     .buffer_unordered(CONCURRENCY);
     while let Some((uid, read)) = reads.next().await {
-        let (config, etag) = read.with_context(|| format!("reading the config of repo {uid}"))?;
-        // A manifest with no config behind it is a half-created repo: there
+        let found = read.with_context(|| format!("reading the config of repo {uid}"))?;
+        // A manifest with no config behind it is a half-created repo, or one
+        // whose config was lost (`gitquarry fsck` reports it): there
         // is nothing to select it by and no etag to write against.
-        let Some(config_etag) = etag else { continue };
+        let Some((config, config_etag)) = found else { continue };
         if matches(selector, &config) {
             rows.push(row(uid, config, config_etag));
         }

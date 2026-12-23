@@ -1122,6 +1122,9 @@ async fn a_source_fork_is_named_only_to_a_token_that_may_see_it() {
     for bearer in [&bob_both, &bob_target_only, &carol_both] {
         assert_eq!(named(bearer).await, Value::Null);
     }
+    let config = format!("repos/{}/.conf/config.json", fork.uid);
+    fx.ctx.backend().delete(&config).await.unwrap();
+    assert_eq!(named(&bob_both).await, Value::Null);
 }
 
 /// `topic-merge` of `bob/proj`, a fork of the fixture's repo, into `main`.

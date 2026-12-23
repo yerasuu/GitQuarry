@@ -96,9 +96,12 @@ pub(in crate::api) async fn list(
             break;
         }
         last = Some(repo_uid);
-        let (config, _) = settings::get_repo_config(backend.as_ref(), repo_uid.as_str(), &ctx.cipher)
+        let Some((config, _etag)) = settings::find_repo_config(backend.as_ref(), repo_uid.as_str(), &ctx.cipher)
             .await
-            .map_err(|e| ApiError::internal(&e))?;
+            .map_err(|e| ApiError::internal(&e))?
+        else {
+            continue;
+        };
         if config.deleted_at.is_some() || config.full_name.is_empty() {
             continue;
         }

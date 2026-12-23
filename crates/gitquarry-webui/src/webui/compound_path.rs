@@ -53,7 +53,9 @@ pub(crate) async fn resolve_compound_path(
     let Some(resolved) = ctx.resolve_repo(&name).await? else {
         return Ok(None);
     };
-    let (config, _etag) = resolved.remote.get_repo_config().await?;
+    let Some((config, _etag)) = resolved.remote.find_repo_config().await? else {
+        return Ok(None);
+    };
     if !can_view_repo(ctx, headers, &name, &config).await? {
         return Ok(None);
     }

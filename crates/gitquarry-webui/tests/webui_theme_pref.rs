@@ -10,7 +10,7 @@ use std::sync::Arc;
 /// tab is a real page rendered through `layout`'s topbar.
 async fn app_with_repo(root: &std::path::Path) -> axum::Router {
     let ctx = ctx(root);
-    ctx.create_repo("acme/proj").await.unwrap().unwrap();
+    gitquarry_test_support::repo(&ctx, "acme/proj").await;
     gitquarry_webui::webui::router(Arc::new(ctx))
 }
 
@@ -105,7 +105,7 @@ async fn toggle_never_follows_a_foreign_or_missing_referer() {
 async fn signed_in_the_preference_toggles_need_the_csrf_token() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = Arc::new(ctx(dir.path()));
-    ctx.create_repo("acme/proj").await.unwrap().unwrap();
+    gitquarry_test_support::repo(&ctx, "acme/proj").await;
     gitquarry_test_support::user(&ctx, "alice", false).await;
     let app = gitquarry_webui::webui::router(Arc::clone(&ctx));
     let alice = Session::login(&app, "alice").await;

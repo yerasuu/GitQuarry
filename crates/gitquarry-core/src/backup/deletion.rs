@@ -69,10 +69,14 @@ pub(crate) async fn restore_config(
     }
     let name = held.full_name.clone();
     for _ in 0..3 {
-        let (current, etag) = settings::get_repo_config(live, uid.as_str(), live_cipher)
+        let current = settings::find_repo_config(live, uid.as_str(), live_cipher)
             .await
             .context("reading the live repo config")?;
-        let (outcome, config) = if etag.is_some() && current.deleted_at.is_none() {
+        let live_now = current
+            .as_ref()
+            .is_some_and(|(config, _etag)| config.deleted_at.is_none());
+        let etag = current.map(|(_config, etag)| etag);
+        let (outcome, config) = if live_now {
             let undeleted = RepoConfig {
                 deleted_at: None,
                 purge_started_at: None,
@@ -153,9 +157,10 @@ async fn release_one(src: &dyn Backend, dest: &dyn Backend, cipher: &Cipher, key
 }
 
 async fn restart_grace(dest: &dyn Backend, cipher: &Cipher, uid: &str) -> Result<()> {
-    let (config, etag) = settings::get_repo_config(dest, uid, cipher).await?;
-    if config.deleted_at.is_some() {
-        settings::put_repo_config(dest, uid, &deleted_now(config), etag.as_deref(), cipher).await?;
+    if let Some((config, etag)) = settings::find_repo_config(dest, uid, cipher).await?
+        && config.deleted_at.is_some()
+    {
+        settings::put_repo_config(dest, uid, &deleted_now(config), Some(&etag), cipher).await?;
     }
     Ok(())
 }

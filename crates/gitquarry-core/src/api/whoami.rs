@@ -69,21 +69,23 @@ pub(super) async fn handler(
     let backend = ctx.backend();
     let mut items = Vec::with_capacity(page.limit().min(token.scopes.len()));
     for (repo_uid, &ceiling) in remaining.by_ref().take(page.limit()) {
-        let (config, _) = settings::get_repo_config(backend.as_ref(), repo_uid.as_str(), &ctx.cipher)
+        let full_name = settings::find_repo_config(backend.as_ref(), repo_uid.as_str(), &ctx.cipher)
             .await
-            .map_err(|e| ApiError::internal(&e))?;
-        let (repo, permission, tracker_permission) = if config.deleted_at.is_some() || config.full_name.is_empty() {
-            (None, None, None)
-        } else {
+            .map_err(|e| ApiError::internal(&e))?
+            .filter(|(config, _etag)| config.deleted_at.is_none() && !config.full_name.is_empty())
+            .map(|(config, _etag)| config.full_name);
+        let (repo, permission, tracker_permission) = if let Some(full_name) = full_name {
             let permission = principal
-                .permission_on(&ctx, Area::Repo, repo_uid, &config.full_name)
+                .permission_on(&ctx, Area::Repo, repo_uid, &full_name)
                 .await
                 .map_err(|e| ApiError::internal(&e))?;
             let tracker_permission = principal
-                .permission_on(&ctx, Area::Tracker, repo_uid, &config.full_name)
+                .permission_on(&ctx, Area::Tracker, repo_uid, &full_name)
                 .await
                 .map_err(|e| ApiError::internal(&e))?;
-            (Some(config.full_name), permission, tracker_permission)
+            (Some(full_name), permission, tracker_permission)
+        } else {
+            (None, None, None)
         };
         items.push(ScopeInfo {
             repo_uid: repo_uid.clone(),

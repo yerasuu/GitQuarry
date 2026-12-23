@@ -113,8 +113,11 @@ pub async fn run(rest: &[String]) -> Result<()> {
     let repo_uids = storage::remote::list_repo_paths(backend.as_ref()).await?;
     let mut configs = Vec::with_capacity(repo_uids.len());
     for uid in &repo_uids {
-        let (config, _etag) = storage::settings::get_repo_config(backend.as_ref(), uid.as_str(), &cipher).await?;
-        configs.push((uid.clone(), config));
+        // Nothing says whether it was private, so it must not be listed.
+        match storage::settings::find_repo_config(backend.as_ref(), uid.as_str(), &cipher).await? {
+            Some((config, _etag)) => configs.push((uid.clone(), config)),
+            None => warn!("gitquarry: warning: repo {uid} has no config.json, not indexed (see 'gitquarry fsck')."),
+        }
     }
 
     let visible_now: HashSet<Uid> = storage::settings::list_visible_repo_uids(backend.as_ref())
@@ -230,9 +233,9 @@ pub async fn run(rest: &[String]) -> Result<()> {
             move |candidate: &Uid| {
                 let candidate = candidate.clone();
                 async move {
-                    let (config, etag) =
-                        storage::settings::get_repo_config(backend.as_ref(), candidate.as_str(), &cipher).await?;
-                    Ok(etag.is_some() && config.deleted_at.is_none())
+                    let found =
+                        storage::settings::find_repo_config(backend.as_ref(), candidate.as_str(), &cipher).await?;
+                    Ok(found.is_some_and(|(config, _etag)| config.deleted_at.is_none()))
                 }
             }
         })

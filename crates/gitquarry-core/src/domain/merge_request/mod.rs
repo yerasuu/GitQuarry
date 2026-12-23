@@ -181,13 +181,13 @@ pub async fn preview_create(
         &target.remote
     } else {
         fork_remote = ctx.remote_for_uid(new.source_repo);
-        let (source_config, etag) = fork_remote.get_repo_config().await?;
-        if etag.is_none() || source_config.deleted_at.is_some() {
+        let found = fork_remote.find_repo_config().await?;
+        let Some((source_config, _etag)) = found.filter(|(config, _)| config.deleted_at.is_none()) else {
             return Err(reject(
                 RejectionKind::NotFound,
                 gitquarry_i18n::shared::repo::repo_not_found(locale, new.source_repo.as_str()),
             ));
-        }
+        };
         if source_config.forked_from.as_ref() != Some(&target.uid) {
             return Err(reject(RejectionKind::Invalid, msg::source_repo_not_a_fork(locale)));
         }

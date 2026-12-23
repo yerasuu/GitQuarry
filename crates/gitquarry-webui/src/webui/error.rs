@@ -227,6 +227,13 @@ impl<E: Into<anyhow::Error>> From<E> for AppError {
         if error.is::<gitquarry_core::git::browse::NoSuchPath>() {
             return AppError::not_found(error);
         }
+        // Every handler reads the repo's config to decide who may see it, and
+        // one that is gone can't answer that. The client isn't told which it
+        // is: the error names the uid, and that a repo is there at all.
+        if error.is::<gitquarry_core::storage::settings::MissingRepoConfig>() {
+            tracing::warn!(error = %format!("{error:#}"), "refusing a repo that has no config.json");
+            return AppError::not_found(anyhow::anyhow!("no such repo"));
+        }
         AppError {
             status: StatusCode::INTERNAL_SERVER_ERROR,
             error,

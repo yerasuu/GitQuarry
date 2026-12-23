@@ -78,7 +78,7 @@ impl World {
         let base = lw.commit(&[("f.txt", "base\n")], "base").await;
         let root = tempfile::tempdir().unwrap();
         let ctx = ctx(root.path());
-        let repo = ctx.create_repo("alice/conflicts").await.unwrap().unwrap();
+        let repo = gitquarry_test_support::repo(&ctx, "alice/conflicts").await;
         lw.push(&repo, MAIN).await;
 
         let target_dir = tempfile::tempdir().unwrap();

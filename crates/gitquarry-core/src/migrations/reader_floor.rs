@@ -26,8 +26,10 @@ pub async fn run(backend: &Arc<dyn Backend>, cipher: &Arc<Cipher>, mode: Mode) -
     }
     let mut unlisted = 0usize;
     for uid in remote::list_repo_paths(backend.as_ref()).await? {
-        let (config, _etag) = settings::get_repo_config(backend.as_ref(), uid.as_str(), cipher).await?;
-        if config.visibility == Visibility::Unlisted {
+        // One with no config has no visibility an older reader could fail to
+        // decode, and an error here would keep the server from starting.
+        let found = settings::find_repo_config(backend.as_ref(), uid.as_str(), cipher).await?;
+        if found.is_some_and(|(config, _etag)| config.visibility == Visibility::Unlisted) {
             unlisted += 1;
         }
     }

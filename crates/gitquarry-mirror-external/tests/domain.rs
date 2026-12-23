@@ -63,7 +63,7 @@ async fn edit(ctx: &AppContext, uid: &Uid, id: &str, remote_url: &str, token: Op
 async fn a_move_to_another_endpoint_keeping_the_token_is_refused_and_stores_nothing() {
     let root = tempfile::tempdir().unwrap();
     let ctx = ctx(root.path());
-    let uid = ctx.create_repo("alice/src").await.unwrap().unwrap().uid;
+    let uid = gitquarry_test_support::repo(&ctx, "alice/src").await.uid;
     let original = "https://github.com/acme/demo.git";
     let mirror = stored_mirror(&ctx, &uid, original).await;
     let (_, etag_before) = domain::get(&ctx, &uid, &mirror.id).await.unwrap().unwrap();
@@ -96,7 +96,7 @@ async fn a_move_to_another_endpoint_keeping_the_token_is_refused_and_stores_noth
 async fn a_move_to_another_endpoint_with_a_new_token_is_saved() {
     let root = tempfile::tempdir().unwrap();
     let ctx = ctx(root.path());
-    let uid = ctx.create_repo("alice/src").await.unwrap().unwrap().uid;
+    let uid = gitquarry_test_support::repo(&ctx, "alice/src").await.uid;
     let mirror = stored_mirror(&ctx, &uid, "https://github.com/acme/demo.git").await;
 
     let cas = edit(
@@ -119,7 +119,7 @@ async fn a_move_to_another_endpoint_with_a_new_token_is_saved() {
 async fn a_path_only_change_keeps_the_stored_token() {
     let root = tempfile::tempdir().unwrap();
     let ctx = ctx(root.path());
-    let uid = ctx.create_repo("alice/src").await.unwrap().unwrap().uid;
+    let uid = gitquarry_test_support::repo(&ctx, "alice/src").await.uid;
     let mirror = stored_mirror(&ctx, &uid, "https://github.com/acme/demo.git").await;
 
     for same_endpoint in [
@@ -167,7 +167,7 @@ async fn recording_forge() -> (String, Seen) {
 async fn after_a_refused_edit_the_sync_still_goes_to_the_old_endpoint() {
     let root = tempfile::tempdir().unwrap();
     let ctx = ctx(root.path());
-    let repo = ctx.create_repo("alice/src").await.unwrap().unwrap();
+    let repo = gitquarry_test_support::repo(&ctx, "alice/src").await;
     let work = Work::new().await;
     work.commit(&[("f.txt", "main\n")], "main\n").await;
     work.push(&repo, "refs/heads/main").await;

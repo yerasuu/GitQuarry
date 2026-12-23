@@ -205,14 +205,12 @@ pub async fn handler_authorize_and_summarize(State(ctx): State<Arc<AppContext>>,
     let Ok(req) = serde_json::from_slice::<AuthorizeAndSummarizeRequest>(&body) else {
         return json_error(StatusCode::BAD_REQUEST, "invalid JSON body");
     };
-    let (config, etag) =
-        match storage::settings::get_repo_config(ctx.backend().as_ref(), req.uid.as_str(), &ctx.cipher).await {
-            Ok(result) => result,
-            Err(e) => return internal_failure("reading a repo's config", &e),
-        };
-    if etag.is_none() || config.deleted_at.is_some() {
-        return json_response(StatusCode::OK, &AuthorizeAndSummarizeResponse { ok: false, repo: None });
-    }
+    let config = match storage::settings::find_repo_config(ctx.backend().as_ref(), req.uid.as_str(), &ctx.cipher).await
+    {
+        Ok(Some((config, _etag))) if config.deleted_at.is_none() => config,
+        Ok(_) => return json_response(StatusCode::OK, &AuthorizeAndSummarizeResponse { ok: false, repo: None }),
+        Err(e) => return internal_failure("reading a repo's config", &e),
+    };
     let ok =
         match access::effective_permission_for(ctx.backend().as_ref(), &ctx.cipher, &req.username, &config.full_name)
             .await
@@ -244,12 +242,12 @@ pub async fn handler_public_repos(State(ctx): State<Arc<AppContext>>) -> Respons
     };
     let mut repos = Vec::new();
     for uid in uids {
-        let (config, etag) = match storage::settings::get_repo_config(backend.as_ref(), uid.as_str(), &ctx.cipher).await
-        {
-            Ok(found) => found,
+        let config = match storage::settings::find_repo_config(backend.as_ref(), uid.as_str(), &ctx.cipher).await {
+            Ok(Some((config, _etag))) => config,
+            Ok(None) => continue,
             Err(e) => return listing_failed(&e.context(format!("reading the config of repo {uid}"))),
         };
-        if etag.is_none() || config.deleted_at.is_some() || config.visibility != Visibility::Public {
+        if config.deleted_at.is_some() || config.visibility != Visibility::Public {
             continue;
         }
         repos.push(repo_summary(&config));
@@ -273,12 +271,12 @@ pub async fn handler_public_repo(State(ctx): State<Arc<AppContext>>, Path(name):
         Ok(None) => return json_error(StatusCode::NOT_FOUND, "no such repo"),
         Err(e) => return lookup_failed(&name, &e),
     };
-    let (config, etag) =
-        match storage::settings::get_repo_config(ctx.backend().as_ref(), uid.as_str(), &ctx.cipher).await {
-            Ok(found) => found,
-            Err(e) => return internal_failure("reading a repo's config", &e),
-        };
-    if etag.is_none() || config.deleted_at.is_some() || config.visibility != Visibility::Public {
+    let config = match storage::settings::find_repo_config(ctx.backend().as_ref(), uid.as_str(), &ctx.cipher).await {
+        Ok(Some((config, _etag))) => config,
+        Ok(None) => return json_error(StatusCode::NOT_FOUND, "no such repo"),
+        Err(e) => return internal_failure("reading a repo's config", &e),
+    };
+    if config.deleted_at.is_some() || config.visibility != Visibility::Public {
         return json_error(StatusCode::NOT_FOUND, "no such repo");
     }
     json_response(StatusCode::OK, &repo_summary(&config))
@@ -320,8 +318,8 @@ async fn live_repo_or_404(ctx: &AppContext, repo: &str) -> Result<ResolvedRepo, 
         Ok(None) => return Err(Box::new(json_error(StatusCode::NOT_FOUND, "no such repo"))),
         Err(e) => return Err(Box::new(lookup_failed(repo, &e))),
     };
-    match resolved.remote.get_repo_config().await {
-        Ok((config, _etag)) if config.deleted_at.is_none() => Ok(resolved),
+    match resolved.remote.find_repo_config().await {
+        Ok(Some((config, _etag))) if config.deleted_at.is_none() => Ok(resolved),
         Ok(_) => Err(Box::new(json_error(StatusCode::NOT_FOUND, "no such repo"))),
         Err(e) => Err(Box::new(internal_failure("reading a repo's config", &e))),
     }

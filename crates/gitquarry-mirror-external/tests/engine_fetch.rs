@@ -83,7 +83,7 @@ fn bare_repo_with_branches(dir: &Path, count: usize) -> std::path::PathBuf {
 async fn a_push_only_mirror_downloads_nothing_from_the_remote() {
     let root = tempfile::tempdir().unwrap();
     let ctx = ctx(root.path());
-    let repo = ctx.create_repo("alice/source").await.unwrap().unwrap();
+    let repo = gitquarry_test_support::repo(&ctx, "alice/source").await;
     let work = Work::new().await;
     work.commit(&[("f.txt", "local\n")], "local\n").await;
     work.push(&repo, "refs/heads/main").await;
@@ -116,7 +116,7 @@ async fn a_push_only_mirror_downloads_nothing_from_the_remote() {
 async fn a_run_fetches_a_bounded_number_of_refs_and_the_next_one_the_rest() {
     let root = tempfile::tempdir().unwrap();
     let ctx = ctx(root.path());
-    let repo = ctx.create_repo("alice/source").await.unwrap().unwrap();
+    let repo = gitquarry_test_support::repo(&ctx, "alice/source").await;
     {
         ctx.open_mirror(&repo).await.unwrap();
     }

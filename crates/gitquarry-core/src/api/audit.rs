@@ -157,9 +157,12 @@ fn filters(query: Option<&str>) -> Result<Filters, ApiError> {
 /// token confined to paths anywhere, which sees only the repos it names.
 async fn visible_repo(ctx: &AppContext, principal: &ApiPrincipal, repo_uid: &Uid) -> Result<Option<String>, ApiError> {
     let backend = ctx.backend();
-    let (config, _) = settings::get_repo_config(backend.as_ref(), repo_uid.as_str(), &ctx.cipher)
+    let Some((config, _etag)) = settings::find_repo_config(backend.as_ref(), repo_uid.as_str(), &ctx.cipher)
         .await
-        .map_err(|e| ApiError::internal(&e))?;
+        .map_err(|e| ApiError::internal(&e))?
+    else {
+        return Ok(None);
+    };
     if config.deleted_at.is_some() || config.full_name.is_empty() {
         return Ok(None);
     }

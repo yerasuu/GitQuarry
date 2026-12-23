@@ -249,12 +249,15 @@ struct Found {
 
 /// The repo called `name` and its config. `None` also for a soft-deleted one
 /// (`domain::repo::delete`), invisible over every transport until restored or
-/// purged.
+/// purged, and for one with no config, which nothing says who may read.
 async fn existing_repo(ctx: &AppContext, name: &str) -> Result<Option<Found>> {
     let Some(resolved) = ctx.resolve_repo(name).await? else {
         return Ok(None);
     };
-    let (config, _etag) = resolved.remote.get_repo_config().await?;
+    let Some((config, _etag)) = resolved.remote.find_repo_config().await? else {
+        warn!(repo = %resolved.uid, "refusing a repo that has no config.json");
+        return Ok(None);
+    };
     Ok(config.deleted_at.is_none().then_some(Found { resolved, config }))
 }
 

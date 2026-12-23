@@ -25,6 +25,13 @@ async fn config(ctx: &AppContext, repo: &ResolvedRepo) -> (RepoConfig, Option<St
         .unwrap()
 }
 
+async fn has_config(ctx: &AppContext, repo: &ResolvedRepo) -> bool {
+    settings::find_repo_config(ctx.backend().as_ref(), repo.uid.as_str(), &ctx.cipher)
+        .await
+        .unwrap()
+        .is_some()
+}
+
 /// `name`, deleted `EXPIRED` seconds ago with a purge under way. No public
 /// call backdates a deletion, so the config is written directly.
 async fn long_deleted(ctx: &AppContext, name: &str) -> ResolvedRepo {
@@ -89,7 +96,7 @@ async fn sweep(ctx: AppContext) -> Arc<AppContext> {
     let planted = long_deleted(&ctx, "sweep/planted").await;
     let sweep = tokio::spawn(deleted_repo_sweep::run_periodic_sweep(Arc::clone(&ctx)));
     tokio::time::timeout(Duration::from_secs(10), async {
-        while config(&ctx, &planted).await.1.is_some() {
+        while has_config(&ctx, &planted).await {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         // The index is walked in uid order, so the rest may still follow.
@@ -138,7 +145,7 @@ async fn a_live_repo_survives_a_snapshot_taken_while_it_was_deleted() {
     let restored = config(&ctx, &repo).await.0;
     assert_eq!((restored.deleted_at, restored.purge_started_at), (None, None));
     let ctx = sweep(ctx).await;
-    assert!(config(&ctx, &repo).await.1.is_some(), "the sweep purged a live repo");
+    assert!(has_config(&ctx, &repo).await, "the sweep purged a live repo");
 }
 
 #[tokio::test]
@@ -168,7 +175,7 @@ async fn a_repo_restored_as_deleted_gets_its_whole_grace_window_again() {
             "the sweep has to find it once its grace is over"
         );
         let ctx = sweep(ctx).await;
-        assert!(config(&ctx, &repo).await.1.is_some(), "purged {purged}");
+        assert!(has_config(&ctx, &repo).await, "purged {purged}");
         repo::restore(&ctx, &repo).await.unwrap();
     }
 }
@@ -217,7 +224,7 @@ async fn a_replica_put_in_service_keeps_the_repos_purged_from_the_original() {
     );
     let promoted = sweep(promoted).await;
     assert!(
-        config(&promoted, &purged).await.1.is_some(),
+        has_config(&promoted, &purged).await,
         "serving the replica wiped its only copy of a purged repo"
     );
     let kept = ResolvedRepo {

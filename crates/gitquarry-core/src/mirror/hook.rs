@@ -356,7 +356,7 @@ async fn upload_new_objects(
 }
 
 /// Lands `updates` in the bucket as a push does: checks that the repo
-/// isn't deleted, archived or over its owner's quota, that no protected
+/// has a config and isn't deleted, archived or over its owner's quota, that no protected
 /// branch/tag is force-pushed, moved, or deleted by a non-owner, that no
 /// tag with a release is deleted, that `require_signed_commits` holds and
 /// no blob is over `lfs_max_blob_size`, and that no ref moved in S3 since
@@ -382,7 +382,9 @@ pub(crate) async fn receive(
     let remote = &target.remote;
     let refuse = |message: String| Ok(Err(Refusal::Policy(message)));
 
-    let (repo_config, _) = remote.get_repo_config().await?;
+    let Some((repo_config, _etag)) = remote.find_repo_config().await? else {
+        return refuse("the repo has no config, rejecting pushes".to_string());
+    };
     if repo_config.deleted_at.is_some() {
         return refuse("repo is deleted, rejecting pushes".to_string());
     }

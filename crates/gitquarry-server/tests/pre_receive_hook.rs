@@ -838,3 +838,17 @@ async fn a_push_over_two_thousand_existing_refs_lands() {
     assert_eq!(refs.len(), 3 + 2000);
     assert_eq!(refs["refs/heads/dev"], f.child);
 }
+
+/// Read as a default config it would drop every protection, and the push's
+/// own bookkeeping would then store that default.
+#[tokio::test]
+async fn a_push_to_a_repo_that_lost_its_config_is_refused() {
+    let f = Fixture::new("sha1", Owner::Alice).await;
+    let config = format!("repos/{}/.conf/config.json", f.repo_uid);
+    f.reader_backend().delete(&config).await.unwrap();
+    for (new, name) in [(&f.unrelated, "refs/heads/main"), (&f.child, "refs/heads/dev")] {
+        let input = format!("{} {new} {name}\n", f.base);
+        f.assert_rejected(Some("alice"), &input, "the repo has no config").await;
+    }
+    assert!(f.reader_backend().get(&config).await.unwrap().1.is_none());
+}

@@ -100,8 +100,8 @@ async fn handler_repo_labels(
     let Some(uid) = params.get("uid") else {
         return json_error(StatusCode::BAD_REQUEST, "missing ?uid=");
     };
-    match storage::settings::get_repo_config(ctx.backend().as_ref(), uid, &ctx.cipher).await {
-        Ok((config, Some(_))) => json_response(
+    match storage::settings::find_repo_config(ctx.backend().as_ref(), uid, &ctx.cipher).await {
+        Ok(Some((config, _etag))) => json_response(
             StatusCode::OK,
             &RepoLabelsResponse {
                 labels: config.labels.iter().map(|l| l.name.clone()).collect(),
@@ -115,7 +115,7 @@ async fn handler_repo_labels(
                     .collect(),
             },
         ),
-        Ok((_, None)) => json_error(StatusCode::NOT_FOUND, "no such repo"),
+        Ok(None) => json_error(StatusCode::NOT_FOUND, "no such repo"),
         Err(e) => storage_failure("reading the repo config", &e),
     }
 }
@@ -136,14 +136,14 @@ async fn handler_repo_workflow_states(
     let Some(uid) = params.get("uid") else {
         return json_error(StatusCode::BAD_REQUEST, "missing ?uid=");
     };
-    match storage::settings::get_repo_config(ctx.backend().as_ref(), uid, &ctx.cipher).await {
-        Ok((config, Some(_))) => json_response(
+    match storage::settings::find_repo_config(ctx.backend().as_ref(), uid, &ctx.cipher).await {
+        Ok(Some((config, _etag))) => json_response(
             StatusCode::OK,
             &RepoWorkflowStatesResponse {
                 states: &config.effective_workflow_states(),
             },
         ),
-        Ok((_, None)) => json_error(StatusCode::NOT_FOUND, "no such repo"),
+        Ok(None) => json_error(StatusCode::NOT_FOUND, "no such repo"),
         Err(e) => storage_failure("reading the repo config", &e),
     }
 }
@@ -158,15 +158,15 @@ async fn handler_repo_issue_fields(
     let Some(uid) = params.get("uid") else {
         return json_error(StatusCode::BAD_REQUEST, "missing ?uid=");
     };
-    match storage::settings::get_repo_config(ctx.backend().as_ref(), uid, &ctx.cipher).await {
-        Ok((config, Some(_))) => json_response(
+    match storage::settings::find_repo_config(ctx.backend().as_ref(), uid, &ctx.cipher).await {
+        Ok(Some((config, _etag))) => json_response(
             StatusCode::OK,
             &gitquarry_wire::tracker::IssueFieldChoices {
                 priorities: config.effective_issue_priorities().into_owned(),
                 kinds: config.effective_issue_kinds().into_owned(),
             },
         ),
-        Ok((_, None)) => json_error(StatusCode::NOT_FOUND, "no such repo"),
+        Ok(None) => json_error(StatusCode::NOT_FOUND, "no such repo"),
         Err(e) => storage_failure("reading the repo config", &e),
     }
 }
@@ -199,9 +199,9 @@ async fn handler_user_exists(
     let Some(uid) = params.get("uid") else {
         return json_response(StatusCode::OK, &UserExistsResponse { exists: true });
     };
-    let config = match storage::settings::get_repo_config(ctx.backend().as_ref(), uid, &ctx.cipher).await {
-        Ok((config, Some(_))) => config,
-        Ok((_, None)) => return json_response(StatusCode::OK, &UserExistsResponse { exists: false }),
+    let config = match storage::settings::find_repo_config(ctx.backend().as_ref(), uid, &ctx.cipher).await {
+        Ok(Some((config, _etag))) => config,
+        Ok(None) => return json_response(StatusCode::OK, &UserExistsResponse { exists: false }),
         Err(e) => return storage_failure("reading the repo config", &e),
     };
     let uid = Uid::from(uid.clone());

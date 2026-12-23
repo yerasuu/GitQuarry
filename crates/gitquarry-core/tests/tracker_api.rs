@@ -59,7 +59,7 @@ impl Server {
 #[tokio::test]
 async fn labels_of_an_existing_repo_are_listed() {
     let server = Server::start().await;
-    let repo = server.ctx.create_repo("alice/proj").await.unwrap().unwrap();
+    let repo = gitquarry_test_support::repo(&server.ctx, "alice/proj").await;
     let (mut config, etag) = repo.remote.get_repo_config().await.unwrap();
     config.full_name = "alice/proj".to_string();
     config.labels = vec![storage::entities::Label {
@@ -122,7 +122,7 @@ async fn with_a_repo_only_people_holding_a_grant_on_it_exist() {
     for name in ["alice", "bob", "carol"] {
         gitquarry_test_support::account(&server.ctx, name, None).await;
     }
-    let repo = server.ctx.create_repo("alice/proj").await.unwrap().unwrap();
+    let repo = gitquarry_test_support::repo(&server.ctx, "alice/proj").await;
     let (mut config, etag) = repo.remote.get_repo_config().await.unwrap();
     config.full_name = "alice/proj".to_string();
     storage::settings::put_repo_config(
@@ -296,7 +296,7 @@ async fn a_tracker_event_reaches_the_bus_with_its_action() {
 #[tokio::test]
 async fn workflow_states_of_a_repo_that_never_edited_them_are_the_default_pair() {
     let server = Server::start().await;
-    let repo = server.ctx.create_repo("alice/proj").await.unwrap().unwrap();
+    let repo = gitquarry_test_support::repo(&server.ctx, "alice/proj").await;
     let (config, etag) = repo.remote.get_repo_config().await.unwrap();
     storage::settings::put_repo_config(
         server.ctx.backend().as_ref(),
@@ -323,7 +323,7 @@ async fn workflow_states_of_a_repo_that_never_edited_them_are_the_default_pair()
 #[tokio::test]
 async fn workflow_states_answer_the_saved_list_in_order() {
     let server = Server::start().await;
-    let repo = server.ctx.create_repo("alice/proj").await.unwrap().unwrap();
+    let repo = gitquarry_test_support::repo(&server.ctx, "alice/proj").await;
     let (mut config, etag) = repo.remote.get_repo_config().await.unwrap();
     config.workflow_states = vec![
         storage::entities::WorkflowState {
@@ -365,7 +365,7 @@ async fn workflow_states_of_a_missing_repo_are_a_404() {
 #[tokio::test]
 async fn issue_fields_of_a_repo_that_never_edited_them_are_the_defaults() {
     let server = Server::start().await;
-    let repo = server.ctx.create_repo("alice/proj").await.unwrap().unwrap();
+    let repo = gitquarry_test_support::repo(&server.ctx, "alice/proj").await;
     let (config, etag) = repo.remote.get_repo_config().await.unwrap();
     storage::settings::put_repo_config(
         server.ctx.backend().as_ref(),
@@ -389,7 +389,7 @@ async fn issue_fields_of_a_repo_that_never_edited_them_are_the_defaults() {
 #[tokio::test]
 async fn issue_fields_answer_the_saved_lists_in_order() {
     let server = Server::start().await;
-    let repo = server.ctx.create_repo("alice/proj").await.unwrap().unwrap();
+    let repo = gitquarry_test_support::repo(&server.ctx, "alice/proj").await;
     let (mut config, etag) = repo.remote.get_repo_config().await.unwrap();
     let choice = |id: &str, name: &str| storage::entities::IssueChoice {
         id: id.to_string(),

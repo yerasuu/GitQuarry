@@ -33,7 +33,7 @@ struct World {
 async fn world(retention_days: Option<u32>) -> World {
     let dir = tempfile::tempdir().unwrap();
     let ctx = ctx(dir.path());
-    let repo = ctx.create_repo("team/proj").await.unwrap().unwrap();
+    let repo = gitquarry_test_support::repo(&ctx, "team/proj").await;
     let work = Work::new().await;
     work.commit(&[("f.txt", "one\n")], "one").await;
     work.push(&repo, "refs/heads/main").await;
@@ -143,7 +143,7 @@ async fn a_sweep_purges_after_thirty_days_by_default_and_audits_it() {
     let audited = w.audited().await;
     assert_eq!(audited.len(), 1, "{audited:?}");
     let (actor, target, detail) = &audited[0];
-    assert_eq!((actor, target.as_str()), (&w.origin(), w.repo.uid.as_str()));
+    assert_eq!((actor, target.as_str()), (&w.origin(), "team/proj"));
     assert!(detail.contains(old.as_str()) && detail.contains("30 days"), "{detail}");
 
     w.sweep().await;

@@ -14,7 +14,7 @@ async fn app_with_files(root: &std::path::Path, files: &[&str]) -> axum::Router 
     work.commit(&contents, "files").await;
 
     let ctx = ctx(root);
-    let repo = ctx.create_repo("acme/proj").await.unwrap().unwrap();
+    let repo = gitquarry_test_support::repo(&ctx, "acme/proj").await;
     work.push(&repo, "refs/heads/main").await;
     gitquarry_webui::webui::router(Arc::new(ctx))
 }
@@ -62,7 +62,7 @@ async fn a_diff_never_splices_a_quoted_extension_into_markup() {
     let files = [(r#"x."onmouseover=alert(1)"#, "x\n"), ("ok.rs", "x\n")];
     let sha = work.commit(&files, "files").await;
     let ctx = ctx(dir.path());
-    let repo = ctx.create_repo("acme/proj").await.unwrap().unwrap();
+    let repo = gitquarry_test_support::repo(&ctx, "acme/proj").await;
     work.push(&repo, "refs/heads/main").await;
     let app = gitquarry_webui::webui::router(Arc::new(ctx));
 

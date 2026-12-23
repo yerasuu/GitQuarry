@@ -29,14 +29,17 @@ async fn resolve_visible_repo(
             gitquarry_i18n::shared::repo::repo_not_found_in_bucket(locale, &name)
         )));
     };
-    let (config, _etag) = resolved.remote.get_repo_config().await?;
-    if !can_view_repo(ctx, headers, &name, &config).await? {
-        // Same response as "doesn't exist": doesn't confirm a private repo
-        // is merely hidden vs. genuinely absent.
-        return Err(AppError::not_found(anyhow::anyhow!(
+    // Same response as "doesn't exist": doesn't confirm a private repo is
+    // merely hidden, or has lost its config, vs. genuinely absent.
+    let hidden = || {
+        AppError::not_found(anyhow::anyhow!(
             "{}",
             gitquarry_i18n::shared::repo::repo_not_found_in_bucket(locale, &name)
-        )));
+        ))
+    };
+    let (config, _etag) = resolved.remote.find_repo_config().await?.ok_or_else(hidden)?;
+    if !can_view_repo(ctx, headers, &name, &config).await? {
+        return Err(hidden());
     }
     // `display_name` comes back too rather than being dropped with the rest
     // of the config: the atom feed's own title needs it, and re-fetching the

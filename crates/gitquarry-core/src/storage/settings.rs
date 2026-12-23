@@ -36,13 +36,54 @@ fn now_secs() -> u64 {
         .as_secs()
 }
 
-/// Reads the repo's config. The etag is `None` if it doesn't exist yet.
+/// There is no `config.json` under this repo's uid: it was purged, it never
+/// finished being created, or the object was lost. Never read as a default
+/// config, which describes a live, public repo with no protections: whether
+/// this one was private, archived or deleted is exactly what is missing.
+#[derive(Debug)]
+pub struct MissingRepoConfig {
+    pub repo: String,
+}
+
+impl std::fmt::Display for MissingRepoConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "repo {} has no config.json in the bucket", self.repo)
+    }
+}
+
+impl std::error::Error for MissingRepoConfig {}
+
+/// Reads the repo's config and its etag, which is always `Some`.
+///
+/// # Errors
+///
+/// [`MissingRepoConfig`] if there is none; the backend's or the cipher's error
+/// if it can't be read. A caller for which a missing one is an answer rather
+/// than a failure uses [`find_repo_config`].
 pub async fn get_repo_config(
     backend: &dyn Backend,
     repo: &str,
     cipher: &Cipher,
 ) -> Result<(RepoConfig, Option<String>)> {
-    RepoConfig::COLLECTION.get_or_default(backend, cipher, repo).await
+    match find_repo_config(backend, repo, cipher).await? {
+        Some((config, etag)) => Ok((config, Some(etag))),
+        None => Err(MissingRepoConfig { repo: repo.to_string() }.into()),
+    }
+}
+
+/// The repo's config and its etag, `None` if it has none. A gate must treat
+/// `None` as a repo that doesn't exist, see [`MissingRepoConfig`].
+///
+/// # Errors
+///
+/// The backend's or the cipher's error if it is there and can't be read.
+pub async fn find_repo_config(
+    backend: &dyn Backend,
+    repo: &str,
+    cipher: &Cipher,
+) -> Result<Option<(RepoConfig, String)>> {
+    let (config, etag) = RepoConfig::COLLECTION.get_or_default(backend, cipher, repo).await?;
+    Ok(etag.map(|etag| (config, etag)))
 }
 
 /// Compare-and-swap: `expected_etag = None` means "must not exist yet".
@@ -318,16 +359,16 @@ pub async fn bump_lfs_bytes(backend: &dyn Backend, cipher: &Cipher, uid: &Uid, d
     const MAX_ATTEMPTS: u32 = 5;
     for attempt in 1..=MAX_ATTEMPTS {
         // A `Conflict` evicts the cached copy, so this re-read is fresh.
-        let (mut config, etag) = match get_repo_config(backend, uid.as_str(), cipher).await {
-            Ok((_, None)) => return,
-            Ok(found) => found,
+        let (mut config, etag) = match find_repo_config(backend, uid.as_str(), cipher).await {
+            Ok(None) => return,
+            Ok(Some(found)) => found,
             Err(e) => {
                 tracing::warn!(repo = %uid, delta_bytes, error = %e, "couldn't read repo config to count LFS bytes");
                 return;
             }
         };
         config.lfs_bytes = config.lfs_bytes.saturating_add(delta_bytes);
-        match put_repo_config(backend, uid.as_str(), &config, etag.as_deref(), cipher).await {
+        match put_repo_config(backend, uid.as_str(), &config, Some(&etag), cipher).await {
             Ok(Cas::Ok) => return,
             Ok(Cas::Conflict) => super::cas_retry_backoff(attempt).await,
             Err(e) => {

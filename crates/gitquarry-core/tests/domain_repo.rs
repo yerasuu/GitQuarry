@@ -5,19 +5,18 @@ use gitquarry_core::storage::uid::Uid;
 use gitquarry_core::storage::{self, Cas};
 use std::sync::Arc;
 
-fn test_resolved(root: &std::path::Path) -> ResolvedRepo {
-    let remote = Remote::new(
-        gitquarry_test_support::backend(root),
-        "repos/team/proj".to_string(),
-        gitquarry_test_support::cipher(),
-    );
-    ResolvedRepo {
-        uid: Uid::from("team/proj".to_string()),
-        remote,
-    }
+async fn test_resolved(root: &std::path::Path) -> ResolvedRepo {
+    let uid = Uid::from("team/proj".to_string());
+    let backend = gitquarry_test_support::backend(root);
+    gitquarry_test_support::repo_config(backend.as_ref(), &gitquarry_test_support::cipher(), &uid, "team/proj").await;
+    let remote = Remote::new(backend, "repos/team/proj".to_string(), gitquarry_test_support::cipher());
+    ResolvedRepo { uid, remote }
 }
 
-fn two_browsers_on_one_bucket(root: &std::path::Path) -> (ResolvedRepo, ResolvedRepo) {
+async fn two_browsers_on_one_bucket(root: &std::path::Path) -> (ResolvedRepo, ResolvedRepo) {
+    let uid = Uid::from("team/proj".to_string());
+    let backend = gitquarry_test_support::files_backend(root);
+    gitquarry_test_support::repo_config(backend.as_ref(), &gitquarry_test_support::cipher(), &uid, "team/proj").await;
     let mk = || {
         Remote::new(
             gitquarry_test_support::files_backend(root),
@@ -46,7 +45,7 @@ fn two_browsers_on_one_bucket(root: &std::path::Path) -> (ResolvedRepo, Resolved
 #[tokio::test]
 async fn manifest_writers_retry_once_past_a_push_that_raced_their_cached_etag() {
     let dir = tempfile::tempdir().unwrap();
-    let (ui, pusher) = two_browsers_on_one_bucket(dir.path());
+    let (ui, pusher) = two_browsers_on_one_bucket(dir.path()).await;
     let (_empty, etag0) = ui.remote.get_manifest().await.unwrap();
     assert_eq!(
         ui.remote
@@ -136,7 +135,7 @@ async fn manifest_writers_retry_once_past_a_push_that_raced_their_cached_etag() 
 #[tokio::test]
 async fn create_tag_writes_the_ref_into_the_manifest() {
     let dir = tempfile::tempdir().unwrap();
-    let resolved = test_resolved(dir.path());
+    let resolved = test_resolved(dir.path()).await;
     assert_eq!(
         create_tag(&resolved, "v1.0", &"a".repeat(40), gitquarry_i18n::Locale::Es)
             .await
@@ -150,7 +149,7 @@ async fn create_tag_writes_the_ref_into_the_manifest() {
 #[tokio::test]
 async fn create_tag_rejects_a_name_that_already_names_a_ref() {
     let dir = tempfile::tempdir().unwrap();
-    let resolved = test_resolved(dir.path());
+    let resolved = test_resolved(dir.path()).await;
     let mut manifest = Manifest::default();
     manifest.refs.insert("refs/tags/v1.0".to_string(), "a".repeat(40));
     resolved.remote.put_manifest(&manifest, None).await.unwrap();
@@ -165,7 +164,7 @@ async fn create_tag_rejects_a_name_that_already_names_a_ref() {
 #[tokio::test]
 async fn delete_tag_removes_the_ref_from_the_manifest() {
     let dir = tempfile::tempdir().unwrap();
-    let resolved = test_resolved(dir.path());
+    let resolved = test_resolved(dir.path()).await;
     let mut manifest = Manifest::default();
     manifest.refs.insert("refs/tags/v1.0".to_string(), "a".repeat(40));
     resolved.remote.put_manifest(&manifest, None).await.unwrap();
@@ -181,7 +180,7 @@ async fn delete_tag_removes_the_ref_from_the_manifest() {
 #[tokio::test]
 async fn delete_tag_rejects_a_nonexistent_tag() {
     let dir = tempfile::tempdir().unwrap();
-    let resolved = test_resolved(dir.path());
+    let resolved = test_resolved(dir.path()).await;
     assert!(delete_tag(&resolved, "v1.0", gitquarry_i18n::Locale::Es).await.is_err());
 }
 
@@ -215,7 +214,7 @@ async fn delete_tag_rejects_a_protected_tag_even_though_it_exists() {
 #[tokio::test]
 async fn delete_tag_refuses_a_tag_with_a_release_until_the_release_is_deleted() {
     let dir = tempfile::tempdir().unwrap();
-    let resolved = test_resolved(dir.path());
+    let resolved = test_resolved(dir.path()).await;
     let mut manifest = Manifest::default();
     manifest.refs.insert("refs/tags/v1.0".to_string(), "a".repeat(40));
     resolved.remote.put_manifest(&manifest, None).await.unwrap();
@@ -247,7 +246,7 @@ async fn delete_tag_refuses_a_tag_with_a_release_until_the_release_is_deleted() 
 #[tokio::test]
 async fn delete_branch_removes_the_ref_from_the_manifest() {
     let dir = tempfile::tempdir().unwrap();
-    let resolved = test_resolved(dir.path());
+    let resolved = test_resolved(dir.path()).await;
     let mut manifest = Manifest::default();
     manifest.refs.insert("refs/heads/feature".to_string(), "a".repeat(40));
     manifest.head = Some("refs/heads/main".to_string());
@@ -266,7 +265,7 @@ async fn delete_branch_removes_the_ref_from_the_manifest() {
 #[tokio::test]
 async fn delete_branch_rejects_a_nonexistent_branch() {
     let dir = tempfile::tempdir().unwrap();
-    let resolved = test_resolved(dir.path());
+    let resolved = test_resolved(dir.path()).await;
     assert!(
         delete_branch(&resolved, "feature", gitquarry_i18n::Locale::Es)
             .await
@@ -277,7 +276,7 @@ async fn delete_branch_rejects_a_nonexistent_branch() {
 #[tokio::test]
 async fn delete_branch_rejects_the_default_branch() {
     let dir = tempfile::tempdir().unwrap();
-    let resolved = test_resolved(dir.path());
+    let resolved = test_resolved(dir.path()).await;
     let mut manifest = Manifest::default();
     manifest.refs.insert("refs/heads/main".to_string(), "a".repeat(40));
     manifest.head = Some("refs/heads/main".to_string());
@@ -364,7 +363,7 @@ fn parse_csv_field_splits_and_trims() {
 async fn set_topics_normalizes_each_entry_and_drops_the_ones_left_empty() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = gitquarry_test_support::ctx(dir.path());
-    let repo = ctx.create_repo("team/proj").await.unwrap().unwrap();
+    let repo = gitquarry_test_support::repo(&ctx, "team/proj").await;
     let long = "a".repeat(50);
 
     let (cas, topics) = set_topics(&ctx, &repo, &format!(" Rust! ,git-cli,   ,!!!,{long}"))
@@ -383,7 +382,7 @@ async fn set_topics_normalizes_each_entry_and_drops_the_ones_left_empty() {
 async fn set_labels_stores_name_color_pairs_last_duplicate_winning() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = gitquarry_test_support::ctx(dir.path());
-    let repo = ctx.create_repo("team/proj").await.unwrap().unwrap();
+    let repo = gitquarry_test_support::repo(&ctx, "team/proj").await;
 
     let (_, labels) = set_labels(&ctx, &repo, "bug:#111111, enhancement:#a2eeef, bug:#d73a4a")
         .await
@@ -409,7 +408,7 @@ async fn set_labels_stores_name_color_pairs_last_duplicate_winning() {
 async fn set_labels_rejects_a_malformed_entry_and_keeps_the_stored_labels() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = gitquarry_test_support::ctx(dir.path());
-    let repo = ctx.create_repo("team/proj").await.unwrap().unwrap();
+    let repo = gitquarry_test_support::repo(&ctx, "team/proj").await;
     set_labels(&ctx, &repo, "bug:#d73a4a").await.unwrap();
 
     for bad in ["bug:red", "bug:#zzzzzz", ":#d73a4a", "no-color"] {

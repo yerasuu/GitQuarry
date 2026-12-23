@@ -27,7 +27,7 @@ async fn a_gzip_bomb_never_inflates_whole_into_memory() {
 
     let dir = tempfile::tempdir().unwrap();
     let ctx = gitquarry_test_support::ctx(dir.path());
-    let resolved = ctx.create_repo("acme/demo").await.unwrap().unwrap();
+    let resolved = gitquarry_test_support::repo(&ctx, "acme/demo").await;
     let (mut config, etag) =
         gitquarry_core::storage::settings::get_repo_config(ctx.backend().as_ref(), resolved.uid.as_str(), &ctx.cipher)
             .await

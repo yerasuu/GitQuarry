@@ -20,7 +20,7 @@ async fn authorize_reflects_a_real_owner_grant() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = Arc::new(gitquarry_test_support::ctx(dir.path()));
     gitquarry_test_support::account(&ctx, "alice", None).await;
-    ctx.create_repo("alice/proj").await.unwrap();
+    gitquarry_test_support::repo(&ctx, "alice/proj").await;
 
     let body = serde_json::to_vec(&serde_json::json!({
         "username": "alice", "repo": "alice/proj", "require": "developer"
@@ -36,7 +36,7 @@ async fn authorize_reflects_a_real_owner_grant() {
 async fn authorize_rejects_a_stranger() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = Arc::new(gitquarry_test_support::ctx(dir.path()));
-    ctx.create_repo("alice/proj").await.unwrap();
+    gitquarry_test_support::repo(&ctx, "alice/proj").await;
 
     let body = serde_json::to_vec(&serde_json::json!({
         "username": "mallory", "repo": "alice/proj", "require": "reporter"
@@ -52,7 +52,7 @@ async fn authorize_and_summarize_returns_a_private_repos_summary_only_to_someone
     let dir = tempfile::tempdir().unwrap();
     let ctx = Arc::new(gitquarry_test_support::ctx(dir.path()));
     gitquarry_test_support::account(&ctx, "alice", None).await;
-    let resolved = ctx.create_repo("alice/proj").await.unwrap().unwrap();
+    let resolved = gitquarry_test_support::repo(&ctx, "alice/proj").await;
     let (mut config, etag) = resolved.remote.get_repo_config().await.unwrap();
     config.full_name = "alice/proj".to_string();
     config.visibility = Visibility::Private;
@@ -89,7 +89,7 @@ async fn authorize_and_summarize_returns_a_private_repos_summary_only_to_someone
 async fn uid_for_name_finds_a_private_repo_by_exact_name() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = Arc::new(gitquarry_test_support::ctx(dir.path()));
-    let resolved = ctx.create_repo("alice/secret").await.unwrap().unwrap();
+    let resolved = gitquarry_test_support::repo(&ctx, "alice/secret").await;
     let (mut config, etag) = resolved.remote.get_repo_config().await.unwrap();
     config.full_name = "alice/secret".to_string();
     config.visibility = Visibility::Private;
@@ -218,7 +218,7 @@ async fn fork_from_remote_rejects_a_namespace_the_acting_user_doesnt_control() {
 async fn a_refused_merge_request_is_told_apart_from_a_failure() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = Arc::new(gitquarry_test_support::ctx(dir.path()));
-    ctx.create_repo("acme/demo").await.unwrap().unwrap();
+    gitquarry_test_support::repo(&ctx, "acme/demo").await;
     let bytes = |json: serde_json::Value| Bytes::from(serde_json::to_vec(&json).unwrap());
 
     let create = bytes(serde_json::json!({

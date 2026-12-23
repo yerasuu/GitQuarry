@@ -701,8 +701,10 @@ pub(crate) async fn can_list_repo(
 /// this request may not see it listed ([`can_list_repo`]): seeing the page
 /// says nothing about the repo it points at.
 async fn listable_repo(ctx: &AppContext, headers: &HeaderMap, uid: &Uid) -> Result<Option<RepoConfig>, AppError> {
-    let (config, etag) = ctx.remote_for_uid(uid).get_repo_config().await?;
-    let listable = etag.is_some() && can_list_repo(ctx, headers, &config.full_name, &config).await?;
+    let Some((config, _etag)) = ctx.remote_for_uid(uid).find_repo_config().await? else {
+        return Ok(None);
+    };
+    let listable = can_list_repo(ctx, headers, &config.full_name, &config).await?;
     Ok(listable.then_some(config))
 }
 
@@ -787,14 +789,14 @@ pub(crate) async fn handler_repo(
 
     // Only serve repos that already exist in the bucket: otherwise any
     // request to a made-up path would create an empty bare mirror on disk.
-    let Some(resolved) = ctx.resolve_repo(&name).await? else {
-        return Err(AppError::not_found(anyhow::anyhow!(
+    let not_found = || {
+        AppError::not_found(anyhow::anyhow!(
             "{}",
             gitquarry_i18n::shared::repo::repo_not_found_in_bucket(locale, &name)
-        )));
+        ))
     };
-
-    let (config, _etag) = resolved.remote.get_repo_config().await?;
+    let resolved = ctx.resolve_repo(&name).await?.ok_or_else(not_found)?;
+    let (config, _etag) = resolved.remote.find_repo_config().await?.ok_or_else(not_found)?;
     let description = config.description.clone();
     let description = description.as_deref();
     let owner =

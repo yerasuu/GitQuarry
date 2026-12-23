@@ -144,6 +144,7 @@ async fn a_push_to_a_forks_branch_updates_the_merge_request_on_its_parent() {
     let fork = repo(&ctx, "bob/proj");
     put_branches(&target, &[("main", MAIN)]).await;
     put_branches(&fork, &[("main", MAIN), ("feature", OLD)]).await;
+    gitquarry_test_support::repo_config(ctx.backend().as_ref(), &ctx.cipher, &fork.uid, "bob/proj").await;
     let (mut config, etag) = fork.remote.get_repo_config().await.unwrap();
     config.forked_from = Some(target.uid.clone());
     settings::put_repo_config(

@@ -164,13 +164,18 @@ async fn record_pack_bytes(backend: &dyn Backend, cipher: &Cipher, repo_uid: &Ui
     const MAX_ATTEMPTS: u32 = 5;
     let mut stats = pack_stats(backend, repo_uid).await?;
     for attempt in 1..=MAX_ATTEMPTS {
-        let (mut config, etag) = storage::settings::get_repo_config(backend, repo_uid.as_str(), cipher).await?;
+        let found = storage::settings::find_repo_config(backend, repo_uid.as_str(), cipher).await?;
         stats = pack_stats(backend, repo_uid).await?;
+        // The packs are already consolidated, and there is no counter to keep.
+        let Some((mut config, etag)) = found else {
+            warn!(repo = %repo_uid, "pack_bytes not recorded: the repo has no config.json");
+            return Ok(stats);
+        };
         if config.pack_bytes == stats.bytes {
             return Ok(stats);
         }
         config.pack_bytes = stats.bytes;
-        match storage::settings::put_repo_config(backend, repo_uid.as_str(), &config, etag.as_deref(), cipher).await? {
+        match storage::settings::put_repo_config(backend, repo_uid.as_str(), &config, Some(&etag), cipher).await? {
             Cas::Ok => return Ok(stats),
             Cas::Conflict => storage::cas_retry_backoff(attempt).await,
         }

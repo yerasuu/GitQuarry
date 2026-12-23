@@ -37,7 +37,7 @@ struct World {
 async fn world(level: OnDiverge) -> World {
     let dir = tempfile::tempdir().unwrap();
     let ctx = ctx(dir.path());
-    let repo = ctx.create_repo("team/proj").await.unwrap().unwrap();
+    let repo = gitquarry_test_support::repo(&ctx, "team/proj").await;
     let work = Work::new().await;
     work.commit(&[("f.txt", "one\n")], "one").await;
     git(work.path(), &["tag", "v1"]).await;

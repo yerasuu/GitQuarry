@@ -584,10 +584,10 @@ pub async fn purge(ctx: &AppContext, resolved: &ResolvedRepo, full_name: &str) -
 /// The repo isn't soft-deleted, or the wipe failed (some objects may be
 /// gone; the claim stays, so the repo can only be purged again).
 pub async fn purge_over(ctx: &AppContext, resolved: &ResolvedRepo, full_name: &str, etag: &str) -> Result<Cas> {
-    let (current, current_etag) = resolved.remote.get_repo_config().await?;
-    if current_etag.as_deref() != Some(etag) {
+    let found = resolved.remote.find_repo_config().await?;
+    let Some((current, _etag)) = found.filter(|(_, current_etag)| current_etag == etag) else {
         return Ok(Cas::Conflict);
-    }
+    };
     purge_at(ctx, resolved, full_name, current, etag).await
 }
 

@@ -345,11 +345,10 @@ async fn apply_one(ctx: &AppContext, plan: &Plan, item: &PlanItem) -> anyhow::Re
         uid: item.uid.clone(),
         remote: ctx.remote_for_uid(&item.uid),
     };
-    let (current, etag) =
-        storage::settings::get_repo_config(ctx.backend().as_ref(), item.uid.as_str(), &ctx.cipher).await?;
-    if etag.as_deref() != Some(item.config_etag.as_str()) {
+    let found = storage::settings::find_repo_config(ctx.backend().as_ref(), item.uid.as_str(), &ctx.cipher).await?;
+    let Some((current, _etag)) = found.filter(|(_, etag)| *etag == item.config_etag) else {
         return Ok(ItemOutcome::Conflict);
-    }
+    };
     let etag = item.config_etag.as_str();
     let cas = match &plan.action {
         BatchAction::Archive => set_conf(ctx, &resolved, current, etag, |p| p.archived = true).await?,

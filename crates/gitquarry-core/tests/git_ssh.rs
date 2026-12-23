@@ -35,7 +35,7 @@ impl Server {
     async fn start() -> Self {
         let bucket = tempfile::tempdir().unwrap();
         let ctx = Arc::new(gitquarry_test_support::ctx(bucket.path()));
-        ctx.create_repo(REPO).await.unwrap().unwrap();
+        gitquarry_test_support::repo(&ctx, REPO).await;
 
         // run_server only takes an address, so a free port is found by
         // binding and releasing it first.
@@ -312,4 +312,26 @@ async fn a_client_hanging_up_mid_session_leaves_the_server_serving() {
         "ls-remote after a hangup failed: {}",
         stderr(&out)
     );
+}
+
+/// Without its config nothing says whether the repo is deleted or archived,
+/// so a grant alone must not open it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_repo_that_lost_its_config_can_neither_be_fetched_nor_pushed_to() {
+    if !tools_available() {
+        return;
+    }
+    let server = Server::start().await;
+    let key = server.add_user("dora", Some(Permission::Developer)).await;
+    for service in ["git-upload-pack", "git-receive-pack"] {
+        let out = server.exec(&key, &format!("{service} '{REPO}'")).await;
+        assert!(out.status.success(), "{service}: {}", stderr(&out));
+    }
+
+    let uid = server.ctx.resolve_repo(REPO).await.unwrap().unwrap().uid;
+    let config = format!("repos/{uid}/.conf/config.json");
+    server.ctx.backend().delete(&config).await.unwrap();
+    for service in ["git-upload-pack", "git-receive-pack"] {
+        assert_refused(&server.exec(&key, &format!("{service} '{REPO}'")).await);
+    }
 }

@@ -18,7 +18,7 @@ async fn nothing_kept(_: &dyn Backend, _: &Cipher, _: &Uid) -> Result<Vec<KeptOb
 /// `main` across two pushes, so two packs. Also returns a commit that was
 /// pushed but that no ref of the manifest reaches any more.
 async fn two_packs(ctx: &AppContext) -> (ResolvedRepo, Work, String, String) {
-    let repo = ctx.create_repo("alice/repo").await.unwrap().unwrap();
+    let repo = gitquarry_test_support::repo(ctx, "alice/repo").await;
     let work = Work::new().await;
     work.commit(&[("a.txt", "a\n")], "first").await;
     gitquarry_test_support::git(work.path(), &["checkout", "-q", "-b", "side"]).await;
@@ -159,7 +159,7 @@ async fn repack_keeps_the_objects_of_refs_git_refuses_to_write() {
 async fn repack_of_a_single_pack_writes_nothing() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = ctx(dir.path());
-    let repo = ctx.create_repo("alice/repo").await.unwrap().unwrap();
+    let repo = gitquarry_test_support::repo(&ctx, "alice/repo").await;
     let work = Work::new().await;
     work.commit(&[("a.txt", "a\n")], "first").await;
     work.push(&repo, MAIN).await;

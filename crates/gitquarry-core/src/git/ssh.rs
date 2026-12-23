@@ -380,8 +380,12 @@ impl ConnHandler {
         };
         // Same reasoning as `git::http`'s own gate: a soft-deleted repo
         // (`domain::repo::delete`) is invisible over every transport, not
-        // just blocked on push like an archived one.
-        let (config, _etag) = resolved.remote.get_repo_config().await?;
+        // just blocked on push like an archived one. So is one with no
+        // config, which might have been either.
+        let Some((config, _etag)) = resolved.remote.find_repo_config().await? else {
+            warn!(repo = %resolved.uid, "refusing a repo that has no config.json");
+            bail!("repo '{name}' doesn't exist");
+        };
         if config.deleted_at.is_some() {
             bail!("repo '{name}' doesn't exist");
         }

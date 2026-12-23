@@ -40,7 +40,7 @@ struct World {
 async fn world(cap: Option<u32>) -> World {
     let dir = tempfile::tempdir().unwrap();
     let ctx = ctx(dir.path());
-    let repo = ctx.create_repo(REPO).await.unwrap().unwrap();
+    let repo = gitquarry_test_support::repo(&ctx, REPO).await;
     let work = Work::new().await;
     work.commit(&[("f.txt", "one\n")], "one").await;
     for tag in ["v1", "v2", "v3"] {

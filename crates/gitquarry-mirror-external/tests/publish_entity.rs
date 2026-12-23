@@ -25,7 +25,7 @@ fn sample() -> PublishMirror {
 }
 
 async fn repo(ctx: &AppContext) -> gitquarry_core::storage::uid::Uid {
-    ctx.create_repo("alice/private").await.unwrap().unwrap().uid
+    gitquarry_test_support::repo(ctx, "alice/private").await.uid
 }
 
 #[tokio::test]
@@ -209,7 +209,7 @@ async fn an_enabled_mirror_needs_a_token_and_lands_in_the_sweep_index() {
 async fn the_sweep_runs_enabled_mirrors_of_live_repos_only_and_rechecks_the_host() {
     let root = tempfile::tempdir().unwrap();
     let ctx = ctx(root.path());
-    let resolved = ctx.create_repo("alice/private").await.unwrap().unwrap();
+    let resolved = gitquarry_test_support::repo(&ctx, "alice/private").await;
     set_extra_hosts(&ctx, &["example.invalid"]).await;
     let on_remote = PublishMirror {
         remote_url: "https://example.invalid/acme/public.git".to_string(),

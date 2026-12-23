@@ -38,7 +38,7 @@ async fn bucket(backend: &dyn Backend) -> BTreeMap<String, Vec<u8>> {
 async fn a_preview_plans_against_both_sides_and_writes_nothing() {
     let root = tempfile::tempdir().unwrap();
     let ctx = ctx(root.path());
-    let repo = ctx.create_repo("alice/source").await.unwrap().unwrap();
+    let repo = gitquarry_test_support::repo(&ctx, "alice/source").await;
     let work = Work::new().await;
     let sha = work.commit(&[("README.md", "hello\n")], "init").await;
     git(work.path(), &["branch", "feature"]).await;
@@ -135,7 +135,7 @@ async fn a_preview_plans_against_both_sides_and_writes_nothing() {
 async fn previewing_an_unknown_mirror_fails() {
     let root = tempfile::tempdir().unwrap();
     let ctx = ctx(root.path());
-    let repo = ctx.create_repo("alice/source").await.unwrap().unwrap();
+    let repo = gitquarry_test_support::repo(&ctx, "alice/source").await;
     let err = preview_deletions(&ctx, &repo.uid, "0000000000000000")
         .await
         .unwrap_err();

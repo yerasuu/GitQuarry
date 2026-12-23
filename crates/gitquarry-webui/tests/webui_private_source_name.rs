@@ -130,3 +130,12 @@ async fn a_merge_request_names_its_source_fork_only_to_who_may_see_it_listed() {
         assert_eq!(gq.named(path, "bob/fork").await, expected, "{visibility:?}");
     }
 }
+
+#[tokio::test]
+async fn a_merge_request_outlives_the_config_of_its_source_fork() {
+    let gq = Instance::new().await;
+    let config = format!("repos/{}/.conf/config.json", gq.fork.uid);
+    gq.ctx.backend().delete(&config).await.unwrap();
+    let path = "/alice/upstream?view=merge&number=1";
+    assert_eq!(gq.named(path, "bob/fork").await, [false, false, false]);
+}

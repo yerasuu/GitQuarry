@@ -82,7 +82,7 @@ impl Fixture {
         git(work.path(), &["checkout", "-q", "main"]).await;
 
         let ctx = instance(dir.path(), "mirrors").await;
-        let repo = ctx.create_repo(REPO).await.unwrap().unwrap();
+        let repo = gitquarry_test_support::repo(&ctx, REPO).await;
         work.push(&repo, MAIN).await;
         // A second push, so there are two packs to consolidate.
         let d = work.commit(&[("f.txt", "d\n")], "d").await;

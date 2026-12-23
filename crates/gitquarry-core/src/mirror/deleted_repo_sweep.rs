@@ -40,24 +40,27 @@ async fn sweep_once(ctx: &AppContext) -> Result<()> {
             remote: ctx.remote_for_uid(&uid),
             uid: uid.clone(),
         };
-        let (config, etag) = match resolved.remote.get_repo_config().await {
-            Ok(c) => c,
+        let found = match resolved.remote.find_repo_config().await {
+            Ok(found) => found,
             Err(e) => {
                 warn!(%uid, error = %e, "deleted-repo sweep: couldn't read config");
                 continue;
             }
         };
-        let Some(deleted_at) = config.deleted_at else {
+        let Some((config, etag, deleted_at)) =
+            found.and_then(|(config, etag)| config.deleted_at.map(|deleted_at| (config, etag, deleted_at)))
+        else {
             // Index says deleted, config disagrees (restored since, or a
-            // stale entry left by a failed index write) -- self-heal the
+            // stale entry left by a failed index write) or is gone (a purge
+            // cut before it reached the index) -- self-heal the
             // index and move on, same tolerance every other index in this
             // codebase already has.
             storage::settings::set_deleted_index(backend.as_ref(), &ctx.cipher, &uid, false).await;
             continue;
         };
-        let Some(etag) = etag.filter(|_| domain::repo::grace_seconds_remaining(deleted_at) == 0) else {
+        if domain::repo::grace_seconds_remaining(deleted_at) > 0 {
             continue;
-        };
+        }
         // At the etag whose grace was just checked: a repo restored and
         // deleted again since has a fresh grace window, and the next tick
         // judges that one.

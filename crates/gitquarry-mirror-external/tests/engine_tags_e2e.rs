@@ -211,7 +211,7 @@ impl World {
         lw.commit(&[("f.txt", "b\n")], "b").await;
         let root = tempfile::tempdir().unwrap();
         let ctx = ctx(root.path());
-        let repo = ctx.create_repo("alice/e2e").await.unwrap().unwrap();
+        let repo = gitquarry_test_support::repo(&ctx, "alice/e2e").await;
         lw.push(&repo, "refs/heads/main").await;
         git(lw.path(), &["checkout", "-q", "--detach"]).await;
 

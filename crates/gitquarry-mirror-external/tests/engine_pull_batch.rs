@@ -117,7 +117,7 @@ impl World {
             mirrors_root: root.path().join("watched-mirrors"),
             ..ctx_over(&other_host, root.path())
         };
-        let repo = ctx.create_repo("alice/source").await.unwrap().unwrap();
+        let repo = gitquarry_test_support::repo(&ctx, "alice/source").await;
         let work = Work::new().await;
         let base = work.commit(&[("f.txt", "base\n")], "base\n").await;
         work.push(&repo, "refs/heads/main").await;

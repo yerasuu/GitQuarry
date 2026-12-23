@@ -237,22 +237,27 @@ pub(super) async fn view_resource(
     let source_repo = if mr.source_repo == target.uid {
         Some(gate.target.full_name.clone())
     } else {
-        let (config, etag) = ctx
+        let found = ctx
             .remote_for_uid(&mr.source_repo)
-            .get_repo_config()
+            .find_repo_config()
             .await
             .map_err(internal)?;
         // Reading the target says nothing about the source: a fork this
         // token can't see stays unnamed, as `no_such_repo` keeps it elsewhere.
-        let visible = etag.is_some()
-            && config.deleted_at.is_none()
-            && (matches!(config.visibility, Visibility::Public | Visibility::Limited)
-                || principal
-                    .permission_on(ctx, Area::Repo, &mr.source_repo, &config.full_name)
-                    .await
-                    .map_err(internal)?
-                    >= Some(Permission::Reporter));
-        visible.then_some(config.full_name)
+        match found {
+            Some((config, _etag))
+                if config.deleted_at.is_none()
+                    && (matches!(config.visibility, Visibility::Public | Visibility::Limited)
+                        || principal
+                            .permission_on(ctx, Area::Repo, &mr.source_repo, &config.full_name)
+                            .await
+                            .map_err(internal)?
+                            >= Some(Permission::Reporter)) =>
+            {
+                Some(config.full_name)
+            }
+            _ => None,
+        }
     };
     let mergeability = if mr.status == MrStatus::Open && head_sha.is_some() {
         let mirror = ctx.open_mirror_read(target).await.map_err(internal)?;

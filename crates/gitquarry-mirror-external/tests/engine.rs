@@ -75,7 +75,7 @@ async fn tick_as(
     let root = tempfile::tempdir().unwrap();
     let ctx = ctx(root.path());
 
-    let repo = ctx.create_repo("alice/source").await.unwrap().unwrap();
+    let repo = gitquarry_test_support::repo(&ctx, "alice/source").await;
     let git_dir = h.work.git_dir();
     for tip in [&h.b, &h.c] {
         let packs = tempfile::tempdir().unwrap();
@@ -351,7 +351,7 @@ async fn sync_mirror_once_pushes_a_changed_local_ref_to_the_external_target() {
     // builds instance B's content, then pulled onto local disk via
     // `open_mirror` so `sync_mirror_once` has a real bare repo to push
     // from.
-    let source = ctx.create_repo("alice/source").await.unwrap().unwrap();
+    let source = gitquarry_test_support::repo(&ctx, "alice/source").await;
     let work = Work::new().await;
     let sha = work.commit(&[("README.md", "hello from source\n")], "init").await;
     work.push(&source, "refs/heads/main").await;
@@ -419,7 +419,7 @@ async fn sync_mirror_once_only_pushes_branches_matching_the_configured_pattern()
     std::fs::create_dir_all(&target_path).unwrap();
     git(&target_path, &["init", "--quiet", "--bare"]).await;
 
-    let source = ctx.create_repo("alice/pattern-source").await.unwrap().unwrap();
+    let source = gitquarry_test_support::repo(&ctx, "alice/pattern-source").await;
     let work = Work::new().await;
     let sha = work.commit(&[("README.md", "hello from source\n")], "init").await;
     git(work.path(), &["branch", "release/1.0"]).await;
@@ -487,7 +487,7 @@ async fn sync_mirror_once_pulls_a_new_ref_from_the_external_target() {
 
     // Source repo — created but never given any content, so its local
     // mirror starts with zero refs.
-    let source = ctx.create_repo("alice/source-pull").await.unwrap().unwrap();
+    let source = gitquarry_test_support::repo(&ctx, "alice/source-pull").await;
     {
         ctx.open_mirror(&source).await.unwrap();
     }
@@ -564,7 +564,7 @@ async fn sync_mirror_once_marks_a_genuine_divergence_without_forcing_either_side
 
     let (_target_dir, target_path, target_sha) = plain_bare_repo_with_commit("hello from target\n").await;
 
-    let source = ctx.create_repo("alice/source-diverge").await.unwrap().unwrap();
+    let source = gitquarry_test_support::repo(&ctx, "alice/source-diverge").await;
     let work = Work::new().await;
     let source_sha = work.commit(&[("g.txt", "hello from source\n")], "s").await;
     work.push(&source, "refs/heads/main").await;
@@ -636,7 +636,7 @@ async fn store_as_is(ctx: &AppContext, repo: &ResolvedRepo, mirror: &access::Ext
 async fn sync_one_mirror_now_surfaces_a_real_failure_instead_of_swallowing_it() {
     let root = tempfile::tempdir().unwrap();
     let ctx = Arc::new(ctx(root.path()));
-    let source = ctx.create_repo("alice/source-broken").await.unwrap().unwrap();
+    let source = gitquarry_test_support::repo(&ctx, "alice/source-broken").await;
     {
         ctx.open_mirror(&source).await.unwrap();
     }
@@ -680,7 +680,7 @@ async fn a_refusal_quoting_the_token_comes_back_and_is_stored_without_it() {
 
     let root = tempfile::tempdir().unwrap();
     let ctx = Arc::new(ctx(root.path()));
-    let source = ctx.create_repo("alice/source-echo").await.unwrap().unwrap();
+    let source = gitquarry_test_support::repo(&ctx, "alice/source-echo").await;
     let work = Work::new().await;
     work.commit(&[("README.md", "hello\n")], "init").await;
     work.push(&source, "refs/heads/main").await;
@@ -800,7 +800,7 @@ async fn sync_mirror_once_refuses_a_pull_that_violates_the_repos_own_policy() {
 
     let (_target_dir, target_path, sha) = plain_bare_repo_with_commit("unsigned work\n").await;
 
-    let source = ctx.create_repo("alice/source-policy").await.unwrap().unwrap();
+    let source = gitquarry_test_support::repo(&ctx, "alice/source-policy").await;
     {
         ctx.open_mirror(&source).await.unwrap();
     }
@@ -880,7 +880,7 @@ async fn a_deleted_repo_stops_being_mirrored_outward() {
     let ctx = Arc::new(ctx(root.path()));
 
     let (_target_dir, target_path, _sha) = plain_bare_repo_with_commit("upstream\n").await;
-    let source = ctx.create_repo("alice/source-deleted").await.unwrap().unwrap();
+    let source = gitquarry_test_support::repo(&ctx, "alice/source-deleted").await;
     {
         ctx.open_mirror(&source).await.unwrap();
     }

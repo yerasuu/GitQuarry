@@ -228,22 +228,34 @@ impl Remote {
     }
 
     /// Current repo settings (description/owner/visibility/archived) and
-    /// their etag. `None` config on a repo that has no `config.json` yet.
+    /// their etag.
+    ///
+    /// # Errors
+    ///
+    /// As [`super::settings::get_repo_config`]: a repo with no `config.json`
+    /// is one, never a default config.
     pub async fn get_repo_config(&self) -> Result<(super::entities::RepoConfig, Option<String>)> {
-        // `self.prefix` is already the full S3 key prefix (`repos/<uid>` —
-        // see `AppContext::remote_for_uid`/`mirror::hook::build_remote`),
-        // but `settings::get_repo_config` expects the bare uid and prepends
-        // `REPOS_PREFIX` itself. Passing the already-prefixed string through
-        // unstripped double-prefixes the key
-        // (`repos/repos/<uid>/.conf/config.json`), which never exists —
-        // `get_json`'s default-on-404 then silently hands back
-        // `RepoConfig::default()`, so `archived`/`protected_branches`/
-        // `protected_tags` enforcement in the hook never actually fired.
-        let repo = self
-            .prefix
-            .strip_prefix(&format!("{}/", super::REPOS_PREFIX))
-            .unwrap_or(&self.prefix);
-        super::settings::get_repo_config(self.backend.as_ref(), repo, &self.cipher).await
+        super::settings::get_repo_config(self.backend.as_ref(), self.repo_uid(), &self.cipher).await
+    }
+
+    /// [`Self::get_repo_config`] with `None` for a repo that has none, which a
+    /// gate must treat as a repo that doesn't exist.
+    ///
+    /// # Errors
+    ///
+    /// As [`super::settings::find_repo_config`].
+    pub async fn find_repo_config(&self) -> Result<Option<(super::entities::RepoConfig, String)>> {
+        super::settings::find_repo_config(self.backend.as_ref(), self.repo_uid(), &self.cipher).await
+    }
+
+    /// `self.prefix` is the full key prefix (`repos/<uid>`), while `settings`
+    /// takes the bare uid and prepends [`super::REPOS_PREFIX`] itself: passed
+    /// unstripped, the config would be looked up at a key that never exists.
+    fn repo_uid(&self) -> &str {
+        self.prefix
+            .strip_prefix(super::REPOS_PREFIX)
+            .and_then(|rest| rest.strip_prefix('/'))
+            .unwrap_or(&self.prefix)
     }
 
     /// The pack catalog and its etag, `None` when the repo has none. Advisory in this release: the
@@ -413,9 +425,9 @@ impl Remote {
     /// repo by its manifest and a selection reads its config, so while both
     /// stay a wipe that stopped half-way is still listed as soft-deleted and
     /// claimed for purge, and can be run again instead of leaving objects no
-    /// listing reaches. The config outlives the manifest because a manifest
-    /// without its config reads as a live repo with default settings, which
-    /// the deleted-repo sweep drops from the index and never purges.
+    /// listing reaches. The config outlives the manifest because
+    /// without it nothing says the repo was deleted: the deleted-repo sweep
+    /// drops it from the index and never purges it.
     ///
     /// # Errors
     ///

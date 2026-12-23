@@ -58,7 +58,7 @@ impl Fixture {
     async fn new(h: &History, direction: SyncDirection) -> Fixture {
         let root = tempfile::tempdir().unwrap();
         let ctx = ctx(root.path());
-        let repo = ctx.create_repo(REPO).await.unwrap().unwrap();
+        let repo = gitquarry_test_support::repo(&ctx, REPO).await;
         h.work.push(&repo, MAIN).await;
         let synced = [(MAIN, &h.a), (BRANCH, &h.b), (TAG, &h.c)];
         let (mut manifest, etag) = repo.remote.get_manifest().await.unwrap();

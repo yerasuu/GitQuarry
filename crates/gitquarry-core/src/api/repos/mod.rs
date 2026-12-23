@@ -223,9 +223,10 @@ pub(in crate::api) async fn repo(
     };
     let (config, config_etag) = resolved
         .remote
-        .get_repo_config()
+        .find_repo_config()
         .await
-        .map_err(|e| ApiError::internal(&e))?;
+        .map_err(|e| ApiError::internal(&e))?
+        .ok_or_else(no_such_repo)?;
     if config.deleted_at.is_some() || config.full_name.is_empty() {
         return Err(no_such_repo());
     }
@@ -236,7 +237,7 @@ pub(in crate::api) async fn repo(
         full_name: config.full_name.clone(),
         resolved,
         config,
-        config_etag,
+        config_etag: Some(config_etag),
     };
     Ok((target, permission))
 }

@@ -10,7 +10,7 @@ use std::sync::Arc;
 /// tab is a real page rendered through `layout`'s topbar.
 async fn app_with_repo(root: &std::path::Path) -> axum::Router {
     let ctx = ctx(root);
-    ctx.create_repo("acme/proj").await.unwrap().unwrap();
+    gitquarry_test_support::repo(&ctx, "acme/proj").await;
     gitquarry_webui::webui::router(Arc::new(ctx))
 }
 
