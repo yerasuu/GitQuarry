@@ -246,7 +246,7 @@ pub async fn preview_force(
 /// preview, including a remote that moved between the fetch and the push
 /// (the lease); an unreachable forge or a git or bucket failure, without the
 /// mirror's token. Nothing is overwritten in any of these cases, except that
-/// a bucket which stops answering can leave it unknown; the record then stays.
+/// a bucket or a forge which stops answering can leave it unknown; the record then stays.
 pub async fn apply_force(
     ctx: &AppContext,
     resolved: &ResolvedRepo,
@@ -472,18 +472,27 @@ async fn force_remote(
     let Err(e) = pushed else {
         return Ok(record);
     };
-    discard_record(ctx, resolved, mirror, &name).await;
     // Asked again rather than read off git's text, whose wording for a lost
-    // lease differs between transports and versions.
-    let now = crate::git_remote::ls_remote_refs(&mirror.remote_url, mirror.token.expose())
-        .await
-        .ok()
-        .map(|mut refs| refs.remove(ref_name));
-    match now {
-        Some(now) if now.as_deref() != Some(wanted.overwritten_sha.as_str()) => {
-            Err(DivergenceRefused::Moved(Side::Remote).into())
+    // lease differs between transports and versions, and which can be about an
+    // answer lost after the forge took the push. Without its record a repack
+    // drops the overwritten history, so the record only goes once the forge
+    // shows that this force didn't land.
+    let now = match crate::git_remote::ls_remote_refs(&mirror.remote_url, mirror.token.expose()).await {
+        Ok(mut refs) => refs.remove(ref_name),
+        Err(unread) => {
+            let unread = crate::git_remote::redact_secrets(&format!("{unread:#}"), &[mirror.token.expose()]);
+            warn!(repo = %resolved.uid, mirror = %mirror.id, ref_name, error = %unread, "couldn't tell whether a force landed, its record is kept");
+            return Err(e.context("the forced push failed, and the forge doesn't say whether it landed"));
         }
-        _ => Err(e.context("the forge refused the forced push")),
+    };
+    if now.as_deref() == Some(wanted.written_sha.as_str()) {
+        return Ok(record);
+    }
+    discard_record(ctx, resolved, mirror, &name).await;
+    if now.as_deref() == Some(wanted.overwritten_sha.as_str()) {
+        Err(e.context("the forge refused the forced push"))
+    } else {
+        Err(DivergenceRefused::Moved(Side::Remote).into())
     }
 }
 

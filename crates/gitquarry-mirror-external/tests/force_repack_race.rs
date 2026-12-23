@@ -1,7 +1,8 @@
 //! A forced sync and a repack of the same repo by another process: the
 //! overwritten commit must stay restorable, also when the repack runs while
-//! the force uploads that commit's pack, or when the bucket's answer to the
-//! force is lost. A backend brings each case about on demand, not by timing.
+//! the force uploads that commit's pack, or when the bucket's or the
+//! forge's answer to the force is lost. A backend or a hook of the forge
+//! brings each case about on demand, not by timing.
 
 use gitquarry_core::app::{AppContext, Locks, ResolvedRepo};
 use gitquarry_core::git as core_git;
@@ -23,6 +24,15 @@ use tokio::sync::Notify;
 
 const MAIN: &str = "refs/heads/main";
 const TOPIC: &str = "refs/heads/topic";
+
+/// Kills the forge's `receive-pack` once it has moved the ref and before it
+/// says so.
+const DIES_BEFORE_ANSWERING: &str = "#!/bin/sh\nif [ \"$1\" = committed ]; then kill -9 $PPID; fi\n";
+
+/// The same, and the forge then answers nothing at all: without its `HEAD` the
+/// directory is no repository.
+const GOES_AWAY_BEFORE_ANSWERING: &str =
+    "#!/bin/sh\nif [ \"$1\" = committed ]; then mv HEAD HEAD.away && kill -9 $PPID; fi\n";
 
 /// What happens once, to the first operation it applies to.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -218,9 +228,9 @@ impl Fixture {
 
     /// Forces `main` from another process, which sees the bucket through
     /// `backend`.
-    async fn force(&self, backend: &Arc<Twisted>, direction: ForceDirection) -> anyhow::Result<ForcedOverwrite> {
+    async fn force(&self, backend: Arc<dyn Backend>, direction: ForceDirection) -> anyhow::Result<ForcedOverwrite> {
         let forcing = AppContext {
-            backend: Arc::clone(backend) as Arc<dyn Backend>,
+            backend,
             ..ctx(&self.root.path().join("forcing"))
         };
         let resolved = ResolvedRepo {
@@ -248,13 +258,22 @@ impl Fixture {
     /// its history waits at `pause`.
     async fn force_the_forge(&self, pause: Twist, meanwhile: impl Future<Output = ()>) {
         let backend = self.twisted(pause);
-        let (forced, ()) = tokio::join!(self.force(&backend, ForceDirection::LocalWins), async {
+        let (forced, ()) = tokio::join!(self.force(backend.clone(), ForceDirection::LocalWins), async {
             backend.reached.notified().await;
             meanwhile.await;
             backend.resume.notify_one();
         });
         forced.unwrap();
         assert_eq!(self.remote_main().await, self.local);
+    }
+
+    /// Makes `script` the forge's `reference-transaction` hook.
+    fn hook_the_forge(&self, script: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let hook = self.target.join("hooks").join("reference-transaction");
+        std::fs::write(&hook, script).unwrap();
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+        hook
     }
 
     async fn local_main(&self) -> String {
@@ -350,7 +369,7 @@ async fn a_force_here_whose_answer_was_lost_keeps_the_overwritten_history() {
         let f = Fixture::new().await;
         let backend = f.twisted(twist);
 
-        let record = f.force(&backend, ForceDirection::RemoteWins).await.unwrap();
+        let record = f.force(backend.clone(), ForceDirection::RemoteWins).await.unwrap();
 
         assert!(backend.done.load(Ordering::SeqCst), "{twist:?}");
         assert_eq!(record.overwritten_sha, f.local);
@@ -358,4 +377,54 @@ async fn a_force_here_whose_answer_was_lost_keeps_the_overwritten_history() {
         f.repack().await;
         f.assert_restorable(Side::Local).await;
     }
+}
+
+#[tokio::test]
+async fn a_force_on_the_forge_whose_answer_was_lost_keeps_the_overwritten_history() {
+    let f = Fixture::new().await;
+    let hook = f.hook_the_forge(DIES_BEFORE_ANSWERING);
+
+    let record = f
+        .force(Arc::clone(&f.ctx.backend), ForceDirection::LocalWins)
+        .await
+        .unwrap();
+
+    std::fs::remove_file(hook).unwrap();
+    assert_eq!(record.overwritten_sha, f.remote);
+    assert_eq!(f.remote_main().await, f.local);
+    f.repack().await;
+    f.assert_restorable(Side::Remote).await;
+}
+
+#[tokio::test]
+async fn a_force_on_a_forge_that_goes_away_keeps_the_overwritten_history() {
+    let f = Fixture::new().await;
+    let hook = f.hook_the_forge(GOES_AWAY_BEFORE_ANSWERING);
+
+    f.force(Arc::clone(&f.ctx.backend), ForceDirection::LocalWins)
+        .await
+        .unwrap_err();
+
+    std::fs::remove_file(hook).unwrap();
+    std::fs::rename(f.target.join("HEAD.away"), f.target.join("HEAD")).unwrap();
+    assert_eq!(f.remote_main().await, f.local);
+    f.repack().await;
+    f.assert_restorable(Side::Remote).await;
+}
+
+/// A force the forge refused leaves no record of an overwrite.
+#[tokio::test]
+async fn a_force_the_forge_refuses_leaves_no_record() {
+    let f = Fixture::new().await;
+    f.hook_the_forge("#!/bin/sh\n[ \"$1\" != prepared ]\n");
+
+    f.force(Arc::clone(&f.ctx.backend), ForceDirection::LocalWins)
+        .await
+        .unwrap_err();
+
+    assert_eq!(f.remote_main().await, f.remote);
+    let points = restore_points(f.ctx.backend.as_ref(), &f.ctx.cipher, &f.repo.uid)
+        .await
+        .unwrap();
+    assert!(points.is_empty(), "{points:?}");
 }

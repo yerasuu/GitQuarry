@@ -370,6 +370,7 @@ serves for the running version.
 - A forced sync that overwrites this repo's branch or tag keeps the overwritten commits restorable when the bucket's answer was lost: it was reported as not done, and the next `gitquarry repack` could delete them.
 - Creating a release and its tag through the API no longer stops at "the tag already exists", with the tag made and no release, when the bucket's answer to the tag was lost. The same goes for a tag made in the web UI.
 - A push that reached the bucket is accepted even if storing it ended in an error; one that didn't is still a server error.
+- A forced sync that overwrites the forge's branch or tag keeps the overwritten commits restorable when the forge's answer was lost: it was reported as not done, and the next `gitquarry repack` could delete them.
 
 ### Security
 
