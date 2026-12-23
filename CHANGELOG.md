@@ -213,6 +213,11 @@ serves for the running version.
   restored repo needs and that neither the live bucket nor the replica holds,
   dry run included. It used to say nothing. The check downloads the repo's packs
   once more, into the temporary directory.
+- A live object that got truncated or corrupted no longer replaces the good copy
+  in the backup replica: a backup opens it before it overwrites anything, keeps
+  the replica's copy if it doesn't decrypt, and ends as partial naming it. The
+  same check applies to a repo's `refs.json`, `packs.json` and release metadata
+  every time they are stored. Before, the run replaced the copy and ended as ok.
 - Backup retention (days to keep deleted objects, snapshots to keep, audit
   months) only runs after a backup with no failures. It used to delete packs
   that the replica's own `refs.json` still needed because their replacement had

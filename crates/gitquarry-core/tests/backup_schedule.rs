@@ -473,6 +473,7 @@ async fn stored_at(replica: &std::path::Path, keys: &[&str]) -> Vec<Option<Vec<u
 }
 
 const SMALL_PACK: &str = "repos/r1/objects/pack/pack-aa.pack";
+const BIG_PACK: &str = "repos/r1/objects/pack/pack-bb.pack";
 const REFS: &str = "repos/r1/refs.json";
 const USER: &str = ".conf/users/alice.json";
 
@@ -552,4 +553,87 @@ async fn a_run_with_failures_keeps_the_last_complete_snapshot() {
         kept.iter().any(|m| m.complete && m.id == complete.id),
         "the only complete snapshot was pruned"
     );
+}
+
+#[tokio::test]
+async fn a_damaged_live_object_never_replaces_the_good_copy_at_the_replica() {
+    let dir = tempfile::tempdir().unwrap();
+    let (ctx, replica) = replicated(
+        dir.path(),
+        ServerSettings {
+            backup_snapshot: Some(false),
+            ..Default::default()
+        },
+    )
+    .await;
+    put_stream_sealed(&ctx.backend(), &ctx.cipher, SMALL_PACK, &patterned(200)).await;
+    put_stream_sealed(&ctx.backend(), &ctx.cipher, BIG_PACK, &patterned(3 << 20)).await;
+    put_sealed(&ctx, REFS, b"refs").await;
+    put_sealed(&ctx, USER, b"alice").await;
+    let keys = [SMALL_PACK, BIG_PACK, REFS, USER];
+
+    let run = schedule::run_once(&ctx, Trigger::Cli).await.unwrap();
+    assert_eq!(run.outcome, Outcome::Ok, "{:?}", run.failures);
+    let good = stored_at(&replica, &keys).await;
+
+    for (key, kept) in [(SMALL_PACK, 50), (BIG_PACK, 2 << 20), (REFS, 10), (USER, 10)] {
+        let (mut sealed, etag) = ctx.backend().get(key).await.unwrap();
+        sealed.truncate(kept);
+        ctx.backend().put_cas(key, sealed, etag.as_deref()).await.unwrap();
+    }
+
+    let run = schedule::run_once(&ctx, Trigger::Cli).await.unwrap();
+    assert!(
+        stored_at(&replica, &keys).await == good,
+        "a damaged object reached the replica"
+    );
+    assert_eq!(run.outcome, Outcome::Partial);
+    for key in keys {
+        assert!(
+            run.failures.iter().any(|line| line.starts_with(key)),
+            "{key}: {:?}",
+            run.failures
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_big_object_truncated_to_nothing_keeps_the_good_copy_at_the_replica() {
+    let dir = tempfile::tempdir().unwrap();
+    let (ctx, replica) = replicated(dir.path(), ServerSettings::default()).await;
+    put_stream_sealed(&ctx.backend(), &ctx.cipher, BIG_PACK, &patterned(3 << 20)).await;
+    schedule::run_once(&ctx, Trigger::Cli).await.unwrap();
+    let good = stored_at(&replica, &[BIG_PACK]).await;
+
+    let (_, etag) = ctx.backend().get(BIG_PACK).await.unwrap();
+    ctx.backend()
+        .put_cas(BIG_PACK, Vec::new(), etag.as_deref())
+        .await
+        .unwrap();
+    let run = schedule::run_once(&ctx, Trigger::Cli).await.unwrap();
+
+    assert!(stored_at(&replica, &[BIG_PACK]).await == good);
+    assert_eq!(run.outcome, Outcome::Partial);
+}
+
+#[tokio::test]
+async fn a_replica_copy_cut_short_is_replaced_by_the_good_live_object() {
+    let dir = tempfile::tempdir().unwrap();
+    let (ctx, replica) = replicated(dir.path(), ServerSettings::default()).await;
+    put_stream_sealed(&ctx.backend(), &ctx.cipher, SMALL_PACK, &patterned(200)).await;
+    schedule::run_once(&ctx, Trigger::Cli).await.unwrap();
+    let good = stored_at(&replica, &[SMALL_PACK]).await;
+    {
+        let replica = gitquarry_test_support::backend(&replica);
+        let (_, etag) = replica.get(SMALL_PACK).await.unwrap();
+        replica
+            .put_cas(SMALL_PACK, b"cut".to_vec(), etag.as_deref())
+            .await
+            .unwrap();
+    }
+
+    let run = schedule::run_once(&ctx, Trigger::Cli).await.unwrap();
+
+    assert_eq!(run.outcome, Outcome::Ok, "{:?}", run.failures);
+    assert!(stored_at(&replica, &[SMALL_PACK]).await == good);
 }

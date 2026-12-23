@@ -44,7 +44,7 @@ async fn synced_pair(
     put(&src, "repos/r1/objects/pack/pack-gone.pack", b"doomed").await;
 
     let mut run = BackupRun::starting("path:dest", Trigger::Cli);
-    replica::sync(&src, &dest, Selection::default(), 2, &mut run)
+    replica::sync(&src, &c, &dest, Selection::default(), 2, &mut run)
         .await
         .unwrap();
     // Now it's only at the destination -- a repack replaced it, say.

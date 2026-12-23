@@ -84,7 +84,7 @@ impl Instance {
         .unwrap();
 
         let mut run = BackupRun::starting("path:/tmp/replica", Trigger::Cli);
-        replica::sync(&live, &backup, Selection::default(), 2, &mut run)
+        replica::sync(&live, &cipher(), &backup, Selection::default(), 2, &mut run)
             .await
             .unwrap();
         snapshot::capture(

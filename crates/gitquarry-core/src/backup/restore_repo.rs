@@ -34,6 +34,7 @@
 //! `gitquarry backfill-repo-index`'s job (kb decision #7). Nothing is ever
 //! deleted from the live bucket.
 
+use crate::backup::authenticate;
 use crate::backup::inventory::{self, Class};
 use crate::backup::pager::KeyPages;
 use crate::backup::replica::DEFAULT_CONCURRENCY;
@@ -47,10 +48,8 @@ use crate::validate::validate_lfs_oid;
 use anyhow::{Context, Result, bail};
 use futures::future;
 use futures::stream::{self, Stream, StreamExt, TryStreamExt};
-use std::path::Path;
 use std::sync::Arc;
 use tempfile::TempPath;
-use tokio::io::AsyncReadExt;
 
 /// Same cut-off as the replica's: above it an object streams through a
 /// scratch file instead of memory.
@@ -469,7 +468,7 @@ async fn copy_raw(src: &dyn Backend, dest: Option<&dyn Backend>, cipher: &Cipher
     if size > INLINE_MAX_BYTES {
         let tmp = scratch_file()?;
         src.get_stream(key, &tmp).await.context("reading the backup object")?;
-        authenticate_file(cipher, key, &tmp).await?;
+        authenticate::file(cipher, key, &tmp).await?;
         let Some(dest) = dest else {
             return Ok(tokio::fs::metadata(&tmp).await.map(|m| m.len()).unwrap_or(size));
         };
@@ -480,59 +479,11 @@ async fn copy_raw(src: &dyn Backend, dest: Option<&dyn Backend>, cipher: &Cipher
     if etag.is_none() {
         bail!("vanished from the backup mid-restore");
     }
-    if Cipher::is_stream_sealed(&bytes) {
-        let tmp = scratch_file()?;
-        tokio::fs::write(&tmp, &bytes)
-            .await
-            .context("writing the backup object to a scratch file")?;
-        open_stream_sealed(cipher, key, &tmp).await?;
-    } else {
-        cipher
-            .open(key, &bytes)
-            .context("the backup object doesn't decrypt (single-shot envelope)")?;
-    }
+    authenticate::bytes(cipher, key, &bytes).await?;
     match dest {
         Some(dest) => overwrite(dest, key, bytes).await,
         None => Ok(bytes.len() as u64),
     }
-}
-
-/// Opens the downloaded object at `path` in the envelope its own first bytes
-/// name, as `snapshot::reseal_body` does: `storage::remote::seal_and_upload`
-/// stream-seals packs, LFS objects and release files whatever their size, so
-/// neither key nor size tells. An object failing its own envelope is an
-/// error, never retried as the other one.
-async fn authenticate_file(cipher: &Cipher, key: &str, path: &Path) -> Result<()> {
-    let mut header = Vec::with_capacity(8);
-    tokio::fs::File::open(path)
-        .await
-        .context("reopening the downloaded object")?
-        .take(8)
-        .read_to_end(&mut header)
-        .await
-        .context("peeking the downloaded object")?;
-    if Cipher::is_stream_sealed(&header) {
-        return open_stream_sealed(cipher, key, path).await;
-    }
-    // A single-shot envelope only opens whole. Git data, LFS objects and
-    // release files are always stream-sealed, so only an oversized entity
-    // gets here.
-    let sealed = tokio::fs::read(path).await.context("reading the downloaded object")?;
-    cipher
-        .open(key, &sealed)
-        .context("the backup object doesn't decrypt (single-shot envelope)")?;
-    Ok(())
-}
-
-/// `Cipher::open_stream` only writes to a file and checks the length that
-/// landed there, so the plaintext goes through a scratch file, dropped (and
-/// deleted) as soon as the check is done. Memory stays at one chunk.
-async fn open_stream_sealed(cipher: &Cipher, key: &str, sealed: &Path) -> Result<()> {
-    let plain = scratch_file()?;
-    cipher
-        .open_stream(key, sealed, &plain)
-        .await
-        .context("the backup object doesn't decrypt (streaming envelope)")
 }
 
 fn scratch_file() -> Result<TempPath> {

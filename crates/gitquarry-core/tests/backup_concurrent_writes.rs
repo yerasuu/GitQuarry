@@ -201,7 +201,7 @@ async fn buckets() -> Buckets {
 
 async fn replicate(from: &Arc<dyn Backend>, to: &Arc<dyn Backend>) -> BackupRun {
     let mut run = BackupRun::starting("path:/tmp/replica", Trigger::Cli);
-    replica::sync(from, to, Selection::default(), 1, &mut run)
+    replica::sync(from, &cipher(), to, Selection::default(), 1, &mut run)
         .await
         .unwrap();
     run.finish();

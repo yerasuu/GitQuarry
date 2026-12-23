@@ -151,7 +151,7 @@ async fn execute(
         // data before it has an encryption config can never be given one.
         replica::ensure_same_data_key(backend.as_ref(), resolved.backend.as_ref()).await?;
         resolved.verify_openable().await?;
-        replica::sync(backend, &resolved.backend, selection, concurrency, run).await?;
+        replica::sync(backend, source.cipher, &resolved.backend, selection, concurrency, run).await?;
     }
 
     // The snapshot half: only worth taking when one of the classes it

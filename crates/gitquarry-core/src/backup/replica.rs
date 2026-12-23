@@ -6,7 +6,7 @@
 //! a full read, a full write, and CPU on every byte, every run. Copied to
 //! the same key in a destination that carries the source's own
 //! `.conf/encryption.json` (hence the same wrapped data key), the ciphertext
-//! is valid exactly as it stands: no decrypt, no plaintext on disk, and the
+//! is valid exactly as it stands: no re-sealing, and the
 //! destination is a bucket `gitquarry --bucket <replica>` can serve straight
 //! out of.
 //!
@@ -36,6 +36,16 @@
 //! (a counter, a status flag, a rename to a name of equal length) is
 //! completely ordinary and size alone can't see it.
 //!
+//! ## What is opened first
+//!
+//! A live object that got truncated or corrupted must not take the place of the
+//! good copy a previous run made, which is what the replica is for. So a source
+//! object is opened under its own key before it overwrites one, and so is every
+//! head: refs that don't open would leave a repo with none. One that doesn't
+//! open is a failure and the destination stays as it was. This is the only thing
+//! decrypted, and rare for packs: an immutable object is only overwritten when
+//! its size differs. A first copy has nothing to lose and isn't opened.
+//!
 //! ## What is never deleted
 //!
 //! Keys present at the destination and absent at the source are left alone.
@@ -44,10 +54,12 @@
 //! replica instead of instantly mirrored into it. Removing them is a
 //! separate, opt-in, grace-guarded prune.
 
+use crate::backup::authenticate;
 use crate::backup::heads::{self, BrokenDirs, Copied, Destination};
 use crate::backup::inventory::{self, Class, Selection};
 use crate::backup::pager::KeyPages;
 use crate::backup::report::BackupRun;
+use crate::crypto::Cipher;
 use crate::storage::Backend;
 use anyhow::{Context, Result, bail};
 use futures::stream::{self, StreamExt};
@@ -123,13 +135,15 @@ pub async fn ensure_same_data_key(src: &dyn Backend, dest: &dyn Backend) -> Resu
 
 /// Copies every selected object from `src` to `dest` at its own key,
 /// recording what happened in `run`. See the module doc for the skip rule
-/// and for why nothing is ever deleted.
+/// and for why nothing is ever deleted. `cipher` is the one both buckets are
+/// sealed under; it is only used to check, never to seal.
 ///
 /// `Err` only for a failure that makes the whole run meaningless (a listing
 /// that fails); a single object's failure is counted in `run` and the pass
 /// continues — one unreadable pack must not cost the other ten thousand.
 pub async fn sync(
     src: &Arc<dyn Backend>,
+    cipher: &Arc<Cipher>,
     dest: &Arc<dyn Backend>,
     selection: Selection,
     concurrency: usize,
@@ -168,7 +182,7 @@ pub async fn sync(
         if let Some(work) = plan(&src_key, src_size, dest_size, selection, run) {
             pending.push(work);
             if pending.len() >= batch {
-                run_batch(src, dest, std::mem::take(&mut pending), &mut broken, run).await;
+                run_batch(src, cipher, dest, std::mem::take(&mut pending), &mut broken, run).await;
             }
         }
 
@@ -179,7 +193,7 @@ pub async fn sync(
     }
 
     if !pending.is_empty() {
-        run_batch(src, dest, pending, &mut broken, run).await;
+        run_batch(src, cipher, dest, pending, &mut broken, run).await;
     }
 
     let at_dest = Destination {
@@ -188,8 +202,9 @@ pub async fn sync(
     };
     heads::write(heads, broken, at_dest, batch, run, |key, sealed| {
         let dest = Arc::clone(dest);
+        let cipher = Arc::clone(cipher);
         async move {
-            let outcome = put_small(dest.as_ref(), &key, sealed, true).await;
+            let outcome = put_small(dest.as_ref(), &cipher, &key, sealed, true).await;
             (key, outcome)
         }
     })
@@ -202,9 +217,10 @@ struct Work {
     key: String,
     size: u64,
     class: Class,
-    /// Whether the destination already has this key, which decides whether
-    /// the small-object path can create it outright or has to overwrite.
-    at_dest: bool,
+    /// The size of the destination's own copy, `None` when it has none. It
+    /// decides whether the small-object path can create the key outright or has
+    /// to overwrite.
+    dest_size: Option<u64>,
 }
 
 /// Decides what to do with one source key, counting the "nothing to do"
@@ -227,12 +243,13 @@ fn plan(key: &str, size: u64, dest_size: Option<u64>, selection: Selection, run:
         key: key.to_string(),
         size,
         class,
-        at_dest: dest_size.is_some(),
+        dest_size,
     })
 }
 
 async fn run_batch(
     src: &Arc<dyn Backend>,
+    cipher: &Arc<Cipher>,
     dest: &Arc<dyn Backend>,
     batch: Vec<Work>,
     broken: &mut BrokenDirs,
@@ -241,9 +258,10 @@ async fn run_batch(
     let concurrent = batch.len();
     let mut results = stream::iter(batch.into_iter().map(|work| {
         let src = Arc::clone(src);
+        let cipher = Arc::clone(cipher);
         let dest = Arc::clone(dest);
         async move {
-            let outcome = copy_object(src.as_ref(), dest.as_ref(), &work).await;
+            let outcome = copy_object(src.as_ref(), &cipher, dest.as_ref(), &work).await;
             (work, outcome)
         }
     }))
@@ -269,30 +287,39 @@ async fn run_batch(
     }
 }
 
-async fn copy_object(src: &dyn Backend, dest: &dyn Backend, work: &Work) -> Result<Copied> {
-    if work.size <= INLINE_MAX_BYTES {
-        return copy_small(src, dest, work).await;
+async fn copy_object(src: &dyn Backend, cipher: &Cipher, dest: &dyn Backend, work: &Work) -> Result<Copied> {
+    // The small path reads the destination's copy too, which stays big when the
+    // source's is a pack that got truncated.
+    if work.size.max(work.dest_size.unwrap_or(0)) <= INLINE_MAX_BYTES {
+        return copy_small(src, cipher, dest, work).await;
     }
-    copy_streaming(src, dest, work).await
+    copy_streaming(src, cipher, dest, work).await
+}
+
+/// Whether `key` has to open before it is stored; see the module doc. An
+/// object of unknown class is exempt, since nothing says that whoever wrote it
+/// sealed it.
+fn must_open(key: &str, overwrites: bool) -> bool {
+    (overwrites && inventory::classify(key) != Class::Unknown) || inventory::names_other_objects(key)
 }
 
 /// Small objects go through memory, which buys an exact byte comparison: a
 /// mutable object rewritten to the same value (very common — most config
 /// saves change one field, many change none) costs a read on each side and
 /// no write at all.
-async fn copy_small(src: &dyn Backend, dest: &dyn Backend, work: &Work) -> Result<Copied> {
+async fn copy_small(src: &dyn Backend, cipher: &Cipher, dest: &dyn Backend, work: &Work) -> Result<Copied> {
     let (bytes, etag) = src.get(&work.key).await.context("reading the source object")?;
     if etag.is_none() {
         // Vanished between the listing and now (a repack, a purge). Not an
         // error: the source no longer has it, so neither does the backup.
         return Ok(Copied::Vanished);
     }
-    put_small(dest, &work.key, bytes, work.at_dest).await
+    put_small(dest, cipher, &work.key, bytes, work.dest_size.is_some()).await
 }
 
 /// `at_dest` says whether the destination may already hold `key`; `false`
 /// spares the read.
-async fn put_small(dest: &dyn Backend, key: &str, bytes: Vec<u8>, at_dest: bool) -> Result<Copied> {
+async fn put_small(dest: &dyn Backend, cipher: &Cipher, key: &str, bytes: Vec<u8>, at_dest: bool) -> Result<Copied> {
     let dest_etag = if at_dest {
         let (dest_bytes, dest_etag) = dest.get(key).await.context("reading the destination object")?;
         if dest_bytes == bytes {
@@ -302,6 +329,9 @@ async fn put_small(dest: &dyn Backend, key: &str, bytes: Vec<u8>, at_dest: bool)
     } else {
         None
     };
+    if must_open(key, dest_etag.is_some()) {
+        authenticate::bytes(cipher, key, &bytes).await?;
+    }
     let written = bytes.len() as u64;
     match dest
         .put_cas(key, bytes, dest_etag.as_deref())
@@ -323,7 +353,7 @@ async fn put_small(dest: &dyn Backend, key: &str, bytes: Vec<u8>, at_dest: bool)
 /// doesn't offer one, and doesn't need to — reaching here means the size
 /// already differs or the object is mutable, both of which want an
 /// unconditional overwrite.
-async fn copy_streaming(src: &dyn Backend, dest: &dyn Backend, work: &Work) -> Result<Copied> {
+async fn copy_streaming(src: &dyn Backend, cipher: &Cipher, dest: &dyn Backend, work: &Work) -> Result<Copied> {
     let tmp = tempfile::Builder::new()
         .prefix(".gitquarry-backup-")
         .tempfile()
@@ -332,6 +362,9 @@ async fn copy_streaming(src: &dyn Backend, dest: &dyn Backend, work: &Work) -> R
     src.get_stream(&work.key, &tmp)
         .await
         .context("reading the source object")?;
+    if must_open(&work.key, work.dest_size.is_some()) {
+        authenticate::file(cipher, &work.key, &tmp).await?;
+    }
     dest.put_stream(&work.key, &tmp)
         .await
         .context("writing the destination object")?;
