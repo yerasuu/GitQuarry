@@ -11,7 +11,7 @@
 
 use crate::auth::access;
 use crate::crypto::Cipher;
-use crate::storage::remote::Remote;
+use crate::storage::remote::{Manifest, Remote};
 use crate::storage::{Backend, Cas};
 use crate::{config, git};
 use anyhow::{Context, Result};
@@ -285,18 +285,42 @@ const MANIFEST_PUT_MAX_ATTEMPTS: u32 = 4;
 
 /// Whether a fresh manifest won by a concurrent push leaves our push
 /// mergeable: every ref we touch still sits at the very `old` tip every
-/// gate above validated against, so applying our updates on top loses
-/// nothing. A ref we touch that moved (including one we create) is a
-/// genuine lost race.
-fn merges_cleanly(fresh: &crate::storage::remote::Manifest, updates: &[RefUpdate]) -> bool {
-    updates.iter().all(|u| {
-        fresh
-            .refs
-            .get(&u.refname)
-            .cloned()
-            .unwrap_or_else(|| zero_sha_like(&u.new))
-            == u.old
-    })
+/// gate in [`receive`] validated against, so applying our updates on top
+/// loses nothing. A ref we touch that moved (including one we create), or
+/// one we delete that became HEAD, is a genuine lost race.
+fn merges_cleanly(fresh: &Manifest, updates: &[RefUpdate]) -> bool {
+    deleted_head(fresh, updates).is_none()
+        && updates.iter().all(|u| {
+            fresh
+                .refs
+                .get(&u.refname)
+                .cloned()
+                .unwrap_or_else(|| zero_sha_like(&u.new))
+                == u.old
+        })
+}
+
+/// The branch HEAD points to, when `updates` delete it.
+fn deleted_head<'a>(manifest: &'a Manifest, updates: &[RefUpdate]) -> Option<&'a str> {
+    manifest
+        .head
+        .as_deref()
+        .filter(|head| updates.iter().any(|u| u.refname == *head && is_zero_sha(&u.new)))
+}
+
+fn apply_updates(manifest: &mut Manifest, updates: &[RefUpdate]) {
+    for update in updates {
+        if is_zero_sha(&update.new) {
+            manifest.refs.remove(&update.refname);
+            continue;
+        }
+        manifest.refs.insert(update.refname.clone(), update.new.clone());
+        // Only a branch can be HEAD: a tag pushed first into an empty repo
+        // would otherwise pin HEAD to it, and nothing ever moves it off.
+        if manifest.head.is_none() && update.refname.starts_with("refs/heads/") {
+            manifest.head = Some(update.refname.clone());
+        }
+    }
 }
 
 /// Lands `updates` in the bucket as a push does: checks that the repo
@@ -373,9 +397,7 @@ pub(crate) async fn receive(
     // Git's own refusal to delete the checked-out branch comes after this hook
     // has run, so without this check the manifest would lose the branch (and
     // HEAD) while the client sees the push fail.
-    if let Some(head) = manifest.head.as_deref()
-        && updates.iter().any(|u| u.refname == head && is_zero_sha(&u.new))
-    {
+    if let Some(head) = deleted_head(&manifest, updates) {
         return refuse(format!(
             "push rejected: it deletes the branch HEAD points to ({head}), make another branch the default first"
         ));
@@ -494,28 +516,16 @@ pub(crate) async fn receive(
             .await?;
     }
 
-    for update in updates {
-        if is_zero_sha(&update.new) {
-            new_manifest.refs.remove(&update.refname);
-            if new_manifest.head.as_deref() == Some(update.refname.as_str()) {
-                new_manifest.head = None;
-            }
-            continue;
-        }
-        new_manifest.refs.insert(update.refname.clone(), update.new.clone());
-        // Only a branch can be HEAD: a tag pushed first into an empty repo
-        // would otherwise pin HEAD to it, and nothing ever moves it off.
-        if new_manifest.head.is_none() && update.refname.starts_with("refs/heads/") {
-            new_manifest.head = Some(update.refname.clone());
-        }
-    }
+    apply_updates(&mut new_manifest, updates);
 
     // CAS with one bounded ref-merge retry: a Conflict usually means a
     // concurrent push from another host landed between our read and our
     // put. Every gate above validated OUR updates against THEIR `old`
     // tips, so as long as none of the refs we touch has moved since, the
-    // two pushes are disjoint and merging their ref entries is safe —
-    // no lost update, no re-run of policy checks. A moved touched ref is
+    // two pushes are disjoint and applying ours over the fresh manifest is
+    // safe — no lost update, no re-run of policy checks. Never the other way
+    // round: copying the winner's refs into our older manifest would bring
+    // back the refs it deleted and undo a change of HEAD. A moved touched ref is
     // a genuine lost-race and stays a Stale refusal for the client.
     let put_landed = async {
         for _attempt in 1..=MANIFEST_PUT_MAX_ATTEMPTS {
@@ -525,14 +535,8 @@ pub(crate) async fn receive(
             }
             let (fresh, fresh_etag) = store.get_manifest().await?;
             if merges_cleanly(&fresh, updates) {
-                for (refname, sha) in &fresh.refs {
-                    if !updates.iter().any(|u| u.refname == *refname) {
-                        new_manifest.refs.insert(refname.clone(), sha.clone());
-                    }
-                }
-                if fresh.head.is_some() && new_manifest.head.is_none() {
-                    new_manifest.head = fresh.head.clone();
-                }
+                new_manifest = fresh;
+                apply_updates(&mut new_manifest, updates);
                 etag = fresh_etag;
                 continue;
             }

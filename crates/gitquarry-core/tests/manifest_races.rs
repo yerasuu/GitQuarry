@@ -1,8 +1,13 @@
-//! A merge whose `refs.json` write loses its
+//! A merge and a pushed commit whose `refs.json` write loses its
 //! compare-and-swap: what the winner wrote must survive the retry. The race
 //! is run on demand by a backend, inside the loser's window, not by timing.
 
+use axum::body::Body;
+use axum::http::{Method, Request, StatusCode, header};
+use gitquarry_core::api;
 use gitquarry_core::app::{AppContext, ResolvedRepo};
+use gitquarry_core::auth::domain::pat::{self, Lifetime};
+use gitquarry_core::auth::entities::{ApiGrant, ApiScope, Permission};
 use gitquarry_core::domain::merge_request::{
     self, MergeOutcome, NewMergeRequest, Rejection, RejectionKind, create, merge,
 };
@@ -11,11 +16,14 @@ use gitquarry_core::storage::merge_requests::{MergeStrategy, MrStatus};
 use gitquarry_core::storage::remote::{MANIFEST_SUFFIX, Manifest, Remote};
 use gitquarry_core::storage::{Backend, Cas};
 use gitquarry_i18n::Locale;
-use gitquarry_test_support::{Work, account, cipher, git};
+use gitquarry_test_support::{Page, Work, account, cipher, git, send};
+use serde_json::json;
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 const MAIN: &str = "refs/heads/main";
+const FEATURE: &str = "refs/heads/feature";
 const OTHER: &str = "refs/heads/other";
 const OLD_TAG: &str = "refs/tags/old";
 
@@ -118,6 +126,7 @@ struct Fixture {
     ctx: Arc<AppContext>,
     racing: Arc<Racing>,
     repo: ResolvedRepo,
+    base: String,
     feature: String,
     _dir: tempfile::TempDir,
 }
@@ -143,7 +152,7 @@ impl Fixture {
             .unwrap()
             .unwrap();
         let work = Work::new().await;
-        work.commit(&[("README.md", "# proj\n")], "base").await;
+        let base = work.commit(&[("README.md", "# proj\n")], "base").await;
         git(work.path(), &["branch", "other"]).await;
         git(work.path(), &["tag", "old"]).await;
         git(work.path(), &["checkout", "-q", "-b", "feature"]).await;
@@ -162,6 +171,7 @@ impl Fixture {
             ctx,
             racing,
             repo,
+            base,
             feature,
             _dir: dir,
         }
@@ -181,6 +191,38 @@ impl Fixture {
     async fn mr_status(&self) -> MrStatus {
         let mr = merge_request::get(&self.ctx, &self.repo, 1).await.unwrap().unwrap();
         mr.status
+    }
+
+    async fn commit_to_feature(&self) -> Page {
+        let (user, _) = gitquarry_core::auth::access::get_user(self.ctx.backend().as_ref(), &self.ctx.cipher, "alice")
+            .await
+            .unwrap();
+        let grant = ApiGrant {
+            scopes: [ApiScope::RepoRead, ApiScope::RepoWrite].into(),
+            paths: BTreeMap::new(),
+        };
+        let repos = BTreeMap::from([(self.repo.uid.clone(), Permission::Owner)]);
+        let (_, secret) = pat::create_api(&self.ctx, &user.unwrap().uid, "agent", repos, grant, Lifetime::Default)
+            .await
+            .unwrap()
+            .unwrap();
+        let app = axum::Router::new()
+            .merge(api::router(&self.ctx))
+            .with_state(Arc::clone(&self.ctx));
+        let body = json!({
+            "branch": "feature",
+            "base_sha": self.feature,
+            "message": "Change things",
+            "changes": [{"op": "put", "path": "new.txt", "content": "new\n"}],
+        });
+        let request = Request::builder()
+            .method(Method::POST)
+            .uri(format!("/_api/v1/repos/{}/commits", self.repo.uid))
+            .header(header::HOST, "gq.example:8080")
+            .header(header::AUTHORIZATION, format!("Bearer {secret}"))
+            .body(Body::from(body.to_string()))
+            .unwrap();
+        send(&app, request).await
     }
 }
 
@@ -246,4 +288,22 @@ async fn a_merge_whose_write_landed_but_answered_conflict_is_merged() {
     assert!(fx.racing.fired());
     assert_eq!(fx.manifest().await.refs[MAIN], merged);
     assert_eq!(fx.mr_status().await, MrStatus::Merged);
+}
+
+#[tokio::test]
+async fn a_pushed_commit_that_loses_the_cas_keeps_every_concurrent_ref_change() {
+    let fx = Fixture::new().await;
+    let mut expected = fx.manifest().await;
+    change_everything_else(&mut expected, &fx.base);
+    let sha = fx.base.clone();
+    fx.racing.arm_change(move |m| change_everything_else(m, &sha));
+
+    let page = fx.commit_to_feature().await;
+
+    assert_eq!(page.status, StatusCode::CREATED, "{}", page.body);
+    assert!(fx.racing.fired());
+    let after = fx.manifest().await;
+    assert_ne!(after.refs[FEATURE], fx.feature);
+    expected.refs.insert(FEATURE.to_string(), after.refs[FEATURE].clone());
+    assert_eq!(after, expected);
 }

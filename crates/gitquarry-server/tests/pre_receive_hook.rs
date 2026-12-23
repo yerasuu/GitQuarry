@@ -8,13 +8,14 @@
 use gitquarry_core::auth::access;
 use gitquarry_core::auth::entities::{Group, Permission, User};
 use gitquarry_core::crypto::{Cipher, bootstrap};
-use gitquarry_core::storage::Backend;
 use gitquarry_core::storage::entities::{OwnerRef, RepoConfig};
 use gitquarry_core::storage::remote::{Manifest, Remote};
 use gitquarry_core::storage::settings;
 use gitquarry_core::storage::uid::Uid;
+use gitquarry_core::storage::{Backend, Cas};
 use gitquarry_test_support::backend;
 use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsStr;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -218,6 +219,11 @@ impl Fixture {
     /// Spawns the hook without waiting, for tests that race two pushes.
     /// Stdin is already fed and closed; the caller only waits.
     fn spawn_hook(&self, actor: Option<&str>, input: &str) -> std::process::Child {
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        self.spawn_hook_with_path(actor, input, &path)
+    }
+
+    fn spawn_hook_with_path(&self, actor: Option<&str>, input: &str, path: &OsStr) -> std::process::Child {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_gitquarry"));
         cmd.arg("pre-receive-hook")
             .env("GITQUARRY_BUCKET", "main")
@@ -225,6 +231,7 @@ impl Fixture {
             .env("GITQUARRY_CONFIG", self.dir.path().join("gitquarry.toml"))
             .env("GIT_DIR", &self.git_dir)
             .env("NO_COLOR", "1")
+            .env("PATH", path)
             .env_remove("RUST_LOG")
             .env_remove("GITQUARRY_ACTOR")
             .stdin(Stdio::piped())
@@ -600,6 +607,60 @@ async fn two_concurrent_pushes_on_disjoint_refs_both_land() {
     let refs = f.refs().await;
     assert_eq!(refs["refs/heads/three"], f.child);
     assert_eq!(refs["refs/heads/two"], f.child);
+}
+
+/// A push may delete a branch that isn't HEAD, but not one that became HEAD
+/// after its checks ran: the retry over the winner's manifest would leave the
+/// repo with no default branch. A `git` that waits holds the push between
+/// reading `refs.json` and writing it.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_push_deleting_a_branch_that_became_head_meanwhile_is_refused() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = Fixture::with_engine("sha1", Owner::Alice, "files").await;
+    let bin = f.dir.path().join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    let (reached, go) = (f.dir.path().join("reached"), f.dir.path().join("go"));
+    let real_path = std::env::var_os("PATH").unwrap();
+    let script = format!(
+        "#!/bin/sh\nPATH='{path}'\ncase \" $* \" in *' pack-objects '*)\n  : > '{reached}'\n  i=0\n  \
+         while [ ! -e '{go}' ] && [ $i -lt 600 ]; do sleep 0.05; i=$((i+1)); done;;\nesac\nexec git \"$@\"\n",
+        path = real_path.to_string_lossy(),
+        reached = reached.display(),
+        go = go.display(),
+    );
+    let waiting_git = bin.join("git");
+    std::fs::write(&waiting_git, script).unwrap();
+    std::fs::set_permissions(&waiting_git, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let path = std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(&real_path))).unwrap();
+
+    let input = format!(
+        "{base} {zero} refs/heads/dev\n{zero} {child} refs/heads/new\n",
+        base = f.base,
+        zero = f.zero(),
+        child = f.child,
+    );
+    let push = f.spawn_hook_with_path(Some("alice"), &input, &path);
+    for _ in 0..600 {
+        if reached.exists() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert!(reached.exists(), "the push never got to packing its objects");
+    let backend = f.reader_backend();
+    let cipher = Arc::new(bootstrap::open_cipher(backend.as_ref(), PASSPHRASE).await.unwrap());
+    let remote = Remote::new(backend, format!("repos/{}", f.repo_uid), cipher);
+    let (mut manifest, etag) = remote.get_manifest().await.unwrap();
+    manifest.head = Some("refs/heads/dev".to_string());
+    assert_eq!(remote.put_manifest(&manifest, etag.as_deref()).await.unwrap(), Cas::Ok);
+    std::fs::write(&go, "").unwrap();
+
+    let out = push.wait_with_output().unwrap();
+
+    assert!(!out.status.success(), "the push deleted the default branch");
+    let (after, _) = remote.get_manifest().await.unwrap();
+    assert_eq!(after, manifest);
 }
 
 /// kb #215: a push moving several refs walks once and uploads one pack
