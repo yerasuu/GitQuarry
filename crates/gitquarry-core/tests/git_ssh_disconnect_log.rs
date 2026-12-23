@@ -1,6 +1,7 @@
 //! What `git::ssh::run_server` logs for a connection that ends badly. Alone in
 //! its binary because it installs the process-wide tracing subscriber.
 
+use gitquarry_test_support::module_process::free_port;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
@@ -66,11 +67,7 @@ async fn a_hang_up_is_logged_at_debug_and_a_protocol_failure_as_an_error() {
     .unwrap();
     let bucket = tempfile::tempdir().unwrap();
     let ctx = Arc::new(gitquarry_test_support::ctx(bucket.path()));
-    let port = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
+    let port = free_port();
     tokio::spawn(async move {
         gitquarry_core::git::ssh::run_server(&format!("127.0.0.1:{port}"), ctx)
             .await

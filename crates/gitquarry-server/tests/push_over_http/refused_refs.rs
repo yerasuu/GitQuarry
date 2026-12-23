@@ -5,6 +5,7 @@ use super::{new_repo, new_repo_in, push_trunk_and_side, repo_with_trunk_and_side
 use gitquarry_core::app::AppContext;
 use gitquarry_core::auth::domain::user;
 use gitquarry_core::storage::remote::{Manifest, Remote};
+use gitquarry_test_support::module_process::free_port;
 use gitquarry_test_support::{Work, git};
 use std::path::{Path, PathBuf};
 use std::process::Output;
@@ -337,11 +338,7 @@ async fn an_atomic_push_over_ssh_is_told_apart_too() {
     user::add_pubkey(&ctx, "alice", public.trim(), gitquarry_i18n::Locale::En)
         .await
         .unwrap();
-    let port = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
+    let port = free_port();
     let server_ctx = Arc::clone(&ctx);
     tokio::spawn(async move { gitquarry_core::git::ssh::run_server(&format!("127.0.0.1:{port}"), server_ctx).await });
     for _ in 0..100 {

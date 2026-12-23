@@ -8,6 +8,7 @@ use gitquarry_core::auth::access;
 use gitquarry_core::auth::domain::user::{self, NewUser};
 use gitquarry_core::auth::entities::Permission;
 use gitquarry_i18n::Locale;
+use gitquarry_test_support::module_process::free_port;
 use russh::client::{self, Handler};
 use russh::keys::agent::AgentIdentity;
 use russh::keys::signature::Signer as _;
@@ -89,11 +90,7 @@ async fn start() -> Fixture {
     user::add_pubkey(&ctx, USER, &pubkey, Locale::En).await.unwrap();
 
     let server_ctx = Arc::clone(&ctx);
-    let port = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
+    let port = free_port();
     tokio::spawn(async move {
         gitquarry_core::git::ssh::run_server(&format!("127.0.0.1:{port}"), server_ctx)
             .await
