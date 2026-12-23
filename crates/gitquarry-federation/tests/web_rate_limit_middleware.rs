@@ -317,3 +317,52 @@ async fn a_token_s_repo_listing_counts_for_each_repo_core_is_asked_about() {
     assert_eq!(one("/_api/repos/acme/open").await.status, StatusCode::OK);
     assert_eq!(one("/_api/repos/acme/elsewhere").await.status, StatusCode::NOT_FOUND);
 }
+
+/// A client past its share of unknown tokens is a public caller whatever it
+/// sends, although its own ceiling (a peer's override here) still has room.
+/// Only access tokens: a sister's secret is a credential of another kind.
+#[tokio::test]
+async fn an_ignored_token_opens_nothing_and_a_sister_secret_still_does() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = test_state(dir.path(), true);
+    seed_boosted_peer(&state).await;
+    let (backend, cipher) = (state.backend.as_ref(), &state.cipher);
+    gitquarry_federation::sister::request(backend, cipher, "acme")
+        .await
+        .unwrap();
+    gitquarry_federation::sister::confirm_after_handshake(backend, cipher, "acme", "sister-secret")
+        .await
+        .unwrap();
+    let (_, secret) = gitquarry_federation::domain::token::create(
+        backend,
+        cipher,
+        "alice",
+        "pulls",
+        [gitquarry_wire::Uid::from("uid".to_string())].into_iter().collect(),
+        true,
+        None,
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let merge = async |ip: &str| {
+        let req = Request::post("/_api/pulls/merge")
+            .header("x-forwarded-for", ip)
+            .header(header::AUTHORIZATION, format!("Bearer {secret}"))
+            .body(Body::from(r#"{"repo":"alice/demo","number":1}"#))
+            .unwrap();
+        send(&router(Arc::clone(&state)), req).await.status
+    };
+
+    assert!(allowed(&state, "1.2.3.4", Some("token_garbage")).await);
+    assert_eq!(merge("1.2.3.4").await, StatusCode::UNAUTHORIZED);
+    // From elsewhere the same token resolves, and core is asked (and is down).
+    assert_eq!(merge("9.9.9.9").await, StatusCode::BAD_GATEWAY);
+
+    let bans = Request::get("/_federation/sister/bans")
+        .header("x-forwarded-for", "1.2.3.4")
+        .header(header::AUTHORIZATION, "Bearer sister-secret")
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(send(&router(Arc::clone(&state)), bans).await.status, StatusCode::OK);
+}

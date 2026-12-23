@@ -551,6 +551,10 @@ serves for the running version.
   reaches `rate_limit_token_max` or `rate_limit_public_max` sooner there.
   Creating tokens on `/_account/tokens` is limited per user in the same way, and a
   token names at most 256 repos.
+- A federation access token sent by a client that has used up its unknown-token
+  allowance is now ignored everywhere, as documented: `/_api/*` answers as to
+  anyone without a token. Such a token was still looked up, and still worked,
+  for a client whose own limit on `/_peers` is above the public one.
 - `/_api/repos` with a token counts against `rate_limit_token_max` as 1 plus 1 per
   repo the token names, instead of as one request, since core is asked about each.
   `/_api/repos/{name}` no longer asks about the token's other repos, and counts as 3.

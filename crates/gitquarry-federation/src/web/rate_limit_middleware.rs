@@ -77,11 +77,11 @@ fn core_calls(method: &Method, path: &str) -> CoreCalls {
 /// itself — holding a `&Request` across the `await`s below would make the
 /// enclosing future non-`Send` (its body type isn't `Sync`), which
 /// `axum::middleware::from_fn`'s boxed future requires.
+///
+/// `bearer` must be one still worth a lookup ([`ignores_token`]).
 async fn check(state: &FederationState, bearer: Option<String>, ip: String, cost: CoreCalls) -> bool {
     let (public_max, public_window) = (state.rate_limit_public_max, state.rate_limit_public_window);
-    if let Some(secret) = bearer
-        && state.rate_limiter.may_look_up_token(&ip, public_max, public_window)
-    {
+    if let Some(secret) = bearer {
         if let Ok(Some((owner, token))) = access::resolve_by_token(state.backend.as_ref(), &state.cipher, &secret).await
         {
             return state.rate_limiter.check_token(
@@ -110,16 +110,33 @@ async fn check(state: &FederationState, bearer: Option<String>, ip: String, cost
     state.rate_limiter.check_public(&ip, cost.public, max, public_window)
 }
 
+/// Whether `ip` has sent so many unknown tokens that whatever token it sends
+/// now is ignored.
+fn ignores_token(state: &FederationState, ip: &str) -> bool {
+    !state
+        .rate_limiter
+        .may_look_up_token(ip, state.rate_limit_public_max, state.rate_limit_public_window)
+}
+
 type BoxResponseFuture = Pin<Box<dyn Future<Output = Response> + Send>>;
 
 /// Returns the closure `axum::middleware::from_fn` wants, with `state`
 /// captured — same pattern `web::require_internal_token`'s own caller
 /// uses for its captured secret.
 pub(super) fn layer(state: Arc<FederationState>) -> impl Fn(Request, Next) -> BoxResponseFuture + Clone {
-    move |req: Request, next: Next| {
+    move |mut req: Request, next: Next| {
         let state = Arc::clone(&state);
-        let bearer = bearer_token(&req);
         let ip = client_ip(&req);
+        let mut bearer = bearer_token(&req);
+        if bearer.is_some() && ignores_token(&state, &ip) {
+            bearer = None;
+            // The handlers look the token up themselves, so an ignored one
+            // must not reach them. A sister's secret comes in the same header
+            // and is no access token: its routes keep it.
+            if req.uri().path().starts_with("/_api/") {
+                req.headers_mut().remove(header::AUTHORIZATION);
+            }
+        }
         let cost = core_calls(req.method(), req.uri().path());
         Box::pin(async move {
             if !check(&state, bearer, ip, cost).await {
