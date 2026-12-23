@@ -2,6 +2,7 @@
 //! `--json` errors as one `{"error": {...}}` document.
 
 use crate::server::{REPO, Server, run_gq};
+use gitquarry_test_support::module_process::free_port;
 
 #[tokio::test(flavor = "multi_thread")]
 async fn api_prints_the_raw_answer() {
@@ -141,11 +142,7 @@ async fn each_error_class_has_its_exit_code() {
     human.exits(4);
     assert!(human.stdout.is_empty(), "{}", human.stdout);
 
-    let port = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
+    let port = free_port();
     let refused = run_gq(
         server.home.path(),
         &["repo", "list", "--json"],

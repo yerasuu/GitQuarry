@@ -2,6 +2,7 @@
 //! key runs `deploy.sh` and opens nothing else. Only dry runs, so nothing is
 //! ever deployed.
 
+use gitquarry_test_support::module_process::free_port;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -109,11 +110,7 @@ impl Host {
         };
         std::fs::write(&authorized, entry).unwrap();
 
-        let port = std::net::TcpListener::bind(("127.0.0.1", 0))
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port();
+        let port = free_port();
         let config = root.join("sshd_config");
         // StrictModes off because a temp dir's parents are not this user's;
         // PATH because sshd's default one misses tools kept elsewhere.

@@ -7,6 +7,7 @@ use gitquarry_core::app::AppContext;
 use gitquarry_core::config::Config;
 use gitquarry_core::crypto::bootstrap;
 use gitquarry_test_support::FakeProxy;
+use gitquarry_test_support::module_process::free_port;
 use gitquarry_wire::ipc::INTERNAL_TOKEN_HEADER;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
@@ -19,14 +20,6 @@ const TOKENS: [&str; 3] = [
     "tracker-internal-token",
     "artifacts-internal-token",
 ];
-
-fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
-}
 
 /// Stands for all three modules: healthy, and keeps the token of each call.
 async fn fake_modules() -> (String, Arc<Mutex<Vec<String>>>) {
