@@ -190,7 +190,13 @@ async fn a_ref_whose_lock_is_held_in_the_mirror_is_never_recorded() {
         let args: Vec<&str> = std::iter::once(url.as_str()).chain(refspecs.iter().copied()).collect();
         let stderr = assert_refused(dir.path(), &ctx, &work, &args).await;
         assert!(stderr.contains("it is locked"), "{stderr}");
-        std::fs::remove_file(&lock).unwrap();
+        // The sync after the push removes it first when the cached manifest
+        // expired during the push: it then syncs in full, waits out the lock's
+        // age and takes it for abandoned.
+        match std::fs::remove_file(&lock) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            removed => removed.unwrap(),
+        }
         std::fs::remove_file(&held).unwrap();
     }
 }
