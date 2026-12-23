@@ -1,10 +1,11 @@
 //! Unlocks that overlap: the slower one must not free a path somebody else has
-//! locked since.
+//! locked since. And one the bucket refuses.
 
 use gitquarry_core::storage::lfs_locks::{self, CreatedLock, LfsLock};
 use gitquarry_core::storage::uid::Uid;
 use gitquarry_core::storage::{Backend, Cas};
 use gitquarry_test_support::interrupted::{Before, Interrupted};
+use gitquarry_test_support::undeletable::Undeletable;
 use gitquarry_test_support::{backend, cipher};
 use s3db::{Cipher, DeleteOutcome};
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -137,4 +138,20 @@ async fn an_unlock_overtaken_by_another_leaves_the_next_lock_alone() {
         panic!("carol got a path bob holds");
     };
     assert_eq!(held.owner, "bob");
+}
+
+#[tokio::test]
+async fn an_unlock_whose_record_the_bucket_keeps_is_an_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let bucket = backend(dir.path());
+    let (cipher, uid) = (cipher(), Uid::new());
+    let held = granted(bucket.as_ref(), &cipher, &uid, "alice").await;
+    let refusing = Undeletable::over(Arc::clone(&bucket), &format!("repos/{uid}/lfs-locks/{}", held.id));
+
+    let refused = lfs_locks::delete_lock(refusing.as_ref(), &cipher, &uid, &held).await;
+
+    assert!(refused.is_err());
+    lfs_locks::delete_lock(bucket.as_ref(), &cipher, &uid, &held)
+        .await
+        .unwrap();
 }

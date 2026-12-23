@@ -8,6 +8,7 @@
 //! methods on purpose: a lock is small JSON metadata about a path, never a
 //! content-addressed blob.
 
+use super::removal::delete_confirmed;
 use super::uid::Uid;
 use super::{Backend, Cas, REPOS_PREFIX};
 use crate::crypto::Cipher;
@@ -187,7 +188,7 @@ pub async fn delete_lock(backend: &dyn Backend, cipher: &Cipher, uid: &Uid, lock
 }
 
 async fn delete_lock_record(backend: &dyn Backend, cipher: &Cipher, uid: &Uid, id: u64) -> Result<()> {
-    lfs_locks_collection(uid).delete(backend, cipher, &id.to_string()).await
+    delete_confirmed(backend, cipher, &lfs_locks_collection(uid), &id.to_string()).await
 }
 
 /// Every lock currently held on this repo. Skips [`COUNTER_KEY`], same
