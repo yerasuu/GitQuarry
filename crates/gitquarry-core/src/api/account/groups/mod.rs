@@ -153,9 +153,8 @@ fn no_such_group() -> ApiError {
 }
 
 fn sees(principal: &ApiPrincipal, chain: &[Group]) -> bool {
-    let me = &principal.user().uid;
     principal.instance_admin(Level::Read)
-        || (principal.account(Level::Read) && chain.iter().any(|g| g.role_of(me).is_some()))
+        || (principal.account(Level::Read) && access::is_group_member(&principal.user().uid, chain))
 }
 
 /// The group `name`, if the request may see it.

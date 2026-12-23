@@ -1,7 +1,8 @@
 //! `/_profile/<name>`: public list of one user's repos — reachable from
 //! wherever an owner name shows up (a repo header's "owner:" line, see
 //! [`crate::webui::header_bar`]). A `name` that turns out to be a group
-//! redirects to [`super::group`], which has a real page for one: those two
+//! redirects a viewer who may see it to [`super::group`], which has a real
+//! page for one, and renders as a name nobody has for anyone else. Those two
 //! kinds of namespace are mutually exclusive (see
 //! [`gitquarry_core::auth::access::reserve_namespace`]), so a single link
 //! shape keeps working for both.
@@ -43,10 +44,10 @@ pub(crate) async fn handler_profile_get(
     // the same repos, which is what this page used to do. Every
     // `RepoConfig::owner` link in the UI points here regardless of which
     // kind the owner is, so the redirect is what keeps that one link shape
-    // working for both.
-    if access::get_group(ctx.backend().as_ref(), &ctx.cipher, &name)
+    // working for both. A group the viewer may not see falls through to the
+    // page of an unknown name, since a redirect would confirm it exists.
+    if super::group::visible_chain(&ctx, viewer.as_ref(), &name)
         .await?
-        .0
         .is_some()
     {
         return Ok(axum::response::Redirect::to(&format!("/_group/{}", url_encode(&name))).into_response());

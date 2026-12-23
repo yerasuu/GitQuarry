@@ -2,7 +2,7 @@
 //! repos are seeded through `gitquarry-core`'s own domain API, viewers log
 //! in with a real password.
 
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode, header};
 use gitquarry_core::app::AppContext;
 use gitquarry_core::auth::access;
 use gitquarry_core::auth::domain::group;
@@ -99,58 +99,137 @@ async fn renders_the_groups_repos_and_subgroups() {
     gq.group("team", &alice, Some(&acme)).await;
     gq.repo("acme/web", &acme, Visibility::Public).await;
 
-    let page = gq.get("/_group/acme", None).await;
+    let session = gq.login("alice").await;
+    let page = gq.get("/_group/acme", Some(&session)).await;
     assert!(main_of(&page).contains(r#"href="/acme/web""#), "{}", page.body);
     assert!(main_of(&page).contains(r#"href="/_group/acme/team""#), "{}", page.body);
 }
 
-/// Who belongs to a group, and its private repos, are only shown to the
-/// group itself — anonymous visitors and logged-in outsiders see neither.
+/// `page` with `name` and the avatar generated from it, the only parts drawn
+/// from the requested name, masked out.
+fn without_name(page: &Page, name: &str) -> String {
+    let body = match page.body.split_once("<h3><svg") {
+        Some((before, rest)) => {
+            let (_, after) = rest.split_once("</svg>").expect("unclosed identicon");
+            format!("{before}{after}")
+        }
+        None => page.body.clone(),
+    };
+    body.replace(name, "NAME")
+}
+
+/// `headers` without the length, which follows the generated avatar's.
+fn without_length(page: &Page) -> HeaderMap {
+    let mut headers = page.headers.clone();
+    headers.remove(header::CONTENT_LENGTH);
+    headers
+}
+
+/// Any difference between the two would tell whether a group exists. The
+/// group holds a public repo too: that repo is open to anyone, the group
+/// isn't.
 #[tokio::test]
-async fn hides_members_and_private_repos_from_a_non_member() {
+async fn a_group_the_viewer_is_not_in_answers_exactly_like_an_unknown_name() {
     let gq = Instance::new().await;
     let alice = gq.user("alice").await;
-    gq.user("bob").await;
     gq.user("carol").await;
     let acme = gq.group("acme", &alice, None).await;
-    gq.add_member("acme", "bob", "developer").await;
+    gq.group("team", &alice, Some(&acme)).await;
+    gq.repo("acme/web", &acme, Visibility::Public).await;
     gq.repo("acme/secret", &acme, Visibility::Private).await;
 
     let carol = gq.login("carol").await;
     for session in [None, Some(carol.as_str())] {
-        let page = gq.get("/_group/acme", session).await;
-        assert!(!main_of(&page).contains("alice"), "{}", page.body);
-        assert!(!main_of(&page).contains("acme/secret"), "{}", page.body);
-        assert!(main_of(&page).contains("only the group's own members see who belongs to it"));
+        for (hidden, unknown, status) in [
+            ("/_group/acme", "/_group/nope", StatusCode::NOT_FOUND),
+            ("/_group/acme/team", "/_group/nope/team", StatusCode::NOT_FOUND),
+            ("/_group/acme/team", "/_group/acme/nope", StatusCode::NOT_FOUND),
+            ("/_profile/acme", "/_profile/nope", StatusCode::OK),
+            ("/_profile/acme%2Fteam", "/_profile/nope%2Fteam", StatusCode::OK),
+            (
+                "/_profile/acme/favorites",
+                "/_profile/nope/favorites",
+                StatusCode::NOT_FOUND,
+            ),
+            ("/_avatar/acme", "/_avatar/nope", StatusCode::NOT_FOUND),
+        ] {
+            let (hidden_name, unknown_name) = if unknown == "/_group/acme/nope" {
+                ("team", "nope")
+            } else {
+                ("acme", "nope")
+            };
+            let a = Session::get_as(&gq.app, hidden, session).await;
+            let b = Session::get_as(&gq.app, unknown, session).await;
+            assert_eq!(a.status, status, "{hidden}: {}", a.body);
+            assert_eq!(a.status, b.status, "{hidden}");
+            assert_eq!(without_length(&a), without_length(&b), "{hidden}");
+            assert_eq!(
+                without_name(&a, hidden_name),
+                without_name(&b, unknown_name),
+                "{hidden}"
+            );
+        }
     }
-
-    let bob = gq.login("bob").await;
-    let page = gq.get("/_group/acme", Some(&bob)).await;
-    assert!(main_of(&page).contains(r#"href="/_profile/alice""#), "{}", page.body);
-    assert!(main_of(&page).contains(r#"href="/acme/secret""#), "{}", page.body);
 }
 
-/// An unlisted group repo is listed like a private one: members see it on
-/// the group page, outsiders don't, though they can still open it by URL.
+/// The management form names a group too, in every action a non-admin has.
 #[tokio::test]
-async fn lists_an_unlisted_repo_only_to_members() {
+async fn managing_a_group_the_viewer_is_not_in_answers_exactly_like_an_unknown_name() {
     let gq = Instance::new().await;
     let alice = gq.user("alice").await;
     gq.user("carol").await;
+    gq.group("acme", &alice, None).await;
+
+    let carol = Session::login(&gq.app, "carol").await;
+    for (action, field) in [
+        ("set_description", "name"),
+        ("set_member", "name"),
+        ("remove_member", "name"),
+        ("delete_group", "name"),
+        ("set_storage_quota", "name"),
+        ("add_group", "parent"),
+    ] {
+        let fields = |name| [("group_action", action), (field, name)];
+        let hidden = carol.post(&gq.app, "/_groups", &fields("acme")).await;
+        let unknown = carol.post(&gq.app, "/_groups", &fields("nope")).await;
+        assert_eq!(hidden.status, StatusCode::FORBIDDEN, "{action}: {}", hidden.body);
+        assert_eq!(hidden.status, unknown.status, "{action}");
+        assert_eq!(hidden.headers, unknown.headers, "{action}");
+        assert_eq!(
+            without_name(&hidden, "acme"),
+            without_name(&unknown, "nope"),
+            "{action}"
+        );
+    }
+}
+
+/// Membership at any tier opens the page with its members and every repo,
+/// unlisted and private ones included, and a global admin needs none.
+#[tokio::test]
+async fn shows_members_and_every_repo_to_a_member_and_an_admin() {
+    let gq = Instance::new().await;
+    let alice = gq.user("alice").await;
+    gq.user("bob").await;
+    gitquarry_test_support::user(&gq.ctx, "root", true).await;
     let acme = gq.group("acme", &alice, None).await;
+    gq.add_member("acme", "bob", "guest").await;
+    gq.repo("acme/secret", &acme, Visibility::Private).await;
     gq.repo("acme/hidden", &acme, Visibility::Unlisted).await;
 
-    let carol = gq.login("carol").await;
-    for session in [None, Some(carol.as_str())] {
-        let page = gq.get("/_group/acme", session).await;
-        assert!(!main_of(&page).contains("acme/hidden"), "{}", page.body);
-        let repo = Session::get_as(&gq.app, "/acme/hidden", session).await;
-        assert_eq!(repo.status, StatusCode::OK, "{}", repo.body);
+    for username in ["bob", "root"] {
+        let session = gq.login(username).await;
+        let page = gq.get("/_group/acme", Some(&session)).await;
+        for href in ["/_profile/alice", "/acme/secret", "/acme/hidden"] {
+            assert!(
+                main_of(&page).contains(&format!(r#"href="{href}""#)),
+                "{href} missing for {username}: {}",
+                page.body
+            );
+        }
+        let profile = Session::get_as(&gq.app, "/_profile/acme", Some(&session)).await;
+        assert_eq!(profile.status, StatusCode::SEE_OTHER);
+        assert_eq!(profile.location(), "/_group/acme");
     }
-
-    let own = gq.login("alice").await;
-    let page = gq.get("/_group/acme", Some(&own)).await;
-    assert!(main_of(&page).contains(r#"href="/acme/hidden""#), "{}", page.body);
 }
 
 /// A subgroup's page has to show the members it inherited — that inheritance
@@ -179,10 +258,29 @@ async fn links_every_ancestor_in_the_breadcrumb() {
     let acme = gq.group("acme", &alice, None).await;
     gq.group("team", &alice, Some(&acme)).await;
 
-    let page = gq.get("/_group/acme/team", None).await;
+    let session = gq.login("alice").await;
+    let page = gq.get("/_group/acme/team", Some(&session)).await;
     assert!(main_of(&page).contains(r#"href="/_group/acme""#), "{}", page.body);
     // The page's own group is the last crumb, not a link to itself.
     assert!(!main_of(&page).contains(r#"href="/_group/acme/team""#), "{}", page.body);
+}
+
+/// Membership inherits downward only: the parent's page is a 404 for a member
+/// of just the subgroup, so its crumb can't be a link.
+#[tokio::test]
+async fn a_member_of_only_a_subgroup_does_not_see_its_parent() {
+    let gq = Instance::new().await;
+    let alice = gq.user("alice").await;
+    gq.user("bob").await;
+    let acme = gq.group("acme", &alice, None).await;
+    gq.group("team", &alice, Some(&acme)).await;
+    gq.add_member("acme/team", "bob", "developer").await;
+
+    let session = gq.login("bob").await;
+    let page = gq.get("/_group/acme/team", Some(&session)).await;
+    assert!(!main_of(&page).contains(r#"href="/_group/acme""#), "{}", page.body);
+    let parent = Session::get_as(&gq.app, "/_group/acme", Some(&session)).await;
+    assert_eq!(parent.status, StatusCode::NOT_FOUND, "{}", parent.body);
 }
 
 #[tokio::test]

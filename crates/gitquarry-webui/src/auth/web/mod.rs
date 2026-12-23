@@ -14,7 +14,7 @@
 //! cookies), [`passkey`] (`/_account/passkeys/*`, WebAuthn registration
 //! and removal), [`profile`] (`/_profile/<username>`, public repo listing),
 //! [`users`] (`/_users`, admin), [`groups`] (`/_groups`, shared namespaces),
-//! [`group`] (`/_group/<path>`, one group's own public page — repos,
+//! [`group`] (`/_group/<path>`, one group's own page, for its members — repos,
 //! subgroups, members).
 //! Routed from [`crate::webui::run_server`]'s own route table, same as any
 //! other `webui::*` handler module.

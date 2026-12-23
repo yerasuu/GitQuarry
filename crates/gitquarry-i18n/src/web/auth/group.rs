@@ -12,16 +12,6 @@ msg!(group_no_repos_visible() {
 msg!(group_manage_link() { Locale::Es => "administrar el grupo", Locale::En => "manage this group" });
 
 msg!(
-    /// Why the member list isn't on the page for someone outside the group —
-    /// who belongs to a group is only shown to the group itself, same
-    /// reasoning its private repos aren't listed either.
-    group_members_hidden() {
-        Locale::Es => "(solo los miembros del grupo ven la lista de miembros)",
-        Locale::En => "(only the group's own members see who belongs to it)",
-    }
-);
-
-msg!(
     /// The role a member holds here comes from an ancestor group, not from
     /// this one — GitLab shows the same distinction, and without it a
     /// subgroup's page looks like it granted access it never did.

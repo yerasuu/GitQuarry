@@ -69,7 +69,8 @@ use futures::{Stream, StreamExt};
 use gitquarry_core::api::auth::ApiPrincipal;
 use gitquarry_core::api::error::{ApiError, ErrorCode};
 use gitquarry_core::app::{AppContext, ArtifactsLink};
-use gitquarry_core::auth::entities::Permission;
+use gitquarry_core::auth::access;
+use gitquarry_core::auth::entities::{Permission, User};
 use gitquarry_core::auth::username_lookups::Lookup;
 use gitquarry_core::storage::entities::OwnerRef;
 use gitquarry_core::validate::validate_package_namespace;
@@ -255,15 +256,15 @@ enum Ceiling {
 /// a client that also holds a cookie is what the request acts as. Anything
 /// else goes through [`ApiPrincipal`], which answers a missing credential
 /// with the 401 a client needs and counts it as a failed one.
-async fn authenticate(ctx: &Arc<AppContext>, parts: &mut Parts) -> Result<(String, Ceiling), ApiError> {
+async fn authenticate(ctx: &Arc<AppContext>, parts: &mut Parts) -> Result<(User, Ceiling), ApiError> {
     if !parts.headers.contains_key(header::AUTHORIZATION)
         && let Some(user) = login::current_user(ctx, &parts.headers).await
     {
-        return Ok((user.username, Ceiling::Session));
+        return Ok((user, Ceiling::Session));
     }
     let principal = ApiPrincipal::from_request_parts(parts, ctx).await?;
     let ceiling = principal.packages_ceiling();
-    Ok((principal.user().username.clone(), Ceiling::Token(ceiling)))
+    Ok((principal.user().clone(), Ceiling::Token(ceiling)))
 }
 
 /// The registry URL npm clients use for this namespace, which artifacts
@@ -364,6 +365,20 @@ fn idle_bounded(
     .fuse()
 }
 
+/// The owner `namespace` names, or `None` for a group `user` holds no role in,
+/// which has to look like, and count against the lookup limit as, a name
+/// nobody has. Being a global admin raises nothing over packages, so it
+/// doesn't here either.
+async fn visible_owner(ctx: &AppContext, user: &User, namespace: &str) -> anyhow::Result<Option<OwnerRef>> {
+    let owner = gitquarry_core::domain::repo::resolve_owner_ref(ctx, namespace).await?;
+    let Some(group @ OwnerRef::Group(_)) = &owner else {
+        return Ok(owner);
+    };
+    let role =
+        access::effective_namespace_permission_for_user(ctx.backend().as_ref(), &ctx.cipher, user, group).await?;
+    Ok(owner.filter(|_| role.is_some()))
+}
+
 /// Every `/_packages/*` request. See the module doc for the URL shape and
 /// what is checked before anything is forwarded.
 pub(crate) async fn proxy(axum::extract::State(ctx): State_, req: Request) -> Response {
@@ -407,7 +422,7 @@ pub(crate) async fn proxy(axum::extract::State(ctx): State_, req: Request) -> Re
         return too_large(artifacts.max_request_bytes);
     }
 
-    let (username, ceiling) = match authenticate(&ctx, &mut parts).await {
+    let (user, ceiling) = match authenticate(&ctx, &mut parts).await {
         Ok(caller) => caller,
         Err(e) => return e.into_response(),
     };
@@ -423,13 +438,13 @@ pub(crate) async fn proxy(axum::extract::State(ctx): State_, req: Request) -> Re
             .with_hint("create an API token with the packages scope this request needs")
             .into_response();
     }
-    let lookup = gitquarry_core::domain::repo::resolve_owner_ref(&ctx, &namespace);
+    let lookup = visible_owner(&ctx, &user, &namespace);
     // The caller's own namespace gives nothing away, so being over the limit
     // must not cut them off from their own packages.
-    let found = if namespace == username {
+    let found = if namespace == user.username {
         lookup.await.map(|owner| owner.map_or(Lookup::Unknown, Lookup::Found))
     } else {
-        ctx.username_lookups.find(&username, lookup).await
+        ctx.username_lookups.find(&user.username, lookup).await
     };
     let owner = match found {
         Ok(Lookup::Found(OwnerRef::User(uid))) => NamespaceOwner::User(uid),
@@ -449,7 +464,7 @@ pub(crate) async fn proxy(axum::extract::State(ctx): State_, req: Request) -> Re
 
     let mut headers = forwarded_headers(&parts.headers);
     let (Ok(caller), Ok(owner), Ok(namespace)) = (
-        HeaderValue::from_str(&username),
+        HeaderValue::from_str(&user.username),
         HeaderValue::from_str(&owner.to_string()),
         HeaderValue::from_str(&utf8_percent_encode(&namespace, NAMESPACE_ENCODE).to_string()),
     ) else {

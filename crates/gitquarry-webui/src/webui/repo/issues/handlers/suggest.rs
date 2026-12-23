@@ -148,7 +148,7 @@ pub(crate) async fn handler_users_suggest(
     // a grant on this repo, so they are listed just for the callers who may
     // read that member list on `/_group/<path>`. Otherwise a lone per-repo
     // Reporter grant would enumerate the whole group.
-    let sees_group = me.is_admin || chain.iter().any(|g| g.role_of(&me.uid).is_some());
+    let sees_group = access::can_see_group(Some(&me), &chain);
     let mut uids: BTreeSet<Uid> = BTreeSet::new();
     for group in &chain {
         if sees_group {

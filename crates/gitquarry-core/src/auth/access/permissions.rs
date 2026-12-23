@@ -114,6 +114,21 @@ pub fn owns_group(user_uid: &Uid, chain: &[Group]) -> bool {
     chain.iter().any(|g| g.role_of(user_uid) >= Some(Permission::Owner))
 }
 
+/// Whether `user` may know that the innermost group of `chain` exists: a
+/// member at any tier of it or of an ancestor, or a global admin. Anyone else,
+/// an anonymous viewer (`None`) included, must get the answer for a name
+/// nobody has, public repos in the group or not. `chain` must be the group's
+/// whole [`ancestor_group_chain`], or inherited members are left out.
+pub fn can_see_group(user: Option<&User>, chain: &[Group]) -> bool {
+    user.is_some_and(|u| u.is_admin || is_group_member(&u.uid, chain))
+}
+
+/// The half of [`can_see_group`] that membership grants, apart for the same
+/// reason as [`owns_group`].
+pub fn is_group_member(user_uid: &Uid, chain: &[Group]) -> bool {
+    chain.iter().any(|g| g.role_of(user_uid).is_some())
+}
+
 /// `true` if `perm` (the caller's [`effective_permission`] on some repo)
 /// authorizes managing that repo's settings — rename, description,
 /// visibility, default branch, topics, protected branches/tags. Global

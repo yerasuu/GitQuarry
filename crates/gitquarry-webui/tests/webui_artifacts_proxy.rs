@@ -636,6 +636,38 @@ async fn a_nested_group_namespace_resolves_to_its_group() {
     assert_eq!(got.only("x-gitquarry-namespace"), Some("team%2Fsub"));
 }
 
+/// A group the caller isn't in can't be told from a name nobody has, by the
+/// answer or by whether it counts against the limit on unknown names.
+#[tokio::test]
+async fn a_group_the_caller_is_not_in_answers_like_an_unknown_namespace() {
+    let dir = tempfile::tempdir().unwrap();
+    let (ctx, app, mut rx) = wired(dir.path(), 1 << 20).await;
+    let bob = gitquarry_test_support::account(&ctx, "bob", None).await;
+    gitquarry_core::auth::domain::group::create(&ctx, "team", None, bob.uid, None, gitquarry_i18n::Locale::En)
+        .await
+        .unwrap()
+        .unwrap();
+    let secret = token(&ctx, &[ApiScope::PackagesRead]).await;
+    let get = async |namespace: &str| {
+        let request = Request::get(format!("/_packages/{namespace}/raw/tool/1.0.0/tool.bin"))
+            .header(header::AUTHORIZATION, bearer(&secret))
+            .body(Body::empty())
+            .unwrap();
+        send(&app, request).await
+    };
+
+    let unknown = get("nope").await;
+    assert_eq!(unknown.status, StatusCode::NOT_FOUND, "{}", unknown.body);
+    for _ in 1..MISSES_PER_MINUTE {
+        let hidden = get("team").await;
+        assert_eq!(hidden.status, unknown.status, "{}", hidden.body);
+        assert_eq!(hidden.headers, unknown.headers);
+        assert_eq!(hidden.body, unknown.body);
+    }
+    assert_eq!(get("team").await.status, StatusCode::TOO_MANY_REQUESTS);
+    assert_nothing_forwarded(&mut rx, "a group the caller isn't in");
+}
+
 /// `CompressionLayer` polls a finished body once more; the relayed stream
 /// has to survive that, or the connection drops with no reply (npm sends
 /// `Accept-Encoding` on every request).
