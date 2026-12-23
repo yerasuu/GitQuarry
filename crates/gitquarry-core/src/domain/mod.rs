@@ -18,6 +18,7 @@ pub mod release;
 pub mod remote_fork;
 pub mod repo;
 pub mod repo_batch;
+pub mod repo_config_repair;
 pub mod repo_select;
 pub mod webhook;
 pub mod workflow;

@@ -161,6 +161,34 @@ pub async fn resolve_repo_name(backend: &dyn Backend, cipher: &Cipher, full_name
     Ok(pointer.map(|p| p.uid))
 }
 
+/// Every full name whose claim points at `uid`, sorted. Reads the whole
+/// index, because it is keyed by name only: for a repo whose config, which
+/// holds its name, is gone.
+///
+/// # Errors
+///
+/// The index couldn't be listed, or a claim couldn't be read.
+pub(crate) async fn repo_names_claimed_by(backend: &dyn Backend, cipher: &Cipher, uid: &Uid) -> Result<Vec<String>> {
+    use base64::Engine;
+    let prefix = format!("{}/repo-name/", super::INDEX_PREFIX);
+    let keys = super::list_all_keys(backend, &prefix).await?;
+    // An entry that doesn't decode predates the base64 segments: no lookup
+    // finds it, so it claims nothing.
+    let names = keys.iter().filter_map(|key| {
+        let segment = key.strip_prefix(&prefix)?.strip_suffix(".json")?;
+        let name = base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(segment).ok()?;
+        String::from_utf8(name).ok()
+    });
+    let mut claimed = Vec::new();
+    for name in names {
+        if resolve_repo_name(backend, cipher, &name).await?.as_ref() == Some(uid) {
+            claimed.push(name);
+        }
+    }
+    claimed.sort_unstable();
+    Ok(claimed)
+}
+
 /// Best-effort delete of a repo-name claim — call only after the repo
 /// itself is gone (`delete_repo`) or once a `move_repo` has finished
 /// pointing `full_name` at its new value. A failure here just leaves a

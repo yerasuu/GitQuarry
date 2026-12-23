@@ -47,7 +47,8 @@ even if unusual, this tool doesn't get to decide to delete it. A repo
 without its .conf/config.json is reported too, never repaired: the server
 answers that it doesn't exist until that object is put back. 'gitquarry
 restore --repo UID' does it from a backup, and puts the repo's refs back to
-that backup too.
+that backup too; 'gitquarry recreate-repo-config UID' writes a new private
+one and leaves the refs alone.
 
 With --archived-credentials it scans nothing of the above and instead counts,
 per collection, the sealed copies the storage archived of deleted users,

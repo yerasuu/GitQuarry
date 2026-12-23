@@ -5,7 +5,7 @@
 //! relative to `gitquarry-server`.
 //!
 //! [`commands`]: human-run operator maintenance (`gitquarry <command> ...`)
-//! — `fsck`/`repack`/`backfill-repo-index`. Only `gitquarry-server`'s CLI
+//! — `fsck`/`repack`/`backfill-repo-index`/`recreate-repo-config`. Only `gitquarry-server`'s CLI
 //! dispatcher calls these.
 
 pub mod commands;

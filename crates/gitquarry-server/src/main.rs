@@ -35,6 +35,9 @@
 //! - `backfill-repo-index`: human-run, one-time backfill for repos/grants
 //!   that existed before the owner/visibility/permission indexes did — see
 //!   [`gitquarry_domain::commands::backfill_repo_index`].
+//! - `recreate-repo-config`: human-run, gives a repo that lost its
+//!   `config.json` a new private one without touching its refs — see
+//!   [`gitquarry_domain::commands::recreate_repo_config`].
 //! - `migrate`: human-run, reports (and with `--apply` runs) the bucket data
 //!   migrations the server otherwise applies itself at startup, and with
 //!   `--contract` the ones it leaves for after the previous release — see
@@ -195,6 +198,7 @@ async fn dispatch() -> Result<()> {
         Some("repos") => commands::repos::run(&args[2..]).await,
         Some("repack") => commands::repack::run(&args[2..], repack_kept_objects).await,
         Some("backfill-repo-index") => commands::backfill_repo_index::run(&args[2..]).await,
+        Some("recreate-repo-config") => commands::recreate_repo_config::run(&args[2..]).await,
         Some("migrate") => commands::migrate::run(&args[2..]).await,
         Some("record-deploy") => commands::record_deploy::run(&args[2..]).await,
         Some("backup") => commands::backup::run(&args[2..]).await,

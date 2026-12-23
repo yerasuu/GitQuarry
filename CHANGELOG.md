@@ -107,6 +107,7 @@ serves for the running version.
   download redirect from that forge may reach, for one whose asset storage is
   on a private network.
 - `gitquarry repos list --usage` and `gitquarry repos reconcile-usage`.
+- `gitquarry recreate-repo-config UID [--name NAMESPACE/NAME] [--apply]`: gives a repository whose `config.json` is missing a new one, private and with no owner, without touching its refs. For a repository with no backup to restore it from, or whose refs must not go back to the backup's. It lists the accounts that still reach the repository through a grant of their own.
 - `/_peers` sets a linked peer's own public rate limit (requests per window
   for callers at the address of its web or git URL); an empty field returns
   it to the instance's limit. It applies to the next request.
