@@ -286,6 +286,9 @@ fn classify_conf(rest: &str) -> Class {
         // (`crate::backup::replica_mark`), which is never true of a copy of
         // that bucket by being copied: each destination gets its own.
         || rest == "replica.json"
+        // Notes on what this bucket itself holds
+        // (`crate::domain::unfinished_creation`).
+        || rest.starts_with("unfinished-creations/")
         || rest.starts_with("snapshots/")
         || rest.starts_with("txn/")
         || rest.starts_with("wal/")

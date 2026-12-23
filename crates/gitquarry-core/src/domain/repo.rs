@@ -752,7 +752,7 @@ async fn purge_at(
 /// keep telling the source's receivers about another repo's pushes. Its
 /// `webhook-deliveries/` and `webhook-queue/` go with it: the copy has no
 /// webhook to send them to.
-const NOT_INHERITED_BY_A_COPY: [&str; 10] = [
+pub(super) const NOT_INHERITED_BY_A_COPY: [&str; 10] = [
     "mirrors/",
     "merges/",
     "lfs-locks/",

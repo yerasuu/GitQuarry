@@ -27,7 +27,7 @@ pub mod deletion;
 pub mod dest;
 mod heads;
 pub mod inventory;
-mod pager;
+pub(crate) mod pager;
 pub mod prune;
 pub mod replica;
 pub mod replica_mark;

@@ -19,10 +19,12 @@
 //! went with that object, so nothing else tells an operator why it vanished.
 //!
 //! `--archived-credentials` runs a different check instead, see
-//! [`archived_credentials`].
+//! [`archived_credentials`]. `--unfinished-repos` is another one, see
+//! [`unfinished_repos`].
 
 mod archived_credentials;
 mod git;
+mod unfinished_repos;
 
 use anyhow::{Context, Result, bail};
 use gitquarry_core::storage::remote::{MANIFEST_SUFFIX, PACK_CATALOG_SUFFIX};
@@ -36,6 +38,7 @@ const USAGE: &str = "\
 usage:
   gitquarry fsck [--bucket NAME] [--apply]
   gitquarry fsck --archived-credentials [--bucket NAME] [--apply]
+  gitquarry fsck --unfinished-repos [--bucket NAME] [--apply]
   gitquarry fsck --git [--repo NAME] [--tmp-dir PATH] [--timeout SECS] [--bucket NAME]
 
 Scans every repo under repos/ looking for objects that gitquarry doesn't
@@ -57,6 +60,15 @@ publish mirrors and webhooks (deletes made before those were purged on
 delete). Counts
 only, never contents. --apply forgets them and counts again: exit 1 if any
 copy is left.
+
+With --unfinished-repos it lists what forks and other repo creations left
+under repos/<uid>/ when the server was killed before the repo existed: objects
+with no refs.json and no .conf/config.json, which no page or quota shows.
+Another instance may still be copying them, so it takes two runs with --apply:
+the first notes what is there, and one at least 24 hours later deletes it if
+nothing changed since. Without --apply nothing is written, and it says how long
+each one has left. A repo that lost its refs.json is listed too, never deleted.
+--apply is refused on a backup's replica.
 
 With --git it checks that every object each repo's refs reach is in the
 bucket's packs ('git fsck --connectivity-only' on a temporary local copy),
@@ -81,6 +93,7 @@ pub async fn run(rest: &[String]) -> Result<()> {
     let mut bucket_arg: Option<String> = None;
     let mut apply = false;
     let mut archived_credentials = false;
+    let mut unfinished = false;
     let mut git_check = false;
     let mut repo_arg: Option<String> = None;
     let mut tmp_dir: Option<std::path::PathBuf> = None;
@@ -91,6 +104,7 @@ pub async fn run(rest: &[String]) -> Result<()> {
             "--bucket" => bucket_arg = Some(it.next().cloned().context("--bucket needs a value")?),
             "--apply" => apply = true,
             "--archived-credentials" => archived_credentials = true,
+            "--unfinished-repos" => unfinished = true,
             "--git" => git_check = true,
             "--repo" => repo_arg = Some(it.next().cloned().context("--repo needs a value")?),
             "--tmp-dir" => tmp_dir = Some(it.next().context("--tmp-dir needs a value")?.into()),
@@ -122,6 +136,9 @@ pub async fn run(rest: &[String]) -> Result<()> {
     if git_check && (apply || archived_credentials) {
         bail!("--git only reports: it doesn't combine with --apply or --archived-credentials\n\n{USAGE}");
     }
+    if unfinished && (git_check || archived_credentials) {
+        bail!("--unfinished-repos doesn't combine with --git or --archived-credentials\n\n{USAGE}");
+    }
 
     let config_path = config::Config::resolve_path()?;
     let conf =
@@ -145,6 +162,13 @@ pub async fn run(rest: &[String]) -> Result<()> {
             timeout: std::time::Duration::from_secs(timeout_secs.unwrap_or(DEFAULT_GIT_TIMEOUT_SECS)),
         };
         return git::run(backend, cipher, repo_arg.as_deref(), &limits).await;
+    }
+    if unfinished {
+        // Never creates one: a bucket that isn't initialized has no leftovers.
+        let cipher =
+            gitquarry_core::crypto::bootstrap::open_cipher(backend.as_ref(), bucket_cfg.passphrase.expose()).await?;
+        gitquarry_core::migrations::ensure_readable(backend.as_ref(), &cipher).await?;
+        return unfinished_repos::run(&backend, &cipher, apply).await;
     }
     if archived_credentials {
         return archived_credentials::run(backend.as_ref(), apply).await;
