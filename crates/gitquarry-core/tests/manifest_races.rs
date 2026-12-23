@@ -10,7 +10,7 @@ use gitquarry_core::app::{AppContext, Locks, ResolvedRepo};
 use gitquarry_core::auth::domain::pat::{self, Lifetime};
 use gitquarry_core::auth::entities::{ApiGrant, ApiScope, Permission};
 use gitquarry_core::domain::merge_request::{
-    self, MergeOutcome, NewMergeRequest, Rejection, RejectionKind, create, merge,
+    self, MergeOutcome, NewMergeRequest, Rejection, RejectionKind, create, merge, merge_and_delete_source,
 };
 use gitquarry_core::maintenance::repack::{RepackOutcome, repack_repo};
 use gitquarry_core::storage::entities::Visibility;
@@ -43,6 +43,8 @@ enum Race {
     Held { reached: Arc<Notify>, go: Arc<Notify> },
     /// The armed write never reaches the bucket.
     Fails,
+    /// The armed write goes through, and the one after it loses this race.
+    Next(Box<Race>),
 }
 
 /// The real backend, except that the first `refs.json` write after
@@ -102,6 +104,10 @@ impl Backend for Racing {
                 self.inner.put_cas(key, body, expected_etag).await
             }
             Some(Race::Fails) => anyhow::bail!("the bucket is unreachable"),
+            Some(Race::Next(race)) => {
+                self.arm(*race);
+                self.inner.put_cas(key, body, expected_etag).await
+            }
         }
     }
 
@@ -373,6 +379,62 @@ async fn a_merge_whose_write_landed_but_answered_conflict_is_merged() {
     assert!(fx.racing.fired());
     assert_eq!(fx.manifest().await.refs[MAIN], merged);
     assert_eq!(fx.mr_status().await, MrStatus::Merged);
+}
+
+#[tokio::test]
+async fn a_source_branch_that_moved_since_the_merged_commit_is_not_deleted() {
+    // Moved before the merge lands, and between the read and the write of the
+    // deletion itself.
+    for during_the_deletion in [false, true] {
+        let fx = Fixture::new().await;
+        let pushed = fx.base.clone();
+        let push = Race::Before(Box::new(move |m| {
+            m.refs.insert(FEATURE.to_string(), pushed);
+        }));
+        fx.racing.arm(if during_the_deletion {
+            Race::Next(Box::new(push))
+        } else {
+            push
+        });
+
+        let (outcome, deleted) =
+            merge_and_delete_source(&fx.ctx, &fx.repo, 1, "alice", MergeStrategy::Merge, true, Locale::En)
+                .await
+                .unwrap();
+
+        assert!(fx.racing.fired());
+        let MergeOutcome::Merged(merged) = outcome else {
+            panic!("unexpected merge conflict")
+        };
+        assert!(!deleted, "during the deletion: {during_the_deletion}");
+        let refs = fx.manifest().await.refs;
+        assert_eq!(refs[MAIN], merged);
+        assert_eq!(
+            refs.get(FEATURE),
+            Some(&fx.base),
+            "during the deletion: {during_the_deletion}"
+        );
+        assert_eq!(fx.mr_status().await, MrStatus::Merged);
+    }
+}
+
+#[tokio::test]
+async fn a_source_branch_still_at_the_merged_commit_is_deleted_despite_other_pushes() {
+    let fx = Fixture::new().await;
+    let sha = fx.base.clone();
+    fx.racing.arm(Race::Next(Box::new(Race::Before(Box::new(move |m| {
+        m.refs.insert("refs/heads/pushed".to_string(), sha);
+    })))));
+
+    let (_, deleted) = merge_and_delete_source(&fx.ctx, &fx.repo, 1, "alice", MergeStrategy::Merge, true, Locale::En)
+        .await
+        .unwrap();
+
+    assert!(fx.racing.fired());
+    assert!(deleted);
+    let refs = fx.manifest().await.refs;
+    assert_eq!(refs.get(FEATURE), None);
+    assert_eq!(refs.get("refs/heads/pushed"), Some(&fx.base));
 }
 
 #[tokio::test]

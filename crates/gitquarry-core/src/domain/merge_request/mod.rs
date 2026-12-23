@@ -1459,8 +1459,9 @@ pub async fn preview_merge(
 
 /// [`merge`], then, when `delete_source` is set and the merge landed,
 /// deletes a same-repo merge request's source branch with
-/// [`crate::domain::repo::delete_branch`]. Best-effort: a protected,
-/// default or already-gone branch stays and the merge still stands. A
+/// [`crate::domain::repo::delete_branch_at`]. Best-effort: a protected or
+/// default branch, or one that is no longer at the merged commit, stays and
+/// the merge still stands: what was pushed to it meanwhile isn't merged. A
 /// cross-fork source branch lives on the fork and is never touched. The
 /// `bool` is whether the branch was deleted.
 pub async fn merge_and_delete_source(
@@ -1476,10 +1477,10 @@ pub async fn merge_and_delete_source(
         .await?
         .filter(|mr| mr.source_repo == target.uid)
         .map(|mr| mr.source_branch);
-    let outcome = merge(ctx, target, number, merged_by, strategy, locale).await?;
+    let (outcome, head_sha) = land(ctx, target, number, merged_by, strategy, locale).await?;
     let deleted = match (&outcome, source_branch) {
         (MergeOutcome::Merged(_), Some(branch)) if delete_source => matches!(
-            crate::domain::repo::delete_branch(target, &branch, locale).await,
+            crate::domain::repo::delete_branch_at(target, &branch, &head_sha, locale).await,
             Ok(Cas::Ok)
         ),
         _ => false,
@@ -1561,6 +1562,20 @@ pub async fn merge(
     strategy: MergeStrategy,
     locale: gitquarry_i18n::Locale,
 ) -> Result<MergeOutcome> {
+    let (outcome, _head_sha) = land(ctx, target, number, merged_by, strategy, locale).await?;
+    Ok(outcome)
+}
+
+/// [`merge`], along with the source's head that it merged or found in
+/// conflict.
+async fn land(
+    ctx: &AppContext,
+    target: &ResolvedRepo,
+    number: u64,
+    merged_by: &str,
+    strategy: MergeStrategy,
+    locale: gitquarry_i18n::Locale,
+) -> Result<(MergeOutcome, String)> {
     let backend = ctx.backend();
     let mirror = ctx.open_mirror(target).await?;
     let git_dir = &mirror.path;
@@ -1601,7 +1616,7 @@ pub async fn merge(
         )
         .await?
         {
-            MergeOutcome::Conflict(paths) => return Ok(MergeOutcome::Conflict(paths)),
+            MergeOutcome::Conflict(paths) => return Ok((MergeOutcome::Conflict(paths), head_sha)),
             MergeOutcome::Merged(sha) => sha,
         }
     };
@@ -1665,7 +1680,7 @@ pub async fn merge(
             number,
             action: crate::events::MergeRequestAction::Merged,
             actor: Some(merged_by.to_string()),
-            head_sha: Some(head_sha),
+            head_sha: Some(head_sha.clone()),
             merge_commit_sha: Some(merge_sha.clone()),
         },
     );
@@ -1726,7 +1741,7 @@ pub async fn merge(
         );
     }
 
-    Ok(MergeOutcome::Merged(merge_sha))
+    Ok((MergeOutcome::Merged(merge_sha), head_sha))
 }
 
 /// Records an MR as merged without touching git at all — `mirror::external`'s

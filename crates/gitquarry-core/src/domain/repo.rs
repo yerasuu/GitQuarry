@@ -1198,6 +1198,30 @@ pub async fn delete_tag(resolved: &ResolvedRepo, tag: &str, locale: gitquarry_i1
 /// own doc comment on why no owner bypass), is the repo's current default
 /// branch, or doesn't currently exist.
 pub async fn delete_branch(resolved: &ResolvedRepo, branch: &str, locale: gitquarry_i18n::Locale) -> Result<Cas> {
+    remove_branch(resolved, branch, None, locale).await
+}
+
+/// [`delete_branch`], only while `branch` is still at `sha`; `Conflict` if
+/// anyone moved it, up to the very write that deletes it.
+///
+/// # Errors
+///
+/// As [`delete_branch`].
+pub(crate) async fn delete_branch_at(
+    resolved: &ResolvedRepo,
+    branch: &str,
+    sha: &str,
+    locale: gitquarry_i18n::Locale,
+) -> Result<Cas> {
+    remove_branch(resolved, branch, Some(sha), locale).await
+}
+
+async fn remove_branch(
+    resolved: &ResolvedRepo,
+    branch: &str,
+    only_at: Option<&str>,
+    locale: gitquarry_i18n::Locale,
+) -> Result<Cas> {
     let (config, _etag) = resolved.remote.get_repo_config().await?;
     if config.protected_branches.contains(branch) {
         bail!(
@@ -1214,8 +1238,11 @@ pub async fn delete_branch(resolved: &ResolvedRepo, branch: &str, locale: gitqua
                 gitquarry_i18n::shared::repo::default_branch_cannot_be_deleted(locale, branch)
             );
         }
-        if manifest.refs.remove(&target).is_none() {
+        let Some(tip) = manifest.refs.remove(&target) else {
             bail!("{}", gitquarry_i18n::shared::repo::not_a_branch(locale, branch));
+        };
+        if only_at.is_some_and(|sha| sha != tip) {
+            return Ok(Cas::Conflict);
         }
         match resolved.remote.store().put_manifest(&manifest, etag.as_deref()).await? {
             Cas::Ok => return Ok(Cas::Ok),

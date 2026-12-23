@@ -145,7 +145,7 @@ pub(super) fn merges() -> Vec<(&'static str, Value)> {
                 &[],
                 json!({
                     "strategy": { "type": "string", "enum": ["merge", "squash", "rebase", "fast_forward"], "default": "merge" },
-                    "delete_source_branch": { "type": "boolean", "default": false, "description": "Deletes a same-repo source branch once merged, unless protected or the default branch." },
+                    "delete_source_branch": { "type": "boolean", "default": false, "description": "Deletes a same-repo source branch once merged, unless protected, the default branch or moved since the merged commit." },
                 }),
             ),
         ),
