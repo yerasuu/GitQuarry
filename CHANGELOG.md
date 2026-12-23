@@ -144,6 +144,8 @@ serves for the running version.
 - Merging with "delete the source branch" keeps the branch if someone pushed to
   it meanwhile, instead of deleting it with the commits that weren't merged. The
   API answers `source_branch_deleted: false`.
+- A push that fails because the bucket does says so ("internal server error", a
+  500 in the API) instead of blaming another push and asking to retry.
 - `gitquarry repack` beside a running server no longer loses a push or a merge
   that was landing at that moment, nor leaves a pushed branch without part of
   its history, and an offline repack no longer lets the server restore at its

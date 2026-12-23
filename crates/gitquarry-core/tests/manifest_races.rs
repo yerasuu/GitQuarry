@@ -437,6 +437,21 @@ async fn a_source_branch_still_at_the_merged_commit_is_deleted_despite_other_pus
     assert_eq!(refs.get("refs/heads/pushed"), Some(&fx.base));
 }
 
+/// Told that its base is stale, a client fetches and redoes the change, which
+/// can't help while the bucket is down.
+#[tokio::test]
+async fn a_pushed_commit_whose_write_fails_is_a_server_error_and_not_a_lost_race() {
+    let fx = Fixture::new().await;
+    let before = fx.manifest().await;
+    fx.racing.arm(Race::Fails);
+
+    let page = fx.commit_to_feature().await;
+
+    assert!(fx.racing.fired());
+    assert_eq!(page.status, StatusCode::INTERNAL_SERVER_ERROR, "{}", page.body);
+    assert_eq!(fx.manifest().await, before);
+}
+
 #[tokio::test]
 async fn a_pushed_commit_that_loses_the_cas_keeps_every_concurrent_ref_change() {
     let fx = Fixture::new().await;
