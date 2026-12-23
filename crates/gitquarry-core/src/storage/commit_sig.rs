@@ -94,9 +94,8 @@ pub async fn signing_epoch(backend: &dyn Backend, cipher: &Cipher) -> Result<u64
     Ok(value.epoch)
 }
 
-/// +1 on [`SIGNING_EPOCH`], retried a few times on CAS conflict. Unlike
-/// `bump_password_login_count`'s single best-effort attempt, a lost bump
-/// here isn't a cosmetic drift: it would leave every stale verdict looking
+/// +1 on [`SIGNING_EPOCH`], retried a few times on CAS conflict: a lost
+/// bump would leave every stale verdict looking
 /// current, which is the exact bug this counter exists to prevent. Two
 /// concurrent bumps landing the same value is fine — all any reader needs
 /// is that the number *changed*.

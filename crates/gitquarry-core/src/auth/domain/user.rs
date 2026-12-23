@@ -134,20 +134,22 @@ pub async fn create(ctx: &AppContext, new_user: NewUser<'_>) -> Result<Option<Ca
 /// Revokes the user's federation tokens, deletes the user object (the one
 /// authoritative, fail-closed step — every lookup path stops finding them
 /// the instant it happens), then releases, best-effort, every index entry
-/// that pointed at them. Last, it forgets the copies s3db archived of
-/// deleted user records: this one's and those any earlier deletion left
-/// behind. A no-op if `username` doesn't exist.
+/// that pointed at them. Last, it forgets the copies s3db archived of user
+/// records that earlier versions deleted. A no-op if `username` doesn't
+/// exist, or if a concurrent call deletes it first: that call does the rest.
 ///
 /// # Errors
 ///
 /// Federation configured but unable to revoke the tokens, with the user
 /// left in place so the delete can be retried. A failed delete of the user
-/// object, with nothing else touched. A failed
-/// purge of the archived copies, with the user already deleted: each copy
+/// object, or one that kept losing to concurrent edits, with nothing else
+/// touched. A failed purge of the archived copies, with the user already deleted: each copy
 /// holds the password hash, TOTP seed and recovery-code hashes, so the
 /// admin has to learn the deletion didn't finish.
 pub async fn delete(ctx: &AppContext, username: &str) -> Result<()> {
-    let Some(user) = access::get_user(ctx.backend().as_ref(), &ctx.cipher, username).await?.0 else {
+    const MAX_ATTEMPTS: u32 = 5;
+    let (Some(mut user), Some(mut etag)) = access::get_user(ctx.backend().as_ref(), &ctx.cipher, username).await?
+    else {
         return Ok(());
     };
     // A federation token names its owner by username, so it would pass to the
@@ -158,7 +160,25 @@ pub async fn delete(ctx: &AppContext, username: &str) -> Result<()> {
             .await
             .context("user not deleted: couldn't revoke their federation tokens")?;
     }
-    access::delete_user_object(ctx.backend().as_ref(), &ctx.cipher, username).await?;
+    let mut attempt = 1;
+    while access::delete_user_object(ctx.backend().as_ref(), username, &etag).await? == Cas::Conflict {
+        if attempt == MAX_ATTEMPTS {
+            bail!("user {username} not deleted: the account kept changing concurrently");
+        }
+        crate::storage::cas_retry_backoff(attempt).await;
+        attempt += 1;
+        match access::get_user(ctx.backend().as_ref(), &ctx.cipher, username).await? {
+            // The cleanup below has to follow the record actually deleted: a
+            // concurrent edit may have added a key or cleared the password.
+            (Some(current), Some(current_etag)) if current.uid == user.uid => {
+                user = current;
+                etag = current_etag;
+            }
+            // Gone, or already another account under the same name, whose
+            // reservation and counter entry aren't this call's to release.
+            _ => return Ok(()),
+        }
+    }
     let _ = user.release_uid(ctx.backend().as_ref()).await;
     for pubkey in &user.pubkeys {
         if let Ok(fp) = access::key_fingerprint(pubkey) {
@@ -177,7 +197,7 @@ pub async fn delete(ctx: &AppContext, username: &str) -> Result<()> {
     invalidate_cached_signatures(ctx).await;
     forget_deleted_history(ctx.backend().as_ref(), &User::COLLECTION)
         .await
-        .context("user deleted, but a sealed copy of their credentials is still in the bucket")
+        .context("user deleted, but a sealed copy of deleted credentials is still in the bucket")
 }
 
 /// Marks every cached commit-signature verdict stale, so the next render

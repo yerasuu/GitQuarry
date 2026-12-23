@@ -227,14 +227,11 @@ fn new_login_csrf(
 /// exists (alongside `ctx.oidc`). Fails closed (`false`) on a fetch error,
 /// same as the private-repo visibility check.
 ///
-/// Reads the small per-bucket counter (`access::password_login_count`)
-/// instead of fetching every user — `None` (counter object doesn't exist
-/// yet) means the same thing as `Some(0)` here: nobody has a password.
+/// See `access::any_password_login` for what it costs.
 pub(crate) async fn password_login_available(ctx: &AppContext) -> bool {
-    matches!(
-        gitquarry_core::auth::access::password_login_count(ctx.backend().as_ref(), &ctx.cipher).await,
-        Ok(Some(count)) if count > 0
-    )
+    gitquarry_core::auth::access::any_password_login(ctx.backend().as_ref(), &ctx.cipher)
+        .await
+        .unwrap_or(false)
 }
 
 /// `true` if the admin/repo-settings gates should actually enforce — what
@@ -248,21 +245,16 @@ pub(crate) async fn password_login_available(ctx: &AppContext) -> bool {
 /// means *skip the gate*, so the same collapse would turn a transient
 /// backend blip into anonymous access to `/_settings`, `/_users`,
 /// `/_audit` and every repo's settings page for as long as it lasted. An
-/// unreadable counter is "can't tell", and can't-tell has to keep the gate
-/// closed — only a counter that genuinely reads as zero (or absent,
-/// meaning nobody ever set a password) leaves a fresh instance open, which
-/// is the documented bootstrap behavior this preserves.
+/// unreadable counter or user record is "can't tell", and can't-tell has to
+/// keep the gate closed — only an instance where no user record holds a
+/// password is left to the bootstrap grant.
 pub(crate) async fn login_enforced(ctx: &AppContext) -> bool {
     if ctx.oidc.is_some() {
         return true;
     }
-    match gitquarry_core::auth::access::password_login_count(ctx.backend().as_ref(), &ctx.cipher).await {
-        Ok(Some(count)) => count > 0,
-        Ok(None) => false,
-        // Fails closed because an unreadable counter is "can't tell", and
-        // can't-tell keeps the gate shut (see the doc above).
-        Err(_) => true,
-    }
+    gitquarry_core::auth::access::any_password_login(ctx.backend().as_ref(), &ctx.cipher)
+        .await
+        .unwrap_or(true)
 }
 
 /// `GET /_login`: the shared landing page. Straight to the IdP with no

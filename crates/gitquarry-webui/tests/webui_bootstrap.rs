@@ -165,6 +165,47 @@ async fn a_configured_login_closes_the_bootstrap_window() {
     assert!(response.location().starts_with("/_login"), "{}", response.location());
 }
 
+/// A password-login counter that drifted to zero doesn't make a configured
+/// instance a fresh one again: no bootstrap URL, and admins still get in.
+#[tokio::test]
+async fn a_counter_drifted_to_zero_keeps_the_window_closed() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = Arc::new(gitquarry_test_support::ctx(dir.path()));
+    gitquarry_test_support::user(&ctx, "alice", true).await;
+    gitquarry_core::auth::access::bump_password_login_count(ctx.backend().as_ref(), &ctx.cipher, -1).await;
+
+    assert_eq!(startup_log(&ctx).await, "", "print_hint advertises the token");
+    let response = get(&ctx, "/_users", None).await;
+    assert_eq!(response.status, StatusCode::SEE_OTHER);
+    assert!(response.location().starts_with("/_login"), "{}", response.location());
+
+    let app = gitquarry_webui::webui::router(Arc::clone(&ctx));
+    let alice = Session::login(&app, "alice").await;
+    assert_eq!(alice.get(&app, "/_users").await.status, StatusCode::OK);
+}
+
+/// With the counter at zero and a user record unreadable, nobody can tell
+/// whether login is configured, so a grant opens nothing.
+#[tokio::test]
+async fn an_unreadable_user_record_closes_the_window() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = Arc::new(gitquarry_test_support::ctx(dir.path()));
+    gitquarry_test_support::account(&ctx, "alice", None).await;
+    let cookie = exchange_token(&ctx).await;
+    assert_eq!(users_page_status(&ctx, Some(&cookie)).await, StatusCode::OK);
+
+    let key = ".conf/users/alice.json";
+    let (_, etag) = ctx.backend.get(key).await.unwrap();
+    ctx.backend
+        .put_cas(key, b"garbage".to_vec(), etag.as_deref())
+        .await
+        .unwrap();
+
+    let response = get(&ctx, "/_users", Some(&cookie)).await;
+    assert_eq!(response.status, StatusCode::SEE_OTHER);
+    assert!(response.location().starts_with("/_login"), "{}", response.location());
+}
+
 #[tokio::test]
 async fn the_token_is_long_random_hex() {
     let dir = tempfile::tempdir().unwrap();

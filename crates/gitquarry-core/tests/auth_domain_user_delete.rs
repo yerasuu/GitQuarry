@@ -1,5 +1,6 @@
 //! Deleting a user leaves no sealed copy of their credentials in the bucket
-//! (#338): s3db archives a deleted record under `.conf/users/.history/`.
+//! (#338): `User::delete` archives the record under `.conf/users/.history/`,
+//! as every deletion by an earlier version did.
 
 use gitquarry_core::app::AppContext;
 use gitquarry_core::auth::access;

@@ -135,16 +135,22 @@ pub async fn put_user(backend: &dyn Backend, cipher: &Cipher, user: &User, expec
 
 /// Deletes a user's own object — the first, authoritative step of deleting
 /// a user (every lookup path fails closed immediately, regardless of
-/// index-cleanup lag on the entries below).
+/// index-cleanup lag on the entries below) — if it is still at `etag`.
+/// [`Cas::Ok`] goes to one of several concurrent deletes only, the one that
+/// owns the cleanup after it.
+///
+/// Leaves no archived copy, unlike `User::delete`, which also can't tell its
+/// caller whether it was the one that deleted.
 ///
 /// # Errors
 ///
-/// The bucket refused the delete: the user still exists, so the caller
-/// must not go on to release their index entries.
-pub async fn delete_user_object(backend: &dyn Backend, cipher: &Cipher, username: &str) -> Result<()> {
-    User::delete(backend, cipher, username)
+/// The bucket failed: the user may still exist, so the caller must not go on
+/// to release their index entries.
+pub async fn delete_user_object(backend: &dyn Backend, username: &str, etag: &str) -> Result<Cas> {
+    backend
+        .delete_cas(&User::COLLECTION.key(username)?, etag)
         .await
-        .with_context(|| format!("couldn't delete user {username}, the account still exists"))
+        .with_context(|| format!("couldn't delete user {username}, the account may still exist"))
 }
 
 /// Every username with a `.conf/users/<name>.json` object — cheap, key-only
