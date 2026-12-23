@@ -119,8 +119,17 @@ pub(in crate::api) async fn create(
                 .with_hint("fork an existing repo instead, or ask an admin to create it"),
         );
     }
-    let (ctx, principal, headers) = (&ctx, &principal, &headers);
-    let response = write
+    // To its end even if the client leaves: a create cut half-way leaves
+    // objects and a name claim that nothing removes.
+    let shutdown = ctx.shutdown.clone();
+    shutdown
+        .run_to_end(async move { run_create(&ctx, &principal, &headers, write).await })
+        .await
+        .map_err(|e| ApiError::internal(&e))
+}
+
+async fn run_create(ctx: &AppContext, principal: &ApiPrincipal, headers: &HeaderMap, write: WriteRequest) -> Response {
+    write
         .run(ctx, principal, |mode, body| async move {
             let body: CreateBody = parse(&body)?;
             let user = principal.user();
@@ -167,8 +176,7 @@ pub(in crate::api) async fn create(
             let body = repo_resource(ctx, headers, Some(&resolved.uid), &full_name, &config, None, None);
             Ok(created(&resolved.uid, body))
         })
-        .await;
-    Ok(response)
+        .await
 }
 
 #[derive(Deserialize)]
@@ -199,8 +207,22 @@ pub(in crate::api) async fn fork(
                 .with_hint("use a token with `repo:write` or `repo:admin`"),
         );
     }
-    let (ctx, principal, headers) = (&ctx, &principal, &headers);
-    let response = write
+    // As in `create`; a copy of a large repo outlasts most clients' timeouts.
+    let shutdown = ctx.shutdown.clone();
+    shutdown
+        .run_to_end(async move { run_fork(&ctx, &principal, source, &headers, write).await })
+        .await
+        .map_err(|e| ApiError::internal(&e))
+}
+
+async fn run_fork(
+    ctx: &AppContext,
+    principal: &ApiPrincipal,
+    source: Target,
+    headers: &HeaderMap,
+    write: WriteRequest,
+) -> Response {
+    write
         .run(ctx, principal, |mode, body| async move {
             let body: ForkBody = parse(&body)?;
             let user = principal.user();
@@ -258,8 +280,7 @@ pub(in crate::api) async fn fork(
             let body = repo_resource(ctx, headers, Some(&resolved.uid), &dest, &config, branch, None);
             Ok(created(&resolved.uid, body))
         })
-        .await;
-    Ok(response)
+        .await
 }
 
 #[derive(Deserialize)]

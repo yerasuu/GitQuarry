@@ -10,6 +10,7 @@ pub mod fake_github;
 pub mod fake_gitlab;
 mod fake_proxy;
 mod git;
+pub mod leaving_client;
 mod logs;
 pub mod module_process;
 pub mod private_file;

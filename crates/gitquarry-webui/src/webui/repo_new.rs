@@ -23,6 +23,7 @@ use gitquarry_core::auth::access;
 use gitquarry_core::domain;
 use gitquarry_core::storage::entities::Visibility;
 use maud::{Markup, PreEscaped, html};
+use std::sync::Arc;
 
 pub(crate) async fn handler_new_get(State(ctx): State_, headers: HeaderMap) -> Result<Response, AppError> {
     if let Some(resp) = require_admin(&ctx, &headers, "/_new").await {
@@ -102,58 +103,61 @@ pub(crate) async fn handler_new_post(
         }
     };
     let template = form.template.trim();
-    let created = if template.is_empty() {
-        let visibility = match form.visibility.as_str() {
-            "limited" => Visibility::Limited,
-            "private" => Visibility::Private,
-            "unlisted" => Visibility::Unlisted,
-            _ => Visibility::Public,
-        };
-        domain::repo::create(
-            &ctx,
-            &name,
-            Some(display_name),
-            Some(owner),
-            non_empty(form.description),
-            visibility,
-        )
-        .await?
+    let source = if template.is_empty() {
+        None
     } else {
         let Some(source) = ctx.resolve_repo(template).await? else {
             let group_names = access::list_group_names(ctx.backend().as_ref()).await?;
             return Ok(error_page(&ctx, &headers, &me.username, &group_names, "template repo not found.").await);
         };
-        match domain::repo::create_from_template(&ctx, &source, &name, Some(display_name), owner, locale).await {
-            Ok(created) => created,
-            Err(e) => {
-                let group_names = access::list_group_names(ctx.backend().as_ref()).await?;
-                return Ok(error_page(&ctx, &headers, &me.username, &group_names, &e.to_string()).await);
+        Some(source)
+    };
+    let from_template = source.is_some();
+    let visibility = match form.visibility.as_str() {
+        "limited" => Visibility::Limited,
+        "private" => Visibility::Private,
+        "unlisted" => Visibility::Unlisted,
+        _ => Visibility::Public,
+    };
+    let description = non_empty(form.description);
+    let location = format!("/{}", url_encode(&name));
+    // To its end even if this browser leaves: a create cut half-way leaves
+    // objects that nothing removes, and a finished one must be audited.
+    let shutdown = ctx.shutdown.clone();
+    let created = shutdown
+        .run_to_end({
+            let (ctx, username) = (Arc::clone(&ctx), me.username.clone());
+            async move {
+                let display_name = Some(display_name);
+                let created = match source {
+                    None => domain::repo::create(&ctx, &name, display_name, Some(owner), description, visibility).await,
+                    Some(source) => {
+                        domain::repo::create_from_template(&ctx, &source, &name, display_name, owner, locale).await
+                    }
+                }?;
+                if created.is_some() {
+                    gitquarry_core::storage::audit::record(
+                        ctx.backend().as_ref(),
+                        &ctx.cipher,
+                        &username,
+                        "repo.create",
+                        &name,
+                        None,
+                    )
+                    .await;
+                }
+                anyhow::Ok(created)
             }
-        }
+        })
+        .await?;
+    let refusal = match created {
+        Ok(Some(_)) => return Ok(Redirect::to(&location).into_response()),
+        Ok(None) => "a repo with that name already exists.".to_string(),
+        Err(e) if from_template => e.to_string(),
+        Err(e) => return Err(e.into()),
     };
-    let Some(_resolved) = created else {
-        let group_names = access::list_group_names(ctx.backend().as_ref()).await?;
-        return Ok(error_page(
-            &ctx,
-            &headers,
-            &me.username,
-            &group_names,
-            "a repo with that name already exists.",
-        )
-        .await);
-    };
-
-    gitquarry_core::storage::audit::record(
-        ctx.backend().as_ref(),
-        &ctx.cipher,
-        &me.username,
-        "repo.create",
-        &name,
-        None,
-    )
-    .await;
-
-    Ok(Redirect::to(&format!("/{}", url_encode(&name))).into_response())
+    let group_names = access::list_group_names(ctx.backend().as_ref()).await?;
+    Ok(error_page(&ctx, &headers, &me.username, &group_names, &refusal).await)
 }
 
 async fn no_session_page(ctx: &gitquarry_core::app::AppContext, headers: &HeaderMap) -> Response {

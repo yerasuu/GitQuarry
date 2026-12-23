@@ -2130,6 +2130,8 @@ dependencies = [
 name = "gitquarry-test-support"
 version = "0.7.0"
 dependencies = [
+ "anyhow",
+ "async-trait",
  "axum",
  "ciborium",
  "ed25519-dalek 3.0.0",

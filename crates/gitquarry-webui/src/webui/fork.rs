@@ -31,6 +31,7 @@ use gitquarry_core::domain;
 use gitquarry_core::storage::entities::OwnerRef;
 use gitquarry_core::validate;
 use maud::html;
+use std::sync::Arc;
 
 #[derive(serde::Deserialize)]
 pub(crate) struct ForkForm {
@@ -236,29 +237,42 @@ pub(crate) async fn handler_fork_post(
         let msg = gitquarry_i18n::shared::repo::destination_is_same_repo(locale);
         return fork_error_page(&ctx, &headers, &me, &source, namespace, &form.name, &msg).await;
     }
-    let Some(_dest_resolved) = domain::repo::fork(
-        &ctx,
-        &source_resolved,
-        &dest,
-        Some(dest_display_name),
-        dest_owner,
-        locale,
-    )
-    .await?
-    else {
+    let location = format!("/{}", url_encode(&dest));
+    // To its end even if this browser leaves: a copy cut half-way leaves
+    // objects that nothing removes, and a finished one must be audited.
+    let shutdown = ctx.shutdown.clone();
+    let forked = shutdown
+        .run_to_end({
+            let (ctx, username, source, dest) = (Arc::clone(&ctx), me.username.clone(), source.clone(), dest.clone());
+            async move {
+                let forked = domain::repo::fork(
+                    &ctx,
+                    &source_resolved,
+                    &dest,
+                    Some(dest_display_name),
+                    dest_owner,
+                    locale,
+                )
+                .await?;
+                if forked.is_some() {
+                    gitquarry_core::storage::audit::record(
+                        ctx.backend().as_ref(),
+                        &ctx.cipher,
+                        &username,
+                        "repo.fork",
+                        &dest,
+                        Some(source),
+                    )
+                    .await;
+                }
+                anyhow::Ok(forked)
+            }
+        })
+        .await??;
+    if forked.is_none() {
         let msg = gitquarry_i18n::shared::repo::repo_already_exists_at(locale, &dest);
         return fork_error_page(&ctx, &headers, &me, &source, namespace, &form.name, &msg).await;
-    };
+    }
 
-    gitquarry_core::storage::audit::record(
-        ctx.backend().as_ref(),
-        &ctx.cipher,
-        &me.username,
-        "repo.fork",
-        &dest,
-        Some(source.clone()),
-    )
-    .await;
-
-    Ok(Redirect::to(&format!("/{}", url_encode(&dest))).into_response())
+    Ok(Redirect::to(&location).into_response())
 }

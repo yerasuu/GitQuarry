@@ -8,6 +8,8 @@ license.workspace = true
 publish = false
 
 [dependencies]
+anyhow = { workspace = true }
+async-trait = { workspace = true }
 gitquarry-auth-crypto = { workspace = true }
 ciborium = { workspace = true }
 ed25519-dalek = { workspace = true }

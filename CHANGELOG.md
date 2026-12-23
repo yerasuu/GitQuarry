@@ -160,6 +160,10 @@ serves for the running version.
   nothing. When storing the new repo's settings failed, it was reported as
   created: a private repo was then public with no owner, and a fork kept the
   source's name and owner. A copy that failed half-way also kept the name.
+- A fork, a repo from a template or a new repo goes on in the background if the
+  browser or API client leaves before it is done, and reaches the audit log.
+  Before, it was cut there, and what it had copied stayed in the bucket with
+  no repo. A restart waits for it within the shutdown grace.
 - Two creations of the same name at once no longer both succeed: one of them
   is told that the name is taken, instead of getting a repo its name doesn't
   lead to.
