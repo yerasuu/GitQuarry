@@ -12,13 +12,13 @@ use gitquarry_core::config::Config;
 use gitquarry_core::crypto::bootstrap;
 use gitquarry_core::migrations::CURRENT_DATA_VERSION;
 use gitquarry_core::storage::entities::Visibility;
+use gitquarry_test_support::module_process::free_port;
 use gitquarry_test_support::{PASSWORD, Work};
-use std::net::{TcpListener, UdpSocket};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 const PASSPHRASE: &str = "hunter2";
@@ -182,30 +182,6 @@ fn tools_available() -> bool {
     ]
     .iter()
     .all(|(tool, arg)| Command::new(tool).arg(arg).output().is_ok())
-}
-
-/// A port no other test on this host gets while this process lives. It is
-/// below the kernel's ephemeral range (32768 and up), which a port handed out
-/// by `bind(0)` would come from: every colour and switch port is picked well
-/// before its listener starts, and another test's server or an outgoing
-/// connection could take an ephemeral one in that window. The UDP socket of
-/// the same number, held until the process ends, claims it from the other
-/// checkouts running this file, which count from the same port. Without it
-/// one colour fails to bind and the deploy talks to a foreign server, which
-/// looks ready and refuses the canary key.
-fn free_port() -> u16 {
-    static NEXT: AtomicU16 = AtomicU16::new(20_000);
-    loop {
-        let port = NEXT.fetch_add(1, Ordering::Relaxed);
-        assert!(port < 30_000, "out of test ports");
-        let Ok(claim) = UdpSocket::bind(("127.0.0.1", port)) else {
-            continue;
-        };
-        if TcpListener::bind(("127.0.0.1", port)).is_ok() {
-            std::mem::forget(claim);
-            return port;
-        }
-    }
 }
 
 fn write_exec(path: &Path, text: &str) {

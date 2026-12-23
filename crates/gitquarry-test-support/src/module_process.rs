@@ -4,20 +4,38 @@
 //! of its own for it. [`free_port`] and [`listens`] serve any spawned server.
 
 use std::io::{Read, Write};
-use std::net::TcpStream;
+use std::net::{TcpListener, TcpStream, UdpSocket};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::atomic::{AtomicU16, Ordering};
 use std::time::{Duration, Instant};
 
 /// The `internal_token` of every config [`ModuleProcess::start`] writes.
 pub const TOKEN: &str = "shutdown-test-token";
 
+/// A loopback port no other caller of this function on the host gets while
+/// this process lives, so it can be picked before its listener starts, or
+/// left closed to get a refused connection. It is below the kernel's ephemeral
+/// range (32768 and up), which `bind(0)` and outgoing connections take theirs
+/// from. The UDP socket of the same number, held until the process ends,
+/// claims it from other test processes, which count from the same port.
+///
+/// # Panics
+///
+/// When every port of the range is taken.
 pub fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .expect("binding a free port")
-        .local_addr()
-        .expect("reading the bound port")
-        .port()
+    static NEXT: AtomicU16 = AtomicU16::new(20_000);
+    loop {
+        let port = NEXT.fetch_add(1, Ordering::Relaxed);
+        assert!(port < 30_000, "out of test ports");
+        let Ok(claim) = UdpSocket::bind(("127.0.0.1", port)) else {
+            continue;
+        };
+        if TcpListener::bind(("127.0.0.1", port)).is_ok() {
+            std::mem::forget(claim);
+            return port;
+        }
+    }
 }
 
 /// Whether process `pid` is the one listening on `port`. A successful connect
@@ -35,9 +53,8 @@ pub fn listens(pid: u32, port: u16) -> bool {
 }
 
 /// How many times [`ModuleProcess::start`] re-picks a port when the child
-/// dies at startup. Between picking and the child's bind, another process
-/// (a parallel test, an OS service) can claim the port, and the old
-/// pick-and-release shape left the test blaming the module for it.
+/// dies at startup. Between picking and the child's bind, a process that
+/// ignores [`free_port`]'s claim (an OS service) can still take it.
 const START_RETRIES: usize = 4;
 
 /// The process, killed on drop if a failed assertion leaves it running.

@@ -54,8 +54,8 @@ struct Server {
 
 impl Server {
     async fn start(root: &Path) -> Self {
-        // The pick-and-release free_port leaves a window for another
-        // process to claim the port; when the child dies at startup,
+        // A process that ignores free_port's claim can still take the
+        // port before the child binds it; when the child dies at startup,
         // re-pick and relaunch instead of failing the test.
         let mut last = String::new();
         for attempt in 0..4 {
