@@ -114,7 +114,8 @@ One binary, `gitquarry` (`crates/gitquarry-server`), over `gitquarry-core` (ssh,
 
 Development doesn't wait for the heavy tests.
 
-1. On the branch: `cargo fmt`, check, clippy and the test files the change touches. Merge into `develop` with that.
+1. On the branch: `cargo fmt`, check and clippy may run on the development machine, one build per session; tests,
+   even the files the change touches, and stress runs go to `rtx`. Merge into `develop` with that.
 2. The board task stays open, tagged `rtx`, with a comment naming the commit.
 3. `scripts/rtx.sh test` runs the full gate on `develop` on the `rtx` machine and tags the commit `rtx-ok/<sha>` or
    `rtx-fail/<sha>` (local tags, never pushed). `scripts/rtx.sh pending` lists what is still unvalidated.
