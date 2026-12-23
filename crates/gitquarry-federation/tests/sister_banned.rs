@@ -103,6 +103,7 @@ async fn a_banned_sisters_secret_opens_nothing_and_its_events_are_not_applied() 
     let event = BanEventWire {
         peer_name: "victim".to_string(),
         git_base_url: "https://victim.example".to_string(),
+        web_base_url: None,
         action: BanAction::Ban,
         reason: Some("x".to_string()),
         banned_by: "m".to_string(),

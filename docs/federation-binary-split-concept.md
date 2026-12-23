@@ -517,7 +517,7 @@ cualquiera de los dos lados).
   conjunto real (un diseño solo-push deriva bajo downtime/requests
   perdidos):
   - Push por evento: cualquier ban/unban local llama de inmediato
-    `POST /_federation/sister/ban-event {peer_name, git_base_url, action: "ban"|"unban", reason, banned_by, banned_at}`
+    `POST /_federation/sister/ban-event {peer_name, git_base_url, web_base_url?, action: "ban"|"unban", reason, banned_by, banned_at}`
     a cada peer `sister_confirmed`.
   - Reconciliacion periodica completa: en el mismo tick que el gossip (o
     [code: `sister_reconcile_interval_secs`, default 300, own timer]),

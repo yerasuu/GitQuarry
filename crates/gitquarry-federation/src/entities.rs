@@ -9,6 +9,7 @@
 //! stay the same collection prefixes in the same bucket, only the owning
 //! *code* moved crates.
 
+use crate::validate::instance_key;
 use gitquarry_wire::Uid;
 use s3db::Entity;
 use serde::{Deserialize, Serialize};
@@ -134,6 +135,12 @@ pub struct Peer {
     /// it with the peer, so a peer linked anew follows its sisters again.
     #[serde(default)]
     pub sister_ban_overridden: bool,
+    /// Where the instance a stub bans answers, as the sister said. Kept apart
+    /// from [`Self::web_base_url`], which would make this a linked peer to
+    /// call. Empty for a linked peer, and for a ban from a sister whose
+    /// version doesn't send it, which covers the name alone.
+    #[serde(default)]
+    pub banned_web_url: String,
 }
 
 impl Peer {
@@ -144,6 +151,22 @@ impl Peer {
     /// never be called.
     pub fn is_stub(&self) -> bool {
         self.web_base_url.is_empty()
+    }
+
+    /// The instance this record is about, by [`instance_key`]. `None` for a stub
+    /// that only knows a name.
+    pub(crate) fn instance(&self) -> Option<String> {
+        instance_key(self.known_web_url())
+    }
+
+    /// The web URL to show or tell sisters, a stub's included; only
+    /// [`Self::web_base_url`] is ever one to call.
+    pub(crate) fn known_web_url(&self) -> &str {
+        if self.is_stub() {
+            &self.banned_web_url
+        } else {
+            &self.web_base_url
+        }
     }
 
     /// Whether the ban standing here is `sister_name`'s, to lift or refresh.

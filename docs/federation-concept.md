@@ -230,7 +230,8 @@ There is no `/_profile/<user>/tokens` and no `/_peers/{name}/ban`: tokens live a
 `.conf/peers/<name>.json`: `name`, `web_base_url`, `git_base_url`, `linked_at`,
 `access_level`, `banned` (+ `ban_reason`, `banned_at`, `banned_by`),
 `rate_limit_override`, `auto_linked`, `sister_requested`, `sister_confirmed`,
-`synced_from_sister`, `sister_ban_overridden`, and `link_id` (random, minted per
+`synced_from_sister`, `sister_ban_overridden`, `banned_web_url` (only in the stub
+of a sister's ban), and `link_id` (random, minted per
 link; see section 10, "Peer credential").
 
 A new peer name is made of ASCII letters, digits, spaces and `.`, `_`, `-`, `:`,
@@ -324,8 +325,11 @@ a banned peer is cut off whatever its level.
   peer is never auto-linked and is not asked for gossip.
 - A ban covers the host and port of the peer's web URL, whatever name comes with
   it: a manual link, an auto-link, an announce and a sister handshake are all
-  refused until the unban. A ban-only stub from a sister has no web URL, so it
-  covers the name alone.
+  refused until the unban. So does a sister's ban of a name not linked here,
+  through the web URL it carries (`banned_web_url` in the stub), unless the
+  instance there is a sister of this one, is being made one, or had its sister
+  ban lifted here; from a sister on a version that sends no web URL it covers
+  the name alone.
 - Banned peers are left out of `/_internal-out/peers` and `peer-repos`, so they
   vanish from the index and search.
 
@@ -348,7 +352,9 @@ Two instances can converge on one ban list:
    (`GET /_federation/sister/bans`, the bans that sister issued itself, never
    ones it learned from another) is merged in both directions, so a lost push
    is repaired. Banning a sister suspends all of it, both ways, until it is
-   unbanned.
+   unbanned. Both carry `peer_name`, `git_base_url`, the reason, who banned and
+   when, and an optional `web_base_url`, which older versions neither send nor
+   mind.
 4. A ban learned from a sister is stored with `synced_from_sister` and keeps the
    original `banned_by` and reason. A sister's ban of an unknown name creates a
    ban-only stub peer, removed when the ban is lifted.

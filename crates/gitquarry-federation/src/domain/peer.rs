@@ -147,15 +147,17 @@ pub(crate) async fn check_new(
 /// Refuses the instance at `web_base_url` if it is stored under a name other
 /// than `name`, saying what to do about that one first.
 async fn refuse_known_instance(backend: &dyn Backend, cipher: &Cipher, name: &str, web_base_url: &str) -> Result<()> {
-    let mut known = access::peers_at(backend, cipher, web_base_url).await?;
-    known.retain(|p| p.name != name);
-    let refusal = if let Some(banned) = known.iter().find(|p| p.banned) {
+    let known = access::peers_at(backend, cipher, web_base_url).await?;
+    let ban = access::instance_bans(&known)
+        .map(|(_, ban)| ban)
+        .find(|p| p.name != name);
+    let refusal = if let Some(banned) = ban {
         format!(
             "the instance at {web_base_url} was banned as '{}' ({}) — unban it first",
             banned.name,
             banned.ban_reason.as_deref().unwrap_or("no reason recorded")
         )
-    } else if let Some(linked) = known.first() {
+    } else if let Some(linked) = known.iter().find(|p| p.name != name && !p.is_stub()) {
         format!(
             "the instance at {web_base_url} is already linked as '{0}' — delete '{0}' first to link it under another name",
             linked.name
@@ -286,6 +288,7 @@ pub async fn ban(
         &BanEventWire {
             peer_name: peer.name.clone(),
             git_base_url: shown_url(&peer.git_base_url),
+            web_base_url: sister::sent_web_url(&peer),
             action: BanAction::Ban,
             reason: peer.ban_reason.clone(),
             banned_by: peer.banned_by.clone(),
@@ -340,6 +343,7 @@ pub async fn unban(backend: &dyn Backend, cipher: &Cipher, name: &str, transport
             &BanEventWire {
                 peer_name,
                 git_base_url,
+                web_base_url: None,
                 action: BanAction::Unban,
                 reason: None,
                 banned_by: String::new(),

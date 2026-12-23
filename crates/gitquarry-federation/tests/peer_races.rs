@@ -223,6 +223,7 @@ async fn a_ban_arriving_as_its_sister_is_deleted_does_not_stay() {
             let event = BanEventWire {
                 peer_name: "victim".to_string(),
                 git_base_url: "https://victim.example".to_string(),
+                web_base_url: None,
                 action: BanAction::Ban,
                 reason: Some("x".to_string()),
                 banned_by: "m".to_string(),

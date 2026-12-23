@@ -171,8 +171,9 @@ pub(crate) async fn handler_bans_get(State(state): State_, headers: HeaderMap) -
         .into_iter()
         .filter(|p| p.banned && p.synced_from_sister.is_none())
         .map(|p| SisterBanEntry {
-            peer_name: p.name,
             git_base_url: shown_url(&p.git_base_url),
+            web_base_url: sister::sent_web_url(&p),
+            peer_name: p.name,
             ban_reason: p.ban_reason.unwrap_or_default(),
             banned_by: p.banned_by,
             banned_at: p.banned_at,

@@ -29,6 +29,7 @@ fn ban(peer_name: &str, git_base_url: &str) -> BanEventWire {
     BanEventWire {
         peer_name: peer_name.to_string(),
         git_base_url: git_base_url.to_string(),
+        web_base_url: None,
         action: BanAction::Ban,
         reason: Some("abuse".to_string()),
         banned_by: "bob".to_string(),
@@ -75,6 +76,7 @@ fn entry(peer_name: &str, git_base_url: &str) -> SisterBanEntry {
     SisterBanEntry {
         peer_name: peer_name.to_string(),
         git_base_url: git_base_url.to_string(),
+        web_base_url: None,
         ban_reason: "abuse".to_string(),
         banned_by: "bob".to_string(),
         banned_at: None,

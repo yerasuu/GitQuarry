@@ -43,6 +43,7 @@ fn event(peer_name: &str, action: BanAction) -> BanEventWire {
     BanEventWire {
         peer_name: peer_name.to_string(),
         git_base_url: format!("https://{peer_name}.example"),
+        web_base_url: None,
         action,
         reason: Some("abuse".to_string()),
         banned_by: "bob".to_string(),

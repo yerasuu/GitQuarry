@@ -283,11 +283,10 @@ impl GossipTable {
 
     /// Holds every entry named like a peer stored here to that peer: its own
     /// URLs replace whatever gossip reported under the name, and the entry of
-    /// a banned peer, or of a name known here only from a sister's ban (no web
-    /// URL), goes, as does one whose stored URLs fail today's rules: an old
-    /// link may hold credentials in them, and what is here is relayed. So does
-    /// any other entry at a banned peer's address, which is refused from then
-    /// on. Whatever this instance linked or banned under a name is what it
+    /// a banned peer, or of a name known here only from a sister's ban, goes, as
+    /// does one whose stored URLs fail today's rules: an old link may hold
+    /// credentials in them, and what is here is relayed. So does any other
+    /// entry at a banned address, which is refused from then on. Whatever this instance linked or banned under a name is what it
     /// relays for that name, whoever announced it first.
     pub fn align_with_peers(&self, peers: &[Peer]) {
         let banned = banned_instances(peers);
@@ -509,7 +508,7 @@ impl GossipTable {
         let now = Instant::now();
         let names: HashSet<&str> = peers.iter().map(|p| p.name.as_str()).collect();
         let banned = banned_instances(peers);
-        let instances: HashSet<String> = peers.iter().filter_map(|p| instance_key(&p.web_base_url)).collect();
+        let instances: HashSet<String> = peers.iter().filter_map(Peer::instance).collect();
         let sources: HashMap<&str, String> = peers
             .iter()
             .filter(|p| is_source(p))
@@ -558,10 +557,8 @@ fn random_sample(mut all: Vec<GossipCandidateWire>, n: usize) -> Vec<GossipCandi
 }
 
 fn banned_instances(peers: &[Peer]) -> HashSet<String> {
-    peers
-        .iter()
-        .filter(|p| p.banned)
-        .filter_map(|p| instance_key(&p.web_base_url))
+    crate::access::instance_bans(peers)
+        .map(|(instance, _)| instance)
         .collect()
 }
 

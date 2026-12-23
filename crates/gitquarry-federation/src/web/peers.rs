@@ -411,7 +411,7 @@ fn render_page(peers: &[Peer], csrf: &str, message: Option<String>, transport: P
         rows.push_str(&format!(
             "<tr><td>{name}{}</td><td><code>{}</code></td><td><code>{}</code></td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
             refusal_status(peer, transport),
-            escape_html(&shown_url(&peer.web_base_url)),
+            escape_html(&shown_url(peer.known_web_url())),
             escape_html(&shown_url(&peer.git_base_url)),
             escape_html(&peer.linked_at),
             access_level_select(&csrf, &name, peer.access_level),

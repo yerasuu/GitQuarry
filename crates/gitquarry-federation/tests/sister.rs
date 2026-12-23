@@ -141,6 +141,7 @@ async fn apply_ban_event_creates_a_stub_peer_for_an_unknown_name() {
         &BanEventWire {
             peer_name: "stranger".to_string(),
             git_base_url: "https://stranger.example".to_string(),
+            web_base_url: None,
             action: BanAction::Ban,
             reason: Some("abuse".to_string()),
             banned_by: "bob".to_string(),
@@ -162,6 +163,7 @@ fn event(peer_name: &str, git_base_url: &str, action: BanAction) -> BanEventWire
     BanEventWire {
         peer_name: peer_name.to_string(),
         git_base_url: git_base_url.to_string(),
+        web_base_url: None,
         action,
         reason: Some("abuse".to_string()),
         banned_by: "bob".to_string(),
@@ -251,6 +253,7 @@ async fn apply_ban_event_unban_clears_the_ban_and_provenance() {
         &BanEventWire {
             peer_name: "acme".to_string(),
             git_base_url: "https://acme.example".to_string(),
+            web_base_url: None,
             action: BanAction::Ban,
             reason: Some("abuse".to_string()),
             banned_by: "bob".to_string(),
@@ -266,6 +269,7 @@ async fn apply_ban_event_unban_clears_the_ban_and_provenance() {
         &BanEventWire {
             peer_name: "acme".to_string(),
             git_base_url: "https://acme.example".to_string(),
+            web_base_url: None,
             action: BanAction::Unban,
             reason: None,
             banned_by: String::new(),

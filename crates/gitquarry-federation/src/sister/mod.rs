@@ -28,9 +28,11 @@ use crate::time::now_secs;
 use crate::user_error::UserError;
 use crate::validate::{
     MAX_BAN_REASON_CHARS, MAX_BANNED_BY_CHARS, PeerTransport, clamp_ban_text, validate_git_base_url,
+    validate_web_base_url,
 };
 use anyhow::{Result, bail};
 use gitquarry_wire::Uid;
+use gitquarry_wire::address::shown_url;
 use gitquarry_wire::time::format_unix_secs;
 use s3db::{Backend, Cipher};
 use serde::{Deserialize, Serialize};
@@ -63,6 +65,11 @@ pub enum BanAction {
 pub struct BanEventWire {
     pub peer_name: String,
     pub git_base_url: String,
+    /// What tells which instance is banned, whatever name it goes by where the
+    /// event arrives. Optional both ways: a version without it neither sends
+    /// it nor minds it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub web_base_url: Option<String>,
     pub action: BanAction,
     #[serde(default)]
     pub reason: Option<String>,
@@ -76,6 +83,9 @@ pub struct BanEventWire {
 pub struct SisterBanEntry {
     pub peer_name: String,
     pub git_base_url: String,
+    /// As [`BanEventWire::web_base_url`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub web_base_url: Option<String>,
     pub ban_reason: String,
     pub banned_by: String,
     pub banned_at: Option<String>,
@@ -120,7 +130,7 @@ async fn refuse_banned_address(backend: &dyn Backend, cipher: &Cipher, peer: &Pe
     if let Some(ban) = access::ban_at(backend, cipher, &peer.web_base_url).await? {
         return Err(UserError::new(format!(
             "'{}' is the instance banned here as '{}' — unban it first",
-            peer.name, ban.name
+            peer.name, ban
         ))
         .into());
     }
@@ -349,8 +359,9 @@ impl BanBudget {
 /// it drops `access_level` to `BrowseOnly` instead of restoring it. A stub
 /// goes with its ban.
 ///
-/// The ban applies by name: the event's `git_base_url` is only kept on a new
-/// stub, and only if it passes today's rules (see [`stub_git_base_url`]).
+/// The ban of a linked peer applies by name, whatever URLs the event has. A
+/// stub keeps those that pass today's rules, and through its web URL the ban
+/// also covers that instance under any other name ([`access::instance_bans`]).
 ///
 /// # Errors
 ///
@@ -422,8 +433,19 @@ async fn apply_one(
                         .and_then(|p| p.banned_at.as_deref())
                 })
                 .map_or_else(|| format_unix_secs(now_secs()), str::to_string);
+            // Without a usable one, what the sister said before still holds:
+            // it may have gone back to a version that doesn't send it.
+            let banned_web_url = event
+                .web_base_url
+                .as_deref()
+                .filter(|_| existing.as_ref().is_none_or(Peer::is_stub))
+                .filter(|url| validate_web_base_url(url, PeerTransport::AllowInsecure).is_ok())
+                .or_else(|| existing.as_ref().map(|p| p.banned_web_url.as_str()))
+                .unwrap_or_default()
+                .to_string();
             if let Some(p) = existing.as_ref().filter(|_| refresh)
                 && p.ban_reason == reason
+                && p.banned_web_url == banned_web_url
                 && p.banned_by == banned_by
                 && p.banned_at.as_deref() == Some(banned_at.as_str())
             {
@@ -446,6 +468,7 @@ async fn apply_one(
             peer.ban_reason = reason;
             peer.banned_at = Some(banned_at);
             peer.banned_by = banned_by;
+            peer.banned_web_url = banned_web_url;
             peer.synced_from_sister = Some(sister_name.to_string());
             peer
         }
@@ -509,10 +532,9 @@ fn is_stamp(at: &str) -> bool {
         })
 }
 
-/// The URL a ban stub keeps: shown, never dialed, so it only has to be one
-/// this instance would show. A ban is by name, and one whose URL fails
-/// today's rules (older, laxer ones were in force where it was issued) still
-/// lands, without it.
+/// The git URL a ban stub keeps: shown, never dialed, so it only has to be one
+/// this instance would show. One that fails today's rules (older, laxer ones
+/// were in force where it was issued) is left out and the ban still lands.
 fn stub_git_base_url(sister_name: &str, event: &BanEventWire) -> String {
     match validate_git_base_url(&event.git_base_url, PeerTransport::AllowInsecure) {
         Ok(()) => event.git_base_url.clone(),
@@ -527,6 +549,12 @@ fn stub_git_base_url(sister_name: &str, event: &BanEventWire) -> String {
             String::new()
         }
     }
+}
+
+/// The [`BanEventWire::web_base_url`] of this instance's own ban of `peer`,
+/// which may be a stub it took over from a sister.
+pub(crate) fn sent_web_url(peer: &Peer) -> Option<String> {
+    Some(shown_url(peer.known_web_url())).filter(|url| !url.is_empty())
 }
 
 /// Pushes one local ban/unban to every currently-confirmed, not banned sister —
@@ -628,6 +656,7 @@ async fn merge_sister_bans(
         let event = BanEventWire {
             peer_name: entry.peer_name.clone(),
             git_base_url: entry.git_base_url.clone(),
+            web_base_url: entry.web_base_url.clone(),
             action: BanAction::Ban,
             reason: Some(entry.ban_reason.clone()),
             banned_by: entry.banned_by.clone(),
@@ -677,6 +706,7 @@ async fn merge_sister_bans(
                 &BanEventWire {
                     peer_name: peer.name.clone(),
                     git_base_url: peer.git_base_url.clone(),
+                    web_base_url: None,
                     action: BanAction::Unban,
                     reason: None,
                     banned_by: String::new(),

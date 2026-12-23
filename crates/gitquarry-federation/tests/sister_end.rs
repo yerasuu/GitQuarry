@@ -50,6 +50,7 @@ async fn sister_bans(state: &FederationState, sister_name: &str, peer_name: &str
     let event = BanEventWire {
         peer_name: peer_name.to_string(),
         git_base_url: format!("https://{peer_name}.example"),
+        web_base_url: None,
         action: BanAction::Ban,
         reason: Some("abuse".to_string()),
         banned_by: "bob".to_string(),

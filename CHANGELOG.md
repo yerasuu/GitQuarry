@@ -633,8 +633,10 @@ serves for the running version.
   doesn't.
 - A federation ban covers the instance's address (host and port of its web URL),
   not only its name: under another name it can't be linked by hand, auto-linked,
-  announced or made a sister until it is unbanned. A sister's ban of a name not
-  linked here carries no web URL and still applies by name only.
+  announced or made a sister until it is unbanned. So does a sister's ban of a
+  name not linked here, whose web URL sisters now send: `/_peers` shows it. A
+  sister on an earlier version doesn't, and its ban of such a name covers the
+  name only until it is upgraded.
 - An instance already linked can't be linked again under another name: delete
   the old link first. Two links to one address made before this stay; delete
   one of them on `/_peers`.
