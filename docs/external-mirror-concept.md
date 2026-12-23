@@ -196,8 +196,9 @@ saved.
   last-push stamp (the default branch names it when several moved).
   Each attempt re-reads the manifest and leaves out, as an `Error` of that ref
   alone, one that no longer holds the sha the run planned against, one whose
-  name can't coexist with another (`a` and `a/b`), and one whose history is
-  incomplete here. A pulled branch becomes `HEAD` when it names no
+  name can't coexist with another (`a` and `a/b`), one whose history is
+  incomplete here, and the new refs, last first, that would take the manifest
+  past its 256 KiB limit. A pulled branch becomes `HEAD` when it names no
   branch; a tag never does. A failed upload or manifest write fails every ref of the
   batch and moves none.
   The manifest goes before the bare repo: a ref moved only in the bare repo

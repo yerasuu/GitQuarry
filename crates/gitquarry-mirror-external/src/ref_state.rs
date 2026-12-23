@@ -167,7 +167,7 @@ fn entry_len<T: Serialize>(ref_name: &str, value: Option<&T>) -> Result<usize> {
 
 /// Bytes `value` takes in a stored object, encoded as `s3db` does and before
 /// sealing, which is what [`MAX_OBJECT_BYTES`] limits.
-fn encoded_len<T: Serialize + ?Sized>(value: &T) -> Result<usize> {
+pub(crate) fn encoded_len<T: Serialize + ?Sized>(value: &T) -> Result<usize> {
     Ok(rmp_serde::to_vec_named(value)
         .context("measuring a stored object")?
         .len())

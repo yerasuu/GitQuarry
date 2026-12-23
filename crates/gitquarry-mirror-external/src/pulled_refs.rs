@@ -3,10 +3,12 @@
 //! one object holding every ref of the repo, so a write per ref would upload
 //! it, growing, once for each.
 
+use crate::ref_state::encoded_len;
 use anyhow::{Result, bail};
 use gitquarry_core::app::{AppContext, ResolvedRepo};
 use gitquarry_core::storage::Cas;
 use gitquarry_core::storage::remote::Manifest;
+use s3db::payload::MAX_OBJECT_BYTES;
 use std::collections::BTreeMap;
 use std::path::Path;
 use tracing::warn;
@@ -44,7 +46,8 @@ type Outcome = Result<Persisted, String>;
 ///
 /// A ref that can't be written alone is left out and the rest still land: one
 /// that no longer holds its `expected`, one whose name can't coexist with
-/// another ref, one whose history is incomplete in `git_dir`. A failure of
+/// another ref, one whose history is incomplete in `git_dir`, a new one the
+/// manifest has no room for. A failure of
 /// the upload or of the write itself fails every ref not settled by then, and
 /// moves none of them.
 pub(crate) async fn persist_pulled_refs(
@@ -84,6 +87,7 @@ async fn write_unsettled(
                 manifest.refs.insert(pull.ref_name.clone(), pull.sha.clone());
             }
         }
+        settle_oversized(&mut manifest, pulled, settled)?;
         let unsettled: Vec<&PulledRef> = pulled
             .iter()
             .zip(settled.iter())
@@ -159,6 +163,35 @@ pub(crate) fn give_head(manifest: &mut Manifest, ref_name: &str) {
     if is_branch(ref_name) && !manifest.head.as_deref().is_some_and(is_branch) {
         manifest.head = Some(ref_name.to_string());
     }
+}
+
+/// Takes back out of `manifest`, last first, the unsettled refs that are new to
+/// it until it can be stored, and fails each. A ref that only moves takes no
+/// more room than before. Done before the pack is built: one whose manifest is
+/// then refused stays in the bucket with nothing naming it.
+fn settle_oversized(manifest: &mut Manifest, pulled: &[PulledRef], settled: &mut [Option<Outcome>]) -> Result<()> {
+    // `HEAD` is given later, at most to one of these names.
+    let longest = pulled
+        .iter()
+        .map(|pull| pull.ref_name.as_str())
+        .max_by_key(|name| name.len());
+    let limit = MAX_OBJECT_BYTES - encoded_len(&longest)?;
+    let mut size = encoded_len(manifest)?;
+    for (pull, outcome) in pulled.iter().zip(settled).rev() {
+        if size <= limit {
+            break;
+        }
+        if outcome.is_some() || pull.expected.is_some() {
+            continue;
+        }
+        manifest.refs.remove(&pull.ref_name);
+        size -= encoded_len(&pull.ref_name)? + encoded_len(&pull.sha)?;
+        *outcome = Some(Err(format!(
+            "no room for '{}': this repo's list of refs is at its {MAX_OBJECT_BYTES}-byte limit",
+            pull.ref_name
+        )));
+    }
+    Ok(())
 }
 
 /// `None` when `pull` can be written over `refs`, its outcome otherwise.

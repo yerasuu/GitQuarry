@@ -533,6 +533,41 @@ async fn create_refs(git_dir: &Path, names: impl Iterator<Item = String>, sha: &
     }
 }
 
+#[tokio::test]
+async fn refs_past_the_manifest_size_limit_fail_alone() {
+    let w = World::new().await;
+    // 245 bytes a ref: a little over a thousand leave room for a few more.
+    let base = w.base.clone();
+    w.edit_manifest(|m| {
+        m.refs
+            .extend((0..1065).map(|i| (long_name("heads/local", i), base.clone())));
+    })
+    .await;
+    let pulled = w.forge_gets(&["refs/heads/main", "refs/heads/new"], "pulled\n").await;
+    create_refs(&w.target, (0..20).map(|i| long_name("tags", i)), &w.base).await;
+    w.take_writes();
+
+    let report = w.sync().await;
+
+    assert_eq!(w.holds("refs/heads/main").await, Some(pulled.clone()));
+    assert_eq!(w.holds("refs/heads/new").await, Some(pulled));
+    assert!(report.pulled > 2, "the tags that fit land too: {report:?}");
+    assert_eq!(report.pulled + report.errors.len(), 22);
+    assert!(!report.errors.is_empty(), "{report:?}");
+    for (name, error) in &report.errors {
+        assert!(name.starts_with("refs/tags/"), "{name}");
+        assert!(error.contains("limit"), "{error}");
+        assert_eq!(w.holds(name).await, None);
+    }
+    assert_eq!(w.take_writes(), ["pack", "manifest"]);
+    w.assert_bucket_is_whole().await;
+
+    let again = w.sync().await;
+    assert_eq!(again.pulled, 0);
+    assert_eq!(again.errors, report.errors);
+    assert!(w.take_writes().is_empty(), "nothing fits, so nothing is uploaded");
+}
+
 /// The record holds each ref's name twice, so it fills up before the manifest.
 #[tokio::test]
 async fn a_mirror_record_that_cannot_hold_every_ref_keeps_what_fits() {
