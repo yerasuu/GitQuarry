@@ -1,6 +1,7 @@
 //! Validation of form fields only this crate receives, on top of
 //! `gitquarry_core::validate` (repo path, rev, sha, tree path).
 
+#[cfg(feature = "tracker")]
 use anyhow::{Result, bail};
 
 /// A tracker comment id as `gitquarry-tracker`'s `storage::thread::thread_key`
