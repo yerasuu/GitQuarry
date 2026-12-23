@@ -13,8 +13,9 @@ updates:
       actions:
         patterns: ["*"]
 
-  # Base images of deploy/Dockerfile. A `rust:` bump must move RUST_VERSION in
-  # ci.yml and the binaries job's container in release.yml with it.
+  # Base images of deploy/Dockerfile; CI and the release read the `rust:` one
+  # from there. A bump of its version fails scripts/check-toolchain.sh until
+  # `rust-version` in Cargo.toml and README.md move in the same PR.
   - package-ecosystem: docker
     directory: /deploy
     schedule:

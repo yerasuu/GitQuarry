@@ -15,8 +15,6 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  # Same toolchain as deploy/Dockerfile's builder image and `rust-version`.
-  RUST_VERSION: "1.98"
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: "0"
   # Debug info of the dev and test profiles is what fills a runner disk on a
@@ -41,6 +39,7 @@ jobs:
           df -h /
       - name: Install the toolchain
         run: |
+          RUST_VERSION=$(scripts/check-toolchain.sh --version)
           rustup toolchain install "$RUST_VERSION" --profile minimal --component rustfmt,clippy
           rustup default "$RUST_VERSION"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3

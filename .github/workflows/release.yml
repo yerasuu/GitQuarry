@@ -54,10 +54,16 @@ jobs:
       publish: ${{ steps.v.outputs.publish }}
       stable: ${{ steps.v.outputs.stable }}
       epoch: ${{ steps.v.outputs.epoch }}
+      builder_image: ${{ steps.toolchain.outputs.image }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - id: toolchain
+        run: |
+          set -eu
+          image=$(scripts/check-toolchain.sh --image)
+          echo "image=$image" >> "$GITHUB_OUTPUT"
       - id: v
         env:
           EVENT: ${{ github.event_name }}
@@ -92,7 +98,7 @@ jobs:
     needs: verify
     runs-on: ubuntu-24.04
     timeout-minutes: 15
-    container: rust:1.98-bookworm@sha256:93ce27a88655056a51dbdd8f5f2d7ddc071c7b0070fb288a37b5a285fc83971e
+    container: ${{ needs.verify.outputs.builder_image }}
     permissions:
       contents: read
     steps:
@@ -450,10 +456,9 @@ jobs:
     timeout-minutes: 90
     # Bookworm's glibc (2.36), so the binaries also run on Raspberry Pi OS
     # and Debian stable, which a build on the runner's glibc 2.39 would not.
-    # The digest is part of what a rebuild needs to get the same sha256;
-    # Dependabot does not move this one, so bump it (both jobs, and the
-    # `vendor` one) by hand with deploy/Dockerfile.
-    container: rust:1.98-bookworm@sha256:93ce27a88655056a51dbdd8f5f2d7ddc071c7b0070fb288a37b5a285fc83971e
+    # The digest is part of what a rebuild needs to get the same sha256; it is
+    # the one deploy/Dockerfile's builder stage pins.
+    container: ${{ needs.verify.outputs.builder_image }}
     permissions:
       contents: read
     steps:
@@ -513,7 +518,7 @@ jobs:
             target: aarch64-unknown-linux-gnu
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
-    container: rust:1.98-bookworm@sha256:93ce27a88655056a51dbdd8f5f2d7ddc071c7b0070fb288a37b5a285fc83971e
+    container: ${{ needs.verify.outputs.builder_image }}
     permissions:
       contents: read
     steps:

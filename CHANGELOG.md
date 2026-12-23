@@ -113,6 +113,8 @@ serves for the running version.
 
 ### Changed
 
+- The container image builds with Rust 1.98, like the release binaries, instead
+  of 1.99.
 - `/_peers` and `/_account/tokens` are full pages of the site, with its menus
   and theme, instead of unstyled fragments; a peer's access level is sent with
   a button.

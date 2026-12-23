@@ -4,7 +4,9 @@
 #
 # Both base images are pinned by the digest of their multi-arch index, so a tag
 # that moves can't change what a given commit builds; Dependabot moves digest
-# and tag together. The apt packages of the runtime stage are not pinned, so
+# and tag together. The builder line is also the image the release binaries are
+# built in, and its Rust version must equal `rust-version` in Cargo.toml
+# (scripts/check-toolchain.sh). The apt packages of the runtime stage are not pinned, so
 # the image digest is not reproducible.
 
 # Empty by default. `--build-context vendor=DIR`, DIR made by scripts/vendor.sh
@@ -12,7 +14,7 @@
 # runs offline from those sources.
 FROM scratch AS vendor
 
-FROM rust:1.99-bookworm@sha256:e6f2cff35d0f309acf8433b4f05878ed77092602c5065cc81801177da0bb3a9c AS builder
+FROM rust:1.98-bookworm@sha256:93ce27a88655056a51dbdd8f5f2d7ddc071c7b0070fb288a37b5a285fc83971e AS builder
 
 # Linker hardening, checked on the result by scripts/check-hardening.sh in the
 # release workflow: full RELRO (`-z relro -z now`) and a non-executable stack,

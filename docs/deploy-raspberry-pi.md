@@ -194,8 +194,8 @@ no environment, no secret and no push.
 | `latest` | amd64, env `docker` | Moves `latest` (stable tags only) to the tested digest, only after both smoke jobs passed. |
 | `sbom` | amd64 | SPDX SBOM per platform image (syft via `anchore/sbom-action`), attested on GitHub against the platform digest, attached to the release. |
 | `scan` | amd64 | Grype (`anchore/scan-action`) over each SBOM, SARIF to the Security tab. Informational only: never fails and nothing waits for it. |
-| `binaries` | native, in `rust:1.98-bookworm` | Tarballs linked against bookworm's glibc, hardened and checked. |
-| `reproducible` | native, in `rust:1.98-bookworm` | Builds the binaries again and fails on a sha256 different from the tarballs'. Nothing waits for it. |
+| `binaries` | native, in the Dockerfile's builder image | Tarballs linked against bookworm's glibc, hardened and checked. |
+| `reproducible` | native, in the Dockerfile's builder image | Builds the binaries again and fails on a sha256 different from the tarballs'. Nothing waits for it. |
 | `release` | amd64 | Waits for `smoke`, `sbom` and `binaries`; `SHA256SUMS` over every asset, provenance attestation for every asset, the GitHub release with the tag-changelog as notes. |
 
 A failed smoke test leaves `X.Y.Z` published on Docker Hub, but `latest` and
@@ -206,9 +206,11 @@ can be retried with "Re-run failed jobs"; the published digest doesn't change.
 Every action is pinned by commit SHA with its version in a comment;
 Dependabot (`.github/dependabot.yml`) proposes one grouped update a week for
 the actions and one for the Dockerfile's base images, digest and tag together.
-A `rust:` bump must also move `RUST_VERSION` in `ci.yml` and, by hand, the
-digest-pinned container of the `vendor`, `binaries` and `reproducible` jobs
-(Dependabot does not update those). `ci.yml`
+CI installs the `rust-version` of `Cargo.toml`, and the `vendor`, `binaries`
+and `reproducible` jobs run in the builder image `deploy/Dockerfile` pins, so
+a Dependabot digest update needs nothing else. A Rust version bump also has to
+move `rust-version` and the README: `scripts/check-toolchain.sh` fails CI and
+the release until they agree. `ci.yml`
 also runs `cargo audit` (accepted advisories in `.cargo/audit.toml`) on every
 pull request and push.
 

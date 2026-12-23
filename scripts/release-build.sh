@@ -8,7 +8,7 @@
 # runs `--offline` from it.
 #
 # The same sha256 needs the same toolchain, C compiler and libc as well: the
-# release uses the `rust:` image pinned in .github/workflows/release.yml.
+# release uses the `rust:` image pinned in deploy/Dockerfile.
 set -eu
 
 root=$(cd "$(dirname "$0")/.." && pwd)
