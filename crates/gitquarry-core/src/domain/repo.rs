@@ -1132,7 +1132,12 @@ pub async fn create_tag(
     let target = format!("refs/tags/{tag}");
     for attempt in 1..=MANIFEST_MAX_ATTEMPTS {
         let (mut manifest, etag) = resolved.remote.store().get_manifest().await?;
-        if manifest.refs.contains_key(&target) {
+        if let Some(current) = manifest.refs.get(&target) {
+            // The S3 client resends a request whose response was lost, so a
+            // write that landed can still answer `Conflict`.
+            if attempt > 1 && current == sha {
+                return Ok(Cas::Ok);
+            }
             bail!("{}", gitquarry_i18n::shared::repo::tag_already_exists(locale, tag));
         }
         crate::domain::release::check_tag_fits(&manifest, tag, locale)?;

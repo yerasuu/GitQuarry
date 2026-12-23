@@ -513,6 +513,20 @@ async fn a_pushed_commit_whose_write_landed_but_answered_conflict_is_accepted() 
     fx.assert_sound().await;
 }
 
+#[tokio::test]
+async fn a_release_whose_tag_landed_but_answered_conflict_is_created() {
+    let fx = Fixture::new().await;
+    fx.racing.arm(Race::LandsAsConflict);
+
+    let page = fx.post("releases", json!({"tag": "v1", "target": "feature"})).await;
+
+    assert!(fx.racing.fired());
+    assert_eq!(page.status, StatusCode::CREATED, "{}", page.body);
+    assert_eq!(fx.manifest().await.refs["refs/tags/v1"], fx.feature);
+    let (_release, etag) = fx.repo.remote.get_release("v1").await.unwrap();
+    assert!(etag.is_some(), "the tag has no release");
+}
+
 /// The branch the tag is made from is deleted, and a repack drops its
 /// commits, between the tag's read of the refs and its write.
 #[tokio::test]
