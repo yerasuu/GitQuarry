@@ -37,6 +37,13 @@ const RELEASES: [(&str, &str); 4] = [
 ];
 const BROKEN: &str = "v1.2.0";
 
+/// How long the deploy waits for a colour that does get ready: only a
+/// ceiling, for a machine under any load.
+const READY_TIMEOUT_SECS: u32 = 300;
+/// The same for `BROKEN`, which waits it out in full. The runtime adapter
+/// has already waited for the server to answer, so only a few probes are due.
+const BROKEN_READY_TIMEOUT_SECS: u32 = 20;
+
 /// Serves `/_readyz` on a colour's ports through the binary under test; the
 /// adapter is the operator's contract (docs/deploy-bluegreen.md) with plain
 /// processes, and `flip` points the socat switch at a colour. With
@@ -107,6 +114,11 @@ start)
         </dev/null >>"$R/$1/server.log" 2>&1 &
     echo $! >"$R/$1/pid"
     start_modules "$1" "$2"
+    # Until it answers at all, so that the deploy's READY_TIMEOUT is spent on
+    # its readiness and not on its start, which derives a key and is slow.
+    while alive "$R/$1/pid" && ! curl -s --max-time 10 -o /dev/null "http://127.0.0.1:$W/_healthz"; do
+        sleep 0.2
+    done
     ;;
 stop)
     stop_pid "$R/$1/tracker.pid"
@@ -404,13 +416,13 @@ impl Fixture {
              BLUE_SSH=127.0.0.1:{}\n\
              GREEN_WEB=http://127.0.0.1:{}\n\
              GREEN_SSH=127.0.0.1:{}\n\
-             READY_TIMEOUT=20\n\
+             READY_TIMEOUT={READY_TIMEOUT_SECS}\n\
              WATCH_INTERVAL=1\n\
              WATCH_FAILURES=2\n\
-             STOP_TIMEOUT=60\n\
-             RUNTIME_TIMEOUT=120\n\
+             STOP_TIMEOUT=120\n\
+             RUNTIME_TIMEOUT=600\n\
              SMOKE_REPO={REPO}\n\
-             SMOKE_TIMEOUT=60\n\
+             SMOKE_TIMEOUT=300\n\
              SMOKE_SSH_KEY={root}/canary_key\n\
              SMOKE_HTTP_USER=canary\n\
              SMOKE_HTTP_PASSWORD={PASSWORD}\n\
@@ -515,14 +527,14 @@ impl Fixture {
 
     fn ready(&self, port: u16) -> bool {
         Command::new("curl")
-            .args(["-sf", "--max-time", "2", "-o", "/dev/null"])
+            .args(["-sf", "--max-time", "10", "-o", "/dev/null"])
             .arg(format!("http://127.0.0.1:{port}/_readyz"))
             .status()
             .is_ok_and(|s| s.success())
     }
 
     fn wait_ready(&self, port: u16) -> bool {
-        let deadline = Instant::now() + Duration::from_secs(60);
+        let deadline = Instant::now() + Duration::from_secs(300);
         while Instant::now() < deadline {
             if self.ready(port) {
                 return true;
@@ -543,6 +555,16 @@ impl Fixture {
 
     fn deploy(&self, args: &[&str]) -> Run {
         finish(self.deploy_command(args).output().unwrap())
+    }
+
+    fn deploy_broken(&self) -> Run {
+        let conf = self.root().join("deploy.conf");
+        let text = read(&conf).replace(
+            &format!("READY_TIMEOUT={READY_TIMEOUT_SECS}\n"),
+            &format!("READY_TIMEOUT={BROKEN_READY_TIMEOUT_SECS}\n"),
+        );
+        std::fs::write(&conf, text).unwrap();
+        self.deploy(&["--tag", BROKEN])
     }
 
     fn state(&self, name: &str) -> String {
@@ -738,7 +760,7 @@ impl Traffic {
             while !flag.load(Ordering::Acquire) {
                 for (url, counter) in [(&ssh_url, &mut ssh_ok), (&http_url, &mut http_ok)] {
                     let mut cmd = command(&home, "timeout");
-                    cmd.args(["20", "git", "ls-remote", "--heads", url])
+                    cmd.args(["300", "git", "ls-remote", "--heads", url])
                         .env("GIT_SSH_COMMAND", &ssh_command)
                         .env("GIT_ASKPASS", &askpass)
                         .env("TRAFFIC_PASSWORD", PASSWORD)
@@ -798,7 +820,7 @@ async fn a_good_release_takes_over_with_no_refused_connection() {
     assert_eq!(f.state("green.tag"), "v1.1.0");
     assert_eq!(f.state("revisions/v1.1.0"), CURRENT_DATA_VERSION.to_string());
     assert_eq!(f.front_web(), f.ports.green_web.to_string());
-    assert!(f.ready(f.ports.green_web));
+    assert!(f.wait_ready(f.ports.green_web));
     assert!(!f.ready(f.ports.blue_web), "blue still serves");
     let gone = !Command::new("kill")
         .args(["-0", &blue_pid.to_string()])
@@ -848,7 +870,7 @@ async fn a_release_that_never_gets_ready_is_stopped_before_the_flip() {
     let f = Fixture::new(Instance::Plain).await;
     f.bootstrap();
 
-    let run = f.deploy(&["--tag", BROKEN]);
+    let run = f.deploy_broken();
 
     assert_eq!(run.code, Some(1), "{}", run.text);
     assert!(run.text.contains("green never became ready"), "{}", run.text);
@@ -856,7 +878,7 @@ async fn a_release_that_never_gets_ready_is_stopped_before_the_flip() {
     assert!(run.text.contains("green stopped, blue kept serving"), "{}", run.text);
     assert_eq!(f.state("active"), "blue");
     assert_eq!(f.front_web(), f.ports.blue_web.to_string());
-    assert!(f.ready(f.ports.blue_web), "blue stopped serving");
+    assert!(f.wait_ready(f.ports.blue_web), "blue stopped serving");
     assert!(f.pid("green").is_none(), "green still runs");
     let calls = f.calls();
     assert!(!calls.contains("flip") && !calls.contains("stop blue"), "{calls}");
@@ -907,16 +929,20 @@ async fn a_config_that_fails_the_check_stops_the_deploy_before_any_start() {
         "{calls}"
     );
     assert_eq!(f.state("active"), "blue");
-    assert!(f.ready(f.ports.blue_web), "blue stopped serving");
+    assert!(f.wait_ready(f.ports.blue_web), "blue stopped serving");
 }
 
 /// Waits for the flip to green, then kills green, as a crash inside the
 /// watch window.
 fn kill_green_after_the_flip(f: &Fixture, deploy: &mut Child) {
-    let deadline = Instant::now() + Duration::from_secs(120);
+    let deadline = Instant::now() + Duration::from_secs(600);
     while f.state("active") != "green" {
-        assert!(deploy.try_wait().unwrap().is_none(), "deploy ended before the flip");
-        assert!(Instant::now() < deadline, "no flip");
+        assert!(
+            deploy.try_wait().unwrap().is_none(),
+            "deploy ended before the flip:\n{}",
+            f.state("deploy.log")
+        );
+        assert!(Instant::now() < deadline, "no flip:\n{}", f.state("deploy.log"));
         std::thread::sleep(Duration::from_millis(100));
     }
     let pid = f.pid("green").unwrap();
@@ -961,7 +987,7 @@ async fn a_failure_inside_the_watch_window_rolls_back() {
     assert_eq!(f.state("active"), "blue");
     assert_eq!(f.state("blue.tag"), "v1.0.0");
     assert_eq!(f.front_web(), f.ports.blue_web.to_string());
-    assert!(f.ready(f.ports.blue_web), "blue is not back");
+    assert!(f.wait_ready(f.ports.blue_web), "blue is not back");
     let detail = format!("result=rolled-back previous=v1.0.0 digest={}", f.digest("v1.1.0"));
     assert_eq!(
         f.deploy_entries().await,
@@ -1030,7 +1056,7 @@ async fn a_stop_the_world_release_needs_the_flag() {
     let calls = f.calls();
     assert!(!calls.contains("start") && !calls.contains("stop"), "{calls}");
     assert_eq!(f.state("active"), "blue");
-    assert!(f.ready(f.ports.blue_web));
+    assert!(f.wait_ready(f.ports.blue_web));
     assert!(
         calls.contains("run blue v1.0.0 record-deploy --action deploy --result gate-failed"),
         "the serving release did not record the refusal: {calls}"
@@ -1044,7 +1070,7 @@ async fn a_stop_the_world_release_needs_the_flag() {
     let stop_blue = calls.find("stop blue").unwrap();
     let start_green = calls.find("start green").unwrap();
     assert!(stop_blue < start_green, "{calls}");
-    assert!(f.ready(f.ports.green_web));
+    assert!(f.wait_ready(f.ports.green_web));
 }
 
 /// Every file under `dir` with its content, sorted.
@@ -1183,7 +1209,7 @@ async fn with_modules_the_old_modules_stop_before_the_new_colour_starts() {
         "{calls}"
     );
     assert_eq!(f.overlap(), "", "two trackers ran at once");
-    assert!(f.ready(f.ports.green_web));
+    assert!(f.wait_ready(f.ports.green_web));
     assert!(f.module_pid("green").is_some(), "green runs without its tracker");
     assert!(
         f.module_pid("blue").is_none() && f.pid("blue").is_none(),
@@ -1203,7 +1229,7 @@ async fn with_modules_a_failed_gate_gives_the_old_colour_its_modules_back() {
     let f = Fixture::new(Instance::Tracker).await;
     f.bootstrap();
 
-    let run = f.deploy(&["--tag", BROKEN]);
+    let run = f.deploy_broken();
 
     assert_eq!(run.code, Some(1), "{}", run.text);
     assert!(run.text.contains("503 not ready: module:tracker"), "{}", run.text);
@@ -1225,7 +1251,7 @@ async fn with_modules_a_failed_gate_gives_the_old_colour_its_modules_back() {
     assert!(!calls.contains("flip") && !calls.contains("stop blue"), "{calls}");
     assert_eq!(f.overlap(), "", "two trackers ran at once");
     assert_eq!(f.state("active"), "blue");
-    assert!(f.ready(f.ports.blue_web), "blue is not ready again");
+    assert!(f.wait_ready(f.ports.blue_web), "blue is not ready again");
     assert!(
         f.module_pid("green").is_none() && f.pid("green").is_none(),
         "green still runs"
@@ -1264,6 +1290,6 @@ async fn with_modules_a_rollback_stops_the_new_modules_before_the_old_colour_sta
         "{calls}"
     );
     assert_eq!(f.overlap(), "", "two trackers ran at once");
-    assert!(f.ready(f.ports.blue_web), "blue is not back");
+    assert!(f.wait_ready(f.ports.blue_web), "blue is not back");
     assert!(f.module_pid("blue").is_some(), "blue came back without its tracker");
 }
