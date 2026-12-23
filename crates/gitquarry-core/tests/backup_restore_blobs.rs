@@ -6,6 +6,7 @@
 use gitquarry_artifacts::config::Limits;
 use gitquarry_artifacts::domain::package::{NewPackageFile, NewPackageVersion, publish_version};
 use gitquarry_artifacts::storage::blob;
+use gitquarry_artifacts::storage::reclaim::Removals;
 use gitquarry_core::backup::inventory::Selection;
 use gitquarry_core::backup::replica;
 use gitquarry_core::backup::report::{BackupRun, Outcome, Trigger};
@@ -59,6 +60,7 @@ impl Instance {
         let published = publish_version(
             live.as_ref(),
             &cipher(),
+            &Removals::default(),
             &LIMITS,
             "npm",
             NAME,
