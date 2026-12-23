@@ -292,3 +292,35 @@ async fn a_view_from_a_kept_listing_leaves_the_stored_counters_alone() {
     served.milestone_counts(&target, true).await;
     assert_eq!(served.milestone_counts(&target, false).await, (0, 1));
 }
+
+#[tokio::test]
+async fn a_listing_can_be_narrowed_by_milestone_text_and_count() {
+    let dir = tempfile::tempdir().unwrap();
+    let served = Served::over(dir.path()).await;
+    let target = test_target();
+    served.seed(&target, 12).await;
+    milestone::create(&served.state, &target, "v1", "", "", "")
+        .await
+        .unwrap();
+    served.issue_on_milestone(&target, 13).await;
+
+    for (narrowed, expected) in [
+        ("&milestone=1", vec![13]),
+        ("&milestone=2", vec![]),
+        ("&q=ON%20IT", vec![13]),
+        ("&q=1", vec![13, 12, 11, 10, 1]),
+        ("&q=1&limit=2", vec![13, 12]),
+        ("&q=&limit=3", vec![13, 12, 11]),
+        ("&numbers=1,2,13&q=issue&limit=1", vec![1]),
+    ] {
+        let mut numbers: Vec<_> = served.list(&target, narrowed).await.iter().map(|i| i.number).collect();
+        numbers.sort_unstable_by_key(|n| std::cmp::Reverse(*n));
+        assert_eq!(numbers, expected, "{narrowed}");
+    }
+    for bad in ["&milestone=x", "&limit=-1"] {
+        let resp = reqwest::get(format!("{}/issues?uid={}{bad}", served.base, target.uid))
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), reqwest::StatusCode::BAD_REQUEST, "{bad}");
+    }
+}

@@ -30,7 +30,7 @@ pub async fn render_milestone_detail(
             t::milestone_not_found(locale, number)
         )));
     };
-    let issues: Vec<_> = tracker_client::list_issues(tracker, &target.uid, None)
+    let issues: Vec<_> = tracker_client::issues_in_milestone(tracker, &target.uid, number)
         .await?
         .into_iter()
         .filter(|issue| issue.milestone == Some(number))

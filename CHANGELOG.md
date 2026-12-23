@@ -217,6 +217,8 @@ serves for the running version.
   seconds, and access to the repo is still checked on every request.
 - The milestone pages, public ones included, count from that same kept list
   instead of reading every issue on each view.
+- One milestone's page and the `#` completion get only the issues they show
+  from `gitquarry-tracker`, not the text of every issue in the repo.
 - The new-issue form reads a commit's templates from git once instead of on
   every view, and ignores a root `ISSUE_TEMPLATE.md` over 64 KiB, as it did
   those in `.gitquarry/ISSUE_TEMPLATE/`.

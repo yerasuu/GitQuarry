@@ -9,9 +9,21 @@ use axum::Extension;
 
 // ---- issues ----
 
+fn number_param(params: &HashMap<String, String>, name: &str) -> Result<Option<u64>, Box<Response>> {
+    params
+        .get(name)
+        .map(|raw| raw.parse())
+        .transpose()
+        .map_err(|_| Box::new(json_error(StatusCode::BAD_REQUEST, format!("invalid {name}"))))
+}
+
 /// `?numbers=1,2,3` reads only those issues, each with one get, instead of
 /// every issue of the repo: what a board needs for its cards. Without it
 /// the answer may come from [`IssueListings`].
+///
+/// `status`, `milestone=N` and `q` (a number's first digits or part of a
+/// title, ignoring case) narrow either, and `limit` keeps the first that
+/// match, so a caller after a few issues isn't sent every body in the repo.
 pub(super) async fn handler_issue_list(
     State(state): State<Arc<TrackerState>>,
     Extension(listings): Extension<Arc<IssueListings>>,
@@ -31,16 +43,27 @@ pub(super) async fn handler_issue_list(
         Some(Err(e)) => return json_error(StatusCode::BAD_REQUEST, e.to_string()),
         None => None,
     };
+    let (milestone, limit) = match (number_param(&params, "milestone"), number_param(&params, "limit")) {
+        (Ok(milestone), Ok(limit)) => (milestone, limit.map_or(usize::MAX, |limit| limit as usize)),
+        (Err(resp), _) | (_, Err(resp)) => return *resp,
+    };
+    let q = params.get("q").map(|q| q.to_lowercase()).filter(|q| !q.is_empty());
     let states = match issue::workflow_states(&state, &target).await {
         Ok(states) => states,
         Err(e) => return error_response(e),
     };
-    let wanted = |issue: &IssueMeta| status_filter.is_none_or(|status| issue.status(&states) == status);
+    let wanted = |issue: &IssueMeta| {
+        status_filter.is_none_or(|status| issue.status(&states) == status)
+            && milestone.is_none_or(|number| issue.milestone == Some(number))
+            && q.as_ref()
+                .is_none_or(|q| issue.number.to_string().starts_with(q) || issue.title.to_lowercase().contains(q))
+    };
     let listed = match numbers {
         Some(numbers) => issue::get_many(&state, &target, &numbers).await.map(|issues| {
             issues
                 .into_iter()
                 .filter(|issue| wanted(issue))
+                .take(limit)
                 .map(|issue| issue_summary(issue, &states))
                 .collect::<Vec<_>>()
         }),
@@ -49,6 +72,7 @@ pub(super) async fn handler_issue_list(
                 .issues
                 .iter()
                 .filter(|issue| wanted(issue))
+                .take(limit)
                 .map(|issue| issue_summary(issue.clone(), &states))
                 .collect()
         }),

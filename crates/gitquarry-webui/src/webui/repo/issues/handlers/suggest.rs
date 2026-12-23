@@ -91,7 +91,7 @@ pub(crate) async fn handler_issues_suggest(
     let Some(tracker) = &ctx.tracker else {
         return Err(super::tracker_unavailable(locale));
     };
-    let mut issues = tracker_client::list_issues(tracker, &resolved.uid, None)
+    let mut issues = tracker_client::search_issues(tracker, &resolved.uid, &q, MAX_SUGGESTIONS)
         .await
         .map_err(tracker_client::app_error)?;
     issues.sort_by_key(|i| std::cmp::Reverse(i.number));

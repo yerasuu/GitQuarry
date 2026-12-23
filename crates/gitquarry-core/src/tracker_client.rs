@@ -161,6 +161,27 @@ pub async fn list_issues(tracker: &TrackerLink, uid: &Uid, status: Option<&str>)
     Ok(get(tracker, url).await?.unwrap_or_default())
 }
 
+/// Every issue set to milestone `number`, open and closed. A tracker that
+/// predates the filter answers with every issue of the repo, so check each
+/// one's `milestone`.
+pub async fn issues_in_milestone(tracker: &TrackerLink, uid: &Uid, number: u64) -> Result<Vec<IssueSummary>> {
+    let mut url = endpoint(tracker, uid, &["issues"])?;
+    url.query_pairs_mut().append_pair("milestone", &number.to_string());
+    Ok(get(tracker, url).await?.unwrap_or_default())
+}
+
+/// The newest `limit` issues whose number starts with `q` or whose title
+/// contains it, ignoring case; an empty `q` matches all. A tracker that
+/// predates the filter answers with every issue of the repo, so match and
+/// cut the answer again.
+pub async fn search_issues(tracker: &TrackerLink, uid: &Uid, q: &str, limit: usize) -> Result<Vec<IssueSummary>> {
+    let mut url = endpoint(tracker, uid, &["issues"])?;
+    url.query_pairs_mut()
+        .append_pair("q", q)
+        .append_pair("limit", &limit.to_string());
+    Ok(get(tracker, url).await?.unwrap_or_default())
+}
+
 /// The issues among `numbers` that exist, in one call. Tracker reads each
 /// by number, so the cost follows `numbers`, not the size of the repo.
 pub async fn issues_by_number(tracker: &TrackerLink, uid: &Uid, numbers: &[u64]) -> Result<Vec<IssueSummary>> {
