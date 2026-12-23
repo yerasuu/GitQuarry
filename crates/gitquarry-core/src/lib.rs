@@ -16,6 +16,7 @@ pub mod crypto;
 pub mod domain;
 pub mod events;
 pub mod git;
+pub mod home_page;
 pub mod internal_api;
 pub mod maintenance;
 pub mod migrations;

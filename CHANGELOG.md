@@ -263,6 +263,9 @@ serves for the running version.
 - One ref that git refuses to write (a branch that isn't a commit, say) no longer keeps a repo, or a peer's mirror, from being synced: it is left out, with a warning in the log. A branch replaced by a folder of branches (`a` by `a/b`) no longer fails either.
 - A sync cut short while it writes refs no longer leaves a mirror with part of them, and a peer's mirror is not shown until a fetch completes.
 - A forge that floods an external mirror's sync with refs or messages can no longer use up the server's memory: the sync fails and says why.
+- The front page no longer lists the users and the audit log on every visit:
+  the user count and the releases and merges under "recent activity" may lag
+  by up to 10 seconds. What each visitor may see is still checked each time.
 
 ### Security
 

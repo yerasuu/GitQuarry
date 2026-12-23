@@ -241,6 +241,7 @@ async fn open(bucket: Option<String>) -> Result<AppContext> {
         events: Default::default(),
         mirror_sync: None,
         visible_repo_uids_cache: Default::default(),
+        home_page_cache: Default::default(),
         shutdown: Default::default(),
         readiness: Default::default(),
     })

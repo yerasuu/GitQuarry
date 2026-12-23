@@ -606,6 +606,7 @@ pub async fn run(rest: &[String]) -> Result<()> {
         events: Default::default(),
         mirror_sync: Some(Arc::new(crate::mirror_sync::MirrorExternalHook::default())),
         visible_repo_uids_cache: Default::default(),
+        home_page_cache: Default::default(),
         shutdown: Default::default(),
         readiness: Default::default(),
     });

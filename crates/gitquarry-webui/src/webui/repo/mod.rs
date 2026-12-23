@@ -72,7 +72,6 @@ use axum::extract::{Path, Query, State};
 use axum::http::HeaderMap;
 use axum::response::{Html, IntoResponse, Response};
 use gitquarry_core::app::AppContext;
-use gitquarry_core::auth::access;
 use gitquarry_core::auth::entities::Permission;
 use gitquarry_core::storage::entities::{RepoConfig, Visibility};
 use gitquarry_core::storage::uid::Uid;
@@ -416,10 +415,7 @@ pub(crate) async fn handler_index(
     // the live-search fragment above, same reasoning `results` itself is
     // factored out for: no point re-fetching the user count or walking the
     // audit log on every keystroke.
-    let user_count = access::list_usernames(ctx.backend().as_ref())
-        .await
-        .map(|names| names.len())
-        .unwrap_or(0);
+    let user_count = ctx.user_count().await.unwrap_or(0);
     // Pushes come from each repo's own `last_push*` fields (see
     // `ActivityKind`'s own doc comment for why, never generic `storage::audit`
     // noise); releases and merged MRs are the two `storage::audit` actions
@@ -440,10 +436,9 @@ pub(crate) async fn handler_index(
             })
         })
         .collect();
-    for e in storage::audit::list_recent(&ctx.backend(), &ctx.cipher)
-        .await
-        .unwrap_or_default()
-    {
+    // Cached across viewers and unfiltered: `visible_names` is what keeps a
+    // repo this viewer can't see off their page.
+    for e in ctx.code_activity().await.unwrap_or_default().iter() {
         let Some(at) = gitquarry_mirror_external::stamp::to_unix(&e.at).and_then(|s| u64::try_from(s).ok()) else {
             continue;
         };

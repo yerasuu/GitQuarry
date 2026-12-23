@@ -144,6 +144,9 @@ pub struct AppContext {
     pub mirror_sync: Option<Arc<dyn crate::mirror::MirrorSyncHook>>,
     /// Short-TTL cache for [`Self::visible_repo_uids`] — see that method.
     pub visible_repo_uids_cache: VisibleRepoUidsCache,
+    /// Short-TTL cache for the repo index's other listings — see
+    /// [`crate::home_page`].
+    pub home_page_cache: crate::home_page::HomePageCache,
     /// Drain state shared by both listeners, the post-push tasks and the
     /// sweeps — see [`crate::shutdown`].
     pub shutdown: crate::shutdown::Shutdown,
