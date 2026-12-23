@@ -681,7 +681,7 @@ async fn merge_lands_with_each_strategy() {
 async fn a_required_reviewer_without_a_grant_blocks_and_the_refusal_says_so() {
     let dir = tempfile::tempdir().unwrap();
     let fx = fixture(dir.path()).await;
-    let bob = fx.token("bob", WRITE).await;
+    let bob = fx.token("bob", MERGE).await;
     let carol = fx.token("carol", WRITE).await;
     let number = fx.open(&bob, "topic-merge").await;
     let merge = format!("/_api/v1/repos/:uid/merges/{number}/merge");
