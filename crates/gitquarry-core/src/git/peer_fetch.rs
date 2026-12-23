@@ -2,6 +2,7 @@
 //! decides how long it takes to answer and how much it sends, so every run
 //! here is bounded in time and in the size of the pack it writes.
 
+use super::peer_watch::{read_stderr, stalled, without_progress};
 use super::{describe, list_refs, set_head};
 use crate::peer_guard::CheckedPeerUrl;
 use anyhow::{Context, Result, anyhow, bail};
@@ -10,7 +11,9 @@ use rustix::process::{Pid, Signal, kill_process_group};
 use std::ffi::OsStr;
 use std::path::Path;
 use std::process::Stdio;
+use std::sync::atomic::AtomicBool;
 use std::time::Duration;
+use tokio::io::AsyncReadExt;
 use tokio::process::Command;
 
 /// What one fetch from a peer may cost this server.
@@ -37,7 +40,8 @@ impl Default for PeerFetchLimits {
 
 /// A peer that stops sending is dropped after a minute rather than at the end
 /// of the whole timeout: until then it holds one of the few fetch slots
-/// (`mirror::peer`) and the mirror's lock.
+/// (`mirror::peer`) and the mirror's lock. One that sends just enough to pass
+/// is left to [`stalled`].
 const STALL_ARGS: [&str; 4] = ["-c", "http.lowSpeedLimit=1000", "-c", "http.lowSpeedTime=60"];
 
 /// Mirrors a linked peer's entire ref set into `bare_repo` via a real `git
@@ -53,7 +57,7 @@ const STALL_ARGS: [&str; 4] = ["-c", "http.lowSpeedLimit=1000", "-c", "http.lowS
 ///
 /// # Errors
 ///
-/// git failing, or a run going past `limits`: then git is killed and the
+/// git failing, or a run going past `limits` or its peer stalling: then git is killed and the
 /// partial pack it left is removed, so a refused fetch changes nothing.
 pub async fn fetch_remote_url(bare_repo: &Path, peer: &CheckedPeerUrl, limits: &PeerFetchLimits) -> Result<()> {
     // An earlier fetch whose request went away was killed with nobody left
@@ -65,6 +69,9 @@ pub async fn fetch_remote_url(bare_repo: &Path, peer: &CheckedPeerUrl, limits: &
         OsStr::new("-c"),
         OsStr::new("fetch.unpackLimit=1"),
         OsStr::new("fetch"),
+        // Not a terminal, so git would print none, and `stalled` has to see
+        // the end of the transfer.
+        OsStr::new("--progress"),
         OsStr::new("--prune"),
         OsStr::new("--prune-tags"),
         OsStr::new("--end-of-options"),
@@ -112,8 +119,9 @@ async fn remote_head_symref(peer: &CheckedPeerUrl, limits: &PeerFetchLimits) -> 
 }
 
 /// `git <args>` against `peer`, whose URL `args` names, under
-/// [`CheckedPeerUrl::git_args`] and [`STALL_ARGS`], and killed once it runs past `limits.timeout` or writes a file
-/// larger than `limits.max_pack_bytes`. The size limit is the process's
+/// [`CheckedPeerUrl::git_args`] and [`STALL_ARGS`], and killed once the peer
+/// has [`stalled`], it runs past `limits.timeout` or it writes a file larger
+/// than `limits.max_pack_bytes`. The size limit is the process's
 /// `RLIMIT_FSIZE`, set by `sh`'s `ulimit` right before it `exec`s git (this
 /// crate forbids the `unsafe` a `pre_exec` would need): git and every helper
 /// it starts inherit it, and the kernel stops the write that crosses it, so
@@ -154,34 +162,40 @@ pub(super) async fn run_peer(
     .process_group(0)
     // Reaps git itself once `KillGroup` has killed it.
     .kill_on_drop(true);
-    let child = cmd
+    let mut child = cmd
         .spawn()
         .with_context(|| format!("couldn't run git {}", describe(args)))?;
-    let pid = child.id();
-    let output = std::pin::pin!(child.wait_with_output());
-    // Declared after `output` so it drops first: git is not reaped yet then,
+    // Declared after `child` so it drops first: git is not reaped yet then,
     // so its pid can't have become another process's group.
-    let mut group = KillGroup::led_by(pid);
-    let out = tokio::time::timeout(limits.timeout, output)
-        .await
-        .map_err(|_| {
-            anyhow!(
-                "git {} didn't finish within {}s and was killed",
-                describe(args),
-                limits.timeout.as_secs()
-            )
-        })?
-        .with_context(|| format!("waiting for git {}", describe(args)))?;
+    let mut group = KillGroup::led_by(child.id());
+    let mut stdout = child.stdout.take().context("git's stdout is not piped")?;
+    let stderr = child.stderr.take().context("git's stderr is not piped")?;
+    let resolving = AtomicBool::new(false);
+    let output = async {
+        let mut out = Vec::new();
+        let (_, err) = tokio::try_join!(stdout.read_to_end(&mut out), read_stderr(stderr, &resolving))?;
+        // Only now: a git reaped while a helper still holds the pipes would
+        // leave `group` naming a pid that is free to be used again.
+        Ok::<_, std::io::Error>((child.wait().await?, out, err))
+    };
+    let (status, out, err) = tokio::select! {
+        output = tokio::time::timeout(limits.timeout, output) => output
+            .map_err(|_| {
+                anyhow!(
+                    "git {} didn't finish within {}s and was killed",
+                    describe(args),
+                    limits.timeout.as_secs()
+                )
+            })?
+            .with_context(|| format!("waiting for git {}", describe(args)))?,
+        why = stalled(git_dir, &resolving) => bail!("git {} was killed: {why}", describe(args)),
+    };
     // The pipes reached their end, so no helper is left holding them.
     group.disarm();
-    if !out.status.success() {
-        bail!(
-            "git {} failed: {}",
-            describe(args),
-            String::from_utf8_lossy(&out.stderr).trim()
-        );
+    if !status.success() {
+        bail!("git {} failed: {}", describe(args), without_progress(&err));
     }
-    Ok(out.stdout)
+    Ok(out)
 }
 
 /// Takes the server account's own git setup away from `cmd`: a peer that
@@ -194,6 +208,8 @@ fn isolate(cmd: &mut Command) {
     cmd.env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_TERMINAL_PROMPT", "0")
+        // `peer_watch` reads git's progress titles, which are translated.
+        .env("LC_ALL", "C")
         // Not a directory, so no dotfile can exist under it.
         .env("HOME", "/dev/null");
 }

@@ -105,6 +105,9 @@ tracing-subscriber = { version = "0.3.23", default-features = false, features = 
 rcgen = { version = "0.14.12", default-features = false, features = ["aws_lc_rs", "pem"] }
 rustls = { workspace = true }
 tokio-rustls = { version = "0.26.6", default-features = false }
+# tests/peer_fetch.rs runs the minutes a stalled peer takes on tokio's paused
+# clock.
+tokio = { workspace = true, features = ["test-util"] }
 
 [lints.rust]
 unsafe_code = "forbid"

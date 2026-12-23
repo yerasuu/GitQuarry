@@ -27,6 +27,7 @@ pub(crate) mod lfs;
 mod lfs_pointers;
 mod object_format;
 mod peer_fetch;
+mod peer_watch;
 pub mod signing;
 pub mod ssh;
 pub(crate) mod stale_locks;

@@ -7,9 +7,10 @@ use gitquarry_core::peer_guard::{PeerTransport, check};
 use gitquarry_core::storage::entities::{RepoConfig, Visibility};
 use gitquarry_test_support::{Work, ctx, git};
 use std::net::SocketAddr;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 /// Held by every test that keeps a peer hanging: the fetch slots are shared by
 /// the whole process, so two of these at once would starve each other.
@@ -18,6 +19,22 @@ static HANGING_PEERS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(())
 /// Another instance serving a public `acme/demo` whose one commit holds
 /// `bytes` of data that doesn't compress, over git smart-HTTP.
 async fn git_peer(root: &Path, bytes: usize) -> String {
+    let mut state = 0x2545_f491_4f6c_dd1d_u64;
+    let noise: String = (0..bytes)
+        .map(|_| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            char::from(b'!' + (state % 90) as u8)
+        })
+        .collect();
+    let work = Work::new().await;
+    work.commit(&[("noise.txt", noise.as_str())], "init").await;
+    serve(root, &work).await
+}
+
+/// Another instance serving `work` as a public `acme/demo`.
+async fn serve(root: &Path, work: &Work) -> String {
     let peer = Arc::new(ctx(root));
     let resolved = peer.create_repo("acme/demo").await.unwrap().unwrap();
     let config = RepoConfig {
@@ -37,17 +54,6 @@ async fn git_peer(root: &Path, bytes: usize) -> String {
     .unwrap();
     gitquarry_core::storage::settings::set_visible_index(peer.backend().as_ref(), &peer.cipher, &resolved.uid, true)
         .await;
-    let mut state = 0x2545_f491_4f6c_dd1d_u64;
-    let noise: String = (0..bytes)
-        .map(|_| {
-            state ^= state << 13;
-            state ^= state >> 7;
-            state ^= state << 17;
-            char::from(b'!' + (state % 90) as u8)
-        })
-        .collect();
-    let work = Work::new().await;
-    work.commit(&[("noise.txt", noise.as_str())], "init").await;
     work.push(&resolved, "refs/heads/main").await;
 
     let app = axum::Router::new()
@@ -313,4 +319,262 @@ async fn a_peer_with_as_many_mirrors_as_allowed_gets_no_new_one() {
     assert!(err.to_string().contains(&max.to_string()), "{err:#}");
     assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 0);
     assert!(!ctx.mirrors_root.join("_remote/instance-b/acme/one-more").exists());
+}
+
+/// What [`link_to`] does to the peer's answer to the request for the pack.
+#[derive(Clone)]
+enum Link {
+    /// Nothing comes for this long, then everything does.
+    Prepares(Duration),
+    /// The first 200 KiB come at once, the rest at this many bytes a second.
+    Trickles(usize),
+    /// As `Trickles` for 70 seconds, with each second's bytes on disk in this
+    /// mirror before the next starts; then everything comes.
+    Steady(usize, PathBuf),
+}
+
+/// A proxy in front of the peer at `url`. The slow part of the link runs on
+/// tokio's paused clock, which jumps to the next timer whenever the runtime
+/// is idle: minutes for the fetch under test, milliseconds for the suite.
+async fn link_to(url: &str, link: Link) -> String {
+    let upstream = url
+        .strip_prefix("http://")
+        .and_then(|rest| rest.strip_suffix("/acme/demo"))
+        .unwrap()
+        .to_string();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        while let Ok((client, _)) = listener.accept().await {
+            let peer = tokio::net::TcpStream::connect(&upstream).await.unwrap();
+            tokio::spawn(relay(client, peer, link.clone()));
+        }
+    });
+    format!("http://{addr}/acme/demo")
+}
+
+async fn relay(client: tokio::net::TcpStream, peer: tokio::net::TcpStream, link: Link) {
+    let (mut from_client, mut to_client) = client.into_split();
+    let (mut from_peer, mut to_peer) = peer.into_split();
+    let (asked, mut pack_asked) = tokio::sync::watch::channel(false);
+    tokio::spawn(async move {
+        let mut buf = vec![0; 64 * 1024];
+        while let Ok(n @ 1..) = from_client.read(&mut buf).await {
+            if buf[..n].windows(5).any(|window| window == b"want ") {
+                asked.send_replace(true);
+            }
+            if to_peer.write_all(&buf[..n]).await.is_err() {
+                return;
+            }
+        }
+    });
+
+    let mut buf = vec![0; 16 * 1024];
+    while !*pack_asked.borrow_and_update() {
+        let Ok(n @ 1..) = from_peer.read(&mut buf).await else {
+            return;
+        };
+        if *pack_asked.borrow_and_update() {
+            slow_part(&link, &buf[..n], &mut from_peer, &mut to_client).await;
+        } else if to_client.write_all(&buf[..n]).await.is_err() {
+            return;
+        }
+    }
+    let _ = tokio::io::copy(&mut from_peer, &mut to_client).await;
+}
+
+/// Sends `first` and what follows it on `from` as `link` says, and returns
+/// once the rest is to be passed on as it comes.
+async fn slow_part(
+    link: &Link,
+    first: &[u8],
+    from: &mut tokio::net::tcp::OwnedReadHalf,
+    to: &mut tokio::net::tcp::OwnedWriteHalf,
+) {
+    let (rate, seconds, mirror) = match link {
+        Link::Prepares(time) => {
+            tokio::time::pause();
+            tokio::time::sleep(*time).await;
+            tokio::time::resume();
+            let _ = to.write_all(first).await;
+            return;
+        }
+        Link::Trickles(rate) => (*rate, usize::MAX, None),
+        Link::Steady(rate, mirror) => (*rate, 70, Some(mirror.clone())),
+    };
+    let mut buf = vec![0; 200 * 1024 - first.len()];
+    from.read_exact(&mut buf).await.unwrap();
+    to.write_all(first).await.unwrap();
+    to.write_all(&buf).await.unwrap();
+    // The pack has to be on its way before the clock starts jumping.
+    let mut sent = 200 * 1024;
+    if let Some(mirror) = &mirror {
+        wait_for_pack(mirror, sent).await;
+    } else {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+    }
+    tokio::time::pause();
+    let mut buf = vec![0; rate];
+    for _ in 0..seconds {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        if from.read_exact(&mut buf).await.is_err() || to.write_all(&buf).await.is_err() {
+            return;
+        }
+        sent += rate;
+        if let Some(mirror) = &mirror {
+            wait_for_pack(mirror, sent).await;
+        }
+    }
+    tokio::time::resume();
+}
+
+fn partial_pack(bare: &Path) -> Option<u64> {
+    std::fs::read_dir(bare.join("objects/pack"))
+        .ok()?
+        .filter_map(Result::ok)
+        .filter(|entry| entry.file_name().to_string_lossy().starts_with("tmp_pack_"))
+        .find_map(|entry| Some(entry.metadata().ok()?.len()))
+}
+
+/// Until all of `sent` but the last packet, which git only stores once it is
+/// whole, is in `mirror`. Blocking, because the paused clock stands still
+/// while a blocking task runs.
+async fn wait_for_pack(mirror: &Path, sent: usize) {
+    let mirror = mirror.to_path_buf();
+    let wanted = sent.saturating_sub(100 * 1024) as u64;
+    tokio::task::spawn_blocking(move || {
+        let started = Instant::now();
+        while partial_pack(&mirror).is_none_or(|size| size < wanted) {
+            assert!(
+                started.elapsed() < Duration::from_secs(20),
+                "the pack never got to {wanted}"
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    })
+    .await
+    .unwrap();
+}
+
+/// Fetches from `url` into `mirror`, with the time it took on tokio's clock.
+async fn timed_fetch(mirror: &Path, url: &str) -> (anyhow::Result<()>, Duration) {
+    let peer = check(url, PeerTransport::AllowInsecure).await.unwrap();
+    let started = tokio::time::Instant::now();
+    let fetched = fetch_remote_url(mirror, &peer, &PeerFetchLimits::default()).await;
+    (fetched, started.elapsed())
+}
+
+/// Above git's own `http.lowSpeedLimit`, so only the server can end it.
+#[tokio::test]
+async fn a_peer_that_trickles_its_pack_is_given_up_on_within_two_minutes() {
+    let dir = tempfile::tempdir().unwrap();
+    let url = git_peer(&dir.path().join("peer"), 2 * 1024 * 1024).await;
+    let url = link_to(&url, Link::Trickles(1100)).await;
+    let mirror = bare(dir.path()).await;
+
+    let (fetched, took) = timed_fetch(&mirror, &url).await;
+
+    fetched.unwrap_err();
+    assert!(took < Duration::from_secs(120), "{took:?}");
+    assert_eq!(leftovers(&mirror), Vec::<String>::new());
+    let addr = url.strip_prefix("http://").unwrap().split('/').next().unwrap();
+    let left = wait_for_processes(addr, |lines| lines.is_empty()).await;
+    assert_eq!(left, Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn a_peer_that_never_starts_its_pack_is_given_up_on_after_three_minutes() {
+    let dir = tempfile::tempdir().unwrap();
+    let url = git_peer(&dir.path().join("peer"), 1024).await;
+    let url = link_to(&url, Link::Prepares(Duration::from_secs(3600))).await;
+    let mirror = bare(dir.path()).await;
+
+    let (fetched, took) = timed_fetch(&mirror, &url).await;
+
+    fetched.unwrap_err();
+    assert!(took >= Duration::from_secs(180), "{took:?}");
+    assert!(took < Duration::from_secs(200), "{took:?}");
+}
+
+#[tokio::test]
+async fn a_peer_that_prepares_its_pack_for_a_while_is_waited_for() {
+    let dir = tempfile::tempdir().unwrap();
+    let url = git_peer(&dir.path().join("peer"), 1024).await;
+    let url = link_to(&url, Link::Prepares(Duration::from_secs(150))).await;
+    let mirror = bare(dir.path()).await;
+
+    let (fetched, took) = timed_fetch(&mirror, &url).await;
+
+    fetched.unwrap();
+    assert!(took >= Duration::from_secs(150), "{took:?}");
+}
+
+#[tokio::test]
+async fn a_slow_but_steady_peer_is_fetched_to_the_end() {
+    let dir = tempfile::tempdir().unwrap();
+    let url = git_peer(&dir.path().join("peer"), 2 * 1024 * 1024).await;
+    let mirror = bare(dir.path()).await;
+    let url = link_to(&url, Link::Steady(20 * 1024, mirror.clone())).await;
+
+    let (fetched, took) = timed_fetch(&mirror, &url).await;
+
+    fetched.unwrap();
+    assert!(took >= Duration::from_secs(70), "{took:?}");
+}
+
+/// Real time, during which the paused clock stands still.
+async fn blocking_sleep(time: Duration) {
+    tokio::task::spawn_blocking(move || std::thread::sleep(time))
+        .await
+        .unwrap();
+}
+
+/// The size of the pack in `mirror` once it has stopped growing.
+async fn wait_until_received(mirror: &Path) -> u64 {
+    let started = Instant::now();
+    let mut last = None;
+    loop {
+        blocking_sleep(Duration::from_millis(50)).await;
+        let size = partial_pack(mirror).filter(|size| *size > 0);
+        if let Some(size) = size
+            && last == Some(size)
+        {
+            return size;
+        }
+        assert!(started.elapsed() < Duration::from_secs(20), "no pack came");
+        last = size;
+    }
+}
+
+/// The pack stops growing once it is all here, and a large one then takes
+/// this server minutes to index: that time is not the peer's.
+#[tokio::test]
+async fn indexing_a_received_pack_is_not_taken_for_a_stalled_peer() {
+    let dir = tempfile::tempdir().unwrap();
+    let work = Work::new().await;
+    let mut text = "a line that compresses to nothing\n".repeat(512 * 1024);
+    for n in 0..24 {
+        text.push_str(&format!("revision {n}\n"));
+        work.commit(&[("big.txt", text.as_str())], "grow").await;
+    }
+    let url = serve(&dir.path().join("peer"), &work).await;
+    let mirror = bare(dir.path()).await;
+    let peer = check(&url, PeerTransport::AllowInsecure).await.unwrap();
+    let fetch = tokio::spawn({
+        let mirror = mirror.clone();
+        async move { fetch_remote_url(&mirror, &peer, &PeerFetchLimits::default()).await }
+    });
+    let received = wait_until_received(&mirror).await;
+    tokio::time::pause();
+    // One look at the pack as it is now, then one after it hasn't grown for
+    // longer than a peer may take.
+    for wait in [2, 90] {
+        tokio::time::advance(Duration::from_secs(wait)).await;
+        blocking_sleep(Duration::from_millis(50)).await;
+    }
+    let still_indexing = partial_pack(&mirror);
+    tokio::time::resume();
+
+    fetch.await.unwrap().unwrap();
+    assert_eq!(still_indexing, Some(received), "the pack was indexed too fast to tell");
 }

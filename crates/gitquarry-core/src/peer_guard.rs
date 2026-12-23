@@ -22,7 +22,7 @@ const SSH_DEFAULT_PORT: u16 = 22;
 /// terminal until the timeout. The rest gives up, after a minute, on a peer
 /// that never finishes connecting or whose host went away: git's
 /// `http.lowSpeedLimit` has no ssh counterpart. A peer whose sshd still
-/// answers but sends no data is only stopped by the fetch's own timeout.
+/// answers but sends no data is left to `git::peer_watch`.
 const PEER_SSH: &str = "ssh -o BatchMode=yes -o ConnectTimeout=60 -o ServerAliveInterval=15 -o ServerAliveCountMax=4";
 
 /// Whether core may reach a peer over `http://` and at internal addresses:
