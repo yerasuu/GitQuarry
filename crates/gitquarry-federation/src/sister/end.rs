@@ -122,7 +122,7 @@ pub(super) async fn lift_ban_of(
 pub(super) async fn lift(backend: &dyn Backend, cipher: &Cipher, mut peer: Peer, etag: Option<&str>) -> Result<Cas> {
     let sister_name = peer.synced_from_sister.take();
     let stored = if peer.is_stub() {
-        Peer::delete(backend, cipher, &peer.name).await?;
+        access::delete_peer_object(backend, cipher, &peer.name).await?;
         Cas::Ok
     } else {
         clear_ban(&mut peer);

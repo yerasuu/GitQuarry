@@ -90,7 +90,7 @@ pub async fn revoke(backend: &dyn Backend, cipher: &Cipher, owner: &str, uid: &s
     if token.owner != owner {
         return Ok(false);
     }
-    AccessToken::delete(backend, cipher, uid)
+    access::removal::delete_confirmed(backend, cipher, &AccessToken::COLLECTION, uid)
         .await
         .context(UserError::new("couldn't delete the token, it is still active"))?;
     token

@@ -8,6 +8,7 @@
 pub(crate) mod history;
 pub mod peer_tokens;
 mod peers;
+pub(crate) mod removal;
 pub(crate) mod sister_index;
 mod tokens;
 

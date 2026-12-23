@@ -215,8 +215,7 @@ pub async fn delete_peer_credential(
     peer_name: &str,
 ) -> Result<()> {
     let collection = peer_tokens_collection(user_uid);
-    collection
-        .delete(backend, cipher, peer_name)
+    super::removal::delete_confirmed(backend, cipher, &collection, peer_name)
         .await
         .context(UserError::new("couldn't delete the credential, it is still linked"))?;
     super::history::forget_deleted_history(backend, &collection)

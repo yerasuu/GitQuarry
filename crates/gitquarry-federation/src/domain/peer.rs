@@ -327,7 +327,7 @@ pub async fn unban(backend: &dyn Backend, cipher: &Cipher, name: &str, transport
     let git_base_url = shown_url(&peer.git_base_url);
     let peer_name = peer.name.clone();
     if peer.is_stub() && !peer.sister_ban_overridden {
-        Peer::delete(backend, cipher, name).await?;
+        access::delete_peer_object(backend, cipher, name).await?;
     } else {
         access::update_peer(backend, cipher, &peer, etag.as_deref()).await?;
     }

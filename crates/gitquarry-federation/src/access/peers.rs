@@ -110,15 +110,9 @@ pub async fn update_peer(backend: &dyn Backend, cipher: &Cipher, peer: &Peer, et
 ///
 /// # Errors
 ///
-/// A bucket error, or the peer still being there afterwards: s3db answers
-/// `Ok` for a delete the bucket refused, so it is read again rather than
-/// trusted.
+/// A bucket error, or the peer still being there afterwards.
 pub async fn delete_peer_object(backend: &dyn Backend, cipher: &Cipher, name: &str) -> Result<()> {
-    Peer::delete(backend, cipher, name).await?;
-    if Peer::get(backend, cipher, name).await?.0.is_some() {
-        bail!("the bucket kept the record of peer {name}");
-    }
-    Ok(())
+    super::removal::delete_confirmed(backend, cipher, &Peer::COLLECTION, name).await
 }
 
 /// Every linked or banned peer: what all but the `/_peers` page work from, so
