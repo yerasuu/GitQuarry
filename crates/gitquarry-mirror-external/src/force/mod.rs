@@ -245,7 +245,8 @@ pub async fn preview_force(
 /// [`ForceRefused`]; [`DivergenceRefused::Moved`] when a side moved since the
 /// preview, including a remote that moved between the fetch and the push
 /// (the lease); an unreachable forge or a git or bucket failure, without the
-/// mirror's token. Nothing is overwritten in any of these cases.
+/// mirror's token. Nothing is overwritten in any of these cases, except that
+/// a bucket which stops answering can leave it unknown; the record then stays.
 pub async fn apply_force(
     ctx: &AppContext,
     resolved: &ResolvedRepo,
@@ -555,27 +556,32 @@ async fn force_local(
         sha: wanted.written_sha.clone(),
         expected: Some(wanted.overwritten_sha.clone()),
     };
-    let error = match persist_pulled_refs(ctx, resolved, workspace.git_dir(), &[moved])
+    let persisted = persist_pulled_refs(ctx, resolved, workspace.git_dir(), &[moved])
         .await
-        .pop()
-    {
+        .pop();
+    let (error, may_have_landed) = match persisted {
         Some(Ok(Persisted::Written)) => return Ok(record),
-        Some(Err(error)) => error,
+        Some(Err(error)) => (error, true),
         // Somebody else's move: this force overwrote nothing to restore.
-        Some(Ok(Persisted::AlreadyThere)) | None => format!("'{ref_name}' was not moved by this force"),
+        Some(Ok(Persisted::AlreadyThere)) | None => (format!("'{ref_name}' was not moved by this force"), false),
     };
-    discard_record(ctx, resolved, mirror, &name).await;
-    let now = resolved
-        .remote
-        .get_manifest()
-        .await
-        .ok()
-        .map(|(m, _)| m.refs.get(ref_name).cloned());
-    match now {
-        Some(now) if now.as_deref() != Some(wanted.overwritten_sha.as_str()) => {
-            Err(DivergenceRefused::Moved(Side::Local).into())
+    // Without its record a repack drops the overwritten history, so the record
+    // only goes once the manifest shows that this force didn't land.
+    let now = match resolved.remote.get_manifest().await {
+        Ok((manifest, _etag)) => manifest.refs.get(ref_name).cloned(),
+        Err(e) => {
+            warn!(repo = %resolved.uid, mirror = %mirror.id, ref_name, error = %format!("{e:#}"), "couldn't tell whether a force landed, its record is kept");
+            return Err(anyhow::anyhow!(error));
         }
-        _ => Err(anyhow::anyhow!(error)),
+    };
+    if may_have_landed && now.as_deref() == Some(wanted.written_sha.as_str()) {
+        return Ok(record);
+    }
+    discard_record(ctx, resolved, mirror, &name).await;
+    if now.as_deref() == Some(wanted.overwritten_sha.as_str()) {
+        Err(anyhow::anyhow!(error))
+    } else {
+        Err(DivergenceRefused::Moved(Side::Local).into())
     }
 }
 

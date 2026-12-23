@@ -1,18 +1,19 @@
-//! A forced sync that overwrites the forge against a repack of the same repo
-//! by another process: the overwritten commit must stay restorable. The race
-//! is run on demand by a backend, while the force uploads that commit's
-//! pack, not by timing.
+//! A forced sync and a repack of the same repo by another process: the
+//! overwritten commit must stay restorable, also when the repack runs while
+//! the force uploads that commit's pack, or when the bucket's answer to the
+//! force is lost. A backend brings each case about on demand, not by timing.
 
 use gitquarry_core::app::{AppContext, Locks, ResolvedRepo};
 use gitquarry_core::git as core_git;
 use gitquarry_core::maintenance::repack::{KeptObject, RepackOutcome, repack_repo};
+use gitquarry_core::storage::remote::MANIFEST_SUFFIX;
 use gitquarry_core::storage::{Backend, Cas};
 use gitquarry_mirror_external::access::ExternalMirror;
 use gitquarry_mirror_external::divergence::{DiffLimits, Pins, Side};
 use gitquarry_mirror_external::domain;
 use gitquarry_mirror_external::force::{
-    ForceConfirmation, ForceDirection, ForceRequest, ForceRestoreRequest, apply_force, restore_overwritten,
-    restore_points,
+    ForceConfirmation, ForceDirection, ForceRequest, ForceRestoreRequest, ForcedOverwrite, apply_force,
+    restore_overwritten, restore_points,
 };
 use gitquarry_test_support::{Work, ctx, git};
 use std::path::{Path, PathBuf};
@@ -23,41 +24,61 @@ use tokio::sync::Notify;
 const MAIN: &str = "refs/heads/main";
 const TOPIC: &str = "refs/heads/topic";
 
-/// Where the first pack upload waits.
+/// What happens once, to the first operation it applies to.
 #[derive(Debug, Clone, Copy, PartialEq)]
-enum Pause {
-    BeforeThePack,
-    AfterTheIndex,
+enum Twist {
+    /// A pack upload waits: `reached` is notified, then `resume` lets it go on.
+    PauseBeforeThePack,
+    PauseAfterTheIndex,
+    /// A `refs.json` write lands but answers `Conflict`, as one does when the
+    /// S3 client resends a request whose response was lost.
+    LandsAsConflict,
+    /// A `refs.json` write lands, and then reports a failure.
+    LandsThenFails,
 }
 
-/// The real backend, except that its first pack upload waits at `pause`:
-/// `reached` is notified, then `resume` lets it go on.
+/// The real backend with a [`Twist`].
 #[derive(Debug)]
-struct Paused {
+struct Twisted {
     inner: Arc<dyn Backend>,
-    pause: Pause,
+    twist: Twist,
     done: AtomicBool,
     reached: Notify,
     resume: Notify,
 }
 
-impl Paused {
-    async fn wait(&self) {
-        if !self.done.swap(true, Ordering::SeqCst) {
-            self.reached.notify_one();
-            self.resume.notified().await;
-        }
+impl Twisted {
+    /// Whether `twist` is to happen now: it is this backend's, for the first time.
+    fn springs(&self, twist: Twist) -> bool {
+        self.twist == twist && !self.done.swap(true, Ordering::SeqCst)
+    }
+
+    async fn pause(&self) {
+        self.reached.notify_one();
+        self.resume.notified().await;
     }
 }
 
 #[async_trait::async_trait]
-impl Backend for Paused {
+impl Backend for Twisted {
     async fn get(&self, key: &str) -> anyhow::Result<(Vec<u8>, Option<String>)> {
         self.inner.get(key).await
     }
 
     async fn put_cas(&self, key: &str, body: Vec<u8>, expected_etag: Option<&str>) -> anyhow::Result<Cas> {
-        self.inner.put_cas(key, body, expected_etag).await
+        let answer = self.inner.put_cas(key, body, expected_etag).await?;
+        if !key.ends_with(MANIFEST_SUFFIX) {
+            return Ok(answer);
+        }
+        if self.springs(Twist::LandsAsConflict) {
+            assert_eq!(answer, Cas::Ok);
+            return Ok(Cas::Conflict);
+        }
+        if self.springs(Twist::LandsThenFails) {
+            assert_eq!(answer, Cas::Ok);
+            anyhow::bail!("no answer to the write of {key}");
+        }
+        Ok(answer)
     }
 
     async fn delete(&self, key: &str) -> anyhow::Result<s3db::DeleteOutcome> {
@@ -81,12 +102,12 @@ impl Backend for Paused {
     }
 
     async fn put_stream(&self, key: &str, source: &Path) -> anyhow::Result<()> {
-        if self.pause == Pause::BeforeThePack && key.ends_with(".pack") {
-            self.wait().await;
+        if key.ends_with(".pack") && self.springs(Twist::PauseBeforeThePack) {
+            self.pause().await;
         }
         self.inner.put_stream(key, source).await?;
-        if self.pause == Pause::AfterTheIndex && key.ends_with(".idx") {
-            self.wait().await;
+        if key.ends_with(".idx") && self.springs(Twist::PauseAfterTheIndex) {
+            self.pause().await;
         }
         Ok(())
     }
@@ -185,18 +206,21 @@ impl Fixture {
         }
     }
 
-    /// Overwrites the forge's `main` from another process over the same
-    /// bucket, and runs `meanwhile` while its pack upload waits at `pause`.
-    async fn force(&self, pause: Pause, meanwhile: impl Future<Output = ()>) {
-        let paused = Arc::new(Paused {
+    fn twisted(&self, twist: Twist) -> Arc<Twisted> {
+        Arc::new(Twisted {
             inner: Arc::clone(&self.ctx.backend),
-            pause,
+            twist,
             done: AtomicBool::new(false),
             reached: Notify::new(),
             resume: Notify::new(),
-        });
+        })
+    }
+
+    /// Forces `main` from another process, which sees the bucket through
+    /// `backend`.
+    async fn force(&self, backend: &Arc<Twisted>, direction: ForceDirection) -> anyhow::Result<ForcedOverwrite> {
         let forcing = AppContext {
-            backend: Arc::clone(&paused) as Arc<dyn Backend>,
+            backend: Arc::clone(backend) as Arc<dyn Backend>,
             ..ctx(&self.root.path().join("forcing"))
         };
         let resolved = ResolvedRepo {
@@ -206,7 +230,7 @@ impl Fixture {
         let name = MAIN.parse().unwrap();
         let request = ForceRequest {
             ref_name: &name,
-            direction: ForceDirection::LocalWins,
+            direction,
             pins: Some(Pins {
                 local: &self.local,
                 remote: &self.remote,
@@ -217,16 +241,24 @@ impl Fixture {
             typed_ref_name: MAIN,
             confirm_head: true,
         };
-        let (forced, ()) = tokio::join!(
-            apply_force(&forcing, &resolved, &self.mirror, &request, confirmation, "alice"),
-            async {
-                paused.reached.notified().await;
-                meanwhile.await;
-                paused.resume.notify_one();
-            }
-        );
+        apply_force(&forcing, &resolved, &self.mirror, &request, confirmation, "alice").await
+    }
+
+    /// Overwrites the forge's `main`, and runs `meanwhile` while the upload of
+    /// its history waits at `pause`.
+    async fn force_the_forge(&self, pause: Twist, meanwhile: impl Future<Output = ()>) {
+        let backend = self.twisted(pause);
+        let (forced, ()) = tokio::join!(self.force(&backend, ForceDirection::LocalWins), async {
+            backend.reached.notified().await;
+            meanwhile.await;
+            backend.resume.notify_one();
+        });
         forced.unwrap();
         assert_eq!(self.remote_main().await, self.local);
+    }
+
+    async fn local_main(&self) -> String {
+        self.repo.remote.get_manifest().await.unwrap().0.refs[MAIN].clone()
     }
 
     async fn remote_main(&self) -> String {
@@ -265,18 +297,26 @@ impl Fixture {
         assert_eq!(deleted, Cas::Ok);
     }
 
-    /// Restores the overwritten commit from what the bucket holds: this
-    /// instance has no mirror of the repo yet.
-    async fn assert_restorable(&self) {
+    /// Restores the commit overwritten on `side` from what the bucket holds:
+    /// this instance has no mirror of the repo yet.
+    async fn assert_restorable(&self, side: Side) {
+        let overwritten_sha = match side {
+            Side::Local => &self.local,
+            Side::Remote => &self.remote,
+        };
         let request = ForceRestoreRequest {
-            side: Side::Remote,
+            side,
             ref_name: MAIN,
-            overwritten_sha: &self.remote,
+            overwritten_sha,
         };
         restore_overwritten(&self.ctx, &self.repo, &self.mirror, request, "alice")
             .await
             .unwrap();
-        assert_eq!(self.remote_main().await, self.remote);
+        let restored = match side {
+            Side::Local => self.local_main().await,
+            Side::Remote => self.remote_main().await,
+        };
+        assert_eq!(restored, *overwritten_sha);
     }
 }
 
@@ -284,9 +324,9 @@ impl Fixture {
 async fn a_repack_that_lists_the_overwritten_history_keeps_it() {
     let f = Fixture::new().await;
 
-    f.force(Pause::AfterTheIndex, f.repack()).await;
+    f.force_the_forge(Twist::PauseAfterTheIndex, f.repack()).await;
 
-    f.assert_restorable().await;
+    f.assert_restorable(Side::Remote).await;
 }
 
 /// The pack leaves out the forge's first commit because `topic` reaches it,
@@ -295,11 +335,27 @@ async fn a_repack_that_lists_the_overwritten_history_keeps_it() {
 async fn a_repack_that_drops_what_the_overwritten_history_builds_on_loses_nothing() {
     let f = Fixture::new().await;
 
-    f.force(Pause::BeforeThePack, async {
+    f.force_the_forge(Twist::PauseBeforeThePack, async {
         f.delete_topic().await;
         f.repack().await;
     })
     .await;
 
-    f.assert_restorable().await;
+    f.assert_restorable(Side::Remote).await;
+}
+
+#[tokio::test]
+async fn a_force_here_whose_answer_was_lost_keeps_the_overwritten_history() {
+    for twist in [Twist::LandsAsConflict, Twist::LandsThenFails] {
+        let f = Fixture::new().await;
+        let backend = f.twisted(twist);
+
+        let record = f.force(&backend, ForceDirection::RemoteWins).await.unwrap();
+
+        assert!(backend.done.load(Ordering::SeqCst), "{twist:?}");
+        assert_eq!(record.overwritten_sha, f.local);
+        assert_eq!(f.local_main().await, f.remote);
+        f.repack().await;
+        f.assert_restorable(Side::Local).await;
+    }
 }

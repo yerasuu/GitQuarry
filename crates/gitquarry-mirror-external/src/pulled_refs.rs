@@ -30,7 +30,7 @@ pub(crate) struct PulledRef {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Persisted {
     Written,
-    /// Another writer had already put the ref at the same sha.
+    /// Another writer had put the ref at the same sha before this one tried.
     AlreadyThere,
 }
 
@@ -78,11 +78,17 @@ async fn write_unsettled(
     pulled: &[PulledRef],
     settled: &mut [Option<Outcome>],
 ) -> Result<()> {
+    let mut tried = false;
     for attempt in 1..=MANIFEST_CAS_MAX_RETRIES {
         let (mut manifest, etag) = resolved.remote.get_manifest().await?;
         let mut have_tips: Vec<String> = manifest.refs.values().cloned().collect();
         for (pull, outcome) in pulled.iter().zip(settled.iter_mut()).filter(|(_, o)| o.is_none()) {
             *outcome = settle_against(&manifest.refs, pull);
+            // The S3 client resends a request whose response was lost, so a
+            // write that landed can still answer `Conflict`.
+            if tried && *outcome == Some(Ok(Persisted::AlreadyThere)) {
+                *outcome = Some(Ok(Persisted::Written));
+            }
             if outcome.is_none() {
                 manifest.refs.insert(pull.ref_name.clone(), pull.sha.clone());
             }
@@ -147,6 +153,7 @@ async fn write_unsettled(
                 return Ok(());
             }
             Cas::Conflict if attempt < MANIFEST_CAS_MAX_RETRIES => {
+                tried = true;
                 gitquarry_core::storage::cas_retry_backoff(attempt).await;
             }
             Cas::Conflict => break,
