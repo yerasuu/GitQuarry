@@ -603,6 +603,17 @@ pub async fn reconcile_with_sister(
     transport: PeerTransport,
 ) -> Result<()> {
     let remote_bans = crate::instance_client::fetch_sister_bans(&sister.web_base_url, secret, transport).await?;
+    merge_sister_bans(backend, cipher, sister, &remote_bans).await
+}
+
+/// The half of [`reconcile_with_sister`] after the call to `sister`: only
+/// storage work, in proportion to its list.
+async fn merge_sister_bans(
+    backend: &dyn Backend,
+    cipher: &Cipher,
+    sister: &Peer,
+    remote_bans: &[SisterBanEntry],
+) -> Result<()> {
     let still_active = access::get_peer(backend, cipher, &sister.name)
         .await?
         .is_some_and(|now| is_active_sister(&now) && now.link_id == sister.link_id);
@@ -613,7 +624,7 @@ pub async fn reconcile_with_sister(
 
     let mut budget = BanBudget::new(MAX_NEW_BANS_PER_ROUND);
     let mut deferred = 0usize;
-    for entry in &remote_bans {
+    for entry in remote_bans {
         let event = BanEventWire {
             peer_name: entry.peer_name.clone(),
             git_base_url: entry.git_base_url.clone(),
@@ -693,6 +704,10 @@ async fn index_sister(backend: &dyn Backend, cipher: &Cipher, sister: &Peer, pee
 /// unreachable/failed sister is logged and skipped, never aborts the tick
 /// or blocks the others — same tolerance `gossip::run_periodic_tick`
 /// already has for one dead seed peer.
+///
+/// The drain drops a call to a sister under way and calls no other: each may
+/// take its whole timeout, and the next start reconciles again. A list
+/// already received is still merged.
 pub async fn run_periodic_reconcile_tick(
     shutdown: gitquarry_wire::shutdown::ModuleShutdown,
     backend: std::sync::Arc<dyn Backend>,
@@ -723,7 +738,16 @@ pub async fn run_periodic_reconcile_tick(
                 Ok(Some(secret)) => secret,
                 _ => continue,
             };
-            if let Err(e) = reconcile_with_sister(backend.as_ref(), &cipher, &sister, &secret, transport).await {
+            let fetched = tokio::select! {
+                biased;
+                () = shutdown.draining() => return,
+                fetched = crate::instance_client::fetch_sister_bans(&sister.web_base_url, &secret, transport) => fetched,
+            };
+            let reconciled = match fetched {
+                Ok(remote_bans) => merge_sister_bans(backend.as_ref(), &cipher, &sister, &remote_bans).await,
+                Err(e) => Err(e),
+            };
+            if let Err(e) = reconciled {
                 tracing::warn!(
                     target: "gitquarry_federation::sister",
                     sister = %sister.name,

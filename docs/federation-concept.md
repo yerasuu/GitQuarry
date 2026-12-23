@@ -87,9 +87,10 @@ Other operational points:
   that can set it freely rotates its own bucket.
 - `allow_insecure_peers` exists in both configs and must agree (section 9).
 - SIGTERM/SIGINT: federation stops accepting, lets open requests finish for
-  `shutdown_grace_secs` (default 120, range 1 to 3600), drops a gossip tick under
-  way (an auto-link being written is finished), starts no new gossip or
-  sister-reconcile pass and exits; a second signal exits at once. Core probes
+  `shutdown_grace_secs` (default 120, range 1 to 3600), drops a gossip tick or a
+  call to a sister under way (an auto-link being written is finished, a ban list
+  already received is applied), starts no new gossip or sister-reconcile pass and
+  exits; a second signal exits at once. Core probes
   federation's signed `/_internal/health` and reports `module:federation` down
   when it does not answer 200 within 2 s (wrong token 401, other wire version
   409; see `docs/operations.md`).

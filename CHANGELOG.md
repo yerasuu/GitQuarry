@@ -167,6 +167,9 @@ serves for the running version.
 - A `seed_peers` entry that is down when federation starts is contacted again
   after 10 s, then at doubling intervals, up to 10 times in about two and a half
   hours, instead of never until the next restart.
+- Stopping `gitquarry-federation` no longer waits for sisters that don't answer
+  (up to 10 s each): the call under way is dropped and no other is made. A ban
+  list already received is still applied.
 - Downloading a package file whose content is gone from the bucket answers a
   404 that says so and how to get it back, instead of a 500, and a `HEAD` for
   it answers 404 too, instead of 200.
