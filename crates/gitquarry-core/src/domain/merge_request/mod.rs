@@ -1223,9 +1223,13 @@ async fn missing_required_reviewers(
 
     let rules = codeowners_rules(git_dir, &mr.target_branch, target_sha, locale).await?;
     if !rules.is_empty() {
-        for path in git::browse::diff_range_name_only(git_dir, target_sha, head_sha).await? {
-            required.extend(git::codeowners::owners_for_path(&rules, &path).iter().cloned());
-        }
+        let paths = git::browse::diff_range_name_only(git_dir, target_sha, head_sha).await?;
+        // Every rule against every path: a large file and a large merge
+        // request keep a thread busy for long enough to stall other requests.
+        let owners = tokio::task::spawn_blocking(move || git::codeowners::owners_for_paths(&rules, &paths))
+            .await
+            .context("matching CODEOWNERS against the changed paths")?;
+        required.extend(owners);
     }
 
     required.remove(&mr.author);

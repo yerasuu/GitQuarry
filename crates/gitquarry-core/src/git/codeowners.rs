@@ -13,6 +13,8 @@
 //! GitHub's own CODEOWNERS has: a later, more specific rule overriding an
 //! earlier, broader one is the whole point of listing them top-to-bottom.
 
+use std::collections::{BTreeSet, HashSet};
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Rule {
     pub pattern: String,
@@ -49,6 +51,20 @@ pub fn owners_for_path<'a>(rules: &'a [Rule], path: &str) -> &'a [String] {
         .find(|rule| matches(&rule.pattern, path))
         .map(|rule| rule.owners.as_slice())
         .unwrap_or(&[])
+}
+
+/// Everyone [`owners_for_path`] names for at least one of `paths`. Blocking:
+/// it takes as long as `rules` times `paths`.
+pub fn owners_for_paths(rules: &[Rule], paths: &[String]) -> BTreeSet<String> {
+    // One rule usually decides many paths, and its list of owners can be long.
+    let mut deciding = HashSet::new();
+    paths
+        .iter()
+        .map(|path| owners_for_path(rules, path))
+        .filter(|owners| deciding.insert(owners.as_ptr()))
+        .flatten()
+        .cloned()
+        .collect()
 }
 
 /// Whole-string, `/`-segmented glob match — `*` within one segment, `**`
