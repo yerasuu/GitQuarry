@@ -254,8 +254,9 @@ another name: an instance that changed its name is deleted, then linked anew.
   when linked. Outbound peer calls (federation and core) dial only public
   addresses, are pinned to the addresses checked, never follow redirects, time
   out at 10 s and read at most 8 MiB of response (federation). A stored peer
-  whose URL fails today's rule is sent no request or credential and is marked on
-  `/_peers`.
+  whose web or git URL is `http://` or has credentials in it gets no request or
+  credential at that URL, is named in the log at startup and is marked on
+  `/_peers`: delete it and link it again.
 - Core fetches from an `ssh://` peer at the checked address with
   `HostKeyAlias`, batch mode, and its own `core.sshCommand` (see below).
 - Every git run against a peer ignores the server account's own git setup:

@@ -460,6 +460,10 @@ serves for the running version.
 - Credentials in a peer's URL (`https://user:password@…`), refused for a new
   peer but kept by one linked before that, no longer reach the log, the error of
   a refused URL, `/_peers`, `/_api/banned-peers`, a sister's ban list or gossip.
+- A peer linked with credentials in its URL before that was refused is no longer
+  called or sent anything by federation, as core already did for its git URL. It
+  is marked on `/_peers` and named in the log at startup: delete it and link it
+  again without them.
 - A new peer name is limited to ASCII letters, digits, spaces and `.`, `_`,
   `-`, `:`, starting with a letter or a digit, so it can't imitate another
   peer or break a link; peers already linked under other names keep working.

@@ -8,7 +8,7 @@
 use crate::gossip::{AnnounceResponse, GossipCandidateWire};
 use crate::sister::{BanEventWire, SisterBanEntry};
 use crate::user_error::UserError;
-use crate::validate::{PeerTransport, clamp_peer_text, is_repo_name, require_secure_transport};
+use crate::validate::{PeerTransport, clamp_peer_text, is_repo_name, require_no_credentials, require_secure_transport};
 use anyhow::{Context, Result, bail};
 use gitquarry_wire::address::{classify, shown_url};
 use gitquarry_wire::{InstanceInfo, RepoSummary};
@@ -36,9 +36,14 @@ fn insecure_peer() -> UserError {
     UserError::new("the peer uses http:// and insecure peers are not allowed")
 }
 
-/// The URL of one peer call: dereferenced to dial it, displayed without its
-/// credentials. A peer linked before they were refused still has them in its
-/// URL, and every error below names the URL and ends up in the log.
+/// [`require_no_credentials`]'s refusal, likewise.
+fn credentials_in_url() -> UserError {
+    UserError::new("the peer's URL has credentials in it, which is not allowed")
+}
+
+/// The URL of one peer call: dereferenced to dial it, displayed as
+/// [`shown_url`] gives it, since every error below names the URL and ends up
+/// in the log.
 struct PeerUrl(String);
 
 impl std::ops::Deref for PeerUrl {
@@ -72,6 +77,7 @@ impl fmt::Display for PeerUrl {
 /// No proxy either, for the same reason as the pinning.
 async fn peer_request(web_base_url: &str, path: &str, transport: PeerTransport) -> Result<(PeerUrl, reqwest::Client)> {
     require_secure_transport(web_base_url, transport).context(insecure_peer())?;
+    require_no_credentials(web_base_url).context(credentials_in_url())?;
     let url = PeerUrl(format!("{}{path}", web_base_url.trim_end_matches('/')));
     let builder =
         reqwest::Client::builder()
@@ -149,10 +155,11 @@ async fn public_addrs<'a>(shown: &str, host: &'a str, port: u16) -> Result<(Opti
 ///
 /// # Errors
 ///
-/// Under [`PeerTransport::SecureOnly`]: `http://`, a host that doesn't
-/// resolve in time, or any internal address.
+/// Credentials in the URL. Under [`PeerTransport::SecureOnly`] also `http://`,
+/// a host that doesn't resolve in time, or any internal address.
 pub async fn check_git_base_url(git_base_url: &str, transport: PeerTransport) -> Result<()> {
     require_secure_transport(git_base_url, transport).context(insecure_peer())?;
+    require_no_credentials(git_base_url).context(credentials_in_url())?;
     if transport == PeerTransport::AllowInsecure {
         return Ok(());
     }

@@ -8,7 +8,7 @@
 use crate::entities::{Peer, PeerAccessLevel};
 use crate::state::{FederationState, State_};
 use crate::user_error::explain;
-use crate::validate::{PeerTransport, require_secure_transport};
+use crate::validate::{PeerTransport, require_usable_peer};
 use crate::web::session::{escape_html, forwarded_csrf, forwarded_user};
 use crate::{access, domain};
 use axum::extract::{Form, State};
@@ -364,15 +364,14 @@ fn end_sister_control(csrf: &str, name: &str, label: &str) -> String {
 }
 
 /// Empty for a peer this instance will talk to; otherwise why it won't, so a
-/// peer stored with `http://` shows as refused instead of silently failing.
+/// peer stored with `http://`, or with credentials in a URL, shows as refused
+/// instead of silently failing.
 /// A banned peer is cut off anyway, and a sister's ban stub has no web URL.
-fn transport_status(peer: &Peer, transport: PeerTransport) -> String {
+fn refusal_status(peer: &Peer, transport: PeerTransport) -> String {
     if peer.banned {
         return String::new();
     }
-    match require_secure_transport(&peer.web_base_url, transport)
-        .and_then(|()| require_secure_transport(&peer.git_base_url, transport))
-    {
+    match require_usable_peer(&peer.web_base_url, &peer.git_base_url, transport) {
         Ok(()) => String::new(),
         Err(e) => format!("<br><strong>{}</strong>", escape_html(&e.to_string())),
     }
@@ -411,7 +410,7 @@ fn render_page(peers: &[Peer], csrf: &str, message: Option<String>, transport: P
         }
         rows.push_str(&format!(
             "<tr><td>{name}{}</td><td><code>{}</code></td><td><code>{}</code></td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
-            transport_status(peer, transport),
+            refusal_status(peer, transport),
             escape_html(&shown_url(&peer.web_base_url)),
             escape_html(&shown_url(&peer.git_base_url)),
             escape_html(&peer.linked_at),

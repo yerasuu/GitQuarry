@@ -11,7 +11,7 @@ use crate::entities::PeerAccessLevel;
 use crate::peer_repos::ListedPeer;
 use crate::state::{FederationState, State_};
 use crate::user_error::explain;
-use crate::validate::require_secure_transport;
+use crate::validate::{require_no_credentials, require_secure_transport};
 use crate::web::session::forwarded_user_uid;
 use axum::body::Bytes;
 use axum::extract::{Path, State};
@@ -201,8 +201,8 @@ pub(crate) async fn handler_fork_post(State(state): State_, body: Bytes) -> Resp
 /// Core sends the secret to the peer's `web_base_url` itself and does not
 /// check the link first, so this is the only gate: a banned peer, one below
 /// `Full` (the PR proxy's tier, same rule as `web::remote_pulls`) or one
-/// that fails [`crate::validate::require_secure_transport`] never gets it
-/// handed out, and core then reads the tab without a credential.
+/// whose URL fails [`require_secure_transport`] or [`require_no_credentials`]
+/// never gets it handed out, and core then reads the tab without a credential.
 pub(crate) async fn handler_credential_lookup(
     State(state): State_,
     Path(peer_name): Path<String>,
@@ -226,6 +226,13 @@ pub(crate) async fn handler_credential_lookup(
         return (
             StatusCode::FORBIDDEN,
             "the peer uses http:// and insecure peers are not allowed",
+        )
+            .into_response();
+    }
+    if require_no_credentials(&peer.web_base_url).is_err() {
+        return (
+            StatusCode::FORBIDDEN,
+            "the peer's URL has credentials in it, which is not allowed",
         )
             .into_response();
     }

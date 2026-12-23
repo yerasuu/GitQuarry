@@ -130,6 +130,43 @@ pub fn require_secure_transport(url: &str, transport: PeerTransport) -> Result<(
     )
 }
 
+/// The credentials half of the validators above, on its own for a peer stored
+/// before they were refused. Whatever the transport, as core does on every
+/// fetch: the password would go to whoever the URL names.
+///
+/// # Errors
+///
+/// A URL with a password, or with a user unless it is `ssh://`, and one that
+/// can't be parsed, since nothing then says it has neither.
+pub fn require_no_credentials(url: &str) -> Result<()> {
+    let parsed = reqwest::Url::parse(url).map_err(|e| anyhow::anyhow!("invalid instance URL ({e})"))?;
+    if has_credentials(&parsed) {
+        bail!(
+            "peer URL with credentials in it, which is not allowed: {} (delete the peer and link it again without them)",
+            shown_url(url)
+        );
+    }
+    Ok(())
+}
+
+/// Whether the peer stored with these URLs is still one to use: both of them
+/// pass [`require_secure_transport`] and [`require_no_credentials`].
+///
+/// # Errors
+///
+/// What the first of them to fail says.
+pub fn require_usable_peer(web_base_url: &str, git_base_url: &str, transport: PeerTransport) -> Result<()> {
+    for url in [web_base_url, git_base_url] {
+        require_secure_transport(url, transport)?;
+        require_no_credentials(url)?;
+    }
+    Ok(())
+}
+
+fn has_credentials(url: &reqwest::Url) -> bool {
+    url.password().is_some() || (!url.username().is_empty() && url.scheme() != "ssh")
+}
+
 /// Refuses a URL whose host can only be internal: an address
 /// [`gitquarry_wire::address::classify`] names, or `localhost`. Resolves
 /// nothing, so a name that points inside passes; it is for a URL an operator
@@ -196,7 +233,7 @@ fn validate_url(url: &str, schemes: &[&str]) -> Result<()> {
 /// applies the same rule to whatever reaches it.
 fn require_plain_address(url: &str) -> Result<()> {
     let parsed = reqwest::Url::parse(url).map_err(|e| anyhow::anyhow!("invalid instance URL ({e})"))?;
-    if parsed.password().is_some() || (!parsed.username().is_empty() && parsed.scheme() != "ssh") {
+    if has_credentials(&parsed) {
         bail!("invalid instance URL (credentials in it): a peer URL names a host only");
     }
     let plain = |s: &str| {
