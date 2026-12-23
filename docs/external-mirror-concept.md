@@ -203,6 +203,11 @@ saved.
   batch and moves none.
   The manifest goes before the bare repo: a ref moved only in the bare repo
   would look in sync to the next run, which would record it and never write it.
+  Refs left in that state by an earlier version are found before the ref loop
+  (`unsaved::take_back_unsaved_refs`: the bare repo differs from the manifest it
+  was last synced to), put back at the manifest's sha, and pulled again; every
+  mirror's `last_synced` that named the unsaved sha is corrected first, or the
+  ref would read as deleted here.
 - **Push.** `git push --end-of-options <url> <ref>:<ref>` with no force. The
   crate also has `push_atomic_to_remote_url` and `push_atomic_with_leases`
   (`--atomic` plus `--force-with-lease=<ref>:<expected>`, an empty expected

@@ -21,6 +21,8 @@ enum RefChange {
     Synced(String),
     /// `last_synced` stays at the last sha both sides agreed on.
     Status(RefSyncStatus, Option<RefStatusReason>),
+    /// Only `last_synced`, for a sha that was recorded wrongly.
+    LastSynced(Option<String>),
     /// Gone from both sides. A `last_synced` left behind would make a later
     /// ref of the same name look deleted on one side.
     Forget,
@@ -38,6 +40,11 @@ impl RefChanges {
     /// `reason` replaces the one the ref had, `None` clearing it.
     pub(crate) fn status(&mut self, ref_name: &str, status: RefSyncStatus, reason: Option<RefStatusReason>) {
         self.0.insert(ref_name.to_string(), RefChange::Status(status, reason));
+    }
+
+    pub(crate) fn last_synced(&mut self, ref_name: &str, sha: Option<&str>) {
+        self.0
+            .insert(ref_name.to_string(), RefChange::LastSynced(sha.map(str::to_string)));
     }
 
     pub(crate) fn forget(&mut self, ref_name: &str) {
@@ -135,6 +142,10 @@ impl RefEntry {
                 last_synced: self.last_synced.clone(),
                 status: Some(stored_status(mirror, status)),
                 reason: *reason,
+            },
+            RefChange::LastSynced(sha) => Self {
+                last_synced: sha.clone(),
+                ..self.clone()
             },
             RefChange::Forget => Self::default(),
         }

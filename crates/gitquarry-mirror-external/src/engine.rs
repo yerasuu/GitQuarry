@@ -12,6 +12,7 @@ use crate::access::{self, RefStatusReason, RefSyncStatus};
 use crate::git_remote::peels_to_commit;
 use crate::pulled_refs::{Persisted, PulledRef, persist_pulled_refs};
 use crate::ref_state::RefChanges;
+use crate::unsaved::take_back_unsaved_refs;
 use anyhow::{Result, bail};
 use futures::stream::{self, TryStreamExt};
 use gitquarry_core::app::{AppContext, ResolvedRepo};
@@ -605,10 +606,6 @@ async fn apply_pulls(
     }
     let mut results = Vec::with_capacity(pulls.len());
     let outcomes = persist_pulled_refs(ctx, resolved, bare_repo, pulls).await;
-    if outcomes.iter().any(Result::is_err) {
-        let failed = pulls.iter().zip(&outcomes).filter(|(_, o)| o.is_err());
-        realign(resolved, bare_repo, failed.map(|(pull, _)| pull)).await;
-    }
     for (pull, outcome) in pulls.iter().zip(outcomes) {
         let PulledRef {
             ref_name,
@@ -632,32 +629,6 @@ async fn apply_pulls(
         results.push((ref_name.clone(), outcome));
     }
     results
-}
-
-/// Puts refs the served mirror already had back at what the manifest holds. A
-/// mirror that disagrees with a manifest unchanged since its last sync (a run
-/// cut short before the manifest was written) is not synced again by
-/// `open_mirror`, so every later run would plan the same refused pull.
-///
-/// Best-effort: a sha whose objects aren't here belongs to a manifest that did
-/// change, which the next `open_mirror` applies.
-async fn realign(resolved: &ResolvedRepo, bare_repo: &Path, failed: impl Iterator<Item = &PulledRef>) {
-    let Ok((manifest, _etag)) = resolved.remote.get_manifest().await else {
-        return;
-    };
-    for PulledRef { ref_name, expected, .. } in failed {
-        let current = manifest.refs.get(ref_name);
-        if expected.is_none() || current == expected.as_ref() {
-            continue;
-        }
-        let realigned = match current {
-            Some(sha) => gitquarry_core::git::update_ref(bare_repo, ref_name, sha).await,
-            None => gitquarry_core::git::delete_ref(bare_repo, ref_name).await,
-        };
-        if let Err(e) = realigned {
-            debug!(repo = %resolved.uid, ref_name, error = %format!("{e:#}"), "couldn't realign a ref with the manifest");
-        }
-    }
 }
 
 /// Syncs every ref of one mirror against its `last_synced` memory and the
@@ -712,6 +683,8 @@ pub async fn sync_mirror_once(
     let local_mirror = ctx.open_mirror(resolved).await?;
     let bare_repo = &local_mirror.path;
     let fetch_error = prefetch.adopt_into(bare_repo).await;
+    let corrected = take_back_unsaved_refs(ctx, resolved, mirror, bare_repo, &remote_refs).await?;
+    let mirror = corrected.as_ref().unwrap_or(mirror);
     let local_refs = crate::git_remote::list_refs_with_sha(bare_repo).await?;
     let missing = crate::git_remote::missing_objects(
         bare_repo,

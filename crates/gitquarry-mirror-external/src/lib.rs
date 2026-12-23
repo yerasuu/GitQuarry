@@ -22,6 +22,7 @@ mod pulled_refs;
 mod ref_state;
 pub mod release_link;
 pub mod releases;
+mod unsaved;
 // Lives in the forge clients, whose `since` cutoff needs the same
 // comparison and can't depend on this crate without a cycle.
 pub use gitquarry_forge_clients::stamp;

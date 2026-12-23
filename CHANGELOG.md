@@ -209,6 +209,9 @@ serves for the running version.
 - A mirror pull that would take a repo's list of refs past its 256 KiB limit
   no longer fails every ref on every sweep, uploading a pack each time: the
   refs that fit are pulled and only the new ones that don't show an error.
+- Branches and tags an earlier version pulled without storing them, shown as
+  in sync since, are pulled again and stored by the next sweep. With deletions
+  on, they aren't taken for refs deleted here.
 - `gitquarry healthcheck` ignores the proxy settings Docker can put in a container's environment, which made a healthy server look down.
 - A branch, tag or commit that doesn't exist answers 404 in every view and download, and a submodule opened as a file or folder says what it is, instead of a 500.
 - The file list shows the last commit of files and folders whose name has quotes, tabs or non-ASCII letters; it was blank.

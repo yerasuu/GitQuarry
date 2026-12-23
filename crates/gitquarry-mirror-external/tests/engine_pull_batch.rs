@@ -213,11 +213,56 @@ impl World {
         self.watched.record_writes.swap(0, Ordering::Relaxed)
     }
 
+    /// Changes the stored mirror's settings.
+    async fn configure(&self, change: impl FnOnce(&mut access::ExternalMirror)) {
+        let (mut mirror, etag) = domain::get(&self.ctx, &self.repo.uid, &self.mirror_id)
+            .await
+            .unwrap()
+            .unwrap();
+        change(&mut mirror);
+        let cas = domain::update(&self.ctx, &self.repo.uid, &mirror, &etag).await.unwrap();
+        assert_eq!(cas, Cas::Ok);
+    }
+
     async fn edit_manifest(&self, change: impl FnOnce(&mut Manifest)) {
         let (mut manifest, etag) = self.repo.remote.get_manifest().await.unwrap();
         change(&mut manifest);
         let cas = self.repo.remote.put_manifest(&manifest, etag.as_deref()).await.unwrap();
         assert_eq!(cas, Cas::Ok);
+    }
+
+    /// What versions that moved the served mirror before the manifest left
+    /// behind when the manifest write failed: the forge's `name` in the
+    /// served mirror and recorded as in sync, and not in the bucket.
+    async fn pulled_but_never_stored(&self, name: &str, sha: &str) {
+        let served = self.ctx.open_mirror(&self.repo).await.unwrap();
+        git(
+            &served.path,
+            &[
+                "fetch",
+                "-q",
+                &self.target.to_string_lossy(),
+                &format!("+{name}:{name}"),
+            ],
+        )
+        .await;
+        access::update_last_synced(
+            self.ctx.backend().as_ref(),
+            &self.ctx.cipher,
+            &self.repo.uid,
+            &self.mirror_id,
+            name,
+            sha,
+        )
+        .await
+        .unwrap();
+    }
+
+    async fn forge_holds(&self, name: &str) -> Option<String> {
+        gitquarry_mirror_external::git_remote::list_refs_with_sha(&self.target)
+            .await
+            .unwrap()
+            .remove(name)
     }
 
     /// Makes another host push `name` at `sha`, objects and all, right before
@@ -589,4 +634,64 @@ async fn a_mirror_record_that_cannot_hold_every_ref_keeps_what_fits() {
     )
     .await
     .expect("the mirror's own state still has room");
+}
+
+#[tokio::test]
+async fn a_branch_recorded_in_sync_but_never_stored_is_stored_not_deleted() {
+    let w = World::new().await;
+    w.configure(|m| {
+        m.direction = access::SyncDirection::Bidirectional;
+        m.deletions = access::RefDeletionMode::Auto;
+    })
+    .await;
+    let pulled = w.forge_gets(&["refs/heads/main", "refs/heads/lost"], "pulled\n").await;
+    w.pulled_but_never_stored("refs/heads/lost", &pulled).await;
+    w.pulled_but_never_stored("refs/heads/main", &pulled).await;
+    // A run that finds them and can't write them must not leave them looking
+    // deleted here to the next one.
+    *w.watched.trap.lock().unwrap() = Some(Trap::Fails);
+    let failed = w.sync().await;
+    assert_eq!(failed.errors.len(), 2, "{failed:?}");
+
+    let report = w.sync().await;
+
+    assert_eq!(report.failure_summary(), None);
+    assert!(report.deletions_applied.is_empty(), "{report:?}");
+    for name in ["refs/heads/lost", "refs/heads/main"] {
+        assert_eq!(w.holds(name).await, Some(pulled.clone()), "{name}");
+        assert_eq!(w.forge_holds(name).await, Some(pulled.clone()), "{name}");
+        assert_eq!(w.stored().await.last_synced.get(name), Some(&pulled), "{name}");
+    }
+    w.assert_bucket_is_whole().await;
+}
+
+#[tokio::test]
+async fn a_tag_move_recorded_in_sync_but_never_stored_is_not_undone_on_the_forge() {
+    let w = World::new().await;
+    w.configure(|m| {
+        m.direction = access::SyncDirection::Bidirectional;
+        m.move_tags = true;
+    })
+    .await;
+    git(&w.target, &["update-ref", "refs/tags/v1", &w.base]).await;
+    w.sync().await;
+    let moved = w.commit("moved\n").await;
+    git(
+        w.work.path(),
+        &[
+            "push",
+            "-qf",
+            &w.target.to_string_lossy(),
+            &format!("{moved}:refs/tags/v1"),
+        ],
+    )
+    .await;
+    w.pulled_but_never_stored("refs/tags/v1", &moved).await;
+
+    let report = w.sync().await;
+
+    assert_eq!(report.failure_summary(), None);
+    assert_eq!(w.forge_holds("refs/tags/v1").await, Some(moved.clone()));
+    assert_eq!(w.holds("refs/tags/v1").await, Some(moved));
+    w.assert_bucket_is_whole().await;
 }
