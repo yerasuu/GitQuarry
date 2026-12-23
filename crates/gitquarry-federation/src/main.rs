@@ -137,10 +137,17 @@ async fn run() -> Result<()> {
             }
             // The bootstrap only fills the in-memory gossip table, so a drain
             // drops it rather than wait for seeds that may never answer.
-            tokio::select! {
+            let failed = tokio::select! {
                 () = tick_shutdown.draining() => return,
-                () = gossip::bootstrap_seeds(&tick_state.gossip, &seed_peers, self_info, peer_transport) => {}
-            }
+                failed = gossip::bootstrap_seeds(&tick_state.gossip, &seed_peers, self_info, peer_transport) => failed,
+            };
+            // On its own, so the ticks don't wait hours for a seed that is down.
+            tick_shutdown.spawn(gossip::retry_seeds(
+                tick_shutdown.clone(),
+                Arc::clone(&tick_state),
+                failed,
+                gossip::SEED_RETRY_DELAY,
+            ));
         }
         gossip::run_periodic_tick(tick_shutdown, tick_state, interval, min_sources, min_age).await;
     });

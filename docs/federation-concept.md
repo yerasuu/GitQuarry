@@ -399,7 +399,8 @@ mirror sweep.
   Relayed entries carry no reporter, so an anonymous caller cannot forge
   corroboration.
 - Outbound: at start (in the background) federation announces to each
-  `seed_peers` entry (needs `own_*_base_url`), then every `gossip_interval_secs`
+  `seed_peers` entry (needs `own_*_base_url`), again to one that failed after 10 s and then
+  twice as long each time (at most 1 h, 10 attempts, about 2.5 h in all), and every `gossip_interval_secs`
   to a random sample of up to 8 table entries (each announce takes at most 30 s;
   answers are verified 16 at a time and only the first 64 entries are considered).
 - Table (in memory, lost on restart): at most 500 entries; names must be valid

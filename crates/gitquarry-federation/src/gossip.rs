@@ -53,6 +53,15 @@ const STALE_AFTER: Duration = Duration::from_secs(24 * 60 * 60);
 /// costs a tick this much and no more.
 const ANNOUNCE_BUDGET: Duration = Duration::from_secs(30);
 
+/// Wait before the first [`retry_seeds`] attempt; each later one waits twice
+/// as long as the one before, up to [`SEED_RETRY_MAX_DELAY`].
+pub const SEED_RETRY_DELAY: Duration = Duration::from_secs(10);
+const SEED_RETRY_MAX_DELAY: Duration = Duration::from_secs(60 * 60);
+
+/// With the delays above, about two and a half hours: past an outage or a
+/// restart, without calling a seed that is gone for as long as this runs.
+const SEED_RETRY_ATTEMPTS: u32 = 10;
+
 /// Candidates of one announce answer verified at a time. The tick announces
 /// to up to 8 peers at once, so this bounds its dials at 8 times this.
 const VERIFY_CONCURRENCY: usize = 16;
@@ -678,17 +687,21 @@ async fn corroborate_from(checks: Arc<Checks>, peer_name: String, web_base_url: 
 /// instance's claim, so an `http://` candidate is dropped here unless
 /// `transport` allows it, and the seed can't size the work it causes here).
 /// Takes at most [`ANNOUNCE_BUDGET`]; verifications still running then are
-/// dropped.
+/// dropped. `false` when the seed didn't take the announce.
 async fn announce_once(
     gossip: &Arc<GossipTable>,
     seed_url: &str,
     self_info: &GossipCandidateWire,
     transport: PeerTransport,
-) {
+) -> bool {
     let round = announce_and_verify(gossip, seed_url, self_info, transport);
-    if tokio::time::timeout(ANNOUNCE_BUDGET, round).await.is_err() {
-        tracing::warn!(target: "gitquarry_federation::gossip", seed_url, budget_secs = ANNOUNCE_BUDGET.as_secs(), "gossip announce ran out of time");
+    if let Ok(taken) = tokio::time::timeout(ANNOUNCE_BUDGET, round).await {
+        return taken;
     }
+    tracing::warn!(target: "gitquarry_federation::gossip", seed_url, budget_secs = ANNOUNCE_BUDGET.as_secs(), "gossip announce ran out of time");
+    // The announce itself times out well before the budget, so what ran out
+    // was the time to check the answer.
+    true
 }
 
 async fn announce_and_verify(
@@ -696,9 +709,10 @@ async fn announce_and_verify(
     seed_url: &str,
     self_info: &GossipCandidateWire,
     transport: PeerTransport,
-) {
+) -> bool {
     if gossip.is_banned(seed_url) {
-        return;
+        // Left alone on purpose, so not one to retry.
+        return true;
     }
     let sample = gossip.sample(32);
     let mut candidates = match crate::instance_client::announce(seed_url, self_info, &sample, transport).await {
@@ -711,26 +725,67 @@ async fn announce_and_verify(
             // announce, or take too long checking what it was told.
             gossip.answers(seed_url, transport).await;
             tracing::warn!(target: "gitquarry_federation::gossip", seed_url, error = %format!("{e:#}"), "gossip announce failed");
-            return;
+            return false;
         }
     };
     candidates.retain(|candidate| candidate.name != self_info.name);
     ingest(gossip, candidates, VERIFY_CONCURRENCY, transport).await;
+    true
 }
 
 /// Runs [`announce_once`] against every configured seed, once, at startup
 /// — section 5 step 1. Best-effort per seed: one unreachable seed must
 /// never stop the others. Each seed takes at most [`ANNOUNCE_BUDGET`], but
 /// the caller still runs this off the startup path, since the seeds are
-/// other instances and the listener must not wait on them.
+/// other instances and the listener must not wait on them. Returns the seeds
+/// that didn't take the announce, for [`retry_seeds`].
 pub async fn bootstrap_seeds(
     gossip: &Arc<GossipTable>,
     seed_peers: &[String],
     self_info: &GossipCandidateWire,
     transport: PeerTransport,
-) {
+) -> Vec<String> {
+    let mut failed = Vec::new();
     for seed in seed_peers {
-        announce_once(gossip, seed, self_info, transport).await;
+        if !announce_once(gossip, seed, self_info, transport).await {
+            failed.push(seed.clone());
+        }
+    }
+    failed
+}
+
+/// Announces again to the `seeds` that failed at startup, waiting
+/// `first_delay` and then twice as long each time, until all took it or
+/// [`SEED_RETRY_ATTEMPTS`] are spent. Nothing else would: a tick only
+/// announces to what is in the table, which a seed never contacted isn't.
+/// A drain drops it at any point, since it only fills the in-memory table.
+pub async fn retry_seeds(
+    shutdown: gitquarry_wire::shutdown::ModuleShutdown,
+    state: Arc<crate::state::FederationState>,
+    seeds: Vec<String>,
+    first_delay: Duration,
+) {
+    tokio::select! {
+        () = shutdown.draining() => {}
+        () = retry_until_spent(&state, seeds, first_delay) => {}
+    }
+}
+
+async fn retry_until_spent(state: &crate::state::FederationState, mut seeds: Vec<String>, first_delay: Duration) {
+    let Some(self_info) = &state.self_announce else {
+        return;
+    };
+    let mut delay = first_delay;
+    for _ in 0..SEED_RETRY_ATTEMPTS {
+        if seeds.is_empty() {
+            return;
+        }
+        tokio::time::sleep(delay).await;
+        seeds = bootstrap_seeds(&state.gossip, &seeds, self_info, state.peer_transport).await;
+        delay = (delay * 2).min(SEED_RETRY_MAX_DELAY);
+    }
+    for seed_url in &seeds {
+        tracing::warn!(target: "gitquarry_federation::gossip", seed_url, attempts = SEED_RETRY_ATTEMPTS, "gave up on a seed until the next restart");
     }
 }
 

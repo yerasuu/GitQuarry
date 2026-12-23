@@ -164,6 +164,9 @@ serves for the running version.
   credential can't be read, instead of saying there is none.
 - `/_account/tokens` answers 503 when it can't be read, instead of showing no
   tokens, peers or credentials. A token just created still shows its secret.
+- A `seed_peers` entry that is down when federation starts is contacted again
+  after 10 s, then at doubling intervals, up to 10 times in about two and a half
+  hours, instead of never until the next restart.
 - Downloading a package file whose content is gone from the bucket answers a
   404 that says so and how to get it back, instead of a 500, and a `HEAD` for
   it answers 404 too, instead of 200.
