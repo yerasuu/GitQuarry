@@ -91,8 +91,8 @@ async fn search_one(ctx: &AppContext, repo: &str, query: &str) -> Option<(String
     // No stored index (never pushed to since this feature shipped, or a
     // peer mirror) — live git subprocess, same as before this index
     // existed.
-    let (git_dir, rev) = super::mirror_and_head(ctx, repo).await?;
-    let mut matches = gitquarry_core::git::browse::search_filenames(&git_dir, &rev, query)
+    let (mirror, rev) = super::mirror_and_head(ctx, repo).await?;
+    let mut matches = gitquarry_core::git::browse::search_filenames(mirror.path(), &rev, query)
         .await
         .ok()?;
     matches.truncate(super::MAX_RESULTS + 1);

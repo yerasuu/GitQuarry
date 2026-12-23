@@ -12,6 +12,7 @@ use gitquarry_core::storage::search_index::{IndexedCommit, SearchIndex, put_sear
 use gitquarry_test_support::{Page, Session, Work, ctx};
 use std::net::SocketAddr;
 use std::sync::{Arc, RwLock};
+use std::time::Duration;
 
 /// The rendered `/_search` page for `query` (already URL-encoded).
 async fn search(ctx: &Arc<AppContext>, query: &str) -> String {
@@ -474,4 +475,90 @@ async fn searches_are_rate_limited_per_address_and_per_account() {
         ctx.git_rate_limiter.check_anonymous("192.0.2.1"),
         "searching must not use up an address's clones"
     );
+}
+
+/// A mirror opened from instance B, and the instance that holds it.
+async fn mirroring_b() -> (Arc<AppContext>, PeerB, tempfile::TempDir) {
+    let b = spawn_peer_b().await;
+    let federation = spawn_fake_peer_repos(listing("instance-b", &["acme/demo"])).await;
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = Arc::new(AppContext {
+        federation: federation_link(federation, PeerTransport::AllowInsecure),
+        ..ctx(dir.path())
+    });
+    ctx.open_remote_mirror_at("instance-b", &b.url, "acme/demo")
+        .await
+        .unwrap();
+    (ctx, b, dir)
+}
+
+#[tokio::test]
+async fn a_peer_mirror_whose_last_fetch_was_cut_is_not_searched() {
+    let (ctx, _b, _dir) = mirroring_b().await;
+    assert!(search(&ctx, "?q=needle").await.contains(">needle.txt<"));
+
+    // What a fetch removes first and only writes back once it ends.
+    std::fs::remove_file(
+        ctx.mirrors_root
+            .join("_remote/instance-b/acme/demo/gitquarry-peer-fetched"),
+    )
+    .unwrap();
+
+    let html = search(&ctx, "?q=needle").await;
+    assert!(!html.contains("needle.txt"), "{html}");
+    assert!(!html.contains("add needle"), "{html}");
+}
+
+/// Searches for `needle` while a writer waiting for `mirror`'s lock takes the
+/// mirror away for as long as it holds it, as an eviction does.
+async fn search_against_a_writer(ctx: &Arc<AppContext>, mirror: &str) -> String {
+    let path = ctx.mirrors_root.join(mirror);
+    let away = ctx.mirrors_root.join("away");
+    let first = ctx.locks.lock(mirror).await;
+    let writer = async {
+        // Long enough for the search to be in the lock's queue, which is
+        // served in order, ahead of this writer.
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let queued = ctx.locks.lock(mirror);
+        tokio::pin!(queued);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), &mut queued)
+                .await
+                .is_err()
+        );
+        drop(first);
+        let _guard = queued.await;
+        std::fs::rename(&path, &away).unwrap();
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        std::fs::rename(&away, &path).unwrap();
+    };
+    tokio::time::timeout(Duration::from_secs(60), async {
+        tokio::join!(search(ctx, "?q=needle"), writer).0
+    })
+    .await
+    .expect("the search and the writer waited for each other")
+}
+
+#[tokio::test]
+async fn a_peer_mirror_stays_in_place_until_its_scan_ends() {
+    let (ctx, _b, _dir) = mirroring_b().await;
+    let html = search_against_a_writer(&ctx, "_remote/instance-b/acme/demo").await;
+    assert!(html.contains(">needle.txt<"), "{html}");
+    assert!(html.contains(">add needle<"), "{html}");
+}
+
+#[tokio::test]
+async fn a_local_mirror_stays_in_place_until_its_scan_ends() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = Arc::new(ctx(dir.path()));
+    let resolved = repo(&ctx, "acme/demo", Visibility::Public, None).await;
+    let work = Work::new().await;
+    work.commit(&[("needle.txt", "needle.txt content\n")], "add needle")
+        .await;
+    work.push(&resolved, "refs/heads/main").await;
+    drop(ctx.open_mirror(&resolved).await.unwrap());
+
+    let html = search_against_a_writer(&ctx, resolved.uid.as_str()).await;
+    assert!(html.contains(">needle.txt<"), "{html}");
+    assert!(html.contains(">add needle<"), "{html}");
 }

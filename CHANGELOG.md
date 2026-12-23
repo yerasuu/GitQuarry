@@ -195,6 +195,9 @@ serves for the running version.
   written to them for 10 seconds.
 - Views of the same peer repo, and searches in it, no longer wait for one
   another: only a refresh of its local mirror makes them wait.
+- A search no longer reads a peer's repo whose last fetch was cut, and no
+  longer misses matches in a repo whose local mirror is refreshed or removed
+  from the cache while it is being searched.
 - The first view or clone of a repo after a push no longer makes every other
   one wait until it ends, only until the local mirror is up to date.
 - `GET /_api/v1/repos/{uid}/merges/{number}` no longer waits for the clones and

@@ -39,10 +39,11 @@ use crate::webui::{AppError, State_, effective_density, effective_locale, effect
 use axum::extract::{Query, State};
 use axum::http::{Extensions, HeaderMap};
 use axum::response::{Html, IntoResponse, Response};
-use gitquarry_core::app::AppContext;
+use gitquarry_core::app::{AppContext, Mirror, PeerMirror};
 use gitquarry_wire::RepoSummary;
 use maud::{Markup, html};
 use std::collections::{HashMap, HashSet};
+use std::path::Path;
 
 /// Hard cap on hits shown per section (filenames, commits) — a query broad
 /// enough to exceed it gets a "refine your search" notice instead of an
@@ -142,29 +143,42 @@ async fn repo_uid_if_local(ctx: &AppContext, repo: &str) -> Option<gitquarry_cor
     ctx.resolve_repo(repo).await.ok()?.map(|r| r.uid)
 }
 
-/// Repo's local mirror path and current head rev, or `None` if the repo no
+/// A mirror being scanned. Holds its lock, so it has to outlive the scan: a
+/// refresh or an eviction could otherwise change or remove it half-way.
+enum ScannedMirror {
+    Local(Mirror),
+    Peer(PeerMirror),
+}
+
+impl ScannedMirror {
+    fn path(&self) -> &Path {
+        match self {
+            ScannedMirror::Local(mirror) => &mirror.path,
+            ScannedMirror::Peer(mirror) => &mirror.path,
+        }
+    }
+}
+
+/// Repo's local mirror and current head rev, or `None` if the repo no
 /// longer resolves, its mirror can't be synced, or it has no commits yet —
 /// any of these just means "no hits from this repo", not a search failure.
 ///
 /// A `repo` starting with `_remote/` (from [`list_synced_peer_repos`]) is a
-/// peer's already-synced mirror: read directly off disk under the same
-/// per-repo lock [`gitquarry_core::app::AppContext::open_remote_mirror`] itself takes
-/// (so a concurrent live browse mid-fetch can't be read half-written), but
-/// deliberately never through `open_remote_mirror` — that would sync
-/// (`git fetch`) on every search, which is exactly the "a text query must
-/// never turn into a fetch against some peer" rule
+/// peer's already-synced mirror, and `None` too if its last fetch was cut.
+/// Deliberately never opened through [`AppContext::open_remote_mirror_at`]:
+/// that would sync (`git fetch`) on every search, which is exactly the "a
+/// text query must never turn into a fetch against some peer" rule
 /// `docs/federation-concept.md` capa 3 calls out.
-async fn mirror_and_head(ctx: &AppContext, repo: &str) -> Option<(std::path::PathBuf, String)> {
-    if repo.starts_with("_remote/") {
-        let (peer, name) = repo.strip_prefix("_remote/")?.split_once('/')?;
-        let path = ctx.open_existing_remote_mirror(peer, name).await.ok()??.path;
-        let head = gitquarry_core::git::browse::resolve_head(&path).await.ok()??;
-        return Some((path, head));
-    }
-    let resolved = ctx.resolve_repo(repo).await.ok()??;
-    let mirror = ctx.open_mirror_read(&resolved).await.ok()?;
-    let head = gitquarry_core::git::browse::resolve_head(&mirror.path).await.ok()??;
-    Some((mirror.path, head))
+async fn mirror_and_head(ctx: &AppContext, repo: &str) -> Option<(ScannedMirror, String)> {
+    let mirror = if let Some(peer_repo) = repo.strip_prefix("_remote/") {
+        let (peer, name) = peer_repo.split_once('/')?;
+        ScannedMirror::Peer(ctx.open_existing_remote_mirror(peer, name).await.ok()??)
+    } else {
+        let resolved = ctx.resolve_repo(repo).await.ok()??;
+        ScannedMirror::Local(ctx.open_mirror_read(&resolved).await.ok()?)
+    };
+    let head = gitquarry_core::git::browse::resolve_head(mirror.path()).await.ok()??;
+    Some((mirror, head))
 }
 
 /// Every peer mirror already synced under `_remote/<peer>/<repo>` — same
