@@ -159,6 +159,12 @@ async fn an_unknown_ref_or_commit_is_a_404_on_every_view() {
         "/team/proj?view=tree&path=src&ref=gone".to_string(),
         "/team/proj?view=log&ref=gone".to_string(),
         "/team/proj?view=log&q=initial&ref=gone".to_string(),
+        // A deleted branch with slashes, as a bot's stale links name it.
+        "/team/proj?view=log&path=src&ref=dependabot/docker/gone".to_string(),
+        "/team/proj?view=log&path=src&skip=50&ref=dependabot/docker/gone".to_string(),
+        "/team/proj?view=tree&path=src&ref=dependabot/docker/gone".to_string(),
+        "/team/proj?view=blob&path=src/lib.rs&ref=dependabot/docker/gone".to_string(),
+        "/team/proj/blob/dependabot/docker/gone/src/lib.rs".to_string(),
         "/team/proj?view=stats&ref=gone".to_string(),
         "/team/proj?view=compare&base=gone&head=main".to_string(),
         "/team/proj?view=compare&base=main&head=gone".to_string(),

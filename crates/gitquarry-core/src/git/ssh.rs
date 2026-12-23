@@ -177,35 +177,26 @@ async fn load_or_create_host_key(backend: &dyn Backend, cipher: &Cipher) -> Resu
     }
 }
 
-/// `Some(io_err)` if `error` is `russh::Error::IO` wrapping one of the
-/// handful of `std::io::ErrorKind`s a client hanging up mid-connection
-/// actually produces — the ones [`log_session_error`] logs quietly instead
-/// of as a server error.
-fn benign_disconnect_reason(error: &anyhow::Error) -> Option<&std::io::Error> {
+/// `error` when it only says that the client hung up mid-connection (network
+/// drop, `git` killed, a TCP health check), which is no server error.
+fn benign_disconnect_reason(error: &anyhow::Error) -> Option<&russh::Error> {
     use std::io::ErrorKind;
-    let russh::Error::IO(io_err) = error.downcast_ref::<russh::Error>()? else {
-        return None;
-    };
-    matches!(
-        io_err.kind(),
-        ErrorKind::UnexpectedEof | ErrorKind::ConnectionReset | ErrorKind::ConnectionAborted | ErrorKind::BrokenPipe
-    )
-    .then_some(io_err)
+    let error = error.downcast_ref::<russh::Error>()?;
+    // russh answers a connection closed before the client's identification
+    // line with `Disconnect` rather than an I/O error.
+    let hung_up = matches!(error, russh::Error::Disconnect)
+        || matches!(error, russh::Error::IO(io_err) if matches!(
+            io_err.kind(),
+            ErrorKind::UnexpectedEof | ErrorKind::ConnectionReset | ErrorKind::ConnectionAborted | ErrorKind::BrokenPipe
+        ));
+    hung_up.then_some(error)
 }
 
-/// `russh`'s own internal packet-read loop (not any of our `Handler`
-/// methods) ends a session with an error whenever the underlying TCP
-/// connection dies — most commonly `russh::Error::IO` wrapping a raw
-/// `std::io::Error` whose `Display` is tokio's own generic `"early eof"`/
-/// "broken pipe"/"connection reset" wording (`#[error(transparent)]` on that
-/// variant forwards it verbatim). That's not a gitquarry bug, just a client
-/// that hung up mid-connection (network drop, `git` process killed,
-/// aggressive client timeout) — logged as a clear, low-noise line instead of
-/// the cryptic raw transport message. Anything else (a genuine protocol/auth
-/// failure) still gets the full `{error:#}`.
+/// Keeps hang-ups at debug, so that whatever is probing the port every minute
+/// doesn't bury the protocol and authentication failures logged as errors.
 fn log_session_error(error: &anyhow::Error) {
     match benign_disconnect_reason(error) {
-        Some(io_err) => debug!(error = %io_err, "SSH client disconnected before finishing"),
+        Some(reason) => debug!(error = %reason, "SSH client disconnected before finishing"),
         None => error!(error = %error, "SSH session failed"),
     }
 }

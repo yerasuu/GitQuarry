@@ -145,6 +145,7 @@ serves for the running version.
 
 - Removing your star or watch from a deleted repository no longer changes that repository. If it is restored, its star or watcher count still includes the one removed.
 - A merge refused because `CODEOWNERS` asks for someone with no access granted on the repo, or with no account, now names them (the first 20 people it asks for are checked) and says to grant them access or change the file. It only said their approval was missing.
+- A connection closed before the SSH handshake started, such as a TCP health check, is no longer logged as the error `SSH session failed error=Disconnected`, only at debug.
 - Merging a merge request no longer undoes pushes that landed just before it:
   branches and tags created, moved or deleted meanwhile are kept, and if the
   target branch itself moved the merge is refused as a race.
