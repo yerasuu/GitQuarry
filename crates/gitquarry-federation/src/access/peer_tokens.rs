@@ -43,7 +43,7 @@ const COPY_LEFT: &str = "credential unlinked, but a sealed copy of its secret is
 /// label — no `expires_at`/`repos`/`write` here, since B is the only party
 /// that knows or enforces any of that; A just holds whatever secret it was
 /// given.
-#[derive(Debug, Default, Serialize, Deserialize)]
+#[derive(Default, Serialize, Deserialize)]
 pub struct PeerCredential {
     #[serde(default)]
     pub secret: String,
@@ -57,6 +57,20 @@ pub struct PeerCredential {
     pub peer_link_id: String,
     #[serde(default)]
     pub peer_web_base_url: String,
+}
+
+/// Leaves the secret out: it is stored to be sent, so it is in clear here,
+/// and a `{:?}` of anything holding one would log it.
+impl std::fmt::Debug for PeerCredential {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PeerCredential")
+            .field("secret", &"***")
+            .field("label", &self.label)
+            .field("linked_at", &self.linked_at)
+            .field("peer_link_id", &self.peer_link_id)
+            .field("peer_web_base_url", &self.peer_web_base_url)
+            .finish()
+    }
 }
 
 impl PeerCredential {

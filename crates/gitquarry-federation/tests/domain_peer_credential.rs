@@ -166,3 +166,16 @@ async fn deleting_a_credential_purges_the_copy_an_earlier_deletion_left() {
     let kept = held(backend, &cipher, &user_uid, "kept").await.unwrap();
     assert_eq!(kept.secret, "token_337_kept", "a live credential is left alone");
 }
+
+/// A `{:?}` in a log line or an error must not carry what the peer honours.
+#[test]
+fn debug_output_leaves_the_secret_out() {
+    let credential = access::PeerCredential {
+        secret: "token_opensesame".to_string(),
+        label: "laptop".to_string(),
+        ..Default::default()
+    };
+    let shown = format!("{credential:?}");
+    assert!(!shown.contains("opensesame"), "{shown}");
+    assert!(shown.contains("laptop"), "{shown}");
+}
