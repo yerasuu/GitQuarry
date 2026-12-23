@@ -5,7 +5,8 @@ use gitquarry_core::backup::dest::Source;
 use gitquarry_core::backup::report::{Outcome, Trigger};
 use gitquarry_core::backup::restore_repo::{EntitySource, restore_repo};
 use gitquarry_core::backup::schedule;
-use gitquarry_core::crypto::Cipher;
+use gitquarry_core::backup::snapshot::{self, SnapshotManifest};
+use gitquarry_core::crypto::{Cipher, CompressionStrategy};
 use gitquarry_core::domain::repo;
 use gitquarry_core::storage::entities::Visibility;
 use gitquarry_core::storage::remote::{
@@ -457,4 +458,72 @@ async fn a_replica_without_the_packs_its_refs_need_says_it_could_not_be_checked(
     let report = restore_repo(backup, live, &ctx.cipher, uid, None, true).await.unwrap();
 
     assert_eq!(report.unchecked.len(), 1, "{report:?}");
+}
+
+/// A second snapshot `id` with the repo's config from the only one there is,
+/// marked incomplete. Returns the id of the first.
+async fn add_incomplete_snapshot(purged: &Purged, id: &str) -> String {
+    let Purged { ctx, backup, uid, .. } = purged;
+    let first = snapshot::list(backup, &ctx.cipher).await.unwrap().remove(0);
+    assert!(first.complete);
+    let key = |id: &str| format!(".conf/backups/{id}/repos/{uid}/.conf/config.json");
+    let sealed = read(backup, &key(&first.id)).await.unwrap();
+    let plain = ctx.cipher.open(&key(&first.id), &sealed).unwrap();
+    let resealed = ctx.cipher.seal(&key(id), &plain, CompressionStrategy::None).unwrap();
+    backup.put_cas(&key(id), resealed, None).await.unwrap();
+    let manifest = SnapshotManifest {
+        id: id.to_string(),
+        complete: false,
+        ..Default::default()
+    };
+    put_json(
+        backup.as_ref(),
+        &format!(".conf/backups/.manifests/{id}.json"),
+        &manifest,
+        None,
+        &ctx.cipher,
+    )
+    .await
+    .unwrap();
+    first.id
+}
+
+#[tokio::test]
+async fn a_complete_snapshot_is_preferred_to_a_newer_incomplete_one() {
+    let purged = purged_repo_with("hello\n").await;
+    let complete = add_incomplete_snapshot(&purged, "99990101T000000Z").await;
+    let Purged {
+        ctx, live, backup, uid, ..
+    } = &purged;
+
+    let report = restore_repo(backup, live, &ctx.cipher, uid, None, true).await.unwrap();
+
+    assert_eq!(report.entities_from, EntitySource::Snapshot(complete));
+}
+
+#[tokio::test]
+async fn a_restore_says_when_its_snapshot_is_incomplete() {
+    let purged = purged_repo_with("hello\n").await;
+    let newer = "99990101T000000Z";
+    let complete = add_incomplete_snapshot(&purged, newer).await;
+    let Purged {
+        ctx, live, backup, uid, ..
+    } = &purged;
+
+    let chosen = restore_repo(backup, live, &ctx.cipher, uid, None, true).await.unwrap();
+    assert!(!chosen.snapshot_incomplete);
+    assert_eq!(chosen.passed_over, [newer]);
+
+    let asked = restore_repo(backup, live, &ctx.cipher, uid, Some(newer), true)
+        .await
+        .unwrap();
+    assert!(asked.snapshot_incomplete);
+
+    backup
+        .delete(&format!(".conf/backups/.manifests/{complete}.json"))
+        .await
+        .unwrap();
+    let only = restore_repo(backup, live, &ctx.cipher, uid, None, true).await.unwrap();
+    assert_eq!(only.entities_from, EntitySource::Snapshot(newer.to_string()));
+    assert!(only.snapshot_incomplete && only.passed_over.is_empty(), "{only:?}");
 }

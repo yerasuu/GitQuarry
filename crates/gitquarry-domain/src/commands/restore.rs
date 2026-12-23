@@ -50,7 +50,8 @@ it doesn't hold are listed. Dry-run unless --apply is passed.
   --repo UID    restore only this repo (e.g. one purged by mistake): its
                 packs, refs, LFS objects and releases from the replica, its
                 config and other entities from <snapshot-id> (default: the
-                newest snapshot holding it). refs.json is written last.
+                newest complete snapshot holding it, or the newest
+                incomplete one if none is). refs.json is written last.
                 The replica is the source of git, LFS and releases even
                 when the snapshot holds them too (backup_snapshot_blobs);
                 restore the whole <snapshot-id> to take them from there.
@@ -347,6 +348,18 @@ async fn run_repo(
         EntitySource::Snapshot(id) => format!("snapshot {id}"),
         EntitySource::Replica => "the replica (no snapshot holds this repo)".to_string(),
     };
+    if report.snapshot_incomplete {
+        warn!(
+            "warning: {entities_from} is INCOMPLETE (some objects failed to capture, or were deleted since): the \
+             repo may come back without some of its merge requests, locks or mirrors"
+        );
+    }
+    if !report.passed_over.is_empty() {
+        warn!(
+            "newer snapshots hold this repo too, but they are incomplete: {} (pass one's id to use it instead)",
+            report.passed_over.join(", ")
+        );
+    }
     if !report.refs_restored && report.failures.is_empty() {
         warn!("the replica holds no refs.json for repo {uid}: it comes back with no branches or tags");
     }

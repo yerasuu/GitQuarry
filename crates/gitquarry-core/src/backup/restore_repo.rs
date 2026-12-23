@@ -68,6 +68,12 @@ pub enum EntitySource {
 #[derive(Debug)]
 pub struct RepoRestoreReport {
     pub entities_from: EntitySource,
+    /// The snapshot in `entities_from` is incomplete, so entities of the repo
+    /// may be missing from it.
+    pub snapshot_incomplete: bool,
+    /// Incomplete snapshots, newest first, that hold a later config of the
+    /// repo than the complete one that was used instead.
+    pub passed_over: Vec<String>,
     /// Packs, `packs.json`, LFS objects, release files and unclassified keys
     /// copied from the replica. `refs.json` is not counted here.
     pub replica_objects: u64,
@@ -120,8 +126,9 @@ impl RepoKeys {
 
 /// Restores repo `uid` into `live` from the backup at `backup` (a replica
 /// destination, which also holds the snapshots). `snapshot_id` picks the
-/// snapshot the entities come from; `None` takes the newest one holding the
-/// repo's config, else the replica's own copy.
+/// snapshot the entities come from; `None` takes the newest complete one
+/// holding the repo's config, else the newest incomplete one that does, else
+/// the replica's own copy.
 ///
 /// The caller must have validated `uid` (`validate::validate_repo_uid`).
 /// Overwrites the repo's live objects, except an LFS object that is live and
@@ -153,8 +160,8 @@ pub async fn restore_repo(
 ) -> Result<RepoRestoreReport> {
     ensure_same_data_key(backup.as_ref(), live.as_ref()).await?;
     let keys = RepoKeys::new(uid)?;
-    let entities_from = entity_source(backup, cipher, &keys.config, snapshot_id).await?;
-    let source_prefix = match &entities_from {
+    let source = entity_source(backup, cipher, &keys.config, snapshot_id).await?;
+    let source_prefix = match &source.from {
         EntitySource::Snapshot(id) => format!("{}/", snapshot::snapshot_prefix(id)?),
         EntitySource::Replica => String::new(),
     };
@@ -182,7 +189,9 @@ pub async fn restore_repo(
     let catalog = read_catalog(backup.as_ref(), cipher, &keys.catalog).await?;
 
     let mut report = RepoRestoreReport {
-        entities_from,
+        entities_from: source.from,
+        snapshot_incomplete: source.incomplete,
+        passed_over: source.passed_over,
         replica_objects: 0,
         replica_bytes: 0,
         lfs_kept: 0,
@@ -405,28 +414,56 @@ async fn ensure_same_data_key(backup: &dyn Backend, live: &dyn Backend) -> Resul
     Ok(())
 }
 
+struct ChosenSource {
+    from: EntitySource,
+    /// [`RepoRestoreReport::snapshot_incomplete`].
+    incomplete: bool,
+    /// [`RepoRestoreReport::passed_over`].
+    passed_over: Vec<String>,
+}
+
 async fn entity_source(
     backup: &Arc<dyn Backend>,
     cipher: &Cipher,
     config_key: &str,
     snapshot_id: Option<&str>,
-) -> Result<EntitySource> {
+) -> Result<ChosenSource> {
+    let manifests = snapshot::list(backup, cipher).await?;
     if let Some(id) = snapshot_id {
         let key = format!("{}/{config_key}", snapshot::snapshot_prefix(id)?);
         let (_, etag) = backup.get(&key).await.context("reading the snapshot")?;
         if etag.is_none() {
             bail!("snapshot '{id}' holds no config for this repo");
         }
-        return Ok(EntitySource::Snapshot(id.to_string()));
+        return Ok(ChosenSource {
+            from: EntitySource::Snapshot(id.to_string()),
+            // One without a readable manifest never finished.
+            incomplete: !manifests.iter().any(|manifest| manifest.id == id && manifest.complete),
+            passed_over: Vec::new(),
+        });
     }
-    for manifest in snapshot::list(backup, cipher).await? {
+    let mut incomplete = Vec::new();
+    for manifest in manifests {
         let key = format!("{}/{config_key}", snapshot::snapshot_prefix(&manifest.id)?);
         let (_, etag) = backup.get(&key).await.context("reading the snapshot")?;
-        if etag.is_some() {
-            return Ok(EntitySource::Snapshot(manifest.id));
+        if etag.is_none() {
+            continue;
         }
+        if manifest.complete {
+            return Ok(ChosenSource {
+                from: EntitySource::Snapshot(manifest.id),
+                incomplete: false,
+                passed_over: incomplete,
+            });
+        }
+        incomplete.push(manifest.id);
     }
-    Ok(EntitySource::Replica)
+    let newest = incomplete.into_iter().next();
+    Ok(ChosenSource {
+        incomplete: newest.is_some(),
+        from: newest.map_or(EntitySource::Replica, EntitySource::Snapshot),
+        passed_over: Vec::new(),
+    })
 }
 
 fn keys_under(backend: &Arc<dyn Backend>, prefix: &str) -> impl Stream<Item = Result<(String, u64)>> + use<> {
