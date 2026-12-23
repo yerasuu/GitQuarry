@@ -126,7 +126,7 @@ What it is not: a CI/CD system (parked on `feature/cicd`), a hosted service, or 
 - Every write takes `?dry_run=true`, an `Idempotency-Key` header (the first answer is replayed) and, where it applies, `If-Match` for optimistic concurrency. Batch reads fetch several resources in one request.
 - Errors carry one of 24 stable codes, a fixed HTTP status and a hint; lists are paged and rate limits are advertised in `RateLimit-*` headers.
 - `gq` is the command-line client: `--json` on every command, no prompts unless stdin is a terminal, stable exit codes. Build it with `cargo build --release -p gitquarry-cli`; it is not in the server image.
-- `gq mcp` is an MCP server over stdio with read-only code tools, for AI clients; see [docs/cli.md](docs/cli.md#mcp-server-gq-mcp).
+- `gq mcp` is an MCP server over stdio with read-only tools for code, merge requests and issues, for AI clients; see [docs/cli.md](docs/cli.md#mcp-server-gq-mcp).
 - Reference: [docs/api.md](docs/api.md), [docs/cli.md](docs/cli.md), [docs/webhooks.md](docs/webhooks.md).
 
 ## Optional modules

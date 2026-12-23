@@ -44,7 +44,7 @@ gq auth status
 | `gq api <METHOD> <PATH> [-F k=v] [-f k=v] [--input FILE]` | Any `/_api/v1` endpoint, raw JSON out |
 | `gq api spec` | The OpenAPI document of every endpoint (`GET /_api/v1/openapi.json`); `gq api GET /` prints the index |
 | `gq api batch ID=PATH... [--input FILE]` | Up to 20 `GET`s in one request (`POST /_api/v1/batch`), raw JSON out; exits 0 when the batch ran, whatever each read answered |
-| `gq mcp` | An MCP server over stdio with read-only code tools, for an AI client (see [below](#mcp-server-gq-mcp)) |
+| `gq mcp` | An MCP server over stdio with read-only tools for code, merge requests and issues, for an AI client (see [below](#mcp-server-gq-mcp)) |
 | `gq completion <shell>` | Shell completion script |
 
 The repo is `-R/--repo namespace/name` (nested groups allowed), or `GQ_REPO`;
@@ -166,26 +166,28 @@ A large file comes back cut on a line boundary with `"truncated": true` and
 ## MCP server (gq mcp)
 
 `gq mcp` lets an MCP client (Claude Code, an editor, any agent) read and search
-code on a GitQuarry server. The client starts it as a subprocess and speaks
-JSON-RPC with it over stdin and stdout; it opens no port, needs nothing on the
-server beyond `/_api/v1`, and exits when the client closes stdin. It answers
-clients of MCP revision `2026-07-28` (no handshake, `server/discover`) and
-earlier ones that open with `initialize`.
+code, merge requests and issues on a GitQuarry server. The client starts it as
+a subprocess and speaks JSON-RPC with it over stdin and stdout; it opens no
+port, needs nothing on the server beyond `/_api/v1`, and exits when the client
+closes stdin. It answers clients of MCP revision `2026-07-28` (no handshake,
+`server/discover`) and earlier ones that open with `initialize`.
 
 **Token.** Create one for the agent on `/_account/pat` (kind "API"), never your
 own:
 
 | Setting | Recommended |
 | --- | --- |
-| Scopes | `repo:read` alone |
+| Scopes | `repo:read`, and `tracker:read` if the agent should read issues |
 | Repos | Only the ones the agent needs, with the lowest ceiling that reads them |
-| Paths | A path list, if part of a repo is enough. Reading the root, whole-repo history and diffs, and `search` by commit then answer `forbidden` or nothing |
+| Paths | A path list, if part of a repo is enough. Reading the root, whole-repo history and diffs, merge requests, and `search` by commit or merge request then answer `forbidden` or nothing. Issues are not files: a path list doesn't limit them |
 | Expiry | Short; `gq token renew` extends it |
 
 At startup `gq mcp` asks the server what the token holds and refuses one with
-`repo:admin`, `account:*` or `admin:*` (exit 1). `repo:write` and `tracker:*`
-are accepted but no tool uses them, and an agent that also has a shell could:
-leave them out. Without a `repo:*` scope only `whoami` is offered.
+`repo:admin`, `account:*` or `admin:*` (exit 1). `repo:write` and
+`tracker:write` are accepted but no tool writes with them, and an agent that
+also has a shell could: leave them out. Only the tools the token can use are
+offered: the issue ones need a `tracker:*` scope, and all the others but
+`whoami` a `repo:*` one.
 
 **Client configuration.** The common form:
 
@@ -223,26 +225,45 @@ A failure to start is one line on stderr and the usual exit code; `gq mcp
 | `get_tree` | `repo, [path, rev, limit, cursor]` | One directory |
 | `get_blob` | `repo, path, [rev, start, end]` | A text file, or lines of it |
 | `search_code` | `repo, query, [path, rev, ignore_case, limit, cursor]` | Lines containing a fixed string, in one repo |
-| `search` | `query, type (repos or commits), [repo, namespace, limit, cursor]` | Repos, or commit subjects, across the token's repos |
+| `search` | `query, type (repos, merges or commits), [status, repo, namespace, limit, cursor]` | Repos, merge requests or commit subjects, across the token's repos |
 | `list_commits` | `repo, [path, rev, since, limit, cursor]` | Commits, newest first |
 | `get_diff` | `repo, base, [rev, path, start, lines]` | Changed files and a unified patch |
+| `list_merge_requests` | `repo, [status, query, limit, cursor]` | Merge requests, newest first |
+| `get_merge_request` | `repo, number, [start, lines, comments_start, reviews_start, limit]` | One merge request with its description, conflicts, reviews and comments |
+| `list_issues` | `repo, [status, query, limit, cursor]` | Issues, newest first |
+| `get_issue` | `repo, number, [start, lines]` | One issue with its body |
+| `list_issue_comments` | `repo, number, [limit, cursor]` | An issue's comments, oldest first |
+
+`status` is `open` (the default), `closed` or `all`; a merged merge request
+counts as closed. `query` in `list_issues` takes the filters of `gq issue list
+--q`.
 
 Each answer is the API's JSON as text. A failed call is a tool result with
 `isError` and `{"error": {"status", "code", "message", "hint"}}`; a repo the
-token can't read is the same `not_found` as one that doesn't exist.
+token can't read is the same `not_found` as one that doesn't exist, and on a
+server without an issue tracker the issue tools answer `tracker_unavailable`.
 
 Answers are kept small, and say so when something is missing:
 
 - Lists hold 20 items unless `limit` (at most 100) says otherwise;
   `next_cursor` gets the next page. A string over 2000 bytes in an item ends in
-  `[truncated]`.
+  `[truncated]`, and so does a list of over 100 names or paths in one.
 - `get_blob` and `get_diff` answer 400 lines by default, and at most 2000 lines
   and 64 KiB. A cut one has `"truncated": true`, a `note`, and `next_start`, the
   `start` to go on from. `get_diff` lists at most 100 files.
+- `get_issue` cuts the body the same way. `get_merge_request` answers up to
+  400 lines and 32 KiB of the description, and 20 comments and 20 reviews
+  unless `limit` says otherwise; `comments_next_start` and
+  `reviews_next_start` are the `comments_start` and `reviews_start` to go on
+  from, out of `comments_total` and `reviews_total`.
+- The text of one `get_merge_request` or `list_issue_comments` answer is at
+  most 64 KiB. Past that the longest comments and reviews end in `[truncated]`;
+  a smaller `limit` shows more of each.
 
-**What to watch for.** Files, commit messages and descriptions are written by
-other people, and a model may follow instructions hidden in them. `gq mcp`
-can't write, but the client's other tools can: don't give one agent both
+**What to watch for.** Files, commit messages, descriptions, issues and
+comments are written by other people (whoever can open an issue on a repo can
+put text in front of the agent), and a model may follow instructions hidden in
+them. `gq mcp` can't write, but the client's other tools can: don't give one agent both
 private repos and a way to publish, and keep the client's confirmation prompts
 on. Every call counts against the token's rate limit; most make two requests,
 since the repo's name is looked up first.
