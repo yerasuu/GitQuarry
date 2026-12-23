@@ -101,9 +101,20 @@ async fn start_with(lfs: LfsSection) -> Server {
         base: format!("http://{addr}"),
         addr,
         ctx,
-        client: reqwest::Client::new(),
+        client: patient_client(),
         _dir: dir,
     }
+}
+
+/// An upload's body waits unread behind its password check, and those queue
+/// four at a time for the whole process, every test's together. On Linux
+/// reqwest sets a `TCP_USER_TIMEOUT` of 30 s by default, past which the
+/// kernel drops a connection whose peer isn't reading, with `ETIMEDOUT`.
+fn patient_client() -> reqwest::Client {
+    let builder = reqwest::Client::builder();
+    #[cfg(target_os = "linux")]
+    let builder = builder.tcp_user_timeout(None);
+    builder.build().unwrap()
 }
 
 impl Server {
