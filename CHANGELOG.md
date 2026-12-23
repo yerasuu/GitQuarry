@@ -225,6 +225,7 @@ serves for the running version.
 - An `ssh://` peer that never finishes connecting, or whose host goes away, is given up on after about a minute instead of ten.
 - A peer that sends next to nothing no longer holds a fetch for ten minutes: it is dropped if no pack starts within 3 minutes or if the pack grows by less than 600 KiB in a minute. A peer whose fetch fails after 30 seconds or more is not fetched from again for as long as that fetch ran; its repos answer 503 meanwhile.
 - A peer that floods a fetch with refs or messages can no longer use up the server's memory: git is stopped at 1 GiB per process, 64 MiB of listed refs or 256 MiB of messages, and the peer's repos that need a fetch answer 503 for the next 30 seconds.
+- A forge that floods an external mirror's sync with refs or messages can no longer use up the server's memory: the sync fails and says why.
 
 ### Security
 

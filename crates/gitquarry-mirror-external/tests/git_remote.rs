@@ -1,6 +1,6 @@
 use gitquarry_core::git::{list_refs, update_ref};
 use gitquarry_mirror_external::git_remote::*;
-use gitquarry_test_support::git;
+use gitquarry_test_support::{Flood, flooding_remote, git};
 use std::path::Path;
 
 fn capture_git(git_dir: &Path, args: &[&str], stdin: &str) -> String {
@@ -134,4 +134,31 @@ async fn an_untrusted_fetch_uses_only_the_transport_its_url_names() {
             allowed
         );
     }
+}
+
+/// Over what is read of git's output, and over what git itself can hold.
+#[tokio::test]
+async fn a_forge_that_floods_its_refs_is_given_up_on() {
+    for (flood, why) in [
+        (Flood::Refs(1_200_000), "67108864 bytes"),
+        (Flood::EndlessRefs, "1073741824 bytes of memory"),
+    ] {
+        let url = format!("{}/acme/demo", flooding_remote(flood).await);
+        let err = ls_remote_refs(&url, "t").await.unwrap_err();
+        assert!(format!("{err:#}").contains(why), "{flood:?}: {err:#}");
+    }
+}
+
+#[tokio::test]
+async fn a_forge_that_floods_a_fetch_with_messages_is_given_up_on() {
+    let url = format!("{}/acme/demo", flooding_remote(Flood::EndlessMessages).await);
+    let dir = tempfile::tempdir().unwrap();
+    git(dir.path(), &["init", "-q", "--bare"]).await;
+
+    let refspecs = ["+refs/heads/a:refs/heads/fetched".to_string()];
+    let err = fetch_untrusted(dir.path(), &url, "t", &refspecs, 10 << 20)
+        .await
+        .unwrap_err();
+
+    assert!(format!("{err:#}").contains("268435456 bytes"), "{err:#}");
 }

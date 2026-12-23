@@ -8,8 +8,10 @@
 //! `run`/`run_text` wrapper because those four don't need it duplicated.
 
 use anyhow::{Context, Result, bail};
+use gitquarry_core::git::remote_output::{RemoteFlood, read_stderr, read_stdout};
 use std::ffi::OsStr;
 use std::path::Path;
+use std::process::Stdio;
 use std::sync::OnceLock;
 use std::time::Duration;
 use tokio::process::Command;
@@ -135,19 +137,47 @@ async fn run_authed_with(mut cmd: Command, git_dir: Option<&Path>, token: &str, 
     // that isn't there, burning the whole `GIT_OP_TIMEOUT` every tick.
     cmd.env("GIT_TERMINAL_PROMPT", "0");
     cmd.args(&full);
-    cmd.kill_on_drop(true);
-    let out = tokio::time::timeout(GIT_OP_TIMEOUT, cmd.output())
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    let mut child = cmd
+        .spawn()
+        .with_context(|| format!("couldn't run git {}", describe(args)))?;
+    let stdout = child.stdout.take().context("git's stdout is not piped")?;
+    let stderr = child.stderr.take().context("git's stderr is not piped")?;
+    let output = async {
+        let (out, err) = tokio::try_join!(read_stdout(stdout), read_stderr(stderr, |_| {}))?;
+        anyhow::Ok((child.wait().await?, out, err))
+    };
+    let (status, out, err) = tokio::time::timeout(GIT_OP_TIMEOUT, output)
         .await
         .map_err(|_elapsed| anyhow::anyhow!("git {} timed out after {GIT_OP_TIMEOUT:?}", describe(args)))?
-        .with_context(|| format!("couldn't run git {}", describe(args)))?;
-    if !out.status.success() {
+        // One message, since callers redact and pass on only the outermost.
+        .map_err(|e| anyhow::anyhow!("git {} was stopped: {e:#}", describe(args)))?;
+    if !status.success() {
         bail!(
             "git {} failed: {}",
             describe(args),
-            String::from_utf8_lossy(&out.stderr).trim()
+            String::from_utf8_lossy(&err).trim()
         );
     }
-    Ok(out.stdout)
+    Ok(out)
+}
+
+/// Memory `git ls-remote` may allocate, over two million refs: it holds the
+/// forge's whole list before it prints any of it. Only that run has a limit,
+/// since what a fetch or a push needs grows with the repository.
+const LS_REMOTE_MAX_MEMORY: u64 = 1024 * 1024 * 1024;
+
+/// `git`, to be given its arguments as usual, under [`LS_REMOTE_MAX_MEMORY`].
+/// `sh` sets the limit, because a `pre_exec` would need `unsafe`, and `exec`s
+/// git; the arguments never go through its parser.
+fn memory_limited_git() -> Command {
+    let mut cmd = Command::from(gitquarry_config::child_command("sh"));
+    cmd.args(["-c", "ulimit -d \"$1\" || exit 125; shift; exec git \"$@\"", "sh"])
+        .arg((LS_REMOTE_MAX_MEMORY / 1024).to_string());
+    cmd
 }
 
 async fn run_text(git_dir: Option<&Path>, args: &[&OsStr]) -> Result<String> {
@@ -260,7 +290,8 @@ pub(crate) async fn object_date(git_dir: &Path, sha: &str) -> Result<Option<i64>
 /// argv. `Err` still goes through [`redact_url`]: a remote can echo a URL
 /// of its own choosing back at us in an error line.
 pub async fn ls_remote_refs(url: &str, token: &str) -> Result<std::collections::HashMap<String, String>> {
-    let raw = run_authed(
+    let raw = run_authed_with(
+        memory_limited_git(),
         None,
         token,
         &[
@@ -271,7 +302,13 @@ pub async fn ls_remote_refs(url: &str, token: &str) -> Result<std::collections::
         ],
     )
     .await
-    .map_err(|e| anyhow::anyhow!(redact_url(&e.to_string())))?;
+    .map_err(|e| {
+        let message = redact_url(&e.to_string());
+        match RemoteFlood::from_failed_run(&message, LS_REMOTE_MAX_MEMORY) {
+            Some(flood) => anyhow::Error::new(flood),
+            None => anyhow::anyhow!(message),
+        }
+    })?;
     let out = String::from_utf8_lossy(&raw).trim().to_string();
     let mut refs = std::collections::HashMap::new();
     for line in out.lines() {
