@@ -768,14 +768,20 @@ async fn store_copy(
     ctx: &AppContext,
     source: &ResolvedRepo,
     source_manifest: &Manifest,
-    releases: &PublishedReleases,
+    releases: PublishedReleases,
     dest: &ResolvedRepo,
     new_config: &RepoConfig,
     locale: gitquarry_i18n::Locale,
 ) -> Result<bool> {
-    let copy = source.remote.copy_contents_to(&dest.remote, |suffix| {
-        INHERITED_BY_A_COPY.iter().any(|prefix| suffix.starts_with(prefix)) || releases.contains(suffix)
-    });
+    let copy = async {
+        source
+            .remote
+            .copy_contents_to(&dest.remote, |suffix| {
+                INHERITED_BY_A_COPY.iter().any(|prefix| suffix.starts_with(prefix)) || releases.lists_asset(suffix)
+            })
+            .await?;
+        dest.remote.put_copied_releases(releases).await
+    };
     new_repo::store(ctx, dest, new_config, source_manifest, locale, copy).await
 }
 
@@ -881,7 +887,7 @@ pub async fn fork(
         issue_priorities: source_config.issue_priorities.clone(),
         issue_kinds: source_config.issue_kinds.clone(),
     };
-    if !store_copy(ctx, source, &manifest, &releases, &dest, &new_config, locale).await? {
+    if !store_copy(ctx, source, &manifest, releases, &dest, &new_config, locale).await? {
         return Ok(None);
     }
     bump_fork_count(ctx, &source.uid).await;
@@ -984,7 +990,7 @@ pub async fn create_from_template(
         issue_priorities: source_config.issue_priorities.clone(),
         issue_kinds: source_config.issue_kinds.clone(),
     };
-    if !store_copy(ctx, source, &manifest, &releases, &dest, &new_config, locale).await? {
+    if !store_copy(ctx, source, &manifest, releases, &dest, &new_config, locale).await? {
         return Ok(None);
     }
     Ok(Some(dest))

@@ -77,15 +77,18 @@ impl AssetMeta {
 
 /// The published releases of a repo, as one read of their metadata found them.
 pub(crate) struct PublishedReleases {
-    /// The metadata and the asset objects, as suffixes under the repo's prefix.
+    /// The asset objects, as suffixes under the repo's prefix.
     objects: BTreeSet<String>,
+    metas: Vec<ReleaseMeta>,
     /// Plaintext bytes of the assets, what [`release_bytes`] will count of a
-    /// copy that holds only [`Self::contains`]'s objects.
+    /// copy that holds only these releases.
     pub(crate) bytes: u64,
 }
 
 impl PublishedReleases {
-    pub(crate) fn contains(&self, suffix: &str) -> bool {
+    /// Whether `suffix` is an asset of one of them. The metadata isn't
+    /// counted: a copy gets it from [`Remote::put_copied_releases`].
+    pub(crate) fn lists_asset(&self, suffix: &str) -> bool {
         self.objects.contains(suffix)
     }
 }
@@ -752,10 +755,11 @@ impl Remote {
     pub(crate) async fn published_releases(&self) -> Result<PublishedReleases> {
         let mut published = PublishedReleases {
             objects: BTreeSet::new(),
+            metas: Vec::new(),
             bytes: 0,
         };
         for tag in self.list_release_tags().await? {
-            let (release, etag) = self
+            let (mut release, etag) = self
                 .get_release(&tag)
                 .await
                 .with_context(|| format!("reading release {tag}"))?;
@@ -769,9 +773,38 @@ impl Remote {
                     .insert(format!("{dir}/assets/{}", asset.object_name()));
                 published.bytes = published.bytes.saturating_add(asset.size);
             }
-            published.objects.insert(format!("{dir}/{RELEASE_META_SUFFIX}"));
+            release.tag = tag;
+            published.metas.push(release);
         }
         Ok(published)
+    }
+
+    /// Writes the metadata of `releases` here, once the assets they list were
+    /// copied from the repo they were read of. The metadata read then, never
+    /// the source's current one: that may list an asset uploaded after the
+    /// copy was decided. One deleted before the copy got to it is left out.
+    ///
+    /// # Errors
+    ///
+    /// A read or a write failed, or this repo already has one of the releases.
+    pub(crate) async fn put_copied_releases(&self, releases: PublishedReleases) -> Result<()> {
+        if releases.metas.is_empty() {
+            return Ok(());
+        }
+        let copied: BTreeSet<String> = list_all_keys(self.backend.as_ref(), &self.key(&format!("{RELEASES_PREFIX}/")))
+            .await?
+            .into_iter()
+            .collect();
+        for mut release in releases.metas {
+            let dir = self.key(&format!("{RELEASES_PREFIX}/{}/assets", release.tag));
+            release
+                .assets
+                .retain(|asset| copied.contains(&format!("{dir}/{}", asset.object_name())));
+            if self.put_release(&release, None).await? == Cas::Conflict {
+                anyhow::bail!("release {} is already in the copy", release.tag);
+            }
+        }
+        Ok(())
     }
 
     /// Uploads one release asset's bytes as `object` (streaming — same

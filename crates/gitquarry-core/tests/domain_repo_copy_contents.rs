@@ -4,7 +4,7 @@
 use gitquarry_core::app::{AppContext, ResolvedRepo};
 use gitquarry_core::auth::domain::user::set_storage_quota;
 use gitquarry_core::crypto::CompressionStrategy;
-use gitquarry_core::domain::repo;
+use gitquarry_core::domain::{release, repo};
 use gitquarry_core::owner_quota::OverQuota;
 use gitquarry_core::storage::Cas;
 use gitquarry_core::storage::entities::{OwnerRef, RepoConfig, Visibility};
@@ -13,7 +13,9 @@ use gitquarry_core::storage::settings::{put_repo_config, sum_owner_repo_bytes};
 use gitquarry_core::storage::uid::Uid;
 use gitquarry_i18n::Locale;
 use gitquarry_test_support::ctx;
+use gitquarry_test_support::interrupted::{Before, Interrupted};
 use std::path::Path;
+use std::sync::Arc;
 
 /// A fork of `source` and a repo made from it as a template.
 async fn copies(ctx: &AppContext, source: &ResolvedRepo) -> [ResolvedRepo; 2] {
@@ -191,6 +193,53 @@ async fn a_copy_gets_the_published_releases_and_no_draft_or_trash() {
     // The source keeps its own, to restore or to publish.
     assert_eq!(source.remote.list_release_trash(None).await.unwrap().len(), 2);
     assert!(source.remote.get_release("v1/rc1").await.unwrap().1.is_some());
+}
+
+/// The release swaps one asset for another between the read that decides what
+/// the copy gets and the copy.
+#[tokio::test]
+async fn a_copy_never_lists_an_asset_it_did_not_get() {
+    let dir = tempfile::tempdir().unwrap();
+    let files = tempfile::tempdir().unwrap();
+    let ctx = ctx(dir.path());
+    let source = template(&ctx).await;
+    let kept = add_asset(&source, "v1", 10, false, files.path()).await;
+    add_asset(&source, "v1", 20, false, files.path()).await;
+    let swap = {
+        let source = ctx.resolve_repo("team/proj").await.unwrap().unwrap();
+        let late = tempfile::tempdir().unwrap();
+        async move {
+            release::remove_asset(&source, "v1", "20.bin", Locale::En)
+                .await
+                .unwrap();
+            add_asset(&source, "v1", 30, false, late.path()).await;
+        }
+    };
+    let racing = Arc::new(Interrupted::new(
+        Arc::clone(&ctx.backend),
+        Before::Put,
+        // The claim on `bob/fork`, in base64.
+        ".conf/index/repo-name/Ym9iL2Zvcms.json",
+        swap,
+    ));
+    let ctx = AppContext {
+        backend: Arc::clone(&racing) as _,
+        ..ctx
+    };
+    let source = ctx.resolve_repo("team/proj").await.unwrap().unwrap();
+    let bob = OwnerRef::User(Uid::from("u-bob".to_string()));
+
+    let copy = repo::fork(&ctx, &source, "bob/fork", None, bob, "bob", Locale::En)
+        .await
+        .unwrap()
+        .unwrap();
+
+    assert!(racing.happened().await);
+    let (release, _) = copy.remote.get_release("v1").await.unwrap();
+    let listed: Vec<_> = release.assets.iter().map(AssetMeta::object_name).collect();
+    assert_eq!(listed, [kept.as_str()]);
+    let downloaded = files.path().join("downloaded");
+    copy.remote.download_asset("v1", &kept, &downloaded).await.unwrap();
 }
 
 /// What a copy leaves behind isn't weighed against its owner's quota either.
