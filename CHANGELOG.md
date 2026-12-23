@@ -146,6 +146,10 @@ serves for the running version.
   next start a push it had queued and whose objects are gone. The push or merge
   notices the repack and uploads again. The server must run this version too:
   stop an older one before repacking.
+- On an S3 bucket, adding a user or group that already exists no longer frees
+  the existing one's name, email and SSH key for someone else to claim; nor do
+  two simultaneous creates of the same name, or two simultaneous changes of a
+  user to the same email. Claims lost to this earlier are not restored.
 - A repository listing that filled in a missing slug no longer shows the update
   time from before the write.
 - An assignee, reviewer or required reviewer who no longer holds a grant on

@@ -9,6 +9,7 @@
 //! regardless of which of these it calls. `create`/`delete` are the
 //! exception: there's no existing record to mutate.
 
+use super::claims::mark_attempt;
 use crate::app::AppContext;
 use crate::auth::access;
 use crate::auth::entities::{Group, Permission, User};
@@ -69,15 +70,14 @@ pub async fn create(
         legacy_owners: BTreeSet::new(),
         legacy_teams: Vec::new(),
     };
-    let ops = vec![
-        TxnOp::create(
-            access::namespace_reservation_key(&group.name)?,
-            &access::NamespaceReservation {
-                kind: "group".to_string(),
-            },
-        )?,
-        group.create_op()?,
-    ];
+    let mut ops = vec![TxnOp::create(
+        access::namespace_reservation_key(&group.name)?,
+        &access::NamespaceReservation {
+            kind: "group".to_string(),
+        },
+    )?];
+    mark_attempt(&mut ops);
+    ops.push(group.create_op()?);
     let cas = txn::run(ctx.backend().as_ref(), &ctx.cipher, ops).await?;
     if cas == Cas::Conflict {
         return Ok(None);

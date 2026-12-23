@@ -5,6 +5,7 @@
 //! themselves, so this just completes that ownership with the CRUD that
 //! mutates them. Same one-file-per-concern shape `crate::domain` uses.
 
+mod claims;
 pub mod group;
 pub mod passkey;
 pub mod pat;

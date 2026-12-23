@@ -5,6 +5,7 @@
 //! comment for the `domain`/`web` boundary this follows: transport-
 //! agnostic, `anyhow::Result`, no CSRF/session/audit concerns.
 
+use super::claims::mark_attempt;
 use crate::app::AppContext;
 use crate::auth::access;
 use crate::auth::entities::{Permission, SavedFilter, User};
@@ -115,6 +116,7 @@ pub async fn create(ctx: &AppContext, new_user: NewUser<'_>) -> Result<Option<Ca
     if let Some(op) = user.email_claim_op()? {
         ops.push(op);
     }
+    mark_attempt(&mut ops);
     ops.push(user.create_op()?);
 
     let cas = txn::run(ctx.backend().as_ref(), &ctx.cipher, ops).await?;
@@ -275,9 +277,7 @@ pub async fn set_email(
     let previous = user.clone();
     let mut user = user;
     user.email = email;
-    if let Some(op) = user.email_claim_op()?
-        && txn::run(ctx.backend().as_ref(), &ctx.cipher, vec![op]).await? == Cas::Conflict
-    {
+    if !claim_own_email(ctx, &user).await? {
         bail!("{}", gitquarry_i18n::shared::auth::email_already_associated(locale));
     }
 
@@ -292,12 +292,33 @@ pub async fn set_email(
             let _ = previous.release_email(ctx.backend().as_ref()).await;
             invalidate_cached_signatures(ctx).await;
         }
-        // A concurrent edit won; the claim we just took belongs to nobody.
+        // A concurrent edit won. The claim belongs to nobody, unless that
+        // edit set this same address and stands on it.
         Cas::Conflict => {
-            let _ = user.release_email(ctx.backend().as_ref()).await;
+            let (current, _etag) = access::get_user(ctx.backend().as_ref(), &ctx.cipher, username).await?;
+            if current.is_none_or(|current| current.email != user.email) {
+                let _ = user.release_email(ctx.backend().as_ref()).await;
+            }
         }
     }
     Ok(cas)
+}
+
+/// Claims `user.email`, if any, in the primary index. `false` if the claim is
+/// another account's; `true` too when it already names this one, left by an
+/// edit that didn't finish or taken by one still running.
+///
+/// Not a `txn::run` of one op: losing that deletes the entry it lost to when
+/// both name the same user, which is a concurrent edit's live claim.
+async fn claim_own_email(ctx: &AppContext, user: &User) -> Result<bool> {
+    let backend = ctx.backend();
+    if user.claim_email(backend.as_ref(), &ctx.cipher).await? {
+        return Ok(true);
+    }
+    let Some(email) = &user.email else { return Ok(true) };
+    Ok(User::find_by_email(backend.as_ref(), &ctx.cipher, email)
+        .await?
+        .is_some_and(|holder| holder.username == user.username))
 }
 
 /// [`set_email`] for the account's own owner rather than an admin.

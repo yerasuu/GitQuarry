@@ -16,6 +16,7 @@ mod logs;
 pub mod module_process;
 pub mod private_file;
 mod tracker;
+pub mod undeletable;
 mod web;
 
 pub use fake_proxy::FakeProxy;
