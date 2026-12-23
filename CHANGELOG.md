@@ -163,6 +163,10 @@ serves for the running version.
 - Two creations of the same name at once no longer both succeed: one of them
   is told that the name is taken, instead of getting a repo its name doesn't
   lead to.
+- A git that was killed (a server that went down, a fetch from a peer past its
+  time limit) no longer leaves the repo's local mirror refusing every later
+  browse, clone, push or refresh: its lock files are removed once nothing has
+  written to them for 10 seconds.
 - A purge of the release trash, automatic or by hand, that stops before
   deleting anything (the release kept changing, or a record couldn't be read)
   leaves the record restorable. Before, it stayed marked as being purged and

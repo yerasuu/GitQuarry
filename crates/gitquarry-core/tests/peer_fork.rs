@@ -231,6 +231,28 @@ async fn a_refresh_that_changed_nothing_keeps_the_mirror_and_the_pace() {
     assert_eq!(main_of(&mirror.path).await, sha);
 }
 
+/// A fetch killed at its timeout leaves its ref locked, and the mirror as it
+/// was: complete, and then refused by every refresh.
+#[tokio::test]
+async fn a_lock_left_by_a_killed_fetch_does_not_stop_the_next_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let peer = Peer::start(&dir.path().join("b")).await;
+    peer.commit("one\n").await;
+    let ctx = Arc::new(lab_peers(&dir.path().join("a")));
+    peer.open(&ctx).await.unwrap().unwrap();
+    let lock = ctx
+        .mirrors_root
+        .join(format!("_remote/{PEER}/{REPO}/refs/heads/main.lock"));
+    std::fs::File::create(lock)
+        .unwrap()
+        .set_modified(SystemTime::now() - Duration::from_secs(60))
+        .unwrap();
+    let sha = peer.commit("two\n").await;
+    age_last_fetch(&ctx);
+
+    assert_eq!(peer.open(&ctx).await.unwrap().unwrap(), sha);
+}
+
 #[tokio::test]
 async fn an_empty_repo_is_not_forked() {
     let dir = tempfile::tempdir().unwrap();

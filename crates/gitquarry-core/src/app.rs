@@ -923,8 +923,7 @@ impl AppContext {
     /// Removes the mirror a failed fetch left at `path`, unless it is
     /// complete, from before or because another request filled it in the
     /// meantime: without this every failed name would stay on disk, and count
-    /// against the peer's limit, until `gc`, and so would a lock file of a git
-    /// that was killed, which fails every later fetch.
+    /// against the peer's limit, until `gc`.
     async fn discard_incomplete_peer_mirror(&self, rel: &str, path: &Path) {
         let _guard = self.locks.lock(rel).await;
         if crate::mirror::peer::is_complete(path).await {

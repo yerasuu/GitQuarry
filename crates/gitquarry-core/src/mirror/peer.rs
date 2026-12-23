@@ -137,6 +137,9 @@ pub(super) async fn fetched_recently(bare_repo: &Path) -> bool {
 /// or if it fails having moved no ref of a mirror that was. The caller must
 /// hold the mirror's exclusive lock.
 pub(super) async fn track_fetch(bare_repo: &Path, fetch: impl Future<Output = Result<()>>) -> Result<()> {
+    // A fetch that fails on a lock moves no ref, so the mirror would stay
+    // complete and never be refreshed again.
+    git::stale_locks::clear(bare_repo).await;
     let marker = bare_repo.join(FETCHED_MARKER);
     let before = if is_complete(bare_repo).await {
         let refs = git::list_refs_with_oids(bare_repo).await?;

@@ -276,6 +276,10 @@ pub async fn sync_bare_repo_from_s3(remote: &crate::storage::remote::Remote, bar
         return Ok(());
     }
 
+    // Every ref write a killed git left unfinished has the marker behind the
+    // manifest, so the fast path above never skips a mirror that needs this.
+    git::stale_locks::clear(bare_repo).await;
+
     let local_packs = git::local_pack_names(bare_repo).await?;
     let dest_dir = git::objects_pack_dir(bare_repo);
     tokio::fs::create_dir_all(&dest_dir)

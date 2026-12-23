@@ -28,6 +28,7 @@ mod object_format;
 mod peer_fetch;
 pub mod signing;
 pub mod ssh;
+pub(crate) mod stale_locks;
 pub(crate) mod tree_edit;
 
 pub use lfs::LfsLimits;
@@ -307,6 +308,7 @@ pub async fn objects_complete(git_dir: &Path, sha: &str) -> Result<bool> {
 /// ambiguous).
 pub async fn fetch_local(dest_git_dir: &Path, src_git_dir: &Path, src_rev: &str, local_ref: &str) -> Result<()> {
     let refspec = format!("{src_rev}:{local_ref}");
+    stale_locks::clear_one(&dest_git_dir.join(format!("{local_ref}.lock"))).await;
     run(
         Some(dest_git_dir),
         &[
@@ -1064,6 +1066,7 @@ pub async fn disable_auto_maintenance(git_dir: &Path) -> Result<()> {
                 .is_some_and(|(k, v)| k.eq_ignore_ascii_case(key) && v == value)
         });
         if !set {
+            stale_locks::clear_one(&git_dir.join("config.lock")).await;
             run(
                 Some(git_dir),
                 &[

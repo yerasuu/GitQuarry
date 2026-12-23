@@ -162,12 +162,13 @@ pub async fn install_allowed_signers(bare_repo: &std::path::Path, key: &Instance
     if tokio::fs::try_exists(&allowed).await.unwrap_or(false) {
         return Ok(());
     }
-    tokio::fs::write(&allowed, key.allowed_signers_line())
-        .await
-        .with_context(|| format!("writing {}", allowed.display()))?;
+    super::stale_locks::clear_one(&bare_repo.join("config.lock")).await;
     config(bare_repo, "gpg.format", "ssh").await?;
     config(bare_repo, "gpg.ssh.allowedSignersFile", &allowed.to_string_lossy()).await?;
-    Ok(())
+    // Last: the file is also the marker that all of this is done.
+    tokio::fs::write(&allowed, key.allowed_signers_line())
+        .await
+        .with_context(|| format!("writing {}", allowed.display()))
 }
 
 async fn config(bare_repo: &std::path::Path, name: &str, value: &str) -> Result<()> {
