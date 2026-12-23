@@ -36,8 +36,9 @@ pub struct ModuleProcess {
 impl ModuleProcess {
     /// Writes a config under `dir` (a local bucket in `dir/bucket`,
     /// `core_internal_url` pointing at `core_url`, then `extra` lines
-    /// verbatim), points `config_env` at it, runs `exe` and waits until it
-    /// accepts connections. Re-picks the port and relaunches when the child
+    /// verbatim), points `config_env` at it, runs `exe` and waits until that
+    /// child listens on the port (off Linux, until anything answers on it).
+    /// Re-picks the port and relaunches when the child
     /// dies right away — its port may have been stolen between the pick and
     /// the child's bind.
     pub fn start(exe: &str, config_env: &str, dir: &Path, core_url: &str, extra: &str) -> Self {
@@ -99,7 +100,7 @@ impl ModuleProcess {
             .expect("spawning the module");
         let mut module = ModuleProcess { child, port, log };
         let deadline = Instant::now() + Duration::from_secs(60);
-        while TcpStream::connect(("127.0.0.1", port)).is_err() {
+        while !module.is_listening() {
             if let Some(status) = module.child.try_wait().expect("polling the module") {
                 // Died at startup — most likely the port was claimed
                 // between the pick and the child's bind.
@@ -127,14 +128,23 @@ impl ModuleProcess {
         assert!(status.success());
     }
 
-    pub fn accepts(&self) -> bool {
-        TcpStream::connect_timeout(&([127, 0, 0, 1], self.port).into(), Duration::from_millis(300)).is_ok()
+    /// Whether this child is the one listening on [`Self::port`]. A successful
+    /// connect wouldn't say: the port is picked before the child binds it and
+    /// is free again once it stops, so another process can be the one
+    /// answering. Off Linux there are no socket tables to tell them apart.
+    fn is_listening(&self) -> bool {
+        if !Path::new("/proc/net/tcp").is_file() {
+            return TcpStream::connect_timeout(&([127, 0, 0, 1], self.port).into(), Duration::from_millis(300)).is_ok();
+        }
+        socket_table()
+            .iter()
+            .any(|s| s.state == LISTEN && s.local == self.port && holds_socket(self.child.id(), &s.inode))
     }
 
-    /// Waits until the port refuses connections, the first visible effect of a drain.
+    /// Waits until the child stops listening, the first visible effect of a drain.
     pub fn wait_refusing(&mut self) {
         let deadline = Instant::now() + Duration::from_secs(10);
-        while self.accepts() {
+        while self.is_listening() {
             assert!(
                 Instant::now() < deadline,
                 "still accepting after SIGTERM:\n{}",
@@ -250,30 +260,15 @@ impl HeldRequest {
     /// socket), and the server's socket for this connection belongs to `pid`
     /// and has an empty receive queue (so its process read them).
     fn is_served(pid: u32, client: u16, server: u16) -> bool {
-        let table = std::fs::read_to_string("/proc/net/tcp").unwrap_or_default();
         let (mut sent_acked, mut inode) = (false, None);
-        for row in table.lines().skip(1).map(|l| l.split_whitespace().collect::<Vec<_>>()) {
-            let &[_, local, remote, _, queues, _, _, _, _, socket_inode, ..] = row.as_slice() else {
-                continue;
-            };
-            let port = |addr: &str| addr.rsplit(':').next().and_then(|p| u16::from_str_radix(p, 16).ok());
-            let (tx, rx) = queues.split_once(':').unwrap_or_default();
-            match (port(local), port(remote)) {
-                (Some(l), Some(r)) if l == client && r == server => sent_acked = tx.trim_start_matches('0').is_empty(),
-                (Some(l), Some(r)) if l == server && r == client && rx.trim_start_matches('0').is_empty() => {
-                    inode = Some(socket_inode.to_string());
-                }
-                _ => {}
+        for socket in socket_table() {
+            if (socket.local, socket.remote) == (client, server) {
+                sent_acked = socket.tx_empty;
+            } else if (socket.local, socket.remote) == (server, client) && socket.rx_empty {
+                inode = Some(socket.inode);
             }
         }
-        let Some(inode) = inode else { return false };
-        let wanted = format!("socket:[{inode}]");
-        sent_acked
-            && std::fs::read_dir(format!("/proc/{pid}/fd"))
-                .into_iter()
-                .flatten()
-                .flatten()
-                .any(|fd| std::fs::read_link(fd.path()).is_ok_and(|t| t.to_string_lossy() == wanted))
+        sent_acked && inode.is_some_and(|inode| holds_socket(pid, &inode))
     }
 
     /// Sends the rest of the body and reads the response to the end; empty
@@ -295,4 +290,51 @@ impl HeldRequest {
         let _ = self.stream.read_to_end(&mut out);
         String::from_utf8_lossy(&out).into_owned()
     }
+}
+
+/// The state column of a listening socket in `/proc/net/tcp`.
+const LISTEN: &str = "0A";
+
+/// One row of `/proc/net/tcp`, addresses reduced to their ports.
+struct Socket {
+    local: u16,
+    remote: u16,
+    state: String,
+    tx_empty: bool,
+    rx_empty: bool,
+    inode: String,
+}
+
+fn socket_table() -> Vec<Socket> {
+    let port = |addr: &str| addr.rsplit(':').next().and_then(|p| u16::from_str_radix(p, 16).ok());
+    let empty = |queue: &str| queue.trim_start_matches('0').is_empty();
+    std::fs::read_to_string("/proc/net/tcp")
+        .unwrap_or_default()
+        .lines()
+        .skip(1)
+        .filter_map(|line| {
+            let row = line.split_whitespace().collect::<Vec<_>>();
+            let &[_, local, remote, state, queues, _, _, _, _, inode, ..] = row.as_slice() else {
+                return None;
+            };
+            let (tx, rx) = queues.split_once(':')?;
+            Some(Socket {
+                local: port(local)?,
+                remote: port(remote)?,
+                state: state.to_owned(),
+                tx_empty: empty(tx),
+                rx_empty: empty(rx),
+                inode: inode.to_owned(),
+            })
+        })
+        .collect()
+}
+
+fn holds_socket(pid: u32, inode: &str) -> bool {
+    let wanted = format!("socket:[{inode}]");
+    std::fs::read_dir(format!("/proc/{pid}/fd"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .any(|fd| std::fs::read_link(fd.path()).is_ok_and(|t| t.to_string_lossy() == wanted))
 }
