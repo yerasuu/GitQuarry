@@ -166,6 +166,10 @@ serves for the running version.
   credential can't be read, instead of saying there is none.
 - `/_account/tokens` answers 503 when it can't be read, instead of showing no
   tokens, peers or credentials. A token just created still shows its secret.
+- Unlinking a peer that the bucket failed to delete says it is still linked,
+  instead of reporting it done.
+- A federation token that can't be looked up because the bucket fails is no
+  longer reported as invalid: federation answers core with a 503.
 - A `seed_peers` entry that is down when federation starts is contacted again
   after 10 s, then at doubling intervals, up to 10 times in about two and a half
   hours, instead of never until the next restart.
