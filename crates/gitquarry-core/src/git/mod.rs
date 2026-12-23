@@ -591,6 +591,8 @@ pub async fn commit_detail_for_rebase(git_dir: &Path, sha: &str) -> Result<Rebas
 
 #[derive(Debug)]
 pub struct PackFiles {
+    /// Name to upload the pack under, a [`unique_pack_name`]; the local
+    /// files keep the name git gave them.
     pub base_name: String,
     pub pack_path: PathBuf,
     pub idx_path: PathBuf,
@@ -797,6 +799,42 @@ async fn pack_objects_from_rev_list(
     pack_files(out_dir, &out).map(Some)
 }
 
+/// A pack name no other upload has used or will: `pack-` and as many random
+/// hex digits as `content_hash` has, since a stored pack's object format is
+/// read off the length of its name.
+///
+/// Git's own name is a hash of the pack, so packing the same objects again
+/// gives the same one. A push retried during a repack would then upload over
+/// a pack the repack has already listed for deletion, and lose it.
+pub(crate) fn unique_pack_name(content_hash: &str) -> String {
+    let mut id = String::with_capacity(content_hash.len() + 16);
+    while id.len() < content_hash.len() {
+        id.push_str(&format!("{:016x}", rand::random::<u64>()));
+    }
+    id.truncate(content_hash.len());
+    format!("pack-{id}")
+}
+
+/// The ids among `shas` that `git_dir` holds no object for, asked in one
+/// `git cat-file --batch-check` however many there are.
+pub async fn missing_objects<'a>(git_dir: &Path, shas: impl IntoIterator<Item = &'a str>) -> Result<HashSet<String>> {
+    let mut input = String::new();
+    for sha in shas {
+        input.push_str(sha);
+        input.push('\n');
+    }
+    if input.is_empty() {
+        return Ok(HashSet::new());
+    }
+    let args = [OsStr::new("cat-file"), OsStr::new("--batch-check")];
+    let out = run_with_stdin(git_dir, &args, input.as_bytes()).await?;
+    Ok(String::from_utf8_lossy(&out)
+        .lines()
+        .filter_map(|line| line.strip_suffix(" missing"))
+        .map(str::to_string)
+        .collect())
+}
+
 /// The files `pack-objects <out_dir>/pack` wrote, named by the pack sha it
 /// printed.
 fn pack_files(out_dir: &Path, stdout: &[u8]) -> Result<PackFiles> {
@@ -804,11 +842,10 @@ fn pack_files(out_dir: &Path, stdout: &[u8]) -> Result<PackFiles> {
     if sha.is_empty() {
         bail!("git pack-objects returned no pack sha");
     }
-    let base_name = format!("pack-{sha}");
     Ok(PackFiles {
-        pack_path: out_dir.join(format!("{base_name}.pack")),
-        idx_path: out_dir.join(format!("{base_name}.idx")),
-        base_name,
+        base_name: unique_pack_name(&sha),
+        pack_path: out_dir.join(format!("pack-{sha}.pack")),
+        idx_path: out_dir.join(format!("pack-{sha}.idx")),
     })
 }
 

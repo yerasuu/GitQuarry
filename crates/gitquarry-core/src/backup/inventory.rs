@@ -328,8 +328,8 @@ fn classify_index(rest: &str) -> Class {
 /// sound reason to skip it.
 ///
 /// Deliberately per *key*, not per class: `Class::Git` covers both
-/// `objects/pack/*` (named after its own content hash, so a same-named pack
-/// is the same pack) and `refs.json` and `packs.json` (rewritten by every
+/// `objects/pack/*` (every upload gets a name of its own, so a same-named
+/// pack is the same pack) and `refs.json` and `packs.json` (rewritten by every
 /// push and repack).
 /// Getting this wrong in the permissive direction is the worst bug this
 /// system can have — a mutable object wrongly called immutable stops being
@@ -341,7 +341,7 @@ pub fn is_immutable(key: &str) -> bool {
         let Some((_uid, tail)) = rest.split_once('/') else {
             return false;
         };
-        // Packs and their indexes are named `pack-<sha>`; LFS objects by
+        // Packs and their indexes are named `pack-<id>`; LFS objects by
         // their own oid; release assets are frozen under an immutable tag.
         return tail.starts_with("objects/pack/")
             || tail.starts_with("lfs/")

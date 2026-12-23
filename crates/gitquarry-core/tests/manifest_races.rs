@@ -1,26 +1,31 @@
 //! A merge and a pushed commit whose `refs.json` write loses its
-//! compare-and-swap: what the winner wrote must survive the retry. The race
-//! is run on demand by a backend, inside the loser's window, not by timing.
+//! compare-and-swap: what the winner wrote must survive the retry. And any of
+//! them against a repack, which must never delete a pack they still need. The
+//! race is run on demand by a backend, inside the loser's window, not by timing.
 
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode, header};
 use gitquarry_core::api;
-use gitquarry_core::app::{AppContext, ResolvedRepo};
+use gitquarry_core::app::{AppContext, Locks, ResolvedRepo};
 use gitquarry_core::auth::domain::pat::{self, Lifetime};
 use gitquarry_core::auth::entities::{ApiGrant, ApiScope, Permission};
 use gitquarry_core::domain::merge_request::{
     self, MergeOutcome, NewMergeRequest, Rejection, RejectionKind, create, merge,
 };
+use gitquarry_core::maintenance::repack::{RepackOutcome, repack_repo};
 use gitquarry_core::storage::entities::Visibility;
 use gitquarry_core::storage::merge_requests::{MergeStrategy, MrStatus};
 use gitquarry_core::storage::remote::{MANIFEST_SUFFIX, Manifest, Remote};
 use gitquarry_core::storage::{Backend, Cas};
+use gitquarry_core::{git as core_git, mirror};
 use gitquarry_i18n::Locale;
 use gitquarry_test_support::{Page, Work, account, cipher, git, send};
 use serde_json::json;
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime};
+use tokio::sync::Notify;
 
 const MAIN: &str = "refs/heads/main";
 const FEATURE: &str = "refs/heads/feature";
@@ -33,6 +38,11 @@ enum Race {
     /// The armed write lands but answers `Conflict`, as one does when the S3
     /// client resends a request whose response was lost.
     LandsAsConflict,
+    /// The armed write waits: whoever makes it has its pack in the bucket
+    /// and its refs not yet.
+    Held { reached: Arc<Notify>, go: Arc<Notify> },
+    /// The armed write never reaches the bucket.
+    Fails,
 }
 
 /// The real backend, except that the first `refs.json` write after
@@ -86,6 +96,12 @@ impl Backend for Racing {
                 assert_eq!(self.inner.put_cas(key, body, expected_etag).await?, Cas::Ok);
                 Ok(Cas::Conflict)
             }
+            Some(Race::Held { reached, go }) => {
+                reached.notify_one();
+                go.notified().await;
+                self.inner.put_cas(key, body, expected_etag).await
+            }
+            Some(Race::Fails) => anyhow::bail!("the bucket is unreachable"),
         }
     }
 
@@ -120,6 +136,13 @@ impl Backend for Racing {
     fn as_any(&self) -> &dyn std::any::Any {
         self
     }
+}
+
+/// When a write held by [`Fixture::race_repack`] goes on.
+#[derive(Clone, Copy, PartialEq)]
+enum Resume {
+    BeforeTheDeletes,
+    AfterTheRepack,
 }
 
 struct Fixture {
@@ -191,6 +214,68 @@ impl Fixture {
     async fn mr_status(&self) -> MrStatus {
         let mr = merge_request::get(&self.ctx, &self.repo, 1).await.unwrap().unwrap();
         mr.status
+    }
+
+    /// Repacks as `gitquarry repack` does beside a running server: straight
+    /// on the bucket, under locks of its own.
+    async fn repack(&self, midway: impl AsyncFn()) -> RepackOutcome {
+        repack_repo(
+            &self.racing.inner,
+            &cipher(),
+            &self.repo.uid,
+            core_git::DEFAULT_MAX_PACK_SIZE_BYTES,
+            &Locks::default(),
+            async |_, _, _| {
+                midway().await;
+                Ok(Vec::new())
+            },
+        )
+        .await
+        .unwrap()
+    }
+
+    /// Runs `write` against a repack that lists the packs once `write` has
+    /// uploaded its own, and lets it write its refs at `resume`.
+    async fn race_repack<T>(&self, resume: Resume, write: impl Future<Output = T>) -> T {
+        let (reached, go, done) = (Arc::new(Notify::new()), Arc::new(Notify::new()), Notify::new());
+        self.racing.arm(Race::Held {
+            reached: Arc::clone(&reached),
+            go: Arc::clone(&go),
+        });
+        let write = async {
+            let out = write.await;
+            done.notify_one();
+            out
+        };
+        let repack = async {
+            reached.notified().await;
+            let outcome = self
+                .repack(async || {
+                    if resume == Resume::BeforeTheDeletes {
+                        go.notify_one();
+                        done.notified().await;
+                    }
+                })
+                .await;
+            assert!(matches!(outcome, RepackOutcome::Repacked { .. }), "{outcome:?}");
+            go.notify_one();
+        };
+        tokio::join!(write, repack).0
+    }
+
+    /// The bucket alone still holds everything its refs reach.
+    async fn assert_sound(&self) {
+        let remote = Remote::new(self.racing.inner.clone(), format!("repos/{}", self.repo.uid), cipher());
+        let copy = tempfile::tempdir().unwrap();
+        let format = mirror::stored_object_format(&remote).await.unwrap();
+        core_git::init_bare(copy.path(), format).await.unwrap();
+        mirror::sync_bare_repo_from_s3(&remote, copy.path())
+            .await
+            .expect("the bucket lacks an object a ref names");
+        let problems = core_git::fsck_connectivity(copy.path(), Duration::from_secs(60))
+            .await
+            .unwrap();
+        assert!(problems.is_empty(), "{problems:?}");
     }
 
     async fn commit_to_feature(&self) -> Page {
@@ -306,4 +391,71 @@ async fn a_pushed_commit_that_loses_the_cas_keeps_every_concurrent_ref_change() 
     assert_ne!(after.refs[FEATURE], fx.feature);
     expected.refs.insert(FEATURE.to_string(), after.refs[FEATURE].clone());
     assert_eq!(after, expected);
+}
+
+#[tokio::test]
+async fn a_pushed_commit_survives_a_repack_that_saw_its_pack_but_not_its_ref() {
+    for resume in [Resume::BeforeTheDeletes, Resume::AfterTheRepack] {
+        let fx = Fixture::new().await;
+
+        let page = fx.race_repack(resume, fx.commit_to_feature()).await;
+
+        assert_eq!(page.status, StatusCode::CREATED, "{}", page.body);
+        assert_ne!(fx.manifest().await.refs[FEATURE], fx.feature);
+        fx.assert_sound().await;
+    }
+}
+
+#[tokio::test]
+async fn a_merge_survives_a_repack_that_saw_its_pack_but_not_its_ref() {
+    for resume in [Resume::BeforeTheDeletes, Resume::AfterTheRepack] {
+        let fx = Fixture::new().await;
+
+        let merged = fx.race_repack(resume, fx.merge(MergeStrategy::Merge)).await.unwrap();
+
+        assert_eq!(fx.manifest().await.refs[MAIN], merged);
+        fx.assert_sound().await;
+    }
+}
+
+/// A push whose `refs.json` write failed stays in the spool, and the server
+/// replays it at its next start: after an offline repack dropped its objects,
+/// the replay must not land.
+#[tokio::test]
+async fn a_spooled_manifest_write_does_not_outlive_a_repack() {
+    let fx = Fixture::new().await;
+    let work = Work::new().await;
+    let sha = work.commit(&[("spooled.txt", "1\n")], "spooled").await;
+    let packs = tempfile::tempdir().unwrap();
+    let pack = core_git::pack_all_objects(&work.git_dir(), packs.path())
+        .await
+        .unwrap()
+        .unwrap();
+    let spool = tempfile::tempdir().unwrap();
+    {
+        let spooled = Arc::new(s3db::SpooledBackend::new(fx.racing.clone(), spool.path()));
+        let remote = Remote::new(spooled, format!("repos/{}", fx.repo.uid), cipher());
+        let (mut manifest, etag) = remote.get_manifest().await.unwrap();
+        manifest.refs.insert("refs/heads/spooled".to_string(), sha);
+        remote
+            .upload_pack(&pack.base_name, &pack.pack_path, &pack.idx_path)
+            .await
+            .unwrap();
+        fx.racing.arm(Race::Fails);
+        assert!(remote.put_manifest(&manifest, etag.as_deref()).await.is_err());
+    }
+    let before = fx.manifest().await;
+    fx.repack(async || {}).await;
+
+    // Past the minimum age s3db adopts another process's spool file at.
+    for file in std::fs::read_dir(spool.path()).unwrap() {
+        let file = std::fs::File::options().write(true).open(file.unwrap().path()).unwrap();
+        file.set_modified(SystemTime::now() - Duration::from_secs(600)).unwrap();
+    }
+    let started = s3db::SpooledBackend::new(fx.racing.inner.clone(), spool.path());
+    let report = started.recover_pending().await.unwrap();
+
+    assert_eq!((report.resolved, report.still_pending), (1, 0));
+    assert_eq!(fx.manifest().await, before);
+    fx.assert_sound().await;
 }

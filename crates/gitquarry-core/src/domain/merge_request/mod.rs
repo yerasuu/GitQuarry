@@ -1412,8 +1412,13 @@ const MERGE_MAX_ATTEMPTS: u32 = 4;
 /// `target_sha`, the tip the gates and the merge were computed against. Each
 /// retry starts from the manifest it just read: writing any earlier ref list
 /// under the fresh etag would undo every push that landed in between.
+///
+/// What `merge_sha` adds to `target_sha` is packed from `git_dir` and uploaded
+/// before each attempt, not once: the write that won may be a repack's, which
+/// deletes the packs no ref needed when it read them.
 async fn move_target_ref(
     remote: &Remote,
+    git_dir: &Path,
     (mut manifest, mut etag): (Manifest, Option<String>),
     target_ref: &str,
     target_sha: &str,
@@ -1426,6 +1431,13 @@ async fn move_target_ref(
             // write that landed can still answer `Conflict`.
             Some(sha) if attempt > 1 && sha == merge_sha => return Ok(Cas::Ok),
             Some(_) | None => return Ok(Cas::Conflict),
+        }
+        let scratch = git::scratch_dir(git_dir)?;
+        let have = [target_sha.to_string()];
+        if let Some(pack) = git::pack_objects_for_push(git_dir, merge_sha, &have, scratch.path()).await? {
+            remote
+                .upload_pack(&pack.base_name, &pack.pack_path, &pack.idx_path)
+                .await?;
         }
         if remote.put_manifest(&manifest, etag.as_deref()).await? == Cas::Ok {
             return Ok(Cas::Ok);
@@ -1510,21 +1522,12 @@ pub async fn merge(
         }
     };
 
-    let scratch = git::scratch_dir(git_dir)?;
-    if let Some(pack) =
-        git::pack_objects_for_push(git_dir, &merge_sha, std::slice::from_ref(&target_sha), scratch.path()).await?
-    {
-        target
-            .remote
-            .upload_pack(&pack.base_name, &pack.pack_path, &pack.idx_path)
-            .await?;
-    }
-
     let closes_issues = repo_config
         .close_issues_on
         .closes_on(&target_ref, manifest.head.as_deref());
     let cas = move_target_ref(
         &target.remote,
+        git_dir,
         (manifest, manifest_etag),
         &target_ref,
         &target_sha,

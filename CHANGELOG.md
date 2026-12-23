@@ -140,6 +140,12 @@ serves for the running version.
 - A push that races another change to the repo no longer brings back branches
   or tags deleted meanwhile, undoes a change of default branch, or deletes a
   branch that has just become the default.
+- `gitquarry repack` beside a running server no longer loses a push or a merge
+  that was landing at that moment, nor leaves a pushed branch without part of
+  its history, and an offline repack no longer lets the server restore at its
+  next start a push it had queued and whose objects are gone. The push or merge
+  notices the repack and uploads again. The server must run this version too:
+  stop an older one before repacking.
 - A repository listing that filled in a missing slug no longer shows the update
   time from before the write.
 - An assignee, reviewer or required reviewer who no longer holds a grant on

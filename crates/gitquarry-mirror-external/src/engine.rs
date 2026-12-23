@@ -686,7 +686,7 @@ pub async fn sync_mirror_once(
     let corrected = take_back_unsaved_refs(ctx, resolved, mirror, bare_repo, &remote_refs).await?;
     let mirror = corrected.as_ref().unwrap_or(mirror);
     let local_refs = crate::git_remote::list_refs_with_sha(bare_repo).await?;
-    let missing = crate::git_remote::missing_objects(
+    let missing = gitquarry_core::git::missing_objects(
         bare_repo,
         remote_refs.iter().filter_map(|(name, sha)| {
             needs_remote_objects(
@@ -1077,7 +1077,8 @@ async fn prefetch_remote_objects(
                 )
         })
         .collect();
-    let missing = crate::git_remote::missing_objects(&served.path, wanted.iter().map(|(_, sha)| sha.as_str())).await?;
+    let missing =
+        gitquarry_core::git::missing_objects(&served.path, wanted.iter().map(|(_, sha)| sha.as_str())).await?;
     wanted.retain(|(_, sha)| missing.contains(*sha));
     wanted.sort();
     let mut prefetch = Prefetch {

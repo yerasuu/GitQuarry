@@ -4,10 +4,10 @@
 //! runs `git repack -a -d` there ([`crate::git::repack`]), uploads whatever
 //! new pack(s) that produced, confirms they're on the remote, then deletes
 //! the old ones — same "confirm before delete" discipline as
-//! `migrate-repos-prefix` and `webui::repo_settings`'s move/delete. Never
-//! touches the manifest: only the pack storage underneath the same refs
-//! changes, so a client never sees different content, just fewer/bigger
-//! files backing it.
+//! `migrate-repos-prefix` and `webui::repo_settings`'s move/delete. The
+//! manifest is rewritten with the same refs, only to make concurrent writers
+//! notice: a client never sees different content, just fewer/bigger files
+//! backing it.
 //!
 //! `git repack -a -d` leaves out every object no ref reaches, so the objects
 //! of a ref an external mirror deleted would go with the first repack after
@@ -59,14 +59,16 @@ pub enum RepackOutcome {
 }
 
 /// Repacks `repo_uid` holding its exclusive lock in `mirror_locks` from the
-/// first pack listing to the last delete. The lock only excludes writers that
-/// take the same [`Locks`]: pass the server's own, or a push or mirror sync
-/// of the running server can land a pack in between and see it consolidated
-/// away or left out. With a private `Locks` (as the offline command does)
-/// nothing is excluded. A writer outside the lock, whether another process
-/// sharing the bucket or a server whose locks weren't passed, keeps its own
-/// pack (it isn't in the old set, so it isn't deleted) but isn't folded into
-/// the new one until the next repack.
+/// first pack listing to the last delete. The lock only spares writers that
+/// take the same [`Locks`] a retry; correctness doesn't rest on it, since
+/// `gitquarry repack` runs beside a server with locks of its own.
+///
+/// What protects a writer outside the lock is the order here: list the packs,
+/// give the manifest a new etag, read the refs. A pack uploaded before the
+/// listing has its refs in the manifest by the time they are read, or its
+/// writer conflicts and uploads again under a name that isn't in the listing.
+/// A pack uploaded later isn't in the listing either, so it stays, outside the
+/// new pack until the next repack.
 ///
 /// `kept_objects` is called once the throwaway mirror holds the manifest's
 /// refs, never before: a ref deleted after that read is still in the mirror,
@@ -104,6 +106,7 @@ pub async fn repack_repo(
     if old_packs.len() <= 1 {
         return Ok(RepackOutcome::AlreadyPacked(before));
     }
+    store.fence_writers().await.context("nothing was repacked or deleted")?;
 
     let tmp = tempfile::tempdir().context("creating temp directory")?;
     let mirror_path = tmp.path();
@@ -114,16 +117,20 @@ pub async fn repack_repo(
     info!(repo = %repo_uid, packs = before.count, kept, "running git repack");
     git::repack(mirror_path, max_pack_size_bytes).await?;
 
-    let new_packs = git::local_pack_names(mirror_path).await?;
     let dest_dir = git::objects_pack_dir(mirror_path);
-    for base_name in new_packs.iter().filter(|name| !old_packs.contains(*name)) {
+    let mut new_packs = Vec::new();
+    for local_name in git::local_pack_names(mirror_path).await? {
+        // Even one identical to an old pack: a second repack running at the
+        // same time may be about to delete that one.
+        let base_name = git::unique_pack_name(local_name.trim_start_matches("pack-"));
         store
             .upload_pack(
-                base_name,
-                &dest_dir.join(format!("{base_name}.pack")),
-                &dest_dir.join(format!("{base_name}.idx")),
+                &base_name,
+                &dest_dir.join(format!("{local_name}.pack")),
+                &dest_dir.join(format!("{local_name}.idx")),
             )
             .await?;
+        new_packs.push(base_name);
     }
 
     let uploaded = store.list_pack_names().await?;
@@ -132,7 +139,7 @@ pub async fn repack_repo(
     }
 
     let mut deleted = 0;
-    for base_name in old_packs.iter().filter(|name| !new_packs.contains(*name)) {
+    for base_name in &old_packs {
         store.delete_pack(base_name).await?;
         deleted += 1;
     }

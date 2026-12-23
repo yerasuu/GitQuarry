@@ -443,8 +443,11 @@ impl Remote {
         self.store().list_pack_names().await
     }
 
-    /// Uploads `.pack` then `.idx`, sealed. A manifest that names the
-    /// pack's objects may be written only once this returns.
+    /// Uploads `.pack` then `.idx`, sealed, under a `base_name` never used in
+    /// this repo before (`git::PackFiles` comes with one). A manifest that
+    /// names the pack's objects may be written only once this returns, on an
+    /// etag read before the pack was built; if that write conflicts, the pack
+    /// has to be built and uploaded again.
     pub async fn upload_pack(&self, base_name: &str, pack_path: &Path, idx_path: &Path) -> Result<()> {
         self.store().upload_pack(base_name, pack_path, idx_path).await
     }

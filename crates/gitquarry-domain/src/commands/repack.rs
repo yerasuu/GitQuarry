@@ -23,8 +23,9 @@ many packs there are and how much they weigh, without touching anything.
 
 Downloads every pack to a temporary local mirror, runs 'git repack -a -d
 --max-pack-size=<bytes>' there, uploads the new pack(s), confirms they
-landed, and only then deletes the old ones. Doesn't touch refs.json --
-the served content doesn't change, only how it's packed underneath.
+landed, and only then deletes the old ones. Rewrites refs.json with the
+same refs, so that pushes in progress notice -- the served content doesn't
+change, only how it's packed underneath.
 
 Objects no ref reaches are dropped, except those of a branch or tag an
 external mirror deleted, or a sha a forced mirror sync overwrote, whose
@@ -37,10 +38,11 @@ skipped.
 still repacks into one pack, small enough that a huge repo's history
 never collapses into one unbounded file.
 
-Don't run this against a repo with pushes in progress from another
-process: a push that lands during the repack isn't lost (its new pack
-isn't deleted, it wasn't in the 'old' set), but it also isn't included in
-the consolidated pack -- it resolves itself on the next repack.";
+It can run beside a server: a push or merge in progress notices the repack
+and uploads its objects again, or is told to retry. What lands during the
+repack isn't in the consolidated pack; the next repack takes it in. The
+server must run this same version or a later one -- up to 0.7.0 a push or
+merge doesn't notice and can be lost, so stop such a server first.";
 
 /// The command. `kept_objects` is handed to
 /// [`core_repack::repack_repo`] unchanged; see there for when it is called.
@@ -119,8 +121,7 @@ pub async fn run(
     }
 
     // No server shares this process, so these locks guard nothing but this
-    // run; the usage text's warning about concurrent pushes is what covers
-    // a server running elsewhere.
+    // run; `repack_repo` is safe beside a server without them.
     let locks = Locks::default();
     match core_repack::repack_repo(&backend, &cipher, &repo_uid, max_pack_size_bytes, &locks, kept_objects).await? {
         RepackOutcome::AlreadyPacked(stats) => {

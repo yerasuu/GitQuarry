@@ -11,7 +11,7 @@
 
 use crate::auth::access;
 use crate::crypto::Cipher;
-use crate::storage::remote::{Manifest, Remote};
+use crate::storage::remote::{Manifest, Remote, RepoStore};
 use crate::storage::{Backend, Cas};
 use crate::{config, git};
 use anyhow::{Context, Result};
@@ -323,6 +323,38 @@ fn apply_updates(manifest: &mut Manifest, updates: &[RefUpdate]) {
     }
 }
 
+/// Uploads what `updates` need and the refs of `manifest` don't reach, and
+/// returns the pack's size, 0 when nothing is missing. Only a manifest write
+/// on the etag `manifest` was read with may rely on that pack.
+async fn upload_new_objects(
+    store: &RepoStore<'_>,
+    git_dir: &Path,
+    manifest: &Manifest,
+    updates: &[RefUpdate],
+) -> Result<u64> {
+    let mut have_tips: Vec<String> = manifest.refs.values().cloned().collect();
+    // A tip another host pushed since this mirror was synced has no object
+    // here, and git refuses to exclude what it can't find. Leaving it out
+    // only makes the pack larger.
+    let absent = git::missing_objects(git_dir, have_tips.iter().map(String::as_str)).await?;
+    have_tips.retain(|tip| !absent.contains(tip));
+    let tmp_dir = git::scratch_dir(git_dir)?;
+    // One pack for the whole push, not one per ref: each walk runs against
+    // every existing tip, so a walk per ref is quadratic in a push of many
+    // tags (kb #215).
+    let new_tips = updates.iter().filter(|u| !is_zero_sha(&u.new)).map(|u| u.new.as_str());
+    let Some(pack) = git::pack_objects_for_tips(git_dir, new_tips, &have_tips, tmp_dir.path()).await? else {
+        return Ok(0);
+    };
+    store
+        .upload_pack(&pack.base_name, &pack.pack_path, &pack.idx_path)
+        .await?;
+    // Best-effort quota accounting: a metadata read failing here shouldn't
+    // fail the push itself, same tolerance
+    // `storage::settings::bump_pack_bytes` already has for its own write half.
+    Ok(tokio::fs::metadata(&pack.pack_path).await.map_or(0, |meta| meta.len()))
+}
+
 /// Lands `updates` in the bucket as a push does: checks that the repo
 /// isn't deleted, archived or over its owner's quota, that no protected
 /// branch/tag is force-pushed, moved, or deleted by a non-owner, that no
@@ -473,23 +505,19 @@ pub(crate) async fn receive(
         }
     }
 
-    let mut new_manifest = manifest.clone();
-    let have_tips: Vec<String> = manifest.refs.values().cloned().collect();
-    let tmp_dir = git::scratch_dir(git_dir)?;
-    let mut uploaded_bytes = 0u64;
-
     // Reject before any pack lands: a manifest this push would push past
     // s3db's object-size ceiling can never be written, so the packs it
     // drags along would be garbage the GC has to sweep. Checked on a
     // projection with every non-delete applied — deletes only shrink the
     // map — and serialized exactly as `put_manifest` will seal it (kb #211).
+    let mut projection = manifest.clone();
     for update in updates {
         if !is_zero_sha(&update.new) {
-            new_manifest.refs.insert(update.refname.clone(), update.new.clone());
+            projection.refs.insert(update.refname.clone(), update.new.clone());
         }
     }
     let projected =
-        rmp_serde::to_vec_named(&new_manifest).context("serializing the pushed manifest for the size check")?;
+        rmp_serde::to_vec_named(&projection).context("serializing the pushed manifest for the size check")?;
     if projected.len() > s3db::payload::MAX_OBJECT_BYTES {
         return refuse(format!(
             "push rejected: refs.json would grow to {} bytes past the {}-byte object limit; \
@@ -498,25 +526,6 @@ pub(crate) async fn receive(
             s3db::payload::MAX_OBJECT_BYTES,
         ));
     }
-
-    // One pack for the whole push, not one per ref: each walk runs against
-    // every existing tip, so a walk per ref is quadratic in a push of many
-    // tags (kb #215).
-    let new_tips = updates.iter().filter(|u| !is_zero_sha(&u.new)).map(|u| u.new.as_str());
-    if let Some(pack) = git::pack_objects_for_tips(git_dir, new_tips, &have_tips, tmp_dir.path()).await? {
-        // Best-effort quota accounting: a metadata read failing here
-        // shouldn't fail the push itself, same tolerance
-        // `storage::settings::bump_pack_bytes` (called below) already
-        // has for its own write half.
-        if let Ok(meta) = tokio::fs::metadata(&pack.pack_path).await {
-            uploaded_bytes = meta.len();
-        }
-        store
-            .upload_pack(&pack.base_name, &pack.pack_path, &pack.idx_path)
-            .await?;
-    }
-
-    apply_updates(&mut new_manifest, updates);
 
     // CAS with one bounded ref-merge retry: a Conflict usually means a
     // concurrent push from another host landed between our read and our
@@ -527,25 +536,28 @@ pub(crate) async fn receive(
     // round: copying the winner's refs into our older manifest would bring
     // back the refs it deleted and undo a change of HEAD. A moved touched ref is
     // a genuine lost-race and stays a Stale refusal for the client.
-    let put_landed = async {
-        for _attempt in 1..=MANIFEST_PUT_MAX_ATTEMPTS {
-            let cas = store.put_manifest(&new_manifest, etag.as_deref()).await?;
-            if cas == Cas::Ok {
-                return Ok(());
+    //
+    // The pack is built and uploaded again on every attempt: the winner may
+    // be a repack, which deletes packs no ref needed when it read them, or
+    // have deleted a ref whose objects the last pack left out.
+    let mut new_manifest = manifest.clone();
+    let mut uploaded_bytes = 0;
+    let mut landed = false;
+    for attempt in 1..=MANIFEST_PUT_MAX_ATTEMPTS {
+        if attempt > 1 {
+            (new_manifest, etag) = store.get_manifest().await?;
+            if !merges_cleanly(&new_manifest, updates) {
+                break;
             }
-            let (fresh, fresh_etag) = store.get_manifest().await?;
-            if merges_cleanly(&fresh, updates) {
-                new_manifest = fresh;
-                apply_updates(&mut new_manifest, updates);
-                etag = fresh_etag;
-                continue;
-            }
-            return Err(anyhow::anyhow!("stale"));
         }
-        Err(anyhow::anyhow!("stale"))
+        uploaded_bytes = upload_new_objects(&store, git_dir, &new_manifest, updates).await?;
+        apply_updates(&mut new_manifest, updates);
+        if store.put_manifest(&new_manifest, etag.as_deref()).await? == Cas::Ok {
+            landed = true;
+            break;
+        }
     }
-    .await;
-    if put_landed.is_err() {
+    if !landed {
         return Ok(Err(Refusal::Stale(
             "another push won the race updating the repo, retry".to_string(),
         )));

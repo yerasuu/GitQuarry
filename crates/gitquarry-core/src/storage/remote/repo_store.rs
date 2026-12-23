@@ -15,17 +15,22 @@
 //!   handed back to the caller and never retried here: each writer has its own merge rule (the push hook
 //!   merges disjoint refs, others re-read and re-check).
 //! - **The live pack set is a LIST** of `objects/pack/`: the catalog is advisory and nothing writes it yet,
-//!   so a pack becomes live as soon as its `.pack` lands. Packs are immutable and named by their content hash.
+//!   so a pack becomes live as soon as its `.pack` lands. Packs are immutable, and no name is ever uploaded
+//!   twice (`git::unique_pack_name`), or an upload could land under a name a repack is about to delete.
+//! - **A pack belongs to the manifest version it was built against.** It leaves out what that version's refs
+//!   reach, and only a CAS on that version's etag may rely on it. A writer whose CAS conflicts packs again
+//!   against the fresh manifest and uploads again: a repack may have deleted the pack, or what it left out.
 //! - **Deletion.** A pack is deleted only once every object it holds is in another listed pack (the repack
-//!   confirms its new packs in a fresh listing first). There is no retired prefix yet: the grace period
+//!   confirms its new packs in a fresh listing first), or once no ref can come to need it: the repack lists
+//!   the packs, then [`RepoStore::fence_writers`], then reads the refs. There is no retired prefix yet: the grace period
 //!   before a physical delete is the catalog's job (#588, phase 3) and belongs in this module.
 //! - **AAD is the object's own key.** Moving a pack to another key is a decrypt and re-seal, never a byte
 //!   copy, so a retirement by key prefix would cost a full rewrite.
 
 use super::pack_catalog::{PACK_CATALOG_SUFFIX, PackCatalog};
 use super::{Remote, list_all_keys};
-use crate::storage::{Cas, get_json, put_json};
-use anyhow::{Context, Result};
+use crate::storage::{Cas, cas_retry_backoff, get_json, put_json};
+use anyhow::{Context, Result, bail};
 use futures::stream::{self, TryStreamExt};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -40,6 +45,7 @@ const PACK_PREFIX: &str = "objects/pack";
 /// (pre-`repack`) shouldn't open hundreds of simultaneous connections to the
 /// storage backend.
 const DOWNLOAD_CONCURRENCY: usize = 8;
+const FENCE_MAX_ATTEMPTS: u32 = 8;
 
 #[derive(Debug, Default, Serialize, Deserialize, Clone, PartialEq)]
 pub struct Manifest {
@@ -112,6 +118,27 @@ impl<'a> RepoStore<'a> {
             &remote.cipher,
         )
         .await
+    }
+
+    /// Rewrites the manifest unchanged for the sake of its new etag. Every write based on an earlier
+    /// read of it then conflicts, including one queued in a spool to be replayed later, so whoever
+    /// uploaded a pack before this call either has its refs in the manifest now or has to upload again.
+    ///
+    /// # Errors
+    ///
+    /// The repo has no manifest, or other writers won every attempt.
+    pub(crate) async fn fence_writers(&self) -> Result<()> {
+        for attempt in 1..=FENCE_MAX_ATTEMPTS {
+            let (manifest, etag) = self.get_manifest().await?;
+            let Some(etag) = etag else {
+                bail!("the repo has no {MANIFEST_SUFFIX}: it is damaged or still being created");
+            };
+            if self.put_manifest(&manifest, Some(&etag)).await? == Cas::Ok {
+                return Ok(());
+            }
+            cas_retry_backoff(attempt).await;
+        }
+        bail!("{MANIFEST_SUFFIX} kept changing for {FENCE_MAX_ATTEMPTS} attempts, retry when the repo is quieter")
     }
 
     /// The pack catalog and its etag, `None` when the repo has none (every repo written before the

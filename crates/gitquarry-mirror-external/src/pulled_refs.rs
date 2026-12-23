@@ -103,7 +103,7 @@ async fn write_unsettled(
         // A tip another host pushed since this mirror was synced has no
         // object here, and git refuses to exclude what it can't find.
         // Leaving it out only makes the pack larger.
-        let absent = crate::git_remote::missing_objects(git_dir, have_tips.iter().map(String::as_str)).await?;
+        let absent = gitquarry_core::git::missing_objects(git_dir, have_tips.iter().map(String::as_str)).await?;
         have_tips.retain(|tip| !absent.contains(tip));
         let scratch = gitquarry_core::git::scratch_dir(git_dir)?;
         let new_tips = unsettled.iter().map(|pull| pull.sha.as_str());

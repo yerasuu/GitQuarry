@@ -5,9 +5,11 @@
 //! gets: which protected-ref updates are refused, and whether `refs.json`
 //! in the bucket moved.
 
+use gitquarry_core::app::Locks;
 use gitquarry_core::auth::access;
 use gitquarry_core::auth::entities::{Group, Permission, User};
 use gitquarry_core::crypto::{Cipher, bootstrap};
+use gitquarry_core::maintenance::repack::{RepackOutcome, repack_repo};
 use gitquarry_core::storage::entities::{OwnerRef, RepoConfig};
 use gitquarry_core::storage::remote::{Manifest, Remote};
 use gitquarry_core::storage::settings;
@@ -245,25 +247,19 @@ impl Fixture {
         child
     }
 
-    async fn refs(&self) -> BTreeMap<String, String> {
+    async fn remote(&self) -> Remote {
         let backend = self.reader_backend();
         let cipher = Arc::new(bootstrap::open_cipher(backend.as_ref(), PASSPHRASE).await.unwrap());
         Remote::new(backend, format!("repos/{}", self.repo_uid), cipher)
-            .get_manifest()
-            .await
-            .unwrap()
-            .0
-            .refs
+    }
+
+    async fn refs(&self) -> BTreeMap<String, String> {
+        self.remote().await.get_manifest().await.unwrap().0.refs
     }
 
     /// Packs the hook uploaded to the repo in the bucket.
     async fn packs(&self) -> Vec<String> {
-        let backend = self.reader_backend();
-        let cipher = Arc::new(bootstrap::open_cipher(backend.as_ref(), PASSPHRASE).await.unwrap());
-        Remote::new(backend, format!("repos/{}", self.repo_uid), cipher)
-            .list_pack_names()
-            .await
-            .unwrap()
+        self.remote().await.list_pack_names().await.unwrap()
     }
 
     fn initial_refs(&self) -> BTreeMap<String, String> {
@@ -609,58 +605,147 @@ async fn two_concurrent_pushes_on_disjoint_refs_both_land() {
     assert_eq!(refs["refs/heads/two"], f.child);
 }
 
+/// A `git` for the hook's `PATH` that waits before packing: it holds a push
+/// between reading `refs.json` and uploading its pack.
+#[cfg(unix)]
+struct HeldPacking {
+    path: std::ffi::OsString,
+    reached: PathBuf,
+    go: PathBuf,
+}
+
+#[cfg(unix)]
+impl HeldPacking {
+    fn new(dir: &Path) -> Self {
+        use std::os::unix::fs::PermissionsExt;
+        let bin = dir.join("bin");
+        std::fs::create_dir(&bin).unwrap();
+        let (reached, go) = (dir.join("reached"), dir.join("go"));
+        let real_path = std::env::var_os("PATH").unwrap();
+        let script = format!(
+            "#!/bin/sh\nPATH='{path}'\ncase \" $* \" in *' pack-objects '*)\n  : > '{reached}'\n  i=0\n  \
+             while [ ! -e '{go}' ] && [ $i -lt 600 ]; do sleep 0.05; i=$((i+1)); done;;\nesac\nexec git \"$@\"\n",
+            path = real_path.to_string_lossy(),
+            reached = reached.display(),
+            go = go.display(),
+        );
+        let waiting_git = bin.join("git");
+        std::fs::write(&waiting_git, script).unwrap();
+        std::fs::set_permissions(&waiting_git, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let path = std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(&real_path))).unwrap();
+        HeldPacking { path, reached, go }
+    }
+
+    async fn wait(&self) {
+        for _ in 0..600 {
+            if self.reached.exists() {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        panic!("the push never got to packing its objects");
+    }
+
+    fn release(&self) {
+        std::fs::write(&self.go, "").unwrap();
+    }
+}
+
 /// A push may delete a branch that isn't HEAD, but not one that became HEAD
 /// after its checks ran: the retry over the winner's manifest would leave the
-/// repo with no default branch. A `git` that waits holds the push between
-/// reading `refs.json` and writing it.
+/// repo with no default branch.
 #[cfg(unix)]
 #[tokio::test]
 async fn a_push_deleting_a_branch_that_became_head_meanwhile_is_refused() {
-    use std::os::unix::fs::PermissionsExt;
     let f = Fixture::with_engine("sha1", Owner::Alice, "files").await;
-    let bin = f.dir.path().join("bin");
-    std::fs::create_dir(&bin).unwrap();
-    let (reached, go) = (f.dir.path().join("reached"), f.dir.path().join("go"));
-    let real_path = std::env::var_os("PATH").unwrap();
-    let script = format!(
-        "#!/bin/sh\nPATH='{path}'\ncase \" $* \" in *' pack-objects '*)\n  : > '{reached}'\n  i=0\n  \
-         while [ ! -e '{go}' ] && [ $i -lt 600 ]; do sleep 0.05; i=$((i+1)); done;;\nesac\nexec git \"$@\"\n",
-        path = real_path.to_string_lossy(),
-        reached = reached.display(),
-        go = go.display(),
-    );
-    let waiting_git = bin.join("git");
-    std::fs::write(&waiting_git, script).unwrap();
-    std::fs::set_permissions(&waiting_git, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let path = std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(&real_path))).unwrap();
-
+    let packing = HeldPacking::new(f.dir.path());
     let input = format!(
         "{base} {zero} refs/heads/dev\n{zero} {child} refs/heads/new\n",
         base = f.base,
         zero = f.zero(),
         child = f.child,
     );
-    let push = f.spawn_hook_with_path(Some("alice"), &input, &path);
-    for _ in 0..600 {
-        if reached.exists() {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-    }
-    assert!(reached.exists(), "the push never got to packing its objects");
-    let backend = f.reader_backend();
-    let cipher = Arc::new(bootstrap::open_cipher(backend.as_ref(), PASSPHRASE).await.unwrap());
-    let remote = Remote::new(backend, format!("repos/{}", f.repo_uid), cipher);
+    let push = f.spawn_hook_with_path(Some("alice"), &input, &packing.path);
+    packing.wait().await;
+    let remote = f.remote().await;
     let (mut manifest, etag) = remote.get_manifest().await.unwrap();
     manifest.head = Some("refs/heads/dev".to_string());
     assert_eq!(remote.put_manifest(&manifest, etag.as_deref()).await.unwrap(), Cas::Ok);
-    std::fs::write(&go, "").unwrap();
+    packing.release();
 
     let out = push.wait_with_output().unwrap();
 
     assert!(!out.status.success(), "the push deleted the default branch");
     let (after, _) = remote.get_manifest().await.unwrap();
     assert_eq!(after, manifest);
+}
+
+/// A push leaves out of its pack what the refs it read already reach. When
+/// one of those is deleted and repacked away before the push lands, the push
+/// has to bring those objects itself.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_push_built_on_a_branch_deleted_and_repacked_meanwhile_brings_its_history() {
+    let f = Fixture::with_engine("sha1", Owner::Alice, "files").await;
+    let backend = f.reader_backend();
+    let cipher = Arc::new(bootstrap::open_cipher(backend.as_ref(), PASSPHRASE).await.unwrap());
+    let remote = Remote::new(backend.clone(), format!("repos/{}", f.repo_uid), cipher.clone());
+    let scratch = tempfile::tempdir().unwrap();
+    let base = gitquarry_core::git::pack_objects_for_push(&f.git_dir, &f.base, &[], scratch.path())
+        .await
+        .unwrap()
+        .unwrap();
+    remote
+        .upload_pack(&base.base_name, &base.pack_path, &base.idx_path)
+        .await
+        .unwrap();
+    f.push(Some("alice"), &format!("{} {} refs/heads/dev\n", f.base, f.child))
+        .unwrap();
+    let tree = git(&f.git_dir, &["mktree"], "");
+    let tip = git(
+        &f.git_dir,
+        &["commit-tree", "--no-gpg-sign", "-p", &f.child, "-m", "tip", &tree],
+        "",
+    );
+
+    let packing = HeldPacking::new(f.dir.path());
+    let push = f.spawn_hook_with_path(
+        Some("alice"),
+        &format!("{} {tip} refs/heads/new\n", f.zero()),
+        &packing.path,
+    );
+    packing.wait().await;
+    let (mut manifest, etag) = remote.get_manifest().await.unwrap();
+    manifest.refs.remove("refs/heads/dev");
+    assert_eq!(remote.put_manifest(&manifest, etag.as_deref()).await.unwrap(), Cas::Ok);
+    let outcome = repack_repo(
+        &backend,
+        &cipher,
+        &f.repo_uid,
+        gitquarry_core::git::DEFAULT_MAX_PACK_SIZE_BYTES,
+        &Locks::default(),
+        async |_, _, _| Ok(Vec::new()),
+    )
+    .await
+    .unwrap();
+    assert!(matches!(outcome, RepackOutcome::Repacked { .. }), "{outcome:?}");
+    packing.release();
+
+    let out = push.wait_with_output().unwrap();
+
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(remote.get_manifest().await.unwrap().0.refs["refs/heads/new"], tip);
+    let copy = tempfile::tempdir().unwrap();
+    gitquarry_core::git::init_bare(copy.path(), gitquarry_core::git::ObjectFormat::Sha1)
+        .await
+        .unwrap();
+    gitquarry_core::mirror::sync_bare_repo_from_s3(&remote, copy.path())
+        .await
+        .expect("the bucket lacks an object a ref names");
+    let problems = gitquarry_core::git::fsck_connectivity(copy.path(), std::time::Duration::from_secs(60))
+        .await
+        .unwrap();
+    assert!(problems.is_empty(), "{problems:?}");
 }
 
 /// kb #215: a push moving several refs walks once and uploads one pack

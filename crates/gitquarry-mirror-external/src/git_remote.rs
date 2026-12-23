@@ -405,53 +405,6 @@ pub(crate) async fn check_ref_update(git_dir: &Path, ref_name: &str, sha: &str) 
     written.context("writing to git update-ref")
 }
 
-/// The ids among `shas` that `git_dir` holds no object for, asked in one
-/// `git cat-file --batch-check` however many there are.
-pub(crate) async fn missing_objects<'a>(
-    git_dir: &Path,
-    shas: impl IntoIterator<Item = &'a str>,
-) -> Result<std::collections::HashSet<String>> {
-    use tokio::io::AsyncWriteExt;
-    let mut input = String::new();
-    for sha in shas {
-        input.push_str(sha);
-        input.push('\n');
-    }
-    if input.is_empty() {
-        return Ok(std::collections::HashSet::new());
-    }
-    let mut cmd = Command::from(gitquarry_config::child_command("git"));
-    cmd.env("GIT_DIR", git_dir)
-        .args(["cat-file", "--batch-check"])
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .kill_on_drop(true);
-    let mut child = cmd.spawn().context("couldn't run git cat-file")?;
-    let mut stdin = child.stdin.take().context("git cat-file has no stdin")?;
-    // Written while the output is read: a list longer than the pipe buffers
-    // would otherwise block both sides.
-    let write = async move {
-        stdin.write_all(input.as_bytes()).await?;
-        drop(stdin);
-        std::io::Result::Ok(())
-    };
-    let (written, out) = tokio::join!(write, child.wait_with_output());
-    let out = out.context("git cat-file")?;
-    written.context("writing to git cat-file")?;
-    if !out.status.success() {
-        bail!(
-            "git cat-file --batch-check failed: {}",
-            String::from_utf8_lossy(&out.stderr).trim()
-        );
-    }
-    Ok(String::from_utf8_lossy(&out.stdout)
-        .lines()
-        .filter_map(|line| line.strip_suffix(" missing"))
-        .map(str::to_string)
-        .collect())
-}
-
 /// Moves every object `quarantine`'s object store holds into `served`'s, a
 /// pack's `.idx` after the rest of it: git finds a pack by its index, so an
 /// index must never appear before the pack it describes. An object `served`
