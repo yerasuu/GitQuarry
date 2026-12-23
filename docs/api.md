@@ -40,7 +40,7 @@ What withholding `repo:merge` does not stop:
 - A review with `repo:write` counts as its owner's, so it can be the approval
   a merge request was waiting for.
 - API tokens are refused by git, but a git token or an SSH key pushes with its
-  own rules, and a federation read+write token merges through `/_api/pulls`.
+  own rules, and a federation token created with "merge" merges through `/_api/pulls`.
   Don't hand those to an agent that must not merge.
 
 ### Lifetime

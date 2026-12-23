@@ -521,7 +521,12 @@ can act as them on chosen repos:
 
 - Scope: an explicit non-empty list of at most 256 repos (stored by core uid). Each repo must
   exist and be usable by the creator, otherwise the form says it does not exist
-  (no existence oracle). `write` off = read, on = read+write. Never "all repos".
+  (no existence oracle). `write` adds pushing, opening merge requests and
+  commenting; `merge` adds merging and nothing else. Neither implies the other. Never "all repos".
+- A token stored before `merge` existed has it off, whatever its `write`: it no
+  longer merges. A token can't be changed, so create a new one where merging is
+  wanted. Withholding `merge` doesn't stop a `write` token from pushing over git
+  to a branch its owner may push to: protect the target branch for that.
 - Lifetime: blank means 90 days; otherwise a whole number of days from 1 to
   the operator's maximum, `[api] max_token_lifetime_days` in core's
   `gitquarry.toml` (365 when the key is left out, 3650 when it is `0`), which is
@@ -533,8 +538,8 @@ can act as them on chosen repos:
   account first revokes all its tokens (core calls `tokens/revoke-owner`; if
   federation is unreachable the account is not deleted).
 - Never an escalation: core decides on every use (`POST /_internal/authorize`)
-  against the owner's current permission; the token only adds a ceiling (`write`
-  off means reads only) and a repo list.
+  against the owner's current permission; the token only adds a ceiling (reads,
+  plus `write` and `merge` if given) and a repo list.
 - Also usable as a git credential over smart-HTTP (the token as the Basic-auth
   username, like `https://<token>@host/...`); not over ssh.
 
@@ -547,9 +552,10 @@ can act as them on chosen repos:
 | `GET /_api/pulls?repo=`, `/_api/pulls/detail?repo=&number=` | public repos only | a token that lists the repo |
 | `POST /_api/pulls` (JSON: repo, source_branch, target_branch, title, description, optional source_repo) | 401 | `write` token covering the repo, owner at least Reporter |
 | `POST /_api/pulls/comment` (repo, number, body) | 401 | same |
-| `POST /_api/pulls/merge` (repo, number, strategy) | 401 | `write` token and owner at least Developer |
+| `POST /_api/pulls/merge` (repo, number, strategy) | 401 | `merge` token and owner at least Developer |
 
-Errors: 401 for a missing or invalid token; 403 with one message for "token does
+Errors: 401 for a missing or invalid token; 403 naming `merge` when the token
+lacks it for a merge, whatever the repo; otherwise 403 with one message for "token does
 not cover it", "repo does not exist" and "owner lacks access" alike; core's error
 text is never echoed (a generic 502). A bad token on `/_api/repos` is not an
 error, it just adds no repos. If core is unreachable `/_api/repos` answers 502,
@@ -580,7 +586,7 @@ Not implemented (do not assume them):
 - No editing of an existing peer's URLs (unlink and link again, which also drops
   its credentials).
 - No mutual-approval handshake for ordinary links (only sisters have one).
-- No token scope finer than read / read+write.
+- No token scope finer than read, write and merge.
 - No `git://` transport and no ssh token auth.
 - No automatic trust scoring or auto-unlink from another instance's
   `total_bans_issued`.
