@@ -15,6 +15,7 @@ use crate::app::AppContext;
 use crate::auth::access::now_secs;
 use crate::storage::audit::format_unix_secs;
 use crate::storage::history::forget_deleted_history;
+use crate::storage::removal::delete_confirmed;
 use crate::storage::uid::Uid;
 use crate::storage::{Cas, REPOS_PREFIX, cas_retry_backoff};
 use crate::webhooks::delivery;
@@ -317,8 +318,7 @@ pub async fn rotate_secret(
 pub async fn delete(ctx: &AppContext, repo_uid: &Uid, id: &WebhookId) -> Result<Webhook, WebhookError> {
     let hook = get(ctx, repo_uid, id).await?;
     let collection = collection(repo_uid);
-    collection
-        .delete(ctx.backend().as_ref(), &ctx.cipher, id.as_str())
+    delete_confirmed(ctx.backend().as_ref(), &ctx.cipher, &collection, id.as_str())
         .await
         .context("couldn't delete the webhook, it is still configured")?;
     delivery::hooks_changed();

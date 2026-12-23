@@ -4,8 +4,9 @@ use crate::auth::entities::Group;
 use crate::crypto::Cipher;
 use crate::storage::Backend;
 use crate::storage::Cas;
+use crate::storage::removal::delete_confirmed;
 use crate::storage::uid::Uid;
-use anyhow::Result;
+use anyhow::{Context, Result};
 use std::sync::Arc;
 
 /// How many nested groups deep a repo namespace may be. Bounds the fan-out
@@ -87,10 +88,17 @@ pub async fn put_group(
     group.put(backend, cipher, expected_etag).await
 }
 
-/// Best-effort delete of a group's own object — same authoritative-step
-/// reasoning as [`super::users::delete_user_object`].
-pub async fn delete_group_object(backend: &dyn Backend, cipher: &Cipher, name: &str) {
-    let _ = Group::delete(backend, cipher, name).await;
+/// Deletes a group's own object — same authoritative step as
+/// [`super::users::delete_user_object`].
+///
+/// # Errors
+///
+/// The group still exists, so the caller must not go on to release its
+/// index entries.
+pub async fn delete_group_object(backend: &dyn Backend, cipher: &Cipher, name: &str) -> Result<()> {
+    delete_confirmed(backend, cipher, &Group::COLLECTION, name)
+        .await
+        .with_context(|| format!("couldn't delete group {name}, it still exists"))
 }
 
 fn user_group_index(user_uid: &Uid) -> s3db::Collection {

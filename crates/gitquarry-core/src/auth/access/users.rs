@@ -144,8 +144,9 @@ pub async fn put_user(backend: &dyn Backend, cipher: &Cipher, user: &User, expec
 ///
 /// # Errors
 ///
-/// The bucket failed: the user may still exist, so the caller must not go on
-/// to release their index entries.
+/// The bucket refused or failed, which `delete_cas` reports where a plain
+/// delete answers `Ok`: the user may still exist, so the caller must not go
+/// on to release their index entries.
 pub async fn delete_user_object(backend: &dyn Backend, username: &str, etag: &str) -> Result<Cas> {
     backend
         .delete_cas(&User::COLLECTION.key(username)?, etag)

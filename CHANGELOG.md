@@ -150,6 +150,13 @@ serves for the running version.
   the existing one's name, email and SSH key for someone else to claim; nor do
   two simultaneous creates of the same name, or two simultaneous changes of a
   user to the same email. Claims lost to this earlier are not restored.
+- Deleting a user, group, passkey, personal access token, federation token,
+  webhook, external or publish mirror, or peer credential that the bucket
+  refuses to delete is an error that says it is still there, instead of
+  being reported done. A user or group kept this way also keeps its name.
+  Lifting a peer's ban fails the same way.
+- Deleting a group that doesn't exist no longer frees the name of a user
+  called the same.
 - A repository listing that filled in a missing slug no longer shows the update
   time from before the write.
 - An assignee, reviewer or required reviewer who no longer holds a grant on

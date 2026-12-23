@@ -117,8 +117,8 @@ pub fn full_name(segment: &str, parent: Option<&Group>, locale: gitquarry_i18n::
     Ok(format!("{}/{segment}", parent.name))
 }
 
-/// Best-effort: deletes the group object then releases its uid/namespace/
-/// child index entries. A no-op if `name` doesn't exist.
+/// Deletes the group object, then releases, best-effort, its uid/namespace/
+/// member/child index entries. A no-op if `name` doesn't exist.
 ///
 /// `Err` while the group still has subgroups: their own names are paths
 /// under this one (`<name>/<child>`), so freeing this namespace would let a
@@ -126,29 +126,38 @@ pub fn full_name(segment: &str, parent: Option<&Group>, locale: gitquarry_i18n::
 /// descendants nobody meant to hand them. The operator deletes the
 /// subgroups first — nothing here deletes a tree recursively, same as
 /// nothing deletes a group's repos for it.
+///
+/// # Errors
+///
+/// Subgroups left, or the bucket kept the group: nothing is released then,
+/// so nobody else can take the name of a group that still grants access.
 pub async fn delete(ctx: &AppContext, name: &str, locale: gitquarry_i18n::Locale) -> Result<()> {
-    if let Some(group) = access::get_group(ctx.backend().as_ref(), &ctx.cipher, name).await?.0 {
-        let children = access::list_child_groups(ctx.backend().as_ref(), &ctx.cipher, &group.uid).await?;
-        if !children.is_empty() {
-            bail!(
-                "{}",
-                gitquarry_i18n::shared::auth::group_still_has_subgroups(locale, children.len())
-            );
-        }
-        if let Some(parent_uid) = &group.parent {
-            access::remove_child_group_index(ctx.backend().as_ref(), &ctx.cipher, parent_uid, &group.uid).await;
-        }
-        // Every member's own "groups I belong to" pointer, including the
-        // legacy ones: a leftover entry is harmless (`list_groups_for_user`
-        // drops what no longer resolves) but keeps a deleted group showing
-        // up in that listing's fetch cost forever.
-        for member_uid in group.effective_members().keys() {
-            access::remove_user_group_index(ctx.backend().as_ref(), &ctx.cipher, member_uid, &group.uid).await;
-        }
-        let _ = group.release_uid(ctx.backend().as_ref()).await;
+    let backend = ctx.backend();
+    let backend = backend.as_ref();
+    // Releasing the namespace anyway would free the name of a user called `name`.
+    let Some(group) = access::get_group(backend, &ctx.cipher, name).await?.0 else {
+        return Ok(());
+    };
+    let children = access::list_child_groups(backend, &ctx.cipher, &group.uid).await?;
+    if !children.is_empty() {
+        bail!(
+            "{}",
+            gitquarry_i18n::shared::auth::group_still_has_subgroups(locale, children.len())
+        );
     }
-    access::delete_group_object(ctx.backend().as_ref(), &ctx.cipher, name).await;
-    access::release_namespace(ctx.backend().as_ref(), name).await;
+    access::delete_group_object(backend, &ctx.cipher, name).await?;
+    if let Some(parent_uid) = &group.parent {
+        access::remove_child_group_index(backend, &ctx.cipher, parent_uid, &group.uid).await;
+    }
+    // Every member's own "groups I belong to" pointer, including the
+    // legacy ones: a leftover entry is harmless (`list_groups_for_user`
+    // drops what no longer resolves) but keeps a deleted group showing
+    // up in that listing's fetch cost forever.
+    for member_uid in group.effective_members().keys() {
+        access::remove_user_group_index(backend, &ctx.cipher, member_uid, &group.uid).await;
+    }
+    let _ = group.release_uid(backend).await;
+    access::release_namespace(backend, name).await;
     Ok(())
 }
 

@@ -8,8 +8,9 @@ use crate::auth::access;
 use crate::auth::entities::{Passkey, User};
 use crate::storage::Cas;
 use crate::storage::audit::format_unix_secs;
+use crate::storage::removal::delete_confirmed;
 use crate::storage::uid::Uid;
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use gitquarry_auth_crypto::webauthn::{self, NewCredential, RelyingParty, WebauthnError};
 
 /// Stores a credential [`webauthn::verify_registration`] accepted for `owner`.
@@ -79,7 +80,9 @@ async fn remove_record(ctx: &AppContext, owner_uid: &Uid, key: &str) -> Result<b
     if &passkey.owner_uid != owner_uid {
         return Ok(false);
     }
-    Passkey::delete(backend.as_ref(), &ctx.cipher, key).await?;
+    delete_confirmed(backend.as_ref(), &ctx.cipher, &Passkey::COLLECTION, key)
+        .await
+        .context("couldn't delete the passkey, it can still sign in")?;
     access::remove_passkey_owner_index(backend.as_ref(), &ctx.cipher, owner_uid, key).await;
     Ok(true)
 }

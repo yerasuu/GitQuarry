@@ -5,6 +5,7 @@ pub mod history;
 pub mod lfs_locks;
 pub mod merge_requests;
 pub mod remote;
+pub mod removal;
 pub mod search_index;
 pub mod settings;
 pub mod thread;

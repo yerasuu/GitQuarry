@@ -12,6 +12,7 @@ use crate::auth::entities::{ApiGrant, Permission, PersonalAccessToken};
 use crate::storage::Cas;
 use crate::storage::audit::format_unix_secs;
 use crate::storage::history::forget_deleted_history;
+use crate::storage::removal::delete_confirmed;
 use crate::storage::token_audit;
 use crate::storage::uid::Uid;
 use crate::validate;
@@ -476,9 +477,14 @@ pub async fn revoke(ctx: &AppContext, owner_uid: &Uid, uid: &str, caller_is_admi
     if &token.owner_uid != owner_uid && !caller_is_admin {
         return Ok(());
     }
-    PersonalAccessToken::delete(ctx.backend().as_ref(), &ctx.cipher, uid)
-        .await
-        .context("couldn't delete the token, it is still active")?;
+    delete_confirmed(
+        ctx.backend().as_ref(),
+        &ctx.cipher,
+        &PersonalAccessToken::COLLECTION,
+        uid,
+    )
+    .await
+    .context("couldn't delete the token, it is still active")?;
     let _ = token.release_token_hash(ctx.backend().as_ref()).await;
     access::remove_owner_index(ctx.backend().as_ref(), &ctx.cipher, &token.owner_uid, &token.uid).await;
     access::clear_created_repos(ctx.backend().as_ref(), &ctx.cipher, &token.uid).await;

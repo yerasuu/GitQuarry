@@ -396,6 +396,25 @@ async fn delete_leaves_no_archived_copy() {
     assert_eq!(left[0].id, ids[1]);
 }
 
+/// Still configured means still delivering, so it can't be reported deleted.
+#[tokio::test]
+async fn a_webhook_the_bucket_keeps_is_not_reported_deleted() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = gitquarry_test_support::undeletable::refusing_deletes(gitquarry_test_support::ctx(dir.path()), "repos/");
+    let repo = repo(&ctx).await;
+    let hook = new_hook("https://hooks.example.com/a", SecretChoice::Generate);
+    let id = webhook::create(&ctx, &repo.uid, hook, &public())
+        .await
+        .unwrap()
+        .webhook
+        .id;
+
+    let refused = webhook::delete(&ctx, &repo.uid, &id).await;
+
+    assert!(matches!(refused, Err(WebhookError::Storage(_))), "{refused:?}");
+    webhook::get(&ctx, &repo.uid, &id).await.unwrap();
+}
+
 #[tokio::test]
 async fn purging_a_repo_takes_its_webhooks_and_their_history() {
     let dir = tempfile::tempdir().unwrap();
