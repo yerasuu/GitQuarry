@@ -10,6 +10,7 @@ use std::path::Path;
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 use std::time::Duration;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, SemaphorePermit};
+use tokio::time::Instant;
 
 /// Peer fetches running at once, across every peer and repo: each is a git
 /// process, a connection and up to a pack's worth of disk.
@@ -32,6 +33,13 @@ const PEER_FETCH_QUEUE_WAIT: Duration = Duration::from_secs(30);
 /// is down gets the same pace as a working one.
 pub const PEER_REFETCH_INTERVAL: Duration = Duration::from_secs(60);
 
+/// A fetch that fails after holding its slot for this long keeps its peer from
+/// getting another for as long as it held that one. Otherwise a peer that
+/// stalls takes the slot back at once, one repo after another; this way it
+/// has one at most half the time. Under every limit that ends a stalled run,
+/// and over what a repo the peer doesn't have takes to be refused.
+const SLOW_FAILURE: Duration = Duration::from_secs(30);
+
 /// Mirrors kept for one peer. The browse view only fetches repos the peer
 /// lists, so this is a backstop against a peer listing thousands.
 pub const MAX_MIRRORS_PER_PEER: usize = 256;
@@ -46,20 +54,25 @@ static SECOND_FETCH_SLOTS: Semaphore = Semaphore::const_new(MAX_SECOND_FETCHES);
 /// waited for.
 static PER_PEER_SLOTS: LazyLock<Mutex<HashMap<String, Arc<Semaphore>>>> = LazyLock::new(Mutex::default);
 
+/// When each peer that failed slowly may be fetched from again, by the name it
+/// is linked under.
+static RESTING_PEERS: LazyLock<Mutex<HashMap<String, Instant>>> = LazyLock::new(Mutex::default);
+
 /// In a peer mirror while its content is what a fetch that ended left; its
 /// mtime is when. Removed before each fetch rather than written over: a fetch
 /// can end without running another line of ours (its caller's future dropped,
 /// the process killed), and may have written only part of the refs by then.
 const FETCHED_MARKER: &str = "gitquarry-peer-fetched";
 
-/// Every fetch slot, or every one open to this peer, stayed taken for the whole wait: the server is
-/// busy, not the peer broken, so the caller can answer "try again later".
+/// Every fetch slot, or every one open to this peer, stayed taken for the
+/// whole wait, or the peer lost its turn by stalling ([`SLOW_FAILURE`]): no
+/// fetch was tried, so the caller can answer "try again later".
 #[derive(Debug)]
 pub struct PeerFetchBusy;
 
 impl std::fmt::Display for PeerFetchBusy {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("too many fetches from peers are already running, try again later")
+        f.write_str("too many fetches from peers are running, or this peer is too slow, try again later")
     }
 }
 
@@ -72,9 +85,35 @@ enum PeerShare {
 }
 
 /// The right to run one fetch from a peer, until dropped.
-pub(super) struct FetchSlot {
+pub(super) struct FetchSlot<'a> {
+    label: &'a str,
     _share: PeerShare,
     _any: SemaphorePermit<'static>,
+}
+
+impl FetchSlot<'_> {
+    /// Runs `fetch`, and makes the peer wait if it fails slowly.
+    pub(super) async fn run<T>(&self, fetch: impl Future<Output = Result<T>>) -> Result<T> {
+        let started = Instant::now();
+        let fetched = fetch.await;
+        let held = started.elapsed();
+        if fetched.is_err() && held >= SLOW_FAILURE {
+            let mut resting = RESTING_PEERS.lock().unwrap_or_else(PoisonError::into_inner);
+            resting.retain(|_, until| *until > Instant::now());
+            // The peer's other fetch may have failed too, after longer.
+            let until = resting.entry(self.label.to_owned()).or_insert_with(Instant::now);
+            *until = (*until).max(Instant::now() + held);
+        }
+        fetched
+    }
+}
+
+fn refuse_resting(label: &str) -> Result<()> {
+    let resting = RESTING_PEERS.lock().unwrap_or_else(PoisonError::into_inner);
+    if resting.get(label).is_some_and(|until| *until > Instant::now()) {
+        return Err(PeerFetchBusy.into());
+    }
+    Ok(())
 }
 
 fn peer_slot(label: &str) -> Arc<Semaphore> {
@@ -91,8 +130,10 @@ fn peer_slot(label: &str) -> Arc<Semaphore> {
 
 /// # Errors
 ///
-/// [`PeerFetchBusy`] when no slot frees up within the wait.
-pub(super) async fn fetch_slot(label: &str) -> Result<FetchSlot> {
+/// [`PeerFetchBusy`] when no slot frees up within the wait, or the peer has to
+/// wait after a slow failure.
+pub(super) async fn fetch_slot(label: &str) -> Result<FetchSlot<'_>> {
+    refuse_resting(label)?;
     // The peer's share first: queueing for it must not hold a shared slot.
     let slot = async {
         let share = tokio::select! {
@@ -102,15 +143,19 @@ pub(super) async fn fetch_slot(label: &str) -> Result<FetchSlot> {
         };
         let any = PEER_FETCH_SLOTS.acquire().await.ok()?;
         Some(FetchSlot {
+            label,
             _share: share,
             _any: any,
         })
     };
-    tokio::time::timeout(PEER_FETCH_QUEUE_WAIT, slot)
+    let slot = tokio::time::timeout(PEER_FETCH_QUEUE_WAIT, slot)
         .await
         .ok()
         .flatten()
-        .ok_or_else(|| PeerFetchBusy.into())
+        .ok_or(PeerFetchBusy)?;
+    // The fetch this one queued behind may be the one that failed.
+    refuse_resting(label)?;
+    Ok(slot)
 }
 
 /// Whether `bare_repo` holds the whole of what the peer had when it was last

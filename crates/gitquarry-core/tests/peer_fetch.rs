@@ -578,3 +578,38 @@ async fn indexing_a_received_pack_is_not_taken_for_a_stalled_peer() {
     fetch.await.unwrap().unwrap();
     assert_eq!(still_indexing, Some(received), "the pack was indexed too fast to tell");
 }
+
+/// Otherwise a stalling peer takes its slot back as soon as it loses it, one
+/// repo after another.
+#[tokio::test]
+async fn a_peer_that_stalled_is_left_alone_for_as_long_as_it_held_its_slot() {
+    use gitquarry_core::mirror::peer::PeerFetchBusy;
+
+    let _turn = HANGING_PEERS.lock().await;
+    let addr = silent_peer().await.to_string();
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = Arc::new(gitquarry_test_support::lab_peers(dir.path()));
+    let base = format!("http://{addr}");
+    let open = |name: &'static str| {
+        let (ctx, base) = (Arc::clone(&ctx), base.clone());
+        tokio::spawn(async move { ctx.open_remote_mirror_at("staller", &base, name).await.map(drop) })
+    };
+    let dialing = |lines: &[String]| lines.iter().any(|line| line.contains("remote-http"));
+    let first = open("acme/one");
+    assert!(dialing(&wait_for_processes(&addr, dialing).await));
+    tokio::time::pause();
+    let err = first.await.unwrap().unwrap_err();
+    assert!(!err.is::<PeerFetchBusy>(), "{err:#}");
+
+    let asked = tokio::time::Instant::now();
+    let err = open("acme/two").await.unwrap().unwrap_err();
+    assert!(err.chain().any(|cause| cause.is::<PeerFetchBusy>()), "{err:#}");
+    assert!(asked.elapsed() < Duration::from_secs(5), "{:?}", asked.elapsed());
+
+    tokio::time::advance(Duration::from_secs(200)).await;
+    tokio::time::resume();
+    let third = open("acme/two");
+    let lines = wait_for_processes(&addr, dialing).await;
+    third.abort();
+    assert!(dialing(&lines), "the peer was never dialed again");
+}
