@@ -24,6 +24,7 @@ pub mod browse;
 pub mod codeowners;
 pub mod http;
 pub(crate) mod lfs;
+mod lfs_pointers;
 mod object_format;
 mod peer_fetch;
 pub mod signing;
@@ -32,6 +33,7 @@ pub(crate) mod stale_locks;
 pub(crate) mod tree_edit;
 
 pub use lfs::LfsLimits;
+pub(crate) use lfs_pointers::lfs_pointers;
 pub use object_format::{ObjectFormat, object_format, remote_object_format};
 pub use peer_fetch::{PeerFetchLimits, fetch_remote_url};
 

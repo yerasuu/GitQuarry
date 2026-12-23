@@ -37,7 +37,7 @@
 use crate::backup::inventory::{self, Class};
 use crate::backup::pager::KeyPages;
 use crate::backup::replica::DEFAULT_CONCURRENCY;
-use crate::backup::{restore_blobs, snapshot};
+use crate::backup::{restore_blobs, restore_missing, snapshot};
 use crate::crypto::Cipher;
 use crate::storage::entities::RepoConfig;
 use crate::storage::remote::{MANIFEST_SUFFIX, PACK_CATALOG_SUFFIX, PackCatalog};
@@ -86,6 +86,12 @@ pub struct RepoRestoreReport {
     /// `refs.json` was not written and the repo isn't usable yet; running
     /// the restore again retries everything.
     pub failures: Vec<String>,
+    /// LFS objects and release assets that the restored repo names and that
+    /// neither the replica nor the live bucket holds. Not failures: running the
+    /// restore again wouldn't find them. Empty when there are `failures`.
+    pub missing: Vec<String>,
+    /// Why `missing` may be short, one line per check that couldn't be made.
+    pub unchecked: Vec<String>,
 }
 
 /// The keys of one repo, built once from its uid.
@@ -122,6 +128,10 @@ impl RepoKeys {
 /// Overwrites the repo's live objects, except an LFS object that is live and
 /// intact; with `dry_run` it only reads.
 ///
+/// Afterwards it looks for what the restored repo names and nobody holds
+/// ([`RepoRestoreReport::missing`]), which takes a second download of the
+/// replica's packs into a temporary directory.
+///
 /// # Errors
 ///
 /// Before anything is written: the backup and `live` don't share their
@@ -137,7 +147,7 @@ impl RepoKeys {
 pub async fn restore_repo(
     backup: &Arc<dyn Backend>,
     live: &Arc<dyn Backend>,
-    cipher: &Cipher,
+    cipher: &Arc<Cipher>,
     uid: &Uid,
     snapshot_id: Option<&str>,
     dry_run: bool,
@@ -181,6 +191,8 @@ pub async fn restore_repo(
         refs_restored: false,
         undeleted: config.deleted_at.is_some(),
         failures: Vec::new(),
+        missing: Vec::new(),
+        unchecked: Vec::new(),
     };
 
     let blobs = keys_under(backup, &keys.prefix).try_filter(|(key, _)| {
@@ -259,6 +271,7 @@ pub async fn restore_repo(
             report.replica_bytes += bytes.len() as u64;
         }
         report.refs_restored = refs.is_some();
+        look_for_missing(backup, live, cipher, &keys.prefix, &mut report).await;
         return Ok(report);
     }
     if report.undeleted {
@@ -276,7 +289,32 @@ pub async fn restore_repo(
             .context("writing refs.json")?;
         report.refs_restored = true;
     }
+    look_for_missing(backup, live, cipher, &keys.prefix, &mut report).await;
     Ok(report)
+}
+
+/// Fills in [`RepoRestoreReport::missing`]. The repo is restored by now, so a
+/// check that can't be made is a line for the operator, never an error.
+async fn look_for_missing(
+    backup: &Arc<dyn Backend>,
+    live: &Arc<dyn Backend>,
+    cipher: &Arc<Cipher>,
+    repo_prefix: &str,
+    report: &mut RepoRestoreReport,
+) {
+    match restore_missing::release_assets(backup, live.as_ref(), cipher, repo_prefix).await {
+        Ok(missing) => report.missing.extend(missing),
+        Err(e) => report.unchecked.push(format!("release assets: {e:#}")),
+    }
+    if !report.refs_restored {
+        return;
+    }
+    match restore_missing::lfs_objects(backup, live, cipher, repo_prefix).await {
+        Ok(missing) => report.missing.extend(missing),
+        Err(e) => report
+            .unchecked
+            .push(format!("git history and the LFS objects it points to: {e:#}")),
+    }
 }
 
 /// The oid of an LFS object's key, `repos/<uid>/lfs/<oid>`.

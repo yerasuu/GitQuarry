@@ -8,7 +8,9 @@ use gitquarry_core::backup::schedule;
 use gitquarry_core::crypto::Cipher;
 use gitquarry_core::domain::repo;
 use gitquarry_core::storage::entities::Visibility;
-use gitquarry_core::storage::remote::{PACK_CATALOG_FORMAT, PackCatalog, UnsupportedPackCatalog};
+use gitquarry_core::storage::remote::{
+    AssetMeta, PACK_CATALOG_FORMAT, PackCatalog, ReleaseMeta, UnsupportedPackCatalog,
+};
 use gitquarry_core::storage::uid::Uid;
 use gitquarry_core::storage::{self, Backend, Cas, list_all_keys, put_json};
 use gitquarry_test_support::{Work, backend, git};
@@ -374,4 +376,85 @@ async fn a_damaged_live_lfs_object_is_replaced_by_the_replicas() {
 
     assert!(report.failures.is_empty(), "{report:?}");
     assert!(read(live, &key).await == read(backup, &key).await);
+}
+
+fn pointer(oid: &str, size: usize) -> String {
+    format!("version https://git-lfs.github.com/spec/v1\noid sha256:{oid}\nsize {size}\n")
+}
+
+fn asset(object: &str) -> AssetMeta {
+    AssetMeta {
+        filename: "tool.tgz".to_string(),
+        size: 4,
+        sha256: oid_of(b"tool"),
+        uploaded_at: String::new(),
+        uploaded_by: "alice".to_string(),
+        signature: None,
+        signature_verified: false,
+        object: Some(object.to_string()),
+    }
+}
+
+#[tokio::test]
+async fn what_the_repo_names_and_nobody_holds_is_reported_and_does_not_stop_the_restore() {
+    let lost = oid_of(b"lost");
+    let Purged {
+        ctx, live, backup, uid, ..
+    } = &purged_repo_with(&pointer(&lost, 4)).await;
+    let assets = format!("repos/{uid}/releases/v1/assets");
+    let release = ReleaseMeta {
+        tag: "v1".to_string(),
+        assets: vec![asset("only-live"), asset("gone")],
+        ..Default::default()
+    };
+    live.put_cas(&format!("{assets}/only-live"), b"unused".to_vec(), None)
+        .await
+        .unwrap();
+    let key = format!("repos/{uid}/releases/v1/meta.json");
+    put_json(backup.as_ref(), &key, &release, None, &ctx.cipher)
+        .await
+        .unwrap();
+
+    for dry_run in [true, false] {
+        let report = restore_repo(backup, live, &ctx.cipher, uid, None, dry_run)
+            .await
+            .unwrap();
+        assert!(report.failures.is_empty() && report.refs_restored, "{report:?}");
+        assert!(report.unchecked.is_empty(), "{report:?}");
+        assert_eq!(
+            report.missing,
+            [
+                format!("{assets}/gone (tool.tgz of release v1)"),
+                format!("repos/{uid}/lfs/{lost}")
+            ]
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_lfs_object_that_is_only_live_is_not_missing() {
+    let oid = oid_of(b"in live");
+    let Purged {
+        ctx, live, backup, uid, ..
+    } = &purged_repo_with(&pointer(&oid, 7)).await;
+    put_lfs(live, &ctx.cipher, uid, &oid, b"in live").await;
+
+    let report = restore_repo(backup, live, &ctx.cipher, uid, None, false).await.unwrap();
+
+    assert!(report.missing.is_empty() && report.unchecked.is_empty(), "{report:?}");
+}
+
+#[tokio::test]
+async fn a_replica_without_the_packs_its_refs_need_says_it_could_not_be_checked() {
+    let Purged {
+        ctx, live, backup, uid, ..
+    } = &purged_repo_with("hello\n").await;
+    let packs = list_all_keys(backup.as_ref(), &format!("repos/{uid}/objects/pack/"))
+        .await
+        .unwrap();
+    backup.delete_many(&packs).await.unwrap();
+
+    let report = restore_repo(backup, live, &ctx.cipher, uid, None, true).await.unwrap();
+
+    assert_eq!(report.unchecked.len(), 1, "{report:?}");
 }

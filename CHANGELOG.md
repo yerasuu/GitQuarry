@@ -165,6 +165,10 @@ serves for the running version.
 - `gitquarry restore --repo` leaves a live LFS object that is intact as it is
   instead of overwriting it, and refuses one of the replica whose content does
   not match its oid.
+- `gitquarry restore --repo` lists the LFS objects and release assets that the
+  restored repo needs and that neither the live bucket nor the replica holds,
+  dry run included. It used to say nothing. The check downloads the repo's packs
+  once more, into the temporary directory.
 - A fork from a peer never ends as an empty public repo. A fetch that was cut
   or failed no longer counts as fetched, for a fork or for browsing the peer's
   repo; an empty repo can't be forked; and a fork that fails removes what it

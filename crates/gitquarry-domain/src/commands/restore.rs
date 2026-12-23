@@ -21,7 +21,7 @@
 use anyhow::{Context, Result, bail};
 use gitquarry_core::backup::dest::{self, Dest, Resolved, Source};
 use gitquarry_core::backup::restore_blobs::BlobReport;
-use gitquarry_core::backup::restore_repo::{self, EntitySource};
+use gitquarry_core::backup::restore_repo::{self, EntitySource, RepoRestoreReport};
 use gitquarry_core::backup::snapshot;
 use gitquarry_core::crypto::Cipher;
 use gitquarry_core::storage::Backend;
@@ -288,10 +288,27 @@ fn warn_missing_blobs(blobs: &BlobReport) {
     }
 }
 
+/// [`warn_missing_blobs`] for one repo, and as little of a failure.
+fn warn_missing_from_repo(report: &RepoRestoreReport) {
+    if !report.missing.is_empty() {
+        warn!(
+            "objects of this repo that neither the live bucket nor the replica holds ({}); downloading them fails \
+             until they are uploaded again:",
+            report.missing.len()
+        );
+        for missing in &report.missing {
+            warn!("  - {missing}");
+        }
+    }
+    for unchecked in &report.unchecked {
+        warn!("couldn't check whether anything is missing from the replica: {unchecked}");
+    }
+}
+
 async fn run_repo(
     resolved: &Resolved,
     live: &Arc<dyn Backend>,
-    cipher: &Cipher,
+    cipher: &Arc<Cipher>,
     bucket: &str,
     uid: &Uid,
     snapshot_id: Option<&str>,
@@ -336,6 +353,7 @@ async fn run_repo(
                 report.failures.len()
             );
         }
+        warn_missing_from_repo(&report);
         info!("(dry-run -- run again with --apply to actually overwrite them)");
         return Ok(());
     }
@@ -356,6 +374,7 @@ async fn run_repo(
             report.failures.len()
         );
     }
+    warn_missing_from_repo(&report);
     // The repo's name claim and its owner/visible/permission indexes are
     // derived and not part of a per-repo restore: without the backfill the
     // repo exists but nothing resolves its name.

@@ -132,7 +132,10 @@ snapshot. `restore <snapshot-id>` writes back whatever the snapshot holds
 (`restore --list` shows its classes) and keeps a repo's live `refs.json` if
 one of its packs fails; `restore --repo` takes git, LFS and releases from the
 replica even when the snapshot has them. An LFS object that is live and intact
-stays as it is.
+stays as it is. LFS objects and release assets that the repo needs and that
+neither the live bucket nor the replica holds are listed as a warning and don't
+fail the restore; finding them rebuilds the repo in the temporary directory
+(`TMPDIR`), which needs room for its packs.
 
 A default snapshot holds package records but not the files they name, so
 `restore <snapshot-id>` copies from the replica at the same destination each
