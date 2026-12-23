@@ -14,6 +14,7 @@ use crate::webui::{
 use axum::extract::{Multipart, Path, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{Html, IntoResponse, Redirect, Response};
+use gitquarry_core::app::AppContext;
 use gitquarry_core::auth::entities::User;
 use gitquarry_core::auth::{access, domain};
 use gitquarry_core::validate;
@@ -425,25 +426,34 @@ pub(crate) async fn handler_avatar_delete_post(
     Ok(Redirect::to("/_account/profile").into_response())
 }
 
+async fn read_avatar(ctx: &AppContext, username: &str) -> anyhow::Result<Vec<u8>> {
+    let tmp_dir = tempfile::tempdir()?;
+    let tmp_path = tmp_dir.path().join("avatar");
+    ctx.avatar_remote().download_avatar(username, &tmp_path).await?;
+    Ok(tokio::fs::read(&tmp_path).await?)
+}
+
 /// `GET /_avatar/<username>` — public, no login gate, same as the identicon
 /// it replaces: this is what every `<img>` [`crate::webui::identicon::account_avatar`]
 /// renders actually fetches.
 ///
-/// An unknown user and one without an avatar get the same 404: telling them
-/// apart would let anyone test which accounts exist.
+/// An unknown user, one without an avatar and one whose stored image can't be
+/// read get the same 404: telling them apart would let anyone test which
+/// accounts exist. The last one is logged, since only there is something wrong.
 pub(crate) async fn handler_avatar_get(State(ctx): State_, Path(username): Path<String>) -> Result<Response, AppError> {
+    let no_avatar = || AppError::not_found(anyhow::anyhow!("no such avatar"));
     let Some(content_type) = access::get_user(ctx.backend().as_ref(), &ctx.cipher, &username)
         .await?
         .0
         .and_then(|user| user.avatar_content_type)
     else {
-        return Err(AppError::not_found(anyhow::anyhow!("no such avatar")));
+        return Err(no_avatar());
     };
 
-    let tmp_dir = tempfile::tempdir()?;
-    let tmp_path = tmp_dir.path().join("avatar");
-    ctx.avatar_remote().download_avatar(&username, &tmp_path).await?;
-    let bytes = tokio::fs::read(&tmp_path).await?;
+    let bytes = read_avatar(&ctx, &username).await.map_err(|error| {
+        tracing::error!(target: "gitquarry_webui::avatar", username, error = %format!("{error:#}"), "couldn't read a stored avatar");
+        no_avatar()
+    })?;
 
     Ok((
         StatusCode::OK,

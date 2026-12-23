@@ -159,3 +159,36 @@ async fn an_uploaded_avatar_is_served_and_shown_to_anyone() {
         profile.body
     );
 }
+
+/// The account still says it has an avatar, but its image is gone or can't be
+/// decrypted: an error here would tell that the account exists.
+#[tokio::test]
+async fn an_unreadable_avatar_answers_exactly_like_an_unknown_user() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = Arc::new(ctx(dir.path()));
+    user(&ctx, "alice", false).await;
+    let app = gitquarry_webui::webui::router(Arc::clone(&ctx));
+    let source = dir.path().join("upload");
+    std::fs::write(&source, b"avatar bytes").unwrap();
+    gitquarry_core::auth::domain::user::set_avatar(
+        &ctx,
+        "alice",
+        "image/png",
+        &source,
+        gitquarry_i18n::Locale::DEFAULT,
+    )
+    .await
+    .unwrap();
+    let unknown = Session::get_as(&app, "/_avatar/nobody", None).await;
+    assert_eq!(unknown.status, StatusCode::NOT_FOUND);
+
+    ctx.backend().put_stream("avatars/alice", &source).await.unwrap();
+    let corrupt = Session::get_as(&app, "/_avatar/alice", None).await;
+    ctx.avatar_remote().delete_avatar("alice").await;
+    let missing = Session::get_as(&app, "/_avatar/alice", None).await;
+    for page in [corrupt, missing] {
+        assert_eq!(page.status, unknown.status);
+        assert_eq!(page.headers, unknown.headers);
+        assert_eq!(page.body, unknown.body);
+    }
+}

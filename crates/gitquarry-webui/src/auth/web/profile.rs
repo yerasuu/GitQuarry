@@ -26,6 +26,7 @@ use gitquarry_core::auth::access;
 use gitquarry_core::domain;
 use gitquarry_core::storage;
 use gitquarry_core::storage::entities::{OwnerRef, RepoConfig, Visibility};
+use gitquarry_core::storage::uid::Uid;
 use maud::{Markup, PreEscaped, html};
 use std::sync::Arc;
 use tokio::task::JoinSet;
@@ -57,26 +58,20 @@ pub(crate) async fn handler_profile_get(
     // repo's own access check (via `effective_permission`) still applies
     // independently once you actually open one.
     let can_see_private = viewer.as_ref().is_some_and(|u| u.username == name);
-    let owner_ref = access::get_user(ctx.backend().as_ref(), &ctx.cipher, &name)
-        .await?
-        .0
-        .map(|u| OwnerRef::User(u.uid));
-    let repos = list_owned_repos(&ctx, owner_ref.as_ref(), viewer.is_some(), can_see_private).await?;
+    let account = access::get_user(ctx.backend().as_ref(), &ctx.cipher, &name).await?.0;
+    // A name nobody has is listed under a uid nobody has: skipping the listing
+    // would answer sooner than for an account, and tell which names exist.
+    let owner_ref = OwnerRef::User(account.as_ref().map_or_else(Uid::new, |u| u.uid.clone()));
+    let repos = list_owned_repos(&ctx, &owner_ref, viewer.is_some(), can_see_private).await?;
     let topnav = login::topnav(&ctx, &headers).await;
     let locale = effective_locale(&ctx, &headers).await;
     let is_own_profile = viewer.as_ref().is_some_and(|u| u.username == name);
     // Only a `User` (never a `Group`, which has no `favorites_public`/avatar
     // of its own) can have opted into a public favorites list or uploaded an
     // avatar — see [`super::favorites`] for what the former does with the
-    // flag. Already in hand for the viewer's own profile — no need for a
-    // second lookup; one shared fetch covers both fields for anyone else's.
-    let (favorites_public, avatar_content_type) = match &viewer {
-        Some(u) if u.username == name => (u.favorites_public, u.avatar_content_type.clone()),
-        _ => match access::get_user(ctx.backend().as_ref(), &ctx.cipher, &name).await?.0 {
-            Some(u) => (u.favorites_public, u.avatar_content_type),
-            None => (false, None),
-        },
-    };
+    // flag.
+    let (favorites_public, avatar_content_type) =
+        account.map_or((false, None), |u| (u.favorites_public, u.avatar_content_type));
     let body = render_profile(
         &name,
         &repos,
@@ -98,10 +93,9 @@ pub(crate) async fn handler_profile_get(
     .into_response())
 }
 
-/// Every repo whose `RepoConfig::owner` uid matches `owner_ref` (`None` if
-/// `name` resolved to neither a user nor a group, i.e. nothing to list):
-/// `public` always included, `limited` if `viewer_logged_in` (any session,
-/// not specifically this profile's), and `private`/`unlisted` only if
+/// Every repo whose `RepoConfig::owner` uid matches `owner_ref`: `public`
+/// always included, `limited` if `viewer_logged_in` (any session, not
+/// specifically this profile's), and `private`/`unlisted` only if
 /// `can_see_private` — an unlisted repo is readable by link, never listed
 /// to someone who didn't already know it. A soft-deleted repo is left out for
 /// everyone. Candidate uids come from `list_owned_repo_uids`
@@ -113,14 +107,16 @@ pub(crate) async fn handler_profile_get(
 /// a repo that moved to a different owner since.
 pub(crate) async fn list_owned_repos(
     ctx: &AppContext,
-    owner_ref: Option<&OwnerRef>,
+    owner_ref: &OwnerRef,
     viewer_logged_in: bool,
     can_see_private: bool,
 ) -> Result<Vec<(String, RepoConfig)>> {
-    let Some(owner_ref) = owner_ref else {
-        return Ok(Vec::new());
-    };
-    let uids = storage::settings::list_owned_repo_uids(ctx.backend().as_ref(), owner_ref).await?;
+    let mut uids = storage::settings::list_owned_repo_uids(ctx.backend().as_ref(), owner_ref).await?;
+    // Reads a config that isn't there, so an owner with no repos, or a name
+    // nobody has, takes as long as one whose repos this viewer can't see.
+    if uids.is_empty() {
+        uids.push(Uid::new());
+    }
     let mut set = JoinSet::new();
     for uid in uids {
         let backend = ctx.backend();

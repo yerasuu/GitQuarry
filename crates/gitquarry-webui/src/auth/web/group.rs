@@ -65,7 +65,7 @@ pub(crate) async fn handler_group_get(
     let can_manage = access::can_manage_group(viewer.as_ref(), &chain);
 
     let owner_ref = OwnerRef::Group(group.uid.clone());
-    let repos = list_owned_repos(&ctx, Some(&owner_ref), true, true).await?;
+    let repos = list_owned_repos(&ctx, &owner_ref, true, true).await?;
     let subgroups = access::list_child_groups(ctx.backend().as_ref(), &ctx.cipher, &group.uid).await?;
     let names = uid_to_username_map(&ctx).await?;
 

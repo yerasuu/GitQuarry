@@ -46,7 +46,7 @@ pub(crate) async fn handler_repos_get(
                 // `domain::group::visible_groups`) is exactly the relationship
                 // `auth::web::group` shows a group's private repos to.
                 let owner = OwnerRef::Group(group.uid.clone());
-                let repos = list_owned_repos(&ctx, Some(&owner), true, true).await?;
+                let repos = list_owned_repos(&ctx, &owner, true, true).await?;
                 sections.push((group, repos));
             }
             render_groups_tab(&sections, locale)
@@ -54,7 +54,7 @@ pub(crate) async fn handler_repos_get(
         "shared" => render_shared_tab(&granted_repos(&ctx, &me).await?, locale),
         _ => {
             let owner = OwnerRef::User(me.uid.clone());
-            render_yours_tab(&list_owned_repos(&ctx, Some(&owner), true, true).await?, locale)
+            render_yours_tab(&list_owned_repos(&ctx, &owner, true, true).await?, locale)
         }
     };
 
