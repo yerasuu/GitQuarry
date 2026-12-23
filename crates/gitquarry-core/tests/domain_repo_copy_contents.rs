@@ -2,13 +2,18 @@
 //! source's prefix, and what stays the source's.
 
 use gitquarry_core::app::{AppContext, ResolvedRepo};
+use gitquarry_core::auth::domain::user::set_storage_quota;
 use gitquarry_core::crypto::CompressionStrategy;
 use gitquarry_core::domain::repo;
+use gitquarry_core::owner_quota::OverQuota;
+use gitquarry_core::storage::Cas;
 use gitquarry_core::storage::entities::{OwnerRef, RepoConfig, Visibility};
-use gitquarry_core::storage::settings::put_repo_config;
+use gitquarry_core::storage::remote::{AssetMeta, TrashCause, unique_asset_object};
+use gitquarry_core::storage::settings::{put_repo_config, sum_owner_repo_bytes};
 use gitquarry_core::storage::uid::Uid;
 use gitquarry_i18n::Locale;
 use gitquarry_test_support::ctx;
+use std::path::Path;
 
 /// A fork of `source` and a repo made from it as a template.
 async fn copies(ctx: &AppContext, source: &ResolvedRepo) -> [ResolvedRepo; 2] {
@@ -111,4 +116,102 @@ async fn a_copy_takes_only_what_is_listed_as_inherited() {
             ]
         );
     }
+}
+
+/// Adds an asset of `size` bytes to the release of `tag`, creating it if there
+/// is none. Returns the asset's object.
+async fn add_asset(source: &ResolvedRepo, tag: &str, size: u64, is_draft: bool, dir: &Path) -> String {
+    let filename = format!("{size}.bin");
+    let object = unique_asset_object(&filename);
+    let path = dir.join(&filename);
+    tokio::fs::write(&path, vec![7; size as usize]).await.unwrap();
+    source.remote.upload_asset(tag, &object, &path).await.unwrap();
+    let (mut release, etag) = source.remote.get_release(tag).await.unwrap();
+    release.tag = tag.to_string();
+    release.is_draft = is_draft;
+    release.assets.push(AssetMeta {
+        filename,
+        size,
+        sha256: "0".repeat(64),
+        uploaded_at: "2026-12-01T00:00:00Z".to_string(),
+        uploaded_by: "alice".to_string(),
+        signature: None,
+        signature_verified: false,
+        object: Some(object.clone()),
+    });
+    let stored = source.remote.put_release(&release, etag.as_deref()).await.unwrap();
+    assert_eq!(stored, Cas::Ok);
+    object
+}
+
+/// Drafts are for the source's developers and the trash for whoever manages it,
+/// while forking takes read. `v1/rc1` is a draft inside `v1`'s own prefix, and the
+/// trashed asset of `v1` lies next to the live one.
+#[tokio::test]
+async fn a_copy_gets_the_published_releases_and_no_draft_or_trash() {
+    const CAUSE: TrashCause<'static> = TrashCause {
+        deleted_by: "alice",
+        reason: "it held a key",
+        origin: "",
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let files = tempfile::tempdir().unwrap();
+    let ctx = ctx(dir.path());
+    let source = template(&ctx).await;
+    let live = add_asset(&source, "v1", 10, false, files.path()).await;
+    add_asset(&source, "v1", 200, false, files.path()).await;
+    source.remote.trash_asset("v1", "200.bin", CAUSE).await.unwrap();
+    add_asset(&source, "v1/rc1", 3000, true, files.path()).await;
+    add_asset(&source, "v0", 40_000, false, files.path()).await;
+    source.remote.trash_release("v0", CAUSE).await.unwrap();
+
+    let copies = copies(&ctx, &source).await;
+
+    for copy in &copies {
+        let stored: Vec<_> = suffixes(&ctx, copy)
+            .await
+            .into_iter()
+            .filter(|suffix| suffix.starts_with("release"))
+            .collect();
+        assert_eq!(
+            stored,
+            [
+                format!("releases/v1/assets/{live}"),
+                "releases/v1/meta.json".to_string()
+            ]
+        );
+        let downloaded = files.path().join("downloaded");
+        copy.remote.download_asset("v1", &live, &downloaded).await.unwrap();
+        assert_eq!(tokio::fs::read(&downloaded).await.unwrap(), [7; 10]);
+    }
+    let bob = OwnerRef::User(Uid::from("u-bob".to_string()));
+    let backend = ctx.backend();
+    let used = sum_owner_repo_bytes(backend.as_ref(), &ctx.cipher, &bob).await.unwrap();
+    assert_eq!(used, 2 * 10);
+    // The source keeps its own, to restore or to publish.
+    assert_eq!(source.remote.list_release_trash(None).await.unwrap().len(), 2);
+    assert!(source.remote.get_release("v1/rc1").await.unwrap().1.is_some());
+}
+
+/// What a copy leaves behind isn't weighed against its owner's quota either.
+#[tokio::test]
+async fn a_copy_is_weighed_without_the_drafts_and_trash_it_does_not_get() {
+    let dir = tempfile::tempdir().unwrap();
+    let files = tempfile::tempdir().unwrap();
+    let ctx = ctx(dir.path());
+    let source = template(&ctx).await;
+    let bob = OwnerRef::User(gitquarry_test_support::account(&ctx, "bob", None).await.uid);
+    add_asset(&source, "v1", 10, false, files.path()).await;
+    add_asset(&source, "v2", 3000, true, files.path()).await;
+    let quota = async |bytes| set_storage_quota(&ctx, "bob", Some(bytes), Locale::En).await.unwrap();
+
+    quota(9).await;
+    let Err(refused) = repo::fork(&ctx, &source, "bob/fork", None, bob.clone(), "bob", Locale::En).await else {
+        panic!("a published release went over the quota");
+    };
+    assert_eq!(refused.downcast_ref::<OverQuota>().unwrap().incoming, 10);
+
+    quota(10).await;
+    let forked = repo::fork(&ctx, &source, "bob/fork", None, bob, "bob", Locale::En).await;
+    assert!(forked.unwrap().is_some());
 }

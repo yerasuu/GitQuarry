@@ -25,7 +25,7 @@ use crate::auth::entities::{Permission, User};
 use crate::crypto::Cipher;
 use crate::owner_quota::{self, HeldRoom, OverQuota};
 use crate::storage::entities::{Label, OwnerRef, RepoConfig, Visibility};
-use crate::storage::remote::{Manifest, PACK_CATALOG_SUFFIX, Remote};
+use crate::storage::remote::{Manifest, PACK_CATALOG_SUFFIX, PublishedReleases, Remote};
 use crate::storage::uid::Uid;
 use crate::storage::{self, Backend, Cas};
 use crate::validate;
@@ -360,23 +360,25 @@ async fn hold_move_room<'a>(
         })
 }
 
-/// Holds room in `owner`'s quota for a copy of `source`, whose config is
-/// `config`, to keep until the copy is stored. The copy is counted as its
-/// source is: git, LFS and release assets, trashed ones too, which it gets all
-/// of.
+/// Holds room in `owner`'s quota for a copy of the repo whose config is
+/// `config`, to keep until the copy is stored. Only what the copy gets is
+/// weighed: git, LFS and the assets of `releases`, not the source's drafts and
+/// trash, which count for the source's owner alone.
 ///
 /// # Errors
 ///
 /// [`OverQuota`], or a read failed.
 pub(crate) async fn hold_copy_room<'a>(
     ctx: &'a AppContext,
-    source: &ResolvedRepo,
     config: &RepoConfig,
+    releases: &PublishedReleases,
     owner: &OwnerRef,
 ) -> Result<Option<HeldRoom<'a>>> {
-    let backend = ctx.backend();
-    let incoming = storage::settings::repo_bytes(backend.as_ref(), &ctx.cipher, &source.uid, config);
-    owner_quota::hold_room(ctx, owner, incoming).await
+    let incoming = config
+        .pack_bytes
+        .saturating_add(config.lfs_bytes)
+        .saturating_add(releases.bytes);
+    owner_quota::hold_room(ctx, owner, std::future::ready(Ok(incoming))).await
 }
 
 /// Undoes a move whose new name, `taken`, went to another repo between its
@@ -730,8 +732,9 @@ async fn purge_at(
 
 /// What a repo duplication ([`fork`]/[`create_from_template`], both built on
 /// `Remote::copy_contents_to`) takes from its source: the git data, the LFS
-/// objects its pointers name, the search index derived from it, and the
-/// releases with their trash.
+/// objects its pointers name and the search index derived from it. Releases go
+/// one by one ([`Remote::published_releases`]), because `releases/` also holds
+/// what only the source's developers and managers may see.
 ///
 /// A list of what is taken, not of what is left out, because what is left out
 /// belongs to the source and its people, and a store added later must not
@@ -745,17 +748,11 @@ async fn purge_at(
 ///   `merges/` are the source's conversations. s3db also keeps an archived
 ///   copy of every deleted comment under them, which the source's own pages no
 ///   longer show.
+/// - `release-trash/` lists the releases its people took down.
 /// - `lfs-locks/`, `lfs-lock-paths/`, `publish/`, `publish-log/`,
 ///   `webhook-deliveries/` and `webhook-queue/` are state of something the copy
 ///   doesn't have.
-pub(super) const INHERITED_BY_A_COPY: [&str; 6] = [
-    "objects/pack/",
-    PACK_CATALOG_SUFFIX,
-    "lfs/",
-    "search-index/",
-    "releases/",
-    "release-trash/",
-];
+pub(super) const INHERITED_BY_A_COPY: [&str; 4] = ["objects/pack/", PACK_CATALOG_SUFFIX, "lfs/", "search-index/"];
 
 /// The rest of [`fork`]/[`create_from_template`] once `new_config` is decided:
 /// `false` if another create took the destination's name over meanwhile.
@@ -763,12 +760,13 @@ async fn store_copy(
     ctx: &AppContext,
     source: &ResolvedRepo,
     source_manifest: &Manifest,
+    releases: &PublishedReleases,
     dest: &ResolvedRepo,
     new_config: &RepoConfig,
     locale: gitquarry_i18n::Locale,
 ) -> Result<bool> {
     let copy = source.remote.copy_contents_to(&dest.remote, |suffix| {
-        INHERITED_BY_A_COPY.iter().any(|prefix| suffix.starts_with(prefix))
+        INHERITED_BY_A_COPY.iter().any(|prefix| suffix.starts_with(prefix)) || releases.contains(suffix)
     });
     new_repo::store(ctx, dest, new_config, source_manifest, locale, copy).await
 }
@@ -817,7 +815,8 @@ pub async fn fork(
     // its visibility.
     let _slot = ctx.copy_slots.take(acting_username).await?;
     let (source_config, _etag) = source.remote.get_repo_config().await?;
-    let _room = hold_copy_room(ctx, source, &source_config, &dest_owner).await?;
+    let releases = source.remote.published_releases().await?;
+    let _room = hold_copy_room(ctx, &source_config, &releases, &dest_owner).await?;
     let manifest = manifest_to_copy(source, locale).await?;
     let Some(dest) = ctx.create_repo(dest_full_name).await? else {
         return Ok(None);
@@ -874,7 +873,7 @@ pub async fn fork(
         issue_priorities: source_config.issue_priorities.clone(),
         issue_kinds: source_config.issue_kinds.clone(),
     };
-    if !store_copy(ctx, source, &manifest, &dest, &new_config, locale).await? {
+    if !store_copy(ctx, source, &manifest, &releases, &dest, &new_config, locale).await? {
         return Ok(None);
     }
     bump_fork_count(ctx, &source.uid).await;
@@ -929,7 +928,8 @@ pub async fn create_from_template(
     if !source_config.is_template {
         bail!("{}", gitquarry_i18n::shared::repo::repo_not_a_template(locale));
     }
-    let _room = hold_copy_room(ctx, source, &source_config, &dest_owner).await?;
+    let releases = source.remote.published_releases().await?;
+    let _room = hold_copy_room(ctx, &source_config, &releases, &dest_owner).await?;
     let manifest = manifest_to_copy(source, locale).await?;
     let Some(dest) = ctx.create_repo(dest_full_name).await? else {
         return Ok(None);
@@ -976,7 +976,7 @@ pub async fn create_from_template(
         issue_priorities: source_config.issue_priorities.clone(),
         issue_kinds: source_config.issue_kinds.clone(),
     };
-    if !store_copy(ctx, source, &manifest, &dest, &new_config, locale).await? {
+    if !store_copy(ctx, source, &manifest, &releases, &dest, &new_config, locale).await? {
         return Ok(None);
     }
     Ok(Some(dest))

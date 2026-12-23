@@ -262,7 +262,12 @@ async fn run_fork(
                 if taken(ctx, &dest).await? {
                     return Err(already_exists(&dest));
                 }
-                let _room = domain::repo::hold_copy_room(ctx, &source_resolved, &source_config, &owner)
+                let releases = source_resolved
+                    .remote
+                    .published_releases()
+                    .await
+                    .map_err(|e| ApiError::internal(&e))?;
+                let _room = domain::repo::hold_copy_room(ctx, &source_config, &releases, &owner)
                     .await
                     .map_err(|e| copy_error(&e))?;
                 let config = RepoConfig {

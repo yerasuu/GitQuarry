@@ -73,6 +73,21 @@ impl AssetMeta {
     }
 }
 
+/// The published releases of a repo, as one read of their metadata found them.
+pub(crate) struct PublishedReleases {
+    /// The metadata and the asset objects, as suffixes under the repo's prefix.
+    objects: BTreeSet<String>,
+    /// Plaintext bytes of the assets, what [`release_bytes`] will count of a
+    /// copy that holds only [`Self::contains`]'s objects.
+    pub(crate) bytes: u64,
+}
+
+impl PublishedReleases {
+    pub(crate) fn contains(&self, suffix: &str) -> bool {
+        self.objects.contains(suffix)
+    }
+}
+
 /// A fresh object name for an upload of `filename`. Random rather than
 /// content-addressed so the loser of a metadata CAS can delete its own
 /// object without any chance of removing bytes another asset references.
@@ -682,6 +697,39 @@ impl Remote {
             &self.key(&format!("{RELEASES_PREFIX}/")),
         )
         .await
+    }
+
+    /// The releases anyone who can read the repo may see. Left out are the
+    /// drafts, and every object no published release lists: a trashed asset
+    /// stays in place under `releases/<tag>/assets/` (see
+    /// [`Self::trash_release`]), so its key alone doesn't tell.
+    ///
+    /// # Errors
+    ///
+    /// A release's metadata can't be read or decrypted.
+    pub(crate) async fn published_releases(&self) -> Result<PublishedReleases> {
+        let mut published = PublishedReleases {
+            objects: BTreeSet::new(),
+            bytes: 0,
+        };
+        for tag in self.list_release_tags().await? {
+            let (release, etag) = self
+                .get_release(&tag)
+                .await
+                .with_context(|| format!("reading release {tag}"))?;
+            if etag.is_none() || release.is_draft {
+                continue;
+            }
+            let dir = format!("{RELEASES_PREFIX}/{tag}");
+            for asset in &release.assets {
+                published
+                    .objects
+                    .insert(format!("{dir}/assets/{}", asset.object_name()));
+                published.bytes = published.bytes.saturating_add(asset.size);
+            }
+            published.objects.insert(format!("{dir}/{RELEASE_META_SUFFIX}"));
+        }
+        Ok(published)
     }
 
     /// Uploads one release asset's bytes as `object` (streaming — same
