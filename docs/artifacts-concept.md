@@ -79,7 +79,9 @@ formats with `DELETE /_api/v1/packages/<namespace>/<format>/<name>` and
 - **Package**: it is marked `deleting`, which refuses publishes with 409
   `package_deleting`, then its versions go, then the package, which frees its
   name for any namespace. If that fails part-way the mark stays: sending the
-  delete again finishes it.
+  delete again finishes it. Of two running at once, in one process or in two,
+  the one that ends last answers 404 and leaves alone whatever has been
+  published under the name since.
 - **Quota**: the owner gets back every deleted record, and a blob's bytes once
   none of the owner's versions uses it. A failure after the record is gone
   leaves usage too high, never too low.

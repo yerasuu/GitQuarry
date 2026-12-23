@@ -310,10 +310,18 @@ async fn the_mark_of_a_delete_that_died_stops_neither_a_publish_nor_a_delete() {
 
 type Action = Pin<Box<dyn Future<Output = ()> + Send>>;
 
-/// Runs an action once, right before the first create of a key that
-/// contains `at`: what another request does in exactly that gap.
+#[derive(Clone, Copy, PartialEq)]
+enum Op {
+    Get,
+    Put,
+    DeleteCas,
+}
+
+/// Runs an action once, right before the first `op` on a key that contains
+/// `at`: what another request does in exactly that gap.
 struct Interleaved {
     inner: Arc<dyn Backend>,
+    op: Op,
     at: &'static str,
     action: Mutex<Option<Action>>,
 }
@@ -324,19 +332,48 @@ impl std::fmt::Debug for Interleaved {
     }
 }
 
-#[async_trait::async_trait]
-impl Backend for Interleaved {
-    async fn put_cas(&self, key: &str, body: Vec<u8>, expected_etag: Option<&str>) -> anyhow::Result<Cas> {
-        if key.contains(self.at) {
+impl Interleaved {
+    /// The object with an etag of its content, as on S3. The local engine
+    /// counts writes and starts again once the key is deleted, so an object
+    /// stored anew would get the etag of the one deleted before it.
+    async fn read(&self, key: &str) -> anyhow::Result<(Vec<u8>, Option<String>)> {
+        let (body, etag) = self.inner.get(key).await?;
+        let etag = etag.map(|etag| format!("{etag}-{}", sha256(&body)));
+        Ok((body, etag))
+    }
+
+    /// The local engine's etag behind `etag`, `None` if the object changed.
+    async fn local_etag(&self, key: &str, etag: &str) -> anyhow::Result<Option<String>> {
+        let (_, current) = self.read(key).await?;
+        let current = current.filter(|current| current == etag);
+        Ok(current.and_then(|current| Some(current.split_once('-')?.0.to_string())))
+    }
+
+    async fn before(&self, op: Op, key: &str) {
+        if op == self.op && key.contains(self.at) {
             let action = self.action.lock().unwrap().take();
             if let Some(action) = action {
                 action.await;
             }
         }
-        self.inner.put_cas(key, body, expected_etag).await
+    }
+}
+
+#[async_trait::async_trait]
+impl Backend for Interleaved {
+    async fn put_cas(&self, key: &str, body: Vec<u8>, expected_etag: Option<&str>) -> anyhow::Result<Cas> {
+        self.before(Op::Put, key).await;
+        let Some(expected) = expected_etag else {
+            return self.inner.put_cas(key, body, None).await;
+        };
+        match self.local_etag(key, expected).await? {
+            Some(etag) => self.inner.put_cas(key, body, Some(&etag)).await,
+            None => Ok(Cas::Conflict),
+        }
     }
     async fn get(&self, key: &str) -> anyhow::Result<(Vec<u8>, Option<String>)> {
-        self.inner.get(key).await
+        self.before(Op::Get, key).await;
+        self.read(key).await
     }
     async fn delete(&self, key: &str) -> anyhow::Result<DeleteOutcome> {
         self.inner.delete(key).await
@@ -345,7 +382,11 @@ impl Backend for Interleaved {
         self.inner.delete_many(keys).await
     }
     async fn delete_cas(&self, key: &str, expected_etag: &str) -> anyhow::Result<Cas> {
-        self.inner.delete_cas(key, expected_etag).await
+        self.before(Op::DeleteCas, key).await;
+        match self.local_etag(key, expected_etag).await? {
+            Some(etag) => self.inner.delete_cas(key, &etag).await,
+            None => Ok(Cas::Conflict),
+        }
     }
     async fn list_prefix(&self, prefix: &str) -> anyhow::Result<Vec<(String, u64)>> {
         self.inner.list_prefix(prefix).await
@@ -367,10 +408,11 @@ impl Backend for Interleaved {
     }
 }
 
-fn interleaved(bucket: &Bucket, at: &'static str, action: impl Future<Output = ()> + Send + 'static) -> Bucket {
+fn interleaved(bucket: &Bucket, op: Op, at: &'static str, action: impl Future<Output = ()> + Send + 'static) -> Bucket {
     Bucket {
         backend: Arc::new(Interleaved {
             inner: Arc::clone(&bucket.backend),
+            op,
             at,
             action: Mutex::new(Some(Box::pin(action))),
         }),
@@ -388,7 +430,7 @@ async fn a_publish_that_reuses_a_blob_deleted_under_it_stores_and_pays_for_it_ag
     bucket.publish(&alice, "pkg", "1.0.0", b"bytes").await.unwrap();
 
     let (other, owner) = (bucket.clone(), alice.clone());
-    let racing = interleaved(&bucket, "/versions/2.0.0", async move {
+    let racing = interleaved(&bucket, Op::Put, "/versions/2.0.0", async move {
         other.delete_version(&owner, "pkg", "1.0.0").await.unwrap();
         assert!(!other.has_blob(b"bytes").await, "nothing used it at that moment");
     });
@@ -409,7 +451,7 @@ async fn a_delete_keeps_a_blob_a_version_written_meanwhile_uses() {
     bucket.publish(&alice, "pkg", "1.0.0", b"bytes").await.unwrap();
 
     let other = bucket.clone();
-    let racing = interleaved(&bucket, "quota/reclaiming/", async move {
+    let racing = interleaved(&bucket, Op::Put, "quota/reclaiming/", async move {
         let version = PackageVersionMeta {
             version: "2.0.0".to_string(),
             files: vec![PackageFile {
@@ -435,13 +477,85 @@ async fn a_publish_into_a_package_deleted_under_it_is_withdrawn() {
     bucket.publish(&alice, "pkg", "1.0.0", b"bytes").await.unwrap();
 
     let (other, owner) = (bucket.clone(), alice.clone());
-    let racing = interleaved(&bucket, "/versions/2.0.0", async move {
+    let racing = interleaved(&bucket, Op::Put, "/versions/2.0.0", async move {
         other.delete_package(&owner, "pkg").await.unwrap();
     });
     let refused = racing.publish(&alice, "pkg", "2.0.0", b"bytes").await;
     assert_eq!(refusal(&refused), Some(&Refused::PackageBeingDeleted));
     assert_eq!(bucket.keys("artifacts/pkg/").await, Vec::<String>::new());
     assert_eq!(bucket.used(&alice).await, 0);
+}
+
+/// A client that gave up waiting sends its delete again and another process
+/// takes it. The first one ends, and another namespace takes the name, at each
+/// point where the second is about to read or remove something.
+#[tokio::test]
+async fn a_delete_overtaken_by_another_one_leaves_a_package_published_since_alone() {
+    for (op, at) in [
+        (Op::Get, "/pkg/versions/1.0.0"),
+        (Op::DeleteCas, "/pkg/versions/1.0.0"),
+        (Op::Get, "/tags/pkg"),
+        (Op::DeleteCas, "/meta/pkg"),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let bucket = Bucket::new(dir.path());
+        let (alice, bob) = (user('a'), user('b'));
+        bucket.publish(&alice, "pkg", "1.0.0", b"old").await.unwrap();
+
+        let first = Bucket {
+            removals: Arc::default(),
+            ..bucket.clone()
+        };
+        let (owner, taker) = (alice.clone(), bob.clone());
+        let second = interleaved(&bucket, op, at, async move {
+            // The second may have removed the version already, or not.
+            first.delete_package(&owner, "pkg").await.unwrap();
+            first.publish(&taker, "pkg", "1.0.0", b"new").await.unwrap();
+            let mut tags = records::PackageTags::default();
+            tags.0.insert("latest".to_string(), "1.0.0".to_string());
+            records::put_tags(first.backend.as_ref(), &first.cipher, "npm", "pkg", &tags, None)
+                .await
+                .unwrap();
+        });
+        let overtaken = second.delete_package(&alice, "pkg").await;
+        assert_eq!(refusal(&overtaken), Some(&Refused::NoSuchPackage), "{at}");
+
+        assert_eq!(
+            bucket.keys("artifacts/pkg/").await,
+            [
+                "artifacts/pkg/npm/meta/pkg.json",
+                "artifacts/pkg/npm/pkg/versions/1.0.0.json",
+                "artifacts/pkg/npm/tags/pkg.json",
+            ],
+            "{at}"
+        );
+        bucket.download(b"new").await;
+        assert_eq!(bucket.used(&alice).await, 0, "{at}");
+        let record = bucket.stored("artifacts/pkg/npm/pkg/versions/").await;
+        assert_eq!(bucket.used(&bob).await, record + 3, "{at}");
+    }
+}
+
+#[tokio::test]
+async fn a_version_delete_leaves_a_namespace_that_took_the_name_meanwhile_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let bucket = Bucket::new(dir.path());
+    let (alice, bob) = (user('a'), user('b'));
+    bucket.publish(&alice, "pkg", "1.0.0", b"old").await.unwrap();
+
+    let other = Bucket {
+        removals: Arc::default(),
+        ..bucket.clone()
+    };
+    let (owner, taker) = (alice.clone(), bob.clone());
+    let racing = interleaved(&bucket, Op::Get, "/pkg/versions/1.0.0", async move {
+        other.delete_package(&owner, "pkg").await.unwrap();
+        other.publish(&taker, "pkg", "1.0.0", b"new").await.unwrap();
+    });
+    let refused = racing.delete_version(&alice, "pkg", "1.0.0").await;
+    assert_eq!(refusal(&refused), Some(&Refused::NoSuchPackage));
+    bucket.download(b"new").await;
+    assert_eq!(bucket.keys("artifacts/pkg/npm/pkg/versions/").await.len(), 1);
 }
 
 /// Publishes and deletes of the same bytes, by two owners and through two

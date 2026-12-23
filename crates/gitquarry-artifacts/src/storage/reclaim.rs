@@ -312,7 +312,7 @@ impl Process {
     }
 }
 
-/// Runs a process's deletes one at a time, and keeps what they have learnt
+/// Runs a process's reclaims one at a time, and keeps what they have learnt
 /// about the stored versions between them. One per process, shared by every
 /// publish and delete: a publish through another one counts as another
 /// process's, which is safe but makes the next delete read every record.
@@ -340,10 +340,6 @@ impl Default for Removals {
 }
 
 impl Removals {
-    pub(crate) async fn begin(&self) -> tokio::sync::MutexGuard<'_, StoredVersions> {
-        self.stored.lock().await
-    }
-
     /// To be called by a publish once it has tried to store its version
     /// record, whatever came of it: a write that failed may still have landed.
     pub(crate) fn published(&self, format: &str, name: &str, version: &str) -> Result<()> {
@@ -380,13 +376,14 @@ impl Removals {
 pub(crate) async fn reclaim(
     backend: &dyn Backend,
     cipher: &Cipher,
-    stored: &mut StoredVersions,
+    removals: &Removals,
     owner: &NamespaceOwner,
     blobs: &BTreeSet<String>,
 ) -> u64 {
     if blobs.is_empty() {
         return 0;
     }
+    let stored = &mut *removals.stored.lock().await;
     // The first pass of a process reads every record there is. It runs before
     // any mark is taken, so the one that counts, under the marks, is short.
     if let Err(err) = stored.refresh(backend, cipher).await {

@@ -265,16 +265,16 @@ async fn a_cursor_that_would_escape_the_collection_is_rejected() {
 }
 
 #[tokio::test]
-async fn delete_package_leaves_nothing_of_it_in_the_bucket_and_can_be_repeated() {
+async fn delete_package_takes_the_tags_and_the_entry_only_while_the_entry_is_unchanged() {
     let dir = tempfile::tempdir().unwrap();
     let (backend, cipher) = test_backend_and_cipher(dir.path());
+    let meta = |name: &str, created_at: &str| PackageMeta {
+        name: name.to_string(),
+        created_at: created_at.to_string(),
+        ..Default::default()
+    };
     for name in ["left", "left-pad"] {
-        let meta = PackageMeta {
-            name: name.to_string(),
-            created_at: "123".to_string(),
-            ..Default::default()
-        };
-        package::put_package(backend.as_ref(), &cipher, "npm", name, &meta, None)
+        package::put_package(backend.as_ref(), &cipher, "npm", name, &meta(name, "123"), None)
             .await
             .unwrap();
         let mut tags = package::PackageTags::default();
@@ -282,46 +282,40 @@ async fn delete_package_leaves_nothing_of_it_in_the_bucket_and_can_be_repeated()
         package::put_tags(backend.as_ref(), &cipher, "npm", name, &tags, None)
             .await
             .unwrap();
-        for v in ["1.0.0", "1.0.1"] {
-            let version = PackageVersionMeta {
-                version: v.to_string(),
-                ..PackageVersionMeta::default()
-            };
-            package::put_package_version(backend.as_ref(), &cipher, "npm", name, &version, None)
-                .await
-                .unwrap();
-        }
     }
-
-    package::delete_package(backend.as_ref(), "npm", "left").await.unwrap();
-
-    let mut remaining: Vec<_> = backend
-        .list_prefix("artifacts/pkg/")
-        .await
-        .unwrap()
-        .into_iter()
-        .map(|(key, _size)| key)
-        .collect();
-    remaining.sort_unstable();
-    assert_eq!(
-        remaining,
-        [
-            "artifacts/pkg/npm/left-pad/versions/1.0.0.json",
-            "artifacts/pkg/npm/left-pad/versions/1.0.1.json",
-            "artifacts/pkg/npm/meta/left-pad.json",
-            "artifacts/pkg/npm/tags/left-pad.json",
-        ]
-    );
-    assert!(
-        package::get_package(backend.as_ref(), &cipher, "npm", "left")
+    let keys = async || {
+        let listed = backend.list_prefix("artifacts/pkg/").await.unwrap();
+        let mut keys: Vec<_> = listed.into_iter().map(|(key, _size)| key).collect();
+        keys.sort_unstable();
+        keys
+    };
+    let etag = async || {
+        let (_, etag) = package::get_package(backend.as_ref(), &cipher, "npm", "left")
             .await
-            .unwrap()
-            .0
-            .is_none()
-    );
+            .unwrap();
+        etag.unwrap()
+    };
 
-    package::delete_package(backend.as_ref(), "npm", "left").await.unwrap();
-    package::delete_package(backend.as_ref(), "npm", "never-published")
+    let old = etag().await;
+    let retaken = meta("left", "456");
+    package::put_package(backend.as_ref(), &cipher, "npm", "left", &retaken, Some(&old))
         .await
         .unwrap();
+    let before = keys().await;
+    let stale = package::delete_package(backend.as_ref(), "npm", "left", &old).await;
+    assert_eq!(stale.unwrap(), Cas::Conflict);
+    assert_eq!(keys().await, before);
+
+    let current = etag().await;
+    let deleted = package::delete_package(backend.as_ref(), "npm", "left", &current).await;
+    assert_eq!(deleted.unwrap(), Cas::Ok);
+    assert_eq!(
+        keys().await,
+        [
+            "artifacts/pkg/npm/meta/left-pad.json",
+            "artifacts/pkg/npm/tags/left-pad.json"
+        ]
+    );
+    let again = package::delete_package(backend.as_ref(), "npm", "left", &current).await;
+    assert_eq!(again.unwrap(), Cas::Conflict);
 }

@@ -198,6 +198,10 @@ serves for the running version.
 - Downloading a package file whose content is gone from the bucket answers a
   404 that says so and how to get it back, instead of a 500, and a `HEAD` for
   it answers 404 too, instead of 200.
+- Two deletes of the same package running at once in different
+  `gitquarry-artifacts` processes (a client that timed out and tried again) no
+  longer remove what is published under that name once the first one ends. The
+  one that ends last answers 404.
 - `gitquarry restore <snapshot-id>` copies from the replica the package files
   that the restored packages need and the live bucket lacks, after verifying
   them, and lists the ones the backup doesn't hold. It used to bring back

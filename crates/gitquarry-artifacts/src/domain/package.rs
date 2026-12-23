@@ -227,7 +227,7 @@ pub async fn publish_version(
         }
         let settled = settle(backend, cipher, removals, format, name, new.owner, &blobs).await;
         if settled.is_err() {
-            stored_record = !withdraw(backend, cipher, format, name, new.version).await;
+            stored_record = !withdraw(backend, cipher, format, name, &version_meta).await;
         }
         settled
     }
@@ -303,22 +303,48 @@ async fn settle(
 /// Takes back the version record this publish stored. `false` if this call
 /// didn't remove it: a delete did, and gave its bytes and slot back, or the
 /// removal failed and they are still in use.
-async fn withdraw(backend: &dyn Backend, cipher: &Cipher, format: &str, name: &str, version: &str) -> bool {
-    let removed = package::remove_package_version(backend, cipher, format, name, version).await;
-    match removed {
-        Ok(gone) => gone.is_some(),
-        Err(err) => {
-            tracing::error!(
-                target: "gitquarry_artifacts::domain",
-                format,
-                name,
-                version,
-                error = %format!("{err:#}"),
-                "couldn't withdraw a version whose publish failed"
-            );
-            false
+async fn withdraw(
+    backend: &dyn Backend,
+    cipher: &Cipher,
+    format: &str,
+    name: &str,
+    published: &PackageVersionMeta,
+) -> bool {
+    let version = &published.version;
+    let removed = async {
+        let read = package::get_package_version(backend, cipher, format, name, version).await?;
+        let (Some(stored), Some(etag)) = read else {
+            return Ok(false);
+        };
+        // A delete may have freed the name and another publish taken it.
+        if !same_publish(&stored, published) {
+            return Ok(false);
         }
-    }
+        package::remove_version_at(backend, format, name, version, &etag).await
+    };
+    removed.await.unwrap_or_else(|err: anyhow::Error| {
+        tracing::error!(
+            target: "gitquarry_artifacts::domain",
+            format,
+            name,
+            version,
+            error = %format!("{err:#}"),
+            "couldn't withdraw a version whose publish failed"
+        );
+        false
+    })
+}
+
+/// Whether both are the record of one publish. Leaves `format_metadata` out:
+/// a manifest that didn't read back equal to what was written would keep a
+/// failed publish's version in place.
+fn same_publish(a: &PackageVersionMeta, b: &PackageVersionMeta) -> bool {
+    let same_files = a.files.len() == b.files.len()
+        && a.files
+            .iter()
+            .zip(&b.files)
+            .all(|(a, b)| a.filename == b.filename && a.sha256 == b.sha256);
+    same_files && a.uploaded_at == b.uploaded_at && a.uploaded_by == b.uploaded_by
 }
 
 /// Uploads each distinct blob and charges the ones marked owed, adding to

@@ -19,7 +19,7 @@ use crate::storage::cas;
 use crate::validate::{validate_filename, validate_format, validate_package_name, validate_sha256, validate_version};
 use anyhow::{Result, bail};
 use gitquarry_wire::artifacts::NamespaceOwner;
-use s3db::{Backend, Cas, Cipher, Collection, Update, count_prefix, delete_prefix};
+use s3db::{Backend, Cas, Cipher, Collection, Update, count_prefix};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -260,28 +260,39 @@ pub(crate) async fn mark_deleting(
     Ok(stored.deleting && stored.owner.as_ref() == Some(owner))
 }
 
-/// Removes a version's record and returns what it held, or `None` if it
-/// isn't stored or another call removed it first, so what it cost is given
-/// back once.
+/// The etag of `name`'s entry while `owner` is deleting it ([`mark_deleting`]);
+/// `None` once it is gone, or the name is taken again.
 ///
-/// # Errors
-///
-/// An invalid identifier, a record that doesn't decrypt (left where it is),
-/// or a storage failure, after which the record may be gone or not.
-pub(crate) async fn remove_package_version(
+/// No publish adds a version to an entry in that state, so a version record
+/// read *before* this found it belongs to the package being deleted, never to
+/// one that took its name since. Only in that order is the record, at the etag
+/// it was read with, safe to remove.
+pub(crate) async fn deleting_entry(
     backend: &dyn Backend,
     cipher: &Cipher,
     format: &str,
     name: &str,
+    owner: &NamespaceOwner,
+) -> Result<Option<String>> {
+    let (meta, etag) = get_package(backend, cipher, format, name).await?;
+    Ok(etag.filter(|_| meta.is_some_and(|meta| meta.deleting && meta.owner.as_ref() == Some(owner))))
+}
+
+/// Removes a version's record as it was read, at `etag`. `false` if another
+/// call removed it first, so what it cost is given back once.
+///
+/// # Errors
+///
+/// An invalid identifier, or a storage failure, after which the record may be
+/// gone or not.
+pub(crate) async fn remove_version_at(
+    backend: &dyn Backend,
+    format: &str,
+    name: &str,
     version: &str,
-) -> Result<Option<PackageVersionMeta>> {
-    let (Some(meta), Some(etag)) = get_package_version(backend, cipher, format, name, version).await? else {
-        return Ok(None);
-    };
-    match backend.delete_cas(&version_key(format, name, version)?, &etag).await? {
-        Cas::Ok => Ok(Some(meta)),
-        Cas::Conflict => Ok(None),
-    }
+    etag: &str,
+) -> Result<bool> {
+    Ok(backend.delete_cas(&version_key(format, name, version)?, etag).await? == Cas::Ok)
 }
 
 /// The versions of `name` stored, by listing their keys a page at a time.
@@ -474,42 +485,40 @@ where
     Ok(())
 }
 
-/// Removes this package's metadata for good: every object under its
-/// versions collection, then its tags, then its `meta` entry. Not
-/// `Collection::delete`, which keeps a re-encrypted copy under `.history/`
-/// and a tombstone under `.deleted/` with nothing that ever sweeps them, so
-/// a deleted package would stay readable in the bucket forever.
+/// Removes a package's tags and then its entry for good, as long as the entry
+/// is still at `entry_etag`; [`Cas::Conflict`] once it isn't, which may be
+/// after the tags went. Not `Collection::delete`, which keeps a re-encrypted
+/// copy under `.history/` and a tombstone under `.deleted/` with nothing that
+/// ever sweeps them, so a deleted package would stay readable in the bucket
+/// forever.
 ///
-/// `meta` goes last so a delete that stops part-way leaves the package
-/// listed by [`list_packages`] and a retry finishes it; already-missing
-/// objects count as removed, so calling this again is harmless.
+/// The last step of `domain::removal::delete_package`: `entry_etag` is that of
+/// an entry closed to publishes, read before its versions were found to be all
+/// gone. Another process may be deleting the same package and the name may be
+/// published again at any moment, so nothing is removed that wasn't read while
+/// the entry stood.
 ///
-/// Neither the blobs nor the owner's quota usage change: this is the last
-/// step of `domain::removal::delete_package`, which has taken care of both
-/// for every version by the time it calls this.
+/// The entry goes last so a delete that stops part-way leaves the package
+/// listed by [`list_packages`] and a retry finishes it.
 ///
 /// # Errors
 ///
-/// An invalid `format` or `name`, or a backend that didn't confirm every
-/// removal; nothing after the failing step has been touched.
-pub async fn delete_package(backend: &dyn Backend, format: &str, name: &str) -> Result<()> {
-    let versions_prefix = format!("{}/", package_versions_collection(format, name)?.prefix);
-    let sweep = delete_prefix(backend, &versions_prefix).await?;
-    if !sweep.is_complete() {
-        bail!(
-            "deleting the versions of {name}: {} objects remain, retry the delete",
-            sweep.remaining
-        );
+/// An invalid `format` or `name`, or a storage failure.
+pub async fn delete_package(backend: &dyn Backend, format: &str, name: &str, entry_etag: &str) -> Result<Cas> {
+    validate_package_name(format, name)?;
+    let entry = package_meta_collection(format)?.key(name)?;
+    let tags = package_tags_collection(format)?.key(name)?;
+    loop {
+        let (_, tags_etag) = backend.get(&tags).await?;
+        // In this order: tags read before the entry is found unchanged can't
+        // be those of a package that took the name since.
+        if backend.get(&entry).await?.1.as_deref() != Some(entry_etag) {
+            return Ok(Cas::Conflict);
+        }
+        match tags_etag {
+            Some(etag) if backend.delete_cas(&tags, &etag).await? == Cas::Conflict => {}
+            _ => break,
+        }
     }
-    purge(backend, &package_tags_collection(format)?, name).await?;
-    purge(backend, &package_meta_collection(format)?, name).await
-}
-
-async fn purge(backend: &dyn Backend, collection: &Collection, name: &str) -> Result<()> {
-    let key = collection.key(name)?;
-    let outcome = backend.delete(&key).await?;
-    if outcome.confirmed != outcome.attempted {
-        bail!("deleting {key}: the backend didn't confirm it, retry the delete");
-    }
-    Ok(())
+    backend.delete_cas(&entry, entry_etag).await
 }

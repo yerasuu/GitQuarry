@@ -96,7 +96,11 @@ async fn package_names_that_would_escape_their_collection_are_rejected_before_an
             "put_package_version accepted {name:?}"
         );
         assert!(package::get_tags(backend.as_ref(), &cipher, "npm", name).await.is_err());
-        assert!(package::delete_package(backend.as_ref(), "npm", name).await.is_err());
+        assert!(
+            package::delete_package(backend.as_ref(), "npm", name, "etag")
+                .await
+                .is_err()
+        );
     }
     assert!(
         package::list_packages(backend.as_ref(), &cipher, "npm", None, package::MAX_PAGE_LEN)
