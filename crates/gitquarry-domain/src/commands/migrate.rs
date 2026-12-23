@@ -128,7 +128,7 @@ pub async fn run(rest: &[String]) -> Result<()> {
         info!("gitquarry: {} ({}): {summary}", migration.version, migration.name);
         if outcome.incomplete > 0 {
             warn!(
-                "gitquarry: warning: {} item(s) were changed concurrently and left alone -- run again.",
+                "gitquarry: warning: {} item(s) were left alone (changed concurrently, or unreadable) -- run again.",
                 outcome.incomplete
             );
         }

@@ -17,27 +17,36 @@ use crate::crypto::Cipher;
 use crate::storage::Backend;
 use anyhow::Result;
 use std::sync::Arc;
+use tracing::warn;
 
 pub async fn run(backend: &Arc<dyn Backend>, cipher: &Arc<Cipher>, mode: Mode) -> Result<Outcome> {
     let mut missing = 0usize;
-    for user in access::list_all_users(backend, cipher).await? {
+    let names = access::list_usernames(backend.as_ref()).await?;
+    let (users, mut incomplete) = super::read_every(names, |name| async move {
+        access::get_user(backend.as_ref(), cipher, &name).await
+    })
+    .await;
+    for user in users {
         for repo_uid in user.repos.keys() {
             let indexed = access::list_repo_permission_uids(backend.as_ref(), repo_uid).await?;
             if indexed.contains(&user.uid) {
                 continue;
             }
             missing += 1;
-            if mode == Mode::Apply {
-                access::add_repo_permission_index(backend.as_ref(), cipher, repo_uid, &user.uid).await;
+            if mode == Mode::Apply
+                && let Err(e) = access::index_repo_permission(backend.as_ref(), cipher, repo_uid, &user.uid).await
+            {
+                warn!(repo = %repo_uid, user = %user.uid, error = %format!("{e:#}"), "couldn't index a repo grant");
+                incomplete += 1;
             }
         }
     }
-    if missing == 0 {
+    if missing == 0 && incomplete == 0 {
         return Ok(Outcome::clean());
     }
     Ok(Outcome {
         summary: format!("{missing} repo grant(s) added to the repo permission index"),
         changed: missing,
-        incomplete: 0,
+        incomplete,
     })
 }

@@ -29,9 +29,25 @@ fn repo_permission_index(repo_uid: &Uid) -> Collection {
 /// that repo touches this index again — never a correctness problem, since
 /// `mirror::hook`/`git::ssh` check `User::repos` directly, not this index.
 pub async fn add_repo_permission_index(backend: &dyn Backend, cipher: &Cipher, repo_uid: &Uid, user_uid: &Uid) {
-    let _ = repo_permission_index(repo_uid)
+    let _ = index_repo_permission(backend, cipher, repo_uid, user_uid).await;
+}
+
+/// [`add_repo_permission_index`] for a caller that must know that the entry
+/// is there, as `access::index_user_group` is.
+///
+/// # Errors
+///
+/// The entry couldn't be written; one already there is no error.
+pub async fn index_repo_permission(
+    backend: &dyn Backend,
+    cipher: &Cipher,
+    repo_uid: &Uid,
+    user_uid: &Uid,
+) -> Result<()> {
+    repo_permission_index(repo_uid)
         .put(backend, cipher, user_uid.as_str(), &(), None)
-        .await;
+        .await?;
+    Ok(())
 }
 
 pub async fn remove_repo_permission_index(backend: &dyn Backend, cipher: &Cipher, repo_uid: &Uid, user_uid: &Uid) {

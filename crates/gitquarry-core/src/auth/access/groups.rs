@@ -119,9 +119,20 @@ fn user_group_index(user_uid: &Uid) -> s3db::Collection {
 /// group's own member map — hint, never fact, same doctrine as every other
 /// index here.
 pub async fn add_user_group_index(backend: &dyn Backend, cipher: &Cipher, user_uid: &Uid, group_uid: &Uid) {
-    let _ = user_group_index(user_uid)
+    let _ = index_user_group(backend, cipher, user_uid, group_uid).await;
+}
+
+/// [`add_user_group_index`] for a caller that must know that the entry is
+/// there: a data migration, which nothing repeats once it is recorded.
+///
+/// # Errors
+///
+/// The entry couldn't be written; one already there is no error.
+pub async fn index_user_group(backend: &dyn Backend, cipher: &Cipher, user_uid: &Uid, group_uid: &Uid) -> Result<()> {
+    user_group_index(user_uid)
         .put(backend, cipher, group_uid.as_str(), &(), None)
-        .await;
+        .await?;
+    Ok(())
 }
 
 pub async fn remove_user_group_index(backend: &dyn Backend, cipher: &Cipher, user_uid: &Uid, group_uid: &Uid) {

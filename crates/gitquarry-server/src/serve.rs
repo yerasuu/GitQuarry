@@ -511,7 +511,7 @@ pub async fn run(rest: &[String]) -> Result<()> {
         );
         if outcome.incomplete > 0 {
             warn!(
-                "data migration {} left {} item(s) alone (changed concurrently) -- \
+                "data migration {} left {} item(s) alone (changed concurrently, or unreadable) -- \
                  rerun with 'gitquarry migrate --apply' or restart",
                 migration.version, outcome.incomplete
             );

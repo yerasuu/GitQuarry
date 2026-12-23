@@ -133,6 +133,7 @@ pub mod repo_permission_index;
 use crate::crypto::Cipher;
 use crate::storage::{Backend, Cas};
 use anyhow::{Context, Result};
+use futures::stream::{self, StreamExt};
 use s3db::Singleton;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -167,6 +168,8 @@ const _: () = assert!(PREVIOUS_RELEASE_REVISION <= CURRENT_DATA_VERSION);
 /// another writer landed first; this many in a row is a bucket under a write
 /// storm worth reporting, not one to spin on.
 const FLOOR_CAS_ATTEMPTS: usize = 8;
+
+const CONCURRENT_READS: usize = 16;
 
 /// Deliberately not `.schema.json`, which is `s3db::migrate`'s own
 /// per-collection bookkeeping key — this is the bucket-wide counter, and two
@@ -419,7 +422,8 @@ pub const MIGRATIONS: &[Migration] = &[
 
 /// What one pass did (or, in [`Mode::Report`], would do). `incomplete` is the
 /// count of items the pass couldn't finish — a CAS conflict against a
-/// concurrent edit, an entity that vanished mid-pass — and is what decides
+/// concurrent edit, a record that can't be read, an index entry that can't be
+/// written — and is what decides
 /// whether the version gets stamped.
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct Outcome {
@@ -543,6 +547,34 @@ async fn run_one(
         // arm would otherwise silently stamp itself as applied.
         other => anyhow::bail!("no such data migration: {other}"),
     }
+}
+
+/// Every record of `names`, and how many couldn't be read, each logged. A name
+/// deleted since the listing is neither. Unlike `Collection::list_all`, which
+/// drops what it can't read: a migration stamped as applied without those
+/// records never gets to them.
+async fn read_every<T, R>(names: Vec<String>, read: impl Fn(String) -> R) -> (Vec<T>, usize)
+where
+    R: Future<Output = Result<(Option<T>, Option<String>)>>,
+{
+    let mut reads = stream::iter(names)
+        .map(|name| {
+            let record = read(name.clone());
+            async move { (name, record.await) }
+        })
+        .buffered(CONCURRENT_READS);
+    let mut records = Vec::new();
+    let mut unreadable = 0;
+    while let Some((name, record)) = reads.next().await {
+        match record {
+            Ok((record, _etag)) => records.extend(record),
+            Err(e) => {
+                warn!(name, error = %format!("{e:#}"), "a data migration couldn't read this record");
+                unreadable += 1;
+            }
+        }
+    }
+    (records, unreadable)
 }
 
 /// Records `migration` as applied. A CAS conflict means another instance

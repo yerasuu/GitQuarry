@@ -351,34 +351,45 @@ async fn an_unindexed_grant_is_indexed_and_a_second_run_changes_nothing() {
     assert_eq!(rerun.changed, 0);
 }
 
-/// The bucket, where the first write under `prefix` loses its CAS to another
-/// writer.
+#[derive(Debug, Clone, Copy)]
+enum Fault {
+    /// It loses its CAS to another writer.
+    Loses,
+    Fails,
+}
+
+/// The bucket, where the first write under `prefix` meets `fault`.
 #[derive(Debug)]
-struct LosesOnce {
+struct FaultyOnce {
     inner: Arc<dyn Backend>,
     prefix: String,
+    fault: Fault,
     armed: AtomicBool,
 }
 
-impl LosesOnce {
-    fn over(inner: &Arc<dyn Backend>, prefix: &str) -> Arc<dyn Backend> {
-        Arc::new(LosesOnce {
+impl FaultyOnce {
+    fn over(inner: &Arc<dyn Backend>, prefix: &str, fault: Fault) -> Arc<dyn Backend> {
+        Arc::new(FaultyOnce {
             inner: Arc::clone(inner),
             prefix: prefix.to_string(),
+            fault,
             armed: AtomicBool::new(true),
         })
     }
 }
 
 #[async_trait::async_trait]
-impl Backend for LosesOnce {
+impl Backend for FaultyOnce {
     async fn get(&self, key: &str) -> anyhow::Result<(Vec<u8>, Option<String>)> {
         self.inner.get(key).await
     }
 
     async fn put_cas(&self, key: &str, body: Vec<u8>, expected_etag: Option<&str>) -> anyhow::Result<Cas> {
         if key.starts_with(&self.prefix) && self.armed.swap(false, Ordering::SeqCst) {
-            return Ok(Cas::Conflict);
+            return match self.fault {
+                Fault::Loses => Ok(Cas::Conflict),
+                Fault::Fails => anyhow::bail!("the store is having a bad day"),
+            };
         }
         self.inner.put_cas(key, body, expected_etag).await
     }
@@ -437,7 +448,7 @@ async fn a_scoped_grant_that_loses_its_write_is_made_by_the_next_pass() {
     )
     .await;
 
-    let busy = LosesOnce::over(&backend, ".conf/users/alice");
+    let busy = FaultyOnce::over(&backend, ".conf/users/alice", Fault::Loses);
     let interrupted = migrations::run_pending(&busy, &cipher, migrations::Step::Rolling)
         .await
         .unwrap();
@@ -496,4 +507,64 @@ async fn a_scoped_team_never_lowers_what_the_group_already_gives() {
         .unwrap();
 
     assert_eq!(tier().await.unwrap(), Some(Permission::Owner));
+}
+
+async fn version(backend: &Arc<dyn Backend>, cipher: &Cipher) -> u32 {
+    migrations::stored_version(backend.as_ref(), cipher)
+        .await
+        .unwrap()
+        .version
+}
+
+#[tokio::test]
+async fn an_unreadable_record_keeps_its_migration_pending() {
+    for (damaged, stamped) in [(".conf/groups/acme.json", 0), (".conf/users/alice.json", 1)] {
+        let dir = tempfile::tempdir().unwrap();
+        let backend = backend(dir.path());
+        let cipher = cipher();
+        store_user(&backend, &cipher, "alice").await;
+        store_legacy_group(&backend, &cipher, "acme", &[], Vec::new()).await;
+        let (good, etag) = backend.get(damaged).await.unwrap();
+        assert!(etag.is_some(), "{damaged} is where the record is");
+        backend
+            .put_cas(damaged, b"damaged".to_vec(), etag.as_deref())
+            .await
+            .unwrap();
+
+        let applied = migrations::run_pending(&backend, &cipher, migrations::Step::Rolling)
+            .await
+            .unwrap();
+        assert_eq!(applied.last().unwrap().1.incomplete, 1, "{damaged}");
+        assert_eq!(version(&backend, &cipher).await, stamped, "{damaged}");
+
+        let (_, etag) = backend.get(damaged).await.unwrap();
+        backend.put_cas(damaged, good, etag.as_deref()).await.unwrap();
+        migrations::run_pending(&backend, &cipher, migrations::Step::Rolling)
+            .await
+            .unwrap();
+        assert_eq!(version(&backend, &cipher).await, migrations::CURRENT_DATA_VERSION);
+    }
+}
+
+#[tokio::test]
+async fn an_index_entry_that_cannot_be_written_keeps_its_migration_pending() {
+    for (index, stamped) in [(".conf/index/user-group/", 0), (".conf/index/repo-permission/", 1)] {
+        let dir = tempfile::tempdir().unwrap();
+        let backend = backend(dir.path());
+        let cipher = cipher();
+        let mut alice = store_user(&backend, &cipher, "alice").await;
+        alice.repos.insert(Uid::new(), Permission::Reporter);
+        let (_, etag) = access::get_user(backend.as_ref(), &cipher, "alice").await.unwrap();
+        access::put_user(backend.as_ref(), &cipher, &alice, etag.as_deref())
+            .await
+            .unwrap();
+        store_legacy_group(&backend, &cipher, "acme", &[&alice], Vec::new()).await;
+
+        let faulty = FaultyOnce::over(&backend, index, Fault::Fails);
+        let applied = migrations::run_pending(&faulty, &cipher, migrations::Step::Rolling)
+            .await
+            .unwrap();
+        assert_eq!(applied.last().unwrap().1.incomplete, 1, "{index}");
+        assert_eq!(version(&backend, &cipher).await, stamped, "{index}");
+    }
 }

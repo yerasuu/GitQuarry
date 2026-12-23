@@ -30,13 +30,18 @@ use crate::storage::uid::Uid;
 use crate::storage::{Backend, Cas, settings};
 use anyhow::Result;
 use std::sync::Arc;
+use tracing::warn;
 
 pub async fn run(backend: &Arc<dyn Backend>, cipher: &Arc<Cipher>, mode: Mode) -> Result<Outcome> {
-    let groups = access::list_all_groups(backend, cipher).await?;
+    let names = access::list_group_names(backend.as_ref()).await?;
+    let (groups, unreadable) = super::read_every(names, |name| async move {
+        access::get_group(backend.as_ref(), cipher, &name).await
+    })
+    .await;
     let mut legacy_groups = 0usize;
     let mut grants = 0usize;
     let mut missing_index = 0usize;
-    let mut incomplete = 0usize;
+    let mut incomplete = unreadable;
 
     for group in &groups {
         let members = group.effective_members();
@@ -47,8 +52,11 @@ pub async fn run(backend: &Arc<dyn Backend>, cipher: &Arc<Cipher>, mode: Mode) -
         for member_uid in members.keys() {
             if !indexed(backend.as_ref(), cipher, member_uid, &group.uid).await? {
                 missing_index += 1;
-                if mode == Mode::Apply {
-                    access::add_user_group_index(backend.as_ref(), cipher, member_uid, &group.uid).await;
+                if mode == Mode::Apply
+                    && let Err(e) = access::index_user_group(backend.as_ref(), cipher, member_uid, &group.uid).await
+                {
+                    warn!(group = %group.uid, user = %member_uid, error = %format!("{e:#}"), "couldn't index a member");
+                    incomplete += 1;
                 }
             }
         }
