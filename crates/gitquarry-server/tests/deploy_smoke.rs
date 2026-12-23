@@ -7,6 +7,7 @@ use gitquarry_core::auth::entities::Permission;
 use gitquarry_core::config::Config;
 use gitquarry_core::crypto::bootstrap;
 use gitquarry_core::storage::entities::Visibility;
+use gitquarry_test_support::module_process::{free_port, listens};
 use gitquarry_test_support::{PASSWORD, Work};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
@@ -28,14 +29,6 @@ fn tools_available() -> bool {
     ]
     .iter()
     .all(|(tool, arg)| Command::new(tool).arg(arg).output().is_ok())
-}
-
-fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
 }
 
 /// A passphrase-less ed25519 key at `path`; returns its public half.
@@ -152,11 +145,14 @@ impl Server {
         };
         let deadline = Instant::now() + Duration::from_secs(60);
         loop {
-            let ready = Command::new("curl")
-                .args(["-sf", "--max-time", "2", "-o", "/dev/null"])
-                .arg(format!("{}/_readyz", server.web()))
-                .status()
-                .is_ok_and(|s| s.success());
+            let pid = server.child.id();
+            let ready = listens(pid, web_port)
+                && listens(pid, ssh_port)
+                && Command::new("curl")
+                    .args(["-sf", "--max-time", "2", "-o", "/dev/null"])
+                    .arg(format!("{}/_readyz", server.web()))
+                    .status()
+                    .is_ok_and(|s| s.success());
             if ready {
                 return Ok(server);
             }

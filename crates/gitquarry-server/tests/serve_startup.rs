@@ -6,18 +6,11 @@ use gitquarry_core::auth::entities::User;
 use gitquarry_core::crypto::bootstrap;
 use gitquarry_core::storage::uid::Uid;
 use gitquarry_test_support::backend;
+use gitquarry_test_support::module_process::free_port;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 const PASSPHRASE: &str = "hunter2";
-
-fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
-}
 
 /// Starting on defaults would quietly drop whatever the operator configured
 /// in `.conf/global.json` until the next restart.

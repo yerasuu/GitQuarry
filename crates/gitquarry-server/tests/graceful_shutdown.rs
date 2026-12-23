@@ -10,6 +10,7 @@ use gitquarry_core::config::Config;
 use gitquarry_core::crypto::bootstrap;
 use gitquarry_core::storage::entities::Visibility;
 use gitquarry_i18n::Locale;
+use gitquarry_test_support::module_process::{free_port, listens};
 use gitquarry_test_support::{PASSWORD, Work, git};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
@@ -26,14 +27,6 @@ fn tools_available() -> bool {
     ["ssh", "ssh-keygen"]
         .iter()
         .all(|tool| Command::new(tool).arg("-V").output().is_ok())
-}
-
-fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
 }
 
 /// The `files` engine, not `redb`: the pre-receive hook opens the bucket
@@ -153,7 +146,7 @@ impl Server {
             log,
         };
         let deadline = Instant::now() + Duration::from_secs(60);
-        while !(accepts(web_port).await && accepts(ssh_port).await) {
+        while !(server.listens(web_port) && server.listens(ssh_port)) {
             if let Some(status) = server.child.try_wait().unwrap() {
                 return Err(format!("the server exited ({status}) at startup:\n{}", server.log()));
             }
@@ -165,6 +158,10 @@ impl Server {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
         Ok(server)
+    }
+
+    fn listens(&self, port: u16) -> bool {
+        listens(self.child.id(), port)
     }
 
     fn signal(&self) {
@@ -179,7 +176,7 @@ impl Server {
     /// of the drain.
     async fn wait_refusing(&mut self) {
         let deadline = Instant::now() + Duration::from_secs(10);
-        while accepts(self.web_port).await || accepts(self.ssh_port).await {
+        while self.listens(self.web_port) || self.listens(self.ssh_port) {
             assert!(
                 Instant::now() < deadline,
                 "still accepting after SIGTERM:\n{}",
@@ -250,10 +247,6 @@ impl Drop for Server {
             let _ = self.child.wait();
         }
     }
-}
-
-async fn accepts(port: u16) -> bool {
-    TcpStream::connect(("127.0.0.1", port)).await.is_ok()
 }
 
 /// Status and body of a `GET path` on a new connection.
@@ -615,7 +608,7 @@ async fn readyz_fails_while_both_ports_keep_serving_new_connections_through_the_
         (503, "not ready: draining".to_string())
     );
     assert_eq!(http_get(server.web_port, "/_healthz").await, (200, "ok".to_string()));
-    assert!(accepts(server.ssh_port).await, "{}", server.log());
+    assert!(server.listens(server.ssh_port), "{}", server.log());
     assert!(
         signalled.elapsed() < Duration::from_secs(3),
         "the check itself took too long"
@@ -623,7 +616,7 @@ async fn readyz_fails_while_both_ports_keep_serving_new_connections_through_the_
 
     // Nothing is in flight, so the drain is instant: the process may already
     // be gone by the time the port is seen refusing.
-    while accepts(server.web_port).await {
+    while server.listens(server.web_port) {
         assert!(signalled.elapsed() < Duration::from_secs(10), "{}", server.log());
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
@@ -645,7 +638,7 @@ async fn without_an_unready_phase_the_ports_close_at_the_signal() {
 
     server.signal();
     let signalled = Instant::now();
-    while accepts(server.web_port).await {
+    while server.listens(server.web_port) {
         assert!(signalled.elapsed() < Duration::from_secs(2), "{}", server.log());
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
@@ -665,7 +658,7 @@ async fn a_second_signal_during_the_unready_phase_exits_without_waiting() {
 
     server.signal();
     wait_unready(&server).await;
-    assert!(accepts(server.web_port).await, "{}", server.log());
+    assert!(server.listens(server.web_port), "{}", server.log());
     server.signal();
 
     let status = server.wait_exit(Duration::from_secs(5)).await;

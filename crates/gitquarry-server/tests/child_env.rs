@@ -7,6 +7,7 @@ use gitquarry_core::app::AppContext;
 use gitquarry_core::config::Config;
 use gitquarry_core::crypto::bootstrap;
 use gitquarry_core::storage::entities::Visibility;
+use gitquarry_test_support::module_process::{free_port, listens};
 use gitquarry_test_support::{PASSWORD, Work, git};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -65,14 +66,6 @@ async fn seed(root: &Path) {
     .unwrap();
 }
 
-fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
-}
-
 /// The binary, with the passphrase and the stray secret in its environment,
 /// killed on drop.
 struct Server {
@@ -99,12 +92,12 @@ impl Server {
     }
 
     fn start_once(root: &Path) -> Result<Self, String> {
-        let web_port = free_port();
+        let (web_port, ssh_port) = (free_port(), free_port());
         let child = Command::new(env!("CARGO_BIN_EXE_gitquarry"))
             .arg("--web-bind")
             .arg(format!("127.0.0.1:{web_port}"))
             .arg("--ssh-bind")
-            .arg(format!("127.0.0.1:{}", free_port()))
+            .arg(format!("127.0.0.1:{ssh_port}"))
             .arg("--mirrors-dir")
             .arg(root.join("mirrors"))
             .args(["--shutdown-unready", "0"])
@@ -120,7 +113,8 @@ impl Server {
             .unwrap();
         let mut server = Server { child, web_port };
         let deadline = Instant::now() + Duration::from_secs(60);
-        while std::net::TcpStream::connect(("127.0.0.1", web_port)).is_err() {
+        let pid = server.child.id();
+        while !(listens(pid, web_port) && listens(pid, ssh_port)) {
             if let Some(status) = server.child.try_wait().unwrap() {
                 return Err(format!(
                     "the server exited ({status}) at startup: {}",

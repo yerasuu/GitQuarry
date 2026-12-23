@@ -8,6 +8,7 @@ use gitquarry_core::app::AppContext;
 use gitquarry_core::config::Config;
 use gitquarry_core::crypto::bootstrap;
 use gitquarry_core::storage::entities::Visibility;
+use gitquarry_test_support::module_process::{free_port, listens};
 use gitquarry_test_support::{PASSWORD, Work, git};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
@@ -18,14 +19,6 @@ use std::time::{Duration, Instant};
 const PASSPHRASE: &str = "hunter2";
 const REPO: &str = "alice/proj";
 const HELD: &str = "another gitquarry instance is using the mirrors directory";
-
-fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
-}
 
 /// The `files` engine, not `redb`: both colours, the hook and the one-shot
 /// commands open the bucket at once, and redb locks its file to one process.
@@ -75,18 +68,19 @@ async fn seed(root: &Path, extra: &str) -> PathBuf {
 struct Server {
     child: Child,
     web_port: u16,
+    ssh_port: u16,
     log: PathBuf,
 }
 
 impl Server {
     fn spawn(root: &Path, colour: &str, mirrors: &Path) -> Self {
-        let web_port = free_port();
+        let (web_port, ssh_port) = (free_port(), free_port());
         let log = root.join(format!("{colour}-{web_port}.log"));
         let child = Command::new(env!("CARGO_BIN_EXE_gitquarry"))
             .arg("--web-bind")
             .arg(format!("127.0.0.1:{web_port}"))
             .arg("--ssh-bind")
-            .arg(format!("127.0.0.1:{}", free_port()))
+            .arg(format!("127.0.0.1:{ssh_port}"))
             .arg("--mirrors-dir")
             .arg(mirrors)
             .args(["--shutdown-grace", "1", "--shutdown-unready", "0"])
@@ -98,7 +92,12 @@ impl Server {
             .stderr(std::fs::File::create(&log).unwrap())
             .spawn()
             .unwrap();
-        Server { child, web_port, log }
+        Server {
+            child,
+            web_port,
+            ssh_port,
+            log,
+        }
     }
 
     async fn start(root: &Path, colour: &str, mirrors: &Path) -> Self {
@@ -110,10 +109,8 @@ impl Server {
             let mut server = Self::spawn(root, colour, mirrors);
             let deadline = Instant::now() + Duration::from_secs(60);
             let mut came_up = true;
-            while tokio::net::TcpStream::connect(("127.0.0.1", server.web_port))
-                .await
-                .is_err()
-            {
+            let pid = server.child.id();
+            while !(listens(pid, server.web_port) && listens(pid, server.ssh_port)) {
                 if let Some(status) = server.child.try_wait().unwrap() {
                     came_up = false;
                     last = format!("{colour} exited ({status}) at startup:\n{}", server.log());

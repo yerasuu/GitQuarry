@@ -1,7 +1,9 @@
 //! The first-run wizard as the real `gitquarry` binary reaches it: a config
 //! that already exists and connects, over a bucket with no admin yet.
 
+use gitquarry_test_support::module_process::{free_port, listens};
 use std::io::{BufRead, BufReader};
+use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
@@ -12,14 +14,6 @@ impl Drop for Server {
         let _ = self.0.kill();
         let _ = self.0.wait();
     }
-}
-
-fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
 }
 
 async fn wait_for(http: &reqwest::Client, url: &str) -> reqwest::Response {
@@ -33,9 +27,10 @@ async fn wait_for(http: &reqwest::Client, url: &str) -> reqwest::Response {
 }
 
 /// The one-time token the wizard logs with its URL — the only way to get it,
-/// same as an operator. Keeps draining stderr afterwards so the server never
-/// blocks on a full pipe.
-fn setup_token(server: &mut Server) -> String {
+/// same as an operator. It is logged after the bind, so it also proves the
+/// port is this server's; `None` if the server ends without logging it.
+/// Keeps draining stderr afterwards so the server never blocks on a full pipe.
+fn setup_token(server: &mut Server) -> Option<String> {
     let stderr = server.0.stderr.take().unwrap();
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
@@ -45,8 +40,36 @@ fn setup_token(server: &mut Server) -> String {
             }
         }
     });
-    rx.recv_timeout(Duration::from_secs(30))
-        .expect("the wizard never logged its setup URL")
+    rx.recv_timeout(Duration::from_secs(30)).ok()
+}
+
+/// The server on fresh ports, with its web port and setup token. Relaunches
+/// when it ends first: another process can take a port between the pick and
+/// the bind.
+fn start_wizard(config: &Path, mirrors: &Path) -> (Server, u16, String) {
+    for _ in 0..4 {
+        let (web, ssh) = (free_port(), free_port());
+        let mut server = Server(
+            Command::new(env!("CARGO_BIN_EXE_gitquarry"))
+                .args([
+                    "--web-bind",
+                    &format!("127.0.0.1:{web}"),
+                    "--ssh-bind",
+                    &format!("127.0.0.1:{ssh}"),
+                ])
+                .arg("--mirrors-dir")
+                .arg(mirrors)
+                .env("GITQUARRY_CONFIG", config)
+                .stdout(Stdio::null())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap(),
+        );
+        if let Some(token) = setup_token(&mut server) {
+            return (server, web, token);
+        }
+    }
+    panic!("the wizard never logged its setup URL");
 }
 
 /// A local redb bucket takes an exclusive lock, so the wizard can only open
@@ -66,24 +89,7 @@ async fn a_prefilled_wizard_over_a_local_redb_bucket_completes_and_hands_off() {
         ),
     )
     .unwrap();
-    let (web, ssh) = (free_port(), free_port());
-    let mut server = Server(
-        Command::new(env!("CARGO_BIN_EXE_gitquarry"))
-            .args([
-                "--web-bind",
-                &format!("127.0.0.1:{web}"),
-                "--ssh-bind",
-                &format!("127.0.0.1:{ssh}"),
-            ])
-            .arg("--mirrors-dir")
-            .arg(dir.path().join("mirrors"))
-            .env("GITQUARRY_CONFIG", &config)
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap(),
-    );
-    let token = setup_token(&mut server);
+    let (server, web, token) = start_wizard(&config, &dir.path().join("mirrors"));
     let http = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .build()
@@ -115,7 +121,8 @@ async fn a_prefilled_wizard_over_a_local_redb_bucket_completes_and_hands_off() {
     // the login page answers and, once ssh:// listens too, so does
     // `/_readyz`.
     for _ in 0..200 {
-        if let Ok(resp) = http.get(format!("{base}/_readyz")).send().await
+        if listens(server.0.id(), web)
+            && let Ok(resp) = http.get(format!("{base}/_readyz")).send().await
             && resp.status().as_u16() == 200
         {
             let login = http.get(format!("{base}/_login")).send().await.unwrap();

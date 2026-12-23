@@ -1,7 +1,7 @@
 //! A module binary (`gitquarry-tracker`, `-artifacts`, `-federation`) run as a
 //! real process on a local bucket, and a request held open on it, for tests of
 //! its SIGTERM drain. Plain std sockets and threads, so a test needs no runtime
-//! of its own for it.
+//! of its own for it. [`free_port`] and [`listens`] serve any spawned server.
 
 use std::io::{Read, Write};
 use std::net::TcpStream;
@@ -18,6 +18,20 @@ pub fn free_port() -> u16 {
         .local_addr()
         .expect("reading the bound port")
         .port()
+}
+
+/// Whether process `pid` is the one listening on `port`. A successful connect
+/// wouldn't say: a port from [`free_port`] is picked before the server binds it
+/// and is free again once it stops, so another process can be the one
+/// answering. Off Linux there are no socket tables to tell them apart, and
+/// anything answering on loopback counts.
+pub fn listens(pid: u32, port: u16) -> bool {
+    if !Path::new("/proc/net/tcp").is_file() {
+        return TcpStream::connect_timeout(&([127, 0, 0, 1], port).into(), Duration::from_millis(300)).is_ok();
+    }
+    socket_table()
+        .iter()
+        .any(|s| s.state == LISTEN && s.local == port && holds_socket(pid, &s.inode))
 }
 
 /// How many times [`ModuleProcess::start`] re-picks a port when the child
@@ -128,17 +142,8 @@ impl ModuleProcess {
         assert!(status.success());
     }
 
-    /// Whether this child is the one listening on [`Self::port`]. A successful
-    /// connect wouldn't say: the port is picked before the child binds it and
-    /// is free again once it stops, so another process can be the one
-    /// answering. Off Linux there are no socket tables to tell them apart.
     fn is_listening(&self) -> bool {
-        if !Path::new("/proc/net/tcp").is_file() {
-            return TcpStream::connect_timeout(&([127, 0, 0, 1], self.port).into(), Duration::from_millis(300)).is_ok();
-        }
-        socket_table()
-            .iter()
-            .any(|s| s.state == LISTEN && s.local == self.port && holds_socket(self.child.id(), &s.inode))
+        listens(self.child.id(), self.port)
     }
 
     /// Waits until the child stops listening, the first visible effect of a drain.

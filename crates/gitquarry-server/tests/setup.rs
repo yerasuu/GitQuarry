@@ -4,6 +4,7 @@
 
 use gitquarry::setup::{self, Prefill, WizardOutcome};
 use gitquarry_core::config::{BackendConfig, BucketConfig, LocalEngine, LocalParams, S3Params};
+use gitquarry_test_support::module_process::{free_port, listens};
 use std::path::Path;
 use std::time::Duration;
 use tokio::task::JoinHandle;
@@ -18,30 +19,37 @@ struct Wizard {
     handle: JoinHandle<anyhow::Result<WizardOutcome>>,
 }
 
+/// The wizard on a fresh port, once this process is the one listening on it.
+/// Started again when it ends first: another process can take the port between
+/// the pick and the bind, and would then answer in its place.
 async fn start(config_path: &Path, prefill: Option<Prefill>) -> Wizard {
-    let port = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
-    let bind = format!("127.0.0.1:{port}");
-    let config_path = config_path.to_path_buf();
-    let handle = tokio::spawn(async move { setup::run(&config_path, &bind, prefill, TOKEN.to_string()).await });
-    let wizard = Wizard {
-        base: format!("http://127.0.0.1:{port}"),
-        url: format!("http://127.0.0.1:{port}/_setup"),
-        // Redirects are asserted on, not followed.
-        http: reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .unwrap(),
-        handle,
-    };
-    for _ in 0..100 {
-        if wizard.http.get(&wizard.url).send().await.is_ok() {
-            return wizard;
+    for _ in 0..4 {
+        let port = free_port();
+        let bind = format!("127.0.0.1:{port}");
+        let config_path = config_path.to_path_buf();
+        let prefill = prefill.as_ref().map(|p| Prefill {
+            name: p.name.clone(),
+            bucket_cfg: p.bucket_cfg.clone(),
+        });
+        let handle = tokio::spawn(async move { setup::run(&config_path, &bind, prefill, TOKEN.to_string()).await });
+        for _ in 0..100 {
+            if handle.is_finished() {
+                break;
+            }
+            if listens(std::process::id(), port) {
+                return Wizard {
+                    base: format!("http://127.0.0.1:{port}"),
+                    url: format!("http://127.0.0.1:{port}/_setup"),
+                    // Redirects are asserted on, not followed.
+                    http: reqwest::Client::builder()
+                        .redirect(reqwest::redirect::Policy::none())
+                        .build()
+                        .unwrap(),
+                    handle,
+                };
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
         }
-        tokio::time::sleep(Duration::from_millis(20)).await;
     }
     panic!("setup wizard never started listening");
 }

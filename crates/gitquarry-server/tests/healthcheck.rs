@@ -5,20 +5,13 @@
 use gitquarry_core::app::AppContext;
 use gitquarry_core::config::Config;
 use gitquarry_core::crypto::bootstrap;
+use gitquarry_test_support::module_process::{free_port, listens};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 const PASSPHRASE: &str = "hunter2";
-
-fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
-}
 
 /// A bucket with one user, so the server starts instead of the wizard.
 async fn seed(root: &Path) {
@@ -78,13 +71,13 @@ impl Server {
     }
 
     async fn start_once(root: &Path) -> Result<Self, String> {
-        let web_port = free_port();
+        let (web_port, ssh_port) = (free_port(), free_port());
         let log = root.join("server.log");
         let child = Command::new(env!("CARGO_BIN_EXE_gitquarry"))
             .arg("--web-bind")
             .arg(format!("127.0.0.1:{web_port}"))
             .arg("--ssh-bind")
-            .arg(format!("127.0.0.1:{}", free_port()))
+            .arg(format!("127.0.0.1:{ssh_port}"))
             .arg("--mirrors-dir")
             .arg(root.join("mirrors"))
             .args(["--shutdown-unready", "30"])
@@ -98,7 +91,11 @@ impl Server {
             .unwrap();
         let mut server = Server { child, web_port, log };
         let deadline = Instant::now() + Duration::from_secs(60);
-        while healthcheck(&["--url", &server.readyz()]).0 != Some(0) {
+        let pid = server.child.id();
+        while !(listens(pid, web_port)
+            && listens(pid, ssh_port)
+            && healthcheck(&["--url", &server.readyz()]).0 == Some(0))
+        {
             if let Some(status) = server.child.try_wait().unwrap() {
                 return Err(format!("the server exited ({status}) at startup:\n{}", server.log()));
             }
@@ -174,7 +171,12 @@ async fn ready_then_draining_exits_zero_then_one() {
 
 #[test]
 fn a_dead_server_exits_one_without_echoing_the_url() {
-    let url = format!("http://deploy:s3cr3t@127.0.0.1:{}/_readyz?token=s3cr3t", free_port());
+    // Bound and never listening: connections are refused and no other process
+    // can take the port meanwhile.
+    let reserved = tokio::net::TcpSocket::new_v4().unwrap();
+    reserved.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let port = reserved.local_addr().unwrap().port();
+    let url = format!("http://deploy:s3cr3t@127.0.0.1:{port}/_readyz?token=s3cr3t");
     let (code, stderr) = healthcheck(&["--url", &url]);
     assert_eq!(code, Some(1));
     assert_eq!(stderr, "healthcheck: connection failed\n");
