@@ -614,8 +614,9 @@ async fn set_deleted_at_over(
 }
 
 /// Irreversible: wipes every object under the repo's uid prefix and
-/// releases its name claim so a future `create` under the same name
-/// doesn't pay a degraded conflict-then-reclaim round trip. Normally only
+/// releases its name claim, unless another repo took it meanwhile, so a
+/// future `create` under the same name doesn't pay a degraded
+/// conflict-then-reclaim round trip. Normally only
 /// reached once a soft-[`delete`]'s grace window has actually elapsed
 /// (`mirror::deleted_repo_sweep`) — or, skipping that wait, an instance
 /// admin's "force purge now" (`webui::repo_settings`'s `purge_repo` action,
@@ -692,7 +693,15 @@ async fn purge_at(
         return Ok(Cas::Conflict);
     }
     resolved.remote.delete_all().await?;
-    storage::settings::release_repo_name(backend.as_ref(), full_name).await;
+    // A create may take the name from the moment the manifest is gone, and the
+    // claim is then its own. A leftover claim leads to no repo, so the next
+    // create of that name takes it over.
+    if let Err(e) =
+        storage::settings::release_repo_name_of(backend.as_ref(), &ctx.cipher, full_name, &resolved.uid).await
+    {
+        tracing::warn!(target: "gitquarry::repo", repo = %resolved.uid, error = %format!("{e:#}"),
+            "couldn't free a purged repo's name");
+    }
     if let Some(owner) = &claimed.owner {
         storage::settings::remove_owner_index(backend.as_ref(), &ctx.cipher, owner, &resolved.uid).await;
     }
