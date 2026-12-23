@@ -165,6 +165,7 @@ serves for the running version.
 - A push git refuses after the server accepted it (a branch that isn't a commit, `a/b` next to `a`, a name too long or malformed, a locked ref) is no longer stored. The client saw it fail, the bucket kept the ref, and one no clone could hold left the repository unreadable. One such ref now refuses the whole push, with the reason.
 - A branch deleted from another host while a push was being stored no longer comes back.
 - A server whose copy of a repository was behind can follow a branch replaced by one inside its name (`a` by `a/b`); it failed to open the repository.
+- Creating a tag or a release whose tag can't exist next to another (`v1/rc1` with a `v1`), or is too long, is refused instead of leaving the repository unreadable.
 - `POST /_api/pulls` with a branch that doesn't exist answers 422 with the
   reason instead of 200 with an empty merge request, and a comment or merge on
   a merge request that doesn't exist answers 404 instead of 502. Any other

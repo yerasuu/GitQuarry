@@ -161,6 +161,32 @@ async fn create_tag_rejects_a_name_that_already_names_a_ref() {
     );
 }
 
+/// git can't hold both, so a manifest with the pair stops every mirror of
+/// the repo from syncing.
+#[tokio::test]
+async fn create_tag_rejects_a_name_nested_in_another_tags_or_around_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let resolved = test_resolved(dir.path()).await;
+    let mut manifest = Manifest::default();
+    for tag in ["v1", "v2/rc1"] {
+        manifest.refs.insert(format!("refs/tags/{tag}"), "a".repeat(40));
+    }
+    resolved.remote.put_manifest(&manifest, None).await.unwrap();
+
+    for (tag, other) in [("v1/rc1", "v1"), ("v2", "v2/rc1")] {
+        let err = create_tag(&resolved, tag, &"b".repeat(40), gitquarry_i18n::Locale::En)
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains(&format!("'{other}'")), "{err}");
+    }
+    assert_eq!(resolved.remote.get_manifest().await.unwrap().0.refs, manifest.refs);
+    for tag in ["v1.1", "v2/rc2"] {
+        create_tag(&resolved, tag, &"b".repeat(40), gitquarry_i18n::Locale::En)
+            .await
+            .unwrap();
+    }
+}
+
 #[tokio::test]
 async fn delete_tag_removes_the_ref_from_the_manifest() {
     let dir = tempfile::tempdir().unwrap();

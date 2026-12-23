@@ -18,7 +18,7 @@ pub mod policy;
 mod push_commands;
 pub mod recent;
 
-pub(crate) use git_refusal::Landing;
+pub(crate) use git_refusal::{Landing, nested_ref};
 pub use hook::{HOOK_CLIENT_TARGET, run_pre_receive_hook};
 pub(crate) use hook::{PushTarget, RefUpdate, Refusal, Repository, receive};
 pub(crate) use push_commands::{Commands, PushCommands};

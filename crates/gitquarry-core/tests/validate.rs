@@ -133,6 +133,9 @@ fn branch_name_follows_ref_format() {
     ] {
         assert!(validate_branch_name(bad).is_err(), "{bad:?}");
     }
+    // The longest file name whose `.lock` still fits in 255 bytes.
+    assert!(validate_branch_name(&"a".repeat(250)).is_ok());
+    assert!(validate_branch_name(&"a".repeat(251)).is_err());
 }
 
 #[test]

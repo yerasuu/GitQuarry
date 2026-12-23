@@ -1015,6 +1015,11 @@ pub async fn set_default_branch(resolved: &ResolvedRepo, branch: &str, locale: g
 /// against the actual git data (via `git::browse::resolve_commit`) before
 /// calling this, same division of labor as `domain::release::create`
 /// trusting its `tag` param already passed `validate::validate_rev`.
+///
+/// # Errors
+///
+/// A [`crate::domain::release::Rejection`] when another tag's name leaves no
+/// room for `tag`: no mirror could hold both, so none would sync again.
 pub async fn create_tag(resolved: &ResolvedRepo, tag: &str, sha: &str, locale: gitquarry_i18n::Locale) -> Result<Cas> {
     let target = format!("refs/tags/{tag}");
     for attempt in 1..=MANIFEST_MAX_ATTEMPTS {
@@ -1022,6 +1027,7 @@ pub async fn create_tag(resolved: &ResolvedRepo, tag: &str, sha: &str, locale: g
         if manifest.refs.contains_key(&target) {
             bail!("{}", gitquarry_i18n::shared::repo::tag_already_exists(locale, tag));
         }
+        crate::domain::release::check_tag_fits(&manifest, tag, locale)?;
         manifest.refs.insert(target.clone(), sha.to_string());
         match resolved.remote.store().put_manifest(&manifest, etag.as_deref()).await? {
             Cas::Ok => return Ok(Cas::Ok),

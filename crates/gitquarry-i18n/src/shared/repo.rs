@@ -52,6 +52,15 @@ msg!(
 );
 
 msg!(
+    /// `domain::repo::create_tag`: git keeps `v1` and `v1/rc1` as a file and
+    /// a directory of the same name, so only one of them can exist.
+    tag_nested_in_another(tag: &str, other: &str) {
+        Locale::Es => "la etiqueta '{tag}' no puede existir junto a '{other}': el nombre de una está dentro del de la otra",
+        Locale::En => "tag '{tag}' can't exist next to '{other}': one is inside the name of the other",
+    }
+);
+
+msg!(
     /// `domain::repo::delete_tag`: rejects deleting a protected tag, same
     /// invariant `mirror::hook::check_protected` enforces at push time.
     protected_tag_cannot_be_deleted(tag: &str) {

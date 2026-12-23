@@ -22,7 +22,7 @@ pub use rejection::{Rejection, RejectionKind};
 use crate::app::{AppContext, ResolvedRepo};
 use crate::auth::entities::Permission;
 use crate::git;
-use crate::storage::remote::ReleaseMeta;
+use crate::storage::remote::{Manifest, ReleaseMeta};
 use crate::storage::{Cas, cas_retry_backoff};
 use anyhow::Result;
 use gitquarry_i18n::shared::release as msg;
@@ -74,6 +74,19 @@ pub const WRITE_ATTEMPTS: u32 = 5;
 /// delete its releases and assets, and see its drafts: `Developer`.
 pub fn may_write(permission: Option<Permission>) -> bool {
     permission >= Some(Permission::Developer)
+}
+
+/// [`RejectionKind::Invalid`] if `tag` can't be created next to the tags
+/// `manifest` has: `v1/rc1` where there is a `v1`, or the other way round.
+pub(crate) fn check_tag_fits(manifest: &Manifest, tag: &str, locale: gitquarry_i18n::Locale) -> Result<()> {
+    let Some(other) = crate::mirror::nested_ref(&manifest.refs, &format!("refs/tags/{tag}")) else {
+        return Ok(());
+    };
+    let other = other.strip_prefix("refs/tags/").unwrap_or(other);
+    Err(reject(
+        RejectionKind::Invalid,
+        gitquarry_i18n::shared::repo::tag_nested_in_another(locale, tag, other),
+    ))
 }
 
 async fn tag_exists(resolved: &ResolvedRepo, tag: &str) -> Result<bool> {
@@ -224,7 +237,8 @@ pub enum TagPlan {
 ///
 /// [`RejectionKind::AlreadyExists`] for a tag that has a release,
 /// [`RejectionKind::Invalid`] for a missing tag without a `target`, a
-/// `target` that names no commit, or a tag at another commit than it.
+/// `target` that names no commit, a tag at another commit than it, or a new
+/// tag that doesn't fit next to another ([`check_tag_fits`]).
 pub async fn plan_tag(
     ctx: &AppContext,
     resolved: &ResolvedRepo,
@@ -252,6 +266,8 @@ pub async fn plan_tag(
         .await?
         .ok_or_else(|| reject(RejectionKind::Invalid, msg::release_target_not_a_commit(locale, target)))?;
     if !exists {
+        let (manifest, _etag) = resolved.remote.get_manifest().await?;
+        check_tag_fits(&manifest, tag, locale)?;
         return Ok(TagPlan::Create(wanted));
     }
     let tagged = git::browse::resolve_commit(&mirror.path, &format!("refs/tags/{tag}")).await?;

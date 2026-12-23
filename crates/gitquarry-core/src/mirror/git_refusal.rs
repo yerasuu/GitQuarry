@@ -40,6 +40,12 @@ fn nested<'a>(refs: &BTreeSet<&'a str>, name: &str) -> Option<&'a str> {
     })
 }
 
+/// The ref in `refs` that keeps `name` from being created, for a writer that
+/// has no push to check.
+pub(crate) fn nested_ref<'a>(refs: &'a BTreeMap<String, String>, name: &str) -> Option<&'a str> {
+    nested(&refs.keys().map(String::as_str).collect(), name)
+}
+
 /// Why `refs`, a manifest's with `updates` applied, can't all exist in one
 /// repository. Only pairs an update is part of are looked at.
 pub(crate) fn conflict(refs: &BTreeMap<String, String>, updates: &[RefUpdate]) -> Option<String> {

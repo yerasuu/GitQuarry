@@ -18,6 +18,9 @@ use anyhow::{Result, bail};
 /// Defensive cap for names that end up on the filesystem or in an S3 url.
 const MAX_PATH_LEN: usize = 512;
 const MAX_REV_LEN: usize = 255;
+/// A mirror stores a ref as a file and locks it as `<name>.lock`, which has
+/// to fit in the 255 bytes a file name can have.
+const MAX_REF_COMPONENT_LEN: usize = 255 - ".lock".len();
 
 /// Turns the path requested by the client (`/projectA`, `team/projectB.git`,
 /// `%2e%2e/etc`, ...) into a clean S3 prefix: no leading `/`, no `.`/`..`
@@ -93,7 +96,7 @@ pub fn validate_rev(rev: &str) -> Result<()> {
 /// Validates a tag name a client sends: [`validate_rev`]'s charset minus
 /// the rev operators `^ ~ @{ }`, and the `git check-ref-format` rules that
 /// charset still lets through (an empty, dot-led or `.lock` component, a
-/// trailing `.` or `/`). A name that passes is a valid `refs/tags/<name>`
+/// trailing `.` or `/`), and a component too long for a mirror. A name that passes is a valid `refs/tags/<name>`
 /// and a valid segment of the `releases/<tag>/` storage prefix.
 pub fn validate_tag_name(tag: &str) -> Result<()> {
     validate_ref_name(tag, "tag")
@@ -115,9 +118,9 @@ fn validate_ref_name(name: &str, kind: &str) -> Result<()> {
         bail!("invalid {kind} name (disallowed characters): {name}");
     }
     if name.ends_with(['.', '/'])
-        || name
-            .split('/')
-            .any(|part| part.is_empty() || part.starts_with('.') || part.ends_with(".lock"))
+        || name.split('/').any(|part| {
+            part.is_empty() || part.starts_with('.') || part.ends_with(".lock") || part.len() > MAX_REF_COMPONENT_LEN
+        })
     {
         bail!("invalid {kind} name: {name}");
     }

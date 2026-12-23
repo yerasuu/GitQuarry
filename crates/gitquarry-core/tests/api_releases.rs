@@ -271,6 +271,8 @@ async fn create_list_view_edit_and_delete_a_release() {
         json!({"tag": "v3.0"}),
         json!({"tag": "v3.0", "target": "no-such-branch"}),
         json!({"tag": "v3^0", "target": "main"}),
+        json!({"tag": "v1.0/rc1", "target": "main"}),
+        json!({"tag": "x".repeat(251), "target": "main"}),
     ] {
         let page = fx.post("/_api/v1/repos/:uid/releases", &bob, request).await;
         assert!(
