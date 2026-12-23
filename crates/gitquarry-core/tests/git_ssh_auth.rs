@@ -3,7 +3,10 @@
 //! stored on a user. russh answers the unsigned probe (`PK_OK`) for any key,
 //! so offering a registered key without its private half must lead nowhere.
 
+use gitquarry_core::app::AppContext;
+use gitquarry_core::auth::access;
 use gitquarry_core::auth::domain::user::{self, NewUser};
+use gitquarry_core::auth::entities::Permission;
 use gitquarry_i18n::Locale;
 use russh::client::{self, Handler};
 use russh::keys::agent::AgentIdentity;
@@ -15,6 +18,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 const USER: &str = "rita";
+const REPO: &str = "team/proj";
 
 struct AnyHost;
 
@@ -56,6 +60,7 @@ fn new_key() -> PrivateKey {
 }
 
 struct Fixture {
+    ctx: Arc<AppContext>,
     port: u16,
     registered: PrivateKey,
     _bucket: tempfile::TempDir,
@@ -83,13 +88,14 @@ async fn start() -> Fixture {
     let pubkey = registered.public_key().to_openssh().unwrap();
     user::add_pubkey(&ctx, USER, &pubkey, Locale::En).await.unwrap();
 
+    let server_ctx = Arc::clone(&ctx);
     let port = std::net::TcpListener::bind("127.0.0.1:0")
         .unwrap()
         .local_addr()
         .unwrap()
         .port();
     tokio::spawn(async move {
-        gitquarry_core::git::ssh::run_server(&format!("127.0.0.1:{port}"), ctx)
+        gitquarry_core::git::ssh::run_server(&format!("127.0.0.1:{port}"), server_ctx)
             .await
             .unwrap();
     });
@@ -101,6 +107,7 @@ async fn start() -> Fixture {
     }
 
     Fixture {
+        ctx,
         port,
         registered,
         _bucket: bucket,
@@ -156,4 +163,57 @@ async fn offering_a_registered_key_signed_by_another_is_refused() {
 
     assert!(impostor.asked);
     assert!(!auth.success());
+}
+
+/// Runs a fetch that wants nothing on a new channel of `session` and says
+/// whether the server let it start. Waits for it to end: while it runs it
+/// holds the mirror's lock, which the next one needs.
+async fn fetch_starts(session: &client::Handle<AnyHost>) -> bool {
+    let mut channel = session.channel_open_session().await.unwrap();
+    channel.exec(true, format!("git-upload-pack '/{REPO}'")).await.unwrap();
+    let mut started = false;
+    while let Some(message) = tokio::time::timeout(Duration::from_secs(30), channel.wait())
+        .await
+        .unwrap()
+    {
+        match message {
+            russh::ChannelMsg::Success => {
+                started = true;
+                channel.data(&b"0000"[..]).await.unwrap();
+                channel.eof().await.unwrap();
+            }
+            russh::ChannelMsg::Failure => return false,
+            _ => {}
+        }
+    }
+    started
+}
+
+/// OpenSSH's `ControlPersist` keeps one connection open for hours and runs
+/// every git command over it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_revoked_grant_or_key_stops_the_next_command_on_an_open_connection() {
+    let fx = start().await;
+    gitquarry_test_support::repo(&fx.ctx, REPO).await;
+    let grant = |permission| user::set_repo_perm(&fx.ctx, USER, REPO, permission, Locale::En);
+    grant(Some(Permission::Reporter)).await.unwrap();
+    let pubkey = fx.registered.public_key().to_openssh().unwrap();
+    let mut session = connect(fx.port).await;
+    let auth = session
+        .authenticate_publickey(USER, PrivateKeyWithHashAlg::new(Arc::new(fx.registered.clone()), None))
+        .await
+        .unwrap();
+    assert!(auth.success());
+    assert!(fetch_starts(&session).await);
+
+    grant(None).await.unwrap();
+    assert!(!fetch_starts(&session).await, "the grant is gone");
+    grant(Some(Permission::Reporter)).await.unwrap();
+    assert!(fetch_starts(&session).await, "the grant is back");
+
+    let fingerprint = access::key_fingerprint(&pubkey).unwrap();
+    user::remove_pubkey(&fx.ctx, USER, &fingerprint, Locale::En)
+        .await
+        .unwrap();
+    assert!(!fetch_starts(&session).await, "the key is gone");
 }

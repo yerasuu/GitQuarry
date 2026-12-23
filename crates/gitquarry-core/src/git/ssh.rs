@@ -9,7 +9,7 @@
 
 use crate::app::AppContext;
 use crate::auth::access;
-use crate::auth::entities::{Permission, User};
+use crate::auth::entities::Permission;
 use crate::crypto::Cipher;
 use crate::domain;
 use crate::mirror::{Commands, PushCommands, resync_after_push, spawn_git_subcommand};
@@ -215,17 +215,11 @@ fn log_session_error(error: &anyhow::Error) {
 /// store the current process's stdin instead of a per-channel map.
 struct ConnHandler {
     ctx: Arc<AppContext>,
-    /// Memoizes reads for this one connection's lifetime only — never
-    /// process-wide, since gitquarry runs multiple instances against the
-    /// same bucket and a stale cached `User`/permission record could let a
-    /// revoked permission or key stay "live" longer than it should. Shared
-    /// by `auth_publickey` and `start_git_service`, which otherwise each
-    /// independently re-fetch the same user's record.
-    cache: s3db::RequestCache,
-    /// Set after a successful `auth_publickey`: the `.conf/access.json`
-    /// user whose pubkeys include the one the client offered — regardless
-    /// of which of their pubkeys it was.
-    authorized_user: Option<User>,
+    /// Fingerprint of the key `auth_publickey` accepted. Not the user it
+    /// resolved to: a connection may stay open for hours and run one command
+    /// after another (OpenSSH's `ControlPersist`), so each command asks again
+    /// whose key it is.
+    accepted_key: Option<String>,
     /// The channel the git command runs on, shared with
     /// [`serve_connection`] so a forced disconnect can tell the client why
     /// on that channel's stderr.
@@ -241,9 +235,8 @@ struct ConnHandler {
 impl ConnHandler {
     fn new(ctx: Arc<AppContext>) -> Self {
         ConnHandler {
-            cache: s3db::RequestCache::new(Arc::clone(&ctx.backend)),
             ctx,
-            authorized_user: None,
+            accepted_key: None,
             exec_channel: Arc::default(),
             stdin: None,
             push_commands: None,
@@ -264,10 +257,10 @@ impl server::Handler for ConnHandler {
         // is the pubkey (resolved to a User), not this string (same as
         // github/gitolite).
         let fingerprint = access::fingerprint_of(key.public_key);
-        let user = access::resolve_by_fingerprint(&self.cache, &self.ctx.cipher, &fingerprint).await?;
+        let user = access::resolve_by_fingerprint(self.ctx.backend().as_ref(), &self.ctx.cipher, &fingerprint).await?;
         match user {
-            Some(user) => {
-                self.authorized_user = Some(user);
+            Some(_) => {
+                self.accepted_key = Some(fingerprint);
                 Ok(Auth::Accept)
             }
             None => Ok(Auth::reject()),
@@ -343,21 +336,18 @@ impl ConnHandler {
         let (git_subcmd, raw_path) = parse_exec_command(data)?;
         let name = validate::sanitize_path(&raw_path)?;
 
-        let username = self
-            .authorized_user
-            .as_ref()
-            .context("not authenticated")?
-            .username
-            .clone();
-        // Re-resolved fresh rather than reused from `auth_publickey` time:
-        // a permission/group change shouldn't wait for the next connection
-        // to take effect. `effective_permission_for` only fetches the
-        // acting user's own record plus (if the repo's namespace is a
-        // group) that one group's record — not the whole bucket's worth of
-        // users/groups the old `effective_permission` needed.
-        let permission = access::effective_permission_for(&self.cache, &self.ctx.cipher, &username, &name)
+        // The user and their grants are both read now rather than when the
+        // connection was authenticated, so a removed key, a deleted account
+        // or a revoked grant stops the next command on an open connection.
+        let backend = self.ctx.backend();
+        let fingerprint = self.accepted_key.as_deref().context("not authenticated")?;
+        let user = access::resolve_by_fingerprint(backend.as_ref(), &self.ctx.cipher, fingerprint)
+            .await?
+            .context("this key no longer belongs to any user")?;
+        let permission = access::effective_permission_for_user(backend.as_ref(), &self.ctx.cipher, &user, &name)
             .await?
             .with_context(|| format!("no access to '{name}'"))?;
+        let username = user.username;
         let required = required_permission(git_subcmd);
         if permission < required {
             let verb = if required == Permission::Developer {
