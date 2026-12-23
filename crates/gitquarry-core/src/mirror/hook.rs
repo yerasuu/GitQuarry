@@ -17,6 +17,7 @@ use crate::storage::remote::{Manifest, Remote, RepoStore};
 use crate::storage::{Backend, Cas};
 use crate::{config, git};
 use anyhow::{Context, Result};
+use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::Arc;
 use tokio::io::AsyncReadExt;
@@ -380,15 +381,22 @@ fn apply_updates(manifest: &mut Manifest, updates: &[RefUpdate]) {
     }
 }
 
-/// Uploads what `new_tips` need and the refs of `manifest` don't reach, and
-/// returns the pack's size, 0 when nothing is missing. Only a manifest write
+/// The pack [`upload_new_objects`] uploaded.
+#[derive(Default)]
+pub(crate) struct UploadedPack {
+    /// Its base name, `None` when nothing was missing.
+    pub(crate) name: Option<String>,
+    bytes: u64,
+}
+
+/// Uploads what `new_tips` need and the refs of `manifest` don't reach. Only a manifest write
 /// on the etag `manifest` was read with may rely on that pack.
 pub(crate) async fn upload_new_objects<'a>(
     store: &RepoStore<'_>,
     git_dir: &Path,
     manifest: &Manifest,
     new_tips: impl IntoIterator<Item = &'a str>,
-) -> Result<u64> {
+) -> Result<UploadedPack> {
     let mut have_tips: Vec<String> = manifest.refs.values().cloned().collect();
     // A tip another host pushed since this mirror was synced has no object
     // here, and git refuses to exclude what it can't find. Leaving it out
@@ -400,7 +408,7 @@ pub(crate) async fn upload_new_objects<'a>(
     // every existing tip, so a walk per ref is quadratic in a push of many
     // tags (kb #215).
     let Some(pack) = git::pack_objects_for_tips(git_dir, new_tips, &have_tips, tmp_dir.path()).await? else {
-        return Ok(0);
+        return Ok(UploadedPack::default());
     };
     store
         .upload_pack(&pack.base_name, &pack.pack_path, &pack.idx_path)
@@ -408,7 +416,11 @@ pub(crate) async fn upload_new_objects<'a>(
     // Best-effort quota accounting: a metadata read failing here shouldn't
     // fail the push itself, same tolerance
     // `storage::settings::bump_pack_bytes` already has for its own write half.
-    Ok(tokio::fs::metadata(&pack.pack_path).await.map_or(0, |meta| meta.len()))
+    let bytes = tokio::fs::metadata(&pack.pack_path).await.map_or(0, |meta| meta.len());
+    Ok(UploadedPack {
+        name: Some(pack.base_name),
+        bytes,
+    })
 }
 
 /// Lands `updates` in the bucket as a push does: checks that the repo
@@ -595,10 +607,13 @@ pub(crate) async fn receive(
     // have deleted a ref whose objects the last pack left out.
     let mut new_manifest = manifest.clone();
     let mut uploaded_bytes = 0;
+    let mut uploaded = BTreeSet::new();
     let mut landed = false;
     for _ in 1..=MANIFEST_PUT_MAX_ATTEMPTS {
         let new_tips = updates.iter().filter(|u| !is_zero_sha(&u.new)).map(|u| u.new.as_str());
-        uploaded_bytes = upload_new_objects(&store, git_dir, &new_manifest, new_tips).await?;
+        let pack = upload_new_objects(&store, git_dir, &new_manifest, new_tips).await?;
+        uploaded_bytes = pack.bytes;
+        uploaded.extend(pack.name);
         apply_updates(&mut new_manifest, updates);
         let stored = store.put_manifest(&new_manifest, etag.as_deref()).await;
         if matches!(stored, Ok(Cas::Ok)) {
@@ -612,6 +627,10 @@ pub(crate) async fn receive(
             return Err(e);
         }
         (new_manifest, etag) = now?;
+        if etag.is_none() {
+            store.discard_if_purged(&uploaded).await?;
+            return refuse("the repo is gone, rejecting pushes".to_string());
+        }
         landed = landed_already(&new_manifest, updates);
         if landed || !merges_cleanly(&new_manifest, updates) {
             break;

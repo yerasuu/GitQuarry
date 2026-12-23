@@ -45,6 +45,10 @@ enum Race {
     Held { reached: Arc<Notify>, go: Arc<Notify> },
     /// The armed write never reaches the bucket.
     Fails,
+    /// The repo is purged just before the armed write.
+    Purged,
+    /// The repo is purged just before the next pack is uploaded.
+    PurgedBeforeUpload,
     /// The armed write goes through, and the one after it loses this race.
     Next(Box<Race>),
 }
@@ -109,6 +113,16 @@ impl Backend for Racing {
                 go.notified().await;
                 self.inner.put_cas(key, body, expected_etag).await
             }
+            Some(Race::Purged) => {
+                let purged = Remote::new(self.inner.clone(), prefix.trim_end_matches('/').to_string(), cipher());
+                purged.delete_all().await?;
+                self.inner.put_cas(key, body, expected_etag).await
+            }
+            // Only an upload runs it.
+            Some(race @ Race::PurgedBeforeUpload) => {
+                self.arm(race);
+                self.inner.put_cas(key, body, expected_etag).await
+            }
             Some(Race::Fails) => anyhow::bail!("the bucket is unreachable"),
             Some(Race::Next(race)) => {
                 self.arm(*race);
@@ -138,6 +152,12 @@ impl Backend for Racing {
     }
 
     async fn put_stream(&self, key: &str, source: &Path) -> anyhow::Result<()> {
+        let purges = matches!(*self.armed.lock().unwrap(), Some(Race::PurgedBeforeUpload));
+        if purges && let Some((prefix, _)) = key.split_once("/objects/pack/") {
+            self.armed.lock().unwrap().take();
+            let purged = Remote::new(self.inner.clone(), prefix.to_string(), cipher());
+            purged.delete_all().await?;
+        }
         self.inner.put_stream(key, source).await
     }
 
@@ -608,4 +628,38 @@ async fn a_spooled_manifest_write_does_not_outlive_a_repack() {
     assert_eq!((report.resolved, report.still_pending), (1, 0));
     assert_eq!(fx.manifest().await, before);
     fx.assert_sound().await;
+}
+
+/// What the bucket holds under the repo's prefix.
+async fn left_of(fx: &Fixture) -> Vec<String> {
+    let prefix = format!("repos/{}/", fx.repo.uid);
+    let left = fx.racing.inner.list_prefix(&prefix).await.unwrap();
+    left.into_iter().map(|(key, _)| key).collect()
+}
+
+#[tokio::test]
+async fn a_commit_pushed_across_a_purge_leaves_nothing_behind() {
+    for race in [Race::Purged, Race::PurgedBeforeUpload] {
+        let fx = Fixture::new().await;
+        fx.racing.arm(race);
+
+        let page = fx.commit_to_feature().await;
+
+        assert!(fx.racing.fired());
+        assert!(page.status.is_client_error(), "{} {}", page.status, page.body);
+        assert_eq!(left_of(&fx).await, [""; 0]);
+    }
+}
+
+#[tokio::test]
+async fn a_tag_created_across_a_purge_does_not_bring_the_repo_back() {
+    let fx = Fixture::new().await;
+    let mirror = fx.ctx.open_mirror(&fx.repo).await.unwrap().path.clone();
+    fx.racing.arm(Race::Purged);
+
+    let created = gitquarry_core::domain::repo::create_tag(&fx.repo, &mirror, "v1", &fx.feature, Locale::En).await;
+
+    assert!(fx.racing.fired());
+    assert!(created.is_err(), "{created:?}");
+    assert_eq!(left_of(&fx).await, [""; 0]);
 }

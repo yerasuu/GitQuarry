@@ -1138,8 +1138,14 @@ pub async fn create_tag(
     locale: gitquarry_i18n::Locale,
 ) -> Result<Cas> {
     let target = format!("refs/tags/{tag}");
+    let store = resolved.remote.store();
+    let mut uploaded = BTreeSet::new();
     for attempt in 1..=MANIFEST_MAX_ATTEMPTS {
-        let (mut manifest, etag) = resolved.remote.store().get_manifest().await?;
+        let (mut manifest, etag) = store.get_manifest().await?;
+        if attempt > 1 && etag.is_none() {
+            store.discard_if_purged(&uploaded).await?;
+            bail!("{}", gitquarry_i18n::shared::repo::repo_purged_meanwhile(locale));
+        }
         if let Some(current) = manifest.refs.get(&target) {
             // The S3 client resends a request whose response was lost, so a
             // write that landed can still answer `Conflict`.
@@ -1152,9 +1158,13 @@ pub async fn create_tag(
         if !crate::git::objects_complete(git_dir, sha).await? {
             return Err(crate::domain::release::not_a_commit(sha, locale));
         }
-        crate::mirror::upload_new_objects(&resolved.remote.store(), git_dir, &manifest, [sha]).await?;
+        uploaded.extend(
+            crate::mirror::upload_new_objects(&store, git_dir, &manifest, [sha])
+                .await?
+                .name,
+        );
         manifest.refs.insert(target.clone(), sha.to_string());
-        match resolved.remote.store().put_manifest(&manifest, etag.as_deref()).await? {
+        match store.put_manifest(&manifest, etag.as_deref()).await? {
             Cas::Ok => return Ok(Cas::Ok),
             Cas::Conflict if attempt < MANIFEST_MAX_ATTEMPTS => storage::cas_retry_backoff(attempt).await,
             Cas::Conflict => return Ok(Cas::Conflict),

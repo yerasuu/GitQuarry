@@ -28,7 +28,7 @@
 //!   copy, so a retirement by key prefix would cost a full rewrite.
 
 use super::pack_catalog::{PACK_CATALOG_SUFFIX, PackCatalog};
-use super::{Remote, list_all_keys};
+use super::{REPO_CONFIG_SUFFIX, Remote, list_all_keys};
 use crate::storage::{Cas, cas_retry_backoff, get_json, put_json};
 use anyhow::{Context, Result, bail};
 use futures::stream::{self, TryStreamExt};
@@ -246,6 +246,30 @@ impl<'a> RepoStore<'a> {
             })
             .await?;
         Ok(listed)
+    }
+
+    /// Whether a purge wiped this repo while a write to it was under way, for a writer whose
+    /// manifest write conflicted and found no manifest since: writing one again would bring the
+    /// repo back without a config. Deletes `uploaded`, the packs that writer put in the bucket,
+    /// which no listing of repos would reach again.
+    ///
+    /// They stay when only the manifest is missing: that repo is damaged, not purged, and its packs
+    /// are what it is recovered from.
+    ///
+    /// # Errors
+    ///
+    /// The bucket couldn't be asked, or a delete failed.
+    pub(crate) async fn discard_if_purged(&self, uploaded: &BTreeSet<String>) -> Result<bool> {
+        // A listing, because no cache answers it: the writer read the config a moment ago.
+        let config = self.remote.key(REPO_CONFIG_SUFFIX);
+        let stored = self.remote.backend.list_prefix(&config).await?;
+        if stored.iter().any(|(key, _)| *key == config) {
+            return Ok(false);
+        }
+        for pack in uploaded {
+            self.delete_pack(pack).await?;
+        }
+        Ok(true)
     }
 
     /// Deletes one pack's `.pack` and `.idx` — used by `crate::maintenance::repack` to
