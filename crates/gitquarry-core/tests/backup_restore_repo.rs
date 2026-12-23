@@ -10,13 +10,15 @@ use gitquarry_core::crypto::{Cipher, CompressionStrategy};
 use gitquarry_core::domain::repo;
 use gitquarry_core::storage::entities::Visibility;
 use gitquarry_core::storage::remote::{
-    AssetMeta, PACK_CATALOG_FORMAT, PackCatalog, ReleaseMeta, UnsupportedPackCatalog,
+    AssetMeta, Manifest, PACK_CATALOG_FORMAT, PackCatalog, ReleaseMeta, UnsupportedPackCatalog,
 };
 use gitquarry_core::storage::uid::Uid;
-use gitquarry_core::storage::{self, Backend, Cas, list_all_keys, put_json};
+use gitquarry_core::storage::{self, Backend, Cas, get_json, list_all_keys, put_json};
 use gitquarry_test_support::{Work, backend, git};
 use sha2::{Digest, Sha256};
+use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 async fn read(b: &Arc<dyn Backend>, key: &str) -> Option<Vec<u8>> {
     let (bytes, etag) = b.get(key).await.unwrap();
@@ -526,4 +528,123 @@ async fn a_restore_says_when_its_snapshot_is_incomplete() {
     let only = restore_repo(backup, live, &ctx.cipher, uid, None, true).await.unwrap();
     assert_eq!(only.entities_from, EntitySource::Snapshot(newer.to_string()));
     assert!(only.snapshot_incomplete && only.passed_over.is_empty(), "{only:?}");
+}
+
+fn refs(refs: &[(&str, &str)]) -> Manifest {
+    Manifest {
+        refs: refs
+            .iter()
+            .map(|(name, sha)| (name.to_string(), sha.to_string()))
+            .collect(),
+        head: Some("refs/heads/main".to_string()),
+    }
+}
+
+async fn put_refs(b: &dyn Backend, cipher: &Cipher, uid: &Uid, manifest: &Manifest) {
+    let key = format!("repos/{uid}/refs.json");
+    let (_, etag) = b.get(&key).await.unwrap();
+    let written = put_json(b, &key, manifest, etag.as_deref(), cipher).await.unwrap();
+    assert_eq!(written, Cas::Ok);
+}
+
+/// The live bucket, where a push lands as the restore writes the repo config.
+#[derive(Debug)]
+struct PushedTo {
+    inner: Arc<dyn Backend>,
+    cipher: Arc<Cipher>,
+    uid: Uid,
+    pushed: Manifest,
+    armed: AtomicBool,
+}
+
+#[async_trait::async_trait]
+impl Backend for PushedTo {
+    async fn get(&self, key: &str) -> anyhow::Result<(Vec<u8>, Option<String>)> {
+        self.inner.get(key).await
+    }
+
+    async fn put_cas(&self, key: &str, body: Vec<u8>, expected_etag: Option<&str>) -> anyhow::Result<Cas> {
+        if key.ends_with("/.conf/config.json") && self.armed.swap(false, Ordering::SeqCst) {
+            put_refs(self.inner.as_ref(), &self.cipher, &self.uid, &self.pushed).await;
+        }
+        self.inner.put_cas(key, body, expected_etag).await
+    }
+
+    async fn delete(&self, key: &str) -> anyhow::Result<s3db::DeleteOutcome> {
+        self.inner.delete(key).await
+    }
+
+    async fn delete_cas(&self, key: &str, expected_etag: &str) -> anyhow::Result<Cas> {
+        self.inner.delete_cas(key, expected_etag).await
+    }
+
+    async fn delete_many(&self, keys: &[String]) -> anyhow::Result<s3db::DeleteOutcome> {
+        self.inner.delete_many(keys).await
+    }
+
+    async fn list_prefix(&self, prefix: &str) -> anyhow::Result<Vec<(String, u64)>> {
+        self.inner.list_prefix(prefix).await
+    }
+
+    async fn get_range(&self, key: &str, offset: u64, len: u64) -> anyhow::Result<Vec<u8>> {
+        self.inner.get_range(key, offset, len).await
+    }
+
+    async fn put_stream(&self, key: &str, source: &Path) -> anyhow::Result<()> {
+        self.inner.put_stream(key, source).await
+    }
+
+    async fn get_stream(&self, key: &str, dest: &Path) -> anyhow::Result<()> {
+        self.inner.get_stream(key, dest).await
+    }
+
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+}
+
+#[tokio::test]
+async fn a_push_during_the_restore_is_not_overwritten() {
+    let Purged {
+        ctx, live, backup, uid, ..
+    } = &purged_repo_with("hello\n").await;
+    let pushed = refs(&[("refs/heads/main", "1111111111111111111111111111111111111111")]);
+    let busy: Arc<dyn Backend> = Arc::new(PushedTo {
+        inner: Arc::clone(live),
+        cipher: Arc::clone(&ctx.cipher),
+        uid: uid.clone(),
+        pushed: pushed.clone(),
+        armed: AtomicBool::new(true),
+    });
+
+    restore_repo(backup, &busy, &ctx.cipher, uid, None, false)
+        .await
+        .expect_err("the push must be reported, not undone");
+
+    let (stored, _etag) = ctx.remote_for_uid(uid).get_manifest().await.unwrap();
+    assert_eq!(stored, pushed);
+    assert!(
+        read(live, &format!("repos/{uid}/packs.json")).await.is_none(),
+        "a catalog older than the refs"
+    );
+}
+
+#[tokio::test]
+async fn a_dry_run_names_the_live_refs_the_restore_would_undo() {
+    let Purged {
+        ctx, live, backup, uid, ..
+    } = &purged_repo_with("hello\n").await;
+    let key = format!("repos/{uid}/refs.json");
+    let (backed_up, _etag) = get_json::<Manifest>(backup.as_ref(), &key, &ctx.cipher).await.unwrap();
+    let mut current = backed_up.clone();
+    put_refs(live.as_ref(), &ctx.cipher, uid, &current).await;
+    let same = restore_repo(backup, live, &ctx.cipher, uid, None, true).await.unwrap();
+    assert!(same.refs_rewound.is_empty(), "{same:?}");
+
+    let newer = "1111111111111111111111111111111111111111";
+    current.refs.insert("refs/heads/main".to_string(), newer.to_string());
+    current.refs.insert("refs/heads/new".to_string(), newer.to_string());
+    put_refs(live.as_ref(), &ctx.cipher, uid, &current).await;
+    let report = restore_repo(backup, live, &ctx.cipher, uid, None, true).await.unwrap();
+    assert_eq!(report.refs_rewound, ["refs/heads/main", "refs/heads/new"]);
 }

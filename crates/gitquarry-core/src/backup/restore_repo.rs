@@ -41,7 +41,7 @@ use crate::backup::replica::DEFAULT_CONCURRENCY;
 use crate::backup::{restore_blobs, restore_missing, snapshot};
 use crate::crypto::Cipher;
 use crate::storage::entities::RepoConfig;
-use crate::storage::remote::{MANIFEST_SUFFIX, PACK_CATALOG_SUFFIX, PackCatalog};
+use crate::storage::remote::{MANIFEST_SUFFIX, Manifest, PACK_CATALOG_SUFFIX, PackCatalog};
 use crate::storage::uid::Uid;
 use crate::storage::{Backend, Cas, INDEX_PREFIX, REPOS_PREFIX, get_json, settings};
 use crate::validate::validate_lfs_oid;
@@ -84,6 +84,10 @@ pub struct RepoRestoreReport {
     /// `false` when the replica holds no `refs.json` for the repo (it was
     /// never pushed to), or when it was withheld because of `failures`.
     pub refs_restored: bool,
+    /// Live refs that the backup has at another commit or not at all: the
+    /// restore moves them back or drops them. Empty when the live `refs.json`
+    /// can't be read, which is a reason to restore it.
+    pub refs_rewound: Vec<String>,
     /// The backed-up config carried `deleted_at`: the repo was soft-deleted
     /// before its purge, and the restore clears it so the repo serves again.
     pub undeleted: bool,
@@ -146,8 +150,9 @@ impl RepoKeys {
 /// doesn't decrypt under `cipher`, or its `packs.json` doesn't decrypt or is
 /// of a format this binary doesn't read. A decrypt failure is never worked
 /// around.
-/// After writing started: a failed listing, or a failure clearing
-/// `deleted_at`. A single object's failure, including a replica object that
+/// After writing started: a failed listing, a failure clearing
+/// `deleted_at`, or a live `refs.json` that changed since the restore began,
+/// which is then left as it is. A single object's failure, including a replica object that
 /// doesn't decrypt under its own key, is reported in
 /// [`RepoRestoreReport::failures`] instead, and withholds `refs.json`.
 pub async fn restore_repo(
@@ -177,14 +182,21 @@ pub async fn restore_repo(
         .get(&keys.refs)
         .await
         .context("reading the replica's refs.json")?;
-    let refs = match refs_etag {
-        Some(_) => {
-            cipher
-                .open(&keys.refs, &refs_sealed)
-                .context("decrypting the replica's refs.json")?;
-            Some(refs_sealed)
-        }
+    let backed_up = match refs_etag {
+        Some(_) => Some(decode_refs(cipher, &keys.refs, &refs_sealed).context("decrypting the replica's refs.json")?),
         None => None,
+    };
+    let refs = backed_up.is_some().then_some(refs_sealed);
+    let (live_sealed, live_refs_etag) = live.get(&keys.refs).await.context("reading the live refs.json")?;
+    let refs_rewound = match (&backed_up, &live_refs_etag) {
+        (Some(backed_up), Some(_)) => match decode_refs(cipher, &keys.refs, &live_sealed) {
+            Ok(current) => rewound(current, backed_up),
+            Err(e) => {
+                tracing::warn!(target: "gitquarry_core::backup", %uid, error = %e, "the live refs.json is damaged");
+                Vec::new()
+            }
+        },
+        _ => Vec::new(),
     };
     let catalog = read_catalog(backup.as_ref(), cipher, &keys.catalog).await?;
 
@@ -197,6 +209,7 @@ pub async fn restore_repo(
         lfs_kept: 0,
         entity_objects: 0,
         refs_restored: false,
+        refs_rewound,
         undeleted: config.deleted_at.is_some(),
         failures: Vec::new(),
         missing: Vec::new(),
@@ -285,6 +298,12 @@ pub async fn restore_repo(
     if report.undeleted {
         undelete(live.as_ref(), cipher, uid).await?;
     }
+    if refs.is_some() {
+        let (_, etag) = live.get(&keys.refs).await.context("reading the live refs.json")?;
+        if etag != live_refs_etag {
+            bail!("{REFS_CHANGED}");
+        }
+    }
     if let Some(bytes) = catalog {
         report.replica_bytes += overwrite(live.as_ref(), &keys.catalog, bytes)
             .await
@@ -292,13 +311,44 @@ pub async fn restore_repo(
         report.replica_objects += 1;
     }
     if let Some(bytes) = refs {
-        overwrite(live.as_ref(), &keys.refs, bytes)
-            .await
-            .context("writing refs.json")?;
+        put_refs(live.as_ref(), &keys.refs, bytes, live_refs_etag.as_deref()).await?;
         report.refs_restored = true;
     }
     look_for_missing(backup, live, cipher, &keys.prefix, &mut report).await;
     Ok(report)
+}
+
+const REFS_CHANGED: &str = "someone pushed to the repo while it was being restored, so its refs.json was left as it \
+                            is; run the restore again to see what it would undo";
+
+fn decode_refs(cipher: &Cipher, key: &str, sealed: &[u8]) -> Result<Manifest> {
+    let plain = cipher.open(key, sealed)?;
+    rmp_serde::from_slice(&plain).with_context(|| format!("{key} is invalid"))
+}
+
+fn rewound(current: Manifest, backed_up: &Manifest) -> Vec<String> {
+    current
+        .refs
+        .into_iter()
+        .filter(|(name, sha)| backed_up.refs.get(name) != Some(sha))
+        .map(|(name, _)| name)
+        .collect()
+}
+
+/// Writes the backed-up `refs.json` over the live one only if that is still
+/// the one read before the restore: unlike the other objects, a newer one
+/// holds pushes that the operator hasn't been told about.
+async fn put_refs(live: &dyn Backend, key: &str, bytes: Vec<u8>, expected_etag: Option<&str>) -> Result<()> {
+    let written = live
+        .put_cas(key, bytes.clone(), expected_etag)
+        .await
+        .context("writing refs.json")?;
+    // A write that landed but whose answer was lost is sent again by the S3
+    // client and comes back as a conflict with itself.
+    if written == Cas::Conflict && live.get(key).await.context("reading the live refs.json")?.0 != bytes {
+        bail!("{REFS_CHANGED}");
+    }
+    Ok(())
 }
 
 /// Fills in [`RepoRestoreReport::missing`]. The repo is restored by now, so a

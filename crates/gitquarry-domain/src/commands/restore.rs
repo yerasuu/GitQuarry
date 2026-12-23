@@ -360,6 +360,16 @@ async fn run_repo(
             report.passed_over.join(", ")
         );
     }
+    if !report.refs_rewound.is_empty() {
+        warn!(
+            "warning: the live repo has {} branch(es) or tag(s) that the backup holds at another commit or not at \
+             all; the restore moves them back or removes them:",
+            report.refs_rewound.len()
+        );
+        for name in &report.refs_rewound {
+            warn!("  - {name}");
+        }
+    }
     if !report.refs_restored && report.failures.is_empty() {
         warn!("the replica holds no refs.json for repo {uid}: it comes back with no branches or tags");
     }
