@@ -18,6 +18,7 @@ use crate::access::{self, ExternalMirror};
 use anyhow::{Result, bail};
 use gitquarry_core::app::{AppContext, Mirror, ResolvedRepo};
 use gitquarry_core::storage::Cas;
+use gitquarry_core::storage::remote::Manifest;
 use tracing::warn;
 
 /// Audit action for a user restoring a ref a mirror deleted.
@@ -47,6 +48,9 @@ pub enum RestoreRefused {
     /// Something holds the name again, at another sha. A restore never
     /// overwrites it.
     RefExists { sha: String },
+    /// Another ref of this repo leaves no room for the name: git can't hold
+    /// `release` and `release/1` at once.
+    Nested { other: String },
     /// The sha, or history it reaches, is no longer in the repo's packs.
     ObjectsMissing,
     /// This repo's own push policy refuses the ref (see
@@ -63,6 +67,7 @@ impl std::fmt::Display for RestoreRefused {
             RestoreRefused::RefExists { sha } => {
                 write!(f, "the ref exists again at {sha}; a restore never overwrites it")
             }
+            RestoreRefused::Nested { other } => write!(f, "the ref can't exist next to '{other}' in this repo"),
             RestoreRefused::ObjectsMissing => f.write_str("the deleted ref's objects are no longer in this repo"),
             RestoreRefused::Policy(reason) => write!(f, "refused by this repo's own policy: {reason}"),
         }
@@ -183,7 +188,14 @@ async fn prepare(
     let local_mirror = ctx.open_mirror(resolved).await?;
     let sha = &record.expected_sha;
     let current = match record.side {
-        DeletionSide::Local => resolved.remote.get_manifest().await?.0.refs.remove(&record.ref_name),
+        DeletionSide::Local => {
+            let (mut manifest, _etag) = resolved.remote.get_manifest().await?;
+            let current = manifest.refs.remove(&record.ref_name);
+            if current.is_none() {
+                refuse_nested(&manifest, &record.ref_name)?;
+            }
+            current
+        }
         DeletionSide::Remote => remote_sha(ctx, mirror, &record.ref_name).await?,
     };
     let already_there = match current {
@@ -245,8 +257,17 @@ async fn remote_sha(ctx: &AppContext, mirror: &ExternalMirror, ref_name: &str) -
     Ok(refs.remove(ref_name))
 }
 
+fn refuse_nested(manifest: &Manifest, ref_name: &str) -> Result<(), RestoreRefused> {
+    match crate::pulled_refs::nested_ref(&manifest.refs, ref_name) {
+        Some(other) => Err(RestoreRefused::Nested {
+            other: other.to_string(),
+        }),
+        None => Ok(()),
+    }
+}
+
 /// Adds the ref to the manifest by compare-and-swap while no ref of that
-/// name is there, then to the bare repo. The objects are already in the
+/// name, or nested with it, is there, then to the bare repo. The objects are already in the
 /// bucket's packs, so no pack is written.
 async fn recreate_local(resolved: &ResolvedRepo, bare_repo: &std::path::Path, record: &PendingDeletion) -> Result<()> {
     let (ref_name, sha) = (&record.ref_name, &record.expected_sha);
@@ -257,6 +278,7 @@ async fn recreate_local(resolved: &ResolvedRepo, bare_repo: &std::path::Path, re
             Some(current) => return Err(RestoreRefused::RefExists { sha: current.clone() }.into()),
             None => {}
         }
+        refuse_nested(&manifest, ref_name)?;
         manifest.refs.insert(ref_name.clone(), sha.clone());
         crate::pulled_refs::give_head(&mut manifest, ref_name);
         match resolved.remote.put_manifest(&manifest, etag.as_deref()).await? {

@@ -198,6 +198,7 @@ fn restore_refused_text(refused: &RestoreRefused, locale: gitquarry_i18n::Locale
     match refused {
         RestoreRefused::NoRecord => t::restore_refused_no_record(locale),
         RestoreRefused::RefExists { sha } => t::restore_refused_ref_exists(locale, sha),
+        RestoreRefused::Nested { other } => t::restore_refused_nested(locale, other),
         RestoreRefused::ObjectsMissing => t::restore_refused_objects_missing(locale),
         RestoreRefused::Policy(reason) => t::restore_refused_policy(locale, reason),
     }

@@ -346,6 +346,35 @@ async fn a_local_restore_refuses_a_ref_that_exists_again_at_another_sha() {
     assert_eq!(f.records().await[0].status, PendingStatus::Applied);
 }
 
+/// git can't hold a ref inside the name of another: with both in the
+/// manifest no mirror of the repo could be synced again.
+#[tokio::test]
+async fn a_local_restore_refuses_a_ref_nested_with_one_made_since() {
+    let h = history().await;
+    for (deleted, made) in [(TAG, "refs/tags/v2/rc1"), (BRANCH, "refs/heads/topic/a")] {
+        let f = Fixture::new(&h, SyncDirection::PullOnly).await;
+        f.deleted_on_the_forge(&[deleted]).await;
+        let (mut manifest, etag) = f.repo.remote.get_manifest().await.unwrap();
+        manifest.refs.insert(made.to_string(), h.a.clone());
+        f.repo.remote.put_manifest(&manifest, etag.as_deref()).await.unwrap();
+
+        let request = RestoreRequest {
+            side: DeletionSide::Local,
+            ref_name: deleted,
+            expected_sha: None,
+        };
+        let previewed = preview_restore(&f.ctx, &f.repo, &f.mirror().await, request).await;
+        let result = f.restore(DeletionSide::Local, deleted).await;
+
+        for refusal in [refused(previewed), refused(result)] {
+            assert!(refusal.to_string().contains(&format!("'{made}'")), "{refusal}");
+        }
+        assert_eq!(f.repo.remote.get_manifest().await.unwrap().0, manifest);
+        assert_eq!(f.records().await[0].status, PendingStatus::Applied);
+        f.ctx.open_mirror(&f.repo).await.expect("the mirror still syncs");
+    }
+}
+
 /// A record whose objects are gone can't be restored.
 #[tokio::test]
 async fn a_restore_refuses_when_the_objects_are_gone() {

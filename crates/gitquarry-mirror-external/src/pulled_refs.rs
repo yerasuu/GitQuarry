@@ -207,8 +207,13 @@ fn settle_against(refs: &BTreeMap<String, String>, pull: &PulledRef) -> Option<O
             "'{ref_name}' changed in this repo since the sync read it at {read}; not moved"
         )));
     }
-    // git keeps `a` and `a/b` as a file and a directory of one name. With
-    // both in the manifest no served mirror could be synced from it again.
+    nested_ref(refs, ref_name).map(|other| Err(format!("'{ref_name}' can't exist next to '{other}' in this repo")))
+}
+
+/// The ref of `refs` that can't exist next to `ref_name`: git keeps `a` and
+/// `a/b` as a file and a directory of one name. With both in the manifest no
+/// served mirror could be synced from it again.
+pub(crate) fn nested_ref<'a>(refs: &'a BTreeMap<String, String>, ref_name: &str) -> Option<&'a str> {
     let children = format!("{ref_name}/");
     let child = refs
         .range(children.clone()..)
@@ -218,12 +223,10 @@ fn settle_against(refs: &BTreeMap<String, String>, pull: &PulledRef) -> Option<O
     let parent = || {
         ref_name
             .match_indices('/')
-            .map(|(at, _)| &ref_name[..at])
-            .find(|parent| refs.contains_key(*parent))
+            .find_map(|(at, _)| refs.get_key_value(&ref_name[..at]))
+            .map(|(name, _)| name.as_str())
     };
-    child
-        .or_else(parent)
-        .map(|other| Err(format!("'{ref_name}' can't exist next to '{other}' in this repo")))
+    child.or_else(parent)
 }
 
 /// Fails each unsettled ref whose history isn't whole in `git_dir`, which is

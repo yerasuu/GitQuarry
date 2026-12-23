@@ -548,6 +548,10 @@ msg!(restore_refused_ref_exists(sha: &str) {
     Locale::Es => "el ref existe otra vez en {sha}; una restauración nunca lo sobrescribe.",
     Locale::En => "the ref exists again at {sha}; a restore never overwrites it.",
 });
+msg!(restore_refused_nested(other: &str) {
+    Locale::Es => "el ref no cabe junto a {other}: git no admite un ref dentro del nombre de otro.",
+    Locale::En => "the ref doesn't fit next to {other}: git can't keep one ref inside the name of another.",
+});
 msg!(restore_refused_objects_missing() {
     Locale::Es => "los objetos del ref borrado ya no están en este repo.",
     Locale::En => "the deleted ref's objects are no longer in this repo.",
