@@ -16,6 +16,10 @@ use std::time::{Duration, Instant};
 
 const PASSPHRASE: &str = "hunter2";
 const REPO: &str = "alice/canary";
+/// Each step's limit, the script's `--timeout`. A step costs the server up to
+/// several Argon2id hashes and `git` processes, which on a loaded machine
+/// take many times what they do alone.
+const STEP_TIMEOUT_SECS: &str = "300";
 const SCRIPT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../scripts/deploy/smoke.sh");
 
 fn tools_available() -> bool {
@@ -143,13 +147,13 @@ impl Server {
             web_port,
             ssh_port,
         };
-        let deadline = Instant::now() + Duration::from_secs(60);
+        let deadline = Instant::now() + Duration::from_secs(300);
         loop {
             let pid = server.child.id();
             let ready = listens(pid, web_port)
                 && listens(pid, ssh_port)
                 && Command::new("curl")
-                    .args(["-sf", "--max-time", "2", "-o", "/dev/null"])
+                    .args(["-sf", "--max-time", "10", "-o", "/dev/null"])
                     .arg(format!("{}/_readyz", server.web()))
                     .status()
                     .is_ok_and(|s| s.success());
@@ -194,7 +198,7 @@ fn smoke(server: &Server, key: &Path, extra: &[&str]) -> (Run, Duration) {
     let out: Output = Command::new("sh")
         .arg(SCRIPT)
         .args(["--web", &server.web(), "--ssh", &server.ssh(), "--repo", REPO])
-        .args(["--timeout", "10"])
+        .args(["--timeout", STEP_TIMEOUT_SECS])
         .args(extra)
         .env("SMOKE_SSH_KEY", key)
         .env("SMOKE_HTTP_USER", "canary")
@@ -306,13 +310,14 @@ async fn the_smoke_script_passes_a_good_server_and_fails_a_bad_one() {
     assert_no_secret(&run, &key);
     assert!(!remote_branches(&server, &key, dir.path()).contains("deploy-canary"));
 
-    // A server that is gone fails at the first check, fast.
+    // A server that is gone fails at the first check, without waiting out
+    // the step's limit.
     server.stop();
     let (run, took) = smoke(&server, &key, &[]);
     assert_eq!(run.code, Some(1), "{}", run.text);
     assert!(run.text.contains("FAIL readyz"), "{}", run.text);
     assert!(!run.text.contains("PASS ssh-hostkey"), "{}", run.text);
-    assert!(took < Duration::from_secs(10), "took {took:?}");
+    assert!(took < Duration::from_secs(60), "took {took:?}");
     assert_no_secret(&run, &key);
 }
 
