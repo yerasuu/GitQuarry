@@ -250,10 +250,14 @@ pub struct Mirror {
 /// local S3 storage for this content until someone forks it (not built
 /// yet) — only ever a disposable local git mirror, same as [`Mirror`]'s
 /// `path` but with nothing backing it in this bucket.
+///
+/// Holds the mirror's lock shared, so its holder must not change the mirror's
+/// refs, objects or HEAD. While it lives, no fetch moves them and neither a
+/// failed fetch nor `gc` removes the directory.
 #[derive(Debug)]
 pub struct PeerMirror {
     pub path: PathBuf,
-    _guard: OwnedRwLockWriteGuard<()>,
+    _guard: OwnedRwLockReadGuard<()>,
 }
 
 /// Which half of [`Locks`] a live [`Mirror`] is holding. An enum rather than
@@ -298,8 +302,10 @@ impl Locks {
     }
 
     /// Shared: other readers of the same mirror proceed concurrently, no
-    /// writer can start. Only safe once the mirror is known to already
-    /// match the bucket — see [`AppContext::open_mirror_read`].
+    /// writer can start. Whether the mirror is fit to be read has to be
+    /// checked with the guard held: that it matches the bucket
+    /// ([`AppContext::open_mirror_read`]), or for a peer's that its last
+    /// fetch is complete ([`AppContext::open_existing_remote_mirror`]).
     pub async fn lock_shared(&self, repo: &str) -> OwnedRwLockReadGuard<()> {
         self.entry(repo).read_owned().await
     }
@@ -894,12 +900,22 @@ impl AppContext {
         }
         let url = format!("{}/{repo_name}", git_base_url.trim_end_matches('/'));
         let peer = crate::peer_guard::check(&url, self.peer_transport()).await?;
+        let shared = self.locks.lock_shared(&rel).await;
+        if crate::mirror::peer::fetched_recently(&path).await {
+            return Ok(Self::read_peer_mirror(path, shared).await);
+        }
+        drop(shared);
         let sync = crate::mirror::FromRemoteUrl {
             peer: &peer,
             label: peer_label,
         };
         match self.open_mirror_common(&rel, sync, Access::Query).await {
-            Ok((path, guard)) => Ok(PeerMirror { path, _guard: guard }),
+            // Atomic, so no other fetch gets in before this caller has read
+            // what its own brought.
+            Ok((path, guard)) => Ok(PeerMirror {
+                path,
+                _guard: guard.downgrade(),
+            }),
             Err(e) => {
                 self.discard_incomplete_peer_mirror(&rel, &path).await;
                 Err(e)
@@ -917,15 +933,20 @@ impl AppContext {
     pub async fn open_existing_remote_mirror(&self, peer_label: &str, repo_name: &str) -> Result<Option<PeerMirror>> {
         let rel = format!("_remote/{peer_label}/{repo_name}");
         let path = self.mirror_path(&rel)?;
-        let guard = self.locks.lock(&rel).await;
+        let shared = self.locks.lock_shared(&rel).await;
         if !crate::mirror::peer::is_complete(&path).await {
             return Ok(None);
         }
+        Ok(Some(Self::read_peer_mirror(path, shared).await))
+    }
+
+    /// `path` for a caller that found it complete with `shared` held.
+    async fn read_peer_mirror(path: PathBuf, shared: OwnedRwLockReadGuard<()>) -> PeerMirror {
         // Best-effort for the reason `open_mirror_read` gives.
         if let Err(e) = crate::mirror::gc::touch_last_access_if_stale(&path).await {
             warn!(error = %e, "couldn't touch mirror last-access marker");
         }
-        Ok(Some(PeerMirror { path, _guard: guard }))
+        PeerMirror { path, _guard: shared }
     }
 
     /// Removes the mirror a failed fetch left at `path`, unless it is

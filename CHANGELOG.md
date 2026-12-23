@@ -193,6 +193,8 @@ serves for the running version.
   time limit) no longer leaves the repo's local mirror refusing every later
   browse, clone, push or refresh: its lock files are removed once nothing has
   written to them for 10 seconds.
+- Views of the same peer repo, and searches in it, no longer wait for one
+  another: only a refresh of its local mirror makes them wait.
 - A purge of the release trash, automatic or by hand, that stops before
   deleting anything (the release kept changing, or a record couldn't be read)
   leaves the record restorable. Before, it stayed marked as being purged and

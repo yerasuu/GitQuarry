@@ -188,6 +188,9 @@ pub(crate) async fn handler_remote_repo(
                 let here = format!("/_remote/{peer_name}/{repo_name}?view={view}");
                 return Ok(Redirect::to(&format!("/_login?return_to={}", webui::url_encode(&here))).into_response());
             };
+            // A peer slow to answer would otherwise hold the mirror's lock
+            // against a refresh, and every read queued behind that one.
+            drop(mirror);
             let credential = federation_client::lookup_credential(federation, &peer_name, &viewer.uid).await;
             // The credential's own address wins: federation bound the pair
             // in one read, so a peer re-linked since `lookup_peer` can't

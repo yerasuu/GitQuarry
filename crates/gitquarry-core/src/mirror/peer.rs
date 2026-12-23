@@ -177,8 +177,8 @@ pub(crate) async fn is_complete(bare_repo: &Path) -> bool {
 }
 
 /// Whether `bare_repo` is complete and was fetched within
-/// [`PEER_REFETCH_INTERVAL`].
-pub(super) async fn fetched_recently(bare_repo: &Path) -> bool {
+/// [`PEER_REFETCH_INTERVAL`]. Only stable under the mirror's lock.
+pub(crate) async fn fetched_recently(bare_repo: &Path) -> bool {
     tokio::fs::metadata(bare_repo.join(FETCHED_MARKER))
         .await
         .and_then(|meta| meta.modified())
