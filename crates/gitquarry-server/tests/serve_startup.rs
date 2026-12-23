@@ -12,6 +12,10 @@ use std::time::{Duration, Instant};
 
 const PASSPHRASE: &str = "hunter2";
 
+/// The server derives its key before it serves or fails: seconds of CPU in a
+/// debug build, minutes on a machine running many at once.
+const STARTUP: Duration = Duration::from_secs(300);
+
 /// Starting on defaults would quietly drop whatever the operator configured
 /// in `.conf/global.json` until the next restart.
 #[tokio::test]
@@ -59,7 +63,7 @@ async fn an_unreadable_bucket_config_fails_startup_instead_of_using_defaults() {
         .stderr(Stdio::null())
         .spawn()
         .unwrap();
-    let deadline = Instant::now() + Duration::from_secs(30);
+    let deadline = Instant::now() + STARTUP;
     let status = loop {
         if let Some(status) = server.try_wait().unwrap() {
             break Some(status);
@@ -116,7 +120,7 @@ async fn an_unwritable_mirrors_dir_fails_startup_naming_the_fix() {
     }
 
     let output = tokio::time::timeout(
-        Duration::from_secs(30),
+        STARTUP,
         tokio::process::Command::new(env!("CARGO_BIN_EXE_gitquarry"))
             .arg("--web-bind")
             .arg(format!("127.0.0.1:{}", free_port()))

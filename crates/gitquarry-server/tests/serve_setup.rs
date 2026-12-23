@@ -5,7 +5,11 @@ use gitquarry_test_support::module_process::{free_port, listens};
 use std::io::{BufRead, BufReader};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+/// The server derives its key before it serves or fails: seconds of CPU in a
+/// debug build, minutes on a machine running many at once.
+const STARTUP: Duration = Duration::from_secs(300);
 
 struct Server(Child);
 
@@ -17,7 +21,8 @@ impl Drop for Server {
 }
 
 async fn wait_for(http: &reqwest::Client, url: &str) -> reqwest::Response {
-    for _ in 0..200 {
+    let deadline = Instant::now() + STARTUP;
+    while Instant::now() < deadline {
         if let Ok(resp) = http.get(url).send().await {
             return resp;
         }
@@ -40,7 +45,7 @@ fn setup_token(server: &mut Server) -> Option<String> {
             }
         }
     });
-    rx.recv_timeout(Duration::from_secs(30)).ok()
+    rx.recv_timeout(STARTUP).ok()
 }
 
 /// The server on fresh ports, with its web port and setup token. Relaunches
@@ -120,7 +125,8 @@ async fn a_prefilled_wizard_over_a_local_redb_bucket_completes_and_hands_off() {
     // The real server takes over the same port: the wizard route is gone,
     // the login page answers and, once ssh:// listens too, so does
     // `/_readyz`.
-    for _ in 0..200 {
+    let deadline = Instant::now() + STARTUP;
+    while Instant::now() < deadline {
         if listens(server.0.id(), web)
             && let Ok(resp) = http.get(format!("{base}/_readyz")).send().await
             && resp.status().as_u16() == 200
