@@ -1,5 +1,9 @@
+use gitquarry_core::app::ResolvedRepo;
+use gitquarry_core::domain::release::remove_asset;
 use gitquarry_core::storage::remote::*;
+use gitquarry_core::storage::uid::Uid;
 use gitquarry_core::storage::{Backend, Cas};
+use gitquarry_i18n::Locale;
 use gitquarry_test_support::undeletable::Undeletable;
 use gitquarry_test_support::{backend, cipher};
 use std::path::Path;
@@ -293,6 +297,31 @@ async fn purge_deletes_the_trashed_objects_and_the_record() {
     assert!(keys.is_empty(), "left behind: {keys:?}");
     let gone = remote.purge_trashed(&id).await.unwrap_err();
     assert!(matches!(refusal(&gone), TrashRefusal::NoRecord(_)));
+}
+
+/// The restore wrote the release back but its record update was lost.
+#[tokio::test]
+async fn removing_an_asset_keeps_the_object_its_trash_record_lists() {
+    let bucket_dir = tempfile::tempdir().unwrap();
+    let backend = backend(bucket_dir.path());
+    let remote = remote(&backend);
+    let dir = tempfile::tempdir().unwrap();
+    let object = add_asset(&remote, "v1", "app.bin", b"bytes", dir.path()).await;
+    let (release, _) = remote.get_release("v1").await.unwrap();
+    let id = remote.trash_release("v1", CAUSE).await.unwrap();
+    assert_eq!(remote.put_release(&release, None).await.unwrap(), Cas::Ok);
+    let repo = ResolvedRepo {
+        uid: Uid::from("trash-uid".to_string()),
+        remote: remote.clone(),
+    };
+
+    let removed = remove_asset(&repo, "v1", "app.bin", Locale::En).await.unwrap();
+
+    assert_eq!(removed, Cas::Ok);
+    assert_eq!(download(&remote, "v1", &object, dir.path()).await.unwrap(), b"bytes");
+    remote.delete_release("v1").await.unwrap();
+    remote.restore_release(&id).await.unwrap();
+    assert_eq!(download(&remote, "v1", &object, dir.path()).await.unwrap(), b"bytes");
 }
 
 #[tokio::test]

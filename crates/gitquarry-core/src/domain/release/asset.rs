@@ -282,7 +282,8 @@ pub async fn find_asset(
 /// never deletes bytes a concurrently-still-live release version still
 /// references (same ordering
 /// [`crate::storage::remote::Remote::delete_pack`]'s doc comment
-/// describes). Refused as [`find_asset`] refuses, checked again on each of
+/// describes). A blob the release's trash also lists stays, for its restore.
+/// Refused as [`find_asset`] refuses, checked again on each of
 /// up to [`WRITE_ATTEMPTS`] re-reads after a lost CAS, as [`add_asset`]
 /// retries.
 pub async fn remove_asset(
@@ -301,7 +302,7 @@ pub async fn remove_asset(
         };
         let removed = release.assets.remove(index);
         if resolved.remote.put_release(&release, etag.as_deref()).await? == Cas::Ok {
-            resolved.remote.delete_asset(tag, removed.object_name()).await;
+            resolved.remote.delete_untrashed_asset(tag, removed.object_name()).await;
             return Ok(Cas::Ok);
         }
         if attempt < WRITE_ATTEMPTS {

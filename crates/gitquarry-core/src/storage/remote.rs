@@ -800,6 +800,20 @@ impl Remote {
         let _ = self.backend.delete(&key).await;
     }
 
+    /// [`Self::delete_asset`], unless a trashed record of `tag` can still
+    /// restore `object`: a restore whose record update was lost leaves both
+    /// the release and the record listing it. Kept too when the trash can't
+    /// be read; purging the record deletes it then.
+    pub(crate) async fn delete_untrashed_asset(&self, tag: &str, object: &str) {
+        match self.trashed_objects(tag, None).await {
+            Ok(trashed) if trashed.contains(object) => {}
+            Ok(_) => self.delete_asset(tag, object).await,
+            Err(e) => {
+                warn!(tag, object, error = %format!("{e:#}"), "release asset kept, the trash can't be read");
+            }
+        }
+    }
+
     /// Uploads `username`'s avatar image (already sniffed/validated by the
     /// caller — see `validate::sniff_avatar_content_type`). Only meaningful
     /// on the [`crate::app::AppContext::avatar_remote`] instance, whose
