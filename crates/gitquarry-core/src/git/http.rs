@@ -541,13 +541,9 @@ async fn handle(
                 {
                     return Ok(crate::git::lfs::denial_response(Denial::Forbidden));
                 }
-                // Only bump the owner's usage for a genuinely new object —
-                // a client re-uploading a hash it (or someone else) already
-                // pushed elsewhere in this repo must never double-count.
-                let already_had_it = resolved.remote.lfs_object_exists(oid).await?;
                 let (resp, written) =
                     crate::git::lfs::upload_object(&resolved.remote, &ctx.lfs_limits, oid, req).await?;
-                if !already_had_it && written > 0 {
+                if written > 0 {
                     crate::storage::settings::bump_lfs_bytes(
                         ctx.backend().as_ref(),
                         &ctx.cipher,

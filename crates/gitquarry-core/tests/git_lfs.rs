@@ -846,3 +846,56 @@ async fn a_lock_that_fails_to_decrypt_fails_the_listing_instead_of_vanishing() {
     let resp = server.list_locks(PRIVATE, Some("alice"), "").await;
     assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
 }
+
+async fn upload_offered(server: &Server, oid: &str, size: u64) -> bool {
+    let parsed = json(server.batch(PRIVATE, Some("alice"), "upload", oid, size).await).await;
+    parsed["objects"][0]["actions"]["upload"].is_object()
+}
+
+/// The S3 driver leaves an upload cut short at its key.
+#[tokio::test]
+async fn an_object_the_bucket_cut_short_is_asked_for_again_and_replaced() {
+    let server = start().await;
+    let bytes = vec![7; 1000];
+    let oid = hex_sha256(&bytes);
+    let resolved = server.ctx.resolve_repo(PRIVATE).await.unwrap().unwrap();
+    let key = format!("repos/{}/lfs/{oid}", resolved.uid);
+    let backend = server.ctx.backend();
+    let dir = tempfile::tempdir().unwrap();
+    let (plain, sealed) = (dir.path().join("plain"), dir.path().join("sealed"));
+    std::fs::write(&plain, &bytes).unwrap();
+    server.ctx.cipher.seal_stream(&key, &plain, &sealed).await.unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(&sealed)
+        .unwrap()
+        .set_len(500)
+        .unwrap();
+    backend.put_stream(&key, &sealed).await.unwrap();
+
+    assert!(upload_offered(&server, &oid, 1000).await);
+    let put = server.put_object(PRIVATE, Some("alice"), &oid, bytes.clone()).await;
+    assert_eq!(put.status(), StatusCode::OK);
+
+    let got = server.get_object(PRIVATE, Some("carol"), &oid).await;
+    assert_eq!(got.bytes().await.unwrap().as_ref(), bytes.as_slice());
+    assert_eq!(server.repo_config(PRIVATE).await.lfs_bytes, 1000);
+    assert!(!upload_offered(&server, &oid, 1000).await);
+}
+
+#[tokio::test]
+async fn an_object_already_stored_whole_is_never_overwritten() {
+    let server = start().await;
+    let bytes = b"hello".to_vec();
+    let oid = hex_sha256(&bytes);
+    let resolved = server.ctx.resolve_repo(PRIVATE).await.unwrap().unwrap();
+    let key = format!("repos/{}/lfs/{oid}", resolved.uid);
+    server.put_object(PRIVATE, Some("alice"), &oid, bytes.clone()).await;
+    let first = server.ctx.backend().get(&key).await.unwrap().1;
+
+    let again = server.put_object(PRIVATE, Some("bob"), &oid, bytes).await;
+
+    assert_eq!(again.status(), StatusCode::OK);
+    assert_eq!(server.ctx.backend().get(&key).await.unwrap().1, first);
+    assert_eq!(server.repo_config(PRIVATE).await.lfs_bytes, 5);
+}

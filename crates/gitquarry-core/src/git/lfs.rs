@@ -262,7 +262,11 @@ pub(super) async fn batch_response(
             continue;
         }
         let href = format!("{base}/{repo_path}/info/lfs/objects/{}", obj.oid);
-        let exists = remote.lfs_object_exists(&obj.oid).await?;
+        let exists = if is_upload {
+            remote.holds_lfs_object(&obj.oid, obj.size).await?
+        } else {
+            remote.lfs_object_exists(&obj.oid).await?
+        };
         let actions = if is_upload {
             // Already stored: nothing to do, matches the spec's "omit the
             // upload action when the object already exists" convention.
@@ -313,9 +317,10 @@ fn encode_hex(bytes: &[u8]) -> String {
 /// against the actual byte count), then
 /// uploads via [`Remote::upload_lfs_object`]. The `u64` half of the return
 /// is how many bytes actually got written to storage — `0` on every
-/// early-return error path — so the caller (`git::http`, which already
-/// knows whether this `oid` was new) can bump `RepoConfig::lfs_bytes`
-/// without this module needing an `AppContext`/uid of its own.
+/// early-return error path, and for an object already stored whole, which is
+/// never overwritten: a second upload cut short would damage it — so the
+/// caller (`git::http`) can bump `RepoConfig::lfs_bytes` without this module
+/// needing an `AppContext`/uid of its own.
 ///
 /// Past [`LfsLimits`]' `max_object_bytes` the answer is 413: up front when
 /// `Content-Length` already says so, otherwise as soon as the streamed body
@@ -374,6 +379,9 @@ pub(super) async fn upload_object(
         ));
     }
 
+    if remote.holds_lfs_object(oid, written).await? {
+        return Ok((StatusCode::OK.into_response(), 0));
+    }
     remote.upload_lfs_object(oid, &tmp).await?;
     Ok((StatusCode::OK.into_response(), written))
 }

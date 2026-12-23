@@ -24,7 +24,7 @@ pub struct LfsStats {
 /// (`Cipher::seal_stream`) frames every 4 MiB chunk with a fixed overhead
 /// behind a fixed header, so the plaintext length is what is left after
 /// subtracting them, for the one chunk count that is consistent.
-fn plaintext_len(sealed: u64) -> Option<u64> {
+pub(crate) fn plaintext_len(sealed: u64) -> Option<u64> {
     let body = sealed.checked_sub(STREAM_HEADER_LEN)?;
     // A zero-byte object is still one (empty) chunk.
     let chunks = body.div_ceil(CHUNK_PLAINTEXT_LEN + CHUNK_OVERHEAD).max(1);

@@ -1,5 +1,6 @@
 use super::{Backend, Cas, get_json, list_all_keys, put_json};
 use crate::crypto::Cipher;
+use crate::maintenance::lfs::plaintext_len;
 use anyhow::{Context, Result};
 use futures::stream::{self, StreamExt};
 use serde::{Deserialize, Serialize};
@@ -562,6 +563,19 @@ impl Remote {
     pub async fn lfs_object_exists(&self, oid: &str) -> Result<bool> {
         let key = self.key(&format!("{LFS_PREFIX}/{oid}"));
         Ok(self.backend.list_prefix(&key).await?.into_iter().any(|(k, _)| k == key))
+    }
+
+    /// Whether this LFS object is stored with all of its `size` bytes, from the
+    /// same listing as [`Self::lfs_object_exists`]. An upload the bucket cut
+    /// short can stay at the object's key, and only its length tells.
+    pub(crate) async fn holds_lfs_object(&self, oid: &str, size: u64) -> Result<bool> {
+        let key = self.key(&format!("{LFS_PREFIX}/{oid}"));
+        Ok(self
+            .backend
+            .list_prefix(&key)
+            .await?
+            .into_iter()
+            .any(|(k, sealed)| k == key && plaintext_len(sealed) == Some(size)))
     }
 
     /// Uploads an LFS object (content-addressed by `oid`, already verified by
