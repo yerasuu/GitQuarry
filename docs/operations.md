@@ -123,6 +123,7 @@ shorter than the unready phase; the blue/green compose file has the labels.
 | `gitquarry federation peer list\|add\|remove\|access\|rate-limit\|ban\|unban ...`, `sister request\|end NAME`, `token create\|list\|revoke ...` | What `/_peers` and `/_account/tokens` do; `gitquarry federation --help` has the arguments, and [federation-concept.md](federation-concept.md) the meaning |
 | `gitquarry settings show\|footer\|network\|mirrors-cache\|external-mirrors\|oidc\|backup ...` | Show or change what `/_settings` does. Only what is given changes, `''` clears a value, and the OIDC client secret comes from a terminal, stdin or a file. Audited as `settings.<section>` with the names of the fields given |
 | `gitquarry user list\|show\|password\|ssh-key\|gpg-key\|passkey\|2fa\|sessions\|email\|admin\|moderator\|quota\|permission ...` | Manage an account that exists, as `/_users` and the account's own pages do: `gitquarry user --help` has the arguments. A passkey is made by a browser, so it can only be listed and removed |
+| `gitquarry repo create\|show\|set\|permission\|move ...` | Create a repo, also from a template, and change any setting of its settings tab: `gitquarry repo --help` lists them |
 | `gitquarry fsck [--apply]` | Report (or remove) objects gitquarry never wrote inside a repo prefix. Also lists the names a move left claimed (they open nothing, but stay taken), which `--apply` releases unless the repo's current name doesn't lead to it, and, without touching them, the repos with no `config.json` and the [permissions a team may have been given by mistake](#permissions-given-to-a-team-by-mistake) |
 | `gitquarry fsck --git [--repo NAME] [--tmp-dir PATH] [--timeout SECS]` | Check that every object a repo's refs reach is in the bucket's packs (`git fsck --connectivity-only` on a temporary copy rebuilt from the bucket), for one repo or all, and that git can write every ref (a branch that is not a commit is in no clone). Report only; exit 1 if a repo fails or can't be rebuilt. Each repo is downloaded whole under `--tmp-dir` (default the system temp dir, often a tmpfs; there is no free-space pre-check, so size it for the largest repo) and git is killed after `--timeout` seconds (default 900). Only meaningful on a quiet repo: a push or repack during the check can report a healthy repo as broken |
 | `gitquarry fsck --archived-credentials [--apply]` | Count, per collection, the sealed copies the storage archived of deleted users, personal and federation access tokens, peer credentials, external or publish mirrors and webhooks (counts only, never contents). `--apply` forgets them and counts again; exit 0 none left, 1 a copy is left or the bucket failed. Without `--apply` nothing changes |
@@ -474,10 +475,10 @@ gitquarry token create --user alice --label setup --scope admin:write
 
 That token manages users, groups and tokens through the API. A token with
 `repo:*` or `tracker:*` scopes has to name a repo that exists, so the first
-repo comes from a push over ssh: set `allow_push_create = true`, push to
-`ssh://git@host:2222/alice/<repo>`, then create a token with
-`--scope repo:admin --repo alice/<repo>:owner`. As alice is an admin, that
-token creates the other repos through the API.
+repo comes from `gitquarry repo create alice/<repo>`, or from a push over ssh
+to `ssh://git@host:2222/alice/<repo>` with `allow_push_create = true`. A token
+created then with `--scope repo:admin --repo alice/<repo>:owner` creates the
+other repos through the API, as alice is an admin.
 
 A bucket on the `redb` engine opens in one process only: stop the server before
 running a command on it.

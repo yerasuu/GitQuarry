@@ -42,6 +42,8 @@
 //! - `repos`: human-run, lists repos by selector and plans (with `--apply`
 //!   and the plan's digest, performs) one bulk action over them; `purge`
 //!   wipes soft-deleted ones for good — see [`gitquarry_domain::commands::repos`].
+//! - `repo`: human-run, creates a repo, moves it and changes its settings as its
+//!   settings tab does, see [`gitquarry_domain::commands::repo`].
 //! - `backfill-repo-index`: human-run, one-time backfill for repos/grants
 //!   that existed before the owner/visibility/permission indexes did — see
 //!   [`gitquarry_domain::commands::backfill_repo_index`].
@@ -211,6 +213,7 @@ async fn dispatch() -> Result<()> {
         Some("token") => commands::token::run(&args[2..]).await,
         Some("federation") => gitquarry::federation_command::run(&args[2..]).await,
         Some("fsck") => commands::fsck::run(&args[2..]).await,
+        Some("repo") => commands::repo::run(&args[2..]).await,
         Some("repos") => commands::repos::run(&args[2..]).await,
         Some("repack") => commands::repack::run(&args[2..], repack_kept_objects).await,
         Some("backfill-repo-index") => commands::backfill_repo_index::run(&args[2..]).await,

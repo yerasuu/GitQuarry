@@ -1,11 +1,11 @@
 //! A repo's issue workflow states (`RepoConfig.workflow_states`). Core owns
 //! the list; the issues that point at its ids live in `gitquarry-tracker`,
-//! so the caller brings which ids are in use and this only decides.
+//! which [`states_in_use`] asks.
 
 use crate::app::{AppContext, ResolvedRepo};
 use crate::storage;
 use crate::storage::Cas;
-use crate::storage::entities::WorkflowState;
+use crate::storage::entities::{RepoConfig, WorkflowState};
 use anyhow::{Result, bail};
 use gitquarry_i18n::Locale;
 use gitquarry_i18n::shared::workflow as t;
@@ -74,6 +74,29 @@ fn parse_states(raw: &str, locale: Locale) -> Result<Vec<WorkflowState>> {
         bail!(t::needs_both_kinds(locale));
     }
     Ok(states)
+}
+
+/// Which of the repo's states some issue is in, for [`set_states`]. Without a
+/// tracker to ask, every current state counts as used: issues written while
+/// one was configured are still in the bucket, so adding, renaming and
+/// reordering stay possible but nothing that could strand one is.
+///
+/// # Errors
+///
+/// The configured tracker can't be asked.
+pub async fn states_in_use(ctx: &AppContext, resolved: &ResolvedRepo, config: &RepoConfig) -> Result<BTreeSet<String>> {
+    #[cfg(feature = "tracker")]
+    if let Some(tracker) = &ctx.tracker {
+        let ids = crate::tracker_client::issue_state_ids(tracker, &resolved.uid).await?;
+        return Ok(ids.into_iter().collect());
+    }
+    #[cfg(not(feature = "tracker"))]
+    let _ = (ctx, resolved);
+    Ok(config
+        .effective_workflow_states()
+        .iter()
+        .map(|s| s.id.clone())
+        .collect())
 }
 
 /// Replaces the repo's workflow in one CAS write (full replace, same shape

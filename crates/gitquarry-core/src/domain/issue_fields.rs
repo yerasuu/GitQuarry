@@ -1,7 +1,7 @@
 //! A repo's issue priorities and kinds (`RepoConfig.issue_priorities`/
 //! `issue_kinds`). Same split as `domain::workflow`: core owns the lists,
-//! the issues holding their ids live in `gitquarry-tracker`, so the caller
-//! brings which ids are in use and this only decides.
+//! the issues holding their ids live in `gitquarry-tracker`, which
+//! [`choices_in_use`] asks.
 
 use crate::app::{AppContext, ResolvedRepo};
 use crate::storage;
@@ -91,6 +91,32 @@ impl IssueField {
             Self::Kind => t::kind_in_use(locale, id),
         }
     }
+}
+
+/// Which of the repo's current entries some issue holds, for [`set_choices`].
+/// Without a tracker to ask, every current entry counts as used, for the same
+/// reason as [`super::workflow::states_in_use`].
+///
+/// # Errors
+///
+/// The configured tracker can't be asked.
+pub async fn choices_in_use(
+    ctx: &AppContext,
+    resolved: &ResolvedRepo,
+    config: &RepoConfig,
+    field: IssueField,
+) -> Result<BTreeSet<String>> {
+    #[cfg(feature = "tracker")]
+    if let Some(tracker) = &ctx.tracker {
+        let in_use = crate::tracker_client::issue_field_ids(tracker, &resolved.uid).await?;
+        return Ok(match field {
+            IssueField::Priority => in_use.priorities,
+            IssueField::Kind => in_use.kinds,
+        });
+    }
+    #[cfg(not(feature = "tracker"))]
+    let _ = (ctx, resolved);
+    Ok(field.effective(config).iter().map(|c| c.id.clone()).collect())
 }
 
 /// Replaces the repo's priorities or kinds in one CAS write (full replace,

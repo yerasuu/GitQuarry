@@ -6,33 +6,6 @@ use gitquarry_core::domain::workflow;
 use gitquarry_core::storage::Cas;
 use gitquarry_core::storage::entities::RepoConfig;
 use maud::{Markup, PreEscaped, html};
-use std::collections::BTreeSet;
-
-/// Which of the repo's states some issue is in. Without a tracker to ask,
-/// every current state counts as used: issues written while one was
-/// configured are still in the bucket, so adding, renaming and reordering
-/// stay possible but nothing that could strand one is.
-async fn state_ids_in_use(
-    ctx: &gitquarry_core::app::AppContext,
-    resolved: &gitquarry_core::app::ResolvedRepo,
-    config: &RepoConfig,
-) -> Result<BTreeSet<String>, AppError> {
-    #[cfg(feature = "tracker")]
-    if let Some(tracker) = &ctx.tracker {
-        return Ok(crate::webui::tracker_client::issue_state_ids(tracker, &resolved.uid)
-            .await
-            .map_err(crate::webui::tracker_client::app_error)?
-            .into_iter()
-            .collect());
-    }
-    #[cfg(not(feature = "tracker"))]
-    let _ = (ctx, resolved);
-    Ok(config
-        .effective_workflow_states()
-        .iter()
-        .map(|s| s.id.clone())
-        .collect())
-}
 
 pub(super) async fn save_workflow(
     ctx: &gitquarry_core::app::AppContext,
@@ -43,7 +16,9 @@ pub(super) async fn save_workflow(
     locale: gitquarry_i18n::Locale,
 ) -> Result<FlashOutcome, AppError> {
     let (config, _etag) = resolved.remote.get_repo_config().await?;
-    let in_use = state_ids_in_use(ctx, resolved, &config).await?;
+    let in_use = workflow::states_in_use(ctx, resolved, &config)
+        .await
+        .map_err(super::tracker_error)?;
     let (cas, states) = match workflow::set_states(ctx, resolved, &form.workflow_states, &in_use, locale).await {
         Ok(v) => v,
         Err(e) => return Ok(FlashOutcome::Invalid(e.to_string())),

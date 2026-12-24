@@ -592,13 +592,7 @@ pub async fn run(rest: &[String]) -> Result<()> {
         .transpose()?;
     let tracker_link = tracker_cfg
         .as_ref()
-        .map(|t| -> Result<_> {
-            Ok(gitquarry_core::app::TrackerLink {
-                base_url: t.tracker_url.clone(),
-                internal_token: t.internal_token.expose().to_owned(),
-                http: gitquarry_wire::ipc::loopback_client().context("building the HTTP client for the tracker")?,
-            })
-        })
+        .map(gitquarry_core::app::TrackerLink::new)
         .transpose()?;
     let artifacts_link = artifacts_cfg
         .as_ref()

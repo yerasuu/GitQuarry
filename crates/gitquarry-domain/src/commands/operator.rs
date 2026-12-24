@@ -7,9 +7,9 @@
 //! a deploy wrapper or script can set it to the user driving it), else
 //! `operator`, the generic name for someone at the shell.
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use gitquarry_core::api::limits::ApiLimits;
-use gitquarry_core::app::AppContext;
+use gitquarry_core::app::{AppContext, ResolvedRepo, TrackerLink};
 use gitquarry_core::{config, storage};
 use std::sync::Arc;
 
@@ -97,4 +97,39 @@ pub async fn instance(bucket: Option<String>) -> Result<AppContext> {
         shutdown: Default::default(),
         readiness: Default::default(),
     })
+}
+
+/// The config `ctx` was opened from, for the parts [`instance`] leaves out.
+///
+/// # Errors
+///
+/// It can't be read any more.
+pub fn config(ctx: &AppContext) -> Result<config::Config> {
+    config::Config::load_from(&ctx.config_path).with_context(|| format!("couldn't read {}", ctx.config_path.display()))
+}
+
+/// The way to the running `gitquarry-tracker`, `None` without `[tracker]`.
+///
+/// # Errors
+///
+/// As [`config`], or the HTTP client can't be built.
+pub fn tracker(ctx: &AppContext) -> Result<Option<TrackerLink>> {
+    config(ctx)?.tracker().map(TrackerLink::new).transpose()
+}
+
+/// The repo called `name`, which must be a sanitized path.
+///
+/// # Errors
+///
+/// None is, or it is deleted and may be purged at any time.
+pub async fn live_repo(ctx: &AppContext, name: &str) -> Result<ResolvedRepo> {
+    let resolved = ctx
+        .resolve_repo(name)
+        .await?
+        .with_context(|| format!("there is no repo '{name}'"))?;
+    let (config, _etag) = resolved.remote.get_repo_config().await?;
+    if config.deleted_at.is_some() {
+        bail!("'{name}' is deleted: bring it back first with 'gitquarry repos restore'");
+    }
+    Ok(resolved)
 }

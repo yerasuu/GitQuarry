@@ -72,6 +72,8 @@ serves for the running version.
   2FA with its recovery codes, sessions, email addresses, admin and moderator
   roles, quota and permissions. Passkeys, which only a browser can make, are
   listed and removed.
+- `gitquarry repo` creates a repo, empty or from a template, moves it, grants
+  permissions on it and changes every setting of its settings tab.
 - `smoke.sh --no-web-ui` and `SMOKE_WEB_UI=no` in `deploy.conf` deploy an
   instance whose web UI is off.
 - The deletion preview of a mirror also names the releases and release assets the next run would delete or queue, and says when the first run, the cap or too many releases missing at once would hold them back.

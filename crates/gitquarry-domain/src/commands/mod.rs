@@ -14,6 +14,7 @@ mod public_key;
 pub mod record_deploy;
 pub mod recreate_repo_config;
 pub mod repack;
+pub mod repo;
 pub mod repos;
 pub mod restore;
 pub mod secret_input;

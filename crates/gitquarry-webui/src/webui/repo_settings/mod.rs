@@ -578,6 +578,17 @@ pub(crate) async fn handler_repo_conf_post(
     ))
 }
 
+/// A failure to ask the tracker which entries issues use.
+#[cfg(feature = "tracker")]
+fn tracker_error(e: anyhow::Error) -> AppError {
+    crate::webui::tracker_client::app_error(e)
+}
+
+#[cfg(not(feature = "tracker"))]
+fn tracker_error(e: anyhow::Error) -> AppError {
+    AppError::from(e)
+}
+
 /// A response showing a webhook secret is `no-store` whoever asked for it:
 /// the session-keyed default (`webui::security_headers`) doesn't cover a
 /// first-boot bootstrap grant, and nothing may keep the secret around.

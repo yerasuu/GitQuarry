@@ -202,6 +202,19 @@ pub struct TrackerLink {
     pub http: reqwest::Client,
 }
 
+impl TrackerLink {
+    /// # Errors
+    ///
+    /// The HTTP client can't be built.
+    pub fn new(section: &crate::config::TrackerSection) -> Result<Self> {
+        Ok(Self {
+            base_url: section.tracker_url.clone(),
+            internal_token: section.internal_token.expose().to_owned(),
+            http: gitquarry_wire::ipc::loopback_client().context("building the HTTP client for the tracker")?,
+        })
+    }
+}
+
 /// What core needs to reach `gitquarry-artifacts`'s own loopback API — the
 /// outbound half; the inbound half, artifacts asking core for a permission
 /// decision, is [`crate::artifacts_api::run_server`]. See
