@@ -3,15 +3,6 @@
 use super::super::delete;
 use super::super::{ReleaseSide, ReleaseSkip};
 use crate::access::{self, ExternalMirror};
-use gitquarry_forge_clients::ForgeError;
-
-/// the chain.
-pub(in crate::releases) fn rate_limited(e: &anyhow::Error) -> Option<String> {
-    e.chain()
-        .filter_map(|cause| cause.downcast_ref::<ForgeError>())
-        .find(|fe| matches!(fe, ForgeError::RateLimited { .. }))
-        .map(|fe| format!("release sync postponed: {fe}"))
-}
 
 /// `e`'s chain without the mirror's token, capped for a stored status.
 pub(in crate::releases) fn redact(mirror: &ExternalMirror, e: &anyhow::Error) -> String {

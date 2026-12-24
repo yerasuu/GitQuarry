@@ -20,6 +20,7 @@ pub mod git_remote;
 mod mr_sync;
 pub mod publish;
 mod pulled_refs;
+mod rate_limit;
 mod ref_state;
 pub mod release_link;
 pub mod releases;

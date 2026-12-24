@@ -41,6 +41,7 @@ pub async fn update(ctx: &AppContext, uid: &Uid, mirror: &ExternalMirror, expect
     // the check. A record that changed since this read fails the CAS below,
     // so the one compared is the one being replaced.
     let (stored, _etag) = access::get_external_mirror(ctx.backend().as_ref(), &ctx.cipher, uid, &mirror.id).await?;
+    let mut mirror = mirror.clone();
     if let Some(stored) = stored {
         refuse_stored_token_on_new_host(
             &stored.remote_url,
@@ -48,8 +49,12 @@ pub async fn update(ctx: &AppContext, uid: &Uid, mirror: &ExternalMirror, expect
             &mirror.remote_url,
             mirror.token.expose(),
         )?;
+        // The limit was on the old token at the old address.
+        if stored.token.expose() != mirror.token.expose() || stored.remote_url != mirror.remote_url {
+            mirror.rate_limited_until = None;
+        }
     }
-    match access::set_external_mirror(ctx.backend().as_ref(), &ctx.cipher, uid, mirror, Some(expected_etag)).await? {
+    match access::set_external_mirror(ctx.backend().as_ref(), &ctx.cipher, uid, &mirror, Some(expected_etag)).await? {
         Cas::Ok => {
             refresh_mirrors_enabled_index(ctx, uid).await?;
             Ok(Cas::Ok)

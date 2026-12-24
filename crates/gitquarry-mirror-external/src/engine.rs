@@ -278,7 +278,7 @@ async fn sync_listed_mirrors(
         // MR records but never moves or deletes a git ref, so it is not one
         // of the phases `SyncTrigger::PreServe` excludes.
         if mirror.sync_merge_requests
-            && let Err(e) = crate::mr_sync::sync_merge_requests_once(ctx, resolved, &mirror).await
+            && let Err(e) = crate::mr_sync::sync_merge_requests_once(ctx, resolved, &mirror, trigger).await
         {
             let error = redacted(&e, &mirror);
             warn!(repo = %resolved.uid, mirror = %mirror.id, label = ?mirror.label, %error, "MR sync failed");
@@ -390,7 +390,7 @@ async fn sync_stored_mirror_now(ctx: &AppContext, resolved: &ResolvedRepo, mirro
         // syncing a release. The first one is what the click hears about.
         let mut failure = report.failure_summary();
         if mirror.sync_merge_requests
-            && let Err(e) = crate::mr_sync::sync_merge_requests_once(ctx, resolved, mirror).await
+            && let Err(e) = crate::mr_sync::sync_merge_requests_once(ctx, resolved, mirror, SyncTrigger::Manual).await
         {
             failure.get_or_insert(format!("{e:#}"));
         }

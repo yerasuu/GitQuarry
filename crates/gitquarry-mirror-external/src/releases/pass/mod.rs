@@ -7,6 +7,7 @@ use super::delete::{self, Candidate, Doomed, Survivor, Verdict};
 use super::{ReleasePlan, ReleaseReport, ReleaseSide, ReleaseSkip, plan_release, resolve};
 use crate::access::{self, ExternalMirror, RefDeletionMode, ReleaseSyncState};
 use crate::engine::SyncTrigger;
+use crate::rate_limit::limited_until;
 use crate::release_link::{self, ExternalReleaseLink};
 use anyhow::Result;
 use gitquarry_core::app::{AppContext, ResolvedRepo};
@@ -25,7 +26,7 @@ mod target;
 
 pub(super) use preview::preview;
 use state::{Local, Remote, mass_vanish, remote_maybe_draft, synced, tag_synced};
-pub(super) use status::{CONFLICT_TEXT, rate_limited, redact, skip_text};
+pub(super) use status::{CONFLICT_TEXT, redact, skip_text};
 pub(super) use target::Target;
 
 pub(in crate::releases) fn now_unix() -> u64 {
@@ -69,7 +70,7 @@ pub(super) async fn run(
     let listing = match api.list_releases(offered_etag).await {
         Ok(listing) => listing,
         Err(e) => {
-            return match rate_limited(&e) {
+            return match limited_until(&e) {
                 Some(postponed) => {
                     report.postponed = Some(postponed);
                     Ok(report)
@@ -250,7 +251,7 @@ pub(super) async fn run(
             },
             Err(e) => {
                 clean = false;
-                if let Some(postponed) = rate_limited(&e) {
+                if let Some(postponed) = limited_until(&e) {
                     report.postponed = Some(postponed);
                     break;
                 }

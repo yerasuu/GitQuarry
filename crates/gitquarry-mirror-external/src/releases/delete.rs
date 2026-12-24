@@ -16,11 +16,12 @@
 //! applied or held back together.
 
 use super::assets::{self, AssetSkip};
-use super::pass::{Target, rate_limited, redact};
+use super::pass::{Target, redact};
 use super::{ReleaseReport, ReleaseSide, ReleaseSkip};
 use crate::access::{ExternalMirror, RefDeletionMode, ReleaseSyncState};
 use crate::deletion::{DeletionSide, PendingRelease};
 use crate::engine::SyncTrigger;
+use crate::rate_limit::limited_until;
 use crate::release_link::{self, ExternalReleaseLink};
 use anyhow::{Result, bail};
 use gitquarry_core::app::{AppContext, ResolvedRepo};
@@ -422,7 +423,7 @@ pub(super) async fn apply(
                         .push((candidate.tag.clone(), name.clone(), AssetSkip::Immutable));
                 }
                 Err(e) => {
-                    if let Some(postponed) = rate_limited(&e) {
+                    if let Some(postponed) = limited_until(&e) {
                         report.postponed = Some(postponed);
                         break;
                     }
@@ -452,7 +453,7 @@ pub(super) async fn apply(
                 report.skipped.push((candidate.tag, ReleaseSkip::Immutable));
             }
             Err(e) => {
-                if let Some(postponed) = rate_limited(&e) {
+                if let Some(postponed) = limited_until(&e) {
                     report.postponed = Some(postponed);
                     break;
                 }

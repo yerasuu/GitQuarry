@@ -23,10 +23,11 @@ mod transfer;
 pub use plan::AssetSkip;
 
 use super::delete::{self, AssetVerdict, Candidate, Doomed};
-use super::pass::{Target, rate_limited, redact};
+use super::pass::{Target, redact};
 use super::{ReleaseReport, ReleaseSide};
 use crate::access::{ExternalMirror, ReleaseSyncState};
 use crate::engine::SyncTrigger;
+use crate::rate_limit::limited_until;
 use crate::release_link::ExternalReleaseAsset;
 use anyhow::Result;
 use gitquarry_core::app::ResolvedRepo;
@@ -623,7 +624,7 @@ pub(super) async fn sync_tag(
                 report.asset_conflicts.push((tag.to_string(), name.to_string()));
             }
             Err(e) => {
-                if let Some(postponed) = rate_limited(&e) {
+                if let Some(postponed) = limited_until(&e) {
                     report.postponed = Some(postponed);
                     break;
                 }

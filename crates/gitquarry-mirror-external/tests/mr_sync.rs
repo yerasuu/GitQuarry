@@ -86,6 +86,10 @@ struct FakeGitLab {
     /// see when the retries stop.
     reject_creates: bool,
     create_attempts: u32,
+    requests: u32,
+    /// From this request on, counting from 1, every answer is a 429 with an
+    /// hour's `retry-after`.
+    limited_from: Option<u32>,
 }
 
 type Shared = Arc<RwLock<FakeGitLab>>;
@@ -108,6 +112,10 @@ async fn handle(State(state): State<Shared>, req: Request) -> Response {
     };
     let segments: Vec<&str> = rest.split('/').filter(|s| !s.is_empty()).collect();
     let mut gl = state.write().unwrap();
+    gl.requests += 1;
+    if gl.limited_from.is_some_and(|first| gl.requests >= first) {
+        return (StatusCode::TOO_MANY_REQUESTS, [("retry-after", "3600")]).into_response();
+    }
     let str_field = |name: &str| body.get(name).and_then(Value::as_str).map(str::to_string);
     let reply = match (method, segments.as_slice()) {
         (Method::GET, []) => json!(if first_page {
@@ -276,6 +284,19 @@ impl World {
         engine::sync_repo_mirrors(&self.ctx, &self.repo, engine::SyncTrigger::Sweep)
             .await
             .unwrap();
+    }
+
+    async fn change_token(&self) {
+        let (mut mirror, etag) = domain::get(&self.ctx, &self.repo.uid, &self.mirror.id)
+            .await
+            .unwrap()
+            .unwrap();
+        mirror.token = gitquarry_mirror_external::publish::MirrorToken::new("glpat-other".to_string());
+        domain::update(&self.ctx, &self.repo.uid, &mirror, &etag).await.unwrap();
+    }
+
+    fn requests(&self) -> u32 {
+        self.gitlab.read().unwrap().requests
     }
 
     async fn local_mr(&self, title: &str, author: &str) -> u64 {
@@ -689,6 +710,56 @@ async fn a_rejected_export_stops_being_retried() {
         w.sweep().await;
     }
     assert_eq!(w.gitlab.read().unwrap().create_attempts, access::MAX_MR_EXPORT_ATTEMPTS);
+}
+
+/// Every request sent into a limit that is still on can make it longer, so
+/// the time the forge named holds back the ticks after the one it stopped.
+#[tokio::test]
+async fn a_rate_limited_mr_sync_asks_nothing_until_the_limit_ends_or_the_token_changes() {
+    let w = world(
+        SyncDirection::Bidirectional,
+        FakeGitLab {
+            limited_from: Some(1),
+            ..Default::default()
+        },
+    )
+    .await;
+    w.sweep().await;
+    assert_eq!(w.requests(), 1);
+
+    w.sweep().await;
+    assert_eq!(w.requests(), 1, "the limited forge was asked again");
+
+    // The limit was the old token's.
+    w.gitlab.write().unwrap().limited_from = None;
+    w.change_token().await;
+    w.sweep().await;
+    assert!(w.requests() > 1);
+}
+
+#[tokio::test]
+async fn a_rate_limit_ends_the_mr_pass_without_counting_as_a_rejected_export() {
+    let w = world(
+        SyncDirection::Bidirectional,
+        FakeGitLab {
+            // The listing is answered, the first export is not.
+            limited_from: Some(2),
+            ..Default::default()
+        },
+    )
+    .await;
+    w.local_mr("one", "bob").await;
+    w.local_mr("two", "bob").await;
+    w.sweep().await;
+
+    assert_eq!(w.requests(), 2, "the pass went on into the limit");
+    let (stored, _etag) = domain::get(&w.ctx, &w.repo.uid, &w.mirror.id).await.unwrap().unwrap();
+    assert!(stored.mr_export_failures.is_empty(), "{:?}", stored.mr_export_failures);
+
+    w.gitlab.write().unwrap().limited_from = None;
+    w.change_token().await;
+    w.sweep().await;
+    assert_eq!(w.links().await.len(), 2);
 }
 
 /// The second import fails (its link slot is already taken), the first

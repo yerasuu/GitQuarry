@@ -34,10 +34,12 @@ pub use resolve::{AUDIT_RELEASE_FORCE, RELEASE_DATE_TOLERANCE};
 use crate::access::{self, ExternalMirror, ExternalMirrorProvider, RefDeletionMode};
 use crate::deletion::{PendingDeletion, ReleaseDeletion};
 use crate::engine::SyncTrigger;
+use crate::rate_limit;
 use anyhow::{Result, bail};
 use gitquarry_core::app::{AppContext, ResolvedRepo};
 use gitquarry_core::config::AssetTrust;
 use gitquarry_forge_clients::{self as forge, ReleaseApi};
+use std::time::SystemTime;
 
 /// What one release pass did, per tag.
 #[derive(Debug, Default, PartialEq)]
@@ -66,8 +68,8 @@ pub struct ReleaseReport {
     /// backing off.
     pub backing_off: Vec<String>,
     /// The forge's rate limit stopped the pass; the rest waits for the next
-    /// one. The message says until when.
-    pub postponed: Option<String>,
+    /// one after it ends, at this time.
+    pub postponed: Option<SystemTime>,
     /// The mirror's provider has no release sync, so nothing was tried.
     pub unsupported: Option<String>,
     /// `(tag, asset, side written)` for each asset uploaded or downloaded,
@@ -98,8 +100,11 @@ impl ReleaseReport {
             };
             return Some(format!("release {tag}: {error}{more}"));
         }
-        if let Some(postponed) = &self.postponed {
-            return Some(postponed.clone());
+        if let Some(until) = self.postponed {
+            return Some(format!(
+                "release sync postponed: {}",
+                forge::ForgeError::RateLimited { until }
+            ));
         }
         if let Some(blocked) = &self.deletions_blocked {
             return Some(blocked.clone());
@@ -151,7 +156,8 @@ fn asset_redirects(remote_url: &str, trust: &AssetTrust) -> forge::RedirectPolic
 /// A provider without a release client (`Other`) is [`ReleaseReport::unsupported`], not an `Err`, so the
 /// phases around it still run. A release that fails is recorded on its
 /// link and retried with a growing back-off by later sweeps; a
-/// [`SyncTrigger::Manual`] run retries it at once.
+/// [`SyncTrigger::Manual`] run retries it at once. A rate limit an earlier run
+/// hit postpones every run but a manual one until it ends, with no request sent.
 ///
 /// Release deletions share the mirror's per-run deletion cap with the ref
 /// phase: `deletions_spent` is how many deletions that phase applied in the
@@ -179,16 +185,24 @@ pub async fn sync_releases_once(
     crate::validate::check_host_allowed(&mirror.remote_url, &crate::validate::effective_allowed_hosts(&settings))?;
     let (fresh, _etag) =
         access::get_external_mirror(ctx.backend().as_ref(), &ctx.cipher, &resolved.uid, &mirror.id).await?;
-    let Some(mirror) = fresh else {
+    let Some(stored) = fresh else {
         bail!("no such external mirror: {}", mirror.id);
     };
-    let Some(api) = release_api(ctx, &mirror)? else {
+    if let Some(until) = rate_limit::standing(&stored, trigger) {
+        return Ok(ReleaseReport {
+            postponed: Some(until),
+            ..ReleaseReport::default()
+        });
+    }
+    let Some(api) = release_api(ctx, &stored)? else {
         return Ok(ReleaseReport {
             unsupported: Some("releases are not supported by this provider".to_string()),
             ..ReleaseReport::default()
         });
     };
-    pass::run(ctx, resolved, &mirror, api.as_ref(), trigger, deletions_spent).await
+    let report = pass::run(ctx, resolved, &stored, api.as_ref(), trigger, deletions_spent).await?;
+    rate_limit::remember(ctx, &resolved.uid, mirror, report.postponed).await;
+    Ok(report)
 }
 
 /// The client for `mirror`'s forge, `None` for a provider with no release API.

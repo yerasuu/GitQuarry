@@ -510,6 +510,11 @@ pub struct ExternalMirror {
     /// which alone let a failed MR fall behind a newer linked one forever.
     #[serde(default)]
     pub mr_discovery_cursor: String,
+    /// Unix time until which the forge refuses this mirror's token for rate
+    /// reasons: merge request and release syncs that nobody asked for send it
+    /// nothing before then (`crate::rate_limit`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rate_limited_until: Option<u64>,
     #[serde(default)]
     pub created_at: String,
     #[serde(default)]

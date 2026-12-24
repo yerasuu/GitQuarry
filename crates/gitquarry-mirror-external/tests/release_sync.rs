@@ -392,8 +392,47 @@ async fn a_rate_limited_listing_postpones_the_pass() {
     assert!(report.errors.is_empty(), "{report:?}");
     assert!(w.fake.releases().is_empty());
 
+    let asked = w.fake.requests().len();
     let report = w.pass(SyncTrigger::Sweep).await;
+    assert!(report.postponed.is_some(), "{report:?}");
+    assert_eq!(w.fake.requests().len(), asked, "the limited forge was asked again");
+
+    let report = w.pass(SyncTrigger::Manual).await;
     assert_eq!(report.created, vec![("v1".to_string(), ReleaseSide::Remote)]);
+}
+
+#[tokio::test]
+async fn a_rate_limit_holds_back_the_next_sweeps_until_a_manual_sync_finds_it_lifted() {
+    let w = world(&[]).await;
+    w.sweep().await;
+    let api_requests = || {
+        let requests = w.fake.requests();
+        requests.iter().filter(|r| r.path.starts_with("/api/v3/")).count()
+    };
+
+    // Through the pass alone: a sweep's own first request is git's.
+    w.fake.limit_next(3600);
+    w.pass(SyncTrigger::Sweep).await;
+    let asked = api_requests();
+    w.sweep().await;
+    let limited = w.stored().await.last_error;
+    assert!(
+        limited.as_deref().is_some_and(|e| e.contains("rate limit")),
+        "{limited:?}"
+    );
+
+    w.sweep().await;
+    assert_eq!(api_requests(), asked, "the limited forge was asked again");
+    assert_eq!(w.stored().await.last_error, limited, "the wait is no longer shown");
+
+    engine::sync_one_mirror_now(&w.ctx, &w.repo, &w.mirror).await.unwrap();
+    assert_eq!(w.stored().await.last_error, None);
+    let asked = api_requests();
+    w.sweep().await;
+    assert!(
+        api_requests() > asked,
+        "the limit still holds after a sync that got through"
+    );
 }
 
 #[tokio::test]

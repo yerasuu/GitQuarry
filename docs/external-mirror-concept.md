@@ -63,6 +63,7 @@ subject of §3-§11.
 | `ref_status_reasons` | ref name to why its status is what it is (`TagMoved`, `NotACommit`, ...), written in the same write as the status (`set_ref_status_with_reason`) |
 | `last_error` | why the last sync failed as a whole (credential rejected, host unreachable); `None` when it recovered |
 | `sync_merge_requests`, `mr_export_failures`, `mr_discovery_cursor` | Track B state (§2.7) |
+| `rate_limited_until` | Unix time the forge's rate limit ends; the MR and release syncs of a sweep or a pre-serve run send it nothing before (`rate_limit.rs`, §9.4) |
 
 Per-MR links live in a second collection, `repos/<uid>/mirrors/<id>/mr-links`
 (`ExternalPrLink`, keyed by the local MR number, `mr_links_collection`).
@@ -1171,8 +1172,8 @@ honour `retry-after`; if `x-ratelimit-remaining` is 0 wait for
 attempt cap; requests in series and at least 1 s between ones that modify;
 conditional GETs with `if-none-match` (an authenticated 304 does not count
 against the primary limit). A wait never holds up other repos' sweeps beyond a
-bound: if it would be longer, the work is postponed to the next tick with a
-stored status. `redirect::Policy::none()` stays. A `ReleaseApi` trait (planned:
+bound: if it would be longer, the work is postponed to the first tick after it
+ends, with a stored status. `redirect::Policy::none()` stays. A `ReleaseApi` trait (planned:
 task #264), separate from `ForgeApi`, carries list (paginated, with ETag), get
 by tag, create, update, delete, per
 [GitHub REST: releases](https://docs.github.com/en/rest/releases/releases); a
