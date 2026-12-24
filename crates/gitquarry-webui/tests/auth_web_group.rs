@@ -300,3 +300,34 @@ async fn offers_a_manage_link_only_to_someone_who_may_manage() {
     assert!(main_of(&owner).contains(r#"href="/_groups""#), "{}", owner.body);
     assert!(main_of(&owner).contains("manage this group"), "{}", owner.body);
 }
+
+/// A group's name heads its repos' pages for everyone, but only a member may
+/// open the group, so nobody else is offered a link to it.
+#[tokio::test]
+async fn a_repo_header_links_its_group_only_for_someone_who_can_open_it() {
+    let gq = Instance::new().await;
+    let alice = gq.user("alice").await;
+    gq.user("mallory").await;
+    let acme = gq.group("acme", &alice, None).await;
+    let team = gq.group("team", &alice, Some(&acme)).await;
+    gq.repo("acme/open", &acme, Visibility::Public).await;
+    gq.repo("acme/team/open", &team, Visibility::Public).await;
+
+    let member = gq.login("alice").await;
+    let outsider = gq.login("mallory").await;
+    for (path, group, href) in [
+        ("/acme/open", "acme", "/_profile/acme"),
+        ("/acme%2Fteam%2Fopen", "acme/team", "/_group/acme/team"),
+    ] {
+        let link = format!(r#"<a href="{href}">{group}</a>"#);
+        let page = gq.get(path, Some(&member)).await;
+        assert!(main_of(&page).contains(&link), "{path}: {}", page.body);
+        for session in [None, Some(outsider.as_str())] {
+            let page = gq.get(path, session).await;
+            assert_eq!(page.status, StatusCode::OK, "{path}: {}", page.body);
+            let heading = main_of(&page).split("</h1>").next().unwrap();
+            assert!(heading.contains(&format!("{group} / ")), "{path}: {}", page.body);
+            assert!(!heading.contains("<a "), "{path}: {}", page.body);
+        }
+    }
+}

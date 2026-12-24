@@ -115,11 +115,18 @@ pub(super) fn active_tab_label<'a>(tabs: &'a [(&str, String, String)], active: &
         .unwrap_or(active)
 }
 
+/// A repo's namespace as [`title_bar`] shows it.
+pub(super) struct TitleOwner<'a> {
+    pub(super) slug: &'a str,
+    pub(super) linked: bool,
+}
+
 /// The red-underlined "GitQuarry / {title}" title table, shared by
 /// [`header_bar`] and [`admin_header`] — `atom_link` and `sub_rows` are the
 /// only two things that differ between a repo page and an admin page.
 /// `owner`: the repo's namespace slug (user or group, whichever it is —
-/// `/_profile/<slug>` already resolves either) linked in place of the
+/// `/_profile/<slug>` already resolves either), linked when
+/// [`TitleOwner::linked`], in place of the
 /// site-brand home link `header_bar` used to put there — the standalone
 /// "owner: ..." row this replaced is gone, not moved elsewhere. `None` for
 /// [`admin_header`] (not a repo page — nothing to link there), which keeps
@@ -133,7 +140,7 @@ pub(super) fn active_tab_label<'a>(tabs: &'a [(&str, String, String)], active: &
 /// between (see [`header_bar`]'s own `ref_switcher` construction).
 pub(super) fn title_bar(
     title: &str,
-    owner: Option<&str>,
+    owner: Option<TitleOwner<'_>>,
     badge: Option<maud::Markup>,
     atom_link: Option<&str>,
     ref_switcher: Option<maud::Markup>,
@@ -148,10 +155,12 @@ pub(super) fn title_bar(
             tr {
                 td class="main" {
                     h1 {
-                        @if let Some(owner) = owner {
+                        @if let Some(TitleOwner { slug, linked: true }) = owner {
                             // `/_profile/{username}` is one segment; a slash means a subgroup, whose page is `/_group/<path>`.
-                            @let section = if owner.contains('/') { "_group" } else { "_profile" };
-                            a href=(format!("/{section}/{}", crate::webui::escaping::url_encode(owner))) { (owner) }
+                            @let section = if slug.contains('/') { "_group" } else { "_profile" };
+                            a href=(format!("/{section}/{}", crate::webui::escaping::url_encode(slug))) { (slug) }
+                        } @else if let Some(owner) = owner {
+                            (owner.slug)
                         } @else {
                             a href="/" { "GitQuarry" }
                         }

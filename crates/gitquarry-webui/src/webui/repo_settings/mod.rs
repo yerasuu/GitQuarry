@@ -59,8 +59,8 @@ mod webhooks;
 mod workflow;
 
 use super::{
-    AppError, Flash, State_, csrf_field, effective_density, effective_locale, effective_theme, layout, render_flash,
-    render_repo_action_buttons, require_csrf, tracker_ui_active, url_encode,
+    AppError, Flash, State_, csrf_field, effective_density, effective_locale, effective_theme, layout,
+    owner_is_linkable, render_flash, render_repo_action_buttons, require_csrf, tracker_ui_active, url_encode,
 };
 use crate::auth::web::login;
 use crate::webui::repo_link;
@@ -527,6 +527,7 @@ pub(crate) async fn handler_repo_conf_post(
             below_header: "",
             sub_tabs: "",
             tracker_active: tracker_ui_active(&ctx),
+            owner_linked: owner_is_linkable(&ctx, &headers, &name).await,
             locale,
         },
     );

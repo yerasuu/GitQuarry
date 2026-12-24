@@ -173,7 +173,8 @@ pub(crate) use page_chrome::project_subnav;
 // calls the former once at startup, right after resolving `ServerSettings`.
 pub(crate) use page_chrome::{
     HeaderExtras, account_settings_page, admin_header, breadcrumbs, copy_button, federation_ui_active, field,
-    header_bar, permission_badge_class, permission_label, settings_section, tab_links, topic_badges, tracker_ui_active,
+    header_bar, owner_is_linkable, permission_badge_class, permission_label, settings_section, tab_links, topic_badges,
+    tracker_ui_active,
 };
 pub use page_chrome::{init_source_link, resolve_source_link_href};
 pub(crate) use raw_link::{github_raw_link, raw_link};

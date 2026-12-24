@@ -1,8 +1,9 @@
 //! `header_bar`/`admin_header` (title bar plus tabs) and breadcrumbs, with the feature gates that decide which tabs exist.
 
-use super::tabs::{active_tab_label, tabs_bar, title_bar};
+use super::tabs::{TitleOwner, active_tab_label, tabs_bar, title_bar};
 use crate::webui::raw_link::raw_link;
 use crate::webui::repo_link::repo_link;
+use gitquarry_core::auth::access;
 
 /// Same two-bar treatment [`header_bar`] gives repo pages (red-underlined
 /// title, then a gray tabs bar right below it) — for the admin pages that
@@ -76,7 +77,31 @@ pub(crate) struct HeaderExtras<'a> {
     /// themselves. Passed in rather than computed here: this module has no
     /// `AppContext` of its own, and every caller already has one.
     pub(crate) tracker_active: bool,
+    /// [`owner_is_linkable`]'s result for this viewer.
+    pub(crate) owner_linked: bool,
     pub(crate) locale: gitquarry_i18n::Locale,
+}
+
+/// Whether the title of `repo_name`'s pages may link its namespace: not for a
+/// group the viewer can't see ([`access::can_see_group`]), whose page answers
+/// them as a name nobody has. A failed lookup leaves the name unlinked.
+pub(crate) async fn owner_is_linkable(
+    ctx: &gitquarry_core::app::AppContext,
+    headers: &axum::http::HeaderMap,
+    repo_name: &str,
+) -> bool {
+    let Some((namespace, _)) = repo_name.rsplit_once('/') else {
+        return false;
+    };
+    let Ok(chain) = access::ancestor_group_chain(ctx.backend().as_ref(), &ctx.cipher, namespace).await else {
+        return false;
+    };
+    // A namespace with no group of that name is a user's.
+    if chain.last().is_none_or(|group| group.name != namespace) {
+        return true;
+    }
+    let viewer = crate::auth::web::login::current_user(ctx, headers).await;
+    access::can_see_group(viewer.as_ref(), &chain)
 }
 
 /// `true` only when `[federation]` is configured for this deploy
@@ -125,6 +150,7 @@ pub(crate) fn header_bar(repo_name: &str, rev: &str, active: &str, extras: Heade
         below_header,
         sub_tabs,
         tracker_active,
+        owner_linked,
         locale,
     } = extras;
     use gitquarry_core::storage::entities::Visibility;
@@ -216,10 +242,13 @@ pub(crate) fn header_bar(repo_name: &str, rev: &str, active: &str, extras: Heade
     // comment on `owner`) — split once rather than plumbing a second,
     // separately-resolved owner string through just for this.
     let (owner_slug, bare_name) = repo_name.rsplit_once('/').unwrap_or(("", repo_name));
-    let owner_slug = (!owner_slug.is_empty()).then_some(owner_slug);
+    let owner = (!owner_slug.is_empty()).then_some(TitleOwner {
+        slug: owner_slug,
+        linked: owner_linked,
+    });
     let title = display_name.unwrap_or(bare_name);
     maud::html! {
-        (title_bar(title, owner_slug, badge, Some(&atom_link), ref_switcher, sub))
+        (title_bar(title, owner, badge, Some(&atom_link), ref_switcher, sub))
         (below_header)
         (tabs_bar(&tabs, active, &menu_extra, &chrome::page_tabs_nav_label(locale), &chrome::page_tabs_toggle_label(locale)))
         (sub_tabs)

@@ -62,8 +62,8 @@ use tree::render_tree;
 use super::project_subnav;
 use super::{
     AppError, HeaderExtras, Page, State_, compound_path, effective_density, effective_locale, effective_theme,
-    header_bar, layout, render_repo_action_buttons, render_text_size_buttons, repo_label, repo_link, repo_settings,
-    tracker_ui_active, url_encode,
+    header_bar, layout, owner_is_linkable, render_repo_action_buttons, render_text_size_buttons, repo_label, repo_link,
+    repo_settings, tracker_ui_active, url_encode,
 };
 use crate::auth::web::login;
 use crate::settings::web::require_admin;
@@ -885,6 +885,7 @@ pub(crate) async fn handler_repo(
                 below_header: "",
                 sub_tabs: "",
                 tracker_active: tracker_ui_active(&ctx),
+                owner_linked: owner_is_linkable(&ctx, &headers, &name).await,
                 locale,
             },
         );
@@ -1001,6 +1002,7 @@ pub(crate) async fn handler_repo(
                 below_header: "",
                 sub_tabs: "",
                 tracker_active: tracker_ui_active(&ctx),
+                owner_linked: owner_is_linkable(&ctx, &headers, &name).await,
                 locale,
             },
         );
@@ -1260,6 +1262,7 @@ async fn render_repo_view(
             below_header: &below_header,
             sub_tabs: &sub_tabs,
             tracker_active,
+            owner_linked: owner_is_linkable(ctx, headers, &name).await,
             locale,
         },
     );
