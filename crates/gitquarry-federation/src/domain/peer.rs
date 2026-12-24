@@ -4,7 +4,7 @@
 
 use crate::access::{self, sister_index};
 use crate::entities::{Peer, PeerAccessLevel};
-use crate::instance_client::{check_git_base_url, verify_instance};
+use crate::instance_client::{PeerCallError, check_git_base_url, verify_instance};
 use crate::sister::{self, BanAction, BanEventWire};
 use crate::time::now_secs;
 use crate::user_error::UserError;
@@ -142,14 +142,18 @@ pub(crate) async fn check_new(
     Ok(CheckedPeer { peer, replaces })
 }
 
-/// [`UserError::from_check`] for a failed dial: what went wrong is only
-/// worded in English, so other languages say what it was about.
+/// Marks why a dial failed as showable, in the viewer's language. Anything
+/// but a [`PeerCallError`] is this server's own failure, left for the log.
 fn unverified(error: anyhow::Error) -> anyhow::Error {
     if error.is::<UserError>() {
         return error;
     }
-    let detail = error.to_string();
-    error.context(UserError::translated(move |l| t::instance_check_failed(l, &detail)))
+    let Some(why) = error.downcast_ref::<PeerCallError>().cloned() else {
+        return error;
+    };
+    error.context(UserError::translated(move |l| {
+        t::instance_check_failed(l, &why.in_locale(l))
+    }))
 }
 
 /// Refuses the instance at `web_base_url` if it is stored under a name other

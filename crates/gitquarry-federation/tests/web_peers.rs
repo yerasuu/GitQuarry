@@ -6,6 +6,7 @@ use axum::http::{Request, StatusCode};
 use gitquarry_federation::access;
 use gitquarry_federation::entities::Peer;
 use gitquarry_federation::state::FederationState;
+use gitquarry_federation::validate::PeerTransport;
 use gitquarry_federation::web::router;
 use gitquarry_test_support::{federation_state, send};
 use std::sync::Arc;
@@ -266,5 +267,40 @@ async fn the_page_and_its_refusals_follow_the_language_core_names() {
     ] {
         let html = send_in_spanish(&state, Some(form)).await;
         assert!(html.contains(answer), "{form}: {html}");
+    }
+}
+
+#[tokio::test]
+async fn why_a_peer_could_not_be_checked_follows_the_viewers_language() {
+    let dir = tempfile::tempdir().unwrap();
+    let lab = federation_state(dir.path(), "http://127.0.0.1:1");
+    let secure = Arc::new(FederationState {
+        peer_transport: PeerTransport::SecureOnly,
+        ..Arc::unwrap_or_clone(Arc::clone(&lab))
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let answering = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        let app = axum::Router::new().route("/garbled/_api/instance", axum::routing::get(|| async { "not json" }));
+        axum::serve(listener, app).await.unwrap()
+    });
+
+    for (state, url, why) in [
+        (&lab, "http://127.0.0.1:1".to_string(), "no se puede conectar con"),
+        (&lab, format!("{answering}/missing"), "ha respondido 404"),
+        (&lab, format!("{answering}/garbled"), "ha devuelto un JSON mal formado"),
+        (
+            &secure,
+            "https://127.0.0.1:1".to_string(),
+            "una dirección de bucle local",
+        ),
+    ] {
+        let form = format!("action=add_peer&name=other&web_base_url={url}&git_base_url={url}");
+        let html = send_in_spanish(state, Some(&form)).await;
+        assert!(html.contains("no se ha podido comprobar la instancia: "), "{html}");
+        assert!(html.contains(why), "{url}: {html}");
+        for english in ["reach", "returned", "malformed", "refusing"] {
+            assert!(!html.contains(english), "{url}: {english}: {html}");
+        }
     }
 }

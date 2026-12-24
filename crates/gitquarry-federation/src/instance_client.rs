@@ -5,6 +5,10 @@
 //! (`docs/federation-binary-split-concept.md` section 5) reuses this same
 //! client for its own independent re-verification of a gossiped candidate.
 
+mod error;
+
+pub use error::PeerCallError;
+
 use crate::gossip::{AnnounceResponse, GossipCandidateWire};
 use crate::sister::{BanEventWire, SisterBanEntry};
 use crate::user_error::UserError;
@@ -60,6 +64,19 @@ impl fmt::Display for PeerUrl {
     }
 }
 
+impl PeerUrl {
+    fn unreachable(&self) -> PeerCallError {
+        PeerCallError::Unreachable { url: self.to_string() }
+    }
+
+    fn refused(&self, status: reqwest::StatusCode) -> PeerCallError {
+        PeerCallError::Status {
+            url: self.to_string(),
+            status,
+        }
+    }
+}
+
 /// `<web_base_url><path>` and a client that may only reach it — the one gate
 /// every call below passes through, refused before anything is sent.
 ///
@@ -93,13 +110,14 @@ async fn peer_request(web_base_url: &str, path: &str, transport: PeerTransport) 
     let builder = match transport {
         PeerTransport::AllowInsecure => builder,
         PeerTransport::SecureOnly => {
-            let parsed = reqwest::Url::parse(&url).with_context(|| format!("invalid peer URL {url}"))?;
+            let parsed =
+                reqwest::Url::parse(&url).with_context(|| PeerCallError::InvalidUrl { url: url.to_string() })?;
             let port = parsed
                 .port_or_known_default()
-                .with_context(|| format!("peer URL {url} has no port"))?;
+                .with_context(|| PeerCallError::NoPort { url: url.to_string() })?;
             let host = parsed
                 .host_str()
-                .with_context(|| format!("peer URL {url} has no host"))?;
+                .with_context(|| PeerCallError::NoHost { url: url.to_string() })?;
             let (domain, ips) = public_addrs(&url.to_string(), host, port).await?;
             match domain {
                 Some(domain) => {
@@ -128,21 +146,22 @@ async fn public_addrs<'a>(shown: &str, host: &'a str, port: u16) -> Result<(Opti
         None => {
             let ips: Vec<IpAddr> = tokio::time::timeout(REQUEST_TIMEOUT, tokio::net::lookup_host((host, port)))
                 .await
-                .with_context(|| format!("resolving {host} timed out"))?
-                .with_context(|| format!("couldn't resolve {host}"))?
+                .with_context(|| PeerCallError::ResolveTimeout { host: host.to_string() })?
+                .with_context(|| PeerCallError::Unresolvable { host: host.to_string() })?
                 .map(|addr| addr.ip())
                 .collect();
             (Some(host), ips)
         }
     };
     if ips.is_empty() {
-        bail!("{shown} resolves to no address");
+        bail!(PeerCallError::NoAddress { url: shown.to_string() });
     }
     if let Some((ip, class)) = ips.iter().find_map(|ip| classify(*ip).map(|class| (ip, class))) {
-        bail!(
-            "refusing to call {shown}: it resolves to {ip}, a {class} address (set allow_insecure_peers = true \
-             in gitquarry-federation.toml for a lab whose peers are internal)"
-        );
+        bail!(PeerCallError::InternalAddress {
+            url: shown.to_string(),
+            ip: *ip,
+            class,
+        });
     }
     Ok((domain, ips))
 }
@@ -164,12 +183,20 @@ pub async fn check_git_base_url(git_base_url: &str, transport: PeerTransport) ->
         return Ok(());
     }
     let shown = shown_url(git_base_url);
-    let parsed = reqwest::Url::parse(git_base_url.trim()).with_context(|| format!("invalid git URL {shown}"))?;
+    let parsed =
+        reqwest::Url::parse(git_base_url.trim()).with_context(|| PeerCallError::InvalidUrl { url: shown.clone() })?;
     let host = parsed
         .host_str()
-        .with_context(|| format!("git URL {shown} has no host"))?;
+        .with_context(|| PeerCallError::NoHost { url: shown.clone() })?;
     public_addrs(&shown, host, parsed.port_or_known_default().unwrap_or(SSH_DEFAULT_PORT)).await?;
     Ok(())
+}
+
+fn too_large(url: &PeerUrl) -> PeerCallError {
+    PeerCallError::TooLarge {
+        url: url.to_string(),
+        max: MAX_PEER_RESPONSE_BYTES,
+    }
 }
 
 /// The body, refused once it passes [`MAX_PEER_RESPONSE_BYTES`] instead of
@@ -179,16 +206,16 @@ async fn read_capped(mut resp: reqwest::Response, url: &PeerUrl) -> Result<Vec<u
         .content_length()
         .is_some_and(|len| len > MAX_PEER_RESPONSE_BYTES as u64)
     {
-        bail!("{url} answered with more than {MAX_PEER_RESPONSE_BYTES} bytes");
+        bail!(too_large(url));
     }
     let mut body = Vec::new();
     while let Some(chunk) = resp
         .chunk()
         .await
-        .with_context(|| format!("reading the answer from {url}"))?
+        .with_context(|| PeerCallError::Interrupted { url: url.to_string() })?
     {
         if body.len() + chunk.len() > MAX_PEER_RESPONSE_BYTES {
-            bail!("{url} answered with more than {MAX_PEER_RESPONSE_BYTES} bytes");
+            bail!(too_large(url));
         }
         body.extend_from_slice(&chunk);
     }
@@ -197,7 +224,7 @@ async fn read_capped(mut resp: reqwest::Response, url: &PeerUrl) -> Result<Vec<u
 
 async fn read_json<T: DeserializeOwned>(resp: reqwest::Response, url: &PeerUrl) -> Result<T> {
     let body = read_capped(resp, url).await?;
-    serde_json::from_slice(&body).with_context(|| format!("{url} returned malformed JSON"))
+    serde_json::from_slice(&body).with_context(|| PeerCallError::Malformed { url: url.to_string() })
 }
 
 /// Round-trips against `<web_base_url>/_api/instance` — called before a
@@ -206,13 +233,9 @@ async fn read_json<T: DeserializeOwned>(resp: reqwest::Response, url: &PeerUrl) 
 /// storage until the first browse/refresh attempt.
 pub async fn verify_instance(web_base_url: &str, transport: PeerTransport) -> Result<InstanceInfo> {
     let (url, client) = peer_request(web_base_url, "/_api/instance", transport).await?;
-    let resp = client
-        .get(&*url)
-        .send()
-        .await
-        .with_context(|| format!("couldn't reach {url}"))?;
+    let resp = client.get(&*url).send().await.with_context(|| url.unreachable())?;
     if !resp.status().is_success() {
-        bail!("{url} returned {}", resp.status());
+        bail!(url.refused(resp.status()));
     }
     read_json(resp, &url).await
 }
@@ -228,13 +251,9 @@ const MAX_TOPIC_CHARS: usize = 50;
 /// ([`is_repo_name`]) and with its texts cut to size.
 pub async fn fetch_repos(web_base_url: &str, transport: PeerTransport) -> Result<Vec<RepoSummary>> {
     let (url, client) = peer_request(web_base_url, "/_api/repos", transport).await?;
-    let resp = client
-        .get(&*url)
-        .send()
-        .await
-        .with_context(|| format!("couldn't reach {url}"))?;
+    let resp = client.get(&*url).send().await.with_context(|| url.unreachable())?;
     if !resp.status().is_success() {
-        bail!("{url} returned {}", resp.status());
+        bail!(url.refused(resp.status()));
     }
     let listed: Vec<RepoSummary> = read_json(resp, &url).await?;
     Ok(listed
@@ -273,9 +292,9 @@ pub async fn announce(
         .json(&serde_json::json!({ "instance": self_info, "known_peers": known_peers }))
         .send()
         .await
-        .with_context(|| format!("couldn't reach {url}"))?;
+        .with_context(|| url.unreachable())?;
     if !resp.status().is_success() {
-        bail!("{url} returned {}", resp.status());
+        bail!(url.refused(resp.status()));
     }
     read_json(resp, &url).await
 }
@@ -286,13 +305,9 @@ pub async fn announce(
 /// marked [`AnnounceResponse::vouched`] is that peer's own word.
 pub async fn fetch_gossip_peers(web_base_url: &str, transport: PeerTransport) -> Result<AnnounceResponse> {
     let (url, client) = peer_request(web_base_url, "/_federation/gossip/peers", transport).await?;
-    let resp = client
-        .get(&*url)
-        .send()
-        .await
-        .with_context(|| format!("couldn't reach {url}"))?;
+    let resp = client.get(&*url).send().await.with_context(|| url.unreachable())?;
     if !resp.status().is_success() {
-        bail!("{url} returned {}", resp.status());
+        bail!(url.refused(resp.status()));
     }
     read_json(resp, &url).await
 }
@@ -307,14 +322,10 @@ pub async fn fetch_gossip_peers(web_base_url: &str, transport: PeerTransport) ->
 pub async fn confirm_name(web_base_url: &str, name: &str, transport: PeerTransport) -> Result<bool> {
     let (url, client) = peer_request(web_base_url, "/_federation/gossip/peers", transport).await?;
     let asked = reqwest::Url::parse_with_params(&url, [("confirm", name), ("at", web_base_url)])
-        .with_context(|| format!("invalid peer URL {url}"))?;
-    let resp = client
-        .get(asked)
-        .send()
-        .await
-        .with_context(|| format!("couldn't reach {url}"))?;
+        .with_context(|| PeerCallError::InvalidUrl { url: url.to_string() })?;
+    let resp = client.get(asked).send().await.with_context(|| url.unreachable())?;
     if !resp.status().is_success() {
-        bail!("{url} returned {}", resp.status());
+        bail!(url.refused(resp.status()));
     }
     let answer: AnnounceResponse = read_json(resp, &url).await?;
     Ok(answer.confirmed)
@@ -345,15 +356,13 @@ pub async fn post_comment(
         .json(&serde_json::json!({ "repo": repo_name, "number": number, "body": body }))
         .send()
         .await
-        .with_context(|| format!("couldn't reach {url}"))?;
+        .with_context(|| url.unreachable())?;
     if !resp.status().is_success() {
         let status = resp.status();
-        return Err(
-            anyhow::anyhow!("{url} returned {status}").context(UserError::new(format!(
-                "the peer refused the comment ({})",
-                status.as_u16()
-            ))),
-        );
+        return Err(anyhow::Error::new(url.refused(status)).context(UserError::new(format!(
+            "the peer refused the comment ({})",
+            status.as_u16()
+        ))));
     }
     Ok(())
 }
@@ -374,9 +383,9 @@ pub async fn sister_handshake(
         .json(&serde_json::json!({ "instance_name": my_name, "secret": secret }))
         .send()
         .await
-        .with_context(|| format!("couldn't reach {url}"))?;
+        .with_context(|| url.unreachable())?;
     if !resp.status().is_success() {
-        bail!("{url} returned {}", resp.status());
+        bail!(url.refused(resp.status()));
     }
     #[derive(serde::Deserialize)]
     struct Resp {
@@ -403,9 +412,9 @@ pub async fn verify_sister_secret(
         .json(&serde_json::json!({ "instance_name": my_name, "secret": secret }))
         .send()
         .await
-        .with_context(|| format!("couldn't reach {url}"))?;
+        .with_context(|| url.unreachable())?;
     if !resp.status().is_success() {
-        bail!("{url} returned {}", resp.status());
+        bail!(url.refused(resp.status()));
     }
     #[derive(serde::Deserialize)]
     struct Resp {
@@ -431,9 +440,9 @@ pub async fn send_sister_ban_event(
         .json(event)
         .send()
         .await
-        .with_context(|| format!("couldn't reach {url}"))?;
+        .with_context(|| url.unreachable())?;
     if !resp.status().is_success() {
-        bail!("{url} returned {}", resp.status());
+        bail!(url.refused(resp.status()));
     }
     Ok(())
 }
@@ -452,9 +461,9 @@ pub async fn fetch_sister_bans(
         .bearer_auth(secret)
         .send()
         .await
-        .with_context(|| format!("couldn't reach {url}"))?;
+        .with_context(|| url.unreachable())?;
     if !resp.status().is_success() {
-        bail!("{url} returned {}", resp.status());
+        bail!(url.refused(resp.status()));
     }
     read_json(resp, &url).await
 }

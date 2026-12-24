@@ -267,3 +267,48 @@ msg!(peer_url_credentials() {
     Locale::Es => "la URL del par lleva credenciales, lo que no se admite",
     Locale::En => "the peer's URL has credentials in it, which is not allowed",
 });
+msg!(call_invalid_url(url: &str) { Locale::Es => "URL no válida: {url}", Locale::En => "invalid URL {url}" });
+msg!(call_no_host(url: &str) { Locale::Es => "la URL {url} no tiene host", Locale::En => "URL {url} has no host" });
+msg!(call_no_port(url: &str) { Locale::Es => "la URL {url} no tiene puerto", Locale::En => "URL {url} has no port" });
+msg!(call_resolve_timeout(host: &str) {
+    Locale::Es => "se ha agotado el tiempo al resolver {host}",
+    Locale::En => "resolving {host} timed out",
+});
+msg!(call_unresolvable(host: &str) { Locale::Es => "no se ha podido resolver {host}", Locale::En => "couldn't resolve {host}" });
+msg!(call_no_address(url: &str) {
+    Locale::Es => "{url} no resuelve a ninguna dirección",
+    Locale::En => "{url} resolves to no address",
+});
+msg!(call_internal_address(url: &str, ip: &str, class: &str) {
+    Locale::Es => "no se llama a {url}: resuelve a {ip}, una dirección {class} (en un laboratorio con pares internos, pon allow_insecure_peers = true en gitquarry-federation.toml)",
+    Locale::En => "refusing to call {url}: it resolves to {ip}, a {class} address (set allow_insecure_peers = true in gitquarry-federation.toml for a lab whose peers are internal)",
+});
+msg!(call_unreachable(url: &str) { Locale::Es => "no se puede conectar con {url}", Locale::En => "couldn't reach {url}" });
+msg!(call_status(url: &str, status: u16) {
+    Locale::Es => "{url} ha respondido {status}",
+    Locale::En => "{url} returned {status}",
+});
+msg!(call_too_large(url: &str, max: usize) {
+    Locale::Es => "{url} ha respondido con más de {max} bytes",
+    Locale::En => "{url} answered with more than {max} bytes",
+});
+msg!(call_interrupted(url: &str) {
+    Locale::Es => "no se ha podido leer la respuesta de {url}",
+    Locale::En => "reading the answer from {url} failed",
+});
+msg!(call_malformed(url: &str) {
+    Locale::Es => "{url} ha devuelto un JSON mal formado",
+    Locale::En => "{url} returned malformed JSON",
+});
+
+msg!(address_unspecified() { Locale::Es => "sin especificar", Locale::En => "unspecified" });
+msg!(address_loopback() { Locale::Es => "de bucle local", Locale::En => "loopback" });
+msg!(address_private() { Locale::Es => "privada", Locale::En => "private" });
+msg!(address_shared() { Locale::Es => "compartida (CGNAT)", Locale::En => "shared (CGNAT)" });
+msg!(address_link_local() { Locale::Es => "de enlace local", Locale::En => "link-local" });
+msg!(address_metadata() { Locale::Es => "de metadatos de la nube", Locale::En => "cloud metadata" });
+msg!(address_multicast() { Locale::Es => "de multidifusión", Locale::En => "multicast" });
+msg!(address_broadcast() { Locale::Es => "de difusión", Locale::En => "broadcast" });
+msg!(address_documentation() { Locale::Es => "reservada para documentación", Locale::En => "documentation" });
+msg!(address_benchmarking() { Locale::Es => "reservada para pruebas de rendimiento", Locale::En => "benchmarking" });
+msg!(address_reserved() { Locale::Es => "reservada", Locale::En => "reserved" });
