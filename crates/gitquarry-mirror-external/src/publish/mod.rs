@@ -339,6 +339,23 @@ pub async fn list_with_etags(ctx: &AppContext, uid: &Uid) -> Result<Vec<(Publish
     Ok(mirrors)
 }
 
+/// Ids of deleted mirrors whose run log the bucket still holds, sorted:
+/// what [`delete`] on one of them retries.
+pub async fn orphaned_logs(ctx: &AppContext, uid: &Uid) -> Result<Vec<String>> {
+    let backend = ctx.backend();
+    // Logs first: a mirror created in between then has its record listed, and
+    // its new log can't pass for one left behind.
+    let mut ids = log::log_collection(uid).list_names(backend.as_ref()).await?;
+    let mirrors: BTreeSet<String> = publish_mirrors_collection(uid)
+        .list_names(backend.as_ref())
+        .await?
+        .into_iter()
+        .collect();
+    ids.retain(|id| !mirrors.contains(id));
+    ids.sort();
+    Ok(ids)
+}
+
 /// Deletes the mirror and its run log; what it already published stays on
 /// the public remote. The copies s3db archives of a deleted mirror record,
 /// both tokens included, are forgotten too: this mirror's and those any

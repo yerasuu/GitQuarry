@@ -428,6 +428,7 @@ serves for the running version.
 - A push or a new tag that overlaps the purge of its repository leaves nothing in the bucket. The tag brought back a repository without settings.
 - Deleting a publish mirror whose run log the bucket refuses to delete says so instead of leaving the log behind in silence, and the sync no longer goes on visiting the repo for it.
 - Merging a merge request whose fork deleted the source branch is refused saying it isn't a branch. It failed as a server error.
+- A deleted publish mirror whose run log the bucket kept is listed on the publish mirrors page with a button to delete the log again. Nothing on the web could retry it.
 
 ### Security
 

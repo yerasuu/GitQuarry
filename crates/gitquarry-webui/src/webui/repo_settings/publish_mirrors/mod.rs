@@ -31,16 +31,27 @@ pub(crate) struct ListedPublishMirror {
     pub log: PublishLog,
 }
 
+/// What the section lists.
+pub(crate) struct ListedPublishMirrors {
+    pub mirrors: Vec<ListedPublishMirror>,
+    /// [`publish::orphaned_logs`]: without a row of their own nothing on the
+    /// page could retry their deletion.
+    pub orphaned_logs: Vec<String>,
+}
+
 /// Every publish mirror of the repo with its log: one small GET per mirror
 /// and one per log, the same tradeoff as the external mirrors' listing.
-pub(crate) async fn list_publish_mirrors(ctx: &AppContext, uid: &Uid) -> anyhow::Result<Vec<ListedPublishMirror>> {
+pub(crate) async fn list_publish_mirrors(ctx: &AppContext, uid: &Uid) -> anyhow::Result<ListedPublishMirrors> {
     let mirrors = publish::list_with_etags(ctx, uid).await?;
     let mut listed = Vec::with_capacity(mirrors.len());
     for (mirror, etag) in mirrors {
         let log = publish::log::get(ctx, uid, &mirror.id).await?;
         listed.push(ListedPublishMirror { mirror, etag, log });
     }
-    Ok(listed)
+    Ok(ListedPublishMirrors {
+        mirrors: listed,
+        orphaned_logs: publish::orphaned_logs(ctx, uid).await?,
+    })
 }
 
 /// A preview just computed for one mirror, rendered once in the response to
@@ -131,6 +142,10 @@ pub(super) async fn save_publish_mirror(
                 .await
                 .map_err(AppError::from)?
                 .is_none()
+                && !publish::orphaned_logs(ctx, &resolved.uid)
+                    .await
+                    .map_err(AppError::from)?
+                    .contains(&form.publish_mirror_id)
             {
                 return Err(AppError::not_found(anyhow::anyhow!("no such publish mirror")));
             }
@@ -185,7 +200,7 @@ pub(super) async fn save_publish_mirror(
 
 pub(super) fn render_publish_mirrors_section(
     repo_name: &str,
-    mirrors: &[ListedPublishMirror],
+    listed: &ListedPublishMirrors,
     shown: Option<&ShownPreview>,
     retry: Option<&RepoConfForm>,
     csrf: &str,
@@ -196,10 +211,21 @@ pub(super) fn render_publish_mirrors_section(
         &t::heading(locale),
         Some(&t::prose(locale)),
         html! {
-            @if mirrors.is_empty() {
+            @if listed.mirrors.is_empty() {
                 p { em { (t::none_hint(locale)) } }
             }
-            @for ListedPublishMirror { mirror, etag, log } in mirrors {
+            @for id in &listed.orphaned_logs {
+                p {
+                    (t::orphaned_log(locale, id)) " "
+                    form method="post" action=(&action_url) class="inline-form" {
+                        (PreEscaped(csrf))
+                        input type="hidden" name="conf_action" value="delete_publish_mirror";
+                        input type="hidden" name="publish_mirror_id" value=(id);
+                        button type="submit" { (t::delete_button(locale)) }
+                    }
+                }
+            }
+            @for ListedPublishMirror { mirror, etag, log } in &listed.mirrors {
                 div class="scroll-x" {
                     table class="list" {
                         tr {

@@ -6,8 +6,11 @@ use crate::support::*;
 use axum::http::StatusCode;
 use gitquarry_core::app::AppContext;
 use gitquarry_core::auth::entities::Permission;
+use gitquarry_mirror_external::publish::log::PublishLog;
 use gitquarry_mirror_external::publish::{self, FilterConfig, FilterMode, MirrorToken, PublishMirror, Publisher};
+use gitquarry_test_support::undeletable::Undeletable;
 use gitquarry_test_support::{Work, git};
+use std::sync::Arc;
 
 async fn seed(gq: &Instance) -> PublishMirror {
     let uid = gq.resolved().await.uid;
@@ -640,4 +643,51 @@ async fn a_publish_mirror_with_no_label_is_listed_by_its_remote() {
     let page = gq.get(&settings_url("settings_publish"), Some(&root)).await;
     assert!(page.body.contains("<td>github.com/acme/public"), "{}", page.body);
     assert!(page.body.contains(r#"name="label" value="""#), "{}", page.body);
+}
+
+/// The record is gone by then, so the row the page had for the mirror is too.
+#[tokio::test]
+async fn a_run_log_the_bucket_kept_is_listed_and_can_be_deleted_again() {
+    let gq = Instance::new().await;
+    let mirror = seed(&gq).await;
+    let uid = gq.resolved().await.uid;
+    let prefix = format!("repos/{uid}/publish-log/");
+    s3db::Collection::new_owned(format!("repos/{uid}/publish-log"))
+        .put(
+            gq.ctx.backend().as_ref(),
+            &gq.ctx.cipher,
+            &mirror.id,
+            &PublishLog::default(),
+            None,
+        )
+        .await
+        .unwrap();
+    // Over the instance's own bucket: the local engine takes one opener.
+    let scratch = tempfile::tempdir().unwrap();
+    let refusing = AppContext {
+        backend: Undeletable::over(Arc::clone(&gq.ctx.backend), &prefix),
+        ..gitquarry_test_support::ctx(scratch.path())
+    };
+    let err = publish::delete(&refusing, &uid, &mirror.id).await.unwrap_err();
+    assert!(err.to_string().contains("run log is still in the bucket"), "{err:#}");
+
+    let alice = gq.login("alice").await;
+    let html = gq.save(&alice, &[("conf_action", "add_publish_mirror")]).await.body;
+    assert!(
+        html.contains(&format!("run log of the deleted mirror {}", mirror.id)),
+        "{html}"
+    );
+
+    let fields = [
+        ("conf_action", "delete_publish_mirror"),
+        ("publish_mirror_id", mirror.id.as_str()),
+    ];
+    let deleted = gq.save(&alice, &fields).await;
+    assert_eq!(deleted.status, StatusCode::OK, "{}", deleted.body);
+    assert!(
+        !deleted.body.contains("run log of the deleted mirror"),
+        "{}",
+        deleted.body
+    );
+    assert_eq!(gq.save(&alice, &fields).await.status, StatusCode::NOT_FOUND);
 }

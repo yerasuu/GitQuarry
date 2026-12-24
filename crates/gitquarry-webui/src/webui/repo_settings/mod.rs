@@ -948,7 +948,7 @@ pub(crate) struct RepoState<'a> {
     /// repo, not to a mirror, but is the mirrors' release deletions that fill it.
     pub release_trash: &'a [gitquarry_core::storage::remote::TrashEntry],
     /// Each publish mirror with its etag, the edit form's CAS guard.
-    pub publish_mirrors: &'a [publish_mirrors::ListedPublishMirror],
+    pub publish_mirrors: &'a publish_mirrors::ListedPublishMirrors,
     pub webhooks: &'a [gitquarry_core::webhooks::Webhook],
     /// Set on a webhook's deliveries page, which the webhooks section then
     /// shows instead of its list.

@@ -18,6 +18,10 @@ msg!(delete_confirm(label: &str) {
     Locale::Es => "¿eliminar el espejo de publicación '{label}'?",
     Locale::En => "delete publish mirror '{label}'?",
 });
+msg!(orphaned_log(id: &str) {
+    Locale::Es => "el registro de ejecuciones del espejo eliminado {id} sigue en el bucket.",
+    Locale::En => "the run log of the deleted mirror {id} is still in the bucket.",
+});
 msg!(added() { Locale::Es => "espejo de publicación creado.", Locale::En => "publish mirror created." });
 msg!(updated() { Locale::Es => "espejo de publicación guardado.", Locale::En => "publish mirror saved." });
 msg!(removed() { Locale::Es => "espejo de publicación eliminado.", Locale::En => "publish mirror removed." });
