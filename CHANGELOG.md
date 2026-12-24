@@ -169,6 +169,7 @@ serves for the running version.
 
 ### Fixed
 
+- A release deleted on one side of a mirror no longer takes with it an asset the other side got since the last sync. With `deletions = auto` such an asset was gone from the forge for good. The release is now a conflict and stays, also when its deletion was already approved under `confirm`, and so does a GitLab release that has links.
 - An external mirror waits at least a second, then two, then four, before it asks a forge again after a rate-limit answer. When the forge named a wait of zero, or a reset time this server's clock already counted as past, it sent all four attempts at once.
 - With two servers on one bucket, as during a blue-green deploy, a scheduled
   backup that is due could be started by both, and both could sync or publish

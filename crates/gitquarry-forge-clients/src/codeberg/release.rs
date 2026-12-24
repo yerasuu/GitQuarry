@@ -103,6 +103,7 @@ impl CodebergForge {
             published_at: release.published_at.filter(|_| !draft),
             updated_at: None,
             assets: release.assets.into_iter().flatten().map(RemoteAsset::from).collect(),
+            links: 0,
         }
     }
 }

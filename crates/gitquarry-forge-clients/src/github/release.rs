@@ -107,6 +107,7 @@ impl From<GhRelease> for RemoteRelease {
             published_at: r.published_at,
             updated_at: r.updated_at,
             assets: r.assets.into_iter().map(RemoteAsset::from).collect(),
+            links: 0,
         }
     }
 }

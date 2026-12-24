@@ -8,7 +8,9 @@ use gitquarry_core::domain::release;
 use gitquarry_forge_clients::gitlab::GitLabForge;
 use gitquarry_forge_clients::{Pacing, ReleaseApi, ReleaseFields};
 use gitquarry_i18n::Locale;
-use gitquarry_mirror_external::access::{ExternalMirror, ExternalMirrorProvider, ReleaseSyncState, SyncDirection};
+use gitquarry_mirror_external::access::{
+    ExternalMirror, ExternalMirrorProvider, RefDeletionMode, ReleaseSyncState, SyncDirection,
+};
 use gitquarry_mirror_external::domain;
 use gitquarry_mirror_external::engine::{self, SyncTrigger};
 use gitquarry_mirror_external::publish::MirrorToken;
@@ -107,6 +109,18 @@ impl World {
             .unwrap()
             .unwrap()
             .0
+    }
+
+    async fn deletions(&self, mode: RefDeletionMode) {
+        let (mut mirror, etag) = domain::get(&self.ctx, &self.repo.uid, &self.mirror.id)
+            .await
+            .unwrap()
+            .unwrap();
+        mirror.deletions = mode;
+        assert_eq!(
+            domain::update(&self.ctx, &self.repo.uid, &mirror, &etag).await.unwrap(),
+            gitquarry_core::storage::Cas::Ok
+        );
     }
 
     async fn local_release(&self, title: &str, prerelease: bool, draft: bool) {
@@ -313,4 +327,35 @@ async fn local_assets_are_reported_skipped_and_gitlab_links_are_not_imported() {
         "a link was fetched"
     );
     assert_eq!(w.fake.releases()[0].body["assets"]["links"][0]["name"], "installer");
+}
+
+/// GitLab's links and this side's files are never synced, so neither is known
+/// to exist anywhere but on the release that survives.
+#[tokio::test]
+async fn a_surviving_release_with_links_or_files_the_sync_never_copied_is_kept() {
+    let w = world().await;
+    w.local_release("One", false, false).await;
+    w.deletions(RefDeletionMode::Auto).await;
+    w.sweep().await;
+    w.fake
+        .add_link("v1", "installer", "https://cdn.example.com/installer.exe");
+    release::delete(&w.repo, "v1").await.unwrap();
+
+    let report = w.pass().await;
+    assert_eq!(report.conflicts, vec!["v1".to_string()], "{report:?}");
+    assert_eq!(w.fake.releases().len(), 1);
+
+    let w = world().await;
+    w.local_release("One", false, false).await;
+    w.deletions(RefDeletionMode::Auto).await;
+    w.sweep().await;
+    w.add_local_asset("app.bin", b"local bytes").await;
+    let id = w.forge().get_release_by_tag("v1").await.unwrap().unwrap().id;
+    let forge = w.forge();
+    forge.list_releases(None).await.unwrap();
+    forge.delete_release(id).await.unwrap();
+
+    let report = w.pass().await;
+    assert_eq!(report.conflicts, vec!["v1".to_string()], "{report:?}");
+    assert!(w.repo.remote.get_release("v1").await.unwrap().1.is_some());
 }

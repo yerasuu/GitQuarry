@@ -1184,14 +1184,18 @@ between writes, 60 s maximum wait for a rate limit, injected with
 Under the mirror's `deletions` mode, with no switch of its own (decision D4
 of #510): a synced link and the release missing on one side means delete on
 the other **only if it has not changed since the last sync** (digest equals
-the link's, and on the forge the same release id); otherwise conflict and
-nothing is deleted. Tags outside the patterns, `Off`, or a direction that
+the link's, on the forge the same release id, and every asset it holds is one
+the link recorded with the same content: `assets::{local_all_synced,
+remote_all_synced}`); otherwise conflict and nothing is deleted. The link gains
+no asset while the release is on one side only, so an approval never covers one
+added after it. Tags outside the patterns, `Off`, or a direction that
 can't write the surviving side leave it alone and say why.
 
 - To the remote: `DELETE /releases/{id}` with the id the link recorded
   (this does not delete the tag; the tag follows its own rule of §7). Planned
   only from a fresh listing: a pass that may delete on the forge sends no
-  `if-none-match`. A 422 (immutable release) is a lasting status, not a
+  `if-none-match`. The release is read once more right before, and one that
+  changed since the listing is left for the next pass. A 422 (immutable release) is a lasting status, not a
   retry: sweeps don't ask again, a manual sync does.
 - To local: `Remote::trash_release_at` (§8.2), never
   `domain::release::delete`, at the etag its digest was read from: a release

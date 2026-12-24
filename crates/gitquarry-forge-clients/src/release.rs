@@ -28,6 +28,10 @@ pub struct RemoteRelease {
     /// whenever GitHub answers `null`.
     pub updated_at: Option<String>,
     pub assets: Vec<RemoteAsset>,
+    /// How many assets the release holds that this client can't move, so
+    /// they are not in `assets` and no sync ever copied them: GitLab's links.
+    /// Deleting the release loses them.
+    pub links: usize,
 }
 
 /// What a release sync copies between sides and compares by

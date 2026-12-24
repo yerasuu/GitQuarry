@@ -32,8 +32,8 @@ use anyhow::Result;
 use gitquarry_core::app::ResolvedRepo;
 use gitquarry_core::storage::entities::OwnerRef;
 use gitquarry_core::storage::remote::ReleaseMeta;
-use gitquarry_forge_clients::RemoteAsset;
-use plan::{AssetPlan, LocalView, RemoteView, plan_asset};
+use gitquarry_forge_clients::{RemoteAsset, RemoteRelease};
+use plan::{AssetPlan, LocalView, RemoteView, plan_asset, remote_unchanged};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
@@ -199,6 +199,41 @@ pub(super) fn remembered_assets(entries: &BTreeMap<String, ExternalReleaseAsset>
             })
         })
         .collect()
+}
+
+/// Whether `entries` recorded everything the local release `meta` holds, so
+/// deleting it loses no asset the last sync didn't leave on both sides. An
+/// entry the release no longer has doesn't count: nothing is lost with it.
+/// The source archives generated for `repo` are made again from the tag.
+pub(super) fn local_all_synced(
+    meta: &ReleaseMeta,
+    repo: &str,
+    entries: &BTreeMap<String, ExternalReleaseAsset>,
+) -> bool {
+    let (held, _archives) = local_assets(meta, repo);
+    held.iter()
+        .all(|a| entries.get(&a.name).is_some_and(|e| e.synced() && e.sha256 == a.sha256))
+}
+
+/// [`local_all_synced`] for the forge's side. A half-uploaded asset counts
+/// as not synced (someone may be uploading it), and so does a link, which no
+/// sync ever copies.
+pub(super) fn remote_all_synced(release: &RemoteRelease, entries: &BTreeMap<String, ExternalReleaseAsset>) -> bool {
+    release.links == 0
+        && release.assets.iter().all(|a| {
+            a.state == UPLOADED
+                && entries
+                    .get(&a.name)
+                    .is_some_and(|e| remote_unchanged(&remote_view(a), e))
+        })
+}
+
+fn remote_view(asset: &RemoteAsset) -> RemoteView<'_> {
+    RemoteView {
+        id: asset.id,
+        size: asset.size,
+        sha256: asset.sha256.as_deref(),
+    }
 }
 
 enum Quota {
@@ -406,11 +441,7 @@ pub(super) async fn sync_tag(
                 sha256: &l.sha256,
                 signature: matches!(l.source, LocalSource::Signature { .. }),
             }),
-            remote.map(|r| RemoteView {
-                id: r.id,
-                size: r.size,
-                sha256: r.sha256.as_deref(),
-            }),
+            remote.map(remote_view),
             entry,
             mirror.direction,
         );
@@ -461,9 +492,7 @@ pub(super) async fn sync_tag(
             AssetPlan::Deleted(deleted_on) => {
                 let unchanged = match (deleted_on, local, remote, entry) {
                     (ReleaseSide::Remote, Some(l), _, Some(e)) => l.sha256 == e.sha256,
-                    (ReleaseSide::Local, _, Some(r), Some(e)) => {
-                        r.id.to_string() == e.remote_id || r.sha256.as_deref() == Some(e.sha256.as_str())
-                    }
+                    (ReleaseSide::Local, _, Some(r), Some(e)) => remote_unchanged(&remote_view(r), e),
                     _ => false,
                 };
                 let signature = local.is_some_and(|l| matches!(l.source, LocalSource::Signature { .. }));

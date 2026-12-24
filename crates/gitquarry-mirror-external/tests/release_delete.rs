@@ -19,6 +19,7 @@ use gitquarry_mirror_external::release_link;
 use gitquarry_mirror_external::releases::{self, ReleaseSide, ReleaseSkip};
 use gitquarry_test_support::fake_github::FakeGitHub;
 use gitquarry_test_support::{Work, ctx, git};
+use sha2::{Digest, Sha256};
 use std::time::Duration;
 
 struct World {
@@ -147,6 +148,45 @@ impl World {
     async fn delete_on_forge(&self, tag: &str) {
         let id = self.fake.releases().into_iter().find(|r| r.tag_name == tag).unwrap().id;
         self.forge().delete_release(id).await.unwrap();
+    }
+
+    fn forge_id(&self, tag: &str) -> u64 {
+        self.fake.releases().into_iter().find(|r| r.tag_name == tag).unwrap().id
+    }
+
+    async fn add_local_asset(&self, tag: &str, name: &str, bytes: &[u8]) {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(file.path(), bytes).unwrap();
+        let sha256: String = Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect();
+        let cas = gitquarry_core::domain::release::add_asset(
+            &self.ctx,
+            &self.repo,
+            gitquarry_core::domain::release::NewAsset {
+                tag,
+                filename: name,
+                source: file.path(),
+                size: bytes.len() as u64,
+                sha256: &sha256,
+                uploaded_by: "alice",
+                signature: None,
+                locale: Locale::En,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(cas, Cas::Ok);
+    }
+
+    async fn upload_forge_asset(&self, tag: &str, name: &str, bytes: &[u8]) {
+        self.forge()
+            .upload_asset(
+                self.forge_id(tag),
+                name,
+                Box::new(std::io::Cursor::new(bytes.to_vec())),
+                bytes.len() as u64,
+            )
+            .await
+            .unwrap();
     }
 
     fn forge_deletes(&self) -> usize {
@@ -529,4 +569,112 @@ async fn half_of_the_linked_releases_vanishing_still_deletes() {
     let report = w.pass(SyncTrigger::Sweep).await;
     assert_eq!(report.deletions_blocked, None, "{report:?}");
     assert_eq!(report.deleted.len(), 3, "{report:?}");
+}
+
+/// Runs one pass over a release deleted on one side whose other side holds an
+/// asset the last sync never recorded: a conflict, and nothing is deleted.
+async fn assert_conflict_keeps_the_survivor(w: &World) {
+    let deletes = w.forge_deletes();
+    let report = w.pass(SyncTrigger::Sweep).await;
+    assert_eq!(report.conflicts, vec!["v1".to_string()], "{report:?}");
+    assert!(report.deleted.is_empty(), "{report:?}");
+    assert_eq!(w.forge_deletes(), deletes);
+    match w.stored().await.release_status.get("v1") {
+        Some(ReleaseSyncState::Skipped(why)) => assert!(why.contains("changed on the other"), "{why}"),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn an_asset_added_on_the_forge_after_the_last_sync_keeps_its_release() {
+    let w = world(RefDeletionMode::Auto, SyncDirection::Bidirectional, None).await;
+    w.synced(&["v1"]).await;
+    w.upload_forge_asset("v1", "late.bin", b"only on the forge").await;
+    gitquarry_core::domain::release::delete(&w.repo, "v1").await.unwrap();
+
+    assert_conflict_keeps_the_survivor(&w).await;
+    assert_eq!(w.fake.assets().len(), 1, "the asset only the forge had is gone");
+}
+
+#[tokio::test]
+async fn an_asset_replaced_on_the_forge_after_the_last_sync_keeps_its_release() {
+    let w = world(RefDeletionMode::Auto, SyncDirection::Bidirectional, None).await;
+    w.synced(&["v1"]).await;
+    w.add_local_asset("v1", "app.bin", b"first").await;
+    w.sweep().await;
+    let first = w.fake.assets()[0].id;
+    w.forge().delete_asset(first).await.unwrap();
+    w.upload_forge_asset("v1", "app.bin", b"other").await;
+    gitquarry_core::domain::release::delete(&w.repo, "v1").await.unwrap();
+
+    assert_conflict_keeps_the_survivor(&w).await;
+    assert_eq!(w.fake.assets()[0].body, b"other");
+}
+
+#[tokio::test]
+async fn an_asset_added_here_after_the_last_sync_keeps_its_release() {
+    let w = world(RefDeletionMode::Auto, SyncDirection::Bidirectional, None).await;
+    w.synced(&["v1"]).await;
+    w.add_local_asset("v1", "late.bin", b"only here").await;
+    w.delete_on_forge("v1").await;
+
+    assert_conflict_keeps_the_survivor(&w).await;
+    assert!(w.has_local("v1").await);
+    assert!(w.repo.remote.list_release_trash(None).await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_release_whose_assets_are_the_synced_ones_is_still_deleted() {
+    for deleted_on in [ReleaseSide::Local, ReleaseSide::Remote] {
+        let w = world(RefDeletionMode::Auto, SyncDirection::Bidirectional, None).await;
+        w.synced(&["v1"]).await;
+        w.add_local_asset("v1", "app.bin", b"local bytes").await;
+        w.sweep().await;
+        assert_eq!(w.fake.assets().len(), 1);
+        let survivor = match deleted_on {
+            ReleaseSide::Local => {
+                gitquarry_core::domain::release::delete(&w.repo, "v1").await.unwrap();
+                ReleaseSide::Remote
+            }
+            ReleaseSide::Remote => {
+                w.delete_on_forge("v1").await;
+                ReleaseSide::Local
+            }
+        };
+
+        let report = w.pass(SyncTrigger::Sweep).await;
+        assert_eq!(report.deleted, vec![("v1".to_string(), survivor)], "{report:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_release_edited_on_the_forge_after_it_was_deleted_here_is_a_conflict() {
+    let w = world(RefDeletionMode::Auto, SyncDirection::Bidirectional, None).await;
+    w.synced(&["v1"]).await;
+    gitquarry_core::domain::release::delete(&w.repo, "v1").await.unwrap();
+    w.forge()
+        .update_release(w.forge_id("v1"), &fields("Edited"))
+        .await
+        .unwrap();
+
+    assert_conflict_keeps_the_survivor(&w).await;
+    assert_eq!(w.fake.releases()[0].body["name"], "Edited");
+}
+
+#[tokio::test]
+async fn a_forge_release_that_changes_between_the_listing_and_its_deletion_is_kept() {
+    let asset = serde_json::json!([{"id": 77, "name": "late.bin", "size": 4, "state": "uploaded"}]);
+    for (key, value) in [("assets", asset), ("body", serde_json::json!("edited meanwhile"))] {
+        let w = world(RefDeletionMode::Auto, SyncDirection::Bidirectional, None).await;
+        w.synced(&["v1"]).await;
+        gitquarry_core::domain::release::delete(&w.repo, "v1").await.unwrap();
+        w.fake.set_release_field_after_next_list(w.forge_id("v1"), key, value);
+
+        let report = w.pass(SyncTrigger::Sweep).await;
+        assert!(report.deleted.is_empty(), "{key}: {report:?}");
+        assert_eq!(report.errors.len(), 1, "{key}: {report:?}");
+        assert_eq!(w.forge_deletes(), 0, "{key}");
+
+        assert_conflict_keeps_the_survivor(&w).await;
+    }
 }

@@ -96,6 +96,11 @@ fn remote_sha<'a>(remote: &RemoteView<'a>, entry: Option<&'a ExternalReleaseAsse
     })
 }
 
+/// Whether the forge still holds exactly the asset `entry` recorded.
+pub(super) fn remote_unchanged(remote: &RemoteView<'_>, entry: &ExternalReleaseAsset) -> bool {
+    entry.synced() && remote_sha(remote, Some(entry)) == Some(entry.sha256.as_str())
+}
+
 pub(super) fn plan_asset(
     local: Option<LocalView<'_>>,
     remote: Option<RemoteView<'_>>,

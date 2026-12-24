@@ -139,7 +139,12 @@ on the other,.
 
 A deletion is only applied if the surviving side has not changed since the
 last sync. If it has, it is a conflict ("deleted on one side and changed on the
-other") and nothing is deleted. Tags outside `tag_patterns`, and a direction
+other") and nothing is deleted. For a release that means its title, notes and
+flags, and also its assets: one added or replaced on the surviving side since
+the last sync, or that never synced (too large, over quota, waiting), keeps the
+release, in `confirm` even after the deletion was approved. A GitLab release
+with links, or a release here with files under a GitLab mirror, is never
+deleted for the same reason: the sync copies neither. Delete it by hand. Tags outside `tag_patterns`, and a direction
 that can't write the surviving side, also leave it alone.
 
 What a deletion does:

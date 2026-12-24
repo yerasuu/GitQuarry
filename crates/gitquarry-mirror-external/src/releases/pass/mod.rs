@@ -185,7 +185,7 @@ pub(super) async fn run(
                         maybe_hidden_draft: remote_maybe_draft(link, local.as_ref()),
                     },
                 };
-                match delete::judge(
+                let verdict = delete::judge(
                     mirror,
                     tag,
                     deleted_on,
@@ -193,7 +193,16 @@ pub(super) async fn run(
                     link,
                     mirror.release_status.get(tag),
                     trigger,
-                ) {
+                );
+                let verdict = match verdict {
+                    Verdict::Delete | Verdict::Queue
+                        if !only_synced_assets(resolved, link, local.as_ref(), remote).await? =>
+                    {
+                        Verdict::Conflict
+                    }
+                    verdict => verdict,
+                };
+                match verdict {
                     Verdict::Leave(skip) => ReleasePlan::Skip(skip),
                     Verdict::Conflict => {
                         status.insert(
@@ -208,7 +217,9 @@ pub(super) async fn run(
                         clean = false;
                         let doomed = match (local, remote) {
                             (Some(local), None) => Doomed::Local { etag: local.etag },
-                            (None, Some(Remote::Listed(r))) => Doomed::Remote { id: r.id },
+                            (None, Some(Remote::Listed(r))) => Doomed::Remote {
+                                seen: Box::new((*r).clone()),
+                            },
                             _ => {
                                 let error =
                                     format!("release {tag} to delete without a fresh view of the side keeping it");
@@ -451,6 +462,24 @@ pub(super) async fn run(
         );
     }
     Ok(report)
+}
+
+/// Whether the side that still holds a release deleted on the other holds
+/// only assets the last sync left on both. The link can't gain one while the
+/// release is on one side only, so this stands however long a queued deletion
+/// waits for its approval.
+async fn only_synced_assets(
+    resolved: &ResolvedRepo,
+    link: &ExternalReleaseLink,
+    local: Option<&Local>,
+    remote: Option<&Remote<'_>>,
+) -> Result<bool> {
+    Ok(match (local, remote) {
+        (Some(local), _) => assets::local_all_synced(&local.meta, &repo_name(resolved).await?, &link.assets),
+        (None, Some(Remote::Listed(release))) => assets::remote_all_synced(release, &link.assets),
+        // Remembered, not seen: refused right after for want of a fresh view.
+        (None, Some(Remote::Unchanged(_)) | None) => true,
+    })
 }
 
 /// The name a repo's audit entries are recorded under: its full name, or

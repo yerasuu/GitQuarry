@@ -2,8 +2,8 @@
 //!
 //! GitLab has no release drafts or prereleases, and a release's assets are
 //! links to files hosted elsewhere, not files. So releases map to
-//! [`RemoteRelease`] with both flags false and no assets, and
-//! [`ReleaseCaps`] says so for the sync to act on.
+//! [`RemoteRelease`] with both flags false, no assets and a count of the
+//! links, and [`ReleaseCaps`] says so for the sync to act on.
 
 use super::{GitLabForge, MAX_PAGES};
 use crate::http::read_json;
@@ -136,6 +136,7 @@ impl GitLabForge {
             published_at: release.released_at,
             updated_at: None,
             assets: Vec::new(),
+            links: release.assets.links.len(),
         }
     }
 
@@ -151,7 +152,13 @@ impl GitLabForge {
     }
 }
 
-/// `assets.links` is never read: see the module docs.
+/// Only counted: see the module docs.
+#[derive(Debug, Default, Deserialize)]
+struct GlAssets {
+    #[serde(default)]
+    links: Vec<serde::de::IgnoredAny>,
+}
+
 #[derive(Debug, Deserialize)]
 struct GlRelease {
     tag_name: String,
@@ -163,6 +170,8 @@ struct GlRelease {
     created_at: String,
     #[serde(default)]
     released_at: Option<String>,
+    #[serde(default)]
+    assets: GlAssets,
 }
 
 /// `ref` is never sent: the tag exists already, and omitting it keeps GitLab

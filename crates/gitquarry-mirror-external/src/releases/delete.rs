@@ -7,7 +7,8 @@
 //! id it was judged on (`confirm`). A local deletion goes to the release trash
 //! (`Remote::trash_release_at`, §8.2) so it can be restored; a forge deletion
 //! is only issued for the release id the link recorded, found again in a
-//! fresh listing.
+//! fresh listing and read once more right before. A survivor holding an asset
+//! the last sync didn't leave on both sides is a conflict, never deleted.
 //!
 //! An asset linked and then deleted on one side (§9.3) follows the same
 //! rules and shares the same cap: a local one goes to the release trash
@@ -25,7 +26,7 @@ use anyhow::{Result, bail};
 use gitquarry_core::app::{AppContext, ResolvedRepo};
 use gitquarry_core::domain::release;
 use gitquarry_core::storage::remote::{TrashCause, TrashRefusal};
-use gitquarry_forge_clients::{DeleteOutcome, ReleaseApi};
+use gitquarry_forge_clients::{DeleteOutcome, ReleaseApi, RemoteRelease};
 use std::collections::BTreeMap;
 use std::fmt::Write;
 use tracing::{info, warn};
@@ -46,7 +47,8 @@ pub(super) enum Verdict {
     Delete,
     /// The same deletion under `Confirm`: queued, and deleted once approved.
     Queue,
-    /// The surviving side is not the release the link recorded.
+    /// The surviving side is not the release the link recorded, or holds an
+    /// asset the last sync didn't.
     Conflict,
     Leave(ReleaseSkip),
 }
@@ -66,7 +68,9 @@ pub(super) struct Survivor<'a> {
 ///
 /// A deletion only travels when the surviving side is exactly what the link
 /// recorded: an edit there since the last sync, or a forge release recreated
-/// under another id, is a conflict and nothing is deleted.
+/// under another id, is a conflict and nothing is deleted. This looks at the
+/// release's own fields; the caller turns a deletion into a conflict when the
+/// surviving side also holds an asset the link never recorded.
 pub(super) fn judge(
     mirror: &ExternalMirror,
     tag: &str,
@@ -151,8 +155,8 @@ pub(super) enum Doomed {
     /// The local release, as long as it is still at the etag its digest was
     /// taken from.
     Local { etag: String },
-    /// The forge release with this id.
-    Remote { id: u64 },
+    /// The forge release as the listing it was judged on held it.
+    Remote { seen: Box<RemoteRelease> },
     /// A local asset, as long as it still has the sha256 it was judged on.
     LocalAsset { sha256: String },
     /// The forge asset with this id.
@@ -171,7 +175,8 @@ impl Doomed {
         match self {
             Doomed::Local { etag } => etag.clone(),
             Doomed::LocalAsset { sha256 } => sha256.clone(),
-            Doomed::Remote { id } | Doomed::RemoteAsset { id } => id.to_string(),
+            Doomed::Remote { seen } => seen.id.to_string(),
+            Doomed::RemoteAsset { id } => id.to_string(),
         }
     }
 }
@@ -460,6 +465,14 @@ fn held_back(candidates: &[Candidate]) -> String {
     list
 }
 
+/// Same fields and same assets, whatever order the forge lists them in.
+fn same_release(a: &RemoteRelease, b: &RemoteRelease) -> bool {
+    a.fields == b.fields
+        && a.links == b.links
+        && a.assets.len() == b.assets.len()
+        && a.assets.iter().all(|asset| b.assets.contains(asset))
+}
+
 impl Target<'_> {
     /// The mirror even when a user approved the deletion and is its actor:
     /// the retention that purges the record later is this mirror's.
@@ -493,16 +506,28 @@ impl Target<'_> {
                 };
                 format!("{}: release {tag} on local, to the trash as {id}", self.mirror.id)
             }
-            Doomed::Remote { id } => match self.api.delete_release(*id).await? {
-                DeleteOutcome::Deleted => format!("{}: release {tag} on remote, forge id {id}", self.mirror.id),
-                DeleteOutcome::Gone => {
-                    format!(
-                        "{}: release {tag} on remote, forge id {id}, already gone",
-                        self.mirror.id
-                    )
+            Doomed::Remote { seen } => {
+                let id = seen.id;
+                // The forge keeps no trash and its deletion takes no
+                // precondition: an edit or an upload since the listing would
+                // go with the release unseen. What is left is the window
+                // between this read and the deletion.
+                if let Some(now) = self.api.get_release(id).await?
+                    && !same_release(&now, seen)
+                {
+                    bail!("the release {tag} changed on the forge during the sync; retried on the next pass");
                 }
-                DeleteOutcome::Immutable => return Ok(Applied::Immutable),
-            },
+                match self.api.delete_release(id).await? {
+                    DeleteOutcome::Deleted => format!("{}: release {tag} on remote, forge id {id}", self.mirror.id),
+                    DeleteOutcome::Gone => {
+                        format!(
+                            "{}: release {tag} on remote, forge id {id}, already gone",
+                            self.mirror.id
+                        )
+                    }
+                    DeleteOutcome::Immutable => return Ok(Applied::Immutable),
+                }
+            }
             Doomed::LocalAsset { .. } | Doomed::RemoteAsset { .. } => {
                 bail!("release {tag}: an asset deletion is not a release deletion")
             }

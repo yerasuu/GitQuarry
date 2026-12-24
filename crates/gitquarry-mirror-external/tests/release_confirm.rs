@@ -484,3 +484,43 @@ async fn an_entry_stored_before_release_deletions_loads_as_a_ref() {
     assert_eq!(queue[0].kind, PendingKind::Ref);
     assert_eq!(queue[0].release_target().map(|t| t.tag.to_string()), None);
 }
+
+#[tokio::test]
+async fn an_approval_never_covers_an_asset_added_after_it() {
+    for side in [DeletionSide::Local, DeletionSide::Remote] {
+        let w = world(None).await;
+        w.synced(&["v1"]).await;
+        match side {
+            DeletionSide::Local => w.delete_on_forge("v1").await,
+            DeletionSide::Remote => release::delete(&w.repo, "v1").await.unwrap(),
+        }
+        w.pass().await;
+        let queue = w.queue().await;
+        let target = only_release(&queue).release_target().unwrap();
+        assert_eq!(target.side, side);
+        w.approve(target).await.unwrap();
+        match side {
+            DeletionSide::Local => w.add_local_asset("v1", "late.bin", b"only here").await,
+            DeletionSide::Remote => {
+                w.forge()
+                    .upload_asset(w.forge_id("v1"), "late.bin", Box::new(std::io::Cursor::new(b"late")), 4)
+                    .await
+                    .unwrap();
+            }
+        }
+
+        for _ in 0..2 {
+            let report = w.pass().await;
+            assert!(report.deleted.is_empty(), "{side:?}: {report:?}");
+            assert_eq!(report.conflicts, vec!["v1".to_string()], "{side:?}: {report:?}");
+            assert!(
+                w.queue().await.is_empty(),
+                "{side:?}: a deletion that no longer holds stayed queued"
+            );
+        }
+        match side {
+            DeletionSide::Local => assert!(w.local_etag("v1").await.is_some()),
+            DeletionSide::Remote => assert_eq!(w.fake.assets().len(), 1),
+        }
+    }
+}
