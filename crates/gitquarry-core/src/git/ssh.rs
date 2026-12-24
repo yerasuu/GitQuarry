@@ -236,6 +236,16 @@ impl ConnHandler {
     }
 }
 
+/// Which repo a command is served from ([`ConnHandler::asked_repo`]).
+struct AskedRepo {
+    name: String,
+    /// The visibility of the repo a push creates under `name`. For a name a
+    /// repo moved from, that repo's: the push may come from a clone whose
+    /// remote was never updated, and a private repo's contents must not end up
+    /// in a public one.
+    create_as: Visibility,
+}
+
 impl server::Handler for ConnHandler {
     type Error = anyhow::Error;
 
@@ -323,35 +333,62 @@ impl server::Handler for ConnHandler {
 }
 
 impl ConnHandler {
-    /// `name`, or what the repo that had that name before a move is called
-    /// now, for a `user` who may read it under its new name: their fetch is
-    /// served from there as if they had asked for it. Anyone else keeps
-    /// `name`, and the answer a name nobody ever had gets.
+    /// The repo to serve for `name`: what the repo that had that name before a
+    /// move is called now, for a `user` who may read it under its new name, so
+    /// their fetch is served from there as if they had asked for it. Anyone
+    /// else keeps `name`, and the answer a name nobody ever had gets. So does
+    /// the push of an owner of `name`'s namespace where a push may create
+    /// repos: the name is theirs to give to another one.
     ///
     /// # Errors
     ///
-    /// A push, which says where the repo went: it must not land in a repo
-    /// other than the one its remote names.
-    async fn current_name(&self, user: &User, git_subcmd: &str, name: String) -> Result<String> {
+    /// Any other push, which says where the repo went: it must not land in a
+    /// repo other than the one its remote names.
+    async fn asked_repo(&self, user: &User, git_subcmd: &str, name: String) -> Result<AskedRepo> {
+        let as_asked = |name| AskedRepo {
+            name,
+            create_as: Visibility::default(),
+        };
         if self.ctx.resolve_repo(&name).await?.is_some() {
-            return Ok(name);
+            return Ok(as_asked(name));
         }
         let Some(moved) = domain::repo_redirect::moved(&self.ctx, &name).await? else {
-            return Ok(name);
+            return Ok(as_asked(name));
         };
         let backend = self.ctx.backend();
         let permission =
             access::effective_permission_for_user(backend.as_ref(), &self.ctx.cipher, user, &moved.full_name).await?;
         if permission < Some(Permission::Reporter) {
-            return Ok(name);
+            return Ok(as_asked(name));
         }
         if git_subcmd == "receive-pack" {
+            if self.ctx.allow_push_create && self.owns_namespace_of(user, &name).await? {
+                return Ok(AskedRepo {
+                    name,
+                    create_as: moved.config.visibility,
+                });
+            }
             bail!(
                 "repo '{name}' moved to '{}': point the remote at its new address to push",
                 moved.full_name
             );
         }
-        Ok(moved.full_name)
+        Ok(as_asked(moved.full_name))
+    }
+
+    /// Whether `user` owns the namespace a repo called `name` goes in: their
+    /// own, or a group they are an owner of.
+    async fn owns_namespace_of(&self, user: &User, name: &str) -> Result<bool> {
+        let Some((namespace, _)) = name.rsplit_once('/') else {
+            return Ok(false);
+        };
+        let Some(owner) = domain::repo::resolve_owner_ref(&self.ctx, namespace).await? else {
+            return Ok(false);
+        };
+        let backend = self.ctx.backend();
+        let permission =
+            access::effective_namespace_permission_for_user(backend.as_ref(), &self.ctx.cipher, user, &owner).await?;
+        Ok(permission >= Some(Permission::Owner))
     }
 
     async fn start_git_service(&mut self, channel: ChannelId, data: &[u8], session: &mut Session) -> Result<()> {
@@ -366,7 +403,7 @@ impl ConnHandler {
         let user = access::resolve_by_fingerprint(backend.as_ref(), &self.ctx.cipher, fingerprint)
             .await?
             .context("this key no longer belongs to any user")?;
-        let name = self.current_name(&user, git_subcmd, name).await?;
+        let AskedRepo { name, create_as } = self.asked_repo(&user, git_subcmd, name).await?;
         let permission = access::effective_permission_for_user(backend.as_ref(), &self.ctx.cipher, &user, &name)
             .await?
             .with_context(|| format!("no access to '{name}'"))?;
@@ -405,7 +442,7 @@ impl ConnHandler {
                     Some((namespace, _)) => domain::repo::resolve_owner_ref(&self.ctx, namespace).await?,
                     None => None,
                 };
-                domain::repo::create(&self.ctx, &name, None, owner, None, Visibility::default())
+                domain::repo::create(&self.ctx, &name, None, owner, None, create_as)
                     .await?
                     .with_context(|| format!("couldn't create '{name}'"))?
             }

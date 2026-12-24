@@ -379,7 +379,12 @@ form or from `move` alike: its pages and its git and LFS reads over HTTP
 answer with a redirect to the new address (301, or 307 for a POST), and an SSH
 fetch is served as if the new name had been asked for. A push under a former
 name is refused with the new name, so it never lands in a repo other than the
-one the remote names: point the remote at the new address. Only who can see
+one the remote names: point the remote at the new address. The exception is an
+SSH push by an owner of the former name's namespace (the user, or an owner of
+the group) on an instance with `allow_push_create = true`: it creates a new repo
+under that name, with the visibility of the one that moved, and the redirect
+ends. Whoever still has the old remote in a clone does the same by pushing to
+it, so update those remotes first. Only who can see
 the repo under its new name gets any of this; everyone else gets the answer of
 a name nobody ever had. For an unlisted repo that means a permission on it, as
 for a private one: its address is what opens it, and renaming it is how that

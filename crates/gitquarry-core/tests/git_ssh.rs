@@ -5,8 +5,13 @@
 //! tolerance `gitquarry-gpg`'s tests have for `gpg`.
 
 use gitquarry_core::app::AppContext;
+use gitquarry_core::auth::access;
+use gitquarry_core::auth::domain::group;
 use gitquarry_core::auth::domain::user::{self, NewUser};
 use gitquarry_core::auth::entities::Permission;
+use gitquarry_core::domain::repo;
+use gitquarry_core::storage::entities::Visibility;
+use gitquarry_core::storage::settings;
 use gitquarry_i18n::Locale;
 use gitquarry_test_support::module_process::free_port;
 use std::path::{Path, PathBuf};
@@ -36,8 +41,15 @@ struct Server {
 
 impl Server {
     async fn start() -> Self {
+        Self::start_with(|_| ()).await
+    }
+
+    /// [`Self::start`] with a context `configure` changed first.
+    async fn start_with(configure: impl FnOnce(&mut AppContext)) -> Self {
         let bucket = tempfile::tempdir().unwrap();
-        let ctx = Arc::new(gitquarry_test_support::ctx(bucket.path()));
+        let mut ctx = gitquarry_test_support::ctx(bucket.path());
+        configure(&mut ctx);
+        let ctx = Arc::new(ctx);
         gitquarry_test_support::repo(&ctx, REPO).await;
 
         // run_server only takes an address, so the port is picked first.
@@ -167,12 +179,17 @@ impl Server {
 
     /// Moves [`REPO`] to [`MOVED`], under a new owner.
     async fn move_repo(&self) {
+        self.move_from(REPO).await;
+    }
+
+    /// Moves `former` to [`MOVED`], under a new owner.
+    async fn move_from(&self, former: &str) {
         let owner = gitquarry_test_support::account(&self.ctx, "owner", None).await.uid;
-        let resolved = self.ctx.resolve_repo(REPO).await.unwrap().unwrap();
+        let resolved = self.ctx.resolve_repo(former).await.unwrap().unwrap();
         gitquarry_core::domain::repo::rename(
             &self.ctx,
             &resolved,
-            REPO,
+            former,
             MOVED,
             gitquarry_core::storage::entities::OwnerRef::User(owner),
             None,
@@ -383,4 +400,117 @@ async fn a_push_under_a_former_name_is_refused() {
 
     let out = server.exec(&key, &format!("git-receive-pack '/{MOVED}'")).await;
     assert!(out.status.success(), "receive-pack failed: {}", stderr(&out));
+}
+
+/// The group `crew` with one repo, `crew/proj`, that was moved to [`MOVED`]:
+/// `boss` owns the group and `dev` is a developer in it. Both may push to the
+/// repo under its new name.
+async fn a_group_with_a_moved_repo(server: &Server) -> (PathBuf, PathBuf) {
+    let boss = server.add_user("boss", None).await;
+    let dev = server.add_user("dev", None).await;
+    let backend = server.ctx.backend();
+    let (user, _etag) = access::get_user(backend.as_ref(), &server.ctx.cipher, "boss")
+        .await
+        .unwrap();
+    group::create(&server.ctx, "crew", None, user.unwrap().uid, None, Locale::En)
+        .await
+        .unwrap()
+        .unwrap();
+    let (crew, etag) = access::get_group(backend.as_ref(), &server.ctx.cipher, "crew")
+        .await
+        .unwrap();
+    let mut crew = crew.unwrap();
+    group::set_member(&server.ctx, &mut crew, "dev", "developer", Locale::En)
+        .await
+        .unwrap();
+    access::put_group(backend.as_ref(), &server.ctx.cipher, &crew, etag.as_deref())
+        .await
+        .unwrap();
+
+    let moved = gitquarry_test_support::repo(&server.ctx, "crew/proj").await;
+    for username in ["boss", "dev"] {
+        repo::set_permission(
+            &server.ctx,
+            &moved.uid,
+            username,
+            Some(Permission::Developer),
+            Locale::En,
+        )
+        .await
+        .unwrap();
+    }
+    server.move_from("crew/proj").await;
+    (boss, dev)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_push_creates_a_repo_under_a_former_name_for_the_owner_of_its_namespace_only() {
+    if !tools_available() {
+        return;
+    }
+    let server = Server::start_with(|ctx| ctx.allow_push_create = true).await;
+    let (boss, dev) = a_group_with_a_moved_repo(&server).await;
+    let moved = server.ctx.resolve_repo(MOVED).await.unwrap().unwrap().uid;
+
+    // A developer's push creates repos in the group too, but this one would
+    // have reached the moved repo before.
+    let out = server.exec(&dev, "git-receive-pack '/crew/proj'").await;
+    assert_refused(&out);
+    assert!(server.ctx.resolve_repo("crew/proj").await.unwrap().is_none());
+
+    let out = server.exec(&boss, "git-receive-pack '/crew/proj'").await;
+    assert!(out.status.success(), "receive-pack failed: {}", stderr(&out));
+
+    let created = server.ctx.resolve_repo("crew/proj").await.unwrap().unwrap();
+    assert_ne!(created.uid, moved);
+    let backend = server.ctx.backend();
+    let redirect = settings::repo_redirect(backend.as_ref(), &server.ctx.cipher, "crew/proj").await;
+    assert_eq!(redirect.unwrap(), None, "the former name still redirects");
+    let still = server.ctx.resolve_repo(MOVED).await.unwrap().unwrap().uid;
+    assert_eq!(still, moved);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_push_under_a_former_name_creates_a_repo_in_the_pusher_s_own_namespace() {
+    if !tools_available() {
+        return;
+    }
+    let server = Server::start_with(|ctx| ctx.allow_push_create = true).await;
+    let key = server.add_user("dora", None).await;
+    let moved = repo::create(&server.ctx, "dora/proj", None, None, None, Visibility::Private)
+        .await
+        .unwrap()
+        .unwrap()
+        .uid;
+    repo::set_permission(&server.ctx, &moved, "dora", Some(Permission::Reporter), Locale::En)
+        .await
+        .unwrap();
+    server.move_from("dora/proj").await;
+
+    // Reading creates nothing: the owner's fetch is still sent to the repo.
+    let out = server.git(&key, &["ls-remote", &server.url("dora/proj")]).await;
+    assert!(out.status.success(), "ls-remote failed: {}", stderr(&out));
+    assert!(server.ctx.resolve_repo("dora/proj").await.unwrap().is_none());
+
+    let out = server.exec(&key, "git-receive-pack '/dora/proj'").await;
+    assert!(out.status.success(), "receive-pack failed: {}", stderr(&out));
+    let created = server.ctx.resolve_repo("dora/proj").await.unwrap().unwrap();
+    assert_ne!(created.uid, moved);
+    // What is pushed to the remote of a private repo must not be published.
+    let config = created.remote.get_repo_config().await.unwrap().0;
+    assert_eq!(config.visibility, Visibility::Private);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_owner_s_push_under_a_former_name_is_refused_without_push_create() {
+    if !tools_available() {
+        return;
+    }
+    let server = Server::start().await;
+    let (boss, _dev) = a_group_with_a_moved_repo(&server).await;
+
+    let out = server.exec(&boss, "git-receive-pack '/crew/proj'").await;
+
+    assert_refused(&out);
+    assert!(server.ctx.resolve_repo("crew/proj").await.unwrap().is_none());
 }

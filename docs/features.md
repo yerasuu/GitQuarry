@@ -57,9 +57,10 @@ The full feature list of GitQuarry as published in 0.7.0. The README carries the
   back to another visibility before downgrading.
 - **Repo management** — create, fork, star, watch, topics, archive, transfer
   between namespaces (the former address redirects readers to the new one, raw
-  files, atom feeds and API lookups included, and refuses pushes), protected branches and tags, signed-commit enforcement,
-  default-branch selection, and instance-wide search over filenames and commit
-  messages.
+  files, atom feeds and API lookups included, and refuses pushes, except an
+  owner's push that may create a repo there), protected branches and tags,
+  signed-commit enforcement, default-branch selection, and instance-wide search
+  over filenames and commit messages.
 - **External mirrors** — push to, pull from or sync both ways with GitHub,
   GitLab or Codeberg, optionally limited to branches matching glob patterns,
   with two-way merge request sync. Pulled refs pass the same checks as a

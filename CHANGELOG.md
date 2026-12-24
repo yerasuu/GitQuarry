@@ -97,6 +97,9 @@ serves for the running version.
   and `GET /_api/v1/repos?full_name=` redirect from a repo's former name too,
   to the same readers; an API token needs the repo in its scope. An entry of
   `POST /_api/v1/batch` now carries the read's `location` header.
+- With `allow_push_create = true`, an SSH push under a former name by an owner
+  of its namespace creates a new repo there, with the visibility of the one that
+  moved, and ends the redirect. Any other push under it is still refused.
 - `gitquarry repos grant USER PERMISSION` and `gitquarry repos revoke USER`
   give or take away one user's permission on every repo selected, with the
   same plan, `--plan-digest` and audit entries as the other bulk actions.
