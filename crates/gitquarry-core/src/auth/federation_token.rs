@@ -5,10 +5,14 @@
 //! stays in core, so this can't live in a crate core would have to depend
 //! back on.
 
-use crate::app::FederationLink;
+use crate::app::{AppContext, FederationLink};
+use crate::storage::INDEX_PREFIX;
+use crate::storage::history::forget_deleted_history;
+use crate::storage::removal::delete_confirmed;
 use anyhow::Context;
 use gitquarry_wire::Uid;
 use gitquarry_wire::ipc::SignedRequestBuilderExt;
+use s3db::{Collection, Entity};
 use serde::{Deserialize, Serialize};
 
 #[derive(Serialize)]
@@ -100,4 +104,48 @@ pub async fn revoke_tokens_of(federation: &FederationLink, owner: &str) -> anyho
         anyhow::bail!("federation answered {}", resp.status());
     }
     Ok(())
+}
+
+/// What [`revoke_stored_tokens_of`] needs of
+/// `gitquarry_federation::entities::AccessToken`, which this crate can't
+/// depend on. Read and deleted here, never written.
+#[derive(Default, Serialize, Deserialize, Entity)]
+#[entity(collection = ".conf/tokens")]
+struct StoredToken {
+    #[entity(key)]
+    uid: Uid,
+    #[serde(default)]
+    owner: String,
+    #[serde(default)]
+    #[entity(index)]
+    token_hash: String,
+}
+
+/// [`revoke_tokens_of`] for a server without federation: its tokens stay in
+/// the bucket both share, and would work again once it is turned back on.
+/// Same steps as `gitquarry_federation::domain::token::revoke_all_for_owner`.
+///
+/// # Errors
+///
+/// The tokens couldn't be listed, read or deleted, so some of `owner`'s may
+/// still be there; or they are deleted and an index entry or an archived copy
+/// isn't.
+pub async fn revoke_stored_tokens_of(ctx: &AppContext, owner: &str) -> anyhow::Result<()> {
+    let backend = ctx.backend();
+    let backend = backend.as_ref();
+    let by_owner = Collection::new_owned(format!("{INDEX_PREFIX}/token-owner/{owner}"));
+    for uid in StoredToken::list_keys(backend).await? {
+        let (Some(token), _etag) = StoredToken::get(backend, &ctx.cipher, &uid).await? else {
+            continue;
+        };
+        if token.owner != owner {
+            continue;
+        }
+        delete_confirmed(backend, &ctx.cipher, &StoredToken::COLLECTION, &uid).await?;
+        token.release_token_hash(backend).await?;
+        // Only a listing hint, as in federation itself.
+        let _ = by_owner.delete(backend, &ctx.cipher, &uid).await;
+    }
+    // Also with nothing revoked now, so that a retry finishes a call that failed here.
+    forget_deleted_history(backend, &StoredToken::COLLECTION).await
 }

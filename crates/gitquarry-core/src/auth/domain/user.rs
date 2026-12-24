@@ -9,6 +9,7 @@ use super::claims::mark_attempt;
 use crate::app::AppContext;
 use crate::auth::access;
 use crate::auth::entities::{Permission, SavedFilter, User};
+use crate::auth::federation_token;
 use crate::auth::username_lookups::Lookup;
 use crate::storage::Cas;
 use crate::storage::history::forget_deleted_history;
@@ -188,12 +189,13 @@ pub async fn create(ctx: &AppContext, new_user: NewUser<'_>) -> Result<Option<Ca
 ///
 /// # Errors
 ///
-/// Federation configured but unable to revoke the tokens, with the user
-/// left in place so the delete can be retried. A failed delete of the user
-/// object, or one that kept losing to concurrent edits, with nothing else
-/// touched. A failed purge of the archived copies, with the user already deleted: each copy
-/// holds the password hash, TOTP seed and recovery-code hashes, so the
-/// admin has to learn the deletion didn't finish.
+/// The federation tokens couldn't be revoked, by federation or, with it off,
+/// in the bucket. The user is left in place so the delete can be retried. A
+/// failed delete of the user object, or one that kept losing to concurrent
+/// edits, with nothing else touched. A failed purge of the archived copies,
+/// with the user already deleted: each copy holds the password hash, TOTP
+/// seed and recovery-code hashes, so the admin has to learn the deletion
+/// didn't finish.
 pub async fn delete(ctx: &AppContext, username: &str) -> Result<()> {
     const MAX_ATTEMPTS: u32 = 5;
     let (Some(mut user), Some(mut etag)) = access::get_user(ctx.backend().as_ref(), &ctx.cipher, username).await?
@@ -203,11 +205,11 @@ pub async fn delete(ctx: &AppContext, username: &str) -> Result<()> {
     // A federation token names its owner by username, so it would pass to the
     // next account created under this name. Revoked first: once the user is
     // gone a retry is a no-op and nothing would ever revoke them.
-    if let Some(federation) = &ctx.federation {
-        crate::auth::federation_token::revoke_tokens_of(federation, username)
-            .await
-            .context("user not deleted: couldn't revoke their federation tokens")?;
+    match &ctx.federation {
+        Some(federation) => federation_token::revoke_tokens_of(federation, username).await,
+        None => federation_token::revoke_stored_tokens_of(ctx, username).await,
     }
+    .context("user not deleted: couldn't revoke their federation tokens")?;
     let mut attempt = 1;
     while access::delete_user_object(ctx.backend().as_ref(), username, &etag).await? == Cas::Conflict {
         if attempt == MAX_ATTEMPTS {

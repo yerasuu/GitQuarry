@@ -10,11 +10,13 @@ use gitquarry_core::storage::list_all_keys;
 use gitquarry_i18n::Locale;
 use gitquarry_test_support::account;
 
-/// Every key under `.conf/users` whose name or opened object contains `secret`.
+/// Every key of a user or a federation token whose name or opened object contains `secret`.
 async fn keys_holding(ctx: &AppContext, secret: &str) -> Vec<String> {
     let backend = ctx.backend();
     let mut found = Vec::new();
-    for key in list_all_keys(backend.as_ref(), ".conf/users").await.unwrap() {
+    let mut keys = list_all_keys(backend.as_ref(), ".conf/users").await.unwrap();
+    keys.extend(list_all_keys(backend.as_ref(), ".conf/tokens").await.unwrap());
+    for key in keys {
         let (sealed, _etag) = backend.get(&key).await.unwrap();
         let plain = ctx.cipher.open(&key, &sealed).unwrap();
         if key.contains(secret) || plain.windows(secret.len()).any(|window| window == secret.as_bytes()) {
@@ -152,4 +154,61 @@ async fn a_user_is_kept_when_their_federation_tokens_cannot_be_revoked() {
             .0
             .is_some()
     );
+}
+
+/// Turning federation off leaves its tokens in the bucket, and turning it on
+/// again would hand them to whoever is called `alice` by then.
+#[tokio::test]
+async fn deleting_a_user_revokes_their_federation_tokens_with_federation_off() {
+    use gitquarry_federation::{access as federation_access, domain::token};
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = gitquarry_test_support::ctx(dir.path());
+    assert!(ctx.federation.is_none());
+    account(&ctx, "alice", None).await;
+    account(&ctx, "bob", None).await;
+    let backend = ctx.backend();
+    let repos = std::collections::BTreeSet::from([gitquarry_wire::Uid::new()]);
+    let mut made = Vec::new();
+    for owner in ["alice", "alice", "bob"] {
+        let created = token::create(backend.as_ref(), &ctx.cipher, owner, "ci", repos.clone(), false, None);
+        made.push(created.await.unwrap().unwrap());
+    }
+
+    user::delete(&ctx, "alice").await.unwrap();
+
+    for (token, secret) in &made {
+        let resolved = federation_access::resolve_by_token(backend.as_ref(), &ctx.cipher, secret)
+            .await
+            .unwrap();
+        assert_eq!(resolved.is_some(), token.owner == "bob", "{}", token.owner);
+    }
+    let listed = token::list_for_owner(backend.as_ref(), &ctx.cipher, "alice")
+        .await
+        .unwrap();
+    assert!(listed.is_empty());
+    // Neither an index entry nor an archived copy with a revoked token's hash is left.
+    for (token, _secret) in made.iter().filter(|(token, _)| token.owner == "alice") {
+        assert_eq!(keys_holding(&ctx, &token.token_hash).await, Vec::<String>::new());
+        let keys = list_all_keys(backend.as_ref(), ".conf/").await.unwrap();
+        assert!(!keys.iter().any(|key| key.contains(&token.token_hash)), "{keys:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_user_is_kept_when_a_token_in_the_bucket_cannot_be_revoked() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx =
+        gitquarry_test_support::undeletable::refusing_deletes(gitquarry_test_support::ctx(dir.path()), ".conf/tokens/");
+    account(&ctx, "alice", None).await;
+    let backend = ctx.backend();
+    let repos = std::collections::BTreeSet::from([gitquarry_wire::Uid::new()]);
+    gitquarry_federation::domain::token::create(backend.as_ref(), &ctx.cipher, "alice", "ci", repos, false, None)
+        .await
+        .unwrap()
+        .unwrap();
+
+    user::delete(&ctx, "alice").await.unwrap_err();
+
+    let (user, _etag) = access::get_user(backend.as_ref(), &ctx.cipher, "alice").await.unwrap();
+    assert!(user.is_some());
 }
