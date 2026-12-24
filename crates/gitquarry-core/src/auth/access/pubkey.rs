@@ -125,9 +125,16 @@ pub(crate) async fn release_stale_pubkey(backend: &dyn Backend, cipher: &Cipher,
 /// comment`), ignoring the comment. Used to compare the key an SSH client
 /// offers against the ones stored on a [`User`] regardless of
 /// comment/whitespace differences.
+///
+/// # Errors
+///
+/// `openssh_line` isn't one OpenSSH public key. The error never holds any of
+/// it, since callers show it and a private key may have been pasted.
 pub fn key_fingerprint(openssh_line: &str) -> Result<String> {
-    let key =
-        PublicKey::from_openssh(openssh_line.trim()).with_context(|| format!("invalid pubkey: {openssh_line}"))?;
+    let key = PublicKey::from_openssh(openssh_line.trim())
+        // The parser's own error is dropped, because nothing promises that it leaves the line out.
+        .ok()
+        .context("that is not one OpenSSH public key, such as the line in ~/.ssh/id_ed25519.pub")?;
     Ok(key.fingerprint(HashAlg::Sha256).to_string())
 }
 

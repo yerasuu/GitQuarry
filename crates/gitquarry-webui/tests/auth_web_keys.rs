@@ -166,3 +166,14 @@ async fn a_key_in_use_is_refused_without_saying_it_is_another_users() {
     assert!(!html.contains("another user"), "{html}");
     assert!(stored_pubkeys(&ctx).await.is_empty());
 }
+
+#[tokio::test]
+async fn a_private_key_pasted_by_mistake_is_not_echoed() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_ctx, app, session) = app_with_alice(dir.path()).await;
+    let pasted = "-----BEGIN OPENSSH PRIVATE KEY-----\ns3cr3t\n-----END OPENSSH PRIVATE KEY-----";
+    let fields = [("keys_action", "add_pubkey"), ("pubkey", pasted), ("reauth", PASSWORD)];
+    let html = session.post(&app, "/_account/keys", &fields).await.body;
+    assert!(html.contains("flash-err"), "{html}");
+    assert!(!html.contains("s3cr3t"), "{html}");
+}

@@ -20,6 +20,21 @@ fn fingerprint_ignores_comment() {
     assert!(with_comment.starts_with("SHA256:"));
 }
 
+/// What was pasted may be the private key, and the error reaches a page or an
+/// API answer.
+#[test]
+fn a_line_that_is_no_key_is_not_quoted_in_the_error() {
+    for pasted in [
+        "-----BEGIN OPENSSH PRIVATE KEY-----\ns3cr3t\n-----END OPENSSH PRIVATE KEY-----",
+        "s3cr3t",
+        "s3cr3t AAAAC3NzaC1lZDI1NTE5AAAAIBI0nMr+cSaXUL1TPRVN35CkOEigmuVzAYqDCPMHnCcO",
+        "ssh-ed25519 s3cr3t",
+    ] {
+        let error = key_fingerprint(pasted).unwrap_err();
+        assert!(!format!("{error:?}").contains("s3cr3t"), "{error:?}");
+    }
+}
+
 #[tokio::test]
 async fn a_claimed_fingerprint_resolves_only_while_the_user_still_holds_that_key() {
     let dir = tempfile::tempdir().unwrap();
