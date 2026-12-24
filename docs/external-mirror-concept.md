@@ -217,9 +217,9 @@ saved.
   another sha is reported `Diverged`. The next manifest write drops them from
   the bare repo, maybe the last place with their commits, so the run first keeps
   them as records of a deletion here (`deletion::keep_unsaved`, §8.1), never as
-  refs, which a mirror would push. Not those the remote rewrote where the bucket
-  lacks the ref or has a branch at an ancestor (#837, open), nor a branch the
-  bucket has further ahead.
+  refs, which a mirror would push. That includes the commits the remote has
+  rewritten since, maybe to take a secret out: only a user restoring the record
+  makes them a ref again. A branch the bucket has further ahead needs no record.
 - **Push.** `git push --end-of-options <url> <ref>:<ref>` with no force. The
   crate also has `push_atomic_to_remote_url` and `push_atomic_with_leases`
   (`--atomic` plus `--force-with-lease=<ref>:<expected>`, an empty expected

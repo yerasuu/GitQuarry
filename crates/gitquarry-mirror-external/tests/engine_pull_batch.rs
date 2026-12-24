@@ -987,8 +987,54 @@ async fn unsaved_commits_the_forge_force_pushed_away_are_reported_not_discarded(
     let stored = w.stored().await;
     assert_eq!(stored.ref_status.get(LOST), Some(&access::RefSyncStatus::Diverged));
     assert_eq!(stored.last_synced.get(LOST), None);
+    assert_eq!(kept(&w, LOST).await, std::slice::from_ref(&unsaved));
     let served = w.ctx.open_mirror(&w.repo).await.unwrap();
     assert_eq!(ref_of(&served.path, LOST).await, Some(unsaved));
+}
+
+/// The forge may have rewritten them to take a secret out, so no setting of the
+/// mirror may push them back.
+#[tokio::test]
+async fn unsaved_commits_the_forge_rewrote_can_be_restored_and_are_never_pushed() {
+    // One the bucket doesn't have, one it has at an older commit, and a tag.
+    for name in [LOST, "refs/heads/main", "refs/tags/lost"] {
+        let w = World::new().await;
+        let held = w.holds(name).await;
+        let unsaved = w.forge_gets(&[name], "pulled\n").await;
+        w.pulled_but_never_stored(name, &unsaved).await;
+        let rewritten = w.commit("rewritten\n").await;
+        let target = w.target.to_string_lossy();
+        git(w.work.path(), &["push", "-qf", &target, &format!("{rewritten}:{name}")]).await;
+        w.configure(|m| {
+            m.direction = access::SyncDirection::Bidirectional;
+            m.deletions = access::RefDeletionMode::Auto;
+            m.move_tags = true;
+            m.on_diverge.branches = access::OnDiverge::LocalWins;
+            m.on_diverge.tags = access::OnDiverge::LocalWins;
+        })
+        .await;
+
+        w.sync().await;
+        w.sync().await;
+
+        assert_eq!(kept(&w, name).await, std::slice::from_ref(&unsaved), "{name}: once");
+        assert_eq!(w.holds(name).await, held, "{name}");
+        assert_eq!(w.forge_holds(name).await, Some(rewritten.clone()), "{name}");
+
+        another_ref_is_written(&w).await;
+        w.sync().await;
+        w.sync().await;
+
+        assert_eq!(w.forge_holds(name).await, Some(rewritten.clone()), "{name}");
+        assert_eq!(w.holds(name).await, Some(rewritten), "{name}: the forge's");
+        w.edit_manifest(|m| {
+            m.refs.remove(name);
+        })
+        .await;
+        restore(&w, &w.other_host, name).await;
+        assert_eq!(w.holds(name).await, Some(unsaved), "{name}");
+        w.assert_bucket_is_whole().await;
+    }
 }
 
 /// `w`'s server right after a push of `main`: the hook stored it from a

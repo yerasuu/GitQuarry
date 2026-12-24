@@ -367,7 +367,8 @@ serves for the running version.
 - Branches and tags an earlier version pulled without storing them, shown as
   in sync since, are pulled again and stored by the next sweep. With deletions
   on, they aren't taken for refs deleted here, by any mirror of the repo. One
-  the forge has since rewritten shows as diverged instead.
+  the forge has since rewritten shows as diverged instead, and its old commits
+  are kept apart, as said below.
 - "Sync now" and the sweep use each mirror's settings and state as stored when
   its turn comes, not as read before waiting for another sync.
 - `gitquarry healthcheck` ignores the proxy settings Docker can put in a container's environment, which made a healthy server look down.
@@ -438,7 +439,7 @@ serves for the running version.
 - Generated release notes and source archives no longer fail when a repacked repository is synced at that moment.
 - A pull of an external mirror that runs into the purge of its repository leaves nothing in the bucket. It could bring back a repository without settings.
 - Restoring a branch or tag that a mirror deleted no longer brings back a repository purged at that moment.
-- Commits an earlier version pulled from a forge without storing them are no longer lost with the next push when the forge has since deleted their branch or tag, the repository has that tag elsewhere, or only another of its mirrors tracks it. They are listed with the mirror's applied deletions, restorable for the same time, and never pushed on their own.
+- Commits an earlier version pulled from a forge without storing them are no longer lost with the next push when the forge has since rewritten or deleted their branch or tag, the repository has that tag elsewhere, or only another of its mirrors tracks it. They are listed with the mirror's applied deletions, restorable for the same time, and never pushed on their own.
 
 ### Security
 
