@@ -352,9 +352,12 @@ async fn a_slug_backfilled_twice_from_one_read_keeps_its_name() {
     let lab = Lab::new("alice/legacy name").await;
     let (config, etag) = lab.repo.remote.get_repo_config().await.unwrap();
 
-    lab.backfill(&lab.healthy, config.clone(), etag.clone()).await;
-    lab.backfill(&lab.healthy, config, etag).await;
+    let first = lab.backfill(&lab.healthy, config.clone(), etag.clone()).await;
+    let second = lab.backfill(&lab.healthy, config, etag).await;
 
+    // What a listing links to: the name both were read under opens nothing now.
+    assert_eq!(first.full_name, "alice/legacy-name");
+    assert_eq!(second, first);
     lab.assert_called("alice/legacy-name").await;
     assert_eq!(lab.named("alice/legacy name").await, None);
 }

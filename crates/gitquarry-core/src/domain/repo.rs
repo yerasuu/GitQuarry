@@ -1475,8 +1475,10 @@ pub fn slugify_repo_name(display_name: &str) -> Option<String> {
 /// is derived from it. Never propagates an error — a cosmetic migration
 /// failing must never break the listing page that triggered it (same
 /// fail-quiet spirit `webui::repo::list_visible_repos`'s own doc comment
-/// already applies to privacy checks); a lost race or a name collision on
-/// the derived slug just leaves `config` as it was, retried on the next load.
+/// already applies to privacy checks); a name collision on the derived slug
+/// just leaves `config` as it was, retried on the next load, and a lost race
+/// answers the config the winner stored, since the name in `config` may no
+/// longer open the repo.
 ///
 /// Deliberately only called from the uid-based listing paths (home index,
 /// profile, group pages) — not from `AppContext::resolve_repo` or any
@@ -1521,7 +1523,7 @@ pub async fn backfill_slug(
         .await
         {
             Ok((Cas::Ok, stored)) => stored,
-            _ => config,
+            _ => reread_config(backend.as_ref(), &cipher, uid, config).await,
         };
     }
 
@@ -1590,9 +1592,17 @@ pub async fn backfill_slug(
         // must not release the slug the other just stored.
         _ => {
             storage::settings::try_release_unused_repo_name(backend.as_ref(), &cipher, &new_full_name, uid).await;
-            config
+            reread_config(backend.as_ref(), &cipher, uid, config).await
         }
     }
+}
+
+/// `uid`'s config as stored now, or `read`, an earlier read of it, if it can't
+/// be read again.
+async fn reread_config(backend: &dyn Backend, cipher: &Cipher, uid: &Uid, read: RepoConfig) -> RepoConfig {
+    storage::settings::get_repo_config(backend, uid.as_str(), cipher)
+        .await
+        .map_or(read, |(current, _etag)| current)
 }
 
 /// Topics are cosmetic (discovery/categorization), so unlike
