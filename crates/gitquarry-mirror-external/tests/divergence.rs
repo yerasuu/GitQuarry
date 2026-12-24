@@ -413,6 +413,32 @@ async fn a_side_that_moved_from_its_pin_is_refused() {
     assert_eq!(refused(&error), Some(&DivergenceRefused::Moved(Side::Local)));
 }
 
+/// git writes no branch that isn't a commit, so the served mirror keeps the
+/// commit from before, which this repo no longer has the branch at.
+#[tokio::test]
+async fn a_ref_git_refuses_to_write_here_is_compared_as_the_bucket_has_it() {
+    let f = Fixture::new().await;
+    let remote = f.remote_commit(&[("r.txt", b"one\n")], "remote").await;
+    let before = git(f.local_work.path(), &["rev-parse", "HEAD"]).await;
+    f.served().await;
+    let blob = git(f.local_work.path(), &["rev-parse", "HEAD:f.txt"]).await;
+    std::fs::write(f.local_work.git_dir().join(MAIN), format!("{blob}\n")).unwrap();
+    f.local_work.push(&f.repo, MAIN).await;
+
+    let workspace = f.open(DiffLimits::default()).await.unwrap();
+    assert_eq!(workspace.sha(Side::Local), blob);
+    let summary = workspace.summary(Offsets::default()).await.unwrap();
+    assert_eq!(summary.local.commit, None);
+    drop(workspace);
+
+    let pins = Pins {
+        local: &before,
+        remote: &remote,
+    };
+    let error = f.open_ref(MAIN, Some(pins), DiffLimits::default()).await.err().unwrap();
+    assert_eq!(refused(&error), Some(&DivergenceRefused::Moved(Side::Local)));
+}
+
 #[tokio::test]
 async fn a_ref_missing_on_a_side_or_out_of_scope_is_refused() {
     let mut f = Fixture::new().await;

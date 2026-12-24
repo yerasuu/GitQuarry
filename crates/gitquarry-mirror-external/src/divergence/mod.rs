@@ -394,10 +394,16 @@ impl Workspace {
             .ok_or(DivergenceRefused::MissingRemote)?;
 
         let served = ctx.open_mirror_read(resolved).await?;
-        let local = git_remote::list_refs_with_sha(&served.path)
-            .await?
-            .remove(ref_name.as_str())
-            .ok_or(DivergenceRefused::MissingLocal)?;
+        let refused = gitquarry_core::mirror::refused_refs(&served.path).await?;
+        // The served mirror has such a ref at an older object or not at all,
+        // and a forced sync would put that older one on the remote.
+        let local = match refused.into_iter().find(|r| r.name == ref_name.as_str()) {
+            Some(refused) => refused.sha,
+            None => git_remote::list_refs_with_sha(&served.path)
+                .await?
+                .remove(ref_name.as_str())
+                .ok_or(DivergenceRefused::MissingLocal)?,
+        };
         if let Some(pins) = pins {
             if pins.local != local {
                 return Err(DivergenceRefused::Moved(Side::Local).into());
