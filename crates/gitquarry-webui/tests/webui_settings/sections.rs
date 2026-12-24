@@ -286,3 +286,31 @@ async fn a_save_is_audited_with_the_names_of_what_changed() {
             .all(|entry| entry.actor == "root" && entry.target == gq.ctx.bucket)
     );
 }
+
+/// A sync reads the hosts from the bucket each time, and so does the backup
+/// schedule with its own; the other sections are read once, at startup.
+#[tokio::test]
+async fn only_a_section_read_at_startup_asks_for_a_restart() {
+    let gq = Instance::new().await;
+    let root = gq.login("root").await;
+    let spanish = Session {
+        cookie: format!("{}; locale=es", root.cookie),
+        csrf: root.csrf.clone(),
+    };
+    for (id, action, _) in SECTIONS {
+        let live = matches!(id, "external-mirrors" | "backup");
+        let html = gq.get(action, Some(&root)).await.body;
+        assert_eq!(html.contains("only applies on (re)start"), !live, "{id}");
+        assert_eq!(html.contains("without a restart"), live, "{id}");
+        let html = gq.get(action, Some(&spanish)).await.body;
+        assert_eq!(html.contains("solo aplica al (re)iniciar"), !live, "{id}");
+        assert_eq!(html.contains("sin reiniciar"), live, "{id}");
+    }
+
+    let hosts = [("mirror_extra_hosts", "gitea.lan")];
+    let page = gq.post("/_settings/external-mirrors", &root, &hosts).await;
+    assert!(page.body.contains("saved to the bucket."), "{}", page.body);
+    assert!(!page.body.contains("Restart the server"), "{}", page.body);
+    let page = gq.post("/_settings/external-mirrors", &spanish, &hosts).await;
+    assert!(page.body.contains("guardado en el bucket."), "{}", page.body);
+}

@@ -168,13 +168,26 @@ fn field(v: &Option<String>) -> &str {
     v.as_deref().unwrap_or("")
 }
 
+/// When a section takes effect once it is saved.
+#[derive(Clone, Copy)]
+enum Applies {
+    AtStartup,
+    /// The external mirrors' hosts, read by every check of a mirror's URL, and
+    /// the backup, read by every look at its schedule.
+    Live,
+}
+
 /// `p.muted` above every section's own form, same "where does this go"
 /// prose the old single-page layout showed once.
-fn saved_in_bucket_prose(locale: gitquarry_i18n::Locale) -> Markup {
+fn saved_in_bucket_prose(applies: Applies, locale: gitquarry_i18n::Locale) -> Markup {
     use gitquarry_i18n::web::settings as t;
+    let suffix = match applies {
+        Applies::AtStartup => t::settings_saved_in_bucket_suffix(locale),
+        Applies::Live => t::settings_saved_in_bucket_live_suffix(locale),
+    };
     html! {
         p class="muted" {
-            (t::settings_saved_in_bucket_prefix(locale)) code { ".conf/global.json" } (t::settings_saved_in_bucket_suffix(locale))
+            (t::settings_saved_in_bucket_prefix(locale)) code { ".conf/global.json" } (suffix)
         }
     }
 }
@@ -268,7 +281,7 @@ fn render_footer_page(
     use gitquarry_i18n::web::settings as t;
     html! {
         div id="footer-body" {
-            (saved_in_bucket_prose(locale))
+            (saved_in_bucket_prose(Applies::AtStartup, locale))
             (PreEscaped(render_flash(message, locale)))
             (settings_section(&t::settings_footer_heading(locale), Some(&t::settings_source_link_prose(locale)), html! {
                 form method="post" action="/_settings/footer" data-async data-async-target="#footer-body" {
@@ -351,7 +364,7 @@ fn render_network_page(
     use gitquarry_i18n::web::settings as t;
     html! {
         div id="network-body" {
-            (saved_in_bucket_prose(locale))
+            (saved_in_bucket_prose(Applies::AtStartup, locale))
             (PreEscaped(render_flash(message, locale)))
             (settings_section(&t::settings_network_heading(locale), None, html! {
                 form method="post" action="/_settings/network" data-async data-async-target="#network-body" {
@@ -438,7 +451,7 @@ fn render_mirrors_cache_page(
     use gitquarry_i18n::web::settings as t;
     html! {
         div id="mirrors-cache-body" {
-            (saved_in_bucket_prose(locale))
+            (saved_in_bucket_prose(Applies::AtStartup, locale))
             (PreEscaped(render_flash(message, locale)))
             (settings_section(&t::settings_mirrors_cache_heading(locale), None, html! {
                 form method="post" action="/_settings/mirrors-cache" data-async data-async-target="#mirrors-cache-body" {
@@ -539,7 +552,7 @@ fn render_external_mirrors_page(
     use gitquarry_i18n::web::settings as t;
     html! {
         div id="external-mirrors-body" {
-            (saved_in_bucket_prose(locale))
+            (saved_in_bucket_prose(Applies::Live, locale))
             (PreEscaped(render_flash(message, locale)))
             (settings_section(&t::settings_external_mirrors_heading(locale), Some(&t::settings_mirror_hosts_prose(locale)), html! {
                 p class="muted" {
@@ -597,7 +610,8 @@ pub(crate) async fn handler_settings_external_mirrors_post(
         locale,
     )
     .await?;
-    let flash = saved.as_ref().map_or_else(|e| Flash::Err(e), |()| Flash::Ok(SAVED));
+    let stored = gitquarry_i18n::shared::saved_to_bucket(locale);
+    let flash = saved.as_ref().map_or_else(|e| Flash::Err(e), |()| Flash::Ok(&stored));
     let content = render_external_mirrors_page(&settings, &csrf_field(&headers), Some(flash), locale);
     if is_async(&headers) {
         return Ok(axum::response::Html(content.into_string()).into_response());
@@ -630,7 +644,7 @@ fn render_oidc_page(
     use gitquarry_i18n::web::settings as t;
     html! {
         div id="oidc-body" {
-            (saved_in_bucket_prose(locale))
+            (saved_in_bucket_prose(Applies::AtStartup, locale))
             (PreEscaped(render_flash(message, locale)))
             (settings_section(&t::settings_oidc_heading(locale), None, html! {
                 p class="muted" {
@@ -829,7 +843,7 @@ fn render_backup_page(
         .as_secs();
     html! {
         div id="backup-body" {
-            (saved_in_bucket_prose(locale))
+            (saved_in_bucket_prose(Applies::Live, locale))
             (PreEscaped(render_flash(message, locale)))
             (settings_section(&t::settings_backup_heading(locale), Some(&t::settings_backup_prose(locale)), html! {
                 form method="post" action="/_settings/backup" data-async data-async-target="#backup-body" {

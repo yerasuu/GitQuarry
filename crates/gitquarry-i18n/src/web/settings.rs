@@ -9,6 +9,15 @@ msg!(settings_saved_in_bucket_suffix() {
     Locale::En => " inside the bucket. All of this only applies on (re)start; a CLI flag always wins over what's saved here.",
 });
 
+msg!(
+    /// The other ending of [`settings_saved_in_bucket_suffix`], for a section
+    /// the server reads each time it needs it.
+    settings_saved_in_bucket_live_suffix() {
+        Locale::Es => " dentro del bucket. El servidor lo lee cada vez que lo necesita, así que un cambio vale sin reiniciar.",
+        Locale::En => " inside the bucket. The server reads it each time it needs it, so a change applies without a restart.",
+    }
+);
+
 msg!(settings_footer_heading() { Locale::Es => "pie de pagina", Locale::En => "footer" });
 msg!(settings_source_link_prose() {
     Locale::Es => "El enlace \"codigo fuente\" del pie de pagina. Un repo ya alojado aca (namespace/nombre) o una URL http(s) completa. Vacio lo oculta.",
