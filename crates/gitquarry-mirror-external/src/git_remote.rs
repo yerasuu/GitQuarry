@@ -26,12 +26,14 @@ use tokio::process::Command;
 const GIT_OP_TIMEOUT: Duration = Duration::from_secs(300);
 
 /// Narrows `cmd`, built by [`gitquarry_config::child_command`], to what a git
-/// touching untrusted objects may see (§4): no user or system git config, so
+/// touching untrusted objects or talking to a forge may see (§4): no user or system git config, so
 /// only the flags and `GIT_DIR` the caller sets next configure it, plus the
 /// proxy and TLS-trust settings of [`gitquarry_config::NETWORK_ENV`], without
 /// which an instance behind a proxy or with a private CA can't fetch at all.
 /// Nothing here or in the callers logs an environment value, since a proxy URL
-/// can carry the operator's credentials.
+/// can carry the operator's credentials. The server account's own config could
+/// send git to an address nobody checked (`url.<base>.insteadOf`) or follow it
+/// through another proxy.
 ///
 /// `GIT_CONFIG_NOSYSTEM`/`GIT_CONFIG_GLOBAL`:
 /// [git-config](https://git-scm.com/docs/git-config#Documentation/git-config.txt-GITCONFIGNOSYSTEM).
@@ -52,6 +54,9 @@ pub(crate) fn isolate(cmd: &mut std::process::Command) -> Result<()> {
     cmd.env("HOME", home.path())
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        // Besides `credential.interactive=false`: without this a forge that
+        // rejects the token can leave git waiting on a terminal that isn't
+        // there, burning the whole `GIT_OP_TIMEOUT` every tick.
         .env("GIT_TERMINAL_PROMPT", "0");
     gitquarry_config::inherit(cmd, &gitquarry_config::NETWORK_ENV);
     Ok(())
@@ -139,15 +144,15 @@ async fn run_authed_with(
 ) -> Result<Vec<u8>> {
     let mut full: Vec<&OsStr> = credential_args().to_vec();
     full.extend_from_slice(args);
-    if let Some(dir) = git_dir {
-        cmd.env("GIT_DIR", dir);
-    }
-    gitquarry_config::inherit(cmd.as_std_mut(), &gitquarry_config::NETWORK_ENV);
+    isolate(cmd.as_std_mut())?;
+    match git_dir {
+        Some(dir) => cmd.env("GIT_DIR", dir),
+        // git would look for a repository from the working directory up, and
+        // the server may have been started inside a checkout, whose config
+        // applies as well.
+        None => cmd.current_dir("/"),
+    };
     cmd.env(TOKEN_ENV, token);
-    // Belt and braces with `credential.interactive=false`: without this a
-    // forge that rejects the token can leave git waiting on a terminal
-    // that isn't there, burning the whole `GIT_OP_TIMEOUT` every tick.
-    cmd.env("GIT_TERMINAL_PROMPT", "0");
     cmd.args(&full);
     cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -667,10 +672,7 @@ async fn fetch_untrusted_unbounded(
     );
     args.push(OsStr::new(url));
     args.extend(refspecs.iter().map(OsStr::new));
-    // §4, see [`isolate`].
-    let mut cmd = Command::from(gitquarry_config::child_command("git"));
-    isolate(cmd.as_std_mut())?;
-    run_authed_with(cmd, Some(quarantine), token, &args, pack_memory)
+    run_authed(Some(quarantine), token, &args, pack_memory)
         .await
         .map_err(|e| anyhow::anyhow!(redact_url(&e.to_string())))?;
     Ok(())

@@ -233,8 +233,9 @@ saved.
   second to move a tag (§2.5).
   See [git-push](https://git-scm.com/docs/git-push).
 - Every git call is bounded by `GIT_OP_TIMEOUT` (300 s) because it runs while the
-  repo lock is held, and runs with a stripped environment (`isolate`: only
-  `PATH` and the proxy/TLS variables, no user or system git config).
+  repo lock is held. The ones that reach the remote run without the server
+  account's user or system git config, or that of a checkout the server was
+  started in (`isolate`: an empty `HOME`, plus the proxy/TLS variables).
 - Each git process that holds the remote's refs is stopped at 1 GiB of memory
   (over two million refs), with the whole run: a remote can list more of them
   than the memory of this server holds. `ls-remote` has it as a process limit; a

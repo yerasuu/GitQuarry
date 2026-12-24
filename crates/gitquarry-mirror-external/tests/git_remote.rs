@@ -252,3 +252,79 @@ async fn a_pack_that_takes_more_memory_than_the_operator_allows_is_given_up_on()
         .await
         .unwrap();
 }
+
+/// Set to the directory the test below prepared, in the process it starts.
+const POISONED_DIR: &str = "GITQUARRY_TEST_POISONED_DIR";
+
+/// This test binary is run again as an account whose git config, and the one of
+/// the checkout it is started in, send the forge's URL somewhere else: the
+/// server would talk to an address nobody checked against its allowed hosts.
+#[tokio::test]
+async fn the_servers_git_config_does_not_reach_the_forge() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let config = format!(
+        "[url \"{root}/elsewhere/\"]\n\tinsteadOf = {root}/forge/\n",
+        root = root.display()
+    );
+    for repo in ["forge/demo.git", "local.git"] {
+        git(root, &["init", "-q", "--bare", repo]).await;
+        let bare = root.join(repo);
+        let sha = commit_with_files(&bare, None, &[("f.txt", repo)], "one");
+        update_ref(&bare, "refs/heads/main", &sha).await.unwrap();
+    }
+    std::fs::create_dir(root.join("home")).unwrap();
+    std::fs::write(root.join("home/.gitconfig"), &config).unwrap();
+    git(root, &["init", "-q", "checkout"]).await;
+    std::fs::write(root.join("checkout/.git/config"), &config).unwrap();
+
+    for home in ["home", "checkout"] {
+        let out = tokio::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "--ignored",
+                "--nocapture",
+                "forge_calls_with_a_poisoned_config",
+            ])
+            .current_dir(root.join("checkout"))
+            .env(POISONED_DIR, root)
+            .env("HOME", root.join(home))
+            .output()
+            .await
+            .unwrap();
+        let report = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            out.status.success(),
+            "HOME={home}: {report}{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(report.contains("1 passed"), "the child test didn't run: {report}");
+    }
+}
+
+#[tokio::test]
+#[ignore = "run by the_servers_git_config_does_not_reach_the_forge, in the environment it sets"]
+async fn forge_calls_with_a_poisoned_config() {
+    let Some(root) = std::env::var_os(POISONED_DIR) else {
+        return;
+    };
+    let root = Path::new(&root);
+    let forge = root.join("forge/demo.git").to_string_lossy().to_string();
+    let local = root.join("local.git");
+
+    let listed = ls_remote_refs(&forge, "t").await.map(|refs| refs.len());
+    let pushed = push_to_remote_url(
+        &local,
+        &forge,
+        "t",
+        &["refs/heads/main:refs/heads/pushed".to_string()],
+        None,
+    )
+    .await;
+    let fetched = fetch_tip_from_remote_url(&local, &forge, "t", "refs/heads/main", None).await;
+
+    assert!(
+        listed.is_ok() && pushed.is_ok() && fetched.is_ok(),
+        "ls-remote: {listed:?}\npush: {pushed:?}\nfetch: {fetched:?}"
+    );
+}
