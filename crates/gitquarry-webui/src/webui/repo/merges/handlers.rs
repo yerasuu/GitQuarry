@@ -878,10 +878,16 @@ pub(crate) async fn handler_edit_metadata_post(
                         .map_err(crate::webui::tracker_client::app_error)?,
                     None => None,
                 };
-                if found.is_none() {
+                let Some(found) = found else {
                     return Err(AppError::bad_request(anyhow::anyhow!(
                         "{}",
                         gitquarry_i18n::shared::tracker::milestone_not_found(locale, n)
+                    )));
+                };
+                if found.status == gitquarry_wire::tracker::MilestoneStatus::Closed {
+                    return Err(AppError::bad_request(anyhow::anyhow!(
+                        "{}",
+                        gitquarry_i18n::shared::tracker::milestone_closed_to_merge_requests(locale, n)
                     )));
                 }
                 Some(n)

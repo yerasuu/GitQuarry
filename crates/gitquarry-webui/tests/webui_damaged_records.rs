@@ -373,3 +373,27 @@ async fn a_damaged_milestone_does_not_block_saving_a_merge_request() {
     assert!(!page.body.contains("does not exist"), "{}", page.body);
     assert_eq!(stored_mr(&f, mr).await, ("Renamed".to_string(), Some(held)));
 }
+
+/// The select leaves closed milestones out, but a hand-made request put a
+/// merge request on one (#938).
+#[tokio::test]
+async fn a_merge_request_cannot_be_moved_onto_a_closed_milestone() {
+    let f = tracker_fixture(&[("a.txt", "a\n")]).await;
+    let mr = open_mr(&f).await;
+    let closed = new_milestone(&f, "Shipped").await;
+    milestone::close(&f.tracker, &f.target, closed, Locale::En)
+        .await
+        .unwrap();
+    let session = login_developer(&f).await;
+
+    let page = save_mr(&f, &session, mr, "Moved", closed).await;
+    assert_eq!(page.status, StatusCode::BAD_REQUEST, "{}", page.body);
+    assert!(page.body.contains("is closed"), "{}", page.body);
+    assert_eq!(stored_mr(&f, mr).await, ("Add b".to_string(), None));
+
+    // One already on it keeps it through an unrelated edit.
+    put_on_milestone(&f, mr, Some(closed)).await;
+    let page = save_mr(&f, &session, mr, "Renamed", closed).await;
+    assert!(page.status.is_redirection(), "{}: {}", page.status, page.body);
+    assert_eq!(stored_mr(&f, mr).await, ("Renamed".to_string(), Some(closed)));
+}

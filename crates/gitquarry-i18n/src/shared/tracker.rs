@@ -49,6 +49,13 @@ msg!(
 );
 
 msg!(
+    milestone_closed_to_merge_requests(number: u64) {
+        Locale::Es => "el milestone #{number} esta cerrado: reabrelo para asignarle merge requests",
+        Locale::En => "milestone #{number} is closed: reopen it to assign merge requests to it",
+    }
+);
+
+msg!(
     /// `domain::milestone::transition`: the milestone's current status
     /// doesn't allow the requested move.
     milestone_wrong_status() {
