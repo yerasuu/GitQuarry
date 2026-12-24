@@ -202,14 +202,14 @@ pub async fn repo_name_claim(backend: &dyn Backend, cipher: &Cipher, full_name: 
     Ok(pointer.map(|p| p.uid))
 }
 
-/// Whether any repo claims `full_name` at this moment, for a group that has
-/// just reserved it as its path: a repo that claimed it since the first check
+/// Whether any repo claims `full_name` at this moment, for an account or group
+/// that has just reserved it as its own: a repo that claimed it since the first check
 /// either shows up here or finds the reservation itself.
 ///
 /// # Errors
 ///
 /// The bucket couldn't be read.
-pub(crate) async fn repo_name_claimed_since(backend: &dyn Backend, full_name: &str) -> Result<bool> {
+pub async fn repo_name_claimed_since(backend: &dyn Backend, full_name: &str) -> Result<bool> {
     super::is_stored(backend, &REPO_NAME_INDEX.key(full_name)?).await
 }
 

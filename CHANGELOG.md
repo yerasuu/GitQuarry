@@ -148,6 +148,7 @@ serves for the running version.
 
 ### Fixed
 
+- The setup wizard refuses an admin username that is already a repo's or a group's and asks for another. A repo's name was accepted, so its page and the account's shared an address; with a group's, setup finished without creating any admin.
 - Why a comment on a peer's merge request wasn't posted follows the viewer's language. It was in English only.
 - Why a peer couldn't be checked on `/_peers` follows the viewer's language. The technical part was in English only.
 - Moving a repository is in the audit trail (`repo.move`, and `repo.batch.move` for a bulk move) also when its old name couldn't be released or its new one couldn't be confirmed, and the entry says which. Such a move left no trace there.

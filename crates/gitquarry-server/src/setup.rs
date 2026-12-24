@@ -37,7 +37,7 @@ use gitquarry_core::auth::access;
 use gitquarry_core::auth::entities::User;
 use gitquarry_core::config::{self, BackendConfig, BucketConfig, LocalEngine, LocalParams, R2Params, S3Params};
 use gitquarry_core::crypto::Cipher;
-use gitquarry_core::storage::{self, Backend};
+use gitquarry_core::storage::{self, Backend, settings};
 use gitquarry_webui::webui::{esc, layout, non_empty};
 use s3db::SpooledBackend;
 use serde::Deserialize;
@@ -478,6 +478,12 @@ fn backend_config_from_form(form: &WizardForm, existing: Option<&BackendConfig>)
 /// gitquarry's web UI before (has no users yet) — pointing the wizard at a
 /// bucket that's already set up shouldn't silently add a second admin or
 /// touch existing users — manage it from `/_users` instead.
+///
+/// # Errors
+///
+/// `username` is already a repo's or a group's, whose pages would become the
+/// account's: nothing is created then, so the wizard has to stay open for
+/// another name or the bucket would be left without an admin.
 async fn seed_admin_user(
     backend: &dyn Backend,
     cipher: &Cipher,
@@ -488,11 +494,23 @@ async fn seed_admin_user(
     if !access::list_usernames(backend).await?.is_empty() {
         return Ok(());
     }
-    // A lost race here means another concurrent wizard run against the same
-    // fresh bucket won already — same "already set up, leave it" reasoning
-    // as the checks above, not an error worth failing this wizard over.
+    let taken = || gitquarry_i18n::shared::auth::name_already_taken(gitquarry_i18n::Locale::DEFAULT, username);
+    ensure!(
+        settings::repo_name_claim(backend, cipher, username).await?.is_none(),
+        taken()
+    );
     if !access::reserve_namespace(backend, cipher, username, "user").await? {
+        // Another wizard run against the same fresh bucket may have won
+        // already: "already set up, leave it" as above. With still no user
+        // the name is a group's, or what a run that was cut left behind.
+        ensure!(!access::list_usernames(backend).await?.is_empty(), taken());
         return Ok(());
+    }
+    // One created since the check above; `AppContext::create_repo` looks for
+    // the reservation the same way.
+    if settings::repo_name_claimed_since(backend, username).await? {
+        access::release_namespace(backend, username).await;
+        bail!(taken());
     }
     let password_hash = pw::hash_password(password)?;
     let user = User {

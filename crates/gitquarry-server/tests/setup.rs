@@ -3,6 +3,7 @@
 //! a 400 or completes setup and hands back the outcome.
 
 use gitquarry::setup::{self, Prefill, WizardOutcome};
+use gitquarry_core::auth::access;
 use gitquarry_core::config::{BackendConfig, BucketConfig, LocalEngine, LocalParams, S3Params};
 use std::path::Path;
 use std::time::Duration;
@@ -459,4 +460,76 @@ async fn a_prefilled_local_resubmit_keeps_the_engine_already_on_disk() {
     assert!(kept_files);
     // The prefill path's config already exists by definition; it's never rewritten.
     assert!(!config.exists());
+}
+
+/// Whoever is refused can still finish with another name, so the bucket never
+/// ends up without an admin.
+#[tokio::test]
+async fn an_admin_name_taken_by_a_repo_or_a_group_is_refused_until_another_is_typed() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("gitquarry.toml");
+    let bucket = dir.path().join("bucket");
+    std::fs::create_dir(&bucket).unwrap();
+    let bucket_str = bucket.to_string_lossy().to_string();
+    let bucket_cfg = BucketConfig {
+        backend: BackendConfig::Local(LocalParams {
+            bucket: bucket_str.clone(),
+            engine: LocalEngine::Redb,
+        }),
+        passphrase: "hunter2".to_string().into(),
+        resilience: Default::default(),
+    };
+    {
+        let mut live = bucket_cfg.clone();
+        live.resilience.local_dir = dir.path().join("local");
+        let backend = gitquarry_core::storage::build_backend(&live).unwrap().backend;
+        let cipher = gitquarry_core::crypto::bootstrap::get_or_create_cipher(backend.as_ref(), "hunter2")
+            .await
+            .unwrap();
+        let uid = gitquarry_core::storage::uid::Uid::new();
+        let claimed = gitquarry_core::storage::settings::claim_repo_name_self_healing(
+            backend.as_ref(),
+            &cipher,
+            "site",
+            &uid,
+            |_| async { Ok(true) },
+        );
+        assert!(claimed.await.unwrap());
+        gitquarry_test_support::repo_config(backend.as_ref(), &cipher, &uid, "site").await;
+        assert!(
+            access::reserve_namespace(backend.as_ref(), &cipher, "team", "group")
+                .await
+                .unwrap()
+        );
+    }
+    let prefill = Prefill {
+        name: "main".to_string(),
+        bucket_cfg,
+    };
+    let wizard = start(&config, Some(prefill)).await;
+    let submit = async |username: &'static str| {
+        let mut fields = with_admin(&[("driver", "local"), ("local_bucket", &bucket_str)]);
+        for (name, value) in &mut fields {
+            if *name == "admin_username" {
+                *value = username;
+            }
+        }
+        wizard.post(&fields).await
+    };
+
+    for taken in ["site", "team"] {
+        let (status, html) = submit(taken).await;
+        assert_eq!(status, 400, "{taken}: {html}");
+        assert!(html.contains("is already taken"), "{taken}: {html}");
+        assert!(html.contains(r#"name="admin_username""#), "{taken}: {html}");
+        assert!(!wizard.handle.is_finished(), "{taken}");
+    }
+    let (status, html) = submit("admin").await;
+    assert_eq!(status, 200, "{html}");
+
+    let outcome = wizard.handle.await.unwrap().unwrap();
+    let backend = outcome.backend.as_ref();
+    assert_eq!(access::list_usernames(backend).await.unwrap(), ["admin"]);
+    let (admin, _) = access::get_user(backend, &outcome.cipher, "admin").await.unwrap();
+    assert!(admin.unwrap().is_admin);
 }
