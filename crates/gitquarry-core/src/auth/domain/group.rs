@@ -29,7 +29,8 @@ use std::collections::{BTreeMap, BTreeSet};
 /// A repo's name and a deleted parent are other objects than the ones written
 /// here, so both are checked again after the write, and [`delete`] and
 /// `AppContext::create_repo` do the same on their side: whichever writes last
-/// sees the other one. Two that see each other both give up.
+/// sees the other one. Of a repo and a group that see each other the repo gives
+/// up, which this waits for.
 ///
 /// `parent` nests this group inside an existing one: the stored `name`
 /// becomes `<parent>/<segment>` — a group's name *is* its full path (see
@@ -96,9 +97,7 @@ pub async fn create(
     if cas == Cas::Conflict {
         return Ok(None);
     }
-    if settings::repo_name_claimed_since(ctx.backend().as_ref(), &group.name).await?
-        || !still_there(ctx, parent).await?
-    {
+    if kept_by_a_repo(ctx, &group.name).await? || !still_there(ctx, parent).await? {
         delete(ctx, &group.name, locale)
             .await
             .context("the group's name or its parent went to another request, and the new group couldn't be removed")?;
@@ -108,6 +107,25 @@ pub async fn create(
         access::add_user_group_index(ctx.backend().as_ref(), &ctx.cipher, member_uid, &group.uid).await;
     }
     Ok(Some(cas))
+}
+
+/// Whether a repo that claimed `name` while it was being reserved for a group
+/// keeps it. One that finds the reservation gives the name up at once, and one
+/// that looked before it was there never does: only waiting tells them apart.
+/// A claim kept for longer than this waits counts as the second, so a group and
+/// a repo never both stay.
+async fn kept_by_a_repo(ctx: &AppContext, name: &str) -> Result<bool> {
+    // About a second and a half in all.
+    const CHECKS: u32 = 7;
+    for check in 1..=CHECKS {
+        if !settings::repo_name_claimed_since(ctx.backend().as_ref(), name).await? {
+            return Ok(false);
+        }
+        if check < CHECKS {
+            cas_retry_backoff(check).await;
+        }
+    }
+    Ok(true)
 }
 
 /// Whether `parent`, read before its new subgroup was written, still exists.

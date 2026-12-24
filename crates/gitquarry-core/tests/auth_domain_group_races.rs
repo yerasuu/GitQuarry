@@ -1,5 +1,6 @@
 //! A group and a repo taking one path at once, and a subgroup created while
-//! its parent is deleted: neither may leave the two of them standing (#853).
+//! its parent is deleted: neither may leave the two of them standing (#853),
+//! nor lose both.
 
 use gitquarry_core::app::AppContext;
 use gitquarry_core::auth::access;
@@ -7,12 +8,15 @@ use gitquarry_core::auth::domain::group;
 use gitquarry_core::auth::entities::Group;
 use gitquarry_core::domain::{repo, repo_config_repair};
 use gitquarry_core::storage::entities::{OwnerRef, Visibility};
-use gitquarry_core::storage::settings;
 use gitquarry_core::storage::uid::Uid;
+use gitquarry_core::storage::{Backend, Cas, settings};
 use gitquarry_i18n::Locale;
 use gitquarry_test_support::ctx;
 use gitquarry_test_support::interrupted::{Before, Interrupted};
+use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use tokio::sync::{Barrier, Notify};
 
 const PATH: &str = "acme/team";
 /// The claim on [`PATH`] as a repo's name: URL-safe base64 of it.
@@ -139,6 +143,86 @@ async fn a_group_created_while_a_repo_takes_its_path_is_refused() {
     assert!(bucket.happened().await);
     assert!(!created);
     lab.assert_path_is("repo").await;
+}
+
+/// A bucket where the first write of a repo's claim on [`PATH`] and the first of
+/// a group's reservation of it both land before either is answered, and the claim
+/// isn't released until the group has looked for it: each side finds the other
+/// one when it checks again.
+#[derive(Debug)]
+struct Crossed {
+    inner: Arc<dyn Backend>,
+    both: Barrier,
+    crossed: AtomicUsize,
+    looked: Notify,
+}
+
+#[async_trait::async_trait]
+impl Backend for Crossed {
+    async fn get(&self, key: &str) -> anyhow::Result<(Vec<u8>, Option<String>)> {
+        self.inner.get(key).await
+    }
+    async fn put_cas(&self, key: &str, body: Vec<u8>, expected_etag: Option<&str>) -> anyhow::Result<Cas> {
+        let written = self.inner.put_cas(key, body, expected_etag).await;
+        let reservation = access::namespace_reservation_key(PATH)?;
+        if (key == REPO_CLAIM || key == reservation) && self.crossed.fetch_add(1, Ordering::SeqCst) < 2 {
+            self.both.wait().await;
+        }
+        written
+    }
+    async fn delete(&self, key: &str) -> anyhow::Result<s3db::DeleteOutcome> {
+        self.inner.delete(key).await
+    }
+    async fn delete_cas(&self, key: &str, expected_etag: &str) -> anyhow::Result<Cas> {
+        if key == REPO_CLAIM {
+            self.looked.notified().await;
+        }
+        self.inner.delete_cas(key, expected_etag).await
+    }
+    async fn delete_many(&self, keys: &[String]) -> anyhow::Result<s3db::DeleteOutcome> {
+        self.inner.delete_many(keys).await
+    }
+    async fn list_prefix(&self, prefix: &str) -> anyhow::Result<Vec<(String, u64)>> {
+        let listed = self.inner.list_prefix(prefix).await;
+        if prefix == REPO_CLAIM {
+            self.looked.notify_one();
+        }
+        listed
+    }
+    async fn get_range(&self, key: &str, offset: u64, len: u64) -> anyhow::Result<Vec<u8>> {
+        self.inner.get_range(key, offset, len).await
+    }
+    async fn put_stream(&self, key: &str, source: &Path) -> anyhow::Result<()> {
+        self.inner.put_stream(key, source).await
+    }
+    async fn get_stream(&self, key: &str, dest: &Path) -> anyhow::Result<()> {
+        self.inner.get_stream(key, dest).await
+    }
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+}
+
+#[tokio::test]
+async fn a_group_and_a_repo_that_take_one_path_at_once_are_not_both_refused() {
+    let lab = Lab::new().await;
+    let crossed = Arc::new(Crossed {
+        inner: Arc::clone(&lab.calm.backend),
+        both: Barrier::new(2),
+        crossed: AtomicUsize::new(0),
+        looked: Notify::new(),
+    });
+    let host = |name: &str| AppContext {
+        backend: Arc::clone(&crossed) as Arc<dyn Backend>,
+        ..ctx(&lab.dir.path().join(name))
+    };
+    let (one, another) = (host("one"), host("another"));
+
+    let (group, repo) = tokio::join!(create_group(&one, "team", Some(&lab.acme)), create_repo(&another, PATH));
+
+    assert!(crossed.crossed.load(Ordering::SeqCst) >= 2);
+    assert_eq!((group, repo.is_some()), (true, false));
+    lab.assert_path_is("group").await;
 }
 
 /// The subgroup's name would be free for whoever takes `acme` next to inherit.
