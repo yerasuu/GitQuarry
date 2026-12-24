@@ -8,8 +8,8 @@ use gitquarry_core::auth::entities::Permission;
 use gitquarry_core::domain::merge_request::{self, NewMergeRequest, NewReview};
 use gitquarry_core::storage::merge_requests::ReviewVerdict;
 use gitquarry_i18n::Locale;
-use gitquarry_test_support::{Session, TrackerFixture, git, tracker_fixture};
-use gitquarry_tracker::domain::{board, issue};
+use gitquarry_test_support::{Page, Session, TrackerFixture, git, tracker_fixture};
+use gitquarry_tracker::domain::{board, issue, milestone};
 use gitquarry_tracker::storage::board::CardRef;
 use s3db::Collection;
 use serde_json::{Value, json};
@@ -310,4 +310,66 @@ async fn a_merge_request_page_warns_of_a_damaged_comment_or_review() {
         assert!(!html.contains("first remark"), "{html}");
         assert!(!html.contains("(no reviews yet)"), "{html}");
     }
+}
+
+async fn put_on_milestone(f: &TrackerFixture, mr: u64, number: Option<u64>) {
+    let edit = merge_request::MrMetadataEdit {
+        title: "Add b",
+        description: "d",
+        labels_csv: "",
+        assignees_csv: "",
+        reviewers_csv: "",
+        milestone: number,
+    };
+    merge_request::edit_metadata(&f.ctx, &f.repo, mr, edit, "alice", Locale::En)
+        .await
+        .unwrap();
+}
+
+async fn save_mr(f: &TrackerFixture, session: &Session, mr: u64, title: &str, milestone: u64) -> Page {
+    let app = gitquarry_webui::webui::router(Arc::clone(&f.ctx));
+    let (mr, uid, milestone) = (mr.to_string(), f.repo.uid.to_string(), milestone.to_string());
+    let fields = [
+        ("repo_uid", uid.as_str()),
+        ("number", mr.as_str()),
+        ("title", title),
+        ("milestone", milestone.as_str()),
+    ];
+    session.post(&app, "/_merges/edit_metadata/team/proj", &fields).await
+}
+
+async fn stored_mr(f: &TrackerFixture, mr: u64) -> (String, Option<u64>) {
+    let stored = merge_request::get(&f.ctx, &f.repo, mr).await.unwrap().unwrap();
+    (stored.title, stored.milestone)
+}
+
+async fn new_milestone(f: &TrackerFixture, title: &str) -> u64 {
+    milestone::create(&f.tracker, &f.target, title, "", "", "")
+        .await
+        .unwrap()
+        .number
+}
+
+/// A milestone that couldn't be read answered "not found" and blocked every
+/// edit of a merge request on it (#937).
+#[tokio::test]
+async fn a_damaged_milestone_does_not_block_saving_a_merge_request() {
+    let f = tracker_fixture(&[("a.txt", "a\n")]).await;
+    let mr = open_mr(&f).await;
+    let (held, other) = (new_milestone(&f, "Held").await, new_milestone(&f, "Other").await);
+    put_on_milestone(&f, mr, Some(held)).await;
+    for number in [held, other] {
+        let records = records(&f, "milestones");
+        rewrite(&f, &records, &number.to_string(), "status", json!("Archived")).await;
+    }
+    let session = login_developer(&f).await;
+
+    let page = save_mr(&f, &session, mr, "Renamed", held).await;
+    assert!(page.status.is_redirection(), "{}: {}", page.status, page.body);
+    assert_eq!(stored_mr(&f, mr).await, ("Renamed".to_string(), Some(held)));
+
+    let page = save_mr(&f, &session, mr, "Moved", other).await;
+    assert!(page.status.is_server_error(), "{}: {}", page.status, page.body);
+    assert!(!page.body.contains("does not exist"), "{}", page.body);
+    assert_eq!(stored_mr(&f, mr).await, ("Renamed".to_string(), Some(held)));
 }

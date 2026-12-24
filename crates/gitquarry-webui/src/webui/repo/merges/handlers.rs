@@ -863,26 +863,33 @@ pub(crate) async fn handler_edit_metadata_post(
     // discards this value regardless (its own cfg'd write-through), so no
     // validation is needed here either.
     #[cfg(feature = "tracker")]
-    let milestone = match form.milestone.trim().parse::<u64>() {
-        Ok(n) => {
-            let found = match &ctx.tracker {
-                Some(tracker) => crate::webui::tracker_client::get_milestone(tracker, &resolved.uid, n)
-                    .await
-                    .ok()
-                    .flatten(),
-                None => None,
-            };
-            if found.is_none() {
-                return Err(AppError::bad_request(anyhow::anyhow!(
-                    "{}",
-                    gitquarry_i18n::shared::tracker::milestone_not_found(locale, n)
-                )));
+    let milestone = {
+        let held = domain::merge_request::get(&ctx, &resolved, form.number)
+            .await?
+            .and_then(|mr| mr.milestone);
+        match form.milestone.trim().parse::<u64>() {
+            // Nothing to check, so a damaged milestone or a tracker that is
+            // down doesn't block the rest of the edit.
+            Ok(n) if held == Some(n) => Some(n),
+            Ok(n) => {
+                let found = match &ctx.tracker {
+                    Some(tracker) => crate::webui::tracker_client::get_milestone(tracker, &resolved.uid, n)
+                        .await
+                        .map_err(crate::webui::tracker_client::app_error)?,
+                    None => None,
+                };
+                if found.is_none() {
+                    return Err(AppError::bad_request(anyhow::anyhow!(
+                        "{}",
+                        gitquarry_i18n::shared::tracker::milestone_not_found(locale, n)
+                    )));
+                }
+                Some(n)
             }
-            Some(n)
+            // Not a number at all (blank included) means "no milestone"; only
+            // a number naming no milestone is the caller's mistake.
+            Err(_) => None,
         }
-        // Not a number at all (blank included) means "no milestone"; only a
-        // number naming no milestone is the caller's mistake.
-        Err(_) => None,
     };
     #[cfg(not(feature = "tracker"))]
     let milestone = form.milestone.trim().parse::<u64>().ok();
