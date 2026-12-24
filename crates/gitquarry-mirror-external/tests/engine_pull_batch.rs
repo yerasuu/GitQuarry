@@ -2,6 +2,7 @@
 //! manifest, and what happens to each ref when that write is raced or fails.
 
 use gitquarry_core::app::{AppContext, ResolvedRepo};
+use gitquarry_core::mirror::MirrorSyncHook;
 use gitquarry_core::storage::remote::{MANIFEST_SUFFIX, Manifest};
 use gitquarry_core::storage::{Backend, Cas};
 use gitquarry_mirror_external::engine::{
@@ -1389,4 +1390,91 @@ async fn unsaved_commits_only_a_later_mirror_tracks_outlive_an_earlier_mirrors_w
     assert_eq!(w.holds("refs/heads/new").await, Some(new));
     assert_eq!(kept(&w, LOST).await, [unsaved]);
     assert_eq!(ref_of(&second, LOST).await, Some(rewritten));
+}
+
+/// What the server wires in, without the sync.
+struct KeepsUnsaved;
+
+#[async_trait::async_trait]
+impl MirrorSyncHook for KeepsUnsaved {
+    async fn sync_before_serving(&self, _: &AppContext, _: &ResolvedRepo) {}
+    async fn keep_unsaved_refs(&self, ctx: &AppContext, repo: &ResolvedRepo, bare_repo: &Path, synced_to: &Manifest) {
+        gitquarry_mirror_external::keep_unsaved_refs(ctx, repo, bare_repo, synced_to)
+            .await
+            .unwrap();
+    }
+}
+
+/// A push, as the server takes one: the mirror opened to be written, and the
+/// manifest written by the hook.
+async fn a_push_lands(w: &mut World) {
+    w.ctx.mirror_sync = Some(Arc::new(KeepsUnsaved));
+    let _written = w.ctx.open_mirror(&w.repo).await.unwrap();
+    another_ref_is_written(w).await;
+}
+
+#[tokio::test]
+async fn an_unsaved_ref_outlives_a_push_that_lands_before_the_first_sync() {
+    for deletions in [access::RefDeletionMode::Off, access::RefDeletionMode::Auto] {
+        let mut w = World::new().await;
+        w.configure(|m| {
+            m.direction = access::SyncDirection::Bidirectional;
+            m.deletions = deletions;
+        })
+        .await;
+        let pulled = w.forge_gets(&[LOST], "pulled\n").await;
+        w.pulled_but_never_stored(LOST, &pulled).await;
+        let (second_id, _) = w.second_mirror(&[(LOST, &pulled)]).await;
+
+        a_push_lands(&mut w).await;
+        let report = w.sync().await;
+
+        assert_eq!(report.failure_summary(), None, "{deletions:?}");
+        assert!(report.deletions_applied.is_empty(), "{deletions:?}: {report:?}");
+        assert_eq!(w.forge_holds(LOST).await, Some(pulled.clone()), "{deletions:?}");
+        assert_eq!(w.holds(LOST).await, Some(pulled), "{deletions:?}");
+        assert_eq!(w.holds("refs/heads/other").await, Some(w.base.clone()));
+        // It would delete on its own forge what it takes for deleted here.
+        let (second, _) = domain::get(&w.ctx, &w.repo.uid, &second_id).await.unwrap().unwrap();
+        assert_eq!(second.last_synced.get(LOST), None, "{deletions:?}");
+        w.assert_bucket_is_whole().await;
+    }
+}
+
+#[tokio::test]
+async fn unsaved_commits_the_forge_lost_can_be_restored_after_a_push_before_the_first_sync() {
+    let mut w = World::new().await;
+    // One the bucket doesn't have, and one it has at an older commit.
+    let main = "refs/heads/main";
+    let unsaved = w.forge_gets(&[LOST, main], "pulled\n").await;
+    for name in [LOST, main] {
+        w.pulled_but_never_stored(name, &unsaved).await;
+    }
+    git(&w.target, &["update-ref", "-d", LOST]).await;
+    git(&w.target, &["update-ref", main, &w.base]).await;
+
+    a_push_lands(&mut w).await;
+    a_push_lands(&mut w).await;
+    w.sync().await;
+
+    for name in [LOST, main] {
+        assert_eq!(kept(&w, name).await, std::slice::from_ref(&unsaved), "{name}: once");
+    }
+    restore(&w, &w.other_host, LOST).await;
+    assert_eq!(w.holds(LOST).await, Some(unsaved));
+    w.assert_bucket_is_whole().await;
+}
+
+/// The cache of the process that serves it still answers with the manifest from
+/// before the push.
+#[tokio::test]
+async fn a_push_the_cache_has_not_seen_is_not_kept_as_an_unsaved_ref() {
+    let w = World::new().await;
+    let (mut host, repo, _, _) = pushed_behind_the_cache(&w).await;
+    host.mirror_sync = Some(Arc::new(KeepsUnsaved));
+
+    drop(host.open_mirror(&repo).await.unwrap());
+
+    assert!(kept(&w, "refs/heads/main").await.is_empty());
+    assert_eq!(w.stored().await.last_synced.get("refs/heads/main"), Some(&w.base));
 }

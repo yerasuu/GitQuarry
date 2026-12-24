@@ -14,6 +14,10 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
 use tracing::info;
 
+/// What the served mirror has and the bucket doesn't, as `(ref, sha)`, and the
+/// refs the bucket has by now.
+type Found = (HashMap<String, String>, BTreeMap<String, String>);
+
 /// What [`take_back_unsaved_refs`] did for the mirror being synced.
 #[derive(Default)]
 pub(crate) struct Unsaved {
@@ -55,36 +59,11 @@ pub(crate) async fn take_back_unsaved_refs(
     synced_to: &Manifest,
     remote_refs: &HashMap<String, String>,
 ) -> Result<Unsaved> {
-    let mut unsaved = crate::git_remote::list_refs_with_sha(bare_repo).await?;
-    // Behind the manifest, not ahead of it: git doesn't let the served mirror
-    // follow it there, so putting one back would fail this run and every later
-    // one.
-    for refused in gitquarry_core::mirror::refused_refs(bare_repo).await? {
-        unsaved.remove(&refused.name);
-    }
-    unsaved.retain(|name, sha| synced_to.refs.get(name) != Some(sha));
-    if unsaved.is_empty() {
+    let Some((unsaved, saved)) = find(resolved, bare_repo, synced_to).await? else {
         return Ok(Unsaved::default());
-    }
-    // A push is stored by the hook's process, which this one's cache doesn't
-    // see until it expires: the refs it moved are ahead of the manifest read
-    // above and saved all the same.
-    let saved = resolved.remote.get_manifest_uncached().await?.refs;
-    unsaved.retain(|name, sha| saved.get(name) != Some(sha));
-    if unsaved.is_empty() {
-        return Ok(Unsaved::default());
-    }
-
-    for other in crate::domain::list(ctx, &resolved.uid).await? {
-        let mut changes = RefChanges::default();
-        for (name, sha) in corrections(&other.last_synced, &unsaved, &synced_to.refs) {
-            changes.last_synced(name, sha);
-        }
-        changes
-            .write(ctx, &resolved.uid, &other.id)
-            .await
-            .with_context(|| format!("correcting what mirror {} last synced", other.id))?;
-    }
+    };
+    let mirrors = crate::domain::list(ctx, &resolved.uid).await?;
+    correct_last_synced(ctx, resolved, &mirrors, &unsaved, synced_to).await?;
     let mut corrected = mirror.clone();
     for (name, sha) in corrections(&mirror.last_synced, &unsaved, &synced_to.refs) {
         match sha {
@@ -117,6 +96,95 @@ pub(crate) async fn take_back_unsaved_refs(
         corrected: Some(corrected),
         left,
     })
+}
+
+/// Keeps such refs before someone else than a sync writes to the repo: the write
+/// drops them from the served mirror, and what is left then can't be told from a
+/// ref deleted here. The `last_synced` of every mirror is corrected as
+/// [`take_back_unsaved_refs`] does, so the next sync takes them as new, and
+/// their commits are kept as records.
+///
+/// Also the ones a sync would pull again: only the forge can tell which those
+/// are, and a write to this repo doesn't wait for one.
+///
+/// The caller holds the repo's exclusive lock on `bare_repo`, which it opened
+/// at `synced_to`.
+///
+/// # Errors
+///
+/// The bucket or the served mirror can't be read or written. A single ref whose
+/// commits can't be kept is only logged.
+pub async fn keep_unsaved_refs(
+    ctx: &AppContext,
+    resolved: &ResolvedRepo,
+    bare_repo: &Path,
+    synced_to: &Manifest,
+) -> Result<()> {
+    let Some((unsaved, saved)) = find(resolved, bare_repo, synced_to).await? else {
+        return Ok(());
+    };
+    let mirrors = crate::domain::list(ctx, &resolved.uid).await?;
+    // Whichever pulled each one, as far as can be told: its retention applies.
+    let owner = |name: &str, sha: &String| {
+        mirrors
+            .iter()
+            .position(|m| m.last_synced.get(name) == Some(sha))
+            .or_else(|| mirrors.iter().position(|m| crate::deletion::in_scope(m, name)))
+    };
+    let mut lost: BTreeMap<usize, Vec<(String, String)>> = BTreeMap::new();
+    for (name, sha) in &unsaved {
+        if let Some(owner) = owner(name, sha)
+            && needs_record(bare_repo, name, sha, saved.get(name)).await?
+        {
+            lost.entry(owner).or_default().push((name.clone(), sha.clone()));
+        }
+    }
+    correct_last_synced(ctx, resolved, &mirrors, &unsaved, synced_to).await?;
+    for (owner, lost) in lost {
+        crate::deletion::keep_unsaved(ctx, resolved, &mirrors[owner], bare_repo, &lost).await?;
+    }
+    Ok(())
+}
+
+/// `None` when the bucket has all that the served mirror has.
+async fn find(resolved: &ResolvedRepo, bare_repo: &Path, synced_to: &Manifest) -> Result<Option<Found>> {
+    let mut unsaved = crate::git_remote::list_refs_with_sha(bare_repo).await?;
+    // Behind the manifest, not ahead of it: git doesn't let the served mirror
+    // follow it there, so putting one back would fail this run and every later
+    // one.
+    for refused in gitquarry_core::mirror::refused_refs(bare_repo).await? {
+        unsaved.remove(&refused.name);
+    }
+    unsaved.retain(|name, sha| synced_to.refs.get(name) != Some(sha));
+    if unsaved.is_empty() {
+        return Ok(None);
+    }
+    // A push is stored by the hook's process, which this one's cache doesn't
+    // see until it expires: the refs it moved are ahead of the manifest read
+    // above and saved all the same.
+    let saved = resolved.remote.get_manifest_uncached().await?.refs;
+    unsaved.retain(|name, sha| saved.get(name) != Some(sha));
+    Ok((!unsaved.is_empty()).then_some((unsaved, saved)))
+}
+
+async fn correct_last_synced(
+    ctx: &AppContext,
+    resolved: &ResolvedRepo,
+    mirrors: &[ExternalMirror],
+    unsaved: &HashMap<String, String>,
+    synced_to: &Manifest,
+) -> Result<()> {
+    for mirror in mirrors {
+        let mut changes = RefChanges::default();
+        for (name, sha) in corrections(&mirror.last_synced, unsaved, &synced_to.refs) {
+            changes.last_synced(name, sha);
+        }
+        changes
+            .write(ctx, &resolved.uid, &mirror.id)
+            .await
+            .with_context(|| format!("correcting what mirror {} last synced", mirror.id))?;
+    }
+    Ok(())
 }
 
 /// What `last_synced` must say of each unsaved ref it is wrong about, `None`

@@ -849,14 +849,22 @@ impl AppContext {
     /// `move_repo` never touched `mirrors_root`, so a renamed repo's old
     /// mirror just sat there until `mirror::gc` aged it out; now there's
     /// nothing to orphan).
+    ///
+    /// For a caller that may write to the repo. What the mirror has and the
+    /// bucket never got is kept first
+    /// ([`crate::mirror::MirrorSyncHook::keep_unsaved_refs`]).
     pub async fn open_mirror(&self, resolved: &ResolvedRepo) -> Result<Mirror> {
-        let (mirror, _manifest) = self.open_mirror_with_manifest(resolved).await?;
+        let (mirror, manifest) = self.open_mirror_with_manifest(resolved).await?;
+        if let Some(hook) = &self.mirror_sync {
+            hook.keep_unsaved_refs(self, resolved, &mirror.path, &manifest).await;
+        }
         Ok(mirror)
     }
 
-    /// [`Self::open_mirror`], with the manifest the mirror was synced to. One
+    /// [`Self::open_mirror`], with the manifest the mirror was synced to, for
+    /// the sync that deals with what the bucket never got itself. A manifest
     /// read afterwards may be a later one, which another host has written since,
-    /// and can't tell what the mirror has that was never in the bucket.
+    /// and can't tell what that is.
     ///
     /// It can lag behind the bucket and the mirror both: a push made through
     /// this server up to a cache TTL ago has moved the mirror already.

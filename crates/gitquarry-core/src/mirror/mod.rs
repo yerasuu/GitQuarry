@@ -57,6 +57,23 @@ pub trait MirrorSyncHook: Send + Sync {
     /// "never blocks basic git functions" invariant — enforcing the actual
     /// bound, e.g. a timeout, is this implementation's job now, not core's).
     async fn sync_before_serving(&self, ctx: &AppContext, resolved: &ResolvedRepo);
+
+    /// Called by [`AppContext::open_mirror`] for whoever is about to write to
+    /// the repo, with `bare_repo` just brought to `synced_to` and its exclusive
+    /// lock held. Versions that moved the served mirror before the manifest left
+    /// refs in it that the bucket doesn't have, and they are only told apart
+    /// until the next manifest write, which drops them: this is the last moment
+    /// to keep them.
+    ///
+    /// Must not open the repo's mirror nor reach a forge, and logs its failures:
+    /// the write goes on either way.
+    async fn keep_unsaved_refs(
+        &self,
+        ctx: &AppContext,
+        resolved: &ResolvedRepo,
+        bare_repo: &Path,
+        synced_to: &Manifest,
+    );
 }
 
 /// Lets `#[derive(Debug)]` on [`AppContext`] cover its

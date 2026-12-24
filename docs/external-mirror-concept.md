@@ -220,6 +220,13 @@ saved.
   refs, which a mirror would push. That includes the commits the remote has
   rewritten since, maybe to take a secret out: only a user restoring the record
   makes them a ref again. A branch the bucket has further ahead needs no record.
+  A push, a commit through the API or a merge that comes before that run would
+  drop them too. `AppContext::open_mirror`, which all three go through, first
+  has them kept in the same way (`unsaved::keep_unsaved_refs`), also the ones
+  the remote still has: nobody asks it then, and the next run pulls those as
+  new. Only what this host's served mirror holds while the manifest hasn't
+  changed can be told apart: not after a write from another host, or one that
+  opens no mirror to write (a branch deleted on the web).
 - **Push.** `git push --end-of-options <url> <ref>:<ref>` with no force. The
   crate also has `push_atomic_to_remote_url` and `push_atomic_with_leases`
   (`--atomic` plus `--force-with-lease=<ref>:<expected>`, an empty expected
