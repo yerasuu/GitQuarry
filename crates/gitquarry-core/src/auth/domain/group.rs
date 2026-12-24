@@ -97,7 +97,7 @@ pub async fn create(
     if cas == Cas::Conflict {
         return Ok(None);
     }
-    if kept_by_a_repo(ctx, &group.name).await? || !still_there(ctx, parent).await? {
+    if kept_by_a_repo(ctx, &group.name).await? || !hold_parent(ctx, parent).await? {
         delete(ctx, &group.name, locale)
             .await
             .context("the group's name or its parent went to another request, and the new group couldn't be removed")?;
@@ -128,17 +128,35 @@ async fn kept_by_a_repo(ctx: &AppContext, name: &str) -> Result<bool> {
     Ok(true)
 }
 
-/// Whether `parent`, read before its new subgroup was written, still exists.
-async fn still_there(ctx: &AppContext, parent: Option<&Group>) -> Result<bool> {
+/// Whether `parent`, read before its new subgroup was written, still exists and
+/// can no longer be deleted by a [`delete`] that hasn't seen that subgroup.
+///
+/// It writes `parent` again as it is, only for a new etag: `delete` reads the
+/// etag before it looks for subgroups and deletes at that etag, so whatever it
+/// read before this no longer deletes anything.
+async fn hold_parent(ctx: &AppContext, parent: Option<&Group>) -> Result<bool> {
     let Some(parent) = parent else { return Ok(true) };
     // Not `ctx.backend()`: within a web request that one keeps answering what
     // the request read at its start.
     let backend = ctx.backend.as_ref();
-    if !is_stored(backend, &Group::COLLECTION.key(&parent.name)?).await? {
-        return Ok(false);
+    let mut conflicts = 0;
+    loop {
+        if !is_stored(backend, &Group::COLLECTION.key(&parent.name)?).await? {
+            return Ok(false);
+        }
+        let (Some(current), Some(etag)) = access::get_group(backend, &ctx.cipher, &parent.name).await? else {
+            return Ok(false);
+        };
+        if current.uid != parent.uid {
+            return Ok(false);
+        }
+        // The first etag may come from a cache. The second one was read after
+        // the subgroup was written, so whoever changed it did the same job.
+        if conflicts == 2 || access::put_group(backend, &ctx.cipher, &current, Some(&etag)).await? == Cas::Ok {
+            return Ok(true);
+        }
+        conflicts += 1;
     }
-    let (current, _etag) = access::get_group(backend, &ctx.cipher, &parent.name).await?;
-    Ok(current.is_some_and(|current| current.uid == parent.uid))
 }
 
 /// The path a group named `segment` under `parent` (top level when `None`)
@@ -175,14 +193,13 @@ pub fn full_name(segment: &str, parent: Option<&Group>, locale: gitquarry_i18n::
 /// descendants nobody meant to hand them. The operator deletes the
 /// subgroups first — nothing here deletes a tree recursively, same as
 /// nothing deletes a group's repos for it. A subgroup created while this runs
-/// counts too: the group is put back as it was.
+/// counts too, or isn't created: see [`hold_parent`].
 ///
 /// # Errors
 ///
 /// Subgroups left, or the bucket kept the group: nothing is released then,
-/// so nobody else can take the name of a group that still grants access. The
-/// group kept changing, or it couldn't be put back over a new subgroup, which
-/// the message says.
+/// so nobody else can take the name of a group that still grants access. Or the
+/// group kept changing.
 pub async fn delete(ctx: &AppContext, name: &str, locale: gitquarry_i18n::Locale) -> Result<()> {
     const MAX_ATTEMPTS: u32 = 5;
     let backend = ctx.backend();
@@ -191,8 +208,10 @@ pub async fn delete(ctx: &AppContext, name: &str, locale: gitquarry_i18n::Locale
     let (Some(mut group), Some(mut etag)) = access::get_group(backend, &ctx.cipher, name).await? else {
         return Ok(());
     };
-    refuse_with_subgroups(ctx, &group, locale).await?;
     let mut attempt = 1;
+    // Between the read of the etag and the delete at it, on every attempt: a
+    // subgroup created since then has changed it.
+    refuse_with_subgroups(ctx, &group, locale).await?;
     while access::delete_group_object(backend, name, &etag).await? == Cas::Conflict {
         if attempt == MAX_ATTEMPTS {
             bail!("{}", gitquarry_i18n::shared::cas_conflict(locale));
@@ -200,25 +219,16 @@ pub async fn delete(ctx: &AppContext, name: &str, locale: gitquarry_i18n::Locale
         cas_retry_backoff(attempt).await;
         attempt += 1;
         match access::get_group(backend, &ctx.cipher, name).await? {
-            // What is put back or released below has to be what was deleted.
+            // What is released below has to be what was deleted.
             (Some(current), Some(current_etag)) if current.uid == group.uid => {
                 group = current;
                 etag = current_etag;
+                refuse_with_subgroups(ctx, &group, locale).await?;
             }
             // Gone, or another group of the same name: not this call's to
             // clean up after.
             _ => return Ok(()),
         }
-    }
-    // One created since the check above has already seen its parent exist.
-    if let Err(refusal) = refuse_with_subgroups(ctx, &group, locale).await {
-        // Create-only, and nobody else can take the name: it is still reserved.
-        let restored = access::put_group(backend, &ctx.cipher, &group, None).await;
-        if !matches!(restored, Ok(Cas::Ok)) {
-            let reason = restored.map_or_else(|e| format!("{e:#}"), |_| "it exists again".to_string());
-            return Err(refusal.context(format!("group {name} was deleted and couldn't be put back ({reason})")));
-        }
-        return Err(refusal);
     }
     if let Some(parent_uid) = &group.parent {
         access::remove_child_group_index(backend, &ctx.cipher, parent_uid, &group.uid).await;

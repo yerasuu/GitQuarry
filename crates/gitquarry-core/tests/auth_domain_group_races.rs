@@ -267,6 +267,36 @@ async fn a_group_that_gets_a_subgroup_while_it_is_deleted_stays() {
     assert!(reserved.unwrap());
 }
 
+/// Like the one above, on a bucket that fails any write of the group: once gone,
+/// nothing could put it back.
+#[tokio::test]
+async fn a_group_that_gets_a_subgroup_while_it_is_deleted_is_never_gone() {
+    let lab = Lab::new().await;
+    let (other, acme) = (Arc::clone(&lab.calm), lab.acme.clone());
+    let failing = Interrupted::new(Arc::clone(&lab.calm.backend), Before::Put, ACME, async {
+        panic!("the group is written again")
+    });
+    let bucket = Arc::new(Interrupted::new(Arc::new(failing), Before::Delete, ACME, async move {
+        assert!(create_group(&other, "team", Some(&acme)).await);
+    }));
+    let busy = AppContext {
+        backend: Arc::clone(&bucket) as Arc<dyn Backend>,
+        ..ctx(&lab.dir.path().join("other"))
+    };
+
+    let deleted = tokio::spawn(async move { group::delete(&busy, "acme", Locale::En).await }).await;
+
+    assert!(bucket.happened().await);
+    assert_eq!(
+        group_called(&lab.calm, "acme").await,
+        Some(lab.acme.clone()),
+        "{deleted:?}"
+    );
+    let refusal = deleted.unwrap().unwrap_err();
+    assert!(refusal.to_string().contains("subgroup"), "{refusal:#}");
+    lab.assert_path_is("group").await;
+}
+
 /// The operator is shown the plan before anything is written.
 #[tokio::test]
 async fn a_recreated_config_leaves_its_new_name_to_a_group_that_took_it_since() {

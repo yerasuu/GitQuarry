@@ -181,6 +181,7 @@ serves for the running version.
 - An address that one account sets as its email while another adds it as an additional one stays with one of them. Both could end up with it, and the commits of one were shown as the other's.
 - A merge request edited at the very moment it was merged shows as merged. It stayed open, with its commit already on the target branch.
 - A group can no longer be deleted while a subgroup of it is being created, which left the subgroup without its parent and its name free for whoever took the parent's next. A group and a repository created with the same path at the same time no longer both succeed: only one stays.
+- Deleting a group while a subgroup of it is being created no longer deletes it for a moment and puts it back: a failure in between lost the group for good.
 - An account can no longer be created under the name of a repository that has no namespace, which became the new account's.
 - `gitquarry recreate-repo-config --name` refuses a name that a group takes while it runs, instead of leaving both with it.
 - `gitquarry fsck` no longer lists LFS objects, releases, merge requests, issues, webhooks and mirror records as unexpected. Only objects gitquarry never writes are left in that list.
