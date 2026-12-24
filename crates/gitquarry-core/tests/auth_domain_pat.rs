@@ -3,9 +3,12 @@ use gitquarry_core::auth::access;
 use gitquarry_core::auth::domain;
 use gitquarry_core::auth::domain::pat::Lifetime;
 use gitquarry_core::auth::entities::{ApiGrant, ApiScope, Permission, PersonalAccessToken};
+use gitquarry_core::domain::repo_batch::{self, BatchAction, ItemOutcome};
+use gitquarry_core::domain::repo_select::Selector;
 use gitquarry_core::storage::entities::Visibility;
 use gitquarry_core::storage::list_all_keys;
 use gitquarry_core::storage::uid::Uid;
+use gitquarry_i18n::Locale;
 use gitquarry_test_support::account;
 use reqwest::StatusCode;
 use std::collections::BTreeMap;
@@ -148,6 +151,76 @@ async fn a_pat_is_capped_at_its_ceiling_never_the_owners_real_permission() {
 
     assert_eq!(fetch_refs(&base, "alice/proj", &secret).await, StatusCode::OK);
     assert_eq!(push(&base, "alice/proj", &secret).await, StatusCode::FORBIDDEN);
+}
+
+/// What `/_api/v1` answers `secret` about the repo `uid`.
+async fn read_over_the_api(ctx: &Arc<AppContext>, uid: &Uid, secret: &str) -> axum::http::StatusCode {
+    let app = axum::Router::new()
+        .merge(gitquarry_core::api::router(ctx))
+        .with_state(Arc::clone(ctx));
+    let request = axum::http::Request::get(format!("/_api/v1/repos/{uid}"))
+        .header("authorization", format!("Bearer {secret}"))
+        .body(axum::body::Body::empty())
+        .unwrap();
+    gitquarry_test_support::send(&app, request).await.status
+}
+
+/// A token names the repo by uid, which the move keeps, so it is only the
+/// permission of its owner that stops it.
+#[tokio::test]
+async fn a_token_opens_nothing_once_a_move_dropped_its_owners_grant() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = Arc::new(gitquarry_test_support::ctx(dir.path()));
+    let (_alice, proj) = make_alice(&ctx).await;
+    let bob = account(&ctx, "bob", None).await.uid;
+    account(&ctx, "carol", None).await;
+    gitquarry_core::domain::repo::set_permission(&ctx, &proj, "bob", Some(Permission::Developer), Locale::En)
+        .await
+        .unwrap();
+    let scopes = BTreeMap::from([(proj.clone(), Permission::Developer)]);
+    let grant = ApiGrant {
+        scopes: ApiScope::ALL.into_iter().collect(),
+        paths: BTreeMap::new(),
+    };
+    let (_token, git) = domain::pat::create(&ctx, &bob, "git", scopes.clone(), Lifetime::Default)
+        .await
+        .unwrap()
+        .unwrap();
+    let (_token, api) = domain::pat::create_api(&ctx, &bob, "api", scopes, grant, Lifetime::Default)
+        .await
+        .unwrap()
+        .unwrap();
+    let base = serve(Arc::clone(&ctx)).await;
+    // Used before the move, so that nothing remembered from then lets it in.
+    assert_eq!(fetch_refs(&base, "alice/proj", &git).await, StatusCode::OK);
+    assert_eq!(read_over_the_api(&ctx, &proj, &api).await, axum::http::StatusCode::OK);
+
+    let selector = Selector {
+        namespace: Some("alice".into()),
+        ..Selector::default()
+    };
+    let action = BatchAction::Move {
+        namespace: "carol".into(),
+        drop_grants: true,
+    };
+    let planned = repo_batch::plan(&ctx, &selector, &action).await.unwrap();
+    let report = repo_batch::apply(&ctx, &selector, &action, &planned.digest, "root")
+        .await
+        .unwrap();
+    assert_eq!(report.results[0].outcome, ItemOutcome::Applied);
+
+    for name in ["carol/proj", "alice/proj"] {
+        for status in [fetch_refs(&base, name, &git).await, push(&base, name, &git).await] {
+            assert!(
+                [StatusCode::UNAUTHORIZED, StatusCode::FORBIDDEN, StatusCode::NOT_FOUND].contains(&status),
+                "{name}: {status}"
+            );
+        }
+    }
+    assert_eq!(
+        read_over_the_api(&ctx, &proj, &api).await,
+        axum::http::StatusCode::NOT_FOUND
+    );
 }
 
 #[tokio::test]
