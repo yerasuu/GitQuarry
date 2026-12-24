@@ -12,11 +12,12 @@ use crate::backup::dest::{self, Dest, Source};
 use crate::backup::inventory::Selection;
 use crate::backup::report::{self, BackupRun, Outcome, Trigger};
 use crate::backup::{prune, replica, snapshot};
+use crate::lease::{self, Lease};
 use crate::storage::entities::ServerSettings;
 use anyhow::{Context, Result};
 use std::sync::Arc;
 use std::time::Duration;
-use tracing::{info, warn};
+use tracing::{debug, info, warn};
 
 /// How often a backup runs when nothing says otherwise.
 pub const DEFAULT_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
@@ -33,6 +34,10 @@ pub const MIN_INTERVAL: Duration = Duration::from_secs(60 * 60);
 /// settings change take effect promptly. Each tick that decides not to run
 /// costs one settings read and one small listing.
 const CHECK_INTERVAL: Duration = Duration::from_secs(5 * 60);
+
+/// Name of the lease ([`crate::lease`]) a scheduled run holds, so that two
+/// servers on one bucket never start the same due backup.
+pub const LEASE: &str = "backup";
 
 /// The interval `settings` asks for, clamped to [`MIN_INTERVAL`]. An
 /// unparseable value falls back to the default rather than disabling the
@@ -232,27 +237,60 @@ async fn execute(
 pub async fn run_periodic(ctx: Arc<AppContext>) {
     let mut ticker = tokio::time::interval(CHECK_INTERVAL);
     while ctx.shutdown.next_tick(&mut ticker).await {
-        match due(&ctx).await {
-            Ok(false) => continue,
-            Ok(true) => match run_once(&ctx, Trigger::Scheduled).await {
-                Ok(run) if run.outcome == Outcome::Failed => {
-                    warn!(
-                        reason = run.error.as_deref().unwrap_or("no reason recorded"),
-                        "scheduled backup failed"
-                    );
-                }
-                Ok(_) => {}
-                Err(e) => warn!(error = %e, "scheduled backup couldn't be recorded"),
-            },
-            Err(e) => warn!(error = %e, "couldn't tell whether a backup is due"),
+        match run_if_due(&ctx).await {
+            Ok(Some(run)) if run.outcome == Outcome::Failed => {
+                warn!(
+                    reason = run.error.as_deref().unwrap_or("no reason recorded"),
+                    "scheduled backup failed"
+                );
+            }
+            Ok(_) => {}
+            Err(e) => warn!(error = %format!("{e:#}"), "scheduled backup not checked or not recorded"),
         }
     }
 }
 
+/// One check of the schedule: runs the backup when one is due, and returns
+/// its record. `None` when none is due, when another server on this bucket
+/// holds the backup's lease ([`LEASE`]), or when this one is on its way out
+/// (from [`crate::shutdown::Shutdown::withdraw`] on): its successor runs it.
+///
+/// The lease is kept for the whole run, and a run goes on even if the lease
+/// is lost on the way: whoever takes it next finds this run's `Running`
+/// record and waits an interval ([`due`]), so cutting it here would only
+/// leave the bucket with no backup at all.
+///
+/// # Errors
+///
+/// The settings, the run records or the lease couldn't be read or written.
+pub async fn run_if_due(ctx: &AppContext) -> Result<Option<BackupRun>> {
+    // Before the lease, which costs writes: most checks end here.
+    if ctx.shutdown.is_withdrawn() || !due(ctx).await? {
+        return Ok(None);
+    }
+    let Some(lease) = Lease::try_acquire(&ctx.backend, &ctx.cipher, LEASE, lease::TTL).await? else {
+        debug!(
+            lease = LEASE,
+            "scheduled backup left to the instance that holds its lease"
+        );
+        return Ok(None);
+    };
+    // Asked again now that nobody else can start one: the holder before this
+    // one may have run this very backup since the check above.
+    let run = match due(ctx).await {
+        Ok(true) => run_once(ctx, Trigger::Scheduled).await.map(Some),
+        Ok(false) => Ok(None),
+        Err(e) => Err(e),
+    };
+    lease.release().await;
+    run
+}
+
 /// Whether enough time has passed since the last run for another one to be
 /// due. Reads the answer out of the bucket rather than remembering it, so a
-/// restart doesn't reset the clock and a second instance sharing the bucket
-/// doesn't double every backup.
+/// restart doesn't reset the clock. Two instances sharing the bucket can both
+/// be answered `true` at once; [`run_if_due`] is what keeps them from both
+/// running it.
 async fn due(ctx: &AppContext) -> Result<bool> {
     let backend = ctx.backend();
     let (settings, _etag) = crate::storage::settings::get_settings(backend.as_ref(), &ctx.cipher).await?;
