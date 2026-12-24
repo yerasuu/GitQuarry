@@ -14,7 +14,7 @@ use gitquarry_wire::shutdown::ModuleShutdown;
 use serde_json::{Value, json};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const SECRET: &str = "shared-secret";
 
@@ -198,4 +198,33 @@ async fn a_ban_another_process_stored_cuts_the_peer_off_at_once() {
     let peer = lookup("/_internal-out/peer/sis").await;
     let peer: Value = serde_json::from_str(&peer.body).unwrap();
     assert_eq!(peer["banned"], true, "{peer}");
+}
+
+/// Accepts connections and never answers.
+async fn spawn_tarpit() -> String {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        let mut held = Vec::new();
+        while let Ok((stream, _)) = listener.accept().await {
+            held.push(stream);
+        }
+    });
+    url
+}
+
+/// Whoever bans a peer waits for the sisters to be told, and so does a drain.
+#[tokio::test]
+async fn sisters_that_do_not_answer_hold_a_ban_up_for_one_timeout_and_not_one_each() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = federation_state(dir.path(), "http://127.0.0.1:1");
+    for name in ["one", "two", "three"] {
+        make_sister(&state, name, &spawn_tarpit().await).await;
+    }
+    link(&state, "acme", "https://acme.example", None).await;
+
+    let began = Instant::now();
+    ban_in_storage(&state, "acme").await;
+
+    assert!(began.elapsed() < Duration::from_secs(18), "{:?}", began.elapsed());
 }

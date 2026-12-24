@@ -346,7 +346,7 @@ Two instances can converge on one ban list:
    `sister_requested` waits; the second request confirms both sides. The
    `instance_name` sent is this instance's own, from its config (section 3), which
    the other side must have linked it under.
-3. Once confirmed: every local ban or unban is pushed to each sister
+3. Once confirmed: every local ban or unban is pushed to every sister at once
    (`POST /_federation/sister/ban-event`, `Authorization: Bearer <secret>`), and
    every `sister_reconcile_interval_secs` the full list of each sister
    (`GET /_federation/sister/bans`, the bans that sister issued itself, never

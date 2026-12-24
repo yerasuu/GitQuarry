@@ -32,6 +32,7 @@ use crate::validate::{
     validate_web_base_url,
 };
 use anyhow::{Result, bail};
+use futures::future::join_all;
 use gitquarry_i18n::web::federation_peers as t;
 use gitquarry_i18n::web::federation_tokens::no_such_peer;
 use gitquarry_wire::Uid;
@@ -578,7 +579,9 @@ pub(crate) fn sent_web_url(peer: &Peer) -> Option<String> {
 /// Pushes one local ban/unban to every currently-confirmed, not banned sister —
 /// called right after `domain::peer::ban`/`unban` succeeds. Best-effort
 /// per sister: one unreachable sister must never block the others or the
-/// action that triggered this.
+/// action that triggered this. All at once, so that whoever banned the peer,
+/// and a drain waiting for that request, wait one call's timeout at most
+/// however many sisters don't answer.
 pub async fn push_ban_event(backend: &dyn Backend, cipher: &Cipher, event: &BanEventWire, transport: PeerTransport) {
     let sisters = match access::list_all_peers(backend, cipher).await {
         Ok(peers) => peers.into_iter().filter(is_active_sister).collect::<Vec<_>>(),
@@ -591,8 +594,8 @@ pub async fn push_ban_event(backend: &dyn Backend, cipher: &Cipher, event: &BanE
             return;
         }
     };
-    for sister in sisters {
-        match push_to(backend, cipher, &sister, event, transport).await {
+    join_all(sisters.iter().map(|sister| async move {
+        match push_to(backend, cipher, sister, event, transport).await {
             Ok(()) => tracing::info!(
                 target: "gitquarry_federation::sister",
                 sister = %sister.name,
@@ -609,7 +612,8 @@ pub async fn push_ban_event(backend: &dyn Backend, cipher: &Cipher, event: &BanE
                 "sister ban event not delivered; the sister learns of it at its next reconciliation"
             ),
         }
-    }
+    }))
+    .await;
 }
 
 async fn push_to(
