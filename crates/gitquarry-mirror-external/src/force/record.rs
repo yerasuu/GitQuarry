@@ -10,6 +10,7 @@ use crate::divergence::Side;
 use anyhow::{Result, bail};
 use gitquarry_core::app::AppContext;
 use gitquarry_core::crypto::Cipher;
+use gitquarry_core::storage::removal::delete_confirmed;
 use gitquarry_core::storage::uid::Uid;
 use gitquarry_core::storage::{Backend, Cas, REPOS_PREFIX};
 use s3db::Collection;
@@ -207,9 +208,8 @@ pub(super) async fn record_forced(
 /// didn't happen, so no record claims an overwrite a restore would find
 /// undone.
 pub(super) async fn discard(ctx: &AppContext, uid: &Uid, mirror_id: &str, name: &str) -> Result<()> {
-    forced_collection(uid, mirror_id)
-        .delete(ctx.backend().as_ref(), &ctx.cipher, name)
-        .await
+    let collection = forced_collection(uid, mirror_id);
+    delete_confirmed(ctx.backend().as_ref(), &ctx.cipher, &collection, name).await
 }
 
 /// Deletes every forced-overwrite record of `mirror`, restored or not, older
@@ -223,7 +223,7 @@ pub(crate) async fn purge_expired(ctx: &AppContext, uid: &Uid, mirror: &External
     let mut purged = 0;
     for (name, record) in list_named(backend.as_ref(), &ctx.cipher, uid, &mirror.id).await? {
         if expired(&record, &cutoff) {
-            collection.delete(backend.as_ref(), &ctx.cipher, &name).await?;
+            delete_confirmed(backend.as_ref(), &ctx.cipher, &collection, &name).await?;
             purged += 1;
         }
     }

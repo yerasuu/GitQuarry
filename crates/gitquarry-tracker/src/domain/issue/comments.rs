@@ -6,7 +6,7 @@ use crate::domain::{DomainError, check_version};
 use crate::i18n;
 use crate::state::{TrackerState, TrackerTarget};
 use crate::storage::issues::{self, IssueComment};
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use gitquarry_i18n::Locale;
 use gitquarry_wire::time::now_stamp;
 use s3db::Cas;
@@ -165,6 +165,7 @@ pub async fn delete_comment(
     if comment.author != actor && !is_moderator {
         bail!(DomainError::Forbidden(i18n::not_comment_author(locale)));
     }
-    issues::delete_issue_comment(state.backend.as_ref(), &state.cipher, &target.uid, number, comment_id).await;
-    Ok(())
+    issues::delete_issue_comment(state.backend.as_ref(), &state.cipher, &target.uid, number, comment_id)
+        .await
+        .context("couldn't delete the comment, it is still there")
 }

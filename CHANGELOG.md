@@ -175,6 +175,9 @@ serves for the running version.
   refuses to delete is an error that says it is still there, instead of
   being reported done. A user or group kept this way also keeps its name.
   Lifting a peer's ban fails the same way.
+- Deleting a merge request or issue comment that the bucket refuses to delete
+  is an error too. A mirror's queued deletion that the bucket won't drop
+  stops that run's deletions, so its approval can't be used again later.
 - Deleting a group that doesn't exist no longer frees the name of a user
   called the same.
 - A repository listing that filled in a missing slug no longer shows the update

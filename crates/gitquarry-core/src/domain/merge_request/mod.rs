@@ -651,8 +651,9 @@ pub async fn delete_comment(
     if comment.author != actor && !is_moderator {
         bail!("{}", gitquarry_i18n::shared::merge_request::not_comment_author(locale));
     }
-    merge_requests::delete_mr_comment(backend.as_ref(), &ctx.cipher, &target.uid, number, comment_id).await;
-    Ok(())
+    merge_requests::delete_mr_comment(backend.as_ref(), &ctx.cipher, &target.uid, number, comment_id)
+        .await
+        .context("couldn't delete the comment, it is still there")
 }
 
 /// The commit `mr.source_branch` points at now, read from the source repo's

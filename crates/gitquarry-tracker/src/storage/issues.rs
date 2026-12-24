@@ -8,6 +8,7 @@
 //! boundary in this version — no `gitquarry-wire` detour, the types just
 //! live here.
 
+use crate::storage::removal::delete_confirmed;
 use crate::storage::thread::{append_to_thread, list_thread};
 use crate::storage::{READ_CONCURRENCY, REPOS_PREFIX};
 use anyhow::{Result, bail};
@@ -394,11 +395,17 @@ pub async fn put_issue_comment(
         .await
 }
 
-/// Soft-delete (see `s3db::Collection::delete`'s own doc comment) — same
-/// best-effort, tombstoned-not-gone convention every other delete in this
-/// codebase (a label, a release asset, an ssh key) already uses.
-pub async fn delete_issue_comment(backend: &dyn Backend, cipher: &Cipher, uid: &Uid, number: u64, comment_id: &str) {
-    let _ = issue_comments_collection(uid, number)
-        .delete(backend, cipher, comment_id)
-        .await;
+/// Soft-delete: s3db keeps an archived copy.
+///
+/// # Errors
+///
+/// The comment is still there, or whether it is couldn't be told.
+pub async fn delete_issue_comment(
+    backend: &dyn Backend,
+    cipher: &Cipher,
+    uid: &Uid,
+    number: u64,
+    comment_id: &str,
+) -> Result<()> {
+    delete_confirmed(backend, cipher, &issue_comments_collection(uid, number), comment_id).await
 }

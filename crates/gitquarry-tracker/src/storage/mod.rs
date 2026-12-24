@@ -8,6 +8,7 @@ pub mod issue_events;
 pub mod issue_index;
 pub mod issues;
 pub mod milestones;
+mod removal;
 pub mod thread;
 
 /// Byte-identical to `gitquarry_core::storage::REPOS_PREFIX` — a fixed

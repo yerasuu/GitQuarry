@@ -3138,3 +3138,33 @@ async fn edit_metadata_keeps_stored_people_who_lost_their_grant() {
     edit("renamed", "dave", "").await.unwrap();
     assert!(edit("renamed", "dave", "dave").await.is_err());
 }
+
+/// A comment the bucket keeps is still shown, so its author must not be told
+/// it is gone (#861).
+#[tokio::test]
+async fn a_comment_the_bucket_keeps_is_not_reported_deleted() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = gitquarry_test_support::undeletable::refusing_deletes(ctx(dir.path()), "repos/");
+    let target = test_target(&ctx).await;
+    put_branch(&target, "main", &"a".repeat(40)).await;
+    put_branch(&target, "feature", &"b".repeat(40)).await;
+    let mr = create_test_mr(&ctx, &target).await;
+    add_comment(&ctx, &target, mr.number, "alice", "first", gitquarry_i18n::Locale::En)
+        .await
+        .unwrap();
+    let (comment_id, _) = &list_comments(&ctx, &target, mr.number).await.unwrap()[0];
+
+    let deleted = delete_comment(
+        &ctx,
+        &target,
+        mr.number,
+        comment_id,
+        "alice",
+        false,
+        gitquarry_i18n::Locale::En,
+    )
+    .await;
+
+    assert!(deleted.is_err());
+    assert_eq!(list_comments(&ctx, &target, mr.number).await.unwrap().len(), 1);
+}

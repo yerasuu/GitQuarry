@@ -181,7 +181,9 @@ async fn source(ctx: &AppContext) -> ResolvedRepo {
             .unwrap();
     }
     let comments = issues::list_issue_comments(backend, cipher, uid, 1).await.unwrap();
-    issues::delete_issue_comment(backend.as_ref(), cipher, uid, 1, &comments[0].0).await;
+    issues::delete_issue_comment(backend.as_ref(), cipher, uid, 1, &comments[0].0)
+        .await
+        .unwrap();
     let milestone = MilestoneMeta {
         number: 1,
         title: SECRET.to_string(),

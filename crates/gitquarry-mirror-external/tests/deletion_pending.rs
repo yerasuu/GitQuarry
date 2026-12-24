@@ -319,3 +319,20 @@ async fn an_applied_record_survives_every_re_planning() {
     assert_eq!(applied.expected_sha, OLD);
     assert_eq!(applied.decided_by.as_deref(), Some("mirror:0123456789abcdef"));
 }
+
+/// An approval the bucket keeps would apply again if the ref came back at the
+/// same sha, so the run has to fail rather than count it as dropped (#861).
+#[tokio::test]
+async fn an_approval_the_bucket_keeps_is_not_reported_dropped() {
+    let root = tempfile::tempdir().unwrap();
+    let ctx = gitquarry_test_support::undeletable::refusing_deletes(ctx(root.path()), "repos/");
+    let gone = candidate("refs/heads/gone", DeletionSide::Local, OLD);
+    record(&ctx, &plan(DeletionDecision::Queue, vec![gone])).await;
+    let approved = pending_ref("refs/heads/gone", DeletionSide::Local, OLD);
+    approve(&ctx, &uid(), REPO, MIRROR, approved, "alice").await.unwrap();
+
+    let dropped = record_pending(&ctx, &uid(), MIRROR, &plan(DeletionDecision::Queue, Vec::new())).await;
+
+    assert!(dropped.is_err());
+    assert_eq!(list(&ctx).await[0].status, PendingStatus::Approved);
+}

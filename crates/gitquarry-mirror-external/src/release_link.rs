@@ -16,6 +16,7 @@
 
 use anyhow::{Result, bail};
 use gitquarry_core::crypto::Cipher;
+use gitquarry_core::storage::removal::delete_confirmed;
 use gitquarry_core::storage::uid::Uid;
 use gitquarry_core::storage::{Backend, Cas, REPOS_PREFIX};
 
@@ -237,6 +238,10 @@ pub async fn list_release_links(
 
 /// Removes one link — the release was deleted on both sides (§9.5) and the
 /// tombstone is done.
+///
+/// # Errors
+///
+/// The link is still there, or whether it is couldn't be told.
 pub async fn delete_release_link(
     backend: &dyn Backend,
     cipher: &Cipher,
@@ -244,8 +249,6 @@ pub async fn delete_release_link(
     mirror_id: &str,
     tag: &str,
 ) -> Result<()> {
-    release_links_collection(uid, mirror_id)
-        .delete(backend, cipher, &link_key(tag))
-        .await?;
-    Ok(())
+    let collection = release_links_collection(uid, mirror_id);
+    delete_confirmed(backend, cipher, &collection, &link_key(tag)).await
 }

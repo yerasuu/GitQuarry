@@ -990,3 +990,42 @@ async fn edit_keeps_a_stored_assignee_who_lost_the_grant() {
         ["dave"]
     );
 }
+
+/// A comment the bucket keeps is still shown, so its author must not be told
+/// it is gone (#861).
+#[tokio::test]
+async fn a_comment_the_bucket_keeps_is_not_reported_deleted() {
+    let dir = tempfile::tempdir().unwrap();
+    let (healthy, _fake) = test_state(dir.path()).await;
+    let state = gitquarry_tracker::state::TrackerState {
+        backend: gitquarry_test_support::undeletable::Undeletable::over(healthy.backend.clone(), "repos/"),
+        ..healthy.as_ref().clone()
+    };
+    let target = test_target();
+    let issue = create(&state, &target, "Bug", "b", "alice").await.unwrap();
+    add_comment(
+        &state,
+        &target,
+        issue.number,
+        "alice",
+        "first",
+        gitquarry_i18n::Locale::En,
+    )
+    .await
+    .unwrap();
+    let (comment_id, _) = &list_comments(&state, &target, issue.number).await.unwrap()[0];
+
+    let deleted = delete_comment(
+        &state,
+        &target,
+        issue.number,
+        comment_id,
+        "alice",
+        false,
+        gitquarry_i18n::Locale::En,
+    )
+    .await;
+
+    assert!(deleted.is_err());
+    assert_eq!(list_comments(&state, &target, issue.number).await.unwrap().len(), 1);
+}

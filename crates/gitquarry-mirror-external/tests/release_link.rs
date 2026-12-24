@@ -132,3 +132,20 @@ fn a_record_stored_with_the_old_etag_key_still_loads() {
     assert_eq!((link.remote_id.as_str(), link.attempts), ("7", 2));
     assert!(!serde_json::to_string(&link).unwrap().contains("etag"));
 }
+
+#[tokio::test]
+async fn a_link_the_bucket_keeps_is_not_reported_deleted() {
+    let dir = tempfile::tempdir().unwrap();
+    let b = gitquarry_test_support::undeletable::Undeletable::over(backend(dir.path()), "repos/");
+    let backend = b.as_ref();
+    let c = cipher();
+    let (cipher, uid) = (&c, uid());
+    put_release_link(backend, cipher, &uid, "m1", &sample("v3"), None)
+        .await
+        .unwrap();
+
+    assert!(delete_release_link(backend, cipher, &uid, "m1", "v3").await.is_err());
+
+    let (kept, _) = get_release_link(backend, cipher, &uid, "m1", "v3").await.unwrap();
+    assert!(kept.is_some());
+}

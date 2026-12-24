@@ -14,6 +14,7 @@ use crate::access::{self, ExternalMirror};
 use anyhow::{Result, bail};
 use gitquarry_core::app::AppContext;
 use gitquarry_core::crypto::Cipher;
+use gitquarry_core::storage::removal::delete_confirmed;
 use gitquarry_core::storage::uid::Uid;
 use gitquarry_core::storage::{Backend, Cas, REPOS_PREFIX};
 use s3db::Collection;
@@ -375,7 +376,7 @@ pub async fn record_pending(ctx: &AppContext, uid: &Uid, mirror_id: &str, plan: 
                 }
             }
             _ => {
-                collection.delete(backend.as_ref(), &ctx.cipher, &name).await?;
+                delete_confirmed(backend.as_ref(), &ctx.cipher, &collection, &name).await?;
                 update.dropped.push(entry);
             }
         }
@@ -604,9 +605,8 @@ pub(crate) async fn record_applied(
 /// didn't happen (a lost lease, a refusal), so no record claims a deletion
 /// that a restore would find undone.
 pub(crate) async fn discard_applied(ctx: &AppContext, uid: &Uid, mirror_id: &str, name: &str) -> Result<()> {
-    pending_collection(uid, mirror_id)
-        .delete(ctx.backend().as_ref(), &ctx.cipher, name)
-        .await
+    let collection = pending_collection(uid, mirror_id);
+    delete_confirmed(ctx.backend().as_ref(), &ctx.cipher, &collection, name).await
 }
 
 /// Removes the queue entry of a ref whose deletion was just applied: its
@@ -618,9 +618,9 @@ pub(crate) async fn remove_queued(
     side: DeletionSide,
     ref_name: &str,
 ) -> Result<()> {
-    pending_collection(uid, mirror_id)
-        .delete(ctx.backend().as_ref(), &ctx.cipher, &entry_name(side, ref_name))
-        .await
+    let collection = pending_collection(uid, mirror_id);
+    let name = entry_name(side, ref_name);
+    delete_confirmed(ctx.backend().as_ref(), &ctx.cipher, &collection, &name).await
 }
 
 /// Deletes every record of an applied deletion of `mirror`, restored or
@@ -648,7 +648,7 @@ pub(crate) async fn purge_expired_applied(ctx: &AppContext, uid: &Uid, mirror: &
             continue;
         };
         if record.status.is_record() && expired(&record, &cutoff) {
-            collection.delete(backend.as_ref(), &ctx.cipher, &name).await?;
+            delete_confirmed(backend.as_ref(), &ctx.cipher, &collection, &name).await?;
             purged += 1;
         }
     }
