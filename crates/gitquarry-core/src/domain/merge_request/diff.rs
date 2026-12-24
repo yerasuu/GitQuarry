@@ -1,0 +1,213 @@
+use super::source_fork;
+use crate::app::{AppContext, ResolvedRepo};
+use crate::git;
+use crate::storage::merge_requests::MergeRequestMeta;
+use anyhow::Result;
+
+#[derive(Default)]
+pub struct MrDiff {
+    pub stat: String,
+    pub diff: String,
+    pub commits: Vec<git::browse::CommitInfo>,
+    /// `stat` or `diff` hit [`diff`]'s `max_bytes` and holds only a prefix.
+    pub truncated: bool,
+    /// The source head this diff was computed from, for a review form to
+    /// send back as the head the reviewer saw. `None` when the source
+    /// branch (or its fork) is gone.
+    pub head_sha: Option<String>,
+}
+
+/// For a same-repo MR, `mr.source_branch` is already a local ref in
+/// `git_dir` — no fetch needed. For a cross-fork one, opens the fork's own
+/// mirror and [`crate::git::fetch_local`]s `source_branch` into `git_dir`,
+/// returning the commit to diff/merge against instead. Only adds objects, so
+/// holding the target's lock shared is enough. `None` if [`source_fork`]
+/// finds no fork.
+///
+/// Waiting for the fork's lock with the target's held can't deadlock: it is
+/// always taken after its parent's ([`super::create`] only accepts a fork of the
+/// target), and a repo is never a fork of one of its own forks.
+pub(super) async fn fetch_source_ref(
+    ctx: &AppContext,
+    target: &ResolvedRepo,
+    git_dir: &std::path::Path,
+    mr: &MergeRequestMeta,
+) -> Result<Option<String>> {
+    if mr.source_repo == target.uid {
+        return Ok(Some(mr.source_branch.clone()));
+    }
+    let Some(source) = source_fork(ctx, mr).await? else {
+        return Ok(None);
+    };
+    let source_mirror = ctx.open_mirror_read(&source).await?;
+    git::fetch_local(
+        git_dir,
+        &source_mirror.path,
+        &format!("refs/heads/{}", mr.source_branch),
+    )
+    .await
+    .map(Some)
+}
+
+/// The diff/commit-list an MR proposes: `target_branch` (base) vs
+/// `source_branch` (head, fetched via [`fetch_source_ref`] if cross-fork),
+/// same three-dot/two-dot convention `webui::repo::compare::render_compare`
+/// uses for the standalone compare view. Takes the *target*'s already-open
+/// mirror's `git_dir` rather than opening one itself — `webui::repo::handler_repo`
+/// already holds the target repo's mirror lock for the whole request by the
+/// time it reaches a `"merge"` view, and `AppContext::open_mirror`'s lock
+/// isn't reentrant: a second call on the *target* from in here would
+/// deadlock against the caller's own guard (opening the *source* fork's
+/// mirror is fine — different uid, different lock).
+///
+/// `stat` and `diff` each stop at `max_bytes` ([`MrDiff::truncated`] says
+/// so): anyone who can read the repo can open a merge request page, and the
+/// two branches can be arbitrarily far apart.
+pub async fn diff(
+    ctx: &AppContext,
+    target: &ResolvedRepo,
+    git_dir: &std::path::Path,
+    mr: &MergeRequestMeta,
+    max_bytes: u64,
+) -> Result<MrDiff> {
+    // Tolerated, not propagated: for a cross-fork merge request this opens
+    // the source fork's mirror and fetches from it, and that fork may be
+    // gone by now — which is the same "nothing to compare" case as a
+    // deleted branch, not a server error.
+    let head_sha = match fetch_source_ref(ctx, target, git_dir, mr).await.ok().flatten() {
+        Some(head_ref) => git::browse::resolve_commit(git_dir, &head_ref).await?,
+        None => None,
+    };
+    let Some((base, head)) = diff_endpoints(git_dir, mr, head_sha.as_deref()).await? else {
+        return Ok(MrDiff {
+            head_sha,
+            ..MrDiff::default()
+        });
+    };
+    let (stat, stat_truncated) = git::browse::diffstat_range(git_dir, &base, &head, max_bytes).await?;
+    let (diff, diff_truncated) = git::browse::diff_range(git_dir, &base, &head, max_bytes).await?;
+    let range = format!("{base}..{head}");
+    let commits = git::browse::log(git_dir, &range, usize::MAX, None).await?;
+    Ok(MrDiff {
+        stat,
+        diff,
+        commits,
+        truncated: stat_truncated || diff_truncated,
+        head_sha,
+    })
+}
+
+/// The `(base, head)` pair [`diff`] compares, or `None` when there is
+/// nothing left to compare at all.
+///
+/// Normally that is simply `(target_branch, source_branch)`. The reason it
+/// needs resolving at all is that a *merged* merge request usually outlives
+/// its source branch — the merge form's own "delete branch" checkbox
+/// removes it — and every `git diff base...head` behind the merge-request
+/// page then failed on an unknown revision, so viewing a closed merge
+/// request returned a 500.
+///
+/// The fallback compares the merge commit against its own first parent,
+/// which for both a merge and a squash is exactly what the merge request
+/// landed on the target. A rebase-merged one is the imperfect case: its
+/// recorded sha is the last replayed commit, so only that commit shows —
+/// still an honest, readable page rather than an error, and the commit
+/// list beside it says the same.
+///
+/// `None` (an empty diff, no error) is the last resort: a merge request
+/// closed *without* merging whose branch was then deleted has no surviving
+/// endpoint to reconstruct anything from.
+async fn diff_endpoints(
+    git_dir: &std::path::Path,
+    mr: &MergeRequestMeta,
+    head: Option<&str>,
+) -> Result<Option<(String, String)>> {
+    if let Some(head) = head
+        && git::browse::resolve_commit(git_dir, &mr.target_branch).await?.is_some()
+        // A merged merge request whose branch outlived the merge is the one
+        // case where the live pair says nothing: the source is now an
+        // ancestor of the target, so `base...head` is empty and the page
+        // claimed a merge that plainly changed things had no changes at
+        // all. Fall through to the merge commit, which still holds them.
+        // Only when it really is contained -- a rebase-merged branch keeps
+        // its original commits, which aren't in the target under those
+        // shas, and comparing them is still the truest answer available.
+        && !git::is_ancestor(git_dir, head, &mr.target_branch).await.unwrap_or(false)
+    {
+        return Ok(Some((mr.target_branch.clone(), head.to_string())));
+    }
+    if let Some(merge) = mr.merge_commit_sha.as_deref()
+        && git::browse::resolve_commit(git_dir, merge).await?.is_some()
+    {
+        // Three-dot against the merge's own first parent is the same set of
+        // changes two-dot would give (the first parent *is* the merge base
+        // of the pair), and keeps this on the identical code path the
+        // normal case uses.
+        return Ok(Some((format!("{merge}^"), merge.to_string())));
+    }
+    Ok(None)
+}
+
+/// Whether this MR would merge cleanly right now: `None` for a clean
+/// merge, `Some(paths)` for the files that conflict. Dry-run only —
+/// `git merge-tree` writes nothing beyond git's own scratch objects, so
+/// unlike [`super::merge()`] this can be called on a plain page render.
+///
+/// Deliberately probes the `Merge` strategy alone even though an MR can be
+/// merged three ways: `Squash` computes the identical tree (it differs
+/// only in how many parents the commit gets), and `Rebase` replays commit
+/// by commit, so a conflict there depends on which commit you stop at.
+/// Reporting "merge and squash would conflict here" is honest for two of
+/// the three and never a false *clean* for the third — a rebase that
+/// conflicts always has at least one conflicting path in this set too.
+///
+/// Errors like a deleted branch or fork surface as `Ok(None)`, not `Err`:
+/// this only ever decorates a page, and a merge attempt reports the real
+/// reason properly. A view must not 500 because a probe couldn't run.
+pub async fn conflicts(
+    ctx: &AppContext,
+    target: &ResolvedRepo,
+    git_dir: &std::path::Path,
+    mr: &MergeRequestMeta,
+) -> Result<Option<Vec<String>>> {
+    let Ok(Some(head_ref)) = fetch_source_ref(ctx, target, git_dir, mr).await else {
+        return Ok(None);
+    };
+    let (manifest, _etag) = target.remote.get_manifest().await?;
+    let Some(target_sha) = manifest.refs.get(&format!("refs/heads/{}", mr.target_branch)).cloned() else {
+        return Ok(None);
+    };
+    let Some(head_sha) = git::browse::resolve_commit(git_dir, &head_ref).await? else {
+        return Ok(None);
+    };
+    match git::merge_tree(git_dir, &target_sha, &head_sha, None).await {
+        Ok(git::MergeTreeOutcome::Conflicted(paths)) => Ok(Some(paths)),
+        Ok(git::MergeTreeOutcome::Clean(_)) => Ok(None),
+        // Any failure is "can't tell" here, because this only decorates a
+        // page (see the doc above); a merge attempt reports the real reason.
+        Err(_) => Ok(None),
+    }
+}
+
+/// Whether this merge request could be merged by moving the target branch
+/// alone — the target is still an ancestor of the source, nothing diverged.
+/// Read-only, and tolerant like [`conflicts`] of a branch that has since
+/// gone: a probe that only decorates a page must never fail the page.
+pub async fn fast_forwardable(
+    ctx: &AppContext,
+    target: &ResolvedRepo,
+    git_dir: &std::path::Path,
+    mr: &MergeRequestMeta,
+) -> Result<bool> {
+    let Ok(Some(head_ref)) = fetch_source_ref(ctx, target, git_dir, mr).await else {
+        return Ok(false);
+    };
+    let (manifest, _etag) = target.remote.get_manifest().await?;
+    let Some(target_sha) = manifest.refs.get(&format!("refs/heads/{}", mr.target_branch)).cloned() else {
+        return Ok(false);
+    };
+    let Some(head_sha) = git::browse::resolve_commit(git_dir, &head_ref).await? else {
+        return Ok(false);
+    };
+    Ok(git::is_ancestor(git_dir, &target_sha, &head_sha).await.unwrap_or(false))
+}
