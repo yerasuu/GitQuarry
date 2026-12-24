@@ -95,7 +95,9 @@ pub(crate) async fn restore_config(
                 continue;
             }
             if outcome == DeletionOutcome::GraceRestarted {
-                settings::set_deleted_index(live, live_cipher, uid, true).await;
+                settings::index_deleted(live, live_cipher, uid)
+                    .await
+                    .context("listing the repo for its purge: it stays deleted, run the restore again")?;
             }
         }
         return Ok(Some(RestoredDeletion {

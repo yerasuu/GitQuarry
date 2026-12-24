@@ -673,14 +673,27 @@ fn deleted_index() -> Collection {
 /// [`set_visible_index`] already has for the site's anonymous listing. Same
 /// best-effort tolerance: a missed write either strands an entry here
 /// (harmless — the sweep re-checks `RepoConfig::deleted_at` before touching
-/// anything) or misses one (the repo just outlives its grace window one
-/// sweep cycle longer, self-heals whenever this is called again).
+/// anything) or misses one, and then nothing ever purges the repo: whoever
+/// marks one deleted calls [`index_deleted`].
 pub async fn set_deleted_index(backend: &dyn Backend, cipher: &Cipher, repo_uid: &Uid, deleted: bool) {
     if deleted {
-        let _ = deleted_index().put(backend, cipher, repo_uid.as_str(), &(), None).await;
+        let _ = index_deleted(backend, cipher, repo_uid).await;
     } else {
         let _ = deleted_index().delete(backend, cipher, repo_uid.as_str()).await;
     }
+}
+
+/// [`set_deleted_index`]'s `deleted` half for a caller that must know that
+/// the entry is there.
+///
+/// # Errors
+///
+/// The entry couldn't be written; one already there is no error.
+pub async fn index_deleted(backend: &dyn Backend, cipher: &Cipher, repo_uid: &Uid) -> Result<()> {
+    deleted_index()
+        .put(backend, cipher, repo_uid.as_str(), &(), None)
+        .await?;
+    Ok(())
 }
 
 /// Every repo uid currently indexed as soft-deleted — same "hint, not a

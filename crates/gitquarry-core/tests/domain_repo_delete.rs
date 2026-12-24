@@ -54,6 +54,37 @@ async fn delete_hides_the_repo_then_restore_undoes_it() {
     );
 }
 
+/// The sweep only purges what its index lists, so a repo deleted without an
+/// entry there stayed in the bucket for good (#854). A directory sits where
+/// the entry goes, so the bucket refuses it.
+#[tokio::test]
+async fn a_delete_the_sweep_would_never_see_changes_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let bucket = dir.path().join("bucket");
+    let ctx = gitquarry_core::app::AppContext {
+        backend: gitquarry_test_support::files_backend(&bucket),
+        ..gitquarry_test_support::ctx(&dir.path().join("other"))
+    };
+    let resolved = repo::create(&ctx, "team/proj", None, None, None, Visibility::Public)
+        .await
+        .unwrap()
+        .unwrap();
+    let entry = bucket.join(format!(".conf/index/repo-deleted/{}.json", resolved.uid));
+    std::fs::create_dir_all(&entry).unwrap();
+
+    assert!(repo::delete(&ctx, &resolved, "team/proj").await.is_err());
+
+    let (config, _etag) = resolved.remote.get_repo_config().await.unwrap();
+    assert_eq!(config.deleted_at, None);
+    let visible = storage::settings::list_visible_repo_uids(ctx.backend().as_ref()).await;
+    assert_eq!(visible.unwrap(), std::slice::from_ref(&resolved.uid));
+
+    std::fs::remove_dir(&entry).unwrap();
+    repo::delete(&ctx, &resolved, "team/proj").await.unwrap();
+    let deleted = storage::settings::list_deleted_repo_uids(ctx.backend().as_ref()).await;
+    assert_eq!(deleted.unwrap(), std::slice::from_ref(&resolved.uid));
+}
+
 #[tokio::test]
 async fn delete_twice_and_restore_without_deleting_both_reject() {
     let dir = tempfile::tempdir().unwrap();

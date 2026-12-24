@@ -597,7 +597,10 @@ async fn retry_deleted_at(ctx: &AppContext, resolved: &ResolvedRepo, deletion: D
 
 /// The indexes move only after the config write landed, since an index
 /// updated for a write that never happened leaves the repo hidden but not
-/// deleted (or out of the sweep's index while `deleted_at` stays set).
+/// deleted (or out of the sweep's index while `deleted_at` stays set). The
+/// exception is the sweep's entry of a repo being deleted: without it nothing
+/// purges the repo, and the sweep drops one that turns out to be of a live
+/// repo. It is written again afterwards in case the sweep did so in between.
 async fn set_deleted_at_over(
     ctx: &AppContext,
     resolved: &ResolvedRepo,
@@ -618,6 +621,11 @@ async fn set_deleted_at_over(
         ..current
     };
     let backend = ctx.backend();
+    if matches!(deletion, Deletion::Delete) {
+        storage::settings::index_deleted(backend.as_ref(), &ctx.cipher, &resolved.uid)
+            .await
+            .context("repo not deleted: couldn't list it for the purge that follows its grace window")?;
+    }
     let cas =
         storage::settings::put_repo_config(backend.as_ref(), resolved.uid.as_str(), &config, etag, &ctx.cipher).await?;
     if cas == Cas::Ok {
