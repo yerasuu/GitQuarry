@@ -69,9 +69,13 @@ impl Work {
     /// the ref the manifest's `HEAD` points at.
     pub async fn push(&self, repo: &ResolvedRepo, head: &str) {
         let packs = tempfile::tempdir().expect("creating the pack dir");
-        if let Some(pack) = gitquarry_core::git::pack_all_objects(&self.git_dir(), packs.path())
-            .await
-            .expect("packing the work repo")
+        if let Some(pack) = gitquarry_core::git::pack_all_objects(
+            &self.git_dir(),
+            packs.path(),
+            gitquarry_core::git::PeerFetchLimits::default().max_memory_bytes,
+        )
+        .await
+        .expect("packing the work repo")
         {
             repo.remote
                 .upload_pack(&pack.base_name, &pack.pack_path, &pack.idx_path)

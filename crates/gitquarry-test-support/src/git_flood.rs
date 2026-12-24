@@ -110,10 +110,14 @@ pub async fn many_refs_remote(refs: Arc<ManyRefs>) -> String {
 
 async fn pack_of(work: &Work) -> Arc<[u8]> {
     let packs = tempfile::tempdir().unwrap();
-    let pack = gitquarry_core::git::pack_all_objects(&work.git_dir(), packs.path())
-        .await
-        .unwrap()
-        .unwrap();
+    let pack = gitquarry_core::git::pack_all_objects(
+        &work.git_dir(),
+        packs.path(),
+        gitquarry_core::git::PeerFetchLimits::default().max_memory_bytes,
+    )
+    .await
+    .unwrap()
+    .unwrap();
     std::fs::read(pack.pack_path).unwrap().into()
 }
 

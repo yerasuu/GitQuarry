@@ -54,10 +54,14 @@ async fn a_stored_sha256_repo_is_materialised_as_sha256() {
     let work = tempfile::tempdir().unwrap();
     let sha = seed_sha256_repo(work.path()).await;
     let packs = tempfile::tempdir().unwrap();
-    let pack = git::pack_all_objects(&work.path().join(".git"), packs.path())
-        .await
-        .unwrap()
-        .unwrap();
+    let pack = git::pack_all_objects(
+        &work.path().join(".git"),
+        packs.path(),
+        git::PeerFetchLimits::default().max_memory_bytes,
+    )
+    .await
+    .unwrap()
+    .unwrap();
     resolved
         .remote
         .upload_pack(&pack.base_name, &pack.pack_path, &pack.idx_path)
@@ -94,10 +98,14 @@ async fn a_sha256_repo_without_refs_is_still_read_as_sha256_from_its_packs() {
     let work = tempfile::tempdir().unwrap();
     seed_sha256_repo(work.path()).await;
     let packs = tempfile::tempdir().unwrap();
-    let pack = git::pack_all_objects(&work.path().join(".git"), packs.path())
-        .await
-        .unwrap()
-        .unwrap();
+    let pack = git::pack_all_objects(
+        &work.path().join(".git"),
+        packs.path(),
+        git::PeerFetchLimits::default().max_memory_bytes,
+    )
+    .await
+    .unwrap()
+    .unwrap();
     resolved
         .remote
         .upload_pack(&pack.base_name, &pack.pack_path, &pack.idx_path)

@@ -179,10 +179,14 @@ impl Fixture {
         let packs = tempfile::tempdir().unwrap();
         let spare = Work::new().await;
         spare.commit(&[("spare.txt", "1\n")], "spare").await;
-        let pack = core_git::pack_all_objects(&spare.git_dir(), packs.path())
-            .await
-            .unwrap()
-            .unwrap();
+        let pack = core_git::pack_all_objects(
+            &spare.git_dir(),
+            packs.path(),
+            core_git::PeerFetchLimits::default().max_memory_bytes,
+        )
+        .await
+        .unwrap()
+        .unwrap();
         repo.remote
             .upload_pack(&pack.base_name, &pack.pack_path, &pack.idx_path)
             .await

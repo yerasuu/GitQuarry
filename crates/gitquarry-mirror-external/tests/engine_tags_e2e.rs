@@ -334,9 +334,13 @@ impl World {
     async fn publish(&self, name: &str) {
         let sha = git(self.lw.path(), &["rev-parse", &tag(name)]).await;
         let packs = tempfile::tempdir().unwrap();
-        if let Some(pack) = gitquarry_core::git::pack_all_objects(&self.lw.git_dir(), packs.path())
-            .await
-            .unwrap()
+        if let Some(pack) = gitquarry_core::git::pack_all_objects(
+            &self.lw.git_dir(),
+            packs.path(),
+            gitquarry_core::git::PeerFetchLimits::default().max_memory_bytes,
+        )
+        .await
+        .unwrap()
         {
             self.repo
                 .remote

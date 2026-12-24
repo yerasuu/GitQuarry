@@ -12,10 +12,14 @@ async fn sha256_source(ctx: &AppContext) -> (ResolvedRepo, String) {
     let work = tempfile::tempdir().unwrap();
     let sha = commit_in_new_repo(work.path(), "sha256").await;
     let packs = tempfile::tempdir().unwrap();
-    let pack = gitquarry_core::git::pack_all_objects(&work.path().join(".git"), packs.path())
-        .await
-        .unwrap()
-        .unwrap();
+    let pack = gitquarry_core::git::pack_all_objects(
+        &work.path().join(".git"),
+        packs.path(),
+        gitquarry_core::git::PeerFetchLimits::default().max_memory_bytes,
+    )
+    .await
+    .unwrap()
+    .unwrap();
     repo.remote
         .upload_pack(&pack.base_name, &pack.pack_path, &pack.idx_path)
         .await

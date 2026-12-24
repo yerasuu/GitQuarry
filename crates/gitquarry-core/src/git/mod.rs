@@ -694,7 +694,13 @@ pub async fn pack_objects_for_tips<'a>(
     // never buffered here the way a separate `rev-list --objects` is.
     let args = [OsStr::new("pack-objects"), OsStr::new("--revs"), prefix.as_os_str()];
     let out = feed(git_dir, &args, &input, None, max_memory).await?;
-    let pack = pack_files(out_dir, &out)?;
+    written_pack(out_dir, &out).await
+}
+
+/// [`pack_files`] of a `pack-objects` that walked the history itself, None when
+/// the walk found nothing.
+async fn written_pack(out_dir: &Path, stdout: &[u8]) -> Result<Option<PackFiles>> {
+    let pack = pack_files(out_dir, stdout)?;
     if pack_object_count(&pack.pack_path).await? == 0 {
         // pack-objects writes a header-only pack for an empty walk. Removed
         // so nothing reusing `out_dir` takes it for a real one; the `.rev`
@@ -755,15 +761,54 @@ async fn pack_object_count(pack_path: &Path) -> Result<u32> {
     Ok(u32::from_be_bytes(count))
 }
 
-/// Packs every object reachable from any ref (`git rev-list --all
-/// --objects`) — federation layer 2's fork-from-peer seed
-/// (`domain::repo::fork_from_peer`): unlike [`pack_objects_for_push`]
-/// (one new tip, excluding what the other side already has), a freshly
-/// forked destination bucket has nothing yet, so this needs everything the
-/// synced peer mirror has, not just one branch's history.
-pub async fn pack_all_objects(git_dir: &Path, out_dir: &Path) -> Result<Option<PackFiles>> {
-    let rev_list_args: Vec<&OsStr> = vec![OsStr::new("rev-list"), OsStr::new("--all"), OsStr::new("--objects")];
-    pack_objects_from_rev_list(git_dir, &rev_list_args, out_dir).await
+/// Keeps what [`pack_all_objects`] needs for the files of an ordinary repo well
+/// under a gigabyte: by default git looks for deltas with a thread per
+/// processor, each holding ten files of up to 512 MiB. Deltas the packs already
+/// have are kept whatever the size of the file.
+const PACK_ALL_ARGS: [&str; 6] = [
+    "-c",
+    "pack.threads=4",
+    "-c",
+    "pack.windowMemory=64m",
+    "-c",
+    "core.bigFileThreshold=32m",
+];
+
+/// Packs every object reachable from any ref — federation layer 2's
+/// fork-from-peer seed (`domain::remote_fork`): unlike
+/// [`pack_objects_for_push`] (one new tip, excluding what the other side
+/// already has), a freshly forked destination bucket has nothing yet, so this
+/// needs everything the synced peer mirror has, not just one branch's history.
+/// Returns None when there is nothing, never an empty pack.
+///
+/// The peer chose those objects, so git gets at most `max_memory` bytes, as a
+/// limit of the process like [`fetch_remote_url`]'s, and it walks the history
+/// itself: a list of the objects would be held here, where nothing limits it.
+///
+/// # Errors
+///
+/// git fails, which it also does when it needs more memory than that.
+pub async fn pack_all_objects(git_dir: &Path, out_dir: &Path, max_memory: u64) -> Result<Option<PackFiles>> {
+    let out = Command::from(gitquarry_config::child_command("sh"))
+        .env("GIT_DIR", git_dir)
+        .args(["-c", "ulimit -d \"$1\" || exit 125; shift; exec git \"$@\"", "sh"])
+        .arg(max_memory.div_ceil(1024).to_string())
+        .args(PACK_ALL_ARGS)
+        .args(["pack-objects", "--quiet", "--all"])
+        .arg(out_dir.join("pack"))
+        // It also reads revisions from there.
+        .stdin(Stdio::null())
+        .kill_on_drop(true)
+        .output()
+        .await
+        .context("couldn't run git pack-objects")?;
+    if !out.status.success() {
+        bail!(
+            "git pack-objects failed, limited to {max_memory} bytes of memory: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
+    }
+    written_pack(out_dir, &out.stdout).await
 }
 
 /// New blob objects `new_sha` introduces on top of `have_tips` (same
@@ -863,21 +908,6 @@ pub async fn new_commit_shas(git_dir: &Path, new_sha: &str, have_tips: &[String]
     let input = rev_walk_input([new_sha], have_tips)?;
     let out = run_with_stdin(git_dir, &[OsStr::new("rev-list"), OsStr::new("--stdin")], &input).await?;
     Ok(String::from_utf8_lossy(&out).lines().map(str::to_string).collect())
-}
-
-async fn pack_objects_from_rev_list(
-    git_dir: &Path,
-    rev_list_args: &[&OsStr],
-    out_dir: &Path,
-) -> Result<Option<PackFiles>> {
-    let objects = run(Some(git_dir), rev_list_args).await?;
-    if objects.trim_ascii().is_empty() {
-        return Ok(None);
-    }
-
-    let prefix = out_dir.join("pack");
-    let out = run_with_stdin(git_dir, &[OsStr::new("pack-objects"), prefix.as_os_str()], &objects).await?;
-    pack_files(out_dir, &out).map(Some)
 }
 
 /// A pack name no other upload has used or will: `pack-` and as many random

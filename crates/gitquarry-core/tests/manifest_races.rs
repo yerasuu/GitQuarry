@@ -687,10 +687,14 @@ async fn a_spooled_manifest_write_does_not_outlive_a_repack() {
     let work = Work::new().await;
     let sha = work.commit(&[("spooled.txt", "1\n")], "spooled").await;
     let packs = tempfile::tempdir().unwrap();
-    let pack = core_git::pack_all_objects(&work.git_dir(), packs.path())
-        .await
-        .unwrap()
-        .unwrap();
+    let pack = core_git::pack_all_objects(
+        &work.git_dir(),
+        packs.path(),
+        core_git::PeerFetchLimits::default().max_memory_bytes,
+    )
+    .await
+    .unwrap()
+    .unwrap();
     let spool = tempfile::tempdir().unwrap();
     {
         let spooled = Arc::new(s3db::SpooledBackend::new(fx.racing.clone(), spool.path()));

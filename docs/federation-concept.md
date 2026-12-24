@@ -225,7 +225,8 @@ have no command, since only this instance's own pages use them.
   of messages is killed and keeps the peer waiting 30 s; so does a repo with
   more than 100,000 refs (one for every four parts of a name), counted before a
   first fetch and before any fetch writes its refs, and any of these removes the
-  repo's mirror; refs are packed into one file after each fetch; a peer
+  repo's mirror; packing the mirror to fork it gets the same 1 GiB, and the fork
+  fails if it needs more; refs are packed into one file after each fetch; a peer
   gets at most 256 mirrors; a failed first fetch leaves no mirror behind. The
   mirror lives under the mirrors dir at `_remote/<peer>/<repo>` and ages out
   through the normal mirror sweep.

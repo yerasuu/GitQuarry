@@ -314,3 +314,41 @@ async fn pack_objects_for_tips_is_stopped_past_the_memory_it_is_given() {
         .expect("a pack of the commit");
     assert_eq!(pack_object_ids(&pack).len(), 6);
 }
+
+/// What a peer sent is packed again to fork it, and the peer chooses how much
+/// memory that takes.
+#[tokio::test]
+async fn pack_all_objects_is_stopped_past_the_memory_it_is_given() {
+    let work = gitquarry_test_support::Work::new().await;
+    let big: Vec<(String, String)> = (0..4)
+        .map(|n| (format!("v{n}"), n.to_string().repeat(24 << 20)))
+        .collect();
+    let files: Vec<(&str, &str)> = big.iter().map(|(name, text)| (name.as_str(), text.as_str())).collect();
+    work.commit(&files, "big").await;
+    git(work.path(), &["tag", "-a", "-m", "one", "v1"]).await;
+    let out = tempfile::tempdir().unwrap();
+
+    let err = pack_all_objects(&work.git_dir(), out.path(), 64 << 20)
+        .await
+        .unwrap_err();
+    assert!(format!("{err:#}").contains("67108864 bytes of memory"), "{err:#}");
+
+    let limit = PeerFetchLimits::default().max_memory_bytes;
+    let pack = pack_all_objects(&work.git_dir(), out.path(), limit)
+        .await
+        .unwrap()
+        .expect("a pack of the tag, its commit, the tree and the files");
+    assert_eq!(pack_object_ids(&pack).len(), 7);
+}
+
+#[tokio::test]
+async fn pack_all_objects_makes_no_pack_of_a_repo_without_refs() {
+    let work = gitquarry_test_support::Work::new().await;
+    let out = tempfile::tempdir().unwrap();
+
+    let limit = PeerFetchLimits::default().max_memory_bytes;
+    let pack = pack_all_objects(&work.git_dir(), out.path(), limit).await.unwrap();
+
+    assert!(pack.is_none(), "{pack:?}");
+    assert_eq!(std::fs::read_dir(out.path()).unwrap().count(), 0);
+}

@@ -106,7 +106,8 @@ because a large repository or file needs a lot too, and `index-pack` more the
 more processors there are. It is a watch, not a hard limit: it looks ten times a
 second, adds up nothing between processes, and works on Linux only. It covers
 neither fetches from federation peers, which have a fixed limit, nor clones and
-pushes to this server. Like every key it can be given as
+pushes to this server. `gitquarry repack` and merges made on this server aren't
+covered either, even in a repository mirrored from a forge. Like every key it can be given as
 `GITQUARRY__MIRRORS__PACK_MAX_MEMORY_MIB` or `--set mirrors.pack_max_memory_mib=2048`.
 
 `gitquarry-hook.log`, in each mirror's git directory, is the pre-receive hook's operator log, one append per
