@@ -667,6 +667,9 @@ pub(super) enum Denial {
     /// The password matched, but the account has two-factor authentication
     /// on, and Basic auth has no way to carry the second factor.
     NeedsToken,
+    /// The credential is a federation token and federation can't say whether
+    /// it is a good one.
+    Unavailable,
 }
 
 impl Denial {
@@ -680,6 +683,7 @@ impl Denial {
             Denial::NotFound => (StatusCode::NOT_FOUND, "repository not found").into_response(),
             Denial::TooManyAttempts => too_many_requests(),
             Denial::NeedsToken => unauthorized_with(NEEDS_TOKEN),
+            Denial::Unavailable => (StatusCode::SERVICE_UNAVAILABLE, TOKEN_UNCHECKED).into_response(),
         }
     }
 }
@@ -806,14 +810,26 @@ async fn authenticate(
         return Ok(Ok(cred));
     }
     if let Some(federation) = &ctx.federation {
-        let outcome = crate::auth::federation_token::resolve_token(federation, &username, repo_uid).await;
-        if outcome.ok
-            && let Some(resolved_username) = outcome.username
-        {
-            return Ok(Ok(Credential::Token {
-                username: resolved_username,
-                write: outcome.write.unwrap_or(false),
-            }));
+        match crate::auth::federation_token::resolve_token(federation, &username, repo_uid).await {
+            Ok(outcome) => {
+                if outcome.ok
+                    && let Some(resolved_username) = outcome.username
+                {
+                    return Ok(Ok(Credential::Token {
+                        username: resolved_username,
+                        write: outcome.write.unwrap_or(false),
+                    }));
+                }
+            }
+            Err(e) => {
+                tracing::warn!(target: "gitquarry::http", error = %format!("{e:#}"), "couldn't ask federation about a git credential");
+                // Tried as a password it would count against the client, and
+                // the 401 would make git forget a token that may be good.
+                // Anything else is a username: passwords don't need federation.
+                if crate::auth::federation_token::is_token_shaped(&username) {
+                    return Ok(Err(Denial::Unavailable));
+                }
+            }
         }
     }
     match ctx.login_attempts.begin(Some(client), &username) {
@@ -872,6 +888,9 @@ async fn resolve_local_pat(ctx: &AppContext, secret: &str, repo_uid: &Uid) -> Re
 /// What git shows the user when [`Denial::NeedsToken`] refuses a password.
 pub(super) const NEEDS_TOKEN: &str =
     "this account uses two-factor authentication: sign in with a personal access token instead of the password";
+
+/// What git shows the user when [`Denial::Unavailable`] refuses a token.
+pub(super) const TOKEN_UNCHECKED: &str = "the token can't be checked right now, try again later";
 
 fn unauthorized() -> Response {
     unauthorized_with("credentials required")

@@ -29,33 +29,46 @@ pub struct TokenResolveOutcome {
     pub write: Option<bool>,
 }
 
-const TOKEN_NOT_RESOLVED: TokenResolveOutcome = TokenResolveOutcome {
-    ok: false,
-    username: None,
-    write: None,
-};
+/// Whether `secret` has the shape federation gives the tokens it issues
+/// (`token_` and 40 hexadecimal digits, `access::tokens::generate_secret`
+/// there), and so is no username somebody sent with a password.
+pub fn is_token_shaped(secret: &str) -> bool {
+    secret
+        .strip_prefix("token_")
+        .is_some_and(|raw| raw.len() == 40 && raw.bytes().all(|b| b.is_ascii_hexdigit()))
+}
 
 /// `POST /_internal-out/tokens/resolve` — [`crate::git::http`]'s
 /// fine-grained-token-as-git-credential path. `ok: false` for an unknown/
-/// expired/revoked secret, a secret that doesn't list `repo_uid`, or an
-/// unreachable federation process — all three mean the same thing to the
-/// caller: this credential doesn't authorize this repo, fail closed.
-pub async fn resolve_token(federation: &FederationLink, secret: &str, repo_uid: &Uid) -> TokenResolveOutcome {
+/// expired/revoked secret, or one that doesn't list `repo_uid`: either way
+/// this credential doesn't authorize this repo.
+///
+/// # Errors
+///
+/// Federation unreachable, or unable to look the token up (a bucket it can't
+/// read, a wire version it doesn't speak). It says nothing about the secret:
+/// the caller must refuse it, and must not count it as a wrong one.
+pub async fn resolve_token(
+    federation: &FederationLink,
+    secret: &str,
+    repo_uid: &Uid,
+) -> anyhow::Result<TokenResolveOutcome> {
     let url = format!(
         "{}/_internal-out/tokens/resolve",
         federation.base_url.trim_end_matches('/')
     );
-    let Ok(resp) = federation
+    let resp = federation
         .http
         .post(&url)
         .signed(&federation.internal_token)
         .json(&TokenResolveRequest { secret, repo_uid })
         .send()
         .await
-    else {
-        return TOKEN_NOT_RESOLVED;
-    };
-    resp.json::<TokenResolveOutcome>().await.unwrap_or(TOKEN_NOT_RESOLVED)
+        .context("federation is unreachable")?;
+    if !resp.status().is_success() {
+        anyhow::bail!("federation answered {}", resp.status());
+    }
+    resp.json().await.context("reading federation's answer about a token")
 }
 
 #[derive(Serialize)]

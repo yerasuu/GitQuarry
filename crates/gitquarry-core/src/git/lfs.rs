@@ -180,6 +180,9 @@ pub(super) fn denial_response(reason: super::http::Denial) -> Response {
         super::http::Denial::TooManyAttempts => {
             error_response(StatusCode::TOO_MANY_REQUESTS, "too many failed attempts, slow down")
         }
+        super::http::Denial::Unavailable => {
+            error_response(StatusCode::SERVICE_UNAVAILABLE, super::http::TOKEN_UNCHECKED)
+        }
     }
 }
 

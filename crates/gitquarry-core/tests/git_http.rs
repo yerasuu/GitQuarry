@@ -370,6 +370,48 @@ async fn a_write_federation_token_can_push() {
     assert_eq!(status, StatusCode::OK);
 }
 
+/// Git forgets the credentials a 401 refuses, and a token that counts as a wrong
+/// password locks its owner out for as long as the penalty lasts.
+#[tokio::test]
+async fn a_token_federation_cannot_check_is_not_called_a_wrong_one() {
+    let failing = axum::Router::new().fallback(|| async { StatusCode::SERVICE_UNAVAILABLE });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let failing_url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, failing).await.unwrap() });
+    let token = format!("token_{}", "ab".repeat(20));
+    let client = reqwest::Client::new();
+
+    for federation_url in [failing_url.as_str(), "http://127.0.0.1:1"] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut ctx = gitquarry_test_support::ctx(dir.path());
+        create_user(&ctx, "alice", Some(PASSWORD)).await;
+        create_repo(&ctx, "alice/proj", Visibility::Private).await;
+        ctx.federation = Some(FederationLink {
+            base_url: federation_url.to_string(),
+            internal_token: "unused".to_string(),
+            http: gitquarry_wire::ipc::loopback_client().unwrap(),
+            peer_transport: gitquarry_core::peer_guard::PeerTransport::SecureOnly,
+        });
+        let ctx = Arc::new(ctx);
+        let base = serve(Arc::clone(&ctx)).await;
+
+        for _ in 0..LOGIN_MAX_ATTEMPTS {
+            let fetch = upload_pack_refs(&client, &base, "alice/proj").basic_auth(&token, None::<&str>);
+            assert_eq!(fetch.send().await.unwrap().status(), StatusCode::SERVICE_UNAVAILABLE);
+        }
+        let batch = client
+            .post(format!("{base}/alice/proj/info/lfs/objects/batch"))
+            .basic_auth(&token, None::<&str>)
+            .header(header::CONTENT_TYPE, LFS_JSON)
+            .body(r#"{"operation":"download","objects":[]}"#);
+        assert_eq!(batch.send().await.unwrap().status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(ctx.login_attempts.penalty(&token), Duration::ZERO);
+
+        let password = upload_pack_refs(&client, &base, "alice/proj").basic_auth("alice", Some(PASSWORD));
+        assert_eq!(password.send().await.unwrap().status(), StatusCode::OK);
+    }
+}
+
 #[tokio::test]
 async fn a_token_is_just_an_unknown_username_without_federation_configured() {
     let dir = tempfile::tempdir().unwrap();
