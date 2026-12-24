@@ -38,6 +38,9 @@ pub enum AssetError {
     /// After an upload the asset exists on the forge as `asset_id` all the
     /// same; whether to delete it is the caller's call.
     DigestMismatch { asset_id: u64, expected: String },
+    /// The forge refuses to add an asset to this release for good (an
+    /// immutable release on GitHub): not something to retry.
+    Immutable,
     /// The name would not survive as one URL query value or one file name.
     InvalidName(String),
 }
@@ -53,6 +56,7 @@ impl std::fmt::Display for AssetError {
                 f,
                 "release asset {asset_id} does not have the sha256 the forge reports, {expected}"
             ),
+            AssetError::Immutable => f.write_str("the forge refuses to add an asset to this release (immutable)"),
             AssetError::InvalidName(name) => write!(f, "invalid release asset name {name:?}"),
         }
     }

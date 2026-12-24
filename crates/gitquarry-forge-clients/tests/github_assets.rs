@@ -505,6 +505,8 @@ async fn deleting_an_asset_reports_gone_and_immutable() {
     let uploaded = upload(&forge, release, "a.bin", b"hello").await.unwrap();
     fake.immutable(true);
     assert_eq!(forge.delete_asset(uploaded.id).await.unwrap(), DeleteOutcome::Immutable);
+    let err = upload(&forge, release, "b.bin", b"hello").await.unwrap_err();
+    assert!(matches!(asset_error(&err), AssetError::Immutable), "{err:#}");
     fake.immutable(false);
     assert_eq!(forge.delete_asset(uploaded.id).await.unwrap(), DeleteOutcome::Deleted);
     assert_eq!(forge.delete_asset(uploaded.id).await.unwrap(), DeleteOutcome::Gone);

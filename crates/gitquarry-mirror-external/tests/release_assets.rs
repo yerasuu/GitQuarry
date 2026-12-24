@@ -711,3 +711,109 @@ async fn a_forge_listing_far_over_the_cap_leaves_the_mirror_object_bounded() {
     assert!(assets.contains_key(releases::OMITTED_KEY));
     assert_eq!(w.asset_state("a1049.txt").await, None);
 }
+
+impl World {
+    fn asset_deletes(&self) -> usize {
+        self.fake
+            .requests()
+            .iter()
+            .filter(|r| r.method == "DELETE" && r.path.contains("/releases/assets/"))
+            .count()
+    }
+
+    /// Rewrites what the local release records about its only asset.
+    async fn edit_asset_record(&self, edit: impl Fn(&mut gitquarry_core::storage::remote::AssetMeta)) {
+        let (mut meta, etag) = self.repo.remote.get_release("v1").await.unwrap();
+        edit(&mut meta.assets[0]);
+        self.repo.remote.put_release(&meta, etag.as_deref()).await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn an_asset_an_immutable_release_keeps_is_not_asked_again_until_a_manual_sync() {
+    let w = world(RefDeletionMode::Off).await;
+    w.local_release().await;
+    w.add_local_asset("app.bin", b"v1 bytes").await;
+    w.sweep().await;
+    w.fake.immutable(true);
+    release::remove_asset(&w.repo, "v1", "app.bin", Locale::En)
+        .await
+        .unwrap();
+    w.add_local_asset("app.bin", b"v2 bytes").await;
+
+    let refused = vec![("v1".to_string(), "app.bin".to_string(), AssetSkip::Immutable)];
+    for _ in 0..3 {
+        let report = w.pass(SyncTrigger::Sweep).await;
+        assert_eq!(report.assets_skipped, refused, "{report:?}");
+    }
+    assert_eq!(w.asset_deletes(), 1, "a sweep asked an immutable release again");
+    w.pass(SyncTrigger::Manual).await;
+    assert_eq!(w.asset_deletes(), 2);
+
+    w.fake.immutable(false);
+    w.pass(SyncTrigger::Manual).await;
+    assert_eq!(w.forge_assets("app.bin")[0].0, b"v2 bytes");
+    assert_eq!(w.asset_state("app.bin").await, None);
+}
+
+#[tokio::test]
+async fn a_new_asset_an_immutable_release_refuses_is_a_lasting_state_not_an_error() {
+    let w = world(RefDeletionMode::Off).await;
+    w.local_release().await;
+    w.sweep().await;
+    w.fake.immutable(true);
+    w.add_local_asset("late.bin", b"too late").await;
+
+    let refused = vec![("v1".to_string(), "late.bin".to_string(), AssetSkip::Immutable)];
+    for _ in 0..3 {
+        let report = w.pass(SyncTrigger::Sweep).await;
+        assert!(report.errors.is_empty(), "{report:?}");
+        assert_eq!(report.assets_skipped, refused, "{report:?}");
+    }
+    assert_eq!(w.uploads(), 1, "a sweep asked an immutable release again");
+    assert!(matches!(w.asset_state("late.bin").await, Some(ReleaseSyncState::Skipped(t)) if t.contains("immutable")));
+    assert_eq!(w.entry("late.bin").await, None);
+
+    w.fake.immutable(false);
+    w.pass(SyncTrigger::Manual).await;
+    assert_eq!(w.forge_assets("late.bin").len(), 1);
+}
+
+#[tokio::test]
+async fn a_local_asset_that_is_not_what_its_record_says_never_leaves() {
+    let w = world(RefDeletionMode::Off).await;
+    w.local_release().await;
+    w.add_local_asset("app.bin", b"local bytes").await;
+    w.edit_asset_record(|a| a.sha256 = sha256(b"other bytes")).await;
+    w.sweep().await;
+
+    assert_eq!(w.uploads(), 0);
+    match w.asset_state("app.bin").await {
+        Some(ReleaseSyncState::Error(e)) => assert!(e.contains("does not match the sha256"), "{e}"),
+        other => panic!("expected an error state, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn an_asset_over_the_size_limit_moves_neither_way() {
+    const OVER: u64 = gitquarry_forge_clients::MAX_ASSET_BYTES + 1;
+    let too_large = vec![("v1".to_string(), "huge.iso".to_string(), AssetSkip::TooLarge)];
+
+    let w = world(RefDeletionMode::Off).await;
+    w.local_release().await;
+    w.add_local_asset("huge.iso", b"small stand-in").await;
+    w.edit_asset_record(|a| a.size = OVER).await;
+    w.sweep().await;
+    assert_eq!(w.pass(SyncTrigger::Sweep).await.assets_skipped, too_large);
+    assert_eq!(w.uploads(), 0);
+
+    let w = world(RefDeletionMode::Off).await;
+    w.sweep().await;
+    let id = w.forge_release().await;
+    let listed = serde_json::json!([{"id": 9, "name": "huge.iso", "size": OVER, "state": "uploaded"}]);
+    w.fake.set_release_field(id, "assets", listed);
+    w.sweep().await;
+    assert_eq!(w.pass(SyncTrigger::Sweep).await.assets_skipped, too_large);
+    assert_eq!(w.downloads(), 0);
+    assert_eq!(w.local_asset("huge.iso").await, None);
+}

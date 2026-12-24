@@ -68,8 +68,8 @@ pub struct FakeGitHubInner {
     /// behind in the `starter` state, and clears itself.
     cut_next_upload: bool,
     /// Release-immutability mode: deleting a release, an asset or the tag
-    /// it points at answers `422` exactly as an immutable GitHub release
-    /// does, so the sync has to surface the refusal.
+    /// it points at, or uploading an asset, answers `422` exactly as an
+    /// immutable GitHub release does, so the sync has to surface the refusal.
     immutable: bool,
     /// The release list leaves drafts out, as GitHub's does for a token
     /// without push access to the repo.
@@ -1141,6 +1141,13 @@ fn upload_asset(state: &RwLock<FakeGitHubInner>, rel_id: &str, query: &str, body
     let mut gh = state.write().unwrap();
     if !gh.releases.iter().any(|r| r.id == rel_id) {
         return StatusCode::NOT_FOUND.into_response();
+    }
+    if gh.immutable {
+        return (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            axum::Json(json!({"message": "Cannot upload assets to an immutable release."})),
+        )
+            .into_response();
     }
     if gh.assets.iter().any(|a| a.release_id == rel_id && a.name == name) {
         return (

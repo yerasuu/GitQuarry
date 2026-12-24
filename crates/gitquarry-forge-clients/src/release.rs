@@ -155,7 +155,8 @@ pub trait ReleaseApi: Send + Sync {
     /// [`crate::MAX_ASSET_BYTES`]; [`crate::AssetError::SizeMismatch`] if
     /// `source` holds fewer or more than `size` bytes, or the forge stored
     /// a different count; [`crate::AssetError::DigestMismatch`] if the
-    /// forge's digest is not the sha256 of what was sent.
+    /// forge's digest is not the sha256 of what was sent;
+    /// [`crate::AssetError::Immutable`] when the release is locked.
     async fn upload_asset(
         &self,
         release_id: u64,

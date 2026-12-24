@@ -67,7 +67,7 @@ const UPLOADED: &str = "uploaded";
 
 pub(super) const CONFLICT_TEXT: &str = "asset changed on both sides since the last sync";
 const DELETE_CONFLICT_TEXT: &str = "asset deleted on one side and changed on the other since the last sync";
-pub(super) const IMMUTABLE_TEXT: &str = "the forge refuses to delete or replace this asset (immutable)";
+pub(super) const IMMUTABLE_TEXT: &str = "the forge refuses to add, replace or delete this asset (immutable)";
 
 /// The wait after an asset's second consecutive failure, doubling up to a
 /// day, as a release's does.
@@ -234,6 +234,13 @@ fn remote_view(asset: &RemoteAsset) -> RemoteView<'_> {
         size: asset.size,
         sha256: asset.sha256.as_deref(),
     }
+}
+
+/// Whether the forge already refused to write this asset as immutable, which
+/// no sweep asks again; only a manual sync does.
+pub(super) fn refused_before(prior: Option<&ReleaseSyncState>, trigger: SyncTrigger) -> bool {
+    !matches!(trigger, SyncTrigger::Manual)
+        && matches!(prior, Some(ReleaseSyncState::Skipped(text)) if text == IMMUTABLE_TEXT)
 }
 
 enum Quota {
@@ -462,6 +469,9 @@ pub(super) async fn sync_tag(
                 _ => Ok(None),
             },
             AssetPlan::Upload { replace } => match local {
+                Some(_) if refused_before(prior.and_then(|p| p.get(name)), trigger) => {
+                    Ok(Some(Outcome::Skipped(AssetSkip::Immutable)))
+                }
                 Some(l) => {
                     let upload = transfer::Upload {
                         release_id,

@@ -169,6 +169,7 @@ serves for the running version.
 
 ### Fixed
 
+- An asset that an immutable GitHub release refuses to take or to replace is asked once, not on every sweep, and shows as "immutable" instead of an error. "Sync now" asks again.
 - A release already on both sides of a mirror is no longer updated, and its assets no longer copied, while its tag points at different commits on the two sides. It waits as "tag not synced".
 - "Sync now" goes on to merge requests and releases after a branch or tag failed or diverged, as the periodic sweep does, and still reports the failure.
 - A deletion of a release's asset that a user discarded stays discarded while the release itself is in conflict or waits for its tag. It was forgotten, and with `deletions = auto` the asset was then deleted.

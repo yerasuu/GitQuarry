@@ -28,7 +28,8 @@ pub enum AssetSkip {
     /// Discarded from the queue by a user.
     DeletionCancelled,
     DeletionBlocked,
-    /// The forge refuses to delete or replace it (an immutable release).
+    /// The forge refuses to add, replace or delete it (an immutable release).
+    /// A sweep doesn't ask again; a manual sync does.
     Immutable,
     /// The forge's copy of a local asset's signature (`<file>.asc`) changed
     /// or vanished. A signature is pushed only: importing it back would

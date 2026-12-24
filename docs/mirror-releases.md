@@ -260,7 +260,7 @@ gitquarry mirror restore --release TAG  --repo OWNER/NAME [--apply]
 | Asset status kept per mirror | 100 per release, 5000 in all (only assets not in sync are listed) |
 | Queued deletions | 500 per mirror |
 | Owner storage quota | an imported asset is checked before download and again on the downloaded size; over it the asset is skipped as "over quota" and retried. Live release assets count towards the owner's quota |
-| Immutable GitHub releases | the forge refuses to delete or replace an asset or the release: a lasting state, not retried by the sweep |
+| Immutable GitHub releases | the forge refuses to add, replace or delete an asset, or to delete the release: a lasting state, not retried by the sweep |
 
 ## Asset downloads: redirects and private storage
 

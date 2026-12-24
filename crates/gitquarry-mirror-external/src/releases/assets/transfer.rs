@@ -86,6 +86,14 @@ pub(super) async fn upload(
         .await;
     let sent = match sent {
         Ok(sent) => sent,
+        // Nothing was stored, so there is nothing to clean up. The entry of a
+        // replaced asset still goes, as after any failed replacement.
+        Err(e) if matches!(e.downcast_ref::<AssetError>(), Some(AssetError::Immutable)) => {
+            if upload.replace.is_some() {
+                forget_after_failed_replace(target, name).await;
+            }
+            return Ok(Outcome::Skipped(AssetSkip::Immutable));
+        }
         Err(e) => {
             clean_failed_upload(target, upload.release_id, name, local.size, &e).await;
             if upload.replace.is_some() {

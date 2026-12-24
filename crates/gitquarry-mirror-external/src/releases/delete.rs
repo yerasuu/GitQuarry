@@ -140,8 +140,7 @@ pub(super) fn judge_asset(
     if !allowed {
         return AssetVerdict::Leave(AssetSkip::Direction(target));
     }
-    let immutable_before = matches!(prior, Some(ReleaseSyncState::Skipped(text)) if text == assets::IMMUTABLE_TEXT);
-    if target == ReleaseSide::Remote && immutable_before && !matches!(trigger, SyncTrigger::Manual) {
+    if target == ReleaseSide::Remote && assets::refused_before(prior, trigger) {
         return AssetVerdict::Leave(AssetSkip::Immutable);
     }
     match mirror.deletions {

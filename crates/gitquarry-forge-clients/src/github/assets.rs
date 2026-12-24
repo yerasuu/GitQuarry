@@ -69,6 +69,7 @@ impl GitHubForge {
             // the body; its own error says so better than the transport's.
             Err(e) => match digest.try_recv() {
                 Ok(Err(short)) => return Err(short.into()),
+                _ if refused_as_immutable(&e) => return Err(AssetError::Immutable.into()),
                 Ok(Ok(_)) | Err(TryRecvError::Empty | TryRecvError::Closed) => return Err(e.into()),
             },
         };
@@ -134,6 +135,19 @@ impl GitHubForge {
             Err(ForgeError::Status { status: 422, .. }) => Ok(DeleteOutcome::Immutable),
             Err(e) => Err(e.into()),
         }
+    }
+}
+
+/// Whether an upload was refused because the release is locked. GitHub
+/// answers 422 to that and to a name already taken alike, and only the
+/// message tells them apart; the URL in front of it is left out, since it
+/// holds the repo's and the asset's own names.
+fn refused_as_immutable(error: &ForgeError) -> bool {
+    match error {
+        ForgeError::Status { status: 422, body } => body
+            .split_once(' ')
+            .is_some_and(|(_url, answer)| answer.to_ascii_lowercase().contains("immutable")),
+        ForgeError::Status { .. } | ForgeError::RateLimited { .. } | ForgeError::Transport(_) => false,
     }
 }
 
