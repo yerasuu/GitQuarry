@@ -557,7 +557,8 @@ pub struct RestoreReport {
     pub blobs: BlobReport,
     /// The repos the snapshot holds as deleted, and what becomes of each.
     pub deletions: Vec<RestoredDeletion>,
-    /// The live repos whose refs the restore puts back to the snapshot's.
+    /// The live repos whose refs aren't the snapshot's. The restore puts them
+    /// back to it, or under [`Mode::ApplyKeepRefs`] leaves them as they are.
     pub refs_changed: Vec<ChangedRepo>,
 }
 
@@ -569,6 +570,10 @@ pub struct RestoreReport {
 /// opens every snapshot object the way the real run would, reports the ones
 /// that don't open in [`RestoreReport::failures`] and writes nothing; the caller
 /// (`gitquarry restore`) is what makes the operator confirm.
+///
+/// [`Mode::ApplyKeepRefs`] leaves `refs.json`, `packs.json` and the packs of
+/// the repos in [`RestoreReport::refs_changed`] as they are, and restores all
+/// the rest, their other objects included.
 ///
 /// A snapshot holding git data restores each repo's `packs.json` and
 /// `refs.json` only if every pack of that repo opened; otherwise the live
@@ -613,6 +618,12 @@ pub async fn restore(
     if mode == Mode::Apply && !refs_changed.is_empty() {
         return Err(ReposDiffer(refs_changed).into());
     }
+    // The packs too: the live ones are those the live refs were written over,
+    // and the snapshot's could bring back what was deleted on purpose.
+    let keep_git: HashSet<String> = match mode {
+        Mode::ApplyKeepRefs => refs_changed.iter().map(|repo| repo.uid.to_string()).collect(),
+        Mode::DryRun | Mode::Apply | Mode::ApplyOverRefs => HashSet::new(),
+    };
     let mut report = RestoreReport {
         manifest,
         refs_changed,
@@ -649,6 +660,12 @@ pub async fn restore(
             continue;
         }
         let repo = repo_key(live_key);
+        if let Some((uid, tail)) = repo
+            && keep_git.contains(uid)
+            && (matches!(tail, MANIFEST_SUFFIX | PACK_CATALOG_SUFFIX) || tail.starts_with("objects/pack/"))
+        {
+            continue;
+        }
         if !dry_run && let Some((uid, PACK_CATALOG_SUFFIX)) = repo {
             match live_refs.unchanged(dest, uid).await {
                 Ok(true) => {}

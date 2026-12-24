@@ -117,3 +117,18 @@ fn overwriting_refs_is_only_for_applying() {
         assert!(parse_args(&args(refused)).is_err(), "{refused:?}");
     }
 }
+
+#[test]
+fn keeping_refs_is_only_for_applying_a_whole_snapshot() {
+    let parsed = parse_args(&args(&["00001-abcd", "--apply", "--keep-refs"]));
+    let parsed = parsed.unwrap().unwrap();
+    assert!(parsed.keep_refs && !parsed.overwrite_refs);
+    for refused in [
+        &["00001-abcd", "--keep-refs"][..],
+        &["--list", "--apply", "--keep-refs"],
+        &["00001-abcd", "--apply", "--keep-refs", "--overwrite-refs"],
+        &["--repo", "0123456789abcdef0123456789abcdef", "--apply", "--keep-refs"],
+    ] {
+        assert!(parse_args(&args(refused)).is_err(), "{refused:?}");
+    }
+}

@@ -36,7 +36,7 @@ const USAGE: &str = "\
 usage:
   gitquarry restore --list [--bucket NAME] [--from DEST]
   gitquarry restore <snapshot-id> [--bucket NAME] [--from DEST]
-                    [--apply [--overwrite-refs]]
+                    [--apply [--overwrite-refs | --keep-refs]]
   gitquarry restore --repo UID [<snapshot-id>] [--bucket NAME] [--from DEST]
                     [--apply [--overwrite-refs]]
 
@@ -66,6 +66,10 @@ damaged, doesn't stop it.
   --overwrite-refs
                 with --apply, restore even so: what was pushed, moved or
                 deleted since the backup is undone, in every repo restored.
+  --keep-refs   with <snapshot-id> --apply, restore everything except the git
+                data (branches, tags, default branch and packs) of the repos
+                that differ, which stays as it is, and list them. Not with
+                --repo or --overwrite-refs.
   --from DEST   where the snapshots live, if not the configured backup
                 destination (bucket:<name> | path:/abs/dir | self)
 
@@ -92,6 +96,8 @@ pub struct Args {
     pub apply: bool,
     /// Restore even the repos whose live refs aren't the backup's.
     pub overwrite_refs: bool,
+    /// Restore the rest, and leave the git data of those repos as it is.
+    pub keep_refs: bool,
 }
 
 pub fn parse_args(rest: &[String]) -> Result<Option<Args>> {
@@ -108,6 +114,7 @@ pub fn parse_args(rest: &[String]) -> Result<Option<Args>> {
             }
             "--apply" => args.apply = true,
             "--overwrite-refs" => args.overwrite_refs = true,
+            "--keep-refs" => args.keep_refs = true,
             "--help" | "-h" => {
                 println!("{USAGE}"); // stdout, not tracing, because --help output is the CLI's answer
                 return Ok(None);
@@ -122,6 +129,12 @@ pub fn parse_args(rest: &[String]) -> Result<Option<Args>> {
     }
     if args.overwrite_refs && (args.list || !args.apply) {
         bail!("--overwrite-refs only goes with --apply\n\n{USAGE}");
+    }
+    if args.keep_refs && (args.list || !args.apply || args.repo.is_some()) {
+        bail!("--keep-refs only goes with <snapshot-id> --apply\n\n{USAGE}");
+    }
+    if args.keep_refs && args.overwrite_refs {
+        bail!("--keep-refs and --overwrite-refs don't go together\n\n{USAGE}");
     }
     if !args.list && args.snapshot_id.is_none() && args.repo.is_none() {
         bail!("which snapshot? pass an id, or --list to see them\n\n{USAGE}");
@@ -141,6 +154,7 @@ pub async fn run(rest: &[String]) -> Result<()> {
         repo,
         apply,
         overwrite_refs,
+        keep_refs,
     } = args;
 
     let config_path = config::Config::resolve_path()?;
@@ -177,10 +191,11 @@ pub async fn run(rest: &[String]) -> Result<()> {
     };
     let resolved = dest::resolve(&target, &source).await?;
 
-    let mode = match (apply, overwrite_refs) {
-        (false, _) => Mode::DryRun,
-        (true, false) => Mode::Apply,
-        (true, true) => Mode::ApplyOverRefs,
+    let mode = match (apply, overwrite_refs, keep_refs) {
+        (false, _, _) => Mode::DryRun,
+        (true, true, _) => Mode::ApplyOverRefs,
+        (true, false, true) => Mode::ApplyKeepRefs,
+        (true, false, false) => Mode::Apply,
     };
     if let Some(uid) = repo {
         return run_repo(
@@ -238,7 +253,8 @@ pub async fn run(rest: &[String]) -> Result<()> {
             list_changed(repos);
             bail!(
                 "the live refs of {} repo(s) differ from those of snapshot {id}, so nothing was written; add \
-                 --overwrite-refs to put them back to the snapshot's and lose what was pushed, moved or deleted since",
+                 --overwrite-refs to put them back to the snapshot's and lose what was pushed, moved or deleted since, \
+                 or --keep-refs to leave their git data as it is and restore the rest",
                 repos.len()
             );
         }
@@ -250,15 +266,17 @@ pub async fn run(rest: &[String]) -> Result<()> {
         warn!("warning: snapshot {id} is INCOMPLETE (some objects failed to capture, or were deleted since)");
     }
     if !report.refs_changed.is_empty() {
-        warn!(
-            "warning: {} repo(s) have branches or tags that aren't as the snapshot has them; the restore moves them \
-             back, removes them or brings them back{}:",
-            report.refs_changed.len(),
-            if apply {
-                ""
-            } else {
-                ", so --apply also needs --overwrite-refs"
+        let outcome = match mode {
+            Mode::DryRun => {
+                "--apply also needs --overwrite-refs, which moves them back, removes them or brings them back, or \
+                 --keep-refs, which leaves the git data of those repos as it is"
             }
+            Mode::ApplyKeepRefs => "their git data was left as it is, and the rest restored",
+            Mode::Apply | Mode::ApplyOverRefs => "the restore moves them back, removes them or brings them back",
+        };
+        warn!(
+            "warning: {} repo(s) have branches or tags that aren't as the snapshot has them; {outcome}:",
+            report.refs_changed.len(),
         );
         list_changed(&report.refs_changed);
     }
@@ -315,6 +333,10 @@ pub async fn run(rest: &[String]) -> Result<()> {
     if !report.failures.is_empty() {
         bail!("{} object(s) failed to restore", report.failures.len());
     }
+    let kept = match mode {
+        Mode::ApplyKeepRefs => format!(", git data of {} repo(s) left as it was", report.refs_changed.len()),
+        Mode::DryRun | Mode::Apply | Mode::ApplyOverRefs => String::new(),
+    };
     gitquarry_core::storage::audit::record(
         backend.as_ref(),
         &cipher,
@@ -322,7 +344,7 @@ pub async fn run(rest: &[String]) -> Result<()> {
         "instance.restore",
         &bucket,
         Some(format!(
-            "snapshot {id}: {} object(s) restored, {} package file(s) copied from the replica, {} not found",
+            "snapshot {id}: {} object(s) restored, {} package file(s) copied from the replica, {} not found{kept}",
             report.restored,
             report.blobs.copied,
             report.blobs.missing.len()

@@ -65,6 +65,9 @@ pub enum Mode {
     Apply,
     /// Restores and puts the live refs back to the backup's, whatever they are.
     ApplyOverRefs,
+    /// Restores a whole snapshot, except the git data of each repo with a live
+    /// ref that isn't the snapshot's. [`restore_repo`] takes it as `Apply`.
+    ApplyKeepRefs,
 }
 
 /// [`Mode::Apply`] refused, with nothing written, because these live refs
@@ -167,7 +170,8 @@ impl RepoKeys {
 ///
 /// The caller must have validated `uid` (`validate::validate_repo_uid`).
 /// Overwrites the repo's live objects, except an LFS object that is live and
-/// intact, and in [`Mode::Apply`] only if its live refs are the backup's.
+/// intact, and only if its live refs are the backup's or in
+/// [`Mode::ApplyOverRefs`].
 ///
 /// Afterwards it looks for what the restored repo names and nobody holds
 /// ([`RepoRestoreReport::missing`]), which takes a second download of the
@@ -180,7 +184,7 @@ impl RepoKeys {
 /// the backup holds no config for the repo, or its config or `refs.json`
 /// doesn't decrypt under `cipher`, or its `packs.json` doesn't decrypt or is
 /// of a format this binary doesn't read. A decrypt failure is never worked
-/// around. In [`Mode::Apply`], also a [`RefsDiffer`].
+/// around. In [`Mode::Apply`] and [`Mode::ApplyKeepRefs`], also a [`RefsDiffer`].
 /// After writing started: a failed listing, a failure clearing
 /// `deleted_at`, or a live `refs.json` that changed since the restore began,
 /// which is then left as it is. A single object's failure, including a replica object that
@@ -230,7 +234,7 @@ pub async fn restore_repo(
         },
         _ => Vec::new(),
     };
-    if mode == Mode::Apply && !refs_changed.is_empty() {
+    if matches!(mode, Mode::Apply | Mode::ApplyKeepRefs) && !refs_changed.is_empty() {
         return Err(RefsDiffer(refs_changed).into());
     }
     let catalog = read_catalog(backup.as_ref(), cipher, &keys.catalog).await?;

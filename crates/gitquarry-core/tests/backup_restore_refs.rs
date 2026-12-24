@@ -18,6 +18,8 @@ const OLD: &str = "0000000000000000000000000000000000000001";
 const NEW: &str = "0000000000000000000000000000000000000002";
 const MAIN: &str = "refs/heads/main";
 const CATALOG: &str = "repos/r1/packs.json";
+/// One pack of `r1`, by its two keys.
+const PACK: [&str; 2] = ["repos/r1/objects/pack/pack-1.idx", "repos/r1/objects/pack/pack-1.pack"];
 
 fn refs_key(uid: &str) -> String {
     format!("repos/{uid}/refs.json")
@@ -71,7 +73,9 @@ impl Instance {
             assert_eq!(written.unwrap(), Cas::Ok);
             put(live.as_ref(), &refs_key(uid), &main_at(OLD)).await;
         }
-        put(live.as_ref(), CATALOG, &"the snapshot's").await;
+        for key in PACK.into_iter().chain([CATALOG]) {
+            put(live.as_ref(), key, &"the snapshot's").await;
+        }
         let mut run = BackupRun::starting("test", Trigger::Cli);
         let classes = [Class::Entities, Class::Git];
         let manifest = snapshot::capture(&live, &cipher(), &backup, &cipher(), "snap1", &classes, 2, &mut run)
@@ -125,6 +129,49 @@ async fn repos_whose_refs_differ_stop_the_whole_restore_unless_told_to_go_over_t
     assert_eq!(forced.refs_changed.len(), 2);
     for uid in ["r1", "r2", "r3"] {
         assert_eq!(live_refs(live, uid).await, main_at(OLD), "{uid}");
+    }
+}
+
+#[tokio::test]
+async fn keeping_refs_leaves_the_git_data_of_the_repos_that_differ_and_restores_the_rest() {
+    let instance = Instance::backed_up().await;
+    let live = instance.live.as_ref();
+    // Pushed to, and repacked since: its only pack is another one.
+    put(live, &refs_key("r1"), &main_at(NEW)).await;
+    put(live, CATALOG, &"the live one").await;
+    for key in PACK {
+        live.delete(key).await.unwrap();
+    }
+    put(live, "repos/r1/objects/pack/pack-2.pack", &"the live one").await;
+    // Lost, so there is nothing to keep.
+    live.delete(&refs_key("r2")).await.unwrap();
+    for uid in ["r1", "r2", "r3"] {
+        let (mut config, etag) = settings::find_repo_config(live, uid, &cipher()).await.unwrap().unwrap();
+        config.description = Some("changed since".to_string());
+        settings::put_repo_config(live, uid, &config, Some(&etag), &cipher())
+            .await
+            .unwrap();
+    }
+    let git_of_r1 = async || {
+        let mut held = contents(live).await;
+        held.retain(|key, _| key.starts_with("repos/r1/") && !key.contains(".conf/"));
+        held
+    };
+    let before = git_of_r1().await;
+
+    let report = instance.restore(Mode::ApplyKeepRefs).await.unwrap();
+
+    assert!(report.failures.is_empty(), "{:?}", report.failures);
+    assert!(report.manifest.complete);
+    let kept: Vec<_> = report.refs_changed.iter().map(ToString::to_string).collect();
+    assert_eq!(kept, [format!("alice/r1 (r1): {MAIN}")]);
+    assert!(git_of_r1().await == before, "the git data of r1 changed");
+    for uid in ["r2", "r3"] {
+        assert_eq!(live_refs(live, uid).await, main_at(OLD), "{uid}");
+    }
+    for uid in ["r1", "r2", "r3"] {
+        let (config, _etag) = settings::find_repo_config(live, uid, &cipher()).await.unwrap().unwrap();
+        assert_eq!(config.description, None, "{uid}");
     }
 }
 

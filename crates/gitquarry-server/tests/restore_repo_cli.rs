@@ -7,6 +7,7 @@ use gitquarry_core::backup::snapshot;
 use gitquarry_core::crypto::bootstrap;
 use gitquarry_core::domain::repo;
 use gitquarry_core::storage::entities::Visibility;
+use gitquarry_core::storage::settings;
 use gitquarry_test_support::{Work, ctx};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -170,6 +171,65 @@ async fn restoring_a_snapshot_with_git_data_over_newer_refs_needs_to_be_told_to(
         assert_eq!(stderr.contains("--overwrite-refs"), left == &new, "{stderr}");
         assert_eq!(&main().await, left, "{more:?}");
     }
+}
+
+/// Repacked after the push, so the packs the snapshot holds are not the ones the
+/// live refs need.
+#[tokio::test]
+async fn keeping_refs_restores_a_snapshot_around_a_repo_that_still_clones() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = write_config(dir.path());
+    let work = Work::new().await;
+    work.commit(&[("a.txt", "one\n")], "one").await;
+    let uid = {
+        let ctx = instance(dir.path()).await;
+        let made = repo::create(&ctx, "alice/proj", None, None, None, Visibility::Public).await;
+        let repo = made.unwrap().unwrap();
+        work.push(&repo, "refs/heads/main").await;
+        repo.uid.to_string()
+    };
+    let out = gitquarry(&config, &["backup", "--dest", "self", "--snapshot-blobs"]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let new = work.commit(&[("a.txt", "two\n")], "two").await;
+    let id = {
+        let ctx = instance(dir.path()).await;
+        let repo = ctx.resolve_repo("alice/proj").await.unwrap().unwrap();
+        work.push(&repo, "refs/heads/main").await;
+        let (mut stored, etag) = repo.remote.get_repo_config().await.unwrap();
+        stored.description = Some("changed since".to_string());
+        let (backend, etag) = (ctx.backend(), etag.as_deref());
+        settings::put_repo_config(backend.as_ref(), &uid, &stored, etag, &ctx.cipher)
+            .await
+            .unwrap();
+        snapshot::list(&backend, &ctx.cipher).await.unwrap()[0].id.clone()
+    };
+    let out = gitquarry(&config, &["repack", "alice/proj", "--apply"]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+
+    let restore = ["restore", &id, "--from", "self", "--apply"];
+    let refused = gitquarry(&config, &restore);
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(!refused.status.success() && stderr.contains("--keep-refs"), "{stderr}");
+    let out = gitquarry(&config, &[&restore[..], &["--keep-refs"]].concat());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{stderr}");
+    assert!(
+        stderr.contains("left as it is") && stderr.contains(&format!("  - alice/proj ({uid}): refs/heads/main")),
+        "{stderr}"
+    );
+
+    // No local mirror of an earlier step: only what the bucket holds now.
+    let ctx = AppContext {
+        mirrors_root: dir.path().join("fresh-mirrors"),
+        ..instance(dir.path()).await
+    };
+    let repo = ctx.resolve_repo("alice/proj").await.unwrap().unwrap();
+    assert_eq!(repo.remote.get_repo_config().await.unwrap().0.description, None);
+    assert_eq!(repo.remote.list_pack_names().await.unwrap().len(), 1);
+    let mirror = ctx.open_mirror(&repo).await.unwrap();
+    let main = gitquarry_test_support::git(&mirror.path, &["rev-parse", "refs/heads/main"]).await;
+    assert_eq!(main, new);
+    assert!(gitquarry_core::git::objects_complete(&mirror.path, &new).await.unwrap());
 }
 
 #[tokio::test]
