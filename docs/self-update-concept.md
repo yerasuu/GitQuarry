@@ -147,7 +147,7 @@ because a restore overwrites live data newer than the snapshot:
    activity; when in doubt, restore the newest snapshot taken *before*
    the upgrade started.
 3. Restore it with `gitquarry restore` (CLI-only by design; see
-   [backup-system-concept.md](backup-system-concept.md) for snapshot vs
+   [operations.md](operations.md) for snapshot vs
    replica semantics — a replica bucket mount is not a restore). If the
    snapshot holds git data and repos were pushed to since, `--apply` lists
    them and refuses; `--overwrite-refs` undoes those pushes.
