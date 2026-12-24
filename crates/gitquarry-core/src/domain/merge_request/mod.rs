@@ -30,6 +30,7 @@ pub use state::{StateChange, StatusFilter, matches_query, may_manage, may_merge}
 
 use crate::app::{AppContext, ResolvedRepo};
 use crate::auth::access;
+use crate::auth::entities::User;
 use crate::git;
 use crate::storage::Cas;
 use crate::storage::entities::RepoConfig;
@@ -43,7 +44,7 @@ use gitquarry_i18n::shared::merge_request as msg;
 use gitquarry_wire::ipc::SignedRequestBuilderExt;
 use gitquarry_wire::time::now_stamp;
 use rejection::{reject, reject_naming};
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 use tracing::warn;
@@ -763,12 +764,14 @@ pub async fn preview_review(
     if head_sha.as_deref() != new.seen_head {
         return Err(reject(RejectionKind::StaleHead, msg::review_of_outdated_head(locale)));
     }
+    let (author, _etag) = access::get_user(ctx.backend().as_ref(), &ctx.cipher, new.author).await?;
     Ok(MrReview {
         author: new.author.to_string(),
         verdict: new.verdict,
         body: new.body.to_string(),
         created_at: now_stamp(),
         head_sha,
+        author_uid: author.map(|user| user.uid),
     })
 }
 
@@ -835,7 +838,8 @@ pub struct CountedReviews {
 /// is `full_name`. Anyone who can read a public repo can review it, and a
 /// review names its author by username, so without this a stranger could block
 /// a merge for good, and a revoked reviewer, or a new account under the name of
-/// a deleted one, could approve it.
+/// a deleted one, could approve it. A review that says which account made it
+/// ([`MrReview::author_uid`]) never counts for another one.
 ///
 /// An approval counts only while its author holds a grant on the repo
 /// ([`access::holds_repo_grant`]). A change request also counts from an admin
@@ -858,9 +862,19 @@ pub async fn counted_reviews(
         approved_by,
         changes_requested_by,
     } = review_summary(reviews, head_sha);
+    // Oldest first, so this keeps the review that `review_summary` went by.
+    let accounts: HashMap<&str, Option<&Uid>> = reviews
+        .iter()
+        .map(|review| (review.author.as_str(), review.author_uid.as_ref()))
+        .collect();
+    let reviewer = async |name: &str| -> Result<Option<User>> {
+        let (user, _etag) = access::get_user(backend.as_ref(), &ctx.cipher, name).await?;
+        let made_by = accounts.get(name).copied().flatten();
+        Ok(user.filter(|user| made_by.is_none_or(|uid| *uid == user.uid)))
+    };
     let mut split = CountedReviews::default();
     for name in approved_by {
-        let counts = match access::get_user(backend.as_ref(), &ctx.cipher, &name).await?.0 {
+        let counts = match reviewer(&name).await? {
             Some(user) => {
                 access::holds_repo_grant(backend.as_ref(), &ctx.cipher, &user, full_name, &target.uid).await?
             }
@@ -869,7 +883,7 @@ pub async fn counted_reviews(
         split.side(counts).approved_by.push(name);
     }
     for name in changes_requested_by {
-        let counts = match access::get_user(backend.as_ref(), &ctx.cipher, &name).await?.0 {
+        let counts = match reviewer(&name).await? {
             Some(user) => {
                 user.is_admin
                     || user.default_permission.is_some()

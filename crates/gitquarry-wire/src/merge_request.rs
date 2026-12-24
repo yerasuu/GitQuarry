@@ -193,6 +193,11 @@ pub struct MrReview {
     /// `ChangesRequested` verdict blocks regardless of this field.
     #[serde(default)]
     pub head_sha: Option<String>,
+    /// The account behind `author`, whose name a new account can take once it
+    /// is deleted. `None` for a review stored before this field existed, which
+    /// is then only known by name, and never sent to a peer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author_uid: Option<Uid>,
 }
 
 /// One MR plus its comments, bundled — the wire shape both core's own

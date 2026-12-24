@@ -39,7 +39,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use gitquarry_i18n::Locale;
 use gitquarry_wire::ipc::AcceptedTokens;
-use gitquarry_wire::{MrDetail, RepoSummary};
+use gitquarry_wire::{MrDetail, MrReview, RepoSummary};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -371,7 +371,14 @@ pub async fn handler_mr_detail(
         Err(e) => return internal_failure("reading a merge request's comments", &e),
     };
     let reviews = match merge_request::list_reviews(&ctx, &target, number).await {
-        Ok(reviews) => reviews,
+        // The peer this ends up at has no use for our account ids.
+        Ok(reviews) => reviews
+            .into_iter()
+            .map(|review| MrReview {
+                author_uid: None,
+                ..review
+            })
+            .collect(),
         Err(e) => return internal_failure("reading a merge request's reviews", &e),
     };
     let head_sha = match merge_request::source_head(&ctx, &target, &mr).await {

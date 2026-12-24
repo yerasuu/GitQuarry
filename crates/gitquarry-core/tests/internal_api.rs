@@ -293,6 +293,50 @@ async fn a_peer_is_not_told_whose_approval_a_merge_is_missing() {
     }
 }
 
+/// A review records its author's account for this instance alone.
+#[tokio::test]
+async fn a_peer_reads_a_review_without_its_author_s_account_id() {
+    use gitquarry_core::domain::merge_request;
+    use gitquarry_core::storage::merge_requests::ReviewVerdict;
+    use gitquarry_i18n::Locale;
+
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = Arc::new(gitquarry_test_support::ctx(dir.path()));
+    let target = gitquarry_test_support::repo(&ctx, "acme/demo").await;
+    let bob = gitquarry_test_support::account(&ctx, "bob", None).await.uid;
+    let work = gitquarry_test_support::Work::new().await;
+    work.commit(&[("a.txt", "one\n")], "first").await;
+    gitquarry_test_support::git(work.path(), &["switch", "-q", "-c", "feature"]).await;
+    let head = work.commit(&[("a.txt", "two\n")], "second").await;
+    work.push(&target, "refs/heads/main").await;
+    let new = merge_request::NewMergeRequest {
+        source_repo: &target.uid,
+        source_branch: "feature",
+        target_branch: "main",
+        title: "t",
+        description: "d",
+        author: "alice",
+    };
+    merge_request::create(&ctx, &target, new, Locale::En).await.unwrap();
+    let review = merge_request::NewReview {
+        author: "bob",
+        verdict: ReviewVerdict::Approved,
+        body: "",
+        seen_head: Some(&head),
+    };
+    merge_request::add_review(&ctx, &target, 1, review, Locale::En)
+        .await
+        .unwrap();
+    let stored = merge_request::list_reviews(&ctx, &target, 1).await.unwrap();
+    assert_eq!(stored[0].author_uid.as_ref(), Some(&bob));
+
+    let resp = handler_mr_detail(State(ctx), query(&[("repo", "acme/demo"), ("number", "1")])).await;
+    let (status, json) = body_status(resp).await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    assert_eq!(json["reviews"][0]["author"], "bob");
+    assert!(!json.to_string().contains(bob.as_str()), "{json}");
+}
+
 /// The reason is shown to the user who asked for the fork; git's own failure
 /// names its command line, the peer's address and this server's paths.
 #[tokio::test]

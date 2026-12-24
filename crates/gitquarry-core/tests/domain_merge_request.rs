@@ -2056,8 +2056,50 @@ async fn an_approval_does_not_count_for_a_new_account_under_a_deleted_ones_name(
 
     user::delete(&ctx, "dave").await.unwrap();
     merge_refusal(&ctx, &target).await;
-    gitquarry_test_support::account(&ctx, "dave", None).await;
-    merge_refusal(&ctx, &target).await;
+    reviewer(&ctx, &target, "dave").await;
+    let refusal = merge_refusal(&ctx, &target).await;
+    assert!(refusal.contains("missing approval from: dave"), "{refusal}");
+
+    review_current_head(&ctx, &target, 1, "dave", ReviewVerdict::Approved, "")
+        .await
+        .unwrap();
+    let merged = merge(
+        &ctx,
+        &target,
+        1,
+        "bob",
+        MergeStrategy::Merge,
+        gitquarry_i18n::Locale::En,
+    )
+    .await;
+    assert!(matches!(merged.unwrap(), MergeOutcome::Merged(_)));
+}
+
+/// Reviews stored before they recorded the account are only known by name.
+#[tokio::test]
+async fn an_approval_that_names_no_account_counts_for_whoever_has_the_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = ctx(dir.path());
+    let target = test_target(&ctx).await;
+    reviewer(&ctx, &target, "dave").await;
+    open_mr_requiring_dave(&ctx, &target).await;
+    let mr = get(&ctx, &target, 1).await.unwrap().unwrap();
+    let head = source_head(&ctx, &target, &mr).await.unwrap();
+    let old = review_on("dave", ReviewVerdict::Approved, head.as_deref());
+    gitquarry_core::storage::merge_requests::add_mr_review(ctx.backend().as_ref(), &ctx.cipher, &target.uid, 1, &old)
+        .await
+        .unwrap();
+
+    let merged = merge(
+        &ctx,
+        &target,
+        1,
+        "bob",
+        MergeStrategy::Merge,
+        gitquarry_i18n::Locale::En,
+    )
+    .await;
+    assert!(matches!(merged.unwrap(), MergeOutcome::Merged(_)));
 }
 
 /// The read-only probe the merge-request page renders its conflict notice
