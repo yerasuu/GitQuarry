@@ -177,3 +177,56 @@ async fn a_private_key_pasted_by_mistake_is_not_echoed() {
     assert!(html.contains("flash-err"), "{html}");
     assert!(!html.contains("s3cr3t"), "{html}");
 }
+
+#[tokio::test]
+async fn changing_the_own_keys_is_audited() {
+    let dir = tempfile::tempdir().unwrap();
+    let (ctx, app, session) = app_with_alice(dir.path()).await;
+    // Stored straight away, since making a real one needs `gpg`.
+    let gpg_fingerprint = "ABCD1234ABCD1234ABCD1234ABCD1234ABCD1234";
+    let (user, etag) = gitquarry_core::auth::access::get_user(ctx.backend().as_ref(), &ctx.cipher, "alice")
+        .await
+        .unwrap();
+    let mut user = user.unwrap();
+    user.gpg_keys = vec![gitquarry_core::auth::entities::GpgKeyEntry {
+        armored: "a key".to_string(),
+        fingerprint: gpg_fingerprint.to_string(),
+    }];
+    gitquarry_core::auth::access::put_user(ctx.backend().as_ref(), &ctx.cipher, &user, etag.as_deref())
+        .await
+        .unwrap();
+    let fingerprint = gitquarry_core::auth::access::key_fingerprint(PUBKEY).unwrap();
+
+    for fields in [
+        // Refused, so not an entry.
+        &[("keys_action", "add_pubkey"), ("pubkey", PUBKEY), ("reauth", "guess")][..],
+        &[("keys_action", "add_pubkey"), ("pubkey", PUBKEY), ("reauth", PASSWORD)],
+        &[("keys_action", "remove_gpg_key"), ("gpg_fingerprint", gpg_fingerprint)],
+        // Last, because it ends the session.
+        &[("keys_action", "remove_pubkey"), ("fingerprint", &fingerprint)],
+    ] {
+        session.post(&app, "/_account/keys", fields).await;
+    }
+
+    let mut entries = gitquarry_core::storage::audit::list_recent(&ctx.backend(), &ctx.cipher)
+        .await
+        .unwrap();
+    entries.reverse();
+    assert!(
+        entries
+            .iter()
+            .all(|entry| entry.actor == "alice" && entry.target == "alice")
+    );
+    let found: Vec<_> = entries
+        .iter()
+        .map(|entry| (entry.action.as_str(), entry.detail.as_deref()))
+        .collect();
+    assert_eq!(
+        found,
+        [
+            ("user.add_pubkey", Some(fingerprint.as_str())),
+            ("user.remove_gpg_key", Some(gpg_fingerprint)),
+            ("user.remove_pubkey", Some(fingerprint.as_str())),
+        ]
+    );
+}

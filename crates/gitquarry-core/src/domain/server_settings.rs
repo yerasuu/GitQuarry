@@ -12,6 +12,7 @@ use crate::backup::inventory::Selection;
 use crate::config::Config;
 use crate::mirror::gc::{parse_age, parse_size};
 use crate::storage::entities::ServerSettings;
+use anyhow::Context;
 use gitquarry_auth_crypto::webauthn::RelyingParty;
 use gitquarry_i18n::Locale;
 use std::fmt;
@@ -78,6 +79,22 @@ fn checked(settings: ServerSettings, check: Result<(), SettingsError>) -> Result
             unsaved: Box::new(settings),
         }),
     }
+}
+
+/// The names of the stored fields that differ, as the audit entry of a change
+/// lists them. Never the values, because one of them is a secret.
+///
+/// # Errors
+///
+/// The settings couldn't be serialized.
+pub fn changed_fields(before: &ServerSettings, after: &ServerSettings) -> anyhow::Result<Vec<String>> {
+    let (before, after) = (serde_json::to_value(before)?, serde_json::to_value(after)?);
+    let after = after.as_object().context("the settings are not an object")?;
+    Ok(after
+        .iter()
+        .filter(|(name, value)| before.get(name.as_str()) != Some(value))
+        .map(|(name, _)| name.clone())
+        .collect())
 }
 
 /// The addresses the server listens on and the one it is reached at.

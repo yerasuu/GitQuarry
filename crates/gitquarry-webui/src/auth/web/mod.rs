@@ -32,3 +32,15 @@ pub mod profile;
 mod reauth;
 pub mod security;
 pub mod users;
+
+/// Records what `username` did to their own account, as `gitquarry user` does.
+/// `detail` is never a secret nor an address.
+async fn record_own_change(
+    ctx: &gitquarry_core::app::AppContext,
+    username: &str,
+    action: &str,
+    detail: Option<String>,
+) {
+    let backend = ctx.backend();
+    gitquarry_core::storage::audit::record(backend.as_ref(), &ctx.cipher, username, action, username, detail).await;
+}

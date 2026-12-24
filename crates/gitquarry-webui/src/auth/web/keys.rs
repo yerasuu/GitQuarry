@@ -140,34 +140,54 @@ pub(crate) async fn handler_keys_post(
         }};
     }
 
+    // What each action leaves in the audit trail as its detail.
+    let mut fingerprint = None;
     let cas = match form.action.as_str() {
         "add_pubkey" => {
             if let Err(e) = reauth::require_reauth_for_credential_change(&ctx, &me, form.reauth.trim(), locale).await {
                 fail!(e);
             }
-            match domain::user::add_pubkey(&ctx, &me.username, form.pubkey.trim(), locale).await {
+            let pubkey = form.pubkey.trim();
+            fingerprint = access::key_fingerprint(pubkey).ok();
+            match domain::user::add_pubkey(&ctx, &me.username, pubkey, locale).await {
                 Ok(cas) => cas,
                 Err(e) => fail!(e.to_string()),
             }
         }
-        "remove_pubkey" => match domain::user::remove_pubkey(&ctx, &me.username, &form.fingerprint, locale).await {
-            Ok(cas) => cas,
-            Err(e) => fail!(e.to_string()),
-        },
+        "remove_pubkey" => {
+            fingerprint = Some(form.fingerprint.clone());
+            match domain::user::remove_pubkey(&ctx, &me.username, &form.fingerprint, locale).await {
+                Ok(cas) => cas,
+                Err(e) => fail!(e.to_string()),
+            }
+        }
         "add_gpg_key" => match domain::user::add_gpg_key(&ctx, &me.username, form.gpg_key.trim(), locale).await {
             Ok(cas) => cas,
             Err(e) => fail!(e.to_string()),
         },
-        "remove_gpg_key" => match domain::user::remove_gpg_key(&ctx, &me.username, &form.gpg_fingerprint, locale).await
-        {
-            Ok(cas) => cas,
-            Err(e) => fail!(e.to_string()),
-        },
-        _ => Cas::Ok,
+        "remove_gpg_key" => {
+            fingerprint = Some(form.gpg_fingerprint.clone());
+            match domain::user::remove_gpg_key(&ctx, &me.username, &form.gpg_fingerprint, locale).await {
+                Ok(cas) => cas,
+                Err(e) => fail!(e.to_string()),
+            }
+        }
+        other => fail!(gitquarry_i18n::shared::unknown_action(locale, other)),
     };
     if cas == Cas::Conflict {
         fail!(gitquarry_i18n::shared::cas_conflict(locale));
     }
+    if form.action == "add_gpg_key" {
+        // Without `?`, because the key is stored by now and has to be recorded.
+        let stored = access::get_user(ctx.backend().as_ref(), &ctx.cipher, &me.username).await;
+        fingerprint = stored
+            .into_iter()
+            .flat_map(|(user, _etag)| user)
+            .flat_map(|user| user.gpg_keys)
+            .find(|key| key.armored == form.gpg_key.trim())
+            .map(|key| key.fingerprint);
+    }
+    super::record_own_change(&ctx, &me.username, &format!("user.{}", form.action), fingerprint).await;
 
     let Some(me) = access::get_user(ctx.backend().as_ref(), &ctx.cipher, &me.username)
         .await?

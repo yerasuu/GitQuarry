@@ -6,7 +6,9 @@ use super::{operator, secret_input};
 use anyhow::{Context, Result, bail, ensure};
 use gitquarry_core::app::AppContext;
 use gitquarry_core::backup::inventory::Selection;
-use gitquarry_core::domain::server_settings::{Backup, ExternalMirrorHosts, MirrorsCache, Network, Oidc};
+use gitquarry_core::domain::server_settings::{
+    Backup, ExternalMirrorHosts, MirrorsCache, Network, Oidc, changed_fields,
+};
 use gitquarry_core::storage::entities::ServerSettings;
 use gitquarry_core::storage::{Cas, audit, settings};
 
@@ -116,7 +118,6 @@ pub async fn run(rest: &[String]) -> Result<()> {
         &operator::actor(),
         &format!("settings.{}", section.replace('-', "_")),
         &ctx.bucket,
-        // Which ones, never their values: one is a secret.
         Some(fields.join(" ")),
     )
     .await;
@@ -317,15 +318,4 @@ fn shown(settings: &ServerSettings) -> String {
     .into_iter()
     .map(|(name, value)| format!("{name}\t{value}\n"))
     .collect()
-}
-
-/// The names of the stored fields that differ.
-fn changed_fields(before: &ServerSettings, after: &ServerSettings) -> Result<Vec<String>> {
-    let (before, after) = (serde_json::to_value(before)?, serde_json::to_value(after)?);
-    let after = after.as_object().context("the settings are not an object")?;
-    Ok(after
-        .iter()
-        .filter(|(name, value)| before.get(name.as_str()) != Some(value))
-        .map(|(name, _)| name.clone())
-        .collect())
 }

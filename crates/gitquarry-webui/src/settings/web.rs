@@ -210,11 +210,15 @@ fn is_async(headers: &HeaderMap) -> bool {
 
 const SAVED: &str = "saved to the bucket. Restart the server to apply.";
 
-/// Stores a changed section. Returns the settings to show, which are the
-/// refused ones when it was refused so the form keeps what was typed, and the
-/// text of why nothing was saved.
+/// Stores a changed `section` and records it with the names of the fields that
+/// differ from `before`, as `gitquarry settings` does. Returns the settings to
+/// show, which are the refused ones when it was refused so the form keeps what
+/// was typed, and the text of why nothing was saved.
 async fn save(
     ctx: &AppContext,
+    headers: &HeaderMap,
+    section: &str,
+    before: &ServerSettings,
     changed: Result<ServerSettings, server_settings::Refused>,
     etag: Option<&str>,
     locale: gitquarry_i18n::Locale,
@@ -224,7 +228,22 @@ async fn save(
         Err(refused) => return Ok((*refused.unsaved, Err(refused.error.text(locale)))),
     };
     let saved = match storage::settings::put_settings(ctx.backend().as_ref(), &settings, etag, &ctx.cipher).await? {
-        Cas::Ok => Ok(()),
+        Cas::Ok => {
+            let fields = server_settings::changed_fields(before, &settings)?;
+            if !fields.is_empty() {
+                let actor = login::current_user(ctx, headers).await.map(|user| user.username);
+                storage::audit::record(
+                    ctx.backend().as_ref(),
+                    &ctx.cipher,
+                    &actor.unwrap_or_default(),
+                    &format!("settings.{section}"),
+                    &ctx.bucket,
+                    Some(fields.join(" ")),
+                )
+                .await;
+            }
+            Ok(())
+        }
         Cas::Conflict => Err(gitquarry_i18n::shared::cas_conflict(locale)),
     };
     Ok((settings, saved))
@@ -289,9 +308,18 @@ pub(crate) async fn handler_settings_footer_post(
     let (current, etag) = storage::settings::get_settings(ctx.backend().as_ref(), &ctx.cipher).await?;
     let settings = ServerSettings {
         source_link: non_empty(form.source_link),
-        ..current
+        ..current.clone()
     };
-    let (settings, saved) = save(&ctx, Ok(settings), etag.as_deref(), locale).await?;
+    let (settings, saved) = save(
+        &ctx,
+        &headers,
+        "footer",
+        &current,
+        Ok(settings),
+        etag.as_deref(),
+        locale,
+    )
+    .await?;
     let flash = saved.as_ref().map_or_else(|e| Flash::Err(e), |()| Flash::Ok(SAVED));
     let content = render_footer_page(&settings, &csrf_field(&headers), Some(flash), locale);
     if is_async(&headers) {
@@ -375,7 +403,8 @@ pub(crate) async fn handler_settings_network_post(
         ssh_bind: non_empty(form.ssh_bind),
         public_url: non_empty(form.public_url),
     };
-    let (settings, saved) = save(&ctx, change.apply(current), etag.as_deref(), locale).await?;
+    let changed = change.apply(current.clone());
+    let (settings, saved) = save(&ctx, &headers, "network", &current, changed, etag.as_deref(), locale).await?;
     let flash = saved.as_ref().map_or_else(|e| Flash::Err(e), |()| Flash::Ok(SAVED));
     let content = render_network_page(&settings, &csrf_field(&headers), Some(flash), locale);
     if is_async(&headers) {
@@ -469,7 +498,17 @@ pub(crate) async fn handler_settings_mirrors_cache_post(
         max_size: non_empty(form.mirrors_max_size),
         large_repo_threshold: non_empty(form.mirrors_large_repo_threshold),
     };
-    let (settings, saved) = save(&ctx, change.apply(current), etag.as_deref(), locale).await?;
+    let changed = change.apply(current.clone());
+    let (settings, saved) = save(
+        &ctx,
+        &headers,
+        "mirrors_cache",
+        &current,
+        changed,
+        etag.as_deref(),
+        locale,
+    )
+    .await?;
     let flash = saved.as_ref().map_or_else(|e| Flash::Err(e), |()| Flash::Ok(SAVED));
     let content = render_mirrors_cache_page(&settings, &csrf_field(&headers), Some(flash), locale);
     if is_async(&headers) {
@@ -547,7 +586,17 @@ pub(crate) async fn handler_settings_external_mirrors_post(
     let locale = effective_locale(&ctx, &headers).await;
     let (current, etag) = storage::settings::get_settings(ctx.backend().as_ref(), &ctx.cipher).await?;
     let change = server_settings::ExternalMirrorHosts::parse(&form.mirror_extra_hosts);
-    let (settings, saved) = save(&ctx, change.apply(current), etag.as_deref(), locale).await?;
+    let changed = change.apply(current.clone());
+    let (settings, saved) = save(
+        &ctx,
+        &headers,
+        "external_mirrors",
+        &current,
+        changed,
+        etag.as_deref(),
+        locale,
+    )
+    .await?;
     let flash = saved.as_ref().map_or_else(|e| Flash::Err(e), |()| Flash::Ok(SAVED));
     let content = render_external_mirrors_page(&settings, &csrf_field(&headers), Some(flash), locale);
     if is_async(&headers) {
@@ -650,7 +699,8 @@ pub(crate) async fn handler_settings_oidc_post(
         client_secret: non_empty(form.oidc_client_secret),
         redirect_base_url: non_empty(form.oidc_redirect_base_url),
     };
-    let (settings, saved) = save(&ctx, change.apply(current), etag.as_deref(), locale).await?;
+    let changed = change.apply(current.clone());
+    let (settings, saved) = save(&ctx, &headers, "oidc", &current, changed, etag.as_deref(), locale).await?;
     let flash = saved.as_ref().map_or_else(|e| Flash::Err(e), |()| Flash::Ok(SAVED));
     let content = render_oidc_page(&settings, &csrf_field(&headers), Some(flash), locale);
     if is_async(&headers) {
@@ -961,7 +1011,16 @@ pub(crate) async fn handler_settings_backup_post(
         }
     };
 
-    let (settings, saved) = save(&ctx, Ok(settings), etag.as_deref(), locale).await?;
+    let (settings, saved) = save(
+        &ctx,
+        &headers,
+        "backup",
+        &current,
+        Ok(settings),
+        etag.as_deref(),
+        locale,
+    )
+    .await?;
     let flash = saved
         .as_ref()
         .map_or_else(|e| Flash::Err(e), |()| Flash::Ok("saved to the bucket."));

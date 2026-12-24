@@ -136,15 +136,7 @@ pub(crate) async fn handler_security_post(
         if let Err(e) = domain::user::revoke_sessions(&ctx, &me.username, locale).await {
             fail!(e.to_string());
         }
-        gitquarry_core::storage::audit::record(
-            ctx.backend().as_ref(),
-            &ctx.cipher,
-            &me.username,
-            "user.revoke_sessions",
-            &me.username,
-            None,
-        )
-        .await;
+        super::record_own_change(&ctx, &me.username, "user.revoke_sessions", None).await;
         return Ok(axum::response::Redirect::to("/_login").into_response());
     }
 
@@ -202,6 +194,9 @@ pub(crate) async fn handler_security_post(
         }
         other => fail!(gitquarry_i18n::shared::unknown_action(locale, other)),
     };
+    if cas == Cas::Ok {
+        super::record_own_change(&ctx, &me.username, &format!("user.{}", form.action), None).await;
+    }
     let cas_conflict_msg = gitquarry_i18n::shared::cas_conflict(locale);
     let flash = match cas {
         Cas::Ok => Flash::Ok("saved."),

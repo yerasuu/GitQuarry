@@ -321,3 +321,82 @@ async fn removing_an_ssh_key_ends_open_web_sessions() {
         .unwrap();
     assert!(!still_signed_in(&app, &session).await);
 }
+
+#[tokio::test]
+async fn changing_how_the_account_signs_in_is_audited() {
+    let dir = tempfile::tempdir().unwrap();
+    let (ctx, app, session) = app_with(dir.path(), false).await;
+
+    submit(&app, &session, &[("security_action", "enable_totp")]).await;
+    let secret = alice(&ctx).await.0.totp_secret.unwrap();
+    // Refused, so not an entry.
+    submit(
+        &app,
+        &session,
+        &[("security_action", "confirm_totp"), ("totp_code", "nope")],
+    )
+    .await;
+    let code = gitquarry_test_support::authenticator::live_code(&secret);
+    // Confirming ends the session, and signing in then takes a code, so the
+    // rest starts from 2FA off.
+    submit(
+        &app,
+        &session,
+        &[("security_action", "confirm_totp"), ("totp_code", &code)],
+    )
+    .await;
+    domain::user::disable_totp(&ctx, "alice", gitquarry_i18n::Locale::En)
+        .await
+        .unwrap();
+    let session = Session::login(&app, "alice").await;
+    enable_totp(&ctx).await;
+    submit(
+        &app,
+        &session,
+        &[
+            ("security_action", "regenerate_recovery_codes"),
+            ("totp_code", PASSWORD),
+        ],
+    )
+    .await;
+    submit(
+        &app,
+        &session,
+        &[("security_action", "disable_totp"), ("totp_code", PASSWORD)],
+    )
+    .await;
+    let session = Session::login(&app, "alice").await;
+    submit(
+        &app,
+        &session,
+        &[
+            ("security_action", "set_password"),
+            ("password", "a brand new passphrase"),
+            ("password_confirm", "a brand new passphrase"),
+            ("reauth", PASSWORD),
+        ],
+    )
+    .await;
+
+    let mut entries = gitquarry_core::storage::audit::list_recent(&ctx.backend(), &ctx.cipher)
+        .await
+        .unwrap();
+    entries.reverse();
+    assert!(
+        entries
+            .iter()
+            .all(|entry| entry.actor == "alice" && entry.target == "alice")
+    );
+    let found: Vec<_> = entries.iter().map(|entry| entry.action.as_str()).collect();
+    assert_eq!(
+        found,
+        [
+            "user.enable_totp",
+            "user.confirm_totp",
+            "user.regenerate_recovery_codes",
+            "user.disable_totp",
+            "user.set_password",
+        ]
+    );
+    assert!(entries.iter().all(|entry| entry.detail.is_none()), "a secret may leak");
+}

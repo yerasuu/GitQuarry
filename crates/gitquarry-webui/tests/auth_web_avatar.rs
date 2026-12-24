@@ -216,3 +216,42 @@ async fn an_email_in_use_is_refused_without_saying_it_is_another_users() {
         assert!(!html.contains("another user"), "{html}");
     }
 }
+
+#[tokio::test]
+async fn changing_the_own_addresses_is_audited() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = Arc::new(ctx(dir.path()));
+    user(&ctx, "alice", false).await;
+    let app = gitquarry_webui::webui::router(Arc::clone(&ctx));
+    let session = Session::login(&app, "alice").await;
+
+    for (action, field, email) in [
+        ("set_email", "email", "alice@example.com"),
+        // Refused, so not an entry.
+        ("add_secondary_email", "secondary_email", "nowhere"),
+        ("add_secondary_email", "secondary_email", "alice@old.example"),
+        ("remove_secondary_email", "secondary_email", "alice@old.example"),
+    ] {
+        let fields = [("email_action", action), (field, email)];
+        session.post(&app, "/_account/profile/emails", &fields).await;
+    }
+
+    let mut entries = gitquarry_core::storage::audit::list_recent(&ctx.backend(), &ctx.cipher)
+        .await
+        .unwrap();
+    entries.reverse();
+    assert!(
+        entries
+            .iter()
+            .all(|entry| entry.actor == "alice" && entry.target == "alice")
+    );
+    let found: Vec<_> = entries.iter().map(|entry| entry.action.as_str()).collect();
+    assert_eq!(
+        found,
+        [
+            "user.set_email",
+            "user.add_secondary_email",
+            "user.remove_secondary_email"
+        ]
+    );
+}

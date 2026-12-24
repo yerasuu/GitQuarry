@@ -259,6 +259,7 @@ pub(crate) async fn handler_emails_post(
     if cas == gitquarry_core::storage::Cas::Conflict {
         fail!(gitquarry_i18n::shared::cas_conflict(locale));
     }
+    super::record_own_change(&ctx, &me.username, &format!("user.{}", form.action), None).await;
 
     let Some(me) = access::get_user(ctx.backend().as_ref(), &ctx.cipher, &me.username)
         .await?

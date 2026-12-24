@@ -216,3 +216,73 @@ async fn a_blank_oidc_secret_is_kept_until_oidc_is_cleared() {
     gq.post("/_settings/oidc", &root, &[]).await;
     assert_eq!(stored().await.oidc_client_secret, None);
 }
+
+/// The same entry `gitquarry settings` writes: the section and the fields that
+/// changed, never a value, since one of them is a secret.
+#[tokio::test]
+async fn a_save_is_audited_with_the_names_of_what_changed() {
+    let gq = Instance::new().await;
+    let root = gq.login("root").await;
+    let oidc = [
+        ("oidc_issuer_url", "https://idp.example.com"),
+        ("oidc_client_id", "gitquarry"),
+        ("oidc_client_secret", "top-secret"),
+        ("oidc_redirect_base_url", "https://git.example.com"),
+    ];
+    for (section, fields) in [
+        ("footer", &[("source_link", "root/site")][..]),
+        ("network", &[("web_bind", "127.0.0.1:81")]),
+        // Neither a save that changes nothing nor a refused one is a change.
+        ("network", &[("web_bind", "127.0.0.1:81")]),
+        ("network", &[("public_url", "http://git.example.com")]),
+        ("mirrors-cache", &[("mirrors_max_age", "7d")]),
+        ("external-mirrors", &[("mirror_extra_hosts", "gitea.lan")]),
+        ("oidc", &oidc),
+        (
+            "backup",
+            &[
+                ("snapshot", "1"),
+                ("class_git", "1"),
+                ("class_lfs", "1"),
+                ("class_releases", "1"),
+                ("class_avatars", "1"),
+                ("class_entities", "1"),
+                ("class_audit", "1"),
+                ("keep", "3"),
+            ],
+        ),
+    ] {
+        let page = gq.post(&format!("/_settings/{section}"), &root, fields).await;
+        assert_eq!(page.status, StatusCode::OK, "{section}");
+    }
+
+    let mut entries = gitquarry_core::storage::audit::list_recent(&gq.ctx.backend(), &gq.ctx.cipher)
+        .await
+        .unwrap();
+    entries.reverse();
+    let found: Vec<_> = entries
+        .iter()
+        .map(|entry| (entry.action.as_str(), entry.detail.as_deref().unwrap_or_default()))
+        .collect();
+    assert_eq!(
+        found[..5],
+        [
+            ("settings.footer", "source_link"),
+            ("settings.network", "web_bind"),
+            ("settings.mirrors_cache", "mirrors_max_age"),
+            ("settings.external_mirrors", "mirror_extra_hosts"),
+            (
+                "settings.oidc",
+                "oidc_client_id oidc_client_secret oidc_issuer_url oidc_redirect_base_url"
+            ),
+        ]
+    );
+    assert_eq!(found.len(), 6, "{found:?}");
+    assert_eq!(found[5].0, "settings.backup");
+    assert!(found[5].1.contains("backup_keep"), "{found:?}");
+    assert!(
+        entries
+            .iter()
+            .all(|entry| entry.actor == "root" && entry.target == gq.ctx.bucket)
+    );
+}

@@ -557,6 +557,7 @@ serves for the running version.
 
 ### Security
 
+- Saving `/_settings`, and changing one's own SSH and GPG keys, password, second factor or email addresses, is in the audit trail under the acting user (`settings.<section>` with the names of the changed fields, `user.<action>`). Only the commands left an entry.
 - What is pasted as an SSH key and isn't one is no longer repeated in the error, on the web pages and in the API's answer. It could be the private key.
 - A configuration file with an unknown word where a key takes one of a few, or with a `listen` or `internal_bind` that isn't an `ip:port`, is refused without repeating the value, which may be a secret pasted into the wrong line. The key and the line are still named.
 - A peer that is banned stops being named to other instances, and loses the rate limit set for it, at once: also when the ban comes from a sister. It took up to 30 seconds. A peer banned since the last gossip round is no longer sent this instance's announcement, which could happen for up to `gossip_interval_secs`. What a banned peer may read or do was already cut off at once.
