@@ -531,3 +531,48 @@ async fn a_mirror_with_no_label_is_listed_by_its_remote() {
     assert!(html.contains("<td>github.com/acme/demo</td>"), "{html}");
     assert!(html.contains(r#"name="label" value="""#), "{html}");
 }
+
+/// Writes the mirror's record past the form, which only takes a real forge's
+/// URL.
+async fn store(gq: &Instance, mirror: &ExternalMirror) {
+    let mirrors = s3db::Collection::new_owned(format!("repos/{}/mirrors", gq.resolved().await.uid));
+    let backend = gq.ctx.backend();
+    let (_, etag) = mirrors
+        .get::<ExternalMirror>(backend.as_ref(), &gq.ctx.cipher, &mirror.id)
+        .await
+        .unwrap();
+    let cas = mirrors
+        .put(backend.as_ref(), &gq.ctx.cipher, &mirror.id, mirror, etag.as_deref())
+        .await
+        .unwrap();
+    assert_eq!(cas, gitquarry_core::storage::Cas::Ok);
+}
+
+#[tokio::test]
+async fn saving_and_syncing_a_mirror_answer_in_the_viewers_language() {
+    let gq = Instance::new().await;
+    let forge = tempfile::tempdir().unwrap();
+    gitquarry_test_support::git(forge.path(), &["init", "-q", "--bare"]).await;
+    let mirror = seed(&gq, sample_mirror()).await;
+    let local = ExternalMirror {
+        remote_url: forge.path().to_string_lossy().to_string(),
+        ..mirror.clone()
+    };
+    let mut root = gq.login("root").await;
+    let session = root.cookie.clone();
+    for (locale, updated, synced) in [
+        ("en", "mirror updated.", "sync triggered."),
+        ("es", "espejo actualizado.", "sincronización lanzada."),
+    ] {
+        root.cookie = format!("{session}; locale={locale}");
+
+        store(&gq, &mirror).await;
+        let page = edit_url(&gq, &root, &mirror.id, &mirror.remote_url, "").await;
+        assert!(page.body.contains(updated), "{locale}: {}", page.body);
+
+        store(&gq, &local).await;
+        let sync = [("conf_action", "sync_mirror_now"), ("mirror_id", mirror.id.as_str())];
+        let page = gq.save(&root, &sync).await;
+        assert!(page.body.contains(synced), "{locale}: {}", page.body);
+    }
+}

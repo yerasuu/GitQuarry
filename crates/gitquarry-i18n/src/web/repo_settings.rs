@@ -322,6 +322,8 @@ msg!(mirror_added_token_saved() {
     Locale::Es => "espejo agregado; token guardado.",
     Locale::En => "mirror added; token saved.",
 });
+msg!(mirror_updated() { Locale::Es => "espejo actualizado.", Locale::En => "mirror updated." });
+msg!(mirror_sync_triggered() { Locale::Es => "sincronización lanzada.", Locale::En => "sync triggered." });
 msg!(mirror_updated_token_saved() {
     Locale::Es => "espejo actualizado; token guardado.",
     Locale::En => "mirror updated; token saved.",

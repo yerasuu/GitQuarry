@@ -244,7 +244,7 @@ pub(super) async fn save_mirror(
                     FlashOutcome::Ok(if rotated_token {
                         t::mirror_updated_token_saved(locale)
                     } else {
-                        "mirror updated.".to_string()
+                        t::mirror_updated(locale)
                     })
                 }
                 Cas::Conflict => FlashOutcome::Conflict,
@@ -288,7 +288,7 @@ pub(super) async fn save_mirror(
                 non_empty(mirror.display_name()),
             )
             .await;
-            Ok(FlashOutcome::Ok("sync triggered.".to_string()))
+            Ok(FlashOutcome::Ok(t::mirror_sync_triggered(locale)))
         }
     }
 }

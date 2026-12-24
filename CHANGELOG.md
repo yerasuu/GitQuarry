@@ -437,6 +437,7 @@ serves for the running version.
 - Creating a user or a group whose name a repository has says that it can be a repository, on the web and in the API. The error only spoke of users and groups.
 - A repository that lost its settings in the bucket keeps counting against its owner's storage quota. Its packs, LFS objects and release files stopped counting.
 - Generated release notes and source archives no longer fail when a repacked repository is synced at that moment.
+- Saving an external mirror and "sync now" answer in the viewer's language. They answered in English.
 - A pull of an external mirror that runs into the purge of its repository leaves nothing in the bucket. It could bring back a repository without settings.
 - Restoring a branch or tag that a mirror deleted no longer brings back a repository purged at that moment.
 - A forced sync, a pull or the keeping of commits never stored, of an external mirror, leaves nothing in the bucket when its repository is purged at that moment. It could leave a pack or the mirror's record of it.
