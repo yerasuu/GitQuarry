@@ -13,7 +13,8 @@ client (no server crate linked in) and is not part of the server image yet;
 build it with `cargo build --release -p gitquarry-cli` (binary `target/release/gq`).
 
 ```sh
-# Mint an API token on /_account/pat (kind "API"), then:
+# Mint an API token on /_account/pat (kind "API"), or on the server with
+# `gitquarry token create --user NAME --label TEXT --scope SCOPE...`, then:
 gq auth login --host https://git.example.com --with-token < token.txt
 gq auth status
 ```

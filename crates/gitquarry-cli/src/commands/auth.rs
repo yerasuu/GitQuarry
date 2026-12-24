@@ -14,7 +14,8 @@ const MAX_TOKEN_INPUT: u64 = 16 * 1024;
 pub enum Command {
     /// Store an API token for a host; the token is read from stdin, never from an argument
     #[command(after_help = "\
-Mint an API token on the server's /_account/pat page (kind \"API\"), then pipe it in.
+Mint an API token on the server's /_account/pat page (kind \"API\"), or with
+`gitquarry token create --scope ...` on the server, then pipe it in.
 The token is checked against /_api/v1/whoami before it is stored.
 
 Examples:

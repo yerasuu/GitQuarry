@@ -6,7 +6,7 @@ Personal access tokens, the `/_api/v1` resources, search, committing, discovery,
 
 ## Personal access tokens
 
-`/_account/pat` mints two kinds of token, each refused where the other
+`/_account/pat`, or `gitquarry token create` on the server, mints two kinds of token, each refused where the other
 works: git tokens clone and push over HTTPS, API tokens work on `/_api/v1`
 and `/_packages/*`. An API token carries scopes, a ceiling per repo and
 optional paths; the read-only scopes (`repo:read`, `tracker:read`,
@@ -83,7 +83,8 @@ A token answer has `owner_uid`, `label`, `kind` (`git` or `api`), `scopes`,
 Under a maximum, renewing can't keep a token alive for good: however often
 it renews, it expires at the latest its maximum after it was created, and a
 token whose stored record has no creation time can't renew at all. Past that
-it answers `forbidden`, and the way on is a new token from `/_account/pat`.
+it answers `forbidden`, and the way on is a new token from `/_account/pat` or
+`gitquarry token create`.
 With `max_token_lifetime_days = 0` (no maximum), each renewal is bounded only
 by the days it asks for, so a token that keeps renewing never expires: leave
 the key out, or set a number, to keep a ceiling on every token.

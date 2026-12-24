@@ -1,0 +1,214 @@
+//! `gitquarry init`, `admin create` and `token`: a bucket set up, and access
+//! given and taken back, without ever opening the web UI.
+
+use crate::instance::Instance;
+use gitquarry_core::auth::access;
+use gitquarry_core::domain::repo;
+use gitquarry_core::storage::audit::{self, AuditEntry};
+use gitquarry_core::storage::entities::Visibility;
+use gitquarry_test_support::PASSWORD;
+
+async fn audit_entries(instance: &Instance) -> Vec<AuditEntry> {
+    let ctx = instance.ctx().await;
+    audit::list_recent(&ctx.backend(), &ctx.cipher).await.unwrap()
+}
+
+#[tokio::test]
+async fn init_then_admin_create_leaves_an_admin_who_can_log_in() {
+    let dir = tempfile::tempdir().unwrap();
+    let instance = Instance::new(dir.path(), "");
+
+    let error = instance.refused(&["admin", "create", "root"], "secret\n");
+    assert!(error.contains("gitquarry init"), "{error}");
+
+    assert_eq!(instance.ok(&["init"], ""), "bucket 'main' initialised\n");
+    assert_eq!(instance.ok(&["init"], ""), "bucket 'main' was already initialised\n");
+
+    let done = instance.ok(
+        &["admin", "create", "root", "--email", "root@example.com"],
+        &format!("{PASSWORD}\n"),
+    );
+    assert_eq!(done, "admin 'root' created\n");
+
+    let ctx = instance.ctx().await;
+    let (root, _) = access::get_user(ctx.backend().as_ref(), &ctx.cipher, "root")
+        .await
+        .unwrap();
+    let root = root.unwrap();
+    assert!(root.is_admin);
+    assert_eq!(root.email.as_deref(), Some("root@example.com"));
+    // The real login form takes the password, final line break left out.
+    let app = gitquarry_webui::webui::router(std::sync::Arc::new(ctx));
+    gitquarry_test_support::Session::login(&app, "root").await;
+
+    let entries = audit_entries(&instance).await;
+    let added = entries.iter().find(|e| e.action == "user.add_user").unwrap();
+    assert_eq!((added.actor.as_str(), added.target.as_str()), ("operator", "root"));
+    assert_eq!(added.detail.as_deref(), Some("is_admin=true"));
+}
+
+#[tokio::test]
+async fn a_password_comes_from_stdin_or_a_file_and_never_from_an_argument() {
+    let dir = tempfile::tempdir().unwrap();
+    let instance = Instance::new(dir.path(), "");
+    instance.ok(&["init"], "");
+
+    let error = instance.refused(&["admin", "create", "root", "s3cret"], "");
+    assert!(!error.contains("s3cret"), "{error}");
+    let error = instance.refused(&["admin", "create", "root", "--password", "s3cret"], "");
+    assert!(!error.contains("s3cret"), "{error}");
+    let error = instance.refused(&["admin", "create", "root"], "\n");
+    assert!(error.contains("can't be empty"), "{error}");
+
+    let file = dir.path().join("password");
+    std::fs::write(&file, "from a file\r\n").unwrap();
+    instance.ok(
+        &["admin", "create", "root", "--password-file", &file.to_string_lossy()],
+        "",
+    );
+    let ctx = instance.ctx().await;
+    let (root, _) = access::get_user(ctx.backend().as_ref(), &ctx.cipher, "root")
+        .await
+        .unwrap();
+    let hash = root.unwrap().password_hash.unwrap();
+    assert!(gitquarry_auth_crypto::password::verify_password("from a file", &hash));
+}
+
+#[tokio::test]
+async fn admin_create_refuses_what_the_users_page_would() {
+    let dir = tempfile::tempdir().unwrap();
+    let instance = Instance::new(dir.path(), "");
+    instance.ok(&["init"], "");
+    instance.ok(&["admin", "create", "root"], "pw");
+
+    let error = instance.refused(&["admin", "create", "root"], "pw");
+    assert!(error.contains("already taken"), "{error}");
+    let error = instance.refused(&["admin", "create", "a/b"], "pw");
+    assert!(error.contains("invalid username"), "{error}");
+    let error = instance.refused(&["admin", "create", "eve", "--email", "nowhere"], "pw");
+    assert!(error.contains("invalid email"), "{error}");
+    let ctx = instance.ctx().await;
+    assert_eq!(access::list_usernames(ctx.backend().as_ref()).await.unwrap(), ["root"]);
+}
+
+#[tokio::test]
+async fn tokens_are_created_listed_and_revoked() {
+    let dir = tempfile::tempdir().unwrap();
+    let instance = Instance::new(dir.path(), "");
+    instance.ok(&["init"], "");
+    instance.ok(&["admin", "create", "root"], "pw");
+    let ctx = instance.ctx().await;
+    gitquarry_test_support::user(&ctx, "bob", false).await;
+    let owner = repo::resolve_owner_ref(&ctx, "root").await.unwrap();
+    repo::create(&ctx, "root/hidden", None, owner, None, Visibility::Private)
+        .await
+        .unwrap()
+        .unwrap();
+
+    let git_token = [
+        "token",
+        "create",
+        "--user",
+        "root",
+        "--label",
+        "ci",
+        "--repo",
+        "root/hidden:developer",
+    ];
+    let out = instance.run(&git_token, "");
+    let secret = String::from_utf8(out.stdout).unwrap();
+    assert!(secret.starts_with("gqpat_") && secret.lines().count() == 1, "{secret}");
+    let shown = String::from_utf8(out.stderr).unwrap();
+    assert!(!shown.contains(secret.trim()), "the token is in the log too: {shown}");
+    let api_token = [
+        "token",
+        "create",
+        "--user",
+        "root",
+        "--label",
+        "agent",
+        "--scope",
+        "repo:read",
+        "--repo",
+        "root/hidden:reporter",
+        "--path",
+        "root/hidden:docs",
+        "--expires-days",
+        "7",
+    ];
+    instance.ok(&api_token, "");
+
+    let list = instance.ok(&["token", "list", "--user", "root"], "");
+    let rows: Vec<Vec<&str>> = list.lines().skip(1).map(|line| line.split('\t').collect()).collect();
+    assert_eq!(rows.len(), 2, "{list}");
+    assert!(!list.contains(secret.trim()), "{list}");
+    let ci = rows.iter().find(|row| row[2] == "ci").unwrap();
+    assert_eq!(ci[1..5], ["git", "ci", "-", "root/hidden:developer"]);
+    let agent = rows.iter().find(|row| row[2] == "agent").unwrap();
+    assert_eq!(agent[1..5], ["api", "agent", "repo:read", "root/hidden:reporter"]);
+
+    // Someone else's token is not bob's to lose.
+    let error = instance.refused(&["token", "revoke", ci[0], "--user", "bob"], "");
+    assert!(error.contains("has no token"), "{error}");
+    instance.ok(&["token", "revoke", ci[0], "--user", "root"], "");
+    let list = instance.ok(&["token", "list", "--user", "root"], "");
+    assert!(!list.contains(ci[0]) && list.contains(agent[0]), "{list}");
+
+    let entries = audit_entries(&instance).await;
+    let of = |action: &str| entries.iter().filter(|e| e.action == action).count();
+    assert_eq!((of("pat.create"), of("pat.revoke")), (2, 1));
+    assert!(entries.iter().all(|e| !format!("{:?}", e.detail).contains("gqpat_")));
+}
+
+#[tokio::test]
+async fn token_create_refuses_what_the_account_page_would() {
+    let dir = tempfile::tempdir().unwrap();
+    let instance = Instance::new(dir.path(), "");
+    instance.ok(&["init"], "");
+    instance.ok(&["admin", "create", "root"], "pw");
+    let ctx = instance.ctx().await;
+    gitquarry_test_support::user(&ctx, "bob", false).await;
+    let owner = repo::resolve_owner_ref(&ctx, "root").await.unwrap();
+    repo::create(&ctx, "root/hidden", None, owner, None, Visibility::Private)
+        .await
+        .unwrap()
+        .unwrap();
+
+    let create = |user: &str, rest: &[&str]| {
+        let mut args = vec!["token", "create", "--user", user, "--label", "t"];
+        args.extend_from_slice(rest);
+        instance.refused(&args, "")
+    };
+    // A repo bob can't open reads like one that doesn't exist.
+    let hidden = create("bob", &["--repo", "root/hidden:reporter"]);
+    let missing = create("bob", &["--repo", "root/missing:reporter"]);
+    assert!(
+        hidden.contains("there is no repo 'root/hidden' that 'bob' can open"),
+        "{hidden}"
+    );
+    assert!(
+        missing.contains("there is no repo 'root/missing' that 'bob' can open"),
+        "{missing}"
+    );
+
+    for (rest, why) in [
+        (&["--repo", "root/hidden:reporter", "--no-expiry"][..], "must expire"),
+        (
+            &["--repo", "root/hidden:reporter", "--expires-days", "9999"],
+            "at most 365 days",
+        ),
+        (&["--repo", "root/hidden:king"], "invalid permission"),
+        (
+            &["--repo", "root/hidden:reporter", "--path", "root/hidden:docs"],
+            "needs an API token",
+        ),
+        (&["--scope", "repo:read"], "needs at least one repo"),
+        (&["--scope", "repo:everything"], "unknown scope"),
+        (&[], "needs at least one repo scope"),
+    ] {
+        let error = create("root", rest);
+        assert!(error.contains(why), "{rest:?}: {error}");
+    }
+    let error = create("nobody", &["--scope", "account:read"]);
+    assert!(error.contains("no account is called 'nobody'"), "{error}");
+}

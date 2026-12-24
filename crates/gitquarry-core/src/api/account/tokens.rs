@@ -293,7 +293,7 @@ fn renewal_refused(refused: RenewalError) -> ApiError {
         }
         RenewalError::PastCap { .. } | RenewalError::NoCreationTime => {
             ApiError::new(ErrorCode::Forbidden, refused.to_string())
-                .with_hint("create a new token on /_account/pat in the web UI")
+                .with_hint("create a new token (/_account/pat, or `gitquarry token create` on the server)")
         }
     }
 }

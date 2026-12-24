@@ -50,10 +50,11 @@ fn renewal_refused(refused: RenewalError) -> ApiError {
     match refused {
         RenewalError::Lifetime(_) => ApiError::new(ErrorCode::InvalidParameter, refused.to_string())
             .with_hint("ask for fewer `days`, or leave `days` out for the default"),
-        RenewalError::PastCap { .. } => ApiError::new(ErrorCode::Forbidden, refused.to_string())
-            .with_hint("ask for fewer `days`, or create a new token on /_account/pat in the web UI"),
+        RenewalError::PastCap { .. } => ApiError::new(ErrorCode::Forbidden, refused.to_string()).with_hint(
+            "ask for fewer `days`, or create a new token (/_account/pat, or `gitquarry token create` on the server)",
+        ),
         RenewalError::NoCreationTime => ApiError::new(ErrorCode::Forbidden, refused.to_string())
-            .with_hint("create a new token on /_account/pat in the web UI"),
+            .with_hint("create a new token (/_account/pat, or `gitquarry token create` on the server)"),
     }
 }
 

@@ -8,8 +8,11 @@ license.workspace = true
 
 [dependencies]
 gitquarry-core = { workspace = true }
+gitquarry-i18n = { workspace = true }
 anyhow = { workspace = true }
 futures = { workspace = true }
+# Turns the terminal's echo off while `admin create` reads a password.
+rustix = { version = "1.1.6", default-features = false, features = ["std", "termios"] }
 s3db = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }

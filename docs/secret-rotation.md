@@ -90,9 +90,10 @@ the retry window. The action is audited as `webhook.rotate_secret`.
 
 ## Personal access tokens
 
-There is no rotate action. On `/_account/pat` create a new token (its value
-is shown when created), switch the client to it, then revoke the old one
-(`revoke`; an admin may revoke another user's). Revoking a user's sessions is
+There is no rotate action. On `/_account/pat`, or with `gitquarry token
+create` on the server, create a new token (its value is shown when created),
+switch the client to it, then revoke the old one (`revoke`; an admin may revoke
+another user's; `gitquarry token revoke UID --user NAME` on the server). Revoking a user's sessions is
 a separate action on the account security page (`revoke_sessions`).
 
 ## Bucket passphrase and S3 credentials

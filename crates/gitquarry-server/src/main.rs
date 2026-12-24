@@ -24,6 +24,10 @@
 //!   writing anything — see [`gitquarry::config_check`].
 //! - `rotate internal-token`: human-run, writes a new module token to a
 //!   new 0600 file and prints how to roll it out — see [`gitquarry::rotate`].
+//! - `init`, `admin create`, `token`: human-run, set up a bucket, its first
+//!   admin and access tokens without the web UI, see
+//!   [`gitquarry_domain::commands::init`], [`gitquarry_domain::commands::admin`]
+//!   and [`gitquarry_domain::commands::token`].
 //! - `fsck`: human-run, checks for stray objects, with `--archived-credentials`
 //!   for archived copies of deleted credentials, or with `--unfinished-repos` for
 //!   what killed forks left; `--inherited-data` reports what copies took from
@@ -196,6 +200,9 @@ async fn dispatch() -> Result<()> {
     let args: Vec<String> = std::env::args().collect();
     match args.get(1).map(String::as_str) {
         Some("pre-receive-hook") => run_hook().await,
+        Some("init") => commands::init::run(&args[2..]).await,
+        Some("admin") => commands::admin::run(&args[2..]).await,
+        Some("token") => commands::token::run(&args[2..]).await,
         Some("fsck") => commands::fsck::run(&args[2..]).await,
         Some("repos") => commands::repos::run(&args[2..]).await,
         Some("repack") => commands::repack::run(&args[2..], repack_kept_objects).await,

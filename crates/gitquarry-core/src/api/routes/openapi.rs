@@ -14,7 +14,8 @@ const DESCRIPTION: &str = "\
 GitQuarry's JSON API: repos, their code, merge requests and releases, issues, packages, users, groups and tokens, for agents \
 and scripts.
 
-Every request carries `Authorization: Bearer <token>`, an API access token minted on `/_account/pat`. \
+Every request carries `Authorization: Bearer <token>`, an API access token minted on `/_account/pat` or, on the \
+server, with `gitquarry token create`. \
 A token holds scopes (`repo:read`, `repo:write`, `repo:merge`, `repo:admin`, ...) and names the repos it reaches, each \
 with a ceiling. On a repo a request acts with the lower of that ceiling and the token owner's own \
 permission, and each operation says the scope and the permission it needs. A repo the token can't read \
@@ -320,9 +321,9 @@ fn components(schemas: Map<String, Value>) -> Value {
                 "type": "http",
                 "scheme": "bearer",
                 "bearerFormat": "gqpat_ followed by 40 lowercase hex digits",
-                "description": "An API access token from `/_account/pat`. A git token, a session cookie or a \
-                    federation token is refused. Each operation's security lists the scope it needs, and \
-                    `x-gitquarry-permission` the permission on the repo.",
+                "description": "An API access token from `/_account/pat` or `gitquarry token create`. \
+                    A git token, a session cookie or a federation token is refused. Each operation's \
+                    security lists the scope it needs, and `x-gitquarry-permission` the permission on the repo.",
             },
         },
         "parameters": {

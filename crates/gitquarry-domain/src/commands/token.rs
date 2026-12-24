@@ -1,0 +1,271 @@
+//! `gitquarry token`: what `/_account/pat` does for its own account, done by
+//! the operator for any account, through the same
+//! [`gitquarry_core::auth::domain::pat`].
+
+use super::operator;
+use anyhow::{Context, Result, bail, ensure};
+use gitquarry_core::app::AppContext;
+use gitquarry_core::auth::access;
+use gitquarry_core::auth::domain::pat::{self, Lifetime};
+use gitquarry_core::auth::entities::{ApiGrant, ApiScope, Permission, PersonalAccessToken, User};
+use gitquarry_core::storage::entities::Visibility;
+use gitquarry_core::storage::uid::Uid;
+use gitquarry_core::storage::{audit, settings};
+use gitquarry_core::validate::validate_tree_path;
+use std::collections::{BTreeMap, BTreeSet};
+
+const USAGE: &str = "\
+usage:
+  gitquarry token create --user NAME --label TEXT [--repo OWNER/NAME:PERMISSION]...
+                         [--scope SCOPE]... [--path OWNER/NAME:PATH]...
+                         [--expires-days N | --no-expiry] [--bucket NAME]
+  gitquarry token list --user NAME [--bucket NAME]
+  gitquarry token revoke UID --user NAME [--bucket NAME]
+
+Manages an account's personal access tokens, as its own /_account/pat page
+does. `create` prints the token on stdout, alone and only this once.
+
+Without --scope it is a git token, for clone and push over HTTP; with one or
+more, an API token, for /_api/v1 and /_packages:
+  repo:read repo:write repo:merge repo:admin tracker:read tracker:write
+  packages:read packages:write account:read account:write admin:read
+  admin:write
+
+--repo names a repo the account can open and the most the token may do in
+it: guest, reporter, developer, maintainer or owner. A git token needs at
+least one, and so do the repo and tracker scopes. --path confines an API
+token to that part of a repo named with --repo.
+
+A token lives 90 days unless told otherwise, and never longer than
+`[api] max_token_lifetime_days`; --no-expiry needs that set to 0.";
+
+#[derive(Default)]
+struct Args {
+    user: Option<String>,
+    label: Option<String>,
+    repos: Vec<String>,
+    scopes: BTreeSet<ApiScope>,
+    paths: Vec<String>,
+    lifetime: Option<Lifetime>,
+    uid: Option<String>,
+    bucket: Option<String>,
+}
+
+fn parse_scope(value: &str) -> Result<ApiScope> {
+    ApiScope::ALL
+        .into_iter()
+        .find(|scope| scope.as_str() == value)
+        .with_context(|| format!("unknown scope '{value}'\n\n{USAGE}"))
+}
+
+/// The flags of `command`; one that means nothing to it is refused rather than
+/// ignored, so a `revoke --repo` never looks like it narrowed anything.
+fn parse(command: &str, rest: &[String]) -> Result<Args> {
+    let mut args = Args::default();
+    let create = command == "create";
+    let mut it = rest.iter();
+    while let Some(arg) = it.next() {
+        let mut value = || it.next().cloned().with_context(|| format!("{arg} needs a value"));
+        match arg.as_str() {
+            "--user" => args.user = Some(value()?),
+            "--bucket" => args.bucket = Some(value()?),
+            "--label" if create => args.label = Some(value()?.trim().to_string()),
+            "--repo" if create => args.repos.push(value()?),
+            "--path" if create => args.paths.push(value()?),
+            "--scope" if create => {
+                args.scopes.insert(parse_scope(&value()?)?);
+            }
+            "--expires-days" | "--no-expiry" if args.lifetime.is_some() => {
+                bail!("--expires-days and --no-expiry: give one, once")
+            }
+            "--expires-days" if create => {
+                let days = value()?;
+                let days = days
+                    .parse()
+                    .with_context(|| format!("--expires-days: '{days}' is not a number of days"))?;
+                args.lifetime = Some(Lifetime::Days(days));
+            }
+            "--no-expiry" if create => args.lifetime = Some(Lifetime::NoExpiry),
+            uid if command == "revoke" && !uid.starts_with('-') && args.uid.is_none() => {
+                args.uid = Some(uid.to_string())
+            }
+            other => bail!("unexpected argument: {other}\n\n{USAGE}"),
+        }
+    }
+    Ok(args)
+}
+
+pub async fn run(rest: &[String]) -> Result<()> {
+    if rest.iter().any(|arg| arg == "--help" || arg == "-h") {
+        println!("{USAGE}"); // stdout, not tracing, because --help output is the CLI's answer
+        return Ok(());
+    }
+    let Some((command, rest)) = rest.split_first() else {
+        bail!("missing subcommand\n\n{USAGE}");
+    };
+    if !matches!(command.as_str(), "create" | "list" | "revoke") {
+        bail!("unknown subcommand: {command}\n\n{USAGE}");
+    }
+    let mut args = parse(command, rest)?;
+    let username = args.user.take().context("--user NAME is required")?;
+    access::validate_username(&username)?;
+    let ctx = operator::instance(args.bucket.take()).await?;
+    let user = access::get_user(ctx.backend().as_ref(), &ctx.cipher, &username)
+        .await?
+        .0
+        .with_context(|| format!("no account is called '{username}'"))?;
+    match command.as_str() {
+        "create" => create(&ctx, &user, args).await,
+        "list" => list(&ctx, &user).await,
+        _ => {
+            let uid = args
+                .uid
+                .context("missing the token's uid ('gitquarry token list' shows it)")?;
+            revoke(&ctx, &user, &uid).await
+        }
+    }
+}
+
+/// The uid of the repo called `name`. One `user` can't open is as missing as
+/// one that doesn't exist, as on `/_account/pat`: the token would be of no use
+/// there.
+async fn viewable_repo(ctx: &AppContext, user: &User, name: &str) -> Result<Uid> {
+    let backend = ctx.backend();
+    if let Some(uid) = settings::resolve_repo_name(backend.as_ref(), &ctx.cipher, name).await?
+        && let Some((config, _etag)) = settings::find_repo_config(backend.as_ref(), uid.as_str(), &ctx.cipher).await?
+    {
+        let viewable = if config.deleted_at.is_some() {
+            user.is_admin
+        } else {
+            config.visibility != Visibility::Private
+                || user.is_admin
+                || access::effective_permission_for_user(backend.as_ref(), &ctx.cipher, user, name).await?
+                    >= Some(Permission::Reporter)
+        };
+        if viewable {
+            return Ok(uid);
+        }
+    }
+    bail!("there is no repo '{name}' that '{}' can open", user.username)
+}
+
+fn parse_permission(value: &str) -> Result<Permission> {
+    Ok(match value {
+        "guest" => Permission::Guest,
+        "reporter" => Permission::Reporter,
+        "developer" => Permission::Developer,
+        "maintainer" => Permission::Maintainer,
+        "owner" => Permission::Owner,
+        other => bail!("invalid permission '{other}' (guest, reporter, developer, maintainer or owner)"),
+    })
+}
+
+async fn create(ctx: &AppContext, user: &User, args: Args) -> Result<()> {
+    let label = args.label.context("--label TEXT is required")?;
+    let mut repos = BTreeMap::new();
+    for entry in &args.repos {
+        let (name, permission) = entry
+            .split_once(':')
+            .with_context(|| format!("--repo '{entry}' is not OWNER/NAME:PERMISSION"))?;
+        let permission = parse_permission(permission)?;
+        repos.insert(viewable_repo(ctx, user, name).await?, permission);
+    }
+    let mut paths = BTreeMap::<Uid, BTreeSet<String>>::new();
+    for entry in &args.paths {
+        // The first `:`, which a repo's name never holds and a path may.
+        let (name, path) = entry
+            .split_once(':')
+            .with_context(|| format!("--path '{entry}' is not OWNER/NAME:PATH"))?;
+        validate_tree_path(path)?;
+        let uid = viewable_repo(ctx, user, name).await?;
+        paths.entry(uid).or_default().insert(path.to_string());
+    }
+    let lifetime = args.lifetime.unwrap_or(Lifetime::Default);
+    let created = if args.scopes.is_empty() {
+        ensure!(
+            paths.is_empty(),
+            "--path needs an API token: a git token can't be confined to part of a repo"
+        );
+        pat::create(ctx, &user.uid, &label, repos, lifetime).await?
+    } else {
+        let grant = ApiGrant {
+            scopes: args.scopes,
+            paths,
+        };
+        pat::create_api(ctx, &user.uid, &label, repos, grant, lifetime).await?
+    };
+    let (token, secret) = created.context("the new token's id was already in use; run the command again")?;
+    record(ctx, "pat.create", &token).await;
+    let expires = token.expires_at.as_deref().unwrap_or("never");
+    // stderr, not tracing: part of the CLI's answer, kept off stdout so a
+    // script can capture the token alone.
+    eprintln!(
+        "token {} for '{}' (expires: {expires}); it is not shown again:",
+        token.uid, user.username
+    );
+    println!("{secret}"); // stdout, not tracing, because the token is the CLI's answer and must not be logged
+    Ok(())
+}
+
+async fn list(ctx: &AppContext, user: &User) -> Result<()> {
+    let backend = ctx.backend();
+    let tokens = access::list_tokens_for_owner(backend.as_ref(), &ctx.cipher, &user.uid).await?;
+    println!("uid\tkind\tlabel\tscopes\trepos\tcreated\texpires\tlast_used"); // stdout: the table is the CLI's answer
+    for token in tokens {
+        let mut repos = Vec::with_capacity(token.scopes.len());
+        for (uid, permission) in &token.scopes {
+            let name = settings::find_repo_config(backend.as_ref(), uid.as_str(), &ctx.cipher)
+                .await?
+                .map_or_else(|| uid.to_string(), |(config, _etag)| config.full_name);
+            repos.push(format!("{name}:{}", format!("{permission:?}").to_lowercase()));
+        }
+        let scopes = token.api.as_ref().map(|grant| {
+            let names: Vec<_> = grant.scopes.iter().map(|scope| scope.as_str()).collect();
+            names.join(",")
+        });
+        let stamp = |at: &Option<String>| at.clone().unwrap_or_else(|| "never".to_string());
+        // stdout, not tracing, because the table is the CLI's answer
+        println!(
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+            token.uid,
+            if scopes.is_some() { "api" } else { "git" },
+            token.label,
+            scopes.as_deref().unwrap_or("-"),
+            if repos.is_empty() {
+                "-".to_string()
+            } else {
+                repos.join(",")
+            },
+            token.created_at,
+            stamp(&token.expires_at),
+            stamp(&token.last_used_at),
+        );
+    }
+    Ok(())
+}
+
+async fn revoke(ctx: &AppContext, user: &User, uid: &str) -> Result<()> {
+    // `pat::revoke` passes over what it doesn't find; an operator revoking a
+    // leaked token must hear that nothing was.
+    let token = access::list_tokens_for_owner(ctx.backend().as_ref(), &ctx.cipher, &user.uid)
+        .await?
+        .into_iter()
+        .find(|token| token.uid.as_str() == uid)
+        .with_context(|| format!("'{}' has no token {uid}", user.username))?;
+    pat::revoke(ctx, &user.uid, uid, false).await?;
+    record(ctx, "pat.revoke", &token).await;
+    println!("token {uid} revoked"); // stdout, not tracing, because the outcome is the CLI's answer
+    Ok(())
+}
+
+async fn record(ctx: &AppContext, action: &str, token: &PersonalAccessToken) {
+    audit::record(
+        ctx.backend().as_ref(),
+        &ctx.cipher,
+        &operator::actor(),
+        action,
+        token.uid.as_str(),
+        Some(format!("token={} owner={}", token.uid, token.owner_uid)),
+    )
+    .await;
+}

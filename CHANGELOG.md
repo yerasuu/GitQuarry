@@ -45,6 +45,11 @@ serves for the running version.
 
 ### Added
 
+- `gitquarry init`, `gitquarry admin create NAME` and `gitquarry token
+  create|list|revoke` initialise a bucket, create an administrator and manage
+  an account's access tokens on the server, with the web UI on or off. A
+  password is asked for on the terminal or read from stdin or
+  `--password-file`, never taken as an argument; a new token is printed once.
 - Releases carry `gitquarry-X.Y.Z-vendor.tar.gz`, every dependency source the
   build needs, so a tag can be rebuilt with neither `git.yerasuu.com` nor
   crates.io reachable (`scripts/release-build.sh --vendor`, or

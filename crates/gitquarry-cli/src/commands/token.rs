@@ -97,7 +97,7 @@ Sets the expiry, it doesn't add to it: fewer days than the token has left
 shorten it. The server refuses more days than its maximum lifetime, and never
 renews past the token's creation plus that maximum. Scopes, repos and paths
 never change. An expired token can't renew itself: mint a
-new one on /_account/pat.
+new one on /_account/pat, or with `gitquarry token create` on the server.
 
 With a uid, another token of yours (account:write), and only one that
 reaches no further than this one: no scope, repo, ceiling or path it lacks.

@@ -1,0 +1,99 @@
+//! `gitquarry admin create`: an instance admin without the setup wizard or
+//! `/_users`, through the same [`gitquarry_core::auth::domain::user::create`].
+
+use super::{operator, secret_input};
+use anyhow::{Context, Result, bail};
+use gitquarry_core::auth::access;
+use gitquarry_core::auth::domain::user::{self, NewUser};
+use gitquarry_core::storage::audit;
+use gitquarry_core::validate::validate_secondary_email;
+use gitquarry_i18n::Locale;
+use std::path::PathBuf;
+
+const USAGE: &str = "\
+usage:
+  gitquarry admin create NAME [--email EMAIL] [--password-file FILE] [--bucket NAME]
+
+Creates an account that administers the instance: the first one of a new
+bucket (after 'gitquarry init'), or one more.
+
+The password is asked for twice on a terminal, else read from stdin; or it
+is the content of FILE. A final line break is not part of it. It is never
+taken as an argument.
+
+Works beside a running server, except on a local `redb` bucket, which one
+process at a time can open.";
+
+struct Args {
+    username: String,
+    email: Option<String>,
+    password_file: Option<PathBuf>,
+    bucket: Option<String>,
+}
+
+/// `Ok(None)` asks for the usage text.
+fn parse(rest: &[String]) -> Result<Option<Args>> {
+    let mut it = rest.iter();
+    match it.next().map(String::as_str) {
+        Some("create") => {}
+        Some("--help" | "-h") => return Ok(None),
+        Some(other) => bail!("unknown subcommand: {other}\n\n{USAGE}"),
+        None => bail!("missing subcommand\n\n{USAGE}"),
+    }
+    let (mut username, mut email, mut password_file, mut bucket) = (None, None, None, None);
+    while let Some(arg) = it.next() {
+        let mut value = || it.next().cloned().with_context(|| format!("{arg} needs a value"));
+        match arg.as_str() {
+            "--email" => email = Some(validate_secondary_email(&value()?)?),
+            "--password-file" => password_file = Some(PathBuf::from(value()?)),
+            "--bucket" => bucket = Some(value()?),
+            "--help" | "-h" => return Ok(None),
+            other if !other.starts_with('-') && username.is_none() => username = Some(other.to_string()),
+            // Not quoted: it might be a password.
+            _ => bail!("unexpected argument (a password is never one)\n\n{USAGE}"),
+        }
+    }
+    let username = username.with_context(|| format!("missing the account's name\n\n{USAGE}"))?;
+    access::validate_username(&username)?;
+    Ok(Some(Args {
+        username,
+        email,
+        password_file,
+        bucket,
+    }))
+}
+
+pub async fn run(rest: &[String]) -> Result<()> {
+    let Some(args) = parse(rest)? else {
+        println!("{USAGE}"); // stdout, not tracing, because --help output is the CLI's answer
+        return Ok(());
+    };
+    let ctx = operator::instance(args.bucket)
+        .await
+        .context("couldn't open the bucket (`gitquarry init` sets up a new one)")?;
+    let password = secret_input::read_password(args.password_file).await?;
+    let username = args.username.as_str();
+    let new_user = NewUser {
+        username,
+        email: args.email,
+        pubkey: None,
+        password_plain: Some(&password),
+        is_admin: true,
+        repos_field: "",
+        locale: Locale::En,
+    };
+    if user::create(&ctx, new_user).await?.is_none() {
+        bail!("'{username}' or its email is already taken by an account, a group or a repo; nothing was created");
+    }
+    audit::record(
+        ctx.backend().as_ref(),
+        &ctx.cipher,
+        &operator::actor(),
+        "user.add_user",
+        username,
+        Some("is_admin=true".to_string()),
+    )
+    .await;
+    println!("admin '{username}' created"); // stdout, not tracing, because the outcome is the CLI's answer
+    Ok(())
+}
