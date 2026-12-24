@@ -143,6 +143,7 @@ serves for the running version.
 
 ### Fixed
 
+- Listing merge requests, issues or milestones fails when one of them can't be read or decrypted, and the log names it. It was left out in silence, as if it had never existed.
 - A commit's "verified" badge is worked out again after a GPG key or an email changes even if the bucket fails once right then. It could go on vouching for a key its account had removed.
 - A push that lands while the repository's settings are being saved counts against its owner's storage quota. Its size was left out for good.
 - Deleting a repository fails, with nothing changed, when it can't be listed for the purge that follows its grace window. It used to be deleted anyway and its data stayed in the bucket for good.

@@ -11,7 +11,7 @@
 use crate::storage::removal::delete_confirmed;
 use crate::storage::thread::{append_to_thread, list_thread};
 use crate::storage::{READ_CONCURRENCY, REPOS_PREFIX};
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use futures::stream::{self, StreamExt, TryStreamExt};
 use gitquarry_wire::Uid;
 use gitquarry_wire::tracker::{CLOSED_STATE_ID, OPEN_STATE_ID, WorkflowState};
@@ -284,17 +284,29 @@ pub async fn put_issue(
 /// back too, and an `IssueComment` deserializes as an all-default
 /// `IssueMeta` (a phantom issue #0). Same filter as
 /// `gitquarry_core::storage::merge_requests::list_merge_requests`.
+///
+/// # Errors
+///
+/// The listing, or the first issue that can't be read or decrypted: left
+/// out, it would look like it never existed. One deleted since the listing is
+/// skipped.
 pub async fn list_issues(backend: &Arc<dyn Backend>, cipher: &Arc<Cipher>, uid: &Uid) -> Result<Vec<IssueMeta>> {
     let collection = issues_collection(uid);
     let mut names = collection.list_names(backend.as_ref()).await?;
     names.retain(|name| name != COUNTER_KEY && !name.contains('/'));
     let collection = &collection;
     let mut issues: Vec<IssueMeta> = stream::iter(names)
-        .map(|name| async move { collection.get::<IssueMeta>(backend.as_ref(), cipher, &name).await })
+        .map(|name| async move {
+            let (issue, _etag) = collection
+                .get::<IssueMeta>(backend.as_ref(), cipher, &name)
+                .await
+                .with_context(|| format!("reading issue {name}"))?;
+            anyhow::Ok(issue)
+        })
         .buffer_unordered(READ_CONCURRENCY)
-        .filter_map(|result| async move { result.ok().and_then(|(issue, _etag)| issue) })
-        .collect()
-        .await;
+        .try_filter_map(|issue| async move { Ok(issue) })
+        .try_collect()
+        .await?;
     issues.sort_unstable_by_key(|issue| std::cmp::Reverse(issue.number));
     Ok(issues)
 }

@@ -113,6 +113,30 @@ async fn list_merge_requests_excludes_the_counter_and_sorts_newest_first() {
     assert_eq!(mrs.iter().map(|mr| mr.number).collect::<Vec<_>>(), vec![3, 2, 1]);
 }
 
+/// Left out, a damaged MR looked like one that never existed (#854).
+#[tokio::test]
+async fn an_unreadable_merge_request_fails_the_listing() {
+    let dir = tempfile::tempdir().unwrap();
+    let backend = backend(dir.path());
+    let cipher = cipher();
+    let uid = Uid::from("team/proj".to_string());
+    for number in [1, 2] {
+        put_merge_request(backend.as_ref(), &cipher, &uid, &sample(number), None)
+            .await
+            .unwrap();
+    }
+    let key = "repos/team/proj/merges/2.json";
+    let (_sealed, etag) = backend.get(key).await.unwrap();
+    backend
+        .put_cas(key, b"not sealed".to_vec(), etag.as_deref())
+        .await
+        .unwrap();
+
+    let error = list_merge_requests(&backend, &cipher, &uid).await.unwrap_err();
+
+    assert!(error.to_string().contains("merge request 2"), "{error:#}");
+}
+
 /// Comments and reviews live under `merges/<n>/`, inside the collection the
 /// MRs themselves are listed from.
 #[tokio::test]

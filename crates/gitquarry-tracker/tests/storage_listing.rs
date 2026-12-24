@@ -7,6 +7,7 @@ use counting::CountingBackend;
 use gitquarry_tracker::storage::issues::{
     IssueComment, IssueMeta, add_issue_comment, get_issues, list_issue_comments, list_issues, put_issue,
 };
+use gitquarry_tracker::storage::milestones::{MilestoneMeta, list_milestones, put_milestone};
 use gitquarry_wire::Uid;
 use s3db::Backend;
 use std::sync::Arc;
@@ -109,4 +110,45 @@ async fn get_issues_reads_only_the_numbers_asked_for_in_their_order() {
         vec![7, 3, 12]
     );
     assert_eq!(counting.counts().gets - before, 4);
+}
+
+/// Overwrites `key` with bytes no cipher opens.
+async fn damage(backend: &dyn Backend, key: &str) {
+    let (_sealed, etag) = backend.get(key).await.unwrap();
+    assert!(etag.is_some(), "nothing at {key}");
+    backend
+        .put_cas(key, b"not sealed".to_vec(), etag.as_deref())
+        .await
+        .unwrap();
+}
+
+/// Left out, a damaged issue or milestone looked like one that never existed
+/// (#854).
+#[tokio::test]
+async fn an_unreadable_record_fails_its_listing() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_counting, backend, cipher) = counted(dir.path());
+    let uid = Uid::new();
+    for number in [1, 2] {
+        let issue = IssueMeta {
+            number,
+            ..IssueMeta::default()
+        };
+        put_issue(backend.as_ref(), &cipher, &uid, &issue, None).await.unwrap();
+        let milestone = MilestoneMeta {
+            number,
+            ..MilestoneMeta::default()
+        };
+        put_milestone(backend.as_ref(), &cipher, &uid, &milestone, None)
+            .await
+            .unwrap();
+    }
+    damage(backend.as_ref(), &format!("repos/{uid}/issues/2.json")).await;
+    damage(backend.as_ref(), &format!("repos/{uid}/milestones/1.json")).await;
+
+    let issues = list_issues(&backend, &cipher, &uid).await.unwrap_err();
+    let milestones = list_milestones(&backend, &cipher, &uid).await.unwrap_err();
+
+    assert!(issues.to_string().contains("issue 2"), "{issues:#}");
+    assert!(milestones.to_string().contains("milestone 1"), "{milestones:#}");
 }

@@ -8,7 +8,7 @@
 //! this version — no `gitquarry-wire` detour, the types just live here.
 
 use crate::storage::REPOS_PREFIX;
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use gitquarry_wire::Uid;
 use s3db::Collection;
 use s3db::{Backend, Cas};
@@ -134,6 +134,12 @@ pub async fn put_milestone(
 
 /// Every milestone currently stored for this repo, newest-number-first.
 /// Skips [`COUNTER_KEY`], same reasoning as `issues::list_issues`.
+///
+/// # Errors
+///
+/// The listing, or the first milestone that can't be read or decrypted: left
+/// out, it would look like it never existed. One deleted since the listing is
+/// skipped.
 pub async fn list_milestones(
     backend: &Arc<dyn Backend>,
     cipher: &Arc<Cipher>,
@@ -152,13 +158,17 @@ pub async fn list_milestones(
         let collection = collection.clone();
         let backend = Arc::clone(backend);
         let cipher = Arc::clone(cipher);
-        set.spawn(async move { collection.get::<MilestoneMeta>(backend.as_ref(), &cipher, &name).await });
+        set.spawn(async move {
+            collection
+                .get::<MilestoneMeta>(backend.as_ref(), &cipher, &name)
+                .await
+                .with_context(|| format!("reading milestone {name}"))
+        });
     }
     let mut milestones = Vec::new();
     while let Some(result) = set.join_next().await {
-        if let Ok(Ok((Some(milestone), _etag))) = result {
-            milestones.push(milestone);
-        }
+        let (milestone, _etag) = result.context("a milestone read task failed")??;
+        milestones.extend(milestone);
     }
     milestones.sort_unstable_by_key(|milestone| std::cmp::Reverse(milestone.number));
     Ok(milestones)

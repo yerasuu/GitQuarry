@@ -18,7 +18,7 @@ use super::removal::delete_confirmed;
 use super::uid::Uid;
 use super::{Backend, Cas, REPOS_PREFIX};
 use crate::crypto::Cipher;
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use s3db::Collection;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -107,6 +107,12 @@ pub async fn put_merge_request(
 /// `<n>/reviews/…` threads, which `list_names` walks into) explicitly rather
 /// than relying on them failing to parse as a [`MergeRequestMeta`]: every
 /// field here defaults, so each would parse — to a bogus all-defaults MR #0.
+///
+/// # Errors
+///
+/// The listing, or the first MR that can't be read or decrypted: left
+/// out, it would look like it never existed. One deleted since the listing is
+/// skipped.
 pub async fn list_merge_requests(
     backend: &Arc<dyn Backend>,
     cipher: &Arc<Cipher>,
@@ -129,13 +135,13 @@ pub async fn list_merge_requests(
             collection
                 .get::<MergeRequestMeta>(backend.as_ref(), &cipher, &name)
                 .await
+                .with_context(|| format!("reading merge request {name}"))
         });
     }
     let mut mrs = Vec::new();
     while let Some(result) = set.join_next().await {
-        if let Ok(Ok((Some(mr), _etag))) = result {
-            mrs.push(mr);
-        }
+        let (mr, _etag) = result.context("a merge request read task failed")??;
+        mrs.extend(mr);
     }
     mrs.sort_unstable_by_key(|mr| std::cmp::Reverse(mr.number));
     Ok(mrs)
