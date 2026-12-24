@@ -151,10 +151,51 @@ struct RepoUidPointer {
 
 const REPO_NAME_INDEX: SecondaryIndex = SecondaryIndex::new(super::INDEX_PREFIX, "repo-name", Segment::Base64);
 
-/// `None` if nothing currently claims `full_name` — the read side every
+/// The repo called `full_name`, `None` if there is none — the read side every
 /// existing-repo lookup (browsing, clone, settings, fork's source, star
 /// toggle) goes through before touching a repo's own uid-prefixed storage.
+///
+/// A claim whose repo calls itself something else is no answer: it is the name
+/// it had before a move that couldn't release it, and permissions follow from
+/// the namespace in the name asked for, so the previous owner would still be
+/// let in as `Owner`. A repo without a config is still found, see
+/// [`MissingRepoConfig`].
+///
+/// # Errors
+///
+/// The claim or the repo's config couldn't be read.
 pub async fn resolve_repo_name(backend: &dyn Backend, cipher: &Cipher, full_name: &str) -> Result<Option<Uid>> {
+    let Some(uid) = repo_name_claim(backend, cipher, full_name).await? else {
+        return Ok(None);
+    };
+    if let Some(now) = moved_to(backend, cipher, full_name, &uid).await? {
+        tracing::warn!(
+            target: "gitquarry::repo",
+            full_name,
+            repo = %uid,
+            now,
+            "refused a repo's former name, which its move didn't release"
+        );
+        return Ok(None);
+    }
+    Ok(Some(uid))
+}
+
+/// What the repo `uid` calls itself, if that isn't `full_name`.
+async fn moved_to(backend: &dyn Backend, cipher: &Cipher, full_name: &str, uid: &Uid) -> Result<Option<String>> {
+    if uid.is_empty() {
+        return Ok(None);
+    }
+    let found = find_repo_config(backend, uid.as_str(), cipher).await?;
+    Ok(found
+        .map(|(config, _etag)| config.full_name)
+        .filter(|now| !now.is_empty() && now != full_name))
+}
+
+/// The uid in the claim on `full_name`, whatever its repo calls itself by now:
+/// for telling whether the name is free, never for opening the repo
+/// ([`resolve_repo_name`]).
+pub async fn repo_name_claim(backend: &dyn Backend, cipher: &Cipher, full_name: &str) -> Result<Option<Uid>> {
     let (pointer, _etag) = REPO_NAME_INDEX
         .resolve::<RepoUidPointer>(backend, cipher, full_name)
         .await?;
@@ -169,46 +210,73 @@ pub async fn resolve_repo_name(backend: &dyn Backend, cipher: &Cipher, full_name
 ///
 /// The index couldn't be listed, or a claim couldn't be read.
 pub(crate) async fn repo_names_claimed_by(backend: &dyn Backend, cipher: &Cipher, uid: &Uid) -> Result<Vec<String>> {
+    let mut claimed = Vec::new();
+    for name in claimed_repo_names(backend).await? {
+        if repo_name_claim(backend, cipher, &name).await?.as_ref() == Some(uid) {
+            claimed.push(name);
+        }
+    }
+    Ok(claimed)
+}
+
+/// Every full name somebody claims, sorted.
+///
+/// # Errors
+///
+/// The index couldn't be listed.
+pub async fn claimed_repo_names(backend: &dyn Backend) -> Result<Vec<String>> {
     use base64::Engine;
     let prefix = format!("{}/repo-name/", super::INDEX_PREFIX);
     let keys = super::list_all_keys(backend, &prefix).await?;
     // An entry that doesn't decode predates the base64 segments: no lookup
     // finds it, so it claims nothing.
-    let names = keys.iter().filter_map(|key| {
-        let segment = key.strip_prefix(&prefix)?.strip_suffix(".json")?;
-        let name = base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(segment).ok()?;
-        String::from_utf8(name).ok()
-    });
-    let mut claimed = Vec::new();
-    for name in names {
-        if resolve_repo_name(backend, cipher, &name).await?.as_ref() == Some(uid) {
-            claimed.push(name);
-        }
-    }
-    claimed.sort_unstable();
-    Ok(claimed)
+    let mut names: Vec<String> = keys
+        .iter()
+        .filter_map(|key| {
+            let segment = key.strip_prefix(&prefix)?.strip_suffix(".json")?;
+            let name = base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(segment).ok()?;
+            String::from_utf8(name).ok()
+        })
+        .collect();
+    names.sort_unstable();
+    Ok(names)
 }
 
-/// Best-effort delete of a repo-name claim — call only after the repo
-/// itself is gone (`delete_repo`) or once a `move_repo` has finished
-/// pointing `full_name` at its new value. A failure here just leaves a
-/// stale hint the next [`claim_repo_name_self_healing`] conflict self-heals through.
-pub async fn release_repo_name(backend: &dyn Backend, full_name: &str) {
-    let _ = REPO_NAME_INDEX.release(backend, full_name).await;
+/// A claim on a name its repo no longer goes by.
+#[derive(Debug, PartialEq)]
+pub struct FormerRepoName {
+    pub former: String,
+    pub uid: Uid,
+    pub now: String,
 }
 
-/// [`release_repo_name`] only while `uid` still holds the claim, so a repo
-/// that never came to exist can't free a name another one took over since.
+/// `former` as a [`FormerRepoName`], or `None` if its claim is none, is of a
+/// repo that has no config, or is of one still called that.
 ///
 /// # Errors
 ///
-/// The claim couldn't be read or deleted.
-pub(crate) async fn release_repo_name_of(
+/// The claim or the repo's config couldn't be read.
+pub async fn former_repo_name(
     backend: &dyn Backend,
     cipher: &Cipher,
-    full_name: &str,
-    uid: &Uid,
-) -> Result<()> {
+    former: String,
+) -> Result<Option<FormerRepoName>> {
+    let Some(uid) = repo_name_claim(backend, cipher, &former).await? else {
+        return Ok(None);
+    };
+    let now = moved_to(backend, cipher, &former, &uid).await?;
+    Ok(now.map(|now| FormerRepoName { former, uid, now }))
+}
+
+/// Deletes the claim on `full_name` while `uid` still holds it, so neither a
+/// purged repo nor one that never came to exist can free a name another one
+/// took over since. Call it only once `uid` has no use for the name.
+///
+/// # Errors
+///
+/// The claim couldn't be read or deleted: the name stays taken until a create
+/// finds that its repo is gone ([`claim_repo_name_self_healing`]).
+pub async fn release_repo_name(backend: &dyn Backend, cipher: &Cipher, full_name: &str, uid: &Uid) -> Result<()> {
     let (pointer, etag) = REPO_NAME_INDEX
         .resolve::<RepoUidPointer>(backend, cipher, full_name)
         .await?;
@@ -221,35 +289,45 @@ pub(crate) async fn release_repo_name_of(
     Ok(())
 }
 
-/// [`release_repo_name_of`] unless `uid`'s own config carries `full_name`, for
+/// [`release_repo_name`] unless `uid`'s own config carries `full_name`, for
 /// a move that lost its race or is done with its old name. Two moves of one
 /// repo share the claim on a name they both want, so the uid in it can't say
 /// that the other one is using it.
 ///
-/// Best-effort: a name whose use can't be ruled out stays claimed, because a
-/// spare claim still leads to this repo while a missing one hides it.
-pub(crate) async fn release_unused_repo_name(backend: &dyn Backend, cipher: &Cipher, full_name: &str, uid: &Uid) {
-    let released: Result<()> = async {
-        // The claim before the config: a move that stores this name after the
-        // config is read rewrites the claim (`confirm_repo_name`), and then
-        // this etag no longer deletes it.
-        let (pointer, etag) = REPO_NAME_INDEX
-            .resolve::<RepoUidPointer>(backend, cipher, full_name)
-            .await?;
-        let (Some(pointer), Some(etag)) = (pointer, etag) else {
-            return Ok(());
-        };
-        if pointer.uid != *uid {
-            return Ok(());
-        }
-        let (config, _) = get_repo_config(backend, uid.as_str(), cipher).await?;
-        if config.full_name != full_name {
-            backend.delete_cas(&REPO_NAME_INDEX.key(full_name)?, &etag).await?;
-        }
-        Ok(())
+/// # Errors
+///
+/// The claim or the config couldn't be read, or the claim couldn't be deleted.
+/// A name whose use can't be ruled out stays claimed, because a spare claim
+/// opens nothing ([`resolve_repo_name`]) while a missing one hides the repo.
+pub(crate) async fn release_unused_repo_name(
+    backend: &dyn Backend,
+    cipher: &Cipher,
+    full_name: &str,
+    uid: &Uid,
+) -> Result<()> {
+    // The claim before the config: a move that stores this name after the
+    // config is read rewrites the claim (`confirm_repo_name`), and then
+    // this etag no longer deletes it.
+    let (pointer, etag) = REPO_NAME_INDEX
+        .resolve::<RepoUidPointer>(backend, cipher, full_name)
+        .await?;
+    let (Some(pointer), Some(etag)) = (pointer, etag) else {
+        return Ok(());
+    };
+    if pointer.uid != *uid {
+        return Ok(());
     }
-    .await;
-    if let Err(error) = released {
+    let (config, _) = get_repo_config(backend, uid.as_str(), cipher).await?;
+    if config.full_name != full_name {
+        backend.delete_cas(&REPO_NAME_INDEX.key(full_name)?, &etag).await?;
+    }
+    Ok(())
+}
+
+/// [`release_unused_repo_name`] for a caller already answering for something
+/// else, which a name left claimed doesn't change: logs a failure.
+pub(crate) async fn try_release_unused_repo_name(backend: &dyn Backend, cipher: &Cipher, full_name: &str, uid: &Uid) {
+    if let Err(error) = release_unused_repo_name(backend, cipher, full_name, uid).await {
         tracing::warn!(
             full_name,
             uid = uid.as_str(),

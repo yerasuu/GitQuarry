@@ -786,6 +786,7 @@ serves for the running version.
 - Issue, milestone and board changes made through the web answer 429 past 120 a minute per account.
 - A `CODEOWNERS` with more than 10,000 rules stops the merge with the reason, whatever the merge request touches, instead of every rule being tried against every changed file. No rule is skipped silently: shorten the file with a push to the target branch.
 - A `CODEOWNERS` pattern, or a publish mirror's path pattern, with many `**` no longer hangs the server or, when very long, crashes it: matching no longer retries every combination, and a merge does it without holding up other requests. Which paths a pattern names doesn't change.
+- A repository's former name no longer opens it when the rename or transfer couldn't release that name: the previous owner kept full access through it. The move now reports that failure instead of hiding it, the server logs each use of such a name and `gitquarry fsck` lists them; run it when updating.
 - `deploy.sh` refuses a `deploy.conf` that everyone can read, since it may
   hold the canary password: `chmod 0600` it before the next deploy.
 - A deploy's audit entry names who ran it instead of `operator`, also with the

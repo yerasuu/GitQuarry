@@ -174,7 +174,9 @@ async fn a_repo_the_name_index_lost_needs_a_free_name() {
     let fixture = Fixture::without_config().await;
     {
         let ctx = instance(fixture.dir.path()).await;
-        settings::release_repo_name(ctx.backend.as_ref(), REPO).await;
+        settings::release_repo_name(ctx.backend.as_ref(), &ctx.cipher, REPO, &fixture.uid)
+            .await
+            .unwrap();
         repo::create(&ctx, "team/taken", None, None, None, Visibility::Public)
             .await
             .unwrap()

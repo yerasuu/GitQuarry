@@ -191,9 +191,9 @@ impl Lab {
         assert_eq!(edited, Cas::Ok);
     }
 
-    /// The uid `name` leads to.
+    /// The uid that claims `name`.
     async fn named(&self, name: &str) -> Option<String> {
-        settings::resolve_repo_name(self.healthy.backend.as_ref(), &self.healthy.cipher, name)
+        settings::repo_name_claim(self.healthy.backend.as_ref(), &self.healthy.cipher, name)
             .await
             .unwrap()
             .map(|uid| uid.to_string())
@@ -277,7 +277,10 @@ async fn a_rename_whose_name_is_taken_meanwhile_is_undone() {
 
     let (renamed, other) = tokio::join!(lab.rename(&held.ctx), async {
         held.reached.notified().await;
-        settings::release_repo_name(lab.healthy.backend.as_ref(), NEW).await;
+        let healthy = &lab.healthy;
+        settings::release_repo_name(healthy.backend.as_ref(), &healthy.cipher, NEW, &lab.repo.uid)
+            .await
+            .unwrap();
         let other = create(&lab.healthy, NEW).await;
         held.resume.notify_one();
         other

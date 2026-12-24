@@ -36,13 +36,13 @@ async fn backfills_display_name_and_slug_for_a_legacy_full_name() {
     assert_eq!(updated.full_name, "team/legacy-name");
     // The new slug actually resolves, and the old broken name no longer does.
     assert!(
-        storage::settings::resolve_repo_name(ctx.backend.as_ref(), &ctx.cipher, "team/legacy-name")
+        storage::settings::repo_name_claim(ctx.backend.as_ref(), &ctx.cipher, "team/legacy-name")
             .await
             .unwrap()
             .is_some()
     );
     assert!(
-        storage::settings::resolve_repo_name(ctx.backend.as_ref(), &ctx.cipher, "team/legacy name")
+        storage::settings::repo_name_claim(ctx.backend.as_ref(), &ctx.cipher, "team/legacy name")
             .await
             .unwrap()
             .is_none()

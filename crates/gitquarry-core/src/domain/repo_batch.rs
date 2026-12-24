@@ -331,7 +331,9 @@ async fn move_target(
     }
     let backend = ctx.backend();
     if targets.contains(&target)
-        || ctx.resolve_repo(&target).await?.is_some()
+        || storage::settings::repo_name_claim(backend.as_ref(), &ctx.cipher, &target)
+            .await?
+            .is_some()
         || crate::auth::access::namespace_reserved(backend.as_ref(), &ctx.cipher, &target).await?
     {
         return Ok(Err(SkipReason::TargetTaken));

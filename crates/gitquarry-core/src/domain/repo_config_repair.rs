@@ -99,7 +99,7 @@ async fn check_free(backend: &dyn Backend, cipher: &Cipher, name: &str) -> Resul
     if !name.contains('/') {
         bail!("'{name}' has no namespace: a repo's name is NAMESPACE/NAME");
     }
-    if let Some(holder) = settings::resolve_repo_name(backend, cipher, name).await? {
+    if let Some(holder) = settings::repo_name_claim(backend, cipher, name).await? {
         bail!("'{name}' belongs to repo {holder}");
     }
     if access::namespace_reserved(backend, cipher, name).await? {

@@ -159,7 +159,7 @@ pub async fn run(rest: &[String]) -> Result<()> {
         if config.full_name.is_empty() {
             continue;
         }
-        let claimed = storage::settings::resolve_repo_name(backend.as_ref(), &cipher, &config.full_name).await?;
+        let claimed = storage::settings::repo_name_claim(backend.as_ref(), &cipher, &config.full_name).await?;
         if claimed.as_ref() != Some(uid) {
             needs_name.push((config.full_name.clone(), uid.clone()));
         }

@@ -20,6 +20,9 @@
 //! repo that lost its `refs.json` is reported for the same reason, and so is a
 //! `.pack` without its `.idx` or the reverse, which git can't read.
 //!
+//! And it reports a name a repo was moved away from and still holds, see
+//! [`names`].
+//!
 //! `--archived-credentials` runs a different check instead, see
 //! [`archived_credentials`]. `--unfinished-repos` is another one, see
 //! [`unfinished_repos`].
@@ -29,6 +32,7 @@
 mod archived_credentials;
 mod git;
 mod inherited_data;
+mod names;
 mod unfinished_repos;
 
 use anyhow::{Context, Result, bail};
@@ -62,7 +66,9 @@ that backup too; 'gitquarry recreate-repo-config UID' writes a new private
 one and leaves the refs alone. A repo that lost its refs.json is reported as
 well ('gitquarry restore --repo UID' brings it back), and so is half a pack: a
 .pack without its .idx or the reverse, normal only while a push or a repack
-is under way.
+is under way. So is a name a repo had before a move that couldn't release
+it: it opens nothing, but nobody else can take it until the repo is moved back
+to it and away again.
 
 With --archived-credentials it scans nothing of the above and instead counts,
 per collection, the sealed copies the storage archived of deleted users,
@@ -227,12 +233,14 @@ pub async fn run(rest: &[String]) -> Result<()> {
     }
 
     let without_refs = unfinished_creation::repos_without_manifest(&backend).await?;
+    let former_names = names::report(backend.as_ref(), &bucket_cfg).await?;
 
     if markers.is_empty()
         && unexpected.is_empty()
         && without_config.is_empty()
         && without_refs.is_empty()
         && half_packs.is_empty()
+        && former_names == 0
     {
         info!("gitquarry: fsck clean -- {} repo(s) checked, nothing odd.", repos.len());
         return Ok(());

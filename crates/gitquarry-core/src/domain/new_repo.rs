@@ -74,7 +74,7 @@ async fn discard(ctx: &AppContext, dest: &ResolvedRepo, full_name: &str) {
             "couldn't remove what an unfinished repo creation wrote");
         return;
     }
-    if let Err(e) = settings::release_repo_name_of(ctx.backend().as_ref(), &ctx.cipher, full_name, &dest.uid).await {
+    if let Err(e) = settings::release_repo_name(ctx.backend().as_ref(), &ctx.cipher, full_name, &dest.uid).await {
         tracing::warn!(target: "gitquarry::repo", repo = %dest.uid, error = %format!("{e:#}"),
             "couldn't free the name of an unfinished repo creation");
     }

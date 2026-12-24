@@ -2,10 +2,17 @@
 //! checked is what an operator gets: which objects `--apply` deletes and
 //! which it must leave alone.
 
+use gitquarry_core::app::AppContext;
+use gitquarry_core::crypto::bootstrap;
+use gitquarry_core::domain::repo;
+use gitquarry_core::storage::entities::{OwnerRef, Visibility};
 use gitquarry_core::storage::list_all_keys;
-use gitquarry_test_support::backend;
+use gitquarry_i18n::Locale;
+use gitquarry_test_support::undeletable::Undeletable;
+use gitquarry_test_support::{backend, ctx};
 use std::path::Path;
 use std::process::Command;
+use std::sync::Arc;
 
 const KNOWN: [&str; 5] = [
     "repos/a/refs.json",
@@ -192,4 +199,42 @@ async fn half_a_pack_is_reported_and_left_alone() {
         assert!(!out.contains("pack-abc123"), "{out}");
     }
     assert_eq!(listed(&bucket).await.len(), KNOWN.len() + halves.len());
+}
+
+/// A move that couldn't release the old name leaves it claimed, and only this
+/// says so.
+#[tokio::test]
+async fn a_name_a_move_left_behind_is_reported_and_left_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = write_config(dir.path(), &dir.path().join("bucket"));
+    let uid = {
+        // Dropped before the binary runs: redb holds an exclusive lock.
+        let base = ctx(dir.path());
+        let cipher = bootstrap::get_or_create_cipher(base.backend.as_ref(), "hunter2")
+            .await
+            .unwrap();
+        let ctx = AppContext {
+            backend: Undeletable::over(Arc::clone(&base.backend), ".conf/index/repo-name/"),
+            cipher: Arc::new(cipher),
+            ..base
+        };
+        let owner = || OwnerRef::User("some-uid".to_string().into());
+        let created = repo::create(&ctx, "alice/proj", None, Some(owner()), None, Visibility::Private).await;
+        let repo = created.unwrap().unwrap();
+        repo::create(&ctx, "alice/other", None, Some(owner()), None, Visibility::Private)
+            .await
+            .unwrap()
+            .unwrap();
+        repo::rename(&ctx, &repo, "alice/proj", "bob/proj", owner(), None, Locale::En)
+            .await
+            .unwrap_err();
+        repo.uid
+    };
+
+    for args in [&[][..], &["--apply"]] {
+        let out = fsck(&config, args);
+        assert!(!out.contains("fsck clean"), "{out}");
+        assert!(out.contains(&format!("alice/proj: repo {uid}, now bob/proj")), "{out}");
+        assert!(!out.contains("alice/other"), "{out}");
+    }
 }

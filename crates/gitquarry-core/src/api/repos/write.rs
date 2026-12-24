@@ -13,6 +13,7 @@ use crate::domain;
 use crate::owner_quota::OverQuota;
 use crate::storage::Cas;
 use crate::storage::entities::{RepoConfig, Visibility};
+use crate::storage::settings;
 use crate::storage::uid::Uid;
 use crate::validate;
 use axum::Json;
@@ -66,11 +67,12 @@ fn description(raw: Option<&str>) -> Result<Option<Option<String>>, ApiError> {
 /// Whether a create or fork's destination name is taken, for a dry run;
 /// the real write learns it from the domain call claiming the name.
 async fn taken(ctx: &AppContext, full_name: &str) -> Result<bool, ApiError> {
-    Ok(ctx
-        .resolve_repo(full_name)
-        .await
-        .map_err(|e| ApiError::internal(&e))?
-        .is_some())
+    Ok(
+        settings::repo_name_claim(ctx.backend().as_ref(), &ctx.cipher, full_name)
+            .await
+            .map_err(|e| ApiError::internal(&e))?
+            .is_some(),
+    )
 }
 
 /// Records `repo_uid` as made by this request's token, which is what lets

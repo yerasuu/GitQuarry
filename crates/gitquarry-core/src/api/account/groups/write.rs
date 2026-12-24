@@ -85,7 +85,7 @@ pub(in crate::api) async fn create_group(
                 let reserved = access::namespace_reserved(backend.as_ref(), &ctx.cipher, &name)
                     .await
                     .map_err(|e| ApiError::internal(&e))?;
-                let repo = settings::resolve_repo_name(backend.as_ref(), &ctx.cipher, &name)
+                let repo = settings::repo_name_claim(backend.as_ref(), &ctx.cipher, &name)
                     .await
                     .map_err(|e| ApiError::internal(&e))?;
                 if reserved || repo.is_some() {

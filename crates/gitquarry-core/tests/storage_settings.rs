@@ -283,8 +283,11 @@ async fn release_then_claim_succeeds_under_a_fresh_etag() {
     let dir = tempfile::tempdir().unwrap();
     let backend = backend(dir.path());
     let cipher = cipher();
-    assert!(claim_fresh(backend.as_ref(), &cipher, "acme/proj", &Uid::new()).await);
-    release_repo_name(backend.as_ref(), "acme/proj").await;
+    let old_uid = Uid::new();
+    assert!(claim_fresh(backend.as_ref(), &cipher, "acme/proj", &old_uid).await);
+    release_repo_name(backend.as_ref(), &cipher, "acme/proj", &old_uid)
+        .await
+        .unwrap();
     assert_eq!(
         resolve_repo_name(backend.as_ref(), &cipher, "acme/proj").await.unwrap(),
         None

@@ -54,7 +54,7 @@ pub async fn create(
     // reservation below only guards against other users/groups, which is the
     // other half of the same rule (`access::namespace_reserved`, checked by
     // `AppContext::create_repo`).
-    if crate::storage::settings::resolve_repo_name(ctx.backend().as_ref(), &ctx.cipher, &name)
+    if crate::storage::settings::repo_name_claim(ctx.backend().as_ref(), &ctx.cipher, &name)
         .await?
         .is_some()
     {

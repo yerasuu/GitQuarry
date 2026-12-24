@@ -699,10 +699,10 @@ impl AppContext {
     }
 
     /// Resolves an already-[`crate::validate::sanitize_path`]d display name
-    /// to the repo currently claiming it, via the repo-name index — `None`
-    /// if nothing does. One extra index GET beyond the old direct-prefix
-    /// build this replaced, same order of cost this codebase already
-    /// accepts for `auth::access::resolve_by_fingerprint` on every SSH auth.
+    /// to the repo called that, via the repo-name index — `None` if there is
+    /// none, a name the repo had before a move included
+    /// ([`crate::storage::settings::resolve_repo_name`]). Costs one GET of the
+    /// index and one of the config, which the caller reads next anyway.
     pub async fn resolve_repo(&self, full_name: &str) -> Result<Option<ResolvedRepo>> {
         let Some(uid) =
             crate::storage::settings::resolve_repo_name(self.backend().as_ref(), &self.cipher, full_name).await?

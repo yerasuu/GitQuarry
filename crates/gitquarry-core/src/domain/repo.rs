@@ -242,7 +242,8 @@ pub async fn create(
 /// repo's own config (the name claim is rolled back in that case, unless the
 /// edit was a move to that same name), the repo is soft-deleted or claimed by
 /// a purge, or it doesn't fit in the new owner's storage quota (in `locale`,
-/// see [`MoveOverQuota`]).
+/// see [`MoveOverQuota`]). `Err` too if the repo did move but its new name
+/// couldn't be confirmed or its old one released, which the message says.
 pub async fn rename(
     ctx: &AppContext,
     resolved: &ResolvedRepo,
@@ -280,7 +281,7 @@ pub async fn rename(
 /// # Errors
 ///
 /// The repo is soft-deleted or claimed by a purge, a [`MoveOverQuota`], or
-/// storage failed.
+/// storage failed, also after the move itself, as in [`rename`].
 pub async fn rename_over(
     ctx: &AppContext,
     resolved: &ResolvedRepo,
@@ -480,7 +481,8 @@ async fn relocate(
     if !matches!(stored, Ok(Cas::Ok)) {
         // A failed write may still have landed, and a conflict may be the same
         // move submitted twice: only the config tells whose the name is.
-        storage::settings::release_unused_repo_name(backend.as_ref(), &ctx.cipher, new_full_name, &resolved.uid).await;
+        storage::settings::try_release_unused_repo_name(backend.as_ref(), &ctx.cipher, new_full_name, &resolved.uid)
+            .await;
         return stored.map(Some);
     }
     let confirmed =
@@ -503,7 +505,14 @@ async fn relocate(
     // Before the old name goes: with the new one unconfirmed, it may be the
     // only name that still leads to the repo.
     confirmed.context("repo moved, but its new name couldn't be confirmed; its old name is kept, move it again")?;
-    storage::settings::release_unused_repo_name(backend.as_ref(), &ctx.cipher, current_full_name, &resolved.uid).await;
+    storage::settings::release_unused_repo_name(backend.as_ref(), &ctx.cipher, current_full_name, &resolved.uid)
+        .await
+        .with_context(|| {
+            format!(
+                "repo moved to {new_full_name}, but its old name {current_full_name} couldn't be released: \
+                 it no longer opens the repo, and stays taken until the repo is moved back to it and away again"
+            )
+        })?;
     Ok(Some(Cas::Ok))
 }
 
@@ -699,8 +708,7 @@ async fn purge_at(
     // A create may take the name from the moment the manifest is gone, and the
     // claim is then its own. A leftover claim leads to no repo, so the next
     // create of that name takes it over.
-    if let Err(e) =
-        storage::settings::release_repo_name_of(backend.as_ref(), &ctx.cipher, full_name, &resolved.uid).await
+    if let Err(e) = storage::settings::release_repo_name(backend.as_ref(), &ctx.cipher, full_name, &resolved.uid).await
     {
         tracing::warn!(target: "gitquarry::repo", repo = %resolved.uid, error = %format!("{e:#}"),
             "couldn't free a purged repo's name");
@@ -1520,7 +1528,7 @@ pub async fn backfill_slug(
         Ok((Cas::Ok, stored)) => {
             match storage::settings::confirm_repo_name(backend.as_ref(), &cipher, &new_full_name, uid).await {
                 Ok(true) => {
-                    storage::settings::release_unused_repo_name(backend.as_ref(), &cipher, &config.full_name, uid)
+                    storage::settings::try_release_unused_repo_name(backend.as_ref(), &cipher, &config.full_name, uid)
                         .await;
                     stored
                 }
@@ -1553,7 +1561,7 @@ pub async fn backfill_slug(
         // Two listings loading at once both backfill, so the one that loses
         // must not release the slug the other just stored.
         _ => {
-            storage::settings::release_unused_repo_name(backend.as_ref(), &cipher, &new_full_name, uid).await;
+            storage::settings::try_release_unused_repo_name(backend.as_ref(), &cipher, &new_full_name, uid).await;
             config
         }
     }
