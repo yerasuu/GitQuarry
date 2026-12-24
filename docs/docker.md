@@ -68,7 +68,9 @@ The image runs as an unprivileged user, uid/gid `10001`, never as root:
   `the spool directory … is not writable by the user this server runs as`
   (`mirrors` likewise) instead of failing the first push.
 - The setup wizard can't write `/app/gitquarry.toml` inside the image: create
-  the file on the host and mount it.
+  the file on the host and mount it. With `[web] enabled = false` there is no
+  wizard: before the first `up`, run `init` and `admin create NAME` with
+  `docker compose -f deploy/docker-compose.yml run --rm gitquarry`.
 
 Recreating the container without the spool volume loses queued writes that
 have not reached S3 yet. Never `docker compose down -v` a real deployment.

@@ -816,3 +816,17 @@ fn a_quiet_load_does_not_repeat_the_non_loopback_bind_warning() {
     });
     assert_eq!(logs, "");
 }
+
+#[test]
+fn the_web_ui_is_on_unless_turned_off() {
+    assert!(load(MIRRORS_BASE).unwrap().web().enabled);
+    let off = load(&format!("{MIRRORS_BASE}\n[web]\nenabled = false\n")).unwrap();
+    assert!(!off.web().enabled);
+}
+
+/// A misspelt key would leave the UI on without a word.
+#[test]
+fn an_unknown_web_key_is_refused() {
+    let error = load(&format!("{MIRRORS_BASE}\n[web]\nenable = false\n")).unwrap_err();
+    assert!(format!("{error:#}").contains("unknown field `enable`"), "{error:#}");
+}

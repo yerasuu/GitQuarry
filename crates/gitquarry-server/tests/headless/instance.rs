@@ -4,11 +4,17 @@
 
 use gitquarry_core::app::AppContext;
 use gitquarry_core::crypto::bootstrap;
+use gitquarry_test_support::module_process::{free_port, listens};
 use gitquarry_test_support::private_file::write_private;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+use std::process::{Child, Command, Output, Stdio};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+/// The server derives its key before it serves or fails: seconds of CPU in a
+/// debug build, minutes on a machine running many at once.
+const STARTUP: Duration = Duration::from_secs(300);
 
 pub const PASSPHRASE: &str = "hunter2";
 
@@ -108,5 +114,59 @@ impl Instance {
             cipher: Arc::new(cipher),
             ..gitquarry_test_support::ctx(&self.root)
         }
+    }
+}
+
+/// The server, killed on drop.
+pub struct Server {
+    child: Child,
+    pub web_port: u16,
+    pub ssh_port: u16,
+}
+
+impl Server {
+    /// Starts it on `web_port` and waits until it listens there.
+    pub fn start(instance: &Instance, web_port: u16) -> Self {
+        let log = instance.root.join("server.log");
+        let ssh_port = free_port();
+        let child = instance
+            .command(&[
+                "--web-bind",
+                &format!("127.0.0.1:{web_port}"),
+                "--ssh-bind",
+                &format!("127.0.0.1:{ssh_port}"),
+                "--mirrors-dir",
+            ])
+            .arg(instance.root.join("server-mirrors"))
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(std::fs::File::create(&log).unwrap())
+            .spawn()
+            .unwrap();
+        let mut server = Server {
+            child,
+            web_port,
+            ssh_port,
+        };
+        let log = || std::fs::read_to_string(&log).unwrap_or_default();
+        let deadline = Instant::now() + STARTUP;
+        while !listens(server.child.id(), web_port) {
+            let exited = server.child.try_wait().unwrap();
+            assert!(exited.is_none(), "exited at startup:\n{}", log());
+            assert!(Instant::now() < deadline, "never listened:\n{}", log());
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        server
+    }
+
+    pub fn url(&self) -> String {
+        format!("http://127.0.0.1:{}", self.web_port)
+    }
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
     }
 }

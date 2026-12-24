@@ -45,6 +45,14 @@ serves for the running version.
 
 ### Added
 
+- The web UI can be turned off: `[web] enabled = false` (default `true`).
+  Pages, web login, settings and their assets answer 404, while git over ssh
+  and HTTP, LFS, the API, `gq mcp`, raw and release downloads, packages,
+  webhooks, the routes other instances call and `/_healthz`, `/_readyz` and
+  `/_metrics` keep working. With no config, a bucket nobody initialised or no
+  user, the server refuses to start and names the commands to run instead of
+  serving the setup wizard. What still has no command is in
+  [docs/operations.md](docs/operations.md#running-without-the-web-ui).
 - `gitquarry init`, `gitquarry admin create NAME` and `gitquarry token
   create|list|revoke` initialise a bucket, create an administrator and manage
   an account's access tokens on the server, with the web UI on or off. A

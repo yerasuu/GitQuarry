@@ -357,6 +357,7 @@ pub(crate) async fn open(bucket: Option<String>, mirrors_root: &std::path::Path)
         federation: None,
         tracker: None,
         artifacts: None,
+        web_enabled: false,
         allow_push_create: false,
         trust_forwarded_for: false,
         webhooks: Default::default(),

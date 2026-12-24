@@ -1,5 +1,7 @@
-//! The commands that do without the web UI what it is otherwise the only way to
-//! do.
+//! `[web] enabled = false`, and the commands that do without the web UI what
+//! it is otherwise the only way to do.
 
 mod accounts;
+mod federation;
 mod instance;
+mod startup;

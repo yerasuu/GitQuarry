@@ -326,8 +326,13 @@ async fn check_bucket(config: &Config, name: &str, report: &mut Report) {
             Status::Ok,
             &check,
             format_args!(
-                "not initialised (no {}; the server creates it on its first start)",
-                bootstrap::ENCRYPTION_META_KEY
+                "not initialised (no {}; {})",
+                bootstrap::ENCRYPTION_META_KEY,
+                if config.web().enabled {
+                    "the server creates it on its first start"
+                } else {
+                    "`gitquarry init` creates it, and the server won't start without it"
+                }
             ),
         ),
         Err(e) => report.line(Status::Fail, &check, format_args!("{e:#}")),

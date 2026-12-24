@@ -632,20 +632,73 @@ pub fn asset_routes<S: Clone + Send + Sync + 'static>() -> Router<S> {
         .route("/_assets/hljs-line-numbers.js", get(handler_hljs_line_numbers_js))
 }
 
-/// The whole route table, layers included, with nothing bound yet.
-///
-/// Split out of [`run_server`] so `tests/webui_routes.rs` can assert
-/// properties of the table itself (every mutation target answering a stray
-/// GET rather than axum's bare 405) without a listener, a bucket or a
-/// storage backend.
-pub fn router(ctx: Arc<AppContext>) -> Router {
-    let app = Router::new()
-        .merge(asset_routes())
-        .merge(gitquarry_core::api::router(&ctx))
-        .route("/_bootstrap", get(bootstrap::handler_bootstrap_get))
+/// What a program calls rather than a browser: the APIs, packages, raw
+/// exports (release assets among them), the federation endpoints other
+/// instances use, health and metrics. Served whatever `[web] enabled` says.
+/// Git smart-HTTP and LFS aren't here because [`router`] takes them in a layer.
+fn machine_routes(ctx: &Arc<AppContext>) -> Router<Arc<AppContext>> {
+    Router::new()
+        .merge(gitquarry_core::api::router(ctx))
         .route("/_healthz", get(health::handler_healthz))
         .route("/_readyz", get(health::handler_readyz))
         .route("/_metrics", get(health::handler_metrics))
+        // Raw-export views: their own route tree, deliberately not a
+        // `?view=` query param on `/{*repo}` — see `raw`'s module doc.
+        .route("/_raw/plain/{*repo}", get(raw::handler_raw_plain))
+        .route("/_raw/patch/{*repo}", get(raw::handler_raw_patch))
+        .route("/_raw/rawdiff/{*repo}", get(raw::handler_raw_rawdiff))
+        .route("/_raw/snapshot/{*repo}", get(raw::handler_raw_snapshot))
+        .route("/_raw/atom/{*repo}", get(raw::handler_raw_atom))
+        .route("/_raw/release_asset/{*repo}", get(raw::handler_raw_release_asset))
+        // Answers 503 itself without `[artifacts]`, as the federation routes
+        // below do without `[federation]`, and parses the path itself: the
+        // npm name in it must stay percent-encoded.
+        .route("/_packages/{*rest}", axum::routing::any(artifacts_proxy::proxy))
+        // Every route below only ever does anything if `[federation]` is
+        // configured (`ctx.federation.is_some()`): `federation_proxy` answers
+        // 503 otherwise. Federation is an optional, separately deployed
+        // component (`docs/federation-binary-split-concept.md`).
+        .route("/_api/instance", get(federation_proxy::proxy_public))
+        .route("/_api/repos", get(federation_proxy::proxy_public))
+        .route("/_api/repos/{*name}", get(federation_proxy::proxy_public))
+        .route(
+            "/_api/pulls",
+            get(federation_proxy::proxy_public).post(federation_proxy::proxy_public),
+        )
+        .route("/_api/pulls/detail", get(federation_proxy::proxy_public))
+        .route(
+            "/_api/pulls/comment",
+            axum::routing::post(federation_proxy::proxy_public),
+        )
+        .route("/_api/pulls/merge", axum::routing::post(federation_proxy::proxy_public))
+        .route("/_api/banned-peers", get(federation_proxy::proxy_public))
+        .route(
+            "/_federation/gossip/announce",
+            axum::routing::post(federation_proxy::proxy_public),
+        )
+        .route("/_federation/gossip/peers", get(federation_proxy::proxy_public))
+        .route(
+            "/_federation/sister/handshake",
+            axum::routing::post(federation_proxy::proxy_public),
+        )
+        .route(
+            "/_federation/sister/verify",
+            axum::routing::post(federation_proxy::proxy_public),
+        )
+        .route(
+            "/_federation/sister/ban-event",
+            axum::routing::post(federation_proxy::proxy_public),
+        )
+        .route("/_federation/sister/bans", get(federation_proxy::proxy_public))
+}
+
+/// The browsing UI: every page, the web login, account and settings forms and
+/// what they load. Left out of [`router`] by `[web] enabled = false`, so a new
+/// route belongs here only if a browser is its one client.
+fn page_routes(ctx: &Arc<AppContext>) -> Router<Arc<AppContext>> {
+    let app = Router::new()
+        .merge(asset_routes())
+        .route("/_bootstrap", get(bootstrap::handler_bootstrap_get))
         .route("/", get(repo::handler_index))
         .route(
             "/_settings/footer",
@@ -828,136 +881,99 @@ pub fn router(ctx: Arc<AppContext>) -> Router {
             "/_branches/delete/{*repo}",
             get(repo::branches::handler_mutation_get).post(repo::branches::handler_delete_post),
         );
-    let app = tracker_routes(app, &ctx);
-    let app = app
-        .route(
-            "/_merges/create/{*repo}",
-            get(repo::merges::handler_create_get).post(repo::merges::handler_create_post),
-        )
-        .route(
-            "/_merges/bulk/{*repo}",
-            get(repo::merges::handler_mutation_get).post(repo::merges::handler_bulk_post),
-        )
-        .route(
-            "/_merges/close/{*repo}",
-            get(repo::merges::handler_mutation_get).post(repo::merges::handler_close_post),
-        )
-        .route(
-            "/_merges/reopen/{*repo}",
-            get(repo::merges::handler_mutation_get).post(repo::merges::handler_reopen_post),
-        )
-        .route(
-            "/_merges/comment/{*repo}",
-            get(repo::merges::handler_mutation_get).post(repo::merges::handler_comment_post),
-        )
-        .route(
-            "/_merges/comment_edit/{*repo}",
-            get(repo::merges::handler_mutation_get).post(repo::merges::handler_comment_edit_post),
-        )
-        .route(
-            "/_merges/comment_delete/{*repo}",
-            get(repo::merges::handler_mutation_get).post(repo::merges::handler_comment_delete_post),
-        )
-        .route(
-            "/_merges/review/{*repo}",
-            get(repo::merges::handler_mutation_get).post(repo::merges::handler_review_post),
-        )
-        .route(
-            "/_merges/merge/{*repo}",
-            get(repo::merges::handler_mutation_get).post(repo::merges::handler_merge_post),
-        )
-        .route(
-            "/_merges/edit_metadata/{*repo}",
-            get(repo::merges::handler_mutation_get).post(repo::merges::handler_edit_metadata_post),
-        )
-        .route(
-            "/_merges/mark_draft/{*repo}",
-            get(repo::merges::handler_mutation_get).post(repo::merges::handler_mark_draft_post),
-        )
-        .route(
-            "/_merges/mark_ready/{*repo}",
-            get(repo::merges::handler_mutation_get).post(repo::merges::handler_mark_ready_post),
-        )
-        .route("/_login_oidc", get(crate::auth::web::login::handler_login_oidc))
-        .route("/_callback", get(crate::auth::web::login::handler_callback))
-        .route("/_logout", axum::routing::post(crate::auth::web::login::handler_logout))
-        .route("/_remote/{peer}/{*repo}", get(remote_repo::handler_remote_repo))
-        // Raw-export views: their own route tree, deliberately not a
-        // `?view=` query param on `/{*repo}` below — see `raw`'s module doc.
-        .route("/_raw/plain/{*repo}", get(raw::handler_raw_plain))
-        .route("/_raw/patch/{*repo}", get(raw::handler_raw_patch))
-        .route("/_raw/rawdiff/{*repo}", get(raw::handler_raw_rawdiff))
-        .route("/_raw/snapshot/{*repo}", get(raw::handler_raw_snapshot))
-        .route("/_raw/atom/{*repo}", get(raw::handler_raw_atom))
-        .route("/_raw/release_asset/{*repo}", get(raw::handler_raw_release_asset))
-        // Answers 503 itself without `[artifacts]`, as the federation routes
-        // below do without `[federation]`, and parses the path itself: the
-        // npm name in it must stay percent-encoded.
-        .route("/_packages/{*rest}", axum::routing::any(artifacts_proxy::proxy))
-        .route(
-            "/{*repo}",
-            get(repo::handler_repo).post(repo_settings::handler_repo_conf_post),
-        )
-        // Every route below only ever does anything if `[federation]` is
-        // configured (`ctx.federation.is_some()`) — each handler checks
-        // that itself and answers 503 otherwise (`federation_proxy`'s own
-        // `federation_unavailable()`). Federation is an optional, separately
-        // deployed component (`docs/federation-binary-split-concept.md`):
-        // without it, these routes simply don't do anything, same as any
-        // other feature this instance hasn't turned on.
-        .route(
-            "/_peers",
-            get(federation_proxy::proxy_peers).post(federation_proxy::proxy_peers),
-        )
-        .route(
-            "/_account/tokens",
-            get(federation_proxy::proxy_tokens).post(federation_proxy::proxy_tokens),
-        )
-        .route(
-            "/_remote_pulls/comment",
-            axum::routing::post(federation_proxy::proxy_remote_comment),
-        )
-        .route("/_api/instance", get(federation_proxy::proxy_public))
-        .route("/_api/repos", get(federation_proxy::proxy_public))
-        .route("/_api/repos/{*name}", get(federation_proxy::proxy_public))
-        .route(
-            "/_api/pulls",
-            get(federation_proxy::proxy_public).post(federation_proxy::proxy_public),
-        )
-        .route("/_api/pulls/detail", get(federation_proxy::proxy_public))
-        .route(
-            "/_api/pulls/comment",
-            axum::routing::post(federation_proxy::proxy_public),
-        )
-        .route("/_api/pulls/merge", axum::routing::post(federation_proxy::proxy_public))
-        .route("/_api/banned-peers", get(federation_proxy::proxy_public))
-        .route(
-            "/_federation/gossip/announce",
-            axum::routing::post(federation_proxy::proxy_public),
-        )
-        .route("/_federation/gossip/peers", get(federation_proxy::proxy_public))
-        .route(
-            "/_federation/sister/handshake",
-            axum::routing::post(federation_proxy::proxy_public),
-        )
-        .route(
-            "/_federation/sister/verify",
-            axum::routing::post(federation_proxy::proxy_public),
-        )
-        .route(
-            "/_federation/sister/ban-event",
-            axum::routing::post(federation_proxy::proxy_public),
-        )
-        .route("/_federation/sister/bans", get(federation_proxy::proxy_public));
+    let app = tracker_routes(app, ctx);
+    app.route(
+        "/_merges/create/{*repo}",
+        get(repo::merges::handler_create_get).post(repo::merges::handler_create_post),
+    )
+    .route(
+        "/_merges/bulk/{*repo}",
+        get(repo::merges::handler_mutation_get).post(repo::merges::handler_bulk_post),
+    )
+    .route(
+        "/_merges/close/{*repo}",
+        get(repo::merges::handler_mutation_get).post(repo::merges::handler_close_post),
+    )
+    .route(
+        "/_merges/reopen/{*repo}",
+        get(repo::merges::handler_mutation_get).post(repo::merges::handler_reopen_post),
+    )
+    .route(
+        "/_merges/comment/{*repo}",
+        get(repo::merges::handler_mutation_get).post(repo::merges::handler_comment_post),
+    )
+    .route(
+        "/_merges/comment_edit/{*repo}",
+        get(repo::merges::handler_mutation_get).post(repo::merges::handler_comment_edit_post),
+    )
+    .route(
+        "/_merges/comment_delete/{*repo}",
+        get(repo::merges::handler_mutation_get).post(repo::merges::handler_comment_delete_post),
+    )
+    .route(
+        "/_merges/review/{*repo}",
+        get(repo::merges::handler_mutation_get).post(repo::merges::handler_review_post),
+    )
+    .route(
+        "/_merges/merge/{*repo}",
+        get(repo::merges::handler_mutation_get).post(repo::merges::handler_merge_post),
+    )
+    .route(
+        "/_merges/edit_metadata/{*repo}",
+        get(repo::merges::handler_mutation_get).post(repo::merges::handler_edit_metadata_post),
+    )
+    .route(
+        "/_merges/mark_draft/{*repo}",
+        get(repo::merges::handler_mutation_get).post(repo::merges::handler_mark_draft_post),
+    )
+    .route(
+        "/_merges/mark_ready/{*repo}",
+        get(repo::merges::handler_mutation_get).post(repo::merges::handler_mark_ready_post),
+    )
+    .route("/_login_oidc", get(crate::auth::web::login::handler_login_oidc))
+    .route("/_callback", get(crate::auth::web::login::handler_callback))
+    .route("/_logout", axum::routing::post(crate::auth::web::login::handler_logout))
+    .route("/_remote/{peer}/{*repo}", get(remote_repo::handler_remote_repo))
+    .route(
+        "/{*repo}",
+        get(repo::handler_repo).post(repo_settings::handler_repo_conf_post),
+    )
+    .route(
+        "/_peers",
+        get(federation_proxy::proxy_peers).post(federation_proxy::proxy_peers),
+    )
+    .route(
+        "/_account/tokens",
+        get(federation_proxy::proxy_tokens).post(federation_proxy::proxy_tokens),
+    )
+    .route(
+        "/_remote_pulls/comment",
+        axum::routing::post(federation_proxy::proxy_remote_comment),
+    )
+}
+
+/// The whole route table, layers included, with nothing bound yet: the pages
+/// only if `ctx.web_enabled`.
+///
+/// Split out of [`run_server`] so `tests/webui_routes.rs` can assert
+/// properties of the table itself (every mutation target answering a stray
+/// GET rather than axum's bare 405) without a listener, a bucket or a
+/// storage backend.
+pub fn router(ctx: Arc<AppContext>) -> Router {
+    let mut app = machine_routes(&ctx);
+    if ctx.web_enabled {
+        app = app
+            .merge(page_routes(&ctx))
+            // Every mutation target (`/_merges`, `/_tags/delete`, ... 31 of them)
+            // answers POST only, and a rejected submit re-renders in the POST
+            // response rather than redirecting, so that URL is what stays in the
+            // address bar. Reloading or backing into it would otherwise get
+            // axum's bare 405 -- empty body, `Allow` header, and the catch-all
+            // `GET /{*repo}` never consulted because the path itself did match.
+            .method_not_allowed_fallback(|| async { axum::response::Redirect::to("/") });
+    }
 
     app
-        // Every mutation target (`/_merges`, `/_tags/delete`, ... 31 of them)
-        // answers POST only, and a rejected submit re-renders in the POST
-        // response rather than redirecting, so that URL is what stays in the
-        // address bar. Reloading or backing into it would otherwise get
-        // axum's bare 405 -- empty body, `Allow` header, and the catch-all
-        // `GET /{*repo}` never consulted because the path itself did match.
-        .method_not_allowed_fallback(|| async { axum::response::Redirect::to("/") })
         // Runs before the routes above ever see the request: short-circuits
         // the three git-smart-HTTP paths (see `gitquarry_core::git::http`'s module
         // doc for why this has to be a layer, not a route), passes
@@ -986,7 +1002,7 @@ pub fn router(ctx: Arc<AppContext>) -> Router {
         .with_state(Arc::clone(&ctx))
 }
 
-/// Serves the web UI and git smart-HTTP until
+/// Serves the web port (the UI, if enabled, the APIs and git smart-HTTP) until
 /// [`gitquarry_core::shutdown::Shutdown::begin_drain`], then returns `Ok`
 /// once every connection has closed: no new ones are accepted from that
 /// moment.
@@ -996,8 +1012,13 @@ pub async fn run_server(bind_addr: &str, ctx: Arc<AppContext>) -> Result<()> {
     let listener = tokio::net::TcpListener::bind(bind_addr)
         .await
         .with_context(|| format!("couldn't listen on {bind_addr}"))?;
+    let serving = if ctx.web_enabled {
+        "web UI"
+    } else {
+        "HTTP without the web UI ([web] enabled = false)"
+    };
     info!(
-        "web UI on http://{bind_addr} -> bucket '{}' (mirrors in {})",
+        "{serving} on http://{bind_addr} -> bucket '{}' (mirrors in {})",
         ctx.bucket,
         ctx.mirrors_root.display()
     );
@@ -1024,8 +1045,8 @@ pub async fn run_server(bind_addr: &str, ctx: Arc<AppContext>) -> Result<()> {
     )
     .with_graceful_shutdown(ctx.shutdown.drain_started_owned())
     .await
-    .context("error serving the web UI")?;
-    info!("web UI closed every connection");
+    .context("error serving HTTP")?;
+    info!("the web port closed every connection");
     Ok(())
 }
 

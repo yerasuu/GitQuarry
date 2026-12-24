@@ -115,6 +115,9 @@ pub struct AppContext {
     /// `None` unless `[artifacts]` is configured — see [`ArtifactsLink`].
     /// The `/_packages/*` proxy in `webui` answers 503 without it.
     pub artifacts: Option<ArtifactsLink>,
+    /// `[web] enabled` — `false` leaves every page, web login and asset out
+    /// of `webui::router`, whose machine endpoints stay.
+    pub web_enabled: bool,
     /// `config::Config::allow_push_create` — gates the ssh:// receive-pack
     /// handler's implicit "first push creates the repo" branch. `false` by
     /// default (see that field's doc comment for why).

@@ -185,6 +185,9 @@ There is no `/_profile/<user>/tokens` and no `/_peers/{name}/ban`: tokens live a
 `action` field (`add_peer`, `delete_peer`, `set_access_level`, `ban_peer`,
 `unban_peer`, `set_rate_limit`, `request_sister`, `end_sister`).
 
+An instance with `[web] enabled = false` still serves every route its peers
+call: `/_api/*`, `/_federation/*` and git. Its own pages (`/_remote`,
+`/_peers`, `/_account/tokens`, `/_remote_pulls/comment`) answer 404, and
 `gitquarry federation peer|sister|token` on the server does what `/_peers` and
 the token half of `/_account/tokens` do. The commands change the bucket, not
 the running `gitquarry-federation`, which can take up to a minute to use a new

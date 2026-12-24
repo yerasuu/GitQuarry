@@ -25,7 +25,7 @@
 //! - `rotate internal-token`: human-run, writes a new module token to a
 //!   new 0600 file and prints how to roll it out — see [`gitquarry::rotate`].
 //! - `init`, `admin create`, `token`: human-run, set up a bucket, its first
-//!   admin and access tokens without the web UI, see
+//!   admin and access tokens without the web UI (`[web] enabled = false`), see
 //!   [`gitquarry_domain::commands::init`], [`gitquarry_domain::commands::admin`]
 //!   and [`gitquarry_domain::commands::token`].
 //! - `federation`: human-run, links and manages peers and federation tokens

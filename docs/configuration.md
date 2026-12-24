@@ -23,6 +23,9 @@ secret_access_key = "..."
 path_style = true
 passphrase = "..."         # mandatory: encrypts everything uploaded
 
+# [web]
+# enabled = true                 # false: no web pages, login or setup wizard; git, the API and the rest stay (operations.md)
+
 # [api]                          # /_api/v1 limits: lower them, never past the ceiling
 # requests_per_minute = 120      # per token (up to 1200)
 # failed_auth_per_minute = 30    # per client address (IPv6: per /64), missing or refused token (up to 300)

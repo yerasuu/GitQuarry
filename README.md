@@ -77,6 +77,16 @@ cargo build --release -p gitquarry && ./target/release/gitquarry --bucket mybuck
 
 With no config file anywhere in the resolution order, the first run serves a setup wizard at `/_setup`, reachable only through the link (with a fresh token) that the server logs at startup. Keep that first boot off the public network.
 
+The web UI is optional. To serve only git, the API and the optional modules, write the config yourself with `[web] enabled = false`, then:
+
+```bash
+gitquarry init                  # creates the bucket's data key
+gitquarry admin create alice    # asks for the password
+gitquarry token create --user alice --label setup --scope admin:write   # an API token, printed once
+```
+
+What stays on, what goes and how to create the first repo is in [docs/operations.md](docs/operations.md#running-without-the-web-ui).
+
 ### Clone and push
 
 ```bash

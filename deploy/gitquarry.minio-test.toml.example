@@ -22,6 +22,12 @@
 ## default 120). Top-level, so it must stay above the first [section].
 # shutdown_grace_secs = 120
 
+## false serves git, LFS, the API, packages, webhooks and federation without
+## the web pages. The bucket and the first admin then come from
+## `gitquarry init` and `gitquarry admin create NAME`.
+# [web]
+# enabled = true
+
 [buckets.gitquarry-test]
 driver = "s3"
 bucket = "gitquarry-test"

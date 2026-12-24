@@ -45,8 +45,9 @@ usage:
 Starts, in the same process, the ssh:// server (push/clone/fetch with
 pubkey auth and per-repo permissions), git smart-HTTP over the same web
 port (push/clone/fetch with basic auth and per-repo permissions), and the
-read-only web UI -- the only two publicly supported transports are ssh://
-and http. --bucket is optional when the config has only one bucket or
+web UI -- the only two publicly supported transports are ssh:// and http.
+`[web] enabled = false` turns the UI off and keeps git, the APIs, packages,
+federation, health and metrics on that port. --bucket is optional when the config has only one bucket or
 names a `default_bucket`.
 
 Every flag above also reads a variable, used when the flag is absent:
@@ -86,6 +87,11 @@ exits 0 when it answers 200, 1 otherwise -- for a container HEALTHCHECK.
 'gitquarry config check [--config PATH]' validates the config, its secret
 sources and each bucket's passphrase without starting or writing anything
 -- see that command with --help.
+
+'gitquarry init', 'gitquarry admin create NAME' and 'gitquarry token
+create|list|revoke' set up a bucket, its first admin and access tokens
+without the web UI, and 'gitquarry federation peer|sister|token' does what
+/_peers and /_account/tokens do -- see each command with --help.
 
 'gitquarry fsck [--bucket NAME] [--apply]' looks for objects that gitquarry
 doesn't write inside a repo's prefix -- see that command with --help.
@@ -236,6 +242,7 @@ pub async fn run(rest: &[String]) -> Result<()> {
         federation_cfg,
         tracker_cfg,
         artifacts_cfg,
+        web_enabled,
         allow_push_create,
         trust_forwarded_for,
         webhooks_cfg,
@@ -249,6 +256,7 @@ pub async fn run(rest: &[String]) -> Result<()> {
         let federation_cfg = conf.federation().cloned();
         let tracker_cfg = conf.tracker().cloned();
         let artifacts_cfg = conf.artifacts().cloned();
+        let web_enabled = conf.web().enabled;
         let allow_push_create = conf.allow_push_create();
         let trust_forwarded_for = conf.trust_forwarded_for();
         let webhooks_cfg = conf.webhooks().clone();
@@ -280,6 +288,21 @@ pub async fn run(rest: &[String]) -> Result<()> {
         if spool.is_some() {
             require_writable(&bucket_cfg.resilience.local_dir.join("spool"), "spool")?;
         }
+        // Before the cipher bootstrap: only `gitquarry init` creates the key
+        // when no wizard will follow.
+        if !web_enabled
+            && backend
+                .get(s3db::bootstrap::ENCRYPTION_META_KEY)
+                .await
+                .context("couldn't reach the storage backend to read the bucket's encryption config")?
+                .1
+                .is_none()
+        {
+            return Err(needs_setup_commands(
+                &format!("bucket '{bucket}' is not initialised"),
+                INIT_THEN_ADMIN,
+            ));
+        }
         // Derives (or creates, if the bucket is new) this bucket's cipher.
         // Fails hard if the passphrase doesn't match: starting with the
         // wrong key would leave every operation failing to decrypt, better
@@ -298,6 +321,12 @@ pub async fn run(rest: &[String]) -> Result<()> {
         // bucket) — same first-run wizard as a missing config, just
         // pre-filled with what's already known instead of starting blank.
         if access::list_usernames(backend.as_ref()).await?.is_empty() {
+            if !web_enabled {
+                return Err(needs_setup_commands(
+                    &format!("bucket '{bucket}' has no user yet"),
+                    "run `gitquarry admin create NAME`",
+                ));
+            }
             // The wizard opens the bucket itself for its round trip, and a
             // local redb bucket admits one open handle per process.
             drop(backend);
@@ -322,6 +351,7 @@ pub async fn run(rest: &[String]) -> Result<()> {
                 federation_cfg,
                 tracker_cfg,
                 artifacts_cfg,
+                web_enabled,
                 allow_push_create,
                 trust_forwarded_for,
                 webhooks_cfg,
@@ -340,6 +370,7 @@ pub async fn run(rest: &[String]) -> Result<()> {
                 federation_cfg,
                 tracker_cfg,
                 artifacts_cfg,
+                web_enabled,
                 allow_push_create,
                 trust_forwarded_for,
                 webhooks_cfg,
@@ -355,6 +386,12 @@ pub async fn run(rest: &[String]) -> Result<()> {
         // `allow_push_create`/`trust_forwarded_for` are both off too until an
         // operator opts in by hand, and `[api]`, `[lfs]`, `[webhooks]` and the shutdown
         // grace keep their defaults.
+        if !config::Config::web_without_file()?.enabled {
+            return Err(needs_setup_commands(
+                &format!("there is no config at {}", config_path.display()),
+                &format!("create it with a [buckets.<name>] section, then {INIT_THEN_ADMIN}"),
+            ));
+        }
         let web_bind = args.web_bind.clone().unwrap_or_else(|| DEFAULT_WEB_BIND.to_string());
         let outcome = setup::run(&config_path, &web_bind, None, gitquarry_auth_crypto::random_token()).await?;
         (
@@ -366,6 +403,7 @@ pub async fn run(rest: &[String]) -> Result<()> {
             None,
             None,
             None,
+            true,
             false,
             false,
             Default::default(),
@@ -602,6 +640,7 @@ pub async fn run(rest: &[String]) -> Result<()> {
         federation: federation_link,
         tracker: tracker_link,
         artifacts: artifacts_link,
+        web_enabled,
         allow_push_create,
         trust_forwarded_for,
         webhooks: webhooks_cfg,
@@ -676,7 +715,9 @@ pub async fn run(rest: &[String]) -> Result<()> {
     // Before either server accepts a connection: an instance with no login
     // method yet keeps its admin pages closed, and this is the only place
     // the token that opens them is ever shown.
-    gitquarry_webui::webui::bootstrap::print_hint(&ctx, &web_bind).await;
+    if ctx.web_enabled {
+        gitquarry_webui::webui::bootstrap::print_hint(&ctx, &web_bind).await;
+    }
 
     // From here on a signal drains instead of killing the process; before
     // this point there's nothing to drain, so the default exit is right.
@@ -777,11 +818,22 @@ pub async fn run(rest: &[String]) -> Result<()> {
     // must fit inside the runtime's stop timeout, or it SIGKILLs first.
     tokio::select! {
         ended = &mut ssh_server => return server_ended("the ssh:// server", ended),
-        ended = &mut web_server => return server_ended("the web UI", ended),
+        ended = &mut web_server => return server_ended("the HTTP server", ended),
         () = signals.recv() => {}
     }
     crate::shutdown::withdraw(&ctx.shutdown, shutdown_unready, &mut signals).await?;
     crate::shutdown::drain(&ctx.shutdown, shutdown_grace, &mut signals).await
+}
+
+const INIT_THEN_ADMIN: &str = "run `gitquarry init` and `gitquarry admin create NAME`";
+
+/// The end of a first start that would otherwise open the setup wizard, a page
+/// of the web UI like the rest.
+fn needs_setup_commands(missing: &str, todo: &str) -> anyhow::Error {
+    anyhow::anyhow!(
+        "{missing}, and the setup wizard is part of the web UI, which is off ([web] enabled = false): {todo}, then \
+         start the server again"
+    )
 }
 
 /// A server that stopped before any shutdown signal: always an error, its

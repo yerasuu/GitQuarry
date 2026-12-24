@@ -419,3 +419,47 @@ account — no restart needed. The wizard only opens through the link the
 server logs at startup (`/_setup?token=…`); the token is new on every start.
 Keep the first boot off the public network anyway, or bind `--web-bind` to
 loopback until the admin exists.
+
+## Running without the web UI
+
+`[web] enabled = false` in `gitquarry.toml` (or `--set web.enabled=false`, or
+`GITQUARRY__WEB__ENABLED=false`) serves everything but the pages:
+
+| Keeps working | Answers 404 |
+| --- | --- |
+| git over ssh and HTTP, Git LFS | `/`, repo, merge request, release, issue and search pages |
+| `/_api/v1` (and `gq`, `gq mcp`), `/_packages/*` | `/_login*`, `/_logout`, OIDC sign-in and its callback |
+| `/_raw/*`: raw files, patches, archives, feeds and release assets of what an anonymous visitor may read | `/_account/*`, `/_settings/*`, `/_users`, `/_groups`, `/_audit` |
+| `/_api/*` and `/_federation/*`, which other instances call | `/_peers`, `/_remote/*` |
+| webhook deliveries, mirrors, backups | `/_assets/*`, `/_avatar/*`, `/_license`, `/_changelog` |
+| `/_healthz`, `/_readyz`, `/_metrics` | `/_setup`, `/_bootstrap` |
+
+There is no setup wizard, so the server refuses to start, naming what to run,
+until there is a config, a data key and a user:
+
+```bash
+gitquarry init
+gitquarry admin create alice
+gitquarry token create --user alice --label setup --scope admin:write
+```
+
+That token manages users, groups and tokens through the API. A token with
+`repo:*` or `tracker:*` scopes has to name a repo that exists, so the first
+repo comes from a push over ssh: set `allow_push_create = true`, create an
+account with an ssh key (`POST /_api/v1/users` takes `pubkey`; the admin made
+above has none and can't be given one without the UI), push to
+`ssh://git@host:2222/<that account>/<repo>`, then create its token with
+`--scope repo:admin --repo <that account>/<repo>:owner`. If that account is an
+admin, its token creates the other repos through the API.
+
+A bucket on the `redb` engine opens in one process only: stop the server before
+running a command on it.
+
+What has neither a command nor an API route, and needs the web UI on for a
+while (`--set web.enabled=true --web-bind 127.0.0.1:8080` keeps it private):
+the settings under `/_settings` (OIDC, backups, network, mirrors), a repo's
+mirrors and webhooks, an account's ssh and GPG keys (the API takes one ssh key
+when it creates a user), and changing a password or 2FA. What is already set keeps working with the UI off.
+
+`/_raw/*` knows the web session and nothing else, so with the UI off it gives a
+private repo's files to nobody: read those through `/_api/v1` or git.

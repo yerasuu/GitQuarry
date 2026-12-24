@@ -85,6 +85,18 @@ impl ConfigFile {
         load(path, read_hint, Readable::Quiet, Some(self.env_var))
     }
 
+    /// The keys `--set` and `<PREFIX>__KEY` variables give this binary, as
+    /// [`ConfigFile::load`] would apply them to an empty file.
+    ///
+    /// # Errors
+    ///
+    /// An override that can't be applied.
+    pub fn overrides(&self) -> Result<toml::Table> {
+        let mut table = toml::Table::new();
+        overrides::apply(&mut table, self.env_var)?;
+        Ok(table)
+    }
+
     fn find_local(&self) -> Option<PathBuf> {
         let cwd_candidate = PathBuf::from(self.local_name);
         if cwd_candidate.is_file() {

@@ -28,7 +28,8 @@ The full feature list of GitQuarry as published in 0.7.0. The README carries the
   `#N` links issue N and `!N` merge request N of the same repo (only
   `closes #N` closes anything on merge); Atom feeds and patch/rawdiff/snapshot
   exports; light/dark themes; English and Spanish. Server-rendered, with
-  JavaScript as progressive enhancement only.
+  JavaScript as progressive enhancement only. `[web] enabled = false` turns it
+  off and leaves git, the API and the server's commands.
 - **Merge requests** — reviews, inline comments, required reviewers, merge /
   squash / rebase / fast-forward, and conflict reports that hand you the
   commands to resolve locally. With the tracker on, a merged MR closes the

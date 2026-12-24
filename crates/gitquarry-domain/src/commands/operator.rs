@@ -84,6 +84,7 @@ pub async fn instance(bucket: Option<String>) -> Result<AppContext> {
         federation: None,
         tracker: None,
         artifacts: None,
+        web_enabled: false,
         allow_push_create: false,
         trust_forwarded_for: false,
         webhooks: Default::default(),

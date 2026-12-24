@@ -363,6 +363,28 @@ impl LfsSection {
     }
 }
 
+/// `[web]` in `gitquarry.toml`: the browsing UI. Optional.
+///
+/// ```toml
+/// [web]
+/// enabled = true
+/// ```
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct WebSection {
+    /// `false` serves no page, web login, settings nor their assets, and
+    /// never opens the setup wizard. Everything a machine calls on the same
+    /// port (git over HTTP, LFS, the APIs, packages, federation, health and
+    /// metrics) stays. Default `true`.
+    pub enabled: bool,
+}
+
+impl Default for WebSection {
+    fn default() -> Self {
+        WebSection { enabled: true }
+    }
+}
+
 #[derive(Debug, Deserialize)]
 struct RawConfig {
     #[serde(default)]
@@ -377,6 +399,8 @@ struct RawConfig {
     api: ApiSection,
     #[serde(default)]
     lfs: LfsSection,
+    #[serde(default)]
+    web: WebSection,
     #[serde(default)]
     webhooks: crate::webhooks::DestinationPolicy,
     #[serde(default)]
@@ -472,6 +496,7 @@ pub struct Config {
     artifacts: Option<ArtifactsSection>,
     api: ApiSection,
     lfs: LfsSection,
+    web: WebSection,
     webhooks: crate::webhooks::DestinationPolicy,
     mirrors: MirrorsSection,
     default_bucket: Option<String>,
@@ -627,6 +652,7 @@ impl Config {
             artifacts: raw.artifacts,
             api: raw.api,
             lfs: raw.lfs,
+            web: raw.web,
             webhooks: raw.webhooks,
             mirrors: raw.mirrors,
             default_bucket: raw.default_bucket,
@@ -665,6 +691,25 @@ impl Config {
     /// `[lfs]`, or its defaults when the section is absent.
     pub fn lfs(&self) -> &LfsSection {
         &self.lfs
+    }
+
+    /// `[web]`, or its defaults when the section is absent.
+    pub fn web(&self) -> &WebSection {
+        &self.web
+    }
+
+    /// `[web]` as `--set` and the environment alone give it: what a server
+    /// with no config file yet goes by, since the setup wizard that would
+    /// write one is itself part of the web UI.
+    ///
+    /// # Errors
+    ///
+    /// An override that can't be applied, or a value `[web]` doesn't take.
+    pub fn web_without_file() -> Result<WebSection> {
+        match CONFIG_FILE.overrides()?.remove("web") {
+            Some(section) => section.try_into().context("invalid [web] override"),
+            None => Ok(WebSection::default()),
+        }
     }
 
     /// `[webhooks]`, or the default policy (https only, no private
