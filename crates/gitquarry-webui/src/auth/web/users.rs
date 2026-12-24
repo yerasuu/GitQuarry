@@ -181,6 +181,7 @@ pub(crate) async fn handler_users_post(
     // `keys::handler_keys_post`'s own doc comment gives for its `fail!`.
     let cas_conflict_msg = gitquarry_i18n::shared::cas_conflict(locale);
     let invalid_msg;
+    let saved_msg = gitquarry_i18n::shared::saved_to_bucket(locale);
     let flash = match &action_result {
         Ok(Cas::Ok) => {
             gitquarry_core::storage::audit::record(
@@ -192,7 +193,7 @@ pub(crate) async fn handler_users_post(
                 audit_detail,
             )
             .await;
-            Flash::Ok("saved to the bucket.")
+            Flash::Ok(&saved_msg)
         }
         Ok(Cas::Conflict) => {
             if is_async {

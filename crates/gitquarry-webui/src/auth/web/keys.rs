@@ -216,9 +216,10 @@ pub(crate) async fn handler_keys_post(
         return Ok(axum::response::Html(render_gpg_keys_table(&me, &csrf, locale).into_string()).into_response());
     }
 
+    let saved_msg = gitquarry_i18n::shared::saved(locale);
     let body = account_settings_page(
         "keys",
-        render_keys_page(&me, &csrf, Some(Flash::Ok("saved.")), locale),
+        render_keys_page(&me, &csrf, Some(Flash::Ok(&saved_msg)), locale),
         federation_ui_active(&ctx),
         locale,
     )

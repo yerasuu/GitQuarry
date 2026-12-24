@@ -254,8 +254,9 @@ pub(crate) async fn handler_account_favorites_post(
         fresh.favorites_public = form.favorites_public == "1";
         let cas = access::put_user(ctx.backend().as_ref(), &ctx.cipher, &fresh, etag.as_deref()).await?;
         let cas_conflict_msg = gitquarry_i18n::shared::cas_conflict(locale);
+        let saved_msg = gitquarry_i18n::shared::saved(locale);
         let flash = match cas {
-            Cas::Ok => Flash::Ok("saved."),
+            Cas::Ok => Flash::Ok(&saved_msg),
             Cas::Conflict => Flash::Err(&cas_conflict_msg),
         };
         let starred = own_starred_with_counts(&ctx, &fresh.starred).await;
@@ -379,9 +380,11 @@ pub(crate) async fn handler_account_favorites_post(
     if cas == Cas::Ok && is_local_redirect(&form.return_to) {
         return Ok(Redirect::to(&form.return_to).into_response());
     }
-    let cas_conflict_msg = gitquarry_i18n::shared::cas_conflict(effective_locale(&ctx, &headers).await);
+    let locale = effective_locale(&ctx, &headers).await;
+    let cas_conflict_msg = gitquarry_i18n::shared::cas_conflict(locale);
+    let saved_msg = gitquarry_i18n::shared::saved(locale);
     let flash = match cas {
-        Cas::Ok => Flash::Ok("saved."),
+        Cas::Ok => Flash::Ok(&saved_msg),
         Cas::Conflict => Flash::Err(&cas_conflict_msg),
     };
     let starred = own_starred_with_counts(&ctx, &me.starred).await;

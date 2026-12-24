@@ -111,8 +111,9 @@ pub(crate) async fn handler_appearance_post(
 
     let cas = access::put_user(ctx.backend().as_ref(), &ctx.cipher, &me, etag.as_deref()).await?;
     let cas_conflict_msg = gitquarry_i18n::shared::cas_conflict(locale);
+    let saved_msg = gitquarry_i18n::shared::saved(locale);
     let flash = match cas {
-        Cas::Ok => Flash::Ok("saved."),
+        Cas::Ok => Flash::Ok(&saved_msg),
         Cas::Conflict => Flash::Err(&cas_conflict_msg),
     };
     let content = render_appearance_page(&me, &csrf_field(&headers), Some(flash), locale);

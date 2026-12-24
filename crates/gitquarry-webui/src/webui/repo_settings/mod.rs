@@ -360,7 +360,7 @@ pub(crate) async fn handler_repo_conf_post(
             outcome
         }
         "redeliver_webhook" => webhooks::redeliver(&ctx, &resolved, &name, &form, actor, locale).await,
-        _ => general::save_conf(&ctx, &resolved, &name, &form, actor).await?,
+        _ => general::save_conf(&ctx, &resolved, &name, &form, actor, locale).await?,
     };
     let is_async = headers.contains_key(super::ASYNC_HEADER);
     let cas_conflict_msg = gitquarry_i18n::shared::cas_conflict(locale);

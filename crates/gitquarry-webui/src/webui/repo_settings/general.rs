@@ -29,6 +29,7 @@ pub(super) async fn save_conf(
     name: &str,
     form: &RepoConfForm,
     actor: &str,
+    locale: gitquarry_i18n::Locale,
 ) -> Result<FlashOutcome, AppError> {
     let new_owner = domain::repo::namespace_owner(ctx, name).await?;
     let visibility = match form.visibility.as_str() {
@@ -63,7 +64,7 @@ pub(super) async fn save_conf(
                 )
                 .await;
             }
-            FlashOutcome::Ok("saved to the bucket.".to_string())
+            FlashOutcome::Ok(gitquarry_i18n::shared::saved_to_bucket(locale))
         }
         (Cas::Conflict, _) => FlashOutcome::Conflict,
     })

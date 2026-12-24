@@ -198,8 +198,9 @@ pub(crate) async fn handler_security_post(
         super::record_own_change(&ctx, &me.username, &format!("user.{}", form.action), None).await;
     }
     let cas_conflict_msg = gitquarry_i18n::shared::cas_conflict(locale);
+    let saved_msg = gitquarry_i18n::shared::saved(locale);
     let flash = match cas {
-        Cas::Ok => Flash::Ok("saved."),
+        Cas::Ok => Flash::Ok(&saved_msg),
         Cas::Conflict => Flash::Err(&cas_conflict_msg),
     };
     // Re-fetch: the actions above already wrote the change, but this

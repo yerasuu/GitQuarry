@@ -23,6 +23,11 @@ msg!(settings_saved_restart() {
     Locale::En => "saved to the bucket. Restart the server to apply.",
 });
 
+msg!(settings_not_a_number(field: &str) {
+    Locale::Es => "{field}: no es un número",
+    Locale::En => "{field}: not a number",
+});
+
 msg!(settings_footer_heading() { Locale::Es => "pie de pagina", Locale::En => "footer" });
 msg!(settings_source_link_prose() {
     Locale::Es => "El enlace \"codigo fuente\" del pie de pagina. Un repo ya alojado aca (namespace/nombre) o una URL http(s) completa. Vacio lo oculta.",

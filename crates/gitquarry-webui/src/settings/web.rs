@@ -784,14 +784,18 @@ fn num_field(v: Option<u32>) -> String {
 /// Empty means "unset", which every one of these fields treats as its own
 /// documented default — so a blank box is a real answer here, not a
 /// validation error.
-fn parse_optional_u32(raw: &str, what: &str) -> Result<Option<u32>, String> {
+fn parse_optional_u32(
+    raw: &str,
+    label: fn(gitquarry_i18n::Locale) -> String,
+    locale: gitquarry_i18n::Locale,
+) -> Result<Option<u32>, String> {
     let raw = raw.trim();
     if raw.is_empty() {
         return Ok(None);
     }
     raw.parse::<u32>()
         .map(Some)
-        .map_err(|_| format!("{what}: not a number"))
+        .map_err(|_| gitquarry_i18n::web::settings::settings_not_a_number(locale, &label(locale)))
 }
 
 /// Byte counts in a run report span "a few JSON objects" to "a night of
@@ -1056,6 +1060,7 @@ fn build_backup_settings(
     current: ServerSettings,
     locale: gitquarry_i18n::Locale,
 ) -> Result<ServerSettings, String> {
+    use gitquarry_i18n::web::settings as t;
     let change = server_settings::Backup {
         dest: non_empty(form.backup_dest),
         enabled: checked(&form.enabled),
@@ -1071,10 +1076,10 @@ fn build_backup_settings(
             audit: checked(&form.class_audit),
             derived: checked(&form.class_derived),
         },
-        keep: parse_optional_u32(&form.keep, "snapshots to keep")?,
-        audit_keep_months: parse_optional_u32(&form.audit_keep_months, "audit months")?,
-        delete_grace_days: parse_optional_u32(&form.delete_grace_days, "delete grace days")?,
-        concurrency: parse_optional_u32(&form.concurrency, "concurrency")?,
+        keep: parse_optional_u32(&form.keep, t::settings_backup_keep_label, locale)?,
+        audit_keep_months: parse_optional_u32(&form.audit_keep_months, t::settings_backup_audit_keep_label, locale)?,
+        delete_grace_days: parse_optional_u32(&form.delete_grace_days, t::settings_backup_delete_grace_label, locale)?,
+        concurrency: parse_optional_u32(&form.concurrency, t::settings_backup_concurrency_label, locale)?,
     };
     change
         .apply(current, &ctx.config_path, &ctx.bucket)
