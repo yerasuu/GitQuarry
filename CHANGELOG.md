@@ -148,6 +148,7 @@ serves for the running version.
 
 ### Fixed
 
+- On `/_users`, an email or SSH key already in use is reported as just that. It asked the admin to check that it was theirs.
 - A dry run of `POST /_api/v1/users` answers 409 for a primary email or an SSH key already in use, as the real request does. It previewed the account as if it could be created.
 - A federation token used in the last 10 minutes keeps working from an address that sent too many unknown ones, as several instances behind one proxy do. It got a 429 along with the rest. Only a hash of the token is kept, in memory, and each use still checks that it hasn't been revoked or expired.
 - An approval by a guest of the repo, directly or through a group, no longer counts for its required reviewers or `CODEOWNERS`, and a guest can't be made a required reviewer. The refused merge and the required reviewers page name the ones already asked for: give them a higher role or remove them. A guest's request for changes still blocks the merge.

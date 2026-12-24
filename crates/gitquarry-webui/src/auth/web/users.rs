@@ -18,6 +18,7 @@ use axum::http::HeaderMap;
 use axum::response::{IntoResponse, Response};
 use gitquarry_core::auth::access;
 use gitquarry_core::auth::domain;
+use gitquarry_core::auth::domain::user::AlreadyClaimed;
 use gitquarry_core::auth::entities::{Permission, User};
 use gitquarry_core::storage::Cas;
 use gitquarry_core::storage::settings;
@@ -261,6 +262,16 @@ pub(crate) async fn handler_users_post(
     .into_response())
 }
 
+/// `error` as this page words it, for an admin editing someone's account.
+fn refusal(error: &anyhow::Error, locale: gitquarry_i18n::Locale) -> String {
+    use gitquarry_i18n::web::auth::users as t;
+    match error.downcast_ref::<AlreadyClaimed>() {
+        Some(AlreadyClaimed::Email(_)) => t::email_in_use(locale),
+        Some(AlreadyClaimed::Key(_)) => t::key_in_use(locale),
+        None => error.to_string(),
+    }
+}
+
 /// Which of the three things [`domain::user::create`] claims was in the way,
 /// since it only says that one was. A claim another creation hasn't finished
 /// shows no holder, so what is left once the name is free is blamed on the
@@ -289,13 +300,13 @@ async fn taken_refusal(
                 .await?
                 .is_some()
         {
-            return Ok(auth::key_already_associated(locale));
+            return Ok(gitquarry_i18n::web::auth::users::key_in_use(locale));
         }
     }
     Ok(if email.is_empty() {
         auth::name_already_taken(locale, username)
     } else {
-        auth::email_already_associated(locale)
+        gitquarry_i18n::web::auth::users::email_in_use(locale)
     })
 }
 
@@ -336,7 +347,7 @@ pub(crate) async fn apply_users_action(
             .await
             {
                 Ok(cas) => cas,
-                Err(e) => return Ok(Err(e.to_string())),
+                Err(e) => return Ok(Err(refusal(&e, locale))),
             };
             match cas {
                 Some(cas) => Ok(cas),
@@ -355,7 +366,7 @@ pub(crate) async fn apply_users_action(
         }
         "set_email" => domain::user::set_email(ctx, &form.username, non_empty(form.email.clone()).as_deref(), locale)
             .await
-            .map_err(|e| e.to_string()),
+            .map_err(|e| refusal(&e, locale)),
         "set_storage_quota" => {
             let raw = form.storage_quota.trim();
             let quota_bytes = if raw.is_empty() {
@@ -385,7 +396,7 @@ pub(crate) async fn apply_users_action(
             .map_err(|e| e.to_string()),
         "add_pubkey" => domain::user::add_pubkey(ctx, &form.username, form.pubkey.trim(), locale)
             .await
-            .map_err(|e| e.to_string()),
+            .map_err(|e| refusal(&e, locale)),
         "remove_pubkey" => domain::user::remove_pubkey(ctx, &form.username, &form.fingerprint, locale)
             .await
             .map_err(|e| e.to_string()),

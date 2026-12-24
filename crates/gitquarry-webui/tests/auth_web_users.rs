@@ -221,7 +221,7 @@ async fn toggle_federation_moderator_flips_the_flag_and_nothing_else() {
 #[tokio::test]
 async fn a_refused_user_says_what_is_taken_in_the_viewers_language() {
     use gitquarry_i18n::Locale::{En, Es};
-    use gitquarry_i18n::shared::auth::{email_already_associated, key_already_associated, name_already_taken};
+    use gitquarry_i18n::shared::auth::name_already_taken;
     const KEY: &str = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIK787z0ABFAXS4w2j6x8H+c/+hhOEFYZwauXxV9nstMy alice@laptop";
     let dir = tempfile::tempdir().unwrap();
     let (ctx, app, carol) = setup(dir.path()).await;
@@ -238,15 +238,37 @@ async fn a_refused_user_says_what_is_taken_in_the_viewers_language() {
         cookie: format!("{}; locale=es", carol.cookie),
         csrf: carol.csrf.clone(),
     };
-    for (session, locale) in [(&carol, En), (&spanish, Es)] {
-        for (username, email, pubkey, refusal) in [
-            ("dan", "bob@example.com", "", email_already_associated(locale)),
-            ("dan", "", KEY, key_already_associated(locale)),
-            ("dan", "dan@example.com", KEY, key_already_associated(locale)),
-            ("alice", "bob@example.com", KEY, name_already_taken(locale, "alice")),
+    // An admin isn't told to check that the address or the key is theirs.
+    for (session, locale, email_taken, key_taken) in [
+        (
+            &carol,
+            En,
+            "that email can't be used: it is already in use",
+            "that key can't be added: it is already in use",
+        ),
+        (
+            &spanish,
+            Es,
+            "ese email no se puede usar: ya está en uso",
+            "esa clave no se puede añadir: ya está en uso",
+        ),
+    ] {
+        for (action, username, email, pubkey, refusal) in [
+            ("add_user", "dan", "bob@example.com", "", email_taken.to_string()),
+            ("add_user", "dan", "", KEY, key_taken.to_string()),
+            ("add_user", "dan", "dan@example.com", KEY, key_taken.to_string()),
+            (
+                "add_user",
+                "alice",
+                "bob@example.com",
+                KEY,
+                name_already_taken(locale, "alice"),
+            ),
+            ("set_email", "alice", "bob@example.com", "", email_taken.to_string()),
+            ("add_pubkey", "alice", "", KEY, key_taken.to_string()),
         ] {
             let fields = [
-                ("user_action", "add_user"),
+                ("user_action", action),
                 ("username", username),
                 ("email", email),
                 ("pubkey", pubkey),

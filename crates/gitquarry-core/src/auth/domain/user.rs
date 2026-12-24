@@ -258,6 +258,27 @@ async fn invalidate_cached_signatures(ctx: &AppContext) {
     crate::storage::commit_sig::bump_signing_epoch(ctx.backend().as_ref(), &ctx.cipher).await;
 }
 
+/// The refusal of an address or a key that is already claimed. It reads as
+/// told to the account's own owner; a caller acting for someone else downcasts
+/// to it and words its own.
+#[derive(Debug, Clone, Copy)]
+pub enum AlreadyClaimed {
+    Email(gitquarry_i18n::Locale),
+    Key(gitquarry_i18n::Locale),
+}
+
+impl std::fmt::Display for AlreadyClaimed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        use gitquarry_i18n::shared::auth;
+        f.write_str(&match *self {
+            Self::Email(locale) => auth::email_already_associated(locale),
+            Self::Key(locale) => auth::key_already_associated(locale),
+        })
+    }
+}
+
+impl std::error::Error for AlreadyClaimed {}
+
 /// `Err` if `email` is already claimed as somebody's *secondary* address.
 ///
 /// The primary claim itself goes through `#[entity(index)]`'s generated
@@ -287,7 +308,7 @@ async fn reject_if_claimed_as_secondary(
         Some(holder) if holder.username == username => {
             bail!("{}", gitquarry_i18n::shared::auth::email_claimed_as_secondary(locale))
         }
-        Some(_) => bail!("{}", gitquarry_i18n::shared::auth::email_already_associated(locale)),
+        Some(_) => Err(AlreadyClaimed::Email(locale).into()),
     }
 }
 
@@ -331,7 +352,7 @@ pub async fn set_email(
     if let Some(email) = &email
         && !access::claim_email(backend, cipher, email, username).await?
     {
-        bail!("{}", gitquarry_i18n::shared::auth::email_already_associated(locale));
+        return Err(AlreadyClaimed::Email(locale).into());
     }
 
     let previous = user.email.clone();
@@ -354,7 +375,7 @@ pub async fn set_email(
         restore_email(ctx, username, email, previous.as_deref())
             .await
             .context("another account took the address meanwhile, and it couldn't be taken off this one: clear it")?;
-        bail!("{}", gitquarry_i18n::shared::auth::email_already_associated(locale));
+        return Err(AlreadyClaimed::Email(locale).into());
     }
     if let Some(previous) = &previous {
         access::release_email(backend, cipher, previous, username).await;
@@ -530,7 +551,7 @@ pub async fn toggle_federation_moderator(
 pub async fn add_pubkey(ctx: &AppContext, username: &str, pubkey: &str, locale: gitquarry_i18n::Locale) -> Result<Cas> {
     let fingerprint = access::key_fingerprint(pubkey)?;
     if !access::claim_pubkey(ctx.backend().as_ref(), &ctx.cipher, &fingerprint, username).await? {
-        bail!("{}", gitquarry_i18n::shared::auth::key_already_associated(locale));
+        return Err(AlreadyClaimed::Key(locale).into());
     }
     let backend = ctx.backend();
     let holds = |user: &User| user.fingerprints().any(|fp| fp == fingerprint);
@@ -557,7 +578,7 @@ pub async fn add_pubkey(ctx: &AppContext, username: &str, pubkey: &str, locale: 
         })
         .await
         .context("another account took the key meanwhile, and it couldn't be taken off this one: remove it")?;
-        bail!("{}", gitquarry_i18n::shared::auth::key_already_associated(locale));
+        return Err(AlreadyClaimed::Key(locale).into());
     }
     Ok(Cas::Ok)
 }
@@ -976,7 +997,7 @@ pub async fn add_secondary_email(
 ) -> Result<Cas> {
     let email = crate::validate::validate_secondary_email(email)?;
     if !access::claim_secondary_email(ctx.backend().as_ref(), &ctx.cipher, &email, username).await? {
-        bail!("{}", gitquarry_i18n::shared::auth::email_already_associated(locale));
+        return Err(AlreadyClaimed::Email(locale).into());
     }
     let backend = ctx.backend();
     let stored = async {
@@ -1001,7 +1022,7 @@ pub async fn add_secondary_email(
         .context("another account took the address meanwhile, and it couldn't be taken off this one: remove it")?;
         access::release_secondary_email(backend.as_ref(), &ctx.cipher, &email, username).await;
         invalidate_cached_signatures(ctx).await;
-        bail!("{}", gitquarry_i18n::shared::auth::email_already_associated(locale));
+        return Err(AlreadyClaimed::Email(locale).into());
     }
     Ok(Cas::Ok)
 }

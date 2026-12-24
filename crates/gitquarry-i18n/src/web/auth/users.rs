@@ -46,6 +46,17 @@ msg!(users_empty_hint() {
 });
 msg!(users_search_placeholder() { Locale::Es => "buscar usuarios", Locale::En => "search users" });
 msg!(users_search_button() { Locale::Es => "buscar", Locale::En => "search" });
+// An admin's wording of `shared::auth::{email,key}_already_associated`: the
+// address or key is another person's to begin with, so there is nothing to
+// check about it being theirs.
+msg!(email_in_use() {
+    Locale::Es => "ese email no se puede usar: ya está en uso",
+    Locale::En => "that email can't be used: it is already in use",
+});
+msg!(key_in_use() {
+    Locale::Es => "esa clave no se puede añadir: ya está en uso",
+    Locale::En => "that key can't be added: it is already in use",
+});
 msg!(add_user_heading() { Locale::Es => "agregar usuario", Locale::En => "add user" });
 
 msg!(username_label() { Locale::Es => "usuario", Locale::En => "username" });
