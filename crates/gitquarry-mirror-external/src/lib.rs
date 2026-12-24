@@ -24,6 +24,7 @@ mod ref_memory;
 mod ref_state;
 pub mod release_link;
 pub mod releases;
+mod sweep_lease;
 mod unsaved;
 // Lives in the forge clients, whose `since` cutoff needs the same
 // comparison and can't depend on this crate without a cycle.

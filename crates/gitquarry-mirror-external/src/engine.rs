@@ -12,6 +12,7 @@ use crate::access::{self, RefStatusReason, RefSyncStatus};
 use crate::git_remote::peels_to_commit;
 use crate::pulled_refs::{Persisted, PulledRef, persist_pulled_refs};
 use crate::ref_state::RefChanges;
+use crate::sweep_lease;
 use crate::unsaved::take_back_unsaved_refs;
 use anyhow::{Result, bail};
 use futures::stream::{self, TryStreamExt};
@@ -182,14 +183,22 @@ pub(crate) fn sweep_lock_key(uid: &Uid) -> String {
 /// Shared by the pre-serve hook and the periodic tick, so `trigger` is what
 /// tells the two apart; see [`SyncTrigger`] for what each may do. Nobody asked
 /// for either, so neither syncs anything on a backup's replica
-/// ([`replica_mark`]); [`sync_one_mirror_now`] does.
+/// ([`replica_mark`]); [`sync_one_mirror_now`] does. Nor do they while
+/// another server on the same bucket is at this repo's mirrors
+/// ([`sweep_lease`]), or once this one has been withdrawn to be replaced.
 ///
 /// # Errors
 ///
-/// The replica mark, the repo's config or its list of mirrors can't be read.
+/// The replica mark, the repo's config, its list of mirrors or its lease
+/// can't be read.
 pub async fn sync_repo_mirrors(ctx: &AppContext, resolved: &ResolvedRepo, trigger: SyncTrigger) -> Result<()> {
     if replica_mark::is_replica(ctx.backend().as_ref()).await? {
         debug!(repo = %resolved.uid, ?trigger, "mirrors not synced: this bucket is a backup's replica");
+        return Ok(());
+    }
+    // From the moment the proxy is told to stop routing here, the instance
+    // taking over is the one that syncs.
+    if ctx.shutdown.is_withdrawn() {
         return Ok(());
     }
     let _sweep_guard = ctx.locks.lock(&sweep_lock_key(&resolved.uid)).await;
@@ -204,7 +213,34 @@ pub async fn sync_repo_mirrors(ctx: &AppContext, resolved: &ResolvedRepo, trigge
         return Ok(());
     }
     let mut mirrors = crate::domain::list(ctx, &resolved.uid).await?;
+    // Every repo served comes through here and most have no mirror: those
+    // must not pay for a lease.
+    if !mirrors.iter().any(|mirror| mirror.enabled) {
+        return Ok(());
+    }
+    let Some(lease) = sweep_lease::try_take(ctx, &resolved.uid).await? else {
+        debug!(repo = %resolved.uid, ?trigger, "mirrors not synced: another instance on this bucket is syncing them");
+        return Ok(());
+    };
     sort_by_sync_priority(&mut mirrors);
+    if lease
+        .run(sync_listed_mirrors(ctx, resolved, mirrors, trigger))
+        .await
+        .is_none()
+    {
+        warn!(repo = %resolved.uid, ?trigger, "mirror sync cut: its lease was lost to another instance");
+    }
+    Ok(())
+}
+
+/// [`sync_repo_mirrors`]'s pass over `mirrors`, already in sync order. The
+/// caller holds the repo's sweep lock and its lease.
+async fn sync_listed_mirrors(
+    ctx: &AppContext,
+    resolved: &ResolvedRepo,
+    mirrors: Vec<access::ExternalMirror>,
+    trigger: SyncTrigger,
+) {
     for listed in mirrors {
         if ctx.shutdown.is_draining() {
             break;
@@ -270,7 +306,6 @@ pub async fn sync_repo_mirrors(ctx: &AppContext, resolved: &ResolvedRepo, trigge
         }
         record_sync_outcome(ctx, &resolved.uid, &mirror.id, failure).await;
     }
-    Ok(())
 }
 
 /// The order [`sync_repo_mirrors`] syncs one repo's mirrors in: highest
@@ -315,7 +350,9 @@ pub(crate) fn redacted(e: &anyhow::Error, mirror: &access::ExternalMirror) -> St
 ///
 /// # Errors
 ///
-/// The mirror is gone, or its sync failed as a whole or for some ref.
+/// The mirror is gone, its sync failed as a whole or for some ref, or another
+/// server on the same bucket kept this repo's mirrors to itself
+/// ([`sweep_lease`]).
 pub async fn sync_one_mirror_now(
     ctx: &AppContext,
     resolved: &ResolvedRepo,
@@ -325,8 +362,18 @@ pub async fn sync_one_mirror_now(
     // [`sweep_lock_key`]): a click landing while one of those runs must
     // queue behind it, not sync the same mirror alongside it.
     let _sweep_guard = ctx.locks.lock(&sweep_lock_key(&resolved.uid)).await;
-    let Some((mirror, _etag)) = crate::domain::get(ctx, &resolved.uid, &mirror.id).await? else {
-        bail!("no such external mirror: {}", mirror.id);
+    let lease = sweep_lease::take(ctx, &resolved.uid).await?;
+    match lease.run(sync_stored_mirror_now(ctx, resolved, &mirror.id)).await {
+        Some(outcome) => outcome,
+        None => bail!(sweep_lease::LOST),
+    }
+}
+
+/// [`sync_one_mirror_now`] once it is this caller's turn: it holds the repo's
+/// sweep lock and its lease.
+async fn sync_stored_mirror_now(ctx: &AppContext, resolved: &ResolvedRepo, mirror_id: &str) -> Result<()> {
+    let Some((mirror, _etag)) = crate::domain::get(ctx, &resolved.uid, mirror_id).await? else {
+        bail!("no such external mirror: {mirror_id}");
     };
     let mirror = &mirror;
     let mut refs_synced = false;

@@ -170,6 +170,15 @@ serves for the running version.
 ### Fixed
 
 - An external mirror waits at least a second, then two, then four, before it asks a forge again after a rate-limit answer. When the forge named a wait of zero, or a reset time this server's clock already counted as past, it sent all four attempts at once.
+- With two servers on one bucket, as during a blue-green deploy, a scheduled
+  backup that is due could be started by both, and both could sync or publish
+  the same repo's mirrors at once. Each now takes a lease in the bucket first
+  (`.conf/leases/`), so one runs the backup and one at a time syncs a repo;
+  a lease whose server was killed expires after two minutes. A server that is
+  being stopped starts neither. "Sync now" and "publish now" wait up to 20
+  seconds for the other server and then ask to try again. Servers sharing a
+  bucket need clocks that agree to well within two minutes. See
+  `docs/operations.md`.
 - The setup wizard keeps what was typed when it refuses a submit, except the passwords, the passphrase and the secret keys. It came back empty.
 - Why a comment on a peer's merge request couldn't be sent (peer not linked, banned or not allowed, no linked credential, unreadable) follows the viewer's language. It was in English only.
 - On `/_users`, an email or SSH key already in use is reported as just that. It asked the admin to check that it was theirs.

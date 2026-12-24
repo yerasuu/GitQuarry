@@ -316,6 +316,11 @@ Two releases, one process each: not proven, and refused here.
   runtime without namespaces (the test adapter) gives each colour its own
   ports instead, e.g. with `GITQUARRY__TRACKER__INTERNAL_BIND` and
   `GITQUARRY__TRACKER__TRACKER_URL`.
+- **Periodic work.** Both colours run the scheduled backup's check and the
+  mirror sweep while they overlap. A lease in the bucket (`.conf/leases/`,
+  `gitquarry-core/src/lease.rs`) lets one of them run a due backup and one
+  at a time sync a repo's mirrors, and the old colour starts neither once
+  it is unready; see operations.md.
 - **Tokens.** One `internal_token` per module, the same in both colours:
   each core only ever reaches its own colour's loopback, so a token never
   crosses colours. A rotation (secret-rotation.md) is unchanged.

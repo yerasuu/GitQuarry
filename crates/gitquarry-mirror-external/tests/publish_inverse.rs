@@ -276,11 +276,16 @@ async fn a_corrupt_inverse_shard_is_a_hard_error() {
 }
 
 /// Two nodes publish the same history at once under different identity
-/// maps, both from an empty mapping: the second to store finds every
-/// private commit already mapped elsewhere and stops before its push. The
+/// maps, both from an empty mapping: one of them stops before its push. The
 /// inverse accepting many private commits per key doesn't loosen this.
+///
+/// The repo's lease (#316) makes the second wait for the first, so it is
+/// refused for publishing under a filter other than the epoch's. Without
+/// the lease it got as far as storing its mapping and was refused there
+/// ("already mapped to something else in this epoch"), which is still what
+/// stops a node whose lease expired under it.
 #[tokio::test]
-async fn a_private_commit_mapped_to_two_public_commits_in_one_epoch_is_a_hard_error() {
+async fn two_nodes_publishing_one_epoch_under_different_identities_leave_one_history() {
     let fx = Fixture::new().await;
     start(&fx).await;
     fx.work.commit(&[("src/a.rs", "pub fn a() {}\n")], "a\n").await;
@@ -309,9 +314,10 @@ async fn a_private_commit_mapped_to_two_public_commits_in_one_epoch_is_a_hard_er
         (one, two) => panic!("expected exactly one run to fail: {one:?} / {two:?}"),
     };
     assert_eq!(won.outcome, RunOutcome::Published);
+    let refusal = format!("{lost:#}");
     assert!(
-        format!("{lost:#}").contains("already mapped to something else in this epoch"),
-        "{lost:#}"
+        refusal.contains("has changed since") || refusal.contains("already mapped to something else in this epoch"),
+        "{refusal}"
     );
     assert_eq!(
         Some(fx.public_rev("refs/heads/main").await),

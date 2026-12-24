@@ -25,6 +25,24 @@ directory". Two instances on one host (blue and green) each need their own
 exits; it is advisory, so it holds between gitquarry processes on one host
 (containers sharing a volume included), not on NFS or across hosts.
 
+Two servers on one bucket, as blue and green are for a while during a deploy,
+don't repeat each other's periodic work. Before a scheduled backup, and before
+syncing or publishing a repo's mirrors (in the background or before a clone),
+a server takes a lease in the bucket: `.conf/leases/backup/WRITER-LEASE.json`
+or `.conf/leases/mirror-sync/<uid>/WRITER-LEASE.json`. The other server finds
+it and leaves that backup or that repo alone until its next check. The holder
+renews the lease every 40 seconds and deletes it when done; if it is killed,
+the lease expires two minutes after its last renewal and the work is anybody's
+again. A backup that was cut still waits its interval, as before. "Sync now"
+and "publish now" wait up to 20 seconds for the other server and then ask to
+try again. Expiry compares each server's clock with the time the holder wrote,
+so servers sharing a bucket need clocks that agree to well within two minutes
+(NTP). Leases are never backed up, and a manual backup (`gitquarry backup`, "run
+now") takes none.
+
+From the start of the unready phase below, a server starts no scheduled backup
+and no mirror sync of its own: the one taking over does.
+
 On SIGTERM or SIGINT the server drains instead of dropping everything:
 
 1. Unready phase: `/_readyz` answers 503 `not ready: draining` at once, while

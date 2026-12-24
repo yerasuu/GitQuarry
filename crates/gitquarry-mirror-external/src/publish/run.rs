@@ -21,11 +21,12 @@ use super::snapshot::{self, RefBuild, RefError, Snapshot};
 use super::{PublishMirror, PublishMode};
 use crate::access::RefSyncStatus;
 use crate::git_remote;
+use crate::sweep_lease;
 use anyhow::{Context, Result, bail};
 use gitquarry_core::app::{AppContext, ResolvedRepo};
 use std::path::Path;
 use std::time::Instant;
-use tracing::{info, warn};
+use tracing::{debug, info, warn};
 
 /// The "publish now" button: one mirror, enabled or not, with the error
 /// handed back to the click instead of only to the log. Queues behind any
@@ -35,14 +36,20 @@ use tracing::{info, warn};
 /// # Errors
 ///
 /// Whatever stopped the run from publishing: a gate, a public branch moved
-/// by somebody else, the remote. The run is recorded either way.
+/// by somebody else, the remote. The run is recorded either way. Or another
+/// server on the same bucket kept this repo's mirrors to itself
+/// ([`crate::sweep_lease`]), and then nothing ran.
 pub async fn publish_mirror_now(
     ctx: &AppContext,
     resolved: &ResolvedRepo,
     mirror: &PublishMirror,
 ) -> Result<PublishRun> {
     let _sweep_guard = ctx.locks.lock(&crate::engine::sweep_lock_key(&resolved.uid)).await;
-    publish_once(ctx, resolved, mirror).await
+    let lease = sweep_lease::take(ctx, &resolved.uid).await?;
+    match lease.run(publish_once(ctx, resolved, mirror)).await {
+        Some(run) => run,
+        None => bail!(sweep_lease::LOST),
+    }
 }
 
 /// The periodic sweep's half: every enabled publish mirror of one repo, one
@@ -51,7 +58,8 @@ pub async fn publish_mirror_now(
 ///
 /// # Errors
 ///
-/// Fails only when the repo's config or its mirror list can't be read.
+/// Fails only when the repo's config, its mirror list or its lease can't be
+/// read.
 pub async fn publish_repo_mirrors(ctx: &AppContext, resolved: &ResolvedRepo) -> Result<()> {
     let _sweep_guard = ctx.locks.lock(&crate::engine::sweep_lock_key(&resolved.uid)).await;
     // Same rule as the external mirrors' sweep: a repo its owner deleted is
@@ -60,19 +68,29 @@ pub async fn publish_repo_mirrors(ctx: &AppContext, resolved: &ResolvedRepo) -> 
     if config.deleted_at.is_some() {
         return Ok(());
     }
-    for (mirror, _etag) in super::list_with_etags(ctx, &resolved.uid).await? {
-        if !mirror.enabled {
-            continue;
+    let mirrors = super::list_with_etags(ctx, &resolved.uid).await?;
+    if !mirrors.iter().any(|(mirror, _etag)| mirror.enabled) {
+        return Ok(());
+    }
+    let Some(lease) = sweep_lease::try_take(ctx, &resolved.uid).await? else {
+        debug!(target: "publish", repo = %resolved.uid, "not published: another instance on this bucket is at this repo's mirrors");
+        return Ok(());
+    };
+    let publish_enabled = async {
+        for (mirror, _etag) in mirrors.iter().filter(|(mirror, _etag)| mirror.enabled) {
+            if let Err(e) = publish_once(ctx, resolved, mirror).await {
+                warn!(
+                    target: "publish",
+                    repo = %resolved.uid,
+                    mirror = %mirror.id,
+                    error = %stored_error(&format!("{e:#}")),
+                    "publish run failed"
+                );
+            }
         }
-        if let Err(e) = publish_once(ctx, resolved, &mirror).await {
-            warn!(
-                target: "publish",
-                repo = %resolved.uid,
-                mirror = %mirror.id,
-                error = %stored_error(&format!("{e:#}")),
-                "publish run failed"
-            );
-        }
+    };
+    if lease.run(publish_enabled).await.is_none() {
+        warn!(target: "publish", repo = %resolved.uid, "publish sweep cut: its lease was lost to another instance");
     }
     Ok(())
 }
