@@ -17,9 +17,12 @@ use sha2::{Digest, Sha256};
 use std::io::Cursor;
 use std::net::IpAddr;
 use std::path::Path;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::pin::Pin;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, RwLock};
+use std::task::{Context, Poll};
 use std::time::Duration;
+use tokio::io::{AsyncRead, ReadBuf};
 
 const CDN: &str = "cdn.fake.invalid";
 
@@ -497,6 +500,74 @@ async fn invalid_names_and_oversized_assets_never_reach_the_forge() {
     let err = forge.download_asset(&listed, scratch.path()).await.unwrap_err();
     assert!(matches!(asset_error(&err), AssetError::TooLarge { .. }), "{err:#}");
     assert_eq!(fake.requests().len(), before);
+}
+
+/// GitHub answers a taken name with the same 422 as a locked release. Only
+/// the second is lasting, so a name that says "immutable" must not pass for it.
+#[tokio::test]
+async fn a_name_already_taken_is_an_error_that_keeps_the_first_asset() {
+    let (fake, forge, release) = forge_with_release().await;
+    let name = "immutable-notes.txt";
+    let first = upload(&forge, release, name, b"first").await.unwrap();
+
+    let err = upload(&forge, release, name, b"second").await.unwrap_err();
+
+    let refusal = format!("{err:#}");
+    assert!(
+        refusal.contains("422") && refusal.contains("already_exists"),
+        "{refusal}"
+    );
+    assert!(err.downcast_ref::<AssetError>().is_none(), "{err:#}");
+    assert_no_secrets(&fake, &err);
+    let kept = fake.assets();
+    assert_eq!(kept.len(), 1);
+    assert_eq!((kept[0].id, kept[0].body.as_slice()), (first.id, b"first".as_slice()));
+}
+
+/// Zeroes without end in sight, counting what was read of them.
+struct Endless(Arc<AtomicU64>);
+
+impl AsyncRead for Endless {
+    fn poll_read(self: Pin<&mut Self>, _: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<std::io::Result<()>> {
+        let given = buf.initialize_unfilled().len();
+        buf.advance(given);
+        self.0.fetch_add(given as u64, Ordering::SeqCst);
+        Poll::Ready(Ok(()))
+    }
+}
+
+/// The server never reads the body, so an upload that streams stops at what
+/// the sockets buffer, and one that holds the asset in memory reads it whole.
+#[tokio::test]
+async fn an_upload_reads_its_source_no_faster_than_the_forge_takes_it() {
+    const SIZE: u64 = 1 << 30;
+    const BUFFERED: u64 = 128 << 20;
+    let app = axum::Router::new().fallback(|body: axum::body::Body| async move {
+        let _unread = body;
+        std::future::pending::<axum::http::StatusCode>().await
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/acme/demo", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let forge = GitHubForge::with_pacing(&url, "tok", quick_pacing()).unwrap();
+    let read = Arc::new(AtomicU64::new(0));
+    let source = Endless(Arc::clone(&read));
+    let sending = tokio::spawn(async move { forge.upload_asset(1, "big.bin", Box::new(source), SIZE).await });
+
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    let mut before = 0;
+    loop {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let now = read.load(Ordering::SeqCst);
+        if now > 0 && now == before {
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "the source never settled: {now}");
+        before = now;
+    }
+    assert!(!sending.is_finished());
+    assert!(before < BUFFERED, "{before} bytes read ahead of the forge");
+    sending.abort();
 }
 
 #[tokio::test]

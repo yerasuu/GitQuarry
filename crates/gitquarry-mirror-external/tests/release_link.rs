@@ -10,6 +10,8 @@ use gitquarry_mirror_external::release_link::{
 };
 use gitquarry_test_support::{backend, cipher};
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Arc, Barrier};
 
 fn uid() -> Uid {
     Uid::from("team/proj".to_string())
@@ -107,6 +109,48 @@ async fn merge_creates_and_accumulates_under_conflicts() {
     let link = link.unwrap();
     assert_eq!(link.remote_id, "7");
     assert_eq!(link.local_digest, "dl");
+}
+
+/// Both writers read the link before either writes it, so one of them always
+/// loses the CAS and has to apply its change again over the other's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn two_writers_at_once_both_keep_their_change() {
+    let dir = tempfile::tempdir().unwrap();
+    let b = backend(dir.path());
+    put_release_link(b.as_ref(), &cipher(), &uid(), "m1", &sample("v1"), None)
+        .await
+        .unwrap();
+    let read = Arc::new(Barrier::new(2));
+    let applied = Arc::new(AtomicU32::new(0));
+    let writers: Vec<_> = ["a.bin", "b.bin"]
+        .into_iter()
+        .map(|name| {
+            let (b, read, applied) = (Arc::clone(&b), Arc::clone(&read), Arc::clone(&applied));
+            tokio::spawn(async move {
+                let first = AtomicBool::new(true);
+                merge_release_link(b.as_ref(), &cipher(), &uid(), "m1", "v1", |l| {
+                    applied.fetch_add(1, Ordering::SeqCst);
+                    l.assets.insert(name.to_string(), ExternalReleaseAsset::default());
+                    if first.swap(false, Ordering::SeqCst) {
+                        read.wait();
+                    }
+                })
+                .await
+            })
+        })
+        .collect();
+    for writer in writers {
+        writer.await.unwrap().unwrap();
+    }
+
+    let (link, _) = get_release_link(b.as_ref(), &cipher(), &uid(), "m1", "v1")
+        .await
+        .unwrap();
+    let link = link.unwrap();
+    let names: Vec<_> = link.assets.keys().map(String::as_str).collect();
+    assert_eq!(names, ["a.bin", "b.bin", "pkg.tar.gz"]);
+    assert_eq!(link.remote_id, "12345");
+    assert_eq!(applied.load(Ordering::SeqCst), 3, "no writer lost the race");
 }
 
 #[tokio::test]
