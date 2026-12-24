@@ -442,12 +442,24 @@ fn owner_index(owner: &OwnerRef) -> Collection {
 /// back, silently masking the underlying data problem instead of
 /// surfacing it.
 pub async fn add_owner_index(backend: &dyn Backend, cipher: &Cipher, owner: &OwnerRef, repo_uid: &Uid) {
+    let _ = index_owner(backend, cipher, owner, repo_uid).await;
+}
+
+/// [`add_owner_index`] for a caller that must know that the entry is there,
+/// as `auth::access::index_repo_permission` is.
+///
+/// # Errors
+///
+/// The entry couldn't be written; one already there is no error, nor is an
+/// `owner` with no uid, which is never indexed.
+pub async fn index_owner(backend: &dyn Backend, cipher: &Cipher, owner: &OwnerRef, repo_uid: &Uid) -> Result<()> {
     if owner_uid(owner).is_empty() {
-        return;
+        return Ok(());
     }
-    let _ = owner_index(owner)
+    owner_index(owner)
         .put(backend, cipher, repo_uid.as_str(), &(), None)
-        .await;
+        .await?;
+    Ok(())
 }
 
 /// Best-effort like [`add_owner_index`] — call when `repo_uid` stops
@@ -600,10 +612,23 @@ fn visible_index() -> Collection {
 /// `RepoConfig::visibility` itself before showing anything.
 pub async fn set_visible_index(backend: &dyn Backend, cipher: &Cipher, repo_uid: &Uid, visible: bool) {
     if visible {
-        let _ = visible_index().put(backend, cipher, repo_uid.as_str(), &(), None).await;
+        let _ = index_visible(backend, cipher, repo_uid).await;
     } else {
         let _ = visible_index().delete(backend, cipher, repo_uid.as_str()).await;
     }
+}
+
+/// [`set_visible_index`]'s `visible` half for a caller that must know that
+/// the entry is there.
+///
+/// # Errors
+///
+/// The entry couldn't be written; one already there is no error.
+pub async fn index_visible(backend: &dyn Backend, cipher: &Cipher, repo_uid: &Uid) -> Result<()> {
+    visible_index()
+        .put(backend, cipher, repo_uid.as_str(), &(), None)
+        .await?;
+    Ok(())
 }
 
 /// Every repo uid currently indexed as visible — same "hint, not a fact"

@@ -119,7 +119,7 @@ shorter than the unready phase; the blue/green compose file has the labels.
 | `gitquarry backup [--dest DEST] [--minimal \| --with-derived] [--snapshot-blobs]` | Replicate the bucket and snapshot its config to the backup destination |
 | `gitquarry restore --list` / `restore <snapshot-id> [--apply]` | List snapshots, or write one back over the live data |
 | `gitquarry recreate-repo-config <uid> [--name NAMESPACE/NAME] [--apply]` | Give a repo whose `config.json` is missing (`gitquarry fsck` lists them by uid) a new one: private and with no owner. Refs, packs and the rest are not touched, unlike `restore --repo`, which also takes the refs back to the backup. Refuses a repo that has a config or doesn't exist (no `refs.json`). The name comes from the name index; `--name` is for a repo the index has no name for. Protected branches and tags, required reviewers, archived state, fork link and deletion mark of the lost config are gone: set them again. Grants live on users and groups, so accounts with one of their own, the namespace's owner included, still reach the repo; the output lists them. Without `--apply` nothing is written; audited as `repo.recreate_config` |
-| `gitquarry backfill-repo-index` | One-time backfill for repos predating the owner/visibility indexes |
+| `gitquarry backfill-repo-index [--apply]` | One-time backfill for repos predating the owner/visibility indexes. Exit 1 if an entry could not be written: run it again |
 
 Backups are configured at `/_settings/backup` and stored in the bucket's
 `.conf/global.json`, not in `gitquarry.toml`. A run is a replica (every object

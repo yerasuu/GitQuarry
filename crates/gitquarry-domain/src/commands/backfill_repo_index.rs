@@ -47,7 +47,8 @@ touches that config or that permission again. Idempotent: an already
 indexed entry is skipped, running it again does nothing extra.
 
 Without --apply it only counts how many entries are missing, without
-writing anything.";
+writing anything. With it, every entry that couldn't be written is
+reported, and the exit code is 1 if there is any: run it again.";
 
 /// `user:<uid>` / `group:<uid>` — just a hashable dedup key so repos
 /// sharing an owner only trigger one `list_owned_repo_uids` call each,
@@ -212,14 +213,29 @@ pub async fn run(rest: &[String]) -> Result<()> {
         return Ok(());
     }
 
+    let mut failed = 0usize;
     for (uid, owner) in &needs_owner {
-        storage::settings::add_owner_index(backend.as_ref(), &cipher, owner, uid).await;
+        if let Err(error) = storage::settings::index_owner(backend.as_ref(), &cipher, owner, uid).await {
+            warn!(repo = %uid, error = %format!("{error:#}"), "couldn't write an owner-index entry");
+            failed += 1;
+        }
     }
     for uid in &needs_visible {
-        storage::settings::set_visible_index(backend.as_ref(), &cipher, uid, true).await;
+        if let Err(error) = storage::settings::index_visible(backend.as_ref(), &cipher, uid).await {
+            warn!(repo = %uid, error = %format!("{error:#}"), "couldn't write a visible-index entry");
+            failed += 1;
+        }
     }
     for (repo_uid, user_uid) in &needs_permission {
-        access::add_repo_permission_index(backend.as_ref(), &cipher, repo_uid, user_uid).await;
+        if let Err(error) = access::index_repo_permission(backend.as_ref(), &cipher, repo_uid, user_uid).await {
+            warn!(
+                repo = %repo_uid,
+                user = %user_uid,
+                error = %format!("{error:#}"),
+                "couldn't write a permission-index entry"
+            );
+            failed += 1;
+        }
     }
     for (full_name, uid) in &needs_name {
         // Self-healing rather than a plain create: a name may still carry a
@@ -238,10 +254,20 @@ pub async fn run(rest: &[String]) -> Result<()> {
                 }
             }
         })
-        .await?;
-        if !claimed {
-            warn!("gitquarry: warning: '{full_name}' is still claimed by another live repo, left alone.");
+        .await;
+        match claimed {
+            Ok(true) => {}
+            Ok(false) => {
+                warn!("gitquarry: warning: '{full_name}' is still claimed by another live repo, left alone.");
+            }
+            Err(error) => {
+                warn!(full_name, repo = %uid, error = %format!("{error:#}"), "couldn't write a repo-name entry");
+                failed += 1;
+            }
         }
+    }
+    if failed > 0 {
+        bail!("{failed} index entries couldn't be written, see the warnings above -- run it again to retry them");
     }
     info!("gitquarry: indexes rebuilt.");
     Ok(())
