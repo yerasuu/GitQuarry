@@ -6,8 +6,12 @@ use axum::http::StatusCode;
 use axum::response::Response;
 use gitquarry_core::storage;
 use gitquarry_core::storage::entities::Visibility;
+use gitquarry_core::storage::{Backend, Cas};
 use std::collections::HashMap;
+use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::time::Duration;
 
 async fn body_status(resp: Response) -> (StatusCode, serde_json::Value) {
     let status = resp.status();
@@ -186,6 +190,108 @@ async fn public_repos_fails_when_a_listed_repo_cannot_be_read() {
 
     let resp = handler_public_repos(State(ctx)).await;
     assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
+}
+
+/// The real backend, except that reading a repo's config takes a while, less
+/// for each one than for the one before, and counts how many are under way.
+#[derive(Debug)]
+struct SlowConfigs {
+    inner: Arc<dyn Backend>,
+    started: AtomicU64,
+    under_way: AtomicUsize,
+    most: AtomicUsize,
+}
+
+#[async_trait::async_trait]
+impl Backend for SlowConfigs {
+    async fn get(&self, key: &str) -> anyhow::Result<(Vec<u8>, Option<String>)> {
+        if !key.ends_with("/config.json") {
+            return self.inner.get(key).await;
+        }
+        let earlier = self.started.fetch_add(1, Ordering::SeqCst);
+        let now = self.under_way.fetch_add(1, Ordering::SeqCst) + 1;
+        self.most.fetch_max(now, Ordering::SeqCst);
+        tokio::time::sleep(Duration::from_millis(100_u64.saturating_sub(earlier * 2))).await;
+        let read = self.inner.get(key).await;
+        self.under_way.fetch_sub(1, Ordering::SeqCst);
+        read
+    }
+
+    async fn put_cas(&self, key: &str, body: Vec<u8>, expected_etag: Option<&str>) -> anyhow::Result<Cas> {
+        self.inner.put_cas(key, body, expected_etag).await
+    }
+
+    async fn delete(&self, key: &str) -> anyhow::Result<s3db::DeleteOutcome> {
+        self.inner.delete(key).await
+    }
+
+    async fn delete_cas(&self, key: &str, expected_etag: &str) -> anyhow::Result<Cas> {
+        self.inner.delete_cas(key, expected_etag).await
+    }
+
+    async fn delete_many(&self, keys: &[String]) -> anyhow::Result<s3db::DeleteOutcome> {
+        self.inner.delete_many(keys).await
+    }
+
+    async fn list_prefix(&self, prefix: &str) -> anyhow::Result<Vec<(String, u64)>> {
+        self.inner.list_prefix(prefix).await
+    }
+
+    async fn get_range(&self, key: &str, offset: u64, len: u64) -> anyhow::Result<Vec<u8>> {
+        self.inner.get_range(key, offset, len).await
+    }
+
+    async fn put_stream(&self, key: &str, source: &Path) -> anyhow::Result<()> {
+        self.inner.put_stream(key, source).await
+    }
+
+    async fn get_stream(&self, key: &str, dest: &Path) -> anyhow::Result<()> {
+        self.inner.get_stream(key, dest).await
+    }
+
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+}
+
+/// One after another, a few hundred repos on a slow bucket outlast the time
+/// federation gives the call. The order is still the index's, whichever read
+/// ends first.
+#[tokio::test]
+async fn public_repos_are_read_a_bounded_number_at_a_time_and_listed_in_order() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut ctx = gitquarry_test_support::ctx(dir.path());
+    let mut names = HashMap::new();
+    for n in 0..40 {
+        let name = format!("acme/demo{n}");
+        let uid = gitquarry_test_support::repo(&ctx, &name).await.uid;
+        storage::settings::set_visible_index(ctx.backend().as_ref(), &ctx.cipher, &uid, true).await;
+        names.insert(uid, name);
+    }
+    let indexed = storage::settings::list_visible_repo_uids(ctx.backend().as_ref())
+        .await
+        .unwrap();
+    let slow = Arc::new(SlowConfigs {
+        inner: ctx.backend(),
+        started: AtomicU64::new(0),
+        under_way: AtomicUsize::new(0),
+        most: AtomicUsize::new(0),
+    });
+    ctx.backend = Arc::clone(&slow) as Arc<dyn Backend>;
+
+    let (status, json) = body_status(handler_public_repos(State(Arc::new(ctx))).await).await;
+
+    assert_eq!(status, StatusCode::OK, "{json}");
+    let listed: Vec<&str> = json
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|repo| repo["name"].as_str().unwrap())
+        .collect();
+    let expected: Vec<&str> = indexed.iter().map(|uid| names[uid].as_str()).collect();
+    assert_eq!(listed, expected);
+    let most = slow.most.load(Ordering::SeqCst);
+    assert!((2..40).contains(&most), "{most} reads at once");
 }
 
 #[tokio::test]

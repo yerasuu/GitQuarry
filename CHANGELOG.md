@@ -172,6 +172,7 @@ serves for the running version.
   uploads far less. If that write fails, none of them is pulled in that run.
 - The issue list only asks the tracker for the rows it shows, so a visit to
   a repo with many issues no longer transfers all of them.
+- The list of public repositories that other instances ask for reads up to 16 of them from the bucket at once. One after another, an instance with many on a slow bucket ran out of time and answered an error.
 
 ### Fixed
 

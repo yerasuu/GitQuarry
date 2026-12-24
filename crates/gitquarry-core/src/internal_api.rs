@@ -238,8 +238,8 @@ async fn summary_for(ctx: &AppContext, username: &str, uid: &Uid, require: Permi
     Ok((held >= Some(require)).then(|| repo_summary(&config)))
 }
 
-/// How many of a token's repos [`handler_visible_repos`] looks at together: one
-/// after another, the few hundred a token may name would outlast
+/// How many repos a listing looks at together, of the public ones and of those a
+/// token names apart: one after another, a few hundred would outlast
 /// [`gitquarry_wire::ipc::LOOPBACK_REQUEST_TIMEOUT`] on a slow bucket.
 const CONCURRENT_SUMMARIES: usize = 16;
 
@@ -290,22 +290,23 @@ pub async fn handler_public_repos(State(ctx): State<Arc<AppContext>>) -> Respons
     }
 }
 
+/// In the order of the index.
 async fn public_summaries(ctx: &AppContext) -> Result<Vec<RepoSummary>> {
-    let backend = ctx.backend();
-    let mut repos = Vec::new();
-    for uid in storage::settings::list_visible_repo_uids(backend.as_ref()).await? {
-        let Some((config, _etag)) = storage::settings::find_repo_config(backend.as_ref(), uid.as_str(), &ctx.cipher)
-            .await
-            .with_context(|| format!("reading the config of repo {uid}"))?
-        else {
-            continue;
-        };
-        if config.deleted_at.is_some() || config.visibility != Visibility::Public {
-            continue;
-        }
-        repos.push(repo_summary(&config));
-    }
-    Ok(repos)
+    let backend = &ctx.backend();
+    let uids = storage::settings::list_visible_repo_uids(backend.as_ref()).await?;
+    stream::iter(uids)
+        .map(|uid| async move {
+            let found = storage::settings::find_repo_config(backend.as_ref(), uid.as_str(), &ctx.cipher)
+                .await
+                .with_context(|| format!("reading the config of repo {uid}"))?;
+            Ok(found
+                .filter(|(config, _etag)| config.deleted_at.is_none() && config.visibility == Visibility::Public)
+                .map(|(config, _etag)| repo_summary(&config)))
+        })
+        .buffered(CONCURRENT_SUMMARIES)
+        .try_filter_map(|repo| std::future::ready(Ok(repo)))
+        .try_collect()
+        .await
 }
 
 fn listing_failed(error: &anyhow::Error) -> Response {
