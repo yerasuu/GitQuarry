@@ -130,8 +130,8 @@ msg!(
     /// A username/group name collision at creation time — confirmed
     /// duplicated verbatim across `auth::web::groups`, `auth::web::users`.
     name_already_taken(name: &str) {
-        Locale::Es => "'{name}' ya esta en uso (usuario o grupo)",
-        Locale::En => "'{name}' is already taken (by a user or a group)",
+        Locale::Es => "'{name}' ya esta en uso (usuario, grupo o repo)",
+        Locale::En => "'{name}' is already taken (by a user, a group or a repo)",
     }
 );
 

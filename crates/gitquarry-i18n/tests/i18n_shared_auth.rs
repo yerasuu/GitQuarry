@@ -70,7 +70,11 @@ fn account_no_longer_exists_differs_by_locale() {
 fn name_already_taken_carries_the_name() {
     assert_eq!(
         name_already_taken(Locale::Es, "acme"),
-        "'acme' ya esta en uso (usuario o grupo)"
+        "'acme' ya esta en uso (usuario, grupo o repo)"
+    );
+    assert_eq!(
+        name_already_taken(Locale::En, "acme"),
+        "'acme' is already taken (by a user, a group or a repo)"
     );
 }
 

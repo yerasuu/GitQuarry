@@ -367,7 +367,7 @@ struct CreateBody {
 fn taken() -> ApiError {
     ApiError::new(
         ErrorCode::AlreadyExists,
-        "that username, email or key already belongs to a user or group",
+        "that username, email or key is already taken by a user, a group or a repo",
     )
     .with_hint("pick another username, or leave the email or key out")
 }

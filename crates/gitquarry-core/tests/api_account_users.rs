@@ -12,7 +12,9 @@ use gitquarry_core::auth::domain;
 use gitquarry_core::auth::domain::pat::Lifetime;
 use gitquarry_core::auth::entities::{ApiGrant, ApiScope, User};
 use gitquarry_core::auth::username_lookups::MISSES_PER_MINUTE;
+use gitquarry_core::domain::repo;
 use gitquarry_core::storage::audit;
+use gitquarry_core::storage::entities::Visibility;
 use gitquarry_core::storage::uid::Uid;
 use gitquarry_test_support::{Page, account, send};
 use serde_json::{Value, json};
@@ -509,4 +511,23 @@ async fn looking_up_many_unknown_usernames_is_limited_per_account() {
         ok(&find(&format!("ghost{i}"), &admin).await);
     }
     assert_eq!(ok(&find("bob", &admin).await)["items"][0]["username"], "bob");
+}
+
+#[tokio::test]
+async fn a_username_that_a_repo_has_is_refused_naming_the_repo() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = Env::new(dir.path());
+    let root = env.user("root", true).await;
+    let admin = env.token(&root, &[ApiScope::AdminWrite]).await;
+    let created = repo::create(&env.ctx, "carol", None, None, None, Visibility::Private).await;
+    assert!(created.unwrap().is_some());
+
+    for uri in ["/_api/v1/users?dry_run=true", "/_api/v1/users"] {
+        let page = env
+            .call(Method::POST, uri, &admin, Some(json!({ "username": "carol" })))
+            .await;
+        refused(&page, StatusCode::CONFLICT, "already_exists");
+        let message = json(&page)["message"].to_string();
+        assert!(message.contains("a repo"), "{uri}: {message}");
+    }
 }
