@@ -116,6 +116,14 @@ pub async fn create(ctx: &AppContext, new_user: NewUser<'_>) -> Result<Option<Ca
     if let Some(op) = user.email_claim_op()? {
         ops.push(op);
     }
+    // The transaction only creates, so a claim left behind by a crash would
+    // refuse the key or the address for good.
+    if let Some(fingerprint) = &fingerprint {
+        access::release_stale_pubkey(ctx.backend().as_ref(), &ctx.cipher, fingerprint).await;
+    }
+    if let Some(email) = &user.email {
+        access::release_stale_email(ctx.backend().as_ref(), &ctx.cipher, email).await;
+    }
     mark_attempt(&mut ops);
     ops.push(user.create_op()?);
 
@@ -130,8 +138,8 @@ pub async fn create(ctx: &AppContext, new_user: NewUser<'_>) -> Result<Option<Ca
     if has_password {
         access::bump_password_login_count(ctx.backend().as_ref(), &ctx.cipher, 1).await;
     }
-    // Without native transactions the key is claimed before the user exists,
-    // and until then another account can take it over.
+    // Without native transactions the key and the address are claimed before
+    // the user exists, and until then another account can take them over.
     if let Some(fingerprint) = &fingerprint
         && !access::confirm_pubkey(ctx.backend().as_ref(), &ctx.cipher, fingerprint, username)
             .await
@@ -140,6 +148,16 @@ pub async fn create(ctx: &AppContext, new_user: NewUser<'_>) -> Result<Option<Ca
         delete(ctx, username)
             .await
             .context("another account took the key meanwhile, and the user just created couldn't be removed")?;
+        return Ok(None);
+    }
+    if let Some(email) = &user.email
+        && !access::confirm_email(ctx.backend().as_ref(), &ctx.cipher, email, username)
+            .await
+            .context("user created, but the claim on their email couldn't be confirmed: clear it and set it again")?
+    {
+        delete(ctx, username)
+            .await
+            .context("another account took the email meanwhile, and the user just created couldn't be removed")?;
         return Ok(None);
     }
     Ok(Some(cas))
@@ -199,7 +217,9 @@ pub async fn delete(ctx: &AppContext, username: &str) -> Result<()> {
             access::release_pubkey(ctx.backend().as_ref(), &ctx.cipher, &fp, username).await;
         }
     }
-    let _ = user.release_email(ctx.backend().as_ref()).await;
+    if let Some(email) = &user.email {
+        access::release_email(ctx.backend().as_ref(), &ctx.cipher, email, username).await;
+    }
     access::release_namespace(ctx.backend().as_ref(), username).await;
     super::passkey::remove_all(ctx, &user.uid).await;
     if user.password_hash.is_some() {
@@ -269,12 +289,14 @@ async fn reject_if_claimed_as_secondary(
 /// The new address is claimed *before* the old one is released, and only
 /// released once the user record actually points somewhere else: the
 /// reverse order would open a window where the account's own address is
-/// unclaimed and another account could take it. A claim that loses (the
-/// address already belongs to someone) is rolled back rather than left
-/// dangling, since nothing else would ever collect it.
+/// unclaimed and another account could take it. A claim whose account doesn't
+/// have the address is taken over.
 ///
-/// `Err` if `username` doesn't exist, or if `email` is already associated
-/// with another account.
+/// # Errors
+///
+/// `username` doesn't exist, or `email` is another account's, also when that
+/// one took it at the same time: `username` keeps the address they had then.
+/// A claim that couldn't be confirmed is an error too, with the address stored.
 pub async fn set_email(
     ctx: &AppContext,
     username: &str,
@@ -288,51 +310,66 @@ pub async fn set_email(
     }
     reject_if_claimed_as_secondary(ctx, username, email.as_deref(), locale).await?;
 
-    let previous = user.clone();
-    let mut user = user;
-    user.email = email;
-    if !claim_own_email(ctx, &user).await? {
+    let backend = ctx.backend();
+    let (backend, cipher) = (backend.as_ref(), &ctx.cipher);
+    if let Some(email) = &email
+        && !access::claim_email(backend, cipher, email, username).await?
+    {
         bail!("{}", gitquarry_i18n::shared::auth::email_already_associated(locale));
     }
 
-    let cas = access::put_user(ctx.backend().as_ref(), &ctx.cipher, &user, etag.as_deref()).await?;
-    match cas {
-        // Nothing points at the old address any more.
-        Cas::Ok => {
-            // Best-effort, as it always was: a failed release leaves a
-            // claim pointing at an address nobody uses, which the next
-            // claim self-heals — never a reason to fail the edit that
-            // already committed.
-            let _ = previous.release_email(ctx.backend().as_ref()).await;
-            invalidate_cached_signatures(ctx).await;
+    let previous = user.email.clone();
+    let mut user = user;
+    user.email.clone_from(&email);
+    let stored = access::put_user(backend, cipher, &user, etag.as_deref()).await;
+    if !matches!(stored, Ok(Cas::Ok)) {
+        // Unless the edit that won set this same address and stands on it.
+        if let Some(email) = &email {
+            access::release_email(backend, cipher, email, username).await;
         }
-        // A concurrent edit won. The claim belongs to nobody, unless that
-        // edit set this same address and stands on it.
-        Cas::Conflict => {
-            let (current, _etag) = access::get_user(ctx.backend().as_ref(), &ctx.cipher, username).await?;
-            if current.is_none_or(|current| current.email != user.email) {
-                let _ = user.release_email(ctx.backend().as_ref()).await;
-            }
-        }
+        return stored;
     }
-    Ok(cas)
+    invalidate_cached_signatures(ctx).await;
+    if let Some(email) = &email
+        && !access::confirm_email(backend, cipher, email, username)
+            .await
+            .context("address stored, but its claim couldn't be confirmed: clear it and set it again")?
+    {
+        restore_email(ctx, username, email, previous.as_deref())
+            .await
+            .context("another account took the address meanwhile, and it couldn't be taken off this one: clear it")?;
+        bail!("{}", gitquarry_i18n::shared::auth::email_already_associated(locale));
+    }
+    if let Some(previous) = &previous {
+        access::release_email(backend, cipher, previous, username).await;
+    }
+    Ok(Cas::Ok)
 }
 
-/// Claims `user.email`, if any, in the primary index. `false` if the claim is
-/// another account's; `true` too when it already names this one, left by an
-/// edit that didn't finish or taken by one still running.
+/// Puts `previous` back as `username`'s primary address in place of `lost`,
+/// whose claim another account won, or leaves them without one if somebody
+/// took that one as well while the record didn't have it.
 ///
-/// Not a `txn::run` of one op: losing that deletes the entry it lost to when
-/// both name the same user, which is a concurrent edit's live claim.
-async fn claim_own_email(ctx: &AppContext, user: &User) -> Result<bool> {
-    let backend = ctx.backend();
-    if user.claim_email(backend.as_ref(), &ctx.cipher).await? {
-        return Ok(true);
+/// # Errors
+///
+/// The record or the claim couldn't be read or written, or kept changing.
+async fn restore_email(ctx: &AppContext, username: &str, lost: &str, previous: Option<&str>) -> Result<()> {
+    let replace = async |from: &str, to: Option<&str>| {
+        withdraw(ctx, username, |user| {
+            if user.email.as_deref() == Some(from) {
+                user.email = to.map(str::to_string);
+            }
+        })
+        .await
+    };
+    replace(lost, previous).await?;
+    if let Some(previous) = previous
+        && !access::confirm_email(ctx.backend().as_ref(), &ctx.cipher, previous, username).await?
+    {
+        replace(previous, None).await?;
     }
-    let Some(email) = &user.email else { return Ok(true) };
-    Ok(User::find_by_email(backend.as_ref(), &ctx.cipher, email)
-        .await?
-        .is_some_and(|holder| holder.username == user.username))
+    invalidate_cached_signatures(ctx).await;
+    Ok(())
 }
 
 /// [`set_email`] for the account's own owner rather than an admin.

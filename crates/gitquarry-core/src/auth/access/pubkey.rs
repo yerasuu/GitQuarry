@@ -1,6 +1,6 @@
 //! SSH pubkey fingerprint index, plus fingerprint computation itself.
 
-use super::username_claim;
+use super::username_claim::{self, Claim};
 use super::users::get_user;
 use crate::auth::entities::User;
 use crate::crypto::Cipher;
@@ -31,6 +31,18 @@ pub(crate) const PUBKEY_INDEX: SecondaryIndex = SecondaryIndex::new(INDEX_PREFIX
 pub(crate) struct UsernamePointer {
     #[serde(default)]
     pub(crate) username: String,
+}
+
+impl Claim for UsernamePointer {
+    fn by(username: &str) -> Self {
+        Self {
+            username: username.to_string(),
+        }
+    }
+
+    fn username(&self) -> &str {
+        &self.username
+    }
 }
 
 /// Resolves an SSH pubkey fingerprint to its `User`, or `None` if nothing
@@ -70,20 +82,10 @@ pub async fn resolve_by_email(backend: &dyn Backend, cipher: &Cipher, email: &st
 /// Not final until [`confirm_pubkey`]: another account may take the claim over
 /// for as long as `username`'s record doesn't hold the key.
 pub async fn claim_pubkey(backend: &dyn Backend, cipher: &Cipher, fingerprint: &str, username: &str) -> Result<bool> {
-    PUBKEY_INDEX
-        .claim_self_healing(
-            backend,
-            cipher,
-            fingerprint,
-            &UsernamePointer {
-                username: username.to_string(),
-            },
-            |existing| async move {
-                let (user, _etag) = get_user(backend, cipher, &existing.username).await?;
-                Ok(user.is_some_and(|u| u.fingerprints().any(|fp| fp == fingerprint)))
-            },
-        )
-        .await
+    username_claim::claim::<UsernamePointer>(&PUBKEY_INDEX, backend, cipher, fingerprint, username, |user| {
+        user.fingerprints().any(|fp| fp == fingerprint)
+    })
+    .await
 }
 
 /// Settles [`claim_pubkey`] once `username`'s record holds the key. `false`
@@ -94,7 +96,7 @@ pub async fn claim_pubkey(backend: &dyn Backend, cipher: &Cipher, fingerprint: &
 ///
 /// The claim couldn't be read or written, or kept changing.
 pub async fn confirm_pubkey(backend: &dyn Backend, cipher: &Cipher, fingerprint: &str, username: &str) -> Result<bool> {
-    username_claim::confirm(&PUBKEY_INDEX, backend, cipher, fingerprint, username).await
+    username_claim::confirm::<UsernamePointer>(&PUBKEY_INDEX, backend, cipher, fingerprint, username).await
 }
 
 /// Best-effort delete of `username`'s claim on a fingerprint, unless their
@@ -103,7 +105,17 @@ pub async fn confirm_pubkey(backend: &dyn Backend, cipher: &Cipher, fingerprint:
 /// fail-closed step), or was never stored. A failure here just leaves a stale
 /// hint that the next [`resolve_by_fingerprint`]/[`claim_pubkey`] self-heals.
 pub async fn release_pubkey(backend: &dyn Backend, cipher: &Cipher, fingerprint: &str, username: &str) {
-    username_claim::release_unused(&PUBKEY_INDEX, backend, cipher, fingerprint, username, |user| {
+    username_claim::release_unused::<UsernamePointer>(&PUBKEY_INDEX, backend, cipher, fingerprint, username, |user| {
+        user.fingerprints().any(|fp| fp == fingerprint)
+    })
+    .await;
+}
+
+/// Frees a fingerprint claimed by an account that doesn't have the key, for a
+/// create-only claim to succeed. Best-effort: a claim that stays makes that
+/// one lose.
+pub(crate) async fn release_stale_pubkey(backend: &dyn Backend, cipher: &Cipher, fingerprint: &str) {
+    username_claim::release_stale::<UsernamePointer>(&PUBKEY_INDEX, backend, cipher, fingerprint, |user| {
         user.fingerprints().any(|fp| fp == fingerprint)
     })
     .await;

@@ -67,9 +67,9 @@ pub struct User {
     pub uid: Uid,
     #[entity(key)]
     pub username: String,
-    /// Immutable once set at `add_user` time (no rename/set-email flow
-    /// exists) — only `auth::domain::user::create` ever claims [`Self::EMAIL_INDEX`],
-    /// via `email_claim_op`.
+    /// The address OIDC signs the account in by. `auth::domain::user` claims
+    /// it in [`Self::EMAIL_INDEX`]: `create` via `email_claim_op`, `set_email`
+    /// via `access::claim_email`.
     #[serde(default)]
     #[entity(index(segment = "base64"))]
     pub email: Option<String>,
@@ -78,7 +78,7 @@ pub struct User {
     /// same hand-rolled-index reasoning [`Self::pubkeys`]' own claim/release
     /// pair uses instead of `#[entity(index)]`: the derive's one-field-one-
     /// index model can't express "many values, each independently claimed"
-    /// the way a `BTreeSet` needs. Unlike `email` (immutable, OIDC's own
+    /// the way a `BTreeSet` needs. Unlike `email` (OIDC's own
     /// identity key), these exist purely so `auth::access::resolve_by_any_email`
     /// (commit-author-email matching for avatars/GPG verification) isn't
     /// stuck with only the one address a login-relevant `email` has to be.

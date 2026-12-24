@@ -1,28 +1,87 @@
-//! Secondary-email index — self-service additional emails
+//! Claims on an account's primary `email` ([`User::EMAIL_INDEX`]), and the
+//! secondary-email index — self-service additional emails
 //! ([`crate::auth::entities::User::secondary_emails`]), separate from the
-//! single, immutable `email` OIDC identity field
+//! single `email` OIDC identity field
 //! ([`super::pubkey::resolve_by_email`]). Same hand-rolled
 //! [`s3db::SecondaryIndex`] shape [`super::pubkey::PUBKEY_INDEX`] uses, for
 //! the same reason: a `BTreeSet` of values, each independently claimed, is
 //! outside what `#[entity(index)]`'s one-field-one-index derive can express.
 
-use super::username_claim;
+use super::pubkey::UsernamePointer;
+use super::username_claim::{self, Claim};
 use super::users::get_user;
 use crate::auth::entities::User;
 use crate::crypto::Cipher;
 use crate::storage::{Backend, INDEX_PREFIX};
 use anyhow::Result;
 use s3db::{SecondaryIndex, Segment};
+use serde::{Deserialize, Serialize};
 
 pub(crate) const SECONDARY_EMAIL_INDEX: SecondaryIndex =
     SecondaryIndex::new(INDEX_PREFIX, "secondary-email", Segment::Base64);
+
+/// An entry of [`User::EMAIL_INDEX`] as the claims `#[entity(index)]`
+/// generates store it.
+#[derive(Default, PartialEq, Serialize, Deserialize)]
+struct EmailPointer {
+    key: String,
+}
+
+impl Claim for EmailPointer {
+    fn by(username: &str) -> Self {
+        Self {
+            key: username.to_string(),
+        }
+    }
+
+    fn username(&self) -> &str {
+        &self.key
+    }
+}
+
+/// Claims `email` as `username`'s primary address, taking over a claim whose
+/// account doesn't have it — same contract [`super::pubkey::claim_pubkey`]
+/// has, [`confirm_email`] included. Knows nothing of secondary addresses.
+pub(crate) async fn claim_email(backend: &dyn Backend, cipher: &Cipher, email: &str, username: &str) -> Result<bool> {
+    username_claim::claim::<EmailPointer>(&User::EMAIL_INDEX, backend, cipher, email, username, |user| {
+        user.email.as_deref() == Some(email)
+    })
+    .await
+}
+
+/// Settles [`claim_email`] once `username`'s record has the address — same
+/// contract [`super::pubkey::confirm_pubkey`] has.
+///
+/// # Errors
+///
+/// The claim couldn't be read or written, or kept changing.
+pub(crate) async fn confirm_email(backend: &dyn Backend, cipher: &Cipher, email: &str, username: &str) -> Result<bool> {
+    username_claim::confirm::<EmailPointer>(&User::EMAIL_INDEX, backend, cipher, email, username).await
+}
+
+/// Best-effort delete of `username`'s claim on a primary address — same
+/// conditions and ordering [`super::pubkey::release_pubkey`] documents.
+pub(crate) async fn release_email(backend: &dyn Backend, cipher: &Cipher, email: &str, username: &str) {
+    username_claim::release_unused::<EmailPointer>(&User::EMAIL_INDEX, backend, cipher, email, username, |user| {
+        user.email.as_deref() == Some(email)
+    })
+    .await;
+}
+
+/// [`super::pubkey::release_stale_pubkey`] for a primary address.
+pub(crate) async fn release_stale_email(backend: &dyn Backend, cipher: &Cipher, email: &str) {
+    username_claim::release_stale::<EmailPointer>(&User::EMAIL_INDEX, backend, cipher, email, |user| {
+        user.email.as_deref() == Some(email)
+    })
+    .await;
+}
 
 /// Resolves a secondary email to its `User`, or `None` if nothing genuinely
 /// claims it — same hint-then-reverify shape
 /// [`super::pubkey::resolve_by_fingerprint`] uses.
 pub async fn resolve_by_secondary_email(backend: &dyn Backend, cipher: &Cipher, email: &str) -> Result<Option<User>> {
     let (pointer, _etag) = SECONDARY_EMAIL_INDEX
-        .resolve::<super::pubkey::UsernamePointer>(backend, cipher, email)
+        .resolve::<UsernamePointer>(backend, cipher, email)
         .await?;
     let Some(pointer) = pointer else { return Ok(None) };
     let (user, _etag) = get_user(backend, cipher, &pointer.username).await?;
@@ -64,20 +123,10 @@ pub async fn claim_secondary_email(
     if let Some(existing) = resolve_by_any_email(backend, cipher, email).await? {
         return Ok(existing.username == username && existing.secondary_emails.contains(email));
     }
-    SECONDARY_EMAIL_INDEX
-        .claim_self_healing(
-            backend,
-            cipher,
-            email,
-            &super::pubkey::UsernamePointer {
-                username: username.to_string(),
-            },
-            |existing| async move {
-                let (user, _etag) = get_user(backend, cipher, &existing.username).await?;
-                Ok(user.is_some_and(|u| u.secondary_emails.contains(email)))
-            },
-        )
-        .await
+    username_claim::claim::<UsernamePointer>(&SECONDARY_EMAIL_INDEX, backend, cipher, email, username, |user| {
+        user.secondary_emails.contains(email)
+    })
+    .await
 }
 
 /// Settles [`claim_secondary_email`] once `username`'s record lists the
@@ -92,14 +141,19 @@ pub async fn confirm_secondary_email(
     email: &str,
     username: &str,
 ) -> Result<bool> {
-    username_claim::confirm(&SECONDARY_EMAIL_INDEX, backend, cipher, email, username).await
+    username_claim::confirm::<UsernamePointer>(&SECONDARY_EMAIL_INDEX, backend, cipher, email, username).await
 }
 
 /// Best-effort delete of `username`'s claim on a secondary email — same
 /// conditions and ordering [`super::pubkey::release_pubkey`] documents.
 pub async fn release_secondary_email(backend: &dyn Backend, cipher: &Cipher, email: &str, username: &str) {
-    username_claim::release_unused(&SECONDARY_EMAIL_INDEX, backend, cipher, email, username, |user| {
-        user.secondary_emails.contains(email)
-    })
+    username_claim::release_unused::<UsernamePointer>(
+        &SECONDARY_EMAIL_INDEX,
+        backend,
+        cipher,
+        email,
+        username,
+        |user| user.secondary_emails.contains(email),
+    )
     .await;
 }

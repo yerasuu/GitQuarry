@@ -143,6 +143,7 @@ serves for the running version.
 
 ### Fixed
 
+- An email address claimed by an account that ended up without it, after a crash or two edits at once, can be set on another account or used to create one, and so can an ssh key when creating an account. It stayed refused as already taken for good.
 - A merge request edited at the very moment it was merged shows as merged. It stayed open, with its commit already on the target branch.
 - A group can no longer be deleted while a subgroup of it is being created, which left the subgroup without its parent and its name free for whoever took the parent's next. A group and a repository created with the same path at the same time no longer both succeed: at most one stays, and sometimes neither, so try again.
 - `gitquarry fsck` no longer lists LFS objects, releases, merge requests, issues, webhooks and mirror records as unexpected. Only objects gitquarry never writes are left in that list.

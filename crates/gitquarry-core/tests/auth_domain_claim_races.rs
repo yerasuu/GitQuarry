@@ -135,17 +135,8 @@ async fn an_account_created_with_a_key_taken_meanwhile_is_not_created() {
     let (busy, bucket) = lab.interrupted(Before::Put, ALICE, async move {
         assert_eq!(add_key(&bobs, "bob").await.unwrap(), Cas::Ok);
     });
-    let alice = user::NewUser {
-        username: "alice",
-        email: None,
-        pubkey: Some(KEY),
-        password_plain: None,
-        is_admin: false,
-        repos_field: "",
-        locale: Locale::En,
-    };
 
-    let created = user::create(&busy, alice).await.unwrap();
+    let created = user::create(&busy, newcomer(None, Some(KEY))).await.unwrap();
 
     assert!(bucket.happened().await);
     lab.assert_key_is_only("bob", "alice").await;
@@ -215,4 +206,123 @@ async fn an_address_two_accounts_add_at_once_stays_with_one() {
     let found = access::resolve_by_secondary_email(lab.calm.backend.as_ref(), &lab.calm.cipher, EMAIL).await;
     assert_eq!(found.unwrap().map(|u| u.username).as_deref(), Some("bob"));
     assert!(added.is_err(), "{added:?}");
+}
+
+/// The bucket key of the claim on [`EMAIL`] as a primary address: URL-safe
+/// base64 of it.
+const EMAIL_CLAIM: &str = ".conf/users.index/email/c2hhcmVkQGV4YW1wbGUuY29t.json";
+
+async fn set_email(ctx: &AppContext, name: &str, email: &str) -> anyhow::Result<Cas> {
+    user::set_email(ctx, name, Some(email), Locale::En).await
+}
+
+fn newcomer<'a>(email: Option<&str>, pubkey: Option<&'a str>) -> user::NewUser<'a> {
+    user::NewUser {
+        username: "alice",
+        email: email.map(str::to_string),
+        pubkey,
+        password_plain: None,
+        is_admin: false,
+        repos_field: "",
+        locale: Locale::En,
+    }
+}
+
+impl Lab {
+    /// Who signs in by `email`.
+    async fn holder(&self, email: &str) -> Option<String> {
+        access::resolve_by_email(self.calm.backend.as_ref(), &self.calm.cipher, email)
+            .await
+            .unwrap()
+            .map(|u| u.username)
+    }
+
+    /// What a crash between the claim and the record leaves: [`EMAIL`]
+    /// claimed for `name`, who doesn't have it.
+    async fn claim_email_only(&self, name: &str) {
+        let mut unfinished = self.user(name).await.unwrap();
+        unfinished.email = Some(EMAIL.to_string());
+        let claimed = unfinished
+            .claim_email(self.calm.backend.as_ref(), &self.calm.cipher)
+            .await;
+        assert!(claimed.unwrap());
+        assert!(self.calm.backend.get(EMAIL_CLAIM).await.unwrap().1.is_some());
+    }
+}
+
+/// bob's edit runs whole between alice's claim and the write of her record.
+#[tokio::test]
+async fn an_email_two_accounts_set_at_once_stays_with_one() {
+    let lab = Lab::new(&["alice", "bob"]).await;
+    set_email(&lab.calm, "alice", "old@example.com").await.unwrap();
+    let bobs = Arc::clone(&lab.calm);
+    let (busy, bucket) = lab.interrupted(Before::Put, ALICE, async move {
+        assert_eq!(set_email(&bobs, "bob", EMAIL).await.unwrap(), Cas::Ok);
+    });
+
+    let set = set_email(&busy, "alice", EMAIL).await;
+
+    assert!(bucket.happened().await);
+    assert!(set.is_err(), "{set:?}");
+    assert_eq!(lab.holder(EMAIL).await.as_deref(), Some("bob"));
+    assert_eq!(lab.holder("old@example.com").await.as_deref(), Some("alice"));
+}
+
+#[tokio::test]
+async fn an_email_claimed_by_an_edit_that_never_finished_can_be_set() {
+    let lab = Lab::new(&["alice", "bob"]).await;
+    lab.claim_email_only("alice").await;
+
+    assert_eq!(set_email(&lab.calm, "bob", EMAIL).await.unwrap(), Cas::Ok);
+
+    assert_eq!(lab.holder(EMAIL).await.as_deref(), Some("bob"));
+}
+
+/// alice's record has the new address and bob takes the old one, and only
+/// then does her edit get to the index.
+#[tokio::test]
+async fn changing_an_email_leaves_the_claim_of_whoever_set_it_since() {
+    let lab = Lab::new(&["alice", "bob"]).await;
+    set_email(&lab.calm, "alice", EMAIL).await.unwrap();
+    let bobs = Arc::clone(&lab.calm);
+    let (busy, bucket) = lab.interrupted(Before::Delete, EMAIL_CLAIM, async move {
+        assert_eq!(set_email(&bobs, "bob", EMAIL).await.unwrap(), Cas::Ok);
+    });
+
+    let set = set_email(&busy, "alice", "new@example.com").await;
+
+    assert_eq!(set.unwrap(), Cas::Ok);
+    assert!(bucket.happened().await);
+    assert_eq!(lab.holder(EMAIL).await.as_deref(), Some("bob"));
+}
+
+#[tokio::test]
+async fn an_account_is_created_over_claims_nobody_stands_on() {
+    let lab = Lab::new(&["bob"]).await;
+    lab.claim_email_only("bob").await;
+    let fingerprint = access::key_fingerprint(KEY).unwrap();
+    let claimed = access::claim_pubkey(lab.calm.backend.as_ref(), &lab.calm.cipher, &fingerprint, "bob").await;
+    assert!(claimed.unwrap());
+
+    let created = user::create(&lab.calm, newcomer(Some(EMAIL), Some(KEY))).await;
+
+    assert_eq!(created.unwrap(), Some(Cas::Ok));
+    lab.assert_key_is_only("alice", "bob").await;
+    assert_eq!(lab.holder(EMAIL).await.as_deref(), Some("alice"));
+}
+
+#[tokio::test]
+async fn an_account_created_with_an_email_taken_meanwhile_is_not_created() {
+    let lab = Lab::new(&["bob"]).await;
+    let bobs = Arc::clone(&lab.calm);
+    let (busy, bucket) = lab.interrupted(Before::Put, ALICE, async move {
+        assert_eq!(set_email(&bobs, "bob", EMAIL).await.unwrap(), Cas::Ok);
+    });
+
+    let created = user::create(&busy, newcomer(Some(EMAIL), None)).await;
+
+    assert!(bucket.happened().await);
+    assert_eq!(created.unwrap(), None);
+    assert!(lab.user("alice").await.is_none());
+    assert_eq!(lab.holder(EMAIL).await.as_deref(), Some("bob"));
 }
