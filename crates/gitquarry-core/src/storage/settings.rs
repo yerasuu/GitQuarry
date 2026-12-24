@@ -2,6 +2,7 @@ use super::uid::Uid;
 use super::{Backend, Cas};
 use crate::crypto::Cipher;
 use anyhow::{Context, Result};
+use futures::stream::{self, StreamExt};
 use s3db::{Collection, SecondaryIndex, Segment, Singleton};
 use serde::{Deserialize, Serialize};
 
@@ -236,8 +237,13 @@ pub(crate) async fn repo_names_claimed_by(backend: &dyn Backend, cipher: &Cipher
 ///
 /// The index couldn't be listed.
 pub async fn claimed_repo_names(backend: &dyn Backend) -> Result<Vec<String>> {
+    names_indexed_under(backend, "repo-name").await
+}
+
+/// The repo names that have an entry in `index`, one of the base64 ones, sorted.
+async fn names_indexed_under(backend: &dyn Backend, index: &str) -> Result<Vec<String>> {
     use base64::Engine;
-    let prefix = format!("{}/repo-name/", super::INDEX_PREFIX);
+    let prefix = format!("{}/{index}/", super::INDEX_PREFIX);
     let keys = super::list_all_keys(backend, &prefix).await?;
     // An entry that doesn't decode predates the base64 segments: no lookup
     // finds it, so it claims nothing.
@@ -455,10 +461,60 @@ const REPO_REDIRECT_INDEX: SecondaryIndex = SecondaryIndex::new(super::INDEX_PRE
 ///
 /// The entry couldn't be read.
 pub async fn repo_redirect(backend: &dyn Backend, cipher: &Cipher, former: &str) -> Result<Option<Uid>> {
-    let (pointer, _etag) = REPO_REDIRECT_INDEX
+    let entry = repo_redirect_entry(backend, cipher, former).await?;
+    Ok(entry.map(|(uid, _etag)| uid))
+}
+
+/// [`repo_redirect`] with the etag to delete the entry at.
+pub(crate) async fn repo_redirect_entry(
+    backend: &dyn Backend,
+    cipher: &Cipher,
+    former: &str,
+) -> Result<Option<(Uid, String)>> {
+    let (pointer, etag) = REPO_REDIRECT_INDEX
         .resolve::<RepoUidPointer>(backend, cipher, former)
         .await?;
-    Ok(pointer.map(|p| p.uid).filter(|uid| !uid.is_empty()))
+    Ok(pointer.map(|p| p.uid).filter(|uid| !uid.is_empty()).zip(etag))
+}
+
+/// Every name that has a redirect, sorted.
+///
+/// # Errors
+///
+/// The index couldn't be listed.
+pub async fn redirected_repo_names(backend: &dyn Backend) -> Result<Vec<String>> {
+    names_indexed_under(backend, "repo-redirect").await
+}
+
+/// Deletes the redirect from `former` if it is still the one read at `etag`.
+pub(crate) async fn delete_repo_redirect_at(backend: &dyn Backend, former: &str, etag: &str) -> Result<Cas> {
+    backend.delete_cas(&REPO_REDIRECT_INDEX.key(former)?, etag).await
+}
+
+/// Removes every redirect to `uid`, for a repo that is gone for good. Reads
+/// the whole index, because it is keyed by the former name only.
+///
+/// # Errors
+///
+/// The index couldn't be listed, or an entry couldn't be read or deleted; the
+/// others were still seen to. What stays is answered by nothing
+/// (`domain::repo_redirect::moved`), and `gitquarry fsck` lists it.
+pub(crate) async fn drop_repo_redirects_to(backend: &dyn Backend, cipher: &Cipher, uid: &Uid) -> Result<()> {
+    const READS_AT_ONCE: usize = 16;
+    let mut drops = stream::iter(redirected_repo_names(backend).await?)
+        .map(|former| async move {
+            match repo_redirect_entry(backend, cipher, &former).await? {
+                // `Conflict`: another repo has left that name since.
+                Some((to, etag)) if to == *uid => delete_repo_redirect_at(backend, &former, &etag).await.map(drop),
+                _ => Ok(()),
+            }
+        })
+        .buffer_unordered(READS_AT_ONCE);
+    let mut outcome = Ok(());
+    while let Some(dropped) = drops.next().await {
+        outcome = outcome.and(dropped);
+    }
+    outcome
 }
 
 /// Points `former` at `uid`, over whatever repo left that name before.
@@ -485,7 +541,8 @@ async fn put_repo_redirect(backend: &dyn Backend, cipher: &Cipher, former: &str,
 
 /// Removes the redirect from `name`, for whoever has just taken the name: a
 /// new repo, a repo moved onto it, or a group. Otherwise the name would lead
-/// to the repo that left it again once its new holder is gone.
+/// to the repo that left it again once its new holder is gone, which is why a
+/// holder about to go calls it too, in case it failed back then.
 ///
 /// # Errors
 ///

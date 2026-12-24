@@ -20,8 +20,9 @@
 //! `.pack` without its `.idx` or the reverse, which git can't read.
 //!
 //! And it reports a name a repo was moved away from and still holds, which
-//! `--apply` releases, see [`names`]; and the permissions that a group's team
-//! may have been given by mistake, see [`team_grants`].
+//! `--apply` releases, see [`names`]; the redirects that outlived their use,
+//! which `--apply` removes, see [`redirects`]; and the permissions that a
+//! group's team may have been given by mistake, see [`team_grants`].
 //!
 //! `--archived-credentials` runs a different check instead, see
 //! [`archived_credentials`]. `--unfinished-repos` is another one, see
@@ -33,6 +34,7 @@ mod archived_credentials;
 mod git;
 mod inherited_data;
 mod names;
+mod redirects;
 mod team_grants;
 mod trail;
 mod unfinished_repos;
@@ -43,6 +45,7 @@ use gitquarry_core::domain::unfinished_creation;
 use gitquarry_core::storage::uid::Uid;
 use gitquarry_core::{config, storage};
 use names::FormerNames;
+use redirects::EndedRedirects;
 use std::collections::HashSet;
 use team_grants::TeamGrants;
 use tracing::{info, warn};
@@ -74,7 +77,9 @@ well ('gitquarry restore --repo UID' brings it back), and so is half a pack: a
 is under way. So is a name a repo had before a move that couldn't release
 it: it opens nothing, but nobody else can take it. --apply releases it, unless
 the repo's current name doesn't lead to the repo, when it is the only name it
-has left.
+has left. And so is a redirect from a former name whose repo was purged, or
+whose name another repo or a group has taken: --apply removes it, except on a
+backup's replica, where it exits 1 if there are any.
 
 It also lists, and never changes, the permissions that the 0.5 migration from
 teams to group members may have given by mistake: those on a repo with no
@@ -247,6 +252,7 @@ pub async fn run(rest: &[String]) -> Result<()> {
 
     let without_refs = unfinished_creation::repos_without_manifest(&backend).await?;
     let former_names = FormerNames::find(backend.as_ref(), &bucket_cfg).await?;
+    let ended_redirects = EndedRedirects::find(backend.as_ref(), &bucket_cfg).await?;
     let team_grants = TeamGrants::find(backend.as_ref(), &bucket_cfg).await?;
 
     if markers.is_empty()
@@ -255,6 +261,7 @@ pub async fn run(rest: &[String]) -> Result<()> {
         && without_refs.is_empty()
         && half_packs.is_empty()
         && former_names.is_empty()
+        && ended_redirects.is_empty()
         && team_grants.is_empty()
     {
         info!("gitquarry: fsck clean -- {} repo(s) checked, nothing odd.", repos.len());
@@ -293,13 +300,17 @@ pub async fn run(rest: &[String]) -> Result<()> {
     }
 
     former_names.report();
+    ended_redirects.report();
     team_grants.report();
 
     if !apply {
-        info!("(dry-run -- run again with --apply to delete the placeholders and release the former names)");
+        info!(
+            "(dry-run -- run again with --apply to delete the placeholders, release the former names and remove the \
+             redirects)"
+        );
         return Ok(());
     }
-    if markers.is_empty() && former_names.is_empty() {
+    if markers.is_empty() && former_names.is_empty() && ended_redirects.is_empty() {
         info!("nothing --apply can fix (what was found is left untouched).");
         return Ok(());
     }
@@ -309,8 +320,12 @@ pub async fn run(rest: &[String]) -> Result<()> {
         info!("gitquarry: {} placeholder(s) deleted.", markers.len());
     }
     let unreleased = former_names.release(backend.as_ref()).await;
+    let unremoved = ended_redirects.remove(backend.as_ref()).await?;
     if unreleased > 0 {
         bail!("{unreleased} former name(s) couldn't be released, see above");
+    }
+    if unremoved > 0 {
+        bail!("{unremoved} redirect(s) weren't removed, see above");
     }
     Ok(())
 }

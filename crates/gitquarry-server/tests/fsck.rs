@@ -3,10 +3,12 @@
 //! which it must leave alone.
 
 use gitquarry_core::app::AppContext;
+use gitquarry_core::backup::replica_mark;
 use gitquarry_core::crypto::bootstrap;
 use gitquarry_core::domain::repo;
 use gitquarry_core::storage::entities::{OwnerRef, Visibility};
-use gitquarry_core::storage::list_all_keys;
+use gitquarry_core::storage::uid::Uid;
+use gitquarry_core::storage::{list_all_keys, settings};
 use gitquarry_i18n::Locale;
 use gitquarry_test_support::undeletable::Undeletable;
 use gitquarry_test_support::{backend, ctx};
@@ -36,20 +38,24 @@ async fn present(bucket: &Path) -> Vec<String> {
     keys
 }
 
-/// Runs the binary and returns what it printed, stdout then stderr.
-fn fsck(config: &Path, args: &[&str]) -> String {
+/// Runs the binary and returns whether it succeeded and what it printed,
+/// stdout then stderr.
+fn run_fsck(config: &Path, args: &[&str]) -> (bool, String) {
     let out = Command::new(env!("CARGO_BIN_EXE_gitquarry"))
         .arg("fsck")
         .args(args)
         .env("GITQUARRY_CONFIG", config)
         .output()
         .unwrap();
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-    format!(
-        "{}{}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
-    )
+    let printed = [out.stdout, out.stderr].concat();
+    (out.status.success(), String::from_utf8_lossy(&printed).into_owned())
+}
+
+/// What a run that must succeed printed.
+fn fsck(config: &Path, args: &[&str]) -> String {
+    let (succeeded, out) = run_fsck(config, args);
+    assert!(succeeded, "{out}");
+    out
 }
 
 fn write_config(dir: &Path, bucket: &Path) -> std::path::PathBuf {
@@ -314,4 +320,90 @@ async fn a_name_a_move_left_behind_is_reported_and_released_with_apply() {
     let owner = OwnerRef::User("some-uid".to_string().into());
     let successor = repo::create(&ctx, "alice/proj", None, Some(owner), None, Visibility::Private).await;
     assert!(successor.unwrap().is_some());
+}
+
+/// Three repos moved from `alice` to `bob` in a bucket that keeps every
+/// redirect: `gone` was purged since, `taken` lost its former name to a new
+/// repo, and `live` is where its redirect leads.
+async fn with_stale_redirects(dir: &Path) {
+    let base = ctx(dir);
+    let cipher = bootstrap::get_or_create_cipher(base.backend.as_ref(), "hunter2")
+        .await
+        .unwrap();
+    let ctx = AppContext {
+        backend: Undeletable::over(Arc::clone(&base.backend), ".conf/index/repo-redirect/"),
+        cipher: Arc::new(cipher),
+        ..base
+    };
+    let owner = || OwnerRef::User("some-uid".to_string().into());
+    let create = async |name: &str| {
+        repo::create(&ctx, name, None, Some(owner()), None, Visibility::Private)
+            .await
+            .unwrap()
+            .unwrap()
+    };
+    for name in ["gone", "taken", "live"] {
+        let (from, to) = (format!("alice/{name}"), format!("bob/{name}"));
+        let moved = create(&from).await;
+        repo::rename(&ctx, &moved, &from, &to, owner(), None, Locale::En)
+            .await
+            .unwrap()
+            .unwrap();
+        if name == "gone" {
+            repo::delete(&ctx, &moved, &to).await.unwrap();
+            repo::purge(&ctx, &moved, &to).await.unwrap();
+        }
+    }
+    create("alice/taken").await;
+}
+
+/// The former names of [`with_stale_redirects`] that still have an entry.
+async fn redirected(dir: &Path) -> Vec<&'static str> {
+    let base = ctx(dir);
+    let cipher = bootstrap::open_cipher(base.backend.as_ref(), "hunter2").await.unwrap();
+    let mut found = Vec::new();
+    for former in ["alice/gone", "alice/taken", "alice/live"] {
+        let to: Option<Uid> = settings::repo_redirect(base.backend.as_ref(), &cipher, former)
+            .await
+            .unwrap();
+        found.extend(to.map(|_| former));
+    }
+    found
+}
+
+#[tokio::test]
+async fn redirects_that_ended_are_reported_and_removed_with_apply() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = write_config(dir.path(), &dir.path().join("bucket"));
+    with_stale_redirects(dir.path()).await;
+
+    let out = fsck(&config, &[]);
+    assert!(out.contains("- alice/gone: "), "{out}");
+    assert!(out.contains("- alice/taken: "), "{out}");
+    assert!(!out.contains("alice/live"), "{out}");
+    let all = ["alice/gone", "alice/taken", "alice/live"];
+    assert_eq!(redirected(dir.path()).await, all, "a dry run removed one");
+
+    let out = fsck(&config, &["--apply"]);
+    assert!(out.contains("2 redirect(s) removed"), "{out}");
+    assert_eq!(redirected(dir.path()).await, ["alice/live"]);
+    let out = fsck(&config, &[]);
+    assert!(out.contains("fsck clean"), "{out}");
+}
+
+#[tokio::test]
+async fn redirects_that_ended_stay_in_a_replica() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = write_config(dir.path(), &dir.path().join("bucket"));
+    with_stale_redirects(dir.path()).await;
+    backend(&dir.path().join("bucket"))
+        .put_cas(replica_mark::KEY, b"mark".to_vec(), None)
+        .await
+        .unwrap();
+
+    let (succeeded, out) = run_fsck(&config, &["--apply"]);
+
+    assert!(!succeeded, "{out}");
+    assert!(out.contains(replica_mark::KEY), "{out}");
+    assert_eq!(redirected(dir.path()).await.len(), 3);
 }

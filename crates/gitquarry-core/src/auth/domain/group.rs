@@ -244,6 +244,8 @@ pub async fn delete(ctx: &AppContext, name: &str, locale: gitquarry_i18n::Locale
         access::remove_user_group_index(backend, &ctx.cipher, member_uid, &group.uid).await;
     }
     let _ = group.release_uid(backend).await;
+    // Before the path is free, for a redirect that `create` couldn't remove.
+    settings::try_drop_repo_redirect(backend, name).await;
     access::release_namespace(backend, name).await;
     Ok(())
 }

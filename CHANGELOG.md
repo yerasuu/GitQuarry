@@ -100,6 +100,11 @@ serves for the running version.
 - With `allow_push_create = true`, an SSH push under a former name by an owner
   of its namespace creates a new repo there, with the visibility of the one that
   moved, and ends the redirect. Any other push under it is still refused.
+  redirect ends for good when a new repo or a group takes the name, or when the
+  repo is purged. Moves made before this version left no redirect.
+- `gitquarry fsck` lists the redirects from a former name that should be gone
+  (the repo was purged, or something else took the name) and `--apply` removes
+  them, except on a backup's replica.
 - `gitquarry repos grant USER PERMISSION` and `gitquarry repos revoke USER`
   give or take away one user's permission on every repo selected, with the
   same plan, `--plan-digest` and audit entries as the other bulk actions.

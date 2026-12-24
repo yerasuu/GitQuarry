@@ -71,6 +71,18 @@ impl Lab {
             .expect("the name is free")
     }
 
+    /// The repo an entry in the bucket points `former` at, answered or not.
+    async fn stored(&self, former: &str) -> Option<Uid> {
+        settings::repo_redirect(self.ctx.backend.as_ref(), &self.ctx.cipher, former)
+            .await
+            .unwrap()
+    }
+
+    async fn purge(&self, repo: &gitquarry_core::app::ResolvedRepo, name: &str) {
+        repo::delete(&self.ctx, repo, name).await.unwrap();
+        repo::purge(&self.ctx, repo, name).await.unwrap();
+    }
+
     /// The same bucket, which refuses to delete under `prefix`.
     fn refusing_deletes(&self, prefix: &str) -> AppContext {
         AppContext {
@@ -193,6 +205,55 @@ async fn a_deleted_repo_is_not_redirected_to() {
 
     repo::delete(&lab.ctx, &resolved, NEW).await.unwrap();
     repo::purge(&lab.ctx, &resolved, NEW).await.unwrap();
+    assert_eq!(lab.redirect(OLD).await, None);
+}
+
+#[tokio::test]
+async fn purging_a_repo_removes_the_redirects_to_it_and_no_other() {
+    let lab = Lab::new().await;
+    lab.moved(OLD, NEW, &lab.bob).await;
+    lab.moved(NEW, THIRD, &lab.bob).await;
+    let other = lab.successor(&lab.ctx, "bob/other").await;
+    lab.moved("bob/other", "bob/elsewhere", &lab.bob).await;
+    let resolved = lab.ctx.resolve_repo(THIRD).await.unwrap().unwrap();
+
+    lab.purge(&resolved, THIRD).await;
+
+    assert_eq!(lab.stored(OLD).await, None);
+    assert_eq!(lab.stored(NEW).await, None);
+    assert_eq!(lab.stored("bob/other").await, Some(other.uid));
+}
+
+/// The redirect was to go when the name was taken; if it couldn't, the name
+/// being free again must not bring it back.
+#[tokio::test]
+async fn a_redirect_that_outlived_its_name_being_taken_ends_with_the_repo_that_took_it() {
+    let lab = Lab::new().await;
+    lab.moved(OLD, NEW, &lab.bob).await;
+    let stuck = lab.refusing_deletes(".conf/index/repo-redirect/");
+    let successor = lab.successor(&stuck, OLD).await;
+    assert_eq!(lab.stored(OLD).await, Some(lab.uid.clone()));
+
+    lab.purge(&successor, OLD).await;
+
+    assert_eq!(lab.redirect(OLD).await, None);
+}
+
+#[tokio::test]
+async fn a_redirect_that_outlived_its_name_being_taken_ends_with_the_group_that_took_it() {
+    let lab = Lab::new().await;
+    lab.moved(OLD, NEW, &lab.bob).await;
+    let OwnerRef::User(bob) = &lab.bob else { unreachable!() };
+    let stuck = lab.refusing_deletes(".conf/index/repo-redirect/");
+    let parent = acme(&lab.ctx).await;
+    group::create(&stuck, "proj", None, bob.clone(), Some(&parent), Locale::En)
+        .await
+        .unwrap()
+        .expect("the path is free");
+    assert_eq!(lab.stored(OLD).await, Some(lab.uid.clone()));
+
+    group::delete(&lab.ctx, OLD, Locale::En).await.unwrap();
+
     assert_eq!(lab.redirect(OLD).await, None);
 }
 

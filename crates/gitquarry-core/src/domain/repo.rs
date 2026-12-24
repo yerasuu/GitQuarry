@@ -853,6 +853,16 @@ async fn purge_at(
     {
         return Ok(Cas::Conflict);
     }
+    // While the name can still only be this repo's: later on, the redirect may
+    // be one that whoever takes the name next has left.
+    match storage::settings::repo_name_claim(backend.as_ref(), &ctx.cipher, full_name).await {
+        Ok(holder) if holder.as_ref() == Some(&resolved.uid) => {
+            storage::settings::try_drop_repo_redirect(backend.as_ref(), full_name).await;
+        }
+        Ok(_) => {}
+        Err(e) => tracing::warn!(target: "gitquarry::repo", repo = %resolved.uid, error = %format!("{e:#}"),
+            "couldn't tell whether a repo being purged holds its name, so a redirect from it may be left"),
+    }
     resolved.remote.delete_all().await?;
     // A create may take the name from the moment the manifest is gone, and the
     // claim is then its own. A leftover claim leads to no repo, so the next
@@ -878,6 +888,10 @@ async fn purge_at(
     if let Err(e) = access::clear_repo_permission_index(backend.as_ref(), &ctx.cipher, &resolved.uid).await {
         tracing::warn!(target: "gitquarry::repo", repo = %resolved.uid, error = %format!("{e:#}"),
             "couldn't clear a purged repo's permission index");
+    }
+    if let Err(e) = storage::settings::drop_repo_redirects_to(backend.as_ref(), &ctx.cipher, &resolved.uid).await {
+        tracing::warn!(target: "gitquarry::repo", repo = %resolved.uid, error = %format!("{e:#}"),
+            "couldn't remove every redirect to a purged repo");
     }
     // Outside the repo prefix too, like the mirrors index above.
     if let Err(e) = crate::webhooks::delivery::unmark_repo(ctx, &resolved.uid).await {
