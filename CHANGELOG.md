@@ -409,6 +409,7 @@ serves for the running version.
 - A fork made while a release of its source changes no longer lists a file it didn't get.
 - A tag can't be deleted while a release of it is being created on another instance, and a release isn't created for a tag that is being deleted.
 - A push or a new tag that overlaps the purge of its repository leaves nothing in the bucket. The tag brought back a repository without settings.
+- Deleting a publish mirror whose run log the bucket refuses to delete says so instead of leaving the log behind in silence, and the sync no longer goes on visiting the repo for it.
 
 ### Security
 

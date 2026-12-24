@@ -349,18 +349,22 @@ pub async fn list_with_etags(ctx: &AppContext, uid: &Uid) -> Result<Vec<(Publish
 /// Fails if the bucket refuses the delete; a mirror that is already gone is
 /// not an error. Also fails, with the mirror already deleted, when archived
 /// copies are still in the bucket after their purge: they hold live
-/// credentials, so the user has to learn the deletion didn't finish.
+/// credentials, so the user has to learn the deletion didn't finish. The same
+/// when the bucket keeps the run log; deleting the mirror again retries both.
 pub async fn delete(ctx: &AppContext, uid: &Uid, mirror_id: &str) -> Result<()> {
     let backend = ctx.backend();
     let collection = publish_mirrors_collection(uid);
     delete_confirmed(backend.as_ref(), &ctx.cipher, &collection, mirror_id)
         .await
         .context("couldn't delete the publish mirror, it is still configured")?;
+    // Before what may fail below: the mirror is gone whatever happens there,
+    // and the sweep would go on visiting the repo for it.
+    crate::domain::refresh_mirrors_enabled_index(ctx, uid).await?;
+    let log_deleted = log::delete(ctx, uid, mirror_id).await;
     forget_deleted_history(backend.as_ref(), &collection)
         .await
         .context("forgetting the deleted publish mirror's archived copies")?;
-    log::delete(ctx, uid, mirror_id).await?;
-    crate::domain::refresh_mirrors_enabled_index(ctx, uid).await
+    log_deleted.context("the publish mirror is deleted, but its run log is still in the bucket")
 }
 
 /// The host gate (`docs/publish-mirror-concept.md` §5): the same instance
