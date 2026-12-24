@@ -263,7 +263,7 @@ impl Config {
         let addr: SocketAddr = self
             .listen
             .parse()
-            .with_context(|| format!("`listen` = {:?} in {} is not an ip:port", self.listen, path.display()))?;
+            .with_context(|| format!("`listen` in {} is not an ip:port", path.display()))?;
         if !addr.ip().is_loopback() {
             bail!(
                 "`listen` = {} in {} is not a loopback address (use 127.0.0.1 or [::1])",

@@ -232,9 +232,15 @@ pub fn parse_table(text: &str) -> Result<toml::Table> {
     })
 }
 
-/// serde's "invalid type" and "invalid value" errors without the value they
-/// quote, which may be a secret: unquoted, or under the wrong key.
+/// serde's "invalid type", "invalid value" and "unknown variant" errors without
+/// the value they quote, which may be a secret: unquoted, or under the wrong key.
 fn without_value(error: &str) -> String {
+    if let Some((_, expected)) = error
+        .strip_prefix("unknown variant `")
+        .and_then(|e| e.rsplit_once("`, expected "))
+    {
+        return format!("unknown variant, expected {expected}");
+    }
     for what in ["invalid type: ", "invalid value: "] {
         // The last one, since the value may contain the same words.
         if let Some((found, expected)) = error.strip_prefix(what).and_then(|e| e.rsplit_once(", expected ")) {

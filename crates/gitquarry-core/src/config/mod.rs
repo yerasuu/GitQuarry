@@ -169,12 +169,9 @@ impl ArtifactsSection {
 
 /// An IP literal in the loopback range, not a hostname that could resolve elsewhere.
 fn require_loopback(section: &str, bind: &str, allow_non_loopback: bool, path: &Path) -> Result<()> {
-    let addr: std::net::SocketAddr = bind.parse().with_context(|| {
-        format!(
-            "[{section}] `internal_bind` = {bind:?} in {} is not an ip:port",
-            path.display()
-        )
-    })?;
+    let addr: std::net::SocketAddr = bind
+        .parse()
+        .with_context(|| format!("[{section}] `internal_bind` in {} is not an ip:port", path.display()))?;
     if !addr.ip().is_loopback() && !allow_non_loopback {
         bail!(
             "[{section}] `internal_bind` = {bind} in {} is not a loopback address (use 127.0.0.1 or [::1], \

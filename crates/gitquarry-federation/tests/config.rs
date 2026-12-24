@@ -99,6 +99,13 @@ fn refusal(loaded: anyhow::Result<Config>, expected: &str) {
     assert!(err.contains(expected), "no {expected:?} in {err}");
 }
 
+/// What is not an address there may be a secret meant for another key.
+#[test]
+fn a_listen_address_that_is_none_is_not_repeated() {
+    let err = format!("{:#}", load_with("listen", "opensesame", "").unwrap_err());
+    assert!(err.contains("`listen`") && !err.contains("opensesame"), "{err}");
+}
+
 #[test]
 fn a_listen_address_off_loopback_needs_the_opt_in() {
     for listen in ["0.0.0.0:8181", "192.168.1.5:8181", "[::]:8181"] {

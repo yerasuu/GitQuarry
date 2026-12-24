@@ -257,7 +257,7 @@ impl Config {
         let addr: SocketAddr = self
             .listen
             .parse()
-            .with_context(|| format!("`listen` = {:?} in {} is not an ip:port", self.listen, path.display()))?;
+            .with_context(|| format!("`listen` in {} is not an ip:port", path.display()))?;
         if addr.ip().is_loopback() {
             return Ok(());
         }

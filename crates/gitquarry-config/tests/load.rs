@@ -69,6 +69,15 @@ struct WithSecrets {
     _passphrase: gitquarry_config::Secret,
     #[serde(default, rename = "buckets")]
     _buckets: std::collections::BTreeMap<String, Sample>,
+    #[serde(default, rename = "engine")]
+    _engine: Option<Engine>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Engine {
+    Files,
+    Redb,
 }
 
 fn load_error(text: &str) -> String {
@@ -115,4 +124,13 @@ fn a_value_of_the_wrong_type_names_its_key_and_not_the_value() {
     assert!(!err.contains(SECRET), "{err}");
     assert!(err.contains("invalid type: string, expected struct Sample"), "{err}");
     assert!(err.contains("in `buckets.passphrase`"), "{err}");
+}
+
+/// A secret pasted into a key that takes one of a few words.
+#[test]
+fn a_word_the_key_does_not_take_is_not_repeated() {
+    let err = load_error(&format!("passphrase = \"x\"\nengine = \"{SECRET}`, expected \\\"\"\n"));
+    assert!(!err.contains(SECRET), "{err}");
+    assert!(err.contains("unknown variant, expected `files` or `redb`"), "{err}");
+    assert!(err.contains("in `engine`"), "{err}");
 }
