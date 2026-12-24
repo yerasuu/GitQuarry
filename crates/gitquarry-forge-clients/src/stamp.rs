@@ -33,6 +33,19 @@ pub fn to_unix(stamp: &str) -> Option<i64> {
     Some(utc - offset_seconds(stamp.get(19..)?)?)
 }
 
+/// Unix seconds for an HTTP date (`Sun, 06 Nov 1994 08:49:37 GMT`). Only that
+/// form, the one RFC 9110 lets a server send; the two obsolete ones are `None`.
+pub(crate) fn http_date_to_unix(date: &str) -> Option<i64> {
+    const MONTHS: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    let (_weekday, date) = date.split_once(", ")?;
+    let mut parts = date.strip_suffix(" GMT")?.splitn(4, ' ');
+    let (day, month, year, time) = (parts.next()?, parts.next()?, parts.next()?, parts.next()?);
+    let month = MONTHS.iter().position(|name| *name == month)? + 1;
+    to_unix(&format!("{year}-{month:02}-{day}T{time}Z"))
+}
+
 /// `true` if `a` names a strictly later instant than `b`.
 ///
 /// Falls back to a byte comparison when either side is unparseable — the

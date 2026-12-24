@@ -227,6 +227,7 @@ serves for the running version.
 ### Fixed
 
 - The "saved" notices of the account pages, `/_users` and a repository's general settings, and the number errors of the backup form, follow the reader's language.
+- An external mirror's merge request and release syncs wait as long as the forge asks when it gives `Retry-After` with a server error, or as a date; the wait was ignored. They also send a forge one request at a time, reads included, and say so when it answers 304 to a request that wasn't conditional, instead of "malformed JSON".
 - Unlinking a peer on `/_peers`, or changing its access level or rate limit, says so when it isn't linked any more. It looked done.
 - `gitquarry mirror force` and `gitquarry mirror restore-forced`, and the same from the web, take the repo's mirror lease like the syncs do, and wait up to 20 seconds for it. Run while a server was syncing that repo's mirrors, they could rewrite a ref under it.
 - A group description typed on the web is held to the API's rules: up to 1024 bytes, with no control characters. Any text was stored.

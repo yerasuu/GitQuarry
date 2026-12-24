@@ -440,3 +440,109 @@ async fn a_post_whose_answer_is_lost_is_not_repeated() {
     ));
     assert_eq!(accepted.load(Ordering::SeqCst), 1);
 }
+
+#[tokio::test]
+async fn reads_of_one_client_go_out_one_at_a_time() {
+    let in_flight = Arc::new(AtomicU32::new(0));
+    let most = Arc::new(AtomicU32::new(0));
+    let app = {
+        let (in_flight, most) = (in_flight.clone(), most.clone());
+        axum::Router::new().fallback(move || async move {
+            most.fetch_max(in_flight.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            in_flight.fetch_sub(1, Ordering::SeqCst);
+            axum::Json(pr_json())
+        })
+    };
+    let url = serve(app).await;
+    let forge = GitHubForge::with_pacing(&url, "tok", quick_pacing()).unwrap();
+
+    let answers = futures::join!(
+        forge.get_merge_request(7),
+        forge.get_merge_request(7),
+        forge.get_merge_request(7)
+    );
+
+    assert!(answers.0.is_ok() && answers.1.is_ok() && answers.2.is_ok());
+    assert_eq!(most.load(Ordering::SeqCst), 1);
+}
+
+fn unavailable_for(retry_after: &'static str) -> axum::response::Response {
+    (StatusCode::SERVICE_UNAVAILABLE, [("retry-after", retry_after)]).into_response()
+}
+
+#[tokio::test]
+async fn a_server_error_that_names_a_wait_is_not_retried_before_it() {
+    let (url, hits) = failing_first(1, || unavailable_for("3")).await;
+    let forge = GitHubForge::with_pacing(&url, "tok", quick_pacing()).unwrap();
+
+    let started = Instant::now();
+    assert!(forge.get_merge_request(7).await.unwrap().is_some());
+
+    assert!(started.elapsed() >= Duration::from_secs(3), "{:?}", started.elapsed());
+    assert_eq!(hits.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn a_server_error_that_names_a_wait_over_the_budget_is_not_retried() {
+    let (url, hits) = failing_first(u32::MAX, || unavailable_for("3600")).await;
+    let forge = GitHubForge::with_pacing(&url, "tok", quick_pacing()).unwrap();
+
+    let err = forge.get_merge_request(7).await.unwrap_err();
+
+    assert!(matches!(
+        err.downcast_ref::<ForgeError>(),
+        Some(ForgeError::Status { status: 503, .. })
+    ));
+    assert_eq!(hits.load(Ordering::SeqCst), 1);
+}
+
+/// `secs` since the epoch as the `Date` header spells it.
+fn http_date(secs: u64) -> String {
+    let days = secs / 86_400;
+    let (year, month, day) = gitquarry_wire::time::civil_from_days(days as i64);
+    let weekday = ["Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed"][days as usize % 7];
+    let month = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ][month as usize - 1];
+    let (hour, minute, second) = (secs / 3600 % 24, secs / 60 % 60, secs % 60);
+    format!("{weekday}, {day:02} {month} {year} {hour:02}:{minute:02}:{second:02} GMT")
+}
+
+#[tokio::test]
+async fn a_retry_after_given_as_a_date_is_honoured() {
+    let until = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() + 7200;
+    let app = axum::Router::new().fallback(move || async move {
+        (StatusCode::TOO_MANY_REQUESTS, [("retry-after", http_date(until))]).into_response()
+    });
+    let url = serve(app).await;
+    let forge = GitHubForge::with_pacing(&url, "tok", quick_pacing()).unwrap();
+
+    let err = forge.get_merge_request(7).await.unwrap_err();
+
+    let Some(ForgeError::RateLimited { until: named }) = err.downcast_ref::<ForgeError>() else {
+        panic!("expected RateLimited, got {err:?}");
+    };
+    let named = named.duration_since(UNIX_EPOCH).unwrap().as_secs();
+    assert!(
+        named.abs_diff(until) <= 5,
+        "until {named} is not the date sent, {until}"
+    );
+}
+
+#[tokio::test]
+async fn a_304_nobody_asked_for_is_reported_as_such() {
+    let app = axum::Router::new().fallback(|| async { StatusCode::NOT_MODIFIED });
+    let url = serve(app).await;
+    let forge = GitHubForge::with_pacing(&url, "tok", quick_pacing()).unwrap();
+    let is_304 = |err: anyhow::Error| {
+        matches!(
+            err.downcast_ref::<ForgeError>(),
+            Some(ForgeError::Status { status: 304, .. })
+        )
+    };
+
+    assert!(is_304(forge.list_comments(7).await.unwrap_err()));
+    // A write that took it for a success would say a merge was done that wasn't.
+    assert!(is_304(forge.accept_merge_request(7).await.unwrap_err()));
+}

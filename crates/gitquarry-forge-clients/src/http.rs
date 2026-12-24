@@ -177,9 +177,9 @@ pub(crate) struct ForgeHttp {
     /// bodies; each request sets [`transfer_timeout`] for its size.
     transfer: reqwest::Client,
     token: String,
-    /// End of the last modifying request. Held across the whole write so
-    /// writes from one client go out one at a time, as GitHub's secondary
-    /// limits require.
+    /// End of the last modifying request. Held by every request, reads too,
+    /// until the head of its answer is in, so one client's go out one at a
+    /// time, as GitHub's secondary limits require.
     last_write: Mutex<Option<Instant>>,
     pacing: Pacing,
 }
@@ -228,7 +228,8 @@ impl ForgeHttp {
     }
 
     /// Sends `req`, retrying rate limits and transient failures within the
-    /// [`Pacing`] bounds. `Ok` only for a 2xx or a 304.
+    /// [`Pacing`] bounds. `Ok` only for a 2xx, or a 304 to a request that
+    /// carries `If-None-Match`.
     ///
     /// A POST or a merge PUT is never retried after it may have reached the
     /// forge (a timeout, a 5xx): creating a PR or a comment twice, or
@@ -305,6 +306,7 @@ impl ForgeHttp {
         let method = next.method().clone();
         let url = next.url().to_string();
         let repeatable = is_repeatable(&method, next.url().path());
+        let conditional = next.headers().contains_key(reqwest::header::IF_NONE_MATCH);
         let max_attempts = self.pacing.max_attempts.max(1);
         let mut attempt = 0u32;
         let mut waited = Duration::ZERO;
@@ -313,6 +315,12 @@ impl ForgeHttp {
             let replay = next.try_clone();
             let outcome = self.execute_paced(client, next, &method).await;
             let step = match outcome {
+                Ok(resp) if resp.status() == StatusCode::NOT_MODIFIED && !conditional => {
+                    Step::Done(Err(ForgeError::Status {
+                        status: StatusCode::NOT_MODIFIED.as_u16(),
+                        body: crate::redact(&format!("{url} answered 304 to an unconditional request"), &self.token),
+                    }))
+                }
                 Ok(resp) => self.classify(resp, expect, repeatable, &url, attempt).await,
                 Err(e) => self.classify_transport(&e, repeatable, attempt),
             };
@@ -336,8 +344,6 @@ impl ForgeHttp {
     }
 
     /// [`Self::send`] with `If-None-Match: etag` when the caller holds one.
-    /// A 304 to a request that carried no ETag is the forge misbehaving
-    /// and comes back as a status error.
     pub(crate) async fn send_conditional(
         &self,
         req: reqwest::RequestBuilder,
@@ -349,13 +355,7 @@ impl ForgeHttp {
         };
         let resp = self.send(req).await?;
         if resp.status() == StatusCode::NOT_MODIFIED {
-            if etag.is_some() {
-                return Ok(Conditional::NotModified);
-            }
-            return Err(ForgeError::Status {
-                status: StatusCode::NOT_MODIFIED.as_u16(),
-                body: format!("{} answered 304 to an unconditional request", resp.url()),
-            });
+            return Ok(Conditional::NotModified);
         }
         let etag = resp
             .headers()
@@ -371,10 +371,10 @@ impl ForgeHttp {
         req: reqwest::Request,
         method: &Method,
     ) -> reqwest::Result<reqwest::Response> {
+        let mut last = self.last_write.lock().await;
         if matches!(*method, Method::GET | Method::HEAD) {
             return client.execute(req).await;
         }
-        let mut last = self.last_write.lock().await;
         if let Some(prev) = *last {
             tokio::time::sleep_until(prev + self.pacing.min_write_gap).await;
         }
@@ -417,7 +417,8 @@ impl ForgeHttp {
             body: crate::redact(&format!("{url} returned {status}: {body}"), &self.token),
         };
         if status.is_server_error() && repeatable {
-            return self.backoff(err, attempt);
+            let named = retry_after(&headers).unwrap_or_default();
+            return self.retry(err, named.clamp(backoff_wait(attempt), LONGEST_WAIT));
         }
         Step::Done(Err(err))
     }
@@ -427,13 +428,12 @@ impl ForgeHttp {
         // A connect failure means nothing was sent, so even a POST is safe
         // to repeat; any later failure may have landed.
         if repeatable || e.is_connect() {
-            return self.backoff(err, attempt);
+            return self.retry(err, backoff_wait(attempt));
         }
         Step::Done(Err(err))
     }
 
-    fn backoff(&self, err: ForgeError, attempt: u32) -> Step {
-        let wait = backoff_wait(attempt);
+    fn retry(&self, err: ForgeError, wait: Duration) -> Step {
         if wait > self.pacing.max_inline_wait {
             return Step::Done(Err(err));
         }
@@ -457,6 +457,18 @@ fn is_repeatable(method: &Method, path: &str) -> bool {
     }
 }
 
+/// The wait `retry-after` names, in seconds or as the date it ends (RFC 9110
+/// section 10.2.3); zero for a date already past.
+fn retry_after(headers: &HeaderMap) -> Option<Duration> {
+    let value = headers.get(reqwest::header::RETRY_AFTER)?.to_str().ok()?.trim();
+    if let Ok(secs) = value.parse() {
+        return Some(Duration::from_secs(secs));
+    }
+    let at = u64::try_from(crate::stamp::http_date_to_unix(value)?).ok()?;
+    let at = UNIX_EPOCH.checked_add(Duration::from_secs(at))?;
+    Some(at.duration_since(SystemTime::now()).unwrap_or(Duration::ZERO))
+}
+
 /// How long a rate-limited answer asks to wait, or `None` if this isn't
 /// one. A 403 is also what a token without the scope gets, so a 403 counts
 /// only with a rate-limit header or a "rate limit" message (GitHub, Gitea);
@@ -470,10 +482,10 @@ fn rate_limit_wait(status: StatusCode, headers: &HeaderMap, body: &str, attempt:
     if status != StatusCode::TOO_MANY_REQUESTS && status != StatusCode::FORBIDDEN {
         return None;
     }
-    let number = |name: &str| headers.get(name)?.to_str().ok()?.trim().parse::<u64>().ok();
-    if let Some(secs) = number("retry-after") {
-        return Some(Duration::from_secs(secs).clamp(backoff_wait(attempt), LONGEST_WAIT));
+    if let Some(wait) = retry_after(headers) {
+        return Some(wait.clamp(backoff_wait(attempt), LONGEST_WAIT));
     }
+    let number = |name: &str| headers.get(name)?.to_str().ok()?.trim().parse::<u64>().ok();
     // GitHub names them `x-ratelimit-*`; GitLab drops the prefix and sends
     // the reset as an epoch too.
     let quota =
