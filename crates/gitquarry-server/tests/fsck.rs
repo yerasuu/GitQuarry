@@ -11,7 +11,7 @@ use gitquarry_core::storage::uid::Uid;
 use gitquarry_core::storage::{list_all_keys, settings};
 use gitquarry_i18n::Locale;
 use gitquarry_test_support::undeletable::Undeletable;
-use gitquarry_test_support::{backend, ctx};
+use gitquarry_test_support::{account, backend, ctx};
 use std::path::Path;
 use std::process::Command;
 use std::sync::Arc;
@@ -406,4 +406,115 @@ async fn redirects_that_ended_stay_in_a_replica() {
     assert!(!succeeded, "{out}");
     assert!(out.contains(replica_mark::KEY), "{out}");
     assert_eq!(redirected(dir.path()).await.len(), 3);
+}
+
+/// The bucket under `dir`, with the key the binary opens it with.
+async fn opened(dir: &Path) -> AppContext {
+    let base = ctx(dir);
+    let cipher = bootstrap::get_or_create_cipher(base.backend.as_ref(), "hunter2")
+        .await
+        .unwrap();
+    AppContext {
+        cipher: Arc::new(cipher),
+        ..base
+    }
+}
+
+/// What a move from `former` to `bob/proj` leaves when another repo takes that
+/// name meanwhile and the move can't be undone: the two repos, the stranded one
+/// first.
+async fn with_a_stranded_repo(ctx: &AppContext, former: &str) -> [Uid; 2] {
+    let bob = Some(OwnerRef::User(account(ctx, "bob", None).await.uid));
+    let backend = ctx.backend.as_ref();
+    let mut uids = Vec::new();
+    for name in [former, "bob/proj"] {
+        let created = repo::create(ctx, name, None, bob.clone(), None, Visibility::Private).await;
+        uids.push(created.unwrap().unwrap().uid);
+    }
+    let [stranded, other] = <[Uid; 2]>::try_from(uids).unwrap();
+    let (mut config, etag) = settings::get_repo_config(backend, stranded.as_str(), &ctx.cipher)
+        .await
+        .unwrap();
+    config.full_name = "bob/proj".to_string();
+    config.display_name = Some("Proj of Bob".to_string());
+    settings::put_repo_config(backend, stranded.as_str(), &config, etag.as_deref(), &ctx.cipher)
+        .await
+        .unwrap();
+    [stranded, other]
+}
+
+#[tokio::test]
+async fn a_repo_that_opens_under_no_name_is_put_back_with_apply() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = write_config(dir.path(), &dir.path().join("bucket"));
+    let (alice, stranded, other) = {
+        // Dropped before the binary runs: redb holds an exclusive lock.
+        let ctx = opened(dir.path()).await;
+        let alice = OwnerRef::User(account(&ctx, "alice", None).await.uid);
+        let [stranded, other] = with_a_stranded_repo(&ctx, "alice/proj").await;
+        assert!(ctx.resolve_repo("alice/proj").await.unwrap().is_none());
+        (alice, stranded, other)
+    };
+
+    for args in [&[][..], &["--apply"]] {
+        let out = fsck(&config, args);
+        assert!(
+            out.contains(&format!("alice/proj: repo {stranded}, calls itself bob/proj")),
+            "{out}"
+        );
+        assert_eq!(out.contains("1 repo(s) put back"), !args.is_empty(), "{out}");
+    }
+
+    let out = fsck(&config, &[]);
+    assert!(out.contains("fsck clean"), "{out}");
+    let ctx = opened(dir.path()).await;
+    let back = ctx.resolve_repo("alice/proj").await.unwrap().unwrap();
+    assert_eq!(back.uid, stranded);
+    assert_eq!(ctx.resolve_repo("bob/proj").await.unwrap().unwrap().uid, other);
+    let (stored, _etag) = back.remote.get_repo_config().await.unwrap();
+    assert_eq!((stored.owner.as_ref(), stored.display_name), (Some(&alice), None));
+    let owned = settings::list_owned_repo_uids(ctx.backend.as_ref(), &alice).await;
+    assert_eq!(owned.unwrap(), [stranded]);
+}
+
+/// Whoever makes that namespace next would own the repo.
+#[tokio::test]
+async fn a_repo_whose_former_namespace_is_gone_is_not_put_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = write_config(dir.path(), &dir.path().join("bucket"));
+    {
+        let ctx = opened(dir.path()).await;
+        with_a_stranded_repo(&ctx, "nobody/proj").await;
+    }
+
+    let (succeeded, out) = run_fsck(&config, &["--apply"]);
+
+    assert!(!succeeded, "{out}");
+    assert!(out.contains("no user or group has that namespace"), "{out}");
+    let ctx = opened(dir.path()).await;
+    assert!(ctx.resolve_repo("nobody/proj").await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn a_replica_keeps_its_stranded_repos() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = write_config(dir.path(), &dir.path().join("bucket"));
+    {
+        let ctx = opened(dir.path()).await;
+        account(&ctx, "alice", None).await;
+        with_a_stranded_repo(&ctx, "alice/proj").await;
+        ctx.backend
+            .put_cas(replica_mark::KEY, b"mark".to_vec(), None)
+            .await
+            .unwrap();
+    }
+    let before = listed(&dir.path().join("bucket")).await;
+
+    let (succeeded, out) = run_fsck(&config, &["--apply"]);
+
+    assert!(!succeeded, "{out}");
+    assert!(out.contains("no repo is put back"), "{out}");
+    assert_eq!(listed(&dir.path().join("bucket")).await, before);
+    let ctx = opened(dir.path()).await;
+    assert!(ctx.resolve_repo("alice/proj").await.unwrap().is_none());
 }

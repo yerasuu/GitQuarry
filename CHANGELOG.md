@@ -105,6 +105,10 @@ serves for the running version.
 - `gitquarry fsck` lists the redirects from a former name that should be gone
   (the repo was purged, or something else took the name) and `--apply` removes
   them, except on a backup's replica.
+- `gitquarry fsck` lists the repos that open under no name, because another repo
+  took the new one during a move that couldn't be undone, and `--apply` puts
+  them back under the former name, with the owner that name has. Only an admin's
+  bulk move got them back.
 - `gitquarry repos grant USER PERMISSION` and `gitquarry repos revoke USER`
   give or take away one user's permission on every repo selected, with the
   same plan, `--plan-digest` and audit entries as the other bulk actions.

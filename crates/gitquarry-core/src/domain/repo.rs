@@ -62,16 +62,15 @@ pub fn grace_seconds_remaining(deleted_at: u64) -> u64 {
 /// field — not behind a fork or a move to another namespace, which are
 /// authorization-gated: see [`fork_owner`] and [`transfer_target`].
 pub async fn resolve_owner_ref(ctx: &AppContext, namespace: &str) -> Result<Option<OwnerRef>> {
-    if let Some(user) = access::get_user(ctx.backend().as_ref(), &ctx.cipher, namespace)
-        .await?
-        .0
-    {
+    owner_called(ctx.backend().as_ref(), &ctx.cipher, namespace).await
+}
+
+/// [`resolve_owner_ref`] for a caller with a bucket and no [`AppContext`].
+pub(super) async fn owner_called(backend: &dyn Backend, cipher: &Cipher, namespace: &str) -> Result<Option<OwnerRef>> {
+    if let Some(user) = access::get_user(backend, cipher, namespace).await?.0 {
         return Ok(Some(OwnerRef::User(user.uid)));
     }
-    if let Some(group) = access::get_group(ctx.backend().as_ref(), &ctx.cipher, namespace)
-        .await?
-        .0
-    {
+    if let Some(group) = access::get_group(backend, cipher, namespace).await?.0 {
         return Ok(Some(OwnerRef::Group(group.uid)));
     }
     Ok(None)
@@ -352,7 +351,7 @@ pub enum NameTrouble {
     NewNotConfirmed,
     /// The new name went to another repo, and the move couldn't be undone: the
     /// config carries the new name and owner, the repo holds only the old name,
-    /// and neither opens it.
+    /// and neither opens it. [`super::repo_name_repair`] puts it back.
     NewTaken,
 }
 
@@ -393,7 +392,8 @@ impl std::fmt::Display for MoveUnsettled {
             NameTrouble::NewTaken => write!(
                 f,
                 "another repo took {new_full_name} meanwhile, and the move couldn't be undone: the repo opens under \
-                 neither name until a bulk move gives it a free one"
+                 neither name until 'gitquarry fsck --apply' puts it back under the old one, or a bulk move gives it \
+                 a free one"
             ),
         }
     }

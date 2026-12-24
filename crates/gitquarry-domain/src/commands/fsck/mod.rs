@@ -77,7 +77,9 @@ well ('gitquarry restore --repo UID' brings it back), and so is half a pack: a
 is under way. So is a name a repo had before a move that couldn't release
 it: it opens nothing, but nobody else can take it. --apply releases it, unless
 the repo's current name doesn't lead to the repo, when it is the only name it
-has left. And so is a redirect from a former name whose repo was purged, or
+has left. If that is because another repo took the new name during the move,
+the repo opens under no name, and --apply puts it back under the former one,
+with that name's owner. And so is a redirect from a former name whose repo was purged, or
 whose name another repo or a group has taken: --apply removes it, except on a
 backup's replica, where it exits 1 if there are any.
 
@@ -305,8 +307,8 @@ pub async fn run(rest: &[String]) -> Result<()> {
 
     if !apply {
         info!(
-            "(dry-run -- run again with --apply to delete the placeholders, release the former names and remove the \
-             redirects)"
+            "(dry-run -- run again with --apply to delete the placeholders, put back or release the former names and \
+             remove the redirects)"
         );
         return Ok(());
     }
@@ -319,8 +321,12 @@ pub async fn run(rest: &[String]) -> Result<()> {
         backend.delete_many(&markers).await.context("deleting placeholders")?;
         info!("gitquarry: {} placeholder(s) deleted.", markers.len());
     }
+    let stranded = former_names.put_back(backend.as_ref()).await?;
     let unreleased = former_names.release(backend.as_ref()).await;
     let unremoved = ended_redirects.remove(backend.as_ref()).await?;
+    if stranded > 0 {
+        bail!("{stranded} repo(s) couldn't be put back under a name that opens them, see above");
+    }
     if unreleased > 0 {
         bail!("{unreleased} former name(s) couldn't be released, see above");
     }

@@ -19,6 +19,7 @@ pub mod remote_fork;
 pub mod repo;
 pub mod repo_batch;
 pub mod repo_config_repair;
+pub mod repo_name_repair;
 pub mod repo_redirect;
 pub mod repo_select;
 pub mod server_settings;
