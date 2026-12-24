@@ -109,16 +109,17 @@ pub async fn revoke(backend: &dyn Backend, cipher: &Cipher, owner: &str, uid: &s
     }
     access::removal::delete_confirmed(backend, cipher, &AccessToken::COLLECTION, uid)
         .await
-        .context(UserError::new("couldn't delete the token, it is still active"))?;
-    token
-        .release_token_hash(backend)
-        .await
-        .context(UserError::new("token revoked, but releasing its hash index failed"))?;
+        .context(UserError::translated(
+            gitquarry_i18n::web::federation_tokens::token_still_active,
+        ))?;
+    token.release_token_hash(backend).await.context(UserError::translated(
+        gitquarry_i18n::web::federation_tokens::token_hash_left,
+    ))?;
     access::remove_owner_index(backend, cipher, owner, &token.uid).await;
     access::history::forget_deleted_history(backend, &AccessToken::COLLECTION)
         .await
-        .context(UserError::new(
-            "token revoked, but a sealed copy of its hash is still in the bucket",
+        .context(UserError::translated(
+            gitquarry_i18n::web::federation_tokens::token_copy_left,
         ))?;
     Ok(true)
 }

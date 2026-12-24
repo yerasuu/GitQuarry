@@ -556,8 +556,9 @@ async fn account_tokens_asserts_the_session_s_own_uid() {
     let Session { cookie: session, csrf } = Session::login(&app, "bob").await;
     let request = Request::builder()
         .uri("/_account/tokens")
-        .header(header::COOKIE, &session)
+        .header(header::COOKIE, format!("{session}; locale=es"))
         .header("x-gitquarry-user-uid", "someone-elses-uid")
+        .header("x-gitquarry-locale", "xx")
         .body(Body::empty())
         .unwrap();
     let response = send(&app, request).await;
@@ -569,6 +570,9 @@ async fn account_tokens_asserts_the_session_s_own_uid() {
     assert_eq!(got.header("x-gitquarry-user-uid"), Some(uid.as_str()));
     assert_eq!(got.headers.get_all("x-gitquarry-user-uid").iter().count(), 1);
     assert_eq!(got.header("x-gitquarry-csrf"), Some(csrf.as_str()));
+    // The language core resolved, never the client's own claim.
+    assert_eq!(got.header("x-gitquarry-locale"), Some("es"));
+    assert_eq!(got.headers.get_all("x-gitquarry-locale").iter().count(), 1);
 
     let response = post_form(&app, "/_account/tokens", Some(&session), "action=revoke&id=1").await;
     assert_eq!(response.status, StatusCode::BAD_REQUEST);

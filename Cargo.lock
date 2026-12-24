@@ -2053,6 +2053,7 @@ dependencies = [
  "async-trait",
  "axum",
  "gitquarry-config",
+ "gitquarry-i18n",
  "gitquarry-test-support",
  "gitquarry-wire",
  "rand 0.10.3",

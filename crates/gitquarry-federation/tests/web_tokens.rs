@@ -484,3 +484,46 @@ async fn a_token_naming_too_many_repos_is_refused_before_asking_core() {
     let html = post(&state, &format!("action=create&label=peer+A&repos={}", names.join(","))).await;
     assert!(html.contains("at most 256 repos"), "{html}");
 }
+
+#[tokio::test]
+async fn the_page_and_its_answers_follow_the_language_core_names() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = federation_state(dir.path(), &fake_core().await);
+    let spanish = |req: axum::http::request::Builder| as_alice(req).header("x-gitquarry-locale", "es");
+
+    let req = spanish(Request::get("/_account/tokens")).body(Body::empty()).unwrap();
+    let html = send(&router(Arc::clone(&state)), req).await.body;
+    for text in [
+        "crear un token",
+        "aún no hay tokens.",
+        "credenciales de pares enlazadas",
+        "esta instancia aún no tiene pares enlazados.",
+    ] {
+        assert!(html.contains(text), "{text}: {html}");
+    }
+    assert!(!html.contains("create a token"), "{html}");
+
+    for (form, answer) in [
+        ("action=create&label=ci&repos=alice%2Fdemo", "token creado."),
+        (
+            "action=create&label=ci&repos=bob%2Fsecret",
+            "el repositorio no existe: bob/secret",
+        ),
+        (
+            "action=create&label=&repos=alice%2Fdemo",
+            "la etiqueta del token no puede",
+        ),
+        (
+            "action=link_peer&peer=nobody&secret=s",
+            "no hay ningún par enlazado con ese nombre: nobody",
+        ),
+        ("action=revoke&uid=nothing", "ese token no existe."),
+    ] {
+        let req = spanish(Request::post("/_account/tokens"))
+            .header("content-type", "application/x-www-form-urlencoded")
+            .body(Body::from(form))
+            .unwrap();
+        let html = send(&router(Arc::clone(&state)), req).await.body;
+        assert!(html.contains(answer), "{form}: {html}");
+    }
+}

@@ -10,13 +10,15 @@
 
 use crate::entities::{AccessToken, Peer};
 use crate::state::State_;
-use crate::user_error::explain;
-use crate::web::session::{escape_html, forwarded_csrf, forwarded_user, forwarded_user_uid};
+use crate::user_error::explain_in;
+use crate::web::session::{escape_html, forwarded_csrf, forwarded_locale, forwarded_user, forwarded_user_uid};
 use crate::{access, domain};
 use anyhow::Context;
 use axum::extract::{Form, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{Html, IntoResponse, Response};
+use gitquarry_i18n::Locale;
+use gitquarry_i18n::web::federation_tokens as t;
 use serde::Deserialize;
 use std::collections::BTreeSet;
 
@@ -82,13 +84,21 @@ async fn tokens_page(
     message: Option<&str>,
     pending_secret: Option<&str>,
 ) -> Response {
+    let locale = forwarded_locale(headers);
     match load_page_data(state, username, user_uid).await {
-        Ok(data) => no_store(render_page(&data, &forwarded_csrf(headers), message, pending_secret)),
+        Ok(data) => no_store(render_page(
+            &data,
+            &forwarded_csrf(headers),
+            message,
+            pending_secret,
+            locale,
+        )),
         Err(e) => {
             tracing::error!(target: "gitquarry_federation::web::tokens", error = %format!("{e:#}"), "couldn't read the token page");
             let body = format!(
-                "{}<p>your tokens and credentials can't be read right now, try again later.</p>",
-                render_outcome(message, pending_secret)
+                "{}<p>{}</p>",
+                render_outcome(message, pending_secret, locale),
+                escape_html(&t::unreadable(locale))
             );
             (StatusCode::SERVICE_UNAVAILABLE, no_store(body)).into_response()
         }
@@ -139,44 +149,34 @@ pub(crate) async fn handler_tokens_post(
         return unauthorized();
     };
 
+    let locale = forwarded_locale(&headers);
     let mut pending_secret = None;
     let message = match form.action.as_str() {
-        "create" => match create_token(&state, &username, &form).await {
+        "create" => match create_token(&state, &username, &form, locale).await {
             Ok(secret) => {
                 pending_secret = Some(secret);
-                "token created.".to_string()
+                t::token_created(locale)
             }
             Err(e) => e,
         },
         "revoke" => match domain::token::revoke(state.backend.as_ref(), &state.cipher, &username, &form.uid).await {
-            Ok(true) => "revoked.".to_string(),
-            Ok(false) => "no such token.".to_string(),
-            Err(e) => explain("revoking the token", &e),
+            Ok(true) => t::token_revoked(locale),
+            Ok(false) => t::no_such_token(locale),
+            Err(e) => explain_in(locale, t::revoking_failed, &e),
         },
-        "link_peer" => {
-            match domain::peer_credential::set(
-                state.backend.as_ref(),
-                &state.cipher,
-                &user_uid,
-                form.peer.trim(),
-                form.secret.trim(),
-                form.label.trim(),
-            )
-            .await
-            {
-                Ok(()) => "credential linked.".to_string(),
-                Err(e) => explain("linking the credential", &e),
-            }
-        }
+        "link_peer" => match link_peer(&state, &user_uid, &form, locale).await {
+            Ok(()) => t::credential_linked(locale),
+            Err(e) => e,
+        },
         "unlink_peer" => {
             match domain::peer_credential::delete(state.backend.as_ref(), &state.cipher, &user_uid, form.peer.trim())
                 .await
             {
-                Ok(()) => "credential unlinked.".to_string(),
-                Err(e) => explain("unlinking the credential", &e),
+                Ok(()) => t::credential_unlinked(locale),
+                Err(e) => explain_in(locale, t::unlinking_failed, &e),
             }
         }
-        other => format!("unknown action: {other}"),
+        other => gitquarry_i18n::shared::unknown_action(locale, other),
     };
 
     tokens_page(
@@ -190,9 +190,32 @@ pub(crate) async fn handler_tokens_post(
     .await
 }
 
-fn core_unavailable(error: &anyhow::Error) -> String {
+/// The checks `domain::peer_credential::set` makes are repeated here only to
+/// word their refusal in the viewer's language.
+async fn link_peer(
+    state: &crate::state::FederationState,
+    user_uid: &gitquarry_wire::Uid,
+    form: &TokenForm,
+    locale: Locale,
+) -> Result<(), String> {
+    let (backend, cipher) = (state.backend.as_ref(), &state.cipher);
+    let (peer, secret, label) = (form.peer.trim(), form.secret.trim(), form.label.trim());
+    if access::validate_peer_credential(secret, label).is_err() {
+        return Err(t::invalid_credential(locale));
+    }
+    match access::get_peer(backend, cipher, peer).await {
+        Ok(Some(_)) => {}
+        Ok(None) => return Err(t::no_such_peer(locale, peer)),
+        Err(e) => return Err(explain_in(locale, t::linking_failed, &e)),
+    }
+    domain::peer_credential::set(backend, cipher, user_uid, peer, secret, label)
+        .await
+        .map_err(|e| explain_in(locale, t::linking_failed, &e))
+}
+
+fn core_unavailable(error: &anyhow::Error, locale: Locale) -> String {
     tracing::error!(target: "gitquarry_federation::web::tokens", error = %format!("{error:#}"), "core lookup failed while creating a token");
-    "couldn't check the token with this server, try again later.".to_string()
+    t::core_unavailable(locale)
 }
 
 /// Bounds what one form costs core, which no rate limit does for a single
@@ -206,7 +229,7 @@ const DEFAULT_LIFETIME_DAYS: u32 = 90;
 /// A blank field means the default; anything else must be a whole number of
 /// days in `1..=max_days`. A value that fails to parse must not fall
 /// back to "no expiry", which would mint an immortal credential from a typo.
-fn requested_lifetime(raw: &str, max_days: u32) -> Result<u32, String> {
+fn requested_lifetime(raw: &str, max_days: u32, locale: Locale) -> Result<u32, String> {
     let raw = raw.trim();
     if raw.is_empty() {
         return Ok(DEFAULT_LIFETIME_DAYS.min(max_days));
@@ -214,7 +237,7 @@ fn requested_lifetime(raw: &str, max_days: u32) -> Result<u32, String> {
     raw.parse()
         .ok()
         .filter(|days| (1..=max_days).contains(days))
-        .ok_or_else(|| format!("the lifetime must be a whole number of days from 1 to {max_days}."))
+        .ok_or_else(|| t::bad_lifetime(locale, max_days))
 }
 
 /// Resolves every comma-separated repo name to a uid via core (a token
@@ -227,6 +250,7 @@ async fn create_token(
     state: &crate::state::FederationState,
     username: &str,
     form: &TokenForm,
+    locale: Locale,
 ) -> Result<String, String> {
     let names: BTreeSet<&str> = form
         .repos
@@ -235,10 +259,10 @@ async fn create_token(
         .filter(|name| !name.is_empty())
         .collect();
     if names.is_empty() {
-        return Err("a token needs at least one repo.".to_string());
+        return Err(t::needs_a_repo(locale));
     }
     if names.len() > MAX_REPOS_PER_TOKEN {
-        return Err(format!("a token names at most {MAX_REPOS_PER_TOKEN} repos."));
+        return Err(t::too_many_repos(locale, MAX_REPOS_PER_TOKEN));
     }
     // One call for the lifetime, two for each repo.
     let core_calls = 1 + 2 * names.len() as u32;
@@ -248,31 +272,35 @@ async fn create_token(
         state.rate_limit_token_max,
         state.rate_limit_token_window,
     ) {
-        return Err("too many tokens created in a short time, try again later.".to_string());
+        return Err(t::too_many_tokens(locale));
     }
     let max_days = state
         .core
         .max_token_lifetime_days()
         .await
-        .map_err(|e| core_unavailable(&e))?;
-    let expires_in_days = requested_lifetime(&form.expires_days, max_days)?;
+        .map_err(|e| core_unavailable(&e, locale))?;
+    let expires_in_days = requested_lifetime(&form.expires_days, max_days, locale)?;
     let mut repos = BTreeSet::new();
     for name in names {
         // A repo the user couldn't use anyway reads exactly like one that
         // doesn't exist: this form must not confirm which names exist.
-        let not_found = || format!("repo doesn't exist: {name}");
+        let not_found = || t::repo_not_found(locale, name);
         let uid = match state.core.uid_for_name(name).await {
             Ok(Some(uid)) => uid,
             Ok(None) => return Err(not_found()),
-            Err(e) => return Err(core_unavailable(&e)),
+            Err(e) => return Err(core_unavailable(&e, locale)),
         };
         match state.core.authorize(username, name, "reporter").await {
             Ok(true) => {
                 repos.insert(uid);
             }
             Ok(false) => return Err(not_found()),
-            Err(e) => return Err(core_unavailable(&e)),
+            Err(e) => return Err(core_unavailable(&e, locale)),
         }
+    }
+    let label = form.label.trim();
+    if access::validate_token_label(label).is_err() {
+        return Err(t::invalid_label(locale, access::MAX_TOKEN_LABEL_LEN));
     }
     let ceiling = domain::token::Ceiling {
         write: form.write == "on",
@@ -282,7 +310,7 @@ async fn create_token(
         state.backend.as_ref(),
         &state.cipher,
         username,
-        form.label.trim(),
+        label,
         repos,
         ceiling,
         Some(expires_in_days),
@@ -290,19 +318,21 @@ async fn create_token(
     .await
     {
         Ok(Some((_token, secret))) => Ok(secret),
-        Ok(None) => Err("token id collided, try again.".to_string()),
-        Err(e) => Err(explain("creating the token", &e)),
+        Ok(None) => Err(t::id_collision(locale)),
+        Err(e) => Err(explain_in(locale, t::creating_failed, &e)),
     }
 }
 
-fn render_outcome(message: Option<&str>, pending_secret: Option<&str>) -> String {
+fn render_outcome(message: Option<&str>, pending_secret: Option<&str>, locale: Locale) -> String {
     let banner = message
         .map(|m| format!("<p class=\"flash\">{}</p>", escape_html(m)))
         .unwrap_or_default();
     let secret_banner = pending_secret
         .map(|s| {
             format!(
-                "<section class=\"card card-pad settings-section\"><h3>your new token</h3><p>shown once, copy it now:</p><p><code>{}</code></p></section>",
+                "<section class=\"card card-pad settings-section\"><h3>{}</h3><p>{}</p><p><code>{}</code></p></section>",
+                text(t::new_token_heading(locale)),
+                text(t::shown_once(locale)),
                 escape_html(s)
             )
         })
@@ -312,40 +342,56 @@ fn render_outcome(message: Option<&str>, pending_secret: Option<&str>) -> String
 
 /// Same "`pub` unconditionally, the module gate is what actually matters"
 /// reasoning as [`PageData`]'s own doc comment.
-pub fn render_page(data: &PageData, csrf: &str, message: Option<&str>, pending_secret: Option<&str>) -> String {
+pub fn render_page(
+    data: &PageData,
+    csrf: &str,
+    message: Option<&str>,
+    pending_secret: Option<&str>,
+    locale: Locale,
+) -> String {
     let csrf = escape_html(csrf);
-    let outcome = render_outcome(message, pending_secret);
+    let outcome = render_outcome(message, pending_secret, locale);
+    let never = text(t::never(locale));
+    let revoke = text(t::revoke_button(locale));
+    let unlink = text(t::unlink_button(locale));
 
     let mut token_rows = String::new();
     if data.tokens.is_empty() {
-        token_rows.push_str("<tr><td colspan=\"7\"><em>no tokens yet.</em></td></tr>");
+        token_rows.push_str(&format!(
+            "<tr><td colspan=\"7\"><em>{}</em></td></tr>",
+            text(t::no_tokens(locale))
+        ));
     }
     for token in &data.tokens {
         let scope = match (token.write, token.merge) {
-            (false, false) => "read-only",
-            (true, false) => "read+write",
-            (false, true) => "read+merge",
-            (true, true) => "read+write+merge",
+            (false, false) => t::scope_read(locale),
+            (true, false) => t::scope_write(locale),
+            (false, true) => t::scope_merge(locale),
+            (true, true) => t::scope_write_merge(locale),
         };
+        let scope = text(scope);
         token_rows.push_str(&format!(
             "<tr><td>{}</td><td>{}</td><td>{scope}</td><td>{}</td><td>{}</td><td>{}</td><td>\
              <form method=\"post\" class=\"inline-form\">\
              <input type=\"hidden\" name=\"csrf\" value=\"{csrf}\">\
              <input type=\"hidden\" name=\"action\" value=\"revoke\">\
              <input type=\"hidden\" name=\"uid\" value=\"{}\">\
-             <button type=\"submit\">revoke</button></form></td></tr>",
+             <button type=\"submit\">{revoke}</button></form></td></tr>",
             escape_html(&token.label),
             token.repos.len(),
             escape_html(&token.created_at),
-            token.expires_at.as_deref().unwrap_or("never"),
-            token.last_used_at.as_deref().unwrap_or("never"),
+            token.expires_at.as_deref().unwrap_or(&never),
+            token.last_used_at.as_deref().unwrap_or(&never),
             escape_html(token.uid.as_str()),
         ));
     }
 
     let mut credential_rows = String::new();
     if data.peer_credentials.is_empty() {
-        credential_rows.push_str("<tr><td colspan=\"4\"><em>no linked peer credentials yet.</em></td></tr>");
+        credential_rows.push_str(&format!(
+            "<tr><td colspan=\"4\"><em>{}</em></td></tr>",
+            text(t::no_credentials(locale))
+        ));
     }
     for (peer_name, credential) in &data.peer_credentials {
         let peer_name = escape_html(peer_name);
@@ -355,14 +401,14 @@ pub fn render_page(data: &PageData, csrf: &str, message: Option<&str>, pending_s
              <input type=\"hidden\" name=\"csrf\" value=\"{csrf}\">\
              <input type=\"hidden\" name=\"action\" value=\"unlink_peer\">\
              <input type=\"hidden\" name=\"peer\" value=\"{peer_name}\">\
-             <button type=\"submit\">unlink</button></form></td></tr>",
+             <button type=\"submit\">{unlink}</button></form></td></tr>",
             escape_html(&credential.label),
             escape_html(&credential.linked_at),
         ));
     }
 
     let link_form = if data.peers.is_empty() {
-        "<p class=\"muted\">no peers linked on this instance yet.</p>".to_string()
+        format!("<p class=\"muted\">{}</p>", text(t::no_peers(locale)))
     } else {
         let mut options = String::new();
         for peer in &data.peers {
@@ -370,39 +416,69 @@ pub fn render_page(data: &PageData, csrf: &str, message: Option<&str>, pending_s
             options.push_str(&format!("<option value=\"{name}\">{name}</option>"));
         }
         format!(
-            "<section class=\"card card-pad settings-section\"><h3>link a peer credential</h3>\
+            "<section class=\"card card-pad settings-section\"><h3>{heading}</h3>\
              <form method=\"post\">\
              <input type=\"hidden\" name=\"csrf\" value=\"{csrf}\">\
              <input type=\"hidden\" name=\"action\" value=\"link_peer\">\
-             <div class=\"field\"><label for=\"credential-peer\">peer</label><select id=\"credential-peer\" name=\"peer\">{options}</select></div>\
-             <div class=\"field\"><label for=\"credential-secret\">secret</label><input id=\"credential-secret\" type=\"password\" autocomplete=\"off\" name=\"secret\" size=\"50\"></div>\
-             <div class=\"field\"><label for=\"credential-label\">label</label><input id=\"credential-label\" name=\"label\" size=\"40\"></div>\
-             <button type=\"submit\">link</button></form></section>"
+             <div class=\"field\"><label for=\"credential-peer\">{peer}</label><select id=\"credential-peer\" name=\"peer\">{options}</select></div>\
+             <div class=\"field\"><label for=\"credential-secret\">{secret}</label><input id=\"credential-secret\" type=\"password\" autocomplete=\"off\" name=\"secret\" size=\"50\"></div>\
+             <div class=\"field\"><label for=\"credential-label\">{label}</label><input id=\"credential-label\" name=\"label\" size=\"40\"></div>\
+             <button type=\"submit\">{link}</button></form></section>",
+            heading = text(t::link_heading(locale)),
+            peer = text(t::peer_header(locale)),
+            secret = text(t::secret_field(locale)),
+            label = text(t::label_header(locale)),
+            link = text(t::link_button(locale)),
         )
     };
 
-    let (lifetime_range, lifetime_max) = match data.max_lifetime_days {
-        Some(max) => (format!("1-{max}, "), format!(" max=\"{max}\"")),
-        None => Default::default(),
-    };
     let default_lifetime = DEFAULT_LIFETIME_DAYS.min(data.max_lifetime_days.unwrap_or(DEFAULT_LIFETIME_DAYS));
+    let (expires_field, lifetime_max) = match data.max_lifetime_days {
+        Some(max) => (
+            t::expires_field_up_to(locale, max, default_lifetime),
+            format!(" max=\"{max}\""),
+        ),
+        None => (t::expires_field(locale, default_lifetime), String::new()),
+    };
 
     format!(
         "{outcome}\
-         <section class=\"card card-pad settings-section\"><h3>tokens</h3>\
-         <div class=\"table-scroll\"><table class=\"list\"><tr><th>label</th><th>repos</th><th>scope</th><th>created</th><th>expires</th><th>last used</th><th></th></tr>{token_rows}</table></div></section>\
-         <section class=\"card card-pad settings-section\"><h3>create a token</h3>\
+         <section class=\"card card-pad settings-section\"><h3>{h_tokens}</h3>\
+         <div class=\"table-scroll\"><table class=\"list\"><tr><th>{h_label}</th><th>{h_repos}</th><th>{h_scope}</th><th>{h_created}</th><th>{h_expires}</th><th>{h_last_used}</th><th></th></tr>{token_rows}</table></div></section>\
+         <section class=\"card card-pad settings-section\"><h3>{h_create}</h3>\
          <form method=\"post\">\
          <input type=\"hidden\" name=\"csrf\" value=\"{csrf}\">\
          <input type=\"hidden\" name=\"action\" value=\"create\">\
-         <div class=\"field\"><label for=\"token-label\">label</label><input id=\"token-label\" name=\"label\" size=\"40\"></div>\
-         <div class=\"field\"><label for=\"token-repos\">repos (comma-separated)</label><input id=\"token-repos\" name=\"repos\" size=\"60\"></div>\
-         <p><label><input type=\"checkbox\" name=\"write\"> read+write (push, open merge requests, comment)</label></p>\
-         <p><label><input type=\"checkbox\" name=\"merge\"> merge (land merge requests; read+write alone doesn't)</label></p>\
-         <div class=\"field\"><label for=\"token-expires\">expires in days ({lifetime_range}default {default_lifetime})</label><input id=\"token-expires\" name=\"expires_days\" type=\"number\" min=\"1\"{lifetime_max}></div>\
-         <button type=\"submit\">create</button></form></section>\
-         <section class=\"card card-pad settings-section\"><h3>linked peer credentials</h3>\
-         <div class=\"table-scroll\"><table class=\"list\"><tr><th>peer</th><th>label</th><th>linked</th><th></th></tr>{credential_rows}</table></div></section>\
-         {link_form}"
+         <div class=\"field\"><label for=\"token-label\">{h_label}</label><input id=\"token-label\" name=\"label\" size=\"40\"></div>\
+         <div class=\"field\"><label for=\"token-repos\">{repos_field}</label><input id=\"token-repos\" name=\"repos\" size=\"60\"></div>\
+         <p><label><input type=\"checkbox\" name=\"write\"> {write_box}</label></p>\
+         <p><label><input type=\"checkbox\" name=\"merge\"> {merge_box}</label></p>\
+         <div class=\"field\"><label for=\"token-expires\">{expires_field}</label><input id=\"token-expires\" name=\"expires_days\" type=\"number\" min=\"1\"{lifetime_max}></div>\
+         <button type=\"submit\">{create}</button></form></section>\
+         <section class=\"card card-pad settings-section\"><h3>{h_credentials}</h3>\
+         <div class=\"table-scroll\"><table class=\"list\"><tr><th>{h_peer}</th><th>{h_label}</th><th>{h_linked}</th><th></th></tr>{credential_rows}</table></div></section>\
+         {link_form}",
+        h_tokens = text(t::tokens_heading(locale)),
+        h_label = text(t::label_header(locale)),
+        h_repos = text(t::repos_header(locale)),
+        h_scope = text(t::scope_header(locale)),
+        h_created = text(t::created_header(locale)),
+        h_expires = text(t::expires_header(locale)),
+        h_last_used = text(t::last_used_header(locale)),
+        h_create = text(t::create_heading(locale)),
+        repos_field = text(t::repos_field(locale)),
+        write_box = text(t::write_box(locale)),
+        merge_box = text(t::merge_box(locale)),
+        expires_field = text(expires_field),
+        create = text(t::create_button(locale)),
+        h_credentials = text(t::credentials_heading(locale)),
+        h_peer = text(t::peer_header(locale)),
+        h_linked = text(t::linked_header(locale)),
     )
+}
+
+/// Catalog text on its way into the page. Apostrophes stay: none of it goes
+/// inside a single-quoted attribute.
+fn text(message: String) -> String {
+    message.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
 }

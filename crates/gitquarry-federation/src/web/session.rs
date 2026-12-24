@@ -9,11 +9,13 @@
 //! own counterpart middleware.
 
 use axum::http::HeaderMap;
+use gitquarry_i18n::Locale;
 use gitquarry_wire::Uid;
 
 const USER_HEADER: &str = "x-gitquarry-user";
 const USER_UID_HEADER: &str = "x-gitquarry-user-uid";
 const CSRF_HEADER: &str = "x-gitquarry-csrf";
+const LOCALE_HEADER: &str = "x-gitquarry-locale";
 
 fn header_str<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
     headers.get(name)?.to_str().ok()
@@ -49,6 +51,14 @@ pub(crate) fn forwarded_user_uid(headers: &HeaderMap) -> Option<Uid> {
 /// open.
 pub(crate) fn forwarded_csrf(headers: &HeaderMap) -> String {
     header_str(headers, CSRF_HEADER).unwrap_or_default().to_string()
+}
+
+/// The language core resolved for this viewer; [`Locale::DEFAULT`] without
+/// one, as from a core of an earlier version.
+pub(crate) fn forwarded_locale(headers: &HeaderMap) -> Locale {
+    header_str(headers, LOCALE_HEADER)
+        .and_then(Locale::parse)
+        .unwrap_or(Locale::DEFAULT)
 }
 
 /// Minimal HTML-escaping for the handful of user-controlled strings these

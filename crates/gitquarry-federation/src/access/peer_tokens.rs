@@ -37,8 +37,6 @@ const PEER_TOKENS_PREFIX: &str = ".conf/peer-tokens/";
 const MAX_SECRET_LEN: usize = 512;
 const MAX_PEER_LABEL_LEN: usize = 128;
 
-const COPY_LEFT: &str = "credential unlinked, but a sealed copy of its secret is still in the bucket";
-
 /// One linked credential: the opaque secret B minted, plus a display-only
 /// label — no `expires_at`/`repos`/`write` here, since B is the only party
 /// that knows or enforces any of that; A just holds whatever secret it was
@@ -230,14 +228,20 @@ pub async fn delete_peer_credential(
     let collection = peer_tokens_collection(user_uid);
     super::removal::delete_confirmed(backend, cipher, &collection, peer_name)
         .await
-        .context(UserError::new("couldn't delete the credential, it is still linked"))?;
+        .context(UserError::translated(
+            gitquarry_i18n::web::federation_tokens::credential_still_linked,
+        ))?;
     super::history::forget_deleted_history(backend, &collection)
         .await
-        .context(UserError::new(COPY_LEFT))?;
+        .context(UserError::translated(
+            gitquarry_i18n::web::federation_tokens::credential_copy_left,
+        ))?;
     if *user_uid == Uid::default() {
         delete_single_slash_secret(backend, peer_name)
             .await
-            .context(UserError::new(COPY_LEFT))?;
+            .context(UserError::translated(
+                gitquarry_i18n::web::federation_tokens::credential_copy_left,
+            ))?;
     }
     Ok(())
 }

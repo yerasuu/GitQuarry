@@ -36,6 +36,9 @@ use gitquarry_wire::ipc::SignedRequestBuilderExt;
 const USER_HEADER: &str = "x-gitquarry-user";
 const USER_UID_HEADER: &str = "x-gitquarry-user-uid";
 const CSRF_HEADER: &str = "x-gitquarry-csrf";
+/// The language federation words its page in: it has no session of its own to
+/// resolve it from.
+const LOCALE_HEADER: &str = "x-gitquarry-locale";
 /// The client federation's `PeerRateLimiter` counts a public request
 /// against — federation's own loopback bind never sees anything but *this*
 /// process's address, since it's never reachable except through this proxy
@@ -245,6 +248,7 @@ pub(crate) async fn proxy_tokens(State(ctx): State_, req: Request) -> Result<Res
         (USER_HEADER, user.username.clone()),
         (USER_UID_HEADER, user.uid.to_string()),
         (CSRF_HEADER, session_csrf_value(&headers)),
+        (LOCALE_HEADER, effective_locale(&ctx, &headers).await.code().to_string()),
     ];
     extra.extend(content_type_header(&headers));
     let method = reqwest::Method::from_bytes(req.method().as_str().as_bytes()).unwrap_or(reqwest::Method::GET);
