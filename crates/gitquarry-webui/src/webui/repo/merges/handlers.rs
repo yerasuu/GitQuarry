@@ -293,6 +293,7 @@ async fn async_mr_actions_response(
     resolved: &ResolvedRepo,
     repo_name: &str,
     number: u64,
+    notice: Option<&str>,
     locale: Locale,
 ) -> Result<Response, AppError> {
     let Some(mr) = domain::merge_request::get(ctx, resolved, number).await? else {
@@ -330,6 +331,7 @@ async fn async_mr_actions_response(
             repo_name,
             &resolved.uid,
             &csrf_field(headers),
+            notice,
             locale,
         )
         .into_string(),
@@ -380,7 +382,7 @@ pub(crate) async fn handler_close_post(
     )
     .await;
     if headers.contains_key(ASYNC_HEADER) {
-        return async_mr_actions_response(&ctx, &headers, &resolved, &name, form.number, locale).await;
+        return async_mr_actions_response(&ctx, &headers, &resolved, &name, form.number, None, locale).await;
     }
     Ok(Redirect::to(&repo_link(&name, "merge", "").number(form.number).to_string()).into_response())
 }
@@ -420,7 +422,7 @@ pub(crate) async fn handler_reopen_post(
     )
     .await;
     if headers.contains_key(ASYNC_HEADER) {
-        return async_mr_actions_response(&ctx, &headers, &resolved, &name, form.number, locale).await;
+        return async_mr_actions_response(&ctx, &headers, &resolved, &name, form.number, None, locale).await;
     }
     Ok(Redirect::to(&repo_link(&name, "merge", "").number(form.number).to_string()).into_response())
 }
@@ -749,7 +751,7 @@ pub(crate) async fn handler_merge_post(
     let (resolved, name) = resolve_target(&ctx, &headers, &repo, &form.repo_uid, locale).await?;
     require_developer_permission(&ctx, &me, &name, locale).await?;
 
-    let (outcome, _deleted) = domain::merge_request::merge_and_delete_source(
+    let (outcome, deleted) = domain::merge_request::merge_and_delete_source(
         &ctx,
         &resolved,
         form.number,
@@ -791,10 +793,20 @@ pub(crate) async fn handler_merge_post(
             return Ok(Redirect::to(&repo_link(&name, "merge", "").number(form.number).to_string()).into_response());
         }
     }
+    let kept = match domain::merge_request::get(&ctx, &resolved, form.number).await? {
+        Some(mr) if form.delete_branch == "1" && !deleted => Some(
+            gitquarry_i18n::web::repo::merges::source_branch_kept(locale, &mr.source_branch),
+        ),
+        _ => None,
+    };
     if headers.contains_key(ASYNC_HEADER) {
-        return async_mr_actions_response(&ctx, &headers, &resolved, &name, form.number, locale).await;
+        return async_mr_actions_response(&ctx, &headers, &resolved, &name, form.number, kept.as_deref(), locale).await;
     }
-    Ok(Redirect::to(&repo_link(&name, "merge", "").number(form.number).to_string()).into_response())
+    let page = repo_link(&name, "merge", "").number(form.number).to_string();
+    Ok(match kept {
+        Some(kept) => crate::webui::flash::redirect(&headers, &page, false, &kept),
+        None => Redirect::to(&page).into_response(),
+    })
 }
 
 #[derive(serde::Deserialize)]
@@ -945,7 +957,7 @@ pub(crate) async fn handler_mark_draft_post(
     )
     .await;
     if headers.contains_key(ASYNC_HEADER) {
-        return async_mr_actions_response(&ctx, &headers, &resolved, &name, form.number, locale).await;
+        return async_mr_actions_response(&ctx, &headers, &resolved, &name, form.number, None, locale).await;
     }
     Ok(Redirect::to(&repo_link(&name, "merge", "").number(form.number).to_string()).into_response())
 }
@@ -985,7 +997,7 @@ pub(crate) async fn handler_mark_ready_post(
     )
     .await;
     if headers.contains_key(ASYNC_HEADER) {
-        return async_mr_actions_response(&ctx, &headers, &resolved, &name, form.number, locale).await;
+        return async_mr_actions_response(&ctx, &headers, &resolved, &name, form.number, None, locale).await;
     }
     Ok(Redirect::to(&repo_link(&name, "merge", "").number(form.number).to_string()).into_response())
 }

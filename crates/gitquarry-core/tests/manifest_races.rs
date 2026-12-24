@@ -413,6 +413,20 @@ async fn a_merge_whose_write_landed_but_answered_conflict_is_merged() {
 }
 
 #[tokio::test]
+async fn a_source_branch_deletion_that_answered_conflict_is_reported_as_deleted() {
+    let fx = Fixture::new().await;
+    fx.racing.arm(Race::Next(Box::new(Race::LandsAsConflict)));
+
+    let (_, deleted) = merge_and_delete_source(&fx.ctx, &fx.repo, 1, "alice", MergeStrategy::Merge, true, Locale::En)
+        .await
+        .unwrap();
+
+    assert!(fx.racing.fired());
+    assert!(!fx.manifest().await.refs.contains_key(FEATURE));
+    assert!(deleted);
+}
+
+#[tokio::test]
 async fn a_source_branch_that_moved_since_the_merged_commit_is_not_deleted() {
     // Moved before the merge lands, and between the read and the write of the
     // deletion itself.

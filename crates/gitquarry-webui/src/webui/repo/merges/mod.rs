@@ -116,10 +116,14 @@ fn render_mr_actions(
     repo_name: &str,
     repo_uid: &gitquarry_core::storage::uid::Uid,
     csrf_html: &str,
+    notice: Option<&str>,
     locale: Locale,
 ) -> Markup {
     html! {
         div id="mr-actions" {
+            @if let Some(notice) = notice {
+                div class="alert alert-warn" role="alert" { span class="alert-body" { (notice) } }
+            }
             p class="muted" {
                 (status_label(mr.status, locale))
                 @if mr.is_draft && mr.status == MrStatus::Open {
@@ -792,6 +796,7 @@ pub(super) async fn render_merge_detail(
                 repo_name,
                 repo_uid,
                 &csrf_field(headers),
+                None,
                 locale,
             ))
 

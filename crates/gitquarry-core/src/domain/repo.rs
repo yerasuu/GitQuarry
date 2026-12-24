@@ -1310,6 +1310,11 @@ async fn remove_branch(
             );
         }
         let Some(tip) = manifest.refs.remove(&target) else {
+            // The S3 client resends a request whose response was lost, so the
+            // write that deleted it can still have answered `Conflict`.
+            if attempt > 1 {
+                return Ok(Cas::Ok);
+            }
             bail!("{}", gitquarry_i18n::shared::repo::not_a_branch(locale, branch));
         };
         if only_at.is_some_and(|sha| sha != tip) {

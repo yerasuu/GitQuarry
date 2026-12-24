@@ -55,6 +55,10 @@ msg!(merge_strategy_label() { Locale::Es => "estrategia de fusion", Locale::En =
 msg!(merge_strategy_merge_option() { Locale::Es => "fusion (merge commit)", Locale::En => "merge commit" });
 msg!(merge_strategy_squash_option() { Locale::Es => "aplastar y fusionar (squash)", Locale::En => "squash and merge" });
 msg!(merge_strategy_rebase_option() { Locale::Es => "rebasar y fusionar (rebase)", Locale::En => "rebase and merge" });
+msg!(source_branch_kept(branch: &str) {
+    Locale::Es => "el merge request está fusionado, pero la rama origen '{branch}' no se ha borrado.",
+    Locale::En => "the merge request is merged, but the source branch '{branch}' was not deleted.",
+});
 msg!(delete_branch_checkbox_label() { Locale::Es => "eliminar rama origen", Locale::En => "delete source branch" });
 msg!(merged_by_prefix() { Locale::Es => "fusionado por ", Locale::En => "merged by " });
 msg!(merged_by_middle() { Locale::Es => " el ", Locale::En => " on " });

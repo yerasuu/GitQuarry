@@ -718,3 +718,46 @@ async fn an_open_merge_request_whose_fork_branch_is_gone_still_renders() {
 
     assert!(html.contains("Add widget"), "{html}");
 }
+
+/// The merge stands even when the branch can't be deleted, so the page has to
+/// say the branch is still there.
+#[tokio::test]
+async fn merging_says_when_the_source_branch_it_was_asked_to_delete_was_kept() {
+    for is_async in [false, true] {
+        let f = fixture().await;
+        open_mr(&f).await;
+        add_user(&f.ctx, "carol", Some(Permission::Developer)).await;
+        let carol = login(&f.app, "carol").await;
+        // Protected after the page offering the checkbox was rendered.
+        repo::set_protected_branches(&f.ctx, &f.repo, "feature", Locale::En)
+            .await
+            .unwrap();
+
+        let fields = [
+            ("csrf", carol.csrf.as_str()),
+            ("repo_uid", f.repo.uid.as_str()),
+            ("number", "1"),
+            ("delete_branch", "1"),
+        ];
+        let mut request = axum::http::Request::post("/_merges/merge/team/proj")
+            .header(axum::http::header::COOKIE, &carol.cookie)
+            .header(axum::http::header::CONTENT_TYPE, "application/x-www-form-urlencoded");
+        if is_async {
+            request = request.header("x-gq-async", "1");
+        }
+        let body = form_urlencoded::Serializer::new(String::new())
+            .extend_pairs(fields)
+            .finish();
+        let response = gitquarry_test_support::send(&f.app, request.body(axum::body::Body::from(body)).unwrap()).await;
+
+        let shown = if is_async {
+            assert_eq!(response.status, StatusCode::OK, "{}", response.body);
+            response.body
+        } else {
+            assert_eq!(response.status, StatusCode::SEE_OTHER, "{}", response.body);
+            let cookie = format!("{}; {}", carol.cookie, response.cookie("gq_flash"));
+            detail(&f, Some(&cookie)).await
+        };
+        assert!(shown.contains("source branch 'feature' was not deleted"), "{shown}");
+    }
+}
