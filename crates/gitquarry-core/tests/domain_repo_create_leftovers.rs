@@ -5,6 +5,7 @@ use gitquarry_core::app::{AppContext, ResolvedRepo};
 use gitquarry_core::copy_slots::{CopySlot, TooManyCopies};
 use gitquarry_core::domain::repo;
 use gitquarry_core::storage::entities::{OwnerRef, Visibility};
+use gitquarry_core::storage::uid::Uid;
 use gitquarry_core::storage::{Backend, Cas, settings};
 use gitquarry_i18n::Locale;
 use gitquarry_test_support::{Work, ctx};
@@ -154,6 +155,17 @@ impl Lab {
                 fault,
             }),
             ..ctx(&self.dir.path().join(name))
+        }
+    }
+
+    /// Another instance over the same bucket, reading through a cache.
+    fn cached(&self) -> AppContext {
+        AppContext {
+            backend: Arc::new(s3db::CachedBackend::new(
+                Arc::clone(&self.healthy.backend),
+                s3db::CacheConfig::default(),
+            )),
+            ..ctx(&self.dir.path().join("cached"))
         }
     }
 
@@ -341,6 +353,32 @@ async fn a_takeover_decided_before_the_repo_existed_does_not_land_after_it() {
     }
 }
 
+/// A read cache also remembers that a repo wasn't there, for longer than a
+/// creation takes.
+#[tokio::test]
+async fn a_repo_another_process_just_finished_keeps_its_name_from_a_cached_absence() {
+    let lab = Lab::new().await;
+    let cached = lab.cached();
+    let (fault, reached, resume) = pause();
+    let slow = lab.faulty("slow", |key, _| key.ends_with("/refs.json"), fault);
+    let (first, ()) = within(async {
+        tokio::join!(lab.make(&slow, How::Fork), async {
+            reached.notified().await;
+            let key = lab.others().await.swap_remove(0);
+            let uid = Uid::from(key.split('/').nth(1).unwrap().to_string());
+            let (manifest, _) = cached.remote_for_uid(&uid).get_manifest().await.unwrap();
+            assert!(manifest.refs.is_empty());
+            resume.notify_one();
+        })
+    })
+    .await;
+    let first = first.unwrap().unwrap();
+
+    assert!(lab.make(&cached, How::Create).await.unwrap().is_none());
+
+    lab.assert_only(&first).await;
+}
+
 /// The slots `alice` has, taken at once or the test fails.
 async fn both_slots(ctx: &AppContext) -> [CopySlot<'_>; 2] {
     let short = Duration::from_secs(5);
@@ -397,13 +435,7 @@ async fn a_copy_gives_its_slot_back_however_it_ends() {
 #[tokio::test]
 async fn a_fork_right_after_a_push_has_what_was_pushed() {
     let lab = Lab::new().await;
-    let cached = AppContext {
-        backend: Arc::new(s3db::CachedBackend::new(
-            Arc::clone(&lab.healthy.backend),
-            s3db::CacheConfig::default(),
-        )),
-        ..ctx(&lab.dir.path().join("cached"))
-    };
+    let cached = lab.cached();
     cached.remote_for_uid(&lab.source.uid).get_manifest().await.unwrap();
     let work = Work::new().await;
     let sha = work.commit(&[("README.md", "pushed\n")], "c").await;

@@ -188,11 +188,11 @@ impl<'a> RepoStore<'a> {
         Ok(Some((PackCatalog::decode(&key, &plain)?, etag)))
     }
 
-    /// `true` if the repo has a manifest. Reads the etag `get` already
-    /// returns rather than a HEAD-style primitive the `Backend` lacks;
-    /// `refs.json` is small.
+    /// `true` if the repo has a manifest. Never from the read cache, which
+    /// remembers a missing one too: a create that was told so would take the
+    /// name of a repo another process has finished since.
     pub(crate) async fn exists(&self) -> Result<bool> {
-        Ok(self.get_manifest_etag().await?.is_some())
+        self.is_stored(MANIFEST_SUFFIX).await
     }
 
     /// Base names (`pack-<sha>`) of the packs stored on the remote, sorted.
