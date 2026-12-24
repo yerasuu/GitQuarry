@@ -83,7 +83,8 @@ with no refs.json and no .conf/config.json, which no page or quota shows.
 Another instance may still be copying them, so it takes two runs with --apply:
 the first notes what is there, and one at least 24 hours later deletes it if
 nothing changed since. Without --apply nothing is written, and it says how long
-each one has left. A repo that lost its refs.json is listed too, never deleted.
+each one has left. A repo that lost its refs.json is listed too, never deleted,
+and so is what holds issues, a board, milestones or release trash.
 --apply is refused on a backup's replica.
 
 With --inherited-data it lists the forks and repos made from a template that

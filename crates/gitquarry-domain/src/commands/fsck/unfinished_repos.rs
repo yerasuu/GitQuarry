@@ -54,6 +54,10 @@ fn report(leftover: &Leftover) {
             "  - {what}: a repo that lost its refs.json, never deleted here; 'gitquarry restore --repo {uid}' brings it \
              back from a backup"
         ),
+        State::HoldsData => warn!(
+            "  - {what}: holds issues, a board, milestones or release trash, never deleted here; look at it before \
+             removing it by hand"
+        ),
         State::NotNoted => info!("  - {what}: not noted yet, the first --apply starts its 24 hours"),
         State::Waiting { secs } => info!(
             "  - {what}: may still be under way, can be deleted in {} hour(s) if nothing changes",

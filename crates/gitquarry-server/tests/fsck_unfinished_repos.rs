@@ -98,6 +98,27 @@ async fn deleting_takes_two_applies_a_day_apart() {
     assert_eq!(left(&bucket).await, Vec::<String>::new());
 }
 
+#[tokio::test]
+async fn what_holds_issues_is_listed_as_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let (bucket, config) = setup(dir.path());
+    {
+        let b = backend(&bucket);
+        get_or_create_cipher(b.as_ref(), "hunter2").await.unwrap();
+        for tail in ["issues/1.json", "objects/pack/pack-1.pack"] {
+            let key = format!("repos/{UID}/{tail}");
+            b.put_cas(&key, b"data".to_vec(), None).await.unwrap();
+        }
+    }
+    let planted = left(&bucket).await;
+
+    for args in [&[][..], &["--apply"]] {
+        let (ok, out) = fsck(&config, args);
+        assert!(ok && out.contains(UID) && out.contains("never deleted here"), "{out}");
+        assert_eq!(left(&bucket).await, planted, "{args:?}");
+    }
+}
+
 #[test]
 fn it_does_not_combine_with_the_other_checks() {
     let dir = tempfile::tempdir().unwrap();

@@ -33,16 +33,14 @@ pub const MIN_QUIET_SECS: u64 = 24 * 60 * 60;
 
 const CONFIG_SUFFIX: &str = ".conf/config.json";
 
-/// What a copy holds besides [`INHERITED_BY_A_COPY`]: its releases, and what
-/// copies took from their source up to 0.7, which a fork killed back then left.
-const ALSO_IN_A_COPY: [&str; 6] = [
-    "releases/",
-    "release-trash/",
-    "issues/",
-    "issue-index/",
-    "board/",
-    "milestones/",
-];
+/// What a copy holds besides [`INHERITED_BY_A_COPY`].
+const RELEASES: &str = "releases/";
+
+/// The tracker's data and the release trash. Up to 0.7 copies took them from
+/// their source, so a fork killed back then left some; but a repo that lost
+/// both its `refs.json` and its config looks the same, and there they are
+/// people's work.
+const PEOPLES_DATA: [&str; 5] = ["release-trash/", "issues/", "issue-index/", "board/", "milestones/"];
 
 /// What a prefix held when a sweep noted it, and since when.
 #[derive(Debug, Default, Serialize, Deserialize, Entity)]
@@ -83,6 +81,9 @@ pub enum State {
     /// or what only a repo in use gets. It is a repo that lost its `refs.json`,
     /// so it is never deleted here.
     WasARepo,
+    /// Holds issues, a board, milestones or release trash, which may be the
+    /// only copy, so it is never deleted here.
+    HoldsData,
     /// Never noted as it is now: the wait hasn't started.
     NotNoted,
     /// Noted, and to be deleted once `secs` more go by with no change.
@@ -100,7 +101,8 @@ pub enum State {
 }
 
 /// Finds every prefix under `repos/` that is no repo and, with
-/// [`Action::Apply`], notes or deletes it. `now` is in Unix seconds.
+/// [`Action::Apply`], notes or deletes it unless it may hold someone's data
+/// ([`State::WasARepo`], [`State::HoldsData`]). `now` is in Unix seconds.
 ///
 /// Only a prefix named like a uid of ours is considered, so a bucket from
 /// before `repos/<uid>/` has nothing to lose here.
@@ -123,13 +125,15 @@ pub async fn sweep(backend: &Arc<dyn Backend>, cipher: &Cipher, action: Action, 
     for prefix in without_manifest(backend).await? {
         let state = if prefix.was_a_repo {
             State::WasARepo
+        } else if prefix.holds_data {
+            State::HoldsData
         } else {
             match settle(backend, cipher, &prefix, action, now).await {
                 Ok(state) => state,
                 Err(e) => State::Failed(format!("{e:#}")),
             }
         };
-        if !matches!(state, State::WasARepo | State::Removed) {
+        if !matches!(state, State::WasARepo | State::HoldsData | State::Removed) {
             noted.insert(prefix.uid.as_str().to_string());
         }
         leftovers.push(Leftover {
@@ -170,6 +174,8 @@ struct Prefix {
     contents: Sha256,
     has_manifest: bool,
     was_a_repo: bool,
+    /// Any of [`PEOPLES_DATA`].
+    holds_data: bool,
 }
 
 impl Prefix {
@@ -182,6 +188,7 @@ impl Prefix {
             contents: Sha256::new(),
             has_manifest: false,
             was_a_repo: false,
+            holds_data: false,
         }
     }
 
@@ -190,6 +197,7 @@ impl Prefix {
         let tail = key.strip_prefix(&self.root).unwrap_or(&key);
         self.has_manifest |= tail == MANIFEST_SUFFIX;
         self.was_a_repo |= is_only_in_a_repo(tail);
+        self.holds_data |= PEOPLES_DATA.iter().any(|sub| tail.starts_with(sub));
         self.bytes += size;
         self.contents.update(format!("{key}\0{size}\n"));
         self.keys.push(key);
@@ -211,7 +219,8 @@ fn is_only_in_a_repo(tail: &str) -> bool {
         || tail.ends_with(&format!("/{MANIFEST_SUFFIX}"))
         || !INHERITED_BY_A_COPY
             .iter()
-            .chain(&ALSO_IN_A_COPY)
+            .chain(&PEOPLES_DATA)
+            .chain([&RELEASES])
             .any(|sub| tail.starts_with(sub))
 }
 

@@ -190,20 +190,44 @@ async fn a_repo_that_lost_its_refs_is_listed_and_never_deleted() {
     }
 }
 
-/// Up to 0.7 a fork also took these from its source.
+/// A repo that lost both its `refs.json` and its config looks like a fork that
+/// an old version was killed making, and these may be all that is left of it.
 #[tokio::test]
-async fn a_fork_killed_by_an_older_version_is_deleted_too() {
-    let lab = Lab::new().await;
+async fn what_holds_issues_boards_milestones_or_trash_is_listed_and_never_deleted() {
     for tail in [
-        "releases/v1/meta.json",
         "release-trash/v1.json",
         "issues/1.json",
         "issue-index/1.json",
         "board/columns.json",
         "milestones/1.json",
     ] {
+        let lab = Lab::new().await;
         lab.put(tail).await;
+        let left = lab.left().await;
+        for now in [T0, LATER] {
+            assert_eq!(lab.state(Action::Report, now).await, State::HoldsData, "{tail}");
+            assert_eq!(lab.state(Action::Apply, now).await, State::HoldsData, "{tail}");
+        }
+        assert_eq!(lab.left().await, left, "{tail}");
     }
+}
+
+#[tokio::test]
+async fn data_that_shows_up_after_it_was_noted_keeps_it() {
+    let lab = Lab::new().await;
+    lab.state(Action::Apply, T0).await;
+    lab.put("issues/1.json").await;
+    let left = lab.left().await;
+
+    assert_eq!(lab.state(Action::Apply, LATER).await, State::HoldsData);
+    assert_eq!(lab.left().await, left);
+    assert_eq!(lab.keys(NOTES).await, Vec::<String>::new(), "its note stayed");
+}
+
+#[tokio::test]
+async fn a_dead_fork_with_releases_is_deleted_too() {
+    let lab = Lab::new().await;
+    lab.put("releases/v1/meta.json").await;
     lab.state(Action::Apply, T0).await;
     assert_eq!(lab.state(Action::Apply, LATER).await, State::Removed);
     assert_eq!(lab.left().await, Vec::<String>::new());
