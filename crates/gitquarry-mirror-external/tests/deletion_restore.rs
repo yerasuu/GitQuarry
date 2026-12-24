@@ -7,7 +7,9 @@
 //! is the one the sync writes.
 
 use gitquarry_core::app::{AppContext, ResolvedRepo};
+use gitquarry_core::storage::Backend;
 use gitquarry_core::storage::audit::AuditEntry;
+use gitquarry_core::storage::remote::MANIFEST_SUFFIX;
 use gitquarry_mirror_external::access::{self, ExternalMirror, RefDeletionMode, SyncDirection};
 use gitquarry_mirror_external::deletion::{
     AUDIT_DELETION_RESTORED, DeletionSide, PendingDeletion, PendingStatus, RestoreRefused, RestoreRequest,
@@ -15,8 +17,10 @@ use gitquarry_mirror_external::deletion::{
 };
 use gitquarry_mirror_external::domain;
 use gitquarry_mirror_external::engine::{SyncReport, SyncTrigger, sync_mirror_once};
+use gitquarry_test_support::interrupted::{Before, Interrupted};
 use gitquarry_test_support::{Work, ctx, git};
 use std::path::PathBuf;
+use std::sync::Arc;
 
 const MAIN: &str = "refs/heads/main";
 const BRANCH: &str = "refs/heads/topic";
@@ -550,4 +554,42 @@ async fn a_remote_restore_loses_its_lease_to_a_ref_created_meanwhile() {
     assert!(result.is_err());
     assert_eq!(f.remote(BRANCH).await, Some(h.c.clone()));
     assert_eq!(f.records().await[0].status, PendingStatus::Applied);
+}
+
+#[tokio::test]
+async fn a_restore_across_a_purge_does_not_bring_the_repo_back() {
+    let h = history().await;
+    let f = Fixture::new(&h, SyncDirection::Bidirectional).await;
+    f.deleted_on_the_forge(&[BRANCH]).await;
+    let prefix = format!("repos/{}/", f.repo.uid);
+    let purged = f.ctx.remote_for_uid(&f.repo.uid);
+    let racing = Arc::new(Interrupted::new(
+        Arc::clone(&f.ctx.backend),
+        Before::Put,
+        format!("{prefix}{MANIFEST_SUFFIX}"),
+        async move { purged.delete_all().await.unwrap() },
+    ));
+    let scratch = tempfile::tempdir().unwrap();
+    // Over the fixture's own bucket: the local engine takes one opener.
+    let server = AppContext {
+        backend: Arc::clone(&racing) as Arc<dyn Backend>,
+        ..ctx(scratch.path())
+    };
+    let repo = ResolvedRepo {
+        remote: server.remote_for_uid(&f.repo.uid),
+        uid: f.repo.uid.clone(),
+    };
+    let request = RestoreRequest {
+        side: DeletionSide::Local,
+        ref_name: BRANCH,
+        expected_sha: None,
+    };
+
+    let restored = restore_deleted_ref(&server, &repo, &f.mirror().await, request, "alice").await;
+
+    assert!(racing.happened().await, "nothing was written");
+    let left = f.ctx.backend().list_prefix(&prefix).await.unwrap();
+    assert_eq!(left, [], "{restored:?}");
+    let error = restored.unwrap_err().to_string();
+    assert!(error.contains("purged"), "{error}");
 }

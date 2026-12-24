@@ -437,6 +437,7 @@ serves for the running version.
 - A repository that lost its settings in the bucket keeps counting against its owner's storage quota. Its packs, LFS objects and release files stopped counting.
 - Generated release notes and source archives no longer fail when a repacked repository is synced at that moment.
 - A pull of an external mirror that runs into the purge of its repository leaves nothing in the bucket. It could bring back a repository without settings.
+- Restoring a branch or tag that a mirror deleted no longer brings back a repository purged at that moment.
 
 ### Security
 

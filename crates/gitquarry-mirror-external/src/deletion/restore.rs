@@ -269,10 +269,16 @@ fn refuse_nested(manifest: &Manifest, ref_name: &str) -> Result<(), RestoreRefus
 /// Adds the ref to the manifest by compare-and-swap while no ref of that
 /// name, or nested with it, is there, then to the bare repo. The objects are already in the
 /// bucket's packs, so no pack is written.
+///
+/// Never creates the manifest: the ref was deleted from one, so a repo without
+/// it was purged meanwhile, or is damaged and needs all its refs back.
 async fn recreate_local(resolved: &ResolvedRepo, bare_repo: &std::path::Path, record: &PendingDeletion) -> Result<()> {
     let (ref_name, sha) = (&record.ref_name, &record.expected_sha);
     for attempt in 1..=RESTORE_MAX_RETRIES {
         let (mut manifest, etag) = resolved.remote.get_manifest().await?;
+        if etag.is_none() {
+            bail!("the repo was purged or lost its list of refs, '{ref_name}' was not restored");
+        }
         match manifest.refs.get(ref_name) {
             Some(current) if current == sha => return Ok(()),
             Some(current) => return Err(RestoreRefused::RefExists { sha: current.clone() }.into()),
