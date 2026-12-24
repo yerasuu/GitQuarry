@@ -24,6 +24,8 @@ enum Twist {
     Refuse,
     /// Writes land, and then report a failure.
     LandThenFail,
+    /// The first write lands, and every later one fails.
+    RefuseSecond { stored: AtomicBool },
     /// Once one has landed, no claim on a name can be written.
     RefuseConfirm { stored: AtomicBool },
     /// The first write waits: `reached` is notified, then `resume` lets it go on.
@@ -65,6 +67,11 @@ impl Backend for Twisted {
                 Twist::LandThenFail => {
                     self.inner.put_cas(key, body, expected_etag).await?;
                     anyhow::bail!("no answer to the write of {key}");
+                }
+                Twist::RefuseSecond { stored } => {
+                    if stored.swap(true, Ordering::SeqCst) {
+                        anyhow::bail!("write of {key} refused");
+                    }
                 }
                 Twist::RefuseConfirm { stored } => stored.store(true, Ordering::SeqCst),
                 Twist::PauseWrite { reached, resume, done } => {
@@ -145,23 +152,44 @@ impl Lab {
 
     /// Another instance over the same bucket, with `twist` on it.
     fn twisted(&self, twist: Twist) -> AppContext {
+        self.twisted_over(Arc::clone(&self.healthy.backend), twist)
+    }
+
+    fn twisted_over(&self, inner: Arc<dyn Backend>, twist: Twist) -> AppContext {
         AppContext {
-            backend: Arc::new(Twisted {
-                inner: Arc::clone(&self.healthy.backend),
-                twist,
-            }),
+            backend: Arc::new(Twisted { inner, twist }),
             ..ctx(&self.dir.path().join("other"))
         }
     }
 
     fn held(&self) -> Held {
+        self.held_over(Arc::clone(&self.healthy.backend))
+    }
+
+    fn held_over(&self, inner: Arc<dyn Backend>) -> Held {
         let (reached, resume) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
-        let ctx = self.twisted(Twist::PauseWrite {
+        let twist = Twist::PauseWrite {
             reached: Arc::clone(&reached),
             resume: Arc::clone(&resume),
             done: AtomicBool::new(false),
-        });
+        };
+        let ctx = self.twisted_over(inner, twist);
         Held { ctx, reached, resume }
+    }
+
+    /// Submits "rename [`OLD`] to [`NEW`]" through `held`, and has another repo
+    /// take [`NEW`] between the claim and the config write.
+    async fn rename_losing_the_name(&self, held: &Held) -> (anyhow::Result<Option<String>>, ResolvedRepo) {
+        tokio::join!(self.rename(&held.ctx), async {
+            held.reached.notified().await;
+            let healthy = &self.healthy;
+            settings::release_repo_name(healthy.backend.as_ref(), &healthy.cipher, NEW, &self.repo.uid)
+                .await
+                .unwrap();
+            let other = create(healthy, NEW).await;
+            held.resume.notify_one();
+            other
+        })
     }
 
     /// Submits "rename [`OLD`] to [`NEW`]" through `ctx`.
@@ -287,21 +315,33 @@ async fn a_rename_survives_the_release_of_one_that_lost_before_it() {
 #[tokio::test]
 async fn a_rename_whose_name_is_taken_meanwhile_is_undone() {
     let lab = Lab::new(OLD).await;
-    let held = lab.held();
 
-    let (renamed, other) = tokio::join!(lab.rename(&held.ctx), async {
-        held.reached.notified().await;
-        let healthy = &lab.healthy;
-        settings::release_repo_name(healthy.backend.as_ref(), &healthy.cipher, NEW, &lab.repo.uid)
-            .await
-            .unwrap();
-        let other = create(&lab.healthy, NEW).await;
-        held.resume.notify_one();
-        other
-    });
+    let (renamed, other) = lab.rename_losing_the_name(&lab.held()).await;
 
     assert_eq!(renamed.unwrap(), None);
     lab.assert_called(OLD).await;
+    assert_eq!(lab.named(NEW).await, Some(other.uid.to_string()));
+}
+
+/// The repo is left calling itself by another one's name, and its owner is the
+/// new one: whoever asked for it still has a move to audit.
+#[tokio::test]
+async fn a_rename_that_cannot_be_undone_says_that_it_moved() {
+    let lab = Lab::new(OLD).await;
+    let stored = AtomicBool::new(false);
+    let refusing = lab.twisted(Twist::RefuseSecond { stored });
+
+    let (renamed, other) = lab.rename_losing_the_name(&lab.held_over(refusing.backend)).await;
+
+    let error = renamed.unwrap_err();
+    let moved = MoveUnsettled::of(&error).expect("the repo moved");
+    assert_eq!(moved.trouble, NameTrouble::NewTaken);
+    let audited = format!("{}{}", moved.new_full_name, moved.audit_note());
+    assert_eq!(audited, "alice/new; new name taken by another repo");
+    assert_eq!(repo::audited_new_name(&audited), None);
+    let (config, _) = lab.repo.remote.get_repo_config().await.unwrap();
+    assert_eq!(config.full_name, NEW);
+    assert_eq!(lab.named(OLD).await, Some(lab.repo.uid.to_string()));
     assert_eq!(lab.named(NEW).await, Some(other.uid.to_string()));
 }
 
@@ -315,15 +355,14 @@ async fn a_rename_that_fails_to_write_frees_the_new_name() {
     assert_eq!(lab.named(NEW).await, None);
 }
 
+/// Reported as the move it was, so it is audited as one.
 #[tokio::test]
-async fn a_rename_that_lands_without_an_answer_keeps_the_new_name() {
+async fn a_rename_that_lands_without_an_answer_is_finished() {
     let lab = Lab::new(OLD).await;
 
-    lab.rename(&lab.twisted(Twist::LandThenFail)).await.unwrap_err();
-    lab.assert_called(NEW).await;
+    let renamed = lab.rename(&lab.twisted(Twist::LandThenFail)).await;
 
-    // Submitting it again finishes the move.
-    lab.rename(&lab.healthy).await.unwrap().unwrap();
+    assert_eq!(renamed.unwrap().as_deref(), Some(NEW));
     lab.assert_called(NEW).await;
     assert_eq!(lab.named(OLD).await, None);
 }
@@ -343,7 +382,7 @@ async fn a_rename_that_cannot_confirm_its_new_name_says_that_it_moved() {
     assert_eq!(moved.trouble, NameTrouble::NewNotConfirmed);
     let audited = format!("{}{}", moved.new_full_name, moved.audit_note());
     assert_eq!(audited, "alice/new; new name not confirmed");
-    assert_eq!(repo::audited_new_name(&audited), NEW);
+    assert_eq!(repo::audited_new_name(&audited), Some(NEW));
     lab.assert_called(NEW).await;
     assert_eq!(lab.named(OLD).await, Some(lab.repo.uid.to_string()));
 

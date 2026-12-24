@@ -376,6 +376,8 @@ async fn a_fork_with_no_date_in_its_config_is_dated_by_the_audit_trail() {
         )
         .await;
         record("repo.move", "bob/second", "bob/renamed").await;
+        let not_its_own = "bob/renamed; new name taken by another repo";
+        record("repo.move", "bob/other", not_its_own).await;
     }
     let (ok, text) = fsck(dir.path(), &[]);
     assert!(ok, "{text}");

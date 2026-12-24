@@ -335,7 +335,7 @@ pub async fn release_former_repo_name(
 /// # Errors
 ///
 /// The repo has no config, or it can't be read.
-async fn repo_config_uncached(backend: &dyn Backend, cipher: &Cipher, uid: &Uid) -> Result<RepoConfig> {
+pub(crate) async fn repo_config_uncached(backend: &dyn Backend, cipher: &Cipher, uid: &Uid) -> Result<RepoConfig> {
     let key = RepoConfig::COLLECTION.key(uid.as_str())?;
     let sealed = tempfile::Builder::new()
         .prefix(".gitquarry-tmp-")

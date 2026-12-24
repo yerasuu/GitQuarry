@@ -48,7 +48,8 @@ pub(super) async fn read(
     entries
 }
 
-/// The name that the repo called `entry.target` got, if `entry` is of a move.
+/// The name that the repo called `entry.target` got, if `entry` is of a move and
+/// that name didn't go to another repo.
 pub(super) fn moved_to(entry: &AuditEntry) -> Option<&str> {
     let detail = entry.detail.as_deref()?;
     let moved_to = match entry.action.as_str() {
@@ -57,5 +58,5 @@ pub(super) fn moved_to(entry: &AuditEntry) -> Option<&str> {
         "repo.batch.move" => detail.split_once(" to=")?.1,
         _ => return None,
     };
-    Some(audited_new_name(moved_to))
+    audited_new_name(moved_to)
 }

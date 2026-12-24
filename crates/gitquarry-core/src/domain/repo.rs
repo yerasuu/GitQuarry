@@ -243,8 +243,8 @@ pub async fn create(
 /// edit was a move to that same name), the repo is soft-deleted or claimed by
 /// a purge, or it doesn't fit in the new owner's storage quota (in `locale`,
 /// see [`MoveOverQuota`]). `Err` too if the repo did move but its new name
-/// couldn't be confirmed or its old one released ([`MoveUnsettled`]): the caller
-/// must still audit that as a move.
+/// couldn't be confirmed, went to another repo, or its old one couldn't be
+/// released ([`MoveUnsettled`]): the caller must still audit that as a move.
 pub async fn rename(
     ctx: &AppContext,
     resolved: &ResolvedRepo,
@@ -348,10 +348,15 @@ pub enum NameTrouble {
     OldNotReleased(Vec<String>),
     /// The new name may not lead to the repo. The old one was kept.
     NewNotConfirmed,
+    /// The new name went to another repo, and the move couldn't be undone: the
+    /// config carries the new name and owner, the repo holds only the old name,
+    /// and neither opens it.
+    NewTaken,
 }
 
 const AUDITED_OLD_NAME: &str = "; old name not released: ";
 const AUDITED_NEW_NAME: &str = "; new name not confirmed";
+const AUDITED_TAKEN_NAME: &str = "; new name taken by another repo";
 
 impl MoveUnsettled {
     /// The [`MoveUnsettled`] `err` carries, if the repo moved all the same.
@@ -365,6 +370,7 @@ impl MoveUnsettled {
         match &self.trouble {
             NameTrouble::OldNotReleased(names) => format!("{AUDITED_OLD_NAME}{}", names.join(", ")),
             NameTrouble::NewNotConfirmed => AUDITED_NEW_NAME.to_string(),
+            NameTrouble::NewTaken => AUDITED_TAKEN_NAME.to_string(),
         }
     }
 }
@@ -382,17 +388,27 @@ impl std::fmt::Display for MoveUnsettled {
             NameTrouble::NewNotConfirmed => {
                 f.write_str("repo moved, but its new name couldn't be confirmed; its old name is kept, move it again")
             }
+            NameTrouble::NewTaken => write!(
+                f,
+                "another repo took {new_full_name} meanwhile, and the move couldn't be undone: the repo opens under \
+                 neither name until a bulk move gives it a free one"
+            ),
         }
     }
 }
 
 /// The new name in what an audit entry of a move says, without the
-/// [`MoveUnsettled::audit_note`] it may end in.
-pub fn audited_new_name(moved_to: &str) -> &str {
-    [AUDITED_OLD_NAME, AUDITED_NEW_NAME]
+/// [`MoveUnsettled::audit_note`] it may end in. `None` if that name was never
+/// the repo's but another one's ([`NameTrouble::NewTaken`]).
+pub fn audited_new_name(moved_to: &str) -> Option<&str> {
+    if moved_to.ends_with(AUDITED_TAKEN_NAME) {
+        return None;
+    }
+    let name = [AUDITED_OLD_NAME, AUDITED_NEW_NAME]
         .into_iter()
         .find_map(|note| moved_to.split_once(note))
-        .map_or(moved_to, |(name, _note)| name)
+        .map_or(moved_to, |(name, _note)| name);
+    Some(name)
 }
 
 /// `Err(MoveOverQuota)` if moving the repo described by `config` to
@@ -447,12 +463,13 @@ pub(crate) async fn hold_copy_room<'a>(
 
 /// Undoes a move whose new name, `taken`, went to another repo between its
 /// claim and the config write: `restore` puts back the identity the config had
-/// before. Does nothing if the config has moved on from `taken` since.
+/// before. Does nothing if the config has moved on from `taken` since, which is
+/// also how a write that failed after landing is told on the next attempt.
 ///
 /// # Errors
 ///
-/// The config couldn't be read or written, or kept changing: the repo still
-/// calls itself `taken`, but its old name must still lead to it.
+/// The config couldn't be read or written, or kept changing: the repo may still
+/// call itself `taken`, but its old name must still lead to it.
 async fn move_back(
     backend: &dyn Backend,
     cipher: &Cipher,
@@ -461,18 +478,40 @@ async fn move_back(
     restore: impl Fn(&mut RepoConfig),
 ) -> Result<()> {
     const MAX_ATTEMPTS: u32 = 5;
+    let mut failure = None;
     for attempt in 1..=MAX_ATTEMPTS {
         let (mut config, etag) = storage::settings::get_repo_config(backend, uid.as_str(), cipher).await?;
         if config.full_name != taken {
             return Ok(());
         }
         restore(&mut config);
-        match storage::settings::put_repo_config(backend, uid.as_str(), &config, etag.as_deref(), cipher).await? {
-            Cas::Ok => return Ok(()),
-            Cas::Conflict => storage::cas_retry_backoff(attempt).await,
+        match storage::settings::put_repo_config(backend, uid.as_str(), &config, etag.as_deref(), cipher).await {
+            Ok(Cas::Ok) => return Ok(()),
+            Ok(Cas::Conflict) => failure = None,
+            Err(e) => failure = Some(e),
+        }
+        storage::cas_retry_backoff(attempt).await;
+    }
+    Err(failure.unwrap_or_else(|| {
+        anyhow::anyhow!("{taken} belongs to another repo, and the config of {uid} kept changing while giving it up")
+    }))
+}
+
+/// Whether the identity in `written`, whose write reported an error, is the one
+/// the bucket holds. `false` when that can't be read either.
+async fn landed_all_the_same(backend: &dyn Backend, cipher: &Cipher, uid: &Uid, written: &RepoConfig) -> bool {
+    match storage::settings::repo_config_uncached(backend, cipher, uid).await {
+        Ok(stored) => {
+            stored.full_name == written.full_name
+                && stored.owner == written.owner
+                && stored.display_name == written.display_name
+        }
+        Err(e) => {
+            tracing::warn!(target: "gitquarry::repo", repo = %uid, error = %format!("{e:#}"),
+                "couldn't tell whether a move whose write failed landed");
+            false
         }
     }
-    bail!("{taken} belongs to another repo, and the config of {uid} kept changing while giving it up")
 }
 
 /// `expected_etag: None` takes whatever config is current at the read.
@@ -547,36 +586,47 @@ async fn relocate(
         &ctx.cipher,
     )
     .await;
-    if !matches!(stored, Ok(Cas::Ok)) {
-        // A failed write may still have landed, and a conflict may be the same
-        // move submitted twice: only the config tells whose the name is.
+    let landed = match &stored {
+        Ok(cas) => *cas == Cas::Ok,
+        // Finished like any other move then, because the caller audits what
+        // this returns and an error would leave no trace of it.
+        Err(_) => landed_all_the_same(backend.as_ref(), &ctx.cipher, &resolved.uid, &new_config).await,
+    };
+    if !landed {
+        // Either may still be of a move that landed, a conflict for being the
+        // same one submitted twice: only the config tells whose the name is.
         storage::settings::try_release_unused_repo_name(backend.as_ref(), &ctx.cipher, new_full_name, &resolved.uid)
             .await;
         return stored.map(Some);
     }
     let confirmed =
         storage::settings::confirm_repo_name(backend.as_ref(), &ctx.cipher, new_full_name, &resolved.uid).await;
-    if matches!(confirmed, Ok(false)) {
-        move_back(backend.as_ref(), &ctx.cipher, &resolved.uid, new_full_name, |config| {
+    let confirmed = if matches!(confirmed, Ok(false)) {
+        let undone = move_back(backend.as_ref(), &ctx.cipher, &resolved.uid, new_full_name, |config| {
             config.full_name.clone_from(&current_config.full_name);
             config.owner.clone_from(&current_config.owner);
             config.display_name.clone_from(&current_config.display_name);
         })
-        .await?;
-        return Ok(None);
-    }
+        .await;
+        match undone {
+            Ok(()) => return Ok(None),
+            Err(e) => Err((e, NameTrouble::NewTaken)),
+        }
+    } else {
+        confirmed.map_err(|e| (e, NameTrouble::NewNotConfirmed))
+    };
     if let Some(old_owner) = &current_config.owner {
         storage::settings::remove_owner_index(ctx.backend().as_ref(), &ctx.cipher, old_owner, &resolved.uid).await;
     }
     if let Some(owner) = &new_config.owner {
         storage::settings::add_owner_index(ctx.backend().as_ref(), &ctx.cipher, owner, &resolved.uid).await;
     }
-    // Before the old name goes: with the new one unconfirmed, it may be the
-    // only name that still leads to the repo.
-    if let Err(e) = confirmed {
+    // Before the old name goes: without the new one, it may be the only name
+    // that still leads to the repo.
+    if let Err((e, trouble)) = confirmed {
         return Err(e.context(MoveUnsettled {
             new_full_name: new_full_name.to_string(),
-            trouble: NameTrouble::NewNotConfirmed,
+            trouble,
         }));
     }
     // The name the caller knew isn't always the one this move replaced: another
