@@ -14,6 +14,10 @@ use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+/// The server derives its key before it serves or fails: seconds of CPU in a
+/// debug build, minutes on a machine running many at once.
+const STARTUP: Duration = Duration::from_secs(300);
+
 const PASSPHRASE: &str = "hunter2";
 const PASSPHRASE_VAR: &str = "GITQUARRY_TEST_CHILD_ENV_PASSPHRASE";
 const STRAY_VAR: &str = "GITQUARRY_TEST_CHILD_ENV_STRAY";
@@ -112,7 +116,7 @@ impl Server {
             .spawn()
             .unwrap();
         let mut server = Server { child, web_port };
-        let deadline = Instant::now() + Duration::from_secs(60);
+        let deadline = Instant::now() + STARTUP;
         let pid = server.child.id();
         while !(listens(pid, web_port) && listens(pid, ssh_port)) {
             if let Some(status) = server.child.try_wait().unwrap() {

@@ -20,6 +20,10 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::sync::{oneshot, watch};
 
+/// The server derives its key before it serves or fails: seconds of CPU in a
+/// debug build, minutes on a machine running many at once.
+const STARTUP: Duration = Duration::from_secs(300);
+
 const PASSPHRASE: &str = "hunter2";
 const REPO: &str = "alice/proj";
 
@@ -145,7 +149,7 @@ impl Server {
             ssh_port,
             log,
         };
-        let deadline = Instant::now() + Duration::from_secs(60);
+        let deadline = Instant::now() + STARTUP;
         while !(server.listens(web_port) && server.listens(ssh_port)) {
             if let Some(status) = server.child.try_wait().unwrap() {
                 return Err(format!("the server exited ({status}) at startup:\n{}", server.log()));

@@ -16,6 +16,10 @@ use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+/// The server derives its key before it serves or fails: seconds of CPU in a
+/// debug build, minutes on a machine running many at once.
+const STARTUP: Duration = Duration::from_secs(300);
+
 const PASSPHRASE: &str = "hunter2";
 const REPO: &str = "alice/proj";
 const HELD: &str = "another gitquarry instance is using the mirrors directory";
@@ -107,7 +111,7 @@ impl Server {
         let mut last = String::new();
         for attempt in 0..4 {
             let mut server = Self::spawn(root, colour, mirrors);
-            let deadline = Instant::now() + Duration::from_secs(60);
+            let deadline = Instant::now() + STARTUP;
             let mut came_up = true;
             let pid = server.child.id();
             while !(listens(pid, server.web_port) && listens(pid, server.ssh_port)) {
@@ -168,7 +172,7 @@ impl Drop for Server {
 
 async fn assert_refused(root: &Path, colour: &str, mirrors: &Path) {
     let mut refused = Server::spawn(root, colour, mirrors);
-    let status = refused.wait_exit(Duration::from_secs(60)).await;
+    let status = refused.wait_exit(STARTUP).await;
     assert!(!status.success());
     let log = refused.log();
     assert!(log.contains(HELD), "no lock message in:\n{log}");
@@ -242,7 +246,7 @@ async fn a_second_server_on_one_cache_dir_refuses() {
 
     let mut blue = Server::start(root, "blue", &root.join("mirrors-blue")).await;
     let mut green = Server::spawn(root, "green", &root.join("mirrors-green"));
-    assert!(!green.wait_exit(Duration::from_secs(60)).await.success());
+    assert!(!green.wait_exit(STARTUP).await.success());
     let log = green.log();
     assert!(
         log.contains("another gitquarry instance is using the s3db cache directory"),

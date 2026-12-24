@@ -11,6 +11,10 @@ use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+/// The server derives its key before it serves or fails: seconds of CPU in a
+/// debug build, minutes on a machine running many at once.
+const STARTUP: Duration = Duration::from_secs(300);
+
 const PASSPHRASE: &str = "hunter2";
 
 /// A bucket with one user, so the server starts instead of the wizard.
@@ -90,7 +94,7 @@ impl Server {
             .spawn()
             .unwrap();
         let mut server = Server { child, web_port, log };
-        let deadline = Instant::now() + Duration::from_secs(60);
+        let deadline = Instant::now() + STARTUP;
         let pid = server.child.id();
         while !(listens(pid, web_port)
             && listens(pid, ssh_port)

@@ -14,6 +14,10 @@ use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+/// The server derives its key before it serves or fails: seconds of CPU in a
+/// debug build, minutes on a machine running many at once.
+const STARTUP: Duration = Duration::from_secs(300);
+
 const PASSPHRASE: &str = "hunter2";
 const TOKENS: [&str; 3] = [
     "federation-internal-token",
@@ -101,7 +105,7 @@ impl Server {
             .unwrap();
         let mut server = Server(child);
         let log = || std::fs::read_to_string(&log).unwrap_or_default();
-        let deadline = Instant::now() + Duration::from_secs(60);
+        let deadline = Instant::now() + STARTUP;
         while std::net::TcpStream::connect(("127.0.0.1", web_port)).is_err() {
             let exited = server.0.try_wait().unwrap();
             assert!(exited.is_none(), "exited at startup:\n{}", log());
