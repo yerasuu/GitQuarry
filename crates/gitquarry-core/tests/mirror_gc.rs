@@ -148,6 +148,30 @@ async fn a_large_mirror_still_gets_evicted_under_size_pressure() {
     sweep_until_evicted(ctx, &[root.path().join("big-repo")]).await;
 }
 
+/// A fork of a peer's repo packs it there, and a server that is killed leaves
+/// the pack behind.
+#[tokio::test]
+async fn sweep_removes_only_the_scratch_directories_nobody_uses_any_more() {
+    let root = tempfile::tempdir().unwrap();
+    let scratch = |name: &str, hours: u64| {
+        let dir = root.path().join(name);
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join("pack-1.pack"), "PACK").unwrap();
+        let modified = SystemTime::now() - Duration::from_secs(hours * 3600);
+        std::fs::File::open(&dir).unwrap().set_modified(modified).unwrap();
+        dir
+    };
+    let in_use = scratch(".gitquarry-tmp-inuse", 20);
+    let abandoned = scratch(".gitquarry-tmp-abandoned", 25);
+    // Goes after the scratch directories, so the whole pass has run by then.
+    make_fake_mirror(root.path(), "old-repo", Duration::from_secs(2 * 3600), 0);
+
+    let ctx = sweep_ctx(root.path(), Duration::from_secs(3600), u64::MAX, u64::MAX);
+    sweep_until_evicted(ctx, &[abandoned, root.path().join("old-repo")]).await;
+
+    assert!(in_use.join("pack-1.pack").exists());
+}
+
 /// The git a request started goes on when the request is dropped, here waiting
 /// for a lock that another one holds.
 #[tokio::test]

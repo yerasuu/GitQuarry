@@ -101,10 +101,15 @@ pub async fn seed_from_remote(
         refs: refs.into_iter().map(|r| (r.name, r.sha)).collect(),
         head,
     };
-    let pack_dir = crate::git::scratch_dir(&mirror.path)?;
+    // Beside the mirrors and not in this one, which may be removed or fetched
+    // anew once it is let go below.
+    let pack_dir = crate::git::scratch_dir(&ctx.mirrors_root)?;
     let pack = crate::git::pack_all_objects(&mirror.path, pack_dir.path())
         .await?
         .with_context(|| format!("{source_repo_name} of {peer_label} has refs but no objects"))?;
+    // The upload may take minutes, and whoever wants to refresh the mirror waits
+    // for this to end, with everybody who opens it queued behind them.
+    drop(mirror);
     let pack_bytes = tokio::fs::metadata(&pack.pack_path).await?.len();
     let _room = owner_quota::hold_room(ctx, &dest_owner, std::future::ready(Ok(pack_bytes))).await?;
 

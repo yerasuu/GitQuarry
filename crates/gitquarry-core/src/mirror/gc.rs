@@ -207,7 +207,38 @@ pub async fn prewarm_recent_mirrors(ctx: Arc<AppContext>) {
         .await;
 }
 
+/// How old a scratch directory in `mirrors_root` is before the sweep takes it
+/// for one whose process was killed. Its age is that of the pack in it, which
+/// may still be on its way to the bucket.
+const SCRATCH_ABANDONED_AFTER: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// Removes what a fork of a peer's repo left in `mirrors_root` when the server
+/// was killed: up to a gigabyte each that no mirror's eviction reaches.
+async fn remove_abandoned_scratch(mirrors_root: &Path) {
+    let Ok(mut entries) = tokio::fs::read_dir(mirrors_root).await else {
+        return;
+    };
+    while let Ok(Some(entry)) = entries.next_entry().await {
+        if !entry
+            .file_name()
+            .to_string_lossy()
+            .starts_with(crate::git::SCRATCH_PREFIX)
+        {
+            continue;
+        }
+        let modified = entry.metadata().await.and_then(|m| m.modified()).ok();
+        if modified
+            .and_then(|at| at.elapsed().ok())
+            .is_some_and(|age| age > SCRATCH_ABANDONED_AFTER)
+            && let Err(e) = tokio::fs::remove_dir_all(entry.path()).await
+        {
+            warn!(path = %entry.path().display(), error = %e, "couldn't remove an abandoned scratch directory");
+        }
+    }
+}
+
 async fn sweep_once(ctx: &AppContext) -> Result<()> {
+    remove_abandoned_scratch(&ctx.mirrors_root).await;
     let mirrors = list_mirrors(&ctx.mirrors_root).await?;
     let now = SystemTime::now();
 

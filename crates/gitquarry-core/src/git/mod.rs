@@ -257,6 +257,9 @@ fn describe(args: &[&OsStr]) -> String {
         .join(" ")
 }
 
+/// What the name of every [`scratch_dir`] starts with.
+pub(crate) const SCRATCH_PREFIX: &str = ".gitquarry-tmp-";
+
 /// Temp dir for building packs, created INSIDE `git_dir` (not the system
 /// /tmp): `git pack-objects` writes its temp file and renames it to the
 /// final destination, and that rename fails with "Invalid cross-device
@@ -265,7 +268,7 @@ fn describe(args: &[&OsStr]) -> String {
 /// disk).
 pub fn scratch_dir(git_dir: &Path) -> Result<tempfile::TempDir> {
     tempfile::Builder::new()
-        .prefix(".gitquarry-tmp-")
+        .prefix(SCRATCH_PREFIX)
         .tempdir_in(git_dir)
         .with_context(|| format!("creating temp dir in {}", git_dir.display()))
 }

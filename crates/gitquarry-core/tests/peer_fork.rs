@@ -421,18 +421,29 @@ async fn a_fork_without_a_copy_slot_is_refused_before_the_peer_is_asked() {
     assert!(slots.0.is_ok() && slots.1.is_ok(), "a failed fork kept its slot");
 }
 
-/// The real backend, except that no repo's config can be written.
 #[derive(Debug)]
-struct NoConfigWrites(Arc<dyn Backend>);
+enum Quirk {
+    NoConfigWrites,
+    /// Notifies `reached` for each pack, then waits for `resume`.
+    HeldPacks {
+        reached: Arc<Notify>,
+        resume: Arc<Notify>,
+    },
+}
+
+/// The real backend, except for its quirk.
+#[derive(Debug)]
+struct Quirky(Arc<dyn Backend>, Quirk);
 
 #[async_trait::async_trait]
-impl Backend for NoConfigWrites {
+impl Backend for Quirky {
     async fn get(&self, key: &str) -> anyhow::Result<(Vec<u8>, Option<String>)> {
         self.0.get(key).await
     }
 
     async fn put_cas(&self, key: &str, body: Vec<u8>, expected_etag: Option<&str>) -> anyhow::Result<Cas> {
-        anyhow::ensure!(!key.ends_with("/config.json"), "write of {key} refused");
+        let refused = matches!(self.1, Quirk::NoConfigWrites) && key.ends_with("/config.json");
+        anyhow::ensure!(!refused, "write of {key} refused");
         self.0.put_cas(key, body, expected_etag).await
     }
 
@@ -457,6 +468,12 @@ impl Backend for NoConfigWrites {
     }
 
     async fn put_stream(&self, key: &str, source: &Path) -> anyhow::Result<()> {
+        if let Quirk::HeldPacks { reached, resume } = &self.1
+            && key.ends_with(".pack")
+        {
+            reached.notify_one();
+            resume.notified().await;
+        }
         self.0.put_stream(key, source).await
     }
 
@@ -478,7 +495,7 @@ async fn a_fork_whose_config_cannot_be_written_leaves_nothing_behind() {
     let ctx = lab_peers(&dir.path().join("a"));
     let bucket = Arc::clone(&ctx.backend);
     let ctx = AppContext {
-        backend: Arc::new(NoConfigWrites(Arc::clone(&bucket))),
+        backend: Arc::new(Quirky(Arc::clone(&bucket), Quirk::NoConfigWrites)),
         ..ctx
     };
 
@@ -488,4 +505,38 @@ async fn a_fork_whose_config_cannot_be_written_leaves_nothing_behind() {
     assert_eq!(bucket.list_prefix("repos/").await.unwrap(), Vec::new());
     let healthy = AppContext { backend: bucket, ..ctx };
     assert!(peer.fork(&healthy).await.unwrap().is_some());
+}
+
+/// An upload takes as long as the bucket makes it, and a refresh that waited
+/// for it would keep every other visitor waiting behind.
+#[tokio::test]
+async fn a_fork_still_uploading_does_not_hold_up_the_mirror() {
+    let dir = tempfile::tempdir().unwrap();
+    let peer = Peer::start(&dir.path().join("b")).await;
+    let forked = peer.commit("one\n").await;
+    let (reached, resume) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
+    let ctx = lab_peers(&dir.path().join("a"));
+    let quirk = Quirk::HeldPacks {
+        reached: Arc::clone(&reached),
+        resume: Arc::clone(&resume),
+    };
+    let ctx = Arc::new(AppContext {
+        backend: Arc::new(Quirky(Arc::clone(&ctx.backend), quirk)),
+        ..ctx
+    });
+
+    let (fork, refreshed) = tokio::join!(peer.fork(&ctx), async {
+        reached.notified().await;
+        let newer = peer.commit("two\n").await;
+        age_last_fetch(&ctx);
+        let opened = tokio::time::timeout(Duration::from_secs(20), peer.open(&ctx)).await;
+        resume.notify_one();
+        (newer, opened)
+    });
+
+    let (newer, opened) = refreshed;
+    let opened = opened.expect("the refresh waited for the upload");
+    assert_eq!(opened.unwrap().unwrap(), newer);
+    let (manifest, _etag) = fork.unwrap().unwrap().remote.get_manifest().await.unwrap();
+    assert_eq!(manifest.refs.get("refs/heads/main"), Some(&forked));
 }
