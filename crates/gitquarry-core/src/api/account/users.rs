@@ -17,6 +17,7 @@ use crate::auth::domain::user::{self, NewUser, Preference};
 use crate::auth::entities::User;
 use crate::auth::username_lookups::Lookup;
 use crate::storage::Cas;
+use crate::storage::settings;
 use crate::storage::uid::Uid;
 use crate::validate;
 use axum::Json;
@@ -412,10 +413,13 @@ pub(in crate::api) async fn create_user(
             }
             let is_admin = body.is_admin.unwrap_or(false);
             if mode == Mode::DryRun {
-                if access::namespace_reserved(backend.as_ref(), &ctx.cipher, &body.username)
+                let reserved = access::namespace_reserved(backend.as_ref(), &ctx.cipher, &body.username)
                     .await
-                    .map_err(|e| ApiError::internal(&e))?
-                {
+                    .map_err(|e| ApiError::internal(&e))?;
+                let repo = settings::repo_name_claim(backend.as_ref(), &ctx.cipher, &body.username)
+                    .await
+                    .map_err(|e| ApiError::internal(&e))?;
+                if reserved || repo.is_some() {
                     return Err(taken());
                 }
                 let preview = User {

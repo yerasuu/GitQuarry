@@ -12,6 +12,7 @@ use crate::auth::entities::{Permission, SavedFilter, User};
 use crate::auth::username_lookups::Lookup;
 use crate::storage::Cas;
 use crate::storage::history::forget_deleted_history;
+use crate::storage::settings;
 use crate::storage::uid::Uid;
 use anyhow::{Context, Result, bail};
 use gitquarry_auth_crypto::{password, totp};
@@ -24,7 +25,8 @@ use std::collections::BTreeMap;
 /// transaction — either all of them land, or none do, with no manual
 /// rollback-on-failure dance needed in between. `None` if any of those keys
 /// is already claimed by something else (a user, a group, or a pre-existing
-/// index entry) — the transaction's `Cas::Conflict` doesn't distinguish
+/// index entry), or if a repo with no namespace is called `username`, since its
+/// name would make it the new account's — the transaction's `Cas::Conflict` doesn't distinguish
 /// which one lost, so every such case collapses to the same "already taken"
 /// outcome `username`-only conflicts used to have on their own.
 /// Bundled so [`create`] doesn't cross clippy's `too_many_arguments` --
@@ -51,6 +53,12 @@ pub async fn create(ctx: &AppContext, new_user: NewUser<'_>) -> Result<Option<Ca
         locale,
     } = new_user;
     access::validate_username(username)?;
+    if settings::repo_name_claim(ctx.backend().as_ref(), &ctx.cipher, username)
+        .await?
+        .is_some()
+    {
+        return Ok(None);
+    }
 
     // Validated (and, for named repos, resolved) before any txn op is
     // built, same as before: a bad entry here must short-circuit with no
@@ -158,6 +166,14 @@ pub async fn create(ctx: &AppContext, new_user: NewUser<'_>) -> Result<Option<Ca
         delete(ctx, username)
             .await
             .context("another account took the email meanwhile, and the user just created couldn't be removed")?;
+        return Ok(None);
+    }
+    // One created since the check above; `AppContext::create_repo` looks for
+    // this account's reservation the same way.
+    if settings::repo_name_claimed_since(ctx.backend().as_ref(), username).await? {
+        delete(ctx, username)
+            .await
+            .context("a repo took the name meanwhile, and the user just created couldn't be removed")?;
         return Ok(None);
     }
     Ok(Some(cas))

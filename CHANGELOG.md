@@ -153,6 +153,7 @@ serves for the running version.
 - An address that one account sets as its email while another adds it as an additional one stays with one of them. Both could end up with it, and the commits of one were shown as the other's.
 - A merge request edited at the very moment it was merged shows as merged. It stayed open, with its commit already on the target branch.
 - A group can no longer be deleted while a subgroup of it is being created, which left the subgroup without its parent and its name free for whoever took the parent's next. A group and a repository created with the same path at the same time no longer both succeed: at most one stays, and sometimes neither, so try again.
+- An account can no longer be created under the name of a repository that has no namespace, which became the new account's.
 - `gitquarry fsck` no longer lists LFS objects, releases, merge requests, issues, webhooks and mirror records as unexpected. Only objects gitquarry never writes are left in that list.
 - `gitquarry backfill-repo-index --apply` names each index entry it couldn't write and exits 1. It said the indexes were rebuilt.
 - An instance with no password user left offers the bootstrap URL again at startup when its count of them was left too high by a crash or a storage failure. Before, it kept asking for a login nobody had.

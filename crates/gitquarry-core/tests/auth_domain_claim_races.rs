@@ -5,7 +5,9 @@ use gitquarry_core::app::AppContext;
 use gitquarry_core::auth::access;
 use gitquarry_core::auth::domain::user;
 use gitquarry_core::auth::entities::User;
+use gitquarry_core::domain::repo;
 use gitquarry_core::storage::Cas;
+use gitquarry_core::storage::entities::Visibility;
 use gitquarry_i18n::Locale;
 use gitquarry_test_support::interrupted::{Before, Interrupted};
 use gitquarry_test_support::{account, ctx};
@@ -383,4 +385,45 @@ async fn an_account_created_with_an_email_added_elsewhere_meanwhile_is_not_creat
     assert_eq!(created.unwrap(), None);
     assert!(lab.user("alice").await.is_none());
     assert!(lab.calm.backend.get(EMAIL_CLAIM).await.unwrap().1.is_none());
+}
+
+/// A repo with no namespace, whose name is the username [`newcomer`] asks for.
+async fn repo_called_alice(ctx: &AppContext) {
+    let created = repo::create(ctx, "alice", None, None, None, Visibility::Private).await;
+    assert!(created.unwrap().is_some());
+}
+
+/// Neither the account nor its reservation, which would keep a group off the
+/// name too.
+async fn assert_no_account_alice(lab: &Lab) {
+    assert!(lab.user("alice").await.is_none());
+    let reserved = access::namespace_reserved(lab.calm.backend.as_ref(), &lab.calm.cipher, "alice").await;
+    assert!(!reserved.unwrap());
+}
+
+#[tokio::test]
+async fn an_account_is_not_created_under_the_name_of_a_repo() {
+    let lab = Lab::new(&[]).await;
+    repo_called_alice(&lab.calm).await;
+
+    let created = user::create(&lab.calm, newcomer(None, None)).await;
+
+    assert_eq!(created.unwrap(), None);
+    assert_no_account_alice(&lab).await;
+}
+
+#[tokio::test]
+async fn an_account_whose_name_a_repo_takes_meanwhile_is_not_created() {
+    let lab = Lab::new(&[]).await;
+    let other = Arc::clone(&lab.calm);
+    let reservation = access::namespace_reservation_key("alice").unwrap();
+    let (busy, bucket) = lab.interrupted(Before::Put, reservation, async move {
+        repo_called_alice(&other).await;
+    });
+
+    let created = user::create(&busy, newcomer(None, None)).await;
+
+    assert!(bucket.happened().await);
+    assert_eq!(created.unwrap(), None);
+    assert_no_account_alice(&lab).await;
 }
