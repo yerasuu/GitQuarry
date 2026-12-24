@@ -420,7 +420,7 @@ serves for the running version.
 - A sync cut short while it writes refs no longer leaves a mirror with part of them, and a peer's mirror is not shown until a fetch completes.
 - A failed fetch of a peer's repo no longer removes its mirror while a git left by an earlier visitor is still writing in it.
 - Trimming the local mirror cache no longer removes a mirror while a git left by a request that ended is still writing in it.
-- A forge that floods an external mirror's sync with refs or messages can no longer use up the server's memory: the sync fails and says why.
+- A forge that floods an external mirror's sync with refs or messages can no longer use up the server's memory: the sync fails and says why. That includes one that answers with a normal list first and floods the fetch or the push after it, which went on for five minutes; on Linux, each git process that holds the refs is now stopped at 1 GiB. What git needs for the objects themselves isn't limited.
 - The front page no longer lists the users and the audit log on every visit:
   the user count and the releases and merges under "recent activity" may lag
   by up to 10 seconds. What each visitor may see is still checked each time.

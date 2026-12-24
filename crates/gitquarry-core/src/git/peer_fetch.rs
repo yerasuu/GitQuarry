@@ -2,13 +2,12 @@
 //! decides how long it takes to answer and how much it sends, so every run
 //! here is bounded in time, in memory and in the size of the pack it writes.
 
+use super::kill_group::KillGroup;
 use super::peer_watch::{note_progress, stalled, without_progress};
 use super::remote_output::{MAX_STDOUT, RemoteFlood, read_stderr, read_stdout_up_to};
 use super::{apply_ref_changes, describe, list_refs, run_writer, set_head};
 use crate::peer_guard::CheckedPeerUrl;
 use anyhow::{Context, Result, anyhow, bail};
-use rustix::io::Errno;
-use rustix::process::{Pid, Signal, kill_process_group};
 use std::ffi::OsStr;
 use std::path::Path;
 use std::process::Stdio;
@@ -340,35 +339,6 @@ fn isolate(cmd: &mut Command) {
         .env("LC_ALL", "C")
         // Not a directory, so no dotfile can exist under it.
         .env("HOME", "/dev/null");
-}
-
-/// Kills a git run's whole process group when dropped, which is what happens
-/// to a run past its timeout and to one cut by a drain. Killing git
-/// alone is not enough: its `git-remote-http` stays connected to the peer for
-/// as long as the peer likes, after the fetch slot it was counted under is
-/// free again.
-struct KillGroup(Option<Pid>);
-
-impl KillGroup {
-    fn led_by(pid: Option<u32>) -> Self {
-        Self(pid.and_then(|pid| i32::try_from(pid).ok()).and_then(Pid::from_raw))
-    }
-
-    fn disarm(&mut self) {
-        self.0 = None;
-    }
-}
-
-impl Drop for KillGroup {
-    fn drop(&mut self) {
-        // `SRCH` is a group that already exited on its own.
-        if let Some(pid) = self.0
-            && let Err(e) = kill_process_group(pid, Signal::KILL)
-            && e != Errno::SRCH
-        {
-            tracing::warn!(error = %e, "couldn't kill a git run against a peer");
-        }
-    }
 }
 
 /// What a stopped `index-pack` leaves in `objects/pack`: its temporary pack

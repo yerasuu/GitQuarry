@@ -8,6 +8,7 @@
 //! `run`/`run_text` wrapper because those four don't need it duplicated.
 
 use anyhow::{Context, Result, bail};
+use gitquarry_core::git::KillGroup;
 use gitquarry_core::git::remote_output::{RemoteFlood, read_stderr, read_stdout};
 use std::ffi::OsStr;
 use std::path::Path;
@@ -140,21 +141,31 @@ async fn run_authed_with(mut cmd: Command, git_dir: Option<&Path>, token: &str, 
     cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
+        // The group `KillGroup` signals; git's helpers inherit it.
+        .process_group(0)
         .kill_on_drop(true);
     let mut child = cmd
         .spawn()
         .with_context(|| format!("couldn't run git {}", describe(args)))?;
+    let leader = child.id();
+    let mut group = KillGroup::led_by(leader);
     let stdout = child.stdout.take().context("git's stdout is not piped")?;
     let stderr = child.stderr.take().context("git's stderr is not piped")?;
     let output = async {
         let (out, err) = tokio::try_join!(read_stdout(stdout), read_stderr(stderr, |_| {}))?;
         anyhow::Ok((child.wait().await?, out, err))
     };
-    let (status, out, err) = tokio::time::timeout(GIT_OP_TIMEOUT, output)
-        .await
-        .map_err(|_elapsed| anyhow::anyhow!("git {} timed out after {GIT_OP_TIMEOUT:?}", describe(args)))?
-        // One message, since callers redact and pass on only the outermost.
-        .map_err(|e| anyhow::anyhow!("git {} was stopped: {e:#}", describe(args)))?;
+    let (status, out, err) = tokio::select! {
+        output = tokio::time::timeout(GIT_OP_TIMEOUT, output) => output
+            .map_err(|_elapsed| anyhow::anyhow!("git {} timed out after {GIT_OP_TIMEOUT:?}", describe(args)))?
+            // One message, since callers redact and pass on only the outermost.
+            .map_err(|e| anyhow::anyhow!("git {} was stopped: {e:#}", describe(args)))?,
+        () = crate::ref_memory::exceeded(leader, REFS_MAX_MEMORY) => bail!(
+            "git {} was stopped: the remote sent more than git can hold in {REFS_MAX_MEMORY} bytes of memory",
+            describe(args)
+        ),
+    };
+    group.disarm();
     if !status.success() {
         bail!(
             "git {} failed: {}",
@@ -165,18 +176,19 @@ async fn run_authed_with(mut cmd: Command, git_dir: Option<&Path>, token: &str, 
     Ok(out)
 }
 
-/// Memory `git ls-remote` may allocate, over two million refs: it holds the
-/// forge's whole list before it prints any of it. Only that run has a limit,
-/// since what a fetch or a push needs grows with the repository.
-const LS_REMOTE_MAX_MEMORY: u64 = 1024 * 1024 * 1024;
+/// Memory each git process that holds a forge's refs may take, over two million
+/// of them. A fetch or a push is watched for it (`crate::ref_memory`), since what
+/// its other processes need grows with the repository; `git ls-remote` handles
+/// nothing but refs, so it has it as a limit it can't get past.
+const REFS_MAX_MEMORY: u64 = 1024 * 1024 * 1024;
 
-/// `git`, to be given its arguments as usual, under [`LS_REMOTE_MAX_MEMORY`].
+/// `git`, to be given its arguments as usual, under [`REFS_MAX_MEMORY`].
 /// `sh` sets the limit, because a `pre_exec` would need `unsafe`, and `exec`s
 /// git; the arguments never go through its parser.
 fn memory_limited_git() -> Command {
     let mut cmd = Command::from(gitquarry_config::child_command("sh"));
     cmd.args(["-c", "ulimit -d \"$1\" || exit 125; shift; exec git \"$@\"", "sh"])
-        .arg((LS_REMOTE_MAX_MEMORY / 1024).to_string());
+        .arg((REFS_MAX_MEMORY / 1024).to_string());
     cmd
 }
 
@@ -304,7 +316,7 @@ pub async fn ls_remote_refs(url: &str, token: &str) -> Result<std::collections::
     .await
     .map_err(|e| {
         let message = redact_url(&e.to_string());
-        match RemoteFlood::from_failed_run(&message, LS_REMOTE_MAX_MEMORY) {
+        match RemoteFlood::from_failed_run(&message, REFS_MAX_MEMORY) {
             Some(flood) => anyhow::Error::new(flood),
             None => anyhow::anyhow!(message),
         }
@@ -509,8 +521,7 @@ pub async fn fetch_untrusted(
             }
         }
     };
-    // Losing the race drops the fetch future, and with it the child: kill_on_drop
-    // kills `git fetch`, and the `index-pack` it feeds dies on the early EOF.
+    // Losing the race drops the fetch future, which kills git and its helpers.
     tokio::select! {
         fetched = fetch => fetched?,
         over = watch => {

@@ -162,3 +162,46 @@ async fn a_forge_that_floods_a_fetch_with_messages_is_given_up_on() {
 
     assert!(format!("{err:#}").contains("268435456 bytes"), "{err:#}");
 }
+
+/// Processes that still run with `url` among their arguments.
+fn running_against(url: &str) -> Vec<String> {
+    std::fs::read_dir("/proc")
+        .unwrap()
+        .flatten()
+        .filter_map(|process| std::fs::read(process.path().join("cmdline")).ok())
+        .map(|command| String::from_utf8_lossy(&command).replace('\0', " "))
+        .filter(|command| command.contains(url))
+        .collect()
+}
+
+/// `git ls-remote` came first and saw nothing wrong: a forge can answer each
+/// request differently.
+#[tokio::test]
+async fn a_forge_that_floods_a_fetch_or_a_push_with_refs_is_given_up_on() {
+    let dir = tempfile::tempdir().unwrap();
+    git(dir.path(), &["init", "-q", "--bare"]).await;
+    let sha = commit_with_files(dir.path(), None, &[("f.txt", "hello\n")], "init");
+    update_ref(dir.path(), "refs/heads/main", &sha).await.unwrap();
+    let main = ["refs/heads/main:refs/heads/main".to_string()];
+    let url = format!("{}/acme/demo", flooding_remote(Flood::EndlessRefs).await);
+    let fetched = fetch_untrusted(dir.path(), &url, "t", &main, 10 << 20).await;
+    let pushed = push_to_remote_url(dir.path(), &url, "t", &main).await;
+
+    for (run, outcome) in [("fetch", fetched.map(|_| ())), ("push", pushed)] {
+        // Not the message of the timeout, which also ends the run, in the end.
+        let err = outcome.unwrap_err();
+        assert!(
+            format!("{err:#}").contains("1073741824 bytes of memory"),
+            "{run}: {err:#}"
+        );
+    }
+    // What holds the refs is not git itself but its helper, which nothing else
+    // would end while the forge keeps sending.
+    for _ in 0..50 {
+        if running_against(&url).is_empty() {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    panic!("still running: {:?}", running_against(&url));
+}

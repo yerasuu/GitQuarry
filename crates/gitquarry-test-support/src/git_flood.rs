@@ -167,18 +167,27 @@ async fn answer(mut socket: TcpStream, flood: Flood) -> std::io::Result<()> {
     }
     let first = format!("{} refs/heads/a\0side-band-64k ofs-delta\n", "1".repeat(40));
     socket.write_all(&packet(first.as_bytes())).await?;
+    let batch = 5000;
+    let refs = |from: usize, to: usize| -> Vec<u8> {
+        (from..to)
+            .flat_map(|n| ref_packet(&format!("branch-{n:012}")))
+            .collect()
+    };
     let count = match flood {
         Flood::Refs(count) => count,
-        Flood::EndlessRefs => usize::MAX,
+        Flood::EndlessRefs => {
+            // The same ones over and over: git takes in the whole list before it
+            // looks at a name, and making new ones is slower than sending them.
+            let refs = refs(0, batch);
+            loop {
+                socket.write_all(&refs).await?;
+            }
+        }
         Flood::EndlessMessages | Flood::EndlessLine | Flood::MessagesThenError(_) => 0,
     };
-    let batch = 5000;
     let mut sent = 0;
     while sent < count {
-        let refs: Vec<u8> = (sent..count.min(sent + batch))
-            .flat_map(|n| ref_packet(&format!("branch-{n:012}")))
-            .collect();
-        socket.write_all(&refs).await?;
+        socket.write_all(&refs(sent, count.min(sent + batch))).await?;
         sent += batch;
     }
     socket.write_all(b"0000").await?;

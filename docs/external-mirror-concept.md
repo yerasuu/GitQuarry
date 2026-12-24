@@ -229,6 +229,11 @@ saved.
 - Every git call is bounded by `GIT_OP_TIMEOUT` (300 s) because it runs while the
   repo lock is held, and runs with a stripped environment (`isolate`: only
   `PATH` and the proxy/TLS variables, no user or system git config).
+- Each git process that holds the remote's refs is stopped at 1 GiB of memory
+  (over two million refs), with the whole run: a remote can list more of them
+  than the memory of this server holds. `ls-remote` has it as a process limit; a
+  fetch or a push is watched (`ref_memory`, Linux only), without counting
+  the processes that read or write the pack, whose need grows with the repo.
 - External arguments go after `--end-of-options`.
 
 ### 2.5 Tags `[V]` (task #257, `plan_moved_tag`)

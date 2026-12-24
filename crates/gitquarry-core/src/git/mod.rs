@@ -23,6 +23,7 @@
 pub mod browse;
 pub mod codeowners;
 pub mod http;
+mod kill_group;
 pub(crate) mod lfs;
 mod lfs_pointers;
 mod object_format;
@@ -36,6 +37,7 @@ pub mod ssh;
 pub(crate) mod stale_locks;
 pub(crate) mod tree_edit;
 
+pub use kill_group::KillGroup;
 pub use lfs::LfsLimits;
 pub(crate) use lfs_pointers::lfs_pointers;
 pub use object_format::{ObjectFormat, object_format, remote_object_format};
