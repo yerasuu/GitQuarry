@@ -9,6 +9,7 @@ use gitquarry_core::domain::repo;
 use gitquarry_core::storage::Cas;
 use gitquarry_core::storage::entities::Visibility;
 use gitquarry_i18n::Locale;
+use gitquarry_test_support::crossed::Crossed;
 use gitquarry_test_support::interrupted::{Before, Interrupted};
 use gitquarry_test_support::{account, ctx};
 use std::sync::Arc;
@@ -426,4 +427,31 @@ async fn an_account_whose_name_a_repo_takes_meanwhile_is_not_created() {
     assert!(bucket.happened().await);
     assert_eq!(created.unwrap(), None);
     assert_no_account_alice(&lab).await;
+}
+
+/// Each finds the other one when it checks again: the repo gives up, so the
+/// account mustn't.
+#[tokio::test]
+async fn an_account_and_a_repo_that_take_one_name_at_once_are_not_both_refused() {
+    /// The claim on `alice` as a repo's name.
+    const REPO_CLAIM: &str = ".conf/index/repo-name/YWxpY2U.json";
+    let lab = Lab::new(&[]).await;
+    let reservation = access::namespace_reservation_key("alice").unwrap();
+    let crossed = Arc::new(Crossed::new(Arc::clone(&lab.calm.backend), REPO_CLAIM, reservation));
+    let host = |name: &str| AppContext {
+        backend: Arc::clone(&crossed) as _,
+        ..ctx(&lab.dir.path().join(name))
+    };
+    let (one, another) = (host("one"), host("another"));
+
+    let (account, repo) = tokio::join!(
+        user::create(&one, newcomer(None, None)),
+        repo::create(&another, "alice", None, None, None, Visibility::Private)
+    );
+
+    assert!(crossed.happened());
+    assert_eq!(account.unwrap(), Some(Cas::Ok));
+    assert!(repo.unwrap().is_none());
+    assert!(lab.user("alice").await.is_some());
+    assert!(lab.calm.resolve_repo("alice").await.unwrap().is_none());
 }

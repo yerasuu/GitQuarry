@@ -170,8 +170,9 @@ pub async fn create(ctx: &AppContext, new_user: NewUser<'_>) -> Result<Option<Ca
         return Ok(None);
     }
     // One created since the check above; `AppContext::create_repo` looks for
-    // this account's reservation the same way.
-    if settings::repo_name_claimed_since(ctx.backend().as_ref(), username).await? {
+    // this account's reservation the same way, and of the two it is the repo
+    // that gives up.
+    if settings::repo_name_kept_since(ctx.backend().as_ref(), username).await? {
         delete(ctx, username)
             .await
             .context("a repo took the name meanwhile, and the user just created couldn't be removed")?;

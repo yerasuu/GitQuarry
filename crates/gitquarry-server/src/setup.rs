@@ -513,7 +513,7 @@ async fn seed_admin_user(
     }
     // One created since the check above; `AppContext::create_repo` looks for
     // the reservation the same way.
-    if settings::repo_name_claimed_since(backend, username).await? {
+    if settings::repo_name_kept_since(backend, username).await? {
         access::release_namespace(backend, username).await;
         bail!(taken());
     }

@@ -203,15 +203,31 @@ pub async fn repo_name_claim(backend: &dyn Backend, cipher: &Cipher, full_name: 
     Ok(pointer.map(|p| p.uid))
 }
 
-/// Whether any repo claims `full_name` at this moment, for an account or group
-/// that has just reserved it as its own: a repo that claimed it since the first check
-/// either shows up here or finds the reservation itself.
+/// Whether a repo keeps `full_name`, for an account or group that has just
+/// reserved it as its own: a repo that claimed it since the first check either
+/// shows up here or finds the reservation itself.
+///
+/// One that finds the reservation gives the name up at once, and one that
+/// looked before it was there never does: only waiting tells them apart. A
+/// claim kept for longer than this waits counts as the second, so the two never
+/// both stay.
 ///
 /// # Errors
 ///
 /// The bucket couldn't be read.
-pub async fn repo_name_claimed_since(backend: &dyn Backend, full_name: &str) -> Result<bool> {
-    super::is_stored(backend, &REPO_NAME_INDEX.key(full_name)?).await
+pub async fn repo_name_kept_since(backend: &dyn Backend, full_name: &str) -> Result<bool> {
+    // About a second and a half in all.
+    const CHECKS: u32 = 7;
+    let key = REPO_NAME_INDEX.key(full_name)?;
+    for check in 1..=CHECKS {
+        if !super::is_stored(backend, &key).await? {
+            return Ok(false);
+        }
+        if check < CHECKS {
+            super::cas_retry_backoff(check).await;
+        }
+    }
+    Ok(true)
 }
 
 /// Every full name whose claim points at `uid`, sorted. Reads the whole

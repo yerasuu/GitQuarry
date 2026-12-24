@@ -97,7 +97,7 @@ pub async fn create(
     if cas == Cas::Conflict {
         return Ok(None);
     }
-    if kept_by_a_repo(ctx, &group.name).await? || !hold_parent(ctx, parent).await? {
+    if settings::repo_name_kept_since(ctx.backend().as_ref(), &group.name).await? || !hold_parent(ctx, parent).await? {
         delete(ctx, &group.name, locale)
             .await
             .context("the group's name or its parent went to another request, and the new group couldn't be removed")?;
@@ -110,25 +110,6 @@ pub async fn create(
         access::add_user_group_index(ctx.backend().as_ref(), &ctx.cipher, member_uid, &group.uid).await;
     }
     Ok(Some(cas))
-}
-
-/// Whether a repo that claimed `name` while it was being reserved for a group
-/// keeps it. One that finds the reservation gives the name up at once, and one
-/// that looked before it was there never does: only waiting tells them apart.
-/// A claim kept for longer than this waits counts as the second, so a group and
-/// a repo never both stay.
-async fn kept_by_a_repo(ctx: &AppContext, name: &str) -> Result<bool> {
-    // About a second and a half in all.
-    const CHECKS: u32 = 7;
-    for check in 1..=CHECKS {
-        if !settings::repo_name_claimed_since(ctx.backend().as_ref(), name).await? {
-            return Ok(false);
-        }
-        if check < CHECKS {
-            cas_retry_backoff(check).await;
-        }
-    }
-    Ok(true)
 }
 
 /// Whether `parent`, read before its new subgroup was written, still exists and

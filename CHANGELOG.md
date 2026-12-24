@@ -285,7 +285,7 @@ serves for the running version.
 - A merge request edited at the very moment it was merged shows as merged. It stayed open, with its commit already on the target branch.
 - A group can no longer be deleted while a subgroup of it is being created, which left the subgroup without its parent and its name free for whoever took the parent's next. A group and a repository created with the same path at the same time no longer both succeed: only one stays.
 - Deleting a group while a subgroup of it is being created no longer deletes it for a moment and puts it back: a failure in between lost the group for good.
-- An account can no longer be created under the name of a repository that has no namespace, which became the new account's.
+- An account can no longer be created under the name of a repository that has no namespace, which became the new account's. Of an account, or the setup wizard's administrator, and such a repository created at the same moment, the account stays.
 - `gitquarry recreate-repo-config --name` refuses a name that a group takes while it runs, instead of leaving both with it.
 - `gitquarry fsck` no longer lists LFS objects, releases, merge requests, issues, webhooks and mirror records as unexpected. Only objects gitquarry never writes are left in that list.
 - `gitquarry backfill-repo-index --apply` names each index entry it couldn't write and exits 1. It said the indexes were rebuilt.
