@@ -866,6 +866,17 @@ serves for the running version.
   mirror that pulls brings it back, and a push-only one leaves it on the forge
   for good. If you had deleted it on purpose, delete it again (on the forge for
   a push-only mirror). Later syncs delete as configured.
+- Sync every external mirror that pulls before upgrading, and fix what it
+  reports. An earlier version could show a branch or tag as in sync without
+  having stored it, and syncing on that version doesn't store it: the first
+  sync after upgrading does, if it runs on the same `--mirrors-dir`. So
+  with several instances start first the one that was syncing the mirrors, and
+  let that sync finish before anyone pushes. If a push, a merge or another
+  instance changes the repository first, the branch or tag is dropped, and what
+  is left can't be told from one deleted here. With `deletions` on it is still
+  pulled again from the forge, as said above; with `deletions` off it shows as
+  diverged, and pushing it here from a clone brings it back. Commits that the
+  forge no longer has either are lost.
 
 ## [0.7.0] — 2026-12-19
 
