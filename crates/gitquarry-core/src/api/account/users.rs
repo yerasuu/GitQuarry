@@ -422,6 +422,25 @@ pub(in crate::api) async fn create_user(
                 if reserved || repo.is_some() {
                     return Err(taken());
                 }
+                // The real create finds these as conflicts of its transaction.
+                if let Some(email) = &email
+                    && access::resolve_by_email(backend.as_ref(), &ctx.cipher, email)
+                        .await
+                        .map_err(|e| ApiError::internal(&e))?
+                        .is_some()
+                {
+                    return Err(taken());
+                }
+                if let Some(key) = pubkey {
+                    let fingerprint = access::key_fingerprint(key).map_err(|e| ApiError::internal(&e))?;
+                    if access::resolve_by_fingerprint(backend.as_ref(), &ctx.cipher, &fingerprint)
+                        .await
+                        .map_err(|e| ApiError::internal(&e))?
+                        .is_some()
+                    {
+                        return Err(taken());
+                    }
+                }
                 let preview = User {
                     username: body.username.clone(),
                     email,

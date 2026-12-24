@@ -531,3 +531,26 @@ async fn a_username_that_a_repo_has_is_refused_naming_the_repo() {
         assert!(message.contains("a repo"), "{uri}: {message}");
     }
 }
+
+#[tokio::test]
+async fn a_dry_run_refuses_a_primary_email_or_a_key_already_in_use() {
+    const KEY: &str = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIK787z0ABFAXS4w2j6x8H+c/+hhOEFYZwauXxV9nstMy bob@laptop";
+    let dir = tempfile::tempdir().unwrap();
+    let env = Env::new(dir.path());
+    let root = env.user("root", true).await;
+    let admin = env.token(&root, &[ApiScope::AdminWrite]).await;
+    let bob = json!({ "username": "bob", "email": "bob@example.com", "pubkey": KEY });
+    let page = env.call(Method::POST, "/_api/v1/users", &admin, Some(bob)).await;
+    assert_eq!(page.status, StatusCode::CREATED, "{}", page.body);
+
+    for carol in [
+        json!({ "username": "carol", "email": "bob@example.com" }),
+        json!({ "username": "carol", "pubkey": KEY }),
+    ] {
+        for uri in ["/_api/v1/users?dry_run=true", "/_api/v1/users"] {
+            let page = env.call(Method::POST, uri, &admin, Some(carol.clone())).await;
+            refused(&page, StatusCode::CONFLICT, "already_exists");
+        }
+    }
+    assert!(env.stored("carol").await.is_none());
+}
