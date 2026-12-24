@@ -60,6 +60,13 @@ msg!(state_differs_badge(state: &str) {
 msg!(closed_badge() { Locale::Es => "cerrado", Locale::En => "closed" });
 msg!(merged_badge() { Locale::Es => "mergeado", Locale::En => "merged" });
 msg!(broken_reference_hint() { Locale::Es => "(referencia rota)", Locale::En => "(broken reference)" });
+msg!(
+    /// A card whose issue's stored record is damaged.
+    unreadable_issue_hint(number: u64) {
+        Locale::Es => "#{number} (no se puede leer)",
+        Locale::En => "#{number} (can't be read)",
+    }
+);
 
 msg!(filter_label_any() { Locale::Es => "cualquier etiqueta", Locale::En => "any label" });
 msg!(filter_label_aria() { Locale::Es => "filtrar por etiqueta", Locale::En => "filter by label" });

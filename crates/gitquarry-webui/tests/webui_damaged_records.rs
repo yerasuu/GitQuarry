@@ -8,7 +8,8 @@ use gitquarry_core::auth::entities::Permission;
 use gitquarry_core::domain::merge_request::{self, NewMergeRequest};
 use gitquarry_i18n::Locale;
 use gitquarry_test_support::{Session, TrackerFixture, git, tracker_fixture};
-use gitquarry_tracker::domain::issue;
+use gitquarry_tracker::domain::{board, issue};
+use gitquarry_tracker::storage::board::CardRef;
 use s3db::Collection;
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -183,4 +184,52 @@ async fn the_relations_form_keeps_the_link_to_a_damaged_issue() {
     let field = html.split(r#"name="blocked_by""#).nth(1).unwrap();
     let value = field.split(r#"value=""#).nth(1).unwrap().split('"').next().unwrap();
     assert_eq!(value, format!("{three}, {two}"));
+}
+
+/// One damaged issue behind a card took the whole board down (#931).
+#[tokio::test]
+async fn the_board_shows_the_other_cards_beside_a_damaged_issue() {
+    let f = tracker_fixture(&[]).await;
+    let (whole, damaged) = (file(&f, "Whole", "").await, file(&f, "Damaged", "").await);
+    board::add_column(&f.tracker, &f.target, "Doing").await.unwrap();
+    for number in [whole, damaged] {
+        let card = CardRef::Issue(number);
+        board::add_card(&f.tracker, &f.target, 0, card, "alice", Locale::En)
+            .await
+            .unwrap();
+    }
+    let html = view(&f, "view=board", None).await;
+    assert!(html.contains("#2 Damaged"), "{html}");
+    assert!(!html.contains("issues are missing"), "{html}");
+    let (issues, name) = (records(&f, "issues"), damaged.to_string());
+    rewrite(&f, &issues, &name, "status", json!("Archived")).await;
+
+    for (cookie, card, warning) in [
+        (
+            "locale=en",
+            "#2 (can't be read)",
+            "some issues are missing from this page: 1 can't be read",
+        ),
+        (
+            "locale=es",
+            "#2 (no se puede leer)",
+            "faltan issues en esta pagina: 1 no se pueden leer",
+        ),
+    ] {
+        let html = view(&f, "view=board", Some(cookie)).await;
+        assert!(html.contains("#1 Whole"), "{html}");
+        assert!(html.contains(card), "{cookie}: {html}");
+        assert!(html.contains(warning), "{cookie}: {html}");
+    }
+
+    let backend = f.ctx.backend();
+    let key = issues.key(&name).unwrap();
+    let (_sealed, etag) = backend.get(&key).await.unwrap();
+    backend
+        .put_cas(&key, b"not sealed".to_vec(), etag.as_deref())
+        .await
+        .unwrap();
+    let app = gitquarry_webui::webui::router(Arc::clone(&f.ctx));
+    let page = Session::get_as(&app, "/team/proj?view=board", None).await;
+    assert!(page.status.is_server_error(), "{} {}", page.status, page.body);
 }

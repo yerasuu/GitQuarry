@@ -8,7 +8,7 @@
 use crate::domain::{DomainError, check_version};
 use crate::i18n;
 use crate::state::{TrackerState, TrackerTarget};
-use crate::storage::issues::{self, IssueMeta, IssueStatus};
+use crate::storage::issues::{self, FoundIssues, IssueMeta, IssueStatus};
 use crate::storage::milestones::{self, MilestoneStatus};
 use anyhow::{Context, Result, bail};
 use gitquarry_i18n::Locale;
@@ -204,9 +204,10 @@ pub async fn get_versioned(
 }
 
 /// The issues among `numbers` that exist, in the order asked for, each read
-/// on its own rather than by scanning the repo.
-pub async fn get_many(state: &TrackerState, target: &TrackerTarget, numbers: &[u64]) -> Result<Vec<IssueMeta>> {
-    issues::get_issues(state.backend.as_ref(), &state.cipher, &target.uid, numbers).await
+/// on its own rather than by scanning the repo. For showing them: one that
+/// can't be parsed is only named, see [`issues::get_readable_issues`].
+pub async fn get_many(state: &TrackerState, target: &TrackerTarget, numbers: &[u64]) -> Result<FoundIssues> {
+    issues::get_readable_issues(state.backend.as_ref(), &state.cipher, &target.uid, numbers).await
 }
 
 /// The repo's workflow as core holds it, in display order, never empty.

@@ -60,14 +60,15 @@ pub(super) async fn handler_issue_list(
                 .is_none_or(|q| issue.number.to_string().starts_with(q) || issue.title.to_lowercase().contains(q))
     };
     let listed = match numbers {
-        Some(numbers) => issue::get_many(&state, &target, &numbers).await.map(|issues| {
-            let issues = issues
+        Some(numbers) => issue::get_many(&state, &target, &numbers).await.map(|found| {
+            let issues = found
+                .issues
                 .into_iter()
                 .filter(|issue| wanted(issue))
                 .take(limit)
                 .map(|issue| issue_summary(issue, &states))
                 .collect::<Vec<_>>();
-            (issues, 0)
+            (issues, found.unreadable.len())
         }),
         None => listings.issues(&state, &target).await.map(|listing| {
             let issues = listing

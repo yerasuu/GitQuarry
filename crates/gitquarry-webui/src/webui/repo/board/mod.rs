@@ -14,6 +14,7 @@
 //! MRs stay a kernel concept, not a tracker one.
 
 use crate::auth::web::login;
+use crate::webui::repo::components::unreadable_notice;
 use crate::webui::{AppError, csrf_field, repo_link, tracker_client, url_encode};
 use axum::http::HeaderMap;
 use filter::BoardFilter;
@@ -78,6 +79,7 @@ async fn render_card_body(
         config,
         states,
         issues,
+        unreadable_issues,
         bound,
         locale,
         ..
@@ -105,6 +107,9 @@ async fn render_card_body(
                     }
                 }
             }
+            // Issues are never deleted, so with some of them damaged this is
+            // one of those rather than a reference to nothing.
+            None if unreadable_issues > 0 => html! { em { (t::unreadable_issue_hint(locale, *number)) } },
             None => html! { em { (t::broken_reference_hint(locale)) } },
         },
         CardRefDto::MergeRequest(number) => match domain::merge_request::get(ctx, target, *number).await {
@@ -132,8 +137,9 @@ struct CardRenderCtx<'a> {
     states: &'a [WorkflowState],
     /// Every issue a card on the board points at, read in one call before
     /// any card renders; a card whose issue is missing here is a broken
-    /// reference.
+    /// reference or one of the `unreadable_issues`.
     issues: &'a HashMap<u64, IssueSummary>,
+    unreadable_issues: usize,
     /// The column's bound state, `None` when unbound or bound to a state the
     /// workflow no longer has.
     bound: Option<&'a WorkflowState>,
@@ -234,14 +240,12 @@ pub async fn render_board(
         .collect::<BTreeSet<_>>()
         .into_iter()
         .collect();
-    let issues: HashMap<u64, IssueSummary> = if numbers.is_empty() {
-        HashMap::new()
+    let (issues, unreadable_issues): (HashMap<u64, IssueSummary>, usize) = if numbers.is_empty() {
+        (HashMap::new(), 0)
     } else {
-        tracker_client::issues_by_number(tracker, &target.uid, &numbers)
-            .await?
-            .into_iter()
-            .map(|issue| (issue.number, issue))
-            .collect()
+        let listed = tracker_client::issues_by_number(tracker, &target.uid, &numbers).await?;
+        let by_number = listed.items.into_iter().map(|issue| (issue.number, issue)).collect();
+        (by_number, listed.unreadable)
     };
 
     let label_names: Vec<&str> = config.labels.iter().map(|label| label.name.as_str()).collect();
@@ -260,6 +264,7 @@ pub async fn render_board(
             config: &config,
             states: &states,
             issues: &issues,
+            unreadable_issues,
             bound,
             column_count,
             column_index,
@@ -384,7 +389,12 @@ pub async fn render_board(
 
     Ok(html! {
         h2 class="tracker-title" { (t::board_heading(locale)) }
-        (crate::webui::repo::components::unreadable_notice(
+        (unreadable_notice(
+            unreadable_issues,
+            gitquarry_i18n::web::repo::issues::unreadable_issues_warning,
+            locale,
+        ))
+        (unreadable_notice(
             unreadable_milestones,
             gitquarry_i18n::web::repo::milestones::unreadable_milestones_warning,
             locale,

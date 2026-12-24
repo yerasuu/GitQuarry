@@ -231,11 +231,15 @@ pub async fn issue_view(tracker: &TrackerLink, uid: &Uid, request: &IssueViewReq
 
 /// The issues among `numbers` that exist, in one call. Tracker reads each
 /// by number, so the cost follows `numbers`, not the size of the repo.
-pub async fn issues_by_number(tracker: &TrackerLink, uid: &Uid, numbers: &[u64]) -> Result<Vec<IssueSummary>> {
+pub async fn issues_by_number(
+    tracker: &TrackerLink,
+    uid: &Uid,
+    numbers: &[u64],
+) -> Result<PartialListing<IssueSummary>> {
     let mut url = endpoint(tracker, uid, &["issues"])?;
     let joined = numbers.iter().map(u64::to_string).collect::<Vec<_>>().join(",");
     url.query_pairs_mut().append_pair("numbers", &joined);
-    Ok(get(tracker, url).await?.unwrap_or_default())
+    get_listing(tracker, url).await
 }
 
 /// Every workflow state id some issue on `uid` is in, open or closed.
