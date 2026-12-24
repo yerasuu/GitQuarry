@@ -524,3 +524,33 @@ async fn an_approval_never_covers_an_asset_added_after_it() {
         }
     }
 }
+
+#[tokio::test]
+async fn a_discarded_asset_deletion_outlives_passes_that_do_not_reach_the_assets() {
+    let w = world(None).await;
+    w.synced(&["v1"]).await;
+    w.add_local_asset("v1", "app.bin", b"local bytes").await;
+    w.sweep().await;
+    w.forge().delete_asset(w.fake.assets()[0].id).await.unwrap();
+    w.pass().await;
+    let queue = w.queue().await;
+    w.cancel(only_release(&queue).release_target().unwrap()).await.unwrap();
+
+    // The tag on the forge moves away, then the release's text conflicts.
+    let tag = "refs/tags/v1";
+    let synced_sha = git(&w.fake.git_dir, &["rev-parse", tag]).await;
+    let tree = git(&w.fake.git_dir, &["mktree"]).await;
+    let other = git(&w.fake.git_dir, &["commit-tree", tree.trim(), "-m", "elsewhere"]).await;
+    git(&w.fake.git_dir, &["update-ref", tag, other.trim()]).await;
+    w.sweep().await;
+    assert_eq!(only_release(&w.queue().await).status, PendingStatus::Cancelled);
+
+    git(&w.fake.git_dir, &["update-ref", tag, synced_sha.trim()]).await;
+    w.fake
+        .set_release_field(w.forge_id("v1"), "name", serde_json::json!("Edited there"));
+    release::edit(&w.repo, "v1", "Edited here", "notes", false, false, Locale::En)
+        .await
+        .unwrap();
+    w.sweep().await;
+    assert_eq!(only_release(&w.queue().await).status, PendingStatus::Cancelled);
+}

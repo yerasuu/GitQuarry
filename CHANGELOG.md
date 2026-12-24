@@ -169,6 +169,9 @@ serves for the running version.
 
 ### Fixed
 
+- A release already on both sides of a mirror is no longer updated, and its assets no longer copied, while its tag points at different commits on the two sides. It waits as "tag not synced".
+- "Sync now" goes on to merge requests and releases after a branch or tag failed or diverged, as the periodic sweep does, and still reports the failure.
+- A deletion of a release's asset that a user discarded stays discarded while the release itself is in conflict or waits for its tag. It was forgotten, and with `deletions = auto` the asset was then deleted.
 - An edit made here reaches a release on a GitLab mirror again when the forge's release list had not changed since the last sync. It failed with "was not listed by this client" until something changed on GitLab.
 - A release deleted on one side of a mirror no longer takes with it an asset the other side got since the last sync. With `deletions = auto` such an asset was gone from the forge for good. The release is now a conflict and stays, also when its deletion was already approved under `confirm`, and so does a GitLab release that has links.
 - An external mirror waits at least a second, then two, then four, before it asks a forge again after a rate-limit answer. When the forge named a wait of zero, or a reset time this server's clock already counted as past, it sent all four attempts at once.

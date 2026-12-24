@@ -485,3 +485,191 @@ async fn an_other_provider_reports_unsupported_and_still_syncs_refs() {
         .unwrap();
     assert!(report.unsupported.is_some());
 }
+
+impl World {
+    /// Points the forge's `reference` at a commit of its own, unrelated to
+    /// anything here.
+    async fn move_forge_ref(&self, reference: &str) -> String {
+        let old = git(&self.fake.git_dir, &["rev-parse", reference]).await;
+        let tree = git(&self.fake.git_dir, &["mktree"]).await;
+        let commit = git(&self.fake.git_dir, &["commit-tree", tree.trim(), "-m", "elsewhere"]).await;
+        git(&self.fake.git_dir, &["update-ref", reference, commit.trim()]).await;
+        old.trim().to_string()
+    }
+
+    async fn set_direction(&self, direction: SyncDirection) {
+        let (mut mirror, etag) = domain::get(&self.ctx, &self.repo.uid, &self.mirror.id)
+            .await
+            .unwrap()
+            .unwrap();
+        mirror.direction = direction;
+        assert_eq!(
+            domain::update(&self.ctx, &self.repo.uid, &mirror, &etag).await.unwrap(),
+            Cas::Ok
+        );
+    }
+
+    async fn add_local_asset(&self, name: &str, bytes: &[u8]) {
+        use sha2::{Digest, Sha256};
+        let file = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(file.path(), bytes).unwrap();
+        let sha256: String = Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect();
+        gitquarry_core::domain::release::add_asset(
+            &self.ctx,
+            &self.repo,
+            gitquarry_core::domain::release::NewAsset {
+                tag: "v1",
+                filename: name,
+                source: file.path(),
+                size: bytes.len() as u64,
+                sha256: &sha256,
+                uploaded_by: "alice",
+                signature: None,
+                locale: Locale::En,
+            },
+        )
+        .await
+        .unwrap();
+    }
+}
+
+#[tokio::test]
+async fn a_linked_release_waits_while_its_tag_points_elsewhere_on_the_forge() {
+    let w = world(&[]).await;
+    w.local_release("v1", "One", false).await;
+    w.sweep().await;
+    let id = w.fake.releases()[0].id;
+    let synced_sha = w.move_forge_ref("refs/tags/v1").await;
+    w.add_local_asset("app.bin", b"built from the tag here").await;
+
+    // Unedited, edited here, edited there: nothing crosses either way.
+    w.sweep().await;
+    w.edit_local("v1", "Local edit").await;
+    w.sweep().await;
+    assert_eq!(w.fake.releases()[0].body["name"], "One");
+    w.edit_local("v1", "One").await;
+    w.forge().update_release(id, &fields("Forge edit")).await.unwrap();
+    w.sweep().await;
+    assert_eq!(w.local_title("v1").await.as_deref(), Some("One"));
+    assert!(
+        w.fake.assets().is_empty(),
+        "an asset crossed to another commit's release"
+    );
+    match w.stored().await.release_status.get("v1") {
+        Some(ReleaseSyncState::Skipped(why)) => assert!(why.contains("tag not synced"), "{why}"),
+        other => panic!("{other:?}"),
+    }
+
+    git(&w.fake.git_dir, &["update-ref", "refs/tags/v1", &synced_sha]).await;
+    w.sweep().await;
+    assert_eq!(w.local_title("v1").await.as_deref(), Some("Forge edit"));
+    assert_eq!(w.fake.assets().len(), 1);
+    assert_eq!(
+        w.stored().await.release_status.get("v1"),
+        Some(&ReleaseSyncState::InSync)
+    );
+}
+
+#[tokio::test]
+async fn a_draft_is_pushed_and_imported_as_a_draft() {
+    let w = world(&[]).await;
+    gitquarry_core::domain::release::create(
+        &w.ctx,
+        &w.repo,
+        "v1",
+        "Draft here",
+        "notes",
+        false,
+        true,
+        "alice",
+        Locale::En,
+    )
+    .await
+    .unwrap();
+    w.sweep().await;
+    assert_eq!(w.fake.releases()[0].body["draft"], true);
+
+    let w = world(&[]).await;
+    w.sweep().await;
+    let draft = ReleaseFields {
+        draft: true,
+        ..fields("Draft there")
+    };
+    w.forge().create_release("v1", &draft).await.unwrap();
+    w.sweep().await;
+    let (imported, etag) = w.repo.remote.get_release("v1").await.unwrap();
+    assert!(etag.is_some() && imported.is_draft, "{imported:?}");
+    assert_eq!(imported.title, "Draft there");
+}
+
+#[tokio::test]
+async fn a_push_only_mirror_never_writes_releases_here() {
+    let w = world(&[]).await;
+    w.set_direction(SyncDirection::PushOnly).await;
+    w.sweep().await;
+    let id = w.forge().create_release("v1", &fields("Forge only")).await.unwrap().id;
+
+    let report = w.pass(SyncTrigger::Sweep).await;
+    assert_eq!(
+        report.skipped,
+        vec![("v1".to_string(), ReleaseSkip::Direction(ReleaseSide::Local))]
+    );
+    assert_eq!(w.local_title("v1").await, None);
+
+    w.forge().delete_release(id).await.unwrap();
+    w.local_release("v1", "One", false).await;
+    let report = w.pass(SyncTrigger::Sweep).await;
+    assert_eq!(report.created, vec![("v1".to_string(), ReleaseSide::Remote)]);
+    let id = w.fake.releases()[0].id;
+    w.forge().update_release(id, &fields("Forge edit")).await.unwrap();
+    let report = w.pass(SyncTrigger::Sweep).await;
+    assert_eq!(
+        report.skipped,
+        vec![("v1".to_string(), ReleaseSkip::Direction(ReleaseSide::Local))]
+    );
+    assert_eq!(w.local_title("v1").await.as_deref(), Some("One"));
+}
+
+#[tokio::test]
+async fn a_pull_only_mirror_never_writes_releases_on_the_forge() {
+    let w = world(&[]).await;
+    w.sweep().await;
+    w.set_direction(SyncDirection::PullOnly).await;
+    w.local_release("v1", "Local only", false).await;
+
+    let report = w.pass(SyncTrigger::Sweep).await;
+    assert_eq!(
+        report.skipped,
+        vec![("v1".to_string(), ReleaseSkip::Direction(ReleaseSide::Remote))]
+    );
+    assert_eq!(w.release_writes(), 0);
+
+    gitquarry_core::domain::release::delete(&w.repo, "v1").await.unwrap();
+    w.forge().create_release("v1", &fields("From forge")).await.unwrap();
+    let report = w.pass(SyncTrigger::Sweep).await;
+    assert_eq!(report.created, vec![("v1".to_string(), ReleaseSide::Local)]);
+    let writes = w.release_writes();
+    w.edit_local("v1", "Local edit").await;
+    let report = w.pass(SyncTrigger::Sweep).await;
+    assert_eq!(
+        report.skipped,
+        vec![("v1".to_string(), ReleaseSkip::Direction(ReleaseSide::Remote))]
+    );
+    assert_eq!(w.release_writes(), writes);
+}
+
+#[tokio::test]
+async fn sync_now_syncs_releases_even_when_a_branch_diverged() {
+    let w = world(&[]).await;
+    w.sweep().await;
+    w.move_forge_ref("refs/heads/main").await;
+    w.local_release("v1", "One", false).await;
+
+    let error = engine::sync_one_mirror_now(&w.ctx, &w.repo, &w.mirror)
+        .await
+        .unwrap_err();
+
+    assert!(error.to_string().contains("refs/heads/main"), "{error:#}");
+    assert_eq!(w.stored().await.last_error, Some(error.to_string()));
+    assert_eq!(w.fake.releases().len(), 1, "the diverged branch held the releases back");
+}

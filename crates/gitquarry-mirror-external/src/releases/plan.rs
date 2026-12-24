@@ -15,7 +15,8 @@ pub enum ReleaseSide {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReleaseSkip {
     /// The tag is not in sync on both sides after the ref phase, so a
-    /// release created for it would wrap a different commit, or no tag.
+    /// release copied over would wrap a different commit, or no tag. A
+    /// deletion doesn't wait for it: the tag often goes with its release.
     TagNotSynced,
     /// The mirror's direction may not write the side that would change.
     Direction(ReleaseSide),
@@ -103,6 +104,10 @@ pub fn plan_release(
         }
     };
     match (local, remote, link) {
+        // Before anything else a release on both sides could get: until the
+        // tags agree the two wrap different commits, and even a pair whose
+        // text matches would go on to exchange assets.
+        (Some(_), Some(_), _) if !tag_synced => ReleasePlan::Skip(ReleaseSkip::TagNotSynced),
         (Some(l), Some(r), Some(link)) if l == link.local_digest && r == link.remote_digest => ReleasePlan::InSync,
         (Some(l), Some(r), _) if l == r => ReleasePlan::Link,
         (Some(_), Some(_), None) => ReleasePlan::Conflict,

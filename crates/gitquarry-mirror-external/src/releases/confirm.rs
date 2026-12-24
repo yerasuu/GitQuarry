@@ -22,7 +22,7 @@ pub(super) struct Reached {
     /// Tags whose release was judged.
     pub(super) judged: BTreeSet<String>,
     /// Judged tags whose assets were not: the release is on both sides but
-    /// its asset sync didn't run.
+    /// its asset sync didn't run, whatever the reason.
     pub(super) assets_unjudged: BTreeSet<String>,
 }
 

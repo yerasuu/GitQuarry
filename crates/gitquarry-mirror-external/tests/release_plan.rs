@@ -128,3 +128,22 @@ fn a_link_without_digests_is_no_tombstone() {
         ReleasePlan::Create(ReleaseSide::Remote)
     );
 }
+
+#[test]
+fn a_release_on_both_sides_is_left_alone_while_its_tag_is_not_synced() {
+    let link = link("l", "r");
+    for (local, remote) in [("l", "r"), ("l2", "r"), ("l", "r2"), ("l2", "r2"), ("same", "same")] {
+        for link in [Some(&link), None] {
+            assert_eq!(
+                plan_release(Some(local), Some(remote), link, false, BOTH),
+                ReleasePlan::Skip(ReleaseSkip::TagNotSynced),
+                "{local} {remote}"
+            );
+        }
+    }
+    // The tag usually goes with its release: its absence holds no deletion back.
+    assert_eq!(
+        plan_release(Some("l"), None, Some(&link), false, BOTH),
+        ReleasePlan::Skip(ReleaseSkip::DeletedOn(ReleaseSide::Remote))
+    );
+}

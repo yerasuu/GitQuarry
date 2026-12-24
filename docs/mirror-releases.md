@@ -16,9 +16,11 @@ its sync carries on.
 
 After the ref phase, in the periodic sweep and on "sync now" only. It never
 runs in the short sync that precedes a clone, fetch or push is served: the
-forge's release API is far too slow for it. A release is only created for a tag
-that is already in sync on both sides; until then its status is "tag not
-synced". A release that fails is retried with a growing back-off (10 minutes
+forge's release API is far too slow for it. A release is only created or
+updated, assets included, while its tag is in sync on both sides; until then its
+status is "tag not synced". A branch or tag that failed or diverged doesn't hold
+back the releases of the others, in the sweep or on "sync now", which reports
+the first failure. A release that fails is retried with a growing back-off (10 minutes
 first, 24 hours at most); "sync now" retries at once.
 
 ## What syncs, per provider

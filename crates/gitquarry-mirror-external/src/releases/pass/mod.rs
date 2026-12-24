@@ -280,7 +280,9 @@ pub(super) async fn run(
                 plan,
                 ReleasePlan::InSync | ReleasePlan::Link | ReleasePlan::Create(_) | ReleasePlan::Update(_)
             );
-        if both_sides {
+        // Even when the plan leaves the release alone: a queued deletion of one
+        // of its assets, or a user's refusal of it, still stands.
+        if local.is_some() && remote.is_some() {
             reached.assets_unjudged.insert(tag.to_string());
         }
         let asset_inputs = match both_sides {

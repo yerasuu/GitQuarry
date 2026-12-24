@@ -385,11 +385,14 @@ async fn sync_stored_mirror_now(ctx: &AppContext, resolved: &ResolvedRepo, mirro
         // back as a plain success.
         let report = sync_mirror_once(ctx, resolved, mirror, SyncTrigger::Manual).await?;
         refs_synced = true;
-        if let Some(failure) = report.failure_summary() {
-            bail!("{failure}");
-        }
-        if mirror.sync_merge_requests {
-            crate::mr_sync::sync_merge_requests_once(ctx, resolved, mirror).await?;
+        // As in the sweep, one phase's failure doesn't hold back the next: a
+        // branch that stays diverged would otherwise keep this from ever
+        // syncing a release. The first one is what the click hears about.
+        let mut failure = report.failure_summary();
+        if mirror.sync_merge_requests
+            && let Err(e) = crate::mr_sync::sync_merge_requests_once(ctx, resolved, mirror).await
+        {
+            failure.get_or_insert(format!("{e:#}"));
         }
         if mirror.sync_releases {
             let report = crate::releases::sync_releases_once(
@@ -399,12 +402,17 @@ async fn sync_stored_mirror_now(ctx: &AppContext, resolved: &ResolvedRepo, mirro
                 SyncTrigger::Manual,
                 report.deletions_spent(),
             )
-            .await?;
-            if let Some(failure) = report.failure_summary() {
-                bail!("{failure}");
-            }
+            .await;
+            let error = match report {
+                Ok(report) => report.failure_summary(),
+                Err(e) => Some(format!("{e:#}")),
+            };
+            failure = failure.or(error);
         }
-        Ok(())
+        match failure {
+            Some(failure) => bail!("{failure}"),
+            None => Ok(()),
+        }
     }
     .await
     .map_err(|e| anyhow::anyhow!(redacted(&e, mirror)));
