@@ -382,6 +382,7 @@ serves for the running version.
 - An external mirror reports a ref that git refuses to write here as an error, instead of deleting it on the forge or overwriting it here.
 - The differences view and the forced sync of an external mirror take such a ref as the repo has it. They showed an older version, and "local wins" could force that one onto the forge.
 - A branch an external mirror had pulled and an older version never stored is found also when another instance pushes as the sync starts. It could be deleted on the forge.
+- A pull of an external mirror into a branch pushed here in the last 30 seconds no longer fails once with "changed in this repo".
 - A peer's branch whose name isn't UTF-8 no longer stops its mirror from being refreshed, nor shows up under a made-up name: it is left out, with a warning in the log.
 - A peer that stalls is also left alone when the visitor who opened its repo leaves before the fetch fails, if it had held it for 30 seconds or more.
 - A mirror opened while a git that outlived its request still writes its refs waits for it, instead of removing its lock files after 10 seconds.

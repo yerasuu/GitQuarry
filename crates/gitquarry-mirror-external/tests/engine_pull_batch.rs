@@ -963,13 +963,10 @@ async fn unsaved_commits_the_forge_force_pushed_away_are_reported_not_discarded(
     assert_eq!(ref_of(&served.path, LOST).await, Some(unsaved));
 }
 
-/// The hook of a push stores it from a process of its own, so for a while
-/// this one's cache still answers with the manifest from before.
-#[tokio::test]
-async fn a_push_the_cache_does_not_know_of_yet_is_not_rolled_back() {
-    let w = World::new().await;
-    w.configure(|m| m.direction = access::SyncDirection::Bidirectional)
-        .await;
+/// `w`'s server right after a push of `main`: the hook stored it from a
+/// process of its own, so for a while this one's cache still answers with the
+/// manifest from before. Returns the pushed commit last.
+async fn pushed_behind_the_cache(w: &World) -> (AppContext, ResolvedRepo, PathBuf, String) {
     let cached = AppContext {
         backend: Arc::new(s3db::CachedBackend::new(
             Arc::clone(&w.watched) as Arc<dyn Backend>,
@@ -992,6 +989,45 @@ async fn a_push_the_cache_does_not_know_of_yet_is_not_rolled_back() {
         repo.remote.get_manifest().await.unwrap().0.refs["refs/heads/main"],
         w.base
     );
+    (cached, repo, served, pushed)
+}
+
+#[tokio::test]
+async fn a_branch_just_pushed_here_is_pulled_when_the_forge_is_ahead_of_it() {
+    let w = World::new().await;
+    let (cached, repo, _, pushed) = pushed_behind_the_cache(&w).await;
+    let ahead = w.work.commit(&[("f.txt", "ahead\n")], "ahead\n").await;
+    assert_eq!(git(w.work.path(), &["rev-parse", "HEAD^"]).await, pushed);
+    git(
+        w.work.path(),
+        &[
+            "push",
+            "-q",
+            &w.target.to_string_lossy(),
+            &format!("{ahead}:refs/heads/main"),
+        ],
+    )
+    .await;
+    let mut mirror = w.stored().await;
+    mirror.remote_url = w.target.to_string_lossy().to_string();
+    w.take_writes();
+
+    let report = sync_mirror_once(&cached, &repo, &mirror, SyncTrigger::Sweep)
+        .await
+        .unwrap();
+
+    assert_eq!(report.failure_summary(), None);
+    assert_eq!(w.holds("refs/heads/main").await, Some(ahead));
+    assert_eq!(w.take_writes().iter().filter(|kind| **kind == "pack").count(), 1);
+    w.assert_bucket_is_whole().await;
+}
+
+#[tokio::test]
+async fn a_push_the_cache_does_not_know_of_yet_is_not_rolled_back() {
+    let w = World::new().await;
+    w.configure(|m| m.direction = access::SyncDirection::Bidirectional)
+        .await;
+    let (cached, repo, served, pushed) = pushed_behind_the_cache(&w).await;
     let mut mirror = w.stored().await;
     mirror.remote_url = w.target.to_string_lossy().to_string();
 

@@ -80,7 +80,7 @@ async fn write_unsettled(
 ) -> Result<()> {
     let mut tried = false;
     for attempt in 1..=MANIFEST_CAS_MAX_RETRIES {
-        let (mut manifest, etag) = resolved.remote.get_manifest().await?;
+        let (mut manifest, etag) = read_manifest(resolved, pulled, settled).await?;
         let mut have_tips: Vec<String> = manifest.refs.values().cloned().collect();
         for (pull, outcome) in pulled.iter().zip(settled.iter_mut()).filter(|(_, o)| o.is_none()) {
             *outcome = settle_against(&manifest.refs, pull);
@@ -160,6 +160,32 @@ async fn write_unsettled(
         }
     }
     bail!("too many CAS conflicts persisting pulled refs to S3 (giving up after {MANIFEST_CAS_MAX_RETRIES} attempts)")
+}
+
+/// The manifest and its etag, not older than the bucket's where that would fail
+/// a ref: the hook of a push stores it from a process of its own, and this one's
+/// cache answers with the manifest from before until it expires.
+async fn read_manifest(
+    resolved: &ResolvedRepo,
+    pulled: &[PulledRef],
+    settled: &[Option<Outcome>],
+) -> Result<(Manifest, Option<String>)> {
+    let read = resolved.remote.get_manifest().await?;
+    let moved = pulled
+        .iter()
+        .zip(settled)
+        .any(|(pull, outcome)| outcome.is_none() && matches!(settle_against(&read.0.refs, pull), Some(Err(_))));
+    if !moved {
+        return Ok(read);
+    }
+    let stored = resolved.remote.get_manifest_uncached().await?;
+    if stored == read.0 {
+        return Ok(read);
+    }
+    // Only a read through the cache gives the etag. The bucket has moved past
+    // this one, so the write conflicts, which is what makes the cache forget it.
+    resolved.remote.put_manifest(&stored, read.1.as_deref()).await?;
+    resolved.remote.get_manifest().await
 }
 
 /// Points a `HEAD` that names no branch at `ref_name`, if that is one. Never at
