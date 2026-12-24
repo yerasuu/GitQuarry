@@ -66,7 +66,8 @@ even if unusual, this tool doesn't get to decide to delete it. A repo
 without its .conf/config.json is reported too, never repaired: the server
 answers that it doesn't exist until that object is put back. 'gitquarry
 restore --repo UID' does it from a backup, and puts the repo's refs back to
-that backup too; 'gitquarry recreate-repo-config UID' writes a new private
+that backup too (with --overwrite-refs, if they differ);
+'gitquarry recreate-repo-config UID' writes a new private
 one and leaves the refs alone. A repo that lost its refs.json is reported as
 well ('gitquarry restore --repo UID' brings it back), and so is half a pack: a
 .pack without its .idx or the reverse, normal only while a push or a repack

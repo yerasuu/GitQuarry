@@ -22,7 +22,7 @@ use anyhow::{Context, Result, bail};
 use gitquarry_core::backup::deletion::{DeletionOutcome, RestoredDeletion};
 use gitquarry_core::backup::dest::{self, Dest, Resolved, Source};
 use gitquarry_core::backup::restore_blobs::BlobReport;
-use gitquarry_core::backup::restore_repo::{self, EntitySource, RepoRestoreReport};
+use gitquarry_core::backup::restore_repo::{self, EntitySource, Mode, RefsDiffer, RepoRestoreReport};
 use gitquarry_core::backup::snapshot;
 use gitquarry_core::crypto::Cipher;
 use gitquarry_core::storage::Backend;
@@ -35,7 +35,8 @@ const USAGE: &str = "\
 usage:
   gitquarry restore --list [--bucket NAME] [--from DEST]
   gitquarry restore <snapshot-id> [--bucket NAME] [--from DEST] [--apply]
-  gitquarry restore --repo UID [<snapshot-id>] [--bucket NAME] [--from DEST] [--apply]
+  gitquarry restore --repo UID [<snapshot-id>] [--bucket NAME] [--from DEST]
+                    [--apply [--overwrite-refs]]
 
 Writes a snapshot's objects back over the live data, at their original
 keys: the config set, plus git data, LFS objects and release files when the
@@ -55,6 +56,11 @@ it doesn't hold are listed. Dry-run unless --apply is passed.
                 The replica is the source of git, LFS and releases even
                 when the snapshot holds them too (backup_snapshot_blobs);
                 restore the whole <snapshot-id> to take them from there.
+                --apply is refused, with nothing written, if the live repo's
+                branches, tags or default branch aren't the backup's.
+  --overwrite-refs
+                with --repo --apply, restore even so: what was pushed, moved
+                or deleted since the backup is undone.
   --from DEST   where the snapshots live, if not the configured backup
                 destination (bucket:<name> | path:/abs/dir | self)
 
@@ -79,6 +85,8 @@ pub struct Args {
     /// Dry-run unless this is set — a restore overwrites live data, so it
     /// takes two runs to do anything.
     pub apply: bool,
+    /// Restore a repo whose live refs aren't the backup's.
+    pub overwrite_refs: bool,
 }
 
 pub fn parse_args(rest: &[String]) -> Result<Option<Args>> {
@@ -94,6 +102,7 @@ pub fn parse_args(rest: &[String]) -> Result<Option<Args>> {
                 args.repo = Some(validate::validate_repo_uid(raw)?);
             }
             "--apply" => args.apply = true,
+            "--overwrite-refs" => args.overwrite_refs = true,
             "--help" | "-h" => {
                 println!("{USAGE}"); // stdout, not tracing, because --help output is the CLI's answer
                 return Ok(None);
@@ -105,6 +114,9 @@ pub fn parse_args(rest: &[String]) -> Result<Option<Args>> {
     }
     if args.list && args.repo.is_some() {
         bail!("--list and --repo don't go together: list first, then restore\n\n{USAGE}");
+    }
+    if args.overwrite_refs && (args.repo.is_none() || !args.apply) {
+        bail!("--overwrite-refs only goes with --repo and --apply\n\n{USAGE}");
     }
     if !args.list && args.snapshot_id.is_none() && args.repo.is_none() {
         bail!("which snapshot? pass an id, or --list to see them\n\n{USAGE}");
@@ -123,6 +135,7 @@ pub async fn run(rest: &[String]) -> Result<()> {
         list,
         repo,
         apply,
+        overwrite_refs,
     } = args;
 
     let config_path = config::Config::resolve_path()?;
@@ -160,6 +173,11 @@ pub async fn run(rest: &[String]) -> Result<()> {
     let resolved = dest::resolve(&target, &source).await?;
 
     if let Some(uid) = repo {
+        let mode = match (apply, overwrite_refs) {
+            (false, _) => Mode::DryRun,
+            (true, false) => Mode::Apply,
+            (true, true) => Mode::ApplyOverRefs,
+        };
         return run_repo(
             &resolved,
             &backend,
@@ -167,7 +185,7 @@ pub async fn run(rest: &[String]) -> Result<()> {
             &bucket,
             &uid,
             snapshot_id.as_deref(),
-            apply,
+            mode,
         )
         .await;
     }
@@ -335,7 +353,7 @@ async fn run_repo(
     bucket: &str,
     uid: &Uid,
     snapshot_id: Option<&str>,
-    apply: bool,
+    mode: Mode,
 ) -> Result<()> {
     if !resolved.replica {
         bail!(
@@ -343,7 +361,23 @@ async fn run_repo(
              holds only snapshots: pass --from with the replica's destination"
         );
     }
-    let report = restore_repo::restore_repo(&resolved.backend, live, cipher, uid, snapshot_id, !apply).await?;
+    let restored = restore_repo::restore_repo(&resolved.backend, live, cipher, uid, snapshot_id, mode).await;
+    let report = match restored {
+        Ok(report) => report,
+        Err(e) => {
+            let Some(RefsDiffer(names)) = e.downcast_ref() else {
+                return Err(e);
+            };
+            warn!("branches or tags that aren't as the backup has them ({}):", names.len());
+            for name in names {
+                warn!("  - {name}");
+            }
+            bail!(
+                "the live refs of repo {uid} differ from the backup's, so nothing was written; add --overwrite-refs to \
+                 put them back to the backup's and lose what was pushed, moved or deleted since"
+            );
+        }
+    };
     let entities_from = match &report.entities_from {
         EntitySource::Snapshot(id) => format!("snapshot {id}"),
         EntitySource::Replica => "the replica (no snapshot holds this repo)".to_string(),
@@ -360,13 +394,18 @@ async fn run_repo(
             report.passed_over.join(", ")
         );
     }
-    if !report.refs_rewound.is_empty() {
+    if !report.refs_changed.is_empty() {
         warn!(
-            "warning: the live repo has {} branch(es) or tag(s) that the backup holds at another commit or not at \
-             all; the restore moves them back or removes them:",
-            report.refs_rewound.len()
+            "warning: {} branch(es) or tag(s) aren't as the backup has them; the restore moves them back, removes them \
+             or brings them back{}:",
+            report.refs_changed.len(),
+            if mode == Mode::DryRun {
+                ", so --apply also needs --overwrite-refs"
+            } else {
+                ""
+            }
         );
-        for name in &report.refs_rewound {
+        for name in &report.refs_changed {
             warn!("  - {name}");
         }
     }
@@ -382,7 +421,7 @@ async fn run_repo(
     if report.undeleted {
         info!("the backed-up config marks repo {uid} as deleted; the restore clears that so it serves again");
     }
-    if !apply {
+    if mode == Mode::DryRun {
         info!(
             "gitquarry: would restore repo {uid}: {} object(s) ({} bytes) from the replica and {} entity object(s) \
              from {entities_from}, refs.json last.",

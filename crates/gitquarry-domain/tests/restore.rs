@@ -99,3 +99,19 @@ fn a_repo_uid_that_is_not_one_is_refused() {
 fn list_and_repo_together_are_refused() {
     assert!(parse_args(&args(&["--list", "--repo", "0123456789abcdef0123456789abcdef"])).is_err());
 }
+
+#[test]
+fn overwriting_refs_is_only_for_applying_one_repo() {
+    const UID: &str = "0123456789abcdef0123456789abcdef";
+    let parsed = parse_args(&args(&["--repo", UID, "--apply"])).unwrap().unwrap();
+    assert!(!parsed.overwrite_refs, "it takes saying so");
+    let parsed = parse_args(&args(&["--repo", UID, "--apply", "--overwrite-refs"]));
+    assert!(parsed.unwrap().unwrap().overwrite_refs);
+    for refused in [
+        &["--repo", UID, "--overwrite-refs"][..],
+        &["00001-abcd", "--apply", "--overwrite-refs"],
+        &["--list", "--overwrite-refs"],
+    ] {
+        assert!(parse_args(&args(refused)).is_err(), "{refused:?}");
+    }
+}

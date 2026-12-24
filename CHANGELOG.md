@@ -40,6 +40,7 @@ serves for the running version.
   bucket's name or path. Set it to the name other instances linked this one
   under (until now the bucket's), or have them delete it and link it again
   under the new one; confirmed sisters are not affected.
+- `gitquarry restore --repo UID --apply` refuses, with nothing written, when the live repo's branches, tags or default branch aren't the backup's, and lists them. The new `--overwrite-refs` restores all the same, which undoes what was pushed, moved or deleted since the backup. A repository that is gone or whose `refs.json` is damaged is restored as before.
 
 ### Added
 

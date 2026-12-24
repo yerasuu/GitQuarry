@@ -3,7 +3,7 @@
 use gitquarry_core::app::{AppContext, ResolvedRepo};
 use gitquarry_core::backup::dest::Source;
 use gitquarry_core::backup::report::{Outcome, Trigger};
-use gitquarry_core::backup::restore_repo::{EntitySource, restore_repo};
+use gitquarry_core::backup::restore_repo::{EntitySource, Mode, RefsDiffer, restore_repo};
 use gitquarry_core::backup::schedule;
 use gitquarry_core::backup::snapshot::{self, SnapshotManifest};
 use gitquarry_core::crypto::{Cipher, CompressionStrategy};
@@ -23,6 +23,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 async fn read(b: &Arc<dyn Backend>, key: &str) -> Option<Vec<u8>> {
     let (bytes, etag) = b.get(key).await.unwrap();
     etag.map(|_| bytes)
+}
+
+fn mode(dry_run: bool) -> Mode {
+    if dry_run { Mode::DryRun } else { Mode::Apply }
 }
 
 #[tokio::test]
@@ -67,7 +71,7 @@ async fn a_purged_repo_comes_back_from_the_replica_and_a_snapshot() {
     assert!(list_all_keys(live.as_ref(), &prefix).await.unwrap().is_empty());
 
     let backup = backend(backup_dir.path());
-    let dry = restore_repo(&backup, &live, &ctx.cipher, &uid, None, true)
+    let dry = restore_repo(&backup, &live, &ctx.cipher, &uid, None, Mode::DryRun)
         .await
         .unwrap();
     assert_eq!(dry.entities_from, EntitySource::Snapshot(snapshot_id));
@@ -79,7 +83,7 @@ async fn a_purged_repo_comes_back_from_the_replica_and_a_snapshot() {
         "a dry run must not write"
     );
 
-    let applied = restore_repo(&backup, &live, &ctx.cipher, &uid, None, false)
+    let applied = restore_repo(&backup, &live, &ctx.cipher, &uid, None, Mode::Apply)
         .await
         .unwrap();
     assert!(applied.failures.is_empty(), "{applied:?}");
@@ -123,9 +127,16 @@ async fn a_backup_of_another_bucket_is_refused_before_writing() {
         .unwrap();
     let uid = gitquarry_core::validate::validate_repo_uid("0123456789abcdef0123456789abcdef").unwrap();
 
-    let err = restore_repo(&backup, &live, &gitquarry_test_support::cipher(), &uid, None, false)
-        .await
-        .expect_err("a replica of another bucket can't be opened here");
+    let err = restore_repo(
+        &backup,
+        &live,
+        &gitquarry_test_support::cipher(),
+        &uid,
+        None,
+        Mode::Apply,
+    )
+    .await
+    .expect_err("a replica of another bucket can't be opened here");
     assert!(format!("{err:#}").contains("same .conf/encryption.json"), "{err:#}");
     assert!(list_all_keys(live.as_ref(), "repos/").await.unwrap().is_empty());
 }
@@ -232,7 +243,7 @@ async fn a_corrupt_replica_pack_is_refused(content: &str, min_pack_bytes: usize,
     sealed[last] ^= 0x01;
     backup.put_cas(&pack, sealed, etag.as_deref()).await.unwrap();
 
-    let report = restore_repo(backup, live, &ctx.cipher, uid, None, dry_run)
+    let report = restore_repo(backup, live, &ctx.cipher, uid, None, mode(dry_run))
         .await
         .unwrap();
     assert!(!report.refs_restored, "{report:?}");
@@ -275,7 +286,9 @@ async fn a_large_clean_replica_pack_restores() {
     let Purged {
         ctx, live, backup, uid, ..
     } = &purged_repo_with(&noise(3 << 20)).await;
-    let report = restore_repo(backup, live, &ctx.cipher, uid, None, false).await.unwrap();
+    let report = restore_repo(backup, live, &ctx.cipher, uid, None, Mode::Apply)
+        .await
+        .unwrap();
     assert!(report.failures.is_empty() && report.refs_restored, "{report:?}");
     assert!(report.replica_bytes > 1 << 20, "{report:?}");
     let prefix = format!("repos/{uid}/");
@@ -307,7 +320,7 @@ async fn a_catalog_of_an_unknown_format_is_refused_before_writing() {
     .unwrap();
     assert!(matches!(written, Cas::Ok));
 
-    let err = restore_repo(backup, live, &ctx.cipher, uid, None, false)
+    let err = restore_repo(backup, live, &ctx.cipher, uid, None, Mode::Apply)
         .await
         .expect_err("a catalog this binary can't read is not restored");
     assert!(err.downcast_ref::<UnsupportedPackCatalog>().is_some(), "{err:#}");
@@ -339,7 +352,9 @@ async fn an_intact_live_lfs_object_is_never_overwritten() {
     let key = put_lfs(live, &ctx.cipher, uid, &oid, b"the real content").await;
     let before = read(live, &key).await;
 
-    let report = restore_repo(backup, live, &ctx.cipher, uid, None, false).await.unwrap();
+    let report = restore_repo(backup, live, &ctx.cipher, uid, None, Mode::Apply)
+        .await
+        .unwrap();
 
     assert!(report.failures.is_empty() && report.refs_restored, "{report:?}");
     assert!(read(live, &key).await == before, "the live object was rewritten");
@@ -359,7 +374,9 @@ async fn a_replica_lfs_object_that_is_not_its_oid_is_not_restored() {
     )
     .await;
 
-    let report = restore_repo(backup, live, &ctx.cipher, uid, None, false).await.unwrap();
+    let report = restore_repo(backup, live, &ctx.cipher, uid, None, Mode::Apply)
+        .await
+        .unwrap();
 
     assert!(report.failures[0].starts_with(&format!("{key}: ")), "{report:?}");
     assert!(!report.refs_restored, "{report:?}");
@@ -375,7 +392,9 @@ async fn a_damaged_live_lfs_object_is_replaced_by_the_replicas() {
     let key = put_lfs(backup, &ctx.cipher, uid, &oid, b"the real content").await;
     put_lfs(live, &ctx.cipher, uid, &oid, b"damaged").await;
 
-    let report = restore_repo(backup, live, &ctx.cipher, uid, None, false).await.unwrap();
+    let report = restore_repo(backup, live, &ctx.cipher, uid, None, Mode::Apply)
+        .await
+        .unwrap();
 
     assert!(report.failures.is_empty(), "{report:?}");
     assert!(read(live, &key).await == read(backup, &key).await);
@@ -419,7 +438,7 @@ async fn what_the_repo_names_and_nobody_holds_is_reported_and_does_not_stop_the_
         .unwrap();
 
     for dry_run in [true, false] {
-        let report = restore_repo(backup, live, &ctx.cipher, uid, None, dry_run)
+        let report = restore_repo(backup, live, &ctx.cipher, uid, None, mode(dry_run))
             .await
             .unwrap();
         assert!(report.failures.is_empty() && report.refs_restored, "{report:?}");
@@ -442,7 +461,9 @@ async fn an_lfs_object_that_is_only_live_is_not_missing() {
     } = &purged_repo_with(&pointer(&oid, 7)).await;
     put_lfs(live, &ctx.cipher, uid, &oid, b"in live").await;
 
-    let report = restore_repo(backup, live, &ctx.cipher, uid, None, false).await.unwrap();
+    let report = restore_repo(backup, live, &ctx.cipher, uid, None, Mode::Apply)
+        .await
+        .unwrap();
 
     assert!(report.missing.is_empty() && report.unchecked.is_empty(), "{report:?}");
 }
@@ -457,7 +478,9 @@ async fn a_replica_without_the_packs_its_refs_need_says_it_could_not_be_checked(
         .unwrap();
     backup.delete_many(&packs).await.unwrap();
 
-    let report = restore_repo(backup, live, &ctx.cipher, uid, None, true).await.unwrap();
+    let report = restore_repo(backup, live, &ctx.cipher, uid, None, Mode::DryRun)
+        .await
+        .unwrap();
 
     assert_eq!(report.unchecked.len(), 1, "{report:?}");
 }
@@ -498,7 +521,9 @@ async fn a_complete_snapshot_is_preferred_to_a_newer_incomplete_one() {
         ctx, live, backup, uid, ..
     } = &purged;
 
-    let report = restore_repo(backup, live, &ctx.cipher, uid, None, true).await.unwrap();
+    let report = restore_repo(backup, live, &ctx.cipher, uid, None, Mode::DryRun)
+        .await
+        .unwrap();
 
     assert_eq!(report.entities_from, EntitySource::Snapshot(complete));
 }
@@ -512,11 +537,13 @@ async fn a_restore_says_when_its_snapshot_is_incomplete() {
         ctx, live, backup, uid, ..
     } = &purged;
 
-    let chosen = restore_repo(backup, live, &ctx.cipher, uid, None, true).await.unwrap();
+    let chosen = restore_repo(backup, live, &ctx.cipher, uid, None, Mode::DryRun)
+        .await
+        .unwrap();
     assert!(!chosen.snapshot_incomplete);
     assert_eq!(chosen.passed_over, [newer]);
 
-    let asked = restore_repo(backup, live, &ctx.cipher, uid, Some(newer), true)
+    let asked = restore_repo(backup, live, &ctx.cipher, uid, Some(newer), Mode::DryRun)
         .await
         .unwrap();
     assert!(asked.snapshot_incomplete);
@@ -525,7 +552,9 @@ async fn a_restore_says_when_its_snapshot_is_incomplete() {
         .delete(&format!(".conf/backups/.manifests/{complete}.json"))
         .await
         .unwrap();
-    let only = restore_repo(backup, live, &ctx.cipher, uid, None, true).await.unwrap();
+    let only = restore_repo(backup, live, &ctx.cipher, uid, None, Mode::DryRun)
+        .await
+        .unwrap();
     assert_eq!(only.entities_from, EntitySource::Snapshot(newer.to_string()));
     assert!(only.snapshot_incomplete && only.passed_over.is_empty(), "{only:?}");
 }
@@ -617,7 +646,7 @@ async fn a_push_during_the_restore_is_not_overwritten() {
         armed: AtomicBool::new(true),
     });
 
-    restore_repo(backup, &busy, &ctx.cipher, uid, None, false)
+    restore_repo(backup, &busy, &ctx.cipher, uid, None, Mode::Apply)
         .await
         .expect_err("the push must be reported, not undone");
 
@@ -629,22 +658,66 @@ async fn a_push_during_the_restore_is_not_overwritten() {
     );
 }
 
+const NEWER: &str = "1111111111111111111111111111111111111111";
+
 #[tokio::test]
-async fn a_dry_run_names_the_live_refs_the_restore_would_undo() {
+async fn live_refs_that_differ_stop_the_restore_unless_told_to_go_over_them() {
+    type Change = fn(&mut Manifest);
+    let changes: [(Change, &[&str]); 4] = [
+        (
+            |live| {
+                live.refs.insert("refs/heads/main".to_string(), NEWER.to_string());
+                live.refs.insert("refs/heads/new".to_string(), NEWER.to_string());
+            },
+            &["refs/heads/main", "refs/heads/new"],
+        ),
+        // Deleted on purpose, maybe for what it held.
+        (|live| live.refs.clear(), &["refs/heads/main"]),
+        (|live| live.head = Some("refs/heads/other".to_string()), &["HEAD"]),
+        (|_live| {}, &[]),
+    ];
+    for (change, differing) in changes {
+        let Purged {
+            ctx, live, backup, uid, ..
+        } = &purged_repo_with("hello\n").await;
+        let key = format!("repos/{uid}/refs.json");
+        let (backed_up, _etag) = get_json::<Manifest>(backup.as_ref(), &key, &ctx.cipher).await.unwrap();
+        let mut current = backed_up.clone();
+        change(&mut current);
+        put_refs(live.as_ref(), &ctx.cipher, uid, &current).await;
+        let before = list_all_keys(live.as_ref(), "").await.unwrap();
+        let restore = |mode| restore_repo(backup, live, &ctx.cipher, uid, None, mode);
+        let stored = async || ctx.remote_for_uid(uid).get_manifest().await.unwrap().0;
+
+        assert_eq!(restore(Mode::DryRun).await.unwrap().refs_changed, differing);
+        let applied = restore(Mode::Apply).await;
+        if differing.is_empty() {
+            assert!(applied.unwrap().refs_restored);
+            continue;
+        }
+        let refused = applied.unwrap_err();
+        assert_eq!(refused.downcast_ref::<RefsDiffer>().unwrap().0, differing);
+        assert_eq!(list_all_keys(live.as_ref(), "").await.unwrap(), before);
+        assert_eq!(stored().await, current);
+
+        assert_eq!(restore(Mode::ApplyOverRefs).await.unwrap().refs_changed, differing);
+        assert_eq!(stored().await, backed_up);
+    }
+}
+
+/// Damaged refs are a reason to restore, and can't be compared.
+#[tokio::test]
+async fn unreadable_live_refs_do_not_stop_the_restore() {
     let Purged {
         ctx, live, backup, uid, ..
     } = &purged_repo_with("hello\n").await;
     let key = format!("repos/{uid}/refs.json");
-    let (backed_up, _etag) = get_json::<Manifest>(backup.as_ref(), &key, &ctx.cipher).await.unwrap();
-    let mut current = backed_up.clone();
-    put_refs(live.as_ref(), &ctx.cipher, uid, &current).await;
-    let same = restore_repo(backup, live, &ctx.cipher, uid, None, true).await.unwrap();
-    assert!(same.refs_rewound.is_empty(), "{same:?}");
+    live.put_cas(&key, b"damaged".to_vec(), None).await.unwrap();
 
-    let newer = "1111111111111111111111111111111111111111";
-    current.refs.insert("refs/heads/main".to_string(), newer.to_string());
-    current.refs.insert("refs/heads/new".to_string(), newer.to_string());
-    put_refs(live.as_ref(), &ctx.cipher, uid, &current).await;
-    let report = restore_repo(backup, live, &ctx.cipher, uid, None, true).await.unwrap();
-    assert_eq!(report.refs_rewound, ["refs/heads/main", "refs/heads/new"]);
+    let report = restore_repo(backup, live, &ctx.cipher, uid, None, Mode::Apply)
+        .await
+        .unwrap();
+
+    assert!(report.refs_restored, "{report:?}");
+    assert_eq!(read(live, &key).await, read(backup, &key).await);
 }

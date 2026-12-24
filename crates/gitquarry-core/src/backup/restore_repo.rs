@@ -48,12 +48,41 @@ use crate::validate::validate_lfs_oid;
 use anyhow::{Context, Result, bail};
 use futures::future;
 use futures::stream::{self, Stream, StreamExt, TryStreamExt};
+use std::collections::BTreeSet;
 use std::sync::Arc;
 use tempfile::TempPath;
 
 /// Same cut-off as the replica's: above it an object streams through a
 /// scratch file instead of memory.
 const INLINE_MAX_BYTES: u64 = 1 << 20;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    /// Reads and checks everything, writes nothing.
+    DryRun,
+    /// Restores, unless that would change a live ref ([`RefsDiffer`]).
+    Apply,
+    /// Restores and puts the live refs back to the backup's, whatever they are.
+    ApplyOverRefs,
+}
+
+/// [`Mode::Apply`] refused, with nothing written, because these live refs
+/// aren't the backup's: they hold work or deletions made since, which the
+/// restore would undo.
+#[derive(Debug)]
+pub struct RefsDiffer(pub Vec<String>);
+
+impl std::fmt::Display for RefsDiffer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "the live repo's refs differ from the backup's: {}",
+            self.0.join(", ")
+        )
+    }
+}
+
+impl std::error::Error for RefsDiffer {}
 
 /// Where a restore takes the repo's entity keys from.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -64,7 +93,7 @@ pub enum EntitySource {
     Replica,
 }
 
-/// What [`restore_repo`] wrote, or under `dry_run` would write.
+/// What [`restore_repo`] wrote, or under [`Mode::DryRun`] would write.
 #[derive(Debug)]
 pub struct RepoRestoreReport {
     pub entities_from: EntitySource,
@@ -84,10 +113,11 @@ pub struct RepoRestoreReport {
     /// `false` when the replica holds no `refs.json` for the repo (it was
     /// never pushed to), or when it was withheld because of `failures`.
     pub refs_restored: bool,
-    /// Live refs that the backup has at another commit or not at all: the
-    /// restore moves them back or drops them. Empty when the live `refs.json`
+    /// Refs that the restore moves back, drops or brings back, because the live
+    /// repo and the backup don't have them at the same commit; `HEAD` if the
+    /// default branch differs. Empty when there is no live `refs.json` or it
     /// can't be read, which is a reason to restore it.
-    pub refs_rewound: Vec<String>,
+    pub refs_changed: Vec<String>,
     /// The backed-up config carried `deleted_at`: the repo was soft-deleted
     /// before its purge, and the restore clears it so the repo serves again.
     pub undeleted: bool,
@@ -136,7 +166,7 @@ impl RepoKeys {
 ///
 /// The caller must have validated `uid` (`validate::validate_repo_uid`).
 /// Overwrites the repo's live objects, except an LFS object that is live and
-/// intact; with `dry_run` it only reads.
+/// intact, and in [`Mode::Apply`] only if its live refs are the backup's.
 ///
 /// Afterwards it looks for what the restored repo names and nobody holds
 /// ([`RepoRestoreReport::missing`]), which takes a second download of the
@@ -149,7 +179,7 @@ impl RepoKeys {
 /// the backup holds no config for the repo, or its config or `refs.json`
 /// doesn't decrypt under `cipher`, or its `packs.json` doesn't decrypt or is
 /// of a format this binary doesn't read. A decrypt failure is never worked
-/// around.
+/// around. In [`Mode::Apply`], also a [`RefsDiffer`].
 /// After writing started: a failed listing, a failure clearing
 /// `deleted_at`, or a live `refs.json` that changed since the restore began,
 /// which is then left as it is. A single object's failure, including a replica object that
@@ -161,8 +191,9 @@ pub async fn restore_repo(
     cipher: &Arc<Cipher>,
     uid: &Uid,
     snapshot_id: Option<&str>,
-    dry_run: bool,
+    mode: Mode,
 ) -> Result<RepoRestoreReport> {
+    let dry_run = mode == Mode::DryRun;
     ensure_same_data_key(backup.as_ref(), live.as_ref()).await?;
     let keys = RepoKeys::new(uid)?;
     let source = entity_source(backup, cipher, &keys.config, snapshot_id).await?;
@@ -188,9 +219,9 @@ pub async fn restore_repo(
     };
     let refs = backed_up.is_some().then_some(refs_sealed);
     let (live_sealed, live_refs_etag) = live.get(&keys.refs).await.context("reading the live refs.json")?;
-    let refs_rewound = match (&backed_up, &live_refs_etag) {
+    let refs_changed = match (&backed_up, &live_refs_etag) {
         (Some(backed_up), Some(_)) => match decode_refs(cipher, &keys.refs, &live_sealed) {
-            Ok(current) => rewound(current, backed_up),
+            Ok(current) => differing(&current, backed_up),
             Err(e) => {
                 tracing::warn!(target: "gitquarry_core::backup", %uid, error = %e, "the live refs.json is damaged");
                 Vec::new()
@@ -198,6 +229,9 @@ pub async fn restore_repo(
         },
         _ => Vec::new(),
     };
+    if mode == Mode::Apply && !refs_changed.is_empty() {
+        return Err(RefsDiffer(refs_changed).into());
+    }
     let catalog = read_catalog(backup.as_ref(), cipher, &keys.catalog).await?;
 
     let mut report = RepoRestoreReport {
@@ -209,7 +243,7 @@ pub async fn restore_repo(
         lfs_kept: 0,
         entity_objects: 0,
         refs_restored: false,
-        refs_rewound,
+        refs_changed,
         undeleted: config.deleted_at.is_some(),
         failures: Vec::new(),
         missing: Vec::new(),
@@ -326,13 +360,13 @@ fn decode_refs(cipher: &Cipher, key: &str, sealed: &[u8]) -> Result<Manifest> {
     rmp_serde::from_slice(&plain).with_context(|| format!("{key} is invalid"))
 }
 
-fn rewound(current: Manifest, backed_up: &Manifest) -> Vec<String> {
-    current
-        .refs
+fn differing(live: &Manifest, backed_up: &Manifest) -> Vec<String> {
+    let head = (live.head != backed_up.head).then(|| "HEAD".to_string());
+    let refs: BTreeSet<&String> = live.refs.keys().chain(backed_up.refs.keys()).collect();
+    let refs = refs
         .into_iter()
-        .filter(|(name, sha)| backed_up.refs.get(name) != Some(sha))
-        .map(|(name, _)| name)
-        .collect()
+        .filter(|name| live.refs.get(*name) != backed_up.refs.get(*name));
+    head.into_iter().chain(refs.cloned()).collect()
 }
 
 /// Writes the backed-up `refs.json` over the live one only if that is still

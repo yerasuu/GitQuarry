@@ -79,6 +79,55 @@ async fn restoring_a_repo_names_the_lfs_objects_the_backup_lacks() {
 }
 
 #[tokio::test]
+async fn restoring_a_repo_over_newer_refs_needs_to_be_told_to() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = write_config(dir.path());
+    let replica = dir.path().join("replica");
+    std::fs::create_dir(&replica).unwrap();
+    let dest = format!("path:{}", replica.display());
+    let work = Work::new().await;
+    let old = work.commit(&[("a.txt", "one\n")], "one").await;
+    let uid = {
+        let ctx = instance(dir.path()).await;
+        let made = repo::create(&ctx, "alice/proj", None, None, None, Visibility::Public).await;
+        let repo = made.unwrap().unwrap();
+        work.push(&repo, "refs/heads/main").await;
+        repo.uid.to_string()
+    };
+    let out = gitquarry(&config, &["backup", "--dest", &dest]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let new = work.commit(&[("a.txt", "two\n")], "two").await;
+    {
+        let ctx = instance(dir.path()).await;
+        let repo = ctx.resolve_repo("alice/proj").await.unwrap().unwrap();
+        work.push(&repo, "refs/heads/main").await;
+    }
+    let main = async || {
+        let ctx = instance(dir.path()).await;
+        let repo = ctx.resolve_repo("alice/proj").await.unwrap().unwrap();
+        repo.remote.get_manifest().await.unwrap().0.refs["refs/heads/main"].clone()
+    };
+    let restore = |more: &[&str]| {
+        let args = [&["restore", "--repo", &uid, "--from", &dest], more].concat();
+        let out = gitquarry(&config, &args);
+        (out.status.success(), String::from_utf8_lossy(&out.stderr).into_owned())
+    };
+
+    for (args, succeeds) in [(&[][..], true), (&["--apply"], false)] {
+        let (ok, stderr) = restore(args);
+        assert_eq!(ok, succeeds, "{stderr}");
+        for says in ["  - refs/heads/main", "--overwrite-refs"] {
+            assert!(stderr.contains(says), "{stderr}");
+        }
+        assert_eq!(main().await, new, "{args:?}");
+    }
+
+    let (ok, stderr) = restore(&["--apply", "--overwrite-refs"]);
+    assert!(ok, "{stderr}");
+    assert_eq!(main().await, old);
+}
+
+#[tokio::test]
 async fn a_dry_run_lists_the_repos_the_snapshot_holds_as_deleted() {
     let dir = tempfile::tempdir().unwrap();
     let config = write_config(dir.path());
