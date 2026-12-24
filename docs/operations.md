@@ -180,7 +180,8 @@ Nor does a server on a marked bucket sync external mirrors on its own, before a
 clone or in the background: their remotes are the ones the source still syncs.
 Publish mirrors don't run either, and nothing past its retention is purged from
 the release trash or from the records of deleted and overwritten refs. "Sync
-now" still works, and reaches the real remote.
+now" and "publish now" still work, and reach the real remote. Both mirror pages
+of a repo's settings say so while the mark is there.
 
 If a replica takes over from its source for good, first
 stop the backups that write to it, then delete `.conf/replica.json` with the

@@ -69,6 +69,7 @@ use axum::http::HeaderMap;
 use axum::response::{IntoResponse, Redirect, Response};
 use gitquarry_core::auth::access;
 use gitquarry_core::auth::entities::{Permission, User};
+use gitquarry_core::backup::replica_mark;
 use gitquarry_core::domain::issue_fields::IssueField;
 use gitquarry_core::storage::entities::RepoConfig;
 use gitquarry_core::storage::remote::Manifest;
@@ -413,6 +414,7 @@ pub(crate) async fn handler_repo_conf_post(
     let release_links = release_status::fetch_release_links(&ctx, &resolved.uid, &mirrors_list).await?;
     let release_trash = release_trash::fetch_release_trash(&resolved).await?;
     let publish_mirrors_list = publish_mirrors::list_publish_mirrors(&ctx, &resolved.uid).await?;
+    let on_replica = mirrors_on_replica(&ctx, section_for_action(&form.action)).await?;
     let webhooks_list = gitquarry_core::domain::webhook::list(&ctx, &resolved.uid).await?;
     let delivery_log = if form.action == "redeliver_webhook" {
         webhooks::fetch_delivery_log(&ctx, &resolved.uid, &form.webhook_id).await?
@@ -485,6 +487,7 @@ pub(crate) async fn handler_repo_conf_post(
                         release_links: &release_links,
                         release_trash: &release_trash,
                         publish_mirrors: &publish_mirrors_list,
+                        on_replica,
                         webhooks: &webhooks_list,
                         webhook_deliveries: delivery_log.as_ref(),
                     },
@@ -544,6 +547,7 @@ pub(crate) async fn handler_repo_conf_post(
             release_links: &release_links,
             release_trash: &release_trash,
             publish_mirrors: &publish_mirrors_list,
+            on_replica,
             webhooks: &webhooks_list,
             webhook_deliveries: delivery_log.as_ref(),
         },
@@ -915,6 +919,20 @@ pub(crate) use release_trash::fetch_release_trash;
 pub(crate) use required_reviewers::fetch_reviewers_without_grant;
 pub(crate) use webhooks::{DeliveryLog, fetch_delivery_log};
 
+/// Whether `section` is one of the two that list mirrors and the bucket is a
+/// backup's replica, where none of them syncs on its own
+/// (`gitquarry_core::backup::replica_mark`).
+///
+/// # Errors
+///
+/// The replica mark can't be read.
+pub(crate) async fn mirrors_on_replica(ctx: &gitquarry_core::app::AppContext, section: &str) -> anyhow::Result<bool> {
+    match section {
+        "settings_mirrors" | "settings_publish" => replica_mark::is_replica(ctx.backend().as_ref()).await,
+        _ => Ok(false),
+    }
+}
+
 /// `manifest`/`granted` always travel together into [`render_settings_section`]
 /// too — this repo's own live branch list and its own permission grants —
 /// bundled for the same reason [`Namespaces`] is: one struct slot instead of
@@ -948,6 +966,8 @@ pub(crate) struct RepoState<'a> {
     pub release_trash: &'a [gitquarry_core::storage::remote::TrashEntry],
     /// Each publish mirror with its etag, the edit form's CAS guard.
     pub publish_mirrors: &'a publish_mirrors::ListedPublishMirrors,
+    /// See [`mirrors_on_replica`].
+    pub on_replica: bool,
     pub webhooks: &'a [gitquarry_core::webhooks::Webhook],
     /// Set on a webhook's deliveries page, which the webhooks section then
     /// shows instead of its list.
@@ -1152,6 +1172,7 @@ pub(crate) fn render_settings_section(
         release_links,
         release_trash,
         publish_mirrors,
+        on_replica,
         webhooks: webhooks_list,
         webhook_deliveries,
     } = state;
@@ -1317,6 +1338,11 @@ pub(crate) fn render_settings_section(
             }
             div class="settings-content" {
                 (PreEscaped(render_flash(message, locale)))
+                @if on_replica {
+                    div class="flash flash-warn" role="status" {
+                        (gitquarry_i18n::web::repo_settings::mirrors_on_replica(locale))
+                    }
+                }
                 (content)
             }
         }

@@ -258,6 +258,10 @@ msg!(mirrors_prose() {
     Locale::Es => "Sincroniza refs (ramas/tags) con un repo en GitHub, GitLab o Codeberg via git plano — sin API de proveedor, solo push/pull por https con un token embebido en la URL. Barrido periodico, mas \"sincronizar ahora\" por mirror.",
     Locale::En => "Syncs refs (branches/tags) with a repo on GitHub, GitLab, or Codeberg over plain git — no provider API, just push/pull over https with a token embedded in the URL. Periodic sweep, plus a per-mirror \"sync now\".",
 });
+msg!(mirrors_on_replica() {
+    Locale::Es => "Este bucket es la réplica de un backup (.conf/replica.json): sus espejos, tanto externos como de publicación, no se sincronizan solos. «Sincronizar ahora» y «publicar ahora» sí funcionan, y llegan al remoto real, que el origen de la réplica puede seguir sincronizando.",
+    Locale::En => "This bucket is a backup's replica (.conf/replica.json): its mirrors, external and publish ones, don't sync on their own. \"Sync now\" and \"publish now\" still work, and reach the real remote, which the replica's source may still be syncing.",
+});
 msg!(no_mirrors_hint() { Locale::Es => "(sin espejos configurados todavia)", Locale::En => "(no mirrors configured yet)" });
 msg!(mirror_table_header_label() { Locale::Es => "etiqueta", Locale::En => "label" });
 msg!(mirror_table_header_provider() { Locale::Es => "proveedor", Locale::En => "provider" });

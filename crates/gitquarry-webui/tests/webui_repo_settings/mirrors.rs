@@ -4,6 +4,8 @@
 
 use crate::support::*;
 use axum::http::StatusCode;
+use gitquarry_core::backup::replica_mark;
+use gitquarry_core::storage::Cas;
 use gitquarry_mirror_external::access::{
     self, ExternalMirror, ExternalMirrorProvider, ExternalPrLink, RefSyncStatus, SyncDirection,
 };
@@ -54,6 +56,33 @@ async fn lists_a_mirror_row_with_its_actions_and_never_its_token() {
     assert!(html.contains(r#"value="delete_mirror""#), "{html}");
     assert!(html.contains(r#"value="edit_mirror""#), "{html}");
     assert!(!html.contains("ghp_secret"), "{html}");
+}
+
+#[tokio::test]
+async fn both_mirror_pages_say_that_a_backups_replica_does_not_sync_on_its_own() {
+    let gq = Instance::new().await;
+    let root = gq.login("root").await;
+    let pages = async || {
+        let mut noticed = Vec::new();
+        for view in ["settings_mirrors", "settings_publish", "settings_topics"] {
+            let page = gq.get(&settings_url(view), Some(&root)).await;
+            assert_eq!(page.status, StatusCode::OK);
+            noticed.push(page.body.contains(replica_mark::KEY));
+        }
+        noticed
+    };
+    assert_eq!(pages().await, [false; 3]);
+
+    let mark = gq.ctx.backend.put_cas(replica_mark::KEY, b"mark".to_vec(), None);
+    assert_eq!(mark.await.unwrap(), Cas::Ok);
+
+    assert_eq!(pages().await, [true, true, false]);
+    // The page that answers a form keeps saying it.
+    let refused = gq
+        .save(&root, &[("conf_action", "add_mirror"), ("remote_url", "nope")])
+        .await;
+    assert!(refused.body.contains("flash-err"), "{}", refused.body);
+    assert!(refused.body.contains(replica_mark::KEY), "{}", refused.body);
 }
 
 const SENTINEL: &str = "ghp_SENTINEL_TOKEN_12345";
