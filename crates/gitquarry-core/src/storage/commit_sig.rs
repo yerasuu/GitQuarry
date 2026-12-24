@@ -94,19 +94,35 @@ pub async fn signing_epoch(backend: &dyn Backend, cipher: &Cipher) -> Result<u64
     Ok(value.epoch)
 }
 
-/// +1 on [`SIGNING_EPOCH`], retried a few times on CAS conflict: a lost
-/// bump would leave every stale verdict looking
+/// +1 on [`SIGNING_EPOCH`], retried on a lost CAS and on a storage error
+/// alike: a lost bump would leave every stale verdict looking
 /// current, which is the exact bug this counter exists to prevent. Two
 /// concurrent bumps landing the same value is fine — all any reader needs
 /// is that the number *changed*.
+///
+/// One that survives every attempt is logged, not returned: the key or email
+/// change behind it is already stored.
 pub async fn bump_signing_epoch(backend: &dyn Backend, cipher: &Cipher) {
-    for _ in 0..3 {
-        let Ok((mut value, etag)) = SIGNING_EPOCH.get::<SigningEpoch>(backend, cipher).await else {
-            return;
-        };
-        value.epoch = value.epoch.saturating_add(1);
-        if let Ok(s3db::Cas::Ok) = SIGNING_EPOCH.put(backend, cipher, &value, etag.as_deref()).await {
-            return;
+    const MAX_ATTEMPTS: u32 = 5;
+    let mut last_error = None;
+    for attempt in 1..=MAX_ATTEMPTS {
+        let bumped = async {
+            let (mut value, etag) = SIGNING_EPOCH.get::<SigningEpoch>(backend, cipher).await?;
+            value.epoch = value.epoch.saturating_add(1);
+            SIGNING_EPOCH.put(backend, cipher, &value, etag.as_deref()).await
+        }
+        .await;
+        match bumped {
+            Ok(s3db::Cas::Ok) => return,
+            Ok(s3db::Cas::Conflict) => {}
+            Err(e) => last_error = Some(e),
+        }
+        if attempt < MAX_ATTEMPTS {
+            super::cas_retry_backoff(attempt).await;
         }
     }
+    tracing::warn!(
+        error = last_error.map(|e| format!("{e:#}")),
+        "signing epoch not bumped: commits checked before the last key or email change keep their old verdict"
+    );
 }

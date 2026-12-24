@@ -143,6 +143,7 @@ serves for the running version.
 
 ### Fixed
 
+- A commit's "verified" badge is worked out again after a GPG key or an email changes even if the bucket fails once right then. It could go on vouching for a key its account had removed.
 - A push that lands while the repository's settings are being saved counts against its owner's storage quota. Its size was left out for good.
 - Deleting a repository fails, with nothing changed, when it can't be listed for the purge that follows its grace window. It used to be deleted anyway and its data stayed in the bucket for good.
 - An email address claimed by an account that ended up without it, after a crash or two edits at once, can be set on another account or used to create one, and so can an ssh key when creating an account. It stayed refused as already taken for good.

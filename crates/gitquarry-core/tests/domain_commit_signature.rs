@@ -12,8 +12,12 @@
 use gitquarry_core::auth::domain::user;
 use gitquarry_core::domain::commit_signature::{CommitSigner, verified_signer};
 use gitquarry_core::storage::commit_sig::{bump_signing_epoch, signing_epoch};
+use gitquarry_core::storage::{Backend, Cas};
 use gitquarry_i18n::Locale;
 use gitquarry_test_support::{account, ctx};
+use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 fn gpg_available() -> bool {
     std::process::Command::new("gpg").arg("--version").output().is_ok()
@@ -130,6 +134,76 @@ async fn signing_epoch_starts_at_zero_and_every_bump_changes_it() {
     assert_eq!(signing_epoch(backend.as_ref(), &ctx.cipher).await.unwrap(), 1);
     bump_signing_epoch(backend.as_ref(), &ctx.cipher).await;
     assert_eq!(signing_epoch(backend.as_ref(), &ctx.cipher).await.unwrap(), 2);
+}
+
+/// The bucket, where the first read of the epoch fails.
+#[derive(Debug)]
+struct FirstReadFails {
+    inner: Arc<dyn Backend>,
+    failed: AtomicBool,
+}
+
+#[async_trait::async_trait]
+impl Backend for FirstReadFails {
+    async fn get(&self, key: &str) -> anyhow::Result<(Vec<u8>, Option<String>)> {
+        if key == ".conf/index/signing-epoch.json" && !self.failed.swap(true, Ordering::SeqCst) {
+            anyhow::bail!("the store is having a bad day");
+        }
+        self.inner.get(key).await
+    }
+
+    async fn put_cas(&self, key: &str, body: Vec<u8>, expected_etag: Option<&str>) -> anyhow::Result<Cas> {
+        self.inner.put_cas(key, body, expected_etag).await
+    }
+
+    async fn delete(&self, key: &str) -> anyhow::Result<s3db::DeleteOutcome> {
+        self.inner.delete(key).await
+    }
+
+    async fn delete_cas(&self, key: &str, expected_etag: &str) -> anyhow::Result<Cas> {
+        self.inner.delete_cas(key, expected_etag).await
+    }
+
+    async fn delete_many(&self, keys: &[String]) -> anyhow::Result<s3db::DeleteOutcome> {
+        self.inner.delete_many(keys).await
+    }
+
+    async fn list_prefix(&self, prefix: &str) -> anyhow::Result<Vec<(String, u64)>> {
+        self.inner.list_prefix(prefix).await
+    }
+
+    async fn get_range(&self, key: &str, offset: u64, len: u64) -> anyhow::Result<Vec<u8>> {
+        self.inner.get_range(key, offset, len).await
+    }
+
+    async fn put_stream(&self, key: &str, source: &Path) -> anyhow::Result<()> {
+        self.inner.put_stream(key, source).await
+    }
+
+    async fn get_stream(&self, key: &str, dest: &Path) -> anyhow::Result<()> {
+        self.inner.get_stream(key, dest).await
+    }
+
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+}
+
+/// A bump given up on kept vouching for a key its account had just removed
+/// (#854).
+#[tokio::test]
+async fn a_bump_outlives_one_failed_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = ctx(dir.path());
+    let flaky = FirstReadFails {
+        inner: ctx.backend(),
+        failed: AtomicBool::new(false),
+    };
+
+    bump_signing_epoch(&flaky, &ctx.cipher).await;
+
+    assert!(flaky.failed.load(Ordering::SeqCst));
+    assert_eq!(signing_epoch(ctx.backend().as_ref(), &ctx.cipher).await.unwrap(), 1);
 }
 
 /// The regression that made this whole epoch stamp necessary: the verdict
