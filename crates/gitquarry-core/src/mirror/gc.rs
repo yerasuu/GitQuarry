@@ -243,6 +243,10 @@ async fn sweep_once(ctx: &AppContext) -> Result<()> {
 /// that it's still stale: a request that arrived while we waited for the
 /// lock (held by that same request, doing a fetch/sync) already refreshed
 /// the marker, so it isn't actually stale by the time we get in.
+///
+/// Kept as well while a git that outlived its request still writes in it: that
+/// git would fail halfway, or put back part of the directory, which the next
+/// open could take for the mirror. A later sweep removes it.
 async fn evict(ctx: &AppContext, mirror: &MirrorInfo) {
     let _guard = ctx.locks.lock(&mirror.repo_name).await;
     let marker = mirror.path.join(LAST_ACCESS_MARKER);
@@ -251,7 +255,7 @@ async fn evict(ctx: &AppContext, mirror: &MirrorInfo) {
         .and_then(|m| m.modified())
         .map(|t| t > mirror.last_access)
         .unwrap_or(false);
-    if refreshed {
+    if refreshed || crate::git::stale_locks::is_being_written(&mirror.path) {
         return;
     }
     match tokio::fs::remove_dir_all(&mirror.path).await {

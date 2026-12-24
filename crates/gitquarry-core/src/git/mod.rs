@@ -81,8 +81,9 @@ async fn run_with_stdin(git_dir: &Path, args: &[&OsStr], input: &[u8]) -> Result
     feed(git_dir, args, input, None).await
 }
 
-/// [`run_with_stdin`] for a git that may hold lock files in `git_dir` for long.
-/// It outlives a dropped future, and [`stale_locks::clear`] waits for it then.
+/// [`run_with_stdin`] for a git that writes in the mirror at `git_dir`. It
+/// outlives a dropped future, and until it ends [`stale_locks::clear`] waits
+/// for it and `mirror::gc` keeps the mirror.
 async fn run_writer(git_dir: &Path, args: &[&OsStr], input: &[u8]) -> Result<Vec<u8>> {
     let writing = stale_locks::writing(git_dir).await;
     feed(git_dir, args, input, Some(writing)).await
@@ -347,8 +348,8 @@ pub async fn fetch_local(dest_git_dir: &Path, src_git_dir: &Path, src_ref: &str)
     let sha = browse::resolve_commit(src_git_dir, src_ref)
         .await?
         .with_context(|| format!("{src_ref} doesn't exist in {}", src_git_dir.display()))?;
-    run(
-        Some(dest_git_dir),
+    run_writer(
+        dest_git_dir,
         &[
             OsStr::new("fetch"),
             OsStr::new("--no-tags"),
@@ -357,6 +358,7 @@ pub async fn fetch_local(dest_git_dir: &Path, src_git_dir: &Path, src_ref: &str)
             src_git_dir.as_os_str(),
             OsStr::new(src_ref),
         ],
+        b"",
     )
     .await?;
     Ok(sha)
@@ -936,42 +938,45 @@ pub(crate) async fn list_refs_with_oids(git_dir: &Path) -> Result<HashMap<String
 }
 
 pub async fn update_ref(git_dir: &Path, name: &str, sha: &str) -> Result<()> {
-    run(
-        Some(git_dir),
+    run_writer(
+        git_dir,
         &[
             OsStr::new("update-ref"),
             OsStr::new("--end-of-options"),
             OsStr::new(name),
             OsStr::new(sha),
         ],
+        b"",
     )
     .await?;
     Ok(())
 }
 
 pub async fn delete_ref(git_dir: &Path, name: &str) -> Result<()> {
-    run(
-        Some(git_dir),
+    run_writer(
+        git_dir,
         &[
             OsStr::new("update-ref"),
             OsStr::new("-d"),
             OsStr::new("--end-of-options"),
             OsStr::new(name),
         ],
+        b"",
     )
     .await?;
     Ok(())
 }
 
 pub async fn set_head(git_dir: &Path, target_ref: &str) -> Result<()> {
-    run(
-        Some(git_dir),
+    run_writer(
+        git_dir,
         &[
             OsStr::new("symbolic-ref"),
             OsStr::new("--end-of-options"),
             OsStr::new("HEAD"),
             OsStr::new(target_ref),
         ],
+        b"",
     )
     .await?;
     Ok(())
@@ -1074,14 +1079,15 @@ pub async fn disable_auto_maintenance(git_dir: &Path) -> Result<()> {
         });
         if !set {
             stale_locks::clear_one(&git_dir.join("config.lock")).await;
-            run(
-                Some(git_dir),
+            run_writer(
+                git_dir,
                 &[
                     OsStr::new("config"),
                     OsStr::new("--local"),
                     OsStr::new(key),
                     OsStr::new(value),
                 ],
+                b"",
             )
             .await?;
         }
@@ -1096,8 +1102,8 @@ pub async fn init_bare(path: &Path, format: ObjectFormat) -> Result<()> {
         .await
         .with_context(|| format!("creating {}", path.display()))?;
     let format_arg = format!("--object-format={format}");
-    run(
-        None,
+    run_writer(
+        path,
         &[
             OsStr::new("init"),
             OsStr::new("--bare"),
@@ -1106,6 +1112,7 @@ pub async fn init_bare(path: &Path, format: ObjectFormat) -> Result<()> {
             OsStr::new("--end-of-options"),
             path.as_os_str(),
         ],
+        b"",
     )
     .await?;
     Ok(())

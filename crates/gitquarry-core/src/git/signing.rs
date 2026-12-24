@@ -172,18 +172,8 @@ pub async fn install_allowed_signers(bare_repo: &std::path::Path, key: &Instance
 }
 
 async fn config(bare_repo: &std::path::Path, name: &str, value: &str) -> Result<()> {
-    let out = tokio::process::Command::from(gitquarry_config::child_command("git"))
-        .env("GIT_DIR", bare_repo)
-        .args(["config", "--local", "--end-of-options", name, value])
-        .output()
-        .await
-        .context("couldn't run git config")?;
-    if !out.status.success() {
-        anyhow::bail!(
-            "git config {name} failed: {}",
-            String::from_utf8_lossy(&out.stderr).trim()
-        );
-    }
+    let args = ["config", "--local", "--end-of-options", name, value].map(std::ffi::OsStr::new);
+    super::run_writer(bare_repo, &args, b"").await?;
     Ok(())
 }
 

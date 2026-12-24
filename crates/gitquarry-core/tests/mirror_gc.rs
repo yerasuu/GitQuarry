@@ -1,5 +1,7 @@
 use gitquarry_core::app::AppContext;
+use gitquarry_core::git::set_head;
 use gitquarry_core::mirror::gc::*;
+use gitquarry_test_support::git;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
@@ -144,6 +146,42 @@ async fn a_large_mirror_still_gets_evicted_under_size_pressure() {
     // The large-repo exemption only applies to age eviction, never to the
     // size cap, so the sweep must still remove it.
     sweep_until_evicted(ctx, &[root.path().join("big-repo")]).await;
+}
+
+/// The git a request started goes on when the request is dropped, here waiting
+/// for a lock that another one holds.
+#[tokio::test]
+async fn sweep_keeps_a_mirror_a_git_is_still_writing() {
+    let root = tempfile::tempdir().unwrap();
+    let busy = root.path().join("busy");
+    make_fake_mirror(root.path(), "busy", Duration::from_secs(20), 0);
+    git(&busy, &["init", "-q", "--bare", "."]).await;
+    git(&busy, &["config", "core.filesRefLockTimeout", "-1"]).await;
+    let lock = busy.join("HEAD.lock");
+    std::fs::write(&lock, "").unwrap();
+    let request = set_head(&busy, "refs/heads/other");
+    tokio::time::timeout(Duration::from_secs(1), request)
+        .await
+        .expect_err("git didn't wait for the lock");
+    // The size limit evicts the oldest first, so once this one is gone the
+    // sweep is past the other.
+    make_fake_mirror(root.path(), "newer", Duration::from_secs(10), 0);
+    let sweep = || sweep_ctx(root.path(), Duration::from_secs(3600), 0, u64::MAX);
+
+    sweep_until_evicted(sweep(), &[root.path().join("newer")]).await;
+    let kept = busy.join("config").exists();
+    std::fs::remove_file(&lock).ok();
+    assert!(kept, "the mirror was removed from under a git at work");
+
+    let written = tokio::time::timeout(Duration::from_secs(10), async {
+        while std::fs::read_to_string(busy.join("HEAD")).unwrap() != "ref: refs/heads/other\n" {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    });
+    written.await.expect("git never finished");
+    // The process may take a moment longer to go than its last write.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    sweep_until_evicted(sweep(), &[busy]).await;
 }
 
 #[tokio::test]
