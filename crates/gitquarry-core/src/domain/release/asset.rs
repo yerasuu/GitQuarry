@@ -428,18 +428,10 @@ pub async fn download_asset(
 /// what that single decode already produced, instead of paying for a second
 /// full tree walk just to get the other format.
 ///
-/// [`AppContext::open_mirror`]'s guard is dropped the instant the sync
-/// finishes, *before* archiving starts — every other view of this repo
-/// (tree/log/blob/commit/...) takes that same per-repo lock, so holding it
-/// for the whole `git archive`+`gzip`/zip-repack run would stall unrelated
-/// page loads on this repo for however long that takes, not just this
-/// background job. Reading from the mirror after releasing the lock is safe
-/// in practice: pushes only ever add packs, never delete them outside an
-/// explicit `gitquarry repack`/`fsck` (an operator-run admin command, not
-/// something racing an ordinary request), and `open_mirror` just refreshed
-/// this mirror's last-access stamp, so `mirror::gc`'s sweep won't consider it
-/// an eviction candidate again for a full `mirror_max_age` — comfortably
-/// longer than an archive run takes.
+/// The mirror's lock is held shared until both are made: a sync deletes the
+/// packs a repack took out of the bucket, and git can't read a pack that goes
+/// while it runs. A push to the repo waits for that long, as it does behind a
+/// clone; the uploads come after.
 pub async fn generate_source_archives(
     ctx: &AppContext,
     resolved: &ResolvedRepo,
@@ -448,8 +440,9 @@ pub async fn generate_source_archives(
     uploaded_by: &str,
     locale: gitquarry_i18n::Locale,
 ) -> Result<()> {
-    let mirror_path = ctx.open_mirror(resolved).await?.path.clone();
-    let (tar_gz, zip) = git::browse::archive_pair(&mirror_path, tag).await?;
+    let mirror = ctx.open_mirror_read(resolved).await?;
+    let (tar_gz, zip) = git::browse::archive_pair(&mirror.path, tag).await?;
+    drop(mirror);
     let _room = hold_asset_room(ctx, resolved, (tar_gz.len() + zip.len()) as u64, locale).await?;
 
     for (fmt, bytes) in [("tar.gz", tar_gz), ("zip", zip)] {

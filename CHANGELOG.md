@@ -433,6 +433,7 @@ serves for the running version.
 - The `/_peers` page and the refusals of its actions follow the viewer's language. They were in English only.
 - Creating a user or a group whose name a repository has says that it can be a repository, on the web and in the API. The error only spoke of users and groups.
 - A repository that lost its settings in the bucket keeps counting against its owner's storage quota. Its packs, LFS objects and release files stopped counting.
+- Generated release notes and source archives no longer fail when a repacked repository is synced at that moment.
 
 ### Security
 

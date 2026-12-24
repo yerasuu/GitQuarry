@@ -696,3 +696,69 @@ async fn a_tag_is_not_deleted_on_a_cached_lack_of_release() {
     assert!(deleted.unwrap_err().is::<TagHasRelease>());
     assert_eq!(has_tag_and_release(&resolved).await, (true, true));
 }
+
+/// Runs `read` and asserts that no sync can write the mirror, and delete the
+/// packs the bucket no longer lists, while its git reads it.
+///
+/// `read` has to name the tag `v2.0` to git, which looks for it at `refs/v2.0`
+/// first: a FIFO there holds that git until the other end is closed.
+async fn assert_reads_under_the_lock<T>(
+    ctx: &AppContext,
+    resolved: &ResolvedRepo,
+    read: impl Future<Output = anyhow::Result<T>>,
+) {
+    let fifo = ctx.open_mirror(resolved).await.unwrap().path.join("refs/v2.0");
+    let made = std::process::Command::new("mkfifo").arg(&fifo).status().unwrap();
+    assert!(made.success());
+    let read = async {
+        let read = read.await;
+        // Lets go of a probe that no git has met, which would wait for ever.
+        let _ = std::fs::File::options().read(true).write(true).open(&fifo);
+        read
+    };
+    let probe = async {
+        let path = fifo.clone();
+        // Returns once a git has it open for reading.
+        let held = tokio::task::spawn_blocking(move || std::fs::File::options().write(true).open(path))
+            .await
+            .unwrap()
+            .unwrap();
+        let wait = std::time::Duration::from_millis(200);
+        let writer = tokio::time::timeout(wait, ctx.locks.lock(resolved.uid.as_str())).await;
+        // Out of the way of the gits still to come before this one goes on.
+        std::fs::remove_file(&fifo).unwrap();
+        drop(held);
+        writer.is_ok()
+    };
+    let (read, written_meanwhile) = tokio::join!(read, probe);
+    read.unwrap();
+    assert!(!written_meanwhile, "the mirror could be written while git read it");
+}
+
+#[tokio::test]
+async fn a_release_reads_the_mirror_under_its_lock() {
+    use gitquarry_i18n::Locale;
+    let dir = tempfile::tempdir().unwrap();
+    let (resolved, ctx) = setup_two_tags(dir.path()).await;
+    create(
+        &ctx,
+        &resolved,
+        "v2.0",
+        "Second",
+        "notes",
+        false,
+        false,
+        "alice",
+        Locale::En,
+    )
+    .await
+    .unwrap();
+    let head = resolved.remote.get_manifest().await.unwrap().0.refs["refs/heads/main"].clone();
+
+    let notes = generate_notes(&ctx, &resolved, "v2.0", Locale::En);
+    assert_reads_under_the_lock(&ctx, &resolved, notes).await;
+    let notes = generate_notes_at(&ctx, &resolved, &head, Locale::En);
+    assert_reads_under_the_lock(&ctx, &resolved, notes).await;
+    let archives = generate_source_archives(&ctx, &resolved, "team/proj", "v2.0", "alice", Locale::En);
+    assert_reads_under_the_lock(&ctx, &resolved, archives).await;
+}

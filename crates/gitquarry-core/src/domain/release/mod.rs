@@ -172,13 +172,13 @@ pub async fn generate_notes(
     if !tag_exists(resolved, tag).await? {
         return Err(not_a_tag(tag, locale));
     }
-    let mirror_path = ctx.open_mirror(resolved).await?.path.clone();
-    let tags = git::browse::list_refs_detailed(&mirror_path, "refs/tags/").await?;
+    let mirror = ctx.open_mirror_read(resolved).await?;
+    let tags = git::browse::list_refs_detailed(&mirror.path, "refs/tags/").await?;
     let this_index = tags.iter().position(|r| r.name == format!("refs/tags/{tag}"));
     let previous_tag = this_index
         .and_then(|i| tags.get(i + 1))
         .map(|r| r.name.strip_prefix("refs/tags/").unwrap_or(r.name.as_str()).to_string());
-    notes_since(&mirror_path, previous_tag.as_deref(), tag, locale).await
+    notes_since(&mirror.path, previous_tag.as_deref(), tag, locale).await
 }
 
 /// [`generate_notes`] for a tag not created yet, which will point at the
@@ -190,12 +190,12 @@ pub async fn generate_notes_at(
     sha: &str,
     locale: gitquarry_i18n::Locale,
 ) -> Result<String> {
-    let mirror_path = ctx.open_mirror(resolved).await?.path.clone();
-    let tags = git::browse::list_refs_detailed(&mirror_path, "refs/tags/").await?;
+    let mirror = ctx.open_mirror_read(resolved).await?;
+    let tags = git::browse::list_refs_detailed(&mirror.path, "refs/tags/").await?;
     let previous_tag = tags
         .first()
         .map(|r| r.name.strip_prefix("refs/tags/").unwrap_or(r.name.as_str()).to_string());
-    notes_since(&mirror_path, previous_tag.as_deref(), sha, locale).await
+    notes_since(&mirror.path, previous_tag.as_deref(), sha, locale).await
 }
 
 async fn notes_since(
