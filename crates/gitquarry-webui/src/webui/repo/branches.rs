@@ -81,6 +81,7 @@ pub(crate) async fn handler_delete_post(
     let (resolved, name) = require_write_target(&ctx, &headers, &me, &repo, locale).await?;
 
     let branch = form.branch.trim();
+    ctx.keep_unsaved_refs(&resolved).await;
     let cas = domain::repo::delete_branch(&resolved, branch, locale)
         .await
         .map_err(AppError::bad_request)?;

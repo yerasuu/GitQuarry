@@ -151,6 +151,7 @@ pub(crate) async fn handler_create_post(
         fail!(e.to_string());
     }
 
+    ctx.keep_unsaved_refs(&resolved).await;
     // Needs the local mirror (not just the manifest) to turn `source` —
     // a branch, tag, or short sha — into the full commit sha the new tag
     // will actually point at, and to reject it up front if it doesn't
@@ -207,6 +208,7 @@ pub(crate) async fn handler_delete_post(
     let (resolved, name) = require_write_target(&ctx, &headers, &me, &repo, locale).await?;
 
     let tag = form.tag.trim();
+    ctx.keep_unsaved_refs(&resolved).await;
     // A refusal (protected, gone, still has a release) goes back to the refs
     // tab as a flash; the async path keeps the plain 400, whose message
     // `app.js` shows as a toast instead of following a redirect.

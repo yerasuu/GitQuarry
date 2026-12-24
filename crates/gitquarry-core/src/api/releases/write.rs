@@ -136,6 +136,7 @@ pub(in crate::api) async fn create(
             }
 
             if let TagPlan::Create(sha) = &plan {
+                ctx.keep_unsaved_refs(resolved).await;
                 let mirror = ctx.open_mirror_read(resolved).await.map_err(|e| domain_error(&e))?;
                 let created = repo::create_tag(resolved, &mirror.path, tag, sha, Locale::DEFAULT).await;
                 drop(mirror);

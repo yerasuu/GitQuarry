@@ -879,6 +879,41 @@ impl AppContext {
         Ok(mirror)
     }
 
+    /// What [`Self::open_mirror`] keeps before a write, for one that goes
+    /// straight to the manifest, such as deleting a branch. It downloads
+    /// nothing: in a mirror that is missing or behind the bucket there is
+    /// nothing left to tell apart. Only when there is something to keep does it
+    /// wait for whoever is reading the mirror.
+    ///
+    /// The caller must hold no [`Mirror`] of the repo. A failure is only
+    /// logged: the write goes on either way.
+    pub async fn keep_unsaved_refs(&self, resolved: &ResolvedRepo) {
+        if self.mirror_sync.is_none() {
+            return;
+        }
+        let kept = async {
+            if self.serves_refs_the_manifest_lacks(resolved).await? {
+                self.open_mirror(resolved).await?;
+            }
+            anyhow::Ok(())
+        };
+        if let Err(e) = kept.await {
+            warn!(repo = %resolved.uid, error = %format!("{e:#}"), "couldn't look for refs pulled earlier and never stored");
+        }
+    }
+
+    async fn serves_refs_the_manifest_lacks(&self, resolved: &ResolvedRepo) -> Result<bool> {
+        let key = resolved.uid.as_str();
+        let path = self.mirror_path(key)?;
+        let _shared = self.locks.lock_shared(key).await;
+        if !crate::mirror::is_synced(&resolved.remote, &path).await? {
+            return Ok(false);
+        }
+        let (manifest, _etag) = resolved.remote.get_manifest().await?;
+        let served = crate::git::list_refs_with_oids(&path).await?;
+        Ok(served.iter().any(|(name, sha)| manifest.refs.get(name) != Some(sha)))
+    }
+
     /// [`Self::open_mirror`], with the manifest the mirror was synced to, for
     /// the sync that deals with what the bucket never got itself. A manifest
     /// read afterwards may be a later one, which another host has written since,

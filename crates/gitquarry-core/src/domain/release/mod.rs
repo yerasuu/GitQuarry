@@ -288,7 +288,7 @@ pub async fn plan_tag(
 
 /// [`RejectionKind::Invalid`] if `tag` isn't an actual tag on this repo, or
 /// stops being one meanwhile; `Cas::Conflict` if a release already exists for
-/// it.
+/// it. The caller must hold no [`crate::app::Mirror`] of the repo.
 #[allow(clippy::too_many_arguments)]
 pub async fn create(
     ctx: &AppContext,
@@ -317,6 +317,8 @@ pub async fn create(
         updated_at: None,
     };
     release.mark_edited();
+    // The fence below writes the manifest.
+    ctx.keep_unsaved_refs(resolved).await;
     let cas = resolved.remote.put_release(&release, None).await?;
     if cas == Cas::Ok {
         // A delete of the tag checks for a release before it writes the

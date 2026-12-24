@@ -58,8 +58,9 @@ pub trait MirrorSyncHook: Send + Sync {
     /// bound, e.g. a timeout, is this implementation's job now, not core's).
     async fn sync_before_serving(&self, ctx: &AppContext, resolved: &ResolvedRepo);
 
-    /// Called by [`AppContext::open_mirror`] for whoever is about to write to
-    /// the repo, with `bare_repo` just brought to `synced_to` and its exclusive
+    /// Called by [`AppContext::open_mirror`], also on behalf of
+    /// [`AppContext::keep_unsaved_refs`], for whoever is about to write to the
+    /// repo, with `bare_repo` just brought to `synced_to` and its exclusive
     /// lock held. Versions that moved the served mirror before the manifest left
     /// refs in it that the bucket doesn't have, and they are only told apart
     /// until the next manifest write, which drops them: this is the last moment

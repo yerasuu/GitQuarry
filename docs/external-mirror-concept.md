@@ -221,9 +221,11 @@ saved.
   drop them too. `AppContext::open_mirror`, which all three go through, first
   has them kept in the same way (`unsaved::keep_unsaved_refs`), also the ones
   the remote still has: nobody asks it then, and the next run pulls those as
-  new. Only what this host's served mirror holds while the manifest hasn't
-  changed can be told apart: not after a write from another host, or one that
-  opens no mirror to write (a branch deleted on the web).
+  new. A write that goes straight to the manifest (a branch or tag deleted, a
+  tag or release created, the default branch changed) calls
+  `AppContext::keep_unsaved_refs` for the same. Only what this host's served
+  mirror holds while the manifest hasn't changed can be told apart: not after a
+  write from another host or from a `gitquarry` command.
 - **Push.** `git push --end-of-options <url> <ref>:<ref>` with no force. The
   crate also has `push_atomic_to_remote_url` and `push_atomic_with_leases`
   (`--atomic` plus `--force-with-lease=<ref>:<expected>`, an empty expected

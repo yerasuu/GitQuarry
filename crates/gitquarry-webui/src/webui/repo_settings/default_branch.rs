@@ -24,6 +24,7 @@ pub(super) async fn save_default_branch(
     locale: gitquarry_i18n::Locale,
 ) -> Result<FlashOutcome, AppError> {
     let branch = form.branch.trim();
+    ctx.keep_unsaved_refs(resolved).await;
     let cas = match domain::repo::set_default_branch(resolved, branch, locale).await {
         Ok(cas) => cas,
         Err(e) => return Ok(FlashOutcome::Invalid(e.to_string())),

@@ -991,12 +991,13 @@ serves for the running version.
   having stored it, and syncing on that version doesn't store it: the first
   sync after upgrading does, if it runs on the same `--mirrors-dir`. So
   with several instances start first the one that was syncing the mirrors, and
-  let that sync finish before anyone pushes. A push or a merge on that instance
-  keeps what wasn't stored first: the next sync pulls it again if the forge
-  has it, and its commits can be restored from the mirror's page either way.
-  If another instance changes the repository first, or someone deletes or
-  creates a branch or tag or changes the default branch on the web, the branch
-  or tag is dropped, and what is left can't be told from one deleted here. With `deletions` on it is still
+  let that sync finish before anyone pushes. A push, a merge or a change on the
+  web or through the API of that instance keeps what wasn't stored first: the
+  next sync pulls it again if the forge has it, and its commits can be restored
+  from the mirror's page either way. If another instance or a `gitquarry`
+  command changes the repository first (its default branch, a repack), the
+  branch or tag is dropped, and what is left can't be told from one deleted
+  here. With `deletions` on it is still
   pulled again from the forge, as said above; with `deletions` off it shows as
   diverged, and pushing it here from a clone brings it back. Commits that the
   forge no longer has either are lost.
