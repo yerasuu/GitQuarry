@@ -411,6 +411,7 @@ serves for the running version.
 
 ### Security
 
+- The `group-members` migration (for groups last saved by 0.4 or earlier) no longer gives a team's members access to a repository that had been moved out of the team's group. If the bucket was already migrated, check the permissions of repositories moved out of a group before then.
 - `gitquarry-tracker` keeps a repo's issue list in memory for up to 10 seconds
   instead of reading every issue on each request to the issue list, the `#`
   completion and `GET /_api/v1/repos/{uid}/issues`. A change made through it

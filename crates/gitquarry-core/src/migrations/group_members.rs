@@ -15,7 +15,9 @@
 //! silently hand its members that tier on every other repo in the group too.
 //! Those become explicit per-repo grants on each member's own `User::repos`
 //! instead — the same thing a repo's settings tab writes, and the only
-//! lossless home for "this tier, on these repos, for this person".
+//! lossless home for "this tier, on these repos, for this person". A repo
+//! moved out of the group since gets none: the team stopped reaching it then,
+//! because a group only answers for repos in its own namespace.
 //!
 //! Idempotent, as every migration here must be (see [`super`]): a group with
 //! no legacy fields left is skipped, an index entry that already exists is a
@@ -30,7 +32,7 @@ use crate::storage::uid::Uid;
 use crate::storage::{Backend, Cas, settings};
 use anyhow::Result;
 use std::sync::Arc;
-use tracing::warn;
+use tracing::{info, warn};
 
 pub async fn run(backend: &Arc<dyn Backend>, cipher: &Arc<Cipher>, mode: Mode) -> Result<Outcome> {
     let names = access::list_group_names(backend.as_ref()).await?;
@@ -62,6 +64,10 @@ pub async fn run(backend: &Arc<dyn Backend>, cipher: &Arc<Cipher>, mode: Mode) -
         }
         let mut ungranted = 0usize;
         for (user_uid, repo_uid, perm) in scoped_team_grants(group) {
+            if has_left(backend.as_ref(), cipher, group, &repo_uid).await? {
+                info!(group = %group.uid, user = %user_uid, repo = %repo_uid, "a scoped team's repo left its group, no grant made");
+                continue;
+            }
             grants += 1;
             if mode == Mode::Apply && !grant_repo_permission(backend, cipher, &user_uid, &repo_uid, perm).await? {
                 ungranted += 1;
@@ -132,6 +138,24 @@ pub fn scoped_team_grants(group: &Group) -> Vec<(Uid, Uid, Permission)> {
         }
     }
     out
+}
+
+/// Whether the repo is known to be outside `group`, where its teams grant
+/// nothing. A repo whose config is missing, or has no name in it, is not known
+/// to be: it opens for nobody meanwhile, and folding the group drops the only
+/// record of the grant it needs once the config is put back.
+async fn has_left(backend: &dyn Backend, cipher: &Cipher, group: &Group, repo_uid: &Uid) -> Result<bool> {
+    let Some((config, _etag)) = settings::find_repo_config(backend, repo_uid.as_str(), cipher).await? else {
+        return Ok(false);
+    };
+    if config.full_name.is_empty() {
+        return Ok(false);
+    }
+    let namespace = config
+        .full_name
+        .rsplit_once('/')
+        .map_or("", |(namespace, _slug)| namespace);
+    Ok(!access::ancestor_group_names(namespace).contains(&group.name))
 }
 
 /// Raises `user_uid`'s explicit grant on `repo_uid` to at least `perm`, never

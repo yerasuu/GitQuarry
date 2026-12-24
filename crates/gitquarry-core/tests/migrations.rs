@@ -509,6 +509,64 @@ async fn a_scoped_team_never_lowers_what_the_group_already_gives() {
     assert_eq!(tier().await.unwrap(), Some(Permission::Owner));
 }
 
+/// A group answers only for the repos in its namespace, so once one is moved
+/// away its teams no longer reach it, and the migration must not bring that
+/// access back. One moved into a subgroup is still reached.
+#[tokio::test]
+async fn a_scoped_team_grants_nothing_on_a_repo_that_left_the_group() {
+    let dir = tempfile::tempdir().unwrap();
+    let backend = backend(dir.path());
+    let cipher = cipher();
+    let alice = store_user(&backend, &cipher, "alice").await;
+    let mut repos = BTreeSet::new();
+    for full_name in ["bob/web", "acme-labs/web", "acme/sites/web"] {
+        let uid = Uid::new();
+        let config = RepoConfig {
+            full_name: full_name.to_string(),
+            ..Default::default()
+        };
+        settings::put_repo_config(backend.as_ref(), uid.as_str(), &config, None, &cipher)
+            .await
+            .unwrap();
+        settings::claim_repo_name_self_healing(backend.as_ref(), &cipher, full_name, &uid, |_| async { Ok(false) })
+            .await
+            .unwrap();
+        repos.insert(uid);
+    }
+    store_legacy_group(
+        &backend,
+        &cipher,
+        "acme",
+        &[],
+        vec![Team {
+            name: "frontend".to_string(),
+            members: BTreeSet::from([alice.uid.clone()]),
+            permission: Permission::Maintainer,
+            repos: Some(repos),
+        }],
+    )
+    .await;
+
+    for migrated in [false, true] {
+        if migrated {
+            migrations::run_pending(&backend, &cipher, migrations::Step::Rolling)
+                .await
+                .unwrap();
+            assert_eq!(version(&backend, &cipher).await, migrations::CURRENT_DATA_VERSION);
+        }
+        for (full_name, expected) in [
+            ("bob/web", None),
+            ("acme-labs/web", None),
+            ("acme/sites/web", Some(Permission::Maintainer)),
+        ] {
+            let tier = access::effective_permission_for(backend.as_ref(), &cipher, "alice", full_name)
+                .await
+                .unwrap();
+            assert_eq!(tier, expected, "{full_name}, migrated: {migrated}");
+        }
+    }
+}
+
 async fn version(backend: &Arc<dyn Backend>, cipher: &Cipher) -> u32 {
     migrations::stored_version(backend.as_ref(), cipher)
         .await
