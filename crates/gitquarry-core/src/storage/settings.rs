@@ -588,16 +588,33 @@ pub async fn touch_last_push(backend: &dyn Backend, cipher: &Cipher, uid: &Uid, 
 /// # Errors
 ///
 /// A release or trash record that can't be read or decrypted fails the sum,
-/// unlike a stale config, which is skipped.
+/// and so does a failed listing. A config that is gone or can't be read
+/// doesn't: the repo then counts for what the bucket holds of it, or losing
+/// the counters would give its owner that room again. Of a purged repo still
+/// in the index that is nothing.
 pub async fn sum_owner_repo_bytes(backend: &dyn Backend, cipher: &Cipher, owner: &OwnerRef) -> Result<u64> {
     let uids = list_owned_repo_uids(backend, owner).await?;
     let mut total = 0u64;
     for uid in uids {
-        if let Ok((config, _etag)) = get_repo_config(backend, uid.as_str(), cipher).await {
-            total = total.saturating_add(repo_bytes(backend, cipher, &uid, &config).await?);
-        }
+        let bytes = match find_repo_config(backend, uid.as_str(), cipher).await {
+            Ok(Some((config, _etag))) => repo_bytes(backend, cipher, &uid, &config).await?,
+            // Any error: a bucket that is down fails the listing just as well.
+            Ok(None) | Err(_) => measured_repo_bytes(backend, cipher, &uid).await?,
+        };
+        total = total.saturating_add(bytes);
     }
     Ok(total)
+}
+
+/// [`repo_bytes`] without the counters of a `RepoConfig`, from a listing of the
+/// stored objects.
+async fn measured_repo_bytes(backend: &dyn Backend, cipher: &Cipher, uid: &Uid) -> Result<u64> {
+    let measured = RepoConfig {
+        pack_bytes: crate::maintenance::repack::pack_stats(backend, uid).await?.bytes,
+        lfs_bytes: crate::maintenance::lfs::lfs_stats(backend, uid).await?.bytes,
+        ..Default::default()
+    };
+    repo_bytes(backend, cipher, uid, &measured).await
 }
 
 /// One repo's share of [`sum_owner_repo_bytes`], `config` being its current

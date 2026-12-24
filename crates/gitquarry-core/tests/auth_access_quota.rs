@@ -4,12 +4,14 @@
 use gitquarry_core::app::AppContext;
 use gitquarry_core::auth::access::{self, put_group};
 use gitquarry_core::auth::domain;
+use gitquarry_core::domain::repo;
+use gitquarry_core::maintenance::repack::pack_stats;
 use gitquarry_core::storage::Cas;
-use gitquarry_core::storage::entities::{OwnerRef, RepoConfig};
+use gitquarry_core::storage::entities::{OwnerRef, RepoConfig, Visibility};
 use gitquarry_core::storage::remote::{AssetMeta, ReleaseMeta, TrashCause};
 use gitquarry_core::storage::settings::{add_owner_index, put_repo_config, sum_owner_repo_bytes};
 use gitquarry_core::storage::uid::Uid;
-use gitquarry_test_support::account;
+use gitquarry_test_support::{Work, account};
 
 async fn seed_owned_repo(ctx: &AppContext, owner: &OwnerRef, pack_bytes: u64, lfs_bytes: u64) -> Uid {
     let uid = Uid::new();
@@ -246,4 +248,42 @@ async fn a_restore_with_a_lost_record_update_is_billed_once() {
     assert_eq!(remote.put_release(&release, None).await.unwrap(), Cas::Ok);
 
     assert_eq!(used().await.unwrap(), 900);
+}
+
+/// The counters go with `config.json`; the objects they counted don't.
+#[tokio::test]
+async fn a_repo_that_lost_its_config_stays_billed_for_what_the_bucket_holds() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = gitquarry_test_support::ctx(dir.path());
+    let owner = make_user(&ctx, "alice", Some(1_000)).await;
+    let created = repo::create(&ctx, "alice/proj", None, Some(owner.clone()), None, Visibility::Private).await;
+    let repo = created.unwrap().unwrap();
+    let work = Work::new().await;
+    work.commit(&[("f.txt", "hello\n")], "first").await;
+    work.push(&repo, "refs/heads/main").await;
+    let lfs = dir.path().join("object");
+    std::fs::write(&lfs, vec![0; 5_000]).unwrap();
+    repo.remote.upload_lfs_object(&"a".repeat(64), &lfs).await.unwrap();
+    let release = release_with_asset("v1", 700);
+    assert_eq!(repo.remote.put_release(&release, None).await.unwrap(), Cas::Ok);
+
+    let backend = ctx.backend();
+    let config = format!("repos/{}/.conf/config.json", repo.uid);
+    backend.delete(&config).await.unwrap();
+
+    let packs = pack_stats(backend.as_ref(), &repo.uid).await.unwrap().bytes;
+    assert!(packs > 0);
+    let used = packs + 5_000 + 700;
+    assert_eq!(
+        sum_owner_repo_bytes(backend.as_ref(), &ctx.cipher, &owner)
+            .await
+            .unwrap(),
+        used
+    );
+    assert_eq!(
+        access::check_quota(backend.as_ref(), &ctx.cipher, Some(&owner))
+            .await
+            .unwrap(),
+        Some((used, 1_000))
+    );
 }

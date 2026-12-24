@@ -432,6 +432,7 @@ serves for the running version.
 - Linking a peer credential that keeps being changed at the same time says so in the viewer's language on the tokens page. It answered in English.
 - The `/_peers` page and the refusals of its actions follow the viewer's language. They were in English only.
 - Creating a user or a group whose name a repository has says that it can be a repository, on the web and in the API. The error only spoke of users and groups.
+- A repository that lost its settings in the bucket keeps counting against its owner's storage quota. Its packs, LFS objects and release files stopped counting.
 
 ### Security
 
