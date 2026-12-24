@@ -385,3 +385,36 @@ async fn a_group_owner_cannot_enumerate_accounts_through_the_member_form() {
         .unwrap();
     assert!(!group.members.contains_key(&uid_of(&ctx, "dave").await));
 }
+
+/// The rules of the API, which both forms went past.
+#[tokio::test]
+async fn a_description_the_api_refuses_is_refused_here_too() {
+    let dir = tempfile::tempdir().unwrap();
+    let (ctx, app) = setup(dir.path()).await;
+    acme(&ctx).await;
+    let carol = Session::login(&app, "carol").await;
+    let long = "x".repeat(1025);
+    for (description, why) in [("one\u{7}two", "control characters"), (&long, "too long")] {
+        for (action, name) in [("set_description", "acme"), ("add_group", "described")] {
+            let fields = [("group_action", action), ("name", name), ("description", description)];
+            let page = carol.post(&app, "/_groups", &fields).await;
+            assert!(page.body.contains(why), "{action}: {}", page.body);
+        }
+    }
+    let stored = async |name: &str| {
+        access::get_group(ctx.backend().as_ref(), &ctx.cipher, name)
+            .await
+            .unwrap()
+            .0
+    };
+    assert_eq!(stored("acme").await.unwrap().description, None);
+    assert!(stored("described").await.is_none());
+
+    let fields = [
+        ("group_action", "set_description"),
+        ("name", "acme"),
+        ("description", " Tools \n"),
+    ];
+    carol.post(&app, "/_groups", &fields).await;
+    assert_eq!(stored("acme").await.unwrap().description.as_deref(), Some("Tools"));
+}

@@ -29,6 +29,7 @@ use gitquarry_core::auth::domain;
 use gitquarry_core::auth::entities::{Group, Permission, User};
 use gitquarry_core::storage::Cas;
 use gitquarry_core::storage::uid::Uid;
+use gitquarry_core::validate::validate_repo_description;
 use maud::{Markup, PreEscaped, html};
 use std::collections::HashMap;
 
@@ -306,19 +307,15 @@ async fn apply_groups_action(
                 }
             };
             let segment = form.name.trim();
-            let cas = match domain::group::create(
-                ctx,
-                segment,
-                non_empty(form.description.clone()),
-                me.uid.clone(),
-                parent.as_ref(),
-                locale,
-            )
-            .await
-            {
-                Ok(cas) => cas,
+            let description = match validate_repo_description(&form.description) {
+                Ok(description) => description,
                 Err(e) => return Ok(Err(e.to_string())),
             };
+            let cas =
+                match domain::group::create(ctx, segment, description, me.uid.clone(), parent.as_ref(), locale).await {
+                    Ok(cas) => cas,
+                    Err(e) => return Ok(Err(e.to_string())),
+                };
             let path = full_group_path(&form.parent, &form.name);
             Ok(cas.ok_or_else(|| gitquarry_i18n::shared::auth::name_already_taken(locale, &path)))
         }
@@ -407,7 +404,8 @@ async fn apply_group_action(
 ) -> Result<(), String> {
     match form.action.as_str() {
         "set_description" => {
-            domain::group::set_description(group, non_empty(form.description.clone()));
+            let description = validate_repo_description(&form.description).map_err(|e| e.to_string())?;
+            domain::group::set_description(group, description);
         }
         "set_member" => {
             domain::user::check_named_user(ctx, me, &form.username, locale)

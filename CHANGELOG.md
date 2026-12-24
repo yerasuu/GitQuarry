@@ -221,6 +221,7 @@ serves for the running version.
 
 ### Fixed
 
+- A group description typed on the web is held to the API's rules: up to 1024 bytes, with no control characters. Any text was stored.
 - The external mirrors and backup settings pages say that a change applies without a restart. They asked for one that was never needed.
 - A repository description typed on the web is held to the API's rules: up to 1024 bytes, with no control characters. Any text was stored.
 - Adding a GPG key the account already has is refused; `/_account/keys` stored it twice. Removing an SSH key, a GPG key or an additional email the account doesn't have now says so, and no longer ends the account's web sessions. It was reported as saved.
