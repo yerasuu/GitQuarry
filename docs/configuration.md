@@ -96,7 +96,8 @@ every forge; `gitquarry config check` prints the ranges per host.
 
 `[mirrors] pack_max_memory_mib` limits the memory of each git process that
 reads or writes the packs a mirror exchanges with its forge (`index-pack`,
-`unpack-objects`, `pack-objects`, and the `rev-list` that checks what arrived). A
+`unpack-objects`, `pack-objects`, and the `rev-list` that checks what arrived),
+or the pack a history publish mirror keeps in the bucket. A
 small pack can be made to need far more memory than its size, so set it when a
 forge, or whoever can push to a repository mirrored from it, isn't trusted with
 this server's. Past it the run is stopped and the mirror's refs show an error

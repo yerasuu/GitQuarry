@@ -249,6 +249,47 @@ async fn a_publish_after_a_push_rewrites_only_the_new_commits() {
     assert_eq!(public_subjects(&fx.public, &after).await, ["start", "a", "b", "c", "d"]);
 }
 
+/// The pack kept in the bucket is made under the operator's limit too, not only
+/// the one the push sends, which is a later step and stops for the same reason.
+#[tokio::test]
+async fn a_publish_whose_pack_takes_more_memory_than_allowed_stores_nothing() {
+    let mut fx = Fixture::new().await;
+    start(&fx).await;
+    // Alike and incompressible, so that git holds several of them for as long as
+    // it takes to look for deltas: seconds, where the watch looks every 100 ms.
+    // The NUL makes them binary, as the secrets gate refuses text this big.
+    let mut state = 1_u64;
+    let noise: String = std::iter::repeat_with(|| {
+        state = state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+        char::from(b' ' + (state >> 58) as u8)
+    })
+    .take(24 << 20)
+    .collect();
+    let versions: Vec<(String, String)> = (0..4).map(|n| (format!("v{n}"), format!("\0{n}{noise}"))).collect();
+    let files: Vec<(&str, &str)> = versions
+        .iter()
+        .map(|(name, text)| (name.as_str(), text.as_str()))
+        .collect();
+    fx.work.commit(&files, "big\n").await;
+
+    fx.ctx.mirror_pack_memory = Some(32 << 20);
+    let err = fx.publish().await.unwrap_err();
+    assert!(format!("{err:#}").contains("pack_max_memory_mib"), "{err:#}");
+    assert_eq!(stored_packs(&fx).await, Vec::<String>::new());
+    assert_eq!(fx.public_head().await, None);
+
+    fx.ctx.mirror_pack_memory = None;
+    assert_eq!(fx.publish().await.unwrap().outcome, RunOutcome::Published);
+    assert_eq!(stored_packs(&fx).await.len(), 1);
+}
+
+/// The packs of the mirror's publish repo in the bucket.
+async fn stored_packs(fx: &Fixture) -> Vec<String> {
+    let mut keys = s3db::list_all_keys(fx.ctx.backend().as_ref(), "").await.unwrap();
+    keys.retain(|key| key.contains(&format!("/publish/{}/", fx.mirror.id)) && key.ends_with(".pack"));
+    keys
+}
+
 #[tokio::test]
 async fn an_excluded_blob_never_exists_on_the_remote_across_history_merges_and_tags() {
     let fx = Fixture::new().await;

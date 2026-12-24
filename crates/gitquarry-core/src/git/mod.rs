@@ -707,6 +707,34 @@ pub async fn pack_objects_for_tips<'a>(
     Ok(Some(pack))
 }
 
+/// One pack of exactly the objects `ids` names, and of nothing they reach.
+/// Returns None when there are none.
+///
+/// # Errors
+///
+/// As [`pack_objects_for_tips`], `max_memory` included.
+pub async fn pack_exactly(
+    git_dir: &Path,
+    ids: impl IntoIterator<Item = String>,
+    out_dir: &Path,
+    max_memory: Option<u64>,
+) -> Result<Option<PackFiles>> {
+    let mut input = Vec::new();
+    for id in ids {
+        // On stdin git takes `-<sha>` as an object to leave out.
+        crate::validate::validate_sha(&id)?;
+        input.extend_from_slice(id.as_bytes());
+        input.push(b'\n');
+    }
+    if input.is_empty() {
+        return Ok(None);
+    }
+    let prefix = out_dir.join("pack");
+    let args = [OsStr::new("pack-objects"), prefix.as_os_str()];
+    let out = feed(git_dir, &args, &input, None, max_memory).await?;
+    pack_files(out_dir, &out).map(Some)
+}
+
 /// Object count from a pack's 12-byte header (`PACK`, version, count, all
 /// big-endian; gitformat-pack(5)).
 async fn pack_object_count(pack_path: &Path) -> Result<u32> {

@@ -23,11 +23,12 @@ use crate::publish::log::{self, GateRecord, PublicHead, PublishLog, PublishRun, 
 use crate::publish::mapping::{Table, epoch_prefix, pack_store};
 use crate::publish::objects::{Oid, count_reachable, from_hex, to_hex};
 use crate::publish::preview::is_published_ref;
-use crate::publish::scratch::{init_scratch, pack_objects};
+use crate::publish::scratch::init_scratch;
 use crate::publish::{PublishMirror, audit::GateReport};
 use anyhow::{Context, Result, bail};
 use gitquarry_core::app::{AppContext, ResolvedRepo};
 use std::collections::HashMap;
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tracing::{info, warn};
@@ -239,14 +240,19 @@ pub(in crate::publish) async fn execute(
     // mapping lists is seeded and never rewritten again, so its inverse entry
     // would never be written if the run stopped in between; the other way
     // round, a retry rewrites the commit and the union adds nothing new.
-    let packed = {
-        let (repo, stage, written) = (workspace.repo.clone(), workspace.stage.clone(), built.written.clone());
-        tokio::task::spawn_blocking(move || pack_objects(&repo, &written, &stage))
-            .await
-            .context("the publish task panicked")??
-    };
-    if let Some((base, pack, idx)) = &packed {
-        store.upload_pack(base, pack, idx).await?;
+    let packed = gitquarry_core::git::pack_exactly(
+        &workspace.repo,
+        built.written.iter().map(to_hex),
+        &workspace.stage,
+        ctx.mirror_pack_memory,
+    )
+    .await?;
+    if let Some(pack) = &packed {
+        // Under git's own name, a hash of the pack: a run that stopped after
+        // this and is tried again stores the same pack, not a second one.
+        let name = pack.pack_path.file_stem().and_then(OsStr::to_str);
+        let name = name.context("git named the pack in something other than UTF-8")?;
+        store.upload_pack(name, &pack.pack_path, &pack.idx_path).await?;
     }
     Table::<0>::new(format!("{prefix}/excluded"))
         .store(ctx.backend().as_ref(), &ctx.cipher, &build::fresh_excluded(&rewrite))

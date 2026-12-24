@@ -9,7 +9,7 @@ use crate::git_remote::isolate;
 use anyhow::{Context, Result, bail};
 use std::collections::HashSet;
 use std::io::{BufRead, BufReader, Write};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Child, ChildStdin, ChildStdout, Stdio};
 
 pub(super) fn init_scratch(repo: &Path) -> Result<()> {
@@ -142,55 +142,6 @@ pub(super) fn loose_objects(repo: &Path) -> Result<HashSet<Oid>> {
         }
     }
     Ok(found)
-}
-
-/// One pack holding exactly `objects`, written under `out_dir`, as
-/// `(base name, .pack, .idx)`; `None` when there is nothing to pack. No
-/// `--revs`: the pack holds the listed objects and nothing reachable from
-/// them, so it never carries an object this run didn't decide to publish.
-pub(super) fn pack_objects(repo: &Path, objects: &[Oid], out_dir: &Path) -> Result<Option<(String, PathBuf, PathBuf)>> {
-    if objects.is_empty() {
-        return Ok(None);
-    }
-    let mut child = gitquarry_config::child_command("git")
-        .env("GIT_DIR", repo)
-        .args(["pack-objects", "-q"])
-        .arg(out_dir.join("pack"))
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .context("couldn't run git pack-objects")?;
-    let mut stdin = child.stdin.take().context("git pack-objects started without stdin")?;
-    let list = objects
-        .iter()
-        .fold(String::with_capacity(objects.len() * 41), |mut list, oid| {
-            list.push_str(&to_hex(oid));
-            list.push('\n');
-            list
-        });
-    let feeder = std::thread::spawn(move || stdin.write_all(list.as_bytes()));
-    let out = child.wait_with_output().context("waiting for git pack-objects")?;
-    feeder
-        .join()
-        .map_err(|_| anyhow::anyhow!("the git pack-objects feeder panicked"))?
-        .context("writing to git pack-objects")?;
-    if !out.status.success() {
-        bail!(
-            "git pack-objects failed: {}",
-            String::from_utf8_lossy(&out.stderr).trim()
-        );
-    }
-    let hash = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    if hash.is_empty() || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
-        bail!("git pack-objects named its pack {hash:?}");
-    }
-    let base = format!("pack-{hash}");
-    Ok(Some((
-        base,
-        out_dir.join(format!("pack-{hash}.pack")),
-        out_dir.join(format!("pack-{hash}.idx")),
-    )))
 }
 
 /// A `git cat-file --batch-check` process answering "is this object here?"
