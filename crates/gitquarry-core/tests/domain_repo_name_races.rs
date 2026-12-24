@@ -157,11 +157,16 @@ impl Lab {
 
     /// Submits "rename [`OLD`] to [`NEW`]" through `ctx`.
     async fn rename(&self, ctx: &AppContext) -> anyhow::Result<Option<String>> {
+        self.rename_to(ctx, NEW).await
+    }
+
+    /// Submits "rename [`OLD`] to `new`" through `ctx`.
+    async fn rename_to(&self, ctx: &AppContext, new: &str) -> anyhow::Result<Option<String>> {
         let resolved = ResolvedRepo {
             uid: self.repo.uid.clone(),
             remote: ctx.remote_for_uid(&self.repo.uid),
         };
-        repo::rename(ctx, &resolved, OLD, NEW, alice(), None, Locale::En).await
+        repo::rename(ctx, &resolved, OLD, new, alice(), None, Locale::En).await
     }
 
     async fn backfill(&self, ctx: &AppContext, config: RepoConfig, etag: Option<String>) -> RepoConfig {
@@ -324,6 +329,21 @@ async fn a_late_second_submit_leaves_the_old_names_new_repo_alone() {
 
     lab.assert_called(NEW).await;
     assert_eq!(lab.named(OLD).await, Some(successor.uid.to_string()));
+}
+
+/// Both submits come from a page loaded before either landed, so the second
+/// one names a repo that isn't called that any more.
+#[tokio::test]
+async fn a_second_rename_from_a_stale_page_frees_the_firsts_name() {
+    const NEWER: &str = "alice/newer";
+    let lab = Lab::new(OLD).await;
+    lab.rename(&lab.healthy).await.unwrap().unwrap();
+
+    lab.rename_to(&lab.healthy, NEWER).await.unwrap().unwrap();
+
+    lab.assert_called(NEWER).await;
+    assert_eq!(lab.named(NEW).await, None);
+    assert_eq!(lab.named(OLD).await, None);
 }
 
 /// Two listings that read the config before either backfilled it.

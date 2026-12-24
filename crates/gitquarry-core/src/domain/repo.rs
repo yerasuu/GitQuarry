@@ -505,14 +505,24 @@ async fn relocate(
     // Before the old name goes: with the new one unconfirmed, it may be the
     // only name that still leads to the repo.
     confirmed.context("repo moved, but its new name couldn't be confirmed; its old name is kept, move it again")?;
-    storage::settings::release_unused_repo_name(backend.as_ref(), &ctx.cipher, current_full_name, &resolved.uid)
-        .await
-        .with_context(|| {
-            format!(
-                "repo moved to {new_full_name}, but its old name {current_full_name} couldn't be released: \
-                 it no longer opens the repo, and stays taken until the repo is moved back to it and away again"
-            )
-        })?;
+    // The name the caller knew isn't always the one this move replaced: another
+    // move may have landed since their page loaded, and a move submitted again
+    // still has the first one's old name to release.
+    let replaced =
+        Some(current_config.full_name.as_str()).filter(|name| !name.is_empty() && *name != current_full_name);
+    let mut released = Ok(());
+    for former in std::iter::once(current_full_name).chain(replaced) {
+        let outcome = storage::settings::release_unused_repo_name(backend.as_ref(), &ctx.cipher, former, &resolved.uid)
+            .await
+            .with_context(|| {
+                format!(
+                    "repo moved to {new_full_name}, but its old name {former} couldn't be released: \
+                         it no longer opens the repo, and stays taken until the repo is moved back to it and away again"
+                )
+            });
+        released = released.and(outcome);
+    }
+    released?;
     Ok(Some(Cas::Ok))
 }
 
