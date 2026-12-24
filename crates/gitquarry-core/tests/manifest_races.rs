@@ -677,3 +677,19 @@ async fn a_tag_created_across_a_purge_does_not_bring_the_repo_back() {
     assert!(created.is_err(), "{created:?}");
     assert_eq!(left_of(&fx).await, [""; 0]);
 }
+
+#[tokio::test]
+async fn a_merge_across_a_purge_leaves_nothing_behind() {
+    for race in [Race::Purged, Race::PurgedBeforeUpload] {
+        let fx = Fixture::new().await;
+        fx.racing.arm(race);
+
+        let merged = fx.merge(MergeStrategy::Merge).await;
+
+        assert!(fx.racing.fired());
+        let refused = merged.unwrap_err();
+        let kind = Rejection::of(&refused).map(Rejection::kind);
+        assert_eq!(kind, Some(RejectionKind::Raced), "{refused:#}");
+        assert_eq!(left_of(&fx).await, [""; 0]);
+    }
+}

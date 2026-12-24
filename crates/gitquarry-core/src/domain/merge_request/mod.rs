@@ -1640,7 +1640,8 @@ const MERGE_MAX_ATTEMPTS: u32 = 4;
 ///
 /// What `merge_sha` adds to `target_sha` is packed from `git_dir` and uploaded
 /// before each attempt, not once: the write that won may be a repack's, which
-/// deletes the packs no ref needed when it read them.
+/// deletes the packs no ref needed when it read them. If it was a purge of the
+/// repo, those packs are deleted again and the answer is `Conflict`.
 async fn move_target_ref(
     remote: &Remote,
     git_dir: &Path,
@@ -1649,6 +1650,7 @@ async fn move_target_ref(
     target_sha: &str,
     merge_sha: &str,
 ) -> Result<Cas> {
+    let mut uploaded = BTreeSet::new();
     for attempt in 1..=MERGE_MAX_ATTEMPTS {
         match manifest.refs.get_mut(target_ref) {
             Some(sha) if sha == target_sha => *sha = merge_sha.to_string(),
@@ -1663,6 +1665,7 @@ async fn move_target_ref(
             remote
                 .upload_pack(&pack.base_name, &pack.pack_path, &pack.idx_path)
                 .await?;
+            uploaded.insert(pack.base_name);
         }
         if remote.put_manifest(&manifest, etag.as_deref()).await? == Cas::Ok {
             return Ok(Cas::Ok);
@@ -1670,6 +1673,10 @@ async fn move_target_ref(
         if attempt < MERGE_MAX_ATTEMPTS {
             crate::storage::cas_retry_backoff(attempt).await;
             (manifest, etag) = remote.get_manifest().await?;
+            if etag.is_none() {
+                remote.store().discard_if_purged(&uploaded).await?;
+                return Ok(Cas::Conflict);
+            }
         }
     }
     Ok(Cas::Conflict)
