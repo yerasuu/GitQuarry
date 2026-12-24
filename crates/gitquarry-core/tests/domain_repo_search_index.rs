@@ -1,16 +1,19 @@
 //! `domain::repo::update_search_index` — builds/updates a repo's stored
 //! `storage::search_index::SearchIndex` from real git history.
 
-use gitquarry_core::domain::repo::update_search_index;
+use gitquarry_core::app::AppContext;
+use gitquarry_core::domain::repo::{self as repos, update_search_index};
+use gitquarry_core::storage::list_all_keys;
 use gitquarry_core::storage::search_index::get_search_index;
-use gitquarry_core::storage::uid::Uid;
-use gitquarry_test_support::Work;
+use gitquarry_test_support::interrupted::{Before, Interrupted};
+use gitquarry_test_support::{Work, ctx, repo};
+use std::sync::Arc;
 
 #[tokio::test]
 async fn first_build_indexes_the_current_tree_and_history() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = gitquarry_test_support::ctx(dir.path());
-    let uid = Uid::from("team/proj".to_string());
+    let uid = repo(&ctx, "team/proj").await.uid;
 
     let work = Work::new().await;
     work.commit(&[("a.txt", "hello\n")], "add a.txt").await;
@@ -36,7 +39,7 @@ async fn first_build_indexes_the_current_tree_and_history() {
 async fn a_later_push_appends_only_the_new_commits_and_refreshes_the_file_list() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = gitquarry_test_support::ctx(dir.path());
-    let uid = Uid::from("team/proj".to_string());
+    let uid = repo(&ctx, "team/proj").await.uid;
 
     let work = Work::new().await;
     work.commit(&[("a.txt", "hello\n")], "add a.txt").await;
@@ -63,7 +66,7 @@ async fn a_later_push_appends_only_the_new_commits_and_refreshes_the_file_list()
 async fn re_indexing_at_the_same_head_is_a_noop() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = gitquarry_test_support::ctx(dir.path());
-    let uid = Uid::from("team/proj".to_string());
+    let uid = repo(&ctx, "team/proj").await.uid;
 
     let work = Work::new().await;
     work.commit(&[("a.txt", "hello\n")], "add a.txt").await;
@@ -85,7 +88,7 @@ async fn re_indexing_at_the_same_head_is_a_noop() {
 async fn empty_repo_is_left_unindexed() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = gitquarry_test_support::ctx(dir.path());
-    let uid = Uid::from("team/proj".to_string());
+    let uid = repo(&ctx, "team/proj").await.uid;
 
     let work = Work::new().await;
     let git_dir = work.git_dir();
@@ -96,4 +99,36 @@ async fn empty_repo_is_left_unindexed() {
         .await
         .unwrap();
     assert!(index.is_none());
+}
+
+/// The push is answered before its index is written, and the repo goes in between.
+#[tokio::test]
+async fn a_repo_purged_while_it_is_indexed_keeps_no_index() {
+    let dir = tempfile::tempdir().unwrap();
+    let calm = Arc::new(ctx(dir.path()));
+    let doomed = repo(&calm, "team/proj").await;
+    let uid = doomed.uid.clone();
+    let work = Work::new().await;
+    work.commit(&[("a.txt", "hello\n")], "add a.txt").await;
+    let purging = Arc::clone(&calm);
+    let index = format!("repos/{uid}/search-index/index.json");
+    let bucket = Arc::new(Interrupted::new(
+        Arc::clone(&calm.backend),
+        Before::Put,
+        index,
+        async move {
+            repos::delete(&purging, &doomed, "team/proj").await.unwrap();
+            repos::purge(&purging, &doomed, "team/proj").await.unwrap();
+        },
+    ));
+    let busy = AppContext {
+        backend: Arc::clone(&bucket) as _,
+        ..ctx(&dir.path().join("busy"))
+    };
+
+    update_search_index(&busy, &uid, &work.git_dir()).await;
+
+    assert!(bucket.happened().await);
+    let left = list_all_keys(calm.backend.as_ref(), &format!("repos/{uid}/")).await;
+    assert_eq!(left.unwrap(), Vec::<String>::new());
 }

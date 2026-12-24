@@ -2175,9 +2175,25 @@ pub async fn update_search_index(ctx: &AppContext, repo_uid: &Uid, git_dir: &std
         files,
         commits,
     };
-    let _ =
+    let stored =
         storage::search_index::put_search_index(ctx.backend().as_ref(), &ctx.cipher, repo_uid, &index, etag.as_deref())
             .await;
+    // An error doesn't say that nothing was written.
+    if !matches!(stored, Ok(Cas::Conflict))
+        && let Err(e) = drop_index_if_purged(ctx, repo_uid).await
+    {
+        tracing::warn!(target: "gitquarry::repo", repo = %repo_uid, error = %format!("{e:#}"),
+            "couldn't tell whether the repo was purged while it was being indexed, or delete that index");
+    }
+}
+
+/// A purge that listed the repo before its index was written leaves the index
+/// behind, and nothing else would ever look there again.
+async fn drop_index_if_purged(ctx: &AppContext, repo_uid: &Uid) -> Result<()> {
+    if ctx.remote_for_uid(repo_uid).discard_if_purged(&BTreeSet::new()).await? {
+        storage::search_index::delete_search_index(ctx.backend().as_ref(), repo_uid).await?;
+    }
+    Ok(())
 }
 
 /// Toggles `username`'s watch on `repo_uid` — exact mirror of

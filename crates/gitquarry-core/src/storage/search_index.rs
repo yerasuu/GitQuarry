@@ -97,3 +97,11 @@ pub async fn put_search_index(
     let collection = search_index_collection(uid);
     collection.put(backend, cipher, INDEX_KEY, index, expected_etag).await
 }
+
+/// Deletes the index of a repo that was purged while it was being written.
+pub(crate) async fn delete_search_index(backend: &dyn Backend, uid: &Uid) -> Result<()> {
+    backend
+        .delete(&search_index_collection(uid).key(INDEX_KEY)?)
+        .await
+        .map(drop)
+}
