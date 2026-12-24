@@ -6,8 +6,7 @@
 //!   in the same process. [`serve`] builds that from [`gitquarry_core`]
 //!   (ssh://, git-smart-HTTP, domain/storage) and [`gitquarry_webui`]
 //!   (the browsing UI) — the one place in the workspace that depends on
-//!   both, since neither of those two can depend on the other (see
-//!   `docs/webui-crate-split-concept.md`).
+//!   both, since neither of those two can depend on the other.
 //! - `pre-receive-hook`: internal use, invoked by the hook installed on each
 //!   mirror (not run by a human). It never syncs external mirrors itself —
 //!   the hook process dies with the push, so the `ctx.mirror_sync` hook

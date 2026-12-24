@@ -21,7 +21,7 @@ members = [
 # here builds every member; `cargo build -p gitquarry` builds just the
 # shipped binary (package `gitquarry`, crate dir `gitquarry-server` — the
 # one place that depends on both `gitquarry-core` and `gitquarry-webui`,
-# see docs/webui-crate-split-concept.md). `gitquarry-core` itself is
+# see docs/architecture.md). `gitquarry-core` itself is
 # lib-only, no bin target.
 resolver = "2"
 

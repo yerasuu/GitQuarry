@@ -199,8 +199,8 @@ One Cargo workspace, one version for every crate. The main crates:
 | Crate | Role |
 |---|---|
 | `gitquarry-server` | The shipped `gitquarry` binary: CLI, setup wizard, wiring |
-| `gitquarry-core` | ssh, smart-HTTP, git browsing, storage, crypto, auth |
-| `gitquarry-domain` | Repo, user and group domain layer, maintenance commands |
+| `gitquarry-core` | ssh, smart-HTTP, API, repo/user/group domain layer, git browsing, storage, crypto, auth |
+| `gitquarry-domain` | Operator maintenance commands |
 | `gitquarry-webui` | Browsing and management UI, login, settings, search |
 | `gitquarry-wire` | Shared wire types |
 | `gitquarry-mirror-external` | External mirror sync engine |

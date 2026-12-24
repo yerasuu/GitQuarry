@@ -31,8 +31,8 @@ Core serves git over ssh and smart-HTTP by running the real `git upload-pack` an
 | Crate | Role |
 | --- | --- |
 | `gitquarry-server` | The shipped `gitquarry` binary: CLI, setup wizard, wiring |
-| `gitquarry-core` | ssh://, smart-HTTP, git browsing, storage, crypto, auth |
-| `gitquarry-domain` | Repo/user/group domain layer and maintenance commands |
+| `gitquarry-core` | ssh://, smart-HTTP, API, repo/user/group domain layer, git browsing, storage, crypto, auth |
+| `gitquarry-domain` | Operator maintenance commands (`gitquarry <command>`) |
 | `gitquarry-webui` | Browsing and management UI, login, settings, search |
 | `gitquarry-wire` | Shared wire types |
 | `gitquarry-auth-crypto` | Password hashing, TOTP, OIDC, WebAuthn (passkeys) |

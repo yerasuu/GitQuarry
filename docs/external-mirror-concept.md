@@ -8,11 +8,8 @@ different feature and is not covered here.
 
 This is the document the crate's source comments cite
 (`access.rs`, `engine.rs`, `lib.rs`, `mr_sync/mod.rs`, `forge-clients/lib.rs`,
-`webui/.../mirrors.rs`, `wire/merge_request.rs`). Those comments also name two
-sections that this document does not contain: "Comentarios hacia adentro"
-(inbound MR comments; the anti-loop rules are in §2.7 and in the module doc of
-`mr_sync/mod.rs`) and `docs/mirror-external-extraction-concept.md`, which does
-not exist in the tree either (see §12).
+`webui/.../mirrors.rs`, `wire/merge_request.rs`). The anti-loop rules of inbound
+MR comments are in §2.7 and in the module doc of `mr_sync/mod.rs`.
 
 **Status.** §1-§2 describe what is built and was read from the code in this
 tree (branch `next/post-0-7-0`, workspace 0.7.0). Everything from §3 on is the
@@ -1343,13 +1340,7 @@ dependency), then assets, then the other providers.
 - #257 described the re-tag failure only for `PushOnly`; in a direction that
   allowed pulling the same case became a `Pull`. Both now follow the moved-side
   rule (§2.5).
-- #255's own title names `docs/external-mirror-tags-releases-concept.md`; the
-  file the code cites is `docs/external-mirror-concept.md`, which is what was
-  written.
-- Source comments cite `docs/mirror-external-extraction-concept.md` in a dozen
-  places; that file does not exist in the tree either. Fixed by #329: they
-  now cite this document.
-- The comments cited a section "Comentarios hacia adentro" of this document.
+- The source comments cited a section "Comentarios hacia adentro" of this document.
   This document covers the anti-loop rules in §2.7 but has no section by that
   name; #329 rewrote those comments to cite §2.7.
 - The release work of #263–#277 was broken up again by #510 into fragments

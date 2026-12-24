@@ -1,8 +1,7 @@
 //! Local `gitquarry.toml` loading. The first-run wizard that creates one
 //! when it's missing now lives in `gitquarry-server` (as `setup`), not
 //! here — it needs `gitquarry-webui`'s `esc`/`layout`/`non_empty` to render
-//! its form, and this crate can't depend on that without a cycle (see
-//! `docs/webui-crate-split-concept.md`).
+//! its form, and this crate can't depend on that without a cycle.
 
 use anyhow::{Context, Result, bail};
 use gitquarry_config::{ConfigFile, Secret};

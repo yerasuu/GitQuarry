@@ -50,8 +50,8 @@ COPY --from=vendor / /usr/src/vendor/
 
 # The shipped bin package is still named `gitquarry`, but it now lives in
 # `crates/gitquarry-server` — `gitquarry-core` went lib-only when the webui
-# crate split out (docs/webui-crate-split-concept.md), so the bin crate is
-# the one place depending on both `gitquarry-core` and `gitquarry-webui`.
+# crate split out, so the bin crate is the one place depending on both
+# `gitquarry-core` and `gitquarry-webui`.
 #
 # The optional modules ship in the same image: a release is one image holding
 # the core and the module binaries built from the same tree, so a colour never
