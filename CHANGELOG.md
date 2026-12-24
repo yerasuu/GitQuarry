@@ -143,6 +143,7 @@ serves for the running version.
 
 ### Fixed
 
+- An instance with no password user left offers the bootstrap URL again at startup when its count of them was left too high by a crash or a storage failure. Before, it kept asking for a login nobody had.
 - Removing your star or watch from a deleted repository no longer changes that repository. If it is restored, its star or watcher count still includes the one removed.
 - A merge refused because `CODEOWNERS` asks for someone with no access granted on the repo, or with no account, now names them (the first 20 people it asks for are checked) and says to grant them access or change the file. It only said their approval was missing.
 - A connection closed before the SSH handshake started, such as a TCP health check, is no longer logged as the error `SSH session failed error=Disconnected`, only at debug.

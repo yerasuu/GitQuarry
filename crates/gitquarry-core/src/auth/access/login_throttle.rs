@@ -2,7 +2,7 @@
 //! object instead of fetching every user just to answer one boolean.
 
 use crate::crypto::Cipher;
-use crate::storage::Backend;
+use crate::storage::{Backend, Cas};
 use anyhow::Result;
 use futures::stream::{self, StreamExt};
 use s3db::{Singleton, Update};
@@ -43,6 +43,41 @@ pub async fn any_password_login(backend: &dyn Backend, cipher: &Cipher) -> Resul
     {
         return Ok(true);
     }
+    any_password_record(backend, cipher).await
+}
+
+/// Zeroes a counter that says someone has a password when no user record
+/// does, which a crash or a bucket failure right after the last of them was
+/// deleted leaves behind: [`any_password_login`] trusts a positive counter, so
+/// login would stay required with nobody able to log in. Reads user records
+/// until one with a password turns up, so it is for startup, not for a request.
+///
+/// # Errors
+///
+/// The counter or a user record couldn't be read, or the counter couldn't be
+/// written. It is left as it was, which keeps login required.
+pub async fn settle_password_login_count(backend: &dyn Backend, cipher: &Cipher) -> Result<()> {
+    let (counter, etag) = PASSWORD_LOGIN_COUNT.get::<PasswordLoginCount>(backend, cipher).await?;
+    if counter.count == 0 || any_password_record(backend, cipher).await? {
+        return Ok(());
+    }
+    // Against the etag read before the users: a password set since then has
+    // bumped the counter, which makes this a conflict that must stand, or is
+    // about to, which counts from the zero.
+    let settled = PASSWORD_LOGIN_COUNT
+        .put(backend, cipher, &PasswordLoginCount::default(), etag.as_deref())
+        .await?;
+    if settled == Cas::Ok {
+        tracing::warn!(
+            count = counter.count,
+            "reset the password-login counter: no user has a password"
+        );
+    }
+    Ok(())
+}
+
+/// [`any_password_login`] from the user records alone.
+async fn any_password_record(backend: &dyn Backend, cipher: &Cipher) -> Result<bool> {
     // Not `list_all_users`, which leaves out the records it couldn't read.
     let mut users = stream::iter(super::list_usernames(backend).await?)
         .map(|username| async move { super::get_user(backend, cipher, &username).await })
@@ -62,7 +97,8 @@ pub async fn any_password_login(backend: &dyn Backend, cipher: &Cipher) -> Resul
 /// only for a change this caller itself landed, or one change counts twice.
 ///
 /// A failure is logged, not returned: the user record it follows is already
-/// stored, and [`any_password_login`] doesn't trust a zero.
+/// stored, [`any_password_login`] doesn't trust a zero, and
+/// [`settle_password_login_count`] corrects a count left too high.
 pub async fn bump_password_login_count(backend: &dyn Backend, cipher: &Cipher, delta: i32) {
     let bumped = PASSWORD_LOGIN_COUNT
         .update(backend, cipher, |count: &mut PasswordLoginCount| {

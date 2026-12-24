@@ -184,6 +184,41 @@ async fn a_counter_drifted_to_zero_keeps_the_window_closed() {
     assert_eq!(alice.get(&app, "/_users").await.status, StatusCode::OK);
 }
 
+/// The last password user was deleted but the counter never heard of it: the
+/// next start finds nobody has a password and offers the way in again.
+#[tokio::test]
+async fn a_counter_left_high_doesnt_hide_the_bootstrap_url() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = Arc::new(gitquarry_test_support::ctx(dir.path()));
+    gitquarry_test_support::user(&ctx, "alice", true).await;
+    gitquarry_core::auth::domain::user::delete(&ctx, "alice").await.unwrap();
+    gitquarry_core::auth::access::bump_password_login_count(ctx.backend().as_ref(), &ctx.cipher, 1).await;
+
+    let cookie = exchange_token(&ctx).await;
+    assert_eq!(users_page_status(&ctx, Some(&cookie)).await, StatusCode::OK);
+}
+
+/// The unreadable record may be the one with the password, so a positive
+/// counter stands.
+#[tokio::test]
+async fn an_unreadable_user_record_keeps_a_high_counter() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = Arc::new(gitquarry_test_support::ctx(dir.path()));
+    gitquarry_test_support::user(&ctx, "alice", true).await;
+    let key = ".conf/users/alice.json";
+    let (_, etag) = ctx.backend.get(key).await.unwrap();
+    ctx.backend
+        .put_cas(key, b"garbage".to_vec(), etag.as_deref())
+        .await
+        .unwrap();
+
+    let log = startup_log(&ctx).await;
+
+    assert!(!log.contains("/_bootstrap"), "{log}");
+    let count = gitquarry_core::auth::access::password_login_count(ctx.backend().as_ref(), &ctx.cipher).await;
+    assert_eq!(count.unwrap(), Some(1));
+}
+
 /// With the counter at zero and a user record unreadable, nobody can tell
 /// whether login is configured, so a grant opens nothing.
 #[tokio::test]

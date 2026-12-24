@@ -24,7 +24,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::LazyLock;
 use std::time::{SystemTime, UNIX_EPOCH};
-use tracing::info;
+use tracing::{info, warn};
 
 pub(crate) const BOOTSTRAP_COOKIE: &str = "bootstrap-grant";
 
@@ -126,7 +126,20 @@ pub(crate) async fn handler_bootstrap_get(
 /// Prints the one-time bootstrap URL when — and only when — the instance
 /// still has no login method configured. Called once from
 /// `gitquarry-server`'s startup, after settings/OIDC are resolved.
+///
+/// Checks a counter that claims password users against their records first:
+/// left too high, it would hide the only way into an instance where nobody
+/// can log in.
 pub async fn print_hint(ctx: &AppContext, web_bind: &str) {
+    if ctx.oidc.is_none()
+        && let Err(error) =
+            gitquarry_core::auth::access::settle_password_login_count(ctx.backend().as_ref(), &ctx.cipher).await
+    {
+        warn!(
+            error = format!("{error:#}"),
+            "couldn't check the password-login counter against the users"
+        );
+    }
     if crate::auth::web::login::login_enforced(ctx).await {
         return;
     }
