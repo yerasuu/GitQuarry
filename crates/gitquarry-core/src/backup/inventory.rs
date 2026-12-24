@@ -289,6 +289,9 @@ fn classify_conf(rest: &str) -> Class {
         // Notes on what this bucket itself holds
         // (`crate::domain::unfinished_creation`).
         || rest.starts_with("unfinished-creations/")
+        // Which server is running what right now (`crate::lease`): true of
+        // the bucket it was written in only, and for two minutes.
+        || rest.starts_with("leases/")
         || rest.starts_with("snapshots/")
         || rest.starts_with("txn/")
         || rest.starts_with("wal/")
