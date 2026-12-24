@@ -11,6 +11,7 @@
 pub mod access;
 pub mod conflict;
 pub mod deletion;
+mod discard;
 pub mod divergence;
 pub mod domain;
 pub mod engine;

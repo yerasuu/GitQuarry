@@ -1,13 +1,16 @@
 //! A forced sync and a repack of the same repo by another process: the
 //! overwritten commit must stay restorable, also when the repack runs while
 //! the force uploads that commit's pack, or when the bucket's or the
-//! forge's answer to the force is lost. A backend or a hook of the forge
+//! forge's answer to the force is lost. And a purge of the repo meanwhile, which
+//! the force must leave nothing behind of. A backend or a hook of the forge
 //! brings each case about on demand, not by timing.
 
 use gitquarry_core::app::{AppContext, Locks, ResolvedRepo};
+use gitquarry_core::domain::repo::purge;
 use gitquarry_core::git as core_git;
 use gitquarry_core::maintenance::repack::{KeptObject, RepackOutcome, repack_repo};
 use gitquarry_core::storage::remote::MANIFEST_SUFFIX;
+use gitquarry_core::storage::settings::put_repo_config;
 use gitquarry_core::storage::{Backend, Cas};
 use gitquarry_mirror_external::access::ExternalMirror;
 use gitquarry_mirror_external::divergence::{DiffLimits, Pins, Side};
@@ -40,6 +43,9 @@ enum Twist {
     /// A pack upload waits: `reached` is notified, then `resume` lets it go on.
     PauseBeforeThePack,
     PauseAfterTheIndex,
+    /// The same for a batch of deletes: a purge has claimed the repo and listed
+    /// what it deletes.
+    PauseBeforeDeleting,
     /// A `refs.json` write lands but answers `Conflict`, as one does when the
     /// S3 client resends a request whose response was lost.
     LandsAsConflict,
@@ -100,6 +106,9 @@ impl Backend for Twisted {
     }
 
     async fn delete_many(&self, keys: &[String]) -> anyhow::Result<s3db::DeleteOutcome> {
+        if self.springs(Twist::PauseBeforeDeleting) {
+            self.pause().await;
+        }
         self.inner.delete_many(keys).await
     }
 
@@ -267,6 +276,31 @@ impl Fixture {
         assert_eq!(self.remote_main().await, self.local);
     }
 
+    /// Purges the repo from another process, which sees the bucket through
+    /// `backend`.
+    async fn purge(&self, backend: Arc<dyn Backend>) {
+        let purging = AppContext {
+            backend,
+            ..ctx(&self.root.path().join("purging"))
+        };
+        let resolved = ResolvedRepo {
+            uid: self.repo.uid.clone(),
+            remote: purging.remote_for_uid(&self.repo.uid),
+        };
+        let (mut config, etag) = resolved.remote.get_repo_config().await.unwrap();
+        config.deleted_at = Some(1);
+        let (backend, uid) = (purging.backend(), resolved.uid.as_str());
+        let deleted = put_repo_config(backend.as_ref(), uid, &config, etag.as_deref(), &purging.cipher).await;
+        assert_eq!(deleted.unwrap(), Cas::Ok);
+        purge(&purging, &resolved, "alice/forced").await.unwrap();
+    }
+
+    /// Whatever the bucket still holds of the repo.
+    async fn left_in_the_bucket(&self) -> Vec<(String, u64)> {
+        let prefix = format!("repos/{}/", self.repo.uid);
+        self.ctx.backend.list_prefix(&prefix).await.unwrap()
+    }
+
     /// Makes `script` the forge's `reference-transaction` hook.
     fn hook_the_forge(&self, script: &str) -> PathBuf {
         use std::os::unix::fs::PermissionsExt;
@@ -427,4 +461,54 @@ async fn a_force_the_forge_refuses_leaves_no_record() {
         .await
         .unwrap();
     assert!(points.is_empty(), "{points:?}");
+}
+
+#[tokio::test]
+async fn a_force_across_a_purge_leaves_nothing_of_the_repo() {
+    for direction in [ForceDirection::LocalWins, ForceDirection::RemoteWins] {
+        let f = Fixture::new().await;
+        let forcing = f.twisted(Twist::PauseBeforeThePack);
+
+        let (forced, ()) = tokio::join!(f.force(forcing.clone(), direction), async {
+            forcing.reached.notified().await;
+            f.purge(Arc::clone(&f.ctx.backend)).await;
+            forcing.resume.notify_one();
+        });
+
+        let left = f.left_in_the_bucket().await;
+        assert_eq!(left, [], "{direction:?}: {forced:?}");
+        forced.unwrap_err();
+        assert_eq!(f.remote_main().await, f.remote, "{direction:?}");
+    }
+}
+
+/// The purge deletes what it listed, which was before the force uploaded its
+/// pack.
+#[tokio::test]
+async fn a_force_while_a_purge_deletes_leaves_nothing_of_the_repo() {
+    for direction in [ForceDirection::LocalWins, ForceDirection::RemoteWins] {
+        let f = Fixture::new().await;
+        let forcing = f.twisted(Twist::PauseBeforeThePack);
+        let purging = f.twisted(Twist::PauseBeforeDeleting);
+
+        let (forced, ()) = tokio::join!(
+            async {
+                let forced = f.force(forcing.clone(), direction).await;
+                purging.resume.notify_one();
+                forced
+            },
+            async {
+                forcing.reached.notified().await;
+                tokio::join!(f.purge(purging.clone()), async {
+                    purging.reached.notified().await;
+                    forcing.resume.notify_one();
+                });
+            }
+        );
+
+        let left = f.left_in_the_bucket().await;
+        assert_eq!(left, [], "{direction:?}: {forced:?}");
+        forced.unwrap_err();
+        assert_eq!(f.remote_main().await, f.remote, "{direction:?}");
+    }
 }

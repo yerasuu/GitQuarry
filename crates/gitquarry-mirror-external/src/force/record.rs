@@ -208,8 +208,7 @@ pub(super) async fn record_forced(
 /// didn't happen, so no record claims an overwrite a restore would find
 /// undone.
 pub(super) async fn discard(ctx: &AppContext, uid: &Uid, mirror_id: &str, name: &str) -> Result<()> {
-    let collection = forced_collection(uid, mirror_id);
-    delete_confirmed(ctx.backend().as_ref(), &ctx.cipher, &collection, name).await
+    crate::discard::discard_record(ctx.backend().as_ref(), &forced_collection(uid, mirror_id), name).await
 }
 
 /// Deletes every forced-overwrite record of `mirror`, restored or not, older

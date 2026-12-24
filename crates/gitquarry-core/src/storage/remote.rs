@@ -503,18 +503,21 @@ impl Remote {
         self.store().delete_pack(base_name).await
     }
 
-    /// Whether a purge wiped this repo while a write to it was under way, for a
-    /// writer that found no manifest in the bucket. Deletes `uploaded` then, the
-    /// packs that writer had put there and nothing else would reach. They stay
-    /// when only the manifest is missing: that repo is damaged, and its packs
-    /// are what it is recovered from.
+    /// Whether a purge has wiped this repo, or claimed it to, while a write to it
+    /// was under way. Deletes `uploaded` then, the packs that writer had put
+    /// there and nothing else would reach. They stay when only the manifest or
+    /// only the config is missing: that repo is damaged, and its packs are what
+    /// it is recovered from.
     ///
-    /// After a `true` the writer must not store a manifest: it would bring the
-    /// repo back without a config.
+    /// Asked after the writes, a `false` says that a purge still to come finds
+    /// them by itself. After a `true` the writer must not store a manifest, which
+    /// would bring the repo back without a config, and has to remove any record
+    /// it wrote.
     ///
     /// # Errors
     ///
-    /// The bucket couldn't be asked, or a delete failed.
+    /// The bucket couldn't be asked, the config is there and can't be read, or a
+    /// delete failed.
     pub async fn discard_if_purged(&self, uploaded: &BTreeSet<String>) -> Result<bool> {
         self.store().discard_if_purged(uploaded).await
     }

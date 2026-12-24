@@ -43,6 +43,8 @@ struct Watched {
     record_writes: AtomicUsize,
     /// Uploads of a pack fail while set.
     refuses_packs: AtomicBool,
+    /// Another host purges it right before the next upload of a pack.
+    purged_before_a_pack: Mutex<Option<ResolvedRepo>>,
 }
 
 impl Watched {
@@ -115,6 +117,10 @@ impl Backend for Watched {
             if self.refuses_packs.load(Ordering::Relaxed) {
                 anyhow::bail!("the bucket is down");
             }
+            let purged = self.purged_before_a_pack.lock().unwrap().take();
+            if let Some(repo) = purged {
+                repo.remote.delete_all().await?;
+            }
             self.writes.lock().unwrap().push("pack");
         }
         self.inner.put_stream(key, source).await
@@ -157,6 +163,7 @@ impl World {
             once_opened: Mutex::default(),
             record_writes: AtomicUsize::default(),
             refuses_packs: AtomicBool::default(),
+            purged_before_a_pack: Mutex::default(),
         });
         let ctx = AppContext {
             backend: Arc::clone(&watched) as Arc<dyn Backend>,
@@ -1283,6 +1290,28 @@ async fn unsaved_commits_whose_upload_failed_are_not_restorable_until_the_next_r
     restore(&w, &w.ctx, LOST).await;
     assert_eq!(w.holds(LOST).await, Some(unsaved));
     w.assert_bucket_is_whole().await;
+}
+
+#[tokio::test]
+async fn keeping_unsaved_commits_across_a_purge_leaves_nothing_of_the_repo() {
+    let w = World::new().await;
+    let unsaved = w.forge_gets(&[LOST], "pulled\n").await;
+    w.pulled_but_never_stored(LOST, &unsaved).await;
+    git(&w.target, &["update-ref", "-d", LOST]).await;
+    let mut mirror = w.stored().await;
+    mirror.remote_url = w.target.to_string_lossy().to_string();
+    let repo = w.other_host.resolve_repo("alice/source").await.unwrap().unwrap();
+    *w.watched.purged_before_a_pack.lock().unwrap() = Some(repo);
+
+    let synced = sync_mirror_once(&w.ctx, &w.repo, &mirror, SyncTrigger::Sweep).await;
+
+    assert!(
+        w.watched.purged_before_a_pack.lock().unwrap().is_none(),
+        "nothing was uploaded"
+    );
+    let prefix = format!("repos/{}/", w.repo.uid);
+    let left = w.other_host.backend.list_prefix(&prefix).await.unwrap();
+    assert_eq!(left, [], "{synced:?}");
 }
 
 #[tokio::test]

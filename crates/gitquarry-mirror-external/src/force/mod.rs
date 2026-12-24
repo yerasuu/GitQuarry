@@ -51,6 +51,7 @@ use crate::divergence::{
 use crate::pulled_refs::{MANIFEST_CAS_MAX_RETRIES, Persisted, PulledRef, persist_pulled_refs};
 use anyhow::{Result, bail};
 use gitquarry_core::app::{AppContext, ResolvedRepo};
+use std::collections::BTreeSet;
 use std::fmt;
 use std::path::Path;
 use std::str::FromStr;
@@ -511,8 +512,28 @@ async fn force_remote(
 ///
 /// # Errors
 ///
-/// A bucket or git failure, or refs that changed during every attempt.
+/// A bucket or git failure, refs that changed during every attempt, or a purge
+/// of the repo. The purge leaves no pack of this in the bucket; the record is
+/// the caller's to discard.
 pub(crate) async fn keep_objects(ctx: &AppContext, resolved: &ResolvedRepo, git_dir: &Path, sha: &str) -> Result<()> {
+    let mut uploaded = BTreeSet::new();
+    let stored = store_history(ctx, resolved, git_dir, sha, &mut uploaded).await;
+    // After a failure too: a purge is one of the reasons for it.
+    if resolved.remote.discard_if_purged(&uploaded).await? {
+        bail!("the repo is gone, the history of {sha} was not stored");
+    }
+    stored
+}
+
+/// Adds to `uploaded` every pack that may have reached the bucket, also when it
+/// fails.
+async fn store_history(
+    ctx: &AppContext,
+    resolved: &ResolvedRepo,
+    git_dir: &Path,
+    sha: &str,
+    uploaded: &mut BTreeSet<String>,
+) -> Result<()> {
     let mut manifest = resolved.remote.get_manifest_uncached().await?;
     for attempt in 1..=MANIFEST_CAS_MAX_RETRIES {
         let mut tips: Vec<String> = manifest.refs.values().cloned().collect();
@@ -522,6 +543,7 @@ pub(crate) async fn keep_objects(ctx: &AppContext, resolved: &ResolvedRepo, git_
         let scratch = gitquarry_core::git::scratch_dir(git_dir)?;
         if let Some(pack) = gitquarry_core::git::pack_objects_for_push(git_dir, sha, &tips, scratch.path()).await? {
             let bytes = tokio::fs::metadata(&pack.pack_path).await.map_or(0, |m| m.len());
+            uploaded.insert(pack.base_name.clone());
             resolved
                 .remote
                 .upload_pack(&pack.base_name, &pack.pack_path, &pack.idx_path)
@@ -565,6 +587,12 @@ async fn force_local(
     let persisted = persist_pulled_refs(ctx, resolved, workspace.git_dir(), &[moved])
         .await
         .pop();
+    // A purge that listed the repo before the record was written doesn't
+    // delete it, whatever became of the ref.
+    if purged_meanwhile(resolved).await {
+        discard_record(ctx, resolved, mirror, &name).await;
+        bail!("the repo is gone, '{ref_name}' was not forced");
+    }
     let (error, may_have_landed) = match persisted {
         Some(Ok(Persisted::Written)) => return Ok(record),
         Some(Err(error)) => (error, true),
@@ -588,6 +616,18 @@ async fn force_local(
         Err(anyhow::anyhow!(error))
     } else {
         Err(DivergenceRefused::Moved(Side::Local).into())
+    }
+}
+
+/// `false` when it can't be told: the record then stays, as it does whenever a
+/// force may have landed.
+async fn purged_meanwhile(resolved: &ResolvedRepo) -> bool {
+    match resolved.remote.discard_if_purged(&BTreeSet::new()).await {
+        Ok(purged) => purged,
+        Err(e) => {
+            warn!(repo = %resolved.uid, error = %format!("{e:#}"), "couldn't tell whether the repo was purged during a force");
+            false
+        }
     }
 }
 

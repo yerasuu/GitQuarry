@@ -12,6 +12,7 @@ use crate::access::{self, ExternalMirror};
 use anyhow::{Context, Result, bail};
 use gitquarry_core::app::{AppContext, ResolvedRepo};
 use gitquarry_core::storage::Cas;
+use std::collections::BTreeSet;
 use std::path::Path;
 use tracing::{info, warn};
 
@@ -97,7 +98,13 @@ async fn keep(
             (mirror.id.as_str(), name)
         }
     };
-    crate::force::keep_objects(ctx, resolved, bare_repo, &candidate.expected_sha).await?;
+    if let Err(e) = crate::force::keep_objects(ctx, resolved, bare_repo, &candidate.expected_sha).await {
+        // No next run completes the record of a purged repo.
+        if resolved.remote.discard_if_purged(&BTreeSet::new()).await? {
+            pending::discard_applied(ctx, &resolved.uid, mirror_id, &name).await?;
+        }
+        return Err(e);
+    }
     let backend = ctx.backend();
     let collection = pending::pending_collection(&resolved.uid, mirror_id);
     let (record, etag) = collection

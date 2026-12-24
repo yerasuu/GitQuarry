@@ -640,8 +640,7 @@ async fn write_applied(
 /// didn't happen (a lost lease, a refusal), so no record claims a deletion
 /// that a restore would find undone.
 pub(crate) async fn discard_applied(ctx: &AppContext, uid: &Uid, mirror_id: &str, name: &str) -> Result<()> {
-    let collection = pending_collection(uid, mirror_id);
-    delete_confirmed(ctx.backend().as_ref(), &ctx.cipher, &collection, name).await
+    crate::discard::discard_record(ctx.backend().as_ref(), &pending_collection(uid, mirror_id), name).await
 }
 
 /// Removes the queue entry of a ref whose deletion was just applied: its

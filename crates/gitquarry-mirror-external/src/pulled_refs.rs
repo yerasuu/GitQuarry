@@ -151,6 +151,11 @@ async fn write_unsettled(
         }
         match resolved.remote.put_manifest(&manifest, etag.as_deref()).await? {
             Cas::Ok => {
+                // It also lands between a purge's listing, which missed the
+                // pack, and its delete of the manifest.
+                if resolved.remote.discard_if_purged(&uploaded).await? {
+                    bail!("the repo is gone, nothing was pulled");
+                }
                 account(
                     ctx,
                     resolved,

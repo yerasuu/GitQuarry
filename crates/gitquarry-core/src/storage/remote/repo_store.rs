@@ -29,9 +29,11 @@
 
 use super::pack_catalog::{PACK_CATALOG_SUFFIX, PackCatalog};
 use super::{REPO_CONFIG_SUFFIX, Remote, list_all_keys};
+use crate::storage::entities::RepoConfig;
 use crate::storage::{Cas, cas_retry_backoff, get_json, put_json};
 use anyhow::{Context, Result, bail};
 use futures::stream::{self, TryStreamExt};
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::Path;
@@ -80,11 +82,15 @@ impl<'a> RepoStore<'a> {
     ///
     /// The repo has no manifest, or it can't be read.
     pub(crate) async fn get_manifest_uncached(&self) -> Result<Manifest> {
-        let key = self.remote.key(MANIFEST_SUFFIX);
+        self.get_uncached(MANIFEST_SUFFIX).await
+    }
+
+    async fn get_uncached<T: DeserializeOwned>(&self, suffix: &str) -> Result<T> {
+        let key = self.remote.key(suffix);
         let sealed = tempfile::Builder::new()
             .prefix(".gitquarry-tmp-")
             .tempfile()
-            .context("creating a temp file for the manifest")?
+            .with_context(|| format!("creating a temp file for {key}"))?
             .into_temp_path();
         // The only read of a whole object that no cache answers.
         self.remote.backend.get_stream(&key, &sealed).await?;
@@ -248,28 +254,43 @@ impl<'a> RepoStore<'a> {
         Ok(listed)
     }
 
-    /// Whether a purge wiped this repo while a write to it was under way, for a writer whose
-    /// manifest write conflicted and found no manifest since: writing one again would bring the
-    /// repo back without a config. Deletes `uploaded`, the packs that writer put in the bucket,
-    /// which no listing of repos would reach again.
+    /// Whether a purge has wiped this repo, or claimed it to, while a write to it was under way.
+    /// Deletes `uploaded` then, the packs that writer put in the bucket, which no listing of repos
+    /// would reach again.
     ///
-    /// They stay when only the manifest is missing: that repo is damaged, not purged, and its packs
-    /// are what it is recovered from.
+    /// A purge claims the repo before it lists what to delete. So `false`, asked after an upload,
+    /// says that a purge still to come finds that upload by itself.
+    ///
+    /// The packs stay when only the manifest or only the config is missing: that repo is damaged,
+    /// not purged, and its packs are what it is recovered from.
     ///
     /// # Errors
     ///
-    /// The bucket couldn't be asked, or a delete failed.
+    /// The bucket couldn't be asked, the config is there and can't be read, or a delete failed.
     pub(crate) async fn discard_if_purged(&self, uploaded: &BTreeSet<String>) -> Result<bool> {
-        // A listing, because no cache answers it: the writer read the config a moment ago.
-        let config = self.remote.key(REPO_CONFIG_SUFFIX);
-        let stored = self.remote.backend.list_prefix(&config).await?;
-        if stored.iter().any(|(key, _)| *key == config) {
-            return Ok(false);
+        // Past the cache, which can hold the config from before another process claimed the repo.
+        let purged = match self.get_uncached::<RepoConfig>(REPO_CONFIG_SUFFIX).await {
+            Ok(config) => config.purge_started_at.is_some(),
+            Err(e) => {
+                if self.is_stored(REPO_CONFIG_SUFFIX).await? {
+                    return Err(e);
+                }
+                !self.is_stored(MANIFEST_SUFFIX).await?
+            }
+        };
+        if purged {
+            for pack in uploaded {
+                self.delete_pack(pack).await?;
+            }
         }
-        for pack in uploaded {
-            self.delete_pack(pack).await?;
-        }
-        Ok(true)
+        Ok(purged)
+    }
+
+    /// By a listing, which no cache answers.
+    async fn is_stored(&self, suffix: &str) -> Result<bool> {
+        let key = self.remote.key(suffix);
+        let listed = self.remote.backend.list_prefix(&key).await?;
+        Ok(listed.iter().any(|(stored, _)| *stored == key))
     }
 
     /// Deletes one pack's `.pack` and `.idx` — used by `crate::maintenance::repack` to
