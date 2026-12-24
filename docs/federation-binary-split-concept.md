@@ -26,7 +26,7 @@
 >   seconds, not duration strings; there is no `sister_sync_interval`).
 > - `core_internal_url` includes the `/_internal` path segment.
 > - Core's `/_internal/*` API has `authorize`, `repos/authorize-and-summarize`,
->   `repos/public[/{*name}]`, `repos/uid-for-name`, `merge-requests*` (not
+>   `repos/visible`, `repos/public[/{*name}]`, `repos/uid-for-name`, `merge-requests*` (not
 >   `pull-requests*`; no `repos/by-uid`) and `repos/fork-from-remote`.
 > - Federation's `/_internal-out/*` has `peer/{name}`, `peers`, `peer-repos`,
 >   `credential/{peer}`, `fork`, `tokens/resolve` and `tokens/revoke-owner`; the
@@ -245,7 +245,8 @@ sesion+CSRF+admin-gate primero, reenvia con header `X-Gitquarry-User`):
 
 - `GET /_internal/repos/public` / `/_internal/repos/public/{*name}` →
   `RepoSummary`, alimenta `/_api/repos*`. [code: also
-  `repos/authorize-and-summarize` and `repos/uid-for-name`; there is no
+  `repos/visible` (the listing of a token), `repos/authorize-and-summarize`
+  and `repos/uid-for-name`; there is no
   `repos/by-uid`.]
 - `POST /_internal/authorize {username, repo, require}` → `{ok: bool}` —
   envuelve `auth::access::effective_permission_for` + la logica de techo

@@ -28,7 +28,7 @@ Read this first:
 
 ### 1.1 What federation is in this codebase
 
-Two processes per instance, talking only over loopback HTTP, authenticated by a shared `internal_token` (header `x-internal-token`, plus the wire version header, `WIRE_PROTOCOL_VERSION = 1`):
+Two processes per instance, talking only over loopback HTTP, authenticated by a shared `internal_token` (header `x-internal-token`, plus the wire version header, `WIRE_PROTOCOL_VERSION = 2`):
 
 | Process | Binary | Listens on | Config |
 |---|---|---|---|
@@ -204,7 +204,7 @@ Repos on B (the "remote" for A): `alice/pub` public with 3 commits, a tag and br
 |---|---|---|---|---|---|
 | FED-B-001 | AE | Token compare exact, constant time | Wrong, empty, prefix, longer token | Only the exact token (or `_previous`) matches | `gitquarry-wire/tests/ipc.rs::token_matches_only_the_exact_secret`, `during_a_rotation_both_tokens_match_and_nothing_else` |
 | FED-B-002 | AM | Federation router rejects missing token with 401 on EVERY route | `curl` each route of `public_routes` and `other_routes` without the header | 401 JSON `missing or invalid internal token` before any handler runs, including `/_internal/health` | none (`web.rs::internal_health_answers_a_plain_ok` is happy path only) |
-| FED-B-003 | AM | Wire version mismatch gives 409 | Send the token with `x-wire-version: 2` and with it absent (see `WIRE_VERSION_HEADER`) | 409 with the redeploy message; after the token check, so a wrong token still gets 401 | `ipc.rs::wire_version_matches_requires_the_exact_current_version` (function only) |
+| FED-B-003 | AM | Wire version mismatch gives 409 | Send the token with `x-gitquarry-wire-version: 1` and with it absent (see `WIRE_VERSION_HEADER`) | 409 with the redeploy message; after the token check, so a wrong token still gets 401 | `ipc.rs::wire_version_matches_requires_the_exact_current_version` (function only) |
 | FED-B-004 | AE | Core readiness reflects federation | Stop federation, then give core a wrong token | `/_readyz` 503 `module:federation` in both cases | `gitquarry-core/tests/readiness.rs::a_configured_module_that_is_down_is_not_ready`, `a_module_at_another_wire_version_is_not_ready` |
 | FED-B-005 | AE | Rotation of `internal_token` | Phases A, B, C of `docs/secret-rotation.md` | Processes restart one at a time without a 401 window | `gitquarry-core/tests/internal_token_rotation.rs` (tracker listener only) , federation pair AM |
 | FED-B-006 | SEC | Spoofed `X-Gitquarry-User` without the token | `curl 127.0.0.1:18181/_peers -H 'x-gitquarry-user: admin'` | 401 (token missing) | covered by B-002 once written |
@@ -623,7 +623,7 @@ These must be run in the strict pass unless noted. In the lab pass the guard is 
 
 | ID | Type | Case | Steps | Expected / hardening | Existing |
 |---|---|---|---|---|---|
-| FED-U-001 | AE | Core and federation of different wire versions | Rebuild one with `WIRE_PROTOCOL_VERSION=2` | 409 on every call; core `/_readyz` `module:federation` | `readiness.rs::a_module_at_another_wire_version_is_not_ready` |
+| FED-U-001 | AE | Core and federation of different wire versions | Rebuild one with `WIRE_PROTOCOL_VERSION=1` | 409 on every call; core `/_readyz` `module:federation` | `readiness.rs::a_module_at_another_wire_version_is_not_ready` |
 | FED-U-002 | AM | Peer on an older version: missing fields | FP omits `total_bans_issued`, omits `topics`, adds unknown fields | `total_bans_issued` defaults 0; unknown fields ignored; missing required field fails the parse | none |
 | FED-U-003 | AM | Peer on a newer version: new enum values | `access_level`-style or `action` values unknown (`"action":"mute"`) | 400 for ban-event; whole list rejected if a repo field changes type | none |
 | FED-U-004 | AM | Unknown protocol version negotiation | There is none between instances (only core-federation loopback has a version header). Peer-to-peer has no version gate: RISK: any mismatch shows up as parse errors | none |

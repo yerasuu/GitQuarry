@@ -178,7 +178,7 @@ its passphrase may run it, as with every other server command.
 | `/_peers` GET/POST, `/_account/tokens` GET/POST, `POST /_remote_pulls/comment` | Proxied to federation after the gates above, with `X-Gitquarry-User`, `-User-Uid`, `-Csrf`. |
 | `/_api/instance`, `/_api/repos`, `/_api/repos/{*name}`, `/_api/pulls` (GET, POST), `/_api/pulls/detail`, `/_api/pulls/comment`, `/_api/pulls/merge`, `/_api/banned-peers` | Public passthrough to federation; `Authorization` rides through unchanged. |
 | `/_federation/gossip/announce`, `/_federation/gossip/peers`, `/_federation/sister/handshake`, `/_federation/sister/verify`, `/_federation/sister/ban-event`, `/_federation/sister/bans` | Public passthrough. Instance to instance, over the internet, not loopback-only. |
-| `/_internal/*` on `internal_bind` | Federation to core: `authorize`, `repos/authorize-and-summarize`, `repos/public[/{*name}]`, `repos/uid-for-name`, `token-lifetime`, `merge-requests[/list|/comment|/merge]`, `repos/fork-from-remote`. |
+| `/_internal/*` on `internal_bind` | Federation to core: `authorize`, `repos/authorize-and-summarize`, `repos/visible`, `repos/public[/{*name}]`, `repos/uid-for-name`, `token-lifetime`, `merge-requests[/list|/comment|/merge]`, `repos/fork-from-remote`. |
 
 There is no `/_profile/<user>/tokens` and no `/_peers/{name}/ban`: tokens live at
 `/_account/tokens`, and every `/_peers` mutation is one `POST /_peers` with an
@@ -475,8 +475,8 @@ tokens, as a sliding window kept in memory (it resets on restart):
 - **Cost**: a merge request call (`/_api/pulls*`) makes core do several calls'
   work, so it counts as that many requests: with a token, 6 to open one, 4 to
   list or read, 3 to comment or merge; without one, 2 to read. With a token,
-  `/_api/repos` counts 1 plus 1 per repo the token names, and
-  `/_api/repos/{name}` counts 3. Everything else counts as 1. A call that
+  `/_api/repos/{name}` counts 3. Everything else counts as 1, a token's
+  `/_api/repos` included, however many repos it names. A call that
   costs more than the whole limit takes all of it.
 - **Token form**: creating a token on `/_account/tokens` counts 1 plus 2 per repo
   named against a limit of its own per user, with the token bucket's numbers.

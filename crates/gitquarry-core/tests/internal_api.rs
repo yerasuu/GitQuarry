@@ -496,3 +496,105 @@ async fn the_merge_request_list_counts_a_damaged_one_in_a_header() {
     assert_eq!(json.as_array().unwrap().len(), 1, "{json}");
     assert_eq!(json[0]["number"], 1);
 }
+
+/// Everything public and what the token's owner may read of what it names,
+/// and nothing else that it names.
+#[tokio::test]
+async fn visible_repos_lists_the_public_ones_and_those_of_the_token_its_owner_may_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = Arc::new(gitquarry_test_support::ctx(dir.path()));
+    for name in ["alice", "bob"] {
+        gitquarry_test_support::account(&ctx, name, None).await;
+    }
+    let mut uids = vec!["no-such-repo".to_string()];
+    for (name, visibility, named) in [
+        ("bob/open", Visibility::Public, false),
+        ("alice/open", Visibility::Public, true),
+        ("alice/private", Visibility::Private, true),
+        ("alice/unlisted", Visibility::Unlisted, true),
+        ("alice/deleted", Visibility::Private, true),
+        ("alice/not-named", Visibility::Private, false),
+        ("bob/private", Visibility::Private, true),
+        ("bob/limited", Visibility::Limited, true),
+    ] {
+        let resolved = ctx.create_repo(name).await.unwrap().unwrap();
+        let config = storage::entities::RepoConfig {
+            uid: resolved.uid.clone(),
+            full_name: name.to_string(),
+            visibility,
+            deleted_at: (name == "alice/deleted").then_some(1_700_000_000),
+            ..Default::default()
+        };
+        let (backend, uid) = (ctx.backend(), resolved.uid.as_str());
+        storage::settings::put_repo_config(backend.as_ref(), uid, &config, None, &ctx.cipher)
+            .await
+            .unwrap();
+        let listed = matches!(visibility, Visibility::Public | Visibility::Limited);
+        storage::settings::set_visible_index(backend.as_ref(), &ctx.cipher, &resolved.uid, listed).await;
+        if named {
+            uids.push(uid.to_string());
+        }
+    }
+    let listed = async |username: &str| {
+        let body = serde_json::json!({ "username": username, "uids": uids, "require": "reporter" });
+        let resp = handler_visible_repos(State(Arc::clone(&ctx)), Bytes::from(body.to_string())).await;
+        let (status, json) = body_status(resp).await;
+        assert_eq!(status, StatusCode::OK, "{json}");
+        let repos = json.as_array().unwrap().iter();
+        let mut names: Vec<String> = repos.map(|r| r["name"].as_str().unwrap().to_string()).collect();
+        names.sort();
+        names
+    };
+
+    // The reference is the route that answers about one repo at a time.
+    for username in ["alice", "bob", "nobody"] {
+        let mut expected = vec!["alice/open".to_string(), "bob/open".to_string()];
+        for uid in &uids {
+            let body = serde_json::json!({ "username": username, "uid": uid, "require": "reporter" });
+            let resp = handler_authorize_and_summarize(State(Arc::clone(&ctx)), Bytes::from(body.to_string())).await;
+            if let Some(name) = body_status(resp).await.1["repo"]["name"].as_str() {
+                expected.push(name.to_string());
+            }
+        }
+        expected.sort();
+        expected.dedup();
+        assert_eq!(listed(username).await, expected, "{username}");
+    }
+    assert_eq!(
+        listed("alice").await,
+        ["alice/open", "alice/private", "alice/unlisted", "bob/open"]
+    );
+    assert_eq!(listed("nobody").await, ["alice/open", "bob/open"]);
+
+    corrupt(&ctx, |key| key.contains(&uids[2]) && key.ends_with("config.json")).await;
+    let body = serde_json::json!({ "username": "alice", "uids": uids, "require": "reporter" });
+    let resp = handler_visible_repos(State(Arc::clone(&ctx)), Bytes::from(body.to_string())).await;
+    assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
+}
+
+/// The federation of 0.7.0 speaks wire version 1 and would ask core repo by
+/// repo; one of now would ask that core for a route it lacks.
+#[tokio::test]
+async fn a_federation_of_the_previous_release_is_refused_at_the_door() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = Arc::new(gitquarry_test_support::ctx(dir.path()));
+    let bind = format!("127.0.0.1:{}", gitquarry_test_support::module_process::free_port());
+    let core_bind = bind.clone();
+    tokio::spawn(async move {
+        let accepted = gitquarry_wire::ipc::AcceptedTokens::new("secret".to_string(), None);
+        run_server(&core_bind, ctx, accepted).await.unwrap();
+    });
+    while tokio::net::TcpStream::connect(&bind).await.is_err() {
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    let resp = gitquarry_wire::ipc::loopback_client()
+        .unwrap()
+        .get(format!("http://{bind}/_internal/repos/public"))
+        .header(gitquarry_wire::ipc::INTERNAL_TOKEN_HEADER, "secret")
+        .header(gitquarry_wire::WIRE_VERSION_HEADER, "1")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status().as_u16(), 409);
+    assert!(resp.text().await.unwrap().contains("redeploy both"));
+}

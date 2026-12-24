@@ -31,7 +31,8 @@ pub use uid::Uid;
 
 /// Bumped whenever a DTO in this crate changes shape in a way that isn't
 /// backward-compatible (a field removed/renamed/re-typed — adding a new
-/// `#[serde(default)]` field doesn't count). Sent as [`WIRE_VERSION_HEADER`]
+/// `#[serde(default)]` field doesn't count), or one side starts to call a
+/// loopback route the other's last release lacks. Sent as [`WIRE_VERSION_HEADER`]
 /// on every core↔federation and core↔tracker loopback call in both
 /// directions (`gitquarry-federation::core_client::CoreClient`,
 /// `gitquarry-webui::webui::federation_proxy::send`,
@@ -41,7 +42,7 @@ pub use uid::Uid;
 /// got upgraded without the other, which would otherwise show up as a
 /// confusing serde failure deep inside some specific route instead of one
 /// clear "these two don't speak the same wire version" error at the door.
-pub const WIRE_PROTOCOL_VERSION: u32 = 1;
+pub const WIRE_PROTOCOL_VERSION: u32 = 2;
 
 /// Header carrying [`WIRE_PROTOCOL_VERSION`] — same casing convention
 /// `x-internal-token` already uses for this same loopback traffic.

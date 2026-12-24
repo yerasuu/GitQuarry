@@ -37,11 +37,12 @@ use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
+use futures::stream::{self, StreamExt, TryStreamExt};
 use gitquarry_i18n::Locale;
 use gitquarry_wire::ipc::AcceptedTokens;
 use gitquarry_wire::{MrDetail, MrReview, RepoSummary};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 pub async fn run_server(bind: &str, ctx: Arc<AppContext>, accepted: AcceptedTokens) -> Result<()> {
@@ -65,6 +66,7 @@ fn router(ctx: Arc<AppContext>) -> Router {
             "/_internal/repos/authorize-and-summarize",
             post(handler_authorize_and_summarize),
         )
+        .route("/_internal/repos/visible", post(handler_visible_repos))
         .route("/_internal/repos/public", get(handler_public_repos))
         .route("/_internal/repos/public/{*name}", get(handler_public_repo))
         .route("/_internal/repos/uid-for-name", get(handler_uid_for_name))
@@ -207,26 +209,71 @@ pub async fn handler_authorize_and_summarize(State(ctx): State<Arc<AppContext>>,
     let Ok(req) = serde_json::from_slice::<AuthorizeAndSummarizeRequest>(&body) else {
         return json_error(StatusCode::BAD_REQUEST, "invalid JSON body");
     };
-    let config = match storage::settings::find_repo_config(ctx.backend().as_ref(), req.uid.as_str(), &ctx.cipher).await
+    match summary_for(&ctx, &req.username, &req.uid, req.require).await {
+        Ok(repo) => json_response(
+            StatusCode::OK,
+            &AuthorizeAndSummarizeResponse {
+                ok: repo.is_some(),
+                repo,
+            },
+        ),
+        Err(e) => internal_failure("summarizing a repo", &e),
+    }
+}
+
+/// `None` when `username` holds less than `require` on the repo, or when it
+/// doesn't exist or is soft-deleted.
+async fn summary_for(ctx: &AppContext, username: &str, uid: &Uid, require: Permission) -> Result<Option<RepoSummary>> {
+    let backend = ctx.backend();
+    let config = match storage::settings::find_repo_config(backend.as_ref(), uid.as_str(), &ctx.cipher)
+        .await
+        .with_context(|| format!("reading the config of repo {uid}"))?
     {
-        Ok(Some((config, _etag))) if config.deleted_at.is_none() => config,
-        Ok(_) => return json_response(StatusCode::OK, &AuthorizeAndSummarizeResponse { ok: false, repo: None }),
-        Err(e) => return internal_failure("reading a repo's config", &e),
+        Some((config, _etag)) if config.deleted_at.is_none() => config,
+        _ => return Ok(None),
     };
-    let ok =
-        match access::effective_permission_for(ctx.backend().as_ref(), &ctx.cipher, &req.username, &config.full_name)
-            .await
-        {
-            Ok(perm) => perm >= Some(req.require),
-            Err(e) => return internal_failure("authorizing", &e),
-        };
-    json_response(
-        StatusCode::OK,
-        &AuthorizeAndSummarizeResponse {
-            ok,
-            repo: ok.then(|| repo_summary(&config)),
-        },
-    )
+    let held = access::effective_permission_for(backend.as_ref(), &ctx.cipher, username, &config.full_name)
+        .await
+        .with_context(|| format!("authorizing on repo {uid}"))?;
+    Ok((held >= Some(require)).then(|| repo_summary(&config)))
+}
+
+/// How many of a token's repos [`handler_visible_repos`] looks at together: one
+/// after another, the few hundred a token may name would outlast
+/// [`gitquarry_wire::ipc::LOOPBACK_REQUEST_TIMEOUT`] on a slow bucket.
+const CONCURRENT_SUMMARIES: usize = 16;
+
+#[derive(Deserialize)]
+struct VisibleReposRequest {
+    username: String,
+    /// What the token names. Any `username` lacks `require` on is left out.
+    uids: Vec<Uid>,
+    require: Permission,
+}
+
+/// `POST /_internal/repos/visible` — what a federation token's listing shows:
+/// every public repo, and each of `uids` that `username` may see, in one call
+/// however many the token names. In no particular order, none twice.
+///
+/// Fails whole when any of them can't be read, as [`handler_public_repos`] does.
+pub async fn handler_visible_repos(State(ctx): State<Arc<AppContext>>, body: Bytes) -> Response {
+    let Ok(req) = serde_json::from_slice::<VisibleReposRequest>(&body) else {
+        return json_error(StatusCode::BAD_REQUEST, "invalid JSON body");
+    };
+    let (of_ctx, username, require) = (&ctx, &req.username, req.require);
+    let of_token = stream::iter(req.uids)
+        .map(|uid| async move { summary_for(of_ctx, username, &uid, require).await })
+        .buffer_unordered(CONCURRENT_SUMMARIES)
+        .try_filter_map(|repo| std::future::ready(Ok(repo)))
+        .try_collect::<Vec<_>>();
+    match tokio::try_join!(public_summaries(&ctx), of_token) {
+        Ok((mut repos, of_token)) => {
+            let mut seen: HashSet<String> = repos.iter().map(|repo| repo.name.clone()).collect();
+            repos.extend(of_token.into_iter().filter(|repo| seen.insert(repo.name.clone())));
+            json_response(StatusCode::OK, &repos)
+        }
+        Err(e) => listing_failed(&e),
+    }
 }
 
 /// `GET /_internal/repos/public` — every repo core currently exposes
@@ -237,29 +284,33 @@ pub async fn handler_authorize_and_summarize(State(ctx): State<Arc<AppContext>>,
 /// One that can't be read fails the whole listing: peers take it for complete
 /// and may drop what they mirrored of a repo it leaves out.
 pub async fn handler_public_repos(State(ctx): State<Arc<AppContext>>) -> Response {
+    match public_summaries(&ctx).await {
+        Ok(repos) => json_response(StatusCode::OK, &repos),
+        Err(e) => listing_failed(&e),
+    }
+}
+
+async fn public_summaries(ctx: &AppContext) -> Result<Vec<RepoSummary>> {
     let backend = ctx.backend();
-    let uids = match storage::settings::list_visible_repo_uids(backend.as_ref()).await {
-        Ok(uids) => uids,
-        Err(e) => return listing_failed(&e),
-    };
     let mut repos = Vec::new();
-    for uid in uids {
-        let config = match storage::settings::find_repo_config(backend.as_ref(), uid.as_str(), &ctx.cipher).await {
-            Ok(Some((config, _etag))) => config,
-            Ok(None) => continue,
-            Err(e) => return listing_failed(&e.context(format!("reading the config of repo {uid}"))),
+    for uid in storage::settings::list_visible_repo_uids(backend.as_ref()).await? {
+        let Some((config, _etag)) = storage::settings::find_repo_config(backend.as_ref(), uid.as_str(), &ctx.cipher)
+            .await
+            .with_context(|| format!("reading the config of repo {uid}"))?
+        else {
+            continue;
         };
         if config.deleted_at.is_some() || config.visibility != Visibility::Public {
             continue;
         }
         repos.push(repo_summary(&config));
     }
-    json_response(StatusCode::OK, &repos)
+    Ok(repos)
 }
 
 fn listing_failed(error: &anyhow::Error) -> Response {
-    tracing::error!(target: "gitquarry_core::internal_api", error = %format!("{error:#}"), "couldn't list the public repos");
-    json_error(StatusCode::INTERNAL_SERVER_ERROR, "couldn't list the public repos")
+    tracing::error!(target: "gitquarry_core::internal_api", error = %format!("{error:#}"), "couldn't list the repos");
+    json_error(StatusCode::INTERNAL_SERVER_ERROR, "couldn't list the repos")
 }
 
 /// `GET /_internal/repos/public/{name}` — `None` (404) if `name` doesn't

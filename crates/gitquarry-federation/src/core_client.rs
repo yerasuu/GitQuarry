@@ -10,6 +10,7 @@ use axum::http::StatusCode;
 use gitquarry_wire::ipc::{FORK_REQUEST_TIMEOUT, LOOPBACK_REQUEST_TIMEOUT, SignedRequestBuilderExt};
 use gitquarry_wire::{MergeRequestMeta, MrDetail, PartialListing, RepoSummary, Uid, unreadable_in};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 use std::time::Duration;
 
 /// Core's own refusals carry this body (`gitquarry_wire::ipc::json_error`).
@@ -225,6 +226,31 @@ impl CoreClient {
             .post_json(&["repos", "authorize-and-summarize"], &Req { username, uid, require })
             .await?;
         Ok(if resp.ok { resp.repo } else { None })
+    }
+
+    /// `POST /_internal/repos/visible` — [`Self::public_repos`] plus each of
+    /// `uids` that `username` holds `require` on, in a single call: a token
+    /// names up to a few hundred.
+    ///
+    /// # Errors
+    ///
+    /// Any repo core can't read included: the list is whole or it isn't given.
+    pub async fn visible_repos(&self, username: &str, uids: &BTreeSet<Uid>, require: &str) -> Result<Vec<RepoSummary>> {
+        #[derive(Serialize)]
+        struct Req<'a> {
+            username: &'a str,
+            uids: &'a BTreeSet<Uid>,
+            require: &'a str,
+        }
+        self.post_json(
+            &["repos", "visible"],
+            &Req {
+                username,
+                uids,
+                require,
+            },
+        )
+        .await
     }
 
     /// `GET /_internal/repos/public` — every repo core currently exposes

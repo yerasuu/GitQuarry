@@ -19,6 +19,7 @@ serves for the running version.
 - The loopback contract between core and the tracker changed: every issue
   write now carries the acting user (`IssueChangeRequest` is `{actor,
   change}`), so core and `gitquarry-tracker` must be upgraded together.
+- The loopback wire version between core and its modules is now 2: core, `gitquarry-federation`, `gitquarry-tracker` and `gitquarry-artifacts` must be upgraded together. A module of 0.7.0 next to a newer core, or the other way round, is refused with a 409 on every call and shows in `/_readyz` as `module:<name>`.
 - `[mirrors] asset_trusted_cidrs` is refused at startup, because it opened its
   ranges to every forge. Declare them for the forge host that needs them:
   `[mirrors.forges."ghes.example.com"] asset_trusted_cidrs = ["10.0.0.0/8"]`.
@@ -865,8 +866,8 @@ serves for the running version.
   address gets fewer of those checks than are left free, 64 when it is alone, so
   one that announces instances that hang can't keep everybody else's announces
   from being checked.
-- `/_api/repos` with a token counts against `rate_limit_token_max` as 1 plus 1 per
-  repo the token names, instead of as one request, since core is asked about each.
+- `/_api/repos` with a token asks core for all of its repos in one call instead of
+  one per repo, and counts as one request against `rate_limit_token_max`.
   `/_api/repos/{name}` no longer asks about the token's other repos, and counts as 3.
 - An error in a config file (`gitquarry.toml`, a module's own, `gq`'s
   `hosts.toml`) names the line or the key but no longer quotes the line or the

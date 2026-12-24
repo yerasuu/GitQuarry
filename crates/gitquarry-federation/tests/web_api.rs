@@ -176,7 +176,7 @@ async fn core_failing_on_token_repos() -> String {
             }),
         )
         .route(
-            "/_internal/repos/authorize-and-summarize",
+            "/_internal/repos/visible",
             axum::routing::post(|| async { StatusCode::INTERNAL_SERVER_ERROR }),
         );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

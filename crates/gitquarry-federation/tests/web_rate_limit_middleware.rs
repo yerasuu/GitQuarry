@@ -247,6 +247,16 @@ async fn spawn_counting_core() -> (String, Arc<AtomicUsize>) {
             routing::get(|| async { Json(json!([{ "name": "acme/open", "description": null }])) }),
         )
         .route(
+            "/_internal/repos/visible",
+            routing::post(|Json(req): Json<serde_json::Value>| async move {
+                let of_token = req["uids"].as_array().unwrap().iter();
+                let mut names = vec!["acme/open".to_string()];
+                names.extend(of_token.map(|uid| format!("acme/{}", uid.as_str().unwrap())));
+                let repos = names.iter().map(|name| json!({ "name": name, "description": null }));
+                Json(repos.collect::<Vec<_>>())
+            }),
+        )
+        .route(
             "/_internal/repos/uid-for-name",
             routing::get(|Query(query): Query<HashMap<String, String>>| async move {
                 Json(json!({ "uid": query["name"].trim_start_matches("acme/") }))
@@ -269,11 +279,10 @@ async fn spawn_counting_core() -> (String, Arc<AtomicUsize>) {
     (base, calls)
 }
 
-/// A listing asks core about every repo of the token, so a token of many
-/// can't multiply its owner's allowance; one repo by name doesn't pay for the
-/// token's others.
+/// More repos than the default allowance of a token: at a call for each, one
+/// listing would leave its owner without requests for the rest of the window.
 #[tokio::test]
-async fn a_token_s_repo_listing_counts_for_each_repo_core_is_asked_about() {
+async fn a_token_s_repo_listing_is_one_call_to_core_however_many_repos_it_names() {
     let dir = tempfile::tempdir().unwrap();
     let (core, calls) = spawn_counting_core().await;
     let base = federation_state(dir.path(), &core);
@@ -282,7 +291,7 @@ async fn a_token_s_repo_listing_counts_for_each_repo_core_is_asked_about() {
         &base.cipher,
         "alice",
         "listing",
-        (0..9).map(|n| gitquarry_wire::Uid::from(format!("r{n}"))).collect(),
+        (0..150).map(|n| gitquarry_wire::Uid::from(format!("r{n}"))).collect(),
         false,
         None,
     )
@@ -291,13 +300,13 @@ async fn a_token_s_repo_listing_counts_for_each_repo_core_is_asked_about() {
     .unwrap();
     let bearer = format!("Bearer {secret}");
     for (path, allowed) in [
-        ("/_api/repos", 3),
-        ("/_api/repos/acme/r4", 10),
-        ("/_api/repos/acme/open", 10),
-        ("/_api/repos/acme/elsewhere", 10),
+        ("/_api/repos", 12),
+        ("/_api/repos/acme/r4", 4),
+        ("/_api/repos/acme/open", 4),
+        ("/_api/repos/acme/elsewhere", 4),
     ] {
         let state = Arc::new(FederationState {
-            rate_limit_token_max: 30,
+            rate_limit_token_max: 12,
             rate_limiter: Default::default(),
             ..base.as_ref().clone()
         });
@@ -305,12 +314,14 @@ async fn a_token_s_repo_listing_counts_for_each_repo_core_is_asked_about() {
         let req = || Request::get(path).header(header::AUTHORIZATION, &bearer);
         assert_eq!(passed(&state, req).await, allowed, "{path}");
         let made = calls.load(Ordering::Relaxed) - before;
-        assert!(made <= 30, "{path}: {made} calls to core for an allowance of 30");
+        assert!(made <= 12, "{path}: {made} calls to core for an allowance of 12");
     }
     let one = async |path: &str| {
         let req = Request::get(path).header(header::AUTHORIZATION, &bearer);
         send(&router(Arc::clone(&base)), req.body(Body::empty()).unwrap()).await
     };
+    let listed: Vec<serde_json::Value> = serde_json::from_str(&one("/_api/repos").await.body).unwrap();
+    assert_eq!(listed.len(), 151);
     let page = one("/_api/repos/acme/r4").await;
     assert_eq!(page.status, StatusCode::OK, "{}", page.body);
     assert!(page.body.contains("acme/r4"), "{}", page.body);

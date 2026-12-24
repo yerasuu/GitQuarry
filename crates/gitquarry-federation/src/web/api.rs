@@ -6,10 +6,9 @@
 //! Extended with an optional `Authorization: Bearer <token>` — a valid
 //! fine-grained [`crate::entities::AccessToken`] adds whatever
 //! `private`/`limited` repos it's scoped to (and its owner still genuinely
-//! has read access to, checked live via `POST /_internal/authorize` on
-//! core) on top of the same public list every caller already sees. A
-//! missing, malformed, or invalid token is never an error here, just
-//! silently no extra repos.
+//! has read access to, checked live by core) on top of the same public list
+//! every caller already sees. A missing, malformed, or invalid token is never
+//! an error here, just silently no extra repos.
 
 use crate::access;
 use crate::entities::AccessToken;
@@ -170,13 +169,16 @@ async fn visible_repo(state: &FederationState, headers: &HeaderMap, name: &str) 
 /// A peer reads an empty listing as "nothing public here" and may drop what
 /// it mirrored, so an unreachable core, or a token's repo that can't be read,
 /// is an error the handlers turn into a 502, never a shorter list.
+///
+/// `Reporter` is the read floor for a token's `private`/`limited` repos, same
+/// as core's own `git::http`/web-UI private-repo read gate — a read-only *and*
+/// a read+write token both clear it, so `token.write` never matters here (only
+/// for the higher-tier PR-proxy write actions — see `web::api_pulls`).
 async fn visible_repos(state: &FederationState, headers: &HeaderMap) -> anyhow::Result<Vec<RepoSummary>> {
-    let mut repos = state.core.public_repos().await?;
-    for extra in token_repos(state, headers).await? {
-        if !repos.iter().any(|r| r.name == extra.name) {
-            repos.push(extra);
-        }
-    }
+    let mut repos = match caller_token(state, headers).await? {
+        Some((owner, token)) => state.core.visible_repos(&owner, &token.repos, "reporter").await?,
+        None => state.core.public_repos().await?,
+    };
     repos.sort_by(|a, b| a.name.cmp(&b.name));
     Ok(repos)
 }
@@ -184,23 +186,6 @@ async fn visible_repos(state: &FederationState, headers: &HeaderMap) -> anyhow::
 fn listing_unavailable(error: &anyhow::Error) -> Response {
     tracing::error!(target: "gitquarry_federation::web::api", error = %format!("{error:#}"), "couldn't list the repos");
     json_error(StatusCode::BAD_GATEWAY, "repo listing unavailable, try again later")
-}
-
-/// The `private`/`limited` repos a `Bearer` token grants read access to —
-/// empty for a missing/malformed header or an unknown/revoked/expired
-/// secret. `Reporter` is the read floor for a listing, same as core's own
-/// `git::http`/web-UI private-repo read gate — a read-only *and* a
-/// read+write token both clear it, so `token.write` never matters here
-/// (only for the higher-tier PR-proxy write actions — see `web::api_pulls`).
-async fn token_repos(state: &FederationState, headers: &HeaderMap) -> anyhow::Result<Vec<RepoSummary>> {
-    let Some((owner, token)) = caller_token(state, headers).await? else {
-        return Ok(Vec::new());
-    };
-    let mut out = Vec::with_capacity(token.repos.len());
-    for uid in &token.repos {
-        out.extend(state.core.authorize_and_summarize(&owner, uid, "reporter").await?);
-    }
-    Ok(out)
 }
 
 /// The request's token and its owner; `None` without one that resolves.
