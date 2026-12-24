@@ -69,8 +69,12 @@ fn gpg(homedir: &std::path::Path, faked_time: Option<&str>) -> Command {
 }
 
 fn export(homedir: &std::path::Path) -> String {
+    export_with(homedir, "--export")
+}
+
+fn export_with(homedir: &std::path::Path, export: &str) -> String {
     let out = gpg(homedir, None)
-        .args(["--armor", "--export", "test@example.com"])
+        .args(["--armor", export, "test@example.com"])
         .output()
         .unwrap();
     assert!(out.status.success());
@@ -132,6 +136,23 @@ async fn fingerprint_rejects_garbage() {
         return;
     }
     assert!(gitquarry_gpg::fingerprint("not a key").await.is_err());
+}
+
+/// `gpg` imports a private key as gladly as a public one, so it is refused
+/// before `gpg` or the disk sees it, alone or behind the public key.
+#[tokio::test]
+async fn fingerprint_refuses_a_private_key_without_repeating_it() {
+    if !gpg_available() {
+        return;
+    }
+    let key = generate_key();
+    let private = export_with(key.homedir.path(), "--export-secret-keys");
+    let secret_line = private.lines().nth(2).unwrap();
+    for pasted in [private.clone(), format!("{}\n{private}", key.armored_public)] {
+        let error = gitquarry_gpg::fingerprint(&pasted).await.unwrap_err();
+        assert!(error.is::<gitquarry_gpg::NotAPublicKey>(), "{error:#}");
+        assert!(!format!("{error:?}").contains(secret_line));
+    }
 }
 
 #[tokio::test]

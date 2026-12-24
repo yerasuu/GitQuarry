@@ -769,7 +769,8 @@ pub async fn delete_filter(
 
 /// No global uniqueness claim, unlike [`add_pubkey`] — see [`crate::auth::entities::User::gpg_keys`]'s
 /// own doc comment for why. `Err` (via [`gitquarry_gpg::fingerprint`]) if
-/// `armored_key` isn't a well-formed OpenPGP public key block; the
+/// `armored_key` isn't a well-formed OpenPGP public key block or holds a
+/// private key, without repeating it; the
 /// fingerprint it returns is what gets stored alongside the key, once,
 /// rather than re-derived by every future render/removal. `Err` too for a key
 /// `username` already has, which is replaced by removing it first.
@@ -779,7 +780,13 @@ pub async fn add_gpg_key(
     armored_key: &str,
     locale: gitquarry_i18n::Locale,
 ) -> Result<Cas> {
-    let fingerprint = gitquarry_gpg::fingerprint(armored_key).await?;
+    let fingerprint = gitquarry_gpg::fingerprint(armored_key).await.map_err(|e| {
+        if e.is::<gitquarry_gpg::NotAPublicKey>() {
+            anyhow::anyhow!("{}", gitquarry_i18n::shared::auth::not_a_public_gpg_key(locale))
+        } else {
+            e
+        }
+    })?;
     let (mut user, etag) = require_user(ctx, username, locale).await?;
     if user.gpg_keys.iter().any(|held| held.fingerprint == fingerprint) {
         bail!(

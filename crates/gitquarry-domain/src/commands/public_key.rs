@@ -32,12 +32,12 @@ pub fn read_ssh(source: Source) -> Result<String> {
     Ok(key.to_string())
 }
 
-/// The armored OpenPGP public key in `file`, else in stdin.
+/// The text in `file`, else in stdin, not checked yet: what refuses a private
+/// key is [`gitquarry_gpg::fingerprint`], for every way in.
 ///
 /// # Errors
 ///
-/// Text that can't be read, or that holds a private key or no public one. It
-/// is never part of the error.
+/// Text that can't be read.
 pub async fn read_gpg(file: Option<PathBuf>) -> Result<String> {
     let text = tokio::task::spawn_blocking(move || match file {
         Some(path) => std::fs::read_to_string(&path).with_context(|| format!("couldn't read {}", path.display())),
@@ -45,9 +45,5 @@ pub async fn read_gpg(file: Option<PathBuf>) -> Result<String> {
     })
     .await
     .context("reading the key")??;
-    let key = text.trim();
-    if key.contains("PRIVATE KEY") || !key.contains("BEGIN PGP PUBLIC KEY BLOCK") {
-        bail!("that is not an armored OpenPGP public key, as `gpg --armor --export` writes it; nothing was changed");
-    }
-    Ok(key.to_string())
+    Ok(text.trim().to_string())
 }

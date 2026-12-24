@@ -178,6 +178,43 @@ async fn a_private_key_pasted_by_mistake_is_not_echoed() {
     assert!(!html.contains("s3cr3t"), "{html}");
 }
 
+/// The armored private half of a throwaway key, or `None` without `gpg`.
+fn private_gpg_key() -> Option<String> {
+    let homedir = tempfile::tempdir().unwrap();
+    std::fs::set_permissions(homedir.path(), std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+    let gpg = |args: &[&str]| {
+        std::process::Command::new("gpg")
+            .args(["--batch", "--no-tty", "--pinentry-mode", "loopback", "--passphrase", ""])
+            .arg("--homedir")
+            .arg(homedir.path())
+            .args(args)
+            .output()
+    };
+    let made = gpg(&["--quick-gen-key", "alice@example.com", "ed25519", "sign", "never"]).ok()?;
+    assert!(made.status.success(), "{}", String::from_utf8_lossy(&made.stderr));
+    let exported = gpg(&["--armor", "--export-secret-keys"]).unwrap();
+    assert!(exported.status.success());
+    Some(String::from_utf8(exported.stdout).unwrap())
+}
+
+#[tokio::test]
+async fn a_private_gpg_key_pasted_by_mistake_is_neither_stored_nor_echoed() {
+    let Some(private) = private_gpg_key() else {
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let (ctx, app, session) = app_with_alice(dir.path()).await;
+    let fields = [("keys_action", "add_gpg_key"), ("gpg_key", private.as_str())];
+    let html = session.post(&app, "/_account/keys", &fields).await.body;
+    assert!(html.contains("flash-err"), "{html}");
+    assert!(html.contains("not an armored OpenPGP public key"), "{html}");
+    assert!(!html.contains(private.lines().nth(2).unwrap()), "{html}");
+    let (user, _etag) = gitquarry_core::auth::access::get_user(ctx.backend().as_ref(), &ctx.cipher, "alice")
+        .await
+        .unwrap();
+    assert!(user.unwrap().gpg_keys.is_empty());
+}
+
 #[tokio::test]
 async fn changing_the_own_keys_is_audited() {
     let dir = tempfile::tempdir().unwrap();

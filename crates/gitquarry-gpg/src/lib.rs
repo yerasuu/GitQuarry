@@ -122,15 +122,43 @@ async fn import(homedir: &Path, armored_key: &str) -> Result<()> {
     Ok(())
 }
 
+/// What [`fingerprint`] refuses before `gpg` sees it. Never holds the text:
+/// callers show the error, and a private key may have been given by mistake.
+#[derive(Debug)]
+pub struct NotAPublicKey;
+
+impl std::fmt::Display for NotAPublicKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(
+            "that is not an armored OpenPGP public key, as `gpg --armor --export` writes it; nothing was changed",
+        )
+    }
+}
+
+impl std::error::Error for NotAPublicKey {}
+
+/// `SECRET KEY` is the header old versions of PGP wrote, which `gpg` still
+/// imports.
+fn holds_only_public_keys(armored_key: &str) -> bool {
+    armored_key.contains("BEGIN PGP PUBLIC KEY BLOCK")
+        && !armored_key.contains("PRIVATE KEY")
+        && !armored_key.contains("SECRET KEY")
+}
+
 /// Imports `armored_key` into a scratch keyring and returns its primary
 /// key's fingerprint (40 hex chars) — `Err` if it isn't a well-formed
 /// OpenPGP public key block, or if it holds more than one primary key.
+/// [`NotAPublicKey`] for text with a private key in it: `gpg` would import
+/// that too, and callers store the text they had fingerprinted.
 /// Used both to validate a key at add-time
 /// (`auth::domain::user::add_gpg_key`) and to show/remove-by-fingerprint
 /// the same way SSH pubkeys already work (`auth::access::key_fingerprint`,
 /// a pure function — unlike that one, this needs `gpg` itself: there's no
 /// pure-Rust OpenPGP packet parsing here to compute one otherwise).
 pub async fn fingerprint(armored_key: &str) -> Result<String> {
+    if !holds_only_public_keys(armored_key) {
+        return Err(NotAPublicKey.into());
+    }
     let dir = ScratchHome::new().await?;
     import(dir.path(), armored_key).await?;
     let out = Command::from(gitquarry_config::child_command("gpg"))

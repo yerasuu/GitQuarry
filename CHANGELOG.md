@@ -574,6 +574,7 @@ serves for the running version.
 
 ### Security
 
+- `/_account/keys` refuses a private key pasted as a GPG key, as `gitquarry user gpg-key add` does. It was stored, encrypted like everything in the bucket: whoever pasted one should remove it there and consider it exposed.
 - Deleting a user revokes their federation tokens also while federation is off. They stayed in the bucket, and once federation was turned back on they worked for the next account created with that name.
 - Creating or revoking an API token on the web is in the audit trail (`pat.create`, `pat.revoke`).
 - Saving `/_settings`, and changing one's own SSH and GPG keys, password, second factor or email addresses, is in the audit trail under the acting user (`settings.<section>` with the names of the changed fields, `user.<action>`). Only the commands left an entry.

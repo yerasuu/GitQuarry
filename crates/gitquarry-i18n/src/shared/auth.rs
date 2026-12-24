@@ -82,6 +82,14 @@ msg!(
 );
 
 msg!(
+    /// `auth::domain::user::add_gpg_key`: a private key, or no key at all.
+    not_a_public_gpg_key() {
+        Locale::Es => "eso no es una clave pública OpenPGP en formato ASCII, como la que escribe `gpg --armor --export`; no se ha cambiado nada",
+        Locale::En => "that is not an armored OpenPGP public key, as `gpg --armor --export` writes it; nothing was changed",
+    }
+);
+
+msg!(
     /// `auth::domain::user::add_gpg_key`: a key with this fingerprint is stored.
     gpg_key_already_held(fingerprint: &str) {
         Locale::Es => "la cuenta ya tiene la clave GPG {fingerprint}",
