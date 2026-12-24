@@ -1,8 +1,7 @@
 //! `gitquarry fsck`: operator command that scans every repo under
 //! [`gitquarry_core::storage::REPOS_PREFIX`] for objects that don't match what gitquarry
-//! itself ever writes for a repo (`refs.json`, `packs.json`,
-//! `<repo>/.conf/config.json`, `objects/pack/pack-*.{pack,idx}`, retired
-//! packs included) — the same class of surprise that
+//! or one of its modules ever writes for a repo
+//! ([`gitquarry_core::backup::inventory::classify`]) — the same class of surprise that
 //! broke the first `migrate-repos-prefix --apply` run: a provider's S3
 //! console had left zero-byte "folder" placeholder objects (keys ending in
 //! `/`) sitting inside a repo's own prefix.
@@ -36,8 +35,8 @@ mod names;
 mod unfinished_repos;
 
 use anyhow::{Context, Result, bail};
+use gitquarry_core::backup::inventory;
 use gitquarry_core::domain::unfinished_creation;
-use gitquarry_core::storage::remote::{MANIFEST_SUFFIX, PACK_CATALOG_SUFFIX};
 use gitquarry_core::storage::uid::Uid;
 use gitquarry_core::{config, storage};
 use std::collections::HashSet;
@@ -313,24 +312,22 @@ fn unpaired_packs(keys: &[String]) -> Vec<String> {
 /// `repos/<repo>/`), isn't one of the shapes gitquarry itself writes.
 fn scan_repo(keys: Vec<String>, prefix: &str) -> impl Iterator<Item = (String, Finding)> {
     keys.into_iter().filter_map(move |key| {
-        let finding = classify(key.strip_prefix(prefix)?)?;
+        let finding = classify(&key, key.strip_prefix(prefix)?)?;
         Some((key, finding))
     })
 }
 
-/// `None` for anything gitquarry itself would have written for a repo —
-/// `refs.json`, `packs.json`, `.conf/config.json`, a pack pair under
-/// `objects/pack/`. A retired pack keeps its key there, so it needs no shape
-/// of its own.
-fn classify(suffix: &str) -> Option<Finding> {
+/// `None` for anything gitquarry or one of its modules writes for a repo,
+/// which backup's inventory already has to know. That one takes everything
+/// under `objects/pack/` for git data; only pack pairs are, retired ones
+/// included.
+fn classify(key: &str, suffix: &str) -> Option<Finding> {
     if suffix.is_empty() || suffix.ends_with('/') {
         return Some(Finding::EmptyFolderMarker);
     }
-    let is_config = suffix == MANIFEST_SUFFIX || suffix == PACK_CATALOG_SUFFIX || suffix == REPO_CONFIG_SUFFIX;
-    let is_pack = suffix.starts_with("objects/pack/pack-") && (suffix.ends_with(".pack") || suffix.ends_with(".idx"));
-    if is_config || is_pack {
-        None
-    } else {
-        Some(Finding::Unexpected)
-    }
+    let known = match suffix.strip_prefix("objects/pack/") {
+        Some(name) => name.starts_with("pack-") && (name.ends_with(".pack") || name.ends_with(".idx")),
+        None => inventory::classify(key) != inventory::Class::Unknown,
+    };
+    (!known).then_some(Finding::Unexpected)
 }

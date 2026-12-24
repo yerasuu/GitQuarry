@@ -84,6 +84,68 @@ async fn a_repo_with_only_known_objects_is_reported_clean() {
     assert!(out.contains("fsck clean"), "{out}");
 }
 
+/// What a repo holds besides its git data is just as much gitquarry's own, and
+/// a warning on each of them would bury the object that isn't.
+#[tokio::test]
+async fn a_repo_in_full_use_is_reported_clean_and_a_stray_object_is_not() {
+    let dir = tempfile::tempdir().unwrap();
+    let bucket = dir.path().join("bucket");
+    std::fs::create_dir(&bucket).unwrap();
+    let in_use = [
+        "lfs/0123abcd",
+        "lfs-locks/one.json",
+        "lfs-lock-paths/YS5wc2Q.json",
+        "releases/v1.0.0/meta.json",
+        "releases/v1.0.0/assets/tool.tar.gz",
+        "release-trash/76312e30-1766188800.json",
+        "merges/1.json",
+        "merges/1/comments/c1.json",
+        "merges/1/reviews/r1.json",
+        "mirrors/m1.json",
+        "mirrors/m1/mr-links/1.json",
+        "publish-mirrors/p1.json",
+        "publish-log/p1.json",
+        "publish/p1/1/map/a7",
+        "publish/p1/1/objects/pack/pack-abc123.pack",
+        "publish/p1/1/objects/pack/pack-abc123.idx",
+        "webhooks/w1.json",
+        "webhook-deliveries/w1/d1.json",
+        "webhook-queue/w1/d1.json",
+        "search-index/index.json",
+        "issues/1.json",
+        "issues/1/comments/c1.json",
+        "issue-index/state/state.json",
+        "board/board.json",
+        "milestones/1.json",
+    ];
+    {
+        let b = backend(&bucket);
+        for key in KNOWN {
+            b.put_cas(key, b"data".to_vec(), None).await.unwrap();
+        }
+        for suffix in in_use {
+            let key = format!("repos/a/{suffix}");
+            b.put_cas(&key, b"data".to_vec(), None).await.unwrap();
+        }
+    }
+    let config = write_config(dir.path(), &bucket);
+    let out = fsck(&config, &[]);
+    assert!(out.contains("fsck clean"), "{out}");
+
+    let stray = ["repos/a/releases.txt", "repos/a/issuesx/1.json"];
+    {
+        let b = backend(&bucket);
+        for key in stray {
+            b.put_cas(key, b"data".to_vec(), None).await.unwrap();
+        }
+    }
+    let out = fsck(&config, &[]);
+    for key in stray {
+        assert!(out.contains(&format!("- {key}")), "{out}");
+    }
+    assert_eq!(out.matches("  - repos/").count(), stray.len(), "{out}");
+}
+
 #[tokio::test]
 async fn apply_deletes_only_folder_placeholders_and_never_unexpected_data() {
     let dir = tempfile::tempdir().unwrap();

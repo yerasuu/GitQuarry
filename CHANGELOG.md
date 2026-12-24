@@ -143,6 +143,7 @@ serves for the running version.
 
 ### Fixed
 
+- `gitquarry fsck` no longer lists LFS objects, releases, merge requests, issues, webhooks and mirror records as unexpected. Only objects gitquarry never writes are left in that list.
 - `gitquarry backfill-repo-index --apply` names each index entry it couldn't write and exits 1. It said the indexes were rebuilt.
 - An instance with no password user left offers the bootstrap URL again at startup when its count of them was left too high by a crash or a storage failure. Before, it kept asking for a login nobody had.
 - Removing your star or watch from a deleted repository no longer changes that repository. If it is restored, its star or watcher count still includes the one removed.
