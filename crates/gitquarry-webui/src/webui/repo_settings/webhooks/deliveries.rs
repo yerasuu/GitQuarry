@@ -5,7 +5,7 @@
 //! can reach the page; a failure is a translated code, never text a
 //! receiver or a resolver wrote.
 
-use super::{FlashOutcome, RepoConfForm, event_label, host, status_cell, target};
+use super::{FlashOutcome, RepoConfForm, event_label, status_cell};
 use crate::webui::{AppError, repo_link, settings_section};
 use gitquarry_core::app::{AppContext, ResolvedRepo};
 use gitquarry_core::domain::webhook::WebhookError;
@@ -145,11 +145,11 @@ pub(super) fn render(repo_name: &str, hook: &Webhook, log: &DeliveryLog, csrf: &
     let action = repo_link(repo_name, "settings", "").to_string();
     let prose = t::deliveries_prose(locale, KEEP_DELIVERIES);
     html! {
-        (settings_section(&t::deliveries_heading(locale, host(&hook.url)), Some(&prose), html! {
+        (settings_section(&t::deliveries_heading(locale, hook.host()), Some(&prose), html! {
             p {
                 a href=(repo_link(repo_name, "settings_webhooks", "")) { (t::back_to_webhooks(locale)) }
             }
-            p { code { (target(&hook.url)) } " " (status_cell(hook, locale)) }
+            p { code { (hook.target()) } " " (status_cell(hook, locale)) }
             table class="list" {
                 tr {
                     th { (t::column_time(locale)) }

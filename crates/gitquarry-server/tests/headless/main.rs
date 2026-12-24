@@ -8,3 +8,4 @@ mod repo;
 mod settings;
 mod startup;
 mod users;
+mod webhooks;

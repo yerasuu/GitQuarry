@@ -183,25 +183,9 @@ async fn audit(ctx: &gitquarry_core::app::AppContext, actor: &str, action: &str,
         actor,
         action,
         repo,
-        Some(format!("id={} host={}", hook.id, host(&hook.url))),
+        Some(hook.audit_detail()),
     )
     .await;
-}
-
-/// The URL without its scheme, query or fragment: what the list shows.
-fn target(url: &str) -> &str {
-    let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
-    rest.split(['?', '#']).next().unwrap_or_default()
-}
-
-/// The host alone, without port, path or query. Stored URLs passed
-/// `DestinationPolicy::validate_url`, so there is no userinfo to skip.
-fn host(url: &str) -> &str {
-    let authority = target(url).split('/').next().unwrap_or_default();
-    match authority.strip_prefix('[') {
-        Some(v6) => v6.split(']').next().unwrap_or_default(),
-        None => authority.split(':').next().unwrap_or_default(),
-    }
 }
 
 /// `disabled_reason` as stored: the one reason delivery itself sets is
@@ -262,7 +246,7 @@ pub(super) fn render_webhooks_section(
                 }
                 @for hook in hooks {
                     tr {
-                        td { code { (target(&hook.url)) } }
+                        td { code { (hook.target()) } }
                         td { (hook.events.iter().map(|e| event_label(*e, locale)).collect::<Vec<_>>().join(", ")) }
                         td { (status_cell(hook, locale)) }
                         td { (t::secret_configured(locale)) }
@@ -270,13 +254,13 @@ pub(super) fn render_webhooks_section(
                         td {
                             a href=(deliveries::url(repo_name, &hook.id)) { (t::deliveries_link(locale)) }
                             " "
-                            form method="post" action=(&action) class="inline-form" data-async data-async-target="#repo-settings-body" data-confirm=(t::rotate_confirm(locale, host(&hook.url))) {
+                            form method="post" action=(&action) class="inline-form" data-async data-async-target="#repo-settings-body" data-confirm=(t::rotate_confirm(locale, hook.host())) {
                                 (PreEscaped(csrf))
                                 input type="hidden" name="conf_action" value="rotate_webhook_secret";
                                 input type="hidden" name="webhook_id" value=(hook.id);
                                 button type="submit" { (t::rotate_button(locale)) }
                             }
-                            form method="post" action=(&action) class="inline-form" data-async data-async-target="#repo-settings-body" data-confirm=(t::delete_confirm(locale, host(&hook.url))) {
+                            form method="post" action=(&action) class="inline-form" data-async data-async-target="#repo-settings-body" data-confirm=(t::delete_confirm(locale, hook.host())) {
                                 (PreEscaped(csrf))
                                 input type="hidden" name="conf_action" value="delete_webhook";
                                 input type="hidden" name="webhook_id" value=(hook.id);

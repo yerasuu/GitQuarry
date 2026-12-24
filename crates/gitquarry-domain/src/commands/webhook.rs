@@ -1,0 +1,238 @@
+//! `gitquarry webhook`: the webhooks of a repo's settings tab, through the
+//! same [`gitquarry_core::domain::webhook`].
+
+use super::args::{Args, Shape};
+use super::{operator, secret_input};
+use anyhow::{Context, Result, bail, ensure};
+use gitquarry_core::app::{AppContext, ResolvedRepo};
+use gitquarry_core::domain::webhook::{self, Issued, NewWebhook, SecretChoice, WebhookChanges};
+use gitquarry_core::storage::audit;
+use gitquarry_core::validate;
+use gitquarry_core::webhooks::delivery::{self, DeliveryId, DeliveryStatus, KEEP_DELIVERIES};
+use gitquarry_core::webhooks::{SystemResolver, WebhookEvent, WebhookId};
+use std::collections::BTreeSet;
+
+const USAGE: &str = "\
+usage:
+  gitquarry webhook list OWNER/NAME
+  gitquarry webhook add OWNER/NAME --events EVENT[,EVENT...] (--url URL | --url-file FILE)
+                                   [--secret-file FILE]
+  gitquarry webhook edit OWNER/NAME ID [--events EVENT[,EVENT...]] [--url URL | --url-file FILE]
+                                       [--active on|off]
+  gitquarry webhook rotate-secret OWNER/NAME ID [--secret-file FILE]
+  gitquarry webhook remove OWNER/NAME ID
+  gitquarry webhook deliveries OWNER/NAME ID
+  gitquarry webhook redeliver OWNER/NAME ID DELIVERY
+Every one of them takes [--bucket NAME].
+
+Manages the webhooks of a repo, as its settings tab does. A URL must pass the
+[webhooks] section of gitquarry.toml. Give one whose path or query is itself a
+credential, as chat services hand out, with --url-file: arguments can be read
+in the process list. 'list' shows only the host.
+
+'add' and 'rotate-secret' generate the secret deliveries are signed with and
+print it, alone on stdout and only this once; or it is the content of FILE.
+
+A running server takes a change within half a minute, and sends a redelivery
+within a minute.
+
+Events: push, issue, merge_request, merge_request_updated,
+merge_request_comment, merge_request_review.";
+
+fn shape(command: &str) -> Option<Shape> {
+    const REPO: &str = "the repo, as OWNER/NAME";
+    const ID: &str = "the webhook's id";
+    let (values, options): (&[_], &[_]) = match command {
+        "list" => (&[REPO], &[]),
+        "add" => (&[REPO], &["--events", "--url", "--url-file", "--secret-file"]),
+        "edit" => (&[REPO, ID], &["--events", "--url", "--url-file", "--active"]),
+        "rotate-secret" => (&[REPO, ID], &["--secret-file"]),
+        "remove" | "deliveries" => (&[REPO, ID], &[]),
+        "redeliver" => (&[REPO, ID, "the delivery's id"], &[]),
+        _ => return None,
+    };
+    Some(Shape {
+        values,
+        options,
+        ..Shape::default()
+    })
+}
+
+pub async fn run(rest: &[String]) -> Result<()> {
+    if rest.iter().any(|arg| arg == "--help" || arg == "-h") {
+        println!("{USAGE}"); // stdout, not tracing, because --help output is the CLI's answer
+        return Ok(());
+    }
+    let (command, rest) = rest
+        .split_first()
+        .with_context(|| format!("missing subcommand\n\n{USAGE}"))?;
+    let shape = shape(command).with_context(|| format!("unknown subcommand: {command}\n\n{USAGE}"))?;
+    let mut args = Args::parse(rest, &shape, USAGE)?;
+    let mut ctx = operator::instance(args.bucket()).await?;
+    ctx.webhooks = operator::config(&ctx)?.webhooks().clone();
+    let name = validate::sanitize_path(&args.value()?)?;
+    let repo = operator::live_repo(&ctx, &name).await?;
+    match command.as_str() {
+        "list" => return list(&ctx, &repo).await,
+        "add" => return add(&ctx, &repo, &name, &mut args).await,
+        _ => {}
+    }
+    let id: WebhookId = args
+        .value()?
+        .parse()
+        .ok()
+        .context("that is no webhook id ('gitquarry webhook list' shows them)")?;
+    match command.as_str() {
+        "edit" => edit(&ctx, &repo, &name, &id, &mut args).await,
+        "rotate-secret" => {
+            let own = own_secret(&mut args).await?;
+            let issued = webhook::rotate_secret(&ctx, &repo.uid, &id, choice(own.as_deref())).await?;
+            audited(&ctx, "webhook.rotate_secret", &name, issued.webhook.audit_detail()).await;
+            issue(&issued, "has a new secret");
+            Ok(())
+        }
+        "remove" => {
+            let removed = webhook::delete(&ctx, &repo.uid, &id).await?;
+            audited(&ctx, "webhook.delete", &name, removed.audit_detail()).await;
+            println!("webhook {id} removed"); // stdout, not tracing, because the outcome is the CLI's answer
+            Ok(())
+        }
+        "deliveries" => deliveries(&ctx, &repo, &id).await,
+        _ => {
+            let delivery: DeliveryId = args
+                .value()?
+                .parse()
+                .ok()
+                .context("that is no delivery id ('gitquarry webhook deliveries' shows them)")?;
+            delivery::redeliver(&ctx, &repo.uid, &id, &delivery).await?;
+            audited(&ctx, "webhook.redeliver", &name, format!("id={id} delivery={delivery}")).await;
+            println!("delivery {delivery} queued again"); // stdout, not tracing, because the outcome is the CLI's answer
+            Ok(())
+        }
+    }
+}
+
+async fn audited(ctx: &AppContext, action: &str, name: &str, detail: String) {
+    let actor = operator::actor();
+    audit::record(ctx.backend().as_ref(), &ctx.cipher, &actor, action, name, Some(detail)).await;
+}
+
+fn parse_events(list: &str) -> Result<BTreeSet<WebhookEvent>> {
+    let names = list.split(',').map(str::trim).filter(|name| !name.is_empty());
+    Ok(names.map(str::parse).collect::<Result<_, _>>()?)
+}
+
+async fn url(args: &mut Args) -> Result<Option<String>> {
+    match (args.option("--url"), args.path("--url-file")) {
+        (Some(_), Some(_)) => bail!("--url and --url-file: give one"),
+        (None, Some(file)) => {
+            let url = secret_input::read_secret(Some(file), "URL").await?;
+            Ok(Some(url.trim().to_string()))
+        }
+        (url, None) => Ok(url),
+    }
+}
+
+async fn own_secret(args: &mut Args) -> Result<Option<String>> {
+    match args.path("--secret-file") {
+        Some(file) => secret_input::read_secret(Some(file), "secret").await.map(Some),
+        None => Ok(None),
+    }
+}
+
+fn choice(own: Option<&str>) -> SecretChoice<'_> {
+    own.map_or(SecretChoice::Generate, SecretChoice::Own)
+}
+
+/// Says what happened on stderr, and a generated secret alone on stdout.
+fn issue(issued: &Issued, what: &str) {
+    // stderr, not tracing: for the person at the terminal, apart from the secret.
+    eprintln!("webhook {} to {} {what}", issued.webhook.id, issued.webhook.host());
+    if let Some(secret) = &issued.generated_secret {
+        println!("{}", secret.expose()); // stdout, not tracing, because the secret is the CLI's answer
+    }
+}
+
+async fn add(ctx: &AppContext, repo: &ResolvedRepo, name: &str, args: &mut Args) -> Result<()> {
+    let events = args
+        .option("--events")
+        .with_context(|| format!("--events is required\n\n{USAGE}"))?;
+    let url = url(args)
+        .await?
+        .with_context(|| format!("--url or --url-file is required\n\n{USAGE}"))?;
+    let own = own_secret(args).await?;
+    let new = NewWebhook {
+        url: &url,
+        events: parse_events(&events)?,
+        secret: choice(own.as_deref()),
+        created_by: &operator::actor(),
+    };
+    let issued = webhook::create(ctx, &repo.uid, new, &SystemResolver).await?;
+    audited(ctx, "webhook.create", name, issued.webhook.audit_detail()).await;
+    issue(&issued, "added");
+    Ok(())
+}
+
+async fn edit(ctx: &AppContext, repo: &ResolvedRepo, name: &str, id: &WebhookId, args: &mut Args) -> Result<()> {
+    let events = args.option("--events").map(|list| parse_events(&list)).transpose()?;
+    let active = args.on_off("--active")?;
+    let url = url(args).await?;
+    ensure!(
+        events.is_some() || active.is_some() || url.is_some(),
+        "nothing to change\n\n{USAGE}"
+    );
+    let current = webhook::get(ctx, &repo.uid, id).await?;
+    let changes = WebhookChanges {
+        url: url.as_deref().unwrap_or(&current.url),
+        events: events.unwrap_or(current.events),
+        active: active.unwrap_or(current.active),
+    };
+    let changed = webhook::update(ctx, &repo.uid, id, changes, &SystemResolver).await?;
+    audited(ctx, "webhook.update", name, changed.audit_detail()).await;
+    println!("webhook {id} saved"); // stdout, not tracing, because the outcome is the CLI's answer
+    Ok(())
+}
+
+async fn list(ctx: &AppContext, repo: &ResolvedRepo) -> Result<()> {
+    println!("ID\tHOST\tSTATE\tEVENTS"); // stdout, not tracing, because the list is the CLI's answer
+    for hook in webhook::list(ctx, &repo.uid).await? {
+        let state = match (&hook.disabled_reason, hook.active) {
+            (Some(reason), _) => format!("disabled: {reason}"),
+            (None, true) => "active".to_string(),
+            (None, false) => "off".to_string(),
+        };
+        let events: Vec<_> = hook.events.iter().map(|event| event.as_str()).collect();
+        // stdout, not tracing, because the list is the CLI's answer
+        println!("{}\t{}\t{state}\t{}", hook.id, hook.host(), events.join(","));
+    }
+    Ok(())
+}
+
+fn status_name(status: DeliveryStatus) -> &'static str {
+    match status {
+        DeliveryStatus::Pending => "pending",
+        DeliveryStatus::Succeeded => "succeeded",
+        DeliveryStatus::Failed => "failed",
+    }
+}
+
+async fn deliveries(ctx: &AppContext, repo: &ResolvedRepo, id: &WebhookId) -> Result<()> {
+    // stdout, not tracing, because the list is the CLI's answer
+    println!("ID\tCREATED\tEVENT\tSTATUS\tATTEMPTS\tHTTP\tERROR");
+    for delivery in delivery::list_deliveries(ctx, &repo.uid, id, KEEP_DELIVERIES).await? {
+        let code = delivery
+            .last_status_code
+            .map_or_else(|| "-".to_string(), |code| code.to_string());
+        let error = delivery.last_error.map_or("-", |error| error.as_str());
+        // stdout, not tracing, because the list is the CLI's answer
+        println!(
+            "{}\t{}\t{}\t{}\t{}\t{code}\t{error}",
+            delivery.id,
+            audit::format_unix_secs(delivery.created_at),
+            delivery.event,
+            status_name(delivery.status),
+            delivery.attempts,
+        );
+    }
+    Ok(())
+}

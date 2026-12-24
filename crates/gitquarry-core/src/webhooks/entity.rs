@@ -171,6 +171,54 @@ pub struct Webhook {
     pub disabled_reason: Option<String>,
 }
 
+impl Webhook {
+    /// The URL without its scheme, query or fragment.
+    pub fn target(&self) -> &str {
+        let rest = self.url.split_once("://").map_or(self.url.as_str(), |(_, rest)| rest);
+        rest.split(['?', '#']).next().unwrap_or_default()
+    }
+
+    /// The host alone, without port, path or query: the part that is never a
+    /// credential. A stored URL passed `DestinationPolicy::validate_url`, so
+    /// there is no userinfo to skip.
+    pub fn host(&self) -> &str {
+        let authority = self.target().split('/').next().unwrap_or_default();
+        match authority.strip_prefix('[') {
+            Some(v6) => v6.split(']').next().unwrap_or_default(),
+            None => authority.split(':').next().unwrap_or_default(),
+        }
+    }
+
+    /// What an audit entry about this webhook says of it.
+    pub fn audit_detail(&self) -> String {
+        format!("id={} host={}", self.id, self.host())
+    }
+}
+
+impl std::str::FromStr for WebhookEvent {
+    type Err = UnknownEvent;
+
+    fn from_str(name: &str) -> Result<Self, UnknownEvent> {
+        Self::ALL
+            .into_iter()
+            .find(|event| event.as_str() == name)
+            .ok_or_else(|| UnknownEvent(name.to_owned()))
+    }
+}
+
+/// A name that is none of [`WebhookEvent::ALL`]'s.
+#[derive(Debug)]
+pub struct UnknownEvent(pub String);
+
+impl fmt::Display for UnknownEvent {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let known = WebhookEvent::ALL.map(WebhookEvent::as_str).join(", ");
+        write!(f, "'{}' is no webhook event (one of: {known})", self.0)
+    }
+}
+
+impl std::error::Error for UnknownEvent {}
+
 /// The stored record. Written with plain `put` only, never `put_versioned`:
 /// an archived copy would be an old secret at rest; see
 /// [`crate::storage::history`].
