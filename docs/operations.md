@@ -456,8 +456,9 @@ loopback until the admin exists.
 | `/_api/v1` (and `gq`, `gq mcp`), `/_packages/*` | `/_login*`, `/_logout`, OIDC sign-in and its callback |
 | `/_raw/*`: raw files, patches, archives, feeds and release assets of what an anonymous visitor may read | `/_account/*`, `/_settings/*`, `/_users`, `/_groups`, `/_audit` |
 | `/_api/*` and `/_federation/*`, which other instances call | `/_peers`, `/_remote/*` |
-| webhook deliveries, mirrors, backups | `/_assets/*`, `/_avatar/*`, `/_license`, `/_changelog` |
+| webhook deliveries, mirrors, backups | `/_assets/*`, `/_avatar/*`, `/_changelog` |
 | `/_healthz`, `/_readyz`, `/_metrics` | `/_setup`, `/_bootstrap` |
+| `/_license`: the AGPL's terms and the source link, with the stylesheet and icon it loads | |
 
 There is no setup wizard, so the server refuses to start, naming what to run,
 until there is a config, a data key and a user:

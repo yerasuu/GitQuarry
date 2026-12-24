@@ -12,7 +12,11 @@
 //! text is laid out by hand — hanging indents, hard-wrapped columns,
 //! numbered clauses — and a markdown renderer collapses exactly that into
 //! paragraphs, silently reflowing a legal document.
+//!
+//! Served with `[web] enabled = false` too: people still use the program over
+//! the network then, through git and the APIs.
 
+use crate::webui::page_chrome::layout_without_ui;
 use crate::webui::{AppError, State_, effective_density, effective_locale, effective_theme, layout};
 use axum::extract::State;
 use axum::http::HeaderMap;
@@ -22,12 +26,15 @@ const LICENSE: &str = include_str!("../../../../LICENSE");
 
 pub(crate) async fn handler_license_get(State(ctx): State_, headers: HeaderMap) -> Result<Response, AppError> {
     let locale = effective_locale(&ctx, &headers).await;
-    let topnav = crate::auth::web::login::topnav(&ctx, &headers).await;
     let body = maud::html! {
         h2 { (gitquarry_i18n::web::chrome::license_heading(locale)) }
         pre class="license-text" { (LICENSE) }
     }
     .into_string();
+    if !ctx.web_enabled {
+        return Ok(Html(layout_without_ui("license", &body, locale)).into_response());
+    }
+    let topnav = crate::auth::web::login::topnav(&ctx, &headers).await;
     Ok(Html(layout(
         "license",
         "",

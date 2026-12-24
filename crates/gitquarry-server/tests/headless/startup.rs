@@ -102,16 +102,10 @@ async fn after_the_commands_the_server_serves_programs_and_no_page() {
     let whoami = get("/_api/v1/whoami").bearer_auth(token.trim()).send().await.unwrap();
     assert_eq!(whoami.status(), 200);
     assert!(whoami.text().await.unwrap().contains("root"));
-    for page in [
-        "/",
-        "/_login",
-        "/_setup",
-        "/_bootstrap",
-        "/_users",
-        "/_assets/style.css",
-    ] {
+    for page in ["/", "/_login", "/_setup", "/_bootstrap", "/_users", "/_assets/app.js"] {
         assert_eq!(get(page).send().await.unwrap().status(), 404, "{page}");
     }
+    assert_eq!(get("/_license").send().await.unwrap().status(), 200);
     let log = std::fs::read_to_string(instance.root.join("server.log")).unwrap();
     assert!(!log.contains("_bootstrap"), "{log}");
     assert!(log.contains("without the web UI"), "{log}");

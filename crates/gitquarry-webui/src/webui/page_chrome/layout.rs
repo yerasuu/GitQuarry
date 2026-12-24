@@ -185,6 +185,41 @@ pub fn resolve_source_link_href(raw: Option<&str>) -> Option<String> {
     }
 }
 
+/// The document of a page served although the UI is off: the footer's source
+/// link and nothing else of [`layout`]'s chrome, whose every link leads to a
+/// route that isn't there. A source kept in a repo here has no page either, so
+/// it is named and not linked: it is still there to clone. The assets it does
+/// link are in `webui::license_routes`.
+pub(crate) fn layout_without_ui(title: &str, body: &str, locale: gitquarry_i18n::Locale) -> String {
+    maud::html! {
+        (maud::DOCTYPE)
+        html lang=(locale.code()) data-accent="crimson" {
+            head {
+                meta charset="utf-8";
+                meta name="viewport" content="width=device-width, initial-scale=1";
+                title { (title) " - GitQuarry" }
+                link rel="icon" type="image/svg+xml" href="/_assets/favicon.svg";
+                link rel="stylesheet" href=(crate::webui::style_css_url());
+            }
+            body {
+                main id="content" { (maud::PreEscaped(body)) }
+                footer class="site-footer" {
+                    span { (gitquarry_i18n::web::chrome::footer_copyright(locale, COPYRIGHT_YEAR, COPYRIGHT_HOLDER)) }
+                    @if let Some(link) = SOURCE_LINK.get().and_then(|v| v.as_deref()) {
+                        " · "
+                        @match link.strip_prefix('/') {
+                            Some(repo) => { (gitquarry_i18n::web::chrome::source_nav(locale)) ": " code { (repo) } }
+                            None => { a href=(link) { (gitquarry_i18n::web::chrome::source_nav(locale)) } }
+                        }
+                    }
+                    " · GitQuarry " (env!("CARGO_PKG_VERSION"))
+                }
+            }
+        }
+    }
+    .into_string()
+}
+
 pub fn layout(
     title: &str,
     header: &str,

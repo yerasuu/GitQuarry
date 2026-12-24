@@ -692,9 +692,20 @@ fn machine_routes(ctx: &Arc<AppContext>) -> Router<Arc<AppContext>> {
         .route("/_federation/sister/bans", get(federation_proxy::proxy_public))
 }
 
+/// [`license`] and the assets it links, for a server without [`page_routes`]:
+/// the AGPL has the operator offer the terms to whoever uses the program over
+/// the network, with or without a UI.
+fn license_routes() -> Router<Arc<AppContext>> {
+    Router::new()
+        .route("/_license", get(license::handler_license_get))
+        .route("/_assets/style.css", get(handler_style_css))
+        .route("/_assets/favicon.svg", get(handler_favicon_svg))
+}
+
 /// The browsing UI: every page, the web login, account and settings forms and
-/// what they load. Left out of [`router`] by `[web] enabled = false`, so a new
-/// route belongs here only if a browser is its one client.
+/// what they load. Left out of [`router`] by `[web] enabled = false`, all but
+/// [`license_routes`], so a new route belongs here only if a browser is its
+/// one client.
 fn page_routes(ctx: &Arc<AppContext>) -> Router<Arc<AppContext>> {
     let app = Router::new()
         .merge(asset_routes())
@@ -953,7 +964,7 @@ fn page_routes(ctx: &Arc<AppContext>) -> Router<Arc<AppContext>> {
 }
 
 /// The whole route table, layers included, with nothing bound yet: the pages
-/// only if `ctx.web_enabled`.
+/// only if `ctx.web_enabled`, else just the licence.
 ///
 /// Split out of [`run_server`] so `tests/webui_routes.rs` can assert
 /// properties of the table itself (every mutation target answering a stray
@@ -971,6 +982,8 @@ pub fn router(ctx: Arc<AppContext>) -> Router {
             // axum's bare 405 -- empty body, `Allow` header, and the catch-all
             // `GET /{*repo}` never consulted because the path itself did match.
             .method_not_allowed_fallback(|| async { axum::response::Redirect::to("/") });
+    } else {
+        app = app.merge(license_routes());
     }
 
     app

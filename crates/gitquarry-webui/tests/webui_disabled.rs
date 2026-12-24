@@ -1,6 +1,7 @@
-//! `[web] enabled = false`: every page answers 404 and everything a program
-//! calls on the same port keeps working. The two route lists are read out of
-//! `webui/mod.rs`, so a route added tomorrow is held to the half it was put in.
+//! `[web] enabled = false`: every page but the licence answers 404 and
+//! everything a program calls on the same port keeps working. The two route
+//! lists are read out of `webui/mod.rs`, so a route added tomorrow is held to
+//! the half it was put in.
 
 use axum::Router;
 use axum::body::Body;
@@ -18,6 +19,9 @@ use std::path::Path;
 use std::sync::Arc;
 
 const ROUTES_SOURCE: &str = include_str!("../src/webui/mod.rs");
+
+/// The licence and what its page links: the pages that stay.
+const LICENSE: [&str; 3] = ["/_license", "/_assets/style.css", "/_assets/favicon.svg"];
 
 /// The paths registered between two markers of the source, `{..}` segments
 /// filled in.
@@ -67,12 +71,12 @@ async fn request(app: &Router, method: Method, path: &str) -> Page {
 }
 
 #[tokio::test]
-async fn every_page_and_asset_is_a_404() {
+async fn every_other_page_and_asset_is_a_404() {
     let dir = tempfile::tempdir().unwrap();
     let app = gitquarry_webui::webui::router(Arc::new(without_ui(dir.path())));
     let pages = page_paths();
     assert!(pages.len() > 100, "only found {} page routes", pages.len());
-    for path in &pages {
+    for path in pages.iter().filter(|path| !LICENSE.contains(&path.as_str())) {
         for method in [Method::GET, Method::POST] {
             let page = request(&app, method.clone(), path).await;
             assert_eq!(page.status, StatusCode::NOT_FOUND, "{method} {path}");
@@ -80,6 +84,29 @@ async fn every_page_and_asset_is_a_404() {
             assert!(!page.headers.contains_key(header::SET_COOKIE), "{method} {path}");
         }
     }
+}
+
+/// The AGPL's terms are for whoever uses the program over the network, git and
+/// API clients included. The page may only link what still answers.
+#[tokio::test]
+async fn the_licence_is_served_without_the_ui() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = gitquarry_webui::webui::router(Arc::new(without_ui(dir.path())));
+    let page = request(&app, Method::GET, "/_license").await;
+    assert_eq!(page.status, StatusCode::OK);
+    assert!(page.body.contains("GNU AFFERO GENERAL PUBLIC LICENSE"));
+    assert!(!page.headers.contains_key(header::SET_COOKIE));
+    let links: Vec<&str> = page
+        .body
+        .split(['"', ' ', '>'])
+        .filter(|part| part.starts_with("/_"))
+        .collect();
+    assert!(!links.is_empty());
+    for link in links {
+        assert_eq!(request(&app, Method::GET, link).await.status, StatusCode::OK, "{link}");
+    }
+    assert!(!page.body.contains("<form") && !page.body.contains("<script"));
+    assert!(!page.body.contains("href=\"/\""));
 }
 
 /// Which half a route is in is the whole feature, so what a program calls is
