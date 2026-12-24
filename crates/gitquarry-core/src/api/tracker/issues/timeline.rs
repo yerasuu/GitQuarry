@@ -57,12 +57,13 @@ impl Entry {
 }
 
 /// `items` and `next_cursor` as every listing, plus whether the tracker
-/// left older events out.
+/// left older events out and how many damaged comments and events are missing.
 #[derive(Debug, Serialize)]
 pub(in crate::api) struct TimelinePage {
     items: Vec<Entry>,
     next_cursor: Option<String>,
     partial: bool,
+    unreadable: usize,
 }
 
 /// Both threads are sorted by their thread id, which is chronological and
@@ -120,7 +121,8 @@ pub(in crate::api) async fn timeline(
         .await
         .map_err(|e| tracker_error(&e))?;
     let partial = events.partial;
-    let entries = merge(comments, events.events);
+    let unreadable = comments.unreadable + events.unreadable;
+    let entries = merge(comments.items, events.events);
     let total = entries.len();
     let end = skip.saturating_add(page.limit()).min(total);
     let items: Vec<Entry> = entries.into_iter().skip(skip).take(page.limit()).collect();
@@ -131,5 +133,6 @@ pub(in crate::api) async fn timeline(
         items,
         next_cursor,
         partial,
+        unreadable,
     }))
 }

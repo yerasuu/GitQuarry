@@ -5,13 +5,13 @@
 //! `s3db::Backend`/`s3db_crypto::Cipher`/`s3db::Collection`, no
 //! `gitquarry-core`-specific logic at all.
 
-use super::READ_CONCURRENCY;
+use super::scan::{Entries, Undecodable, read_entries};
 use anyhow::{Result, bail};
-use futures::stream::{self, StreamExt};
+use gitquarry_wire::Uid;
 use s3db::{Backend, Cas, Collection};
 use s3db_crypto::Cipher;
 use serde::Serialize;
-use std::sync::Arc;
+use serde::de::DeserializeOwned;
 
 fn thread_key(at_nanos: u128) -> String {
     format!("{at_nanos:032}-{:08x}", rand::random::<u32>())
@@ -42,53 +42,48 @@ pub async fn append_to_thread<T: Serialize + Sync>(
     }
 }
 
-/// Every object in an append-only thread collection, oldest first: fetched
-/// concurrently, at most [`READ_CONCURRENCY`] at a time, and yielded in the
-/// original (already-chronological) listing order rather than by completion
-/// order, each with its key and its etag. An object that fails to read is
-/// left out.
-pub async fn list_thread<T: serde::de::DeserializeOwned + Default>(
-    collection: Collection,
-    backend: &Arc<dyn Backend>,
-    cipher: &Arc<Cipher>,
-) -> Result<Vec<(String, T, Option<String>)>> {
-    let names = collection.list_names(backend.as_ref()).await?;
-    Ok(read_names(&collection, names, backend, cipher).await)
+/// One append-only thread of `uid`; `what` names an entry of it in logs and
+/// errors.
+pub(super) struct Thread<'a> {
+    pub(super) collection: Collection,
+    pub(super) uid: &'a Uid,
+    pub(super) what: String,
+}
+
+/// Every object of `thread`, oldest first, each with its key and its etag.
+///
+/// # Errors
+///
+/// As [`read_entries`].
+pub(super) async fn list_thread<T: DeserializeOwned + Default>(
+    thread: Thread<'_>,
+    backend: &dyn Backend,
+    cipher: &Cipher,
+    undecodable: Undecodable,
+) -> Result<Entries<T>> {
+    let names = thread.collection.list_names(backend).await?;
+    let Thread { collection, uid, what } = &thread;
+    read_entries(collection, names, backend, cipher, uid, what, undecodable).await
 }
 
 /// The newest `max` objects of a thread, still oldest first, and whether
 /// older ones were left out. Only the kept objects are fetched, so a thread
 /// that grows without bound costs one listing plus at most `max` gets.
-pub async fn list_thread_tail<T: serde::de::DeserializeOwned + Default>(
-    collection: Collection,
-    backend: &Arc<dyn Backend>,
-    cipher: &Arc<Cipher>,
+///
+/// # Errors
+///
+/// As [`read_entries`].
+pub(super) async fn list_thread_tail<T: DeserializeOwned + Default>(
+    thread: Thread<'_>,
+    backend: &dyn Backend,
+    cipher: &Cipher,
     max: usize,
-) -> Result<(Vec<(String, T, Option<String>)>, bool)> {
-    let mut names = collection.list_names(backend.as_ref()).await?;
+    undecodable: Undecodable,
+) -> Result<(Entries<T>, bool)> {
+    let mut names = thread.collection.list_names(backend).await?;
     let truncated = names.len() > max;
     names.drain(..names.len().saturating_sub(max));
-    Ok((read_names(&collection, names, backend, cipher).await, truncated))
-}
-
-async fn read_names<T: serde::de::DeserializeOwned + Default>(
-    collection: &Collection,
-    names: Vec<String>,
-    backend: &Arc<dyn Backend>,
-    cipher: &Arc<Cipher>,
-) -> Vec<(String, T, Option<String>)> {
-    stream::iter(names)
-        .map(|name| async move {
-            let result = collection.get::<T>(backend.as_ref(), cipher, &name).await;
-            (name, result)
-        })
-        .buffered(READ_CONCURRENCY)
-        .filter_map(|(name, result)| async move {
-            match result {
-                Ok((Some(value), etag)) => Some((name, value, etag)),
-                _ => None,
-            }
-        })
-        .collect()
-        .await
+    let Thread { collection, uid, what } = &thread;
+    let found = read_entries(collection, names, backend, cipher, uid, what, undecodable).await?;
+    Ok((found, truncated))
 }

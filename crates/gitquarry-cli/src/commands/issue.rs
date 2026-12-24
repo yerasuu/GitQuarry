@@ -538,7 +538,8 @@ fn describe(issue: &Value) -> String {
         out.push(body.to_string());
     }
     let entries = output::items(&issue["timeline"]);
-    if !entries.is_empty() {
+    let damaged = issue["timeline"]["unreadable"].as_u64().unwrap_or(0);
+    if !entries.is_empty() || damaged > 0 {
         out.push(String::new());
         out.push("Timeline:".to_string());
         for entry in entries {
@@ -546,6 +547,11 @@ fn describe(issue: &Value) -> String {
         }
         if issue["timeline"]["partial"].as_bool() == Some(true) {
             out.push("  (the tracker left older events out)".to_string());
+        }
+        if damaged > 0 {
+            out.push(format!(
+                "  (the server left out {damaged} it can't read because the stored record is damaged; its log names them)"
+            ));
         }
     }
     out.join("\n")

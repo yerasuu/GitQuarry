@@ -357,17 +357,21 @@ pub async fn set_issue_flag(tracker: &TrackerLink, uid: &Uid, number: u64, req: 
     .await
 }
 
-pub async fn list_issue_comments(tracker: &TrackerLink, uid: &Uid, number: u64) -> Result<Vec<IssueCommentDto>> {
-    Ok(get(
+pub async fn list_issue_comments(
+    tracker: &TrackerLink,
+    uid: &Uid,
+    number: u64,
+) -> Result<PartialListing<IssueCommentDto>> {
+    get_listing(
         tracker,
         endpoint(tracker, uid, &["issues", &number.to_string(), "comments"])?,
     )
-    .await?
-    .unwrap_or_default())
+    .await
 }
 
 /// Oldest first, capped by the tracker; [`IssueEventsDto::partial`] says
-/// older ones were left out.
+/// older ones were left out and [`IssueEventsDto::unreadable`] how many
+/// damaged ones were.
 pub async fn list_issue_events(tracker: &TrackerLink, uid: &Uid, number: u64) -> Result<IssueEventsDto> {
     Ok(get(
         tracker,

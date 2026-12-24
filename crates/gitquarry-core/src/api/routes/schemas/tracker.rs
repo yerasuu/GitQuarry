@@ -1,5 +1,6 @@
 use super::{
-    enveloped, input, object, or_null, page, partial_page, reference, text, text_or_null, texts, time, time_or_null,
+    enveloped, input, object, or_null, partial_page, reference, text, text_or_null, texts, time, time_or_null,
+    unreadable,
 };
 use serde_json::{Value, json};
 
@@ -121,7 +122,7 @@ pub(super) fn tracker() -> Vec<(&'static str, Value)> {
                 "etag": { "type": ["string", "null"], "description": "What `If-Match` takes to edit it; `null` where the tracker gives no version." },
             })),
         ),
-        ("IssueCommentPage", page(reference("IssueComment"))),
+        ("IssueCommentPage", partial_page(reference("IssueComment"))),
         (
             "IssueTimelineEntry",
             json!({
@@ -154,6 +155,7 @@ pub(super) fn tracker() -> Vec<(&'static str, Value)> {
                 "items": { "type": "array", "items": reference("IssueTimelineEntry") },
                 "next_cursor": { "type": ["string", "null"], "description": "Pass back as `cursor` for the next page; `null` on the last." },
                 "partial": { "type": "boolean", "description": "Older events exist beyond the cap the tracker reads and were left out." },
+                "unreadable": unreadable(),
             })),
         ),
         ("IssueCommentCreate", comment.clone()),

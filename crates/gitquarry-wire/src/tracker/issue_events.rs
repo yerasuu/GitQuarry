@@ -8,6 +8,9 @@ pub struct IssueEventsDto {
     /// out.
     #[serde(default)]
     pub partial: bool,
+    /// As [`crate::PartialListing::unreadable`].
+    #[serde(default)]
+    pub unreadable: usize,
 }
 
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]

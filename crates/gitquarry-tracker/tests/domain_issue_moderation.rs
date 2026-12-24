@@ -41,7 +41,7 @@ fn refusal(e: &anyhow::Error) -> &DomainError {
 }
 
 async fn event_kinds(state: &TrackerState, target: &TrackerTarget, number: u64) -> Vec<IssueEventKind> {
-    let (listed, _) = events::list(state, target, number).await.unwrap();
+    let listed = events::list(state, target, number).await.unwrap().events;
     listed.into_iter().map(|(_id, event)| event.kind).collect()
 }
 
@@ -92,7 +92,7 @@ async fn lock_and_pin_round_trip_and_record_one_event_each() {
             IssueEventKind::Unpinned,
         ]
     );
-    let (listed, _) = events::list(&state, &target, number).await.unwrap();
+    let listed = events::list(&state, &target, number).await.unwrap().events;
     assert!(listed.iter().all(|(_, e)| e.actor.as_deref() == Some("dev")));
 }
 

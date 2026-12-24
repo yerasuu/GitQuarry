@@ -10,7 +10,7 @@
 
 use crate::storage::removal::delete_confirmed;
 use crate::storage::scan::{Undecodable, read_all};
-use crate::storage::thread::{append_to_thread, list_thread};
+use crate::storage::thread::{Thread, append_to_thread, list_thread};
 use crate::storage::{READ_CONCURRENCY, REPOS_PREFIX};
 use anyhow::{Result, bail};
 use futures::stream::{self, StreamExt, TryStreamExt};
@@ -370,33 +370,55 @@ pub async fn add_issue_comment(
     append_to_thread(&collection, backend, cipher, comment, "issue comment").await
 }
 
+fn comment_thread(uid: &Uid, number: u64) -> Thread<'_> {
+    Thread {
+        collection: issue_comments_collection(uid, number),
+        uid,
+        what: format!("comment of issue {number}"),
+    }
+}
+
 /// Every comment on `number`, oldest first (chronological), paired with its
 /// storage key — needed to later target one specific comment for
-/// [`get_issue_comment`]/[`put_issue_comment`]/[`delete_issue_comment`],
-/// same "the thread key is the comment's only id" convention
-/// `crate::storage::thread::list_thread`'s own doc comment describes.
+/// [`get_issue_comment`]/[`put_issue_comment`]/[`delete_issue_comment`]: the
+/// thread key is the comment's only id.
+///
+/// # Errors
+///
+/// The listing, or the first comment that can't be read, decrypted or parsed.
 pub async fn list_issue_comments(
     backend: &Arc<dyn Backend>,
     cipher: &Arc<Cipher>,
     uid: &Uid,
     number: u64,
 ) -> Result<Vec<(String, IssueComment)>> {
-    Ok(list_issue_comments_versioned(backend, cipher, uid, number)
-        .await?
+    let found = list_thread(comment_thread(uid, number), backend.as_ref(), cipher, Undecodable::Fail).await?;
+    Ok(found
+        .items
         .into_iter()
         .map(|(id, comment, _etag)| (id, comment))
         .collect())
 }
 
-/// [`list_issue_comments`] with each comment's etag, what an edit of it is
-/// checked against.
-pub async fn list_issue_comments_versioned(
+/// [`list_issue_comments`] for a page or an answer that shows them, each with
+/// its etag, what an edit of it is checked against. As in
+/// [`list_readable_issues`], a comment that can't be parsed is logged and
+/// counted instead of failing the rest, and the caller must show the count.
+///
+/// # Errors
+///
+/// As [`list_issue_comments`] for anything else, a failed decrypt included.
+pub async fn list_readable_issue_comments(
     backend: &Arc<dyn Backend>,
     cipher: &Arc<Cipher>,
     uid: &Uid,
     number: u64,
-) -> Result<Vec<(String, IssueComment, Option<String>)>> {
-    list_thread(issue_comments_collection(uid, number), backend, cipher).await
+) -> Result<PartialListing<(String, IssueComment, Option<String>)>> {
+    let found = list_thread(comment_thread(uid, number), backend.as_ref(), cipher, Undecodable::Skip).await?;
+    Ok(PartialListing {
+        items: found.items,
+        unreadable: found.undecodable.len(),
+    })
 }
 
 pub async fn get_issue_comment(

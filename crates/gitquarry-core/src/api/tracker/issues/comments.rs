@@ -3,7 +3,7 @@ use super::{
     no_such_comment,
 };
 use crate::api::auth::ApiPrincipal;
-use crate::api::cursor::{self, Page, PageRequest};
+use crate::api::cursor::{self, Page, PageRequest, PartialPage};
 use crate::api::error::{ApiError, ErrorCode};
 use crate::api::repos::RepoUid;
 use crate::api::resource::{IfMatch, Operation};
@@ -22,7 +22,8 @@ use serde::Deserialize;
 use std::sync::Arc;
 
 /// `GET /_api/v1/repos/{uid}/issues/{number}/comments`: one page of the
-/// issue's comments, oldest first.
+/// issue's comments, oldest first. One that can't be parsed is counted in
+/// `unreadable`.
 pub(in crate::api) async fn list_comments(
     State(ctx): State<Arc<AppContext>>,
     principal: ApiPrincipal,
@@ -46,9 +47,10 @@ pub(in crate::api) async fn list_comments(
         .unwrap_or(0);
     // The tracker answers an empty list for an issue that doesn't exist.
     gate.existing(number).await?;
-    let comments = tracker_client::list_issue_comments(gate.link, repo_uid, number)
+    let listed = tracker_client::list_issue_comments(gate.link, repo_uid, number)
         .await
         .map_err(|e| tracker_error(&e))?;
+    let comments = listed.items;
     let total = comments.len();
     let end = skip.saturating_add(page.limit()).min(total);
     let items: Vec<CommentBody> = comments
@@ -60,7 +62,11 @@ pub(in crate::api) async fn list_comments(
     let next_cursor = (end < total)
         .then(|| cursor::seal(&ctx.cipher, &scope, &end.to_string()))
         .transpose()?;
-    Ok(Json(Page { items, next_cursor }).into_response())
+    Ok(Json(PartialPage {
+        page: Page { items, next_cursor },
+        unreadable: listed.unreadable,
+    })
+    .into_response())
 }
 
 #[derive(Deserialize)]
@@ -79,14 +85,20 @@ fn comment_text(input: &CommentInput) -> Result<&str, ApiError> {
     Ok(body)
 }
 
-/// Comment `id` on issue `number` as stored now.
+/// Comment `id` on issue `number` as stored now. When it isn't among the ones
+/// that can be read it only counts as missing if all of them can: otherwise
+/// it may be a damaged one, which the write itself would fail on too.
 async fn stored(gate: &Gate<'_>, number: u64, id: &str) -> Result<IssueCommentDto, ApiError> {
-    tracker_client::list_issue_comments(gate.link, &gate.target.resolved.uid, number)
+    let listed = tracker_client::list_issue_comments(gate.link, &gate.target.resolved.uid, number)
         .await
-        .map_err(|e| tracker_error(&e))?
-        .into_iter()
-        .find(|comment| comment.id == id)
-        .ok_or_else(no_such_comment)
+        .map_err(|e| tracker_error(&e))?;
+    match listed.items.into_iter().find(|comment| comment.id == id) {
+        Some(comment) => Ok(comment),
+        None if listed.unreadable > 0 => Err(tracker_error(&anyhow::anyhow!(
+            "comment {id} of issue {number} is missing or damaged"
+        ))),
+        None => Err(no_such_comment()),
+    }
 }
 
 fn not_the_author() -> ApiError {

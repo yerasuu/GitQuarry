@@ -236,7 +236,7 @@ async fn the_auto_close_records_the_merge_request_as_reason_and_event_not_a_comm
     assert!(list_comments(&state, &target, issue.number).await.unwrap().is_empty());
     let closed = get(&state, &target, issue.number).await.unwrap().unwrap();
     assert_eq!(closed.close_reason, Some(CloseReason::MergeRequest { number: 12 }));
-    let (listed, _) = events::list(&state, &target, issue.number).await.unwrap();
+    let listed = events::list(&state, &target, issue.number).await.unwrap().events;
     let kinds: Vec<_> = listed.into_iter().map(|(_id, event)| event.kind).collect();
     assert_eq!(kinds, [IssueEventKind::ClosedByMergeRequest { number: 12 }]);
 }
@@ -263,7 +263,7 @@ async fn each_move_records_one_event_and_a_close_by_hand_is_manual() {
     reopen(&state, &target, number, "alice", Locale::En).await.unwrap();
     assert_eq!(get(&state, &target, number).await.unwrap().unwrap().close_reason, None);
 
-    let (listed, _) = events::list(&state, &target, number).await.unwrap();
+    let listed = events::list(&state, &target, number).await.unwrap().events;
     let kinds: Vec<_> = listed.into_iter().map(|(_id, event)| event.kind).collect();
     assert_eq!(
         kinds,

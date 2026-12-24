@@ -201,10 +201,10 @@ request field can name another one.
 | `GET`, `POST /_api/v1/repos/{uid}/issues` | List issues (`?q=`, `?status=`), file one `{title, body, priority, kind}` |
 | `GET`, `PATCH /_api/v1/repos/{uid}/issues/{number}` | One issue; edit its title, body, labels, assignees, milestone, priority, kind |
 | `POST /_api/v1/repos/{uid}/issues/{number}/{close,reopen}` | Close or reopen it |
-| `GET`, `POST /_api/v1/repos/{uid}/issues/{number}/comments` | List its comments, oldest first; comment `{body}` |
+| `GET`, `POST /_api/v1/repos/{uid}/issues/{number}/comments` | List its comments, oldest first, with `unreadable` (see the lists below); comment `{body}` |
 | `PATCH`, `DELETE /_api/v1/repos/{uid}/issues/{number}/comments/{comment_id}` | Edit your own comment `{body}`; delete yours, or anyone's |
 | `POST /_api/v1/repos/{uid}/issues/batch` | Up to 100 creates, edits, closes, reopens and comments in one request, a result each (below) |
-| `GET /_api/v1/repos/{uid}/issues/{number}/timeline` | Its comments and events merged, oldest first; each entry is `{kind: "comment"\|"event", id, created_at, actor}` plus `body`, `etag` or the event's `type` and fields (`unknown` for a type this server can't name); `partial` is `true` when the tracker left older events out |
+| `GET /_api/v1/repos/{uid}/issues/{number}/timeline` | Its comments and events merged, oldest first; each entry is `{kind: "comment"\|"event", id, created_at, actor}` plus `body`, `etag` or the event's `type` and fields (`unknown` for a type this server can't name); `partial` is `true` when the tracker left older events out, and `unreadable` counts the damaged comments and events left out (see the lists below) |
 | `GET`, `POST /_api/v1/repos/{uid}/milestones` | List milestones (`?status=open\|closed\|all`, `open` when absent); open one `{title, description, due_date, start_date}` |
 | `GET`, `PATCH /_api/v1/repos/{uid}/milestones/{number}` | One milestone; edit its title, description and dates |
 | `POST /_api/v1/repos/{uid}/milestones/{number}/{close,reopen}` | Close or reopen it |
@@ -567,7 +567,7 @@ Lists answer `{items, next_cursor}` and take `limit` (default 50, at most
 `invalid_parameter` and its hint names the maximum). No list gives a `total`:
 counting would mean walking the whole history, tree or bucket listing.
 
-The lists of merge requests, issues and milestones also answer `unreadable`:
+The lists of merge requests, issues, milestones and an issue's comments also answer `unreadable`:
 how many stored records are missing from the list because they are damaged and
 can't be parsed. Above 0 the list is incomplete, on every page and whatever the
 filters, since nothing is known about what is missing; the server's log names

@@ -157,9 +157,10 @@ async fn a_comment_edit_against_a_stale_version_is_refused() {
     issue::add_comment(&state, &target, created.number, "alice", "first", Locale::En)
         .await
         .unwrap();
-    let (id, _, seen) = issue::list_comments_versioned(&state, &target, created.number)
+    let (id, _, seen) = issue::list_readable_comments(&state, &target, created.number)
         .await
         .unwrap()
+        .items
         .remove(0);
     let edit = |body| issue::CommentEdit {
         body,

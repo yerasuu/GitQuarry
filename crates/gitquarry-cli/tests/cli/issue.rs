@@ -236,3 +236,36 @@ async fn a_token_without_the_tracker_scope_exits_3() {
     run.exits(3);
     assert_eq!(run.json()["error"]["code"], "forbidden");
 }
+
+/// A comment lost to a damaged record is announced where a person reads the
+/// thread (#929).
+#[tokio::test(flavor = "multi_thread")]
+async fn an_issue_says_when_the_server_left_a_damaged_comment_out() {
+    let server = Server::start_tracker().await;
+    let resolved = server.ctx.resolve_repo(REPO).await.unwrap().unwrap();
+    server
+        .gq(&["issue", "create", "-R", REPO, "--title", "Login fails"])
+        .await
+        .ok();
+    server
+        .gq(&["issue", "comment", "add", "-R", REPO, "1", "--body", "why"])
+        .await
+        .ok();
+    let comments = s3db::Collection::new_owned(format!("repos/{}/issues/1/comments", resolved.uid));
+    let backend = server.ctx.backend();
+    let name = comments.list_names(backend.as_ref()).await.unwrap().remove(0);
+    let (_, etag) = comments
+        .get::<serde_json::Value>(backend.as_ref(), &server.ctx.cipher, &name)
+        .await
+        .unwrap();
+    let record = serde_json::json!({ "created_at": 5 });
+    comments
+        .put(backend.as_ref(), &server.ctx.cipher, &name, &record, etag.as_deref())
+        .await
+        .unwrap();
+
+    let list = server.gq(&["issue", "comment", "list", "-R", REPO, "1"]).await;
+    assert!(list.ok().stderr.contains("left out 1"), "{}", list.stderr);
+    let view = server.gq(&["issue", "view", "-R", REPO, "1", "--timeline"]).await;
+    assert!(view.ok().stdout.contains("left out 1"), "{}", view.stdout);
+}

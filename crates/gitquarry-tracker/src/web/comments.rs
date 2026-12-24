@@ -12,14 +12,15 @@ pub(super) async fn handler_issue_comments_list(
         Ok(t) => t,
         Err(resp) => return *resp,
     };
-    match issue::list_comments_versioned(&state, &target, number).await {
-        Ok(comments) => Json(
-            comments
+    match issue::list_readable_comments(&state, &target, number).await {
+        Ok(listed) => {
+            let comments: Vec<_> = listed
+                .items
                 .into_iter()
                 .map(|(id, c, version)| comment_dto(id, c, version))
-                .collect::<Vec<_>>(),
-        )
-        .into_response(),
+                .collect();
+            gitquarry_wire::with_unreadable(Json(comments).into_response(), listed.unreadable)
+        }
         Err(e) => error_response(e),
     }
 }

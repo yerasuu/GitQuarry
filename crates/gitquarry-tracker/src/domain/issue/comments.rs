@@ -8,6 +8,7 @@ use crate::state::{TrackerState, TrackerTarget};
 use crate::storage::issues::{self, IssueComment};
 use anyhow::{Context, Result, bail};
 use gitquarry_i18n::Locale;
+use gitquarry_wire::PartialListing;
 use gitquarry_wire::time::now_stamp;
 use s3db::Cas;
 
@@ -74,15 +75,16 @@ pub async fn list_comments(
     issues::list_issue_comments(&state.backend, &state.cipher, &target.uid, number).await
 }
 
-/// [`list_comments`] with each comment's version, what
+/// [`list_comments`] to show them, each with its version, what
 /// [`CommentEdit::expected_version`] is checked against: the storage etag,
-/// for the same reason as [`super::get_versioned`].
-pub async fn list_comments_versioned(
+/// for the same reason as [`super::get_versioned`]. One that can't be parsed
+/// is only counted, see [`issues::list_readable_issue_comments`].
+pub async fn list_readable_comments(
     state: &TrackerState,
     target: &TrackerTarget,
     number: u64,
-) -> Result<Vec<(String, IssueComment, Option<String>)>> {
-    issues::list_issue_comments_versioned(&state.backend, &state.cipher, &target.uid, number).await
+) -> Result<PartialListing<(String, IssueComment, Option<String>)>> {
+    issues::list_readable_issue_comments(&state.backend, &state.cipher, &target.uid, number).await
 }
 
 /// What [`edit_comment`] writes over a comment.

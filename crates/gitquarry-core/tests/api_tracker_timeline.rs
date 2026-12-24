@@ -277,3 +277,120 @@ async fn a_cursor_of_another_issue_is_refused() {
     let page = fx.get(&format!("/issues/{first}/timeline?cursor=junk"), &alice).await;
     assert_eq!(code(&page), "invalid_cursor");
 }
+
+impl Fixture {
+    /// `number`'s `thread` (`comments` or `events`) and the names in it,
+    /// oldest first.
+    async fn thread(&self, number: u64, thread: &str) -> (s3db::Collection, Vec<String>) {
+        let collection = s3db::Collection::new_owned(format!("repos/{}/issues/{number}/{thread}", self.repo));
+        let names = collection.list_names(self.ctx.backend().as_ref()).await.unwrap();
+        (collection, names)
+    }
+
+    /// Turns the oldest entry of a thread into one that still decrypts but
+    /// can't be parsed, and answers its id.
+    async fn damage(&self, number: u64, thread: &str) -> String {
+        let (collection, mut names) = self.thread(number, thread).await;
+        let (backend, name) = (self.ctx.backend(), names.remove(0));
+        let (_, etag) = collection
+            .get::<Value>(backend.as_ref(), &self.ctx.cipher, &name)
+            .await
+            .unwrap();
+        let record = json!({ "created_at": 5 });
+        collection
+            .put(backend.as_ref(), &self.ctx.cipher, &name, &record, etag.as_deref())
+            .await
+            .unwrap();
+        name
+    }
+
+    /// Overwrites the oldest entry of a thread with bytes no key opens.
+    async fn garble(&self, number: u64, thread: &str) {
+        let (collection, names) = self.thread(number, thread).await;
+        let (backend, key) = (self.ctx.backend(), collection.key(&names[0]).unwrap());
+        let (_sealed, etag) = backend.get(&key).await.unwrap();
+        backend
+            .put_cas(&key, b"not sealed".to_vec(), etag.as_deref())
+            .await
+            .unwrap();
+    }
+
+    /// An issue with two comments and two events, and its path.
+    async fn busy_issue(&self, bearer: &str) -> (u64, String) {
+        let number = self.file(bearer, "bug", "").await;
+        let one = format!("/issues/{number}");
+        for body in ["first", "second"] {
+            self.post(&format!("{one}/comments"), bearer, json!({ "body": body }))
+                .await;
+            self.patch(&one, bearer, json!({ "title": body }), None).await;
+        }
+        (number, one)
+    }
+}
+
+/// A damaged comment or event vanished from the thread as if nobody had ever
+/// written it (#929).
+#[test]
+fn damaged_comments_and_events_are_counted_and_logged_beside_the_rest() {
+    let logged = gitquarry_test_support::warnings(|| {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let fx = fixture(true).await;
+            let alice = fx.token("alice", &[ApiScope::TrackerWrite]).await;
+            let (number, one) = fx.busy_issue(&alice).await;
+            let (comments, timeline) = (format!("{one}/comments"), format!("{one}/timeline"));
+            for path in [&comments, &timeline] {
+                assert_eq!(json(&fx.get(path, &alice).await)["unreadable"], 0, "{path}");
+            }
+
+            let damaged = fx.damage(number, "comments").await;
+            let page = fx.get(&comments, &alice).await;
+            assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+            let listed = json(&page);
+            assert_eq!(listed["unreadable"], 1, "{listed}");
+            assert_eq!(listed["items"].as_array().unwrap().len(), 1, "{listed}");
+            assert_eq!(listed["items"][0]["body"], "second");
+
+            fx.damage(number, "events").await;
+            let page = fx.get(&timeline, &alice).await;
+            assert_eq!(json(&page)["unreadable"], 2, "{}", page.body);
+            assert_eq!(shape(&page), ["comment", "renamed"]);
+
+            // Neither the edit nor its dry run may say that it isn't there.
+            for query in ["", "?dry_run=true"] {
+                let edit = json!({ "body": "new" });
+                let page = fx
+                    .patch(&format!("{comments}/{damaged}{query}"), &alice, edit, None)
+                    .await;
+                assert_eq!(page.status, StatusCode::SERVICE_UNAVAILABLE, "{query}: {}", page.body);
+            }
+        });
+    });
+    for record in ["comment of issue 1", "event of issue 1"] {
+        assert!(logged.contains(record), "{record}: {logged}");
+    }
+}
+
+/// Failing to decrypt means the wrong key or a swapped object, which leaving
+/// the record out would hide.
+#[tokio::test]
+async fn a_comment_or_event_that_does_not_decrypt_fails_its_thread() {
+    let fx = fixture(true).await;
+    let alice = fx.token("alice", &[ApiScope::TrackerWrite]).await;
+    for thread in ["comments", "events"] {
+        let (number, one) = fx.busy_issue(&alice).await;
+        fx.garble(number, thread).await;
+        let page = fx.get(&format!("{one}/timeline"), &alice).await;
+        assert!(page.status.is_server_error(), "{thread}: {} {}", page.status, page.body);
+        let page = fx.get(&format!("{one}/comments"), &alice).await;
+        assert_eq!(
+            page.status.is_server_error(),
+            thread == "comments",
+            "{thread}: {}",
+            page.body
+        );
+    }
+}

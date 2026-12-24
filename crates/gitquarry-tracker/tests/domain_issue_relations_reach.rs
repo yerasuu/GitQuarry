@@ -41,7 +41,7 @@ async fn stored(state: &TrackerState, target: &TrackerTarget, number: u64) -> Is
 }
 
 async fn timeline(state: &TrackerState, target: &TrackerTarget, number: u64) -> Vec<(Option<String>, IssueEventKind)> {
-    let (listed, _) = events::list(state, target, number).await.unwrap();
+    let listed = events::list(state, target, number).await.unwrap().events;
     listed
         .into_iter()
         .map(|(_id, event)| (event.actor, event.kind))

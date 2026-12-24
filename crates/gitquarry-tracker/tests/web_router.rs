@@ -283,7 +283,7 @@ async fn a_merge_records_who_merged_it_on_the_closing_event() {
     assert_eq!(status, StatusCode::OK);
     let closed = issue::get(&state, &target, 1).await.unwrap().unwrap();
     assert_eq!(closed.closed_by.as_deref(), Some("!7"));
-    let (listed, _) = issue::events::list(&state, &target, 1).await.unwrap();
+    let listed = issue::events::list(&state, &target, 1).await.unwrap().events;
     assert_eq!(listed.len(), 1);
     assert_eq!(listed[0].1.actor.as_deref(), Some("bob"));
 }

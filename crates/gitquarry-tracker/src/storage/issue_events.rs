@@ -4,7 +4,8 @@
 //! because their names carry a `/`.
 
 use crate::storage::REPOS_PREFIX;
-use crate::storage::thread::{append_to_thread, list_thread_tail};
+use crate::storage::scan::Undecodable;
+use crate::storage::thread::{Thread, append_to_thread, list_thread_tail};
 use anyhow::Result;
 use gitquarry_wire::Uid;
 use s3db::{Backend, Collection};
@@ -130,19 +131,41 @@ pub async fn add_issue_event(
     append_to_thread(&collection, backend, cipher, event, "issue event").await
 }
 
-/// The newest [`MAX_EVENTS_READ`] events on `number`, oldest first, each
-/// with its thread key, and whether older ones were left out. An event that
-/// fails to read is left out as well.
+/// What one read of an issue's event thread returns.
+#[derive(Debug)]
+pub struct IssueEvents {
+    /// Oldest first, each with its thread key.
+    pub events: Vec<(String, IssueEvent)>,
+    /// Older events exist and weren't read.
+    pub partial: bool,
+    /// Events among those read that were decrypted but can't be parsed.
+    /// Whoever shows the rest must show this too.
+    pub unreadable: usize,
+}
+
+/// The newest [`MAX_EVENTS_READ`] events on `number`. One that can't be
+/// parsed is logged and counted instead of failing the rest.
+///
+/// # Errors
+///
+/// The listing, or the first event that can't be read or decrypted: that is
+/// the wrong key or tampering, not one damaged record.
 pub async fn list_issue_events(
     backend: &Arc<dyn Backend>,
     cipher: &Arc<Cipher>,
     uid: &Uid,
     number: u64,
-) -> Result<(Vec<(String, IssueEvent)>, bool)> {
-    let (events, truncated) =
-        list_thread_tail(issue_events_collection(uid, number), backend, cipher, MAX_EVENTS_READ).await?;
-    Ok((
-        events.into_iter().map(|(id, event, _etag)| (id, event)).collect(),
-        truncated,
-    ))
+) -> Result<IssueEvents> {
+    let thread = Thread {
+        collection: issue_events_collection(uid, number),
+        uid,
+        what: format!("event of issue {number}"),
+    };
+    let (found, partial) =
+        list_thread_tail(thread, backend.as_ref(), cipher, MAX_EVENTS_READ, Undecodable::Skip).await?;
+    Ok(IssueEvents {
+        unreadable: found.undecodable.len(),
+        events: found.items.into_iter().map(|(id, event, _etag)| (id, event)).collect(),
+        partial,
+    })
 }

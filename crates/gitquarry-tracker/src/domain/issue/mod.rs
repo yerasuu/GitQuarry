@@ -29,7 +29,7 @@ mod workflow;
 pub use change::{IssueChange, change};
 pub use comments::{
     CommentEdit, Commenter, add_comment, add_comment_as, delete_comment, edit_comment, list_comments,
-    list_comments_versioned,
+    list_readable_comments,
 };
 pub use mentions::merge_request_mentions;
 pub use moderation::{FlagChange, IssueFlag, MAX_PINNED, set_flag};

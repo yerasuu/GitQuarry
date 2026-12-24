@@ -2,7 +2,7 @@
 //! issue before and after the write, and appended once the write landed.
 
 use crate::state::{TrackerState, TrackerTarget};
-use crate::storage::issue_events::{self, IssueEvent, IssueEventKind};
+use crate::storage::issue_events::{self, IssueEvent, IssueEventKind, IssueEvents};
 use crate::storage::issues::IssueMeta;
 use anyhow::Result;
 use gitquarry_wire::time::now_stamp;
@@ -113,13 +113,9 @@ pub async fn record(
     }
 }
 
-/// The newest [`issue_events::MAX_EVENTS_READ`] events on `number`, oldest
-/// first, each with its id, and whether older ones were left out. A missing
-/// issue has no events, not an error.
-pub async fn list(
-    state: &TrackerState,
-    target: &TrackerTarget,
-    number: u64,
-) -> Result<(Vec<(String, IssueEvent)>, bool)> {
+/// The newest [`issue_events::MAX_EVENTS_READ`] events on `number`, see
+/// [`issue_events::list_issue_events`]. A missing issue has no events, not an
+/// error.
+pub async fn list(state: &TrackerState, target: &TrackerTarget, number: u64) -> Result<IssueEvents> {
     issue_events::list_issue_events(&state.backend, &state.cipher, &target.uid, number).await
 }

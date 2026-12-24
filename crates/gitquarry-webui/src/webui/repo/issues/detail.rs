@@ -12,7 +12,7 @@ use gitquarry_core::storage::entities::RepoConfig;
 use gitquarry_i18n::Locale;
 use gitquarry_i18n::web::repo::issues as t;
 use gitquarry_wire::tracker::{
-    IssueCommentDto, IssueRefDto, IssueRefsDto, IssueRelationsDto, IssueStatus, IssueSummary, MilestoneStatus,
+    IssueRefDto, IssueRefsDto, IssueRelationsDto, IssueStatus, IssueSummary, MilestoneStatus,
 };
 use maud::{Markup, PreEscaped, html};
 
@@ -258,7 +258,8 @@ pub async fn render_issue_detail(
         .unwrap_or_default();
     let can_manage = can_manage(ctx, headers, repo_name, &issue.author).await?;
     let can_moderate_comments = can_moderate_comments(ctx, headers, repo_name).await?;
-    let comments: Vec<IssueCommentDto> = tracker_client::list_issue_comments(tracker, &target.uid, number).await?;
+    let listed = tracker_client::list_issue_comments(tracker, &target.uid, number).await?;
+    let (comments, unreadable_comments) = (listed.items, listed.unreadable);
     // History is secondary to the page: a tracker that cannot answer it
     // must not take the comments down with it.
     let events = match tracker_client::list_issue_events(tracker, &target.uid, number).await {
@@ -269,9 +270,9 @@ pub async fn render_issue_detail(
             None
         }
     };
-    let (event_list, partial) = events
+    let (event_list, partial, unreadable_events) = events
         .as_ref()
-        .map_or((&[][..], false), |e| (e.events.as_slice(), e.partial));
+        .map_or((&[][..], false, 0), |e| (e.events.as_slice(), e.partial, e.unreadable));
     let viewer = login::current_user(ctx, headers).await.map(|u| u.username);
     let logged_in = viewer.is_some();
     let (config, _etag) = target.remote.get_repo_config().await?;
@@ -381,7 +382,12 @@ pub async fn render_issue_detail(
         }
 
         h3 class="subhead" { (t::comments_heading(locale)) }
-        @if comments.is_empty() {
+        (crate::webui::repo::components::unreadable_notice(
+            unreadable_comments + unreadable_events,
+            t::unreadable_thread_warning,
+            locale,
+        ))
+        @if comments.is_empty() && unreadable_comments == 0 {
             p class="muted" { (t::no_comments_hint(locale)) }
         }
         @if events.is_none() {

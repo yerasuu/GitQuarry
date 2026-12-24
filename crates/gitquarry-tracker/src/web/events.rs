@@ -13,12 +13,14 @@ pub(super) async fn handler_issue_events(
         Err(resp) => return *resp,
     };
     match issue::events::list(&state, &target, number).await {
-        Ok((events, partial)) => Json(IssueEventsDto {
-            events: events
+        Ok(listed) => Json(IssueEventsDto {
+            events: listed
+                .events
                 .into_iter()
                 .map(|(id, event)| issue_event_dto(id, event))
                 .collect(),
-            partial,
+            partial: listed.partial,
+            unreadable: listed.unreadable,
         })
         .into_response(),
         Err(e) => error_response(e),

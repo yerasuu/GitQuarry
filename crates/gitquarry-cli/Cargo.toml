@@ -33,6 +33,7 @@ axum = { workspace = true }
 futures = { workspace = true }
 gitquarry-core = { workspace = true }
 gitquarry-test-support = { workspace = true }
+s3db = { workspace = true }
 tempfile = { workspace = true }
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "process"] }
 

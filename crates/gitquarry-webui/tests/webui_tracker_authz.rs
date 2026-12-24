@@ -269,7 +269,7 @@ async fn the_author_below_developer_cannot_link_an_issue_someone_else_opened() {
     );
     let theirs = issue::get(&f.tracker, &f.target, 2).await.unwrap().unwrap();
     assert!(theirs.blocked_by.is_empty());
-    let (events, _) = issue::events::list(&f.tracker, &f.target, 2).await.unwrap();
+    let events = issue::events::list(&f.tracker, &f.target, 2).await.unwrap().events;
     assert!(events.is_empty());
 }
 
@@ -282,7 +282,7 @@ async fn a_developer_links_an_issue_someone_else_opened_and_its_timeline_names_t
     );
     let theirs = issue::get(&f.tracker, &f.target, 2).await.unwrap().unwrap();
     assert_eq!(theirs.blocked_by, [1]);
-    let (events, _) = issue::events::list(&f.tracker, &f.target, 2).await.unwrap();
+    let events = issue::events::list(&f.tracker, &f.target, 2).await.unwrap().events;
     let actors: Vec<_> = events.iter().map(|(_id, event)| event.actor.as_deref()).collect();
     assert_eq!(actors, [Some("carol")]);
 }

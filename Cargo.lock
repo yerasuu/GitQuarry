@@ -1959,6 +1959,7 @@ dependencies = [
  "rand 0.10.3",
  "reqwest 0.13.5",
  "rmcp",
+ "s3db",
  "serde",
  "serde_json",
  "tempfile",
