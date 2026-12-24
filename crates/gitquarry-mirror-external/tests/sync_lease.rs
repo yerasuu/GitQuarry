@@ -4,6 +4,8 @@
 use gitquarry_core::app::{AppContext, ResolvedRepo};
 use gitquarry_core::storage::uid::Uid;
 use gitquarry_mirror_external::engine::{SyncTrigger, sync_one_mirror_now, sync_repo_mirrors};
+use gitquarry_mirror_external::publish::PublishMirror;
+use gitquarry_mirror_external::publish::run::publish_mirror_now;
 use gitquarry_mirror_external::{access, domain};
 use std::path::Path;
 use std::sync::Arc;
@@ -156,4 +158,27 @@ async fn an_instance_on_its_way_out_syncs_nothing_on_its_own() {
             .unwrap();
     }
     assert!(nobody_reaches(&forge).await, "a withdrawn instance synced");
+}
+
+/// `gitquarry mirror sync` and `gitquarry publish-mirror publish` are a second
+/// process on the bucket of a running server, and go through these two.
+#[tokio::test]
+async fn a_publish_somebody_asked_for_waits_for_the_other_instance_too() {
+    let root = tempfile::tempdir().unwrap();
+    let (blue, green) = two_instances(root.path());
+    let forge = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let uid = mirrored_repo(&blue, &forge).await;
+
+    let _by_blue = sweep(&blue, &uid);
+    let _held = reached(&forge).await;
+
+    tokio::time::pause();
+    let green_repo = resolved(&green, &uid);
+    let mirror = PublishMirror::default();
+    let asked = publish_mirror_now(&green, &green_repo, &mirror);
+    let refused = tokio::time::timeout(Duration::from_secs(600), asked)
+        .await
+        .expect("the publish asked for never gave up")
+        .unwrap_err();
+    assert!(refused.to_string().contains("another instance"), "{refused:#}");
 }
