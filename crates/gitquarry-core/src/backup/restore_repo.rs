@@ -60,7 +60,8 @@ const INLINE_MAX_BYTES: u64 = 1 << 20;
 pub enum Mode {
     /// Reads and checks everything, writes nothing.
     DryRun,
-    /// Restores, unless that would change a live ref ([`RefsDiffer`]).
+    /// Restores, unless that would change a live ref: [`RefsDiffer`], or
+    /// [`ReposDiffer`](super::restore_refs::ReposDiffer) for a whole snapshot.
     Apply,
     /// Restores and puts the live refs back to the backup's, whatever they are.
     ApplyOverRefs,
@@ -352,15 +353,15 @@ pub async fn restore_repo(
     Ok(report)
 }
 
-const REFS_CHANGED: &str = "someone pushed to the repo while it was being restored, so its refs.json was left as it \
+pub(super) const REFS_CHANGED: &str = "someone pushed to the repo while it was being restored, so its refs.json was left as it \
                             is; run the restore again to see what it would undo";
 
-fn decode_refs(cipher: &Cipher, key: &str, sealed: &[u8]) -> Result<Manifest> {
+pub(super) fn decode_refs(cipher: &Cipher, key: &str, sealed: &[u8]) -> Result<Manifest> {
     let plain = cipher.open(key, sealed)?;
     rmp_serde::from_slice(&plain).with_context(|| format!("{key} is invalid"))
 }
 
-fn differing(live: &Manifest, backed_up: &Manifest) -> Vec<String> {
+pub(super) fn differing(live: &Manifest, backed_up: &Manifest) -> Vec<String> {
     let head = (live.head != backed_up.head).then(|| "HEAD".to_string());
     let refs: BTreeSet<&String> = live.refs.keys().chain(backed_up.refs.keys()).collect();
     let refs = refs
@@ -372,7 +373,7 @@ fn differing(live: &Manifest, backed_up: &Manifest) -> Vec<String> {
 /// Writes the backed-up `refs.json` over the live one only if that is still
 /// the one read before the restore: unlike the other objects, a newer one
 /// holds pushes that the operator hasn't been told about.
-async fn put_refs(live: &dyn Backend, key: &str, bytes: Vec<u8>, expected_etag: Option<&str>) -> Result<()> {
+pub(super) async fn put_refs(live: &dyn Backend, key: &str, bytes: Vec<u8>, expected_etag: Option<&str>) -> Result<()> {
     let written = live
         .put_cas(key, bytes.clone(), expected_etag)
         .await

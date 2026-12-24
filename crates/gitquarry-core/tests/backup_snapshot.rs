@@ -1,5 +1,6 @@
 use gitquarry_core::backup::inventory::Class;
 use gitquarry_core::backup::report::{BackupRun, Trigger};
+use gitquarry_core::backup::restore_repo::Mode;
 use gitquarry_core::backup::snapshot::{self, DEFAULT_CLASSES};
 use gitquarry_core::crypto::{Cipher, CompressionStrategy};
 use gitquarry_core::storage::{Backend, list_all_keys};
@@ -199,7 +200,7 @@ async fn a_restore_writes_the_snapshot_back_over_live_data() {
         .unwrap();
 
     put_sealed(&src, &c, ".conf/users/alice.json", b"after (a mistake)").await;
-    let report = snapshot::restore(&src, &c, src.as_ref(), &c, "snap1", false)
+    let report = snapshot::restore(&src, &c, src.as_ref(), &c, "snap1", Mode::Apply)
         .await
         .unwrap();
 
@@ -224,7 +225,7 @@ async fn a_dry_run_restore_counts_but_writes_nothing() {
         .unwrap();
     put_sealed(&src, &c, ".conf/users/alice.json", b"after").await;
 
-    let report = snapshot::restore(&src, &c, src.as_ref(), &c, "snap1", true)
+    let report = snapshot::restore(&src, &c, src.as_ref(), &c, "snap1", Mode::DryRun)
         .await
         .unwrap();
     assert_eq!(report.restored, 1);
@@ -237,7 +238,7 @@ async fn restoring_a_snapshot_that_does_not_exist_fails_clearly() {
     let src = backend(dir.path());
     let c = cipher();
 
-    let err = snapshot::restore(&src, &c, src.as_ref(), &c, "nope", true)
+    let err = snapshot::restore(&src, &c, src.as_ref(), &c, "nope", Mode::DryRun)
         .await
         .expect_err("restoring a missing snapshot must fail");
     assert!(format!("{err:#}").contains("no snapshot"), "unexpected error: {err:#}");
@@ -364,7 +365,7 @@ async fn artifact_blobs_and_their_package_records_survive_a_snapshot_restore() {
     assert!(manifest.complete, "capture failures: {:?}", run.failures);
     assert_eq!(manifest.objects, 3);
 
-    let report = snapshot::restore(&src, &c, dest.as_ref(), &c, "snap1", false)
+    let report = snapshot::restore(&src, &c, dest.as_ref(), &c, "snap1", Mode::Apply)
         .await
         .unwrap();
     assert!(report.failures.is_empty(), "restore failures: {:?}", report.failures);
@@ -435,7 +436,7 @@ async fn lfs_objects_and_packs_survive_a_snapshot_restore_at_any_size() {
     assert!(manifest.complete, "capture failures: {:?}", run.failures);
     assert_eq!(manifest.objects, 4);
 
-    let report = snapshot::restore(&backup, &backup_cipher, restored.as_ref(), &c, "snap1", false)
+    let report = snapshot::restore(&backup, &backup_cipher, restored.as_ref(), &c, "snap1", Mode::Apply)
         .await
         .unwrap();
     assert!(report.failures.is_empty(), "restore failures: {:?}", report.failures);
@@ -466,7 +467,7 @@ async fn a_large_single_shot_entity_keeps_its_envelope_through_a_snapshot() {
         .await
         .unwrap();
     assert!(manifest.complete, "capture failures: {:?}", run.failures);
-    let report = snapshot::restore(&src, &c, restored.as_ref(), &c, "snap1", false)
+    let report = snapshot::restore(&src, &c, restored.as_ref(), &c, "snap1", Mode::Apply)
         .await
         .unwrap();
     assert!(report.failures.is_empty(), "restore failures: {:?}", report.failures);
@@ -528,7 +529,7 @@ async fn a_corrupted_snapshot_copy_fails_its_restore_and_writes_nothing() {
         corrupt(&src, &format!(".conf/backups/snap1/{key}")).await;
     }
 
-    let report = snapshot::restore(&src, &c, restored.as_ref(), &c, "snap1", false)
+    let report = snapshot::restore(&src, &c, restored.as_ref(), &c, "snap1", Mode::Apply)
         .await
         .unwrap();
 
@@ -568,7 +569,7 @@ async fn a_dry_run_reports_corrupted_snapshot_copies_and_writes_nothing() {
         corrupt(&src, &format!(".conf/backups/snap1/{key}")).await;
     }
 
-    let report = snapshot::restore(&src, &c, restored.as_ref(), &c, "snap1", true)
+    let report = snapshot::restore(&src, &c, restored.as_ref(), &c, "snap1", Mode::DryRun)
         .await
         .unwrap();
 
@@ -611,11 +612,11 @@ async fn a_pack_that_fails_its_restore_withholds_that_repos_catalog_and_refs() {
     corrupt(&src, ".conf/backups/snap1/repos/r1/objects/pack/pack-aa.pack").await;
     put_sealed(&restored, &c, "repos/r1/refs.json", b"{\"old\":true}").await;
 
-    for dry_run in [true, false] {
-        let report = snapshot::restore(&src, &c, restored.as_ref(), &c, "snap1", dry_run)
+    for mode in [Mode::DryRun, Mode::Apply] {
+        let report = snapshot::restore(&src, &c, restored.as_ref(), &c, "snap1", mode)
             .await
             .unwrap();
-        assert_eq!(report.failures.len(), 3, "{dry_run}: {:?}", report.failures);
+        assert_eq!(report.failures.len(), 3, "{mode:?}: {:?}", report.failures);
         assert!(
             report.failures[1].starts_with("repos/r1/packs.json: withheld"),
             "{:?}",
@@ -626,7 +627,7 @@ async fn a_pack_that_fails_its_restore_withholds_that_repos_catalog_and_refs() {
             "{:?}",
             report.failures
         );
-        assert_eq!(report.restored, 2, "{dry_run}: r2's pack and refs");
+        assert_eq!(report.restored, 2, "{mode:?}: r2's pack and refs");
     }
     assert_eq!(
         read_sealed(&restored, &c, "repos/r1/refs.json").await.unwrap(),
@@ -650,14 +651,14 @@ async fn restoring_a_snapshot_that_lost_objects_says_it_is_incomplete() {
     snapshot::capture(&src, &c, &src, &c, "snap1", &DEFAULT_CLASSES, 2, &mut run)
         .await
         .unwrap();
-    let whole = snapshot::restore(&src, &c, src.as_ref(), &c, "snap1", true)
+    let whole = snapshot::restore(&src, &c, src.as_ref(), &c, "snap1", Mode::DryRun)
         .await
         .unwrap();
     assert!(whole.manifest.complete);
 
     src.delete(".conf/backups/snap1/.conf/groups/team.json").await.unwrap();
 
-    let short = snapshot::restore(&src, &c, src.as_ref(), &c, "snap1", true)
+    let short = snapshot::restore(&src, &c, src.as_ref(), &c, "snap1", Mode::DryRun)
         .await
         .unwrap();
     assert!(!short.manifest.complete);

@@ -2,6 +2,7 @@ use gitquarry_core::backup::inventory::Selection;
 use gitquarry_core::backup::prune;
 use gitquarry_core::backup::replica;
 use gitquarry_core::backup::report::{BackupRun, Trigger};
+use gitquarry_core::backup::restore_repo::Mode;
 use gitquarry_core::backup::snapshot::{self, Blobs, DEFAULT_CLASSES};
 use gitquarry_core::crypto::{Cipher, CompressionStrategy};
 use gitquarry_core::storage::Backend;
@@ -335,7 +336,7 @@ async fn pruning_a_blob_snapshot_keeps_the_newer_snapshots_copies_and_the_live_b
     }
 
     let restored = backend(restored_dir.path());
-    let report = snapshot::restore(&live, &c, restored.as_ref(), &c, "snap2", false)
+    let report = snapshot::restore(&live, &c, restored.as_ref(), &c, "snap2", Mode::Apply)
         .await
         .unwrap();
     assert!(report.failures.is_empty(), "{:?}", report.failures);

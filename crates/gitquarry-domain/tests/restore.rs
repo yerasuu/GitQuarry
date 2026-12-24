@@ -101,16 +101,18 @@ fn list_and_repo_together_are_refused() {
 }
 
 #[test]
-fn overwriting_refs_is_only_for_applying_one_repo() {
+fn overwriting_refs_is_only_for_applying() {
     const UID: &str = "0123456789abcdef0123456789abcdef";
-    let parsed = parse_args(&args(&["--repo", UID, "--apply"])).unwrap().unwrap();
-    assert!(!parsed.overwrite_refs, "it takes saying so");
-    let parsed = parse_args(&args(&["--repo", UID, "--apply", "--overwrite-refs"]));
-    assert!(parsed.unwrap().unwrap().overwrite_refs);
+    for target in [&["--repo", UID][..], &["00001-abcd"]] {
+        let parsed = parse_args(&args(&[target, &["--apply"]].concat()));
+        assert!(!parsed.unwrap().unwrap().overwrite_refs, "it takes saying so");
+        let parsed = parse_args(&args(&[target, &["--apply", "--overwrite-refs"]].concat()));
+        assert!(parsed.unwrap().unwrap().overwrite_refs);
+    }
     for refused in [
         &["--repo", UID, "--overwrite-refs"][..],
-        &["00001-abcd", "--apply", "--overwrite-refs"],
-        &["--list", "--overwrite-refs"],
+        &["00001-abcd", "--overwrite-refs"],
+        &["--list", "--apply", "--overwrite-refs"],
     ] {
         assert!(parse_args(&args(refused)).is_err(), "{refused:?}");
     }

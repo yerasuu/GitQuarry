@@ -117,7 +117,7 @@ shorter than the unready phase; the blue/green compose file has the labels.
 | `gitquarry rotate internal-token --out FILE` | Write a new 256-bit module `internal_token` (URL-safe base64) to FILE, created 0600 and never overwritten, and print the three phases that roll it out with `internal_token_previous` ([secret-rotation.md](secret-rotation.md)). Never prints the token or edits a config; exit 0 written, 1 not written, 2 bad arguments |
 | `gitquarry release-compat <tag-changelog/vX.Y.Z.md>` | Print `rolling` or `stop-the-world` as a release declares it; exit 0 valid, 1 invalid, 2 unreadable |
 | `gitquarry backup [--dest DEST] [--minimal \| --with-derived] [--snapshot-blobs]` | Replicate the bucket and snapshot its config to the backup destination |
-| `gitquarry restore --list` / `restore <snapshot-id> [--apply]` | List snapshots, or write one back over the live data |
+| `gitquarry restore --list` / `restore <snapshot-id> [--apply [--overwrite-refs]]` | List snapshots, or write one back over the live data. If the snapshot holds git data, `--apply` is refused, with nothing written, while the branches, tags or default branch of any live repo aren't the snapshot's, and lists those repos; `--overwrite-refs` restores all the same and undoes what was pushed, moved or deleted since |
 | `gitquarry restore --repo UID [<snapshot-id>] [--apply [--overwrite-refs]]` | Bring one repo back from the replica and a snapshot. `--apply` is refused, with nothing written, if the live repo's branches, tags or default branch aren't the backup's; `--overwrite-refs` restores all the same and undoes what was pushed, moved or deleted since |
 | `gitquarry recreate-repo-config <uid> [--name NAMESPACE/NAME] [--apply]` | Give a repo whose `config.json` is missing (`gitquarry fsck` lists them by uid) a new one: private and with no owner. Refs, packs and the rest are not touched, unlike `restore --repo`, which also takes the refs back to the backup. Refuses a repo that has a config or doesn't exist (no `refs.json`). The name comes from the name index; `--name` is for a repo the index has no name for. Protected branches and tags, required reviewers, archived state, fork link and deletion mark of the lost config are gone: set them again. Grants live on users and groups, so accounts with one of their own, the namespace's owner included, still reach the repo; the output lists them. Without `--apply` nothing is written; audited as `repo.recreate_config` |
 | `gitquarry backfill-repo-index [--apply]` | One-time backfill for repos predating the owner/visibility indexes. Exit 1 if an entry could not be written: run it again |
@@ -136,7 +136,12 @@ snapshot, on top of the replica's; with the `self` destination that is in the
 live bucket. Set "snapshots to keep" before turning it on: unset keeps every
 snapshot. `restore <snapshot-id>` writes back whatever the snapshot holds
 (`restore --list` shows its classes) and keeps a repo's live `refs.json` if
-one of its packs fails; `restore --repo` takes git, LFS and releases from the
+one of its packs fails. When that includes git data, `--apply` first compares
+every repo's refs with the live ones and refuses, with nothing written, if any
+differ; the dry run lists them, and `--overwrite-refs` puts them all back to the
+snapshot's. A repo that is gone or whose live `refs.json` is damaged doesn't
+stop it. A repo pushed to while the restore runs keeps its live refs and is
+listed as a failure. `restore --repo` takes git, LFS and releases from the
 replica even when the snapshot has them. An LFS object that is live and intact
 stays as it is. LFS objects and release assets that the repo needs and that
 neither the live bucket nor the replica holds are listed as a warning and don't

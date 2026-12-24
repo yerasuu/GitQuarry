@@ -2,6 +2,7 @@ use gitquarry_core::app::AppContext;
 use gitquarry_core::backup::dest::Source;
 use gitquarry_core::backup::inventory::{Class, Selection};
 use gitquarry_core::backup::report::{self, Outcome, Trigger};
+use gitquarry_core::backup::restore_repo::Mode;
 use gitquarry_core::backup::schedule::{self, DEFAULT_INTERVAL, MIN_INTERVAL};
 use gitquarry_core::backup::snapshot::{self, Blobs};
 use gitquarry_core::crypto::{Cipher, CompressionStrategy};
@@ -356,9 +357,16 @@ async fn with_the_setting_on_a_snapshot_holds_git_lfs_and_releases_and_restores_
     assert_eq!(manifests[0].classes, ["entities", "git", "lfs", "releases"]);
 
     let restored = gitquarry_test_support::backend(restored_dir.path());
-    let report = snapshot::restore(&ctx.backend(), &ctx.cipher, restored.as_ref(), &ctx.cipher, &id, false)
-        .await
-        .unwrap();
+    let report = snapshot::restore(
+        &ctx.backend(),
+        &ctx.cipher,
+        restored.as_ref(),
+        &ctx.cipher,
+        &id,
+        Mode::Apply,
+    )
+    .await
+    .unwrap();
     assert!(report.failures.is_empty(), "restore failures: {:?}", report.failures);
     for (key, body) in blobs() {
         let (sealed, _) = restored.get(key).await.unwrap();

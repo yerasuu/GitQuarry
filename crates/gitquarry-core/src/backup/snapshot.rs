@@ -38,13 +38,16 @@ use crate::backup::inventory::{self, Class, Selection, is_package_version};
 use crate::backup::pager::{KeyPages, PAGE_SIZE};
 use crate::backup::report::BackupRun;
 use crate::backup::restore_blobs::{BlobReport, BlobRestore};
+use crate::backup::restore_refs::{ChangedRepo, LiveRefs, ReposDiffer, repo_key};
+use crate::backup::restore_repo::{Mode, REFS_CHANGED};
 use crate::crypto::{Cipher, CompressionStrategy};
+use crate::storage::remote::{MANIFEST_SUFFIX, PACK_CATALOG_SUFFIX};
 use crate::storage::uid::Uid;
 use crate::storage::{Backend, Cas, get_json, put_json, settings};
 use anyhow::{Context, Result, bail};
 use futures::stream::{self, StreamExt};
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 use tempfile::TempPath;
@@ -538,13 +541,13 @@ pub async fn list(backend: &Arc<dyn Backend>, cipher: &Cipher) -> Result<Vec<Sna
     Ok(out)
 }
 
-/// What a [`restore`] did, or (with `dry_run`) would do.
+/// What a [`restore`] did, or under [`Mode::DryRun`] would do.
 #[derive(Debug, Default)]
 pub struct RestoreReport {
     /// As stored, but never `complete` when fewer objects are left than it
     /// counts.
     pub manifest: SnapshotManifest,
-    /// Keys written back (or that would be, under `dry_run`).
+    /// Keys written back (or that would be, under [`Mode::DryRun`]).
     pub restored: u64,
     pub bytes: u64,
     /// `key: error` lines for objects that couldn't be restored.
@@ -554,12 +557,15 @@ pub struct RestoreReport {
     pub blobs: BlobReport,
     /// The repos the snapshot holds as deleted, and what becomes of each.
     pub deletions: Vec<RestoredDeletion>,
+    /// The live repos whose refs the restore puts back to the snapshot's.
+    pub refs_changed: Vec<ChangedRepo>,
 }
 
 /// Writes snapshot `id` back over the live data at `dest`, re-sealed under
 /// `dest_cipher` at each object's original key.
 ///
-/// Destructive by nature — it overwrites whatever is live now. `dry_run`
+/// Destructive by nature — it overwrites whatever is live now, in
+/// [`Mode::Apply`] only if no live repo's refs would change. [`Mode::DryRun`]
 /// opens every snapshot object the way the real run would, reports the ones
 /// that don't open in [`RestoreReport::failures`] and writes nothing; the caller
 /// (`gitquarry restore`) is what makes the operator confirm.
@@ -567,7 +573,7 @@ pub struct RestoreReport {
 /// A snapshot holding git data restores each repo's `packs.json` and
 /// `refs.json` only if every pack of that repo opened; otherwise the live
 /// ones are left as they are and the withheld ones are listed in the
-/// failures.
+/// failures. So are those of a repo pushed to since the restore began.
 ///
 /// A restored package version whose blobs the live bucket lacks gets them
 /// from the replica at `snapshot`, each written before the version that
@@ -578,6 +584,12 @@ pub struct RestoreReport {
 /// deleted now, and otherwise starts its grace window again
 /// ([`RestoreReport::deletions`]): with the snapshot's own `deleted_at`,
 /// `mirror::deleted_repo_sweep` could purge it right after the restore.
+///
+/// # Errors
+///
+/// With nothing written: the snapshot doesn't exist, its refs can't be
+/// compared with the live ones, or, in [`Mode::Apply`], a [`ReposDiffer`].
+/// Later, only a failed listing: a single object's failure goes to the report.
 #[allow(clippy::too_many_arguments)] // Same as `capture`: two (backend, cipher) pairs are the real shape of this operation.
 pub async fn restore(
     snapshot: &Arc<dyn Backend>,
@@ -585,8 +597,9 @@ pub async fn restore(
     dest: &dyn Backend,
     dest_cipher: &Cipher,
     id: &str,
-    dry_run: bool,
+    mode: Mode,
 ) -> Result<RestoreReport> {
+    let dry_run = mode == Mode::DryRun;
     let (manifest, etag) = get_json::<SnapshotManifest>(snapshot.as_ref(), &manifest_key(id)?, snapshot_cipher)
         .await
         .context("reading the snapshot manifest")?;
@@ -595,18 +608,25 @@ pub async fn restore(
     }
 
     let prefix = format!("{}/", snapshot_prefix(id)?);
+    let mut live_refs = LiveRefs::compare(snapshot, snapshot_cipher, &prefix, dest, dest_cipher).await?;
+    let refs_changed = std::mem::take(&mut live_refs.changed);
+    if mode == Mode::Apply && !refs_changed.is_empty() {
+        return Err(ReposDiffer(refs_changed).into());
+    }
     let mut report = RestoreReport {
         manifest,
+        refs_changed,
         ..Default::default()
     };
 
-    // Repos (`repos/<uid>/`) one of whose packs failed. Listings are in key
+    // Repos (`repos/<uid>/`) that keep their live refs, and why: mostly those
+    // one of whose packs failed. Listings are in key
     // order, so a repo's `objects/pack/*` come before its `packs.json` and
     // its `refs.json`, and both are withheld: refs naming a pack that isn't
     // there break every clone, while the live refs still point at packs that
     // exist (kb note #30, same rule as `restore_repo`), and the catalog
     // follows the refs (decision #588).
-    let mut broken_repos: HashSet<String> = HashSet::new();
+    let mut withheld: HashMap<String, &str> = HashMap::new();
     let mut blobs = BlobRestore {
         backup: snapshot.as_ref(),
         snapshot_prefix: &prefix,
@@ -628,14 +648,23 @@ pub async fn restore(
         if live_key.starts_with(&deleted_index) {
             continue;
         }
-        let repo = live_key.strip_prefix("repos/").and_then(|rest| rest.split_once('/'));
-        if let Some((uid, tail)) = repo
-            && (tail == crate::storage::remote::MANIFEST_SUFFIX || tail == crate::storage::remote::PACK_CATALOG_SUFFIX)
-            && broken_repos.contains(uid)
+        let repo = repo_key(live_key);
+        if !dry_run && let Some((uid, PACK_CATALOG_SUFFIX)) = repo {
+            match live_refs.unchanged(dest, uid).await {
+                Ok(true) => {}
+                Ok(false) => {
+                    withheld.entry(uid.to_string()).or_insert(REFS_CHANGED);
+                }
+                Err(e) => {
+                    report.failures.push(format!("{live_key}: {e:#}"));
+                    continue;
+                }
+            }
+        }
+        if let Some((uid, MANIFEST_SUFFIX | PACK_CATALOG_SUFFIX)) = repo
+            && let Some(reason) = withheld.get(uid)
         {
-            report
-                .failures
-                .push(format!("{live_key}: withheld, a pack of this repo failed to restore"));
+            report.failures.push(format!("{live_key}: withheld, {reason}"));
             continue;
         }
         if is_package_version(live_key)
@@ -674,6 +703,17 @@ pub async fn restore(
         }
         let outcome = if dry_run {
             verify_one(snapshot.as_ref(), snapshot_cipher, &snapshot_key, size).await
+        } else if let Some((uid, MANIFEST_SUFFIX)) = repo {
+            live_refs
+                .restore(
+                    snapshot.as_ref(),
+                    snapshot_cipher,
+                    &snapshot_key,
+                    dest,
+                    dest_cipher,
+                    uid,
+                )
+                .await
         } else {
             restore_one(
                 snapshot.as_ref(),
@@ -695,7 +735,7 @@ pub async fn restore(
                 if let Some((uid, tail)) = repo
                     && tail.starts_with("objects/pack/")
                 {
-                    broken_repos.insert(uid.to_string());
+                    withheld.insert(uid.to_string(), "a pack of this repo failed to restore");
                 }
                 report.failures.push(format!("{live_key}: {e:#}"));
             }

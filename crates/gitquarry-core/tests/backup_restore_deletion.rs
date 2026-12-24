@@ -4,6 +4,7 @@
 use gitquarry_core::app::{AppContext, ResolvedRepo};
 use gitquarry_core::backup::deletion::DeletionOutcome;
 use gitquarry_core::backup::report::{BackupRun, Outcome, Trigger};
+use gitquarry_core::backup::restore_repo::Mode;
 use gitquarry_core::backup::{replica_mark, schedule, snapshot};
 use gitquarry_core::domain::repo;
 use gitquarry_core::mirror::deleted_repo_sweep;
@@ -82,7 +83,7 @@ async fn restore(ctx: &AppContext, dry_run: bool) -> snapshot::RestoreReport {
         ctx.backend().as_ref(),
         &ctx.cipher,
         "snap1",
-        dry_run,
+        if dry_run { Mode::DryRun } else { Mode::Apply },
     )
     .await
     .unwrap();

@@ -41,6 +41,7 @@ serves for the running version.
   under (until now the bucket's), or have them delete it and link it again
   under the new one; confirmed sisters are not affected.
 - `gitquarry restore --repo UID --apply` refuses, with nothing written, when the live repo's branches, tags or default branch aren't the backup's, and lists them. The new `--overwrite-refs` restores all the same, which undoes what was pushed, moved or deleted since the backup. A repository that is gone or whose `refs.json` is damaged is restored as before.
+- `gitquarry restore SNAPSHOT --apply` refuses in the same way when the snapshot holds git data (`backup_snapshot_blobs`, or `gitquarry backup --snapshot-blobs`) and any live repo's branches, tags or default branch aren't the snapshot's: it lists those repos and writes nothing. `--overwrite-refs` restores all the same. Repositories that are gone or whose `refs.json` is damaged don't stop it, and a snapshot without git data restores as before. A push that lands while the restore runs is no longer overwritten: that repository keeps its live refs and is listed as a failure.
 
 ### Added
 

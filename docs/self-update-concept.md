@@ -148,7 +148,9 @@ because a restore overwrites live data newer than the snapshot:
    the upgrade started.
 3. Restore it with `gitquarry restore` (CLI-only by design; see
    [backup-system-concept.md](backup-system-concept.md) for snapshot vs
-   replica semantics — a replica bucket mount is not a restore).
+   replica semantics — a replica bucket mount is not a restore). If the
+   snapshot holds git data and repos were pushed to since, `--apply` lists
+   them and refuses; `--overwrite-refs` undoes those pushes.
 4. Lower nothing by hand: `min_reader` comes back with the restored
    bucket objects.
 5. Start the old release on the restored bucket and run the post-deploy

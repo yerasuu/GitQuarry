@@ -10,6 +10,7 @@ use gitquarry_artifacts::storage::reclaim::Removals;
 use gitquarry_core::backup::inventory::Selection;
 use gitquarry_core::backup::replica;
 use gitquarry_core::backup::report::{BackupRun, Outcome, Trigger};
+use gitquarry_core::backup::restore_repo::Mode;
 use gitquarry_core::backup::snapshot::{self, DEFAULT_CLASSES, RestoreReport};
 use gitquarry_core::storage::Backend;
 use gitquarry_test_support::{backend, cipher};
@@ -134,9 +135,16 @@ impl Instance {
     }
 
     async fn restore_to(&self, live: &dyn Backend, dry_run: bool) -> RestoreReport {
-        snapshot::restore(&self.backup, &cipher(), live, &cipher(), "snap1", dry_run)
-            .await
-            .unwrap()
+        snapshot::restore(
+            &self.backup,
+            &cipher(),
+            live,
+            &cipher(),
+            "snap1",
+            if dry_run { Mode::DryRun } else { Mode::Apply },
+        )
+        .await
+        .unwrap()
     }
 
     async fn download(&self, sha: &str) -> anyhow::Result<Vec<u8>> {

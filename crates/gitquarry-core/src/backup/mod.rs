@@ -34,6 +34,7 @@ pub mod replica_mark;
 pub mod report;
 pub mod restore_blobs;
 mod restore_missing;
+pub mod restore_refs;
 pub mod restore_repo;
 pub mod schedule;
 pub mod snapshot;

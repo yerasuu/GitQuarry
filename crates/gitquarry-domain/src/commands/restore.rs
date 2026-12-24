@@ -22,6 +22,7 @@ use anyhow::{Context, Result, bail};
 use gitquarry_core::backup::deletion::{DeletionOutcome, RestoredDeletion};
 use gitquarry_core::backup::dest::{self, Dest, Resolved, Source};
 use gitquarry_core::backup::restore_blobs::BlobReport;
+use gitquarry_core::backup::restore_refs::{ChangedRepo, ReposDiffer};
 use gitquarry_core::backup::restore_repo::{self, EntitySource, Mode, RefsDiffer, RepoRestoreReport};
 use gitquarry_core::backup::snapshot;
 use gitquarry_core::crypto::Cipher;
@@ -34,7 +35,8 @@ use tracing::{info, warn};
 const USAGE: &str = "\
 usage:
   gitquarry restore --list [--bucket NAME] [--from DEST]
-  gitquarry restore <snapshot-id> [--bucket NAME] [--from DEST] [--apply]
+  gitquarry restore <snapshot-id> [--bucket NAME] [--from DEST]
+                    [--apply [--overwrite-refs]]
   gitquarry restore --repo UID [<snapshot-id>] [--bucket NAME] [--from DEST]
                     [--apply [--overwrite-refs]]
 
@@ -47,6 +49,11 @@ taken stays live if it is live now; otherwise it comes back deleted, with a new
 the live bucket gets them from the replica at the same destination; the ones
 it doesn't hold are listed. Dry-run unless --apply is passed.
 
+--apply is refused, with nothing written, if the branches, tags or default
+branch of a live repo aren't the backup's: any repo whose git data the snapshot
+holds, or the one of --repo. A repo that is gone, or whose refs.json is
+damaged, doesn't stop it.
+
   --list        list the snapshots available and stop
   --repo UID    restore only this repo (e.g. one purged by mistake): its
                 packs, refs, LFS objects and releases from the replica, its
@@ -56,11 +63,9 @@ it doesn't hold are listed. Dry-run unless --apply is passed.
                 The replica is the source of git, LFS and releases even
                 when the snapshot holds them too (backup_snapshot_blobs);
                 restore the whole <snapshot-id> to take them from there.
-                --apply is refused, with nothing written, if the live repo's
-                branches, tags or default branch aren't the backup's.
   --overwrite-refs
-                with --repo --apply, restore even so: what was pushed, moved
-                or deleted since the backup is undone.
+                with --apply, restore even so: what was pushed, moved or
+                deleted since the backup is undone, in every repo restored.
   --from DEST   where the snapshots live, if not the configured backup
                 destination (bucket:<name> | path:/abs/dir | self)
 
@@ -85,7 +90,7 @@ pub struct Args {
     /// Dry-run unless this is set — a restore overwrites live data, so it
     /// takes two runs to do anything.
     pub apply: bool,
-    /// Restore a repo whose live refs aren't the backup's.
+    /// Restore even the repos whose live refs aren't the backup's.
     pub overwrite_refs: bool,
 }
 
@@ -115,8 +120,8 @@ pub fn parse_args(rest: &[String]) -> Result<Option<Args>> {
     if args.list && args.repo.is_some() {
         bail!("--list and --repo don't go together: list first, then restore\n\n{USAGE}");
     }
-    if args.overwrite_refs && (args.repo.is_none() || !args.apply) {
-        bail!("--overwrite-refs only goes with --repo and --apply\n\n{USAGE}");
+    if args.overwrite_refs && (args.list || !args.apply) {
+        bail!("--overwrite-refs only goes with --apply\n\n{USAGE}");
     }
     if !args.list && args.snapshot_id.is_none() && args.repo.is_none() {
         bail!("which snapshot? pass an id, or --list to see them\n\n{USAGE}");
@@ -172,12 +177,12 @@ pub async fn run(rest: &[String]) -> Result<()> {
     };
     let resolved = dest::resolve(&target, &source).await?;
 
+    let mode = match (apply, overwrite_refs) {
+        (false, _) => Mode::DryRun,
+        (true, false) => Mode::Apply,
+        (true, true) => Mode::ApplyOverRefs,
+    };
     if let Some(uid) = repo {
-        let mode = match (apply, overwrite_refs) {
-            (false, _) => Mode::DryRun,
-            (true, false) => Mode::Apply,
-            (true, true) => Mode::ApplyOverRefs,
-        };
         return run_repo(
             &resolved,
             &backend,
@@ -211,20 +216,51 @@ pub async fn run(rest: &[String]) -> Result<()> {
     }
 
     let id = snapshot_id.expect("checked above");
-    let report = snapshot::restore(
+    let restored = snapshot::restore(
         &resolved.backend,
         &resolved.cipher,
         backend.as_ref(),
         &cipher,
         &id,
-        !apply,
+        mode,
     )
-    .await?;
+    .await;
+    let report = match restored {
+        Ok(report) => report,
+        Err(e) => {
+            let Some(ReposDiffer(repos)) = e.downcast_ref() else {
+                return Err(e);
+            };
+            warn!(
+                "repos whose branches or tags aren't as the snapshot has them ({}):",
+                repos.len()
+            );
+            list_changed(repos);
+            bail!(
+                "the live refs of {} repo(s) differ from those of snapshot {id}, so nothing was written; add \
+                 --overwrite-refs to put them back to the snapshot's and lose what was pushed, moved or deleted since",
+                repos.len()
+            );
+        }
+    };
 
     if !report.manifest.complete {
         // Restoring a partial snapshot is allowed — it's still the best copy
         // available — but it must never look like a full one.
         warn!("warning: snapshot {id} is INCOMPLETE (some objects failed to capture, or were deleted since)");
+    }
+    if !report.refs_changed.is_empty() {
+        warn!(
+            "warning: {} repo(s) have branches or tags that aren't as the snapshot has them; the restore moves them \
+             back, removes them or brings them back{}:",
+            report.refs_changed.len(),
+            if apply {
+                ""
+            } else {
+                ", so --apply also needs --overwrite-refs"
+            }
+        );
+        list_changed(&report.refs_changed);
     }
     if !apply {
         info!(
@@ -309,6 +345,12 @@ fn warn_missing_blobs(blobs: &BlobReport) {
     );
     for missing in &blobs.missing {
         warn!("  - {missing}");
+    }
+}
+
+fn list_changed(repos: &[ChangedRepo]) {
+    for repo in repos {
+        warn!("  - {repo}");
     }
 }
 
