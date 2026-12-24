@@ -3,6 +3,7 @@ use gitquarry_core::storage::Backend;
 use gitquarry_core::storage::entities::OwnerRef;
 use gitquarry_core::storage::settings::*;
 use gitquarry_core::storage::uid::Uid;
+use gitquarry_test_support::interrupted::{Before, Interrupted};
 use gitquarry_test_support::{backend, cipher};
 
 /// A claim that must land as a plain create: `still_live` panics, so any
@@ -182,6 +183,36 @@ async fn bump_lfs_bytes_counts_through_a_cache_another_process_made_stale() {
     let (config, _etag) = get_repo_config(raw.as_ref(), repo_uid.as_str(), &cipher).await.unwrap();
     assert_eq!(config.pack_bytes, 100);
     assert_eq!(config.lfs_bytes, 10);
+}
+
+/// Bytes dropped here were never counted against the owner's quota (#854).
+#[tokio::test]
+async fn bump_pack_bytes_counts_over_an_edit_saved_meanwhile() {
+    let dir = tempfile::tempdir().unwrap();
+    let raw = backend(dir.path());
+    let repo_uid = Uid::new();
+    let config = gitquarry_core::storage::entities::RepoConfig {
+        uid: repo_uid.clone(),
+        ..Default::default()
+    };
+    put_repo_config(raw.as_ref(), repo_uid.as_str(), &config, None, &cipher())
+        .await
+        .unwrap();
+    let (other, uid) = (std::sync::Arc::clone(&raw), repo_uid.clone());
+    let raced = Interrupted::new(
+        std::sync::Arc::clone(&raw),
+        Before::Put,
+        format!("repos/{repo_uid}/.conf/config.json"),
+        async move { bump_lfs_bytes(other.as_ref(), &cipher(), &uid, 10).await },
+    );
+
+    bump_pack_bytes(&raced, &cipher(), &repo_uid, 100).await;
+
+    assert!(raced.happened().await);
+    let (config, _etag) = get_repo_config(raw.as_ref(), repo_uid.as_str(), &cipher())
+        .await
+        .unwrap();
+    assert_eq!((config.pack_bytes, config.lfs_bytes), (100, 10));
 }
 
 #[tokio::test]

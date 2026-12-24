@@ -501,29 +501,37 @@ pub async fn list_owned_repo_uids(backend: &dyn Backend, owner: &OwnerRef) -> Re
         .collect())
 }
 
-/// Best-effort `+= delta_bytes` on `uid`'s own `RepoConfig::pack_bytes` —
-/// read/modify/CAS-put, same "lost race just undercounts, self-heals"
-/// tolerance as `domain::repo::bump_fork_count`. Called once per pack
-/// actually uploaded (`mirror::hook::run_pre_receive_hook`).
+/// Best-effort `+= delta_bytes` on `uid`'s own `RepoConfig::pack_bytes`, by
+/// [`count_bytes`]. Called once per pack actually uploaded
+/// (`mirror::hook::run_pre_receive_hook`).
 pub async fn bump_pack_bytes(backend: &dyn Backend, cipher: &Cipher, uid: &Uid, delta_bytes: u64) {
-    let Ok((mut config, etag)) = get_repo_config(backend, uid.as_str(), cipher).await else {
-        return;
-    };
-    config.pack_bytes = config.pack_bytes.saturating_add(delta_bytes);
-    let _ = put_repo_config(backend, uid.as_str(), &config, etag.as_deref(), cipher).await;
+    count_bytes(backend, cipher, uid, "pack", delta_bytes, |config| {
+        &mut config.pack_bytes
+    })
+    .await;
 }
 
 /// Same as [`bump_pack_bytes`], for `RepoConfig::lfs_bytes` — called once
 /// per genuinely new LFS object upload (the caller only calls this when
 /// the oid didn't already exist, see that field's own doc comment).
-///
-/// Unlike [`bump_pack_bytes`] it retries a lost CAS: an upload usually
-/// lands right after a push, whose out-of-process hook has just rewritten
-/// this config behind the server's read cache, so the first attempt almost
-/// always conflicts — and a dropped bump here is an LFS object never
-/// counted against the owner's quota. A failure that survives the retries
-/// is logged, not returned, since the object itself is already stored.
 pub async fn bump_lfs_bytes(backend: &dyn Backend, cipher: &Cipher, uid: &Uid, delta_bytes: u64) {
+    count_bytes(backend, cipher, uid, "lfs", delta_bytes, |config| &mut config.lfs_bytes).await;
+}
+
+/// Adds `delta_bytes` to the counter `field` picks, retrying a lost CAS: an
+/// LFS upload usually lands right after a push, whose out-of-process hook has
+/// just rewritten this config behind the server's read cache, so its first
+/// attempt almost always conflicts, and nothing recounts bytes dropped here,
+/// which the owner's quota then never sees. A failure that survives the
+/// retries is logged, not returned, since the bytes are already stored.
+async fn count_bytes(
+    backend: &dyn Backend,
+    cipher: &Cipher,
+    uid: &Uid,
+    kind: &str,
+    delta_bytes: u64,
+    field: impl Fn(&mut RepoConfig) -> &mut u64,
+) {
     const MAX_ATTEMPTS: u32 = 5;
     for attempt in 1..=MAX_ATTEMPTS {
         // A `Conflict` evicts the cached copy, so this re-read is fresh.
@@ -531,28 +539,28 @@ pub async fn bump_lfs_bytes(backend: &dyn Backend, cipher: &Cipher, uid: &Uid, d
             Ok(None) => return,
             Ok(Some(found)) => found,
             Err(e) => {
-                tracing::warn!(repo = %uid, delta_bytes, error = %e, "couldn't read repo config to count LFS bytes");
+                tracing::warn!(repo = %uid, kind, delta_bytes, error = %e, "couldn't read repo config to count bytes");
                 return;
             }
         };
-        config.lfs_bytes = config.lfs_bytes.saturating_add(delta_bytes);
+        let counter = field(&mut config);
+        *counter = counter.saturating_add(delta_bytes);
         match put_repo_config(backend, uid.as_str(), &config, Some(&etag), cipher).await {
             Ok(Cas::Ok) => return,
             Ok(Cas::Conflict) => super::cas_retry_backoff(attempt).await,
             Err(e) => {
-                tracing::warn!(repo = %uid, delta_bytes, error = %e, "couldn't write repo config to count LFS bytes");
+                tracing::warn!(repo = %uid, kind, delta_bytes, error = %e, "couldn't write repo config to count bytes");
                 return;
             }
         }
     }
-    tracing::warn!(repo = %uid, delta_bytes, "LFS bytes left uncounted: repo config kept changing concurrently");
+    tracing::warn!(repo = %uid, kind, delta_bytes, "bytes left uncounted: repo config kept changing concurrently");
 }
 
 /// Stamps [`RepoConfig::last_push`]/[`RepoConfig::last_push_commits`] with
 /// the current time and `commits` — see those fields' own doc comments for
-/// who calls this and why. Same best-effort tolerance as
-/// [`bump_pack_bytes`]/[`bump_lfs_bytes`]: a lost CAS race here is invisible
-/// to anything but the home page's "updated" stamp.
+/// who calls this and why. Best-effort and tried once: a lost CAS race here
+/// is invisible to anything but the home page's "updated" stamp.
 pub async fn touch_last_push(backend: &dyn Backend, cipher: &Cipher, uid: &Uid, commits: u32, branch: &str) {
     let Ok((mut config, etag)) = get_repo_config(backend, uid.as_str(), cipher).await else {
         return;
