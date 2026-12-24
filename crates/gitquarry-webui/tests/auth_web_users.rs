@@ -281,3 +281,44 @@ async fn a_refused_user_says_what_is_taken_in_the_viewers_language() {
         }
     }
 }
+
+/// Which key it was, as `gitquarry user ssh-key` and `/_account/keys` record.
+#[tokio::test]
+async fn an_ssh_key_added_or_removed_is_audited_with_its_fingerprint() {
+    const PUBKEY: &str =
+        "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIK787z0ABFAXS4w2j6x8H+c/+hhOEFYZwauXxV9nstMy alice@laptop";
+    let dir = tempfile::tempdir().unwrap();
+    let (ctx, app, carol) = setup(dir.path()).await;
+    let fingerprint = access::key_fingerprint(PUBKEY).unwrap();
+
+    for (action, field, value) in [
+        ("add_pubkey", "pubkey", format!(" {PUBKEY}\n")),
+        ("remove_pubkey", "fingerprint", fingerprint.clone()),
+    ] {
+        let fields = [("user_action", action), ("username", "alice"), (field, value.as_str())];
+        carol.post(&app, "/_users", &fields).await;
+    }
+
+    let mut entries = gitquarry_core::storage::audit::list_recent(&ctx.backend(), &ctx.cipher)
+        .await
+        .unwrap();
+    entries.reverse();
+    let found: Vec<_> = entries
+        .iter()
+        .map(|e| {
+            (
+                e.actor.as_str(),
+                e.action.as_str(),
+                e.target.as_str(),
+                e.detail.as_deref(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        found,
+        [
+            ("carol", "user.add_pubkey", "alice", Some(fingerprint.as_str())),
+            ("carol", "user.remove_pubkey", "alice", Some(fingerprint.as_str())),
+        ]
+    );
+}

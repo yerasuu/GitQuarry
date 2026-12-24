@@ -161,6 +161,8 @@ pub(crate) async fn handler_users_post(
     let locale = effective_locale(&ctx, &headers).await;
     let audit_detail = match form.action.as_str() {
         "add_repo_perm" | "remove_repo_perm" => Some(form.repo.clone()),
+        "add_pubkey" => access::key_fingerprint(form.pubkey.trim()).ok(),
+        "remove_pubkey" => Some(form.fingerprint.clone()),
         _ => None,
     };
 

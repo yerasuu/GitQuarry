@@ -576,6 +576,7 @@ serves for the running version.
 
 ### Security
 
+- An SSH key added or removed on `/_users` is in the audit trail with its fingerprint, as from `/_account/keys` and `gitquarry user ssh-key`.
 - `/_account/keys` refuses a private key pasted as a GPG key, as `gitquarry user gpg-key add` does. It was stored, encrypted like everything in the bucket: whoever pasted one should remove it there and consider it exposed.
 - Deleting a user revokes their federation tokens also while federation is off. They stayed in the bucket, and once federation was turned back on they worked for the next account created with that name.
 - Creating or revoking an API token on the web is in the audit trail (`pat.create`, `pat.revoke`).
