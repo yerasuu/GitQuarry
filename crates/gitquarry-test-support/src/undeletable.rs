@@ -15,6 +15,8 @@ use std::sync::Arc;
 pub struct Undeletable {
     inner: Arc<dyn Backend>,
     prefix: String,
+    /// A conditional write under this prefix always loses its race.
+    contested: Option<String>,
 }
 
 impl Undeletable {
@@ -22,6 +24,17 @@ impl Undeletable {
         Arc::new(Undeletable {
             inner,
             prefix: prefix.to_string(),
+            contested: None,
+        })
+    }
+
+    /// The bucket it wraps, except that every write under `prefix` answers
+    /// as one that another writer got to first.
+    pub fn contested(inner: Arc<dyn Backend>, prefix: &str) -> Arc<dyn Backend> {
+        Arc::new(Undeletable {
+            inner,
+            prefix: "no key starts like this".to_string(),
+            contested: Some(prefix.to_string()),
         })
     }
 
@@ -55,6 +68,9 @@ impl Backend for Undeletable {
     }
 
     async fn put_cas(&self, key: &str, body: Vec<u8>, expected_etag: Option<&str>) -> anyhow::Result<Cas> {
+        if self.contested.as_ref().is_some_and(|prefix| key.starts_with(prefix)) {
+            return Ok(Cas::Conflict);
+        }
         self.inner.put_cas(key, body, expected_etag).await
     }
 

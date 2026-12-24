@@ -429,6 +429,7 @@ serves for the running version.
 - Deleting a publish mirror whose run log the bucket refuses to delete says so instead of leaving the log behind in silence, and the sync no longer goes on visiting the repo for it.
 - Merging a merge request whose fork deleted the source branch is refused saying it isn't a branch. It failed as a server error.
 - A deleted publish mirror whose run log the bucket kept is listed on the publish mirrors page with a button to delete the log again. Nothing on the web could retry it.
+- Linking a peer credential that keeps being changed at the same time says so in the viewer's language on the tokens page. It answered in English.
 
 ### Security
 

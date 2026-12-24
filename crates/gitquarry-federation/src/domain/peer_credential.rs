@@ -23,7 +23,11 @@ pub async fn set(
 ) -> Result<()> {
     access::validate_peer_credential(secret, label).map_err(UserError::from_check)?;
     let Some(peer) = access::get_peer(backend, cipher, peer_name).await? else {
-        return Err(UserError::new(format!("no such linked peer: {peer_name}")).into());
+        let name = peer_name.to_string();
+        return Err(UserError::translated(move |locale| {
+            gitquarry_i18n::web::federation_tokens::no_such_peer(locale, &name)
+        })
+        .into());
     };
     access::set_peer_credential(backend, cipher, user_uid, &peer, secret, label).await
 }

@@ -6,14 +6,15 @@
 use gitquarry_i18n::Locale;
 use std::fmt;
 
+type Translation = Box<dyn Fn(Locale) -> String + Send + Sync>;
+
 /// A sentence safe to show to any user. Return it as the error itself, or
 /// attach it with `anyhow`'s `context` to a storage or network failure that
 /// needs explaining without being quoted.
-#[derive(Debug)]
 pub struct UserError {
     english: String,
     /// Only for the pages that follow the viewer's language.
-    translated: Option<fn(Locale) -> String>,
+    translated: Option<Translation>,
 }
 
 impl UserError {
@@ -26,10 +27,10 @@ impl UserError {
 
     /// A sentence from the message catalog, so a page that knows the viewer's
     /// language can show it in that one. [`fmt::Display`] stays English.
-    pub fn translated(message: fn(Locale) -> String) -> Self {
+    pub fn translated(message: impl Fn(Locale) -> String + Send + Sync + 'static) -> Self {
         Self {
             english: message(Locale::En),
-            translated: Some(message),
+            translated: Some(Box::new(message)),
         }
     }
 
@@ -43,6 +44,12 @@ impl UserError {
         } else {
             shown.into()
         }
+    }
+}
+
+impl fmt::Debug for UserError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("UserError").field(&self.english).finish()
     }
 }
 
@@ -69,6 +76,7 @@ pub(crate) fn explain_in(locale: Locale, failed: fn(Locale) -> String, error: &a
         || failed(locale),
         |user| {
             user.translated
+                .as_ref()
                 .map_or_else(|| user.to_string(), |message| message(locale))
         },
     )

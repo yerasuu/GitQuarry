@@ -157,8 +157,8 @@ pub async fn set_peer_credential(
             return Ok(());
         }
     }
-    bail!(UserError::new(
-        "the credential kept changing at the same time, link it again"
+    bail!(UserError::translated(
+        gitquarry_i18n::web::federation_tokens::credential_kept_changing
     ));
 }
 

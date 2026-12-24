@@ -124,6 +124,10 @@ msg!(unlinking_failed() {
     Locale::En => "unlinking the credential failed, try again later",
 });
 
+msg!(credential_kept_changing() {
+    Locale::Es => "la credencial no dejaba de cambiar al mismo tiempo, vuelve a enlazarla",
+    Locale::En => "the credential kept changing at the same time, link it again",
+});
 msg!(token_still_active() {
     Locale::Es => "no se ha podido borrar el token, sigue activo",
     Locale::En => "couldn't delete the token, it is still active",

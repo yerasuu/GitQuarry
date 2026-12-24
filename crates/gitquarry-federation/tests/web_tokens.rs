@@ -8,6 +8,7 @@ use gitquarry_federation::entities::Peer;
 use gitquarry_federation::state::FederationState;
 use gitquarry_federation::web::router;
 use gitquarry_federation::{access, domain};
+use gitquarry_test_support::undeletable::Undeletable;
 use gitquarry_test_support::{federation_state, send};
 use gitquarry_wire::Uid;
 use std::sync::Arc;
@@ -526,4 +527,31 @@ async fn the_page_and_its_answers_follow_the_language_core_names() {
         let html = send(&router(Arc::clone(&state)), req).await.body;
         assert!(html.contains(answer), "{form}: {html}");
     }
+}
+
+#[tokio::test]
+async fn a_credential_that_keeps_losing_its_write_says_so_in_the_viewers_language() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = federation_state(dir.path(), &fake_core().await);
+    let peer = Peer {
+        name: "acme".to_string(),
+        web_base_url: "https://acme.example".to_string(),
+        git_base_url: "https://acme.example".to_string(),
+        ..Default::default()
+    };
+    access::put_peer(state.backend.as_ref(), &state.cipher, &peer, None)
+        .await
+        .unwrap();
+    let state = Arc::new(FederationState {
+        backend: Undeletable::contested(Arc::clone(&state.backend), ".conf/peer-tokens/"),
+        ..Arc::unwrap_or_clone(state)
+    });
+
+    let req = as_alice(Request::post("/_account/tokens"))
+        .header("x-gitquarry-locale", "es")
+        .header("content-type", "application/x-www-form-urlencoded")
+        .body(Body::from("action=link_peer&peer=acme&secret=s"))
+        .unwrap();
+    let html = send(&router(state), req).await.body;
+    assert!(html.contains("no dejaba de cambiar al mismo tiempo"), "{html}");
 }
