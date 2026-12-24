@@ -18,6 +18,8 @@ use std::time::{Duration, SystemTime};
 enum Trap {
     /// Another host writes this manifest first.
     Raced(ResolvedRepo, Manifest),
+    /// Another host purges the repo first.
+    Purged(ResolvedRepo),
     Fails,
 }
 
@@ -84,6 +86,7 @@ impl Backend for Watched {
                     let (_, etag) = repo.remote.get_manifest().await?;
                     assert_eq!(repo.remote.put_manifest(&manifest, etag.as_deref()).await?, Cas::Ok);
                 }
+                Some(Trap::Purged(repo)) => repo.remote.delete_all().await?,
                 Some(Trap::Fails) => anyhow::bail!("the bucket is down"),
                 None => {}
             }
@@ -502,6 +505,25 @@ async fn a_push_of_a_pulled_ref_during_the_write_wins_and_the_rest_still_land() 
     w.assert_bucket_is_whole().await;
 
     assert_eq!(w.sync().await.diverged, ["refs/heads/main"]);
+}
+
+#[tokio::test]
+async fn a_pull_across_a_purge_leaves_nothing_behind() {
+    // A new ref fits in the manifest of a repo that has none, a moved one doesn't.
+    for name in ["refs/heads/new", "refs/heads/main"] {
+        let w = World::new().await;
+        w.forge_gets(&[name], "pulled\n").await;
+        let repo = w.other_host.resolve_repo("alice/source").await.unwrap().unwrap();
+        *w.watched.trap.lock().unwrap() = Some(Trap::Purged(repo));
+
+        let report = w.sync().await;
+
+        assert!(w.watched.trap.lock().unwrap().is_none(), "nothing was written");
+        assert_eq!(report.pulled, 0, "{name}");
+        assert_eq!(report.errors.len(), 1, "{name}: {report:?}");
+        let prefix = format!("repos/{}/", w.repo.uid);
+        assert_eq!(w.watched.inner.list_prefix(&prefix).await.unwrap(), [], "{name}");
+    }
 }
 
 #[tokio::test]

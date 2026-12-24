@@ -9,7 +9,7 @@ use gitquarry_core::app::{AppContext, ResolvedRepo};
 use gitquarry_core::storage::Cas;
 use gitquarry_core::storage::remote::{Manifest, Remote};
 use s3db::payload::MAX_OBJECT_BYTES;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use tracing::warn;
 
@@ -49,7 +49,8 @@ type Outcome = Result<Persisted, String>;
 /// another ref, one whose history is incomplete in `git_dir`, a new one the
 /// manifest has no room for. A failure of
 /// the upload or of the write itself fails every ref not settled by then, and
-/// moves none of them.
+/// moves none of them. So does a purge of the repo, which leaves nothing of
+/// this in the bucket.
 pub(crate) async fn persist_pulled_refs(
     ctx: &AppContext,
     resolved: &ResolvedRepo,
@@ -79,8 +80,16 @@ async fn write_unsettled(
     settled: &mut [Option<Outcome>],
 ) -> Result<()> {
     let mut tried = false;
+    let mut uploaded = BTreeSet::new();
     for attempt in 1..=MANIFEST_CAS_MAX_RETRIES {
-        let (mut manifest, etag) = read_manifest(resolved, pulled, settled).await?;
+        let read = resolved.remote.get_manifest().await?;
+        // Writing a manifest would bring a purged repo back without its config.
+        // A repo that never got a ref may have none, but not once a write has
+        // lost to another one.
+        if read.1.is_none() && (resolved.remote.discard_if_purged(&uploaded).await? || tried) {
+            bail!("the repo is gone, nothing was pulled");
+        }
+        let (mut manifest, etag) = refresh_if_moved(resolved, read, pulled, settled).await?;
         let mut have_tips: Vec<String> = manifest.refs.values().cloned().collect();
         for (pull, outcome) in pulled.iter().zip(settled.iter_mut()).filter(|(_, o)| o.is_none()) {
             *outcome = settle_against(&manifest.refs, pull);
@@ -138,6 +147,7 @@ async fn write_unsettled(
                 .remote
                 .upload_pack(&pack.base_name, &pack.pack_path, &pack.idx_path)
                 .await?;
+            uploaded.insert(pack.base_name);
         }
         match resolved.remote.put_manifest(&manifest, etag.as_deref()).await? {
             Cas::Ok => {
@@ -162,15 +172,15 @@ async fn write_unsettled(
     bail!("too many CAS conflicts persisting pulled refs to S3 (giving up after {MANIFEST_CAS_MAX_RETRIES} attempts)")
 }
 
-/// The manifest and its etag, not older than the bucket's where that would fail
-/// a ref: the hook of a push stores it from a process of its own, and this one's
-/// cache answers with the manifest from before until it expires.
-async fn read_manifest(
+/// `read`, or the bucket's manifest where `read` would fail a ref: the hook of a
+/// push stores it from a process of its own, and this one's cache answers with
+/// the manifest from before until it expires.
+async fn refresh_if_moved(
     resolved: &ResolvedRepo,
+    read: (Manifest, Option<String>),
     pulled: &[PulledRef],
     settled: &[Option<Outcome>],
 ) -> Result<(Manifest, Option<String>)> {
-    let read = resolved.remote.get_manifest().await?;
     let moved = pulled
         .iter()
         .zip(settled)

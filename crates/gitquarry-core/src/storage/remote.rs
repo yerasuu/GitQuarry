@@ -503,6 +503,22 @@ impl Remote {
         self.store().delete_pack(base_name).await
     }
 
+    /// Whether a purge wiped this repo while a write to it was under way, for a
+    /// writer that found no manifest in the bucket. Deletes `uploaded` then, the
+    /// packs that writer had put there and nothing else would reach. They stay
+    /// when only the manifest is missing: that repo is damaged, and its packs
+    /// are what it is recovered from.
+    ///
+    /// After a `true` the writer must not store a manifest: it would bring the
+    /// repo back without a config.
+    ///
+    /// # Errors
+    ///
+    /// The bucket couldn't be asked, or a delete failed.
+    pub async fn discard_if_purged(&self, uploaded: &BTreeSet<String>) -> Result<bool> {
+        self.store().discard_if_purged(uploaded).await
+    }
+
     /// Encrypts the contents of `path` and uploads it to `suffix`, streaming
     /// (see [`crate::crypto::Cipher::seal_stream`]) — bounded memory
     /// regardless of `path`'s size, unlike a plain [`crate::crypto::Cipher::seal`].
