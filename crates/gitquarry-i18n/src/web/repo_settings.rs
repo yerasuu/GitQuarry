@@ -503,6 +503,7 @@ msg!(deletions_applied_none() { Locale::Es => "ningún borrado aplicado todavía
 msg!(deletions_header_deleted_at() { Locale::Es => "borrado", Locale::En => "deleted" });
 msg!(deletions_header_by() { Locale::Es => "por", Locale::En => "by" });
 msg!(deletions_restore_button() { Locale::Es => "restaurar", Locale::En => "restore" });
+msg!(deletions_restore_as_label() { Locale::Es => "con otro nombre (opcional)", Locale::En => "under another name (optional)" });
 msg!(deletions_restored_label(by: &str) { Locale::Es => "restaurado por {by}", Locale::En => "restored by {by}" });
 msg!(deletions_expired_label() { Locale::Es => "retención vencida", Locale::En => "retention over" });
 msg!(deletions_approved_flash(count: usize) {
@@ -524,6 +525,10 @@ msg!(deletions_invalid_entry() {
 msg!(deletions_invalid_restore() {
     Locale::Es => "el borrado a restaurar no es válido; recarga la página.",
     Locale::En => "the deletion to restore is not valid; reload the page.",
+});
+msg!(deletions_invalid_new_name() {
+    Locale::Es => "el nombre con el que restaurar no es válido para una rama o un tag.",
+    Locale::En => "the name to restore under is not valid for a branch or tag.",
 });
 msg!(deletions_refused_not_found() {
     Locale::Es => "ese borrado ya no está en la cola.",
@@ -551,8 +556,12 @@ msg!(restore_refused_no_record() {
     Locale::En => "no deletion of that ref can be restored (none, restored already or expired).",
 });
 msg!(restore_refused_ref_exists(sha: &str) {
-    Locale::Es => "el ref existe otra vez en {sha}; una restauración nunca lo sobrescribe.",
-    Locale::En => "the ref exists again at {sha}; a restore never overwrites it.",
+    Locale::Es => "ya existe un ref con ese nombre en {sha}; una restauración nunca lo sobrescribe: restáuralo con otro nombre.",
+    Locale::En => "a ref of that name exists at {sha}; a restore never overwrites it: restore it under another name.",
+});
+msg!(restore_refused_other_kind() {
+    Locale::Es => "una rama solo se restaura como rama y un tag, como tag.",
+    Locale::En => "a branch is only restored as a branch, and a tag as a tag.",
 });
 msg!(restore_refused_nested(other: &str) {
     Locale::Es => "el ref no cabe junto a {other}: git no admite un ref dentro del nombre de otro.",

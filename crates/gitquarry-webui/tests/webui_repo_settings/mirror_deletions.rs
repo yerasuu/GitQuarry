@@ -13,6 +13,7 @@ use gitquarry_mirror_external::deletion::{
     DeletionCandidate, DeletionClass, DeletionDecision, DeletionPlan, DeletionSide, PendingDeletion, PendingKind,
     PendingStatus, list_pending, record_pending,
 };
+use gitquarry_test_support::Work;
 
 const SENTINEL: &str = "ghp_SENTINEL_TOKEN_12345";
 const OLD: &str = "1111111111111111111111111111111111111111";
@@ -564,6 +565,52 @@ async fn a_restore_the_repo_cant_honour_says_why_and_changes_nothing() {
         malformed.body
     );
     assert_eq!(records(&gq, &mirror).await[0].status, PendingStatus::Applied);
+}
+
+#[tokio::test]
+async fn a_deleted_branch_whose_name_is_taken_is_restored_under_the_name_typed() {
+    let gq = Instance::new().await;
+    let mirror = seed(&gq, RefDeletionMode::Auto).await;
+    let work = Work::new().await;
+    let lost = work.commit(&[("f.txt", "one\n")], "one").await;
+    let main = work.commit(&[("f.txt", "two\n")], "two").await;
+    work.push(&gq.resolved().await, "refs/heads/main").await;
+    store_applied(&gq, &mirror, "refs/heads/main", &lost).await;
+    assert!(page(&gq).await.contains(r#"name="restore_as""#));
+    let root = gq.login("root").await;
+    let restore = async |name: &str| {
+        let fields = [
+            ("conf_action", "restore_deletion"),
+            ("mirror_id", mirror.id.as_str()),
+            ("restore_side", "local"),
+            ("restore_ref", "refs/heads/main"),
+            ("restore_sha", lost.as_str()),
+            ("restore_as", name),
+        ];
+        gq.save(&root, &fields).await.body
+    };
+
+    for (name, says) in [
+        ("", "restore it under another name"),
+        ("main", "restore it under another name"),
+        ("a..b", "not valid for a branch or tag"),
+        ("refs/notes/x", "not valid for a branch or tag"),
+        ("refs/tags/v1", "a branch is only restored as a branch"),
+    ] {
+        let body = restore(name).await;
+        assert!(body.contains("flash-err") && body.contains(says), "{name:?}: {body}");
+    }
+    assert_eq!(records(&gq, &mirror).await[0].status, PendingStatus::Applied);
+
+    let body = restore(" rescued ").await;
+    assert!(body.contains("ref refs/heads/rescued restored"), "{body}");
+    let (manifest, _etag) = gq.resolved().await.remote.get_manifest().await.unwrap();
+    let expected = [("refs/heads/main", main), ("refs/heads/rescued", lost.clone())];
+    assert_eq!(
+        manifest.refs,
+        expected.map(|(name, sha)| (name.to_string(), sha)).into()
+    );
+    assert_eq!(records(&gq, &mirror).await[0].status, PendingStatus::Restored);
 }
 
 #[tokio::test]

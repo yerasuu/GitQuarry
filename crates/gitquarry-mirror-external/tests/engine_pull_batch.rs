@@ -1228,11 +1228,17 @@ async fn kept(w: &World, name: &str) -> Vec<String> {
 
 /// Restores `name` from its record as `host` sees the repo.
 async fn restore(w: &World, host: &AppContext, name: &str) {
+    restore_as(w, host, name, None).await;
+}
+
+async fn restore_as(w: &World, host: &AppContext, name: &str, new_name: Option<&str>) {
+    let new_name = new_name.map(|name| name.parse().unwrap());
     let repo = host.resolve_repo("alice/source").await.unwrap().unwrap();
     let request = deletion::RestoreRequest {
         side: deletion::DeletionSide::Local,
         ref_name: name,
         expected_sha: None,
+        new_name: new_name.as_ref(),
     };
     deletion::restore_deleted_ref(host, &repo, &w.stored().await, request, "alice")
         .await
@@ -1461,7 +1467,11 @@ async fn unsaved_commits_the_forge_lost_can_be_restored_after_a_push_before_the_
         assert_eq!(kept(&w, name).await, std::slice::from_ref(&unsaved), "{name}: once");
     }
     restore(&w, &w.other_host, LOST).await;
-    assert_eq!(w.holds(LOST).await, Some(unsaved));
+    assert_eq!(w.holds(LOST).await.as_ref(), Some(&unsaved));
+    let rescued = "refs/heads/rescued";
+    restore_as(&w, &w.other_host, main, Some(rescued)).await;
+    assert_eq!(w.holds(rescued).await, Some(unsaved));
+    assert_eq!(w.holds(main).await, Some(w.base.clone()), "main stays as it was");
     w.assert_bucket_is_whole().await;
 }
 

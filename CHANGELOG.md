@@ -127,6 +127,7 @@ serves for the running version.
 - `[mirrors.forges."HOST"] asset_trusted_cidrs`: private ranges an asset
   download redirect from that forge may reach, for one whose asset storage is
   on a private network.
+- A branch or tag that a mirror deleted, or whose commits it kept because the forge rewrote them, can be restored under another name when its own is taken again: the name field next to the button in the mirrors tab, or `gitquarry mirror restore ... --as REF`. The ref that has the name now isn't touched, and one that already has the new name is never overwritten.
 - `gitquarry fsck --unfinished-repos [--apply]` lists what a fork left in the
   bucket when the server was killed half-way. It is deleted only by a run with
   `--apply` at least 24 hours after another one that found it exactly the same.

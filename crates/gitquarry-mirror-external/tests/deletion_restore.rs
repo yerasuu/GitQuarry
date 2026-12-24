@@ -15,6 +15,7 @@ use gitquarry_mirror_external::deletion::{
     AUDIT_DELETION_RESTORED, DeletionSide, PendingDeletion, PendingStatus, RestoreRefused, RestoreRequest,
     list_pending, preview_restore, restorable, restore_deleted_ref,
 };
+use gitquarry_mirror_external::divergence::MirrorRefName;
 use gitquarry_mirror_external::domain;
 use gitquarry_mirror_external::engine::{SyncReport, SyncTrigger, sync_mirror_once};
 use gitquarry_test_support::interrupted::{Before, Interrupted};
@@ -190,8 +191,35 @@ impl Fixture {
             side,
             ref_name,
             expected_sha: None,
+            new_name: None,
         };
         restore_deleted_ref(&self.ctx, &self.repo, &self.mirror().await, request, "alice").await
+    }
+
+    async fn restore_as(
+        &self,
+        side: DeletionSide,
+        ref_name: &str,
+        new_name: &str,
+    ) -> anyhow::Result<gitquarry_mirror_external::deletion::RestorePlan> {
+        let new_name: MirrorRefName = new_name.parse().unwrap();
+        let request = RestoreRequest {
+            side,
+            ref_name,
+            expected_sha: None,
+            new_name: Some(&new_name),
+        };
+        restore_deleted_ref(&self.ctx, &self.repo, &self.mirror().await, request, "alice").await
+    }
+
+    /// `BRANCH` exists again on both sides, at `sha`.
+    async fn branch_is_back_at(&self, sha: &str) {
+        let (mut manifest, etag) = self.repo.remote.get_manifest().await.unwrap();
+        manifest.refs.insert(BRANCH.to_string(), sha.to_string());
+        self.repo.remote.put_manifest(&manifest, etag.as_deref()).await.unwrap();
+        git(&self.target, &["update-ref", BRANCH, sha]).await;
+        self.sync().await;
+        assert_eq!(self.last_synced(BRANCH).await.as_deref(), Some(sha));
     }
 
     async fn local(&self, name: &str) -> Option<String> {
@@ -366,6 +394,7 @@ async fn a_local_restore_refuses_a_ref_nested_with_one_made_since() {
             side: DeletionSide::Local,
             ref_name: deleted,
             expected_sha: None,
+            new_name: None,
         };
         let previewed = preview_restore(&f.ctx, &f.repo, &f.mirror().await, request).await;
         let result = f.restore(DeletionSide::Local, deleted).await;
@@ -451,6 +480,7 @@ async fn a_preview_writes_nothing() {
         side: DeletionSide::Local,
         ref_name: TAG,
         expected_sha: Some(&h.c),
+        new_name: None,
     };
 
     let plan = preview_restore(&f.ctx, &f.repo, &f.mirror().await, request)
@@ -583,6 +613,7 @@ async fn a_restore_across_a_purge_does_not_bring_the_repo_back() {
         side: DeletionSide::Local,
         ref_name: BRANCH,
         expected_sha: None,
+        new_name: None,
     };
 
     let restored = restore_deleted_ref(&server, &repo, &f.mirror().await, request, "alice").await;
@@ -592,4 +623,68 @@ async fn a_restore_across_a_purge_does_not_bring_the_repo_back() {
     assert_eq!(left, [], "{restored:?}");
     let error = restored.unwrap_err().to_string();
     assert!(error.contains("purged"), "{error}");
+}
+
+#[tokio::test]
+async fn a_branch_whose_name_is_taken_again_is_restored_under_another() {
+    const RESCUED: &str = "refs/heads/rescued";
+    for side in [DeletionSide::Local, DeletionSide::Remote] {
+        let h = history().await;
+        let f = Fixture::new(&h, SyncDirection::Bidirectional).await;
+        match side {
+            DeletionSide::Local => f.deleted_on_the_forge(&[BRANCH]).await,
+            DeletionSide::Remote => f.deleted_here(&[BRANCH]).await,
+        }
+        f.branch_is_back_at(&h.a).await;
+        let taken = f.restore(side, BRANCH).await;
+        assert_eq!(refused(taken), RestoreRefused::RefExists { sha: h.a.clone() });
+
+        let plan = f.restore_as(side, BRANCH, RESCUED).await.unwrap();
+
+        assert_eq!((plan.ref_name.as_str(), plan.already_there), (RESCUED, false));
+        let restored = match side {
+            DeletionSide::Local => f.local(RESCUED).await,
+            DeletionSide::Remote => f.remote(RESCUED).await,
+        };
+        assert_eq!(restored.as_ref(), Some(&h.b), "{side:?}");
+        // The mirror still knows the branch that kept the name.
+        assert_eq!(f.last_synced(BRANCH).await.as_ref(), Some(&h.a), "{side:?}");
+        assert_eq!(f.records().await[0].status, PendingStatus::Restored);
+        let audit = f.audited(AUDIT_DELETION_RESTORED).await;
+        let detail = format!("{}: {} {BRANCH} at {} as {RESCUED}", f.mirror_id, side.as_str(), h.b);
+        assert_eq!(audit[0].detail.as_deref(), Some(detail.as_str()));
+
+        let report = f.sync().await;
+        assert!(report.deletions_applied.is_empty(), "{report:?}");
+        for (name, sha) in [(BRANCH, &h.a), (RESCUED, &h.b)] {
+            assert_eq!(f.local(name).await.as_ref(), Some(sha), "{side:?} {name}");
+            assert_eq!(f.remote(name).await.as_ref(), Some(sha), "{side:?} {name}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn another_name_must_be_free_and_of_the_same_kind() {
+    let h = history().await;
+    let f = Fixture::new(&h, SyncDirection::Bidirectional).await;
+    f.deleted_on_the_forge(&[BRANCH]).await;
+    let (before, _) = f.repo.remote.get_manifest().await.unwrap();
+
+    for (name, expected) in [
+        (MAIN, RestoreRefused::RefExists { sha: h.a.clone() }),
+        (
+            "refs/heads/main/rescued",
+            RestoreRefused::Nested {
+                other: MAIN.to_string(),
+            },
+        ),
+        ("refs/tags/rescued", RestoreRefused::OtherKind),
+    ] {
+        let result = f.restore_as(DeletionSide::Local, BRANCH, name).await;
+        assert_eq!(refused(result), expected, "{name}");
+    }
+
+    let (after, _) = f.repo.remote.get_manifest().await.unwrap();
+    assert_eq!(after.refs, before.refs);
+    assert_eq!(f.records().await[0].status, PendingStatus::Applied);
 }

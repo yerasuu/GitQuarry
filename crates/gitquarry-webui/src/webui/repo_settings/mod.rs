@@ -695,6 +695,10 @@ pub(crate) struct RepoConfForm {
     restore_ref: String,
     #[serde(default)]
     restore_sha: String,
+    /// Only read by `restore_deletion`: the name to restore under, empty for
+    /// the record's own.
+    #[serde(default)]
+    restore_as: String,
     /// Only read by `restore_release_trash`/`purge_release_trash`: the trash
     /// record's id, and for a purge the same id typed back.
     #[serde(default)]

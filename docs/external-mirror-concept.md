@@ -864,7 +864,12 @@ replaced token leaves no copy (`tests/mirror_token_history.rs`).
 **Restore** (`deletion::restore_deleted_ref`, `preview_restore`; module
 `deletion/restore.rs`). The request names side and exact ref, and optionally
 the sha; without it the newest restorable record of that side and ref is
-used. Checks, all before writing, the same in the preview:
+used. `new_name` restores it under another name (`--as REF` in the CLI, a field
+next to the button in the tab), for a record whose own name is taken again:
+every check and write below is then made for that name, and the ref that has the
+record's own, with what `last_synced` says of it, isn't touched. It is checked
+by `validate_mirror_ref_name`, and a branch only comes back as a branch and a
+tag as a tag, else `OtherKind`. Checks, all before writing, the same in the preview:
 
 1. A restorable record exists, else `RestoreRefused::NoRecord`.
 2. The side's current ref: the manifest here, one `ls-remote` on the forge
@@ -890,7 +895,8 @@ overwritten. Afterwards the record becomes `Restored` (CAS, with
 `restored_by`, `restored_at`), stays as history until its retention ends and
 no longer keeps objects in `repack`; an audit entry
 `mirror.deletion.restored` names the acting user, target the repo, detail
-`<mirror id>: <side> <ref> at <sha>`.
+`<mirror id>: <side> <ref> at <sha>`, followed by ` as <new name>` if it was
+restored under another.
 
 **The tombstone after a restore.** The deletion already dropped the ref from
 `last_synced`. The restore records the restored sha there only when both
@@ -910,7 +916,7 @@ push-only one. Either way no later run deletes it again
 lists each mirror's queue and records with their state (`pending`,
 `approved`, `cancelled`, `restorable`, `restored`, `expired`).
 `gitquarry mirror restore --repo OWNER/NAME --mirror ID --ref REF --side
-local|remote [--apply]` restores; without `--apply` it runs the preview. Both
+local|remote [--as REF] [--apply]` restores; without `--apply` it runs the preview. Both
 open a throwaway local mirror, never the server's cache directory, refuse a
 bucket above their reader floor (`migrations::ensure_readable`) and audit as
 `operator`. The button in the mirrors tab is #261's.

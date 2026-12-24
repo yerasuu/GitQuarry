@@ -385,6 +385,43 @@ async fn mirror_restore_brings_a_deleted_tag_back_after_a_repack() {
     assert!(!again.status.success());
 }
 
+/// The tag exists again here at another commit, which stays.
+#[tokio::test]
+async fn mirror_restore_takes_another_name_when_the_tag_exists_again() {
+    let f = Fixture::new().await;
+    let base = {
+        let ctx = instance(f.dir.path(), "mirrors-again").await;
+        let remote = resolve(&ctx).await.remote;
+        let (mut manifest, etag) = remote.get_manifest().await.unwrap();
+        let base = manifest.refs[MAIN].clone();
+        manifest.refs.insert(TAG.to_string(), base.clone());
+        remote.put_manifest(&manifest, etag.as_deref()).await.unwrap();
+        base
+    };
+    let restore = |more: &[&str]| {
+        let args = ["mirror", "restore", "--repo", REPO, "--mirror", &f.mirror_id];
+        let out = f.run_any(&[&args[..], &["--ref", TAG, "--side", "local"], more].concat());
+        let said = [out.stdout, out.stderr].concat();
+        (out.status.success(), String::from_utf8(said).unwrap())
+    };
+
+    let (ok, said) = restore(&["--apply"]);
+    assert!(!ok && said.contains("can use another name"), "{said}");
+    let (ok, said) = restore(&["--apply", "--as", "rescued"]);
+    assert!(!ok && said.contains("--as takes the full name"), "{said}");
+    let (ok, said) = restore(&["--as", "refs/tags/rescued"]);
+    assert!(ok, "{said}");
+    let line = format!("would restore as refs/tags/rescued: local {TAG} at {}", f.c);
+    assert!(said.contains(&line), "{said}");
+    let (ok, said) = restore(&["--apply", "--as", "refs/tags/rescued"]);
+    assert!(ok, "{said}");
+
+    assert_eq!(f.local_tag().await, Some(base));
+    let ctx = instance(f.dir.path(), "mirrors-rescued").await;
+    let (manifest, _etag) = resolve(&ctx).await.remote.get_manifest().await.unwrap();
+    assert_eq!(manifest.refs.get("refs/tags/rescued"), Some(&f.c));
+}
+
 /// A record of the other side doesn't exist: nothing to restore.
 #[tokio::test]
 async fn mirror_restore_refuses_a_side_with_no_record() {

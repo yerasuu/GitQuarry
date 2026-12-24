@@ -12,6 +12,7 @@ use super::{
     DeletionSide, PendingRef, PendingRelease, PendingStatus, RestorePlan, RestoreRequest, list_pending, restorable,
 };
 use crate::access::{self, ExternalMirror};
+use crate::divergence::MirrorRefName;
 use crate::validate::validate_mirror_id;
 use anyhow::{Context, Result, bail};
 use gitquarry_core::app::{AppContext, ResolvedRepo};
@@ -26,7 +27,7 @@ usage:
   gitquarry mirror approve|cancel --repo OWNER/NAME --mirror ID --side local|remote --expect VALUE
                                   (--ref REF | --release TAG [--asset NAME]) [--bucket NAME]
   gitquarry mirror restore --repo OWNER/NAME --mirror ID --ref REF --side local|remote
-                           [--apply] [--bucket NAME]
+                           [--as REF] [--apply] [--bucket NAME]
   gitquarry mirror diff --repo OWNER/NAME --mirror ID --ref REF [--file PATH]
                         [--local-offset N] [--remote-offset N] [--bucket NAME]
   gitquarry mirror force --repo OWNER/NAME --mirror ID --ref REF --direction local|remote
@@ -57,7 +58,8 @@ mirror.deletion.approved or mirror.deletion.cancelled with actor 'operator'.
 restore recreates a branch or tag the mirror deleted, at the sha of the
 newest restorable record of that side and ref, on that same side: 'local'
 for one deleted in this repo, 'remote' for one deleted on the forge. It
-never overwrites a ref that exists again, and needs the objects still in
+never overwrites a ref that exists again: --as restores it under another name
+instead and leaves that ref as it is. It needs the objects still in
 the repo's packs, which 'gitquarry repack' keeps while the record is
 restorable. Without --apply it only says what it would do, after the same
 checks (a remote one asks the forge for its refs). Audited as
@@ -68,6 +70,9 @@ mirror.deletion.restored with actor 'operator'.
   --ref REF          the full ref name, e.g. refs/tags/v1 or refs/heads/main
   --side SIDE        local or remote: where the ref was deleted (restore), or
                      where the deletion applies (approve, cancel)
+  --as REF           with restore, the full ref name to restore it under, a
+                     branch for a branch and a tag for a tag; one that exists
+                     at another commit is refused
   --release TAG      the tag of a queued release deletion
   --asset NAME       with --release, the asset of a queued asset deletion
   --expect VALUE     the sha or value the deletions listing shows
@@ -85,6 +90,7 @@ enum Command {
         mirror: String,
         ref_name: String,
         side: DeletionSide,
+        new_name: Option<MirrorRefName>,
         apply: bool,
     },
     Decide {
@@ -123,7 +129,7 @@ fn parse_args(rest: &[String]) -> Result<Option<Args>> {
         Some(other) => bail!("unknown mirror command: {other}\n\n{USAGE}"),
     };
     let (mut bucket, mut repo, mut mirror, mut ref_name, mut side) = (None, None, None, None, None);
-    let (mut tag, mut asset, mut expect) = (None, None, None);
+    let (mut tag, mut asset, mut expect, mut new_name) = (None, None, None, None);
     let mut apply = false;
     while let Some(arg) = it.next() {
         let mut value = || it.next().cloned().with_context(|| format!("{arg} needs a value"));
@@ -169,6 +175,13 @@ fn parse_args(rest: &[String]) -> Result<Option<Args>> {
                 }
                 expect = Some(value);
             }
+            "--as" if subcommand == "restore" => {
+                new_name = Some(
+                    value()?
+                        .parse()
+                        .context("--as takes the full name of a branch or tag, e.g. refs/heads/rescued")?,
+                )
+            }
             "--apply" if subcommand == "restore" => apply = true,
             "--help" | "-h" => {
                 println!("{USAGE}"); // stdout, not tracing, because --help output is the CLI's answer
@@ -208,6 +221,7 @@ fn parse_args(rest: &[String]) -> Result<Option<Args>> {
             mirror: mirror.context("--mirror is required")?,
             ref_name: ref_name.context("--ref is required")?,
             side: side.context("--side is required")?,
+            new_name,
             apply,
         },
     };
@@ -250,6 +264,7 @@ pub async fn run(rest: &[String]) -> Result<()> {
             mirror,
             ref_name,
             side,
+            new_name,
             apply,
         } => {
             let mirror = stored_mirror(&ctx, &resolved, &mirror).await?;
@@ -257,6 +272,7 @@ pub async fn run(rest: &[String]) -> Result<()> {
                 side,
                 ref_name: &ref_name,
                 expected_sha: None,
+                new_name: new_name.as_ref(),
             };
             let plan = match apply {
                 true => super::restore_deleted_ref(&ctx, &resolved, &mirror, request, ACTOR).await?,
@@ -442,10 +458,14 @@ fn render_plan(plan: &RestorePlan, applied: bool) -> String {
             .map(|who| format!(" by {who}"))
             .unwrap_or_default()
     );
-    match (plan.already_there, applied) {
-        (true, true) => format!("already there, record marked restored: {what}"),
-        (true, false) => format!("already there, would mark the record restored: {what}"),
-        (false, true) => format!("restored: {what}"),
-        (false, false) => format!("would restore: {what}"),
+    let outcome = match (plan.already_there, applied) {
+        (true, true) => "already there, record marked restored",
+        (true, false) => "already there, would mark the record restored",
+        (false, true) => "restored",
+        (false, false) => "would restore",
+    };
+    match plan.ref_name == record.ref_name {
+        true => format!("{outcome}: {what}"),
+        false => format!("{outcome} as {}: {what}", plan.ref_name),
     }
 }

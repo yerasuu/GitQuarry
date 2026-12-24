@@ -1,7 +1,8 @@
 //! Restoring a ref a mirror run deleted (#286, `docs/external-mirror-concept.md`
 //! §8.1): the ref is recreated, on the side it was deleted from, at the sha
 //! its [`PendingStatus::Applied`] record names, and only where nothing holds
-//! that name now. Nothing is ever overwritten.
+//! that name now. Nothing is ever overwritten: where the name is taken again,
+//! the user picks another one and the ref holding it stays as it is.
 //!
 //! What the next sync makes of a restored ref is decided by the mirror's
 //! `last_synced` memory, which the deletion already dropped. The restore
@@ -13,8 +14,9 @@
 //! still missing would make the next run plan the very deletion again.
 
 use super::pending::{self, PendingDeletion, PendingKind, PendingStatus};
-use super::plan::DeletionSide;
+use super::plan::{DeletionClass, DeletionSide};
 use crate::access::{self, ExternalMirror};
+use crate::divergence::MirrorRefName;
 use anyhow::{Result, bail};
 use gitquarry_core::app::{AppContext, Mirror, ResolvedRepo};
 use gitquarry_core::storage::Cas;
@@ -36,6 +38,9 @@ pub struct RestoreRequest<'a> {
     /// The record's sha, as the user saw it; `None` takes the newest record
     /// of that side and ref.
     pub expected_sha: Option<&'a str>,
+    /// The name to restore it under instead of its own: a branch for a
+    /// branch, a tag for a tag.
+    pub new_name: Option<&'a MirrorRefName>,
 }
 
 /// Why a restore changed nothing.
@@ -45,9 +50,11 @@ pub enum RestoreRefused {
     /// retention: never deleted by this mirror, restored already, or its
     /// record expired.
     NoRecord,
-    /// Something holds the name again, at another sha. A restore never
-    /// overwrites it.
+    /// Something holds the name to restore under, at another sha. A restore
+    /// never overwrites it.
     RefExists { sha: String },
+    /// A branch under a tag's name, or a tag under a branch's.
+    OtherKind,
     /// Another ref of this repo leaves no room for the name: git can't hold
     /// `release` and `release/1` at once.
     Nested { other: String },
@@ -65,8 +72,12 @@ impl std::fmt::Display for RestoreRefused {
                 f.write_str("no deletion of that ref by this mirror can be restored (none, restored or expired)")
             }
             RestoreRefused::RefExists { sha } => {
-                write!(f, "the ref exists again at {sha}; a restore never overwrites it")
+                write!(
+                    f,
+                    "a ref of that name exists at {sha}; a restore never overwrites it, but can use another name"
+                )
             }
+            RestoreRefused::OtherKind => f.write_str("a branch is only restored as a branch, and a tag as a tag"),
             RestoreRefused::Nested { other } => write!(f, "the ref can't exist next to '{other}' in this repo"),
             RestoreRefused::ObjectsMissing => f.write_str("the deleted ref's objects are no longer in this repo"),
             RestoreRefused::Policy(reason) => write!(f, "refused by this repo's own policy: {reason}"),
@@ -81,6 +92,9 @@ impl std::error::Error for RestoreRefused {}
 pub struct RestorePlan {
     /// The record restored from.
     pub record: PendingDeletion,
+    /// The name it is restored under, the record's own unless the request
+    /// named another.
+    pub ref_name: String,
     /// The side already holds the ref at the record's sha (pushed or
     /// pulled again since): restoring only marks the record.
     pub already_there: bool,
@@ -112,8 +126,9 @@ pub async fn preview_restore(
 }
 
 /// Recreates the deleted ref on the side it was deleted from, as `actor`,
-/// marks its record [`PendingStatus::Restored`] and audits it as
-/// [`AUDIT_DELETION_RESTORED`] against the repo.
+/// under its own name or [`RestoreRequest::new_name`], marks its record
+/// [`PendingStatus::Restored`] and audits it as [`AUDIT_DELETION_RESTORED`]
+/// against the repo.
 ///
 /// - Here: through this repo's push policy (as a creation: a protected
 ///   branch or tag may be recreated), by compare-and-swap on the manifest
@@ -137,20 +152,25 @@ pub async fn restore_deleted_ref(
     actor: &str,
 ) -> Result<RestorePlan> {
     let prepared = prepare(ctx, resolved, mirror, request).await?;
-    let record = &prepared.plan.record;
+    let (record, ref_name) = (&prepared.plan.record, prepared.plan.ref_name.as_str());
+    let sha = &record.expected_sha;
     let bare_repo = &prepared.local_mirror.path;
     if !prepared.plan.already_there {
         match record.side {
-            DeletionSide::Local => recreate_local(resolved, bare_repo, record).await?,
-            DeletionSide::Remote => recreate_remote(mirror, bare_repo, record).await?,
+            DeletionSide::Local => recreate_local(resolved, bare_repo, ref_name, sha).await?,
+            DeletionSide::Remote => recreate_remote(mirror, bare_repo, ref_name, sha).await?,
         }
     }
     mark_restored(ctx, resolved, &mirror.id, &prepared.name, actor).await?;
-    settle_last_synced(ctx, resolved, mirror, record).await;
+    settle_last_synced(ctx, resolved, mirror, record, ref_name).await;
     let (config, _etag) = resolved.remote.get_repo_config().await?;
     let target = match config.full_name.as_str() {
         "" => resolved.uid.as_str(),
         name => name,
+    };
+    let renamed = match ref_name == record.ref_name {
+        true => String::new(),
+        false => format!(" as {ref_name}"),
     };
     gitquarry_core::storage::audit::record(
         ctx.backend().as_ref(),
@@ -159,11 +179,10 @@ pub async fn restore_deleted_ref(
         AUDIT_DELETION_RESTORED,
         target,
         Some(format!(
-            "{}: {} {} at {}",
+            "{}: {} {} at {sha}{renamed}",
             mirror.id,
             record.side.as_str(),
             record.ref_name,
-            record.expected_sha
         )),
     )
     .await;
@@ -186,18 +205,23 @@ async fn prepare(
     request: RestoreRequest<'_>,
 ) -> Result<Prepared> {
     let (name, record) = find_record(ctx, resolved, mirror, request).await?;
+    let ref_name = request.new_name.map_or(record.ref_name.as_str(), MirrorRefName::as_str);
+    if DeletionClass::of_ref(ref_name) != DeletionClass::of_ref(&record.ref_name) {
+        return Err(RestoreRefused::OtherKind.into());
+    }
+    let ref_name = ref_name.to_string();
     let local_mirror = ctx.open_mirror(resolved).await?;
     let sha = &record.expected_sha;
     let current = match record.side {
         DeletionSide::Local => {
             let (mut manifest, _etag) = resolved.remote.get_manifest().await?;
-            let current = manifest.refs.remove(&record.ref_name);
+            let current = manifest.refs.remove(&ref_name);
             if current.is_none() {
-                refuse_nested(&manifest, &record.ref_name)?;
+                refuse_nested(&manifest, &ref_name)?;
             }
             current
         }
-        DeletionSide::Remote => remote_sha(ctx, mirror, &record.ref_name).await?,
+        DeletionSide::Remote => remote_sha(ctx, mirror, &ref_name).await?,
     };
     let already_there = match current {
         Some(current) if current == *sha => true,
@@ -210,13 +234,17 @@ async fn prepare(
         }
         if record.side == DeletionSide::Local {
             let gate = gitquarry_core::mirror::policy::InboundGate::load(ctx, resolved).await?;
-            if let Some(reason) = gate.check(ctx, &local_mirror.path, &record.ref_name, None, sha).await? {
+            if let Some(reason) = gate.check(ctx, &local_mirror.path, &ref_name, None, sha).await? {
                 return Err(RestoreRefused::Policy(reason).into());
             }
         }
     }
     Ok(Prepared {
-        plan: RestorePlan { record, already_there },
+        plan: RestorePlan {
+            record,
+            ref_name,
+            already_there,
+        },
         name,
         local_mirror,
     })
@@ -273,8 +301,7 @@ fn refuse_nested(manifest: &Manifest, ref_name: &str) -> Result<(), RestoreRefus
 ///
 /// Never creates the manifest: the ref was deleted from one, so a repo without
 /// it was purged meanwhile, or is damaged and needs all its refs back.
-async fn recreate_local(resolved: &ResolvedRepo, bare_repo: &std::path::Path, record: &PendingDeletion) -> Result<()> {
-    let (ref_name, sha) = (&record.ref_name, &record.expected_sha);
+async fn recreate_local(resolved: &ResolvedRepo, bare_repo: &std::path::Path, ref_name: &str, sha: &str) -> Result<()> {
     for attempt in 1..=RESTORE_MAX_RETRIES {
         let (mut manifest, etag) = resolved.remote.get_manifest().await?;
         if etag.is_none() {
@@ -286,7 +313,7 @@ async fn recreate_local(resolved: &ResolvedRepo, bare_repo: &std::path::Path, re
             None => {}
         }
         refuse_nested(&manifest, ref_name)?;
-        manifest.refs.insert(ref_name.clone(), sha.clone());
+        manifest.refs.insert(ref_name.to_string(), sha.to_string());
         crate::pulled_refs::give_head(&mut manifest, ref_name);
         match resolved.remote.put_manifest(&manifest, etag.as_deref()).await? {
             Cas::Ok => {
@@ -306,16 +333,19 @@ async fn recreate_local(resolved: &ResolvedRepo, bare_repo: &std::path::Path, re
     )
 }
 
-/// Pushes the record's sha to the forge under a lease that the ref must not
-/// exist ([git-push: --force-with-lease](https://git-scm.com/docs/git-push#Documentation/git-push.txt---force-with-leaseltrefnamegt),
+/// Pushes `sha` to the forge under a lease that the ref must not exist ([git-push: --force-with-lease](https://git-scm.com/docs/git-push#Documentation/git-push.txt---force-with-leaseltrefnamegt),
 /// an empty `<expect>`).
-async fn recreate_remote(mirror: &ExternalMirror, bare_repo: &std::path::Path, record: &PendingDeletion) -> Result<()> {
-    let (ref_name, sha) = (&record.ref_name, &record.expected_sha);
+async fn recreate_remote(
+    mirror: &ExternalMirror,
+    bare_repo: &std::path::Path,
+    ref_name: &str,
+    sha: &str,
+) -> Result<()> {
     let pushed = crate::git_remote::push_atomic_with_leases(
         bare_repo,
         &mirror.remote_url,
         mirror.token.expose(),
-        &[(ref_name.clone(), String::new())],
+        &[(ref_name.to_string(), String::new())],
         &[format!("{sha}:{ref_name}")],
     )
     .await;
@@ -382,14 +412,18 @@ async fn mark_restored(
 /// restore doesn't ask the forge and leaves recording to the next run,
 /// which records a ref both sides agree on by itself.
 ///
+/// `ref_name` is the name restored under. What the mirror remembers of the
+/// record's own name, when that is another, belongs to the ref holding it now.
+///
 /// Logged, not returned: the ref is restored either way.
 async fn settle_last_synced(
     ctx: &AppContext,
     resolved: &ResolvedRepo,
     mirror: &ExternalMirror,
     record: &PendingDeletion,
+    ref_name: &str,
 ) {
-    let (backend, uid, ref_name) = (ctx.backend(), &resolved.uid, &record.ref_name);
+    let (backend, uid) = (ctx.backend(), &resolved.uid);
     let both_sides = match record.side {
         DeletionSide::Remote => match resolved.remote.get_manifest().await {
             Ok((manifest, _etag)) => manifest.refs.get(ref_name) == Some(&record.expected_sha),

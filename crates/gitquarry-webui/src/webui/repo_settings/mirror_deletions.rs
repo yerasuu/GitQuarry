@@ -24,6 +24,7 @@ use gitquarry_mirror_external::deletion::{
     PendingStatus, RestoreRefused, RestoreRequest, approve, approve_release, cancel, cancel_release, list_pending,
     preview_deletions, restorable, restore_deleted_ref,
 };
+use gitquarry_mirror_external::divergence::MirrorRefName;
 use gitquarry_mirror_external::domain;
 use maud::{Markup, PreEscaped, html};
 use std::collections::HashMap;
@@ -198,10 +199,29 @@ fn restore_refused_text(refused: &RestoreRefused, locale: gitquarry_i18n::Locale
     match refused {
         RestoreRefused::NoRecord => t::restore_refused_no_record(locale),
         RestoreRefused::RefExists { sha } => t::restore_refused_ref_exists(locale, sha),
+        RestoreRefused::OtherKind => t::restore_refused_other_kind(locale),
         RestoreRefused::Nested { other } => t::restore_refused_nested(locale, other),
         RestoreRefused::ObjectsMissing => t::restore_refused_objects_missing(locale),
         RestoreRefused::Policy(reason) => t::restore_refused_policy(locale, reason),
     }
+}
+
+/// The full ref name of what the restore form's name field holds: what is
+/// typed there is a branch or tag name as people write it, `rescued`, of the
+/// same kind as `deleted`, or the full name.
+///
+/// # Errors
+///
+/// Not a name a mirror syncs.
+fn parse_new_name(typed: &str, deleted: &str) -> Result<MirrorRefName> {
+    if typed.starts_with("refs/") {
+        return typed.parse();
+    }
+    let kind = match deleted.starts_with("refs/tags/") {
+        true => "refs/tags/",
+        false => "refs/heads/",
+    };
+    format!("{kind}{typed}").parse()
 }
 
 /// Dispatches `approve_deletions`, `discard_deletions`, `restore_deletion`
@@ -285,17 +305,27 @@ pub(super) async fn save_deletions(
             ) else {
                 return Ok(FlashOutcome::Invalid(t::deletions_invalid_restore(locale)));
             };
+            let new_name = match form.restore_as.trim() {
+                "" => None,
+                typed => {
+                    let Ok(name) = parse_new_name(typed, &form.restore_ref) else {
+                        return Ok(FlashOutcome::Invalid(t::deletions_invalid_new_name(locale)));
+                    };
+                    Some(name)
+                }
+            };
             let request = RestoreRequest {
                 side,
                 ref_name: &form.restore_ref,
                 expected_sha: Some(&form.restore_sha),
+                new_name: new_name.as_ref(),
             };
             match restore_deleted_ref(ctx, resolved, &mirror, request, actor).await {
                 Ok(plan) if plan.already_there => Ok(FlashOutcome::Ok(t::deletions_restored_already_flash(
                     locale,
-                    &form.restore_ref,
+                    &plan.ref_name,
                 ))),
-                Ok(_) => Ok(FlashOutcome::Ok(t::deletions_restored_flash(locale, &form.restore_ref))),
+                Ok(plan) => Ok(FlashOutcome::Ok(t::deletions_restored_flash(locale, &plan.ref_name))),
                 Err(e) => match e.downcast_ref::<RestoreRefused>() {
                     Some(refused) => Ok(FlashOutcome::Invalid(restore_refused_text(refused, locale))),
                     // Already redacted of the mirror's token by the restore.
@@ -562,6 +592,8 @@ pub(super) fn render_deletions(
                                         input type="hidden" name="restore_side" value=(record.side.as_str());
                                         input type="hidden" name="restore_ref" value=(record.ref_name);
                                         input type="hidden" name="restore_sha" value=(record.expected_sha);
+                                        input type="text" name="restore_as" autocomplete="off" aria-label=(t::deletions_restore_as_label(locale)) placeholder=(t::deletions_restore_as_label(locale));
+                                        " "
                                         button type="submit" { (t::deletions_restore_button(locale)) }
                                     }
                                 } @else if record.status == PendingStatus::Restored {
