@@ -800,3 +800,33 @@ async fn the_list_warns_of_a_damaged_merge_request_in_the_viewers_language() {
         assert!(page.body.contains(warning), "{cookie}: {}", page.body);
     }
 }
+
+/// Sets the milestone MR 1 holds, then saves the metadata form as `alice`, its
+/// author, sends it when the page has no milestone field.
+#[cfg(feature = "tracker")]
+#[tokio::test]
+async fn saving_metadata_without_a_tracker_keeps_the_milestone() {
+    let f = fixture().await;
+    open_mr(&f).await;
+    add_user(&f.ctx, "alice", Some(Permission::Developer)).await;
+    let edit = merge_request::MrMetadataEdit {
+        title: "Add widget",
+        description: "d",
+        labels_csv: "",
+        assignees_csv: "",
+        reviewers_csv: "",
+        milestone: Some(3),
+    };
+    merge_request::edit_metadata(&f.ctx, &f.repo, 1, edit, "alice", Locale::En)
+        .await
+        .unwrap();
+
+    let session = login(&f.app, "alice").await;
+    let uid = f.repo.uid.to_string();
+    let fields = [("number", "1"), ("repo_uid", uid.as_str()), ("title", "Renamed")];
+    let page = session.post(&f.app, "/_merges/edit_metadata/team/proj", &fields).await;
+    assert_eq!(page.status, StatusCode::SEE_OTHER, "{}", page.body);
+
+    let mr = merge_request::get(&f.ctx, &f.repo, 1).await.unwrap().unwrap();
+    assert_eq!((mr.title.as_str(), mr.milestone), ("Renamed", Some(3)));
+}

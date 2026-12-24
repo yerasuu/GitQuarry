@@ -871,6 +871,9 @@ pub(crate) async fn handler_edit_metadata_post(
             // Nothing to check, so a damaged milestone or a tracker that is
             // down doesn't block the rest of the edit.
             Ok(n) if held == Some(n) => Some(n),
+            // With no `[tracker]` the form has no milestone field, so a blank
+            // one isn't a request to clear it.
+            Err(_) if ctx.tracker.is_none() && form.milestone.trim().is_empty() => held,
             Ok(n) => {
                 let found = match &ctx.tracker {
                     Some(tracker) => crate::webui::tracker_client::get_milestone(tracker, &resolved.uid, n)
