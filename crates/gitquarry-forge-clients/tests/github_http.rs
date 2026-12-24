@@ -7,6 +7,7 @@ use axum::response::IntoResponse;
 use gitquarry_forge_clients::github::GitHubForge;
 use gitquarry_forge_clients::{Conditional, ForgeApi, ForgeError, MrPatch, Pacing, next_link};
 use gitquarry_test_support::fake_github::FakeGitHub;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -305,4 +306,46 @@ async fn a_next_link_climbing_out_of_the_api_base_is_refused() {
     let (hits, result) = list_following("/api/v3/../admin").await;
     assert!(result.unwrap_err().to_string().contains("leaves"));
     assert_eq!(hits, 1);
+}
+
+/// A router whose first `failures` answers are `failing` and the rest a PR,
+/// with the number of requests it got.
+async fn failing_first(failures: u32, failing: fn() -> axum::response::Response) -> (String, Arc<AtomicU32>) {
+    let hits = Arc::new(AtomicU32::new(0));
+    let app = {
+        let hits = hits.clone();
+        axum::Router::new().fallback(move || async move {
+            if hits.fetch_add(1, Ordering::SeqCst) < failures {
+                failing()
+            } else {
+                axum::Json(pr_json()).into_response()
+            }
+        })
+    };
+    (serve(app).await, hits)
+}
+
+#[tokio::test]
+async fn a_quota_whose_reset_is_already_past_is_not_retried_at_once() {
+    // A reset behind this machine's clock is what a few seconds of skew
+    // against the forge look like while the quota is still exhausted.
+    let (url, hits) = failing_first(1, || {
+        let reset = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() - 30;
+        let mut headers = HeaderMap::new();
+        headers.insert("x-ratelimit-remaining", HeaderValue::from_static("0"));
+        headers.insert("x-ratelimit-reset", HeaderValue::from(reset));
+        (StatusCode::FORBIDDEN, headers, "API rate limit exceeded").into_response()
+    })
+    .await;
+    let forge = GitHubForge::with_pacing(&url, "tok", quick_pacing()).unwrap();
+
+    let started = Instant::now();
+    assert!(forge.get_merge_request(7).await.unwrap().is_some());
+
+    assert!(
+        started.elapsed() >= Duration::from_secs(1),
+        "the limited request was repeated after {:?}",
+        started.elapsed()
+    );
+    assert_eq!(hits.load(Ordering::SeqCst), 2);
 }

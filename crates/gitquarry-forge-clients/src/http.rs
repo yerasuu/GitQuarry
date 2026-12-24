@@ -433,12 +433,17 @@ impl ForgeHttp {
     }
 
     fn backoff(&self, err: ForgeError, attempt: u32) -> Step {
-        let wait = FIRST_BACKOFF.saturating_mul(2u32.saturating_pow(attempt - 1));
+        let wait = backoff_wait(attempt);
         if wait > self.pacing.max_inline_wait {
             return Step::Done(Err(err));
         }
         Step::Retry { wait, err }
     }
+}
+
+/// The wait after failed attempt number `attempt` (from 1) that names none.
+fn backoff_wait(attempt: u32) -> Duration {
+    FIRST_BACKOFF.saturating_mul(2u32.saturating_pow(attempt.saturating_sub(1)))
 }
 
 /// Whether a request that may have reached the forge can be sent again.
@@ -456,13 +461,18 @@ fn is_repeatable(method: &Method, path: &str) -> bool {
 /// one. A 403 is also what a token without the scope gets, so a 403 counts
 /// only with a rate-limit header or a "rate limit" message (GitHub, Gitea);
 /// a 429 always does.
+///
+/// Never shorter than [`backoff_wait`]: a `retry-after: 0`, or a reset this
+/// machine's clock already counts as past (a few seconds of skew against
+/// the forge), would otherwise send every attempt at once into a limit
+/// that is still on, which GitHub answers with a longer one.
 fn rate_limit_wait(status: StatusCode, headers: &HeaderMap, body: &str, attempt: u32) -> Option<Duration> {
     if status != StatusCode::TOO_MANY_REQUESTS && status != StatusCode::FORBIDDEN {
         return None;
     }
     let number = |name: &str| headers.get(name)?.to_str().ok()?.trim().parse::<u64>().ok();
     if let Some(secs) = number("retry-after") {
-        return Some(Duration::from_secs(secs).min(LONGEST_WAIT));
+        return Some(Duration::from_secs(secs).clamp(backoff_wait(attempt), LONGEST_WAIT));
     }
     // GitHub names them `x-ratelimit-*`; GitLab drops the prefix and sends
     // the reset as an epoch too.
@@ -473,7 +483,7 @@ fn rate_limit_wait(status: StatusCode, headers: &HeaderMap, body: &str, attempt:
         let wait = reset.map_or(UNNAMED_LIMIT_WAIT, |at| {
             at.duration_since(SystemTime::now()).unwrap_or(Duration::ZERO)
         });
-        return Some(wait.min(LONGEST_WAIT));
+        return Some(wait.clamp(backoff_wait(attempt), LONGEST_WAIT));
     }
     if status == StatusCode::TOO_MANY_REQUESTS || body.to_ascii_lowercase().contains("rate limit") {
         let wait = UNNAMED_LIMIT_WAIT.saturating_mul(2u32.saturating_pow(attempt - 1));
