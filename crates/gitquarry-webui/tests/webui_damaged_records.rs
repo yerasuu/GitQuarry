@@ -233,3 +233,28 @@ async fn the_board_shows_the_other_cards_beside_a_damaged_issue() {
     let page = Session::get_as(&app, "/team/proj?view=board", None).await;
     assert!(page.status.is_server_error(), "{} {}", page.status, page.body);
 }
+
+/// Any failed read of a card's merge request showed as a reference to
+/// nothing (#936).
+#[tokio::test]
+async fn the_board_tells_a_damaged_merge_request_from_a_missing_one() {
+    let f = tracker_fixture(&[("a.txt", "a\n")]).await;
+    let mr = open_mr(&f).await;
+    board::add_column(&f.tracker, &f.target, "Doing").await.unwrap();
+    board::add_card(&f.tracker, &f.target, 0, CardRef::MergeRequest(mr), "alice", Locale::En)
+        .await
+        .unwrap();
+    let merges = records(&f, "merges");
+    rewrite(&f, &merges, &mr.to_string(), "status", json!("Archived")).await;
+
+    let html = view(&f, "view=board", None).await;
+    assert!(html.contains("!1 (can't be read)"), "{html}");
+    assert!(!html.contains("(broken reference)"), "{html}");
+
+    merges
+        .delete(f.ctx.backend().as_ref(), &f.ctx.cipher, &mr.to_string())
+        .await
+        .unwrap();
+    let html = view(&f, "view=board", None).await;
+    assert!(html.contains("(broken reference)"), "{html}");
+}

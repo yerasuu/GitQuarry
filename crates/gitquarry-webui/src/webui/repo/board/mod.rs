@@ -121,7 +121,19 @@ async fn render_card_body(
                     }
                 }
             },
-            _ => html! { em { (t::broken_reference_hint(locale)) } },
+            Ok(None) => html! { em { (t::broken_reference_hint(locale)) } },
+            // One card's failure must not take the board down, and it says
+            // nothing about whether the merge request exists.
+            Err(e) => {
+                tracing::error!(
+                    target: "gitquarry_webui::repo::board",
+                    repo = %target.uid,
+                    merge_request = number,
+                    error = %format!("{e:#}"),
+                    "a board card's merge request can't be read"
+                );
+                html! { em { (t::unreadable_merge_request_hint(locale, *number)) } }
+            }
         },
         CardRefDto::Note(text) => html! { (text) },
     }

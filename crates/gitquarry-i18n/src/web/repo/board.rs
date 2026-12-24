@@ -67,6 +67,13 @@ msg!(
         Locale::En => "#{number} (can't be read)",
     }
 );
+msg!(
+    /// The card's merge request exists but couldn't be read.
+    unreadable_merge_request_hint(number: u64) {
+        Locale::Es => "!{number} (no se puede leer)",
+        Locale::En => "!{number} (can't be read)",
+    }
+);
 
 msg!(filter_label_any() { Locale::Es => "cualquier etiqueta", Locale::En => "any label" });
 msg!(filter_label_aria() { Locale::Es => "filtrar por etiqueta", Locale::En => "filter by label" });
