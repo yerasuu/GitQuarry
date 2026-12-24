@@ -1,9 +1,11 @@
 use gitquarry_federation::access;
 use gitquarry_federation::domain::peer_credential::*;
 use gitquarry_federation::entities::Peer;
+use gitquarry_test_support::interrupted::{Before, Interrupted};
 use gitquarry_test_support::{backend, cipher};
 use gitquarry_wire::Uid;
 use s3db::{Backend, Cipher, Collection, list_all_keys};
+use std::sync::Arc;
 
 async fn seed_peer(backend: &dyn Backend, cipher: &Cipher, name: &str) {
     let peer = Peer {
@@ -72,6 +74,34 @@ async fn set_then_get_roundtrips_and_a_second_set_overwrites() {
     let credential = held(backend, &cipher, &user_uid, "acme").await.unwrap();
     assert_eq!(credential.secret, "token_second");
     assert_eq!(credential.label, "second label");
+}
+
+/// It used to answer that the secret was linked, with the other one stored
+/// (#854).
+#[tokio::test]
+async fn a_secret_set_while_another_is_being_stored_is_the_one_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let calm = backend(dir.path());
+    let cipher = cipher();
+    seed_peer(calm.as_ref(), &cipher, "acme").await;
+    let user_uid = Uid::new();
+    let (other, other_cipher, uid) = (Arc::clone(&calm), Arc::clone(&cipher), user_uid.clone());
+    let raced = Interrupted::new(
+        Arc::clone(&calm),
+        Before::Put,
+        format!(".conf/peer-tokens/{user_uid}/acme.json"),
+        async move {
+            set(other.as_ref(), &other_cipher, &uid, "acme", "token_other", "")
+                .await
+                .unwrap();
+        },
+    );
+
+    set(&raced, &cipher, &user_uid, "acme", "token_mine", "").await.unwrap();
+
+    assert!(raced.happened().await);
+    let credential = held(calm.as_ref(), &cipher, &user_uid, "acme").await.unwrap();
+    assert_eq!(credential.secret, "token_mine");
 }
 
 #[tokio::test]

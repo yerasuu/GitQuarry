@@ -28,7 +28,7 @@ use crate::user_error::UserError;
 use anyhow::{Context, Result, bail};
 use gitquarry_wire::Uid;
 use gitquarry_wire::time::format_unix_secs;
-use s3db::{Backend, Cipher, Collection, list_all_keys};
+use s3db::{Backend, Cas, Cipher, Collection, list_all_keys};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
@@ -125,8 +125,14 @@ fn peer_tokens_collection(user_uid: &Uid) -> Collection {
 /// Upsert, not create-only: unlike [`crate::entities::AccessToken`] (minted
 /// once, secret never re-enterable), a peer credential is exactly the kind
 /// of thing a user re-pastes after rotating it on B's side — always
-/// overwrites whatever was there for this `(user_uid, peer.name)` pair, and
-/// binds it to `peer`'s current link (see [`PeerCredential::peer_link_id`]).
+/// overwrites whatever was there for this `(user_uid, peer.name)` pair, one
+/// stored at the same time included, and binds it to `peer`'s current link
+/// (see [`PeerCredential::peer_link_id`]).
+///
+/// # Errors
+///
+/// The credential couldn't be read or written, or kept changing: `secret` is
+/// not the one stored.
 pub async fn set_peer_credential(
     backend: &dyn Backend,
     cipher: &Cipher,
@@ -135,9 +141,8 @@ pub async fn set_peer_credential(
     secret: &str,
     label: &str,
 ) -> Result<()> {
-    let (_existing, etag) = peer_tokens_collection(user_uid)
-        .get::<PeerCredential>(backend, cipher, &peer.name)
-        .await?;
+    const MAX_ATTEMPTS: usize = 5;
+    let collection = peer_tokens_collection(user_uid);
     let credential = PeerCredential {
         secret: secret.to_string(),
         label: label.to_string(),
@@ -145,10 +150,18 @@ pub async fn set_peer_credential(
         peer_link_id: peer.link_id.clone(),
         peer_web_base_url: peer.web_base_url.clone(),
     };
-    peer_tokens_collection(user_uid)
-        .put(backend, cipher, &peer.name, &credential, etag.as_deref())
-        .await?;
-    Ok(())
+    for _ in 0..MAX_ATTEMPTS {
+        let (_existing, etag) = collection.get::<PeerCredential>(backend, cipher, &peer.name).await?;
+        let cas = collection
+            .put(backend, cipher, &peer.name, &credential, etag.as_deref())
+            .await?;
+        if cas == Cas::Ok {
+            return Ok(());
+        }
+    }
+    bail!(UserError::new(
+        "the credential kept changing at the same time, link it again"
+    ));
 }
 
 /// The credential `user_uid` holds for `peer`, only if it was stored for
