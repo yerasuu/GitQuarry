@@ -4,6 +4,7 @@ use super::RepoConfForm;
 use crate::webui::{AppError, repo_link};
 use gitquarry_core::auth::entities::User;
 use gitquarry_core::domain;
+use gitquarry_core::storage::audit;
 use gitquarry_core::validate;
 use maud::{Markup, PreEscaped, html};
 
@@ -32,6 +33,9 @@ use maud::{Markup, PreEscaped, html};
 /// `FlashOutcome::Invalid` and re-renders the settings page instead of
 /// losing it to the generic error page. `Err(AppError)` stays reserved for
 /// truly exceptional failures (backend/storage errors from `?` below).
+///
+/// Audits the move itself, because one whose names couldn't be settled is a
+/// move too and is answered with a message like a rejected one.
 pub(super) async fn move_repo(
     ctx: &gitquarry_core::app::AppContext,
     me: Option<&User>,
@@ -80,7 +84,7 @@ pub(super) async fn move_repo(
         return Ok(Err(gitquarry_i18n::shared::repo::destination_is_same_repo(locale)));
     }
 
-    let renamed = match domain::repo::rename(
+    let renamed = domain::repo::rename(
         ctx,
         resolved,
         name,
@@ -89,12 +93,27 @@ pub(super) async fn move_repo(
         Some(new_display_name),
         locale,
     )
-    .await
-    {
-        Ok(renamed) => renamed,
-        Err(e) => return Ok(Err(e.to_string())),
+    .await;
+    let audited = match &renamed {
+        Ok(renamed) => renamed.clone(),
+        Err(e) => domain::repo::MoveUnsettled::of(e).map(|moved| format!("{new_name}{}", moved.audit_note())),
     };
-    Ok(renamed.ok_or_else(|| gitquarry_i18n::shared::repo::repo_already_exists_at(locale, &new_name)))
+    if let Some(detail) = audited {
+        let actor = me.map_or("", |me| me.username.as_str());
+        audit::record(
+            ctx.backend().as_ref(),
+            &ctx.cipher,
+            actor,
+            "repo.move",
+            name,
+            Some(detail),
+        )
+        .await;
+    }
+    Ok(match renamed {
+        Ok(renamed) => renamed.ok_or_else(|| gitquarry_i18n::shared::repo::repo_already_exists_at(locale, &new_name)),
+        Err(e) => Err(e.to_string()),
+    })
 }
 
 /// The usernames and group names the move form offers, already cut down to

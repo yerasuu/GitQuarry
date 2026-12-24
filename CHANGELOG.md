@@ -147,6 +147,7 @@ serves for the running version.
 ### Fixed
 
 - Why a peer couldn't be checked on `/_peers` follows the viewer's language. The technical part was in English only.
+- Moving a repository is in the audit trail (`repo.move`, and `repo.batch.move` for a bulk move) also when its old name couldn't be released or its new one couldn't be confirmed, and the entry says which. Such a move left no trace there.
 - Creating a user on `/_users` with an email or SSH key that is already in use says so. It said that the name was taken.
 - Adding a note to a board whose notes already hold 240 KiB is refused with the reason. It failed as a server error a little past that.
 - Linking a peer credential twice at once keeps the last one, or says that it wasn't stored. It said it was linked with the other secret in place.

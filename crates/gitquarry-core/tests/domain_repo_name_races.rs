@@ -2,7 +2,7 @@
 //! must always lead to the repo, and never at another repo's expense.
 
 use gitquarry_core::app::{AppContext, ResolvedRepo};
-use gitquarry_core::domain::repo;
+use gitquarry_core::domain::repo::{self, MoveUnsettled, NameTrouble};
 use gitquarry_core::storage::entities::{OwnerRef, RepoConfig, Visibility};
 use gitquarry_core::storage::{Backend, Cas, settings};
 use gitquarry_i18n::Locale;
@@ -24,6 +24,8 @@ enum Twist {
     Refuse,
     /// Writes land, and then report a failure.
     LandThenFail,
+    /// Once one has landed, no claim on a name can be written.
+    RefuseConfirm { stored: AtomicBool },
     /// The first write waits: `reached` is notified, then `resume` lets it go on.
     PauseWrite {
         reached: Arc<Notify>,
@@ -64,6 +66,7 @@ impl Backend for Twisted {
                     self.inner.put_cas(key, body, expected_etag).await?;
                     anyhow::bail!("no answer to the write of {key}");
                 }
+                Twist::RefuseConfirm { stored } => stored.store(true, Ordering::SeqCst),
                 Twist::PauseWrite { reached, resume, done } => {
                     if !done.swap(true, Ordering::SeqCst) {
                         reached.notify_one();
@@ -71,6 +74,12 @@ impl Backend for Twisted {
                     }
                 }
             }
+        }
+        if let Twist::RefuseConfirm { stored } = &self.twist
+            && key.starts_with(".conf/index/repo-name/")
+            && stored.load(Ordering::SeqCst)
+        {
+            anyhow::bail!("write of {key} refused");
         }
         self.inner.put_cas(key, body, expected_etag).await
     }
@@ -317,6 +326,29 @@ async fn a_rename_that_lands_without_an_answer_keeps_the_new_name() {
     lab.rename(&lab.healthy).await.unwrap().unwrap();
     lab.assert_called(NEW).await;
     assert_eq!(lab.named(OLD).await, None);
+}
+
+/// The repo did move, so whoever asked for it still has something to audit.
+#[tokio::test]
+async fn a_rename_that_cannot_confirm_its_new_name_says_that_it_moved() {
+    let lab = Lab::new(OLD).await;
+    let stored = AtomicBool::new(false);
+
+    let error = lab
+        .rename(&lab.twisted(Twist::RefuseConfirm { stored }))
+        .await
+        .unwrap_err();
+
+    let moved = MoveUnsettled::of(&error).expect("the repo moved");
+    assert_eq!(moved.trouble, NameTrouble::NewNotConfirmed);
+    let audited = format!("{}{}", moved.new_full_name, moved.audit_note());
+    assert_eq!(audited, "alice/new; new name not confirmed");
+    assert_eq!(repo::audited_new_name(&audited), NEW);
+    lab.assert_called(NEW).await;
+    assert_eq!(lab.named(OLD).await, Some(lab.repo.uid.to_string()));
+
+    let refused = lab.rename_to(&lab.twisted(Twist::Refuse), "alice/newer").await;
+    assert!(MoveUnsettled::of(&refused.unwrap_err()).is_none());
 }
 
 #[tokio::test]

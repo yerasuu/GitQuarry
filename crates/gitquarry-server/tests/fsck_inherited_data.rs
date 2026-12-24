@@ -367,7 +367,15 @@ async fn a_fork_with_no_date_in_its_config_is_dated_by_the_audit_trail() {
             tokio::time::sleep(std::time::Duration::from_millis(5)).await;
         };
         record("repo.fork", "bob/fork", "team/proj").await;
-        record("repo.move", "bob/fork", "bob/renamed").await;
+        let unsettled = "bob/first; old name not released: bob/fork";
+        record("repo.move", "bob/fork", unsettled).await;
+        record(
+            "repo.batch.move",
+            "bob/first",
+            "plan=abc to=bob/second; new name not confirmed",
+        )
+        .await;
+        record("repo.move", "bob/second", "bob/renamed").await;
     }
     let (ok, text) = fsck(dir.path(), &[]);
     assert!(ok, "{text}");

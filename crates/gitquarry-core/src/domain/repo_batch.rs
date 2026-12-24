@@ -239,7 +239,9 @@ pub async fn plan(ctx: &AppContext, selector: &Selector, action: &BatchAction) -
 /// Plans again and, if the fresh digest equals `confirmed_digest`, writes
 /// each item by CAS on its planned etag, in order. A conflict or failure on
 /// one repo is reported and the batch goes on. Each repo written records a
-/// `repo.batch.<action>` audit entry for `actor`, carrying the digest.
+/// `repo.batch.<action>` audit entry for `actor`, carrying the digest, one that
+/// moved and is reported as failed for its names included
+/// ([`repo::MoveUnsettled`]).
 ///
 /// # Errors
 ///
@@ -265,18 +267,21 @@ pub async fn apply(
     // the name claims, and a sequential batch keeps those writes, and the
     // audit trail, in plan order.
     for item in &plan.items {
-        let outcome = match apply_one(ctx, &plan, item).await {
-            Ok(outcome) => outcome,
-            Err(e) => ItemOutcome::Failed(format!("{e:#}")),
+        let applied = apply_one(ctx, &plan, item).await;
+        let audit_note = match &applied {
+            Ok(ItemOutcome::Applied) => Some(String::new()),
+            Ok(_) => None,
+            Err(e) => repo::MoveUnsettled::of(e).map(repo::MoveUnsettled::audit_note),
         };
-        if outcome == ItemOutcome::Applied {
+        let outcome = applied.unwrap_or_else(|e| ItemOutcome::Failed(format!("{e:#}")));
+        if let Some(note) = audit_note {
             storage::audit::record(
                 ctx.backend().as_ref(),
                 &ctx.cipher,
                 actor,
                 &audit_action,
                 &item.full_name,
-                Some(audit_detail(&plan, item)),
+                Some(audit_detail(&plan, item) + &note),
             )
             .await;
         }

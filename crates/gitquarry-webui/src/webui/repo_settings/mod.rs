@@ -288,18 +288,7 @@ pub(crate) async fn handler_repo_conf_post(
         }
         "move_repo" => match move_repo::move_repo(&ctx, me.as_ref(), &resolved, &name, &form, locale).await? {
             Err(msg) => FlashOutcome::Invalid(msg),
-            Ok(new_name) => {
-                gitquarry_core::storage::audit::record(
-                    ctx.backend().as_ref(),
-                    &ctx.cipher,
-                    actor,
-                    "repo.move",
-                    &name,
-                    Some(new_name.clone()),
-                )
-                .await;
-                return Ok(Redirect::to(&format!("/{}", url_encode(&new_name))).into_response());
-            }
+            Ok(new_name) => return Ok(Redirect::to(&format!("/{}", url_encode(&new_name))).into_response()),
         },
         "set_perm" => permissions::save_perm(&ctx, &resolved, &name, &form, me.as_ref(), locale).await?,
         "set_default_branch" => {

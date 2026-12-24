@@ -146,6 +146,51 @@ async fn a_repo_owner_can_rename_inside_a_namespace_they_do_not_own() {
     assert!(gq.ctx.resolve_repo("alice/renamed").await.unwrap().is_some());
 }
 
+/// The `repo.move` entries on the instance: actor, old name and detail.
+async fn audited_moves(gq: &Instance) -> Vec<(String, String, Option<String>)> {
+    gitquarry_core::storage::audit::list_recent(&gq.ctx.backend(), &gq.ctx.cipher)
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|entry| entry.action == "repo.move")
+        .map(|entry| (entry.actor, entry.target, entry.detail))
+        .collect()
+}
+
+#[tokio::test]
+async fn a_move_is_audited_even_if_the_old_name_stays_taken() {
+    for (releases, status, note) in [
+        (true, StatusCode::SEE_OTHER, ""),
+        (false, StatusCode::OK, "; old name not released: alice/proj"),
+    ] {
+        let mut gq = Instance::new().await;
+        gq.user("bob", false).await;
+        if !releases {
+            gq.refuse_deletes(".conf/index/repo-name/");
+        }
+        let root = gq.login("root").await;
+
+        let page = move_to(&gq, &root, "bob").await;
+
+        assert_eq!(page.status, status, "{}", page.body);
+        assert_eq!(page.body.contains("released"), !releases, "{}", page.body);
+        assert!(gq.ctx.resolve_repo("bob/proj").await.unwrap().is_some());
+        let entry = ("root".to_string(), REPO.to_string(), Some(format!("bob/proj{note}")));
+        assert_eq!(audited_moves(&gq).await, [entry]);
+    }
+}
+
+#[tokio::test]
+async fn a_refused_move_is_not_audited() {
+    let gq = Instance::new().await;
+    let alice = gq.login("alice").await;
+
+    let page = move_to(&gq, &alice, "ghost").await;
+
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    assert_eq!(audited_moves(&gq).await, []);
+}
+
 #[tokio::test]
 async fn an_admin_can_move_a_repo_into_another_users_namespace() {
     let gq = Instance::new().await;

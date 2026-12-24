@@ -243,7 +243,8 @@ pub async fn create(
 /// edit was a move to that same name), the repo is soft-deleted or claimed by
 /// a purge, or it doesn't fit in the new owner's storage quota (in `locale`,
 /// see [`MoveOverQuota`]). `Err` too if the repo did move but its new name
-/// couldn't be confirmed or its old one released, which the message says.
+/// couldn't be confirmed or its old one released ([`MoveUnsettled`]): the caller
+/// must still audit that as a move.
 pub async fn rename(
     ctx: &AppContext,
     resolved: &ResolvedRepo,
@@ -280,8 +281,9 @@ pub async fn rename(
 ///
 /// # Errors
 ///
-/// The repo is soft-deleted or claimed by a purge, a [`MoveOverQuota`], or
-/// storage failed, also after the move itself, as in [`rename`].
+/// The repo is soft-deleted or claimed by a purge, a [`MoveOverQuota`],
+/// storage failed, or the repo moved and its names weren't settled
+/// ([`MoveUnsettled`]).
 pub async fn rename_over(
     ctx: &AppContext,
     resolved: &ResolvedRepo,
@@ -331,6 +333,67 @@ impl std::fmt::Display for MoveOverQuota {
 }
 
 impl std::error::Error for MoveOverQuota {}
+
+/// A move that [`rename`]/[`rename_over`] did make, with what went wrong
+/// afterwards.
+#[derive(Debug)]
+pub struct MoveUnsettled {
+    pub new_full_name: String,
+    pub trouble: NameTrouble,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum NameTrouble {
+    /// These names the repo had before stay taken.
+    OldNotReleased(Vec<String>),
+    /// The new name may not lead to the repo. The old one was kept.
+    NewNotConfirmed,
+}
+
+const AUDITED_OLD_NAME: &str = "; old name not released: ";
+const AUDITED_NEW_NAME: &str = "; new name not confirmed";
+
+impl MoveUnsettled {
+    /// The [`MoveUnsettled`] `err` carries, if the repo moved all the same.
+    pub fn of(err: &anyhow::Error) -> Option<&MoveUnsettled> {
+        err.downcast_ref()
+    }
+
+    /// What the move's audit entry says after the new name, which
+    /// [`audited_new_name`] takes off again.
+    pub fn audit_note(&self) -> String {
+        match &self.trouble {
+            NameTrouble::OldNotReleased(names) => format!("{AUDITED_OLD_NAME}{}", names.join(", ")),
+            NameTrouble::NewNotConfirmed => AUDITED_NEW_NAME.to_string(),
+        }
+    }
+}
+
+impl std::fmt::Display for MoveUnsettled {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let MoveUnsettled { new_full_name, trouble } = self;
+        match trouble {
+            NameTrouble::OldNotReleased(names) => write!(
+                f,
+                "repo moved to {new_full_name}, but its old name {} couldn't be released: it no longer opens the \
+                 repo, and stays taken until 'gitquarry fsck --apply' releases it",
+                names.join(", ")
+            ),
+            NameTrouble::NewNotConfirmed => {
+                f.write_str("repo moved, but its new name couldn't be confirmed; its old name is kept, move it again")
+            }
+        }
+    }
+}
+
+/// The new name in what an audit entry of a move says, without the
+/// [`MoveUnsettled::audit_note`] it may end in.
+pub fn audited_new_name(moved_to: &str) -> &str {
+    [AUDITED_OLD_NAME, AUDITED_NEW_NAME]
+        .into_iter()
+        .find_map(|note| moved_to.split_once(note))
+        .map_or(moved_to, |(name, _note)| name)
+}
 
 /// `Err(MoveOverQuota)` if moving the repo described by `config` to
 /// `new_owner` would take that owner past their limit, else the room for it,
@@ -510,25 +573,33 @@ async fn relocate(
     }
     // Before the old name goes: with the new one unconfirmed, it may be the
     // only name that still leads to the repo.
-    confirmed.context("repo moved, but its new name couldn't be confirmed; its old name is kept, move it again")?;
+    if let Err(e) = confirmed {
+        return Err(e.context(MoveUnsettled {
+            new_full_name: new_full_name.to_string(),
+            trouble: NameTrouble::NewNotConfirmed,
+        }));
+    }
     // The name the caller knew isn't always the one this move replaced: another
     // move may have landed since their page loaded, and a move submitted again
     // still has the first one's old name to release.
     let replaced =
         Some(current_config.full_name.as_str()).filter(|name| !name.is_empty() && *name != current_full_name);
-    let mut released = Ok(());
+    let mut kept = Vec::new();
+    let mut failure = None;
     for former in std::iter::once(current_full_name).chain(replaced) {
-        let outcome = storage::settings::release_unused_repo_name(backend.as_ref(), &ctx.cipher, former, &resolved.uid)
-            .await
-            .with_context(|| {
-                format!(
-                    "repo moved to {new_full_name}, but its old name {former} couldn't be released: \
-                         it no longer opens the repo, and stays taken until 'gitquarry fsck --apply' releases it"
-                )
-            });
-        released = released.and(outcome);
+        let outcome =
+            storage::settings::release_unused_repo_name(backend.as_ref(), &ctx.cipher, former, &resolved.uid).await;
+        if let Err(e) = outcome {
+            kept.push(former.to_string());
+            failure.get_or_insert(e);
+        }
     }
-    released?;
+    if let Some(e) = failure {
+        return Err(e.context(MoveUnsettled {
+            new_full_name: new_full_name.to_string(),
+            trouble: NameTrouble::OldNotReleased(kept),
+        }));
+    }
     Ok(Some(Cas::Ok))
 }
 

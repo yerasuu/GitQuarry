@@ -6,6 +6,7 @@ use gitquarry_core::auth::entities::Permission;
 use gitquarry_core::storage::entities::Visibility;
 use gitquarry_core::webhooks::DestinationPolicy;
 use gitquarry_i18n::Locale;
+use gitquarry_test_support::undeletable::refusing_deletes;
 pub use gitquarry_test_support::{Page, Session};
 use std::sync::Arc;
 
@@ -44,6 +45,17 @@ impl Instance {
             .unwrap()
             .unwrap();
         instance
+    }
+
+    /// From here on the bucket refuses to delete the keys under `prefix`.
+    pub fn refuse_deletes(&mut self, prefix: &str) {
+        let same_bucket = AppContext {
+            backend: Arc::clone(&self.ctx.backend),
+            cipher: Arc::clone(&self.ctx.cipher),
+            ..gitquarry_test_support::ctx(&self._dir.path().join("refusing"))
+        };
+        self.ctx = Arc::new(refusing_deletes(same_bucket, prefix));
+        self.app = gitquarry_webui::webui::router(Arc::clone(&self.ctx));
     }
 
     pub async fn user(&self, username: &str, is_admin: bool) {

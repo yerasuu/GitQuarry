@@ -8,6 +8,7 @@ use gitquarry_core::domain::repo_select::Selector;
 use gitquarry_core::storage::Cas;
 use gitquarry_core::storage::audit;
 use gitquarry_core::storage::entities::{OwnerRef, RepoConfig, Visibility};
+use gitquarry_test_support::undeletable::refusing_deletes;
 
 async fn create(ctx: &AppContext, name: &str) -> ResolvedRepo {
     repo::create(ctx, name, None, None, None, Visibility::Public)
@@ -262,4 +263,32 @@ async fn per_repo_cas_writes_refuse_a_stale_etag_and_leave_the_indexes_alone() {
     assert_eq!(moved, Some(Cas::Conflict));
     assert!(ctx.resolve_repo("dest/a").await.unwrap().is_none());
     assert!(ctx.resolve_repo("t/a").await.unwrap().is_some());
+}
+
+#[tokio::test]
+async fn a_move_that_keeps_the_old_name_taken_is_audited_too() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = gitquarry_test_support::ctx(dir.path());
+    gitquarry_test_support::account(&ctx, "dest", None).await;
+    create(&ctx, "old/api").await;
+    let ctx = refusing_deletes(ctx, ".conf/index/repo-name/");
+    let action = BatchAction::Move {
+        namespace: "dest".into(),
+    };
+    let planned = plan(&ctx, &in_namespace("old"), &action).await.unwrap();
+
+    let report = apply(&ctx, &in_namespace("old"), &action, &planned.digest, "root")
+        .await
+        .unwrap();
+
+    let ItemOutcome::Failed(reason) = &report.results[0].outcome else {
+        panic!("{:?}", report.results[0]);
+    };
+    assert!(reason.contains("old/api couldn't be released"), "{reason}");
+    assert_eq!(config(&ctx, "dest/api").await.0.full_name, "dest/api");
+    let entries = audit::list_recent(&ctx.backend(), &ctx.cipher).await.unwrap();
+    let entry = entries.iter().find(|entry| entry.action == "repo.batch.move").unwrap();
+    assert_eq!((entry.actor.as_str(), entry.target.as_str()), ("root", "old/api"));
+    let detail = format!("plan={} to=dest/api; old name not released: old/api", planned.digest);
+    assert_eq!(entry.detail.as_deref(), Some(detail.as_str()));
 }

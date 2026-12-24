@@ -4,6 +4,7 @@
 use anyhow::Result;
 use futures::stream::{self, StreamExt};
 use gitquarry_core::crypto::Cipher;
+use gitquarry_core::domain::repo::audited_new_name;
 use gitquarry_core::storage::audit::{AUDIT_ROOT_PUBLIC, AuditEntry, format_unix_secs};
 use gitquarry_core::storage::{Backend, get_json, list_all_keys};
 
@@ -50,10 +51,11 @@ pub(super) async fn read(
 /// The name that the repo called `entry.target` got, if `entry` is of a move.
 pub(super) fn moved_to(entry: &AuditEntry) -> Option<&str> {
     let detail = entry.detail.as_deref()?;
-    match entry.action.as_str() {
-        "repo.move" => Some(detail),
+    let moved_to = match entry.action.as_str() {
+        "repo.move" => detail,
         // `plan=<digest> to=<name>`, see `domain::repo_batch`.
-        "repo.batch.move" => Some(detail.split_once(" to=")?.1),
-        _ => None,
-    }
+        "repo.batch.move" => detail.split_once(" to=")?.1,
+        _ => return None,
+    };
+    Some(audited_new_name(moved_to))
 }
