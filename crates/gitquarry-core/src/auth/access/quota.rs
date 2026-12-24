@@ -12,7 +12,7 @@
 //! A push that lands while already under quota is never rejected mid-way
 //! even if it pushes the owner over; the *next* one is. A release asset's
 //! size is known before it is stored, so its uploads weigh it against the
-//! room left instead (`domain::release::check_asset_quota`, and the external
+//! room left instead (`domain::release::hold_asset_room`, and the external
 //! mirror's asset sync), as a copied or moved repo's is
 //! ([`crate::owner_quota`]).
 

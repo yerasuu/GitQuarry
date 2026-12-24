@@ -463,6 +463,9 @@ serves for the running version.
 - Several forks, repos from a template or moves to one owner at the same time
   can no longer go past their storage quota together: each one counts those
   still under way.
+- Release assets uploaded at the same time, through the web or the API or
+  imported by a mirror, can no longer go past the owner's storage quota
+  together either.
 - At most 2 copies of repos (forks, repos from a template, forks from a peer)
   run at once per user, and 4 on the whole server. One more waits up to 30
   seconds for its turn and is then refused; before, there was no limit.

@@ -2,6 +2,7 @@ use super::rejection::{RejectionKind, reject};
 use super::{WRITE_ATTEMPTS, encode_hex, msg, release_not_found};
 use crate::app::{AppContext, ResolvedRepo};
 use crate::git;
+use crate::owner_quota::{self, HeldRoom, OverQuota};
 use crate::storage::remote::{AssetMeta, ReleaseMeta, Remote, unique_asset_object};
 use crate::storage::{Cas, cas_retry_backoff};
 use anyhow::{Context, Result};
@@ -143,6 +144,9 @@ pub async fn check_new_asset(
 /// sync weighs it. A repo with no owner, or an owner with no limit, always
 /// passes.
 ///
+/// Holds nothing, so only for refusing early or previewing: what stores the
+/// asset takes [`hold_asset_room`] first.
+///
 /// # Errors
 ///
 /// [`RejectionKind::OverQuota`]; a storage failure reading the config, the
@@ -171,11 +175,41 @@ pub async fn check_asset_quota(
     Ok(())
 }
 
+/// Room for `size` bytes of new assets in the quota of the repo's owner,
+/// `None` if nothing limits it. Weighed as [`check_asset_quota`] does, plus
+/// what other uploads and copies to that owner are storing, so that several at
+/// once can't each take the same room. Keep it until [`add_asset`] returned.
+///
+/// # Errors
+///
+/// As [`check_asset_quota`].
+pub async fn hold_asset_room<'a>(
+    ctx: &'a AppContext,
+    resolved: &ResolvedRepo,
+    size: u64,
+    locale: gitquarry_i18n::Locale,
+) -> Result<Option<HeldRoom<'a>>> {
+    let (config, _etag) = resolved.remote.get_repo_config().await?;
+    let Some(owner) = config.owner else {
+        return Ok(None);
+    };
+    owner_quota::hold_room(ctx, &owner, std::future::ready(Ok(size)))
+        .await
+        .map_err(|e| match e.downcast_ref::<OverQuota>() {
+            Some(over) => reject(
+                RejectionKind::OverQuota,
+                msg::asset_over_quota(locale, size, over.used, over.limit),
+            ),
+            None => e,
+        })
+}
+
 /// Uploads `source`'s bytes (streaming, via
 /// [`crate::storage::remote::Remote::upload_asset`]) then registers the
 /// metadata via CAS. Refused as [`check_new_asset`] refuses: replacing an
 /// asset takes an explicit [`remove_asset`] then a re-upload, so there's
 /// never an ambiguous "did this overwrite or orphan the old bytes" question.
+/// The quota is the caller's to check: [`hold_asset_room`].
 ///
 /// The bytes go to a fresh [`unique_asset_object`] name recorded in the
 /// metadata, never to a key derived from `filename`, since the
@@ -416,7 +450,7 @@ pub async fn generate_source_archives(
 ) -> Result<()> {
     let mirror_path = ctx.open_mirror(resolved).await?.path.clone();
     let (tar_gz, zip) = git::browse::archive_pair(&mirror_path, tag).await?;
-    check_asset_quota(ctx, resolved, (tar_gz.len() + zip.len()) as u64, locale).await?;
+    let _room = hold_asset_room(ctx, resolved, (tar_gz.len() + zip.len()) as u64, locale).await?;
 
     for (fmt, bytes) in [("tar.gz", tar_gz), ("zip", zip)] {
         let sha256 = encode_hex(&Sha256::digest(&bytes));

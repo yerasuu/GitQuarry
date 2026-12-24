@@ -8,6 +8,7 @@ use gitquarry_core::config::{AssetTrust, MirrorsSection};
 use gitquarry_core::domain::release;
 use gitquarry_core::storage::entities::OwnerRef;
 use gitquarry_core::storage::remote::TrashKind;
+use gitquarry_core::storage::settings;
 use gitquarry_forge_clients::github::GitHubForge;
 use gitquarry_forge_clients::{Pacing, ReleaseApi, ReleaseFields};
 use gitquarry_i18n::Locale;
@@ -159,6 +160,31 @@ impl World {
         .await
         .unwrap();
         assert_eq!(cas, gitquarry_core::storage::Cas::Ok);
+    }
+
+    /// Syncs once, then gives the repo an owner with `bytes` left of a quota.
+    async fn leave_room(&self, bytes: u64) {
+        let (backend, cipher) = (self.ctx.backend(), &self.ctx.cipher);
+        let owner = OwnerRef::User(account(&self.ctx, "alice", None).await.uid);
+        let (mut config, etag) = self.repo.remote.get_repo_config().await.unwrap();
+        config.owner = Some(owner.clone());
+        settings::put_repo_config(
+            backend.as_ref(),
+            self.repo.uid.as_str(),
+            &config,
+            etag.as_deref(),
+            cipher,
+        )
+        .await
+        .unwrap();
+        settings::add_owner_index(backend.as_ref(), cipher, &owner, &self.repo.uid).await;
+        self.sweep().await;
+        let used = settings::sum_owner_repo_bytes(backend.as_ref(), cipher, &owner)
+            .await
+            .unwrap();
+        gitquarry_core::auth::domain::user::set_storage_quota(&self.ctx, "alice", Some(used + bytes), Locale::En)
+            .await
+            .unwrap();
     }
 
     /// The local asset's bytes, decrypted, or `None` when there is none.
@@ -515,27 +541,7 @@ async fn a_size_mismatch_reads_the_same_whatever_the_body_length() {
 #[tokio::test]
 async fn an_import_over_the_owner_quota_is_refused_until_there_is_room() {
     let w = world(RefDeletionMode::Off).await;
-    let owner = OwnerRef::User(account(&w.ctx, "alice", None).await.uid);
-    let (mut config, etag) = w.repo.remote.get_repo_config().await.unwrap();
-    config.owner = Some(owner.clone());
-    gitquarry_core::storage::settings::put_repo_config(
-        w.ctx.backend().as_ref(),
-        w.repo.uid.as_str(),
-        &config,
-        etag.as_deref(),
-        &w.ctx.cipher,
-    )
-    .await
-    .unwrap();
-    gitquarry_core::storage::settings::add_owner_index(w.ctx.backend().as_ref(), &w.ctx.cipher, &owner, &w.repo.uid)
-        .await;
-    w.sweep().await;
-    let used = gitquarry_core::storage::settings::sum_owner_repo_bytes(w.ctx.backend().as_ref(), &w.ctx.cipher, &owner)
-        .await
-        .unwrap();
-    gitquarry_core::auth::domain::user::set_storage_quota(&w.ctx, "alice", Some(used + 100), Locale::En)
-        .await
-        .unwrap();
+    w.leave_room(100).await;
 
     let id = w.forge_release().await;
     w.upload_forge_asset(id, "small.txt", &[b's'; 60]).await;
@@ -561,6 +567,26 @@ async fn an_import_over_the_owner_quota_is_refused_until_there_is_room() {
     w.sweep().await;
     assert_eq!(w.local_asset("zbig.bin").await.map(|b| b.len()), Some(60));
     assert_eq!(w.asset_state("zbig.bin").await, None);
+}
+
+/// An upload to the same owner, or another mirror's pass, may be storing
+/// something the pass can't see in the bucket yet.
+#[tokio::test]
+async fn an_import_does_not_take_the_quota_another_upload_holds() {
+    let w = world(RefDeletionMode::Off).await;
+    w.leave_room(100).await;
+    let id = w.forge_release().await;
+    w.upload_forge_asset(id, "tool.bin", &[b't'; 60]).await;
+
+    let other = release::hold_asset_room(&w.ctx, &w.repo, 60, Locale::En).await.unwrap();
+    let report = w.pass(SyncTrigger::Sweep).await;
+    assert_eq!(w.local_asset("tool.bin").await, None);
+    let skipped = ("v1".to_string(), "tool.bin".to_string(), AssetSkip::OverQuota);
+    assert!(report.assets_skipped.contains(&skipped));
+
+    drop(other);
+    w.sweep().await;
+    assert_eq!(w.local_asset("tool.bin").await.map(|b| b.len()), Some(60));
 }
 
 #[tokio::test]

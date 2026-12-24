@@ -1,10 +1,10 @@
-//! Room in an owner's storage quota for a whole repo about to become theirs:
-//! a fork, a repo from a template, a fork from a peer or a move. Its size is
-//! known before anything is stored, so unlike the "already over" gate of a
-//! push ([`crate::auth::access::check_quota`]) it is weighed against the room
-//! left.
+//! Room in an owner's storage quota for what is about to become theirs: a
+//! whole repo (a fork, a repo from a template, a fork from a peer or a move)
+//! or a release asset. Its size is known before anything is stored, so unlike
+//! the "already over" gate of a push ([`crate::auth::access::check_quota`]) it
+//! is weighed against the room left.
 //!
-//! A copy counts in the bucket only once it is stored, minutes after it was
+//! Either counts in the bucket only once it is stored, minutes after it was
 //! weighed, so until then its bytes are held here: otherwise several at once
 //! would each be weighed as if the others weren't coming. In memory, so it
 //! doesn't see what another instance over the same bucket is storing.
@@ -18,14 +18,14 @@ use anyhow::Result;
 use std::collections::HashMap;
 use std::sync::{Mutex, PoisonError};
 
-/// The repo doesn't fit in what is left of its new owner's quota; nothing was
-/// stored. `Display` is the [`gitquarry_i18n::Locale::DEFAULT`] sentence, for
+/// The repo or asset doesn't fit in what is left of its new owner's quota;
+/// nothing was stored. `Display` is the [`gitquarry_i18n::Locale::DEFAULT`] sentence, for
 /// someone who may see the owner's usage.
 #[derive(Debug)]
 pub struct OverQuota {
-    /// The repo's size, or 0 when the owner had no room for any.
+    /// Its size, or 0 when the owner had no room for any.
     pub incoming: u64,
-    /// What is stored, plus what is held for repos on their way.
+    /// What is stored, plus what is held for what is on its way.
     pub used: u64,
     pub limit: u64,
 }
@@ -70,11 +70,12 @@ impl IncomingBytes {
     }
 }
 
-/// Room for one repo in its owner's quota, until dropped. Whoever stores the
-/// repo keeps it until the repo is in the owner's index, which is where
-/// [`sum_owner_repo_bytes`] counts it from.
+/// Room for one repo or release asset in its owner's quota, until dropped.
+/// Whoever stores it keeps this until [`sum_owner_repo_bytes`] counts it: a
+/// repo once it is in the owner's index, an asset once its release lists it.
 #[derive(Debug)]
-pub(crate) struct HeldRoom<'a> {
+#[must_use = "the room is given back as soon as this is dropped"]
+pub struct HeldRoom<'a> {
     incoming: &'a IncomingBytes,
     owner: Uid,
     bytes: u64,
@@ -92,7 +93,7 @@ impl Drop for HeldRoom<'_> {
     }
 }
 
-/// Holds room for a repo of `incoming` bytes in `owner`'s quota, `None` if they
+/// Holds room for `incoming` bytes more in `owner`'s quota, `None` if they
 /// have no limit. `incoming` is only awaited if they have one, as finding it
 /// out may take a listing.
 ///
@@ -109,7 +110,7 @@ pub(crate) async fn hold_room<'a>(
         return Ok(None);
     };
     let incoming = incoming.await?;
-    // Held before the sum is read: a repo stored in between is then counted
+    // Held before the sum is read: what is stored in between is then counted
     // twice, which refuses too much for a moment, and never missed.
     let (room, others) = ctx.incoming_bytes.hold(owner, incoming);
     let stored = sum_owner_repo_bytes(backend.as_ref(), &ctx.cipher, owner).await?;

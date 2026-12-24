@@ -778,7 +778,7 @@ pub(crate) async fn handler_upload_asset_post(
     let tag = tag.trim();
     validate::validate_rev(tag).map_err(AppError::bad_request)?;
     let signature = non_empty(signature);
-    release::check_asset_quota(&ctx, &resolved, spooled.size, locale)
+    let _room = release::hold_asset_room(&ctx, &resolved, spooled.size, locale)
         .await
         .map_err(|e| {
             if release::Rejection::of(&e).is_some() {

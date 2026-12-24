@@ -128,7 +128,7 @@ pub(in crate::api) async fn upload(
     let (ctx, principal, gate, tag, name, spooled) = (&ctx, &principal, &gate, &tag, &name, &spooled);
     let response = write
         .run(ctx, principal, &spooled.sha256, |_mode| async move {
-            release::check_asset_quota(ctx, resolved, spooled.size, Locale::DEFAULT)
+            let _room = release::hold_asset_room(ctx, resolved, spooled.size, Locale::DEFAULT)
                 .await
                 .map_err(|e| domain_error(&e))?;
             let username = principal.user().username.as_str();

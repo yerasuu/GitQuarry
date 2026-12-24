@@ -15,7 +15,7 @@ mod rejection;
 
 pub use asset::{
     AssetDownload, MAX_ASSET_BYTES, NewAsset, Spool, SpooledAsset, add_asset, check_asset_quota, check_new_asset,
-    download_asset, find_asset, generate_source_archives, remove_asset, spawn_source_archives,
+    download_asset, find_asset, generate_source_archives, hold_asset_room, remove_asset, spawn_source_archives,
 };
 pub use rejection::{Rejection, RejectionKind};
 

@@ -166,7 +166,7 @@ msg!(
 );
 
 msg!(
-    /// `domain::release::check_asset_quota`: storing the asset would take the
+    /// `domain::release::check_asset_quota` and `hold_asset_room`: storing the asset would take the
     /// repo's owner past their storage quota.
     asset_over_quota(size: u64, used: u64, limit: u64) {
         Locale::Es => "el archivo ({size} bytes) superaria la cuota de almacenamiento del propietario ({used} de {limit} bytes usados)",

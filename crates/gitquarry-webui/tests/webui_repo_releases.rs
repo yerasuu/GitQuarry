@@ -4,10 +4,13 @@
 use axum::Router;
 use axum::http::{StatusCode, header};
 use gitquarry_core::app::{AppContext, ResolvedRepo};
+use gitquarry_core::auth::access::get_user;
 use gitquarry_core::auth::domain::user;
 use gitquarry_core::auth::entities::Permission;
-use gitquarry_core::storage::entities::Visibility;
+use gitquarry_core::domain::release::hold_asset_room;
+use gitquarry_core::storage::entities::{OwnerRef, Visibility};
 use gitquarry_core::storage::remote::{AssetMeta, ReleaseMeta};
+use gitquarry_core::storage::settings;
 use gitquarry_i18n::Locale;
 use gitquarry_test_support::{Page, Session, Work, ctx, git, post_form};
 use std::sync::Arc;
@@ -338,6 +341,50 @@ async fn an_asset_larger_than_axums_default_body_limit_uploads() {
     assert_eq!(status, StatusCode::SEE_OTHER, "{body}");
     let Page { body: html, .. } = get(&r.app, "/team/proj?view=release&tag=v1.0", "").await;
     assert!(html.contains("big.bin"), "{html}");
+}
+
+/// The form counts what another upload to the same owner is still storing.
+#[tokio::test]
+async fn an_asset_does_not_take_the_quota_another_upload_holds() {
+    let r = repo(&["v1.0"]).await;
+    put_release(&r, "v1.0", "First release", false, Vec::new()).await;
+    gitquarry_test_support::user(&r.ctx, "alice", false).await;
+    user::set_repo_perm(&r.ctx, "alice", "team/proj", Some(Permission::Developer), Locale::En)
+        .await
+        .unwrap();
+    let backend = r.ctx.backend();
+    let (alice, _etag) = get_user(backend.as_ref(), &r.ctx.cipher, "alice").await.unwrap();
+    let alice = OwnerRef::User(alice.unwrap().uid);
+    let (mut config, etag) = r.resolved.remote.get_repo_config().await.unwrap();
+    config.owner = Some(alice.clone());
+    settings::put_repo_config(
+        backend.as_ref(),
+        r.resolved.uid.as_str(),
+        &config,
+        etag.as_deref(),
+        &r.ctx.cipher,
+    )
+    .await
+    .unwrap();
+    settings::add_owner_index(backend.as_ref(), &r.ctx.cipher, &alice, &r.resolved.uid).await;
+    let used = settings::sum_owner_repo_bytes(backend.as_ref(), &r.ctx.cipher, &alice)
+        .await
+        .unwrap();
+    user::set_storage_quota(&r.ctx, "alice", Some(used + 7), Locale::En)
+        .await
+        .unwrap();
+    let session = Session::login(&r.app, "alice").await;
+
+    let other = hold_asset_room(&r.ctx, &r.resolved, 4, Locale::En).await.unwrap();
+    upload_asset(&r, &session, "a.bin", b"four").await;
+    let (release, _etag) = r.resolved.remote.get_release("v1.0").await.unwrap();
+    assert!(release.assets.is_empty(), "stored past the quota");
+
+    drop(other);
+    let page = upload_asset(&r, &session, "a.bin", b"four").await;
+    assert_eq!(page.status, StatusCode::SEE_OTHER, "{}", page.body);
+    let (release, _etag) = r.resolved.remote.get_release("v1.0").await.unwrap();
+    assert_eq!(release.assets.len(), 1);
 }
 
 /// Decision #278: `/_tags/delete` refuses a tag while its release exists,

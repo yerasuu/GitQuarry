@@ -169,9 +169,21 @@ pub(super) async fn download(
         .download_asset(remote, &pass.scratch)
         .await
         .with_context(|| format!("downloading the asset {name}"))?;
-    if !pass.quota_allows(target, fetched.size).await? {
-        return Ok(Outcome::Skipped(AssetSkip::OverQuota));
-    }
+    // The pass's own count misses what else is being stored for the owner.
+    let held = release::hold_asset_room(
+        target.ctx,
+        target.resolved,
+        fetched.size,
+        gitquarry_i18n::Locale::DEFAULT,
+    )
+    .await;
+    let _room = match held {
+        Ok(room) => room,
+        Err(e) if release::Rejection::of(&e).is_some_and(|r| r.kind() == release::RejectionKind::OverQuota) => {
+            return Ok(Outcome::Skipped(AssetSkip::OverQuota));
+        }
+        Err(e) => return Err(e),
+    };
     let actor = format!("mirror:{}", target.mirror.id);
     if let Some(replaced) = replaced {
         let current = release::find_asset(target.resolved, target.tag, name, gitquarry_i18n::Locale::DEFAULT).await?;
