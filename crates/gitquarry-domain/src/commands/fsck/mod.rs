@@ -20,7 +20,8 @@
 //! `.pack` without its `.idx` or the reverse, which git can't read.
 //!
 //! And it reports a name a repo was moved away from and still holds, which
-//! `--apply` releases, see [`names`].
+//! `--apply` releases, see [`names`]; and the permissions that a group's team
+//! may have been given by mistake, see [`team_grants`].
 //!
 //! `--archived-credentials` runs a different check instead, see
 //! [`archived_credentials`]. `--unfinished-repos` is another one, see
@@ -32,6 +33,8 @@ mod archived_credentials;
 mod git;
 mod inherited_data;
 mod names;
+mod team_grants;
+mod trail;
 mod unfinished_repos;
 
 use anyhow::{Context, Result, bail};
@@ -41,6 +44,7 @@ use gitquarry_core::storage::uid::Uid;
 use gitquarry_core::{config, storage};
 use names::FormerNames;
 use std::collections::HashSet;
+use team_grants::TeamGrants;
 use tracing::{info, warn};
 
 const REPO_CONFIG_SUFFIX: &str = ".conf/config.json";
@@ -70,6 +74,12 @@ is under way. So is a name a repo had before a move that couldn't release
 it: it opens nothing, but nobody else can take it. --apply releases it, unless
 the repo's current name doesn't lead to the repo, when it is the only name it
 has left.
+
+It also lists, and never changes, the permissions that the 0.5 migration from
+teams to group members may have given by mistake: those on a repo with no
+config.json, which count again once it has one, and those on a repo that had
+left the team's group, as far as the audit trail tells. Remove a wrong one in
+the repo's settings; saving a right one there again takes it off this list.
 
 With --archived-credentials it scans nothing of the above and instead counts,
 per collection, the sealed copies the storage archived of deleted users,
@@ -236,6 +246,7 @@ pub async fn run(rest: &[String]) -> Result<()> {
 
     let without_refs = unfinished_creation::repos_without_manifest(&backend).await?;
     let former_names = FormerNames::find(backend.as_ref(), &bucket_cfg).await?;
+    let team_grants = TeamGrants::find(backend.as_ref(), &bucket_cfg).await?;
 
     if markers.is_empty()
         && unexpected.is_empty()
@@ -243,6 +254,7 @@ pub async fn run(rest: &[String]) -> Result<()> {
         && without_refs.is_empty()
         && half_packs.is_empty()
         && former_names.is_empty()
+        && team_grants.is_empty()
     {
         info!("gitquarry: fsck clean -- {} repo(s) checked, nothing odd.", repos.len());
         return Ok(());
@@ -280,6 +292,7 @@ pub async fn run(rest: &[String]) -> Result<()> {
     }
 
     former_names.report();
+    team_grants.report();
 
     if !apply {
         info!("(dry-run -- run again with --apply to delete the placeholders and release the former names)");

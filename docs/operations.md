@@ -98,7 +98,7 @@ shorter than the unready phase; the blue/green compose file has the labels.
 
 | Command | What it does |
 | --- | --- |
-| `gitquarry fsck [--apply]` | Report (or remove) objects gitquarry never wrote inside a repo prefix. Also lists the names a move left claimed (they open nothing, but stay taken), which `--apply` releases unless the repo's current name doesn't lead to it, and, without touching them, the repos with no `config.json` |
+| `gitquarry fsck [--apply]` | Report (or remove) objects gitquarry never wrote inside a repo prefix. Also lists the names a move left claimed (they open nothing, but stay taken), which `--apply` releases unless the repo's current name doesn't lead to it, and, without touching them, the repos with no `config.json` and the [permissions a team may have been given by mistake](#permissions-given-to-a-team-by-mistake) |
 | `gitquarry fsck --git [--repo NAME] [--tmp-dir PATH] [--timeout SECS]` | Check that every object a repo's refs reach is in the bucket's packs (`git fsck --connectivity-only` on a temporary copy rebuilt from the bucket), for one repo or all, and that git can write every ref (a branch that is not a commit is in no clone). Report only; exit 1 if a repo fails or can't be rebuilt. Each repo is downloaded whole under `--tmp-dir` (default the system temp dir, often a tmpfs; there is no free-space pre-check, so size it for the largest repo) and git is killed after `--timeout` seconds (default 900). Only meaningful on a quiet repo: a push or repack during the check can report a healthy repo as broken |
 | `gitquarry fsck --archived-credentials [--apply]` | Count, per collection, the sealed copies the storage archived of deleted users, personal and federation access tokens, peer credentials, external or publish mirrors and webhooks (counts only, never contents). `--apply` forgets them and counts again; exit 0 none left, 1 a copy is left or the bucket failed. Without `--apply` nothing changes |
 | `gitquarry fsck --unfinished-repos [--apply]` | List what forks and other repo creations left under `repos/<uid>/` when the server was killed half-way (objects with neither `refs.json` nor `config.json`). Deleting takes two runs with `--apply`: the first notes what is there (`.conf/unfinished-creations/`), and one at least 24 hours later deletes it if nothing changed since; any change starts the wait again, so a copy under way in another instance is left alone. A repo that lost its `refs.json` is listed and never deleted, and so is what holds issues, a board, milestones or release trash. `--apply` is refused on a backup's replica (`.conf/replica.json`). Without `--apply` nothing is written. Exit 1 if one couldn't be noted or deleted |
@@ -253,6 +253,26 @@ through the renames. What it can't find:
 
 A clock that was wrong when the repo or the entry was made can make an entry
 look older than its repo. Look at each finding before deleting anything.
+
+## Permissions given to a team by mistake
+
+Version 0.5 replaced a group's teams with direct members. A team that covered
+only some repos became a permission of each member on each of those repos, and
+the permission doesn't say where it came from. `gitquarry fsck` lists the ones
+to look at, and never changes them:
+
+- on a repo with no `config.json`, since nothing said whether it had left the
+  group. They open nothing until the repo has a config again (`restore --repo`
+  or `recreate-repo-config`), and then they count;
+- on a repo that had been moved out of the team's group before the migration,
+  which until 0.7 gave the team back an access it had lost.
+
+The second kind is worked out from the audit trail (`repo.move`), so a move it
+doesn't have can't be found. A permission that someone gave by hand, on the
+repo's settings or on `/_users`, is left out; one given when the account was
+created isn't recorded and is listed too. Remove the wrong ones in the repo's
+settings. Saving a right one there again records it, and it is no longer
+listed.
 
 ## Bulk repo management
 

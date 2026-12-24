@@ -4,14 +4,12 @@
 //! followed back through its moves, and given up on where its name was another
 //! repo's.
 
+use super::super::trail;
 use anyhow::Result;
-use futures::stream::{self, StreamExt};
 use gitquarry_core::crypto::Cipher;
-use gitquarry_core::storage::audit::{AUDIT_ROOT_PUBLIC, AuditEntry};
-use gitquarry_core::storage::{Backend, get_json, list_all_keys};
+use gitquarry_core::storage::Backend;
+use gitquarry_core::storage::audit::AuditEntry;
 use std::sync::Arc;
-
-const READS_AT_ONCE: usize = 16;
 
 pub(super) struct Creation {
     pub at: String,
@@ -36,24 +34,9 @@ impl Trail {
         cipher: &Cipher,
         unreadable: &mut Vec<String>,
     ) -> Result<Self> {
-        let mut keys = list_all_keys(backend.as_ref(), &format!("{AUDIT_ROOT_PUBLIC}/")).await?;
-        // By the last segment, which starts with the time: entries from before
-        // the trail had a folder per month lie beside those folders.
-        keys.sort_unstable_by(|a, b| b.rsplit('/').next().cmp(&a.rsplit('/').next()));
-        let mut reads = stream::iter(keys)
-            .map(|key| async move {
-                let read = get_json::<AuditEntry>(backend.as_ref(), &key, cipher).await;
-                (key, read)
-            })
-            .buffered(READS_AT_ONCE);
-        let mut events = Vec::new();
-        while let Some((key, read)) = reads.next().await {
-            match read {
-                Ok((entry, _etag)) => events.extend(event(entry)),
-                Err(e) => unreadable.push(format!("{key}: {e:#}")),
-            }
-        }
-        Ok(Trail(events))
+        let keys = trail::keys(backend.as_ref()).await?;
+        let entries = trail::read(backend.as_ref(), cipher, &keys, unreadable).await;
+        Ok(Trail(entries.into_iter().filter_map(event).collect()))
     }
 
     /// The creation of the repo now called `name`.
@@ -74,6 +57,10 @@ impl Trail {
 }
 
 fn event(entry: AuditEntry) -> Option<(String, Event)> {
+    if let Some(to) = trail::moved_to(&entry) {
+        let to = to.to_string();
+        return Some((entry.target, Event::MovedTo(to)));
+    }
     let event = match entry.action.as_str() {
         "repo.fork" => Event::Made(Creation {
             at: entry.at,
@@ -83,9 +70,6 @@ fn event(entry: AuditEntry) -> Option<(String, Event)> {
             at: entry.at,
             source: None,
         }),
-        "repo.move" => Event::MovedTo(entry.detail?),
-        // `plan=<digest> to=<name>`, see `domain::repo_batch`.
-        "repo.batch.move" => Event::MovedTo(entry.detail?.split_once(" to=")?.1.to_string()),
         _ => return None,
     };
     Some((entry.target, event))

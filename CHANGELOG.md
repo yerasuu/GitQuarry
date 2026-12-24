@@ -113,6 +113,7 @@ serves for the running version.
   What holds issues, a board, milestones or release trash is listed and never
   deleted.
 - `gitquarry fsck --inherited-data` lists the forks and repos made from a template that still hold drafts, release trash, issues, board or milestones of the repo they were copied from, and how sure each finding is. It deletes nothing.
+- `gitquarry fsck` lists the permissions that the migration from teams to group members may have given by mistake: on repositories with no `config.json`, and on those that had been moved out of the team's group. It changes none of them.
 - `gitquarry repos list --usage` and `gitquarry repos reconcile-usage`.
 - `gitquarry recreate-repo-config UID [--name NAMESPACE/NAME] [--apply]`: gives a repository whose `config.json` is missing a new one, private and with no owner, without touching its refs. For a repository with no backup to restore it from, or whose refs must not go back to the backup's. It lists the accounts that still reach the repository through a grant of their own.
 - `/_peers` sets a linked peer's own public rate limit (requests per window
@@ -448,7 +449,7 @@ serves for the running version.
 ### Security
 
 - When the bucket keeps the archived copies of a deleted external or publish mirror, which hold its forge token, the mirrors page lists the mirror's id with a button to delete them again. The deletion failed with nothing on the web to retry it.
-- The `group-members` migration (for groups last saved by 0.4 or earlier) no longer gives a team's members access to a repository that had been moved out of the team's group. If the bucket was already migrated, check the permissions of repositories moved out of a group before then.
+- The `group-members` migration (for groups last saved by 0.4 or earlier) no longer gives a team's members access to a repository that had been moved out of the team's group. If the bucket was already migrated, `gitquarry fsck` lists the permissions to check on repositories moved out of a group before then.
 - `gitquarry-tracker` keeps a repo's issue list in memory for up to 10 seconds
   instead of reading every issue on each request to the issue list, the `#`
   completion and `GET /_api/v1/repos/{uid}/issues`. A change made through it
