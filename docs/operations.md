@@ -126,6 +126,7 @@ shorter than the unready phase; the blue/green compose file has the labels.
 | `gitquarry repo create\|show\|set\|permission\|move ...` | Create a repo, also from a template, and change any setting of its settings tab: `gitquarry repo --help` lists them |
 | `gitquarry webhook list\|add\|edit\|rotate-secret\|remove\|deliveries\|redeliver OWNER/NAME ...` | A repo's webhooks. A generated secret goes to stdout, alone and only this once; a URL that holds a credential can come from `--url-file` |
 | `gitquarry mirror list\|show\|add\|edit\|sync\|delete\|forced\|restore-forced --repo OWNER/NAME ...` | A repo's external mirrors, and what a forced sync overwrote. The forge's token comes from a terminal, stdin or `--token-file` and is never shown |
+| `gitquarry publish-mirror list\|show\|add\|edit\|preview\|publish\|delete --repo OWNER/NAME ...` | A repo's publish mirrors; `preview` says what a publish would push and which checks would stop it |
 | `gitquarry fsck [--apply]` | Report (or remove) objects gitquarry never wrote inside a repo prefix. Also lists the names a move left claimed (they open nothing, but stay taken), which `--apply` releases unless the repo's current name doesn't lead to it, and, without touching them, the repos with no `config.json` and the [permissions a team may have been given by mistake](#permissions-given-to-a-team-by-mistake) |
 | `gitquarry fsck --git [--repo NAME] [--tmp-dir PATH] [--timeout SECS]` | Check that every object a repo's refs reach is in the bucket's packs (`git fsck --connectivity-only` on a temporary copy rebuilt from the bucket), for one repo or all, and that git can write every ref (a branch that is not a commit is in no clone). Report only; exit 1 if a repo fails or can't be rebuilt. Each repo is downloaded whole under `--tmp-dir` (default the system temp dir, often a tmpfs; there is no free-space pre-check, so size it for the largest repo) and git is killed after `--timeout` seconds (default 900). Only meaningful on a quiet repo: a push or repack during the check can report a healthy repo as broken |
 | `gitquarry fsck --archived-credentials [--apply]` | Count, per collection, the sealed copies the storage archived of deleted users, personal and federation access tokens, peer credentials, external or publish mirrors and webhooks (counts only, never contents). `--apply` forgets them and counts again; exit 0 none left, 1 a copy is left or the bucket failed. Without `--apply` nothing changes |
@@ -485,11 +486,18 @@ other repos through the API, as alice is an admin.
 A bucket on the `redb` engine opens in one process only: stop the server before
 running a command on it.
 
-What has neither a command nor an API route, and needs the web UI on for a
-while (`--set web.enabled=true --web-bind 127.0.0.1:8080` keeps it private):
-the settings under `/_settings` (OIDC, backups, network, mirrors), a repo's
-mirrors and webhooks, an account's ssh and GPG keys (the API takes one ssh key
-when it creates a user), and changing a password or 2FA. What is already set keeps working with the UI off.
+What the pages set, the commands above or the API do: `gitquarry settings`,
+`user`, `repo`, `mirror`, `publish-mirror`, `webhook` and `federation` on the
+server, users, groups, tokens, repos, merge requests, releases and issues
+through `/_api/v1`. A command writes to the bucket the server reads, which
+follows within 10 seconds, or half a minute for a webhook; the settings that
+need a restart are in `gitquarry settings --help`.
+
+What still needs a browser, and so the web UI on for a while (`--set
+web.enabled=true --web-bind 127.0.0.1:8080` keeps it private): registering a
+passkey, an avatar, and in the tracker the columns of a board, saved filters
+and locking or pinning an issue. Editing or deleting a merge request comment,
+stars, watched repos and display preferences are only in the pages too.
 
 `/_raw/*` knows the web session and nothing else, so with the UI off it gives a
 private repo's files to nobody: read those through `/_api/v1` or git. A deploy

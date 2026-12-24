@@ -35,6 +35,11 @@ pub enum FilterMode {
     Exclude,
 }
 
+crate::access::gitquarry_names!(FilterMode {
+    Allowlist = "allowlist",
+    Exclude = "exclude",
+});
+
 /// The mirror entity's half of the filter.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FilterConfig {

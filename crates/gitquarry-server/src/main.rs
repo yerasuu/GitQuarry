@@ -71,8 +71,9 @@
 //! - `publish-inverse-backfill`: human-run, rebuilds the inverse index of
 //!   publish epochs from their mapping — see
 //!   [`gitquarry_mirror_external::publish::inverse::backfill`].
-//! - `mirror list|show|add|edit|sync|delete`: human-run, manages a repo's external
-//!   mirrors as its settings tab does, see [`gitquarry::mirror_command`].
+//! - `mirror list|show|add|edit|sync|delete` and `publish-mirror`: human-run, manage
+//!   a repo's mirrors as its settings tab does, see [`gitquarry::mirror_command`]
+//!   and [`gitquarry::publish_mirror_command`].
 //! - `mirror deletions` / `mirror restore`: human-run, lists an external
 //!   mirror's deletion queue and records, and restores a ref it deleted —
 //!   see [`gitquarry_mirror_external::deletion::command`]; `mirror
@@ -229,6 +230,7 @@ async fn dispatch() -> Result<()> {
         Some("restore") => commands::restore::run(&args[2..]).await,
         Some("publish-gc") => gitquarry_mirror_external::publish::gc::command::run(&args[2..]).await,
         Some("publish-inverse-backfill") => gitquarry_mirror_external::publish::inverse::command::run(&args[2..]).await,
+        Some("publish-mirror") => gitquarry::publish_mirror_command::run(&args[2..]).await,
         Some("mirror") => gitquarry::mirror_command::run(&args[2..]).await,
         Some("publish-inbound-dry-run") => gitquarry_mirror_external::publish::inbound::command::run(&args[2..]).await,
         _ => serve::run(&args[1..]).await,

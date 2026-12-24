@@ -27,9 +27,8 @@ pub(super) fn mirror_from_form(
     }
     mirror.enabled = form.mirror_enabled == "1";
     mirror.mode = match form.publish_run_mode.as_str() {
-        "snapshot" | "" => PublishMode::Snapshot,
-        "history" => PublishMode::History,
-        other => return Err(t::bad_run_mode(locale, other)),
+        "" => PublishMode::Snapshot,
+        mode => mode.parse().map_err(|_| t::bad_run_mode(locale, mode))?,
     };
     // Only ever by one, and only from the stored epoch: `publish::update`
     // refuses anything else, and refuses an output change without it.
@@ -46,10 +45,7 @@ pub(super) fn mirror_from_form(
         _ => return Err(t::publisher_incomplete(locale)),
     };
     mirror.filter = FilterConfig {
-        mode: match form.publish_mode.as_str() {
-            "exclude" => FilterMode::Exclude,
-            _ => FilterMode::Allowlist,
-        },
+        mode: form.publish_mode.parse().unwrap_or_default(),
         include: lines(&form.publish_include).map(str::to_string).collect(),
         exclude: lines(&form.publish_exclude).map(str::to_string).collect(),
         exclude_submodules: form.publish_exclude_submodules == "1",
@@ -58,38 +54,13 @@ pub(super) fn mirror_from_form(
     mirror.publish_branches = gitquarry_core::domain::repo::parse_csv_field(&form.publish_branches);
     mirror.publish_tags = gitquarry_core::domain::repo::parse_csv_field(&form.publish_tags);
     mirror.identities = lines(&form.publish_identities)
-        .map(|line| {
-            let mut parts = line.split_whitespace();
-            match (parts.next(), parts.next()) {
-                (Some(private), Some(public)) => {
-                    let name = parts.collect::<Vec<_>>().join(" ");
-                    Ok(IdentityMapping {
-                        private: private.to_string(),
-                        public: public.to_string(),
-                        name: (!name.is_empty()).then_some(name),
-                    })
-                }
-                _ => Err(t::bad_identity_line(locale, line)),
-            }
-        })
+        .map(|line| IdentityMapping::from_line(line).ok_or_else(|| t::bad_identity_line(locale, line)))
         .collect::<Result<_, _>>()?;
-    mirror.unmapped = match form.publish_unmapped.as_str() {
-        "passthrough" => UnmappedPolicy::Passthrough,
-        _ => UnmappedPolicy::Block,
-    };
+    mirror.unmapped = form.publish_unmapped.parse().unwrap_or_default();
     let spdx = form.publish_spdx.trim();
     mirror.spdx = (!spdx.is_empty()).then(|| spdx.to_string());
     mirror.secret_allowlist = lines(&form.publish_secret_allowlist)
-        .map(|line| match line.split_once(char::is_whitespace) {
-            Some((sha, path)) => SecretAllow {
-                path: path.trim().to_string(),
-                sha: sha.to_string(),
-            },
-            None => SecretAllow {
-                path: String::new(),
-                sha: line.to_string(),
-            },
-        })
+        .map(SecretAllow::from_line)
         .collect();
     Ok(mirror)
 }
@@ -140,10 +111,7 @@ impl FormValues {
             identities: mirror
                 .identities
                 .iter()
-                .map(|i| match &i.name {
-                    Some(name) => format!("{} {} {name}", i.private, i.public),
-                    None => format!("{} {}", i.private, i.public),
-                })
+                .map(IdentityMapping::to_line)
                 .collect::<Vec<_>>()
                 .join("\n"),
             passthrough: mirror.unmapped == UnmappedPolicy::Passthrough,
@@ -151,7 +119,7 @@ impl FormValues {
             allowlist: mirror
                 .secret_allowlist
                 .iter()
-                .map(|a| format!("{} {}", a.sha, a.path).trim_end().to_string())
+                .map(SecretAllow::to_line)
                 .collect::<Vec<_>>()
                 .join("\n"),
         }

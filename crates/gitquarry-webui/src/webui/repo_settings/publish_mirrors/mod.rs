@@ -142,18 +142,9 @@ pub(super) async fn save_publish_mirror(
             }
         }
         "delete_publish_mirror" => {
-            if publish::get(ctx, &resolved.uid, &form.publish_mirror_id)
+            if !publish::can_delete(ctx, &resolved.uid, &form.publish_mirror_id)
                 .await
                 .map_err(AppError::from)?
-                .is_none()
-                && !publish::orphaned_logs(ctx, &resolved.uid)
-                    .await
-                    .map_err(AppError::from)?
-                    .contains(&form.publish_mirror_id)
-                && !publish::unforgotten_copies(ctx, &resolved.uid)
-                    .await
-                    .map_err(AppError::from)?
-                    .contains(&form.publish_mirror_id)
             {
                 return Err(AppError::not_found(anyhow::anyhow!("no such publish mirror")));
             }

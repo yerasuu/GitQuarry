@@ -82,12 +82,12 @@ macro_rules! gitquarry_names {
         }
 
         impl std::str::FromStr for $enum {
-            type Err = UnknownName;
+            type Err = $crate::access::UnknownName;
 
-            fn from_str(given: &str) -> Result<Self, UnknownName> {
+            fn from_str(given: &str) -> Result<Self, $crate::access::UnknownName> {
                 match given {
                     $($name => Ok(Self::$variant),)+
-                    _ => Err(UnknownName {
+                    _ => Err($crate::access::UnknownName {
                         given: given.to_string(),
                         known: &[$($name),+],
                     }),
@@ -96,6 +96,7 @@ macro_rules! gitquarry_names {
         }
     };
 }
+pub(crate) use gitquarry_names;
 
 gitquarry_names!(ExternalMirrorProvider {
     GitHub = "github",

@@ -52,7 +52,7 @@ serves for the running version.
   webhooks, the routes other instances call, the licence at `/_license` and
   `/_healthz`, `/_readyz` and `/_metrics` keep working. With no config, a bucket nobody initialised or no
   user, the server refuses to start and names the commands to run instead of
-  serving the setup wizard. What still has no command is in
+  serving the setup wizard. What only a browser can do is in
   [docs/operations.md](docs/operations.md#running-without-the-web-ui).
 - `gitquarry init`, `gitquarry admin create NAME` and `gitquarry token
   create|list|revoke` initialise a bucket, create an administrator and manage
@@ -79,6 +79,8 @@ serves for the running version.
 - `gitquarry mirror list|show|add|edit|sync|delete` manages a repo's external
   mirrors beside the deletion queue commands it already had, and `mirror
   forced|restore-forced` lists and puts back what a forced sync overwrote.
+- `gitquarry publish-mirror` manages a repo's publish mirrors: settings, a
+  preview of what would be published, publishing now and deletion.
 - `smoke.sh --no-web-ui` and `SMOKE_WEB_UI=no` in `deploy.conf` deploy an
   instance whose web UI is off.
 - The deletion preview of a mirror also names the releases and release assets the next run would delete or queue, and says when the first run, the cap or too many releases missing at once would hold them back.

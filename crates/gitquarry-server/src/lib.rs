@@ -9,6 +9,7 @@ mod instance_lock;
 mod local_dirs;
 pub mod mirror_command;
 pub mod mirror_sync;
+pub mod publish_mirror_command;
 pub mod release_compat;
 pub mod rotate;
 pub mod serve;

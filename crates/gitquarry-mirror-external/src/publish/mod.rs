@@ -21,12 +21,14 @@ pub mod log;
 mod mapping;
 mod objects;
 pub mod preview;
+pub mod report;
 pub mod rewrite;
 pub mod run;
 mod scratch;
 mod secrets;
 mod snapshot;
 
+use crate::access::gitquarry_names;
 use crate::validate::{
     validate_identity_email, validate_identity_name, validate_mirror_label, validate_mirror_token, validate_mirror_url,
     validate_publish_patterns, validate_publish_ref_pattern, validate_sha, validate_spdx_id, validate_tree_path,
@@ -61,6 +63,11 @@ pub enum UnmappedPolicy {
     Block,
 }
 
+gitquarry_names!(UnmappedPolicy {
+    Passthrough = "passthrough",
+    Block = "block",
+});
+
 /// One private identity and what it becomes on the public side. Matched on
 /// `private`, case-insensitively; `name`, when set, replaces the name too.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -71,6 +78,29 @@ pub struct IdentityMapping {
     pub name: Option<String>,
 }
 
+impl IdentityMapping {
+    /// `private public [name]`, the name in as many words as it takes. `None`
+    /// for a line without both addresses.
+    pub fn from_line(line: &str) -> Option<Self> {
+        let mut parts = line.split_whitespace();
+        let (private, public) = (parts.next()?, parts.next()?);
+        let name = parts.collect::<Vec<_>>().join(" ");
+        Some(Self {
+            private: private.to_string(),
+            public: public.to_string(),
+            name: (!name.is_empty()).then_some(name),
+        })
+    }
+
+    /// The line [`Self::from_line`] reads back.
+    pub fn to_line(&self) -> String {
+        match &self.name {
+            Some(name) => format!("{} {} {name}", self.private, self.public),
+            None => format!("{} {}", self.private, self.public),
+        }
+    }
+}
+
 /// A secret-scan finding dismissed once as a false positive, keyed by the
 /// exact content it was raised on: a later change to the same path is a new
 /// blob and is scanned again. `path` is empty for a commit message, whose
@@ -79,6 +109,22 @@ pub struct IdentityMapping {
 pub struct SecretAllow {
     pub path: String,
     pub sha: String,
+}
+
+impl SecretAllow {
+    /// `sha [path]`; what it holds is checked by [`validate_publish_mirror`].
+    pub fn from_line(line: &str) -> Self {
+        let (sha, path) = line.split_once(char::is_whitespace).unwrap_or((line, ""));
+        Self {
+            path: path.trim().to_string(),
+            sha: sha.to_string(),
+        }
+    }
+
+    /// The line [`Self::from_line`] reads back.
+    pub fn to_line(&self) -> String {
+        format!("{} {}", self.sha, self.path).trim_end().to_string()
+    }
 }
 
 /// What a publish run puts on the public side.
@@ -98,6 +144,11 @@ pub enum PublishMode {
     /// last. Tags matching `publish_tags` are published too.
     History,
 }
+
+gitquarry_names!(PublishMode {
+    Snapshot = "snapshot",
+    History = "history",
+});
 
 /// The forge credential of a publish mirror. Its own type so that `Debug`
 /// (a test failure, a `tracing` field) can never print it; s3db seals it at
@@ -244,6 +295,18 @@ pub fn validate_publish_mirror(mirror: &PublishMirror) -> Result<()> {
 
 fn publish_mirrors_collection(uid: &Uid) -> Collection {
     Collection::new_owned(format!("{REPOS_PREFIX}/{uid}/publish-mirrors"))
+}
+
+/// Whether [`delete`] on `mirror_id` has anything to do: the mirror, or what
+/// an earlier deletion of it left behind.
+///
+/// # Errors
+///
+/// A bucket error.
+pub async fn can_delete(ctx: &AppContext, uid: &Uid, mirror_id: &str) -> Result<bool> {
+    Ok(get(ctx, uid, mirror_id).await?.is_some()
+        || orphaned_logs(ctx, uid).await?.iter().any(|id| id == mirror_id)
+        || unforgotten_copies(ctx, uid).await?.contains(mirror_id))
 }
 
 /// Creates a new publish mirror, minting its id: whatever `mirror.id` held
