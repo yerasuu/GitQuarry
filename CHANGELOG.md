@@ -91,8 +91,8 @@ serves for the running version.
   fetch is served from it, and a push is refused with the new name until the
   remote is updated. Only who can see the repo under its new name is
   redirected; anyone else gets the answer of a name that never existed. The
-  redirect ends for good when a new repo or a group takes the name. Moves made
-  before this version left no redirect.
+  redirect ends for good when a new repo or a group takes the name, or when the
+  repo is purged. Moves made before this version left no redirect.
 - `/_raw/` links (files, patches, diffs, snapshots, atom feeds, release assets)
   and `GET /_api/v1/repos?full_name=` redirect from a repo's former name too,
   to the same readers; an API token needs the repo in its scope. An entry of
@@ -100,8 +100,6 @@ serves for the running version.
 - With `allow_push_create = true`, an SSH push under a former name by an owner
   of its namespace creates a new repo there, with the visibility of the one that
   moved, and ends the redirect. Any other push under it is still refused.
-  redirect ends for good when a new repo or a group takes the name, or when the
-  repo is purged. Moves made before this version left no redirect.
 - `gitquarry fsck` lists the redirects from a former name that should be gone
   (the repo was purged, or something else took the name) and `--apply` removes
   them, except on a backup's replica.
