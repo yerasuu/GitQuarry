@@ -20,6 +20,7 @@ use gitquarry_mirror_external::domain;
 use gitquarry_mirror_external::engine::{SyncReport, SyncTrigger, sync_mirror_once};
 use gitquarry_test_support::{Work, ctx, git};
 use std::path::PathBuf;
+use std::sync::Arc;
 
 const MAIN: &str = "refs/heads/main";
 /// Deleted here, still on the forge.
@@ -906,4 +907,36 @@ async fn the_first_deleting_run_remembers_a_ref_git_refuses_here() {
     f.sync().await;
 
     assert_eq!(f.stored().await.last_synced.get(DELETED_HERE), Some(&h.a));
+}
+
+/// The hook of a push stores it from a process of its own, so for a while the
+/// server's cache still answers with the manifest from before.
+#[tokio::test]
+async fn a_branch_just_pushed_here_is_deleted_when_the_forge_deleted_it() {
+    let h = history().await;
+    let case = Case::new(&h, RefDeletionMode::Auto).with(DELETED_THERE, &h.b, Some(&h.a), None);
+    let f = Fixture::new(&h, case).await;
+    let cached = AppContext {
+        backend: Arc::new(s3db::CachedBackend::new(f.ctx.backend(), s3db::CacheConfig::default())),
+        mirrors_root: f.ctx.mirrors_root.clone(),
+        ..ctx(&f._root.path().join("cached"))
+    };
+    let repo = cached.resolve_repo(REPO).await.unwrap().unwrap();
+    let served = cached.open_mirror(&repo).await.unwrap().path.clone();
+    let (mut manifest, etag) = f.repo.remote.get_manifest().await.unwrap();
+    manifest.refs.insert(DELETED_THERE.to_string(), h.b.clone());
+    f.repo.remote.put_manifest(&manifest, etag.as_deref()).await.unwrap();
+    git(&served, &["update-ref", DELETED_THERE, &h.b]).await;
+    assert_eq!(repo.remote.get_manifest().await.unwrap().0.refs[DELETED_THERE], h.a);
+    assert_eq!(f.local(DELETED_THERE).await.as_ref(), Some(&h.b));
+    let mut mirror = f.stored().await;
+    mirror.remote_url = f.target.to_string_lossy().to_string();
+
+    let report = sync_mirror_once(&cached, &repo, &mirror, SyncTrigger::Sweep)
+        .await
+        .unwrap();
+
+    assert_eq!(report.failure_summary(), None);
+    assert_eq!(report.deletions_applied, [DELETED_THERE]);
+    assert_eq!(f.local(DELETED_THERE).await, None);
 }

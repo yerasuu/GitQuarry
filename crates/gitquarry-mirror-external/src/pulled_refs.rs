@@ -7,7 +7,7 @@ use crate::ref_state::encoded_len;
 use anyhow::{Result, bail};
 use gitquarry_core::app::{AppContext, ResolvedRepo};
 use gitquarry_core::storage::Cas;
-use gitquarry_core::storage::remote::Manifest;
+use gitquarry_core::storage::remote::{Manifest, Remote};
 use s3db::payload::MAX_OBJECT_BYTES;
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -175,17 +175,30 @@ async fn read_manifest(
         .iter()
         .zip(settled)
         .any(|(pull, outcome)| outcome.is_none() && matches!(settle_against(&read.0.refs, pull), Some(Err(_))));
-    if !moved {
-        return Ok(read);
+    match moved {
+        true => reread_manifest(&resolved.remote, read).await,
+        false => Ok(read),
     }
-    let stored = resolved.remote.get_manifest_uncached().await?;
+}
+
+/// The bucket's manifest and its etag, for a caller that can't go on with
+/// `read`, which came through the cache.
+///
+/// # Errors
+///
+/// The bucket couldn't be read or asked to write.
+pub(crate) async fn reread_manifest(
+    remote: &Remote,
+    read: (Manifest, Option<String>),
+) -> Result<(Manifest, Option<String>)> {
+    let stored = remote.get_manifest_uncached().await?;
     if stored == read.0 {
         return Ok(read);
     }
     // Only a read through the cache gives the etag. The bucket has moved past
     // this one, so the write conflicts, which is what makes the cache forget it.
-    resolved.remote.put_manifest(&stored, read.1.as_deref()).await?;
-    resolved.remote.get_manifest().await
+    remote.put_manifest(&stored, read.1.as_deref()).await?;
+    remote.get_manifest().await
 }
 
 /// Points a `HEAD` that names no branch at `ref_name`, if that is one. Never at
