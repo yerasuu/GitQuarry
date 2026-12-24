@@ -196,6 +196,7 @@ async fn move_relocates_under_the_namespace_owner_and_skips_taken_names() {
     create(&ctx, "dest/web").await;
     let action = BatchAction::Move {
         namespace: "dest".into(),
+        drop_grants: false,
     };
 
     let planned = plan(&ctx, &in_namespace("old"), &action).await.unwrap();
@@ -217,6 +218,7 @@ async fn move_relocates_under_the_namespace_owner_and_skips_taken_names() {
         &in_namespace("old"),
         &BatchAction::Move {
             namespace: "nobody".into(),
+            drop_grants: false,
         },
     )
     .await;
@@ -274,6 +276,7 @@ async fn a_move_that_keeps_the_old_name_taken_is_audited_too() {
     let ctx = refusing_deletes(ctx, ".conf/index/repo-name/");
     let action = BatchAction::Move {
         namespace: "dest".into(),
+        drop_grants: false,
     };
     let planned = plan(&ctx, &in_namespace("old"), &action).await.unwrap();
 

@@ -15,8 +15,10 @@ pub(super) const USAGE: &str = "\
 usage:
   gitquarry repos list|archive|unarchive|delete|restore|purge [SELECTORS] [OPTIONS]
   gitquarry repos reconcile-usage [SELECTORS] [--apply] [--json]
-  gitquarry repos move NAMESPACE [SELECTORS] [OPTIONS]
+  gitquarry repos move NAMESPACE [--drop-grants] [SELECTORS] [OPTIONS]
   gitquarry repos visibility public|limited|private|unlisted [SELECTORS] [OPTIONS]
+  gitquarry repos grant USER guest|reporter|developer|maintainer|owner [SELECTORS] [OPTIONS]
+  gitquarry repos revoke USER [SELECTORS] [OPTIONS]
 
 Selects repos by their own config and lists them, or plans (and with
 --apply performs) one action on every repo selected. Selectors combine
@@ -49,6 +51,13 @@ options:
   --i-understand-purge    purge only: acknowledges that it can't be undone
   --ignore-grace          purge only: also take repos still in their grace
                           window (by default only those past it)
+  --drop-grants           move only: once a repo has moved, remove every
+                          permission users were given on it; the plan lists
+                          whose. They can't be brought back by another move
+
+'grant' gives USER that permission on every repo selected, over the one they
+were given there before; 'revoke' takes it away. Neither touches what USER
+holds through a repo's namespace (its owner, a group's members).
 
 'reconcile-usage' compares each repo's recorded LFS bytes with what its LFS
 objects hold; without --apply it only prints the drift, with --apply it
@@ -94,11 +103,11 @@ pub(super) fn parse(rest: &[String], now: u64) -> Result<Option<Args>> {
 
     let mut bucket = None;
     let mut selector = Selector::default();
-    let (mut json, mut apply, mut understand_purge) = (false, false, false);
+    let (mut json, mut apply, mut understand_purge, mut drop_grants) = (false, false, false, false);
     let mut grace = Grace::Respect;
     let mut plan_digest = None;
     let (mut usage, mut top) = (false, None);
-    let mut positional: Option<String> = None;
+    let mut positional = Vec::new();
     while let Some(arg) = it.next() {
         let mut value = |flag: &str| it.next().cloned().with_context(|| format!("{flag} needs a value"));
         match arg.as_str() {
@@ -133,27 +142,42 @@ pub(super) fn parse(rest: &[String], now: u64) -> Result<Option<Args>> {
             "--plan-digest" => plan_digest = Some(value("--plan-digest")?),
             "--i-understand-purge" => understand_purge = true,
             "--ignore-grace" => grace = Grace::Ignore,
+            "--drop-grants" => drop_grants = true,
             "--help" | "-h" => return Ok(None),
-            other if !other.starts_with('-') && positional.is_none() => positional = Some(other.to_string()),
+            other if !other.starts_with('-') => positional.push(other),
             other => bail!("unexpected argument: {other}\n\n{USAGE}"),
         }
     }
 
-    let takes_value = matches!(verb.as_str(), "move" | "visibility");
-    if takes_value != positional.is_some() {
-        bail!(
-            "'{verb}' {} a value\n\n{USAGE}",
-            if takes_value { "needs" } else { "takes no" }
-        );
+    let values = match verb.as_str() {
+        "grant" => 2,
+        "move" | "visibility" | "revoke" => 1,
+        _ => 0,
+    };
+    if positional.len() != values {
+        bail!("'{verb}' takes {values} value(s), got {}\n\n{USAGE}", positional.len());
     }
-    let command = match (verb.as_str(), positional) {
+    if drop_grants && verb != "move" {
+        bail!("--drop-grants only goes with move");
+    }
+    let command = match (verb.as_str(), positional.as_slice()) {
         ("list", _) => Command::List,
         ("archive", _) => Command::Act(BatchAction::Archive),
         ("unarchive", _) => Command::Act(BatchAction::Unarchive),
         ("delete", _) => Command::Act(BatchAction::SoftDelete),
         ("restore", _) => Command::Act(BatchAction::Restore),
-        ("move", Some(namespace)) => Command::Act(BatchAction::Move { namespace }),
-        ("visibility", Some(value)) => Command::Act(BatchAction::SetVisibility(args::visibility(&value)?)),
+        ("move", &[namespace]) => Command::Act(BatchAction::Move {
+            namespace: namespace.to_string(),
+            drop_grants,
+        }),
+        ("visibility", &[value]) => Command::Act(BatchAction::SetVisibility(args::visibility(value)?)),
+        ("grant", &[username, permission]) => Command::Act(BatchAction::Grant {
+            username: username.to_string(),
+            permission: args::permission(permission)?,
+        }),
+        ("revoke", &[username]) => Command::Act(BatchAction::Revoke {
+            username: username.to_string(),
+        }),
         ("purge", _) => Command::Purge,
         ("reconcile-usage", _) => Command::Reconcile,
         (other, _) => bail!("unknown subcommand: {other}\n\n{USAGE}"),

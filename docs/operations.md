@@ -133,7 +133,7 @@ shorter than the unready phase; the blue/green compose file has the labels.
 | `gitquarry fsck --unfinished-repos [--apply]` | List what forks and other repo creations left under `repos/<uid>/` when the server was killed half-way (objects with neither `refs.json` nor `config.json`). Deleting takes two runs with `--apply`: the first notes what is there (`.conf/unfinished-creations/`), and one at least 24 hours later deletes it if nothing changed since; any change starts the wait again, so a copy under way in another instance is left alone. A repo that lost its `refs.json` is listed and never deleted, and so is what holds issues, a board, milestones or release trash. `--apply` is refused on a backup's replica (`.conf/replica.json`). Without `--apply` nothing is written. Exit 1 if one couldn't be noted or deleted |
 | `gitquarry fsck --inherited-data` | List the forks and template copies that hold draft releases, release trash or issues, board and milestones of the repo they were copied from, and how sure each finding is, see [Data a copy inherited](#data-a-copy-inherited). Report only; exit 0 with or without findings, 1 if something couldn't be read |
 | `gitquarry repack <repo> [--max-pack-size BYTES] [--apply]` | Consolidate a repo's accumulated packs into as few as fit under the cap (1 GiB by default); keeps the objects of refs an external mirror deleted that can still be restored. Safe beside a running server of this version or later: a push or merge in progress notices and uploads again. Stop a server up to 0.7.0 first, it can lose that push |
-| `gitquarry repos list\|archive\|unarchive\|delete\|restore\|move NAMESPACE\|visibility VALUE\|purge\|reconcile-usage [SELECTORS] [--apply --plan-digest HEX] [--json]` | Bulk repo management, see [Bulk repo management](#bulk-repo-management) |
+| `gitquarry repos list\|archive\|unarchive\|delete\|restore\|move NAMESPACE [--drop-grants]\|visibility VALUE\|grant USER PERMISSION\|revoke USER\|purge\|reconcile-usage [SELECTORS] [--apply --plan-digest HEX] [--json]` | Bulk repo management, see [Bulk repo management](#bulk-repo-management) |
 | `gitquarry mirror deletions --repo OWNER/NAME [--mirror ID]` | List each external mirror's queued deletions and the records of those it applied (`restorable`, `restored`, `expired`) |
 | `gitquarry mirror approve\|cancel --repo OWNER/NAME --mirror ID --side local\|remote --expect VALUE (--ref REF \| --release TAG [--asset NAME])` | Approve or discard one queued deletion, as the mirrors tab does; `--expect` is the sha or value `mirror deletions` shows. See [mirror-releases.md](mirror-releases.md) |
 | `gitquarry mirror releases-trash list\|restore\|purge --repo OWNER/NAME ...` | List, restore and purge the releases and assets a mirror or user deleted; a mirror's sync also purges its own after 30 days unless set otherwise. Details in [mirror-releases.md](mirror-releases.md) |
@@ -345,8 +345,8 @@ none selects every repo:
 
 `list` prints the selection. `archive`, `unarchive`, `delete` (soft delete,
 with its grace window), `restore`, `move NAMESPACE` (keeps each last path
-segment, the namespace becomes the owner) and `visibility VALUE` first
-print a plan and write nothing: one row per repo to change, the repos left
+segment, the namespace becomes the owner), `visibility VALUE`, `grant USER
+PERMISSION` and `revoke USER` first print a plan and write nothing: one row per repo to change, the repos left
 out with the reason, and a `plan-digest`. To perform it, run the same
 command again with `--apply --plan-digest HEX`. The plan is recomputed and
 refused, nothing written, when it no longer matches the digest (a repo
@@ -356,6 +356,23 @@ the rest go on; the exit status is 1 if any repo was not changed. A plan
 over more than 1000 repos is refused; narrow the selector. Every repo
 written leaves a `repo.batch.<action>` audit entry for `GITQUARRY_ACTOR`
 (default `operator`).
+
+`grant` gives one user `guest`, `reporter`, `developer`, `maintainer` or
+`owner` on every repo selected, over whatever they were given on it before;
+`revoke` takes that away. Both only touch the permission given on the repo
+itself, never what the user holds through its namespace (the owner of a
+personal namespace, the members of a group). Repos where nothing would change
+are left out of the plan, and soft-deleted ones are skipped.
+
+A move keeps the permissions users were given on each repo: they follow the
+repo, while what its old namespace granted ends and what the new one grants
+begins. `move NAMESPACE --drop-grants` removes them instead, once the repo
+has moved. The plan lists whose (`drops_grants_of`) and its digest covers
+them, so a grant given after the plan was reviewed refuses the apply. They
+are gone for good: moving the repo back does not bring them. If a repo moved
+but some grant could not be removed, it is reported as failed and audited
+with `grants=left`; run the same command again, which then plans that repo
+with no target and only drops what is left.
 
 A moved or renamed repo keeps answering under its former names, from the web
 form or from `move` alike: its pages and its git and LFS reads over HTTP

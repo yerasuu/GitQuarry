@@ -147,6 +147,7 @@ async fn a_batch_move_stops_at_the_destination_quota() {
     };
     let action = BatchAction::Move {
         namespace: "bob".into(),
+        drop_grants: false,
     };
 
     let planned = plan(&ctx, &selector, &action).await.unwrap();

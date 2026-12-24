@@ -93,6 +93,12 @@ serves for the running version.
   redirected; anyone else gets the answer of a name that never existed. The
   redirect ends for good when a new repo or a group takes the name. Moves made
   before this version left no redirect.
+- `gitquarry repos grant USER PERMISSION` and `gitquarry repos revoke USER`
+  give or take away one user's permission on every repo selected, with the
+  same plan, `--plan-digest` and audit entries as the other bulk actions.
+  `gitquarry repos move NAMESPACE --drop-grants` removes the permissions users
+  were given on each repo it moves (without the flag they are kept, as
+  before); the plan lists whose, in a new `drops_grants_of` column.
 - Releases carry `gitquarry-X.Y.Z-vendor.tar.gz`, every dependency source the
   build needs, so a tag can be rebuilt with neither `git.yerasuu.com` nor
   crates.io reachable (`scripts/release-build.sh --vendor`, or

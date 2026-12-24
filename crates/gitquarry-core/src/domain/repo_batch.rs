@@ -10,7 +10,10 @@
 //! the selector can match (an instance admin, or a selector narrowed to what
 //! the actor may manage), and for a move also that the actor may put repos
 //! in the destination ([`repo::transfer_target`]); [`plan`] only checks that
-//! it exists. Purge is not an action here on purpose: a
+//! it exists. Granting or revoking takes what managing one repo's members
+//! takes (`access::can_manage_repo_members`) on every repo selected, and an
+//! action that is [`BatchAction::admin_only`] an instance admin. Purge is not
+//! an action here on purpose: a
 //! [`BatchAction`] is something its opposite undoes, and purge isn't. The
 //! bulk purge lives in the operator CLI (`gitquarry repos purge`, in
 //! `gitquarry-domain`'s `commands::repos::purge`), which adds what makes it
@@ -20,6 +23,8 @@
 //! [`repo::purge_over`], and audit entries around every wipe.
 
 use crate::app::{AppContext, ResolvedRepo};
+use crate::auth::access;
+use crate::auth::entities::Permission;
 use crate::domain::repo::{self, ConfPatch};
 use crate::domain::repo_select::{self, RepoRow, Selector};
 use crate::storage::entities::{OwnerRef, RepoConfig, Visibility};
@@ -27,7 +32,7 @@ use crate::storage::uid::Uid;
 use crate::storage::{self, Cas};
 use crate::validate;
 use sha2::{Digest, Sha256};
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::fmt::Write;
 
 /// Largest plan [`plan`] returns; a selection with more repos to change is
@@ -49,8 +54,27 @@ pub enum BatchAction {
     Restore,
     /// Keeps each repo's last path segment and moves it under `namespace`,
     /// an existing user or group, which also becomes its owner.
+    ///
+    /// The permissions users were given on the repo itself are keyed by its
+    /// uid and stay, unless `drop_grants`: then every one of them is removed
+    /// once the repo has moved, for good. A repo already under `namespace`
+    /// that still has some is in the plan too, so that a batch stopped
+    /// half-way is finished by planning it again. What its new namespace
+    /// grants (the owner, the group's members) is never touched.
     Move {
         namespace: String,
+        drop_grants: bool,
+    },
+    /// Gives `username` exactly `permission` on each repo, over whatever they
+    /// were given on it before.
+    Grant {
+        username: String,
+        permission: Permission,
+    },
+    /// Takes away what `username` was given on each repo itself. What they
+    /// hold through its namespace stays.
+    Revoke {
+        username: String,
     },
 }
 
@@ -65,7 +89,33 @@ impl BatchAction {
             Self::SoftDelete => "soft_delete",
             Self::Restore => "restore",
             Self::Move { .. } => "move",
+            Self::Grant { .. } => "grant",
+            Self::Revoke { .. } => "revoke",
         }
+    }
+
+    /// Whether only an instance admin may run it, whatever they hold on the
+    /// repos selected: [`Permission::Owner`] in bulk hands over every one of
+    /// them, their deletion and transfer included.
+    #[must_use]
+    pub fn admin_only(&self) -> bool {
+        matches!(
+            self,
+            Self::Grant {
+                permission: Permission::Owner,
+                ..
+            }
+        )
+    }
+}
+
+fn permission_slug(permission: Permission) -> &'static str {
+    match permission {
+        Permission::Guest => "guest",
+        Permission::Reporter => "reporter",
+        Permission::Developer => "developer",
+        Permission::Maintainer => "maintainer",
+        Permission::Owner => "owner",
     }
 }
 
@@ -76,8 +126,12 @@ pub struct PlanItem {
     pub full_name: String,
     /// The write is a CAS on this etag; anything newer is a conflict.
     pub config_etag: String,
-    /// Destination full name, for [`BatchAction::Move`] only.
+    /// Destination full name, for [`BatchAction::Move`] only; `None` there
+    /// for a repo already at its destination whose grants are to be dropped.
     pub target_full_name: Option<String>,
+    /// The users whose grant on the repo a [`BatchAction::Move`] with
+    /// `drop_grants` removes, sorted; empty for anything else.
+    pub drops_grants_of: Vec<String>,
 }
 
 /// Why a selected repo is left out of the plan.
@@ -118,6 +172,62 @@ pub struct Plan {
     owner: Option<OwnerRef>,
 }
 
+/// The grants an action is about, as [`plan`] read them.
+enum Grants {
+    Untouched,
+    /// What the user of a [`BatchAction::Grant`] or [`BatchAction::Revoke`]
+    /// holds, by repo.
+    Of {
+        user_uid: Uid,
+        held: BTreeMap<Uid, Permission>,
+    },
+    /// Who holds a grant on each repo, for a move that drops them. Read from
+    /// the users rather than from the per-repo index, which is best-effort and
+    /// would leave in the grants it misses.
+    Holders(BTreeMap<Uid, Vec<String>>),
+}
+
+impl Grants {
+    async fn read(ctx: &AppContext, action: &BatchAction) -> Result<Self, BatchError> {
+        match action {
+            BatchAction::Grant { username, .. } | BatchAction::Revoke { username } => {
+                let (user, _etag) = access::get_user(ctx.backend().as_ref(), &ctx.cipher, username).await?;
+                let user = user.ok_or_else(|| BatchError::UserNotFound(username.clone()))?;
+                Ok(Self::Of {
+                    user_uid: user.uid,
+                    held: user.repos,
+                })
+            }
+            BatchAction::Move { drop_grants: true, .. } => {
+                let mut holders = BTreeMap::<Uid, Vec<String>>::new();
+                for user in access::list_all_users(&ctx.backend(), &ctx.cipher).await? {
+                    for repo_uid in user.repos.into_keys() {
+                        holders.entry(repo_uid).or_default().push(user.username.clone());
+                    }
+                }
+                Ok(Self::Holders(holders))
+            }
+            _ => Ok(Self::Untouched),
+        }
+    }
+
+    /// What the user of the action holds on `repo_uid` itself.
+    fn held_on(&self, repo_uid: &Uid) -> Option<Permission> {
+        match self {
+            Self::Of { held, .. } => held.get(repo_uid).copied(),
+            Self::Untouched | Self::Holders(_) => None,
+        }
+    }
+
+    /// The users to take off `repo_uid` when its move drops the grants.
+    fn holders_of(&self, repo_uid: &Uid) -> &[String] {
+        match self {
+            Self::Holders(holders) => holders.get(repo_uid).map_or(&[], Vec::as_slice),
+            Self::Untouched | Self::Of { .. } => &[],
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum ItemOutcome {
     Applied,
@@ -155,6 +265,8 @@ pub enum BatchError {
     },
     /// [`BatchAction::Move`] names no existing user or group.
     NamespaceNotFound(String),
+    /// [`BatchAction::Grant`] or [`BatchAction::Revoke`] names no user.
+    UserNotFound(String),
     /// The bucket no longer matches the confirmed plan; nothing was written.
     DigestMismatch {
         confirmed: String,
@@ -173,6 +285,7 @@ impl std::fmt::Display for BatchError {
                 )
             }
             Self::NamespaceNotFound(ns) => write!(f, "no user or group named {ns}"),
+            Self::UserNotFound(username) => write!(f, "no user named {username}"),
             Self::DigestMismatch { .. } => f.write_str("the repos changed since the plan was made; plan again"),
             Self::Storage(e) => write!(f, "{e:#}"),
         }
@@ -194,23 +307,26 @@ impl From<anyhow::Error> for BatchError {
 /// # Errors
 ///
 /// [`BatchError::NamespaceNotFound`] for a move to a namespace that doesn't
-/// exist, [`BatchError::TooManyItems`] past [`MAX_BATCH_ITEMS`], and
+/// exist, [`BatchError::UserNotFound`] for a grant to or from nobody,
+/// [`BatchError::TooManyItems`] past [`MAX_BATCH_ITEMS`], and
 /// [`BatchError::Storage`] when the selection can't be read in full.
 pub async fn plan(ctx: &AppContext, selector: &Selector, action: &BatchAction) -> Result<Plan, BatchError> {
     let owner = match action {
-        BatchAction::Move { namespace } => Some(
+        BatchAction::Move { namespace, .. } => Some(
             repo::resolve_owner_ref(ctx, namespace)
                 .await?
                 .ok_or_else(|| BatchError::NamespaceNotFound(namespace.clone()))?,
         ),
         _ => None,
     };
+    let grants = Grants::read(ctx, action).await?;
     let mut items = Vec::new();
     let mut skipped = Vec::new();
     let mut targets = HashSet::new();
     for row in repo_select::select(ctx, selector).await? {
-        match decide(ctx, action, &row, &mut targets).await? {
+        match decide(ctx, action, &row, &grants, &mut targets).await? {
             Ok(target_full_name) => items.push(PlanItem {
+                drops_grants_of: grants.holders_of(&row.uid).to_vec(),
                 uid: row.uid,
                 full_name: row.full_name,
                 config_etag: row.config_etag,
@@ -226,7 +342,7 @@ pub async fn plan(ctx: &AppContext, selector: &Selector, action: &BatchAction) -
     if items.len() > MAX_BATCH_ITEMS {
         return Err(BatchError::TooManyItems { count: items.len() });
     }
-    let digest = digest(action, owner.as_ref(), &items);
+    let digest = digest(action, owner.as_ref(), &grants, &items);
     Ok(Plan {
         action: action.clone(),
         items,
@@ -240,8 +356,8 @@ pub async fn plan(ctx: &AppContext, selector: &Selector, action: &BatchAction) -
 /// each item by CAS on its planned etag, in order. A conflict or failure on
 /// one repo is reported and the batch goes on. Each repo written records a
 /// `repo.batch.<action>` audit entry for `actor`, carrying the digest, one that
-/// moved and is reported as failed for its names included
-/// ([`repo::MoveUnsettled`]).
+/// moved and is reported as failed for its names ([`repo::MoveUnsettled`]) or
+/// for the grants it was to drop included.
 ///
 /// # Errors
 ///
@@ -271,8 +387,10 @@ pub async fn apply(
         let audit_note = match &applied {
             Ok(ItemOutcome::Applied) => Some(String::new()),
             Ok(_) => None,
+            Err(e) if e.is::<GrantsLeft>() => Some(String::new()),
             Err(e) => repo::MoveUnsettled::of(e).map(repo::MoveUnsettled::audit_note),
         };
+        let grants_dropped = matches!(applied, Ok(ItemOutcome::Applied));
         let outcome = applied.unwrap_or_else(|e| ItemOutcome::Failed(format!("{e:#}")));
         if let Some(note) = audit_note {
             storage::audit::record(
@@ -281,7 +399,7 @@ pub async fn apply(
                 actor,
                 &audit_action,
                 &item.full_name,
-                Some(audit_detail(&plan, item) + &note),
+                Some(audit_detail(&plan, item, grants_dropped) + &note),
             )
             .await;
         }
@@ -303,6 +421,7 @@ async fn decide(
     ctx: &AppContext,
     action: &BatchAction,
     row: &RepoRow,
+    grants: &Grants,
     targets: &mut HashSet<String>,
 ) -> anyhow::Result<Result<Option<String>, SkipReason>> {
     let deleted = row.deleted_at.is_some();
@@ -315,8 +434,25 @@ async fn decide(
         BatchAction::Archive if row.archived => Err(SkipReason::AlreadyDone),
         BatchAction::Unarchive if !row.archived => Err(SkipReason::AlreadyDone),
         BatchAction::SetVisibility(v) if row.visibility == *v => Err(SkipReason::AlreadyDone),
-        BatchAction::Archive | BatchAction::Unarchive | BatchAction::SetVisibility(_) => Ok(None),
-        BatchAction::Move { namespace } => return move_target(ctx, namespace, &row.full_name, targets).await,
+        BatchAction::Grant { permission, .. } if grants.held_on(&row.uid) == Some(*permission) => {
+            Err(SkipReason::AlreadyDone)
+        }
+        BatchAction::Revoke { .. } if grants.held_on(&row.uid).is_none() => Err(SkipReason::AlreadyDone),
+        BatchAction::Archive
+        | BatchAction::Unarchive
+        | BatchAction::SetVisibility(_)
+        | BatchAction::Grant { .. }
+        | BatchAction::Revoke { .. } => Ok(None),
+        BatchAction::Move { namespace, .. } => {
+            let target = move_target(ctx, namespace, &row.full_name, targets).await?;
+            // Nothing left to move, but the grants a batch stopped before
+            // dropping are still to go.
+            if target == Err(SkipReason::AlreadyDone) && !grants.holders_of(&row.uid).is_empty() {
+                Ok(None)
+            } else {
+                target
+            }
+        }
     };
     Ok(verdict)
 }
@@ -364,31 +500,99 @@ async fn apply_one(ctx: &AppContext, plan: &Plan, item: &PlanItem) -> anyhow::Re
         BatchAction::SoftDelete => repo::delete_over(ctx, &resolved, current, etag).await?,
         BatchAction::Restore => repo::restore_over(ctx, &resolved, current, etag).await?,
         BatchAction::Move { .. } => {
-            let (Some(target), Some(owner)) = (&item.target_full_name, &plan.owner) else {
-                anyhow::bail!("move plan item without a destination");
+            let cas = match (&item.target_full_name, &plan.owner) {
+                (Some(target), Some(owner)) => {
+                    let moved = repo::rename_over(
+                        ctx,
+                        &resolved,
+                        &item.full_name,
+                        target,
+                        owner.clone(),
+                        current.display_name,
+                        etag,
+                    )
+                    .await;
+                    match moved {
+                        Ok(Some(cas)) => cas,
+                        Ok(None) => return Ok(ItemOutcome::TargetTaken),
+                        Err(e) if repo::MoveOverQuota::of(&e).is_some() => return Ok(ItemOutcome::OverQuota),
+                        Err(e) => return Err(e),
+                    }
+                }
+                (None, Some(_)) if !item.drops_grants_of.is_empty() => Cas::Ok,
+                _ => anyhow::bail!("move plan item without a destination"),
             };
-            match repo::rename_over(
-                ctx,
-                &resolved,
-                &item.full_name,
-                target,
-                owner.clone(),
-                current.display_name,
-                etag,
-            )
-            .await
-            {
-                Ok(Some(cas)) => cas,
-                Ok(None) => return Ok(ItemOutcome::TargetTaken),
-                Err(e) if repo::MoveOverQuota::of(&e).is_some() => return Ok(ItemOutcome::OverQuota),
-                Err(e) => return Err(e),
+            // Only once the repo is where the plan put it: a move that didn't
+            // happen must not cost anybody their access.
+            if cas == Cas::Ok {
+                drop_grants(ctx, &item.uid, &item.drops_grants_of).await?;
             }
+            cas
         }
+        BatchAction::Grant { username, permission } => set_grant(ctx, &item.uid, username, Some(*permission)).await?,
+        BatchAction::Revoke { username } => set_grant(ctx, &item.uid, username, None).await?,
     };
     Ok(match cas {
         Cas::Ok => ItemOutcome::Applied,
         Cas::Conflict => ItemOutcome::Conflict,
     })
+}
+
+/// [`repo::set_permission`], again while the user's record changes under it:
+/// every repo of a batch writes the same record, and so may anyone else.
+/// `Conflict` if it never stopped changing.
+async fn set_grant(
+    ctx: &AppContext,
+    repo_uid: &Uid,
+    username: &str,
+    permission: Option<Permission>,
+) -> anyhow::Result<Cas> {
+    const MAX_ATTEMPTS: u32 = 5;
+    for attempt in 1..=MAX_ATTEMPTS {
+        let locale = gitquarry_i18n::Locale::DEFAULT;
+        if repo::set_permission(ctx, repo_uid, username, permission, locale).await? == Cas::Ok {
+            return Ok(Cas::Ok);
+        }
+        storage::cas_retry_backoff(attempt).await;
+    }
+    Ok(Cas::Conflict)
+}
+
+/// A repo that did move, with grants on it that were to go and are still
+/// there. Planning the same move again takes them.
+#[derive(Debug)]
+struct GrantsLeft;
+
+impl std::fmt::Display for GrantsLeft {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the repo is at its destination, but not every grant on it could be removed; plan the move again")
+    }
+}
+
+impl std::error::Error for GrantsLeft {}
+
+/// Takes `holders` off the repo, then empties its permission index.
+///
+/// # Errors
+///
+/// [`GrantsLeft`] as soon as one of them can't be removed.
+async fn drop_grants(ctx: &AppContext, repo_uid: &Uid, holders: &[String]) -> anyhow::Result<()> {
+    for username in holders {
+        match set_grant(ctx, repo_uid, username, None).await {
+            Ok(Cas::Ok) => {}
+            Ok(Cas::Conflict) => {
+                return Err(anyhow::anyhow!("the record of {username} kept changing").context(GrantsLeft));
+            }
+            Err(e) => return Err(e.context(GrantsLeft)),
+        }
+    }
+    if holders.is_empty() {
+        return Ok(());
+    }
+    // Entries of users whose own record no longer names the repo.
+    access::clear_repo_permission_index(ctx.backend().as_ref(), &ctx.cipher, repo_uid)
+        .await
+        .map_err(|e| e.context(GrantsLeft))
 }
 
 /// [`repo::set_conf_over`] with every field of the general form kept as
@@ -411,21 +615,35 @@ async fn set_conf(
     Ok(repo::set_conf_over(ctx, resolved, current, Some(etag), patch).await?.0)
 }
 
-fn audit_detail(plan: &Plan, item: &PlanItem) -> String {
+/// `grants_dropped` is whether a move that was to drop the grants did.
+fn audit_detail(plan: &Plan, item: &PlanItem, grants_dropped: bool) -> String {
     let mut detail = format!("plan={}", plan.digest);
-    match (&plan.action, &item.target_full_name) {
-        (BatchAction::SetVisibility(v), _) => {
+    match &plan.action {
+        BatchAction::SetVisibility(v) => {
             let _ = write!(detail, " visibility={v}");
         }
-        (BatchAction::Move { .. }, Some(target)) => {
-            let _ = write!(detail, " to={target}");
+        BatchAction::Move { drop_grants, .. } => {
+            // Before the name: `to=` and what follows it is read back as the
+            // repo's new name (`gitquarry fsck`).
+            if *drop_grants {
+                let _ = write!(detail, " grants={}", if grants_dropped { "dropped" } else { "left" });
+            }
+            if let Some(target) = &item.target_full_name {
+                let _ = write!(detail, " to={target}");
+            }
         }
-        _ => {}
+        BatchAction::Grant { username, permission } => {
+            let _ = write!(detail, " user={username} permission={}", permission_slug(*permission));
+        }
+        BatchAction::Revoke { username } => {
+            let _ = write!(detail, " user={username}");
+        }
+        BatchAction::Archive | BatchAction::Unarchive | BatchAction::SoftDelete | BatchAction::Restore => {}
     }
     detail
 }
 
-fn digest(action: &BatchAction, owner: Option<&OwnerRef>, items: &[PlanItem]) -> String {
+fn digest(action: &BatchAction, owner: Option<&OwnerRef>, grants: &Grants, items: &[PlanItem]) -> String {
     let mut hasher = Sha256::new();
     // Each field is length-prefixed so no two different plans can
     // concatenate to the same bytes.
@@ -437,8 +655,20 @@ fn digest(action: &BatchAction, owner: Option<&OwnerRef>, items: &[PlanItem]) ->
     field(action.slug().as_bytes());
     match action {
         BatchAction::SetVisibility(v) => field(v.to_string().as_bytes()),
-        BatchAction::Move { namespace } => field(namespace.as_bytes()),
-        _ => field(b""),
+        BatchAction::Move { namespace, drop_grants } => {
+            field(namespace.as_bytes());
+            field(if *drop_grants { b"drop_grants" } else { b"keep_grants" });
+        }
+        BatchAction::Grant { username, permission } => {
+            field(username.as_bytes());
+            field(permission_slug(*permission).as_bytes());
+        }
+        BatchAction::Revoke { username } => field(username.as_bytes()),
+        BatchAction::Archive | BatchAction::Unarchive | BatchAction::SoftDelete | BatchAction::Restore => field(b""),
+    }
+    // The account behind the name, which may have gone to another one since.
+    if let Grants::Of { user_uid, .. } = grants {
+        field(user_uid.as_str().as_bytes());
     }
     match owner {
         Some(OwnerRef::User(uid)) => {
@@ -456,6 +686,11 @@ fn digest(action: &BatchAction, owner: Option<&OwnerRef>, items: &[PlanItem]) ->
         field(item.uid.as_str().as_bytes());
         field(item.config_etag.as_bytes());
         field(item.target_full_name.as_deref().unwrap_or("").as_bytes());
+        // Whose access the reviewed plan takes away.
+        field(&(item.drops_grants_of.len() as u64).to_le_bytes());
+        for username in &item.drops_grants_of {
+            field(username.as_bytes());
+        }
     }
     hasher.finalize().iter().fold(String::with_capacity(64), |mut hex, b| {
         let _ = write!(hex, "{b:02x}");

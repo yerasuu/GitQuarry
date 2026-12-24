@@ -95,11 +95,15 @@ fn skipped_json(skipped: &[Skipped]) -> Vec<Value> {
 }
 
 pub(super) fn plan_table(plan: &Plan) -> String {
-    let mut out = String::from("kind\tuid\tname\ttarget\n");
+    let mut out = String::from("kind\tuid\tname\ttarget\tdrops_grants_of\n");
     for item in &plan.items {
+        let drops = match item.drops_grants_of.as_slice() {
+            [] => "-".to_string(),
+            users => users.join(","),
+        };
         let _ = writeln!(
             out,
-            "{}\t{}\t{}\t{}",
+            "{}\t{}\t{}\t{}\t{drops}",
             plan.action.slug(),
             item.uid,
             item.full_name,
@@ -120,6 +124,7 @@ pub(super) fn plan_json(plan: &Plan) -> Value {
             "uid": item.uid.as_str(),
             "name": item.full_name,
             "target": item.target_full_name,
+            "drops_grants_of": item.drops_grants_of,
         })).collect::<Vec<_>>(),
         "skipped": skipped_json(&plan.skipped),
     })

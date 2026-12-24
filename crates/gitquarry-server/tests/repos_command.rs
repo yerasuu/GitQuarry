@@ -540,3 +540,75 @@ async fn reconcile_usage_reports_drift_and_corrects_it_only_with_apply() {
         .unwrap();
     assert_eq!(audit.iter().filter(|e| e.action == "repo.reconcile_usage").count(), 1);
 }
+
+/// What `username` was given on the repo called `repo` itself.
+async fn granted(dir: &Path, username: &str, repo: &str) -> Option<gitquarry_core::auth::entities::Permission> {
+    let ctx = instance(dir).await;
+    let uid = ctx
+        .resolve_repo(repo)
+        .await
+        .unwrap()
+        .expect("a repo is called that")
+        .uid;
+    let (user, _etag) = gitquarry_core::auth::access::get_user(ctx.backend.as_ref(), &ctx.cipher, username)
+        .await
+        .unwrap();
+    user.unwrap().repos.get(&uid).copied()
+}
+
+#[tokio::test]
+async fn grants_are_given_revoked_and_dropped_by_a_move_through_a_plan() {
+    use gitquarry_core::auth::entities::Permission;
+    let (dir, config) = bucket_with_three_repos().await;
+    {
+        let ctx = instance(dir.path()).await;
+        for name in ["rita", "dest"] {
+            gitquarry_test_support::account(&ctx, name, None).await;
+        }
+    }
+    let apply = |mut args: Vec<&str>| {
+        let digest = json(&repos(&config, &args))["plan_digest"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        args.extend(["--apply", "--plan-digest"]);
+        let mut args: Vec<String> = args.into_iter().map(str::to_string).collect();
+        args.push(digest);
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        json(&repos(&config, &args))
+    };
+
+    for refused in [
+        &["grant", "rita"][..],
+        &["grant", "rita", "admin"],
+        &["revoke", "rita", "developer"],
+        &["archive", "--drop-grants"],
+        &["grant", "nobody", "developer"],
+    ] {
+        assert!(!repos(&config, refused).status.success(), "{refused:?}");
+    }
+
+    let plan = json(&repos(&config, &["grant", "rita", "developer", "--namespace", "alice"]));
+    assert_eq!(plan["action"], "grant");
+    assert_eq!(plan["items"].as_array().unwrap().len(), 2);
+    assert_eq!(granted(dir.path(), "rita", "alice/a").await, None, "a plan wrote");
+    let done = apply(vec!["grant", "rita", "developer", "--namespace", "alice"]);
+    assert_eq!(done["results"][0]["result"], "applied");
+    assert_eq!(
+        granted(dir.path(), "rita", "alice/a").await,
+        Some(Permission::Developer)
+    );
+    assert_eq!(granted(dir.path(), "rita", "bob/c").await, None);
+
+    apply(vec!["revoke", "rita", "--name", "alice/b"]);
+    assert_eq!(granted(dir.path(), "rita", "alice/b").await, None);
+    assert_eq!(
+        granted(dir.path(), "rita", "alice/a").await,
+        Some(Permission::Developer)
+    );
+
+    let plan = json(&repos(&config, &["move", "dest", "--drop-grants", "--name", "alice/a"]));
+    assert_eq!(plan["items"][0]["drops_grants_of"], serde_json::json!(["rita"]));
+    apply(vec!["move", "dest", "--drop-grants", "--name", "alice/a"]);
+    assert_eq!(granted(dir.path(), "rita", "dest/a").await, None);
+}
