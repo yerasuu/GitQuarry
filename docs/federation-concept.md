@@ -165,6 +165,8 @@ finds the module's own config, warns about whatever in it would stop
 
 `is_federation_moderator` is a global `User` flag distinct from `is_admin`: it
 grants the `/_peers` page without instance admin. Only an admin grants it.
+`gitquarry federation` asks for no account: whoever can read the config and
+its passphrase may run it, as with every other server command.
 
 ## 5. Routes
 
@@ -182,6 +184,12 @@ There is no `/_profile/<user>/tokens` and no `/_peers/{name}/ban`: tokens live a
 `/_account/tokens`, and every `/_peers` mutation is one `POST /_peers` with an
 `action` field (`add_peer`, `delete_peer`, `set_access_level`, `ban_peer`,
 `unban_peer`, `set_rate_limit`, `request_sister`, `end_sister`).
+
+`gitquarry federation peer|sister|token` on the server does what `/_peers` and
+the token half of `/_account/tokens` do. The commands change the bucket, not
+the running `gitquarry-federation`, which can take up to a minute to use a new
+rate limit or peer list; what a peer may do changes at once. Peer credentials
+have no command, since only this instance's own pages use them.
 
 ### Served by federation (`listen`, reached only through core)
 

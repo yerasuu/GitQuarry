@@ -28,6 +28,8 @@
 //!   admin and access tokens without the web UI, see
 //!   [`gitquarry_domain::commands::init`], [`gitquarry_domain::commands::admin`]
 //!   and [`gitquarry_domain::commands::token`].
+//! - `federation`: human-run, links and manages peers and federation tokens
+//!   without the web UI, see [`gitquarry::federation_command`].
 //! - `fsck`: human-run, checks for stray objects, with `--archived-credentials`
 //!   for archived copies of deleted credentials, or with `--unfinished-repos` for
 //!   what killed forks left; `--inherited-data` reports what copies took from
@@ -203,6 +205,7 @@ async fn dispatch() -> Result<()> {
         Some("init") => commands::init::run(&args[2..]).await,
         Some("admin") => commands::admin::run(&args[2..]).await,
         Some("token") => commands::token::run(&args[2..]).await,
+        Some("federation") => gitquarry::federation_command::run(&args[2..]).await,
         Some("fsck") => commands::fsck::run(&args[2..]).await,
         Some("repos") => commands::repos::run(&args[2..]).await,
         Some("repack") => commands::repack::run(&args[2..], repack_kept_objects).await,

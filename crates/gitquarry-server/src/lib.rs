@@ -3,6 +3,7 @@
 //! has no rlib to link against.
 
 pub mod config_check;
+pub mod federation_command;
 pub mod healthcheck;
 mod instance_lock;
 mod local_dirs;
