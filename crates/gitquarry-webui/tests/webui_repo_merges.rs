@@ -681,3 +681,40 @@ async fn an_oversize_merge_request_template_is_left_out_of_the_form() {
         assert_eq!(page.body.contains("TEMPLATE"), offered, "{size} bytes of template");
     }
 }
+
+/// A branch deleted on the fork leaves its merge request open, and reading it
+/// must not depend on fetching that branch.
+#[tokio::test]
+async fn an_open_merge_request_whose_fork_branch_is_gone_still_renders() {
+    let f = fixture().await;
+    let fork = repo::create(&f.ctx, "bob/proj", None, None, None, Visibility::Public)
+        .await
+        .unwrap()
+        .unwrap();
+    let (mut config, etag) = fork.remote.get_repo_config().await.unwrap();
+    config.forked_from = Some(f.repo.uid.clone());
+    gitquarry_core::storage::settings::put_repo_config(
+        f.ctx.backend().as_ref(),
+        fork.uid.as_str(),
+        &config,
+        etag.as_deref(),
+        &f.ctx.cipher,
+    )
+    .await
+    .unwrap();
+    f.work.push(&fork, "refs/heads/main").await;
+    let new = NewMergeRequest {
+        source_repo: &fork.uid,
+        source_branch: "feature",
+        target_branch: "main",
+        title: "Add widget",
+        description: "d",
+        author: "alice",
+    };
+    merge_request::create(&f.ctx, &f.repo, new, Locale::En).await.unwrap();
+    repo::delete_branch(&fork, "feature", Locale::En).await.unwrap();
+
+    let html = detail(&f, None).await;
+
+    assert!(html.contains("Add widget"), "{html}");
+}

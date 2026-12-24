@@ -1072,7 +1072,7 @@ async fn diff_endpoints(
 /// the three and never a false *clean* for the third — a rebase that
 /// conflicts always has at least one conflicting path in this set too.
 ///
-/// Errors like a deleted target branch surface as `Ok(None)`, not `Err`:
+/// Errors like a deleted branch or fork surface as `Ok(None)`, not `Err`:
 /// this only ever decorates a page, and a merge attempt reports the real
 /// reason properly. A view must not 500 because a probe couldn't run.
 pub async fn conflicts(
@@ -1081,7 +1081,7 @@ pub async fn conflicts(
     git_dir: &std::path::Path,
     mr: &MergeRequestMeta,
 ) -> Result<Option<Vec<String>>> {
-    let Some(head_ref) = fetch_source_ref(ctx, target, git_dir, mr).await? else {
+    let Ok(Some(head_ref)) = fetch_source_ref(ctx, target, git_dir, mr).await else {
         return Ok(None);
     };
     let (manifest, _etag) = target.remote.get_manifest().await?;
