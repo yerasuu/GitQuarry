@@ -37,6 +37,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::Path;
+use tracing::warn;
 
 /// Name of the object that acts as a repo's source of truth: refs + HEAD.
 /// Always updated via compare-and-swap on its etag.
@@ -284,6 +285,24 @@ impl<'a> RepoStore<'a> {
             }
         }
         Ok(purged)
+    }
+
+    /// [`Self::discard_if_purged`] for a writer that is done, whether its refs landed or not: a purge
+    /// that listed the repo before `uploaded` got there deletes those refs and leaves the packs.
+    ///
+    /// `false` when it can't be told, which is logged: the caller already has an answer to give.
+    pub(crate) async fn purged_meanwhile(&self, uploaded: &BTreeSet<String>) -> bool {
+        if uploaded.is_empty() {
+            return false;
+        }
+        match self.discard_if_purged(uploaded).await {
+            Ok(purged) => purged,
+            Err(e) => {
+                warn!(repo = %self.remote.prefix, error = %format!("{e:#}"),
+                    "couldn't tell whether the repo was purged during a write, or delete the packs of that write");
+                false
+            }
+        }
     }
 
     /// By a listing, which no cache answers.

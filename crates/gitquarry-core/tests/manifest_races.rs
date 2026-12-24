@@ -1,7 +1,8 @@
 //! A merge, a pushed commit and a new tag whose `refs.json` write loses its
 //! compare-and-swap: what the winner wrote must survive the retry. And any of
-//! them against a repack, which must never delete a pack they still need. The
-//! race is run on demand by a backend, inside the loser's window, not by timing.
+//! them against a repack, which must never delete a pack they still need, and
+//! against a purge of the repo, after which nothing of theirs may stay. The race
+//! is run on demand by a backend, inside the loser's window, not by timing.
 
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode, header};
@@ -12,6 +13,7 @@ use gitquarry_core::auth::entities::{ApiGrant, ApiScope, Permission};
 use gitquarry_core::domain::merge_request::{
     self, MergeOutcome, NewMergeRequest, Rejection, RejectionKind, create, merge, merge_and_delete_source,
 };
+use gitquarry_core::domain::repo;
 use gitquarry_core::maintenance::repack::{RepackOutcome, repack_repo};
 use gitquarry_core::storage::entities::Visibility;
 use gitquarry_core::storage::merge_requests::{MergeStrategy, MrStatus};
@@ -27,6 +29,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 use tokio::sync::Notify;
 
+const NAME: &str = "alice/proj";
 const MAIN: &str = "refs/heads/main";
 const FEATURE: &str = "refs/heads/feature";
 const OTHER: &str = "refs/heads/other";
@@ -49,6 +52,16 @@ enum Race {
     Purged,
     /// The repo is purged just before the next pack is uploaded.
     PurgedBeforeUpload,
+    /// The next upload of a pack waits, and the manifest write that follows it
+    /// loses `then`.
+    HeldUpload {
+        reached: Arc<Notify>,
+        go: Arc<Notify>,
+        then: Option<Box<Race>>,
+    },
+    /// The next batch of deletes waits: a purge has claimed the repo and listed
+    /// what it deletes.
+    HeldDeletes { reached: Arc<Notify>, go: Arc<Notify> },
     /// The armed write goes through, and the one after it loses this race.
     Next(Box<Race>),
 }
@@ -118,8 +131,8 @@ impl Backend for Racing {
                 purged.delete_all().await?;
                 self.inner.put_cas(key, body, expected_etag).await
             }
-            // Only an upload runs it.
-            Some(race @ Race::PurgedBeforeUpload) => {
+            // Another call runs these.
+            Some(race @ (Race::PurgedBeforeUpload | Race::HeldUpload { .. } | Race::HeldDeletes { .. })) => {
                 self.arm(race);
                 self.inner.put_cas(key, body, expected_etag).await
             }
@@ -140,6 +153,15 @@ impl Backend for Racing {
     }
 
     async fn delete_many(&self, keys: &[String]) -> anyhow::Result<s3db::DeleteOutcome> {
+        let held = self
+            .armed
+            .lock()
+            .unwrap()
+            .take_if(|race| matches!(race, Race::HeldDeletes { .. }));
+        if let Some(Race::HeldDeletes { reached, go }) = held {
+            reached.notify_one();
+            go.notified().await;
+        }
         self.inner.delete_many(keys).await
     }
 
@@ -157,6 +179,16 @@ impl Backend for Racing {
             self.armed.lock().unwrap().take();
             let purged = Remote::new(self.inner.clone(), prefix.to_string(), cipher());
             purged.delete_all().await?;
+        }
+        let held = self
+            .armed
+            .lock()
+            .unwrap()
+            .take_if(|race| key.contains("/objects/pack/") && matches!(race, Race::HeldUpload { .. }));
+        if let Some(Race::HeldUpload { reached, go, then }) = held {
+            *self.armed.lock().unwrap() = then.map(|race| *race);
+            reached.notify_one();
+            go.notified().await;
         }
         self.inner.put_stream(key, source).await
     }
@@ -183,7 +215,7 @@ struct Fixture {
     repo: ResolvedRepo,
     base: String,
     feature: String,
-    _dir: tempfile::TempDir,
+    dir: tempfile::TempDir,
 }
 
 impl Fixture {
@@ -202,7 +234,7 @@ impl Fixture {
             ..plain
         });
         account(&ctx, "alice", Some("alice@example.com")).await;
-        let repo = gitquarry_core::domain::repo::create(&ctx, "alice/proj", None, None, None, Visibility::Private)
+        let repo = repo::create(&ctx, NAME, None, None, None, Visibility::Private)
             .await
             .unwrap()
             .unwrap();
@@ -228,7 +260,7 @@ impl Fixture {
             repo,
             base,
             feature,
-            _dir: dir,
+            dir,
         }
     }
 
@@ -293,6 +325,50 @@ impl Fixture {
             go.notify_one();
         };
         tokio::join!(write, repack).0
+    }
+
+    /// Runs `write` against a purge by another host that lists the repo right
+    /// before `write` uploads its pack, and deletes what it listed once `write`
+    /// is done. The manifest write of `write` loses `then`.
+    async fn race_purge<T>(&self, then: Option<Race>, write: impl Future<Output = T>) -> T {
+        let (reached, go) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
+        self.racing.arm(Race::HeldUpload {
+            reached: Arc::clone(&reached),
+            go: Arc::clone(&go),
+            then: then.map(Box::new),
+        });
+        let (listed, deletes) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
+        let bucket = Arc::new(Racing {
+            inner: self.racing.inner.clone(),
+            armed: Mutex::new(None),
+        });
+        let other_host = AppContext {
+            backend: bucket.clone(),
+            ..gitquarry_test_support::ctx(&self.dir.path().join("purging"))
+        };
+        let resolved = ResolvedRepo {
+            uid: self.repo.uid.clone(),
+            remote: other_host.remote_for_uid(&self.repo.uid),
+        };
+        let write = async {
+            let out = write.await;
+            deletes.notify_one();
+            out
+        };
+        let purge = async {
+            reached.notified().await;
+            repo::delete(&other_host, &resolved, NAME).await.unwrap();
+            bucket.arm(Race::HeldDeletes {
+                reached: Arc::clone(&listed),
+                go: Arc::clone(&deletes),
+            });
+            let (purged, ()) = tokio::join!(repo::purge(&other_host, &resolved, NAME), async {
+                listed.notified().await;
+                go.notify_one();
+            });
+            purged.unwrap();
+        };
+        tokio::join!(write, purge).0
     }
 
     /// The bucket alone still holds everything its refs reach.
@@ -671,7 +747,7 @@ async fn a_tag_created_across_a_purge_does_not_bring_the_repo_back() {
     let mirror = fx.ctx.open_mirror(&fx.repo).await.unwrap().path.clone();
     fx.racing.arm(Race::Purged);
 
-    let created = gitquarry_core::domain::repo::create_tag(&fx.repo, &mirror, "v1", &fx.feature, Locale::En).await;
+    let created = repo::create_tag(&fx.repo, &mirror, "v1", &fx.feature, Locale::En).await;
 
     assert!(fx.racing.fired());
     assert!(created.is_err(), "{created:?}");
@@ -692,4 +768,62 @@ async fn a_merge_across_a_purge_leaves_nothing_behind() {
         assert_eq!(kind, Some(RejectionKind::Raced), "{refused:#}");
         assert_eq!(left_of(&fx).await, [""; 0]);
     }
+}
+
+/// The purge deletes what it listed, which was before the pack got there.
+#[tokio::test]
+async fn a_commit_pushed_while_a_purge_deletes_leaves_no_pack_behind() {
+    for then in [None, Some(Race::Fails)] {
+        let fx = Fixture::new().await;
+
+        let page = fx.race_purge(then, fx.commit_to_feature()).await;
+
+        assert!(fx.racing.fired());
+        assert_eq!(left_of(&fx).await, [""; 0], "{} {}", page.status, page.body);
+        assert!(page.status.is_client_error(), "{} {}", page.status, page.body);
+    }
+}
+
+#[tokio::test]
+async fn a_tag_created_while_a_purge_deletes_leaves_no_pack_behind() {
+    let fx = Fixture::new().await;
+    let work = Work::new().await;
+    let sha = work.commit(&[("tagged.txt", "1\n")], "tagged").await;
+
+    let created = fx
+        .race_purge(
+            None,
+            repo::create_tag(&fx.repo, &work.git_dir(), "v1", &sha, Locale::En),
+        )
+        .await;
+
+    assert!(fx.racing.fired());
+    assert_eq!(left_of(&fx).await, [""; 0], "{created:?}");
+    created.unwrap_err();
+}
+
+#[tokio::test]
+async fn a_merge_while_a_purge_deletes_leaves_no_pack_behind() {
+    let fx = Fixture::new().await;
+
+    let merged = fx.race_purge(None, fx.merge(MergeStrategy::Merge)).await;
+
+    assert!(fx.racing.fired());
+    assert_eq!(left_of(&fx).await, [""; 0], "{merged:?}");
+    let refused = merged.unwrap_err();
+    let kind = Rejection::of(&refused).map(Rejection::kind);
+    assert_eq!(kind, Some(RejectionKind::Raced), "{refused:#}");
+}
+
+/// Whoever creates the tag opened the repo's mirror before the purge.
+#[tokio::test]
+async fn a_tag_created_after_a_purge_does_not_bring_the_repo_back() {
+    let fx = Fixture::new().await;
+    let mirror = fx.ctx.open_mirror(&fx.repo).await.unwrap().path.clone();
+    fx.repo.remote.delete_all().await.unwrap();
+
+    let created = repo::create_tag(&fx.repo, &mirror, "v1", &fx.feature, Locale::En).await;
+
+    assert_eq!(left_of(&fx).await, [""; 0], "{created:?}");
+    created.unwrap_err();
 }

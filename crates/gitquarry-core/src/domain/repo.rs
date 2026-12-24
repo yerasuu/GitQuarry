@@ -25,7 +25,7 @@ use crate::auth::entities::{Permission, User};
 use crate::crypto::Cipher;
 use crate::owner_quota::{self, HeldRoom, OverQuota};
 use crate::storage::entities::{Label, OwnerRef, RepoConfig, Visibility};
-use crate::storage::remote::{Manifest, PACK_CATALOG_SUFFIX, PublishedReleases, Remote};
+use crate::storage::remote::{Manifest, PACK_CATALOG_SUFFIX, PublishedReleases, Remote, RepoStore};
 use crate::storage::uid::Uid;
 use crate::storage::{self, Backend, Cas};
 use crate::validate;
@@ -1224,7 +1224,8 @@ pub async fn set_default_branch(resolved: &ResolvedRepo, branch: &str, locale: g
 ///
 /// A [`crate::domain::release::Rejection`] when another tag's name leaves no
 /// room for `tag` (no mirror could hold both, so none would sync again), or
-/// when `git_dir` lacks `sha` or part of its history.
+/// when `git_dir` lacks `sha` or part of its history. Or the repo was purged
+/// meanwhile, and nothing of the tag stays in the bucket.
 pub async fn create_tag(
     resolved: &ResolvedRepo,
     git_dir: &Path,
@@ -1232,13 +1233,30 @@ pub async fn create_tag(
     sha: &str,
     locale: gitquarry_i18n::Locale,
 ) -> Result<Cas> {
-    let target = format!("refs/tags/{tag}");
     let store = resolved.remote.store();
     let mut uploaded = BTreeSet::new();
+    let created = write_tag(&store, git_dir, tag, sha, locale, &mut uploaded).await;
+    if store.purged_meanwhile(&uploaded).await {
+        bail!("{}", gitquarry_i18n::shared::repo::repo_purged_meanwhile(locale));
+    }
+    created
+}
+
+/// [`create_tag`] without its last look for a purge. Every pack that may have
+/// reached the bucket is in `uploaded`, also on an error.
+async fn write_tag(
+    store: &RepoStore<'_>,
+    git_dir: &Path,
+    tag: &str,
+    sha: &str,
+    locale: gitquarry_i18n::Locale,
+    uploaded: &mut BTreeSet<String>,
+) -> Result<Cas> {
+    let target = format!("refs/tags/{tag}");
     for attempt in 1..=MANIFEST_MAX_ATTEMPTS {
         let (mut manifest, etag) = store.get_manifest().await?;
-        if attempt > 1 && etag.is_none() {
-            store.discard_if_purged(&uploaded).await?;
+        // A manifest written now would bring a purged repo back without a config.
+        if etag.is_none() && (store.discard_if_purged(uploaded).await? || attempt > 1) {
             bail!("{}", gitquarry_i18n::shared::repo::repo_purged_meanwhile(locale));
         }
         if let Some(current) = manifest.refs.get(&target) {
@@ -1253,11 +1271,7 @@ pub async fn create_tag(
         if !crate::git::objects_complete(git_dir, sha).await? {
             return Err(crate::domain::release::not_a_commit(sha, locale));
         }
-        uploaded.extend(
-            crate::mirror::upload_new_objects(&store, git_dir, &manifest, [sha])
-                .await?
-                .name,
-        );
+        crate::mirror::upload_new_objects(store, git_dir, &manifest, [sha], uploaded).await?;
         manifest.refs.insert(target.clone(), sha.to_string());
         match store.put_manifest(&manifest, etag.as_deref()).await? {
             Cas::Ok => return Ok(Cas::Ok),

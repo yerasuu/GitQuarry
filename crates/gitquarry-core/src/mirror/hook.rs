@@ -381,22 +381,18 @@ fn apply_updates(manifest: &mut Manifest, updates: &[RefUpdate]) {
     }
 }
 
-/// The pack [`upload_new_objects`] uploaded.
-#[derive(Default)]
-pub(crate) struct UploadedPack {
-    /// Its base name, `None` when nothing was missing.
-    pub(crate) name: Option<String>,
-    bytes: u64,
-}
-
 /// Uploads what `new_tips` need and the refs of `manifest` don't reach. Only a manifest write
-/// on the etag `manifest` was read with may rely on that pack.
+/// on the etag `manifest` was read with may rely on that pack, whose size is returned.
+///
+/// Adds the pack to `uploaded` before the upload, because one that fails may have left a part of it
+/// in the bucket.
 pub(crate) async fn upload_new_objects<'a>(
     store: &RepoStore<'_>,
     git_dir: &Path,
     manifest: &Manifest,
     new_tips: impl IntoIterator<Item = &'a str>,
-) -> Result<UploadedPack> {
+    uploaded: &mut BTreeSet<String>,
+) -> Result<u64> {
     let mut have_tips: Vec<String> = manifest.refs.values().cloned().collect();
     // A tip another host pushed since this mirror was synced has no object
     // here, and git refuses to exclude what it can't find. Leaving it out
@@ -408,19 +404,92 @@ pub(crate) async fn upload_new_objects<'a>(
     // every existing tip, so a walk per ref is quadratic in a push of many
     // tags (kb #215).
     let Some(pack) = git::pack_objects_for_tips(git_dir, new_tips, &have_tips, tmp_dir.path()).await? else {
-        return Ok(UploadedPack::default());
+        return Ok(0);
     };
+    uploaded.insert(pack.base_name.clone());
     store
         .upload_pack(&pack.base_name, &pack.pack_path, &pack.idx_path)
         .await?;
     // Best-effort quota accounting: a metadata read failing here shouldn't
     // fail the push itself, same tolerance
     // `storage::settings::bump_pack_bytes` already has for its own write half.
-    let bytes = tokio::fs::metadata(&pack.pack_path).await.map_or(0, |meta| meta.len());
-    Ok(UploadedPack {
-        name: Some(pack.base_name),
-        bytes,
-    })
+    Ok(tokio::fs::metadata(&pack.pack_path).await.map_or(0, |meta| meta.len()))
+}
+
+/// The manifest `updates` landed in, and the size of the pack that came with them.
+struct Landed {
+    manifest: Manifest,
+    uploaded_bytes: u64,
+}
+
+/// Uploads what `updates` need and writes them over `manifest`, read at `etag`. Every gate must
+/// have passed against that manifest. Every pack that may have reached the bucket is in `uploaded`,
+/// also on an error or a refusal.
+///
+/// CAS with one bounded ref-merge retry: a Conflict usually means a
+/// concurrent push from another host landed between our read and our
+/// put. Every gate validated OUR updates against THEIR `old`
+/// tips, so as long as none of the refs we touch has moved since, the
+/// two pushes are disjoint and applying ours over the fresh manifest is
+/// safe — no lost update, no re-run of policy checks. Never the other way
+/// round: copying the winner's refs into our older manifest would bring
+/// back the refs it deleted and undo a change of HEAD. A moved touched ref is
+/// a genuine lost-race and stays a Stale refusal for the client.
+///
+/// The pack is built and uploaded again on every attempt: the winner may
+/// be a repack, which deletes packs no ref needed when it read them, or
+/// have deleted a ref whose objects the last pack left out.
+async fn land(
+    remote: &Remote,
+    git_dir: &Path,
+    (mut manifest, mut etag): (Manifest, Option<String>),
+    updates: &[RefUpdate],
+    uploaded: &mut BTreeSet<String>,
+) -> Result<Result<Landed, Refusal>> {
+    let store = remote.store();
+    for _ in 1..=MANIFEST_PUT_MAX_ATTEMPTS {
+        let new_tips = updates.iter().filter(|u| !is_zero_sha(&u.new)).map(|u| u.new.as_str());
+        let uploaded_bytes = upload_new_objects(&store, git_dir, &manifest, new_tips, uploaded).await?;
+        apply_updates(&mut manifest, updates);
+        let stored = store.put_manifest(&manifest, etag.as_deref()).await;
+        if matches!(stored, Ok(Cas::Ok)) {
+            return Ok(Ok(Landed {
+                manifest,
+                uploaded_bytes,
+            }));
+        }
+        let now = store.get_manifest().await;
+        if let Err(e) = stored
+            && !now.as_ref().is_ok_and(|(now, _)| landed_already(now, updates))
+        {
+            return Err(e);
+        }
+        (manifest, etag) = now?;
+        if etag.is_none() {
+            return Ok(Err(repo_gone()));
+        }
+        if landed_already(&manifest, updates) {
+            return Ok(Ok(Landed {
+                manifest,
+                uploaded_bytes,
+            }));
+        }
+        if !merges_cleanly(&manifest, updates) {
+            break;
+        }
+        // The one gate the winner can have changed the answer of without
+        // moving a ref: a release's create rewrites the manifest for this.
+        if let Some(message) = deletes_released_tag(remote, updates).await? {
+            return Ok(Err(Refusal::Policy(message)));
+        }
+    }
+    Ok(Err(Refusal::Stale(
+        "another push won the race updating the repo, retry".to_string(),
+    )))
+}
+
+fn repo_gone() -> Refusal {
+    Refusal::Policy("the repo is gone, rejecting pushes".to_string())
 }
 
 /// Lands `updates` in the bucket as a push does: checks that the repo
@@ -473,7 +542,12 @@ pub(crate) async fn receive(
     }
 
     let store = remote.store();
-    let (manifest, mut etag) = store.get_manifest().await?;
+    let (manifest, etag) = store.get_manifest().await?;
+    // The config above may come from a cache, and a manifest written now would
+    // bring a purged repo back without one.
+    if etag.is_none() && store.discard_if_purged(&BTreeSet::new()).await? {
+        return Ok(Err(repo_gone()));
+    }
 
     let branches_touched = touched_refs(updates, "refs/heads/", &repo_config.protected_branches);
     let tags_touched = touched_refs(updates, "refs/tags/", &repo_config.protected_tags);
@@ -592,60 +666,18 @@ pub(crate) async fn receive(
         ));
     }
 
-    // CAS with one bounded ref-merge retry: a Conflict usually means a
-    // concurrent push from another host landed between our read and our
-    // put. Every gate above validated OUR updates against THEIR `old`
-    // tips, so as long as none of the refs we touch has moved since, the
-    // two pushes are disjoint and applying ours over the fresh manifest is
-    // safe — no lost update, no re-run of policy checks. Never the other way
-    // round: copying the winner's refs into our older manifest would bring
-    // back the refs it deleted and undo a change of HEAD. A moved touched ref is
-    // a genuine lost-race and stays a Stale refusal for the client.
-    //
-    // The pack is built and uploaded again on every attempt: the winner may
-    // be a repack, which deletes packs no ref needed when it read them, or
-    // have deleted a ref whose objects the last pack left out.
-    let mut new_manifest = manifest.clone();
-    let mut uploaded_bytes = 0;
     let mut uploaded = BTreeSet::new();
-    let mut landed = false;
-    for _ in 1..=MANIFEST_PUT_MAX_ATTEMPTS {
-        let new_tips = updates.iter().filter(|u| !is_zero_sha(&u.new)).map(|u| u.new.as_str());
-        let pack = upload_new_objects(&store, git_dir, &new_manifest, new_tips).await?;
-        uploaded_bytes = pack.bytes;
-        uploaded.extend(pack.name);
-        apply_updates(&mut new_manifest, updates);
-        let stored = store.put_manifest(&new_manifest, etag.as_deref()).await;
-        if matches!(stored, Ok(Cas::Ok)) {
-            landed = true;
-            break;
-        }
-        let now = store.get_manifest().await;
-        if let Err(e) = stored
-            && !now.as_ref().is_ok_and(|(now, _)| landed_already(now, updates))
-        {
-            return Err(e);
-        }
-        (new_manifest, etag) = now?;
-        if etag.is_none() {
-            store.discard_if_purged(&uploaded).await?;
-            return refuse("the repo is gone, rejecting pushes".to_string());
-        }
-        landed = landed_already(&new_manifest, updates);
-        if landed || !merges_cleanly(&new_manifest, updates) {
-            break;
-        }
-        // The one gate the winner can have changed the answer of without
-        // moving a ref: a release's create rewrites the manifest for this.
-        if let Some(message) = deletes_released_tag(remote, updates).await? {
-            return refuse(message);
-        }
+    let landed = land(remote, git_dir, (manifest.clone(), etag), updates, &mut uploaded).await;
+    if store.purged_meanwhile(&uploaded).await {
+        return Ok(Err(repo_gone()));
     }
-    if !landed {
-        return Ok(Err(Refusal::Stale(
-            "another push won the race updating the repo, retry".to_string(),
-        )));
-    }
+    let Landed {
+        manifest: new_manifest,
+        uploaded_bytes,
+    } = match landed? {
+        Ok(landed) => landed,
+        Err(refusal) => return Ok(Err(refusal)),
+    };
     if new_manifest.head != manifest.head
         && let Some(head) = &new_manifest.head
         && let Err(e) = super::record_pushed_head(git_dir, head).await

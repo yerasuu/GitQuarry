@@ -471,6 +471,7 @@ serves for the running version.
 - A pull of an external mirror that runs into the purge of its repository leaves nothing in the bucket. It could bring back a repository without settings.
 - Restoring a branch or tag that a mirror deleted no longer brings back a repository purged at that moment.
 - A forced sync, a pull or the keeping of commits never stored, of an external mirror, leaves nothing in the bucket when its repository is purged at that moment. It could leave a pack or the mirror's record of it.
+- A push, a merge or a new tag that runs into the purge of its repository is refused and leaves nothing in the bucket. It could succeed and leave its pack there, or a tag could bring the repository back without settings.
 - Commits an earlier version pulled from a forge without storing them are no longer lost with the next push when the forge has since rewritten or deleted their branch or tag, the repository has that tag elsewhere, or only another of its mirrors tracks it. They are listed with the mirror's applied deletions, restorable for the same time, and never pushed on their own.
 
 ### Security
