@@ -240,6 +240,7 @@ async fn render_body(ctx: &AppContext, target: &ResolvedRepo, repo_name: &str, b
 #[allow(clippy::too_many_arguments)]
 fn render_reviews(
     reviews: &[MrReview],
+    unreadable: usize,
     split: &domain::merge_request::CountedReviews,
     bodies: &[String],
     head_sha: Option<&str>,
@@ -267,7 +268,7 @@ fn render_reviews(
         @if !summary.changes_requested_by.is_empty() {
             p class="muted" { (t::changes_requested_by_prefix(locale)) (summary.changes_requested_by.join(", ")) }
         }
-        @if reviews.is_empty() {
+        @if reviews.is_empty() && unreadable == 0 {
             p class="muted" { (t::no_reviews_hint(locale)) }
         }
         @for (i, review) in reviews.iter().enumerate() {
@@ -644,8 +645,11 @@ pub(super) async fn render_merge_detail(
         None
     };
     let commit_avatars = super::components::commit_avatars(ctx, git_dir, &d.commits).await;
-    let comments = domain::merge_request::list_comments(ctx, target, number).await?;
-    let reviews = domain::merge_request::list_reviews(ctx, target, number).await?;
+    let listed_comments = domain::merge_request::list_readable_comments(ctx, target, number).await?;
+    let listed_reviews = domain::merge_request::list_readable_reviews(ctx, target, number).await?;
+    let unreadable_comments = listed_comments.unreadable;
+    let unreadable_reviews = listed_reviews.unreadable;
+    let (comments, reviews) = (listed_comments.items, listed_reviews.items);
     let counted =
         domain::merge_request::counted_reviews(ctx, target, &target_config.full_name, &reviews, d.head_sha.as_deref())
             .await?;
@@ -894,10 +898,15 @@ pub(super) async fn render_merge_detail(
             None => div class="scroll-x full-bleed" { (side_by_side_diff(&d.diff)) },
         }
 
-        (render_reviews(&reviews, &counted, &review_htmls, d.head_sha.as_deref(), repo_name, repo_uid, mr.number, viewer.as_deref(), &mr.author, headers, locale))
+        (super::components::unreadable_notice(
+            unreadable_comments + unreadable_reviews,
+            t::unreadable_mr_thread_warning,
+            locale,
+        ))
+        (render_reviews(&reviews, unreadable_reviews, &counted, &review_htmls, d.head_sha.as_deref(), repo_name, repo_uid, mr.number, viewer.as_deref(), &mr.author, headers, locale))
 
         h4 { (t::comments_heading(locale)) }
-        @if thread.is_empty() {
+        @if thread.is_empty() && unreadable_comments == 0 {
             p class="muted" { (t::no_comments_hint(locale)) }
         }
         @for (i, (comment_id, comment)) in thread.iter().enumerate() {

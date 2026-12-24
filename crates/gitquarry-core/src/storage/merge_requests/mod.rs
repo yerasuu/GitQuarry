@@ -223,6 +223,24 @@ pub async fn list_mr_reviews(
     )
 }
 
+/// [`list_mr_reviews`] to show them, see [`super::thread::list_readable_thread`].
+///
+/// # Errors
+///
+/// As [`super::thread::list_readable_thread`].
+pub async fn list_readable_mr_reviews(
+    backend: &Arc<dyn Backend>,
+    cipher: &Arc<Cipher>,
+    uid: &Uid,
+    number: u64,
+) -> Result<PartialListing<MrReview>> {
+    let found = super::thread::list_readable_thread(mr_reviews_collection(uid, number), backend, cipher).await?;
+    Ok(PartialListing {
+        items: found.items.into_iter().map(|(_key, review)| review).collect(),
+        unreadable: found.unreadable,
+    })
+}
+
 /// Appends one comment to `number`'s thread. `Err` only on a genuine
 /// backend/serialization failure or the astronomically unlikely nanos+random
 /// key collision — never a routine [`Cas::Conflict`], since every key is
@@ -264,6 +282,21 @@ pub async fn list_mr_comments_with_keys(
     number: u64,
 ) -> Result<Vec<(String, MrComment)>> {
     super::thread::list_thread(mr_comments_collection(uid, number), backend, cipher).await
+}
+
+/// [`list_mr_comments_with_keys`] to show them, see
+/// [`super::thread::list_readable_thread`].
+///
+/// # Errors
+///
+/// As [`super::thread::list_readable_thread`].
+pub async fn list_readable_mr_comments_with_keys(
+    backend: &Arc<dyn Backend>,
+    cipher: &Arc<Cipher>,
+    uid: &Uid,
+    number: u64,
+) -> Result<PartialListing<(String, MrComment)>> {
+    super::thread::list_readable_thread(mr_comments_collection(uid, number), backend, cipher).await
 }
 
 pub async fn get_mr_comment(

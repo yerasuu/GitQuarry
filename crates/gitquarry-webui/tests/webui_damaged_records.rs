@@ -5,7 +5,8 @@
 use axum::http::StatusCode;
 use gitquarry_core::auth::domain::user;
 use gitquarry_core::auth::entities::Permission;
-use gitquarry_core::domain::merge_request::{self, NewMergeRequest};
+use gitquarry_core::domain::merge_request::{self, NewMergeRequest, NewReview};
+use gitquarry_core::storage::merge_requests::ReviewVerdict;
 use gitquarry_i18n::Locale;
 use gitquarry_test_support::{Session, TrackerFixture, git, tracker_fixture};
 use gitquarry_tracker::domain::{board, issue};
@@ -257,4 +258,56 @@ async fn the_board_tells_a_damaged_merge_request_from_a_missing_one() {
         .unwrap();
     let html = view(&f, "view=board", None).await;
     assert!(html.contains("(broken reference)"), "{html}");
+}
+
+/// One damaged comment or review failed the whole merge request page (#940).
+#[tokio::test]
+async fn a_merge_request_page_warns_of_a_damaged_comment_or_review() {
+    let f = tracker_fixture(&[("a.txt", "a\n")]).await;
+    let mr = open_mr(&f).await;
+    for body in ["first remark", "second remark"] {
+        merge_request::add_comment(&f.ctx, &f.repo, mr, "alice", body, Locale::En)
+            .await
+            .unwrap();
+    }
+    let review = NewReview {
+        author: "carol",
+        verdict: ReviewVerdict::Commented,
+        body: "a review",
+        seen_head: None,
+    };
+    let head = merge_request::get(&f.ctx, &f.repo, mr).await.unwrap().unwrap();
+    let head = merge_request::source_head(&f.ctx, &f.repo, &head).await.unwrap();
+    let review = NewReview {
+        seen_head: head.as_deref(),
+        ..review
+    };
+    merge_request::add_review(&f.ctx, &f.repo, mr, review, Locale::En)
+        .await
+        .unwrap();
+    let query = format!("view=merge&number={mr}");
+    let whole = view(&f, &query, None).await;
+    assert!(!whole.contains("of this merge request are missing"), "{whole}");
+
+    for kind in ["comments", "reviews"] {
+        let thread = records(&f, &format!("merges/{mr}/{kind}"));
+        let name = thread.list_names(f.ctx.backend().as_ref()).await.unwrap().remove(0);
+        rewrite(&f, &thread, &name, "created_at", json!(5)).await;
+    }
+    for (cookie, warning) in [
+        (
+            "locale=en",
+            "some comments or reviews of this merge request are missing: 2 can't be read",
+        ),
+        (
+            "locale=es",
+            "faltan comentarios o revisiones de este merge request: 2 no se pueden leer",
+        ),
+    ] {
+        let html = view(&f, &query, Some(cookie)).await;
+        assert!(html.contains(warning), "{cookie}: {html}");
+        assert!(html.contains("second remark"), "{html}");
+        assert!(!html.contains("first remark"), "{html}");
+        assert!(!html.contains("(no reviews yet)"), "{html}");
+    }
 }

@@ -33,8 +33,8 @@ pub(crate) use merge::{git_date_now, merger_identity};
 pub use push::source_push_consumer;
 pub use rejection::{Rejection, RejectionKind};
 pub use review::{
-    CountedReviews, NewReview, ReviewSummary, add_review, counted_reviews, list_reviews, preview_review,
-    review_is_current, review_summary,
+    CountedReviews, NewReview, ReviewSummary, add_review, counted_reviews, list_readable_reviews, list_reviews,
+    preview_review, review_is_current, review_summary,
 };
 pub use state::{StateChange, StatusFilter, matches_query, may_manage, may_merge};
 
@@ -560,6 +560,20 @@ async fn add_comment_anchored(
 pub async fn list_comments(ctx: &AppContext, target: &ResolvedRepo, number: u64) -> Result<Vec<(String, MrComment)>> {
     let backend = ctx.backend();
     merge_requests::list_mr_comments_with_keys(&backend, &ctx.cipher, &target.uid, number).await
+}
+
+/// [`list_comments`] for a page that shows them: one that can't be parsed is
+/// counted, and the page must say so.
+///
+/// # Errors
+///
+/// The listing, or a comment that can't be read or decrypted.
+pub async fn list_readable_comments(
+    ctx: &AppContext,
+    target: &ResolvedRepo,
+    number: u64,
+) -> Result<PartialListing<(String, MrComment)>> {
+    merge_requests::list_readable_mr_comments_with_keys(&ctx.backend(), &ctx.cipher, &target.uid, number).await
 }
 
 /// `Err` if `comment_id` doesn't exist or `actor` isn't the comment's own

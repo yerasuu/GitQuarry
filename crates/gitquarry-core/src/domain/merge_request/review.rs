@@ -7,6 +7,7 @@ use crate::storage::merge_requests::{self, MrReview, ReviewVerdict};
 use crate::storage::uid::Uid;
 use anyhow::Result;
 use gitquarry_i18n::shared::merge_request as msg;
+use gitquarry_wire::PartialListing;
 use gitquarry_wire::time::now_stamp;
 use std::collections::HashMap;
 
@@ -85,6 +86,21 @@ pub async fn preview_review(
 pub async fn list_reviews(ctx: &AppContext, target: &ResolvedRepo, number: u64) -> Result<Vec<MrReview>> {
     let backend = ctx.backend();
     merge_requests::list_mr_reviews(&backend, &ctx.cipher, &target.uid, number).await
+}
+
+/// [`list_reviews`] for a page that shows them: one that can't be parsed is
+/// counted, and the page must say so. A merge is decided on [`list_reviews`],
+/// which fails instead, since the missing one could be a request for changes.
+///
+/// # Errors
+///
+/// The listing, or a review that can't be read or decrypted.
+pub async fn list_readable_reviews(
+    ctx: &AppContext,
+    target: &ResolvedRepo,
+    number: u64,
+) -> Result<PartialListing<MrReview>> {
+    merge_requests::list_readable_mr_reviews(&ctx.backend(), &ctx.cipher, &target.uid, number).await
 }
 
 /// Who currently approves and who currently requests changes, both sorted

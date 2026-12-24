@@ -131,6 +131,14 @@ msg!(merge_strategy_fast_forward_unavailable() {
     Locale::En => "- unavailable, the branch has diverged",
 });
 msg!(
+    /// `count` stored comments or reviews of the merge request are damaged and
+    /// missing.
+    unreadable_mr_thread_warning(count: usize) {
+        Locale::Es => "faltan comentarios o revisiones de este merge request: {count} no se pueden leer porque su registro esta dañado; el log del servidor dice cuales",
+        Locale::En => "some comments or reviews of this merge request are missing: {count} can't be read because the stored record is damaged; the server log says which",
+    }
+);
+msg!(
     /// `count` stored records are damaged and missing from the page.
     unreadable_merges_warning(count: usize) {
         Locale::Es => "faltan merge requests en esta pagina: {count} no se pueden leer porque su registro esta dañado; el log del servidor dice cuales",

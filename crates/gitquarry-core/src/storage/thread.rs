@@ -7,9 +7,11 @@
 //! crate, so `pub(super)` visibility (module-local to this crate) is no
 //! longer enough for that consumer to reach these.
 
+use super::undecodable::{Undecodable, is_undecodable};
 use super::{Backend, Cas};
 use crate::crypto::Cipher;
 use anyhow::{Context, Result, bail};
+use gitquarry_wire::PartialListing;
 use s3db::Collection;
 use serde::Serialize;
 use std::sync::Arc;
@@ -64,6 +66,31 @@ pub async fn list_thread<T: serde::de::DeserializeOwned + Default + Send + 'stat
     backend: &Arc<dyn Backend>,
     cipher: &Arc<Cipher>,
 ) -> Result<Vec<(String, T)>> {
+    Ok(scan_thread(collection, backend, cipher, Undecodable::Fail).await?.items)
+}
+
+/// [`list_thread`] for a page that shows the thread: an entry that was
+/// decrypted but can't be parsed is logged and counted instead of failing the
+/// rest. The caller must show the count, and anything that decides a write on
+/// the thread must use [`list_thread`].
+///
+/// # Errors
+///
+/// As [`list_thread`] for anything else, a failed decrypt included.
+pub async fn list_readable_thread<T: serde::de::DeserializeOwned + Default + Send + 'static>(
+    collection: Collection,
+    backend: &Arc<dyn Backend>,
+    cipher: &Arc<Cipher>,
+) -> Result<PartialListing<(String, T)>> {
+    scan_thread(collection, backend, cipher, Undecodable::Skip).await
+}
+
+async fn scan_thread<T: serde::de::DeserializeOwned + Default + Send + 'static>(
+    collection: Collection,
+    backend: &Arc<dyn Backend>,
+    cipher: &Arc<Cipher>,
+    undecodable: Undecodable,
+) -> Result<PartialListing<(String, T)>> {
     let names = collection.list_names(backend.as_ref()).await?;
 
     let mut set = tokio::task::JoinSet::new();
@@ -77,14 +104,24 @@ pub async fn list_thread<T: serde::de::DeserializeOwned + Default + Send + 'stat
         });
     }
     let mut found = Vec::new();
+    let mut unreadable = 0;
     while let Some(result) = set.join_next().await {
         let (index, key, read) = result.context("a thread read task failed")?;
-        // An entry deleted between the listing and the read is a legitimate
-        // race; one that fails to open is not, and must not shorten the thread.
-        if let (Some(value), _etag) = read.with_context(|| format!("reading thread entry {key}"))? {
-            found.push((index, key, value));
+        match read {
+            // An entry deleted between the listing and the read is a
+            // legitimate race; one that fails to open is not, and must not
+            // shorten the thread unannounced.
+            Ok((value, _etag)) => found.extend(value.map(|value| (index, key, value))),
+            Err(e) if undecodable == Undecodable::Skip && is_undecodable(&e) => {
+                tracing::warn!(target: "gitquarry_core::storage::thread", entry = %key, error = %format!("{e:#}"), "a thread entry can't be parsed; left out of a listing");
+                unreadable += 1;
+            }
+            Err(e) => return Err(e.context(format!("reading thread entry {key}"))),
         }
     }
     found.sort_unstable_by_key(|(index, _, _)| *index);
-    Ok(found.into_iter().map(|(_, key, value)| (key, value)).collect())
+    Ok(PartialListing {
+        items: found.into_iter().map(|(_, key, value)| (key, value)).collect(),
+        unreadable,
+    })
 }
