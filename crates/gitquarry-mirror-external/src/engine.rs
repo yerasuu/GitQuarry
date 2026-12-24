@@ -1026,6 +1026,18 @@ pub async fn sync_mirror_once(
         };
 
         let outcome = match action {
+            // Back at what was last synced after a divergence or an error:
+            // there is nothing to move, but a status left standing would hold
+            // the tag's release back for good.
+            None if let Some(sha) = local_sha
+                && remote_sha == Some(sha)
+                && mirror
+                    .ref_status
+                    .get(&ref_name)
+                    .is_some_and(|s| *s != RefSyncStatus::InSync) =>
+            {
+                Ok(sha.to_string())
+            }
             None => continue,
             Some(RefAction::Record(sha)) => Ok(sha),
             Some(RefAction::Push(sha)) => {

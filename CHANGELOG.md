@@ -169,6 +169,7 @@ serves for the running version.
 
 ### Fixed
 
+- A mirrored branch or tag that diverged or failed, and then went back to the commit both sides last agreed on, shows as in sync again. It kept its old status, which for a tag also held its release back.
 - An asset that an immutable GitHub release refuses to take or to replace is asked once, not on every sweep, and shows as "immutable" instead of an error. "Sync now" asks again.
 - A release already on both sides of a mirror is no longer updated, and its assets no longer copied, while its tag points at different commits on the two sides. It waits as "tag not synced".
 - "Sync now" goes on to merge requests and releases after a branch or tag failed or diverged, as the periodic sweep does, and still reports the failure.

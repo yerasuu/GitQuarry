@@ -340,6 +340,21 @@ async fn with_move_tags_off_a_moved_tag_is_reported_and_never_pushed_or_pulled()
     }
 }
 
+/// The release sync reads this status: left at `Diverged`, it would hold the
+/// tag's release back for ever.
+#[tokio::test]
+async fn a_moved_tag_put_back_where_it_was_is_in_sync_again() {
+    let o = objects().await;
+    let f = Fixture::new(&o, Case::v1(Some(&o.a), Some(&o.b), Some(&o.a))).await;
+    f.sync().await;
+    assert_eq!(f.state(V1).await, TAG_MOVED);
+
+    git(&f.target, &["update-ref", V1, &o.a]).await;
+    let report = f.sync().await;
+    assert_eq!((report.pushed, report.pulled, report.failure_summary()), (0, 0, None));
+    assert_eq!(f.state(V1).await, (Some(RefSyncStatus::InSync), None));
+}
+
 #[tokio::test]
 async fn with_move_tags_on_the_side_still_at_last_synced_follows_the_other() {
     let o = objects().await;
