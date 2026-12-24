@@ -3,6 +3,7 @@
 //! internal `pre-receive-hook` entry point git itself invokes.
 
 pub mod admin;
+pub mod args;
 pub mod backfill_repo_index;
 pub mod backup;
 pub mod fsck;
@@ -15,5 +16,6 @@ pub mod recreate_repo_config;
 pub mod repack;
 pub mod repos;
 pub mod restore;
-mod secret_input;
+pub mod secret_input;
+pub mod settings;
 pub mod token;

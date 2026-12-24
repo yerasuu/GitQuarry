@@ -4,4 +4,5 @@
 mod accounts;
 mod federation;
 mod instance;
+mod settings;
 mod startup;

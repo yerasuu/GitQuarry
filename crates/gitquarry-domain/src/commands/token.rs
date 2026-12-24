@@ -2,7 +2,7 @@
 //! the operator for any account, through the same
 //! [`gitquarry_core::auth::domain::pat`].
 
-use super::operator;
+use super::{args, operator};
 use anyhow::{Context, Result, bail, ensure};
 use gitquarry_core::app::AppContext;
 use gitquarry_core::auth::access;
@@ -149,17 +149,6 @@ async fn viewable_repo(ctx: &AppContext, user: &User, name: &str) -> Result<Uid>
     bail!("there is no repo '{name}' that '{}' can open", user.username)
 }
 
-fn parse_permission(value: &str) -> Result<Permission> {
-    Ok(match value {
-        "guest" => Permission::Guest,
-        "reporter" => Permission::Reporter,
-        "developer" => Permission::Developer,
-        "maintainer" => Permission::Maintainer,
-        "owner" => Permission::Owner,
-        other => bail!("invalid permission '{other}' (guest, reporter, developer, maintainer or owner)"),
-    })
-}
-
 async fn create(ctx: &AppContext, user: &User, args: Args) -> Result<()> {
     let label = args.label.context("--label TEXT is required")?;
     let mut repos = BTreeMap::new();
@@ -167,7 +156,7 @@ async fn create(ctx: &AppContext, user: &User, args: Args) -> Result<()> {
         let (name, permission) = entry
             .split_once(':')
             .with_context(|| format!("--repo '{entry}' is not OWNER/NAME:PERMISSION"))?;
-        let permission = parse_permission(permission)?;
+        let permission = args::permission(permission)?;
         repos.insert(viewable_repo(ctx, user, name).await?, permission);
     }
     let mut paths = BTreeMap::<Uid, BTreeSet<String>>::new();

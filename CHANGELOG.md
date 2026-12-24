@@ -64,6 +64,10 @@ serves for the running version.
 - `gitquarry federation peer|sister|token` links and manages peer instances
   and issues federation tokens on the server, as `/_peers` and
   `/_account/tokens` do.
+- `gitquarry settings` shows and changes the instance's settings as `/_settings`
+  does: footer, network, mirrors cache, external mirror hosts, OIDC and
+  backups. The OIDC client secret is read from a terminal, stdin or a file and
+  never shown.
 - `smoke.sh --no-web-ui` and `SMOKE_WEB_UI=no` in `deploy.conf` deploy an
   instance whose web UI is off.
 - The deletion preview of a mirror also names the releases and release assets the next run would delete or queue, and says when the first run, the cap or too many releases missing at once would hold them back.

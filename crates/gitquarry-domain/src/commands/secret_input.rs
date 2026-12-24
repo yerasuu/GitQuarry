@@ -1,4 +1,4 @@
-//! How a command takes a password: never as an argument, which every user of
+//! How a command takes a password or any other secret: never as an argument, which every user of
 //! the machine can read in the process list and the shell keeps in its history.
 
 use anyhow::{Context, Result, bail, ensure};
@@ -14,38 +14,51 @@ use std::path::PathBuf;
 /// An empty password, two typed ones that differ, or a file or stdin that
 /// can't be read as UTF-8.
 pub async fn read_password(file: Option<PathBuf>) -> Result<String> {
+    read(file, "password", true).await
+}
+
+/// [`read_password`] for a secret made elsewhere (a forge's token, a one-time
+/// code), so typed once. `name` says which in the prompt and the errors.
+///
+/// # Errors
+///
+/// An empty secret, or a file or stdin that can't be read as UTF-8.
+pub async fn read_secret(file: Option<PathBuf>, name: &'static str) -> Result<String> {
+    read(file, name, false).await
+}
+
+async fn read(file: Option<PathBuf>, name: &'static str, twice: bool) -> Result<String> {
     tokio::task::spawn_blocking(move || {
-        let password = match file {
+        let secret = match file {
             Some(path) => without_line_break(
                 std::fs::read_to_string(&path).with_context(|| format!("couldn't read {}", path.display()))?,
             ),
-            None => from_stdin()?,
+            None => from_stdin(name, twice)?,
         };
-        ensure!(!password.is_empty(), "the password can't be empty");
-        Ok(password)
+        ensure!(!secret.is_empty(), "the {name} can't be empty");
+        Ok(secret)
     })
     .await
-    .context("reading the password")?
+    .with_context(|| format!("reading the {name}"))?
 }
 
-fn from_stdin() -> Result<String> {
+fn from_stdin(name: &str, twice: bool) -> Result<String> {
     let stdin = std::io::stdin();
     if !stdin.is_terminal() {
         let mut text = String::new();
         stdin
             .lock()
             .read_to_string(&mut text)
-            .context("couldn't read the password from stdin")?;
+            .with_context(|| format!("couldn't read the {name} from stdin"))?;
         return Ok(without_line_break(text));
     }
     let silent = Silent::new(&stdin)?;
-    let password = typed(&stdin, "Password: ")?;
-    let repeated = typed(&stdin, "Repeat it: ")?;
-    drop(silent);
-    if password != repeated {
-        bail!("the two passwords differ");
+    let secret = typed(&stdin, &format!("Enter the {name}: "))?;
+    if twice && typed(&stdin, "Repeat it: ")? != secret {
+        bail!("the two {name}s differ");
     }
-    Ok(password)
+    drop(silent);
+    Ok(secret)
 }
 
 fn typed(stdin: &Stdin, prompt: &str) -> Result<String> {
@@ -56,7 +69,7 @@ fn typed(stdin: &Stdin, prompt: &str) -> Result<String> {
     stdin
         .lock()
         .read_line(&mut line)
-        .context("couldn't read the password")?;
+        .context("couldn't read the terminal")?;
     // The Enter just typed wasn't echoed either.
     eprintln!();
     Ok(without_line_break(line))

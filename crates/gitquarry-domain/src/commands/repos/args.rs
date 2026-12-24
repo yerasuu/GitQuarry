@@ -3,10 +3,11 @@
 //! bucket is opened.
 
 use super::purge::Grace;
+use crate::commands::args;
 use anyhow::{Context, Result, bail};
 use gitquarry_core::domain::repo_batch::BatchAction;
 use gitquarry_core::domain::repo_select::Selector;
-use gitquarry_core::storage::entities::{OwnerRef, Visibility};
+use gitquarry_core::storage::entities::OwnerRef;
 use gitquarry_core::storage::uid::Uid;
 use gitquarry_core::validate;
 
@@ -104,7 +105,7 @@ pub(super) fn parse(rest: &[String], now: u64) -> Result<Option<Args>> {
             "--bucket" => bucket = Some(value("--bucket")?),
             "--namespace" => selector.namespace = Some(value("--namespace")?),
             "--owner" => selector.owner = Some(parse_owner(&value("--owner")?)?),
-            "--visibility" => selector.visibility = Some(parse_visibility(&value("--visibility")?)?),
+            "--visibility" => selector.visibility = Some(args::visibility(&value("--visibility")?)?),
             "--archived" => selector.archived = Some(true),
             "--not-archived" => selector.archived = Some(false),
             "--deleted" => selector.deleted = Some(true),
@@ -152,7 +153,7 @@ pub(super) fn parse(rest: &[String], now: u64) -> Result<Option<Args>> {
         ("delete", _) => Command::Act(BatchAction::SoftDelete),
         ("restore", _) => Command::Act(BatchAction::Restore),
         ("move", Some(namespace)) => Command::Act(BatchAction::Move { namespace }),
-        ("visibility", Some(value)) => Command::Act(BatchAction::SetVisibility(parse_visibility(&value)?)),
+        ("visibility", Some(value)) => Command::Act(BatchAction::SetVisibility(args::visibility(&value)?)),
         ("purge", _) => Command::Purge,
         ("reconcile-usage", _) => Command::Reconcile,
         (other, _) => bail!("unknown subcommand: {other}\n\n{USAGE}"),
@@ -223,16 +224,6 @@ fn parse_owner(raw: &str) -> Result<OwnerRef> {
     let (OwnerRef::User(uid) | OwnerRef::Group(uid)) = &owner;
     validate::validate_owner_uid(uid.as_str()).with_context(|| format!("--owner: {raw:?}"))?;
     Ok(owner)
-}
-
-fn parse_visibility(raw: &str) -> Result<Visibility> {
-    match raw {
-        "public" => Ok(Visibility::Public),
-        "limited" => Ok(Visibility::Limited),
-        "private" => Ok(Visibility::Private),
-        "unlisted" => Ok(Visibility::Unlisted),
-        _ => bail!("visibility: expected public, limited, private or unlisted, got {raw:?}"),
-    }
 }
 
 fn parse_when(raw: &str, now: u64) -> Result<u64> {
