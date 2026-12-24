@@ -12,6 +12,9 @@ pub enum Before {
     Put,
     /// Conditional or not.
     Delete,
+    /// Of a file, to any key that starts with the one given: a pack's name isn't
+    /// known beforehand.
+    Upload,
 }
 
 type Action = std::pin::Pin<Box<dyn Future<Output = ()> + Send>>;
@@ -55,7 +58,11 @@ impl Interrupted {
     }
 
     async fn reached(&self, call: Before, key: &str) {
-        if call == self.call && key == self.key {
+        let on_key = match call {
+            Before::Upload => key.starts_with(&self.key),
+            Before::Put | Before::Delete => key == self.key,
+        };
+        if call == self.call && on_key {
             if self.calls.fetch_add(1, Ordering::SeqCst) < self.skips {
                 return;
             }
@@ -97,6 +104,7 @@ impl Backend for Interrupted {
         self.inner.list_prefix(prefix).await
     }
     async fn put_stream(&self, key: &str, source: &Path) -> anyhow::Result<()> {
+        self.reached(Before::Upload, key).await;
         self.inner.put_stream(key, source).await
     }
     async fn get_stream(&self, key: &str, dest: &Path) -> anyhow::Result<()> {

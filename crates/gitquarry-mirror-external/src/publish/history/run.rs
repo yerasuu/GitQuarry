@@ -16,6 +16,7 @@
 
 use super::build::{self, Built, Outgoing};
 use super::{Plan, Rewrite, fresh_entries};
+use crate::force::purged_meanwhile;
 use crate::git_remote;
 use crate::publish::epoch::{Fingerprint, config_fingerprint, published_epoch};
 use crate::publish::inverse;
@@ -267,6 +268,9 @@ pub(in crate::publish) async fn execute(
     Table::<40>::new(format!("{prefix}/map"))
         .store(ctx.backend().as_ref(), &ctx.cipher, &fresh_entries(&rewrite.rewriter))
         .await?;
+    if purged_meanwhile(resolved).await {
+        bail!("the repo is gone, nothing was pushed");
+    }
 
     if pushing.is_empty() {
         run.outcome = RunOutcome::Unchanged;

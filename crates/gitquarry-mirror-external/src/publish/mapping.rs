@@ -45,7 +45,12 @@ const MAGIC: &[u8; 4] = b"GQS1";
 
 /// The key prefix of one mirror's epoch, without a trailing `/`.
 pub(crate) fn epoch_prefix(uid: &Uid, mirror_id: &str, epoch: u32) -> String {
-    format!("{REPOS_PREFIX}/{uid}/publish/{mirror_id}/{epoch}")
+    format!("{}{epoch}", mirror_prefix(uid, mirror_id))
+}
+
+/// The key prefix of every epoch of one mirror, with a trailing `/`.
+pub(crate) fn mirror_prefix(uid: &Uid, mirror_id: &str) -> String {
+    format!("{REPOS_PREFIX}/{uid}/publish/{mirror_id}/")
 }
 
 /// The publish repo's packs for one epoch.

@@ -4,6 +4,8 @@
 //! public history, when the rewrite or the epoch rule gets something wrong.
 
 use gitquarry_core::app::{AppContext, ResolvedRepo};
+use gitquarry_core::domain::repo;
+use gitquarry_core::storage::list_all_keys;
 use gitquarry_mirror_external::git_remote;
 use gitquarry_mirror_external::publish::audit::{Finding, Gate};
 use gitquarry_mirror_external::publish::epoch::EpochBumpRequired;
@@ -14,8 +16,10 @@ use gitquarry_mirror_external::publish::run::publish_mirror_now;
 use gitquarry_mirror_external::publish::{
     self, IdentityMapping, MirrorToken, PublishMirror, PublishMode, UnmappedPolicy,
 };
-use gitquarry_test_support::{Work, ctx, git};
+use gitquarry_test_support::interrupted::{Before, Interrupted};
+use gitquarry_test_support::{Work, ctx, git, repo_config};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 const MIT: &str = "SPDX-License-Identifier: MIT\n\nPermission is hereby granted...\n";
 const TOKEN: &str = "s3cr3t-history-token";
@@ -799,4 +803,46 @@ async fn measure_a_full_rewrite_of_ten_thousand_commits() {
         incremental.commits_rewritten,
         started.elapsed()
     );
+}
+
+/// The purge lists the repo right before the run stores anything of it.
+#[tokio::test]
+async fn a_repo_purged_during_a_publish_keeps_nothing_of_the_run() {
+    let fx = Fixture::new().await;
+    let uid = &fx.repo.uid;
+    repo_config(fx.ctx.backend.as_ref(), &fx.ctx.cipher, uid, "alice/private").await;
+    start(&fx).await;
+    fx.work.push(&fx.repo, "refs/heads/main").await;
+    let purging = AppContext {
+        backend: Arc::clone(&fx.ctx.backend),
+        ..ctx(&fx.root.path().join("purging"))
+    };
+    let doomed = purging.resolve_repo("alice/private").await.unwrap().unwrap();
+    let packs = format!("repos/{uid}/publish/");
+    let bucket = Arc::new(Interrupted::new(
+        Arc::clone(&fx.ctx.backend),
+        Before::Upload,
+        packs,
+        async move {
+            repo::delete(&purging, &doomed, "alice/private").await.unwrap();
+            repo::purge(&purging, &doomed, "alice/private").await.unwrap();
+        },
+    ));
+    let busy = AppContext {
+        backend: Arc::clone(&bucket) as _,
+        ..ctx(&fx.root.path().join("busy"))
+    };
+    let resolved = ResolvedRepo {
+        uid: uid.clone(),
+        remote: busy.remote_for_uid(uid),
+    };
+
+    let run = publish_mirror_now(&busy, &resolved, &fx.mirror).await;
+
+    assert!(bucket.happened().await);
+    let left = list_all_keys(fx.ctx.backend.as_ref(), &format!("repos/{uid}/")).await;
+    assert_eq!(left.unwrap(), Vec::<String>::new());
+    let error = run.unwrap_err().to_string();
+    assert!(error.contains("the repo is gone"), "{error}");
+    assert_eq!(fx.public_head().await, None);
 }

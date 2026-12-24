@@ -16,14 +16,17 @@
 use super::audit::{self, Finding, GateReport};
 use super::epoch::{Fingerprint, config_fingerprint, published_epoch, repo_files_fingerprint};
 use super::log::{self, GateRecord, PublicHead, PublishLog, PublishRun, RefRun, RunOutcome, stored_error};
+use super::mapping::mirror_prefix;
 use super::objects::{Oid, to_hex};
 use super::snapshot::{self, RefBuild, RefError, Snapshot};
 use super::{PublishMirror, PublishMode};
 use crate::access::RefSyncStatus;
+use crate::force::purged_meanwhile;
 use crate::git_remote;
 use crate::sweep_lease;
 use anyhow::{Context, Result, bail};
 use gitquarry_core::app::{AppContext, ResolvedRepo};
+use gitquarry_core::storage::{REPOS_PREFIX, list_all_keys};
 use std::path::Path;
 use std::time::Instant;
 use tracing::{debug, info, warn};
@@ -147,6 +150,14 @@ async fn publish_once(ctx: &AppContext, resolved: &ResolvedRepo, mirror: &Publis
     );
     let fingerprint = result.as_ref().ok().cloned();
     let recorded = record(ctx, resolved, mirror, &run, fingerprint).await;
+    // A purge that listed the repo before any of it was written doesn't delete
+    // it, however the run ended.
+    if purged_meanwhile(resolved).await
+        && let Err(e) = discard(ctx, resolved, mirror).await
+    {
+        warn!(target: "publish", repo = %resolved.uid, mirror = %mirror.id, error = %format!("{e:#}"),
+            "the repo was purged during a publish run, but what the run stored couldn't be removed");
+    }
     match (result, recorded) {
         (Err(e), _) => Err(anyhow::anyhow!(run.error.unwrap_or_else(|| stored_error(
             &git_remote::redact_secrets(&format!("{e:#}"), &secrets)
@@ -154,6 +165,25 @@ async fn publish_once(ctx: &AppContext, resolved: &ResolvedRepo, mirror: &Publis
         (Ok(_), Err(e)) => Err(e.context("the run finished but couldn't be recorded")),
         (Ok(_), Ok(())) => Ok(run),
     }
+}
+
+/// Deletes everything runs of `mirror` keep in the bucket of a purged repo:
+/// every epoch's packs and mapping, and the log. By listing, because deleting
+/// the log as the entity it is would archive a copy of it.
+async fn discard(ctx: &AppContext, resolved: &ResolvedRepo, mirror: &PublishMirror) -> Result<()> {
+    let backend = ctx.backend();
+    let mut stored = list_all_keys(backend.as_ref(), &mirror_prefix(&resolved.uid, &mirror.id)).await?;
+    let logs = format!("{REPOS_PREFIX}/{}/publish-log/", resolved.uid);
+    stored.extend(list_all_keys(backend.as_ref(), &logs).await?);
+    let outcome = backend.delete_many(&stored).await?;
+    if outcome.confirmed < outcome.attempted {
+        bail!(
+            "{} of {} objects weren't deleted",
+            outcome.attempted - outcome.confirmed,
+            outcome.attempted
+        );
+    }
+    Ok(())
 }
 
 /// The run itself; sets `run`'s outcome, refs and host gate as it goes, and

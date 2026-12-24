@@ -19,11 +19,12 @@
 
 use crate::app::Locks;
 use crate::crypto::Cipher;
-use crate::storage::remote::Remote;
+use crate::storage::remote::{Remote, RepoStore};
 use crate::storage::uid::Uid;
 use crate::storage::{Backend, Cas};
 use crate::{git, storage, validate};
 use anyhow::{Context, Result, bail};
+use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::Arc;
 use tracing::{info, warn};
@@ -84,7 +85,8 @@ pub enum RepackOutcome {
 ///
 /// Any failure before the new packs are confirmed in the bucket leaves every
 /// old pack in place. That includes a failure of `kept_objects`: what it
-/// couldn't read might need keeping.
+/// couldn't read might need keeping. Or the repo was purged meanwhile, and none
+/// of the new packs stays in the bucket.
 pub async fn repack_repo(
     backend: &Arc<dyn Backend>,
     cipher: &Arc<Cipher>,
@@ -118,21 +120,13 @@ pub async fn repack_repo(
     info!(repo = %repo_uid, packs = before.count, kept, "running git repack");
     git::repack(mirror_path, max_pack_size_bytes).await?;
 
-    let dest_dir = git::objects_pack_dir(mirror_path);
-    let mut new_packs = Vec::new();
-    for local_name in git::local_pack_names(mirror_path).await? {
-        // Even one identical to an old pack: a second repack running at the
-        // same time may be about to delete that one.
-        let base_name = git::unique_pack_name(local_name.trim_start_matches("pack-"));
-        store
-            .upload_pack(
-                &base_name,
-                &dest_dir.join(format!("{local_name}.pack")),
-                &dest_dir.join(format!("{local_name}.idx")),
-            )
-            .await?;
-        new_packs.push(base_name);
+    let mut new_packs = BTreeSet::new();
+    let stored = upload_packs(&store, mirror_path, &mut new_packs).await;
+    // After a failure too: a purge is one of the reasons for it.
+    if store.purged_meanwhile(&new_packs).await {
+        bail!("the repo was purged while it was being repacked, nothing of it was kept");
     }
+    stored?;
 
     let uploaded = store.list_pack_names().await?;
     if let Some(missing) = new_packs.iter().find(|name| !uploaded.contains(*name)) {
@@ -152,6 +146,26 @@ pub async fn repack_repo(
         deleted,
         kept,
     })
+}
+
+/// Adds to `uploaded` every pack that may have reached the bucket, also when it
+/// fails.
+async fn upload_packs(store: &RepoStore<'_>, mirror_path: &Path, uploaded: &mut BTreeSet<String>) -> Result<()> {
+    let dest_dir = git::objects_pack_dir(mirror_path);
+    for local_name in git::local_pack_names(mirror_path).await? {
+        // Even one identical to an old pack: a second repack running at the
+        // same time may be about to delete that one.
+        let base_name = git::unique_pack_name(local_name.trim_start_matches("pack-"));
+        uploaded.insert(base_name.clone());
+        store
+            .upload_pack(
+                &base_name,
+                &dest_dir.join(format!("{local_name}.pack")),
+                &dest_dir.join(format!("{local_name}.idx")),
+            )
+            .await?;
+    }
+    Ok(())
 }
 
 /// Writes the measured total into the repo's `pack_bytes`. The config and its

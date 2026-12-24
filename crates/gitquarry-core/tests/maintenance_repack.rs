@@ -273,3 +273,31 @@ async fn repack_counts_a_pack_pushed_while_it_runs() {
         .unwrap();
     assert_eq!(config.pack_bytes, after.bytes);
 }
+
+/// The purge lists the repo's packs before the new one is there.
+#[tokio::test]
+async fn a_repo_purged_while_it_is_repacked_keeps_no_pack() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = ctx(dir.path());
+    let (repo, _work, _head, _orphan) = two_packs(&ctx).await;
+    let purged = async |_: &dyn Backend, _: &Cipher, _: &Uid| {
+        gitquarry_core::domain::repo::delete(&ctx, &repo, "alice/repo").await?;
+        gitquarry_core::domain::repo::purge(&ctx, &repo, "alice/repo").await?;
+        Ok(Vec::new())
+    };
+
+    let outcome = repack_repo(
+        &ctx.backend,
+        &ctx.cipher,
+        &repo.uid,
+        git::DEFAULT_MAX_PACK_SIZE_BYTES,
+        &Locks::default(),
+        purged,
+    )
+    .await;
+
+    let left = storage::list_all_keys(ctx.backend.as_ref(), &format!("repos/{}/", repo.uid)).await;
+    assert_eq!(left.unwrap(), Vec::<String>::new());
+    let error = outcome.unwrap_err().to_string();
+    assert!(error.contains("purged"), "{error}");
+}

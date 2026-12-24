@@ -632,13 +632,14 @@ async fn force_local(
     }
 }
 
-/// `false` when it can't be told: the record then stays, as it does whenever a
-/// force may have landed.
-async fn purged_meanwhile(resolved: &ResolvedRepo) -> bool {
+/// Whether the repo was purged while a run on one of its mirrors was writing.
+/// `false` when it can't be told: what the run recorded then stays, as it does
+/// whenever a force may have landed.
+pub(crate) async fn purged_meanwhile(resolved: &ResolvedRepo) -> bool {
     match resolved.remote.discard_if_purged(&BTreeSet::new()).await {
         Ok(purged) => purged,
         Err(e) => {
-            warn!(repo = %resolved.uid, error = %format!("{e:#}"), "couldn't tell whether the repo was purged during a force");
+            warn!(repo = %resolved.uid, error = %format!("{e:#}"), "couldn't tell whether the repo was purged during a mirror's run");
             false
         }
     }
