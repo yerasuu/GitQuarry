@@ -368,7 +368,6 @@ async fn an_ignored_token_opens_nothing_and_a_sister_secret_still_does() {
 
     // Nor is it an unknown token, which would spend the share of its instance.
     assert_eq!(bans().await, StatusCode::OK);
-    assert_eq!(merge("1.2.3.4").await, StatusCode::BAD_GATEWAY);
 
     assert!(allowed(&state, "1.2.3.4", Some("token_garbage")).await);
     assert_eq!(merge("1.2.3.4").await, StatusCode::TOO_MANY_REQUESTS);
@@ -378,8 +377,8 @@ async fn an_ignored_token_opens_nothing_and_a_sister_secret_still_does() {
     assert_eq!(bans().await, StatusCode::OK);
 }
 
-/// Whoever shares an address with a client that sent unknown tokens is told to
-/// come back later: a 401 would say that its token was revoked, and a list
+/// Whoever shares an address with a client that sent unknown tokens, and whose
+/// own token this server hasn't seen lately, is told to come back later: a 401 would say that its token was revoked, and a list
 /// without its repos that they are gone.
 #[tokio::test]
 async fn a_real_token_behind_a_spent_address_is_never_answered_as_a_wrong_one() {
@@ -409,9 +408,6 @@ async fn a_real_token_behind_a_spent_address_is_never_answered_as_a_wrong_one() 
         }
         send(&router(Arc::clone(&state)), req.body(Body::empty()).unwrap()).await
     };
-    let page = get("/_api/repos", "5.6.7.8", Some(&secret)).await;
-    assert!(page.body.contains("acme/mine"), "{}", page.body);
-
     for _ in 0..100 {
         state
             .rate_limiter
@@ -478,4 +474,142 @@ async fn a_token_that_could_not_be_looked_up_does_not_count_as_unknown() {
     let page = list(&state).await;
     assert_eq!(page.status, StatusCode::OK, "{}", page.body);
     assert!(page.body.contains("acme/mine"), "{}", page.body);
+}
+
+/// An address that has spent its share of unknown tokens, shared by everybody
+/// in the test.
+struct SpentAddress {
+    state: Arc<FederationState>,
+    _dir: tempfile::TempDir,
+}
+
+const ADDRESS: &str = "5.6.7.8";
+
+impl SpentAddress {
+    /// Its allowance is spent by [`Self::spend`], not yet.
+    async fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let (core, _) = spawn_counting_core().await;
+        let state = Arc::new(FederationState {
+            rate_limit_public_max: 100,
+            rate_limit_token_max: 10_000,
+            ..Arc::unwrap_or_clone(federation_state(dir.path(), &core))
+        });
+        Self { state, _dir: dir }
+    }
+
+    fn spend(&self) {
+        for _ in 0..100 {
+            self.state
+                .rate_limiter
+                .record_unresolved_token(ADDRESS, 100, self.state.rate_limit_public_window);
+        }
+    }
+
+    /// A token of alice's for `acme/mine`: its uid and its secret.
+    async fn token(&self) -> (String, String) {
+        let (token, secret) = gitquarry_federation::domain::token::create(
+            self.state.backend.as_ref(),
+            &self.state.cipher,
+            "alice",
+            "listing",
+            [gitquarry_wire::Uid::from("mine".to_string())].into_iter().collect(),
+            false,
+            None,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        (token.uid.to_string(), secret)
+    }
+
+    async fn get(&self, path: &str, secret: &str) -> gitquarry_test_support::Page {
+        let req = Request::get(path)
+            .header("x-forwarded-for", ADDRESS)
+            .header(header::AUTHORIZATION, format!("Bearer {secret}"))
+            .body(Body::empty())
+            .unwrap();
+        send(&router(Arc::clone(&self.state)), req).await
+    }
+
+    async fn list(&self, secret: &str) -> StatusCode {
+        self.get("/_api/repos", secret).await.status
+    }
+}
+
+/// Several instances behind one proxy share its address, and one of them
+/// sending unknown tokens used to lock the others out.
+#[tokio::test]
+async fn a_token_that_resolved_lately_still_works_behind_a_spent_address() {
+    let address = SpentAddress::new().await;
+    let (_, known) = address.token().await;
+    let (_, unseen) = address.token().await;
+    assert_eq!(address.list(&known).await, StatusCode::OK);
+    address.spend();
+
+    for path in ["/_api/repos", "/_api/repos/acme/mine"] {
+        let page = address.get(path, &known).await;
+        assert_eq!(page.status, StatusCode::OK, "{path}: {}", page.body);
+        assert!(page.body.contains("acme/mine"), "{path}: {}", page.body);
+    }
+    assert_eq!(address.list(&unseen).await, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(address.list("token_garbage").await, StatusCode::TOO_MANY_REQUESTS);
+}
+
+#[tokio::test]
+async fn a_revoked_token_is_not_kept_alive_by_having_resolved_lately() {
+    let address = SpentAddress::new().await;
+    let (uid, secret) = address.token().await;
+    assert_eq!(address.list(&secret).await, StatusCode::OK);
+    address.spend();
+    let (backend, cipher) = (address.state.backend.as_ref(), &address.state.cipher);
+    assert!(
+        gitquarry_federation::domain::token::revoke(backend, cipher, "alice", &uid)
+            .await
+            .unwrap()
+    );
+
+    let page = address.get("/_api/repos", &secret).await;
+    assert!(!page.body.contains("acme/mine"), "{}", page.body);
+    // Looked up once, then an unknown token like any other.
+    assert_eq!(address.list(&secret).await, StatusCode::TOO_MANY_REQUESTS);
+}
+
+#[tokio::test]
+async fn a_token_unused_for_a_while_is_no_longer_let_through() {
+    let address = SpentAddress::new().await;
+    let (_, secret) = address.token().await;
+    assert_eq!(address.list(&secret).await, StatusCode::OK);
+    address.spend();
+    let wait = async |minutes: u64| {
+        tokio::time::pause();
+        tokio::time::advance(std::time::Duration::from_secs(minutes * 60)).await;
+        tokio::time::resume();
+    };
+
+    // Each use counts as the last one.
+    for _ in 0..3 {
+        wait(9).await;
+        assert_eq!(address.list(&secret).await, StatusCode::OK);
+    }
+    wait(11).await;
+    assert_eq!(address.list(&secret).await, StatusCode::TOO_MANY_REQUESTS);
+}
+
+#[tokio::test]
+async fn only_so_many_tokens_are_remembered_and_the_oldest_goes_first() {
+    let address = SpentAddress::new().await;
+    let (_, first) = address.token().await;
+    let (_, second) = address.token().await;
+    for secret in [&first, &second] {
+        assert_eq!(address.list(secret).await, StatusCode::OK);
+    }
+    for _ in 0..1023 {
+        let (_, secret) = address.token().await;
+        assert_eq!(address.get("/_api/instance", &secret).await.status, StatusCode::OK);
+    }
+    address.spend();
+
+    assert_eq!(address.list(&first).await, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(address.list(&second).await, StatusCode::OK);
 }

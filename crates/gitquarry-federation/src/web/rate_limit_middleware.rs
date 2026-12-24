@@ -85,6 +85,7 @@ async fn check(state: &FederationState, bearer: Option<String>, ip: String, cost
     if let Some(secret) = bearer {
         match access::resolve_by_token(state.backend.as_ref(), &state.cipher, &secret).await {
             Ok(Some((owner, token))) => {
+                state.rate_limiter.remember_token(token.token_hash);
                 return state.rate_limiter.check_token(
                     &owner,
                     cost.with_token(token.repos.len()),
@@ -92,9 +93,12 @@ async fn check(state: &FederationState, bearer: Option<String>, ip: String, cost
                     state.rate_limit_token_window,
                 );
             }
-            Ok(None) => state
-                .rate_limiter
-                .record_unresolved_token(&ip, public_max, public_window),
+            Ok(None) => {
+                state.rate_limiter.forget_token(&access::hash_token(&secret));
+                state
+                    .rate_limiter
+                    .record_unresolved_token(&ip, public_max, public_window);
+            }
             // Nobody knows whether this one is a token, so it says nothing
             // against whoever shares the address; the handler reports the error.
             Err(_) => {}
@@ -115,12 +119,12 @@ async fn check(state: &FederationState, bearer: Option<String>, ip: String, cost
     state.rate_limiter.check_public(&ip, cost.public, max, public_window)
 }
 
-/// Whether `ip` has sent so many unknown tokens that whatever token it sends
-/// now is not looked up.
-fn ignores_token(state: &FederationState, ip: &str) -> bool {
-    !state
-        .rate_limiter
-        .may_look_up_token(ip, state.rate_limit_public_max, state.rate_limit_public_window)
+/// Whether `ip` has sent so many unknown tokens that `secret`, which hasn't
+/// resolved lately either, is not looked up.
+fn ignores_token(state: &FederationState, ip: &str, secret: &str) -> bool {
+    let limiter = &state.rate_limiter;
+    !limiter.may_look_up_token(ip, state.rate_limit_public_max, state.rate_limit_public_window)
+        && !limiter.resolved_lately(&access::hash_token(secret))
 }
 
 /// Whether the answer on `path` depends on the access token sent with it. Must
@@ -146,7 +150,10 @@ pub(super) fn layer(state: Arc<FederationState>) -> impl Fn(Request, Next) -> Bo
         // token: looked up as one it would count as unknown, against the tokens
         // of everybody on that instance. Its routes check it themselves.
         let mut bearer = bearer_token(&req).filter(|_| req.uri().path().starts_with("/_api/"));
-        if bearer.is_some() && ignores_token(&state, &ip) {
+        if bearer
+            .as_deref()
+            .is_some_and(|secret| ignores_token(&state, &ip, secret))
+        {
             // It may be a real token, of somebody behind the same address as
             // whoever sent the unknown ones. Answered as if it weren't there, its
             // owner would read a 401 as a revoked token and a list without its

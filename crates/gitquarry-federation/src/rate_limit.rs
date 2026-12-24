@@ -26,7 +26,8 @@
 //! Every public request passes here before anything else, refused or not,
 //! so nothing here may read storage per request: the overrides come from
 //! [`PeerOverrides`], and a bearer token is only looked up while the caller
-//! hasn't spent the public ceiling on tokens that resolve to nothing.
+//! hasn't spent the public ceiling on tokens that resolve to nothing, or if it
+//! resolved a short while ago ([`RecentTokens`]).
 
 use crate::access;
 use crate::validate::PeerTransport;
@@ -94,6 +95,51 @@ impl Bucket {
     }
 }
 
+/// How long after a token last resolved it is still looked up from an address
+/// that spent its share of unknown ones.
+const RECENT_TOKEN_TTL: Duration = Duration::from_secs(10 * 60);
+
+/// Tokens remembered at once: past it the one used longest ago makes room.
+const MAX_RECENT_TOKENS: usize = 1024;
+
+/// Tokens that resolved lately, by [`access::hash_token`], so that whoever sends
+/// unknown ones can't lock out those who share its address. Being in here only
+/// lets a token be looked up: it opens nothing by itself, so a revoked or
+/// expired one stops working as soon as it does anywhere else.
+#[derive(Default)]
+struct RecentTokens {
+    last_resolved: Mutex<HashMap<String, tokio::time::Instant>>,
+}
+
+impl RecentTokens {
+    fn remember(&self, hash: String) {
+        let now = tokio::time::Instant::now();
+        let mut recent = self.last_resolved.lock().expect("recent tokens lock poisoned");
+        if recent.len() >= MAX_RECENT_TOKENS && !recent.contains_key(&hash) {
+            let oldest = recent.iter().min_by_key(|(_, at)| **at).map(|(hash, _)| hash.clone());
+            if let Some(oldest) = oldest {
+                recent.remove(&oldest);
+            }
+        }
+        recent.insert(hash, now);
+    }
+
+    fn forget(&self, hash: &str) {
+        self.last_resolved
+            .lock()
+            .expect("recent tokens lock poisoned")
+            .remove(hash);
+    }
+
+    fn contains(&self, hash: &str) -> bool {
+        self.last_resolved
+            .lock()
+            .expect("recent tokens lock poisoned")
+            .get(hash)
+            .is_some_and(|at| at.elapsed() < RECENT_TOKEN_TTL)
+    }
+}
+
 /// The two independent buckets section 6 calls for — public/unauthenticated
 /// (keyed by caller IP) and authenticated (keyed by resolved token owner).
 /// A peer's own `rate_limit_override` (looked up by the caller before
@@ -110,6 +156,7 @@ pub struct PeerRateLimiter {
     token: Bucket,
     /// Bearer tokens that resolved to nothing, keyed like `public`.
     unresolved: Bucket,
+    recent_tokens: RecentTokens,
     /// Token creations on `/_account/tokens`, keyed by username. Apart from
     /// `token`, so that using the form can't lock the user's tokens out.
     token_form: Bucket,
@@ -130,16 +177,34 @@ impl PeerRateLimiter {
 
     /// Whether a bearer token from `client` is still worth a storage lookup:
     /// `false` once `client` has sent `max` tokens within `window` that
-    /// resolved to nothing ([`Self::record_unresolved_token`]). Past that no
-    /// token from it is looked up until the window frees up, a real one sent
-    /// from the same address included, so whoever asks must not be told that
-    /// its token is wrong.
+    /// resolved to nothing ([`Self::record_unresolved_token`]). Past that, only
+    /// a token that resolved lately ([`Self::resolved_lately`]) is looked up
+    /// until the window frees up. Any other may be a real one sent from the
+    /// same address, so whoever asks must not be told that its token is wrong.
     pub fn may_look_up_token(&self, client: &str, max: u32, window: Duration) -> bool {
         self.unresolved.has_room(client, max, window)
     }
 
     pub fn record_unresolved_token(&self, client: &str, max: u32, window: Duration) {
         self.unresolved.check(client, 1, max, window);
+    }
+
+    /// Notes that the token with this [`access::hash_token`] resolved just now.
+    pub(crate) fn remember_token(&self, hash: String) {
+        self.recent_tokens.remember(hash);
+    }
+
+    /// For a token that resolves to nothing any more: from then on it is held
+    /// to its address's share like any unknown one.
+    pub(crate) fn forget_token(&self, hash: &str) {
+        self.recent_tokens.forget(hash);
+    }
+
+    /// Whether the token with this [`access::hash_token`] resolved within
+    /// [`RECENT_TOKEN_TTL`]. It may have been revoked since, so it still has to
+    /// be looked up.
+    pub(crate) fn resolved_lately(&self, hash: &str) -> bool {
+        self.recent_tokens.contains(hash)
     }
 }
 
