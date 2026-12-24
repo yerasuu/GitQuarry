@@ -80,6 +80,12 @@ impl Default for PeerFetchLimits {
 /// is left to [`stalled`].
 const STALL_ARGS: [&str; 4] = ["-c", "http.lowSpeedLimit=1000", "-c", "http.lowSpeedTime=60"];
 
+/// Without it git indexes a pack with up to 20 threads, by the machine's
+/// processors, and each may hold 96 MiB of bases of deltas. A host with enough
+/// of them would take a large repo past [`PeerFetchLimits::max_memory_bytes`],
+/// and its peer for one that floods git.
+const INDEX_ARGS: [&str; 2] = ["-c", "pack.threads=4"];
+
 /// How much a fetch may print about the refs it would change. Each line holds
 /// two ids where [`MAX_STDOUT`] allows for one, so this leaves room for every
 /// ref a first fetch can list.
@@ -234,7 +240,7 @@ async fn remote_head_symref(peer: &CheckedPeerUrl, limits: &PeerFetchLimits) -> 
 }
 
 /// `git <args>` against `peer`, whose URL `args` names, under
-/// [`CheckedPeerUrl::git_args`] and [`STALL_ARGS`], and killed once the peer
+/// [`CheckedPeerUrl::git_args`], [`STALL_ARGS`] and [`INDEX_ARGS`], and killed once the peer
 /// has [`stalled`], it runs past `limits.timeout`, it writes a file larger
 /// than `limits.max_pack_bytes`, it allocates more than
 /// `limits.max_memory_bytes`, it prints more than `max_stdout`, or more messages
@@ -274,6 +280,7 @@ pub(super) async fn run_peer(
     ])
     .args(peer.git_args())
     .args(STALL_ARGS)
+    .args(INDEX_ARGS)
     .args(["-c", "credential.helper="])
     .args(args)
     .stdin(Stdio::null())

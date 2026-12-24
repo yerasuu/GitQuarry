@@ -152,6 +152,7 @@ serves for the running version.
 - Why a comment on a peer's merge request couldn't be sent (peer not linked, banned or not allowed, no linked credential, unreadable) follows the viewer's language. It was in English only.
 - On `/_users`, an email or SSH key already in use is reported as just that. It asked the admin to check that it was theirs.
 - A dry run of `POST /_api/v1/users` answers 409 for a primary email or an SSH key already in use, as the real request does. It previewed the account as if it could be created.
+- A large repository of a peer can be fetched on a machine with many processors. Git used more memory there the more of them it found, up to past the limit of a fetch, and the peer was taken for one that floods the server.
 - Forking a peer's repository no longer keeps its other visitors waiting while the fork is uploaded to the bucket.
 - Creating or forking a repository no longer deletes it when the bucket fails in the last step, once it can already be found and pushed to. The error is still shown, and the repository is there.
 - A repository that another process has just finished creating or forking no longer loses its name to a second one created with the same name within 30 seconds.

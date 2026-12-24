@@ -197,6 +197,30 @@ async fn an_abandoned_view_of_a_silent_peer_holds_up_no_drain_and_leaves_no_git(
     assert_eq!(left, Vec::<String>::new());
 }
 
+/// Each thread that indexes a pack may hold 96 MiB, and git starts more of them
+/// the more processors there are, up to past the memory a fetch may use.
+#[tokio::test]
+async fn a_fetch_indexes_with_the_same_few_threads_on_every_machine() {
+    let addr = silent_peer().await.to_string();
+    let dir = tempfile::tempdir().unwrap();
+    let mirror = bare(dir.path()).await;
+    let peer = check(&format!("http://{addr}/acme/demo"), PeerTransport::AllowInsecure)
+        .await
+        .unwrap();
+    let limits = PeerFetchLimits::default();
+    let fetch = tokio::spawn(async move { fetch_remote_url(&mirror, &peer, &limits).await.is_ok() });
+
+    let fetching = |lines: &[String]| lines.iter().any(|line| line.contains(" fetch "));
+    let lines = wait_for_processes(&addr, fetching).await;
+    fetch.abort();
+
+    let line = lines
+        .iter()
+        .find(|line| line.contains(" fetch "))
+        .expect("no fetch ran");
+    assert!(line.contains("-c pack.threads=4 "), "{line}");
+}
+
 /// `git ls-remote` runs before the first fetch of a repo and had no bound
 /// but the 600s timeout. Read off git's own command line, because waiting for
 /// the bound itself takes a minute.
