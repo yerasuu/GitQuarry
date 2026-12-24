@@ -11,7 +11,8 @@ use tracing::warn;
 /// branch the push moved, naming the pusher and the new head. Those merge
 /// requests live on the pushed repo itself and, when it is a fork, on its
 /// parent, where cross-fork ones are stored. A deleted branch raises
-/// nothing, and neither do closed or merged merge requests. Register it
+/// nothing, and neither do closed or merged merge requests, nor one whose
+/// record can't be parsed, which the log names. Register it
 /// once per [`AppContext`], or each event goes out once per registration.
 pub fn source_push_consumer(ctx: Arc<AppContext>) -> Consumer {
     Arc::new(move |event| {
@@ -41,8 +42,8 @@ async fn emit_updates(ctx: &AppContext, source: &Uid, moved: &[(String, String)]
         }
     };
     for target in std::iter::once(source).chain(parent.as_ref()) {
-        let mrs = match merge_requests::list_merge_requests(&backend, &ctx.cipher, target).await {
-            Ok(mrs) => mrs,
+        let mrs = match merge_requests::list_readable_merge_requests(&backend, &ctx.cipher, target).await {
+            Ok(mrs) => mrs.items,
             Err(e) => {
                 warn!(repo = %target, error = %format!("{e:#}"), "couldn't list merge requests for a push");
                 continue;

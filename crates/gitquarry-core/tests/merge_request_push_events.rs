@@ -263,3 +263,42 @@ async fn merging_into_a_branch_updates_the_open_merge_requests_from_it() {
     assert_eq!(actor, "carol");
     assert_eq!(head, &topic);
 }
+
+/// The rest of the repo's merge requests lost their events to one damaged
+/// record: no webhook, no pipeline (#932).
+#[tokio::test]
+async fn a_damaged_merge_request_costs_only_its_own_event() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = Arc::new(ctx(dir.path()));
+    let target = repo(&ctx, "team/proj");
+    put_branches(&target, &[("main", MAIN), ("next", MAIN), ("feature", OLD)]).await;
+    let open = open_mr(&ctx, &target, &target, "feature").await;
+    let damaged = open_mr_into(&ctx, &target, &target, "feature", "next").await;
+    let merges = gitquarry_core::storage::merge_requests::merges_collection(&target.uid);
+    let (backend, name) = (ctx.backend(), damaged.to_string());
+    let (_, etag) = merges
+        .get::<serde_json::Value>(backend.as_ref(), &ctx.cipher, &name)
+        .await
+        .unwrap();
+    let record = serde_json::json!({ "number": damaged, "status": "Archived" });
+    merges
+        .put(backend.as_ref(), &ctx.cipher, &name, &record, etag.as_deref())
+        .await
+        .unwrap();
+    let seen = record_merge_request_events(&ctx);
+
+    push(&ctx, &target, &[("feature", Some(NEW))]);
+
+    let seen = settle(&seen, 1).await;
+    let [
+        RepoEvent::MergeRequest {
+            number,
+            action: MergeRequestAction::SourceMoved,
+            ..
+        },
+    ] = seen.as_slice()
+    else {
+        panic!("{seen:?}");
+    };
+    assert_eq!(*number, open);
+}
