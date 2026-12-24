@@ -122,7 +122,7 @@ Every object is sealed with XChaCha20Poly1305 before it is uploaded, with the ob
 | Seals every object before upload; encryption is mandatory | Offer an unencrypted mode, or fall back to plaintext on a failed decrypt |
 | Serves one bucket per server process (several can be declared and picked with `--bucket`); blue/green deploys are in [docs/deploy-bluegreen.md](docs/deploy-bluegreen.md) | Share one mirrors directory between servers: it is locked, and a second server pointed at it refuses to start |
 | Hosts SHA-1 and SHA-256 repos | Push or fetch between a SHA-1 and a SHA-256 repo, or mirror a SHA-256 repo to a host that only accepts SHA-1 |
-| Mirrors to, from, or both ways with GitHub, GitLab and Codeberg, including merge requests | Sync releases of an external mirror (planned) |
+| Mirrors to, from, or both ways with GitHub, GitLab and Gitea or Forgejo (Codeberg), including merge requests and releases ([docs/mirror-releases.md](docs/mirror-releases.md)) | Copy release files to or from GitLab, whose releases hold links |
 | Federates with other instances over `https://` (optional module) | Talk to `http://` peers |
 | Offers `unlisted` repos, left out of index, search, profiles and federation | Treat `unlisted` as a secret: anyone with the URL can read and clone it |
 | Serves a server-rendered UI in English and Spanish | Require JavaScript: it is progressive enhancement only |
@@ -190,7 +190,7 @@ Core, tracker and artifacts must run the same release.
 
 ## Roadmap
 
-Planned, without dates: a tracker API and CLI, release sync for external mirrors, and repo management at scale. CI/CD is parked on the `feature/cicd` branch.
+Planned, without dates: a tracker API and CLI, and repo management at scale. CI/CD is parked on the `feature/cicd` branch.
 
 ## Contributing
 
