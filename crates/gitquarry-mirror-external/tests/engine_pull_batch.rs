@@ -12,6 +12,7 @@ use gitquarry_test_support::{Work, ctx, git};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime};
 
 /// What happens to the next manifest write.
 enum Trap {
@@ -20,13 +21,46 @@ enum Trap {
     Fails,
 }
 
+/// A manifest another host writes once a sweep has opened the served mirror
+/// for itself, right before the next time it reads the manifest.
+struct RaceOnceOpened {
+    /// Written on every such open.
+    marker: PathBuf,
+    before: SystemTime,
+    repo: ResolvedRepo,
+    manifest: Manifest,
+}
+
 /// Records the packs, manifests and mirror records written, and springs one
 /// [`Trap`].
 struct Watched {
     inner: Arc<dyn Backend>,
     writes: Mutex<Vec<&'static str>>,
     trap: Mutex<Option<Trap>>,
+    once_opened: Mutex<Option<RaceOnceOpened>>,
     record_writes: AtomicUsize,
+}
+
+impl Watched {
+    async fn before_read(&self, key: &str) -> anyhow::Result<()> {
+        if !key.ends_with(MANIFEST_SUFFIX) {
+            return Ok(());
+        }
+        let race = self
+            .once_opened
+            .lock()
+            .unwrap()
+            .take_if(|race| modified(&race.marker) > race.before);
+        if let Some(RaceOnceOpened { repo, manifest, .. }) = race {
+            let (_, etag) = repo.remote.get_manifest().await?;
+            assert_eq!(repo.remote.put_manifest(&manifest, etag.as_deref()).await?, Cas::Ok);
+        }
+        Ok(())
+    }
+}
+
+fn modified(path: &Path) -> SystemTime {
+    std::fs::metadata(path).unwrap().modified().unwrap()
 }
 
 impl std::fmt::Debug for Watched {
@@ -38,6 +72,7 @@ impl std::fmt::Debug for Watched {
 #[async_trait::async_trait]
 impl Backend for Watched {
     async fn get(&self, key: &str) -> anyhow::Result<(Vec<u8>, Option<String>)> {
+        self.before_read(key).await?;
         self.inner.get(key).await
     }
     async fn put_cas(&self, key: &str, body: Vec<u8>, expected_etag: Option<&str>) -> anyhow::Result<Cas> {
@@ -77,6 +112,7 @@ impl Backend for Watched {
         self.inner.put_stream(key, source).await
     }
     async fn get_stream(&self, key: &str, dest: &Path) -> anyhow::Result<()> {
+        self.before_read(key).await?;
         self.inner.get_stream(key, dest).await
     }
     async fn get_range(&self, key: &str, offset: u64, len: u64) -> anyhow::Result<Vec<u8>> {
@@ -110,6 +146,7 @@ impl World {
             inner: Arc::clone(&other_host.backend),
             writes: Mutex::default(),
             trap: Mutex::default(),
+            once_opened: Mutex::default(),
             record_writes: AtomicUsize::default(),
         });
         let ctx = AppContext {
@@ -726,6 +763,47 @@ async fn a_branch_recorded_in_sync_but_never_stored_is_stored_not_deleted() {
         assert_eq!(w.forge_holds(name).await, Some(pulled.clone()), "{name}");
         assert_eq!(w.stored().await.last_synced.get(name), Some(&pulled), "{name}");
     }
+    w.assert_bucket_is_whole().await;
+}
+
+#[tokio::test]
+async fn an_unsaved_ref_is_found_when_another_host_pushes_as_the_sweep_starts() {
+    let w = World::new().await;
+    w.configure(|m| {
+        m.direction = access::SyncDirection::Bidirectional;
+        m.deletions = access::RefDeletionMode::Auto;
+    })
+    .await;
+    let pulled = w.forge_gets(&[LOST], "pulled\n").await;
+    w.pulled_but_never_stored(LOST, &pulled).await;
+    let marker = w
+        .ctx
+        .mirrors_root
+        .join(w.repo.uid.as_str())
+        .join(".gitquarry-last-access");
+    // Recent enough for a read not to write it again.
+    let before = SystemTime::now() - Duration::from_secs(60);
+    let file = std::fs::File::options().write(true).open(&marker).unwrap();
+    file.set_modified(before).unwrap();
+    let repo = w.other_host.resolve_repo("alice/source").await.unwrap().unwrap();
+    let mut manifest = w.manifest().await;
+    manifest.refs.insert("refs/heads/other".to_string(), w.base.clone());
+    *w.watched.once_opened.lock().unwrap() = Some(RaceOnceOpened {
+        before: modified(&marker),
+        marker,
+        repo,
+        manifest,
+    });
+
+    w.sync().await;
+    assert!(w.watched.once_opened.lock().unwrap().is_none(), "nobody pushed");
+    let report = w.sync().await;
+
+    assert_eq!(report.failure_summary(), None);
+    assert!(report.deletions_applied.is_empty(), "{report:?}");
+    assert_eq!(w.forge_holds(LOST).await, Some(pulled.clone()));
+    assert_eq!(w.holds(LOST).await, Some(pulled));
+    assert_eq!(w.holds("refs/heads/other").await, Some(w.base.clone()));
     w.assert_bucket_is_whole().await;
 }
 

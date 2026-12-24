@@ -26,6 +26,7 @@ pub(crate) use push_commands::{Commands, PushCommands};
 use crate::app::{AppContext, Mirror, ResolvedRepo};
 use crate::git;
 use crate::git::remote_output::RemoteFlood;
+use crate::storage::remote::Manifest;
 use anyhow::{Context, Result};
 use std::path::Path;
 use std::process::Stdio;
@@ -317,6 +318,15 @@ pub async fn sync_bare_repo_from_s3(
     remote: &crate::storage::remote::Remote,
     bare_repo: &Path,
 ) -> Result<Vec<git::RefusedRef>> {
+    let (_manifest, refused) = sync_to_manifest(remote, bare_repo).await?;
+    Ok(refused)
+}
+
+/// [`sync_bare_repo_from_s3`], with the manifest it brought the mirror to.
+async fn sync_to_manifest(
+    remote: &crate::storage::remote::Remote,
+    bare_repo: &Path,
+) -> Result<(Manifest, Vec<git::RefusedRef>)> {
     let store = remote.store();
     let (manifest, etag) = store.get_manifest().await?;
 
@@ -333,7 +343,7 @@ pub async fn sync_bare_repo_from_s3(
         && let Ok(marker) = SyncMarker::read(bare_repo).await
         && marker.etag == etag
     {
-        return Ok(marker.refused);
+        return Ok((manifest, marker.refused));
     }
 
     // Every ref write a killed git left unfinished has the marker behind the
@@ -385,10 +395,10 @@ pub async fn sync_bare_repo_from_s3(
         if !marker.refused.is_empty() {
             written.with_context(|| format!("writing the sync marker of {}", bare_repo.display()))?;
         }
-        return Ok(marker.refused);
+        return Ok((manifest, marker.refused));
     }
 
-    Ok(refused)
+    Ok((manifest, refused))
 }
 
 /// Name of the file the `pre-receive` hook leaves inside a mirror when its
@@ -469,7 +479,10 @@ pub async fn sync_bare_repo_from_remote_url(bare_repo: &Path, peer: &crate::peer
 /// dynamic dispatch earns itself (there, the provider is only known at
 /// runtime from `ExternalMirror.provider`).
 pub(crate) trait SyncStrategy {
-    async fn sync(&self, bare_repo: &Path) -> Result<()>;
+    /// What the mirror was brought to.
+    type Source;
+
+    async fn sync(&self, bare_repo: &Path) -> Result<Self::Source>;
 
     /// The format a mirror created for this source must have: `sync` can
     /// only bring objects into a repository of the same one.
@@ -482,9 +495,11 @@ pub(crate) struct FromBucket<'a> {
 }
 
 impl SyncStrategy for FromBucket<'_> {
-    async fn sync(&self, bare_repo: &Path) -> Result<()> {
-        sync_bare_repo_from_s3(self.remote, bare_repo).await?;
-        Ok(())
+    type Source = Manifest;
+
+    async fn sync(&self, bare_repo: &Path) -> Result<Manifest> {
+        let (manifest, _refused) = sync_to_manifest(self.remote, bare_repo).await?;
+        Ok(manifest)
     }
 
     async fn object_format(&self) -> Result<git::ObjectFormat> {
@@ -502,6 +517,8 @@ pub(crate) struct FromRemoteUrl<'a> {
 }
 
 impl SyncStrategy for FromRemoteUrl<'_> {
+    type Source = ();
+
     async fn sync(&self, bare_repo: &Path) -> Result<()> {
         if peer::fetched_recently(bare_repo).await {
             return Ok(());

@@ -9,6 +9,7 @@ use crate::access::ExternalMirror;
 use crate::ref_state::RefChanges;
 use anyhow::{Context, Result};
 use gitquarry_core::app::{AppContext, ResolvedRepo};
+use gitquarry_core::storage::remote::Manifest;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
 use tracing::info;
@@ -37,8 +38,8 @@ pub(crate) struct Unsaved {
 /// from the served mirror, and one missing here with a `last_synced` reads as
 /// deleted here, which the next run of its own mirror would do on the forge.
 ///
-/// The caller holds the repo's exclusive lock on `bare_repo`, and already
-/// brought the remote's objects there.
+/// The caller holds the repo's exclusive lock on `bare_repo`, which it opened
+/// at `synced_to`, and already brought the remote's objects there.
 ///
 /// # Errors
 ///
@@ -49,14 +50,9 @@ pub(crate) async fn take_back_unsaved_refs(
     resolved: &ResolvedRepo,
     mirror: &ExternalMirror,
     bare_repo: &Path,
+    synced_to: &Manifest,
     remote_refs: &HashMap<String, String>,
 ) -> Result<Unsaved> {
-    // In this order: a manifest another host replaces in between makes the
-    // served mirror out of date, not ahead.
-    let (synced_to, _etag) = resolved.remote.get_manifest().await?;
-    if !gitquarry_core::mirror::is_synced(&resolved.remote, bare_repo).await? {
-        return Ok(Unsaved::default());
-    }
     let mut unsaved = crate::git_remote::list_refs_with_sha(bare_repo).await?;
     // Behind the manifest, not ahead of it: git doesn't let the served mirror
     // follow it there, so putting one back would fail this run and every later
@@ -79,7 +75,7 @@ pub(crate) async fn take_back_unsaved_refs(
 
     for other in crate::domain::list(ctx, &resolved.uid).await? {
         let mut changes = RefChanges::default();
-        for (name, sha) in corrections(&other.last_synced, &unsaved, &saved) {
+        for (name, sha) in corrections(&other.last_synced, &unsaved, &synced_to.refs) {
             changes.last_synced(name, sha);
         }
         changes
@@ -88,7 +84,7 @@ pub(crate) async fn take_back_unsaved_refs(
             .with_context(|| format!("correcting what mirror {} last synced", other.id))?;
     }
     let mut corrected = mirror.clone();
-    for (name, sha) in corrections(&mirror.last_synced, &unsaved, &saved) {
+    for (name, sha) in corrections(&mirror.last_synced, &unsaved, &synced_to.refs) {
         match sha {
             Some(sha) => corrected.last_synced.insert(name.to_string(), sha.to_string()),
             None => corrected.last_synced.remove(name),
@@ -115,17 +111,19 @@ pub(crate) async fn take_back_unsaved_refs(
 }
 
 /// What `last_synced` must say of each unsaved ref it is wrong about, `None`
-/// for nothing. Any sha is wrong for a ref the bucket doesn't have; for one it
-/// has, only the unsaved sha is, an older one being a sha both sides did hold.
+/// for nothing. Any sha is wrong for a ref the bucket didn't have; for one it
+/// had, only the unsaved sha is, an older one being a sha both sides did hold.
+/// `synced_to` is what the served mirror was opened at, not what the bucket has
+/// by now: a sha another host stored since was never on the other side.
 fn corrections<'a>(
     last_synced: &'a BTreeMap<String, String>,
     unsaved: &'a HashMap<String, String>,
-    saved: &'a BTreeMap<String, String>,
+    synced_to: &'a BTreeMap<String, String>,
 ) -> impl Iterator<Item = (&'a str, Option<&'a str>)> {
     unsaved.iter().filter_map(|(name, sha)| {
         let synced = last_synced.get(name)?;
-        let saved = saved.get(name).map(String::as_str);
-        (saved.is_none() || synced == sha).then_some((name.as_str(), saved))
+        let held = synced_to.get(name).map(String::as_str);
+        (held.is_none() || synced == sha).then_some((name.as_str(), held))
     })
 }
 

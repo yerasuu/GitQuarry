@@ -9,7 +9,7 @@
 
 use crate::crypto::Cipher;
 use crate::storage::Backend;
-use crate::storage::remote::Remote;
+use crate::storage::remote::{Manifest, Remote};
 use crate::storage::uid::Uid;
 use anyhow::{Result, bail};
 use std::collections::HashMap;
@@ -786,12 +786,12 @@ impl AppContext {
     /// (otherwise identical: validate path, lock, [`crate::mirror::ensure_bare_repo`],
     /// sync, `gc::touch_last_access`) — which of the two real sync mechanisms
     /// this codebase has applies, see [`crate::mirror::SyncStrategy`].
-    async fn open_mirror_common(
+    async fn open_mirror_common<S: crate::mirror::SyncStrategy>(
         &self,
         key: &str,
-        sync: impl crate::mirror::SyncStrategy,
+        sync: S,
         access: Access,
-    ) -> Result<(PathBuf, OwnedRwLockWriteGuard<()>)> {
+    ) -> Result<(PathBuf, OwnedRwLockWriteGuard<()>, S::Source)> {
         let path = self.mirror_path(key)?;
         let guard = self.locks.lock(key).await;
         crate::mirror::ensure_bare_repo(&path, &self.exe_path, sync.object_format()).await?;
@@ -801,7 +801,7 @@ impl AppContext {
         if let Err(e) = install_instance_allowed_signers(self, &path).await {
             warn!(error = %e, "couldn't teach the mirror this instance's signing key");
         }
-        sync.sync(&path).await?;
+        let source = sync.sync(&path).await?;
         // Marks this mirror as just-queried so the periodic sweep
         // (`crate::mirror::gc`) doesn't evict it as stale. Best-effort: a failure
         // here would just make this mirror a slightly earlier eviction
@@ -821,7 +821,7 @@ impl AppContext {
         if matches!(access, Access::Query) {
             self.note_mirror_use(key);
         }
-        Ok((path, guard))
+        Ok((path, guard, source))
     }
 
     /// Records, in the bucket, that `key` was just used — the index
@@ -859,17 +859,29 @@ impl AppContext {
     /// mirror just sat there until `mirror::gc` aged it out; now there's
     /// nothing to orphan).
     pub async fn open_mirror(&self, resolved: &ResolvedRepo) -> Result<Mirror> {
+        let (mirror, _manifest) = self.open_mirror_with_manifest(resolved).await?;
+        Ok(mirror)
+    }
+
+    /// [`Self::open_mirror`], with the manifest the mirror was synced to. One
+    /// read afterwards may be a later one, which another host has written since,
+    /// and can't tell what the mirror has that was never in the bucket.
+    ///
+    /// It can lag behind the bucket and the mirror both: a push made through
+    /// this server up to a cache TTL ago has moved the mirror already.
+    pub async fn open_mirror_with_manifest(&self, resolved: &ResolvedRepo) -> Result<(Mirror, Manifest)> {
         let sync = crate::mirror::FromBucket {
             remote: &resolved.remote,
         };
-        let (path, guard) = self
+        let (path, guard, manifest) = self
             .open_mirror_common(resolved.uid.as_str(), sync, Access::Query)
             .await?;
-        Ok(Mirror {
+        let mirror = Mirror {
             remote: resolved.remote.clone(),
             path,
             _guard: MirrorGuard::Exclusive(guard),
-        })
+        };
+        Ok((mirror, manifest))
     }
 
     /// Same lock/ensure/sync/touch shape as [`Self::open_mirror`], but for a
@@ -932,7 +944,7 @@ impl AppContext {
         match self.open_mirror_common(&rel, sync, Access::Query).await {
             // Atomic, so no other fetch gets in before this caller has read
             // what its own brought.
-            Ok((path, guard)) => Ok(PeerMirror {
+            Ok((path, guard, ())) => Ok(PeerMirror {
                 path,
                 _guard: guard.downgrade(),
             }),
@@ -1038,7 +1050,7 @@ impl AppContext {
         let sync = crate::mirror::FromBucket {
             remote: &resolved.remote,
         };
-        let (path, guard) = self.open_mirror_common(key, sync, Access::Query).await?;
+        let (path, guard, _manifest) = self.open_mirror_common(key, sync, Access::Query).await?;
         Ok(Mirror {
             remote: resolved.remote.clone(),
             path,

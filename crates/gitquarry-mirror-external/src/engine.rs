@@ -742,10 +742,10 @@ pub async fn sync_mirror_once(
     let first_deleting_run = is_first_deleting_run(mirror, trigger);
     let prefetch = prefetch_remote_objects(ctx, resolved, mirror, &remote_refs, first_deleting_run).await?;
 
-    let local_mirror = ctx.open_mirror(resolved).await?;
+    let (local_mirror, synced_to) = ctx.open_mirror_with_manifest(resolved).await?;
     let bare_repo = &local_mirror.path;
     let fetch_error = prefetch.adopt_into(bare_repo).await;
-    let unsaved = take_back_unsaved_refs(ctx, resolved, mirror, bare_repo, &remote_refs).await?;
+    let unsaved = take_back_unsaved_refs(ctx, resolved, mirror, bare_repo, &synced_to, &remote_refs).await?;
     let mirror = unsaved.corrected.as_ref().unwrap_or(mirror);
     let mut local_refs = crate::git_remote::list_refs_with_sha(bare_repo).await?;
     // This repo has these refs, but not where the plan looks for them: one that
