@@ -249,6 +249,7 @@ pub(super) async fn handler_issue_relations(
             blocked_by: relations.blocked_by.into_iter().map(issue_ref_dto).collect(),
             blocks: relations.blocks.into_iter().map(issue_ref_dto).collect(),
             mentioned_in: issue_refs_dto(relations.mentioned_in),
+            unreadable: relations.unreadable,
         })
         .into_response(),
         Ok(None) => json_error(StatusCode::NOT_FOUND, "no such issue"),
@@ -266,7 +267,11 @@ pub(super) async fn handler_merge_request_mentions(
         Err(resp) => return *resp,
     };
     match issue::merge_request_mentions(&state, &target, number).await {
-        Ok(refs) => Json(issue_refs_dto(refs)).into_response(),
+        Ok(mentions) => Json(MergeRequestMentionsDto {
+            mentioned_in: issue_refs_dto(mentions.mentioned_in),
+            unreadable: mentions.unreadable,
+        })
+        .into_response(),
         Err(e) => error_response(e),
     }
 }

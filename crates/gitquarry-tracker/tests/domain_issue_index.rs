@@ -142,7 +142,7 @@ async fn an_indexed_view_reads_the_same_few_objects_however_many_issues_there_ar
         let before = counting.counts().gets;
         let refs = issue::merge_request_mentions(&state, &target, 7).await.unwrap();
         let mentions = counting.counts().gets - before;
-        assert_eq!(numbers(&refs.issues), vec![6]);
+        assert_eq!(numbers(&refs.mentioned_in.issues), vec![6]);
         costs.push((relations, mentions));
     }
     assert_eq!(costs[0], costs[1], "40 issues vs 160 issues: {costs:?}");

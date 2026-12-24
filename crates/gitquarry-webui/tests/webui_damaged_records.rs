@@ -3,8 +3,11 @@
 //! they show the rest and say that something is missing.
 
 use axum::http::StatusCode;
+use gitquarry_core::auth::domain::user;
+use gitquarry_core::auth::entities::Permission;
+use gitquarry_core::domain::merge_request::{self, NewMergeRequest};
 use gitquarry_i18n::Locale;
-use gitquarry_test_support::{Session, TrackerFixture, tracker_fixture};
+use gitquarry_test_support::{Session, TrackerFixture, git, tracker_fixture};
 use gitquarry_tracker::domain::issue;
 use s3db::Collection;
 use serde_json::{Value, json};
@@ -74,4 +77,110 @@ async fn an_issue_page_warns_of_a_damaged_comment() {
         assert!(html.contains(warning), "{cookie}: {html}");
         assert!(!html.contains("(no comments yet)"), "{html}");
     }
+}
+
+async fn login_developer(f: &TrackerFixture) -> Session {
+    gitquarry_test_support::user(&f.ctx, "carol", false).await;
+    user::set_repo_perm(&f.ctx, "carol", "team/proj", Some(Permission::Developer), Locale::En)
+        .await
+        .unwrap();
+    let app = gitquarry_webui::webui::router(Arc::clone(&f.ctx));
+    Session::login(&app, "carol").await
+}
+
+/// Merge request 1, of a branch of its own.
+async fn open_mr(f: &TrackerFixture) -> u64 {
+    git(f.work.path(), &["checkout", "-b", "feature"]).await;
+    f.work.commit(&[("b.txt", "b\n")], "feature").await;
+    f.work.push(&f.repo, "refs/heads/feature").await;
+    let new = NewMergeRequest {
+        source_repo: &f.repo.uid,
+        source_branch: "feature",
+        target_branch: "main",
+        title: "Add b",
+        description: "d",
+        author: "alice",
+    };
+    merge_request::create(&f.ctx, &f.repo, new, Locale::En)
+        .await
+        .unwrap()
+        .number
+}
+
+const LINKS_MISSING: [(&str, &str); 2] = [
+    (
+        "locale=en",
+        "related issues may be missing from this page: 1 can't be read",
+    ),
+    (
+        "locale=es",
+        "pueden faltar issues relacionados en esta pagina: 1 no se pueden leer",
+    ),
+];
+
+/// One damaged issue answered an error on all of them (#930).
+#[tokio::test]
+async fn issue_and_merge_request_pages_warn_of_a_damaged_issue() {
+    // One repo each: views build an index in the background, and one built
+    // before the damage knows that the damaged issue links to nothing here.
+    for damaged in [false, true] {
+        let f = tracker_fixture(&[("a.txt", "a\n")]).await;
+        let mr = open_mr(&f).await;
+        let shown = file(&f, "Shown", &format!("see !{mr}")).await;
+        let other = file(&f, "Other", "").await;
+        if damaged {
+            rewrite(
+                &f,
+                &records(&f, "issues"),
+                &other.to_string(),
+                "status",
+                json!("Archived"),
+            )
+            .await;
+        }
+        for query in [format!("view=issue&number={shown}"), format!("view=merge&number={mr}")] {
+            for (cookie, warning) in LINKS_MISSING {
+                let html = view(&f, &query, Some(cookie)).await;
+                assert!(html.contains("Shown"), "{query}: {html}");
+                assert_eq!(html.contains(warning), damaged, "{query} {cookie}: {html}");
+            }
+        }
+    }
+}
+
+/// The relations form posts whole lists, so one without the damaged issue
+/// would unlink it (#930).
+#[tokio::test]
+async fn the_relations_form_keeps_the_link_to_a_damaged_issue() {
+    let f = tracker_fixture(&[]).await;
+    let (one, two, three) = (
+        file(&f, "One", "").await,
+        file(&f, "Two", "").await,
+        file(&f, "Three", "").await,
+    );
+    let edit = issue::RelationsEdit {
+        actor: "alice",
+        is_moderator: true,
+        parent: None,
+        blocks: &[],
+        blocked_by: &[two, three],
+        estimate: None,
+    };
+    issue::edit_relations(&f.tracker, &f.target, one, edit, Locale::En)
+        .await
+        .unwrap();
+    rewrite(
+        &f,
+        &records(&f, "issues"),
+        &two.to_string(),
+        "status",
+        json!("Archived"),
+    )
+    .await;
+    let session = login_developer(&f).await;
+
+    let html = view(&f, &format!("view=issue&number={one}"), Some(&session.cookie)).await;
+    let field = html.split(r#"name="blocked_by""#).nth(1).unwrap();
+    let value = field.split(r#"value=""#).nth(1).unwrap().split('"').next().unwrap();
+    assert_eq!(value, format!("{three}, {two}"));
 }

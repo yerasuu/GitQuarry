@@ -265,8 +265,8 @@ pub async fn issue_relations(tracker: &TrackerLink, uid: &Uid, number: u64) -> R
     .await
 }
 
-/// Issues of the repo mentioning merge request `number` as `#N`.
-pub async fn merge_request_mentions(tracker: &TrackerLink, uid: &Uid, number: u64) -> Result<IssueRefsDto> {
+/// Issues of the repo mentioning merge request `number` as `!N`.
+pub async fn merge_request_mentions(tracker: &TrackerLink, uid: &Uid, number: u64) -> Result<MergeRequestMentionsDto> {
     Ok(get(
         tracker,
         endpoint(tracker, uid, &["merge-requests", &number.to_string(), "mentions"])?,

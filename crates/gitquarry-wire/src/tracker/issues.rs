@@ -219,6 +219,20 @@ pub struct IssueRelationsDto {
     /// Issues whose body mentions this issue's `#N`.
     #[serde(default)]
     pub mentioned_in: IssueRefsDto,
+    /// Damaged issues that may belong in any of these lists, as
+    /// [`crate::PartialListing::unreadable`].
+    #[serde(default)]
+    pub unreadable: usize,
+}
+
+/// The issues whose body mentions a merge request's `!N`.
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+pub struct MergeRequestMentionsDto {
+    #[serde(default)]
+    pub mentioned_in: IssueRefsDto,
+    /// As [`IssueRelationsDto::unreadable`].
+    #[serde(default)]
+    pub unreadable: usize,
 }
 
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]

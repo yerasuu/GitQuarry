@@ -12,7 +12,7 @@
 use crate::storage::REPOS_PREFIX;
 use anyhow::Result;
 use gitquarry_wire::Uid;
-use s3db::{Backend, Collection, Update};
+use s3db::{Backend, Cas, Collection, Update};
 use s3db_crypto::Cipher;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -75,6 +75,11 @@ pub struct MergeRequestLinks {
 /// version reads as not built and is rebuilt rather than misread.
 const BUILT_NAME: &str = "built-v1";
 
+/// In place of [`BUILT_NAME`] when the rebuild met issues it couldn't parse,
+/// so a tracker that doesn't know it takes the index as not built instead of
+/// complete.
+const PARTLY_BUILT_NAME: &str = "partly-built-v1";
+
 const PENDING_PREFIX: &str = "pending-";
 
 /// The marker body is never read back: its name carries everything a
@@ -82,6 +87,12 @@ const PENDING_PREFIX: &str = "pending-";
 /// every object in the bucket.
 #[derive(Default, Serialize, Deserialize)]
 struct Marker {}
+
+#[derive(Default, Serialize, Deserialize)]
+struct PartlyBuilt {
+    /// The issues no entry says anything about.
+    unread: BTreeSet<u64>,
+}
 
 fn state_collection(uid: &Uid) -> Collection {
     Collection::new_owned(format!("{REPOS_PREFIX}/{uid}/issue-index/state"))
@@ -111,6 +122,9 @@ pub struct PendingWrite {
 pub struct IndexState {
     /// A full rebuild finished, with this version's entry layout.
     pub built: bool,
+    /// That rebuild couldn't parse every issue; [`unread_issues`] names the
+    /// ones its entries leave out.
+    pub partly: bool,
     pub pending: Vec<PendingWrite>,
 }
 
@@ -136,6 +150,9 @@ pub async fn read_state(backend: &dyn Backend, uid: &Uid) -> Result<IndexState> 
     for name in state_collection(uid).list_names(backend).await? {
         if name == BUILT_NAME {
             state.built = true;
+        } else if name == PARTLY_BUILT_NAME {
+            state.built = true;
+            state.partly = true;
         } else if let Some(rest) = name.strip_prefix(PENDING_PREFIX) {
             let started_ms = rest.split('-').next().and_then(|m| m.parse().ok()).unwrap_or(0);
             state.pending.push(PendingWrite { name, started_ms });
@@ -167,6 +184,7 @@ pub async fn set_built(backend: &dyn Backend, cipher: &Cipher, uid: &Uid, built:
     let collection = state_collection(uid);
     if !built {
         backend.delete(&collection.key(BUILT_NAME)?).await?;
+        backend.delete(&collection.key(PARTLY_BUILT_NAME)?).await?;
         return Ok(());
     }
     let (_, etag) = collection.get::<Marker>(backend, cipher, BUILT_NAME).await?;
@@ -176,6 +194,30 @@ pub async fn set_built(backend: &dyn Backend, cipher: &Cipher, uid: &Uid, built:
         collection.put(backend, cipher, BUILT_NAME, &Marker {}, None).await?;
     }
     Ok(())
+}
+
+/// Marks the index built from every issue but `unread`, which couldn't be
+/// parsed. Expects the index marked not built; [`Cas::Conflict`] means that
+/// another rebuild marked it since, perhaps without the same issues.
+pub async fn set_partly_built(
+    backend: &dyn Backend,
+    cipher: &Cipher,
+    uid: &Uid,
+    unread: &BTreeSet<u64>,
+) -> Result<Cas> {
+    let marker = PartlyBuilt { unread: unread.clone() };
+    state_collection(uid)
+        .put(backend, cipher, PARTLY_BUILT_NAME, &marker, None)
+        .await
+}
+
+/// The issues left out of an index whose state says [`IndexState::partly`];
+/// `None` if it stopped being so since that state was read.
+pub async fn unread_issues(backend: &dyn Backend, cipher: &Cipher, uid: &Uid) -> Result<Option<BTreeSet<u64>>> {
+    let (marker, _etag) = state_collection(uid)
+        .get::<PartlyBuilt>(backend, cipher, PARTLY_BUILT_NAME)
+        .await?;
+    Ok(marker.map(|marker| marker.unread))
 }
 
 /// `number`'s entry and its etag, for a CAS write with [`put_issue_links`];
@@ -198,7 +240,7 @@ pub async fn put_issue_links(
     number: u64,
     links: &IssueLinks,
     expected_etag: Option<&str>,
-) -> Result<s3db::Cas> {
+) -> Result<Cas> {
     issues_collection(uid)
         .put(backend, cipher, &number.to_string(), links, expected_etag)
         .await

@@ -66,10 +66,22 @@ pub(super) fn mentioned_in(all: &[IssueMeta], number: u64, states: &[WorkflowSta
     })
 }
 
+/// The issues that mention a merge request.
+#[derive(Debug)]
+pub struct MergeRequestMentions {
+    pub mentioned_in: IssueRefs,
+    /// As [`super::IssueRelations::unreadable`].
+    pub unreadable: usize,
+}
+
 /// Issues mentioning merge request `number` as `!number`; a `#number` is a
 /// mention of the issue with that number, never of the merge request.
-pub async fn merge_request_mentions(state: &TrackerState, target: &TrackerTarget, number: u64) -> Result<IssueRefs> {
-    if let Some(links) = index::merge_request_links(state, target, number).await {
+pub async fn merge_request_mentions(
+    state: &TrackerState,
+    target: &TrackerTarget,
+    number: u64,
+) -> Result<MergeRequestMentions> {
+    if let Some((links, mut unreadable)) = index::merge_request_links(state, target, number).await {
         let shown: Vec<u64> = links
             .mentioned_by
             .iter()
@@ -77,25 +89,33 @@ pub async fn merge_request_mentions(state: &TrackerState, target: &TrackerTarget
             .take(MAX_MENTIONS_SHOWN)
             .copied()
             .collect();
-        let found = issues::get_issues(state.backend.as_ref(), &state.cipher, &target.uid, &shown).await?;
-        // Issues are never deleted, so one that doesn't read, like one that
+        let found = issues::get_readable_issues(state.backend.as_ref(), &state.cipher, &target.uid, &shown).await?;
+        // Issues are never deleted, so one that isn't there, like one that
         // no longer mentions `!number`, means the entry is behind.
-        if found.len() == shown.len()
+        if found.issues.len() + found.unreadable.len() == shown.len()
             && found
+                .issues
                 .iter()
                 .all(|issue| mentioned_numbers(&issue.body, '!').contains(&number))
         {
             let states = super::workflow_states(state, target).await?;
-            return Ok(IssueRefs {
-                issues: found.iter().map(|issue| issue_ref(issue, &states)).collect(),
-                partial: links.mentioned_by.len() > MAX_MENTIONS_SHOWN,
+            unreadable.extend(found.unreadable);
+            return Ok(MergeRequestMentions {
+                mentioned_in: IssueRefs {
+                    issues: found.issues.iter().map(|issue| issue_ref(issue, &states)).collect(),
+                    partial: links.mentioned_by.len() > MAX_MENTIONS_SHOWN,
+                },
+                unreadable: unreadable.len(),
             });
         }
         index::stale(state, target);
     }
-    let all = issues::list_issues(&state.backend, &state.cipher, &target.uid).await?;
+    let all = issues::list_readable_issues(&state.backend, &state.cipher, &target.uid).await?;
     let states = super::workflow_states(state, target).await?;
-    Ok(refs_where(&all, &states, |issue| mentions(&issue.body, '!', number)))
+    Ok(MergeRequestMentions {
+        mentioned_in: refs_where(&all.items, &states, |issue| mentions(&issue.body, '!', number)),
+        unreadable: all.unreadable,
+    })
 }
 
 fn refs_where(all: &[IssueMeta], states: &[WorkflowState], keep: impl Fn(&IssueMeta) -> bool) -> IssueRefs {

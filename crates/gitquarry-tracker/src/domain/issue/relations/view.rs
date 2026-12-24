@@ -46,6 +46,10 @@ pub struct IssueRelations {
     /// Issues whose body mentions `#N` for this issue, newest first (see
     /// `mentions` for what is and isn't read).
     pub mentioned_in: IssueRefs,
+    /// Issues that can't be parsed and may belong in any of these lists. The
+    /// scan counts every one of the repo, the index only those it can't rule
+    /// out.
+    pub unreadable: usize,
 }
 
 pub(in crate::domain::issue) fn issue_ref(issue: &IssueMeta, states: &[WorkflowState]) -> IssueRef {
@@ -62,14 +66,14 @@ pub(in crate::domain::issue) fn issue_ref(issue: &IssueMeta, states: &[WorkflowS
 /// size of the repo. Otherwise, or when an issue the entry names no longer
 /// says what the entry claims, it reads every issue of the repo once, as
 /// the issue list does; a number that no longer reads is left out either
-/// way.
+/// way, and one that can't be parsed is counted.
 pub async fn relations(state: &TrackerState, target: &TrackerTarget, number: u64) -> Result<Option<IssueRelations>> {
     let (issue, _etag) = issues::get_issue(state.backend.as_ref(), &state.cipher, &target.uid, number).await?;
     let Some(issue) = issue else {
         return Ok(None);
     };
-    if let Some(links) = index::issue_links(state, target, &issue).await
-        && let Some(relations) = by_index(state, target, &issue, &links).await?
+    if let Some((links, unread)) = index::issue_links(state, target, &issue).await
+        && let Some(relations) = by_index(state, target, &issue, &links, unread).await?
     {
         return Ok(Some(relations));
     }
@@ -77,12 +81,14 @@ pub async fn relations(state: &TrackerState, target: &TrackerTarget, number: u64
 }
 
 /// `None` when an issue the entry names doesn't say what the entry claims:
-/// the index is behind, so the caller scans instead and a rebuild starts.
+/// the index is behind, so the caller scans instead and a rebuild starts. One
+/// that can't be parsed says nothing either way, and joins `unreadable`.
 async fn by_index(
     state: &TrackerState,
     target: &TrackerTarget,
     issue: &IssueMeta,
     links: &IssueLinks,
+    mut unreadable: BTreeSet<u64>,
 ) -> Result<Option<IssueRelations>> {
     let number = issue.number;
     let children: Vec<u64> = links.children.iter().take(MAX_CHILDREN).copied().collect();
@@ -115,16 +121,15 @@ async fn by_index(
         .collect::<BTreeSet<_>>()
         .into_iter()
         .collect();
-    let fetched: HashMap<u64, IssueMeta> =
-        issues::get_issues(state.backend.as_ref(), &state.cipher, &target.uid, &wanted)
-            .await?
-            .into_iter()
-            .map(|other| (other.number, other))
-            .collect();
+    let found = issues::get_readable_issues(state.backend.as_ref(), &state.cipher, &target.uid, &wanted).await?;
+    unreadable.extend(found.unreadable);
+    let fetched: HashMap<u64, IssueMeta> = found.issues.into_iter().map(|other| (other.number, other)).collect();
 
     // Issues are never deleted, so a named number that doesn't read is as
     // much a sign of a stale entry as one that no longer points back.
-    let says = |other: &u64, claim: &dyn Fn(&IssueMeta) -> bool| fetched.get(other).is_some_and(claim);
+    let says = |other: &u64, claim: &dyn Fn(&IssueMeta) -> bool| {
+        unreadable.contains(other) || fetched.get(other).is_some_and(claim)
+    };
     let agrees = children.iter().all(|c| says(c, &|i| i.parent == Some(number)))
         && links
             .listed_in_blocks
@@ -155,11 +160,12 @@ async fn by_index(
         && ancestors.len() < MAX_PARENT_DEPTH
         && visited.insert(parent)
     {
-        let (found, _etag) = issues::get_issue(state.backend.as_ref(), &state.cipher, &target.uid, parent).await?;
-        let Some(found) = found else {
+        let found = issues::get_readable_issues(state.backend.as_ref(), &state.cipher, &target.uid, &[parent]).await?;
+        unreadable.extend(found.unreadable);
+        let Some(found) = found.issues.first() else {
             break;
         };
-        ancestors.push(to_ref(&found));
+        ancestors.push(to_ref(found));
         next = found.parent;
     }
     ancestors.reverse();
@@ -176,11 +182,13 @@ async fn by_index(
             issues: refs(&mut mentioned.iter()),
             partial: links.mentioned_by.len() > MAX_MENTIONS_SHOWN,
         },
+        unreadable: unreadable.len(),
     }))
 }
 
 async fn by_scan(state: &TrackerState, target: &TrackerTarget, number: u64) -> Result<Option<IssueRelations>> {
-    let all = issues::list_issues(&state.backend, &state.cipher, &target.uid).await?;
+    let listed = issues::list_readable_issues(&state.backend, &state.cipher, &target.uid).await?;
+    let all = listed.items;
     let states = crate::domain::issue::workflow_states(state, target).await?;
     let by_number: HashMap<u64, &IssueMeta> = all.iter().map(|issue| (issue.number, issue)).collect();
     let Some(issue) = by_number.get(&number) else {
@@ -226,5 +234,6 @@ async fn by_scan(state: &TrackerState, target: &TrackerTarget, number: u64) -> R
         blocked_by: linked(Mirror::Blocks, &issue.blocked_by),
         blocks: linked(Mirror::BlockedBy, &issue.blocks),
         mentioned_in: mentions::mentioned_in(&all, number, &states),
+        unreadable: listed.unreadable,
     }))
 }

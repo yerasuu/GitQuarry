@@ -1,0 +1,253 @@
+//! An issue page's relations and a merge request's mentions, over the
+//! loopback API, in a repo holding an issue that decrypts but can't be parsed.
+
+mod common;
+
+use axum::body::Body;
+use axum::http::{Request, StatusCode};
+use common::{test_state, test_target};
+use gitquarry_i18n::Locale;
+use gitquarry_tracker::domain::issue::{self, RelationsEdit};
+use gitquarry_tracker::state::{TrackerState, TrackerTarget};
+use gitquarry_tracker::storage::issue_index;
+use gitquarry_tracker::storage::issues::{IssueMeta, get_issue, issues_collection, put_issue};
+use http_body_util::BodyExt;
+use serde_json::{Value, json};
+use std::sync::Arc;
+use std::time::Duration;
+use tower::ServiceExt;
+
+/// `path` is under `/_internal/`.
+async fn get(state: &Arc<TrackerState>, target: &TrackerTarget, path: &str) -> (StatusCode, Value) {
+    let request = Request::get(format!("/_internal/{path}?uid={}", target.uid))
+        .body(Body::empty())
+        .unwrap();
+    let resp = gitquarry_tracker::web::router(Arc::clone(state))
+        .oneshot(request)
+        .await
+        .unwrap();
+    let status = resp.status();
+    let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+    (status, serde_json::from_slice(&bytes).unwrap_or_default())
+}
+
+/// `[parents, children, blockers, mentioning issues, damaged]` of an issue.
+async fn around(state: &Arc<TrackerState>, target: &TrackerTarget, number: u64) -> Value {
+    let (status, body) = get(state, target, &format!("issues/{number}/relations")).await;
+    assert_eq!(status, StatusCode::OK, "#{number}: {body}");
+    json!([
+        numbers(&body["ancestors"]),
+        numbers(&body["children"]["issues"]),
+        numbers(&body["blocked_by"]),
+        numbers(&body["mentioned_in"]["issues"]),
+        body["unreadable"],
+    ])
+}
+
+fn numbers(refs: &Value) -> Vec<u64> {
+    refs.as_array()
+        .unwrap()
+        .iter()
+        .map(|issue| issue["number"].as_u64().unwrap())
+        .collect()
+}
+
+/// `[mentioning issues, damaged]` of merge request 7.
+async fn mentions(state: &Arc<TrackerState>, target: &TrackerTarget) -> Value {
+    let (status, body) = get(state, target, "merge-requests/7/mentions").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    json!([numbers(&body["mentioned_in"]["issues"]), body["unreadable"]])
+}
+
+/// Written around the index, as a restore or a repair would.
+async fn put_bare(state: &TrackerState, target: &TrackerTarget, issue: IssueMeta) {
+    let (backend, cipher) = (state.backend.as_ref(), state.cipher.as_ref());
+    let (_, etag) = issues_collection(&target.uid)
+        .get::<Value>(backend, cipher, &issue.number.to_string())
+        .await
+        .unwrap();
+    put_issue(backend, cipher, &target.uid, &issue, etag.as_deref())
+        .await
+        .unwrap();
+}
+
+fn bare(number: u64, parent: Option<u64>, body: &str) -> IssueMeta {
+    IssueMeta {
+        number,
+        title: format!("issue {number}"),
+        body: body.to_string(),
+        parent,
+        ..IssueMeta::default()
+    }
+}
+
+/// #1 has the children #2 and #4, is blocked by #4 and is mentioned by #3 and
+/// #4; #3 and #4 mention !7; #5 is a child of #4.
+async fn seeded(state: &TrackerState, target: &TrackerTarget) {
+    let blocker = IssueMeta {
+        blocks: vec![1],
+        ..bare(4, Some(1), "#1 before !7")
+    };
+    for issue in [
+        bare(1, None, ""),
+        bare(2, Some(1), ""),
+        bare(3, None, "see #1 and !7"),
+        blocker,
+        bare(5, Some(4), ""),
+    ] {
+        put_bare(state, target, issue).await;
+    }
+}
+
+/// Gives a stored issue a status no version writes: it still decrypts, but
+/// can't be parsed.
+async fn damage(state: &TrackerState, target: &TrackerTarget, number: u64) {
+    let (backend, cipher) = (state.backend.as_ref(), state.cipher.as_ref());
+    let (collection, name) = (issues_collection(&target.uid), number.to_string());
+    let (record, etag) = collection.get::<Value>(backend, cipher, &name).await.unwrap();
+    let mut record = record.unwrap();
+    record["status"] = "Archived".into();
+    collection
+        .put(backend, cipher, &name, &record, etag.as_deref())
+        .await
+        .unwrap();
+}
+
+async fn trusted(state: &TrackerState, target: &TrackerTarget) -> bool {
+    issue_index::read_state(state.backend.as_ref(), &target.uid)
+        .await
+        .unwrap()
+        .trusted()
+}
+
+/// Views of an unbuilt index start its rebuild in the background.
+async fn wait_until_trusted(state: &TrackerState, target: &TrackerTarget) {
+    for _ in 0..400 {
+        if trusted(state, target).await {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    panic!("the issue index was never rebuilt");
+}
+
+/// One damaged issue failed every issue page and every merge request page of
+/// the repo, and the index that would have spared them the scan could never be
+/// built (#930).
+#[tokio::test]
+async fn views_count_a_damaged_issue_and_the_index_is_built_around_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let (state, _fake) = test_state(dir.path()).await;
+    let target = test_target();
+    seeded(&state, &target).await;
+    damage(&state, &target, 4).await;
+
+    let expected = json!([[], [2], [], [3], 1]);
+    assert_eq!(around(&state, &target, 1).await, expected, "by scan");
+    assert_eq!(mentions(&state, &target).await, json!([[3], 1]), "by scan");
+    wait_until_trusted(&state, &target).await;
+    assert_eq!(around(&state, &target, 1).await, expected, "by index");
+    assert_eq!(around(&state, &target, 5).await, json!([[], [], [], [], 1]));
+    assert_eq!(mentions(&state, &target).await, json!([[3], 1]), "by index");
+    assert!(trusted(&state, &target).await, "a view gave the index up");
+
+    // Repaired by something that doesn't keep the index: what it says shows at
+    // once, and the next index holds it.
+    put_bare(&state, &target, bare(4, Some(1), "after !7")).await;
+    assert_eq!(around(&state, &target, 1).await, json!([[], [2, 4], [], [3], 0]));
+    for _ in 0..400 {
+        let (links, _) = issue_index::get_issue_links(state.backend.as_ref(), &state.cipher, &target.uid, 1)
+            .await
+            .unwrap();
+        if links.children.contains(&4) && trusted(&state, &target).await {
+            assert_eq!(mentions(&state, &target).await, json!([[4, 3], 0]));
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    panic!("the index never learned about #4");
+}
+
+/// The index still names an issue damaged after it was built.
+#[tokio::test]
+async fn an_issue_damaged_under_a_built_index_is_counted_where_it_belongs() {
+    let dir = tempfile::tempdir().unwrap();
+    let (state, _fake) = test_state(dir.path()).await;
+    let target = test_target();
+    seeded(&state, &target).await;
+    assert_eq!(
+        around(&state, &target, 1).await,
+        json!([[], [2, 4], [4], [4, 3], 0]),
+        "whole"
+    );
+    wait_until_trusted(&state, &target).await;
+    damage(&state, &target, 4).await;
+
+    assert_eq!(around(&state, &target, 1).await, json!([[], [2], [], [3], 1]));
+    assert_eq!(around(&state, &target, 5).await, json!([[], [], [], [], 1]), "parent");
+    assert_eq!(around(&state, &target, 2).await, json!([[1], [], [], [], 0]));
+    assert_eq!(mentions(&state, &target).await, json!([[3], 1]));
+    assert!(trusted(&state, &target).await, "a view gave the index up");
+}
+
+/// Failing to decrypt means the wrong key or a swapped object, which leaving
+/// the issue out would hide.
+#[tokio::test]
+async fn an_issue_that_does_not_decrypt_still_fails_the_views() {
+    for built in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let (state, _fake) = test_state(dir.path()).await;
+        let target = test_target();
+        seeded(&state, &target).await;
+        if built {
+            around(&state, &target, 1).await;
+            wait_until_trusted(&state, &target).await;
+        }
+        let key = issues_collection(&target.uid).key("4").unwrap();
+        let (_sealed, etag) = state.backend.get(&key).await.unwrap();
+        state
+            .backend
+            .put_cas(&key, b"not sealed".to_vec(), etag.as_deref())
+            .await
+            .unwrap();
+
+        for path in ["issues/1/relations", "issues/5/relations", "merge-requests/7/mentions"] {
+            let (status, body) = get(&state, &target, path).await;
+            assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{built} {path}: {body}");
+        }
+        if !built {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            assert!(!trusted(&state, &target).await, "an index built around tampering");
+        }
+    }
+}
+
+/// The damaged issue may be the other half of a pair the edit has to rewrite.
+#[tokio::test]
+async fn relations_are_not_edited_from_an_index_that_leaves_an_issue_out() {
+    let dir = tempfile::tempdir().unwrap();
+    let (state, _fake) = test_state(dir.path()).await;
+    let target = test_target();
+    seeded(&state, &target).await;
+    damage(&state, &target, 4).await;
+    around(&state, &target, 1).await;
+    wait_until_trusted(&state, &target).await;
+
+    let edit = RelationsEdit {
+        actor: "alice",
+        is_moderator: true,
+        parent: None,
+        blocks: &[],
+        blocked_by: &[3],
+        estimate: None,
+    };
+    assert!(
+        issue::edit_relations(&state, &target, 1, edit, Locale::En)
+            .await
+            .is_err()
+    );
+    let (stored, _) = get_issue(state.backend.as_ref(), &state.cipher, &target.uid, 1)
+        .await
+        .unwrap();
+    assert!(stored.unwrap().blocked_by.is_empty());
+}

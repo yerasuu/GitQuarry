@@ -430,12 +430,13 @@ async fn a_merge_request_is_mentioned_by_bang_and_never_by_hash() {
     seeded(&state, &target, 2, "not a mention: a!3, !30, ![img](x)").await;
 
     let mr = merge_request_mentions(&state, &target, 7).await.unwrap();
-    assert_eq!(numbers(&mr.issues), vec![1]);
+    assert_eq!(numbers(&mr.mentioned_in.issues), vec![1]);
     // `#3` names issue 3, so it is not a mention of merge request 3.
     assert!(
         merge_request_mentions(&state, &target, 3)
             .await
             .unwrap()
+            .mentioned_in
             .issues
             .is_empty()
     );

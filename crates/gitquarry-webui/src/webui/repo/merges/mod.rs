@@ -757,11 +757,18 @@ pub(super) async fn render_merge_detail(
     let (milestone_title, milestone_field): (Option<String>, Markup) = (None, html! {});
     #[cfg(feature = "tracker")]
     let mentioned_in = match &ctx.tracker {
-        Some(tracker) => super::issues::render_mentioned_in(
-            &crate::webui::tracker_client::merge_request_mentions(tracker, &target.uid, mr.number).await?,
-            repo_name,
-            locale,
-        ),
+        Some(tracker) => {
+            let mentions =
+                crate::webui::tracker_client::merge_request_mentions(tracker, &target.uid, mr.number).await?;
+            html! {
+                (super::components::unreadable_notice(
+                    mentions.unreadable,
+                    gitquarry_i18n::web::repo::issues::unreadable_links_warning,
+                    locale,
+                ))
+                (super::issues::render_mentioned_in(&mentions.mentioned_in, repo_name, locale))
+            }
+        }
         None => html! {},
     };
     #[cfg(not(feature = "tracker"))]

@@ -5,6 +5,11 @@
 //! what the entry claims; anything else falls back to the scan for that
 //! view and starts a rebuild in the background.
 //!
+//! An issue that can't be parsed doesn't stop a rebuild: the index is then
+//! marked partly built and names it, every view counts it as missing, and the
+//! first one that finds it readable again asks for a new rebuild. Nothing that
+//! writes takes an answer from a partly built index.
+//!
 //! A write that may change what the index says runs between [`begin`] and
 //! [`finish`]: a pending marker goes in before the issue write and comes out
 //! once every changed issue is reconciled, so a crash in between leaves the
@@ -198,37 +203,71 @@ async fn reconcile(state: &TrackerState, uid: &Uid, number: u64) -> Result<bool>
     Ok(false)
 }
 
-/// Whether the index can answer for the repo now, asking for a rebuild when
-/// it can't and a scan alone won't fix that (never built, or a marker
-/// abandoned by a write that died). A read error counts as untrusted: the
-/// index never fails a view on its own.
-pub(super) async fn trusted(state: &TrackerState, target: &TrackerTarget) -> bool {
+/// `None` unless the index can answer for the repo now, asking for a rebuild
+/// when it can't and a scan alone won't fix that (never built, or a marker
+/// abandoned by a write that died). Otherwise the damaged issues it says
+/// nothing about, usually none; an answer that leaves them out must say so. A
+/// read error counts as untrusted: the index never fails a view on its own.
+async fn trusted(state: &TrackerState, target: &TrackerTarget) -> Option<BTreeSet<u64>> {
     let index_state = match index::read_state(state.backend.as_ref(), &target.uid).await {
         Ok(index_state) => index_state,
         Err(e) => {
             tracing::warn!(target: LOG_TARGET, repo = %target.uid, error = %format!("{e:#}"), "reading the issue index state failed; scanning");
-            return false;
+            return None;
         }
     };
     if index_state.trusted() {
-        return true;
+        return if index_state.partly {
+            still_unread(state, target).await
+        } else {
+            Some(BTreeSet::new())
+        };
     }
     let abandoned = index::now_millis().saturating_sub(ABANDONED_AFTER.as_millis());
     if !index_state.built || index_state.pending.iter().any(|write| write.started_ms < abandoned) {
         rebuild_in_background(state, target);
     }
-    false
+    None
+}
+
+/// The issues a partly built index leaves out, if none of them can be parsed
+/// yet. One that can was repaired by something that doesn't keep the index, so
+/// the entries of whatever it names are wrong.
+async fn still_unread(state: &TrackerState, target: &TrackerTarget) -> Option<BTreeSet<u64>> {
+    let (backend, cipher) = (state.backend.as_ref(), state.cipher.as_ref());
+    let read = async {
+        let Some(unread) = index::unread_issues(backend, cipher, &target.uid).await? else {
+            return Ok(None);
+        };
+        let numbers: Vec<u64> = unread.iter().copied().collect();
+        let now = issues::get_readable_issues(backend, cipher, &target.uid, &numbers).await?;
+        anyhow::Ok(Some((unread, now.unreadable)))
+    };
+    match read.await {
+        Ok(Some((unread, now))) if unread == now => Some(unread),
+        Ok(Some(_)) => {
+            stale(state, target);
+            None
+        }
+        Ok(None) => None,
+        Err(e) => {
+            tracing::warn!(target: LOG_TARGET, repo = %target.uid, error = %format!("{e:#}"), "checking the issues left out of the issue index failed; scanning");
+            None
+        }
+    }
 }
 
 /// `issue`'s entry, if the index is trusted and the entry agrees with the
 /// issue; otherwise `None`, with a rebuild requested when the entry is what
-/// disagrees.
-pub(super) async fn issue_links(state: &TrackerState, target: &TrackerTarget, issue: &IssueMeta) -> Option<IssueLinks> {
-    if !trusted(state, target).await {
-        return None;
-    }
+/// disagrees. The numbers beside it are [`trusted`]'s.
+pub(super) async fn issue_links(
+    state: &TrackerState,
+    target: &TrackerTarget,
+    issue: &IssueMeta,
+) -> Option<(IssueLinks, BTreeSet<u64>)> {
+    let unread = trusted(state, target).await?;
     match index::get_issue_links(state.backend.as_ref(), &state.cipher, &target.uid, issue.number).await {
-        Ok((links, _etag)) if links.own == own_links(issue) => Some(links),
+        Ok((links, _etag)) if links.own == own_links(issue) => Some((links, unread)),
         Ok(_) => {
             stale(state, target);
             None
@@ -240,17 +279,16 @@ pub(super) async fn issue_links(state: &TrackerState, target: &TrackerTarget, is
     }
 }
 
-/// Merge request `number`'s entry, if the index is trusted.
+/// Merge request `number`'s entry, if the index is trusted, and
+/// [`trusted`]'s numbers.
 pub(super) async fn merge_request_links(
     state: &TrackerState,
     target: &TrackerTarget,
     number: u64,
-) -> Option<MergeRequestLinks> {
-    if !trusted(state, target).await {
-        return None;
-    }
+) -> Option<(MergeRequestLinks, BTreeSet<u64>)> {
+    let unread = trusted(state, target).await?;
     match index::get_merge_request_links(state.backend.as_ref(), &state.cipher, &target.uid, number).await {
-        Ok(links) => Some(links),
+        Ok(links) => Some((links, unread)),
         Err(e) => {
             tracing::warn!(target: LOG_TARGET, repo = %target.uid, merge_request = number, error = %format!("{e:#}"), "reading the issue index failed; scanning");
             None
@@ -325,12 +363,23 @@ fn derive(all: &BTreeMap<u64, OwnLinks>) -> (BTreeMap<u64, IssueLinks>, BTreeMap
     (issues, merge_requests)
 }
 
-async fn scan_facts(state: &TrackerState, uid: &Uid) -> Result<BTreeMap<u64, OwnLinks>> {
-    Ok(issues::list_issues(&state.backend, &state.cipher, uid)
-        .await?
-        .iter()
-        .map(|issue| (issue.number, own_links(issue)))
-        .collect())
+/// What every issue says, and the ones that can't be parsed to say it.
+#[derive(PartialEq)]
+struct Facts {
+    by_issue: BTreeMap<u64, OwnLinks>,
+    unread: BTreeSet<u64>,
+}
+
+async fn scan_facts(state: &TrackerState, uid: &Uid) -> Result<Facts> {
+    let found = issues::scan_readable_issues(&state.backend, &state.cipher, uid).await?;
+    Ok(Facts {
+        by_issue: found
+            .issues
+            .iter()
+            .map(|issue| (issue.number, own_links(issue)))
+            .collect(),
+        unread: found.unreadable,
+    })
 }
 
 /// Rewrites every entry from a scan and marks the index built, unless an
@@ -346,7 +395,7 @@ async fn rebuild(state: &TrackerState, uid: &Uid) -> Result<bool> {
     let started = index::now_millis();
     index::set_built(backend, cipher, uid, false).await?;
     let facts = scan_facts(state, uid).await?;
-    let (issue_entries, merge_request_entries) = derive(&facts);
+    let (issue_entries, merge_request_entries) = derive(&facts.by_issue);
 
     let keep_issues: BTreeSet<u64> = issue_entries.keys().copied().collect();
     let keep_merge_requests: BTreeSet<u64> = merge_request_entries.keys().copied().collect();
@@ -392,6 +441,11 @@ async fn rebuild(state: &TrackerState, uid: &Uid) -> Result<bool> {
             index::clear_pending(backend, uid, &write.name).await?;
         }
     }
-    index::set_built(backend, cipher, uid, true).await?;
+    if facts.unread.is_empty() {
+        index::set_built(backend, cipher, uid, true).await?;
+    } else if index::set_partly_built(backend, cipher, uid, &facts.unread).await? == Cas::Conflict {
+        index::set_built(backend, cipher, uid, false).await?;
+        return Ok(false);
+    }
     Ok(true)
 }

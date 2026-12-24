@@ -5,6 +5,7 @@ use super::{
 };
 use crate::auth::web::login;
 use crate::webui::markdown::{self, TaskBoxes};
+use crate::webui::repo::components::unreadable_notice;
 use crate::webui::{AppError, csrf_field, repo_link, tracker_client};
 use axum::http::HeaderMap;
 use gitquarry_core::app::{AppContext, ResolvedRepo};
@@ -164,6 +165,7 @@ fn render_relations(issue: &IssueSummary, relations: &IssueRelationsDto, repo_na
         .filter(|blocker| blocker.status == IssueStatus::Open)
         .collect();
     html! {
+        (unreadable_notice(relations.unreadable, t::unreadable_links_warning, locale))
         @if !open_blockers.is_empty() {
             div class="alert alert-warn" id="issue-blocked" {
                 span class="alert-body" { (t::blocked_banner(locale)) " " (issue_ref_links(open_blockers, repo_name, locale)) }
@@ -188,13 +190,19 @@ fn render_relations(issue: &IssueSummary, relations: &IssueRelationsDto, repo_na
     }
 }
 
-fn number_list(refs: &[IssueRefDto]) -> String {
+/// The numbers of `refs`, plus those of the issue's own `stored` list that
+/// `refs` lacks when some issues are `unreadable`: saving the form without a
+/// damaged one would unlink it.
+fn number_list(refs: &[IssueRefDto], stored: &[u64], unreadable: usize) -> String {
+    let unlisted = stored
+        .iter()
+        .filter(|number| unreadable > 0 && !refs.iter().any(|issue| issue.number == **number));
     let mut list = String::new();
-    for issue in refs {
+    for number in refs.iter().map(|issue| &issue.number).chain(unlisted) {
         if !list.is_empty() {
             list.push_str(", ");
         }
-        list.push_str(&issue.number.to_string());
+        list.push_str(&number.to_string());
     }
     list
 }
@@ -221,11 +229,11 @@ fn render_relations_form(
             }
             div class="field" {
                 label for="issue-blocked-by" { (t::blocked_by_label(locale)) }
-                input id="issue-blocked-by" name="blocked_by" size="40" value=(number_list(&relations.blocked_by)) placeholder=(t::issue_numbers_placeholder(locale));
+                input id="issue-blocked-by" name="blocked_by" size="40" value=(number_list(&relations.blocked_by, &issue.blocked_by, relations.unreadable)) placeholder=(t::issue_numbers_placeholder(locale));
             }
             div class="field" {
                 label for="issue-blocks" { (t::blocks_label(locale)) }
-                input id="issue-blocks" name="blocks" size="40" value=(number_list(&relations.blocks)) placeholder=(t::issue_numbers_placeholder(locale));
+                input id="issue-blocks" name="blocks" size="40" value=(number_list(&relations.blocks, &issue.blocks, relations.unreadable)) placeholder=(t::issue_numbers_placeholder(locale));
             }
             div class="field" {
                 label for="issue-estimate" { (t::estimate_label(locale)) }
@@ -368,7 +376,7 @@ pub async fn render_issue_detail(
                 div class="field" {
                     label { (t::milestone_label(locale)) }
                     (super::super::milestones::render_milestone_select(&selectable_milestones, unreadable_milestones, issue.milestone, locale))
-                    (crate::webui::repo::components::unreadable_notice(
+                    (unreadable_notice(
                         unreadable_milestones,
                         gitquarry_i18n::web::repo::milestones::unreadable_milestones_warning,
                         locale,
@@ -382,7 +390,7 @@ pub async fn render_issue_detail(
         }
 
         h3 class="subhead" { (t::comments_heading(locale)) }
-        (crate::webui::repo::components::unreadable_notice(
+        (unreadable_notice(
             unreadable_comments + unreadable_events,
             t::unreadable_thread_warning,
             locale,

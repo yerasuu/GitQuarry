@@ -9,7 +9,7 @@
 //! live here.
 
 use crate::storage::removal::delete_confirmed;
-use crate::storage::scan::{Undecodable, read_all};
+use crate::storage::scan::{Entries, Undecodable, read_entries};
 use crate::storage::thread::{Thread, append_to_thread, list_thread};
 use crate::storage::{READ_CONCURRENCY, REPOS_PREFIX};
 use anyhow::{Result, bail};
@@ -20,6 +20,7 @@ use s3db::Collection;
 use s3db::{Backend, Cas};
 use s3db_crypto::Cipher;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -292,7 +293,7 @@ pub async fn put_issue(
 /// out, it would look like it never existed. One deleted since the listing is
 /// skipped.
 pub async fn list_issues(backend: &Arc<dyn Backend>, cipher: &Arc<Cipher>, uid: &Uid) -> Result<Vec<IssueMeta>> {
-    Ok(scan_issues(backend, cipher, uid, Undecodable::Fail).await?.items)
+    Ok(found(scan_issues(backend, cipher, uid, Undecodable::Fail).await?).issues)
 }
 
 /// [`list_issues`] for a page or an answer that shows them: an issue that
@@ -309,7 +310,43 @@ pub async fn list_readable_issues(
     cipher: &Arc<Cipher>,
     uid: &Uid,
 ) -> Result<PartialListing<IssueMeta>> {
-    scan_issues(backend, cipher, uid, Undecodable::Skip).await
+    let scanned = scan_issues(backend, cipher, uid, Undecodable::Skip).await?;
+    Ok(PartialListing {
+        unreadable: scanned.undecodable.len(),
+        items: found(scanned).issues,
+    })
+}
+
+/// Issues read to show them, and which ones exist but couldn't be parsed.
+#[derive(Debug)]
+pub struct FoundIssues {
+    pub issues: Vec<IssueMeta>,
+    /// Whoever shows `issues` must say that these are missing, and a write
+    /// must not be decided around them.
+    pub unreadable: BTreeSet<u64>,
+}
+
+/// Leaves out of `unreadable` a name that isn't a number: no page or link can
+/// lead to such a record.
+fn found(entries: Entries<IssueMeta>) -> FoundIssues {
+    FoundIssues {
+        issues: entries.items.into_iter().map(|(_name, issue, _etag)| issue).collect(),
+        unreadable: entries
+            .undecodable
+            .iter()
+            .filter_map(|name| name.parse().ok())
+            .collect(),
+    }
+}
+
+/// [`list_readable_issues`] for a caller that needs to know which issues are
+/// damaged, not only how many.
+///
+/// # Errors
+///
+/// As [`list_readable_issues`].
+pub async fn scan_readable_issues(backend: &Arc<dyn Backend>, cipher: &Arc<Cipher>, uid: &Uid) -> Result<FoundIssues> {
+    Ok(found(scan_issues(backend, cipher, uid, Undecodable::Skip).await?))
 }
 
 async fn scan_issues(
@@ -317,15 +354,15 @@ async fn scan_issues(
     cipher: &Arc<Cipher>,
     uid: &Uid,
     undecodable: Undecodable,
-) -> Result<PartialListing<IssueMeta>> {
+) -> Result<Entries<IssueMeta>> {
     let collection = issues_collection(uid);
     let mut names = collection.list_names(backend.as_ref()).await?;
     names.retain(|name| name != COUNTER_KEY && !name.contains('/'));
-    let mut issues: PartialListing<IssueMeta> =
-        read_all(&collection, names, backend.as_ref(), cipher, uid, "issue", undecodable).await?;
+    let mut issues: Entries<IssueMeta> =
+        read_entries(&collection, names, backend.as_ref(), cipher, uid, "issue", undecodable).await?;
     issues
         .items
-        .sort_unstable_by_key(|issue| std::cmp::Reverse(issue.number));
+        .sort_unstable_by_key(|(_name, issue, _etag)| std::cmp::Reverse(issue.number));
     Ok(issues)
 }
 
@@ -351,6 +388,32 @@ pub async fn get_issues(backend: &dyn Backend, cipher: &Cipher, uid: &Uid, numbe
         .try_collect()
         .await?;
     Ok(found.into_iter().flatten().collect())
+}
+
+/// [`get_issues`] for a page that shows them: one that was decrypted but can't
+/// be parsed is logged and named in the answer instead of failing the rest.
+///
+/// # Errors
+///
+/// As [`get_issues`] for anything else, a failed decrypt included.
+pub async fn get_readable_issues(
+    backend: &dyn Backend,
+    cipher: &Cipher,
+    uid: &Uid,
+    numbers: &[u64],
+) -> Result<FoundIssues> {
+    let names = numbers.iter().map(u64::to_string).collect();
+    let entries = read_entries(
+        &issues_collection(uid),
+        names,
+        backend,
+        cipher,
+        uid,
+        "issue",
+        Undecodable::Skip,
+    )
+    .await?;
+    Ok(found(entries))
 }
 
 fn issue_comments_collection(uid: &Uid, number: u64) -> Collection {

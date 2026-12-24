@@ -338,6 +338,14 @@ msg!(
     }
 );
 msg!(
+    /// `count` issues of the repo are damaged, so links from and to them may be
+    /// missing from the page.
+    unreadable_links_warning(count: usize) {
+        Locale::Es => "pueden faltar issues relacionados en esta pagina: {count} no se pueden leer porque su registro esta dañado; el log del servidor dice cuales",
+        Locale::En => "related issues may be missing from this page: {count} can't be read because the stored record is damaged; the server log says which",
+    }
+);
+msg!(
     /// `count` stored comments or events of the issue are damaged and missing.
     unreadable_thread_warning(count: usize) {
         Locale::Es => "faltan comentarios o cambios de este issue: {count} no se pueden leer porque su registro esta dañado; el log del servidor dice cuales",

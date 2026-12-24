@@ -304,9 +304,14 @@ async fn around_by_index(
     issue: &IssueMeta,
     edit: &RelationsEdit<'_>,
 ) -> Result<Option<Around>> {
-    let Some(links) = super::index::issue_links(state, target, issue).await else {
+    let Some((links, unread)) = super::index::issue_links(state, target, issue).await else {
         return Ok(None);
     };
+    if !unread.is_empty() {
+        // One of them may list this issue, and the edit would leave that half
+        // of the pair behind; the scan refuses instead.
+        return Ok(None);
+    }
     let named: Vec<u64> = edit
         .parent
         .iter()
