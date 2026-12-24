@@ -592,6 +592,30 @@ msg!(deletions_preview_capped(cap: u32, refs: &str) {
     Locale::Es => "son más que el tope de {cap} por ejecución, no se borraría ninguno: {refs}",
     Locale::En => "more than the cap of {cap} per run, none would be deleted: {refs}",
 });
+msg!(deletions_preview_on_side(what: &str, side: &str) {
+    Locale::Es => "{what} (en {side})",
+    Locale::En => "{what} (on {side})",
+});
+msg!(deletions_preview_releases_queue(list: &str) {
+    Locale::Es => "de los releases, pondría en cola para aprobar: {list}",
+    Locale::En => "of the releases, it would queue for approval: {list}",
+});
+msg!(deletions_preview_releases_apply(list: &str) {
+    Locale::Es => "de los releases, borraría: {list}",
+    Locale::En => "of the releases, it would delete: {list}",
+});
+msg!(deletions_preview_releases_first_run(list: &str) {
+    Locale::Es => "la primera ejecución con borrados no borra releases; quedarían para la siguiente: {list}",
+    Locale::En => "the first run with deletions on deletes no releases; the one after may: {list}",
+});
+msg!(deletions_preview_releases_vanished(vanished: usize, linked: usize, list: &str) {
+    Locale::Es => "faltan a la vez {vanished} de los {linked} releases enlazados, no se borraría ninguno: {list}",
+    Locale::En => "{vanished} of the {linked} linked releases are missing at once, none would be deleted: {list}",
+});
+msg!(deletions_preview_releases_capped(left: u32, list: &str) {
+    Locale::Es => "los releases superan los {left} borrados que quedan del tope por ejecución, no se borraría ninguno: {list}",
+    Locale::En => "the releases are more than the {left} deletions left of the cap per run, none would be deleted: {list}",
+});
 msg!(deletions_preview_remote_empty(refs: &str) {
     Locale::Es => "el remoto no listó ningún ref, no se borraría nada: {refs}",
     Locale::En => "the remote listed no refs, nothing would be deleted: {refs}",

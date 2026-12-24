@@ -2,6 +2,7 @@
 //! on them that hold back deletions.
 
 use super::super::assets;
+use super::super::delete::Vanished;
 use crate::access::{ExternalMirror, RefSyncStatus};
 use crate::release_link::ExternalReleaseLink;
 use anyhow::Result;
@@ -73,20 +74,13 @@ pub(super) fn mass_vanish(
     links: &BTreeMap<String, ExternalReleaseLink>,
     locals: &BTreeMap<String, Local>,
     remotes: &BTreeMap<&str, Remote<'_>>,
-) -> Option<String> {
+) -> Option<Vanished> {
     let linked = links.values().filter(|l| synced(l)).count();
     let vanished = links
         .values()
         .filter(|l| synced(l) && locals.contains_key(&l.tag) && !remotes.contains_key(l.tag.as_str()))
         .count();
-    (vanished >= MASS_VANISH_MIN && vanished * 2 > linked).then(|| {
-        format!(
-            "release deletions blocked: {vanished} of the {linked} releases this mirror linked are missing from \
-             the forge's listing at once, which a token that lost access or a forge answering an empty list \
-             also looks like; nothing was deleted. Check the mirror's token, or delete them by hand if they are \
-             really gone."
-        )
-    })
+    (vanished >= MASS_VANISH_MIN && vanished * 2 > linked).then_some(Vanished { vanished, linked })
 }
 
 /// Whether the forge's copy of a linked release may be a draft, for a tag

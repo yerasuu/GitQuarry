@@ -21,11 +21,12 @@ use gitquarry_core::storage::uid::Uid;
 use gitquarry_mirror_external::access::{ExternalMirror, RefDeletionMode, RefStatusReason, RefSyncStatus};
 use gitquarry_mirror_external::deletion::{
     DecisionRefused, DeletionBlock, DeletionDecision, DeletionSide, PendingDeletion, PendingRef, PendingRelease,
-    PendingStatus, RestoreRefused, RestoreRequest, approve, approve_release, cancel, cancel_release, list_pending,
-    preview_deletions, restorable, restore_deleted_ref,
+    PendingStatus, ReleaseDeletion, RestoreRefused, RestoreRequest, approve, approve_release, cancel, cancel_release,
+    list_pending, preview_deletions, restorable, restore_deleted_ref,
 };
 use gitquarry_mirror_external::divergence::MirrorRefName;
 use gitquarry_mirror_external::domain;
+use gitquarry_mirror_external::releases::{ReleaseDeletionBlock, ReleaseDeletionPreview};
 use maud::{Markup, PreEscaped, html};
 use std::collections::HashMap;
 
@@ -334,7 +335,8 @@ pub(super) async fn save_deletions(
             }
         }
         // "preview_deletions": the sync's own planner against both sides as
-        // they are now, which costs one `ls-remote`, so only on a click.
+        // they are now, which costs one `ls-remote` and, for a mirror that
+        // syncs releases, their list on the forge, so only on a click.
         _ => {
             let preview = match preview_deletions(ctx, &resolved.uid, &mirror.id).await {
                 Ok(preview) => preview,
@@ -347,17 +349,21 @@ pub(super) async fn save_deletions(
                 .map(|c| c.ref_name.as_str())
                 .collect::<Vec<_>>()
                 .join(", ");
-            Ok(FlashOutcome::Ok(match preview.plan.decision {
-                DeletionDecision::Nothing => t::deletions_preview_nothing(locale),
-                DeletionDecision::Queue => t::deletions_preview_queue(locale, &refs),
-                DeletionDecision::Apply => t::deletions_preview_apply(locale, &refs),
+            let mut texts = release_preview_text(&preview.releases, locale);
+            let refs_text = match preview.plan.decision {
+                DeletionDecision::Nothing if !texts.is_empty() => None,
+                DeletionDecision::Nothing => Some(t::deletions_preview_nothing(locale)),
+                DeletionDecision::Queue => Some(t::deletions_preview_queue(locale, &refs)),
+                DeletionDecision::Apply => Some(t::deletions_preview_apply(locale, &refs)),
                 DeletionDecision::Blocked(DeletionBlock::Capped { cap }) => {
-                    t::deletions_preview_capped(locale, cap, &refs)
+                    Some(t::deletions_preview_capped(locale, cap, &refs))
                 }
                 DeletionDecision::Blocked(DeletionBlock::RemoteEmpty) => {
-                    t::deletions_preview_remote_empty(locale, &refs)
+                    Some(t::deletions_preview_remote_empty(locale, &refs))
                 }
-            }))
+            };
+            texts.splice(0..0, refs_text);
+            Ok(FlashOutcome::Ok(texts.join("; ")))
         }
     }
 }
@@ -455,12 +461,43 @@ fn side_text(side: DeletionSide, locale: gitquarry_i18n::Locale) -> String {
     }
 }
 
-fn release_text(target: &PendingRelease<'_>, locale: gitquarry_i18n::Locale) -> String {
+fn release_text(tag: &str, asset: Option<&str>, locale: gitquarry_i18n::Locale) -> String {
     use gitquarry_i18n::web::repo_settings as t;
-    match target.asset {
-        None => t::deletions_release_label(locale, target.tag),
-        Some(asset) => t::deletions_asset_label(locale, target.tag, asset),
+    match asset {
+        None => t::deletions_release_label(locale, tag),
+        Some(asset) => t::deletions_asset_label(locale, tag, asset),
     }
+}
+
+/// What the previewed run would do with releases, one sentence per outcome.
+fn release_preview_text(preview: &ReleaseDeletionPreview, locale: gitquarry_i18n::Locale) -> Vec<String> {
+    use gitquarry_i18n::web::repo_settings as t;
+    let list = |entries: &[ReleaseDeletion]| {
+        let named = entries.iter().map(|e| {
+            let what = release_text(&e.tag, e.asset.as_deref(), locale);
+            t::deletions_preview_on_side(locale, &what, &side_text(e.side, locale))
+        });
+        named.collect::<Vec<_>>().join(", ")
+    };
+    let Some(block) = preview.blocked else {
+        let mut texts = Vec::new();
+        if !preview.delete.is_empty() {
+            texts.push(t::deletions_preview_releases_apply(locale, &list(&preview.delete)));
+        }
+        if !preview.queue.is_empty() {
+            texts.push(t::deletions_preview_releases_queue(locale, &list(&preview.queue)));
+        }
+        return texts;
+    };
+    let held = [preview.delete.as_slice(), preview.queue.as_slice()].concat();
+    let held = list(&held);
+    vec![match block {
+        ReleaseDeletionBlock::FirstRun => t::deletions_preview_releases_first_run(locale, &held),
+        ReleaseDeletionBlock::MassVanish { vanished, linked } => {
+            t::deletions_preview_releases_vanished(locale, vanished, linked, &held)
+        }
+        ReleaseDeletionBlock::Capped { left } => t::deletions_preview_releases_capped(locale, left, &held),
+    }]
 }
 
 /// An etag or a sha256 cut like a commit sha; a forge id is shown whole.
@@ -537,7 +574,7 @@ pub(super) fn render_deletions(
                                     td { code { (gitquarry_core::validate::short_sha(&record.expected_sha)) } }
                                 }
                                 Some(target) => {
-                                    td { (release_text(&target, locale)) }
+                                    td { (release_text(target.tag, target.asset, locale)) }
                                     td { (side_text(record.side, locale)) }
                                     td title=(target.precondition) { code { (short_precondition(target.precondition)) } }
                                 }

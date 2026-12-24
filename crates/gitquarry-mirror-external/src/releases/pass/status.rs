@@ -43,4 +43,4 @@ pub(in crate::releases) fn skip_text(skip: ReleaseSkip) -> &'static str {
     }
 }
 
-pub(super) const CONFLICT_TEXT: &str = "changed on both sides since the last sync";
+pub(in crate::releases) const CONFLICT_TEXT: &str = "changed on both sides since the last sync";

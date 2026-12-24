@@ -306,3 +306,156 @@ async fn assets_not_in_sync_list_under_their_release_with_escaped_names_and_a_lo
     assert!(!html.contains("7 more assets are waiting"), "{html}");
     assert!(!html.contains(r#"data-asset="""#), "{html}");
 }
+
+/// The texts are the ones `releases` stores, read back by its own parser, so
+/// a reworded constant there fails here instead of showing English.
+#[tokio::test]
+async fn a_skipped_release_says_which_kind_and_why_in_the_page_language() {
+    let gq = Instance::new().await;
+    let mirror = seed(&gq, true).await;
+    let skipped = |text: &str| ReleaseSyncState::Skipped(text.to_string());
+    set_status(
+        &gq,
+        &mirror,
+        &[
+            ("v1", skipped("changed on both sides since the last sync")),
+            (
+                "v2",
+                skipped("deleted on one side and changed on the other since the last sync"),
+            ),
+            ("v3", skipped("tag not synced on both sides")),
+            ("v4", skipped("the forge refuses to delete this release (immutable)")),
+            ("v5", skipped("the mirror's direction does not push")),
+            ("v6", skipped("a text of some older version")),
+        ],
+    )
+    .await;
+    let uid = gq.resolved().await.uid;
+    let (mut current, etag) = access::get_external_mirror(gq.ctx.backend().as_ref(), &gq.ctx.cipher, &uid, &mirror.id)
+        .await
+        .unwrap();
+    let current = current.as_mut().unwrap();
+    current.release_asset_status.insert(
+        "v1".to_string(),
+        [
+            (
+                "a.bin".to_string(),
+                skipped("the forge refuses to add, replace or delete this asset (immutable)"),
+            ),
+            (
+                "b.bin".to_string(),
+                skipped("asset changed on both sides since the last sync"),
+            ),
+            (
+                "c.bin".to_string(),
+                skipped("importing the asset would exceed the owner's storage quota"),
+            ),
+        ]
+        .into(),
+    );
+    access::set_external_mirror(
+        gq.ctx.backend().as_ref(),
+        &gq.ctx.cipher,
+        &uid,
+        current,
+        etag.as_deref(),
+    )
+    .await
+    .unwrap();
+
+    let root = gq.login("root").await;
+    let spanish = Session {
+        cookie: format!("{}; locale=es", root.cookie),
+        csrf: root.csrf.clone(),
+    };
+    let html = gq.get(&settings_url("settings_mirrors"), Some(&spanish)).await.body;
+    for (tag, state) in [
+        ("v1", "conflict"),
+        ("v2", "conflict"),
+        ("v3", "tag_not_synced"),
+        ("v4", "immutable"),
+        ("v5", "skipped"),
+        ("v6", "skipped"),
+    ] {
+        assert!(
+            html.contains(&format!(r#"data-tag="{tag}" data-state="{state}""#)),
+            "{tag}: {html}"
+        );
+    }
+    for (asset, state) in [("a.bin", "immutable"), ("b.bin", "conflict"), ("c.bin", "skipped")] {
+        assert!(
+            html.contains(&format!(r#"data-asset="{asset}" data-state="{state}""#)),
+            "{asset}: {html}"
+        );
+    }
+    for text in [
+        "cambió en los dos lados desde la última sincronización",
+        "borrado en un lado y cambiado en el otro",
+        "el tag no está sincronizado en los dos lados",
+        "tag sin sincronizar",
+        "lo tiene como inmutable",
+        "la dirección del mirror no permite escribir en el remoto",
+        "cuota de almacenamiento del propietario",
+        "a text of some older version",
+    ] {
+        assert!(html.contains(text), "{text}: {html}");
+    }
+    assert!(!html.contains("changed on both sides"), "{html}");
+}
+
+#[tokio::test]
+async fn a_release_page_names_its_mirrors_only_to_who_may_manage_them() {
+    let gq = Instance::new().await;
+    let mirror = seed(&gq, true).await;
+    let resolved = gq.resolved().await;
+    let work = gitquarry_test_support::Work::new().await;
+    work.commit(&[("f.txt", "one\n")], "one").await;
+    work.push(&resolved, "refs/heads/main").await;
+    for tag in ["v1", "v2"] {
+        let release = gitquarry_core::storage::remote::ReleaseMeta {
+            tag: tag.to_string(),
+            title: format!("Release {tag}"),
+            ..Default::default()
+        };
+        resolved.remote.put_release(&release, None).await.unwrap();
+    }
+    // Synced on both sides; `v2` only ever failed.
+    link(&gq, &mirror, "v2", Some("boom"), 0).await;
+    merge_release_link(
+        gq.ctx.backend().as_ref(),
+        &gq.ctx.cipher,
+        &resolved.uid,
+        &mirror.id,
+        "v1",
+        |l: &mut ExternalReleaseLink| {
+            l.tag = "v1".to_string();
+            l.local_digest = "a".to_string();
+            l.remote_digest = "b".to_string();
+        },
+    )
+    .await
+    .unwrap();
+    gq.user_with_perm("mona", gitquarry_core::auth::entities::Permission::Maintainer)
+        .await;
+    let (alice, mona, root) = (gq.login("alice").await, gq.login("mona").await, gq.login("root").await);
+
+    let url = |tag: &str| format!("/{REPO}?view=release&tag={tag}");
+    let owner = gq.get(&url("v1"), Some(&alice)).await;
+    assert_eq!(owner.status, StatusCode::OK, "{}", owner.body);
+    assert!(owner.body.contains(r#"id="release-mirrors""#), "{}", owner.body);
+    assert!(owner.body.contains("backup"), "{}", owner.body);
+    assert!(!owner.body.contains("view=settings_mirrors"), "{}", owner.body);
+    let admin = gq.get(&url("v1"), Some(&root)).await;
+    assert!(
+        admin.body.contains("view=settings_mirrors") && admin.body.contains("backup"),
+        "{}",
+        admin.body
+    );
+    assert!(!gq.get(&url("v2"), Some(&alice)).await.body.contains("release-mirrors"));
+    for session in [None, Some(&mona)] {
+        let page = gq.get(&url("v1"), session).await;
+        assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+        assert!(!page.body.contains("release-mirrors"), "{}", page.body);
+        assert!(!page.body.contains("backup"), "{}", page.body);
+    }
+}

@@ -669,7 +669,10 @@ Points 3 (the queue), 5, 6, 7 and 8 as a library, which the sync calls since
   `mirror.deletion.cancelled` with the user as actor. `mirror.deletion.pending`
   is defined for the run that queues (#258, #260).
 - `deletion::preview_deletions` reads the manifest, one `ls-remote` and the
-  queue, and writes nothing.
+  queue, and writes nothing. For a mirror that syncs releases it also lists the
+  forge's (`releases::ReleaseDeletionPreview`): the releases and assets the run
+  would delete or queue, judged by the pass's own code as a sweep would, and
+  whether the first run, a mass vanish or the cap would hold them back.
 
 ### 7.2 Propagation in the sync (#258) `[V]` (`deletion/apply.rs`, `engine::sync_mirror_once`)
 

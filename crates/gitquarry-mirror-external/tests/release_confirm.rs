@@ -12,12 +12,14 @@ use gitquarry_i18n::Locale;
 use gitquarry_mirror_external::access::{ExternalMirror, ExternalMirrorProvider, RefDeletionMode, SyncDirection};
 use gitquarry_mirror_external::deletion::{
     self, DecisionRefused, DeletionCandidate, DeletionClass, DeletionDecision, DeletionPlan, DeletionSide,
-    PendingDeletion, PendingKind, PendingRelease, PendingStatus,
+    PendingDeletion, PendingKind, PendingRelease, PendingStatus, ReleaseDeletion,
 };
 use gitquarry_mirror_external::domain;
 use gitquarry_mirror_external::engine::{self, SyncTrigger};
 use gitquarry_mirror_external::publish::MirrorToken;
-use gitquarry_mirror_external::releases::{self, AssetSkip, ReleaseSide, ReleaseSkip};
+use gitquarry_mirror_external::releases::{
+    self, AssetSkip, ReleaseDeletionBlock, ReleaseDeletionPreview, ReleaseSide, ReleaseSkip,
+};
 use gitquarry_test_support::fake_github::FakeGitHub;
 use gitquarry_test_support::{Work, ctx, git};
 use sha2::{Digest, Sha256};
@@ -553,4 +555,132 @@ async fn a_discarded_asset_deletion_outlives_passes_that_do_not_reach_the_assets
         .unwrap();
     w.sweep().await;
     assert_eq!(only_release(&w.queue().await).status, PendingStatus::Cancelled);
+}
+
+fn gone(side: DeletionSide, tag: &str, asset: Option<&str>) -> ReleaseDeletion {
+    ReleaseDeletion {
+        side,
+        tag: tag.to_string(),
+        asset: asset.map(str::to_string),
+    }
+}
+
+impl World {
+    async fn preview(&self) -> ReleaseDeletionPreview {
+        deletion::preview_deletions(&self.ctx, &self.repo.uid, &self.mirror.id)
+            .await
+            .unwrap()
+            .releases
+    }
+
+    async fn set_mirror(&self, edit: impl FnOnce(&mut ExternalMirror)) {
+        let (mut mirror, etag) = domain::get(&self.ctx, &self.repo.uid, &self.mirror.id)
+            .await
+            .unwrap()
+            .unwrap();
+        edit(&mut mirror);
+        let cas = domain::update(&self.ctx, &self.repo.uid, &mirror, &etag).await.unwrap();
+        assert_eq!(cas, gitquarry_core::storage::Cas::Ok);
+    }
+}
+
+#[tokio::test]
+async fn the_preview_names_the_releases_and_assets_a_run_would_queue_and_changes_nothing() {
+    let w = world(Some(5)).await;
+    w.synced(&["v1", "v2"]).await;
+    w.add_local_asset("v2", "app.bin", b"bytes").await;
+    w.sweep().await;
+    assert_eq!(w.preview().await, ReleaseDeletionPreview::default());
+
+    w.delete_on_forge("v1").await;
+    release::remove_asset(&w.repo, "v2", "app.bin", Locale::En)
+        .await
+        .unwrap();
+    // Off the API, `ls-remote` posts to `git-upload-pack` and writes nothing.
+    let writes = |w: &World| {
+        let requests = w.fake.requests();
+        let writes = requests
+            .iter()
+            .filter(|r| r.method != "GET" && r.path.starts_with("/api/"));
+        writes.count()
+    };
+    let before = writes(&w);
+    let preview = w.preview().await;
+    assert_eq!(
+        preview,
+        ReleaseDeletionPreview {
+            delete: Vec::new(),
+            queue: vec![
+                gone(DeletionSide::Local, "v1", None),
+                gone(DeletionSide::Remote, "v2", Some("app.bin")),
+            ],
+            blocked: None,
+        }
+    );
+    assert_eq!(writes(&w), before, "a preview wrote to the forge");
+    assert!(w.queue().await.is_empty(), "a preview queued something");
+    assert!(w.local_etag("v1").await.is_some());
+
+    // A run then queues exactly that; what a user decides moves the entry.
+    w.sweep().await;
+    let queue = w.queue().await;
+    assert_eq!(queue.len(), 2, "{queue:?}");
+    for entry in &queue {
+        let target = entry.release_target().unwrap();
+        match target.asset {
+            None => w.approve(target).await.unwrap(),
+            Some(_) => w.cancel(target).await.unwrap(),
+        }
+    }
+    let preview = w.preview().await;
+    assert_eq!(preview.delete, vec![gone(DeletionSide::Local, "v1", None)]);
+    assert!(preview.queue.is_empty(), "{preview:?}");
+}
+
+#[tokio::test]
+async fn the_preview_says_when_the_cap_or_a_mass_vanish_would_hold_releases_back() {
+    let w = world(Some(1)).await;
+    w.synced(&["v1", "v2", "v3"]).await;
+    w.set_mirror(|m| m.deletions = RefDeletionMode::Auto).await;
+    release::delete(&w.repo, "v1").await.unwrap();
+    release::delete(&w.repo, "v2").await.unwrap();
+    let preview = w.preview().await;
+    assert_eq!(
+        preview.blocked,
+        Some(ReleaseDeletionBlock::Capped { left: 1 }),
+        "{preview:?}"
+    );
+    assert_eq!(preview.delete.len(), 2);
+
+    let w = world(None).await;
+    w.synced(&["v1", "v2", "v3"]).await;
+    w.sweep().await;
+    for tag in ["v1", "v2", "v3"] {
+        w.delete_on_forge(tag).await;
+    }
+    assert_eq!(
+        w.preview().await.blocked,
+        Some(ReleaseDeletionBlock::MassVanish { vanished: 3, linked: 3 })
+    );
+}
+
+#[tokio::test]
+async fn the_preview_leaves_out_what_a_run_would_not_delete() {
+    let w = world(None).await;
+    w.synced(&["v1"]).await;
+    w.sweep().await;
+    w.set_mirror(|m| m.deletions = RefDeletionMode::Auto).await;
+    // Only on this side, never synced: the run calls it a conflict.
+    w.add_local_asset("v1", "new.bin", b"never synced").await;
+    w.delete_on_forge("v1").await;
+    assert_eq!(w.preview().await, ReleaseDeletionPreview::default());
+
+    w.set_mirror(|m| m.sync_releases = false).await;
+    let asked = w.fake.requests().len();
+    assert_eq!(w.preview().await, ReleaseDeletionPreview::default());
+    let api_calls = w.fake.requests()[asked..]
+        .iter()
+        .filter(|r| r.path.contains("/releases"))
+        .count();
+    assert_eq!(api_calls, 0, "the preview asked for releases a mirror doesn't sync");
 }

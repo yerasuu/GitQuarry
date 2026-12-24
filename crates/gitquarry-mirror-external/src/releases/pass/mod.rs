@@ -12,18 +12,20 @@ use anyhow::Result;
 use gitquarry_core::app::{AppContext, ResolvedRepo};
 use gitquarry_core::domain::release;
 use gitquarry_core::storage::remote::ReleaseMeta;
-use gitquarry_forge_clients::{Conditional, ReleaseApi, ReleaseFields};
+use gitquarry_core::storage::uid::Uid;
+use gitquarry_forge_clients::{Conditional, ReleaseApi, ReleaseCaps, ReleaseFields, RemoteRelease};
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{SystemTime, UNIX_EPOCH};
 use tracing::{info, warn};
 
+mod preview;
 mod state;
 mod status;
 mod target;
 
+pub(super) use preview::preview;
 use state::{Local, Remote, mass_vanish, remote_maybe_draft, synced, tag_synced};
-use status::CONFLICT_TEXT;
-pub(super) use status::{rate_limited, redact, skip_text};
+pub(super) use status::{CONFLICT_TEXT, rate_limited, redact, skip_text};
 pub(super) use target::Target;
 
 pub(in crate::releases) fn now_unix() -> u64 {
@@ -51,19 +53,8 @@ pub(super) async fn run(
     let backend = ctx.backend();
     let uid = &resolved.uid;
 
-    let mut locals = BTreeMap::new();
-    for tag in resolved.remote.list_release_tags().await? {
-        let (meta, etag) = resolved.remote.get_release(&tag).await?;
-        if let Some(etag) = etag {
-            locals.insert(tag, Local { meta, etag });
-        }
-    }
-    let links: BTreeMap<String, ExternalReleaseLink> =
-        release_link::list_release_links(backend.as_ref(), &ctx.cipher, uid, &mirror.id)
-            .await?
-            .into_iter()
-            .map(|link| (link.tag.clone(), link))
-            .collect();
+    let mut locals = local_releases(resolved).await?;
+    let links = links_by_tag(ctx, uid, mirror).await?;
 
     // A forge deletion acts only on a fresh listing: after a 304 the forge's
     // side is what the links remember, not what the forge holds now. A
@@ -92,22 +83,16 @@ pub(super) async fn run(
         Conditional::NotModified => (None, mirror.release_list_etag.clone()),
     };
 
-    let mut remotes = BTreeMap::new();
-    let mut duplicated = BTreeSet::new();
-    match &remote_list {
-        Some(list) => {
-            for release in list {
-                if remotes.insert(release.tag.as_str(), Remote::Listed(release)).is_some() {
-                    duplicated.insert(release.tag.as_str());
-                }
-            }
-        }
+    let (remotes, duplicated) = match &remote_list {
+        Some(list) => listed_by_tag(list),
         None => {
-            for link in links.values().filter(|l| synced(l)) {
-                remotes.insert(link.tag.as_str(), Remote::Unchanged(link));
-            }
+            let remembered = links.values().filter(|l| synced(l));
+            (
+                remembered.map(|l| (l.tag.as_str(), Remote::Unchanged(l))).collect(),
+                BTreeSet::new(),
+            )
         }
-    }
+    };
 
     let vanished = match remote_list {
         Some(_) => mass_vanish(&links, &locals, &remotes),
@@ -159,50 +144,10 @@ pub(super) async fn run(
         reached.judged.insert(tag.to_string());
         let local = locals.remove(tag);
         let remote = remotes.get(tag);
-        let local_digest = local.as_ref().map(|l| local_fields(&l.meta).digest());
-        let remote_digest = remote.map(Remote::digest);
-        let plan = plan_release(
-            local_digest.as_deref(),
-            remote_digest.as_deref(),
-            link,
-            tag_synced(mirror, tag),
-            mirror.direction,
-        );
+        let (plan, resolution) = settle_plan(mirror, tag, local.as_ref(), remote, link, caps, now);
         let plan = match (plan, link) {
             (ReleasePlan::Skip(ReleaseSkip::DeletedOn(deleted_on)), Some(link)) => {
-                let survivor = match deleted_on {
-                    ReleaseSide::Local => Survivor {
-                        digest: remote_digest.as_deref().unwrap_or_default(),
-                        same_remote_id: Some(match remote {
-                            Some(Remote::Listed(r)) => link.remote_id == r.id.to_string(),
-                            _ => true,
-                        }),
-                        maybe_hidden_draft: false,
-                    },
-                    ReleaseSide::Remote => Survivor {
-                        digest: local_digest.as_deref().unwrap_or_default(),
-                        same_remote_id: None,
-                        maybe_hidden_draft: remote_maybe_draft(link, local.as_ref()),
-                    },
-                };
-                let verdict = delete::judge(
-                    mirror,
-                    tag,
-                    deleted_on,
-                    &survivor,
-                    link,
-                    mirror.release_status.get(tag),
-                    trigger,
-                );
-                let verdict = match verdict {
-                    Verdict::Delete | Verdict::Queue
-                        if !only_synced_assets(resolved, link, local.as_ref(), remote).await? =>
-                    {
-                        Verdict::Conflict
-                    }
-                    verdict => verdict,
-                };
-                match verdict {
+                match judge_deletion(resolved, mirror, link, deleted_on, local.as_ref(), remote, trigger).await? {
                     Verdict::Leave(skip) => ReleasePlan::Skip(skip),
                     Verdict::Conflict => {
                         status.insert(
@@ -215,18 +160,11 @@ pub(super) async fn run(
                     }
                     verdict @ (Verdict::Delete | Verdict::Queue) => {
                         clean = false;
-                        let doomed = match (local, remote) {
-                            (Some(local), None) => Doomed::Local { etag: local.etag },
-                            (None, Some(Remote::Listed(r))) => Doomed::Remote {
-                                seen: Box::new((*r).clone()),
-                            },
-                            _ => {
-                                let error =
-                                    format!("release {tag} to delete without a fresh view of the side keeping it");
-                                status.insert(tag.to_string(), ReleaseSyncState::Error(error.clone()));
-                                report.errors.push((tag.to_string(), error));
-                                continue;
-                            }
+                        let Some(doomed) = doomed(local.as_ref(), remote) else {
+                            let error = format!("release {tag} to delete without a fresh view of the side keeping it");
+                            status.insert(tag.to_string(), ReleaseSyncState::Error(error.clone()));
+                            report.errors.push((tag.to_string(), error));
+                            continue;
                         };
                         candidates.push(Candidate::new(tag, None, doomed, matches!(verdict, Verdict::Queue)));
                         continue;
@@ -235,38 +173,6 @@ pub(super) async fn run(
             }
             (plan, _) => plan,
         };
-        let plan = match (plan, remote) {
-            (
-                ReleasePlan::Create(ReleaseSide::Local) | ReleasePlan::Update(ReleaseSide::Local),
-                Some(Remote::Listed(r)),
-            ) if release::check_text(&r.fields.title, &r.fields.notes, gitquarry_i18n::Locale::DEFAULT).is_err() => {
-                ReleasePlan::Skip(ReleaseSkip::TooLarge)
-            }
-            (plan, _) => plan,
-        };
-        let plan = match (plan, &local) {
-            (
-                ReleasePlan::Create(_) | ReleasePlan::Update(_) | ReleasePlan::Link | ReleasePlan::Conflict,
-                Some(local),
-            ) if (local.meta.is_draft && !caps.drafts) || (local.meta.is_prerelease && !caps.prerelease) => {
-                ReleasePlan::Skip(ReleaseSkip::Unrepresentable)
-            }
-            (plan, _) => plan,
-        };
-        let resolution = match (plan, &local, remote) {
-            (ReleasePlan::Conflict, Some(local), Some(Remote::Listed(r))) => {
-                resolve::written_side(mirror, &local.meta, r, link, now).map(|side| (side, *r))
-            }
-            _ => None,
-        };
-        let (plan, resolution) = match resolution {
-            Some((ReleaseSide::Local, r))
-                if release::check_text(&r.fields.title, &r.fields.notes, gitquarry_i18n::Locale::DEFAULT).is_err() =>
-            {
-                (ReleasePlan::Skip(ReleaseSkip::TooLarge), None)
-            }
-            resolution => (plan, resolution),
-        };
         let target = Target {
             ctx,
             resolved,
@@ -274,12 +180,7 @@ pub(super) async fn run(
             api,
             tag,
         };
-        // Assets sync for a release on both sides once its metadata did.
-        let both_sides = resolution.is_some()
-            || matches!(
-                plan,
-                ReleasePlan::InSync | ReleasePlan::Link | ReleasePlan::Create(_) | ReleasePlan::Update(_)
-            );
+        let both_sides = assets_follow(plan, resolution.is_some());
         // Even when the plan leaves the release alone: a queued deletion of one
         // of its assets, or a user's refusal of it, still stands.
         if local.is_some() && remote.is_some() {
@@ -464,6 +365,153 @@ pub(super) async fn run(
         );
     }
     Ok(report)
+}
+
+/// Every release here, by tag.
+async fn local_releases(resolved: &ResolvedRepo) -> Result<BTreeMap<String, Local>> {
+    let mut locals = BTreeMap::new();
+    for tag in resolved.remote.list_release_tags().await? {
+        let (meta, etag) = resolved.remote.get_release(&tag).await?;
+        if let Some(etag) = etag {
+            locals.insert(tag, Local { meta, etag });
+        }
+    }
+    Ok(locals)
+}
+
+async fn links_by_tag(
+    ctx: &AppContext,
+    uid: &Uid,
+    mirror: &ExternalMirror,
+) -> Result<BTreeMap<String, ExternalReleaseLink>> {
+    let links = release_link::list_release_links(ctx.backend().as_ref(), &ctx.cipher, uid, &mirror.id).await?;
+    Ok(links.into_iter().map(|link| (link.tag.clone(), link)).collect())
+}
+
+/// The forge's listing by tag, and the tags it names more than once.
+fn listed_by_tag(list: &[RemoteRelease]) -> (BTreeMap<&str, Remote<'_>>, BTreeSet<&str>) {
+    let mut remotes = BTreeMap::new();
+    let mut duplicated = BTreeSet::new();
+    for release in list {
+        if remotes.insert(release.tag.as_str(), Remote::Listed(release)).is_some() {
+            duplicated.insert(release.tag.as_str());
+        }
+    }
+    (remotes, duplicated)
+}
+
+/// What one tag needs, with no I/O: [`plan_release`], narrowed to what this
+/// side may store and the forge can hold, and, for a conflict the mirror's
+/// level settles, the side to write and the forge's release.
+fn settle_plan<'a>(
+    mirror: &ExternalMirror,
+    tag: &str,
+    local: Option<&Local>,
+    remote: Option<&Remote<'a>>,
+    link: Option<&ExternalReleaseLink>,
+    caps: ReleaseCaps,
+    now: u64,
+) -> (ReleasePlan, Option<(ReleaseSide, &'a RemoteRelease)>) {
+    let too_large = |r: &RemoteRelease| {
+        release::check_text(&r.fields.title, &r.fields.notes, gitquarry_i18n::Locale::DEFAULT).is_err()
+    };
+    let plan = plan_release(
+        local.map(|l| local_fields(&l.meta).digest()).as_deref(),
+        remote.map(Remote::digest).as_deref(),
+        link,
+        tag_synced(mirror, tag),
+        mirror.direction,
+    );
+    let plan = match (plan, remote) {
+        (
+            ReleasePlan::Create(ReleaseSide::Local) | ReleasePlan::Update(ReleaseSide::Local),
+            Some(Remote::Listed(r)),
+        ) if too_large(r) => ReleasePlan::Skip(ReleaseSkip::TooLarge),
+        (plan, _) => plan,
+    };
+    let plan = match (plan, local) {
+        (ReleasePlan::Create(_) | ReleasePlan::Update(_) | ReleasePlan::Link | ReleasePlan::Conflict, Some(local))
+            if (local.meta.is_draft && !caps.drafts) || (local.meta.is_prerelease && !caps.prerelease) =>
+        {
+            ReleasePlan::Skip(ReleaseSkip::Unrepresentable)
+        }
+        (plan, _) => plan,
+    };
+    let resolution = match (plan, local, remote) {
+        (ReleasePlan::Conflict, Some(local), Some(Remote::Listed(r))) => {
+            resolve::written_side(mirror, &local.meta, r, link, now).map(|side| (side, *r))
+        }
+        _ => None,
+    };
+    match resolution {
+        Some((ReleaseSide::Local, r)) if too_large(r) => (ReleasePlan::Skip(ReleaseSkip::TooLarge), None),
+        resolution => (plan, resolution),
+    }
+}
+
+/// Whether the assets of a release with this plan are synced after it:
+/// those of a release on both sides, once its metadata did.
+fn assets_follow(plan: ReleasePlan, resolved: bool) -> bool {
+    resolved
+        || matches!(
+            plan,
+            ReleasePlan::InSync | ReleasePlan::Link | ReleasePlan::Create(_) | ReleasePlan::Update(_)
+        )
+}
+
+/// What a release linked by `link` and missing on `deleted_on` gets.
+async fn judge_deletion(
+    resolved: &ResolvedRepo,
+    mirror: &ExternalMirror,
+    link: &ExternalReleaseLink,
+    deleted_on: ReleaseSide,
+    local: Option<&Local>,
+    remote: Option<&Remote<'_>>,
+    trigger: SyncTrigger,
+) -> Result<Verdict> {
+    let digest = match deleted_on {
+        ReleaseSide::Local => remote.map(Remote::digest),
+        ReleaseSide::Remote => local.map(|l| local_fields(&l.meta).digest()),
+    }
+    .unwrap_or_default();
+    let survivor = match deleted_on {
+        ReleaseSide::Local => Survivor {
+            digest: &digest,
+            same_remote_id: Some(match remote {
+                Some(Remote::Listed(r)) => link.remote_id == r.id.to_string(),
+                _ => true,
+            }),
+            maybe_hidden_draft: false,
+        },
+        ReleaseSide::Remote => Survivor {
+            digest: &digest,
+            same_remote_id: None,
+            maybe_hidden_draft: remote_maybe_draft(link, local),
+        },
+    };
+    let prior = mirror.release_status.get(&link.tag);
+    Ok(
+        match delete::judge(mirror, &link.tag, deleted_on, &survivor, link, prior, trigger) {
+            Verdict::Delete | Verdict::Queue if !only_synced_assets(resolved, link, local, remote).await? => {
+                Verdict::Conflict
+            }
+            verdict => verdict,
+        },
+    )
+}
+
+/// The release a deletion removes: the one side that still holds it, as this
+/// pass read it. `None` when it only remembers that side.
+fn doomed(local: Option<&Local>, remote: Option<&Remote<'_>>) -> Option<Doomed> {
+    match (local, remote) {
+        (Some(local), None) => Some(Doomed::Local {
+            etag: local.etag.clone(),
+        }),
+        (None, Some(Remote::Listed(r))) => Some(Doomed::Remote {
+            seen: Box::new((*r).clone()),
+        }),
+        _ => None,
+    }
 }
 
 /// Whether the side that still holds a release deleted on the other holds

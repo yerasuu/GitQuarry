@@ -32,7 +32,7 @@ pub use plan::{
     DeletionBlock, DeletionCandidate, DeletionClass, DeletionDecision, DeletionPlan, DeletionSide, ProtectedRefs,
     plan_deletions,
 };
-pub use preview::{DeletionPreview, preview_deletions};
+pub use preview::{DeletionPreview, ReleaseDeletion, preview_deletions};
 pub use release_queue::{MAX_QUEUED_RELEASE_DELETIONS, PendingRelease, approve_release, cancel_release};
 pub(crate) use release_queue::{remove_release_entry, sync_release_queue};
 pub use release_trash_retention::AUDIT_RELEASE_TRASH_PURGED;

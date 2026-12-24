@@ -19,17 +19,20 @@ mod confirm;
 mod delete;
 mod pass;
 mod plan;
+mod reason;
 mod resolve;
 
 pub use assets::{
     AssetSkip, MAX_ASSET_BYTES_PER_PASS, MAX_ASSET_STATUS_PER_RELEASE, MAX_ASSET_STATUS_TOTAL,
     MAX_ASSET_TRANSFERS_PER_PASS, MAX_ASSETS_PER_RELEASE, OMITTED_KEY,
 };
-pub use delete::{AUDIT_RELEASE_ASSET_DELETED, AUDIT_RELEASE_DELETED};
+pub use delete::{AUDIT_RELEASE_ASSET_DELETED, AUDIT_RELEASE_DELETED, ReleaseDeletionBlock};
 pub use plan::{ReleasePlan, ReleaseSide, ReleaseSkip, plan_release};
+pub use reason::{AssetReason, ReleaseReason};
 pub use resolve::{AUDIT_RELEASE_FORCE, RELEASE_DATE_TOLERANCE};
 
-use crate::access::{self, ExternalMirror, ExternalMirrorProvider};
+use crate::access::{self, ExternalMirror, ExternalMirrorProvider, RefDeletionMode};
+use crate::deletion::{PendingDeletion, ReleaseDeletion};
 use crate::engine::SyncTrigger;
 use anyhow::{Result, bail};
 use gitquarry_core::app::{AppContext, ResolvedRepo};
@@ -37,7 +40,7 @@ use gitquarry_core::config::AssetTrust;
 use gitquarry_forge_clients::{self as forge, ReleaseApi};
 
 /// What one release pass did, per tag.
-#[derive(Debug, Default, PartialEq, Eq)]
+#[derive(Debug, Default, PartialEq)]
 pub struct ReleaseReport {
     /// `(tag, side written)` for each release created.
     pub created: Vec<(String, ReleaseSide)>,
@@ -179,25 +182,64 @@ pub async fn sync_releases_once(
     let Some(mirror) = fresh else {
         bail!("no such external mirror: {}", mirror.id);
     };
-    let api: Box<dyn ReleaseApi> = match mirror.provider {
-        ExternalMirrorProvider::GitHub => Box::new(
-            forge::github::GitHubForge::new(&mirror.remote_url, mirror.token.expose())?
-                .with_asset_redirects(asset_redirects(&mirror.remote_url, &ctx.mirror_asset_trust)),
-        ),
-        ExternalMirrorProvider::Codeberg => Box::new(
-            forge::codeberg::CodebergForge::new(&mirror.remote_url, mirror.token.expose())?
-                .with_asset_redirects(asset_redirects(&mirror.remote_url, &ctx.mirror_asset_trust)),
-        ),
-        ExternalMirrorProvider::GitLab => Box::new(forge::gitlab::GitLabForge::new(
-            &mirror.remote_url,
-            mirror.token.expose(),
-        )?),
-        ExternalMirrorProvider::Other => {
-            return Ok(ReleaseReport {
-                unsupported: Some("releases are not supported by this provider".to_string()),
-                ..ReleaseReport::default()
-            });
-        }
+    let Some(api) = release_api(ctx, &mirror)? else {
+        return Ok(ReleaseReport {
+            unsupported: Some("releases are not supported by this provider".to_string()),
+            ..ReleaseReport::default()
+        });
     };
     pass::run(ctx, resolved, &mirror, api.as_ref(), trigger, deletions_spent).await
+}
+
+/// The client for `mirror`'s forge, `None` for a provider with no release API.
+fn release_api(ctx: &AppContext, mirror: &ExternalMirror) -> Result<Option<Box<dyn ReleaseApi>>> {
+    let (url, token) = (mirror.remote_url.as_str(), mirror.token.expose());
+    let redirects = || asset_redirects(url, &ctx.mirror_asset_trust);
+    Ok(Some(match mirror.provider {
+        ExternalMirrorProvider::GitHub => {
+            Box::new(forge::github::GitHubForge::new(url, token)?.with_asset_redirects(redirects()))
+        }
+        ExternalMirrorProvider::Codeberg => {
+            Box::new(forge::codeberg::CodebergForge::new(url, token)?.with_asset_redirects(redirects()))
+        }
+        ExternalMirrorProvider::GitLab => Box::new(forge::gitlab::GitLabForge::new(url, token)?),
+        ExternalMirrorProvider::Other => return Ok(None),
+    }))
+}
+
+/// What a mirror's next sweep would do with the releases and assets deleted
+/// on one side, as both sides are now. With `blocked` set it does neither.
+#[derive(Debug, Default, PartialEq)]
+pub struct ReleaseDeletionPreview {
+    /// Deleted: found under `Auto`, or already approved.
+    pub delete: Vec<ReleaseDeletion>,
+    /// Waiting in the queue for a user.
+    pub queue: Vec<ReleaseDeletion>,
+    pub blocked: Option<ReleaseDeletionBlock>,
+}
+
+/// [`ReleaseDeletionPreview`] of `mirror`, whose host the caller checked
+/// against the allowlist. Empty when it doesn't sync releases or has its
+/// deletions off, without asking the forge anything; otherwise one release
+/// listing. Writes nothing.
+///
+/// # Errors
+///
+/// The bucket or the forge's release list fails; the text carries no token.
+pub(crate) async fn preview_deletions(
+    ctx: &AppContext,
+    resolved: &ResolvedRepo,
+    mirror: &ExternalMirror,
+    spent: u32,
+    queue: &[PendingDeletion],
+) -> Result<ReleaseDeletionPreview> {
+    if !mirror.sync_releases || mirror.deletions == RefDeletionMode::Off {
+        return Ok(ReleaseDeletionPreview::default());
+    }
+    let Some(api) = release_api(ctx, mirror)? else {
+        return Ok(ReleaseDeletionPreview::default());
+    };
+    pass::preview(ctx, resolved, mirror, api.as_ref(), spent, queue)
+        .await
+        .map_err(|e| anyhow::anyhow!(pass::redact(mirror, &e)))
 }

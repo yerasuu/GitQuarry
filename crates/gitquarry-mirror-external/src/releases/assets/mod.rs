@@ -25,7 +25,7 @@ pub use plan::AssetSkip;
 use super::delete::{self, AssetVerdict, Candidate, Doomed};
 use super::pass::{Target, rate_limited, redact};
 use super::{ReleaseReport, ReleaseSide};
-use crate::access::ReleaseSyncState;
+use crate::access::{ExternalMirror, ReleaseSyncState};
 use crate::engine::SyncTrigger;
 use crate::release_link::ExternalReleaseAsset;
 use anyhow::Result;
@@ -66,7 +66,7 @@ pub const OMITTED_KEY: &str = "";
 const UPLOADED: &str = "uploaded";
 
 pub(super) const CONFLICT_TEXT: &str = "asset changed on both sides since the last sync";
-const DELETE_CONFLICT_TEXT: &str = "asset deleted on one side and changed on the other since the last sync";
+pub(super) const DELETE_CONFLICT_TEXT: &str = "asset deleted on one side and changed on the other since the last sync";
 pub(super) const IMMUTABLE_TEXT: &str = "the forge refuses to add, replace or delete this asset (immutable)";
 
 /// The wait after an asset's second consecutive failure, doubling up to a
@@ -228,6 +228,13 @@ pub(super) fn remote_all_synced(release: &RemoteRelease, entries: &BTreeMap<Stri
         })
 }
 
+fn local_view(asset: &LocalAsset) -> LocalView<'_> {
+    LocalView {
+        sha256: &asset.sha256,
+        signature: matches!(asset.source, LocalSource::Signature { .. }),
+    }
+}
+
 fn remote_view(asset: &RemoteAsset) -> RemoteView<'_> {
     RemoteView {
         id: asset.id,
@@ -351,6 +358,82 @@ pub(super) struct TagAssets<'a> {
     pub(super) prior: Option<&'a BTreeMap<String, ReleaseSyncState>>,
 }
 
+/// One asset name as a pass found it on each side and in the link.
+struct Seen<'a> {
+    name: &'a str,
+    local: Option<&'a LocalAsset>,
+    remote: Option<&'a RemoteAsset>,
+    entry: Option<&'a ExternalReleaseAsset>,
+    /// Its state before the pass.
+    prior: Option<&'a ReleaseSyncState>,
+}
+
+impl Seen<'_> {
+    /// What the asset, linked and gone from `deleted_on`, gets.
+    fn judge(&self, mirror: &ExternalMirror, tag: &str, deleted_on: ReleaseSide, trigger: SyncTrigger) -> AssetVerdict {
+        let unchanged = match (deleted_on, self.local, self.remote, self.entry) {
+            (ReleaseSide::Remote, Some(l), _, Some(e)) => l.sha256 == e.sha256,
+            (ReleaseSide::Local, _, Some(r), Some(e)) => remote_unchanged(&remote_view(r), e),
+            _ => false,
+        };
+        let signature = self.local.is_some_and(|l| local_view(l).signature);
+        match (deleted_on, signature) {
+            (ReleaseSide::Remote, true) => AssetVerdict::Leave(AssetSkip::Signature),
+            _ => delete::judge_asset(mirror, tag, deleted_on, unchanged, self.prior, trigger),
+        }
+    }
+
+    fn doomed(&self) -> Option<Doomed> {
+        match (self.local, self.remote) {
+            (Some(l), None) => Some(Doomed::LocalAsset {
+                sha256: l.sha256.clone(),
+            }),
+            (None, Some(r)) => Some(Doomed::RemoteAsset { id: r.id }),
+            _ => None,
+        }
+    }
+}
+
+/// The deletions a sweep would find among one release's assets, moving
+/// nothing: what [`sync_tag`] turns into candidates, for the preview.
+pub(super) fn deletions(mirror: &ExternalMirror, tag: &str, tag_assets: &TagAssets<'_>, now: u64) -> Vec<Candidate> {
+    let mut found = Vec::new();
+    for (name, entry) in tag_assets.entries {
+        if tag_assets.excluded.contains(name) || entry.retry_after > now {
+            continue;
+        }
+        let seen = Seen {
+            name,
+            local: tag_assets.local.iter().find(|a| a.name == *name),
+            remote: tag_assets
+                .remote
+                .iter()
+                .find(|a| a.state == UPLOADED && a.name == *name),
+            entry: Some(entry),
+            prior: tag_assets.prior.and_then(|p| p.get(name)),
+        };
+        let plan = plan_asset(
+            seen.local.map(local_view),
+            seen.remote.map(remote_view),
+            seen.entry,
+            mirror.direction,
+        );
+        let AssetPlan::Deleted(deleted_on) = plan else {
+            continue;
+        };
+        let queued = match seen.judge(mirror, tag, deleted_on, SyncTrigger::Sweep) {
+            AssetVerdict::Delete => false,
+            AssetVerdict::Queue => true,
+            AssetVerdict::Conflict | AssetVerdict::Leave(_) => continue,
+        };
+        found.extend(
+            seen.doomed()
+                .map(|doomed| Candidate::new(tag, Some(seen.name), doomed, queued)),
+        );
+    }
+    found
+}
+
 /// Syncs the assets of one release and returns their states (only the ones
 /// not in sync). A deletion becomes a [`Candidate`] for the pass-wide cap.
 /// A rate limit sets [`ReleaseReport::postponed`] and stops here.
@@ -443,15 +526,7 @@ pub(super) async fn sync_tag(
         }
         let local = local_by_name.get(name).copied();
         let remote = uploaded.get(name).copied();
-        let plan = plan_asset(
-            local.map(|l| LocalView {
-                sha256: &l.sha256,
-                signature: matches!(l.source, LocalSource::Signature { .. }),
-            }),
-            remote.map(remote_view),
-            entry,
-            mirror.direction,
-        );
+        let plan = plan_asset(local.map(local_view), remote.map(remote_view), entry, mirror.direction);
         let result = match plan {
             AssetPlan::InSync => {
                 if entry.is_some_and(|e| e.attempts > 0 || e.last_error.is_some() || e.retry_after > 0) {
@@ -500,23 +575,14 @@ pub(super) async fn sync_tag(
             AssetPlan::Conflict => Ok(Some(Outcome::Conflict)),
             AssetPlan::Skip(s) => Ok(Some(Outcome::Skipped(s))),
             AssetPlan::Deleted(deleted_on) => {
-                let unchanged = match (deleted_on, local, remote, entry) {
-                    (ReleaseSide::Remote, Some(l), _, Some(e)) => l.sha256 == e.sha256,
-                    (ReleaseSide::Local, _, Some(r), Some(e)) => remote_unchanged(&remote_view(r), e),
-                    _ => false,
+                let seen = Seen {
+                    name,
+                    local,
+                    remote,
+                    entry,
+                    prior: prior.and_then(|p| p.get(name)),
                 };
-                let signature = local.is_some_and(|l| matches!(l.source, LocalSource::Signature { .. }));
-                let verdict = match (deleted_on, signature) {
-                    (ReleaseSide::Remote, true) => AssetVerdict::Leave(AssetSkip::Signature),
-                    _ => delete::judge_asset(
-                        mirror,
-                        tag,
-                        deleted_on,
-                        unchanged,
-                        prior.and_then(|p| p.get(name)),
-                        trigger,
-                    ),
-                };
+                let verdict = seen.judge(mirror, tag, deleted_on, trigger);
                 match verdict {
                     AssetVerdict::Leave(s) => Ok(Some(Outcome::Skipped(s))),
                     AssetVerdict::Conflict => {
@@ -528,15 +594,9 @@ pub(super) async fn sync_tag(
                         continue;
                     }
                     verdict @ (AssetVerdict::Delete | AssetVerdict::Queue) => {
-                        let doomed = match (local, remote) {
-                            (Some(l), None) => Doomed::LocalAsset {
-                                sha256: l.sha256.clone(),
-                            },
-                            (None, Some(r)) => Doomed::RemoteAsset { id: r.id },
-                            _ => {
-                                status.insert(name.to_string(), ReleaseSyncState::Error("nothing to delete".into()));
-                                continue;
-                            }
+                        let Some(doomed) = seen.doomed() else {
+                            status.insert(name.to_string(), ReleaseSyncState::Error("nothing to delete".into()));
+                            continue;
                         };
                         candidates.push(Candidate::new(
                             tag,

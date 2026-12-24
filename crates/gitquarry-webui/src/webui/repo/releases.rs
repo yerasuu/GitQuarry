@@ -12,7 +12,7 @@ use crate::auth::web::login;
 use crate::webui::page_chrome::{HeaderExtras, header_bar};
 use crate::webui::{
     AppError, State_, csrf_field, effective_density, effective_locale, effective_theme, layout, markdown, non_empty,
-    owner_is_linkable, raw_link, repo_link, require_csrf, require_login, tracker_ui_active, url_encode,
+    owner_is_linkable, raw_link, repo_link, repo_settings, require_csrf, require_login, tracker_ui_active, url_encode,
 };
 use axum::extract::{Form, Multipart, Path, State};
 use axum::http::HeaderMap;
@@ -281,6 +281,8 @@ pub async fn render_release_detail(
     // of their (still real, still downloadable-by-that-name) raw filename.
     let source_tar_gz = git::browse::archive_filename(repo_name, tag, "tar.gz");
     let source_zip = git::browse::archive_filename(repo_name, tag, "zip");
+    let me = login::current_user(ctx, headers).await;
+    let mirrors = repo_settings::render_linked_mirrors(ctx, &resolved.uid, repo_name, tag, me.as_ref(), locale).await?;
 
     Ok(html! {
         h3 {
@@ -296,6 +298,7 @@ pub async fn render_release_detail(
             p class="muted" { (t::dangling_tag_notice_prefix(locale)) code { (tag) } (t::dangling_tag_notice_suffix(locale)) }
         }
         p class="muted" { (t::created_by_prefix(locale)) (release.created_at) (t::created_by_middle(locale)) (release.created_by) }
+        (mirrors)
         (PreEscaped(markdown::render(&release.notes)))
 
         h4 { (t::assets_heading(locale)) }

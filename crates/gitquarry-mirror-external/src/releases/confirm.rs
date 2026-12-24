@@ -56,11 +56,8 @@ pub(super) async fn settle(
 ) -> Result<Vec<Candidate>> {
     let (ctx, mirror) = (run.ctx, run.mirror);
     let confirm = mirror.deletions == RefDeletionMode::Confirm;
-    if confirm
-        && !candidates.is_empty()
-        && let Some(message) = delete::breaker(run, &candidates)
-    {
-        delete::hold_back(run, candidates, message, report, status, asset_status).await;
+    if confirm && let Some(block) = delete::breaker(mirror, run.spent, run.vanished, candidates.len()) {
+        delete::hold_back(run, candidates, block, report, status, asset_status).await;
         return Ok(Vec::new());
     }
     let wanted: Vec<_> = candidates.iter().map(Candidate::pending).collect();

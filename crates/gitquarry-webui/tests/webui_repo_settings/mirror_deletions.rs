@@ -711,3 +711,71 @@ async fn malformed_release_entries_are_refused_at_the_edge() {
     }
     assert_eq!(records(&gq, &mirror).await[0].status, PendingStatus::Pending);
 }
+
+#[tokio::test]
+async fn the_preview_names_the_releases_a_run_would_queue() {
+    use gitquarry_core::domain::release;
+    use gitquarry_core::storage::settings;
+    use gitquarry_i18n::Locale;
+    use gitquarry_mirror_external::engine::{SyncTrigger, sync_repo_mirrors};
+    use gitquarry_test_support::fake_github::FakeGitHub;
+
+    let gq = Instance::new().await;
+    let repo = gq.resolved().await;
+    let work = gitquarry_test_support::Work::new().await;
+    work.commit(&[("f.txt", "one\n")], "one").await;
+    gitquarry_test_support::git(work.path(), &["tag", "v1"]).await;
+    work.push(&repo, "refs/heads/main").await;
+    let backend = gq.ctx.backend();
+    let (mut allowed, etag) = settings::get_settings(backend.as_ref(), &gq.ctx.cipher).await.unwrap();
+    allowed.mirror_extra_hosts.push("http://127.0.0.1".to_string());
+    settings::put_settings(backend.as_ref(), &allowed, etag.as_deref(), &gq.ctx.cipher)
+        .await
+        .unwrap();
+    let fake = FakeGitHub::start("acme", "demo").await;
+    let mirror = gitquarry_mirror_external::domain::create(
+        &gq.ctx,
+        &repo.uid,
+        ExternalMirror {
+            remote_url: fake.repo_url("acme", "demo"),
+            token: gitquarry_mirror_external::publish::MirrorToken::new(fake.token.clone()),
+            provider: ExternalMirrorProvider::GitHub,
+            direction: SyncDirection::Bidirectional,
+            enabled: true,
+            sync_releases: true,
+            deletions: RefDeletionMode::Confirm,
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    release::create(&gq.ctx, &repo, "v1", "One", "", false, false, "alice", Locale::En)
+        .await
+        .unwrap();
+    for _ in 0..2 {
+        sync_repo_mirrors(&gq.ctx, &repo, SyncTrigger::Sweep).await.unwrap();
+    }
+    assert_eq!(fake.releases().len(), 1);
+
+    let alice = gq.login("alice").await;
+    let fields = [("conf_action", "preview_deletions"), ("mirror_id", mirror.id.as_str())];
+    let nothing = gq.save(&alice, &fields).await;
+    assert!(
+        nothing.body.contains("the next run would delete nothing."),
+        "{}",
+        nothing.body
+    );
+
+    release::delete(&repo, "v1").await.unwrap();
+    let preview = gq.save(&alice, &fields).await;
+    assert!(
+        preview
+            .body
+            .contains("of the releases, it would queue for approval: release v1 (on the remote)"),
+        "{}",
+        preview.body
+    );
+    assert!(!preview.body.contains("would delete nothing"), "{}", preview.body);
+    assert_eq!(fake.releases().len(), 1);
+    assert!(records(&gq, &mirror).await.is_empty(), "a preview queued a deletion");
+}

@@ -247,50 +247,89 @@ pub(super) struct Run<'a> {
     pub(super) repo: &'a str,
     /// Why this pass's listing can't be trusted to delete from: most of
     /// what the mirror linked vanished from it at once.
-    pub(super) vanished: Option<String>,
+    pub(super) vanished: Option<Vanished>,
 }
 
-/// Why `candidates` must all be held back, or `None`: more of them than the
-/// cap the ref phase left, or a listing [`Run::vanished`] calls
-/// untrustworthy. Holds for `Confirm` as for `Auto`, so a listing gone wrong
-/// can't flood the queue either. So does the mirror's first run that may
-/// delete (`ExternalMirror::deletions_ready`).
+/// How many of the releases a mirror linked, and this side still holds, one
+/// listing left out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Vanished {
+    pub(super) vanished: usize,
+    pub(super) linked: usize,
+}
+
+/// Why a run deletes, and queues, none of the release deletions it found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReleaseDeletionBlock {
+    /// The mirror's first run that may delete, which deletes nothing
+    /// (`ExternalMirror::deletions_ready`).
+    FirstRun,
+    /// Most of what the mirror linked is missing from one listing, which a
+    /// token that lost access looks like too.
+    MassVanish { vanished: usize, linked: usize },
+    /// More deletions than the `left` ones the ref phase left of the
+    /// mirror's cap.
+    Capped { left: u32 },
+}
+
+/// Why `count` deletions must all be held back, or `None`: more of them than
+/// the cap the ref phase left (`spent` is what it used), or a listing most of
+/// the linked releases vanished from. Holds for `Confirm` as for `Auto`, so a
+/// listing gone wrong can't flood the queue either.
 ///
 /// Unlike refs, an empty forge listing alone is no circuit breaker:
 /// deleting a repo's last release or two is ordinary. The cap alone isn't
 /// enough either, since it is per run and a listing that keeps hiding the
 /// same releases would empty this side a cap at a time.
-pub(super) fn breaker(run: &Run<'_>, candidates: &[Candidate]) -> Option<String> {
-    let cap = run.mirror.deletion_cap().saturating_sub(run.spent);
-    let over_cap = u32::try_from(candidates.len()).unwrap_or(u32::MAX) > cap;
-    match &run.vanished {
-        _ if !run.mirror.deletions_ready => Some(format!(
-            "release deletions held back: this is the mirror's first sync since this server was upgraded or its \
-             deletions were turned on, and it deletes nothing; the next one may. Held back: {}",
-            held_back(candidates)
-        )),
-        Some(reason) => Some(format!("{reason} Held back: {}", held_back(candidates))),
-        None if over_cap => Some(format!(
-            "release deletions blocked: {} release(s) to delete is over the {cap} left of this mirror's cap this \
-             run; nothing was deleted. Raise max_deletions_per_run or delete them by hand. Held back: {}",
-            candidates.len(),
-            held_back(candidates)
-        )),
+pub(super) fn breaker(
+    mirror: &ExternalMirror,
+    spent: u32,
+    vanished: Option<Vanished>,
+    count: usize,
+) -> Option<ReleaseDeletionBlock> {
+    let left = mirror.deletion_cap().saturating_sub(spent);
+    match vanished {
+        _ if count == 0 => None,
+        _ if !mirror.deletions_ready => Some(ReleaseDeletionBlock::FirstRun),
+        Some(Vanished { vanished, linked }) => Some(ReleaseDeletionBlock::MassVanish { vanished, linked }),
+        None if u32::try_from(count).unwrap_or(u32::MAX) > left => Some(ReleaseDeletionBlock::Capped { left }),
         None => None,
     }
 }
 
-/// Marks every one of `candidates` held back for `message`, audited when
+fn block_text(block: ReleaseDeletionBlock, candidates: &[Candidate]) -> String {
+    let held = held_back(candidates);
+    match block {
+        ReleaseDeletionBlock::FirstRun => format!(
+            "release deletions held back: this is the mirror's first sync since this server was upgraded or its \
+             deletions were turned on, and it deletes nothing; the next one may. Held back: {held}"
+        ),
+        ReleaseDeletionBlock::MassVanish { vanished, linked } => format!(
+            "release deletions blocked: {vanished} of the {linked} releases this mirror linked are missing from \
+             the forge's listing at once, which a token that lost access or a forge answering an empty list \
+             also looks like; nothing was deleted. Check the mirror's token, or delete them by hand if they are \
+             really gone. Held back: {held}"
+        ),
+        ReleaseDeletionBlock::Capped { left } => format!(
+            "release deletions blocked: {} release(s) to delete is over the {left} left of this mirror's cap this \
+             run; nothing was deleted. Raise max_deletions_per_run or delete them by hand. Held back: {held}",
+            candidates.len()
+        ),
+    }
+}
+
+/// Marks every one of `candidates` held back by `block`, audited when
 /// the block starts or its candidates change rather than once per sweep.
 pub(super) async fn hold_back(
     run: &Run<'_>,
     candidates: Vec<Candidate>,
-    message: String,
+    block: ReleaseDeletionBlock,
     report: &mut ReleaseReport,
     status: &mut BTreeMap<String, ReleaseSyncState>,
     asset_status: &mut AssetStatus,
 ) {
     let (ctx, mirror) = (run.ctx, run.mirror);
+    let message = block_text(block, &candidates);
     let blocked = ReleaseSyncState::Skipped(BLOCKED_TEXT.to_string());
     let prior = |c: &Candidate| match &c.asset {
         None => run.prior.get(&c.tag),
@@ -343,8 +382,8 @@ pub(super) async fn apply(
     }
     let (ctx, mirror) = (run.ctx, run.mirror);
     let mirror_actor = format!("mirror:{}", mirror.id);
-    if let Some(message) = breaker(run, &candidates) {
-        hold_back(run, candidates, message, report, status, asset_status).await;
+    if let Some(block) = breaker(mirror, run.spent, run.vanished, candidates.len()) {
+        hold_back(run, candidates, block, report, status, asset_status).await;
         return;
     }
 

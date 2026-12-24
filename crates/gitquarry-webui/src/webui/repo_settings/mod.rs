@@ -914,7 +914,7 @@ pub(crate) use mirror_deletions::fetch_deletion_records;
 pub(crate) use mirror_force::fetch_forced_records;
 pub(crate) use mirrors::fetch_mr_links_by_mirror;
 pub(crate) use publish_mirrors::list_publish_mirrors;
-pub(crate) use release_status::fetch_release_links;
+pub(crate) use release_status::{fetch_release_links, render_linked_mirrors};
 pub(crate) use release_trash::fetch_release_trash;
 pub(crate) use required_reviewers::fetch_reviewers_without_grant;
 pub(crate) use webhooks::{DeliveryLog, fetch_delivery_log};

@@ -1,11 +1,12 @@
 //! What a mirror's next run would delete, for the mirror tab (§7.5 of
 //! `docs/external-mirror-concept.md`).
 
-use super::pending::{PendingDeletion, list_pending};
-use super::plan::{DeletionPlan, ProtectedRefs, plan_deletions};
+use super::pending::{PendingDeletion, PendingStatus, list_pending};
+use super::plan::{DeletionCandidate, DeletionDecision, DeletionPlan, DeletionSide, ProtectedRefs, plan_deletions};
 use crate::access;
+use crate::releases::{self, ReleaseDeletionPreview};
 use anyhow::{Result, bail};
-use gitquarry_core::app::AppContext;
+use gitquarry_core::app::{AppContext, ResolvedRepo};
 use gitquarry_core::storage::remote::Manifest;
 use gitquarry_core::storage::uid::Uid;
 use std::collections::HashMap;
@@ -13,15 +14,27 @@ use std::collections::HashMap;
 #[derive(Debug)]
 pub struct DeletionPreview {
     pub plan: DeletionPlan,
+    /// The releases and assets the same run would delete after the refs.
+    pub releases: ReleaseDeletionPreview,
     /// The queue as it stands, which the plan would reconcile on a real run.
     pub pending: Vec<PendingDeletion>,
+}
+
+/// One release, or one asset of it, that a run would delete.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ReleaseDeletion {
+    /// The side it is deleted from.
+    pub side: DeletionSide,
+    pub tag: String,
+    /// The asset's file name; `None` for the whole release.
+    pub asset: Option<String>,
 }
 
 /// Plans `mirror_id`'s deletions against both sides as they are now and
 /// returns the plan with the current queue. Writes nothing to the bucket or
 /// to the local mirror on disk: the local side is read from the repo's
-/// manifest, the remote side with one `ls-remote`, under the same host
-/// allowlist the sync checks.
+/// manifest, the remote side with one `ls-remote`, plus one release list when
+/// the mirror syncs releases, under the same host allowlist the sync checks.
 ///
 /// The answer can differ from what the next run does: either side may move
 /// in between, which is why every deletion is applied with a lease.
@@ -29,7 +42,7 @@ pub struct DeletionPreview {
 /// # Errors
 ///
 /// No such mirror; a host the instance doesn't allow; the remote can't be
-/// listed (the error carries no credential); a bucket error.
+/// listed, refs or releases (the error carries no credential); a bucket error.
 pub async fn preview_deletions(ctx: &AppContext, uid: &Uid, mirror_id: &str) -> Result<DeletionPreview> {
     let backend = ctx.backend();
     let (mirror, _etag) = access::get_external_mirror(backend.as_ref(), &ctx.cipher, uid, mirror_id).await?;
@@ -64,5 +77,30 @@ pub async fn preview_deletions(ctx: &AppContext, uid: &Uid, mirror_id: &str) -> 
         &ProtectedRefs::new(&config, head.as_deref(), &released_tags),
     );
     let pending = list_pending(ctx, uid, mirror_id).await?;
-    Ok(DeletionPreview { plan, pending })
+    let spent = match plan.decision {
+        DeletionDecision::Apply => plan.candidates.len(),
+        DeletionDecision::Queue => {
+            let approved = |c: &&DeletionCandidate| {
+                pending.iter().any(|e| {
+                    e.status == PendingStatus::Approved
+                        && e.ref_name == c.ref_name
+                        && e.side == c.side
+                        && e.expected_sha == c.expected_sha
+                })
+            };
+            plan.candidates.iter().filter(approved).count()
+        }
+        DeletionDecision::Nothing | DeletionDecision::Blocked(_) => 0,
+    };
+    let resolved = ResolvedRepo {
+        uid: uid.clone(),
+        remote: repo,
+    };
+    let spent = u32::try_from(spent).unwrap_or(u32::MAX);
+    let releases = releases::preview_deletions(ctx, &resolved, &mirror, spent, &pending).await?;
+    Ok(DeletionPreview {
+        plan,
+        releases,
+        pending,
+    })
 }

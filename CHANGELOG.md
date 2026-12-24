@@ -63,6 +63,9 @@ serves for the running version.
   `/_account/tokens` do.
 - `smoke.sh --no-web-ui` and `SMOKE_WEB_UI=no` in `deploy.conf` deploy an
   instance whose web UI is off.
+- The deletion preview of a mirror also names the releases and release assets the next run would delete or queue, and says when the first run, the cap or too many releases missing at once would hold them back.
+- The release status on the mirrors tab tells a conflict, a tag that is not synced and an immutable release apart from other skipped releases (`data-state` `conflict`, `tag_not_synced` and `immutable`, where all were `skipped`), and gives the reason in the page's language.
+- A release's page names the mirrors it is synced with, to those who may manage them.
 - Releases carry `gitquarry-X.Y.Z-vendor.tar.gz`, every dependency source the
   build needs, so a tag can be rebuilt with neither `git.yerasuu.com` nor
   crates.io reachable (`scripts/release-build.sh --vendor`, or
