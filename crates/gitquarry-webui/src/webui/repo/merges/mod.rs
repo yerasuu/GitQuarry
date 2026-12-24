@@ -729,16 +729,20 @@ pub(super) async fn render_merge_detail(
             let title = mr
                 .milestone
                 .and_then(|number| super::milestones::milestone_name(&milestones, unreadable, number));
-            let open_milestones: Vec<_> = milestones
+            // The one it already holds stays selectable even when closed;
+            // otherwise saving this form would silently clear it.
+            let selectable: Vec<_> = milestones
                 .into_iter()
-                .filter(|m| m.status == gitquarry_wire::tracker::MilestoneStatus::Open)
+                .filter(|m| {
+                    m.status == gitquarry_wire::tracker::MilestoneStatus::Open || mr.milestone == Some(m.number)
+                })
                 .collect();
             (
                 title,
                 html! {
                     div class="field" {
                         label { (t::milestone_label(locale)) }
-                        (super::milestones::render_milestone_select(&open_milestones, unreadable, mr.milestone, locale))
+                        (super::milestones::render_milestone_select(&selectable, unreadable, mr.milestone, locale))
                         (super::components::unreadable_notice(
                             unreadable,
                             gitquarry_i18n::web::repo::milestones::unreadable_milestones_warning,

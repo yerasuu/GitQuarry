@@ -5,9 +5,11 @@
 use axum::http::StatusCode;
 use gitquarry_core::auth::domain::user;
 use gitquarry_core::auth::entities::Permission;
+use gitquarry_core::domain::merge_request;
 use gitquarry_core::storage::entities::Visibility;
 use gitquarry_i18n::Locale;
 use gitquarry_test_support::{Session, TrackerFixture, tracker_fixture};
+use gitquarry_tracker::domain::milestone;
 use std::sync::Arc;
 
 async fn view(f: &TrackerFixture, query: &str, cookie: Option<&str>) -> String {
@@ -496,4 +498,83 @@ async fn editing_an_issue_on_a_damaged_milestone_does_not_take_it_off() {
     assert!(html.contains(r##"<option value="2" selected>#2</option>"##), "{html}");
     let html = view(&f, "view=issue&number=1", Some(&session.cookie)).await;
     assert!(!html.contains(r##"<option value="2""##), "{html}");
+}
+
+/// The value the milestone picker of merge request `number` posts, and
+/// whether it offers milestone 1.
+async fn picked_milestone(app: &axum::Router, session: &Session, number: u64) -> (String, bool) {
+    let page = session
+        .get(app, &format!("/team/proj?view=merge&number={number}"))
+        .await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    let picker = page.body.split(r#"<select name="milestone""#).nth(1).unwrap();
+    let picker = picker.split("</select>").next().unwrap();
+    let selected = picker
+        .split("<option value=\"")
+        .filter_map(|option| option.split_once('"'))
+        .find(|(_, rest)| rest.starts_with(" selected"))
+        .map_or(String::new(), |(value, _)| value.to_string());
+    (selected, picker.contains(r##"#1 v1.0"##))
+}
+
+/// The form offered open milestones only, so saving any change to a merge
+/// request on a closed one took it off (#933).
+#[tokio::test]
+async fn editing_a_merge_request_on_a_closed_milestone_does_not_take_it_off() {
+    let f = tracker_fixture(&[("a.txt", "a\n")]).await;
+    let mut numbers = Vec::new();
+    for branch in ["held", "free"] {
+        gitquarry_test_support::git(f.work.path(), &["checkout", "--quiet", "-B", branch, "main"]).await;
+        f.work.commit(&[(branch, "b\n")], branch).await;
+        f.work.push(&f.repo, &format!("refs/heads/{branch}")).await;
+        let new = merge_request::NewMergeRequest {
+            source_repo: &f.repo.uid,
+            source_branch: branch,
+            target_branch: "main",
+            title: branch,
+            description: "",
+            author: "alice",
+        };
+        let mr = merge_request::create(&f.ctx, &f.repo, new, Locale::En).await.unwrap();
+        numbers.push(mr.number);
+    }
+    let (held, free) = (numbers[0], numbers[1]);
+    milestone::create(&f.tracker, &f.target, "v1.0", "", "", "")
+        .await
+        .unwrap();
+    let edit = merge_request::MrMetadataEdit {
+        title: "held",
+        description: "",
+        labels_csv: "",
+        assignees_csv: "",
+        reviewers_csv: "",
+        milestone: Some(1),
+    };
+    merge_request::edit_metadata(&f.ctx, &f.repo, held, edit, "alice", Locale::En)
+        .await
+        .unwrap();
+    milestone::close(&f.tracker, &f.target, 1, Locale::En).await.unwrap();
+    gitquarry_test_support::user(&f.ctx, "carol", false).await;
+    user::set_repo_perm(&f.ctx, "carol", "team/proj", Some(Permission::Developer), Locale::En)
+        .await
+        .unwrap();
+    let app = gitquarry_webui::webui::router(Arc::clone(&f.ctx));
+    let session = Session::login(&app, "carol").await;
+
+    let (posted, _) = picked_milestone(&app, &session, held).await;
+    let (uid, number) = (f.repo.uid.to_string(), held.to_string());
+    let fields = [
+        ("repo_uid", uid.as_str()),
+        ("number", &number),
+        ("title", "renamed"),
+        ("milestone", &posted),
+    ];
+    let page = session.post(&app, "/_merges/edit_metadata/team/proj", &fields).await;
+    assert_eq!(page.status, StatusCode::SEE_OTHER, "{}", page.body);
+    let stored = merge_request::get(&f.ctx, &f.repo, held).await.unwrap().unwrap();
+    assert_eq!((stored.title.as_str(), stored.milestone), ("renamed", Some(1)));
+
+    // Closed, it isn't offered to a merge request that isn't on it.
+    let offered = picked_milestone(&app, &session, free).await;
+    assert_eq!(offered, (String::new(), false));
 }

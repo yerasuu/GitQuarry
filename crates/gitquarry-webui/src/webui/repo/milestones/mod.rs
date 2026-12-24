@@ -238,10 +238,9 @@ pub async fn render_milestones_list(
 }
 
 /// A `<select>` of the milestones it is given plus a "none" option — used
-/// by `webui::repo::issues::render_issue_detail`'s edit form, which passes
-/// the open ones and the issue's current one. A closed milestone can't be
-/// newly assigned (`domain::issue::edit` refuses it), so it appears only when
-/// the issue already holds it. With `unreadable` milestones missing from the
+/// by the edit forms of an issue and of a merge request, which pass the open
+/// ones and the current one: a closed milestone isn't offered, but leaving out
+/// the one already held would clear it on save. With `unreadable` milestones missing from the
 /// listing, a `selected` one that isn't in it stays as an option by number:
 /// otherwise saving the form would clear it.
 pub fn render_milestone_select(

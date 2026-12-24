@@ -166,6 +166,7 @@ serves for the running version.
 - One damaged issue no longer takes down the issue pages of its repository nor the merge request pages, which list the issues that mention them. They show the rest and warn that related issues may be missing, and the index behind those lists is built around the damaged issue instead of being tried again and again. Editing an issue's parent or dependencies still stops at a damaged issue, and the form keeps the links to it.
 - The board opens when the issue behind one of its cards is damaged: the card says that it can't be read and the page warns of it. It answered an error until the issue was repaired.
 - A push raises the "updated" webhook of every open merge request on the branch even if another merge request of the repository is damaged. One damaged record silenced them all; now only its own is missing.
+- Saving the edit form of a merge request that is on a closed milestone keeps it there. The form didn't offer that milestone, so any change took the merge request off it.
 - A commit's "verified" badge is worked out again after a GPG key or an email changes even if the bucket fails once right then. It could go on vouching for a key its account had removed.
 - A push that lands while the repository's settings are being saved counts against its owner's storage quota. Its size was left out for good.
 - Deleting a repository fails, with nothing changed, when it can't be listed for the purge that follows its grace window. It used to be deleted anyway and its data stayed in the bucket for good.
