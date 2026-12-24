@@ -136,10 +136,8 @@ async fn a_banned_sister_is_neither_pushed_to_nor_reconciled_with() {
     let shutdown = ModuleShutdown::default();
     let tick = tokio::spawn(sister::run_periodic_reconcile_tick(
         shutdown.clone(),
-        Arc::clone(&state.backend),
-        Arc::clone(&state.cipher),
+        Arc::clone(&state),
         1,
-        AllowInsecure,
     ));
     tokio::time::sleep(Duration::from_millis(1500)).await;
     shutdown.begin_drain();

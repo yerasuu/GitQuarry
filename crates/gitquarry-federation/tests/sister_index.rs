@@ -7,9 +7,10 @@ mod common;
 use common::CountingBackend;
 use gitquarry_federation::entities::Peer;
 use gitquarry_federation::sister::{self, BanAction, BanEventWire};
+use gitquarry_federation::state::FederationState;
 use gitquarry_federation::validate::PeerTransport::AllowInsecure;
 use gitquarry_federation::{access, domain};
-use gitquarry_test_support::{backend, cipher};
+use gitquarry_test_support::{backend, cipher, federation_state};
 use gitquarry_wire::shutdown::ModuleShutdown;
 use s3db::{Backend, Cipher, list_all_keys};
 use std::sync::Arc;
@@ -66,14 +67,14 @@ async fn drop_lookups(bucket: &dyn Backend) {
 }
 
 async fn one_reconcile_tick(bucket: &Arc<dyn Backend>, cipher: &Arc<Cipher>) {
+    let dir = tempfile::tempdir().unwrap();
+    let state = Arc::new(FederationState {
+        backend: Arc::clone(bucket),
+        cipher: Arc::clone(cipher),
+        ..Arc::unwrap_or_clone(federation_state(dir.path(), "http://127.0.0.1:1"))
+    });
     let shutdown = ModuleShutdown::default();
-    let tick = tokio::spawn(sister::run_periodic_reconcile_tick(
-        shutdown.clone(),
-        Arc::clone(bucket),
-        Arc::clone(cipher),
-        3600,
-        AllowInsecure,
-    ));
+    let tick = tokio::spawn(sister::run_periodic_reconcile_tick(shutdown.clone(), state, 3600));
     // The first one comes at once, and a drain lets it finish.
     tokio::time::sleep(Duration::from_millis(300)).await;
     shutdown.begin_drain();

@@ -41,4 +41,16 @@ pub struct FederationState {
     pub peer_repos: Arc<PeerReposCache>,
 }
 
+impl FederationState {
+    /// Drops everything held in memory about the peers, so that a change this
+    /// process made to one (a ban above all) shows in the next answer instead
+    /// of once each copy runs out. What decides whether a peer may do something
+    /// reads its record every time and doesn't depend on this.
+    pub async fn forget_peers(&self) {
+        self.gossip.forget_peers().await;
+        self.peer_overrides.forget().await;
+        self.peer_repos.forget();
+    }
+}
+
 pub type State_ = axum::extract::State<Arc<FederationState>>;

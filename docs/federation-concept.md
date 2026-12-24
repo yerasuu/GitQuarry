@@ -397,7 +397,8 @@ mirror sweep.
   `GET /_federation/gossip/peers`. The first answers with up to 64 random table
   entries (discovery, vouching for none), the second with up to 64 of the peers
   this instance has linked and not banned, marked `vouched: true` and read from
-  storage at most every 30 s.
+  storage at most every 30 s, and at once after a change on `/_peers` or a
+  sister's ban in this process.
 - An inbound announce is cut to 64 candidates, the announcer included, and each
   has to **confirm its name** before it is stored: `GET
   /_federation/gossip/peers?confirm=<name>&at=<web_base_url>` at its own URL
@@ -413,7 +414,7 @@ mirror sweep.
 - Outbound: at start (in the background) federation announces to each
   `seed_peers` entry (needs `own_*_base_url`), again to one that failed after 10 s and then
   twice as long each time (at most 1 h, 10 attempts, about 2.5 h in all), and every `gossip_interval_secs`
-  to a random sample of up to 8 table entries (each announce takes at most 30 s;
+  to a random sample of up to 8 table entries (the bans are read first, and nothing is announced while they can't be; each announce takes at most 30 s;
   answers are verified 16 at a time and only the first 64 entries are considered).
 - Table (in memory, lost on restart): at most 500 entries; names must be valid
   peer names (the rule for a new one, section 6), URLs at most
@@ -481,7 +482,7 @@ tokens, as a sliding window kept in memory (it resets on restart):
   text match on the caller address, never an identity proof: anyone sharing the
   peer's egress address gets the same treatment and the peer can evade it by
   calling from elsewhere. Overrides are cached for 30 s (dropped at once by any
-  `/_peers` change); `rate_limit_peer_override_by_ip = false` ignores them all.
+  `/_peers` change and by a sister's ban); `rate_limit_peer_override_by_ip = false` ignores them all.
 - Core has its own separate limits (git, login, API); they are not federation's.
 
 ## 9. Transport policy

@@ -129,7 +129,7 @@ pub(crate) async fn handler_ban_event_post(State(state): State_, headers: Header
     };
     match sister::receive_ban_event(state.backend.as_ref(), &state.cipher, &sister_peer, &event).await {
         Ok(()) => {
-            state.peer_repos.forget();
+            state.forget_peers().await;
             json_response(StatusCode::OK, &serde_json::json!({ "ok": true }))
         }
         Err(e) => {

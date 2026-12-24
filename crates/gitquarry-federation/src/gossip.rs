@@ -421,6 +421,13 @@ impl GossipTable {
         self.read_peers(backend, cipher, transport).await.map(drop)
     }
 
+    /// Makes the next [`Self::vouched_for`] or [`Self::refresh_bans`] read the
+    /// peers again. A read under way is waited for, since it may have started
+    /// before the change this is called for.
+    pub async fn forget_peers(&self) {
+        *self.vouched.lock().await = None;
+    }
+
     /// All of [`Self::vouched_for`], with the table aligned to the peers
     /// whenever they are read anew.
     async fn read_peers(
@@ -884,12 +891,28 @@ async fn retry_until_spent(state: &crate::state::FederationState, mut seeds: Vec
             return;
         }
         tokio::time::sleep(delay).await;
-        seeds = bootstrap_seeds(&state.gossip, &seeds, self_info, state.peer_transport).await;
+        if knows_bans(state).await {
+            seeds = bootstrap_seeds(&state.gossip, &seeds, self_info, state.peer_transport).await;
+        }
         delay = (delay * 2).min(SEED_RETRY_MAX_DELAY);
     }
     for seed_url in &seeds {
         tracing::warn!(target: "gitquarry_federation::gossip", seed_url, attempts = SEED_RETRY_ATTEMPTS, "gave up on a seed until the next restart");
     }
+}
+
+/// Brings the bans up to date before this instance announces itself: the last
+/// tick may be long ago, and a peer banned since must not hear from it. `false`
+/// if they can't be read, when nothing is to be announced.
+async fn knows_bans(state: &FederationState) -> bool {
+    let read = state
+        .gossip
+        .refresh_bans(state.backend.as_ref(), &state.cipher, state.peer_transport)
+        .await;
+    if let Err(e) = &read {
+        tracing::warn!(target: "gitquarry_federation::gossip", error = %format!("{e:#}"), "couldn't read the bans, so nothing is announced for now");
+    }
+    read.is_ok()
 }
 
 /// Collects corroboration by pulling every non-banned linked peer's own
@@ -1019,7 +1042,9 @@ pub async fn run_periodic_tick(
 ) {
     let mut ticker = tokio::time::interval(Duration::from_secs(interval_secs.max(1)));
     while shutdown.next_tick(&mut ticker).await {
-        if let Some(self_info) = &state.self_announce {
+        if let Some(self_info) = &state.self_announce
+            && knows_bans(&state).await
+        {
             // At once, so the tick waits one `ANNOUNCE_BUDGET` rather than one per peer sampled.
             let mut set = tokio::task::JoinSet::new();
             for peer in state.gossip.sample(8) {

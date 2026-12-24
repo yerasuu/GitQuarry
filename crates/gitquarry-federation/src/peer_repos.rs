@@ -45,8 +45,8 @@ const VIEW_BUDGET: Duration = Duration::from_secs(3);
 
 /// How long the peers read for an answer are used again before they are read
 /// anew. Short, since a ban that doesn't go through
-/// [`PeerReposCache::forget`] (a sister's, learned at reconciliation) shows
-/// only once this runs out.
+/// [`PeerReposCache::forget`] (one another process on the same bucket stored)
+/// shows only once this runs out.
 const VIEW_TTL: Duration = Duration::from_secs(10);
 
 /// How long a failure to read them is repeated to further views. Views read

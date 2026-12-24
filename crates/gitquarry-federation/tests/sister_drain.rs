@@ -50,10 +50,8 @@ async fn a_reconcile_pass_ends_with_the_drain() {
     let shutdown = ModuleShutdown::default();
     let tick = tokio::spawn(sister::run_periodic_reconcile_tick(
         shutdown.clone(),
-        Arc::clone(&state.backend),
-        Arc::clone(&state.cipher),
+        Arc::clone(&state),
         3600,
-        state.peer_transport,
     ));
     let deadline = Instant::now() + Duration::from_secs(10);
     while calls.load(Ordering::SeqCst) == 0 {

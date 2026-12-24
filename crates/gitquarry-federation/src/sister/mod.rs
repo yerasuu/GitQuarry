@@ -24,6 +24,7 @@ pub use end::{deactivate, end, lift_bans_from};
 
 use crate::access::{self, sister_index};
 use crate::entities::{Peer, PeerAccessLevel};
+use crate::state::FederationState;
 use crate::time::now_secs;
 use crate::user_error::UserError;
 use crate::validate::{
@@ -757,31 +758,30 @@ async fn index_sister(backend: &dyn Backend, cipher: &Cipher, sister: &Peer, pee
 /// already received is still merged.
 pub async fn run_periodic_reconcile_tick(
     shutdown: gitquarry_wire::shutdown::ModuleShutdown,
-    backend: std::sync::Arc<dyn Backend>,
-    cipher: std::sync::Arc<Cipher>,
+    state: std::sync::Arc<FederationState>,
     interval_secs: u64,
-    transport: PeerTransport,
 ) {
+    let (backend, cipher, transport) = (state.backend.as_ref(), state.cipher.as_ref(), state.peer_transport);
     let mut interval = tokio::time::interval(std::time::Duration::from_secs(interval_secs.max(1)));
     while shutdown.next_tick(&mut interval).await {
-        let peers = match access::list_all_peers(backend.as_ref(), &cipher).await {
+        let peers = match access::list_all_peers(backend, cipher).await {
             Ok(peers) => peers,
             Err(e) => {
                 tracing::warn!(target: "gitquarry_federation::sister", error = %format!("{e:#}"), "sister reconcile tick couldn't list peers");
                 continue;
             }
         };
-        if let Err(e) = end::lift_orphaned_bans(backend.as_ref(), &cipher, &peers).await {
+        if let Err(e) = end::lift_orphaned_bans(backend, cipher, &peers).await {
             tracing::warn!(target: "gitquarry_federation::sister", error = %format!("{e:#}"), "couldn't lift the bans of sisters that are gone");
         }
         // Before any of them is called, as a slow one would hold up the rest.
         for sister in peers.iter().filter(|p| is_active_sister(p)) {
-            if let Err(e) = index_sister(backend.as_ref(), &cipher, sister, &peers).await {
+            if let Err(e) = index_sister(backend, cipher, sister, &peers).await {
                 tracing::warn!(target: "gitquarry_federation::sister", sister = %sister.name, error = %format!("{e:#}"), "couldn't update a sister's lookups; its calls may be refused");
             }
         }
         for sister in peers.into_iter().filter(is_active_sister) {
-            let secret = match credential_for(backend.as_ref(), &cipher, &sister.name).await {
+            let secret = match credential_for(backend, cipher, &sister.name).await {
                 Ok(Some(secret)) => secret,
                 _ => continue,
             };
@@ -791,7 +791,7 @@ pub async fn run_periodic_reconcile_tick(
                 fetched = crate::instance_client::fetch_sister_bans(&sister.web_base_url, &secret, transport) => fetched,
             };
             let reconciled = match fetched {
-                Ok(remote_bans) => merge_sister_bans(backend.as_ref(), &cipher, &sister, &remote_bans).await,
+                Ok(remote_bans) => merge_sister_bans(backend, cipher, &sister, &remote_bans).await,
                 Err(e) => Err(e),
             };
             if let Err(e) = reconciled {
@@ -802,6 +802,8 @@ pub async fn run_periodic_reconcile_tick(
                     "sister reconciliation failed"
                 );
             }
+            // Also after a failure, which may have come with some bans stored.
+            state.forget_peers().await;
         }
     }
 }

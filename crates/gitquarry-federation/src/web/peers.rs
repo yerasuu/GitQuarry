@@ -212,10 +212,8 @@ pub(crate) async fn handler_peers_post(
         },
         other => Some(gitquarry_i18n::shared::unknown_action(locale, other)),
     };
-    // Any of these can change whose address carries which override, and
-    // which peers' repos core lists.
-    state.peer_overrides.forget().await;
-    state.peer_repos.forget();
+    // Whatever became of it: one that failed half-way may have changed a peer.
+    state.forget_peers().await;
     peers_page(&state, &headers, message, &t::change_saved(locale)).await
 }
 

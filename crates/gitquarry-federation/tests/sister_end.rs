@@ -7,7 +7,6 @@ use gitquarry_federation::access;
 use gitquarry_federation::entities::Peer;
 use gitquarry_federation::sister::{self, BanAction, BanEventWire};
 use gitquarry_federation::state::FederationState;
-use gitquarry_federation::validate::PeerTransport::AllowInsecure;
 use gitquarry_federation::web::router;
 use gitquarry_test_support::{Page, federation_state, send};
 use gitquarry_wire::shutdown::ModuleShutdown;
@@ -128,14 +127,12 @@ async fn a_pending_sister_request_can_be_withdrawn() {
     );
 }
 
-async fn one_reconcile_tick(state: &FederationState) {
+async fn one_reconcile_tick(state: &Arc<FederationState>) {
     let shutdown = ModuleShutdown::default();
     let tick = tokio::spawn(sister::run_periodic_reconcile_tick(
         shutdown.clone(),
-        Arc::clone(&state.backend),
-        Arc::clone(&state.cipher),
+        Arc::clone(state),
         3600,
-        AllowInsecure,
     ));
     // The first one comes at once.
     tokio::time::sleep(Duration::from_millis(500)).await;

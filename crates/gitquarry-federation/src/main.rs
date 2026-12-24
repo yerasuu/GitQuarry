@@ -153,10 +153,8 @@ async fn run() -> Result<()> {
     });
     shutdown.spawn(gitquarry_federation::sister::run_periodic_reconcile_tick(
         shutdown.clone(),
-        Arc::clone(&state.backend),
-        Arc::clone(&state.cipher),
+        Arc::clone(&state),
         config.sister_reconcile_interval_secs,
-        peer_transport,
     ));
 
     web::run_server(
