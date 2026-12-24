@@ -417,6 +417,7 @@ pub(crate) async fn handler_repo_conf_post(
     let reviewers_without_grant =
         fetch_reviewers_without_grant(&ctx, &resolved.uid, &config, section_for_action(&form.action)).await?;
     let mirrors_list = gitquarry_mirror_external::domain::list_with_etags(&ctx, &resolved.uid).await?;
+    let unfinished_deletions = gitquarry_mirror_external::domain::unfinished_deletions(&ctx, &resolved.uid).await?;
     let mr_links_by_mirror = mirrors::fetch_mr_links_by_mirror(&ctx, &resolved.uid, &mirrors_list).await?;
     let deletion_records = mirror_deletions::fetch_deletion_records(&ctx, &resolved.uid, &mirrors_list).await?;
     let forced_records = mirror_force::fetch_forced_records(&ctx, &resolved.uid, &mirrors_list).await?;
@@ -439,6 +440,7 @@ pub(crate) async fn handler_repo_conf_post(
             mirrors::render_mirrors_section(
                 &name,
                 &mirrors_list,
+                &unfinished_deletions,
                 mirrors::MirrorRows {
                     mr_links: &mr_links_by_mirror,
                     deletion_records: &deletion_records,
@@ -487,6 +489,7 @@ pub(crate) async fn handler_repo_conf_post(
                         granted: &granted,
                         reviewers_without_grant: &reviewers_without_grant,
                         mirrors: &mirrors_list,
+                        unfinished_mirror_deletions: &unfinished_deletions,
                         mr_links: &mr_links_by_mirror,
                         deletion_records: &deletion_records,
                         forced_records: &forced_records,
@@ -545,6 +548,7 @@ pub(crate) async fn handler_repo_conf_post(
             granted: &granted,
             reviewers_without_grant: &reviewers_without_grant,
             mirrors: &mirrors_list,
+            unfinished_mirror_deletions: &unfinished_deletions,
             mr_links: &mr_links_by_mirror,
             deletion_records: &deletion_records,
             forced_records: &forced_records,
@@ -930,6 +934,8 @@ pub(crate) struct RepoState<'a> {
     /// Each mirror with its current etag — the edit form's CAS guard, see
     /// `mirrors::render_mirror_form`.
     pub mirrors: &'a [(gitquarry_mirror_external::access::ExternalMirror, String)],
+    /// `gitquarry_mirror_external::domain::unfinished_deletions`.
+    pub unfinished_mirror_deletions: &'a std::collections::BTreeSet<String>,
     /// Track B: every mirror's linked MRs, keyed by mirror id — see
     /// `mirrors::fetch_mr_links_by_mirror`.
     pub mr_links: &'a std::collections::HashMap<String, Vec<gitquarry_mirror_external::access::ExternalPrLink>>,
@@ -1146,6 +1152,7 @@ pub(crate) fn render_settings_section(
         granted,
         reviewers_without_grant,
         mirrors,
+        unfinished_mirror_deletions,
         mr_links,
         deletion_records,
         forced_records,
@@ -1254,6 +1261,7 @@ pub(crate) fn render_settings_section(
             (mirrors::render_mirrors_section(
                 repo_name,
                 mirrors,
+                unfinished_mirror_deletions,
                 mirrors::MirrorRows { mr_links, deletion_records, forced_records, release_links },
                 mirror_delete,
                 csrf,

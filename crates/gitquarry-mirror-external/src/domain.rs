@@ -7,6 +7,7 @@ use crate::access::{self, ExternalMirror};
 use anyhow::{Context, Result, bail};
 use gitquarry_core::app::AppContext;
 use gitquarry_core::storage::{Backend, Cas, REPOS_PREFIX, list_all_keys, uid::Uid};
+use std::collections::BTreeSet;
 
 /// Creates a brand-new mirror, minting its id — whatever `mirror.id`
 /// carried is overwritten, so this can never be talked into overwriting an
@@ -141,8 +142,8 @@ impl std::error::Error for RestorableRecords {}
 /// While a record can still restore something the deletion needs
 /// [`DeleteConfirmation::PurgeRestorable`]; records that restore nothing
 /// (queue entries, restored or expired records, MR links) are purged
-/// without it. `Ok(None)` when there is no such mirror, and nothing is
-/// touched then. Returns the counts as found before the purge, with `total`
+/// without it. `Ok(None)` when there is no such mirror nor anything left of
+/// it, and nothing is touched then. Returns the counts as found before the purge, with `total`
 /// the entries actually purged. Audit is the caller's.
 ///
 /// The records go first: if the purge fails the mirror is still listed and
@@ -151,12 +152,17 @@ impl std::error::Error for RestorableRecords {}
 /// included, are forgotten: this mirror's and those any earlier deletion in
 /// the repo left behind.
 ///
+/// For one of [`unfinished_deletions`] this does what the earlier deletion
+/// didn't get to. No confirmation is asked then: its records can't restore
+/// anything without the mirror.
+///
 /// # Errors
 ///
 /// An invalid `mirror_id`; [`RestorableRecords`] without the confirmation,
 /// with nothing deleted; a bucket error, or a purge the bucket didn't
 /// finish. A failed purge of the archived copies comes after the mirror is
-/// gone, so it is reported with the mirror already deleted.
+/// gone, so it is reported with the mirror already deleted; deleting it again
+/// retries it.
 pub async fn delete(
     ctx: &AppContext,
     uid: &Uid,
@@ -166,7 +172,14 @@ pub async fn delete(
     // The id becomes a prefix every object under which is deleted.
     crate::validate::validate_mirror_id(mirror_id)?;
     let Some((mirror, _etag)) = get(ctx, uid, mirror_id).await? else {
-        return Ok(None);
+        if !unfinished_deletions(ctx, uid).await?.contains(mirror_id) {
+            return Ok(None);
+        }
+        let total = finish_deletion(ctx, uid, mirror_id).await?;
+        return Ok(Some(MirrorRecords {
+            total,
+            ..Default::default()
+        }));
     };
     let records = count_records(ctx, uid, &mirror).await?;
     if records.restorable() > 0 && confirmation == DeleteConfirmation::Unconfirmed {
@@ -176,10 +189,32 @@ pub async fn delete(
     let prefix = records_prefix(uid, mirror_id);
     let mut purged = purge(backend.as_ref(), &prefix).await?;
     access::delete_external_mirror(backend.as_ref(), &ctx.cipher, uid, mirror_id).await?;
-    // Again after the mirror is gone: a sync that read it before may have
-    // written a record since the first purge, and no later run would
-    // remove that one.
-    purged += purge(backend.as_ref(), &prefix).await?;
+    purged += finish_deletion(ctx, uid, mirror_id).await?;
+    Ok(Some(MirrorRecords {
+        total: purged,
+        ..records
+    }))
+}
+
+/// Ids of the deleted mirrors with archived copies still in the bucket, token
+/// included: what [`delete`] on one of them purges. Their last step is that
+/// purge, so a deletion that failed at any step after the mirror was gone is
+/// in here.
+///
+/// # Errors
+///
+/// A bucket error.
+pub async fn unfinished_deletions(ctx: &AppContext, uid: &Uid) -> Result<BTreeSet<String>> {
+    access::mirrors_with_deleted_history(ctx.backend().as_ref(), uid).await
+}
+
+/// What is left to do once the mirror's own record is deleted. Returns how
+/// many records it purged.
+async fn finish_deletion(ctx: &AppContext, uid: &Uid, mirror_id: &str) -> Result<usize> {
+    let backend = ctx.backend();
+    // Although `delete` purged them before: a sync that read the mirror until
+    // then may have written a record since, and no later run would remove it.
+    let purged = purge(backend.as_ref(), &records_prefix(uid, mirror_id)).await?;
     refresh_mirrors_enabled_index(ctx, uid).await?;
     // An error rather than a warning although the mirror is already gone:
     // what is left is a live forge credential, so the user has to learn the
@@ -188,10 +223,7 @@ pub async fn delete(
     access::forget_deleted_mirror_history(backend.as_ref(), uid)
         .await
         .context("forgetting the deleted mirror's archived copies")?;
-    Ok(Some(MirrorRecords {
-        total: purged,
-        ..records
-    }))
+    Ok(purged)
 }
 
 fn records_prefix(uid: &Uid, mirror_id: &str) -> String {

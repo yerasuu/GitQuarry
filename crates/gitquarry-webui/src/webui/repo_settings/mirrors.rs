@@ -22,7 +22,7 @@ use gitquarry_mirror_external::domain::{self, DeleteConfirmation, MirrorRecords,
 use gitquarry_mirror_external::force::ForcedOverwrite;
 use gitquarry_mirror_external::release_link::ExternalReleaseLink;
 use maud::{Markup, PreEscaped, html};
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 /// Every linked MR for every mirror in `mirrors` that has `sync_merge_requests`
 /// on, keyed by mirror id — fetched once per page render/action and passed
@@ -318,19 +318,26 @@ pub(super) async fn delete_mirror(
     // Same 404 the edit and sync paths give for an unknown id: a plain `Ok`
     // here reported "mirror removed." for a mirror that was never there (a
     // double-submitted delete, a stale page).
-    let Some((mirror, _etag)) = domain::get(ctx, &resolved.uid, &form.mirror_id)
+    let mirror = domain::get(ctx, &resolved.uid, &form.mirror_id)
         .await
         .map_err(AppError::from)?
-    else {
+        .map(|(mirror, _etag)| mirror);
+    if mirror.is_none()
+        && !domain::unfinished_deletions(ctx, &resolved.uid)
+            .await
+            .map_err(AppError::from)?
+            .contains(&form.mirror_id)
+    {
         return Err(AppError::not_found(anyhow::anyhow!("no such mirror")));
-    };
+    }
     let confirmation = if form.confirm_purge == "1" {
         DeleteConfirmation::PurgeRestorable
     } else {
         DeleteConfirmation::Unconfirmed
     };
-    let display_name = mirror.display_name();
-    let records = match domain::delete(ctx, &resolved.uid, &mirror.id, confirmation).await {
+    let mirror_id = &form.mirror_id;
+    let display_name = mirror.map_or_else(|| mirror_id.clone(), |mirror| mirror.display_name());
+    let records = match domain::delete(ctx, &resolved.uid, mirror_id, confirmation).await {
         Ok(Some(records)) => records,
         // Deleted by someone else between the read above and the delete.
         Ok(None) => return Err(AppError::not_found(anyhow::anyhow!("no such mirror"))),
@@ -339,7 +346,7 @@ pub(super) async fn delete_mirror(
                 return Err(AppError::from(e));
             };
             let shown = ShownMirrorDelete {
-                mirror_id: mirror.id,
+                mirror_id: mirror_id.clone(),
                 mirror_label: display_name,
                 records: *records,
             };
@@ -357,7 +364,7 @@ pub(super) async fn delete_mirror(
         name,
         Some(format!(
             "{display_name} ({}): purged {} record(s) ({} restorable deletion(s), {} restorable forced overwrite(s), {} pending deletion(s))",
-            mirror.id, records.total, records.restorable_deletions, records.restorable_forces, records.pending
+            mirror_id, records.total, records.restorable_deletions, records.restorable_forces, records.pending
         )),
     )
     .await;
@@ -629,6 +636,7 @@ fn render_mr_links_table(links: &[ExternalPrLink], locale: gitquarry_i18n::Local
 pub(crate) fn render_mirrors_section(
     repo_name: &str,
     mirrors: &[(ExternalMirror, String)],
+    unfinished_deletions: &BTreeSet<String>,
     rows: MirrorRows<'_>,
     delete_confirm: Option<&ShownMirrorDelete>,
     csrf: &str,
@@ -651,6 +659,18 @@ pub(crate) fn render_mirrors_section(
             (render_delete_confirmation(repo_name, shown, csrf, locale))
         }
         (settings_section(&t::mirrors_heading(locale), Some(&t::mirrors_prose(locale)), html! {
+        // Without a row of their own nothing on the page could retry them.
+        @for id in unfinished_deletions {
+            p {
+                (t::unfinished_mirror_deletion(locale, id)) " "
+                form method="post" action=(&action_url) class="inline-form" data-async data-async-target="#mirrors-section" {
+                    (PreEscaped(csrf))
+                    input type="hidden" name="conf_action" value="delete_mirror";
+                    input type="hidden" name="mirror_id" value=(id);
+                    button type="submit" { (t::delete_mirror_button(locale)) }
+                }
+            }
+        }
         @if mirrors.is_empty() {
             p { em { (t::no_mirrors_hint(locale)) } }
         } @else {

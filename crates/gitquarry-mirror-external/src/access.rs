@@ -17,7 +17,7 @@ use crate::validate::{
 };
 use anyhow::{Context, Result, bail};
 use gitquarry_core::crypto::Cipher;
-use gitquarry_core::storage::history::forget_deleted_history;
+use gitquarry_core::storage::history::{forget_deleted_history, names_with_deleted_history};
 use gitquarry_core::storage::removal::delete_confirmed;
 use gitquarry_core::storage::uid::Uid;
 use gitquarry_core::storage::{Backend, Cas, REPOS_PREFIX};
@@ -627,6 +627,12 @@ fn mirrors_collection(uid: &Uid) -> Collection {
 /// See [`forget_deleted_history`].
 pub(crate) async fn forget_deleted_mirror_history(backend: &dyn Backend, uid: &Uid) -> Result<()> {
     forget_deleted_history(backend, &mirrors_collection(uid)).await
+}
+
+/// Ids of the deleted mirrors that still have a copy
+/// [`forget_deleted_mirror_history`] would forget.
+pub(crate) async fn mirrors_with_deleted_history(backend: &dyn Backend, uid: &Uid) -> Result<BTreeSet<String>> {
+    names_with_deleted_history(backend, &mirrors_collection(uid)).await
 }
 
 /// Creates (`expected_etag: None`) or updates (`expected_etag: Some(...)`,

@@ -65,6 +65,18 @@ pub async fn count_deleted_history(backend: &dyn Backend, collection: &Collectio
     Ok(copies)
 }
 
+/// The deleted names whose archived copies [`forget_deleted_history`] would
+/// forget: for a caller that has to name what a failed purge left behind,
+/// since a deleted entry is in no other listing. Reads keys only.
+///
+/// # Errors
+///
+/// A bucket error while listing the collection or its `.history/`.
+pub async fn names_with_deleted_history(backend: &dyn Backend, collection: &Collection) -> Result<BTreeSet<String>> {
+    let live = collection.list_names(backend).await?.into_iter().collect();
+    deleted_with_history(backend, collection, &live).await
+}
+
 /// The names under `.history/` that aren't in `live`. A name is everything
 /// before the last `/`: the version file after it is a single segment (s3db
 /// validates the etag as one), while a name may itself contain `/`.

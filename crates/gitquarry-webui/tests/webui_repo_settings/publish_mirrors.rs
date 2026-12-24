@@ -691,3 +691,34 @@ async fn a_run_log_the_bucket_kept_is_listed_and_can_be_deleted_again() {
     );
     assert_eq!(gq.save(&alice, &fields).await.status, StatusCode::NOT_FOUND);
 }
+
+/// What s3db archived of a deleted mirror holds both its tokens.
+#[tokio::test]
+async fn archived_copies_the_bucket_kept_are_listed_and_can_be_purged_again() {
+    let gq = Instance::new().await;
+    let mirror = seed(&gq).await;
+    let uid = gq.resolved().await.uid;
+    let archive = format!("repos/{uid}/publish-mirrors/.history/");
+    let scratch = tempfile::tempdir().unwrap();
+    let refusing = AppContext {
+        backend: Undeletable::over(Arc::clone(&gq.ctx.backend), &archive),
+        ..gitquarry_test_support::ctx(scratch.path())
+    };
+    publish::delete(&refusing, &uid, &mirror.id).await.unwrap_err();
+
+    let alice = gq.login("alice").await;
+    let html = gq.save(&alice, &[("conf_action", "add_publish_mirror")]).await.body;
+    let notice = format!("copies of the deleted mirror {}", mirror.id);
+    assert!(html.contains(&notice), "{html}");
+
+    let fields = [
+        ("conf_action", "delete_publish_mirror"),
+        ("publish_mirror_id", mirror.id.as_str()),
+    ];
+    let deleted = gq.save(&alice, &fields).await;
+    assert_eq!(deleted.status, StatusCode::OK, "{}", deleted.body);
+    assert!(!deleted.body.contains(&notice), "{}", deleted.body);
+    let left = gq.ctx.backend().list_prefix(&archive).await.unwrap();
+    assert!(left.is_empty(), "{left:?}");
+    assert_eq!(gq.save(&alice, &fields).await.status, StatusCode::NOT_FOUND);
+}

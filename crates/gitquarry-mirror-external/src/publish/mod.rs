@@ -33,7 +33,7 @@ use crate::validate::{
 };
 use anyhow::{Context, Result, bail};
 use gitquarry_core::app::AppContext;
-use gitquarry_core::storage::history::forget_deleted_history;
+use gitquarry_core::storage::history::{forget_deleted_history, names_with_deleted_history};
 use gitquarry_core::storage::removal::delete_confirmed;
 use gitquarry_core::storage::uid::Uid;
 use gitquarry_core::storage::{Cas, REPOS_PREFIX};
@@ -354,6 +354,16 @@ pub async fn orphaned_logs(ctx: &AppContext, uid: &Uid) -> Result<Vec<String>> {
     ids.retain(|id| !mirrors.contains(id));
     ids.sort();
     Ok(ids)
+}
+
+/// Ids of deleted mirrors with archived copies still in the bucket, both
+/// tokens included: what [`delete`] on one of them purges.
+///
+/// # Errors
+///
+/// A bucket error.
+pub async fn unforgotten_copies(ctx: &AppContext, uid: &Uid) -> Result<BTreeSet<String>> {
+    names_with_deleted_history(ctx.backend().as_ref(), &publish_mirrors_collection(uid)).await
 }
 
 /// Deletes the mirror and its run log; what it already published stays on

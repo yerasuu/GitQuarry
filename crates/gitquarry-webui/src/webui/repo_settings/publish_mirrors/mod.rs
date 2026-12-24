@@ -22,6 +22,7 @@ use gitquarry_mirror_external::publish::preview::Preview;
 use gitquarry_mirror_external::publish::{self, PublishMirror, PublishMode};
 use maud::{Markup, PreEscaped, html};
 use report::{render_preview, render_runs};
+use std::collections::BTreeSet;
 
 /// One mirror as the section shows it: the entity, its etag (the edit
 /// form's CAS guard) and its run log.
@@ -37,6 +38,8 @@ pub(crate) struct ListedPublishMirrors {
     /// [`publish::orphaned_logs`]: without a row of their own nothing on the
     /// page could retry their deletion.
     pub orphaned_logs: Vec<String>,
+    /// [`publish::unforgotten_copies`], for the same reason.
+    pub unforgotten_copies: BTreeSet<String>,
 }
 
 /// Every publish mirror of the repo with its log: one small GET per mirror
@@ -51,6 +54,7 @@ pub(crate) async fn list_publish_mirrors(ctx: &AppContext, uid: &Uid) -> anyhow:
     Ok(ListedPublishMirrors {
         mirrors: listed,
         orphaned_logs: publish::orphaned_logs(ctx, uid).await?,
+        unforgotten_copies: publish::unforgotten_copies(ctx, uid).await?,
     })
 }
 
@@ -146,6 +150,10 @@ pub(super) async fn save_publish_mirror(
                     .await
                     .map_err(AppError::from)?
                     .contains(&form.publish_mirror_id)
+                && !publish::unforgotten_copies(ctx, &resolved.uid)
+                    .await
+                    .map_err(AppError::from)?
+                    .contains(&form.publish_mirror_id)
             {
                 return Err(AppError::not_found(anyhow::anyhow!("no such publish mirror")));
             }
@@ -214,9 +222,11 @@ pub(super) fn render_publish_mirrors_section(
             @if listed.mirrors.is_empty() {
                 p { em { (t::none_hint(locale)) } }
             }
-            @for id in &listed.orphaned_logs {
+            @let logs = listed.orphaned_logs.iter().map(|id| (id, t::orphaned_log(locale, id)));
+            @let copies = listed.unforgotten_copies.iter().map(|id| (id, t::unforgotten_copies(locale, id)));
+            @for (id, left) in logs.chain(copies) {
                 p {
-                    (t::orphaned_log(locale, id)) " "
+                    (left) " "
                     form method="post" action=(&action_url) class="inline-form" {
                         (PreEscaped(csrf))
                         input type="hidden" name="conf_action" value="delete_publish_mirror";

@@ -5,13 +5,17 @@
 use crate::support::*;
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
+use gitquarry_core::app::AppContext;
 use gitquarry_core::auth::entities::Permission;
 use gitquarry_core::storage::REPOS_PREFIX;
 use gitquarry_core::storage::audit::{AuditEntry, format_unix_secs};
 use gitquarry_mirror_external::access::ExternalMirror;
 use gitquarry_mirror_external::deletion::{DeletionClass, DeletionSide, PendingDeletion, PendingStatus, list_pending};
 use gitquarry_mirror_external::divergence::Side;
+use gitquarry_mirror_external::domain::{self, DeleteConfirmation};
 use gitquarry_mirror_external::force::{ForcedOverwrite, ForcedStatus, list_forced};
+use gitquarry_test_support::undeletable::Undeletable;
+use std::sync::Arc;
 
 const SENTINEL: &str = "ghp_SENTINEL_DELETE_TOKEN_333";
 const SHA: &str = "1111111111111111111111111111111111111111";
@@ -249,4 +253,67 @@ async fn only_the_owner_tier_may_delete_and_only_with_csrf() {
     assert!(exists(&gq, &mirror).await);
     assert_eq!(record_count(&gq, &mirror).await, 2);
     assert!(deletions_audited(&gq).await.is_empty());
+}
+
+/// What s3db archived of a deleted mirror holds its token, and by then the
+/// mirror has no row on the page.
+#[tokio::test]
+async fn archived_copies_the_bucket_kept_are_listed_and_can_be_purged_again() {
+    let gq = Instance::new().await;
+    let mirror = seed(&gq).await;
+    let uid = gq.resolved().await.uid;
+    let archive = format!("{REPOS_PREFIX}/{uid}/mirrors/.history/");
+    // Over the instance's own bucket: the local engine takes one opener.
+    let scratch = tempfile::tempdir().unwrap();
+    let refusing = AppContext {
+        backend: Undeletable::over(Arc::clone(&gq.ctx.backend), &archive),
+        ..gitquarry_test_support::ctx(scratch.path())
+    };
+    domain::delete(&refusing, &uid, &mirror.id, DeleteConfirmation::Unconfirmed)
+        .await
+        .unwrap_err();
+    assert!(!exists(&gq, &mirror).await);
+
+    let alice = gq.login("alice").await;
+    let html = gq.save(&alice, &[("conf_action", "add_mirror")]).await.body;
+    let notice = format!("copies of the deleted mirror {}", mirror.id);
+    assert!(html.contains(&notice), "{html}");
+    assert!(!html.contains(SENTINEL));
+
+    let purged = delete_async(&gq, &alice, &mirror, false).await;
+    assert_eq!(purged.status, StatusCode::OK, "{}", purged.body);
+    assert!(!purged.body.contains(&notice), "{}", purged.body);
+    let left = gitquarry_core::storage::list_all_keys(gq.ctx.backend().as_ref(), &archive)
+        .await
+        .unwrap();
+    assert!(left.is_empty(), "{left:?}");
+    assert_eq!(deletions_audited(&gq).await.len(), 1);
+    assert_eq!(
+        delete_async(&gq, &alice, &mirror, false).await.status,
+        StatusCode::NOT_FOUND
+    );
+}
+
+/// The purge of the records can fail after the mirror itself is gone, when a
+/// sync wrote one meanwhile.
+#[tokio::test]
+async fn retrying_a_deletion_purges_the_records_left_behind_too() {
+    let gq = Instance::new().await;
+    let mirror = seed(&gq).await;
+    let uid = gq.resolved().await.uid;
+    gitquarry_mirror_external::access::delete_external_mirror(
+        gq.ctx.backend().as_ref(),
+        &gq.ctx.cipher,
+        &uid,
+        &mirror.id,
+    )
+    .await
+    .unwrap();
+    restorable_records(&gq, &mirror).await;
+    let alice = gq.login("alice").await;
+
+    let page = delete_async(&gq, &alice, &mirror, false).await;
+
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    assert_eq!(record_count(&gq, &mirror).await, 0);
 }

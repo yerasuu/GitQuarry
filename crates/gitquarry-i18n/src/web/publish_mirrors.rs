@@ -22,6 +22,10 @@ msg!(orphaned_log(id: &str) {
     Locale::Es => "el registro de ejecuciones del espejo eliminado {id} sigue en el bucket.",
     Locale::En => "the run log of the deleted mirror {id} is still in the bucket.",
 });
+msg!(unforgotten_copies(id: &str) {
+    Locale::Es => "en el bucket quedan copias del espejo eliminado {id}, con sus tokens: elimínalas y, si no se dejan, revoca los tokens en el forge.",
+    Locale::En => "copies of the deleted mirror {id}, tokens included, are still in the bucket: delete them, and if they stay, revoke the tokens on the forge.",
+});
 msg!(added() { Locale::Es => "espejo de publicación creado.", Locale::En => "publish mirror created." });
 msg!(updated() { Locale::Es => "espejo de publicación guardado.", Locale::En => "publish mirror saved." });
 msg!(removed() { Locale::Es => "espejo de publicación eliminado.", Locale::En => "publish mirror removed." });

@@ -897,6 +897,7 @@ pub(crate) async fn handler_repo(
             repo_settings::fetch_reviewers_without_grant(&ctx, &resolved.uid, &config, view).await?;
         let (manifest, _etag) = resolved.remote.get_manifest().await?;
         let mirrors_list = gitquarry_mirror_external::domain::list_with_etags(&ctx, &resolved.uid).await?;
+        let unfinished_deletions = gitquarry_mirror_external::domain::unfinished_deletions(&ctx, &resolved.uid).await?;
         let mr_links_by_mirror = repo_settings::fetch_mr_links_by_mirror(&ctx, &resolved.uid, &mirrors_list).await?;
         let deletion_records = repo_settings::fetch_deletion_records(&ctx, &resolved.uid, &mirrors_list).await?;
         let forced_records = repo_settings::fetch_forced_records(&ctx, &resolved.uid, &mirrors_list).await?;
@@ -931,6 +932,7 @@ pub(crate) async fn handler_repo(
                 granted: &granted,
                 reviewers_without_grant: &reviewers_without_grant,
                 mirrors: &mirrors_list,
+                unfinished_mirror_deletions: &unfinished_deletions,
                 mr_links: &mr_links_by_mirror,
                 deletion_records: &deletion_records,
                 forced_records: &forced_records,

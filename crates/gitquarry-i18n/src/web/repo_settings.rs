@@ -308,6 +308,10 @@ msg!(delete_mirror_needs_confirmation() {
     Locale::Es => "este espejo tiene registros que aún se pueden restaurar: confirma abajo para eliminarlo.",
     Locale::En => "this mirror has records that can still be restored: confirm below to delete it.",
 });
+msg!(unfinished_mirror_deletion(id: &str) {
+    Locale::Es => "en el bucket quedan copias del espejo eliminado {id}, con su token: elimínalas y, si no se dejan, revoca el token en el forge.",
+    Locale::En => "copies of the deleted mirror {id}, token included, are still in the bucket: delete them, and if they stay, revoke the token on the forge.",
+});
 msg!(mirror_removed(purged: usize) {
     Locale::Es => "espejo eliminado; {purged} registro(s) purgado(s).",
     Locale::En => "mirror removed; {purged} record(s) purged.",

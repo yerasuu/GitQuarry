@@ -441,6 +441,7 @@ serves for the running version.
 
 ### Security
 
+- When the bucket keeps the archived copies of a deleted external or publish mirror, which hold its forge token, the mirrors page lists the mirror's id with a button to delete them again. The deletion failed with nothing on the web to retry it.
 - The `group-members` migration (for groups last saved by 0.4 or earlier) no longer gives a team's members access to a repository that had been moved out of the team's group. If the bucket was already migrated, check the permissions of repositories moved out of a group before then.
 - `gitquarry-tracker` keeps a repo's issue list in memory for up to 10 seconds
   instead of reading every issue on each request to the issue list, the `#`
