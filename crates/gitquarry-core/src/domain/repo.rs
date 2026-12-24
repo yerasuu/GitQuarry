@@ -523,7 +523,7 @@ async fn relocate(
             .with_context(|| {
                 format!(
                     "repo moved to {new_full_name}, but its old name {former} couldn't be released: \
-                         it no longer opens the repo, and stays taken until the repo is moved back to it and away again"
+                         it no longer opens the repo, and stays taken until 'gitquarry fsck --apply' releases it"
                 )
             });
         released = released.and(outcome);

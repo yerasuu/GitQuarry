@@ -1,7 +1,7 @@
 use super::uid::Uid;
 use super::{Backend, Cas};
 use crate::crypto::Cipher;
-use anyhow::Result;
+use anyhow::{Context, Result};
 use s3db::{Collection, SecondaryIndex, Segment, Singleton};
 use serde::{Deserialize, Serialize};
 
@@ -277,6 +277,80 @@ pub async fn former_repo_name(
     };
     let now = moved_to(backend, cipher, &former, &uid).await?;
     Ok(now.map(|now| FormerRepoName { former, uid, now }))
+}
+
+/// What [`release_former_repo_name`] did about a name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FormerNameOutcome {
+    Released,
+    /// The repo goes by it again, or it changed hands or was released since.
+    NotFormer,
+    /// The name the repo goes by now doesn't lead to it, so this claim is the
+    /// only one it has left. Nothing was released.
+    OnlyClaim,
+}
+
+/// Deletes the claim on a name its repo no longer goes by, for an operator
+/// cleaning up after a move that couldn't. Safe beside a server that is moving
+/// the repo or creating another one under that name: a claim written since
+/// this reads it is never deleted.
+///
+/// # Errors
+///
+/// The claims or the repo's config couldn't be read, the claim on its current
+/// name kept changing, or the former one couldn't be deleted and is still there.
+pub async fn release_former_repo_name(
+    backend: &dyn Backend,
+    cipher: &Cipher,
+    name: &FormerRepoName,
+) -> Result<FormerNameOutcome> {
+    let FormerRepoName { former, uid, now } = name;
+    // Before the config, for the reason in `release_unused_repo_name`.
+    let (pointer, etag) = REPO_NAME_INDEX
+        .resolve::<RepoUidPointer>(backend, cipher, former)
+        .await?;
+    let Some(etag) = etag.filter(|_| pointer.is_some_and(|p| p.uid == *uid)) else {
+        return Ok(FormerNameOutcome::NotFormer);
+    };
+    // Rewritten rather than only read, as a move does before it releases its
+    // old name: whoever is about to take the current one over then can't, and
+    // that move would go back to this one.
+    if repo_name_claim(backend, cipher, now).await?.as_ref() != Some(uid)
+        || !confirm_repo_name(backend, cipher, now, uid).await?
+    {
+        return Ok(FormerNameOutcome::OnlyClaim);
+    }
+    if repo_config_uncached(backend, cipher, uid).await?.full_name != *now {
+        return Ok(FormerNameOutcome::NotFormer);
+    }
+    Ok(match backend.delete_cas(&REPO_NAME_INDEX.key(former)?, &etag).await? {
+        Cas::Ok => FormerNameOutcome::Released,
+        Cas::Conflict => FormerNameOutcome::NotFormer,
+    })
+}
+
+/// The repo's config as the bucket holds it now: this process's read cache can
+/// still answer with the one from before a move that another process made.
+///
+/// # Errors
+///
+/// The repo has no config, or it can't be read.
+async fn repo_config_uncached(backend: &dyn Backend, cipher: &Cipher, uid: &Uid) -> Result<RepoConfig> {
+    let key = RepoConfig::COLLECTION.key(uid.as_str())?;
+    let sealed = tempfile::Builder::new()
+        .prefix(".gitquarry-tmp-")
+        .tempfile()
+        .context("creating a temp file for the repo config")?
+        .into_temp_path();
+    // The only read of a whole object that no cache answers.
+    backend.get_stream(&key, &sealed).await?;
+    let sealed = tokio::fs::read(&sealed)
+        .await
+        .with_context(|| format!("reading downloaded {key}"))?;
+    let plain = cipher
+        .open(&key, &sealed)
+        .with_context(|| format!("decrypting {key}"))?;
+    rmp_serde::from_slice(&plain).with_context(|| format!("{key} is invalid"))
 }
 
 /// Deletes the claim on `full_name` while `uid` still holds it, so neither a

@@ -82,10 +82,11 @@
 //!   `min_reader > CURRENT_DATA_VERSION`, before it writes anything: the
 //!   server at startup, `gitquarry migrate` (dry run included), and every
 //!   operator command that writes to the bucket (`backfill-repo-index`,
-//!   `repack`, `backup`, `restore`, `publish-gc`, `publish-inverse-backfill`).
-//!   `fsck` derives no cipher and only deletes zero-byte placeholders, and
-//!   the `pre-receive-hook` is the server's own binary, already checked
-//!   when that server started.
+//!   `repack`, `backup`, `restore`, `publish-gc`, `publish-inverse-backfill`,
+//!   `fsck`). A plain `fsck` on a bucket that claims no repo name skips it,
+//!   because it then only deletes zero-byte placeholders, and the
+//!   `pre-receive-hook` is the server's own binary, already checked when that
+//!   server started.
 //! - A bucket whose `version` is ahead of this binary's but whose
 //!   `min_reader` is not is *not* refused, only logged: during a rolling
 //!   update the previous release keeps running (and may restart) after the

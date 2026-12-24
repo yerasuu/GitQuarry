@@ -19,8 +19,8 @@
 //! repo that lost its `refs.json` is reported for the same reason, and so is a
 //! `.pack` without its `.idx` or the reverse, which git can't read.
 //!
-//! And it reports a name a repo was moved away from and still holds, see
-//! [`names`].
+//! And it reports a name a repo was moved away from and still holds, which
+//! `--apply` releases, see [`names`].
 //!
 //! `--archived-credentials` runs a different check instead, see
 //! [`archived_credentials`]. `--unfinished-repos` is another one, see
@@ -39,6 +39,7 @@ use gitquarry_core::backup::inventory;
 use gitquarry_core::domain::unfinished_creation;
 use gitquarry_core::storage::uid::Uid;
 use gitquarry_core::{config, storage};
+use names::FormerNames;
 use std::collections::HashSet;
 use tracing::{info, warn};
 
@@ -66,8 +67,9 @@ one and leaves the refs alone. A repo that lost its refs.json is reported as
 well ('gitquarry restore --repo UID' brings it back), and so is half a pack: a
 .pack without its .idx or the reverse, normal only while a push or a repack
 is under way. So is a name a repo had before a move that couldn't release
-it: it opens nothing, but nobody else can take it until the repo is moved back
-to it and away again.
+it: it opens nothing, but nobody else can take it. --apply releases it, unless
+the repo's current name doesn't lead to the repo, when it is the only name it
+has left.
 
 With --archived-credentials it scans nothing of the above and instead counts,
 per collection, the sealed copies the storage archived of deleted users,
@@ -233,14 +235,14 @@ pub async fn run(rest: &[String]) -> Result<()> {
     }
 
     let without_refs = unfinished_creation::repos_without_manifest(&backend).await?;
-    let former_names = names::report(backend.as_ref(), &bucket_cfg).await?;
+    let former_names = FormerNames::find(backend.as_ref(), &bucket_cfg).await?;
 
     if markers.is_empty()
         && unexpected.is_empty()
         && without_config.is_empty()
         && without_refs.is_empty()
         && half_packs.is_empty()
-        && former_names == 0
+        && former_names.is_empty()
     {
         info!("gitquarry: fsck clean -- {} repo(s) checked, nothing odd.", repos.len());
         return Ok(());
@@ -277,17 +279,25 @@ pub async fn run(rest: &[String]) -> Result<()> {
         }
     }
 
+    former_names.report();
+
     if !apply {
-        info!("(dry-run -- run again with --apply to delete the placeholders)");
+        info!("(dry-run -- run again with --apply to delete the placeholders and release the former names)");
         return Ok(());
     }
-    if markers.is_empty() {
-        info!("nothing --apply can delete (what was found is left untouched).");
+    if markers.is_empty() && former_names.is_empty() {
+        info!("nothing --apply can fix (what was found is left untouched).");
         return Ok(());
     }
 
-    backend.delete_many(&markers).await.context("deleting placeholders")?;
-    info!("gitquarry: {} placeholder(s) deleted.", markers.len());
+    if !markers.is_empty() {
+        backend.delete_many(&markers).await.context("deleting placeholders")?;
+        info!("gitquarry: {} placeholder(s) deleted.", markers.len());
+    }
+    let unreleased = former_names.release(backend.as_ref()).await;
+    if unreleased > 0 {
+        bail!("{unreleased} former name(s) couldn't be released, see above");
+    }
     Ok(())
 }
 

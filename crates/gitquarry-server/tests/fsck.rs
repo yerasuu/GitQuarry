@@ -264,9 +264,9 @@ async fn half_a_pack_is_reported_and_left_alone() {
 }
 
 /// A move that couldn't release the old name leaves it claimed, and only this
-/// says so.
+/// says so and frees it.
 #[tokio::test]
-async fn a_name_a_move_left_behind_is_reported_and_left_alone() {
+async fn a_name_a_move_left_behind_is_reported_and_released_with_apply() {
     let dir = tempfile::tempdir().unwrap();
     let config = write_config(dir.path(), &dir.path().join("bucket"));
     let uid = {
@@ -298,5 +298,20 @@ async fn a_name_a_move_left_behind_is_reported_and_left_alone() {
         assert!(!out.contains("fsck clean"), "{out}");
         assert!(out.contains(&format!("alice/proj: repo {uid}, now bob/proj")), "{out}");
         assert!(!out.contains("alice/other"), "{out}");
+        assert_eq!(out.contains("1 former name(s) released"), !args.is_empty(), "{out}");
     }
+
+    let out = fsck(&config, &[]);
+    assert!(out.contains("fsck clean"), "{out}");
+    let base = ctx(dir.path());
+    let cipher = bootstrap::open_cipher(base.backend.as_ref(), "hunter2").await.unwrap();
+    let ctx = AppContext {
+        cipher: Arc::new(cipher),
+        ..base
+    };
+    assert!(ctx.resolve_repo("bob/proj").await.unwrap().is_some());
+    assert!(ctx.resolve_repo("alice/other").await.unwrap().is_some());
+    let owner = OwnerRef::User("some-uid".to_string().into());
+    let successor = repo::create(&ctx, "alice/proj", None, Some(owner), None, Visibility::Private).await;
+    assert!(successor.unwrap().is_some());
 }
