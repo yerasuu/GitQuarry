@@ -127,7 +127,7 @@ shorter than the unready phase; the blue/green compose file has the labels.
 | `gitquarry webhook list\|add\|edit\|rotate-secret\|remove\|deliveries\|redeliver OWNER/NAME ...` | A repo's webhooks. A generated secret goes to stdout, alone and only this once; a URL that holds a credential can come from `--url-file` |
 | `gitquarry mirror list\|show\|add\|edit\|sync\|delete\|forced\|restore-forced --repo OWNER/NAME ...` | A repo's external mirrors, and what a forced sync overwrote. The forge's token comes from a terminal, stdin or `--token-file` and is never shown |
 | `gitquarry publish-mirror list\|show\|add\|edit\|preview\|publish\|delete --repo OWNER/NAME ...` | A repo's publish mirrors; `preview` says what a publish would push and which checks would stop it |
-| `gitquarry fsck [--apply]` | Report (or remove) objects gitquarry never wrote inside a repo prefix. Also lists the names a move left claimed (they open nothing, but stay taken), which `--apply` releases unless the repo's current name doesn't lead to it, and, without touching them, the repos with no `config.json` and the [permissions a team may have been given by mistake](#permissions-given-to-a-team-by-mistake) |
+| `gitquarry fsck [--apply]` | Report (or remove) objects gitquarry never wrote inside a repo prefix. Also lists the names a move left claimed (they open nothing, but stay taken), which `--apply` releases (leaving the redirect a move leaves) unless the repo's current name doesn't lead to it, and, without touching them, the repos with no `config.json` and the [permissions a team may have been given by mistake](#permissions-given-to-a-team-by-mistake) |
 | `gitquarry fsck --git [--repo NAME] [--tmp-dir PATH] [--timeout SECS]` | Check that every object a repo's refs reach is in the bucket's packs (`git fsck --connectivity-only` on a temporary copy rebuilt from the bucket), for one repo or all, and that git can write every ref (a branch that is not a commit is in no clone). Report only; exit 1 if a repo fails or can't be rebuilt. Each repo is downloaded whole under `--tmp-dir` (default the system temp dir, often a tmpfs; there is no free-space pre-check, so size it for the largest repo) and git is killed after `--timeout` seconds (default 900). Only meaningful on a quiet repo: a push or repack during the check can report a healthy repo as broken |
 | `gitquarry fsck --archived-credentials [--apply]` | Count, per collection, the sealed copies the storage archived of deleted users, personal and federation access tokens, peer credentials, external or publish mirrors and webhooks (counts only, never contents). `--apply` forgets them and counts again; exit 0 none left, 1 a copy is left or the bucket failed. Without `--apply` nothing changes |
 | `gitquarry fsck --unfinished-repos [--apply]` | List what forks and other repo creations left under `repos/<uid>/` when the server was killed half-way (objects with neither `refs.json` nor `config.json`). Deleting takes two runs with `--apply`: the first notes what is there (`.conf/unfinished-creations/`), and one at least 24 hours later deletes it if nothing changed since; any change starts the wait again, so a copy under way in another instance is left alone. A repo that lost its `refs.json` is listed and never deleted, and so is what holds issues, a board, milestones or release trash. `--apply` is refused on a backup's replica (`.conf/replica.json`). Without `--apply` nothing is written. Exit 1 if one couldn't be noted or deleted |
@@ -356,6 +356,21 @@ the rest go on; the exit status is 1 if any repo was not changed. A plan
 over more than 1000 repos is refused; narrow the selector. Every repo
 written leaves a `repo.batch.<action>` audit entry for `GITQUARRY_ACTOR`
 (default `operator`).
+
+A moved or renamed repo keeps answering under its former names, from the web
+form or from `move` alike: its pages and its git and LFS reads over HTTP
+answer with a redirect to the new address (301, or 307 for a POST), and an SSH
+fetch is served as if the new name had been asked for. A push under a former
+name is refused with the new name, so it never lands in a repo other than the
+one the remote names: point the remote at the new address. Only who can see
+the repo under its new name gets any of this; everyone else gets the answer of
+a name nobody ever had. For an unlisted repo that means a permission on it, as
+for a private one: its address is what opens it, and renaming it is how that
+address is taken back. A former name stays free to take: the redirect ends
+for good once a new repo, a repo moved there or a group takes it, and while
+the repo is soft-deleted. `/_api/v1` and the `/_raw/` links don't redirect.
+The redirects live in `.conf/index/repo-redirect/`, one small object per
+former name, and are part of every backup.
 
 `purge` wipes soft-deleted repos for good, with the same code as the web UI's
 "force purge" (data, name claim and indexes). It only ever selects

@@ -17,6 +17,8 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
 
 const REPO: &str = "team/proj";
+/// What [`Server::move_repo`] calls [`REPO`].
+const MOVED: &str = "owner/moved";
 
 fn tools_available() -> bool {
     ["ssh", "ssh-keygen"]
@@ -161,6 +163,24 @@ impl Server {
             .await
             .unwrap()
             .unwrap()
+    }
+
+    /// Moves [`REPO`] to [`MOVED`], under a new owner.
+    async fn move_repo(&self) {
+        let owner = gitquarry_test_support::account(&self.ctx, "owner", None).await.uid;
+        let resolved = self.ctx.resolve_repo(REPO).await.unwrap().unwrap();
+        gitquarry_core::domain::repo::rename(
+            &self.ctx,
+            &resolved,
+            REPO,
+            MOVED,
+            gitquarry_core::storage::entities::OwnerRef::User(owner),
+            None,
+            Locale::En,
+        )
+        .await
+        .unwrap()
+        .unwrap();
     }
 
     fn url(&self, path: &str) -> String {
@@ -330,4 +350,37 @@ async fn a_repo_that_lost_its_config_can_neither_be_fetched_nor_pushed_to() {
     for service in ["git-upload-pack", "git-receive-pack"] {
         assert_refused(&server.exec(&key, &format!("{service} '{REPO}'")).await);
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_fetch_under_a_former_name_is_served_to_who_can_read_the_repo() {
+    if !tools_available() {
+        return;
+    }
+    let server = Server::start().await;
+    let reader = server.add_user("rita", Some(Permission::Reporter)).await;
+    let stranger = server.add_user("eve", None).await;
+    server.move_repo().await;
+
+    let out = server.git(&reader, &["ls-remote", &server.url(REPO)]).await;
+    assert!(out.status.success(), "ls-remote failed: {}", stderr(&out));
+
+    let out = server.git(&stranger, &["ls-remote", &server.url(REPO)]).await;
+    assert_refused(&out);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_push_under_a_former_name_is_refused() {
+    if !tools_available() {
+        return;
+    }
+    let server = Server::start().await;
+    let key = server.add_user("dev", Some(Permission::Developer)).await;
+    server.move_repo().await;
+
+    let out = server.exec(&key, &format!("git-receive-pack '/{REPO}'")).await;
+    assert_refused(&out);
+
+    let out = server.exec(&key, &format!("git-receive-pack '/{MOVED}'")).await;
+    assert!(out.status.success(), "receive-pack failed: {}", stderr(&out));
 }

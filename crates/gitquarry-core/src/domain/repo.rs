@@ -235,7 +235,9 @@ pub async fn create(
 /// not by its display name, this is a pure metadata update: claim
 /// `new_full_name` in the repo-name index for the *same* uid, rewrite
 /// `full_name`/`owner` on the *same* `RepoConfig` object, release the old
-/// name claim. No git data moves, nothing gets re-encrypted — unlike
+/// name claim, which from then on redirects to the repo
+/// ([`super::repo_redirect`]) until something else takes it. No git data
+/// moves, nothing gets re-encrypted — unlike
 /// [`fork`]'s `copy_contents_to` (a genuine duplication), a rename has no reason
 /// to touch a single pack. `None` if `new_full_name` is already claimed by
 /// a live repo; `Err` if this call lost the race to a concurrent edit of the
@@ -629,6 +631,9 @@ async fn relocate(
             trouble,
         }));
     }
+    // Whichever repo left the new name before no longer answers to it, this
+    // one included if it is moving back.
+    storage::settings::try_drop_repo_redirect(backend.as_ref(), new_full_name).await;
     // The name the caller knew isn't always the one this move replaced: another
     // move may have landed since their page loaded, and a move submitted again
     // still has the first one's old name to release.
@@ -637,8 +642,7 @@ async fn relocate(
     let mut kept = Vec::new();
     let mut failure = None;
     for former in std::iter::once(current_full_name).chain(replaced) {
-        let outcome =
-            storage::settings::release_unused_repo_name(backend.as_ref(), &ctx.cipher, former, &resolved.uid).await;
+        let outcome = storage::settings::retire_repo_name(backend.as_ref(), &ctx.cipher, former, &resolved.uid).await;
         if let Err(e) = outcome {
             kept.push(former.to_string());
             failure.get_or_insert(e);

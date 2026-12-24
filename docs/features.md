@@ -56,7 +56,8 @@ The full feature list of GitQuarry as published in 0.7.0. The README carries the
   can't be read by an earlier version (its config fails to load), so set it
   back to another visibility before downgrading.
 - **Repo management** — create, fork, star, watch, topics, archive, transfer
-  between namespaces, protected branches and tags, signed-commit enforcement,
+  between namespaces (the former address redirects readers to the new one and
+  refuses pushes), protected branches and tags, signed-commit enforcement,
   default-branch selection, and instance-wide search over filenames and commit
   messages.
 - **External mirrors** — push to, pull from or sync both ways with GitHub,

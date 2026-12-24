@@ -323,6 +323,8 @@ pub async fn release_former_repo_name(
     if repo_config_uncached(backend, cipher, uid).await?.full_name != *now {
         return Ok(FormerNameOutcome::NotFormer);
     }
+    // The move that left the claim may have stopped before its redirect too.
+    put_repo_redirect(backend, cipher, former, uid).await?;
     Ok(match backend.delete_cas(&REPO_NAME_INDEX.key(former)?, &etag).await? {
         Cas::Ok => FormerNameOutcome::Released,
         Cas::Conflict => FormerNameOutcome::NotFormer,
@@ -407,6 +409,115 @@ pub(crate) async fn release_unused_repo_name(
         backend.delete_cas(&REPO_NAME_INDEX.key(full_name)?, &etag).await?;
     }
     Ok(())
+}
+
+/// [`release_unused_repo_name`] for the name a move replaced: it is left
+/// redirecting to the repo ([`repo_redirect`]). Nothing is written for a name
+/// the repo doesn't hold, which may be another repo's.
+///
+/// The redirect goes in while the claim is still this repo's, so whoever takes
+/// the name afterwards finds it there to drop ([`drop_repo_redirect`]) and
+/// can't be overtaken by this write.
+///
+/// # Errors
+///
+/// As [`release_unused_repo_name`], and the redirect couldn't be written: the
+/// name stays claimed then.
+pub(crate) async fn retire_repo_name(backend: &dyn Backend, cipher: &Cipher, full_name: &str, uid: &Uid) -> Result<()> {
+    let (pointer, etag) = REPO_NAME_INDEX
+        .resolve::<RepoUidPointer>(backend, cipher, full_name)
+        .await?;
+    let (Some(pointer), Some(etag)) = (pointer, etag) else {
+        return Ok(());
+    };
+    if pointer.uid != *uid {
+        return Ok(());
+    }
+    let (config, _) = get_repo_config(backend, uid.as_str(), cipher).await?;
+    if config.full_name != full_name {
+        put_repo_redirect(backend, cipher, full_name, uid).await?;
+        backend.delete_cas(&REPO_NAME_INDEX.key(full_name)?, &etag).await?;
+    }
+    Ok(())
+}
+
+/// Names repos had before a move, each pointing at the repo that left it:
+/// `.conf/index/repo-redirect/<base64 name>.json`. By uid, so a repo moved
+/// again needs no entry rewritten, and no entry leads to another one.
+const REPO_REDIRECT_INDEX: SecondaryIndex = SecondaryIndex::new(super::INDEX_PREFIX, "repo-redirect", Segment::Base64);
+
+/// The repo that went by `former` until a move, whatever became of either
+/// since: the entry alone says neither that the repo still exists nor that
+/// nothing else took the name. `domain::repo_redirect::moved` is the lookup
+/// that checks both, and the one a request goes through.
+///
+/// # Errors
+///
+/// The entry couldn't be read.
+pub async fn repo_redirect(backend: &dyn Backend, cipher: &Cipher, former: &str) -> Result<Option<Uid>> {
+    let (pointer, _etag) = REPO_REDIRECT_INDEX
+        .resolve::<RepoUidPointer>(backend, cipher, former)
+        .await?;
+    Ok(pointer.map(|p| p.uid).filter(|uid| !uid.is_empty()))
+}
+
+/// Points `former` at `uid`, over whatever repo left that name before.
+async fn put_repo_redirect(backend: &dyn Backend, cipher: &Cipher, former: &str, uid: &Uid) -> Result<()> {
+    const MAX_ATTEMPTS: u32 = 5;
+    let redirect = RepoUidPointer { uid: uid.clone() };
+    for attempt in 1..=MAX_ATTEMPTS {
+        let (pointer, etag) = REPO_REDIRECT_INDEX
+            .resolve::<RepoUidPointer>(backend, cipher, former)
+            .await?;
+        if pointer.as_ref() == Some(&redirect) {
+            return Ok(());
+        }
+        match REPO_REDIRECT_INDEX
+            .put_raw(backend, cipher, former, &redirect, etag.as_deref())
+            .await?
+        {
+            Cas::Ok => return Ok(()),
+            Cas::Conflict => super::cas_retry_backoff(attempt).await,
+        }
+    }
+    anyhow::bail!("the redirect from {former} kept changing concurrently")
+}
+
+/// Removes the redirect from `name`, for whoever has just taken the name: a
+/// new repo, a repo moved onto it, or a group. Otherwise the name would lead
+/// to the repo that left it again once its new holder is gone.
+///
+/// # Errors
+///
+/// The entry couldn't be read or deleted, or kept changing. It is then
+/// answered by nothing while `name` is held (`domain::repo_redirect::moved`).
+pub(crate) async fn drop_repo_redirect(backend: &dyn Backend, name: &str) -> Result<()> {
+    const MAX_ATTEMPTS: u32 = 5;
+    let key = REPO_REDIRECT_INDEX.key(name)?;
+    for attempt in 1..=MAX_ATTEMPTS {
+        let (_sealed, etag) = backend.get(&key).await?;
+        let Some(etag) = etag else {
+            return Ok(());
+        };
+        match backend.delete_cas(&key, &etag).await? {
+            Cas::Ok => return Ok(()),
+            Cas::Conflict => super::cas_retry_backoff(attempt).await,
+        }
+    }
+    anyhow::bail!("the redirect from {name} kept changing concurrently")
+}
+
+/// [`drop_repo_redirect`] for a caller whose own work is done by now: logs a
+/// failure.
+pub(crate) async fn try_drop_repo_redirect(backend: &dyn Backend, name: &str) {
+    if let Err(error) = drop_repo_redirect(backend, name).await {
+        tracing::warn!(
+            target: "gitquarry::repo",
+            name,
+            error = format!("{error:#}"),
+            "couldn't remove the redirect a taken name had"
+        );
+    }
 }
 
 /// [`release_unused_repo_name`] for a caller already answering for something

@@ -31,6 +31,7 @@ pub(crate) mod log;
 pub(crate) mod merges;
 #[cfg(feature = "tracker")]
 pub(crate) mod milestones;
+mod moved;
 mod refs;
 pub(crate) mod releases;
 mod stats;
@@ -68,7 +69,7 @@ use super::{
 use crate::auth::web::login;
 use crate::settings::web::require_admin;
 use anyhow::{Context, Result};
-use axum::extract::{Path, Query, State};
+use axum::extract::{Path, Query, RawQuery, State};
 use axum::http::HeaderMap;
 use axum::response::{Html, IntoResponse, Response};
 use gitquarry_core::app::AppContext;
@@ -783,6 +784,7 @@ pub(crate) async fn handler_repo(
     State(ctx): State_,
     Path(raw_repo): Path<String>,
     Query(params): Query<HashMap<String, String>>,
+    RawQuery(raw_query): RawQuery,
     headers: HeaderMap,
 ) -> Result<Response, AppError> {
     let locale = effective_locale(&ctx, &headers).await;
@@ -826,7 +828,10 @@ pub(crate) async fn handler_repo(
             gitquarry_i18n::shared::repo::repo_not_found_in_bucket(locale, &name)
         ))
     };
-    let resolved = ctx.resolve_repo(&name).await?.ok_or_else(not_found)?;
+    let Some(resolved) = ctx.resolve_repo(&name).await? else {
+        let moved = moved::redirect(&ctx, &headers, &raw_repo, raw_query.as_deref()).await?;
+        return moved.ok_or_else(not_found);
+    };
     let (config, _etag) = resolved.remote.find_repo_config().await?.ok_or_else(not_found)?;
     let description = config.description.clone();
     let description = description.as_deref();

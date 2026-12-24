@@ -21,6 +21,7 @@
 use crate::app::{AppContext, Attempt, Mirror, ResolvedRepo};
 use crate::auth::access;
 use crate::auth::entities::{Permission, User};
+use crate::domain::repo_redirect::Moved;
 use crate::mirror::{self, Commands, PushCommands};
 use crate::storage::entities::{RepoConfig, Visibility};
 use crate::storage::uid::Uid;
@@ -203,7 +204,11 @@ pub async fn middleware(
         Some(found) if !speaks_git && !found.config.visibility.is_readable_by_link() => return next.run(req).await,
         Some(found) => handle(&ctx, &name, found, kind, oid.as_deref(), client, req).await,
         None if !speaks_git => return next.run(req).await,
-        None => refuse_missing(&ctx, kind, &client, req).await,
+        None => match crate::domain::repo_redirect::moved(&ctx, &name).await {
+            Ok(Some(moved)) => answer_moved(&ctx, &moved, kind, &client, req).await,
+            Ok(None) => refuse_missing(&ctx, kind, &client, req).await,
+            Err(e) => Err(e.context("looking for where a repo moved")),
+        },
     };
     match result {
         Ok(resp) => resp,
@@ -275,12 +280,70 @@ async fn refuse_missing(ctx: &AppContext, kind: Kind, client_key: &str, req: Req
         Ok(_) => Denial::NotFound,
         Err(denial) => denial,
     };
-    Ok(match kind {
-        Kind::InfoRefs | Kind::UploadPack | Kind::ReceivePack => denial.into_git_response(),
-        Kind::LfsBatch | Kind::LfsObject | Kind::LfsLocks | Kind::LfsLocksVerify | Kind::LfsLockUnlock => {
-            crate::git::lfs::denial_response(denial)
-        }
-    })
+    Ok(denial.into_response_for(kind))
+}
+
+/// Answers a git or LFS request for a name the repo had before a move.
+/// Whoever may read the repo under the name it has now is sent there, or told
+/// where it went if they are pushing: a push must not land in a repo other
+/// than the one its remote names. Anyone else gets what
+/// [`refuse_missing`] answers, so the name gives away neither that a repo
+/// they can't see moved nor where to. Nobody reads an unlisted repo this way
+/// without a grant on it.
+async fn answer_moved(ctx: &AppContext, moved: &Moved, kind: Kind, client_key: &str, req: Request) -> Result<Response> {
+    let (parts, body) = req.into_parts();
+    if kind == Kind::LfsBatch {
+        read_capped(body, MAX_LFS_BATCH_BYTES, "reading LFS batch body").await?;
+    }
+    // An unlisted repo is read by whoever has its address, and a rename is how
+    // that address is taken back: the former one must not give out the new.
+    let visibility = match moved.config.visibility {
+        Visibility::Unlisted => Visibility::Private,
+        other => other,
+    };
+    let authz = authorize(
+        ctx,
+        &parts.headers,
+        client_key,
+        &moved.full_name,
+        &moved.resolved.uid,
+        visibility,
+        Permission::Reporter,
+    )
+    .await?;
+    let denial = match authz {
+        Authz::Allowed(_) => None,
+        // "No permission" would say that there is a repo.
+        Authz::Denied(Denial::Forbidden) => Some(Denial::NotFound),
+        Authz::Denied(denial) => Some(denial),
+    };
+    if let Some(denial) = denial {
+        return Ok(denial.into_response_for(kind));
+    }
+    let query = parts.uri.query();
+    let is_push =
+        kind == Kind::ReceivePack || query.is_some_and(|q| query_param(q, "service") == Some("git-receive-pack"));
+    if is_push {
+        let message = format!(
+            "this repository moved to '{}': point the remote at its new address to push",
+            moved.full_name
+        );
+        return Ok((StatusCode::FORBIDDEN, message).into_response());
+    }
+    let path = parts.uri.path();
+    let (asked, ..) = classify(path).context("a git request whose path names no endpoint")?;
+    // `asked` is the path without its leading `/`, up to the endpoint.
+    let endpoint = &path.strip_prefix('/').unwrap_or(path)[asked.len()..];
+    let query = query.map(|q| format!("?{q}")).unwrap_or_default();
+    let location = format!("/{}{endpoint}{query}", moved.full_name);
+    // 301 lets a client turn a POST into a GET; git only follows the redirect
+    // of its first GET, git-lfs repeats the request on a 307.
+    let status = if parts.method == Method::GET {
+        StatusCode::MOVED_PERMANENTLY
+    } else {
+        StatusCode::TEMPORARY_REDIRECT
+    };
+    Ok((status, [(header::LOCATION, location)]).into_response())
 }
 
 /// A request the client got wrong, kept apart from server failures so it
@@ -684,6 +747,15 @@ impl Denial {
             Denial::TooManyAttempts => too_many_requests(),
             Denial::NeedsToken => unauthorized_with(NEEDS_TOKEN),
             Denial::Unavailable => (StatusCode::SERVICE_UNAVAILABLE, TOKEN_UNCHECKED).into_response(),
+        }
+    }
+
+    fn into_response_for(self, kind: Kind) -> Response {
+        match kind {
+            Kind::InfoRefs | Kind::UploadPack | Kind::ReceivePack => self.into_git_response(),
+            Kind::LfsBatch | Kind::LfsObject | Kind::LfsLocks | Kind::LfsLocksVerify | Kind::LfsLockUnlock => {
+                crate::git::lfs::denial_response(self)
+            }
         }
     }
 }

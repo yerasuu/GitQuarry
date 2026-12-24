@@ -191,6 +191,7 @@ fn only_backfillable_indexes_classify_as_derived() {
     assert_eq!(classify(".conf/index/pat-owner/uid/x.json"), Class::Entities);
     assert_eq!(classify(".conf/index/mirrors-enabled/x.json"), Class::Entities);
     assert_eq!(classify(".conf/index/repo-deleted/x.json"), Class::Entities);
+    assert_eq!(classify(".conf/index/repo-redirect/x.json"), Class::Entities);
     assert_eq!(classify(".conf/index/password-login-count.json"), Class::Entities);
     assert_eq!(classify(".conf/index/signing-epoch.json"), Class::Entities);
 }

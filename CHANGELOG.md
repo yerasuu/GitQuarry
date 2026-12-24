@@ -86,6 +86,13 @@ serves for the running version.
 - The deletion preview of a mirror also names the releases and release assets the next run would delete or queue, and says when the first run, the cap or too many releases missing at once would hold them back.
 - The release status on the mirrors tab tells a conflict, a tag that is not synced and an immutable release apart from other skipped releases (`data-state` `conflict`, `tag_not_synced` and `immutable`, where all were `skipped`), and gives the reason in the page's language.
 - A release's page names the mirrors it is synced with, to those who may manage them.
+- A repo that is moved or renamed keeps answering under its former name: its
+  pages and its git and LFS reads over HTTP redirect to the new address, an SSH
+  fetch is served from it, and a push is refused with the new name until the
+  remote is updated. Only who can see the repo under its new name is
+  redirected; anyone else gets the answer of a name that never existed. The
+  redirect ends for good when a new repo or a group takes the name. Moves made
+  before this version left no redirect.
 - Releases carry `gitquarry-X.Y.Z-vendor.tar.gz`, every dependency source the
   build needs, so a tag can be rebuilt with neither `git.yerasuu.com` nor
   crates.io reachable (`scripts/release-build.sh --vendor`, or

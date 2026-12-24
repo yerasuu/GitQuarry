@@ -9,7 +9,7 @@
 
 use crate::app::AppContext;
 use crate::auth::access;
-use crate::auth::entities::Permission;
+use crate::auth::entities::{Permission, User};
 use crate::crypto::Cipher;
 use crate::domain;
 use crate::mirror::{Commands, PushCommands, resync_after_push, spawn_git_subcommand};
@@ -323,6 +323,37 @@ impl server::Handler for ConnHandler {
 }
 
 impl ConnHandler {
+    /// `name`, or what the repo that had that name before a move is called
+    /// now, for a `user` who may read it under its new name: their fetch is
+    /// served from there as if they had asked for it. Anyone else keeps
+    /// `name`, and the answer a name nobody ever had gets.
+    ///
+    /// # Errors
+    ///
+    /// A push, which says where the repo went: it must not land in a repo
+    /// other than the one its remote names.
+    async fn current_name(&self, user: &User, git_subcmd: &str, name: String) -> Result<String> {
+        if self.ctx.resolve_repo(&name).await?.is_some() {
+            return Ok(name);
+        }
+        let Some(moved) = domain::repo_redirect::moved(&self.ctx, &name).await? else {
+            return Ok(name);
+        };
+        let backend = self.ctx.backend();
+        let permission =
+            access::effective_permission_for_user(backend.as_ref(), &self.ctx.cipher, user, &moved.full_name).await?;
+        if permission < Some(Permission::Reporter) {
+            return Ok(name);
+        }
+        if git_subcmd == "receive-pack" {
+            bail!(
+                "repo '{name}' moved to '{}': point the remote at its new address to push",
+                moved.full_name
+            );
+        }
+        Ok(moved.full_name)
+    }
+
     async fn start_git_service(&mut self, channel: ChannelId, data: &[u8], session: &mut Session) -> Result<()> {
         let (git_subcmd, raw_path) = parse_exec_command(data)?;
         let name = validate::sanitize_path(&raw_path)?;
@@ -335,6 +366,7 @@ impl ConnHandler {
         let user = access::resolve_by_fingerprint(backend.as_ref(), &self.ctx.cipher, fingerprint)
             .await?
             .context("this key no longer belongs to any user")?;
+        let name = self.current_name(&user, git_subcmd, name).await?;
         let permission = access::effective_permission_for_user(backend.as_ref(), &self.ctx.cipher, &user, &name)
             .await?
             .with_context(|| format!("no access to '{name}'"))?;

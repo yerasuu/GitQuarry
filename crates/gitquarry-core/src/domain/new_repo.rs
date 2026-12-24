@@ -47,6 +47,8 @@ pub(super) async fn store(
         discard(ctx, dest, &config.full_name).await;
         return confirmed;
     }
+    // The name is this repo's from here on, not the one that moved away from it.
+    settings::try_drop_repo_redirect(backend.as_ref(), &config.full_name).await;
     // Anybody may have found the repo and pushed to it since the manifest
     // landed, so one whose name couldn't be confirmed is kept, and listed.
     if let Some(owner) = &config.owner {

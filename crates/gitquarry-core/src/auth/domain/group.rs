@@ -103,6 +103,9 @@ pub async fn create(
             .context("the group's name or its parent went to another request, and the new group couldn't be removed")?;
         return Ok(None);
     }
+    // Or the path would lead to the repo that moved away from it again once
+    // this group is deleted.
+    settings::try_drop_repo_redirect(ctx.backend().as_ref(), &group.name).await;
     for member_uid in group.members.keys() {
         access::add_user_group_index(ctx.backend().as_ref(), &ctx.cipher, member_uid, &group.uid).await;
     }
