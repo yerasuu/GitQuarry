@@ -163,9 +163,18 @@ there, a server started on the replica never purges a deleted repo on its own,
 whatever its window: neither one purged here nor one this instance had yet to
 purge. An admin can still purge one by hand (repo settings or `gitquarry repos
 purge`). A replica written by an older version is marked by its next backup, so
-run one after upgrading. If a replica takes over from its source for good, first
+run one after upgrading.
+
+Nor does a server on a marked bucket sync external mirrors on its own, before a
+clone or in the background: their remotes are the ones the source still syncs.
+Publish mirrors don't run either, and nothing past its retention is purged from
+the release trash or from the records of deleted and overwritten refs. "Sync
+now" still works, and reaches the real remote.
+
+If a replica takes over from its source for good, first
 stop the backups that write to it, then delete `.conf/replica.json` with the
-provider's tools: the next sweep purges every deleted repo whose window is over.
+provider's tools: the next sweep purges every deleted repo whose window is over,
+and external mirrors sync again.
 
 Retention at the destination (days to keep objects deleted here, snapshots to
 keep, audit months) runs only after a backup with no failures, so a run that

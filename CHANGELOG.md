@@ -311,6 +311,11 @@ serves for the running version.
 - Starting gitquarry on a backup replica no longer wipes the repos that had been
   purged from the original instance: they stay there, deleted and recoverable.
   It takes one more backup with this version for an existing replica.
+- A server started on a backup replica no longer syncs external mirrors with
+  their real remotes, nor publishes to them, on its own, and no longer purges
+  the release trash or the records of deleted and overwritten refs. "Sync now"
+  still works. A replica that takes over for good syncs again once its mark is
+  deleted: see `docs/operations.md`.
 - A live object that got truncated or corrupted no longer replaces the good copy
   in the backup replica: a backup opens it before it overwrites anything, keeps
   the replica's copy if it doesn't decrypt, and ends as partial naming it. The

@@ -16,12 +16,13 @@ use crate::unsaved::take_back_unsaved_refs;
 use anyhow::{Result, bail};
 use futures::stream::{self, TryStreamExt};
 use gitquarry_core::app::{AppContext, ResolvedRepo};
+use gitquarry_core::backup::replica_mark;
 use gitquarry_core::storage::uid::Uid;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
-use tracing::{debug, warn};
+use tracing::{debug, info, warn};
 
 /// How often [`run_periodic_sync`] sweeps every repo with at least one
 /// enabled mirror — same granularity as `mirror::gc::SWEEP_INTERVAL`; no
@@ -99,7 +100,18 @@ const REPO_SYNC_LIMIT: Duration = Duration::from_secs(4 * 60 * 60);
 /// [`sync_repo_mirrors`] already applies the same per-mirror tolerance one
 /// level down, so this is the outermost layer of the same discipline, not a
 /// new one.
+///
+/// Does nothing on a backup's replica, publishing included: its remotes are the
+/// source's, which still syncs them, and here they would be compared with a
+/// copy that is as old as the last backup.
 async fn sync_all_repos_once(ctx: &AppContext) -> Result<()> {
+    if replica_mark::is_replica(ctx.backend().as_ref()).await? {
+        info!(
+            mark = replica_mark::KEY,
+            "mirror sweep skipped: this bucket is a backup's replica, so its mirrors only sync by hand"
+        );
+        return Ok(());
+    }
     let uids = gitquarry_core::storage::settings::list_repos_with_enabled_mirrors(ctx.backend().as_ref()).await?;
     stream::iter(uids.into_iter().map(Ok::<_, anyhow::Error>))
         .try_for_each_concurrent(Some(REPO_SYNC_CONCURRENCY), |uid| async move {
@@ -168,8 +180,18 @@ pub(crate) fn sweep_lock_key(uid: &Uid) -> String {
 /// but the illusion of parallelism.
 ///
 /// Shared by the pre-serve hook and the periodic tick, so `trigger` is what
-/// tells the two apart; see [`SyncTrigger`] for what each may do.
+/// tells the two apart; see [`SyncTrigger`] for what each may do. Nobody asked
+/// for either, so neither syncs anything on a backup's replica
+/// ([`replica_mark`]); [`sync_one_mirror_now`] does.
+///
+/// # Errors
+///
+/// The replica mark, the repo's config or its list of mirrors can't be read.
 pub async fn sync_repo_mirrors(ctx: &AppContext, resolved: &ResolvedRepo, trigger: SyncTrigger) -> Result<()> {
+    if replica_mark::is_replica(ctx.backend().as_ref()).await? {
+        debug!(repo = %resolved.uid, ?trigger, "mirrors not synced: this bucket is a backup's replica");
+        return Ok(());
+    }
     let _sweep_guard = ctx.locks.lock(&sweep_lock_key(&resolved.uid)).await;
     // A soft-deleted repo is unreachable over ssh/http but still sits in
     // the `mirrors-enabled` index, so only this sweep could still reach it
@@ -1062,24 +1084,37 @@ pub async fn sync_mirror_once(
     if !to_resolve.is_empty() {
         resolve_conflicts(ctx, resolved, mirror, to_resolve, &mut report).await;
     }
-    // Whatever the mode: records of deletions applied while it was another
-    // one still expire. Not under `PreServe`, which has a latency bound.
-    if trigger.may_change_history_or_delete()
-        && let Err(e) = crate::deletion::purge_expired_applied(ctx, &resolved.uid, mirror).await
-    {
-        warn!(repo = %resolved.uid, mirror = %mirror.id, error = %format!("{e:#}"), "couldn't purge expired deletion records");
-    }
-    if trigger.may_change_history_or_delete()
-        && let Err(e) = crate::force::purge_expired(ctx, &resolved.uid, mirror).await
-    {
-        warn!(repo = %resolved.uid, mirror = %mirror.id, error = %format!("{e:#}"), "couldn't purge expired forced-overwrite records");
-    }
-    if trigger.may_change_history_or_delete()
-        && let Err(e) = crate::deletion::purge_expired_releases(ctx, resolved, &mirror.id).await
-    {
-        warn!(repo = %resolved.uid, mirror = %mirror.id, error = %format!("{e:#}"), "couldn't purge the expired release trash");
+    // Not under `PreServe`, which has a latency bound.
+    if trigger.may_change_history_or_delete() {
+        purge_expired(ctx, resolved, mirror).await;
     }
     Ok(report)
+}
+
+/// Purges what `mirror` keeps for a while so that a user can bring it back,
+/// once its time is over: records of deletions, whatever the mode is now, of
+/// forced overwrites, and the release trash. Each is only logged if it fails.
+///
+/// Never on a backup's replica, which outlives what its source deletes, nor
+/// when its mark can't be read: the next run can still purge.
+async fn purge_expired(ctx: &AppContext, resolved: &ResolvedRepo, mirror: &access::ExternalMirror) {
+    match replica_mark::is_replica(ctx.backend().as_ref()).await {
+        Ok(false) => {}
+        Ok(true) => return,
+        Err(e) => {
+            warn!(repo = %resolved.uid, mirror = %mirror.id, error = %format!("{e:#}"), "couldn't tell whether this is a replica, nothing expired is purged");
+            return;
+        }
+    }
+    if let Err(e) = crate::deletion::purge_expired_applied(ctx, &resolved.uid, mirror).await {
+        warn!(repo = %resolved.uid, mirror = %mirror.id, error = %format!("{e:#}"), "couldn't purge expired deletion records");
+    }
+    if let Err(e) = crate::force::purge_expired(ctx, &resolved.uid, mirror).await {
+        warn!(repo = %resolved.uid, mirror = %mirror.id, error = %format!("{e:#}"), "couldn't purge expired forced-overwrite records");
+    }
+    if let Err(e) = crate::deletion::purge_expired_releases(ctx, resolved, &mirror.id).await {
+        warn!(repo = %resolved.uid, mirror = %mirror.id, error = %format!("{e:#}"), "couldn't purge the expired release trash");
+    }
 }
 
 /// Whether this run would delete if [`access::ExternalMirror::deletions_ready`]

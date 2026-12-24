@@ -3,6 +3,7 @@
 //! and not at all when it is 0.
 
 use gitquarry_core::app::{AppContext, ResolvedRepo};
+use gitquarry_core::backup::replica_mark;
 use gitquarry_core::storage::audit::format_unix_secs;
 use gitquarry_core::storage::remote::{ReleaseMeta, TrashId, TrashKind, TrashStatus, TrashedRelease};
 use gitquarry_core::storage::{Cas, put_json};
@@ -21,7 +22,7 @@ const DAY: u64 = 24 * 60 * 60;
 
 struct World {
     _dir: tempfile::TempDir,
-    _fake: FakeGitHub,
+    fake: FakeGitHub,
     ctx: AppContext,
     repo: ResolvedRepo,
     mirror: ExternalMirror,
@@ -61,7 +62,7 @@ async fn world(retention_days: Option<u32>) -> World {
     .unwrap();
     World {
         _dir: dir,
-        _fake: fake,
+        fake,
         ctx,
         repo,
         mirror,
@@ -193,6 +194,31 @@ async fn a_backlog_is_purged_oldest_first_over_several_runs() {
     assert_eq!(tags, (31..41).map(|d| format!("v{d}")).collect::<Vec<_>>());
     w.sweep().await;
     assert!(w.left().await.is_empty());
+}
+
+/// A server can be started on a replica while the source is still running: the
+/// forge is the source's, and what the trash holds may be the last copy.
+#[tokio::test]
+async fn a_backups_replica_purges_nothing_and_leaves_the_forge_alone_unless_asked() {
+    let w = world(None).await;
+    let old = w.trash(90, &w.origin(), TrashStatus::Trashed).await;
+    let mark = w.ctx.backend.put_cas(replica_mark::KEY, b"mark".to_vec(), None);
+    assert_eq!(mark.await.unwrap(), Cas::Ok);
+
+    w.sweep().await;
+    engine::sync_repo_mirrors(&w.ctx, &w.repo, SyncTrigger::PreServe)
+        .await
+        .unwrap();
+
+    assert_eq!(w.left().await, std::slice::from_ref(&old));
+    let requests = w.fake.requests();
+    assert!(requests.is_empty(), "{requests:?}");
+
+    // Whatever the outcome with this forge, it was asked by hand.
+    let _ = engine::sync_one_mirror_now(&w.ctx, &w.repo, &w.mirror).await;
+
+    assert!(!w.fake.requests().is_empty(), "sync now reached no forge");
+    assert_eq!(w.left().await, [old]);
 }
 
 #[test]

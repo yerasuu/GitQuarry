@@ -2,6 +2,7 @@
 //! it must neither hold a drain nor end all later syncs.
 
 use gitquarry_core::app::AppContext;
+use gitquarry_core::backup::replica_mark;
 use gitquarry_core::storage::uid::Uid;
 use gitquarry_core::storage::{Backend, Cas};
 use gitquarry_mirror_external::engine::run_periodic_sync;
@@ -69,6 +70,30 @@ async fn a_drain_cuts_a_sync_whose_forge_never_answers() {
         .await
         .expect("the sync outlived its wrap-up");
     assert_eq!(ctx.shutdown.running_tasks(), "");
+}
+
+/// Publishing included, which only the periodic sync does.
+#[tokio::test]
+async fn the_periodic_sync_does_not_touch_a_repo_of_a_backups_replica() {
+    let root = tempfile::tempdir().unwrap();
+    let mut ctx = gitquarry_test_support::ctx(root.path());
+    let uid = mirrored_repo(&ctx, "http://127.0.0.1:9/acme/target.git".to_string()).await;
+    let mark = ctx.backend.put_cas(replica_mark::KEY, b"mark".to_vec(), None);
+    assert_eq!(mark.await.unwrap(), Cas::Ok);
+    let (asked, mut asks) = mpsc::unbounded_channel();
+    ctx.backend = Arc::new(Silent {
+        inner: Arc::clone(&ctx.backend),
+        silent: format!("repos/{uid}/.conf/config.json"),
+        asked,
+    });
+    let ctx = Arc::new(ctx);
+
+    tokio::time::pause();
+    ctx.shutdown.spawn_periodic(run_periodic_sync(Arc::clone(&ctx)));
+    // Several ticks of the sync.
+    let asked = tokio::time::timeout(Duration::from_secs(60 * 60), asks.recv()).await;
+
+    assert!(asked.is_err(), "a replica's repo was synced");
 }
 
 /// Never answers a read of `silent`, and reports each one.
