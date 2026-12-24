@@ -2,6 +2,7 @@
 //! FED-M-008): bounded in time and in the size of the pack it writes, and
 //! leaving nothing half-written behind, against real sockets.
 
+use gitquarry_core::app::AppContext;
 use gitquarry_core::git::remote_output::RemoteFlood;
 use gitquarry_core::git::{PeerFetchLimits, fetch_remote_url};
 use gitquarry_core::peer_guard::{CheckedPeerUrl, PeerTransport, check};
@@ -152,22 +153,46 @@ async fn wait_for_processes(needle: &str, done: impl Fn(&[String]) -> bool) -> V
     }
 }
 
+/// Waits until no task of `ctx` is running, a fetch without its visitor
+/// included.
+async fn wait_for_tasks(ctx: &AppContext) {
+    let started = Instant::now();
+    while ctx.shutdown.in_flight().tasks > 0 {
+        assert!(
+            started.elapsed() < Duration::from_secs(60),
+            "still running: {}",
+            ctx.shutdown.running_tasks()
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
 /// `git-remote-http` is a grandchild of this process, so killing git alone
 /// leaves it connected to the peer.
 #[tokio::test]
-async fn an_abandoned_view_of_a_silent_peer_leaves_no_git_process_running() {
+async fn an_abandoned_view_of_a_silent_peer_holds_up_no_drain_and_leaves_no_git() {
     let _turn = HANGING_PEERS.lock().await;
     let addr = silent_peer().await.to_string();
     let dir = tempfile::tempdir().unwrap();
     let ctx = Arc::new(gitquarry_test_support::lab_peers(dir.path()));
     let base = format!("http://{addr}");
-    let view = tokio::spawn(async move { ctx.open_remote_mirror_at("silent", &base, "acme/demo").await.is_ok() });
+    let view = tokio::spawn({
+        let ctx = Arc::clone(&ctx);
+        async move { ctx.open_remote_mirror_at("silent", &base, "acme/demo").await.is_ok() }
+    });
     let helper = |lines: &[String]| lines.iter().any(|line| line.contains("remote-http"));
     let running = wait_for_processes(&addr, helper).await;
     assert!(helper(&running), "git never dialed the peer: {running:?}");
 
+    ctx.shutdown.begin_drain();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(
+        helper(&command_lines_with(&addr)),
+        "the drain cut a fetch somebody waits for"
+    );
     view.abort();
 
+    wait_for_tasks(&ctx).await;
     let left = wait_for_processes(&addr, |lines| lines.is_empty()).await;
     assert_eq!(left, Vec::<String>::new());
 }
@@ -688,8 +713,8 @@ async fn a_peer_that_stalled_is_left_alone_for_as_long_as_it_held_its_slot() {
     assert!(dialing(&lines), "the peer was never dialed again");
 }
 
-/// Its visitors don't have to wait for the failure: each one that leaves would
-/// give the peer its slot back at once.
+/// Its visitors don't have to wait for the failure: the fetch goes on to its
+/// own deadline without them, and only then says something about the peer.
 #[tokio::test]
 async fn a_stalled_peer_is_left_alone_also_when_its_visitor_goes_away() {
     use gitquarry_core::mirror::peer::PeerFetchBusy;
@@ -705,24 +730,87 @@ async fn a_stalled_peer_is_left_alone_also_when_its_visitor_goes_away() {
     };
     let dialing = |lines: &[String]| lines.iter().any(|line| line.contains("remote-http"));
 
-    // One who leaves soon says nothing about the peer.
-    let hasty = open("acme/one");
+    let view = open("acme/one");
     assert!(dialing(&wait_for_processes(&addr, dialing).await));
-    hasty.abort();
-    assert!(hasty.await.unwrap_err().is_cancelled());
-    assert!(wait_for_processes(&addr, |lines| lines.is_empty()).await.is_empty());
-    let patient = open("acme/one");
-    assert!(dialing(&wait_for_processes(&addr, dialing).await));
+    view.abort();
+    assert!(view.await.unwrap_err().is_cancelled());
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(dialing(&command_lines_with(&addr)), "the fetch ended with its visitor");
 
     tokio::time::pause();
-    tokio::time::advance(Duration::from_secs(40)).await;
-    patient.abort();
-    assert!(patient.await.unwrap_err().is_cancelled());
+    tokio::time::advance(Duration::from_secs(200)).await;
     tokio::time::resume();
+    wait_for_tasks(&ctx).await;
+    let left = wait_for_processes(&addr, |lines| lines.is_empty()).await;
+    assert_eq!(left, Vec::<String>::new());
+    assert!(!ctx.mirrors_root.join("_remote/left-alone/acme/one").exists());
 
     let next = tokio::time::timeout(Duration::from_secs(10), open("acme/two")).await;
     let err = next.expect("the peer was dialed again").unwrap().unwrap_err();
     assert!(err.chain().any(|cause| cause.is::<PeerFetchBusy>()), "{err:#}");
+}
+
+/// A large repo that takes longer than its visitors wait would never arrive
+/// if each of them took the fetch along, and its peer did nothing wrong.
+#[tokio::test]
+async fn a_fetch_goes_on_without_its_visitor_and_its_peer_is_not_left_alone() {
+    let _turn = HANGING_PEERS.lock().await;
+    let count = 40_000;
+    let base = many_refs_remote(ManyRefs::new(count, "refs/heads/b")).await;
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = Arc::new(gitquarry_test_support::lab_peers(dir.path()));
+    let path = ctx.mirrors_root.join("_remote/large/acme/demo");
+    let open = |name: &'static str| {
+        let (ctx, base) = (Arc::clone(&ctx), base.clone());
+        tokio::spawn(async move { ctx.open_remote_mirror_at("large", &base, name).await })
+    };
+    let view = open("acme/demo");
+    let writer = freeze_ref_writer(&path).await;
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(40)).await;
+    view.abort();
+    assert!(view.await.unwrap_err().is_cancelled());
+    tokio::time::resume();
+    drop(writer);
+
+    wait_for_tasks(&ctx).await;
+    let mirror = ctx.open_existing_remote_mirror("large", "acme/demo").await.unwrap();
+    let mirror = mirror.expect("the fetch ended with its visitor");
+    assert_eq!(git(&mirror.path, &["for-each-ref"]).await.lines().count(), count);
+
+    open("acme/two").await.unwrap().expect("the peer was left alone");
+}
+
+/// Only what already runs goes on, so visitors who come and go can't pile up
+/// fetches past the slots.
+#[tokio::test]
+async fn a_visitor_who_leaves_while_waiting_a_turn_starts_no_fetch() {
+    let _turn = HANGING_PEERS.lock().await;
+    let addr = silent_peer().await.to_string();
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = Arc::new(gitquarry_test_support::lab_peers(dir.path()));
+    let views: Vec<_> = (0..6)
+        .map(|n| {
+            let (ctx, base) = (Arc::clone(&ctx), format!("http://{addr}"));
+            tokio::spawn(async move {
+                let name = format!("acme/r{n}");
+                ctx.open_remote_mirror_at("queued", &base, &name).await.is_ok()
+            })
+        })
+        .collect();
+    let dialing = |lines: &[String]| lines.iter().any(|line| line.contains("remote-http"));
+    assert!(dialing(&wait_for_processes(&addr, dialing).await));
+    // Long enough for every view to have asked for its slot.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    for view in &views {
+        view.abort();
+    }
+    for view in views {
+        assert!(view.await.unwrap_err().is_cancelled());
+    }
+
+    // The peer's own slot and the spare one.
+    assert_eq!(ctx.shutdown.in_flight().tasks, 2, "{}", ctx.shutdown.running_tasks());
 }
 
 /// Fetches from a peer that sends `flood`, with too little time for a flood
@@ -1032,11 +1120,20 @@ async fn freeze_ref_writer_when(mirror: &Path, ready: fn(&Path) -> bool) -> Froz
     .unwrap()
 }
 
-/// Whoever opened the mirror went away while git was being told what to write.
+/// Lets the drain of `ctx` cut the fetch whose visitor `view` is, which a git
+/// writing refs outlives.
+async fn cut<T: std::fmt::Debug>(ctx: &AppContext, view: tokio::task::JoinHandle<T>) {
+    view.abort();
+    assert!(view.await.unwrap_err().is_cancelled());
+    ctx.shutdown.begin_drain();
+    wait_for_tasks(ctx).await;
+}
+
+/// The fetch was cut while git was being told what to write.
 /// Every line it is told is 128 bytes long, so that what fits in the pipe ends
 /// with a whole one, and git can't tell that more was to come.
 #[tokio::test]
-async fn an_abandoned_fetch_leaves_no_mirror_with_part_of_the_refs() {
+async fn a_fetch_that_was_cut_leaves_no_mirror_with_part_of_the_refs() {
     let _turn = HANGING_PEERS.lock().await;
     let count = 40_000;
     let refs = ManyRefs::new(count, &format!("refs/heads/{}", "b".repeat(61)));
@@ -1049,8 +1146,7 @@ async fn an_abandoned_fetch_leaves_no_mirror_with_part_of_the_refs() {
         async move { ctx.open_remote_mirror_at("peer", &base, "acme/demo").await.is_ok() }
     });
     let writer = freeze_ref_writer(&path).await;
-    view.abort();
-    assert!(view.await.unwrap_err().is_cancelled());
+    cut(&ctx, view).await;
     let git_dir = PathBuf::from(format!("/proc/{}", writer.0.as_raw_nonzero()));
     drop(writer);
     let started = Instant::now();
@@ -1077,10 +1173,9 @@ fn branch_locks(mirror: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
-/// Whoever opened the mirror went away while git was writing its refs, which
-/// for many of them takes longer than a lock file needs to look abandoned.
+/// The fetch was cut while git was writing its refs, which for many of them takes longer than a lock file needs to look abandoned.
 #[tokio::test]
-async fn the_locks_of_a_git_that_outlived_its_visitor_are_not_removed() {
+async fn the_locks_of_a_git_that_outlived_its_fetch_are_not_removed() {
     let _turn = HANGING_PEERS.lock().await;
     let count = 40_000;
     let base = many_refs_remote(ManyRefs::new(count, "refs/heads/b")).await;
@@ -1095,8 +1190,7 @@ async fn the_locks_of_a_git_that_outlived_its_visitor_are_not_removed() {
     let writer = freeze_ref_writer_when(&path, |mirror| !branch_locks(mirror).is_empty()).await;
     let locks = branch_locks(&path);
     assert!(!locks.is_empty(), "the refs were written too fast to tell");
-    view.abort();
-    assert!(view.await.unwrap_err().is_cancelled());
+    cut(&ctx, view).await;
     for lock in &locks {
         std::fs::File::open(lock)
             .and_then(|lock| lock.set_modified(std::time::SystemTime::now() - Duration::from_secs(60)))
@@ -1115,8 +1209,8 @@ async fn the_locks_of_a_git_that_outlived_its_visitor_are_not_removed() {
     assert_eq!(git(&mirror.path, &["for-each-ref"]).await.lines().count(), count);
 }
 
-/// Whoever opened the mirror went away while git was writing its refs, and the
-/// next one is refused at once because the peer has to wait its turn.
+/// The fetch was cut while git was writing its refs, and the next one is refused
+/// at once because the peer has to wait its turn.
 #[tokio::test]
 async fn a_refused_fetch_does_not_remove_a_mirror_a_git_is_still_writing() {
     use gitquarry_core::mirror::peer::PeerFetchBusy;
@@ -1134,12 +1228,11 @@ async fn a_refused_fetch_does_not_remove_a_mirror_a_git_is_still_writing() {
     let view = open();
     let writer = freeze_ref_writer_when(&path, |mirror| !branch_locks(mirror).is_empty()).await;
     let locks = branch_locks(&path);
-    // Long enough for the peer to be left alone as one that stalled.
-    tokio::time::pause();
-    tokio::time::advance(Duration::from_secs(40)).await;
-    view.abort();
-    assert!(view.await.unwrap_err().is_cancelled());
-    tokio::time::resume();
+    cut(&ctx, view).await;
+    let flood = flooding_remote(Flood::Refs(1_200_000)).await;
+    let err = ctx.open_remote_mirror_at("unhurried", &flood, "acme/other").await;
+    let err = err.map(drop).unwrap_err();
+    assert!(is_flood(&err), "{err:#}");
 
     let err = open().await.unwrap().map(drop).unwrap_err();
     assert!(err.chain().any(|cause| cause.is::<PeerFetchBusy>()), "{err:#}");

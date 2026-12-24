@@ -108,8 +108,8 @@ const MAX_UPDATES: usize = 2 * MAX_STDOUT;
 /// partial pack it left is removed. A refused fetch changes no ref, but one
 /// refused for the refs it brought leaves its whole pack, which nothing uses.
 pub async fn fetch_remote_url(bare_repo: &Path, peer: &CheckedPeerUrl, limits: &PeerFetchLimits) -> Result<()> {
-    // An earlier fetch whose request went away was killed with nobody left
-    // to do this. The caller holds the mirror, so none of them is in use.
+    // An earlier fetch cut by a drain was killed with nobody left to do this.
+    // The caller holds the mirror, so none of them is in use.
     remove_partial_packs(bare_repo).await;
     let args = [
         // Always one pack, never loose objects, so the size limit on a
@@ -343,7 +343,7 @@ fn isolate(cmd: &mut Command) {
 }
 
 /// Kills a git run's whole process group when dropped, which is what happens
-/// to a run past its timeout and to one whose request went away. Killing git
+/// to a run past its timeout and to one cut by a drain. Killing git
 /// alone is not enough: its `git-remote-http` stays connected to the peer for
 /// as long as the peer likes, after the fetch slot it was counted under is
 /// free again.

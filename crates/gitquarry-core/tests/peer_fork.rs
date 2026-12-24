@@ -1,5 +1,5 @@
-//! A fetch from a peer that stops half-way, by failing or because whoever
-//! asked for it left, must never be read or forked as the peer's repo, and a
+//! A fetch from a peer that stops half-way, or that is still going after
+//! whoever asked for it left, must never be read or forked as the peer's repo, and a
 //! fork that fails must leave nothing behind.
 
 use axum::body::{Body, Bytes};
@@ -189,7 +189,9 @@ async fn a_first_fetch_whose_caller_left_is_not_an_empty_repo() {
     left.abort();
     assert!(left.await.unwrap_err().is_cancelled());
 
-    let visitor = ctx.open_existing_remote_mirror(PEER, REPO).await.unwrap();
+    // Well before the held fetch is given up on, after a minute.
+    let visitor = tokio::time::timeout(Duration::from_secs(30), ctx.open_existing_remote_mirror(PEER, REPO)).await;
+    let visitor = visitor.expect("a visitor waited for the whole fetch").unwrap();
     assert!(visitor.is_none(), "an unfinished fetch was shown to a visitor");
     drop(visitor);
     peer.verdict.send_replace(Verdict::Serve);
@@ -220,7 +222,7 @@ async fn a_request_waiting_on_a_fetch_that_fails_fetches_for_itself() {
 }
 
 #[tokio::test]
-async fn a_refresh_whose_caller_left_is_fetched_again() {
+async fn a_refresh_whose_caller_left_is_served_to_the_next_one() {
     let dir = tempfile::tempdir().unwrap();
     let peer = Peer::start(&dir.path().join("b")).await;
     peer.commit("one\n").await;

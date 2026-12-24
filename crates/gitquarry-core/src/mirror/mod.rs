@@ -508,25 +508,22 @@ impl SyncStrategy for FromBucket<'_> {
 }
 
 /// [`AppContext::open_remote_mirror_at`]'s strategy: a real `git fetch`
-/// against a linked peer's own URL.
-pub(crate) struct FromRemoteUrl<'a> {
-    pub peer: &'a crate::peer_guard::CheckedPeerUrl,
-    /// The name the peer is linked under, which its share of the fetch slots
-    /// is counted against.
-    pub label: &'a str,
+/// against a linked peer's own URL. Owns all it needs, since the fetch may
+/// outlive the request that asked for it.
+pub(crate) struct FromRemoteUrl {
+    pub peer: crate::peer_guard::CheckedPeerUrl,
+    /// Taken by whoever builds this, so that only a fetch already under way
+    /// goes on without its visitor, never one still waiting its turn.
+    pub slot: peer::FetchSlot,
 }
 
-impl SyncStrategy for FromRemoteUrl<'_> {
+impl SyncStrategy for FromRemoteUrl {
     type Source = ();
 
     async fn sync(&self, bare_repo: &Path) -> Result<()> {
-        if peer::fetched_recently(bare_repo).await {
-            return Ok(());
-        }
-        let slot = peer::fetch_slot(self.label).await?;
         let fetched = peer::track_fetch(
             bare_repo,
-            slot.run(sync_bare_repo_from_remote_url(bare_repo, self.peer)),
+            self.slot.run(sync_bare_repo_from_remote_url(bare_repo, &self.peer)),
         )
         .await;
         if let Err(e) = &fetched
@@ -538,8 +535,7 @@ impl SyncStrategy for FromRemoteUrl<'_> {
     }
 
     async fn object_format(&self) -> Result<git::ObjectFormat> {
-        let slot = peer::fetch_slot(self.label).await?;
-        slot.run(git::remote_object_format(self.peer)).await
+        self.slot.run(git::remote_object_format(&self.peer)).await
     }
 }
 

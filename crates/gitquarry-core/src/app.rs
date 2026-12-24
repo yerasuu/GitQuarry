@@ -11,7 +11,7 @@ use crate::crypto::Cipher;
 use crate::storage::Backend;
 use crate::storage::remote::{Manifest, Remote};
 use crate::storage::uid::Uid;
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -243,6 +243,11 @@ pub struct VisibleRepoUidsCache {
 }
 
 const VISIBLE_REPO_UIDS_TTL: Duration = Duration::from_secs(10);
+
+/// How long whoever only reads what is mirrored of a peer, a search included,
+/// waits for a fetch of it. Enough for an ordinary refresh; a large or stalled
+/// one goes on for minutes, with nobody left who asked for it.
+const PEER_MIRROR_WAIT: Duration = Duration::from_secs(5);
 
 /// Local mirror ready to use, with the repo's lock held: exclusively from
 /// [`AppContext::open_mirror`], shared from [`AppContext::open_mirror_read`].
@@ -782,10 +787,8 @@ impl AppContext {
         Ok(path)
     }
 
-    /// `sync` is the one seam between this and [`Self::open_remote_mirror_at`]
-    /// (otherwise identical: validate path, lock, [`crate::mirror::ensure_bare_repo`],
-    /// sync, `gc::touch_last_access`) — which of the two real sync mechanisms
-    /// this codebase has applies, see [`crate::mirror::SyncStrategy`].
+    /// The bucket's side of what [`Self::open_remote_mirror_at`] does for a
+    /// peer: validate path, lock, [`MirrorSetup::bring_up_to_date`].
     async fn open_mirror_common<S: crate::mirror::SyncStrategy>(
         &self,
         key: &str,
@@ -794,34 +797,22 @@ impl AppContext {
     ) -> Result<(PathBuf, OwnedRwLockWriteGuard<()>, S::Source)> {
         let path = self.mirror_path(key)?;
         let guard = self.locks.lock(key).await;
-        crate::mirror::ensure_bare_repo(&path, &self.exe_path, sync.object_format()).await?;
-        // Best-effort: without it, commits this instance signed show as
-        // unsigned rather than verified. That's a worse-looking page, never
-        // a broken repository, and must not stop a clone or a push.
-        if let Err(e) = install_instance_allowed_signers(self, &path).await {
-            warn!(error = %e, "couldn't teach the mirror this instance's signing key");
-        }
-        let source = sync.sync(&path).await?;
-        // Marks this mirror as just-queried so the periodic sweep
-        // (`crate::mirror::gc`) doesn't evict it as stale. Best-effort: a failure
-        // here would just make this mirror a slightly earlier eviction
-        // candidate, not worth failing the whole request over.
-        let touched = match access {
-            Access::Query => crate::mirror::gc::touch_last_access(&path).await,
-            // A mirror the prewarm just created has no marker at all, which
-            // `gc` reads as maximally stale — the next sweep would evict
-            // what startup had just paid to download. Anything already on
-            // disk keeps the mtime it had, so a restart can't reset the
-            // eviction order.
-            Access::Warm => crate::mirror::gc::touch_last_access_if_missing(&path).await,
-        };
-        if let Err(e) = touched {
-            warn!(error = %e, "couldn't touch mirror last-access marker");
-        }
+        let source = self
+            .mirror_setup(self.backend())
+            .bring_up_to_date(&path, sync, access)
+            .await?;
         if matches!(access, Access::Query) {
             self.note_mirror_use(key);
         }
         Ok((path, guard, source))
+    }
+
+    fn mirror_setup(&self, backend: Arc<dyn Backend>) -> MirrorSetup {
+        MirrorSetup {
+            exe_path: self.exe_path.clone(),
+            backend,
+            cipher: Arc::clone(&self.cipher),
+        }
     }
 
     /// Records, in the bucket, that `key` was just used — the index
@@ -896,6 +887,12 @@ impl AppContext {
     /// most a few fetches from peers running at once and each one bounded
     /// ([`crate::git::PeerFetchLimits`]).
     ///
+    /// A caller dropped while it waits its turn starts no fetch. Once started,
+    /// a fetch goes on without its caller, holding the mirror's lock, so
+    /// whoever opens the repo next waits for that one: a large repo would never
+    /// arrive if each visitor who gives up made the next one begin again. A
+    /// drain ends it if nobody waits for it any more.
+    ///
     /// Takes a bare `(peer_label, git_base_url)` pair rather than a
     /// `crate::federation::entities::Peer` — after the core/federation
     /// binary split (`docs/federation-binary-split-concept.md` section 14)
@@ -910,8 +907,8 @@ impl AppContext {
     /// [`crate::mirror::peer::PeerFetchBusy`], or a failed fetch. A mirror
     /// left without a complete fetch is removed, and so is any whose peer sent
     /// more than a repository needs
-    /// ([`crate::git::remote_output::RemoteFlood`]). One whose caller went away
-    /// mid-fetch stays, also past a failed call while its git is still writing,
+    /// ([`crate::git::remote_output::RemoteFlood`]). One whose fetch was cut by
+    /// a drain stays, also past a failed call while its git is still writing,
     /// but no call returns it before a fetch completes.
     pub async fn open_remote_mirror_at(
         &self,
@@ -937,27 +934,70 @@ impl AppContext {
             return Ok(Self::read_peer_mirror(path, shared).await);
         }
         drop(shared);
-        let sync = crate::mirror::FromRemoteUrl {
-            peer: &peer,
-            label: peer_label,
+        let guard = self.locks.lock(&rel).await;
+        // Another caller's fetch may have ended while this one waited.
+        if crate::mirror::peer::fetched_recently(&path).await {
+            return Ok(Self::read_peer_mirror(path, guard.downgrade()).await);
+        }
+        let slot = match crate::mirror::peer::fetch_slot(peer_label).await {
+            Ok(slot) => slot,
+            Err(e) => {
+                discard_incomplete_peer_mirror(&path, &guard).await;
+                return Err(e);
+            }
         };
-        match self.open_mirror_common(&rel, sync, Access::Query).await {
+        let sync = crate::mirror::FromRemoteUrl { peer, slot };
+        let guard = self.fetch_peer_mirror(path.clone(), guard, sync).await?;
+        self.note_mirror_use(&rel);
+        Ok(PeerMirror {
+            path,
             // Atomic, so no other fetch gets in before this caller has read
             // what its own brought.
-            Ok((path, guard, ())) => Ok(PeerMirror {
-                path,
-                _guard: guard.downgrade(),
-            }),
-            Err(e) => {
-                self.discard_incomplete_peer_mirror(&rel, &path).await;
-                Err(e)
+            _guard: guard.downgrade(),
+        })
+    }
+
+    /// Fetches the peer mirror at `path`, whose lock is `guard`, in a task of
+    /// its own that a dropped caller leaves running, and gives the lock back.
+    async fn fetch_peer_mirror(
+        &self,
+        path: PathBuf,
+        guard: OwnedRwLockWriteGuard<()>,
+        sync: crate::mirror::FromRemoteUrl,
+    ) -> Result<OwnedRwLockWriteGuard<()>> {
+        // Not the request's backend, whose cache is meant to end with it.
+        let setup = self.mirror_setup(Arc::clone(&self.backend));
+        let draining = self.shutdown.drain_started_owned();
+        let (mut done, outcome) = tokio::sync::oneshot::channel();
+        self.shutdown.spawn(async move {
+            let fetch = async {
+                let fetched = setup.bring_up_to_date(&path, sync, Access::Query).await;
+                if fetched.is_err() {
+                    discard_incomplete_peer_mirror(&path, &guard).await;
+                }
+                fetched
+            };
+            let unwanted = async {
+                draining.await;
+                done.closed().await;
+            };
+            let fetched = tokio::select! {
+                fetched = fetch => fetched,
+                // The next start can fetch it again, and up to ten minutes of
+                // this one would only hold up the restart.
+                () = unwanted => return,
+            };
+            if let Err(Err(e)) = done.send(fetched.map(|()| guard)) {
+                warn!(path = %path.display(), error = %format!("{e:#}"), "a peer's fetch failed after its visitor left");
             }
-        }
+        });
+        outcome.await.context("the fetch from the peer was cut")?
     }
 
     /// [`Self::open_remote_mirror_at`] without the fetch, for a visitor who
     /// may only read what is already mirrored: `None` when nothing is, or
-    /// only part of a fetch that was cut, and nothing is created.
+    /// only part of a fetch that was cut, and nothing is created. Also `None`
+    /// while a fetch keeps the mirror for longer than [`PEER_MIRROR_WAIT`].
     ///
     /// # Errors
     ///
@@ -965,7 +1005,9 @@ impl AppContext {
     pub async fn open_existing_remote_mirror(&self, peer_label: &str, repo_name: &str) -> Result<Option<PeerMirror>> {
         let rel = format!("_remote/{peer_label}/{repo_name}");
         let path = self.mirror_path(&rel)?;
-        let shared = self.locks.lock_shared(&rel).await;
+        let Ok(shared) = tokio::time::timeout(PEER_MIRROR_WAIT, self.locks.lock_shared(&rel)).await else {
+            return Ok(None);
+        };
         if !crate::mirror::peer::is_complete(&path).await {
             return Ok(None);
         }
@@ -979,27 +1021,6 @@ impl AppContext {
             warn!(error = %e, "couldn't touch mirror last-access marker");
         }
         PeerMirror { path, _guard: shared }
-    }
-
-    /// Removes the mirror a failed fetch left at `path`, unless it is
-    /// complete, from before or because another request filled it in the
-    /// meantime: without this every failed name would stay on disk, and count
-    /// against the peer's limit, until `gc`.
-    ///
-    /// Also left alone while a git that outlived its request still writes in
-    /// it, which can take minutes: that git would fail halfway, or put back
-    /// part of the directory. The next fetch waits for it and goes on from
-    /// what it left.
-    async fn discard_incomplete_peer_mirror(&self, rel: &str, path: &Path) {
-        let _guard = self.locks.lock(rel).await;
-        if crate::mirror::peer::is_complete(path).await || crate::git::stale_locks::is_being_written(path) {
-            return;
-        }
-        if let Err(e) = tokio::fs::remove_dir_all(path).await
-            && e.kind() != std::io::ErrorKind::NotFound
-        {
-            warn!(path = %path.display(), error = %e, "couldn't remove a peer mirror whose fetch failed");
-        }
     }
 
     /// How core may reach a peer: [`FederationLink::peer_transport`], and
@@ -1059,21 +1080,84 @@ impl AppContext {
     }
 }
 
-/// Wires [`crate::git::signing::install_allowed_signers`] up with the key
-/// this bucket owns — split out of [`AppContext::open_mirror_common`] only
-/// so its error can be logged and swallowed there without burying the
-/// happy path in a nested match.
-async fn install_instance_allowed_signers(ctx: &AppContext, bare_repo: &std::path::Path) -> Result<()> {
-    // The presence check first, and only then the key: `install_allowed_signers`
-    // returns early for a mirror that already has the file, but reading the
-    // key to hand it one costs a bucket `get` (and, the very first time,
-    // *creates* the key) — paid on every open of every already-configured
-    // mirror before this check moved up here.
-    if crate::git::signing::allowed_signers_installed(bare_repo).await {
-        return Ok(());
+/// Removes the mirror a failed fetch left at `path`, unless it is complete
+/// from before: without this every failed name would stay on disk, and count
+/// against the peer's limit, until `gc`.
+///
+/// Also left alone while a git that outlived its fetch still writes in it,
+/// which can take minutes: that git would fail halfway, or put back part of the
+/// directory. The next fetch waits for it and goes on from what it left.
+async fn discard_incomplete_peer_mirror(path: &Path, _lock: &OwnedRwLockWriteGuard<()>) {
+    if crate::mirror::peer::is_complete(path).await || crate::git::stale_locks::is_being_written(path) {
+        return;
     }
-    let key = crate::git::signing::load_or_create(ctx.backend().as_ref(), &ctx.cipher).await?;
-    crate::git::signing::install_allowed_signers(bare_repo, &key).await
+    if let Err(e) = tokio::fs::remove_dir_all(path).await
+        && e.kind() != std::io::ErrorKind::NotFound
+    {
+        warn!(path = %path.display(), error = %e, "couldn't remove a peer mirror whose fetch failed");
+    }
+}
+
+/// What bringing a mirror up to date takes from the [`AppContext`], owned so
+/// that it can go on in a task of its own.
+struct MirrorSetup {
+    exe_path: PathBuf,
+    backend: Arc<dyn Backend>,
+    cipher: Arc<Cipher>,
+}
+
+impl MirrorSetup {
+    /// Creates the mirror at `path` if it isn't there and syncs it. `sync` is
+    /// the one seam between a repo of this bucket and a peer's: which of the
+    /// two real sync mechanisms applies, see [`crate::mirror::SyncStrategy`].
+    /// The caller must hold the mirror's exclusive lock.
+    async fn bring_up_to_date<S: crate::mirror::SyncStrategy>(
+        &self,
+        path: &Path,
+        sync: S,
+        access: Access,
+    ) -> Result<S::Source> {
+        crate::mirror::ensure_bare_repo(path, &self.exe_path, sync.object_format()).await?;
+        // Best-effort: without it, commits this instance signed show as
+        // unsigned rather than verified. That's a worse-looking page, never
+        // a broken repository, and must not stop a clone or a push.
+        if let Err(e) = self.install_allowed_signers(path).await {
+            warn!(error = %e, "couldn't teach the mirror this instance's signing key");
+        }
+        let source = sync.sync(path).await?;
+        // Marks this mirror as just-queried so the periodic sweep
+        // (`crate::mirror::gc`) doesn't evict it as stale. Best-effort: a failure
+        // here would just make this mirror a slightly earlier eviction
+        // candidate, not worth failing the whole request over.
+        let touched = match access {
+            Access::Query => crate::mirror::gc::touch_last_access(path).await,
+            // A mirror the prewarm just created has no marker at all, which
+            // `gc` reads as maximally stale — the next sweep would evict
+            // what startup had just paid to download. Anything already on
+            // disk keeps the mtime it had, so a restart can't reset the
+            // eviction order.
+            Access::Warm => crate::mirror::gc::touch_last_access_if_missing(path).await,
+        };
+        if let Err(e) = touched {
+            warn!(error = %e, "couldn't touch mirror last-access marker");
+        }
+        Ok(source)
+    }
+
+    /// Wires [`crate::git::signing::install_allowed_signers`] up with the key
+    /// this bucket owns.
+    async fn install_allowed_signers(&self, bare_repo: &Path) -> Result<()> {
+        // The presence check first, and only then the key: `install_allowed_signers`
+        // returns early for a mirror that already has the file, but reading the
+        // key to hand it one costs a bucket `get` (and, the very first time,
+        // *creates* the key) — paid on every open of every already-configured
+        // mirror before this check moved up here.
+        if crate::git::signing::allowed_signers_installed(bare_repo).await {
+            return Ok(());
+        }
+        let key = crate::git::signing::load_or_create(self.backend.as_ref(), &self.cipher).await?;
+        crate::git::signing::install_allowed_signers(bare_repo, &key).await
+    }
 }
 
 pub fn default_mirrors_root(bucket: &str) -> PathBuf {

@@ -34,14 +34,13 @@ const PEER_FETCH_QUEUE_WAIT: Duration = Duration::from_secs(30);
 /// is down gets the same pace as a working one.
 pub const PEER_REFETCH_INTERVAL: Duration = Duration::from_secs(60);
 
-/// A fetch that fails, or whose caller goes away, after holding its slot for
-/// this long keeps its peer from getting another for as long as it held that
-/// one. Otherwise a peer that
-/// stalls takes the slot back at once, one repo after another; this way it
-/// has one at most half the time. Under every limit that ends a stalled run,
-/// and over what a repo the peer doesn't have takes to be refused. A peer that
-/// floods git fails sooner than this, and waits this long all the same: each
-/// try costs a gigabyte of memory.
+/// A fetch that fails after running for this long keeps its peer from getting
+/// another slot for as long as it ran. Otherwise a peer that stalls takes the
+/// slot back at once, one repo after another; this way it has one at most half
+/// the time. Under every limit that ends a stalled run, and over what a repo
+/// the peer doesn't have takes to be refused. A peer that floods git fails
+/// sooner than this, and waits this long all the same: each try costs a
+/// gigabyte of memory.
 const SLOW_FAILURE: Duration = Duration::from_secs(30);
 
 /// Mirrors kept for one peer. The browse view only fetches repos the peer
@@ -64,7 +63,7 @@ static RESTING_PEERS: LazyLock<Mutex<HashMap<String, Instant>>> = LazyLock::new(
 
 /// In a peer mirror while its content is what a fetch that ended left; its
 /// mtime is when. Removed before each fetch rather than written over: a fetch
-/// can end without running another line of ours (its caller's future dropped,
+/// can end without running another line of ours (dropped as the server drains,
 /// the process killed), and may have written only part of the refs by then.
 const FETCHED_MARKER: &str = "gitquarry-peer-fetched";
 
@@ -89,65 +88,37 @@ enum PeerShare {
 }
 
 /// The right to run one fetch from a peer, until dropped.
-pub(super) struct FetchSlot<'a> {
-    label: &'a str,
+pub(crate) struct FetchSlot {
+    label: String,
     _share: PeerShare,
     _any: SemaphorePermit<'static>,
 }
 
-impl FetchSlot<'_> {
+impl FetchSlot {
     /// Runs `fetch`, and makes the peer wait if it fails slowly or by flooding
-    /// git ([`RemoteFlood`]), or is dropped after as long as a slow failure.
+    /// git ([`RemoteFlood`]). One that is dropped says nothing about the peer.
     pub(super) async fn run<T>(&self, fetch: impl Future<Output = Result<T>>) -> Result<T> {
-        let mut turn = Turn {
-            label: self.label,
-            started: Instant::now(),
-            end: TurnEnd::Failed,
-        };
+        let started = Instant::now();
         let fetched = fetch.await;
         if let Err(e) = &fetched {
+            let ran = started.elapsed();
             if e.chain().any(|cause| cause.is::<RemoteFlood>()) {
-                turn.end = TurnEnd::Flooded;
+                rest(&self.label, ran.max(SLOW_FAILURE));
+            } else if ran >= SLOW_FAILURE {
+                rest(&self.label, ran);
             }
-        } else {
-            turn.end = TurnEnd::Fetched;
         }
         fetched
     }
 }
 
-enum TurnEnd {
-    Fetched,
-    Failed,
-    Flooded,
-}
-
-/// A peer's use of a slot, settled on drop: a visitor who leaves drops the
-/// fetch, and a peer that stalls would otherwise get its slot back at once
-/// for as long as its visitors don't wait for the failure.
-struct Turn<'a> {
-    label: &'a str,
-    started: Instant,
-    /// [`TurnEnd::Failed`] until the fetch says otherwise.
-    end: TurnEnd,
-}
-
-impl Drop for Turn<'_> {
-    fn drop(&mut self) {
-        let held = match self.end {
-            TurnEnd::Fetched => return,
-            TurnEnd::Failed => self.started.elapsed(),
-            TurnEnd::Flooded => self.started.elapsed().max(SLOW_FAILURE),
-        };
-        if held < SLOW_FAILURE {
-            return;
-        }
-        let mut resting = RESTING_PEERS.lock().unwrap_or_else(PoisonError::into_inner);
-        resting.retain(|_, until| *until > Instant::now());
-        // The peer's other fetch may have failed too, after longer.
-        let until = resting.entry(self.label.to_owned()).or_insert_with(Instant::now);
-        *until = (*until).max(Instant::now() + held);
-    }
+/// Keeps the peer linked as `label` from getting a slot for `time`.
+fn rest(label: &str, time: Duration) {
+    let mut resting = RESTING_PEERS.lock().unwrap_or_else(PoisonError::into_inner);
+    resting.retain(|_, until| *until > Instant::now());
+    // The peer's other fetch may have failed too, after longer.
+    let until = resting.entry(label.to_owned()).or_insert_with(Instant::now);
+    *until = (*until).max(Instant::now() + time);
 }
 
 fn refuse_resting(label: &str) -> Result<()> {
@@ -174,7 +145,7 @@ fn peer_slot(label: &str) -> Arc<Semaphore> {
 ///
 /// [`PeerFetchBusy`] when no slot frees up within the wait, or the peer has to
 /// wait after a slow failure or a flood.
-pub(super) async fn fetch_slot(label: &str) -> Result<FetchSlot<'_>> {
+pub(crate) async fn fetch_slot(label: &str) -> Result<FetchSlot> {
     refuse_resting(label)?;
     // The peer's share first: queueing for it must not hold a shared slot.
     let slot = async {
@@ -185,7 +156,7 @@ pub(super) async fn fetch_slot(label: &str) -> Result<FetchSlot<'_>> {
         };
         let any = PEER_FETCH_SLOTS.acquire().await.ok()?;
         Some(FetchSlot {
-            label,
+            label: label.to_owned(),
             _share: share,
             _any: any,
         })
