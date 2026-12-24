@@ -200,7 +200,7 @@ impl Grants {
             }
             BatchAction::Move { drop_grants: true, .. } => {
                 let mut holders = BTreeMap::<Uid, Vec<String>>::new();
-                for user in access::list_all_users(&ctx.backend(), &ctx.cipher).await? {
+                for user in access::read_every_user(ctx.backend().as_ref(), &ctx.cipher).await? {
                     for repo_uid in user.repos.into_keys() {
                         holders.entry(repo_uid).or_default().push(user.username.clone());
                     }
@@ -309,7 +309,8 @@ impl From<anyhow::Error> for BatchError {
 /// [`BatchError::NamespaceNotFound`] for a move to a namespace that doesn't
 /// exist, [`BatchError::UserNotFound`] for a grant to or from nobody,
 /// [`BatchError::TooManyItems`] past [`MAX_BATCH_ITEMS`], and
-/// [`BatchError::Storage`] when the selection can't be read in full.
+/// [`BatchError::Storage`] when the selection can't be read in full, or, for a
+/// move that drops the grants, any user's record.
 pub async fn plan(ctx: &AppContext, selector: &Selector, action: &BatchAction) -> Result<Plan, BatchError> {
     let owner = match action {
         BatchAction::Move { namespace, .. } => Some(

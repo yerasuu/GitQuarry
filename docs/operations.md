@@ -369,7 +369,9 @@ repo, while what its old namespace granted ends and what the new one grants
 begins. `move NAMESPACE --drop-grants` removes them instead, once the repo
 has moved. The plan lists whose (`drops_grants_of`) and its digest covers
 them, so a grant given after the plan was reviewed refuses the apply. They
-are gone for good: moving the repo back does not bring them. If a repo moved
+are gone for good: moving the repo back does not bring them. While any user's
+record cannot be read nothing is planned or moved, because that user may hold
+a grant; the error names the user. If a repo moved
 but some grant could not be removed, it is reported as failed and audited
 with `grants=left`; run the same command again, which then plans that repo
 with no target and only drops what is left.

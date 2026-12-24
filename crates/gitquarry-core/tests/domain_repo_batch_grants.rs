@@ -9,6 +9,7 @@ use gitquarry_core::domain::repo_batch::{
     ApplyReport, BatchAction, BatchError, ItemOutcome, Plan, SkipReason, apply, plan,
 };
 use gitquarry_core::domain::repo_select::Selector;
+use gitquarry_core::storage::Cas;
 use gitquarry_core::storage::audit;
 use gitquarry_core::storage::entities::Visibility;
 use gitquarry_core::storage::uid::Uid;
@@ -287,6 +288,30 @@ async fn a_grant_the_permission_index_missed_is_dropped_too() {
     lab.run(&move_to_dest(true)).await;
 
     assert_eq!(lab.held("rita", &lab.api).await, None);
+}
+
+/// A user whose record can't be read may hold a grant that would outlive the
+/// move, so nothing moves and whoever planned it learns whose record it is.
+#[tokio::test]
+async fn a_move_that_drops_the_grants_is_refused_while_a_user_record_cant_be_read() {
+    let lab = Lab::new().await;
+    lab.give(&lab.api, "rita", Permission::Developer).await;
+    let planned = lab.plan(&move_to_dest(true)).await;
+    let key = ".conf/users/rita.json";
+    let (_, etag) = lab.ctx.backend.get(key).await.unwrap();
+    let written = lab.ctx.backend.put_cas(key, b"garbage".to_vec(), etag.as_deref()).await;
+    assert_eq!(written.unwrap(), Cas::Ok);
+
+    let selector = in_namespace("old");
+    let unplanned = plan(&lab.ctx, &selector, &move_to_dest(true)).await;
+    let refused = apply(&lab.ctx, &selector, &move_to_dest(true), &planned.digest, "root").await;
+
+    let Err(BatchError::Storage(why)) = unplanned else {
+        panic!("planned without rita: {unplanned:?}");
+    };
+    assert!(format!("{why:#}").contains("rita"), "{why:#}");
+    assert!(matches!(refused, Err(BatchError::Storage(_))), "{refused:?}");
+    assert!(lab.ctx.resolve_repo("old/api").await.unwrap().is_some());
 }
 
 /// The plan that was reviewed said where the repo goes and whose grants go

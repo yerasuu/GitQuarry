@@ -6,6 +6,7 @@ use crate::storage::Backend;
 use crate::storage::Cas;
 use crate::storage::uid::Uid;
 use anyhow::{Context, Result, bail};
+use futures::stream::{self, StreamExt};
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 use tokio::task::JoinSet;
@@ -174,8 +175,35 @@ pub async fn list_usernames(backend: &dyn Backend) -> Result<Vec<String>> {
 /// whose config fetch errors. Takes an owned `Arc<dyn Backend>` (not
 /// `&dyn Backend`), same reasoning as `storage::audit::list_recent`: each
 /// spawned fetch needs its own `'static` clone.
+///
+/// For display only: whoever changes permissions or tells who has access by
+/// the answer needs [`read_every_user`].
 pub async fn list_all_users(backend: &Arc<dyn Backend>, cipher: &Arc<Cipher>) -> Result<Vec<User>> {
     let mut users: Vec<User> = User::COLLECTION.list_all(backend, cipher).await?;
+    users.sort_by(|a, b| a.username.cmp(&b.username));
+    Ok(users)
+}
+
+/// Every `User`, by username, for a caller that would leave access standing, or
+/// not mention it, if one were missing. A user deleted while this reads is left
+/// out.
+///
+/// # Errors
+///
+/// The listing or any one record couldn't be read; the error names the user.
+pub(crate) async fn read_every_user(backend: &dyn Backend, cipher: &Cipher) -> Result<Vec<User>> {
+    const READS_AT_ONCE: usize = 16;
+    let mut reads = stream::iter(list_usernames(backend).await?)
+        .map(|username| async move {
+            let read = get_user(backend, cipher, &username).await;
+            read.with_context(|| format!("couldn't read the record of user {username}"))
+        })
+        .buffer_unordered(READS_AT_ONCE);
+    let mut users = Vec::new();
+    while let Some(read) = reads.next().await {
+        let (user, _etag) = read?;
+        users.extend(user);
+    }
     users.sort_by(|a, b| a.username.cmp(&b.username));
     Ok(users)
 }

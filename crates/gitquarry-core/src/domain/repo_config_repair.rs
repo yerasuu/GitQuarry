@@ -45,7 +45,8 @@ impl Plan {
 /// # Errors
 ///
 /// The repo doesn't exist (no `refs.json`), it has a config, readable or not,
-/// `name` is missing, taken or not the repo's, or the bucket failed.
+/// `name` is missing, taken or not the repo's, a user's record can't be read
+/// (they may be one of [`Plan::still_granted`]), or the bucket failed.
 pub async fn plan(backend: &Arc<dyn Backend>, cipher: &Arc<Cipher>, uid: &Uid, name: Option<&str>) -> Result<Plan> {
     if settings::find_repo_config(backend.as_ref(), uid.as_str(), cipher)
         .await?
@@ -79,7 +80,7 @@ pub async fn plan(backend: &Arc<dyn Backend>, cipher: &Arc<Cipher>, uid: &Uid, n
     };
 
     let mut still_granted = Vec::new();
-    for user in access::list_all_users(backend, cipher).await? {
+    for user in access::read_every_user(backend.as_ref(), cipher).await? {
         if !user.is_admin
             && (user.default_permission.is_some()
                 || access::holds_repo_grant(backend.as_ref(), cipher, &user, &full_name, uid).await?)

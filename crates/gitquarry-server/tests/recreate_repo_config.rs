@@ -198,3 +198,25 @@ async fn a_repo_the_name_index_lost_needs_a_free_name() {
     let resolved = ctx.resolve_repo("team/found").await.unwrap().unwrap();
     assert_eq!(resolved.uid, fixture.uid);
 }
+
+/// The accounts that still reach the repo are listed for the operator to judge
+/// by, so a list that may lack one is no answer.
+#[tokio::test]
+async fn nothing_is_recreated_while_a_user_record_cant_be_read() {
+    let fixture = Fixture::without_config().await;
+    let key = ".conf/users/rita.json";
+    {
+        let ctx = instance(fixture.dir.path()).await;
+        let (_, etag) = ctx.backend.get(key).await.unwrap();
+        ctx.backend
+            .put_cas(key, b"garbage".to_vec(), etag.as_deref())
+            .await
+            .unwrap();
+    }
+
+    let out = fixture.run(&[fixture.uid.as_str(), "--apply"]);
+
+    assert!(!out.status.success(), "{}", log(&out));
+    assert!(log(&out).contains("rita"), "{}", log(&out));
+    assert!(fixture.stored().await.is_none());
+}
