@@ -456,3 +456,94 @@ async fn a_token_without_repo_read_is_forbidden() {
         .await;
     assert_eq!(body["code"], "forbidden");
 }
+
+/// Gives a stored record a status no version writes: it still decrypts, but
+/// can't be parsed.
+async fn damage(ctx: &AppContext, collection: &s3db::Collection, name: &str) {
+    let backend = ctx.backend();
+    let (record, etag) = collection
+        .get::<Value>(backend.as_ref(), &ctx.cipher, name)
+        .await
+        .unwrap();
+    let mut record = record.unwrap();
+    record["status"] = "Archived".into();
+    collection
+        .put(backend.as_ref(), &ctx.cipher, name, &record, etag.as_deref())
+        .await
+        .unwrap();
+}
+
+/// Overwrites the object at `key` with bytes no key opens.
+async fn garble(ctx: &AppContext, key: &str) {
+    let backend = ctx.backend();
+    let (_sealed, etag) = backend.get(key).await.unwrap();
+    assert!(etag.is_some(), "nothing at {key}");
+    backend
+        .put_cas(key, b"not sealed".to_vec(), etag.as_deref())
+        .await
+        .unwrap();
+}
+
+/// One damaged merge request took the list and the search of its repo, and
+/// of every other repo in the same search, down with it (#918).
+#[test]
+fn a_damaged_merge_request_is_counted_and_logged_beside_the_rest() {
+    let dir = tempfile::tempdir().unwrap();
+    let logged = gitquarry_test_support::warnings(|| {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let env = Env::new(dir.path()).await;
+            let (damaged, whole) = (env.repo("alice/a", "").await.uid, env.repo("alice/b", "").await.uid);
+            for number in [1, 2, 3] {
+                env.merge_request(&damaged, number, "needle", MrStatus::Open).await;
+            }
+            env.merge_request(&whole, 1, "needle", MrStatus::Open).await;
+            damage(&env.ctx, &merge_requests::merges_collection(&damaged), "2").await;
+            let bearer = env.reader(&[&damaged, &whole]).await;
+            let numbers =
+                |body: &Value| -> Vec<u64> { items(body).iter().map(|mr| mr["number"].as_u64().unwrap()).collect() };
+
+            let list = env.get(&format!("/_api/v1/repos/{damaged}/merges"), &bearer).await;
+            assert_eq!(numbers(&list), [3, 1]);
+            assert_eq!(list["unreadable"], 1, "{list}");
+            let closed = env
+                .get(&format!("/_api/v1/repos/{damaged}/merges?status=closed"), &bearer)
+                .await;
+            assert!(items(&closed).is_empty());
+            assert_eq!(closed["unreadable"], 1, "it may be a closed one: {closed}");
+            let list = env.get(&format!("/_api/v1/repos/{whole}/merges"), &bearer).await;
+            assert_eq!(list["unreadable"], 0, "{list}");
+
+            let hits = env.get("/_api/v1/search?type=merges&q=needle", &bearer).await;
+            assert_eq!(items(&hits).len(), 3, "{hits}");
+            assert_eq!(hits["unreadable"], 1, "{hits}");
+        });
+    });
+    assert!(
+        logged.contains("gitquarry_core::storage::merge_requests") && logged.contains("merge_request=2"),
+        "{logged}"
+    );
+}
+
+/// Failing to decrypt means the wrong key or a swapped object, which leaving
+/// the record out would hide.
+#[tokio::test]
+async fn a_merge_request_that_does_not_decrypt_still_fails_the_list() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = Env::new(dir.path()).await;
+    let repo = env.repo("alice/a", "").await.uid;
+    for number in [1, 2] {
+        env.merge_request(&repo, number, "needle", MrStatus::Open).await;
+    }
+    garble(&env.ctx, &format!("repos/{repo}/merges/2.json")).await;
+    let bearer = env.reader(&[&repo]).await;
+    for uri in [
+        format!("/_api/v1/repos/{repo}/merges"),
+        "/_api/v1/search?type=merges&q=needle".to_string(),
+    ] {
+        env.error(&uri, &bearer, StatusCode::INTERNAL_SERVER_ERROR).await;
+    }
+}

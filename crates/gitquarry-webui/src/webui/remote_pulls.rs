@@ -15,6 +15,7 @@
 //! mirror, a separate concern this tab doesn't take on); this is metadata
 //! and comments only.
 
+use crate::webui::repo::components::unreadable_notice;
 use crate::webui::{AppError, csrf_field, repo_link};
 use anyhow::{Context, Result, bail};
 use axum::http::HeaderMap;
@@ -24,7 +25,7 @@ use gitquarry_core::storage::merge_requests::MergeRequestMeta;
 use gitquarry_i18n::Locale;
 use gitquarry_i18n::web::remote_pulls as remote_pulls_t;
 use gitquarry_i18n::web::repo::merges as pulls_t;
-use gitquarry_wire::{MrDetail, MrStatus, ReviewVerdict};
+use gitquarry_wire::{MrDetail, MrStatus, PartialListing, ReviewVerdict, unreadable_in};
 use maud::{PreEscaped, html};
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex};
@@ -120,14 +121,15 @@ impl<T> PeerCallCache<T> {
     }
 }
 
-static LIST_CACHE: LazyLock<PeerCallCache<Vec<MergeRequestMeta>>> = LazyLock::new(|| PeerCallCache::new(LIST_TTL));
+static LIST_CACHE: LazyLock<PeerCallCache<PartialListing<MergeRequestMeta>>> =
+    LazyLock::new(|| PeerCallCache::new(LIST_TTL));
 static DETAIL_CACHE: LazyLock<PeerCallCache<MrDetail>> = LazyLock::new(|| PeerCallCache::new(DETAIL_TTL));
 
 async fn fetch_remote_pull_requests(
     peer: &CheckedPeerUrl,
     repo_name: &str,
     credential_secret: Option<&str>,
-) -> Result<Vec<MergeRequestMeta>> {
+) -> Result<PartialListing<MergeRequestMeta>> {
     let client = http_client(peer)?;
     let url = format!("{}/_api/pulls", peer.url().trim_end_matches('/'));
     let mut req = client.get(&url).query(&[("repo", repo_name)]);
@@ -138,9 +140,12 @@ async fn fetch_remote_pull_requests(
     if !resp.status().is_success() {
         bail!("{url} returned {}", resp.status());
     }
-    resp.json()
+    let unreadable = unreadable_in(resp.headers());
+    let items = resp
+        .json()
         .await
-        .with_context(|| format!("{url} returned malformed JSON"))
+        .with_context(|| format!("{url} returned malformed JSON"))?;
+    Ok(PartialListing { items, unreadable })
 }
 
 async fn fetch_remote_pull_request_detail(
@@ -203,6 +208,7 @@ pub(super) async fn render_remote_pulls_list(
         .await?;
 
     Ok(html! {
+        (unreadable_notice(prs.unreadable, remote_pulls_t::unreadable_pulls_warning, locale))
         div class="table-scroll" {
         table class="list" {
             tr {
@@ -211,7 +217,7 @@ pub(super) async fn render_remote_pulls_list(
                 th { (pulls_t::status_column(locale)) }
                 th { (pulls_t::author_column(locale)) }
             }
-            @if prs.is_empty() {
+            @if prs.items.is_empty() {
                 tr { td colspan="4" {
                     div class="empty-state" {
                         span class="empty-state-icon" { (crate::webui::icons::fork()) }
@@ -219,7 +225,7 @@ pub(super) async fn render_remote_pulls_list(
                     }
                 } }
             }
-            @for pr in prs.iter() {
+            @for pr in prs.items.iter() {
                 tr {
                     td { (pr.number) }
                     td { a href=(repo_link(link_name, "merge", "").number(pr.number).to_string()) { (pr.title) } }

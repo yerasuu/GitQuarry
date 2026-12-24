@@ -199,3 +199,28 @@ async fn control_sequences_in_a_title_never_reach_the_terminal() {
     let json = server.gq(&["mr", "list", "-R", REPO, "--json"]).await;
     assert_eq!(json.json()["items"][0]["title"], title);
 }
+
+/// A person sees that the list is incomplete on stderr; a program in the
+/// answer (#918).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_list_says_when_the_server_left_a_damaged_merge_request_out() {
+    let server = Server::start().await;
+    let resolved = server.ctx.resolve_repo(REPO).await.unwrap().unwrap();
+    let merges = gitquarry_core::storage::merge_requests::merges_collection(&resolved.uid);
+    for (name, status) in [("1", "Open"), ("2", "Archived"), ("3", "Open")] {
+        let record = serde_json::json!({ "number": name.parse::<u64>().unwrap(), "title": "t", "status": status });
+        merges
+            .put(server.ctx.backend().as_ref(), &server.ctx.cipher, name, &record, None)
+            .await
+            .unwrap();
+    }
+
+    let run = server.gq(&["mr", "list", "-R", REPO]).await;
+    assert!(run.ok().stderr.contains("left out 1"), "{}", run.stderr);
+    let run = server
+        .gq(&["mr", "list", "-R", REPO, "--limit", "1", "--all", "--json"])
+        .await;
+    let body = run.ok().json();
+    assert_eq!(body["items"].as_array().unwrap().len(), 2);
+    assert_eq!(body["unreadable"], 1);
+}

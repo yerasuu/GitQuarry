@@ -83,9 +83,11 @@ method, URL and status only). `http://` is refused except to `localhost`,
 the same origin.
 
 **Output.** Without `--json`, results are text for a person on stdout and
-notes (next page, truncation, confirmations) on stderr. With `--json`, stdout
+notes (next page, truncation, records the server couldn't read,
+confirmations) on stderr. With `--json`, stdout
 is exactly one JSON document: the server's answer as it sent it (lists keep
-`items` and `next_cursor`), or on failure
+`items`, `next_cursor` and, where a damaged record can be missing,
+`unreadable`), or on failure
 `{"error": {"status", "code", "message", "hint"}}`, with a one-line message on
 stderr. `code` is the server's (`not_found`, `stale_head`, `merge_conflict`,
 ...) or the client's (`usage`, `not_logged_in`, `config`, `network`, `io`,

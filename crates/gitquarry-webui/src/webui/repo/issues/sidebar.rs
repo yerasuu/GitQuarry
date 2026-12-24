@@ -24,6 +24,8 @@ pub(super) struct Sidebar<'a> {
     /// What the milestone picker offers: the open ones plus the one the
     /// issue already holds.
     pub milestones: &'a [MilestoneSummaryDto],
+    /// Milestones missing from `milestones` because they can't be read.
+    pub unreadable_milestones: usize,
     /// Number and display title of the milestone the issue is on.
     pub milestone: Option<&'a (u64, String)>,
     pub can_manage: bool,
@@ -194,6 +196,7 @@ impl Sidebar<'_> {
                 "milestone",
                 crate::webui::repo::milestones::render_milestone_select(
                     self.milestones,
+                    self.unreadable_milestones,
                     self.issue.milestone,
                     self.locale,
                 ),

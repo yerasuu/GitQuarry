@@ -761,3 +761,35 @@ async fn merging_says_when_the_source_branch_it_was_asked_to_delete_was_kept() {
         assert!(shown.contains("source branch 'feature' was not deleted"), "{shown}");
     }
 }
+
+/// One damaged merge request took the whole page down with it (#918).
+#[tokio::test]
+async fn the_list_warns_of_a_damaged_merge_request_in_the_viewers_language() {
+    let f = fixture().await;
+    open_mr(&f).await;
+    let html = Session::get_as(&f.app, "/team/proj?view=merges", None).await.body;
+    assert!(!html.contains("merge requests are missing"), "{html}");
+    gitquarry_core::storage::merge_requests::merges_collection(&f.repo.uid)
+        .put(
+            f.ctx.backend().as_ref(),
+            &f.ctx.cipher,
+            "2",
+            &serde_json::json!({ "number": 2, "status": "Archived" }),
+            None,
+        )
+        .await
+        .unwrap();
+
+    for (cookie, warning) in [
+        (
+            "locale=en",
+            "some merge requests are missing from this page: 1 can't be read",
+        ),
+        ("locale=es", "faltan merge requests en esta pagina: 1 no se pueden leer"),
+    ] {
+        let page = Session::get_as(&f.app, "/team/proj?view=merges", Some(cookie)).await;
+        assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+        assert!(page.body.contains("Add widget"), "{}", page.body);
+        assert!(page.body.contains(warning), "{cookie}: {}", page.body);
+    }
+}

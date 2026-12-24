@@ -39,6 +39,7 @@ use crate::storage::uid::Uid;
 use axum::extract::{FromRequestParts, RawPathParams};
 use axum::http::HeaderMap;
 use axum::http::request::Parts;
+use gitquarry_wire::PartialListing;
 use serde::{Deserialize, Serialize};
 use std::convert::Infallible;
 
@@ -259,17 +260,21 @@ pub(in crate::api) async fn matching(
     permission: Permission,
     status: StatusFilter,
     query: &str,
-) -> Result<Vec<Resource<MrBody>>, ApiError> {
+) -> Result<PartialListing<Resource<MrBody>>, ApiError> {
     let number = query.strip_prefix('#').unwrap_or(query).parse::<u64>().ok();
     let mrs = mrs::search(ctx, &target.resolved, status, None)
         .await
         .map_err(|e| domain_error(&e))?;
     let gate = Gate { target, permission };
-    Ok(mrs
-        .into_iter()
-        .filter(|mr| Some(mr.number) == number || mrs::matches_query(mr, query))
-        .map(|mr| gate.resource(headers, mr))
-        .collect())
+    Ok(PartialListing {
+        items: mrs
+            .items
+            .into_iter()
+            .filter(|mr| Some(mr.number) == number || mrs::matches_query(mr, query))
+            .map(|mr| gate.resource(headers, mr))
+            .collect(),
+        unreadable: mrs.unreadable,
+    })
 }
 
 /// The `{number}` segment of a merge request path, `None` unless it is a

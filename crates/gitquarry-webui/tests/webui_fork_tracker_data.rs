@@ -100,7 +100,7 @@ async fn assert_empty_tracker(f: &TrackerFixture, copy: &ResolvedRepo) {
     assert_eq!(tracker_dirs(f, copy).await, BTreeSet::new());
     let target = TrackerTarget { uid: copy.uid.clone() };
     assert!(issue::list(&f.tracker, &target, None).await.unwrap().is_empty());
-    assert!(milestone::list(&f.tracker, &target).await.unwrap().is_empty());
+    assert!(milestone::list(&f.tracker, &target).await.unwrap().items.is_empty());
     assert!(board::get(&f.tracker, &target).await.unwrap().0.columns.is_empty());
     // Not only empty: usable, and numbered from the start.
     let first = issue::create(&f.tracker, &target, "First", "", "bob").await.unwrap();

@@ -18,6 +18,7 @@ use crate::state::{TrackerState, TrackerTarget};
 use crate::storage::milestones::{self, MilestoneMeta, MilestoneStatus};
 use anyhow::{Result, bail};
 use gitquarry_i18n::Locale;
+use gitquarry_wire::PartialListing;
 use gitquarry_wire::time::now_stamp;
 use s3db::Cas;
 
@@ -201,10 +202,11 @@ fn due_order(milestone: &MilestoneMeta) -> (bool, &str) {
 
 /// Every milestone on `target`, open and closed both, soonest due date
 /// first. Undated ones, and those whose stored due date predates validation
-/// and isn't a date, come last, newest-first.
-pub async fn list(state: &TrackerState, target: &TrackerTarget) -> Result<Vec<MilestoneMeta>> {
-    let mut all = milestones::list_milestones(&state.backend, &state.cipher, &target.uid).await?;
-    all.sort_by(|a, b| due_order(a).cmp(&due_order(b)));
+/// and isn't a date, come last, newest-first. For showing them: one that
+/// can't be parsed is only counted, see [`milestones::list_readable_milestones`].
+pub async fn list(state: &TrackerState, target: &TrackerTarget) -> Result<PartialListing<MilestoneMeta>> {
+    let mut all = milestones::list_readable_milestones(&state.backend, &state.cipher, &target.uid).await?;
+    all.items.sort_by(|a, b| due_order(a).cmp(&due_order(b)));
     Ok(all)
 }
 

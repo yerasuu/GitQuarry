@@ -462,3 +462,37 @@ async fn federation_tokens_get_the_operator_s_maximum_lifetime() {
         assert_eq!(json["max_days"], told, "{configured:?}");
     }
 }
+
+/// Federation passes the count on to whoever asked for the list (#918).
+#[tokio::test]
+async fn the_merge_request_list_counts_a_damaged_one_in_a_header() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = Arc::new(gitquarry_test_support::ctx(dir.path()));
+    gitquarry_test_support::account(&ctx, "alice", None).await;
+    let repo = gitquarry_core::domain::repo::create(&ctx, "alice/proj", None, None, None, Visibility::Public)
+        .await
+        .unwrap()
+        .unwrap();
+    let list = || {
+        let params = HashMap::from([("repo".to_string(), "alice/proj".to_string())]);
+        handler_mr_list(State(Arc::clone(&ctx)), Query(params))
+    };
+    let merges = storage::merge_requests::merges_collection(&repo.uid);
+    let put = async |name: &str, record: serde_json::Value| {
+        merges
+            .put(ctx.backend().as_ref(), &ctx.cipher, name, &record, None)
+            .await
+            .unwrap();
+    };
+    put("1", serde_json::json!({ "number": 1, "title": "fine" })).await;
+    let resp = list().await;
+    assert!(resp.headers().get("x-gitquarry-unreadable").is_none());
+
+    put("2", serde_json::json!({ "number": 2, "status": "Archived" })).await;
+    let resp = list().await;
+    assert_eq!(resp.headers()["x-gitquarry-unreadable"], "1");
+    let (status, json) = body_status(resp).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(json.as_array().unwrap().len(), 1, "{json}");
+    assert_eq!(json[0]["number"], 1);
+}

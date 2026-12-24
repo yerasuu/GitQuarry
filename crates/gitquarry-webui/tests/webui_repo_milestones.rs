@@ -372,3 +372,128 @@ async fn issue_edit_form_still_offers_the_closed_milestone_the_issue_holds() {
         "{html}"
     );
 }
+
+/// Gives a stored issue or milestone a status no version writes: it still
+/// decrypts, but can't be parsed.
+async fn damage(f: &TrackerFixture, kind: &str, number: u64) {
+    let collection = s3db::Collection::new_owned(format!("repos/{}/{kind}", f.repo.uid));
+    let (backend, name) = (f.ctx.backend(), number.to_string());
+    let (record, etag) = collection
+        .get::<serde_json::Value>(backend.as_ref(), &f.ctx.cipher, &name)
+        .await
+        .unwrap();
+    let mut record = record.unwrap();
+    record["status"] = "Archived".into();
+    collection
+        .put(backend.as_ref(), &f.ctx.cipher, &name, &record, etag.as_deref())
+        .await
+        .unwrap();
+}
+
+/// `v1.0` is milestone 1 and holds issue 1, `v2.0` is milestone 2 and holds
+/// issue 2.
+async fn two_milestones_with_an_issue_each(f: &TrackerFixture) {
+    for (title, bug) in [("v1.0", "first bug"), ("v2.0", "second bug")] {
+        let milestone = gitquarry_tracker::domain::milestone::create(&f.tracker, &f.target, title, "", "", "")
+            .await
+            .unwrap();
+        let issue = gitquarry_tracker::domain::issue::create(&f.tracker, &f.target, bug, "b", "alice")
+            .await
+            .unwrap();
+        let edit = gitquarry_tracker::domain::issue::IssueEdit {
+            actor: "alice",
+            title: bug,
+            body: "b",
+            labels_csv: "",
+            assignees_csv: "",
+            expected_version: None,
+            milestone: Some(milestone.number),
+            fields: Default::default(),
+        };
+        gitquarry_tracker::domain::issue::edit(&f.tracker, &f.target, issue.number, edit, Locale::En)
+            .await
+            .unwrap();
+    }
+}
+
+const MILESTONES_MISSING: [(&str, &str); 2] = [
+    (
+        "locale=en",
+        "some milestones are missing from this page: 1 can't be read",
+    ),
+    ("locale=es", "faltan milestones en esta pagina: 1 no se pueden leer"),
+];
+const ISSUES_MISSING: [(&str, &str); 2] = [
+    ("locale=en", "some issues are missing from this page: 1 can't be read"),
+    ("locale=es", "faltan issues en esta pagina: 1 no se pueden leer"),
+];
+
+/// One damaged milestone took down its own list and every page that names
+/// milestones (#918).
+#[tokio::test]
+async fn pages_show_the_other_milestones_and_warn_of_a_damaged_one() {
+    let f = tracker_fixture(&[]).await;
+    two_milestones_with_an_issue_each(&f).await;
+    let whole = view(&f, "view=milestones", None).await;
+    assert!(!whole.contains("milestones are missing"), "{whole}");
+    damage(&f, "milestones", 2).await;
+
+    for (cookie, warning) in MILESTONES_MISSING {
+        let html = view(&f, "view=milestones", Some(cookie)).await;
+        assert!(html.contains("v1.0") && !html.contains("v2.0"), "{html}");
+        for query in ["view=milestones", "view=issues", "view=board"] {
+            let html = view(&f, query, Some(cookie)).await;
+            assert!(html.contains(warning), "{query} {cookie}: {html}");
+        }
+    }
+
+    // Its own page says neither that it is fine nor that it doesn't exist.
+    let app = gitquarry_webui::webui::router(Arc::clone(&f.ctx));
+    let own = Session::get_as(&app, "/team/proj?view=milestone&number=2", None).await;
+    assert!(own.status.is_server_error(), "{} {}", own.status, own.body);
+    let missing = Session::get_as(&app, "/team/proj?view=milestone&number=9", None).await;
+    assert_eq!(missing.status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn pages_show_the_other_issues_and_warn_of_a_damaged_one() {
+    // On a repo of its own: tracker would go on answering from the listing
+    // this view leaves in memory, blind to what `damage` writes around it.
+    let undamaged = tracker_fixture(&[]).await;
+    two_milestones_with_an_issue_each(&undamaged).await;
+    let whole = view(&undamaged, "view=issues", None).await;
+    assert!(whole.contains("second bug"), "{whole}");
+    assert!(!whole.contains("issues are missing"), "{whole}");
+
+    let f = tracker_fixture(&[]).await;
+    two_milestones_with_an_issue_each(&f).await;
+    damage(&f, "issues", 2).await;
+
+    for (cookie, warning) in ISSUES_MISSING {
+        for query in ["view=issues", "view=milestone&number=1"] {
+            let html = view(&f, query, Some(cookie)).await;
+            assert!(html.contains("first bug") && !html.contains("second bug"), "{html}");
+            assert!(html.contains(warning), "{query} {cookie}: {html}");
+        }
+    }
+}
+
+/// The edit form posts whatever its picker holds, so a milestone it can't
+/// list has to stay selected or saving would take the issue off it.
+#[tokio::test]
+async fn editing_an_issue_on_a_damaged_milestone_does_not_take_it_off() {
+    let f = tracker_fixture(&[]).await;
+    two_milestones_with_an_issue_each(&f).await;
+    damage(&f, "milestones", 2).await;
+    gitquarry_test_support::user(&f.ctx, "carol", false).await;
+    user::set_repo_perm(&f.ctx, "carol", "team/proj", Some(Permission::Developer), Locale::En)
+        .await
+        .unwrap();
+    let app = gitquarry_webui::webui::router(Arc::clone(&f.ctx));
+    let session = Session::login(&app, "carol").await;
+
+    let html = view(&f, "view=issue&number=2", Some(&session.cookie)).await;
+    assert!(html.contains(r##"<option value="2" selected>#2</option>"##), "{html}");
+    let html = view(&f, "view=issue&number=1", Some(&session.cookie)).await;
+    assert!(!html.contains(r##"<option value="2""##), "{html}");
+}

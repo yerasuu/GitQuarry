@@ -347,7 +347,7 @@ the issue changed since it was read.
 
 `GET /_api/v1/search?type=&q=` finds `q` in every repo the token names and
 may read (`repo:read`), in repo uid order, as one page of
-`{type, query, items, next_cursor, budget_exhausted}`:
+`{type, query, items, next_cursor, budget_exhausted, unreadable}`:
 
 | `type` | Matches | Each item |
 | --- | --- | --- |
@@ -366,7 +366,9 @@ paths adds no merge requests or commits, which span the whole tree (with
 `repo=` naming it, that is `forbidden`). One request examines at most 25
 repos and never runs git over them; past that the page ends with
 `budget_exhausted: true` and a `next_cursor` that resumes at the next repo,
-so a page can be short of `limit` and still have more.
+so a page can be short of `limit` and still have more. `unreadable` counts
+the damaged merge requests of the repos the page examined (see the lists
+below); it is 0 for `repos` and `commits`.
 ### Committing through the API
 
 `POST /_api/v1/repos/{uid}/commits` makes one commit on a branch without a
@@ -564,6 +566,14 @@ Lists answer `{items, next_cursor}` and take `limit` (default 50, at most
 `[api] max_page_size`, itself at most 100; `limit` over the maximum is
 `invalid_parameter` and its hint names the maximum). No list gives a `total`:
 counting would mean walking the whole history, tree or bucket listing.
+
+The lists of merge requests, issues and milestones also answer `unreadable`:
+how many stored records are missing from the list because they are damaged and
+can't be parsed. Above 0 the list is incomplete, on every page and whatever the
+filters, since nothing is known about what is missing; the server's log names
+each one. An issue list whose `q` names a milestone by title counts damaged
+milestones too, since one of them may be the one meant. A record that can't be
+decrypted, or a bucket that can't be read, fails the whole list instead.
 
 `gq` maps the status to its exit code (see below): 401 and 403 to 3, 404 to 4,
 409 and 412 to 5, 429 to 6, 5xx to 8, any other 4xx to 1.

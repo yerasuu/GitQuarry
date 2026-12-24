@@ -151,3 +151,12 @@ pub struct Page<T> {
     pub items: Vec<T>,
     pub next_cursor: Option<String>,
 }
+
+/// [`Page`] of a listing that can leave damaged records out. `unreadable`
+/// counts them, on every page and whatever the filters.
+#[derive(Debug, Serialize)]
+pub(in crate::api) struct PartialPage<T> {
+    #[serde(flatten)]
+    pub page: Page<T>,
+    pub unreadable: usize,
+}

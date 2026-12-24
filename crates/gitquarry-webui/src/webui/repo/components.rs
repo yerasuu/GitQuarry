@@ -46,6 +46,16 @@ const WIDTH_CLASSES: [&str; 101] = [
     "w-99", "w-100",
 ];
 
+/// The notice of a page whose listing left `count` damaged records out;
+/// nothing when it is whole.
+pub(crate) fn unreadable_notice(count: usize, message: fn(Locale, usize) -> String, locale: Locale) -> Markup {
+    html! {
+        @if count > 0 {
+            p class="alert alert-warn" role="status" { (message(locale, count)) }
+        }
+    }
+}
+
 use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
 use std::sync::Arc;

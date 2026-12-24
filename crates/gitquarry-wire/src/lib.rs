@@ -12,6 +12,7 @@ pub mod address;
 pub mod artifacts;
 mod instance;
 pub mod ipc;
+mod listing;
 mod merge_request;
 mod repo;
 pub mod shutdown;
@@ -21,6 +22,7 @@ pub mod tracker;
 mod uid;
 
 pub use instance::InstanceInfo;
+pub use listing::{PartialListing, UNREADABLE_HEADER, unreadable_in, with_unreadable};
 pub use merge_request::{
     CommentAnchor, DiffSide, MergeRequestMeta, MergeStrategy, MrComment, MrDetail, MrReview, MrStatus, ReviewVerdict,
 };

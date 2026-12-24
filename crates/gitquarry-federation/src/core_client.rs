@@ -8,7 +8,7 @@
 use anyhow::{Context, Result, bail};
 use axum::http::StatusCode;
 use gitquarry_wire::ipc::{FORK_REQUEST_TIMEOUT, LOOPBACK_REQUEST_TIMEOUT, SignedRequestBuilderExt};
-use gitquarry_wire::{MergeRequestMeta, MrDetail, RepoSummary, Uid};
+use gitquarry_wire::{MergeRequestMeta, MrDetail, PartialListing, RepoSummary, Uid, unreadable_in};
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
@@ -133,6 +133,15 @@ impl CoreClient {
         segments: &[&str],
         query: &[(&str, &str)],
     ) -> Result<Option<Resp>> {
+        Ok(self.get_counted(segments, query).await?.map(|(body, _)| body))
+    }
+
+    /// [`Self::get_json`] with how many records core says it left out.
+    async fn get_counted<Resp: for<'de> Deserialize<'de>>(
+        &self,
+        segments: &[&str],
+        query: &[(&str, &str)],
+    ) -> Result<Option<(Resp, usize)>> {
         let url = self.url(segments, query)?;
         let resp = self
             .http
@@ -151,9 +160,10 @@ impl CoreClient {
         if !resp.status().is_success() {
             bail!("core at {url} returned {}", resp.status());
         }
+        let unreadable = unreadable_in(resp.headers());
         resp.json()
             .await
-            .map(Some)
+            .map(|body| Some((body, unreadable)))
             .with_context(|| format!("core's response from {url} wasn't valid JSON"))
     }
 
@@ -275,9 +285,10 @@ impl CoreClient {
     ///
     /// A [`CoreRefusal`] with a 404 when `repo` doesn't exist, so that a repo
     /// deleted since it was authorized isn't one without merge requests.
-    pub async fn list_merge_requests(&self, repo: &str) -> Result<Vec<MergeRequestMeta>> {
-        self.get_json(&["merge-requests", "list"], &[("repo", repo)])
+    pub async fn list_merge_requests(&self, repo: &str) -> Result<PartialListing<MergeRequestMeta>> {
+        self.get_counted(&["merge-requests", "list"], &[("repo", repo)])
             .await?
+            .map(|(items, unreadable)| PartialListing { items, unreadable })
             .ok_or_else(|| {
                 CoreRefusal {
                     status: StatusCode::NOT_FOUND,

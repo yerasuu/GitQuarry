@@ -1,4 +1,4 @@
-use super::{flag, object, reference, sha, text, text_or_null, uid};
+use super::{flag, object, reference, sha, text, text_or_null, uid, unreadable};
 use serde_json::{Value, json};
 
 pub(super) fn search() -> Vec<(&'static str, Value)> {
@@ -39,6 +39,7 @@ pub(super) fn search() -> Vec<(&'static str, Value)> {
                     "allOf": [flag()],
                     "description": "The page ended at the most repos one request examines, not at `limit`; `next_cursor` resumes at the next one.",
                 },
+                "unreadable": unreadable(),
             })),
         ),
         (

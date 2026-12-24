@@ -137,6 +137,33 @@ async fn an_unreadable_merge_request_fails_the_listing() {
     assert!(error.to_string().contains("merge request 2"), "{error:#}");
 }
 
+/// What mirrors and events act on: an MR left out would be taken for one
+/// that never existed.
+#[tokio::test]
+async fn the_listing_writes_rely_on_fails_on_an_mr_that_cannot_be_parsed() {
+    let dir = tempfile::tempdir().unwrap();
+    let backend = backend(dir.path());
+    let cipher = cipher();
+    let uid = Uid::from("team/proj".to_string());
+    put_merge_request(backend.as_ref(), &cipher, &uid, &sample(1), None)
+        .await
+        .unwrap();
+    merges_collection(&uid)
+        .put(
+            backend.as_ref(),
+            &cipher,
+            "2",
+            &serde_json::json!({ "number": 2, "status": "Archived" }),
+            None,
+        )
+        .await
+        .unwrap();
+
+    let error = list_merge_requests(&backend, &cipher, &uid).await.unwrap_err();
+
+    assert!(error.to_string().contains("merge request 2"), "{error:#}");
+}
+
 /// Comments and reviews live under `merges/<n>/`, inside the collection the
 /// MRs themselves are listed from.
 #[tokio::test]

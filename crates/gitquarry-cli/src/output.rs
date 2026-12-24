@@ -48,8 +48,14 @@ impl Output {
         note(&format!("gq: {error}"));
     }
 
-    /// Under a list printed for a person, how to get the next page.
+    /// Under a list printed for a person, what is missing from it and how to
+    /// get the next page.
     pub fn more(&self, body: &Value) {
+        if let Some(count) = body.get("unreadable").and_then(Value::as_u64).filter(|n| *n > 0) {
+            self.note(&format!(
+                "incomplete: the server left out {count} it can't read because the stored record is damaged; its log names them"
+            ));
+        }
         if let Some(cursor) = body.get("next_cursor").and_then(Value::as_str) {
             self.note(&format!("more results: pass --cursor {cursor} (or --all)"));
         }

@@ -244,9 +244,8 @@ pub async fn list(
 /// what core's workflow settings check before deleting a state or flipping
 /// its `terminal` flag. A full scan (one get and decrypt per issue, run in
 /// parallel by `list_issues`): there is no per-state index, and it only runs
-/// when someone saves the workflow. An issue that fails to read is skipped,
-/// as in every listing; if it was the only one using a state, that state can
-/// be deleted under it and the issue then reads as open.
+/// when someone saves the workflow. An issue that fails to read fails the
+/// call: it could be the only one using the state about to be deleted.
 pub async fn state_ids_in_use(state: &TrackerState, target: &TrackerTarget) -> Result<BTreeSet<String>> {
     Ok(issues::list_issues(&state.backend, &state.cipher, &target.uid)
         .await?
@@ -257,7 +256,7 @@ pub async fn state_ids_in_use(state: &TrackerState, target: &TrackerTarget) -> R
 
 /// Every priority and kind id at least one issue on `target` holds, open or
 /// closed — what core's settings check before dropping an entry. Same full
-/// scan and same skip-what-fails-to-read tolerance as [`state_ids_in_use`].
+/// scan as [`state_ids_in_use`], failing on an unreadable issue alike.
 pub async fn field_ids_in_use(state: &TrackerState, target: &TrackerTarget) -> Result<IssueFieldIdsInUse> {
     let mut in_use = IssueFieldIdsInUse::default();
     for issue in issues::list_issues(&state.backend, &state.cipher, &target.uid).await? {

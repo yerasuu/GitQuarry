@@ -41,6 +41,7 @@ use crate::storage::remote::{Manifest, Remote};
 use crate::storage::uid::Uid;
 use anyhow::{Context, Result, bail};
 use gitquarry_i18n::shared::merge_request as msg;
+use gitquarry_wire::PartialListing;
 use gitquarry_wire::ipc::SignedRequestBuilderExt;
 use gitquarry_wire::time::now_stamp;
 use rejection::{reject, reject_naming};
@@ -268,16 +269,18 @@ pub async fn get(ctx: &AppContext, target: &ResolvedRepo, number: u64) -> Result
     Ok(mr)
 }
 
-/// Every MR on `target`, newest-first, optionally narrowed to one status.
+/// Every MR on `target` to show, newest-first, optionally narrowed to one
+/// status. One that can't be parsed is only counted, see
+/// [`merge_requests::list_readable_merge_requests`].
 pub async fn list(
     ctx: &AppContext,
     target: &ResolvedRepo,
     status_filter: Option<MrStatus>,
-) -> Result<Vec<MergeRequestMeta>> {
+) -> Result<PartialListing<MergeRequestMeta>> {
     let backend = ctx.backend();
-    let mut mrs = merge_requests::list_merge_requests(&backend, &ctx.cipher, &target.uid).await?;
+    let mut mrs = merge_requests::list_readable_merge_requests(&backend, &ctx.cipher, &target.uid).await?;
     if let Some(status) = status_filter {
-        mrs.retain(|mr| mr.status == status);
+        mrs.items.retain(|mr| mr.status == status);
     }
     Ok(mrs)
 }
@@ -289,9 +292,10 @@ pub async fn search(
     target: &ResolvedRepo,
     status: StatusFilter,
     query: Option<&str>,
-) -> Result<Vec<MergeRequestMeta>> {
+) -> Result<PartialListing<MergeRequestMeta>> {
     let mut mrs = list(ctx, target, None).await?;
-    mrs.retain(|mr| status.keeps(mr) && query.is_none_or(|q| matches_query(mr, q)));
+    mrs.items
+        .retain(|mr| status.keeps(mr) && query.is_none_or(|q| matches_query(mr, q)));
     Ok(mrs)
 }
 

@@ -9,12 +9,13 @@
 //! live here.
 
 use crate::storage::removal::delete_confirmed;
+use crate::storage::scan::{Undecodable, read_all};
 use crate::storage::thread::{append_to_thread, list_thread};
 use crate::storage::{READ_CONCURRENCY, REPOS_PREFIX};
-use anyhow::{Context, Result, bail};
+use anyhow::{Result, bail};
 use futures::stream::{self, StreamExt, TryStreamExt};
-use gitquarry_wire::Uid;
 use gitquarry_wire::tracker::{CLOSED_STATE_ID, OPEN_STATE_ID, WorkflowState};
+use gitquarry_wire::{PartialListing, Uid};
 use s3db::Collection;
 use s3db::{Backend, Cas};
 use s3db_crypto::Cipher;
@@ -291,23 +292,40 @@ pub async fn put_issue(
 /// out, it would look like it never existed. One deleted since the listing is
 /// skipped.
 pub async fn list_issues(backend: &Arc<dyn Backend>, cipher: &Arc<Cipher>, uid: &Uid) -> Result<Vec<IssueMeta>> {
+    Ok(scan_issues(backend, cipher, uid, Undecodable::Fail).await?.items)
+}
+
+/// [`list_issues`] for a page or an answer that shows them: an issue that
+/// was decrypted but can't be parsed is logged and counted instead of failing
+/// the rest. The caller must show the count, and anything that writes from the
+/// listing must use [`list_issues`].
+///
+/// # Errors
+///
+/// As [`list_issues`] for anything else, a failed decrypt included: that is
+/// the wrong key or tampering, not one damaged record.
+pub async fn list_readable_issues(
+    backend: &Arc<dyn Backend>,
+    cipher: &Arc<Cipher>,
+    uid: &Uid,
+) -> Result<PartialListing<IssueMeta>> {
+    scan_issues(backend, cipher, uid, Undecodable::Skip).await
+}
+
+async fn scan_issues(
+    backend: &Arc<dyn Backend>,
+    cipher: &Arc<Cipher>,
+    uid: &Uid,
+    undecodable: Undecodable,
+) -> Result<PartialListing<IssueMeta>> {
     let collection = issues_collection(uid);
     let mut names = collection.list_names(backend.as_ref()).await?;
     names.retain(|name| name != COUNTER_KEY && !name.contains('/'));
-    let collection = &collection;
-    let mut issues: Vec<IssueMeta> = stream::iter(names)
-        .map(|name| async move {
-            let (issue, _etag) = collection
-                .get::<IssueMeta>(backend.as_ref(), cipher, &name)
-                .await
-                .with_context(|| format!("reading issue {name}"))?;
-            anyhow::Ok(issue)
-        })
-        .buffer_unordered(READ_CONCURRENCY)
-        .try_filter_map(|issue| async move { Ok(issue) })
-        .try_collect()
-        .await?;
-    issues.sort_unstable_by_key(|issue| std::cmp::Reverse(issue.number));
+    let mut issues: PartialListing<IssueMeta> =
+        read_all(&collection, names, backend.as_ref(), cipher, uid, "issue", undecodable).await?;
+    issues
+        .items
+        .sort_unstable_by_key(|issue| std::cmp::Reverse(issue.number));
     Ok(issues)
 }
 

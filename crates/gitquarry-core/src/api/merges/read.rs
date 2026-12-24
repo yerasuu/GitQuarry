@@ -1,6 +1,6 @@
 use super::{Access, Gate, MrBody, MrNumber, Verdict, domain_error, no_such_mr};
 use crate::api::auth::{ApiPrincipal, Area};
-use crate::api::cursor::{self, Page, PageRequest};
+use crate::api::cursor::{self, Page, PageRequest, PartialPage};
 use crate::api::error::{ApiError, ErrorCode};
 use crate::api::repos::RepoUid;
 use crate::api::resource::Resource;
@@ -63,7 +63,7 @@ pub(in crate::api) fn status(raw: &str) -> Result<(StatusFilter, &'static str), 
 /// `GET /_api/v1/repos/{uid}/merges[?status=open|closed|all][&q=]`: one
 /// page of the repo's merge requests, newest first. `closed` keeps closed
 /// and merged ones; `q` keeps those whose title or description contains it,
-/// ignoring ASCII case.
+/// ignoring ASCII case. One that can't be parsed is counted in `unreadable`.
 pub(in crate::api) async fn list(
     State(ctx): State<Arc<AppContext>>,
     principal: ApiPrincipal,
@@ -91,9 +91,11 @@ pub(in crate::api) async fn list(
             })
         })
         .transpose()?;
-    let mut mrs = mrs::search(&ctx, resolved, filter.status, filter.q.as_deref())
+    let found = mrs::search(&ctx, resolved, filter.status, filter.q.as_deref())
         .await
-        .map_err(|e| domain_error(&e))?
+        .map_err(|e| domain_error(&e))?;
+    let mut mrs = found
+        .items
         .into_iter()
         .filter(|mr| before.is_none_or(|b| mr.number < b))
         .peekable();
@@ -109,7 +111,11 @@ pub(in crate::api) async fn list(
         (Some(_), Some(last)) => Some(cursor::seal(&ctx.cipher, &scope, &last.to_string())?),
         _ => None,
     };
-    Ok(Json(Page { items, next_cursor }).into_response())
+    Ok(Json(PartialPage {
+        page: Page { items, next_cursor },
+        unreadable: found.unreadable,
+    })
+    .into_response())
 }
 
 #[derive(Debug, Serialize)]

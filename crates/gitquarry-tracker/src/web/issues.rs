@@ -19,7 +19,8 @@ fn number_param(params: &HashMap<String, String>, name: &str) -> Result<Option<u
 
 /// `?numbers=1,2,3` reads only those issues, each with one get, instead of
 /// every issue of the repo: what a board needs for its cards. Without it
-/// the answer may come from [`IssueListings`].
+/// the answer may come from [`IssueListings`], and the issues it had to leave
+/// out are counted in [`gitquarry_wire::UNREADABLE_HEADER`].
 ///
 /// `status`, `milestone=N` and `q` (a number's first digits or part of a
 /// title, ignoring case) narrow either, and `limit` keeps the first that
@@ -60,25 +61,27 @@ pub(super) async fn handler_issue_list(
     };
     let listed = match numbers {
         Some(numbers) => issue::get_many(&state, &target, &numbers).await.map(|issues| {
-            issues
+            let issues = issues
                 .into_iter()
                 .filter(|issue| wanted(issue))
                 .take(limit)
                 .map(|issue| issue_summary(issue, &states))
-                .collect::<Vec<_>>()
+                .collect::<Vec<_>>();
+            (issues, 0)
         }),
         None => listings.issues(&state, &target).await.map(|listing| {
-            listing
+            let issues = listing
                 .issues
                 .iter()
                 .filter(|issue| wanted(issue))
                 .take(limit)
                 .map(|issue| issue_summary(issue.clone(), &states))
-                .collect()
+                .collect();
+            (issues, listing.unreadable)
         }),
     };
     match listed {
-        Ok(issues) => Json(issues).into_response(),
+        Ok((issues, unreadable)) => gitquarry_wire::with_unreadable(Json(issues).into_response(), unreadable),
         Err(e) => error_response(e),
     }
 }

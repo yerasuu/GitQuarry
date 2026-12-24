@@ -9,9 +9,9 @@
 
 use crate::app::TrackerLink;
 use anyhow::{Context, Result, anyhow};
-use gitquarry_wire::Uid;
 use gitquarry_wire::ipc::SignedRequestBuilderExt;
 use gitquarry_wire::tracker::*;
+use gitquarry_wire::{PartialListing, Uid, unreadable_in};
 use reqwest::Url;
 use serde::{Serialize, de::DeserializeOwned};
 
@@ -31,7 +31,8 @@ fn endpoint(tracker: &TrackerLink, uid: &Uid, segments: &[&str]) -> Result<Url> 
     Ok(url)
 }
 
-async fn get<T: DeserializeOwned>(tracker: &TrackerLink, url: Url) -> Result<Option<T>> {
+/// `None` for a 404; the URL comes back for the caller's own errors.
+async fn fetch(tracker: &TrackerLink, url: Url) -> Result<Option<(reqwest::Response, Url)>> {
     let resp = tracker
         .http
         .get(url.clone())
@@ -45,10 +46,35 @@ async fn get<T: DeserializeOwned>(tracker: &TrackerLink, url: Url) -> Result<Opt
     if !resp.status().is_success() {
         return Err(failure(resp).await);
     }
+    Ok(Some((resp, url)))
+}
+
+async fn decode<T: DeserializeOwned>(resp: reqwest::Response, url: &Url) -> Result<T> {
     resp.json()
         .await
-        .map(Some)
         .with_context(|| format!("gitquarry-tracker's response from {url} wasn't valid JSON"))
+}
+
+async fn get<T: DeserializeOwned>(tracker: &TrackerLink, url: Url) -> Result<Option<T>> {
+    match fetch(tracker, url).await? {
+        Some((resp, url)) => decode(resp, &url).await.map(Some),
+        None => Ok(None),
+    }
+}
+
+/// A listing with how many records tracker left out of it, empty for a 404.
+async fn get_listing<T: DeserializeOwned>(tracker: &TrackerLink, url: Url) -> Result<PartialListing<T>> {
+    let Some((resp, url)) = fetch(tracker, url).await? else {
+        return Ok(PartialListing {
+            items: Vec::new(),
+            unreadable: 0,
+        });
+    };
+    let unreadable = unreadable_in(resp.headers());
+    Ok(PartialListing {
+        items: decode(resp, &url).await?,
+        unreadable,
+    })
 }
 
 async fn post<B: Serialize, T: DeserializeOwned>(tracker: &TrackerLink, url: Url, body: &B) -> Result<T> {
@@ -153,27 +179,36 @@ pub async fn health(tracker: &TrackerLink) -> Result<()> {
 
 // ---- issues ----
 
-pub async fn list_issues(tracker: &TrackerLink, uid: &Uid, status: Option<&str>) -> Result<Vec<IssueSummary>> {
+pub async fn list_issues(
+    tracker: &TrackerLink,
+    uid: &Uid,
+    status: Option<&str>,
+) -> Result<PartialListing<IssueSummary>> {
     let mut url = endpoint(tracker, uid, &["issues"])?;
     if let Some(status) = status {
         url.query_pairs_mut().append_pair("status", status);
     }
-    Ok(get(tracker, url).await?.unwrap_or_default())
+    get_listing(tracker, url).await
 }
 
 /// Every issue set to milestone `number`, open and closed. A tracker that
 /// predates the filter answers with every issue of the repo, so check each
 /// one's `milestone`.
-pub async fn issues_in_milestone(tracker: &TrackerLink, uid: &Uid, number: u64) -> Result<Vec<IssueSummary>> {
+pub async fn issues_in_milestone(
+    tracker: &TrackerLink,
+    uid: &Uid,
+    number: u64,
+) -> Result<PartialListing<IssueSummary>> {
     let mut url = endpoint(tracker, uid, &["issues"])?;
     url.query_pairs_mut().append_pair("milestone", &number.to_string());
-    Ok(get(tracker, url).await?.unwrap_or_default())
+    get_listing(tracker, url).await
 }
 
 /// The newest `limit` issues whose number starts with `q` or whose title
 /// contains it, ignoring case; an empty `q` matches all. A tracker that
 /// predates the filter answers with every issue of the repo, so match and
-/// cut the answer again.
+/// cut the answer again. Already a cut meant for completing a name as it is
+/// typed, it doesn't say when an unreadable issue is missing from it.
 pub async fn search_issues(tracker: &TrackerLink, uid: &Uid, q: &str, limit: usize) -> Result<Vec<IssueSummary>> {
     let mut url = endpoint(tracker, uid, &["issues"])?;
     url.query_pairs_mut()
@@ -544,19 +579,20 @@ pub async fn remove_board_card(tracker: &TrackerLink, uid: &Uid, card_id: u64) -
 
 // ---- milestones ----
 
-pub async fn list_milestones(tracker: &TrackerLink, uid: &Uid) -> Result<Vec<MilestoneSummaryDto>> {
-    Ok(get(tracker, endpoint(tracker, uid, &["milestones"])?)
-        .await?
-        .unwrap_or_default())
+pub async fn list_milestones(tracker: &TrackerLink, uid: &Uid) -> Result<PartialListing<MilestoneSummaryDto>> {
+    get_listing(tracker, endpoint(tracker, uid, &["milestones"])?).await
 }
 
 /// [`list_milestones`] with the stored issue counters recomputed from the
 /// issues first. That can make tracker read every issue of the repo, so only
 /// the milestone pages ask for it, not every view that just needs the titles.
-pub async fn list_milestones_reconciled(tracker: &TrackerLink, uid: &Uid) -> Result<Vec<MilestoneSummaryDto>> {
+pub async fn list_milestones_reconciled(
+    tracker: &TrackerLink,
+    uid: &Uid,
+) -> Result<PartialListing<MilestoneSummaryDto>> {
     let mut url = endpoint(tracker, uid, &["milestones"])?;
     url.query_pairs_mut().append_pair("reconcile", "1");
-    Ok(get(tracker, url).await?.unwrap_or_default())
+    get_listing(tracker, url).await
 }
 
 pub async fn get_milestone(tracker: &TrackerLink, uid: &Uid, number: u64) -> Result<Option<MilestoneSummaryDto>> {

@@ -73,7 +73,7 @@ fn last_target(fake: &Fake) -> String {
 async fn a_request_carries_the_internal_token_and_the_repo_uid() {
     let (tracker, fake) = tracker_answering(StatusCode::OK, "[]").await;
     let issues = tracker_client::list_issues(&tracker, &uid(), None).await.unwrap();
-    assert!(issues.is_empty());
+    assert!(issues.items.is_empty());
     let seen = fake.seen.lock().unwrap();
     assert_eq!(seen[0].target, "/_internal/issues?uid=abc123");
     assert_eq!(seen[0].token.as_deref(), Some(TOKEN));
@@ -171,6 +171,7 @@ async fn a_404_on_a_lookup_is_none_not_an_error() {
         tracker_client::list_issues(&tracker, &uid(), None)
             .await
             .unwrap()
+            .items
             .is_empty()
     );
 }

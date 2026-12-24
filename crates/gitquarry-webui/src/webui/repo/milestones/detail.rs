@@ -3,9 +3,11 @@
 
 use super::progress::{render_dates, render_progress};
 use super::{render_description, tracker_unavailable};
+use crate::webui::repo::components::unreadable_notice;
 use crate::webui::{AppError, repo_link, tracker_client};
 use gitquarry_core::app::{AppContext, ResolvedRepo};
 use gitquarry_i18n::Locale;
+use gitquarry_i18n::web::repo::issues as issues_t;
 use gitquarry_i18n::web::repo::milestones as t;
 use gitquarry_wire::tracker::{IssueStatus, MilestoneStatus};
 use maud::{PreEscaped, html};
@@ -23,15 +25,22 @@ pub async fn render_milestone_detail(
     };
     // The reconciled listing recomputes the counters from the issues, so the
     // bar agrees with the tabs below it; a plain `get` returns the stored ones.
-    let milestones = tracker_client::list_milestones_reconciled(tracker, &target.uid).await?;
-    let Some(milestone) = milestones.into_iter().find(|m| m.number == number) else {
+    let listed = tracker_client::list_milestones_reconciled(tracker, &target.uid).await?;
+    let milestone = match listed.items.into_iter().find(|m| m.number == number) {
+        // It may be one the listing left out; reading it alone fails then,
+        // where a 404 would say it doesn't exist.
+        None if listed.unreadable > 0 => tracker_client::get_milestone(tracker, &target.uid, number).await?,
+        found => found,
+    };
+    let Some(milestone) = milestone else {
         return Err(AppError::not_found(anyhow::anyhow!(
             "{}",
             t::milestone_not_found(locale, number)
         )));
     };
-    let issues: Vec<_> = tracker_client::issues_in_milestone(tracker, &target.uid, number)
-        .await?
+    let on_it = tracker_client::issues_in_milestone(tracker, &target.uid, number).await?;
+    let issues: Vec<_> = on_it
+        .items
         .into_iter()
         .filter(|issue| issue.milestone == Some(number))
         .collect();
@@ -71,6 +80,7 @@ pub async fn render_milestone_detail(
         table class="tabs subnav" {
             tr { td { (crate::webui::tab_links(None, &tabs, if show_closed { "closed" } else { "open" })) } }
         }
+        (unreadable_notice(on_it.unreadable, issues_t::unreadable_issues_warning, locale))
         div class="table-scroll" {
         table id="milestone-issues" class="issue-rows" {
             tr {

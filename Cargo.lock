@@ -2177,6 +2177,7 @@ dependencies = [
  "http-body-util",
  "rand 0.10.3",
  "reqwest 0.13.5",
+ "rmp-serde",
  "s3db",
  "s3db-crypto",
  "serde",

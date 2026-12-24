@@ -8,8 +8,9 @@
 //! this version — no `gitquarry-wire` detour, the types just live here.
 
 use crate::storage::REPOS_PREFIX;
-use anyhow::{Context, Result, bail};
-use gitquarry_wire::Uid;
+use crate::storage::scan::{Undecodable, read_all};
+use anyhow::{Result, bail};
+use gitquarry_wire::{PartialListing, Uid};
 use s3db::Collection;
 use s3db::{Backend, Cas};
 use s3db_crypto::Cipher;
@@ -145,31 +146,47 @@ pub async fn list_milestones(
     cipher: &Arc<Cipher>,
     uid: &Uid,
 ) -> Result<Vec<MilestoneMeta>> {
-    let collection = milestones_collection(uid);
-    let names: Vec<String> = collection
-        .list_names(backend.as_ref())
-        .await?
-        .into_iter()
-        .filter(|name| name != COUNTER_KEY)
-        .collect();
+    Ok(scan_milestones(backend, cipher, uid, Undecodable::Fail).await?.items)
+}
 
-    let mut set = tokio::task::JoinSet::new();
-    for name in names {
-        let collection = collection.clone();
-        let backend = Arc::clone(backend);
-        let cipher = Arc::clone(cipher);
-        set.spawn(async move {
-            collection
-                .get::<MilestoneMeta>(backend.as_ref(), &cipher, &name)
-                .await
-                .with_context(|| format!("reading milestone {name}"))
-        });
-    }
-    let mut milestones = Vec::new();
-    while let Some(result) = set.join_next().await {
-        let (milestone, _etag) = result.context("a milestone read task failed")??;
-        milestones.extend(milestone);
-    }
-    milestones.sort_unstable_by_key(|milestone| std::cmp::Reverse(milestone.number));
+/// [`list_milestones`] for a page or an answer that shows them: a milestone that
+/// was decrypted but can't be parsed is logged and counted instead of failing
+/// the rest. The caller must show the count, and anything that writes from the
+/// listing must use [`list_milestones`].
+///
+/// # Errors
+///
+/// As [`list_milestones`] for anything else, a failed decrypt included: that is
+/// the wrong key or tampering, not one damaged record.
+pub async fn list_readable_milestones(
+    backend: &Arc<dyn Backend>,
+    cipher: &Arc<Cipher>,
+    uid: &Uid,
+) -> Result<PartialListing<MilestoneMeta>> {
+    scan_milestones(backend, cipher, uid, Undecodable::Skip).await
+}
+
+async fn scan_milestones(
+    backend: &Arc<dyn Backend>,
+    cipher: &Arc<Cipher>,
+    uid: &Uid,
+    undecodable: Undecodable,
+) -> Result<PartialListing<MilestoneMeta>> {
+    let collection = milestones_collection(uid);
+    let mut names = collection.list_names(backend.as_ref()).await?;
+    names.retain(|name| name != COUNTER_KEY);
+    let mut milestones: PartialListing<MilestoneMeta> = read_all(
+        &collection,
+        names,
+        backend.as_ref(),
+        cipher,
+        uid,
+        "milestone",
+        undecodable,
+    )
+    .await?;
+    milestones
+        .items
+        .sort_unstable_by_key(|milestone| std::cmp::Reverse(milestone.number));
     Ok(milestones)
 }

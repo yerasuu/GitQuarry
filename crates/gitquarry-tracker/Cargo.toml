@@ -22,6 +22,8 @@ reqwest = { workspace = true }
 
 serde = { workspace = true }
 serde_json = { workspace = true }
+# Only names s3db's parse error, to tell a damaged record from a failed read.
+rmp-serde = { workspace = true }
 sha2 = { workspace = true }
 anyhow = { workspace = true }
 rand = { workspace = true }

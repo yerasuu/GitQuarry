@@ -371,7 +371,8 @@ pub(super) async fn render_merges_list(
         "closed" => domain::merge_request::StatusFilter::NotOpen,
         _ => domain::merge_request::StatusFilter::All,
     };
-    let mrs = domain::merge_request::search(ctx, target, filter, q).await?;
+    let found = domain::merge_request::search(ctx, target, filter, q).await?;
+    let mrs = found.items;
     let avatars = gitquarry_core::auth::access::avatar_content_types(
         &ctx.backend(),
         &ctx.cipher,
@@ -394,6 +395,7 @@ pub(super) async fn render_merges_list(
 
     Ok(html! {
         (status_tabs(repo_name, status, q, locale))
+        (super::components::unreadable_notice(found.unreadable, t::unreadable_merges_warning, locale))
         div class="list-toolbar" {
             form method="get" action=(format!("/{}", url_encode(repo_name))) {
                 input type="hidden" name="view" value="merges";
@@ -721,11 +723,12 @@ pub(super) async fn render_merge_detail(
     #[cfg(feature = "tracker")]
     let (milestone_title, milestone_field): (Option<String>, Markup) = match &ctx.tracker {
         Some(tracker) => {
-            let milestones = crate::webui::tracker_client::list_milestones(tracker, &target.uid).await?;
+            let listed = crate::webui::tracker_client::list_milestones(tracker, &target.uid).await?;
+            let unreadable = listed.unreadable;
+            let milestones = listed.items;
             let title = mr
                 .milestone
-                .and_then(|number| milestones.iter().find(|m| m.number == number))
-                .map(|m| format!("#{} {}", m.number, m.title));
+                .and_then(|number| super::milestones::milestone_name(&milestones, unreadable, number));
             let open_milestones: Vec<_> = milestones
                 .into_iter()
                 .filter(|m| m.status == gitquarry_wire::tracker::MilestoneStatus::Open)
@@ -735,7 +738,12 @@ pub(super) async fn render_merge_detail(
                 html! {
                     div class="field" {
                         label { (t::milestone_label(locale)) }
-                        (super::milestones::render_milestone_select(&open_milestones, mr.milestone, locale))
+                        (super::milestones::render_milestone_select(&open_milestones, unreadable, mr.milestone, locale))
+                        (super::components::unreadable_notice(
+                            unreadable,
+                            gitquarry_i18n::web::repo::milestones::unreadable_milestones_warning,
+                            locale,
+                        ))
                     }
                 },
             )

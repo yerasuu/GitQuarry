@@ -9,7 +9,7 @@
 use super::issues::{NoFields, answer, edit_conflict, expected_version, invalid, present, segment};
 use super::{Gate, tracker_error};
 use crate::api::auth::ApiPrincipal;
-use crate::api::cursor::{self, Page, PageRequest};
+use crate::api::cursor::{self, Page, PageRequest, PartialPage};
 use crate::api::error::{ApiError, ErrorCode};
 use crate::api::repos::RepoUid;
 use crate::api::resource::{Id, IfMatch, Operation, Resource, Stamps};
@@ -156,7 +156,7 @@ fn date(field: &str, value: Option<String>) -> Result<String, ApiError> {
 
 /// `GET /_api/v1/repos/{uid}/milestones[?status=]`: one page of the repo's
 /// milestones, the soonest due first, undated ones last. `status` is
-/// `open` when absent.
+/// `open` when absent. One that can't be parsed is counted in `unreadable`.
 pub(in crate::api) async fn list_milestones(
     State(ctx): State<Arc<AppContext>>,
     principal: ApiPrincipal,
@@ -197,9 +197,10 @@ pub(in crate::api) async fn list_milestones(
         })
         .transpose()?
         .unwrap_or(0);
-    let mut milestones = tracker_client::list_milestones(gate.link, repo_uid)
+    let listed = tracker_client::list_milestones(gate.link, repo_uid)
         .await
         .map_err(|e| tracker_error(&e))?;
+    let mut milestones = listed.items;
     milestones.retain(|m| wanted.is_none_or(|status| m.status == status));
     let total = milestones.len();
     let end = skip.saturating_add(page.limit()).min(total);
@@ -212,7 +213,11 @@ pub(in crate::api) async fn list_milestones(
     let next_cursor = (end < total)
         .then(|| cursor::seal(&ctx.cipher, &scope, &end.to_string()))
         .transpose()?;
-    Ok(Json(Page { items, next_cursor }).into_response())
+    Ok(Json(PartialPage {
+        page: Page { items, next_cursor },
+        unreadable: listed.unreadable,
+    })
+    .into_response())
 }
 
 /// `GET /_api/v1/repos/{uid}/milestones/{number}`: one milestone, with the

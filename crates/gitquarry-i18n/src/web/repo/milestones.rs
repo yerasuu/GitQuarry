@@ -48,3 +48,10 @@ msg!(bulk_apply_button() { Locale::Es => "aplicar a los seleccionados", Locale::
 
 msg!(bulk_action_label() { Locale::Es => "accion en lote", Locale::En => "bulk action" });
 msg!(milestone_select_label() { Locale::Es => "milestone", Locale::En => "milestone" });
+msg!(
+    /// `count` stored records are damaged and missing from the page.
+    unreadable_milestones_warning(count: usize) {
+        Locale::Es => "faltan milestones en esta pagina: {count} no se pueden leer porque su registro esta dañado; el log del servidor dice cuales",
+        Locale::En => "some milestones are missing from this page: {count} can't be read because the stored record is damaged; the server log says which",
+    }
+);

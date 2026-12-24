@@ -6,6 +6,7 @@
 //! top-level-route shape every other repo mutation set uses.
 
 use crate::auth::web::login;
+use crate::webui::repo::components::unreadable_notice;
 use crate::webui::{AppError, csrf_field, repo_link, tracker_client};
 use axum::http::HeaderMap;
 use gitquarry_core::app::{AppContext, ResolvedRepo};
@@ -175,7 +176,8 @@ pub async fn render_milestones_list(
     let Some(tracker) = &ctx.tracker else {
         return Err(tracker_unavailable(locale));
     };
-    let milestones = tracker_client::list_milestones_reconciled(tracker, &target.uid).await?;
+    let listed = tracker_client::list_milestones_reconciled(tracker, &target.uid).await?;
+    let (milestones, unreadable) = (listed.items, listed.unreadable);
     let mut descriptions = std::collections::HashMap::with_capacity(milestones.len());
     for milestone in milestones.iter().filter(|m| !m.description.is_empty()) {
         let html = render_description(ctx, target, repo_name, &milestone.description).await;
@@ -189,6 +191,7 @@ pub async fn render_milestones_list(
 
     Ok(html! {
         h2 class="tracker-title" { (t::milestones_heading(locale)) }
+        (unreadable_notice(unreadable, t::unreadable_milestones_warning, locale))
         @if can_manage && open.len() + closed.len() > 1 {
             (render_bulk_milestones_form(&open, &closed, repo_name, &csrf_html, locale))
         }
@@ -238,8 +241,16 @@ pub async fn render_milestones_list(
 /// by `webui::repo::issues::render_issue_detail`'s edit form, which passes
 /// the open ones and the issue's current one. A closed milestone can't be
 /// newly assigned (`domain::issue::edit` refuses it), so it appears only when
-/// the issue already holds it.
-pub fn render_milestone_select(milestones: &[MilestoneSummaryDto], selected: Option<u64>, locale: Locale) -> Markup {
+/// the issue already holds it. With `unreadable` milestones missing from the
+/// listing, a `selected` one that isn't in it stays as an option by number:
+/// otherwise saving the form would clear it.
+pub fn render_milestone_select(
+    milestones: &[MilestoneSummaryDto],
+    unreadable: usize,
+    selected: Option<u64>,
+    locale: Locale,
+) -> Markup {
+    let unlisted = selected.filter(|number| unreadable > 0 && !milestones.iter().any(|m| m.number == *number));
     html! {
         select name="milestone" aria-label=(t::milestone_select_label(locale)) {
             option value="" selected[selected.is_none()] { (t::no_milestone_option(locale)) }
@@ -248,7 +259,19 @@ pub fn render_milestone_select(milestones: &[MilestoneSummaryDto], selected: Opt
                     "#" (milestone.number) " " (milestone.title)
                 }
             }
+            @if let Some(number) = unlisted {
+                option value=(number) selected { "#" (number) }
+            }
         }
+    }
+}
+
+/// How a page names milestone `number`: by its number alone when it may be
+/// one of the `unreadable` ones, `None` when it isn't on the repo.
+pub(super) fn milestone_name(milestones: &[MilestoneSummaryDto], unreadable: usize, number: u64) -> Option<String> {
+    match milestones.iter().find(|m| m.number == number) {
+        Some(m) => Some(format!("#{} {}", m.number, m.title)),
+        None => (unreadable > 0).then(|| format!("#{number}")),
     }
 }
 

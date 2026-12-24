@@ -8,7 +8,9 @@ use axum::Extension;
 // ---- milestones ----
 
 /// `?reconcile` takes the counters from the issues themselves, which may
-/// come from [`IssueListings`]; without it they are the stored ones.
+/// come from [`IssueListings`]; without it, or when an issue can't be read,
+/// they are the stored ones. The milestones left out are counted in
+/// [`gitquarry_wire::UNREADABLE_HEADER`].
 pub(super) async fn handler_milestone_list(
     State(state): State<Arc<TrackerState>>,
     Extension(listings): Extension<Arc<IssueListings>>,
@@ -24,15 +26,22 @@ pub(super) async fn handler_milestone_list(
     };
     if params.contains_key("reconcile") {
         match listings.issues(&state, &target).await {
+            // Counting without the issues left out would store a number that
+            // is wrong over one that may be right.
+            Ok(listing) if listing.unreadable > 0 => {
+                tracing::warn!(target: "gitquarry_tracker::milestone", repo = %target.uid, unreadable = listing.unreadable, "some issues can't be read, showing the stored milestone counts");
+            }
             Ok(listing) => {
-                milestone::reconcile(&state, &target, &mut milestones, &listing.issues, listing.fresh).await;
+                milestone::reconcile(&state, &target, &mut milestones.items, &listing.issues, listing.fresh).await;
             }
             Err(e) => {
                 tracing::warn!(target: "gitquarry_tracker::milestone", error = %format!("{e:#}"), "couldn't read the issues, showing the stored milestone counts");
             }
         }
     }
-    Json(milestones.into_iter().map(milestone_summary).collect::<Vec<_>>()).into_response()
+    let unreadable = milestones.unreadable;
+    let listed: Vec<_> = milestones.items.into_iter().map(milestone_summary).collect();
+    gitquarry_wire::with_unreadable(Json(listed).into_response(), unreadable)
 }
 
 pub(super) async fn handler_milestone_get(

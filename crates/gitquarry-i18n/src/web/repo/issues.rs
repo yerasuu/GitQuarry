@@ -330,3 +330,10 @@ msg!(delete_filter_label(name: &str) {
     Locale::Es => "borrar el filtro {name}",
     Locale::En => "delete filter {name}",
 });
+msg!(
+    /// `count` stored records are damaged and missing from the page.
+    unreadable_issues_warning(count: usize) {
+        Locale::Es => "faltan issues en esta pagina: {count} no se pueden leer porque su registro esta dañado; el log del servidor dice cuales",
+        Locale::En => "some issues are missing from this page: {count} can't be read because the stored record is damaged; the server log says which",
+    }
+);

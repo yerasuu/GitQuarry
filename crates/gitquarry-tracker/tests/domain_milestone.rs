@@ -40,7 +40,7 @@ async fn list_returns_newest_first() {
     create(&state, &target, "v2.0", "", "", "").await.unwrap();
 
     let all = list(&state, &target).await.unwrap();
-    assert_eq!(all.iter().map(|m| m.number).collect::<Vec<_>>(), vec![2, 1]);
+    assert_eq!(all.items.iter().map(|m| m.number).collect::<Vec<_>>(), vec![2, 1]);
 }
 
 #[tokio::test]
@@ -320,7 +320,7 @@ async fn a_free_text_due_date_stored_earlier_still_loads_and_survives_an_unrelat
     .unwrap();
 
     assert_eq!(get(&state, &target, 1).await.unwrap().unwrap().due_date, "Q3 2026");
-    assert_eq!(list(&state, &target).await.unwrap()[0].due_date, "Q3 2026");
+    assert_eq!(list(&state, &target).await.unwrap().items[0].due_date, "Q3 2026");
 
     edit(
         &state,
@@ -388,6 +388,7 @@ async fn list_orders_by_due_date_with_undated_and_free_text_last() {
     let titles: Vec<_> = list(&state, &target)
         .await
         .unwrap()
+        .items
         .into_iter()
         .map(|m| m.title)
         .collect();

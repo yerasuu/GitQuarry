@@ -127,7 +127,7 @@ async fn milestone_posts_are_forbidden_below_developer() {
         )
         .await;
     }
-    let all = milestone::list(&f.tracker, &f.target).await.unwrap();
+    let all = milestone::list(&f.tracker, &f.target).await.unwrap().items;
     assert_eq!(all.len(), 1);
     assert_eq!(all[0].status, MilestoneStatus::Open);
 }

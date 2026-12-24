@@ -153,7 +153,7 @@ serves for the running version.
 - Creating a user on `/_users` with an email or SSH key that is already in use says so. It said that the name was taken.
 - Adding a note to a board whose notes already hold 240 KiB is refused with the reason. It failed as a server error a little past that.
 - Linking a peer credential twice at once keeps the last one, or says that it wasn't stored. It said it was linked with the other secret in place.
-- Listing merge requests, issues or milestones fails when one of them can't be read or decrypted, and the log names it. It was left out in silence, as if it had never existed.
+- One damaged merge request, issue or milestone no longer hides itself nor takes its whole list down. The lists show the rest and say how many are missing: a warning on the web pages, `unreadable` (0 when nothing is missing) in `/_api/v1` lists of merge requests, issues and milestones and in `/_api/v1/search`, a note from `gq`, and the `X-Gitquarry-Unreadable` header in `GET /_api/pulls`. The server's log names each one. One that can't be decrypted, or a bucket that can't be read, still fails the list, and what writes from a list (mirror sync, milestone counters, deleting a workflow state) still stops at a damaged record.
 - A commit's "verified" badge is worked out again after a GPG key or an email changes even if the bucket fails once right then. It could go on vouching for a key its account had removed.
 - A push that lands while the repository's settings are being saved counts against its owner's storage quota. Its size was left out for good.
 - Deleting a repository fails, with nothing changed, when it can't be listed for the purge that follows its grace window. It used to be deleted anyway and its data stayed in the bucket for good.

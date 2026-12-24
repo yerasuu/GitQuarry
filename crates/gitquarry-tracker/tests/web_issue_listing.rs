@@ -10,6 +10,7 @@ use counting::CountingBackend;
 use gitquarry_i18n::Locale;
 use gitquarry_tracker::domain::{issue, milestone};
 use gitquarry_tracker::state::{TrackerState, TrackerTarget};
+use gitquarry_tracker::storage::issues::issues_collection;
 use gitquarry_wire::tracker::{IssueSummary, MilestoneSummaryDto};
 use s3db::Backend;
 use std::sync::Arc;
@@ -323,4 +324,64 @@ async fn a_listing_can_be_narrowed_by_milestone_text_and_count() {
             .unwrap();
         assert_eq!(resp.status(), reqwest::StatusCode::BAD_REQUEST, "{bad}");
     }
+}
+
+/// Gives stored issue `number` a status no version writes: it still
+/// decrypts, but can't be parsed.
+async fn damage_issue(state: &TrackerState, target: &TrackerTarget, number: u64) {
+    let (collection, name) = (issues_collection(&target.uid), number.to_string());
+    let (record, etag) = collection
+        .get::<serde_json::Value>(state.backend.as_ref(), &state.cipher, &name)
+        .await
+        .unwrap();
+    let mut record = record.unwrap();
+    record["status"] = "Archived".into();
+    collection
+        .put(state.backend.as_ref(), &state.cipher, &name, &record, etag.as_deref())
+        .await
+        .unwrap();
+}
+
+/// Counting only the issues that can be read would replace a right counter
+/// with a wrong one (#918).
+#[tokio::test]
+async fn milestone_counters_are_not_recomputed_around_a_damaged_issue() {
+    let dir = tempfile::tempdir().unwrap();
+    let served = Served::over(dir.path()).await;
+    let target = test_target();
+    milestone::create(&served.state, &target, "v1", "", "", "")
+        .await
+        .unwrap();
+    served.issue_on_milestone(&target, 1).await;
+    served.issue_on_milestone(&target, 2).await;
+    damage_issue(&served.state, &target, 2).await;
+
+    let listed = served.list(&target, "").await;
+    assert_eq!(listed.iter().map(|i| i.number).collect::<Vec<_>>(), [1]);
+    assert_eq!(served.milestone_counts(&target, true).await, (2, 0));
+    assert_eq!(served.milestone_counts(&target, false).await, (2, 0), "stored");
+}
+
+/// Each of these decides a write on what the issues hold: a state or a
+/// priority to delete, a counter to store, how many issues are pinned.
+#[tokio::test]
+async fn what_writes_rely_on_still_fails_on_a_damaged_issue() {
+    let dir = tempfile::tempdir().unwrap();
+    let served = Served::over(dir.path()).await;
+    let (state, target) = (&served.state, test_target());
+    served.seed(&target, 2).await;
+    let on = milestone::create(state, &target, "v1", "", "", "").await.unwrap();
+    damage_issue(state, &target, 2).await;
+
+    assert!(issue::state_ids_in_use(state, &target).await.is_err());
+    assert!(issue::field_ids_in_use(state, &target).await.is_err());
+    assert!(milestone::recount(state, &target, on.number).await.is_err());
+    let pin = issue::FlagChange {
+        actor: "alice",
+        is_moderator: true,
+        flag: issue::IssueFlag::Pinned,
+        enabled: true,
+        expected_version: None,
+    };
+    assert!(issue::set_flag(state, &target, 1, pin, Locale::En).await.is_err());
 }

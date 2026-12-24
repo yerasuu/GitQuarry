@@ -1,4 +1,6 @@
-use super::{enveloped, input, object, or_null, page, reference, text, text_or_null, texts, time, time_or_null};
+use super::{
+    enveloped, input, object, or_null, page, partial_page, reference, text, text_or_null, texts, time, time_or_null,
+};
 use serde_json::{Value, json};
 
 pub(super) fn tracker() -> Vec<(&'static str, Value)> {
@@ -106,7 +108,7 @@ pub(super) fn tracker() -> Vec<(&'static str, Value)> {
             })),
         ),
         ("Issue", issue),
-        ("IssuePage", page(reference("Issue"))),
+        ("IssuePage", partial_page(reference("Issue"))),
         ("IssueCreate", create.clone()),
         ("IssueUpdate", update.clone()),
         (
@@ -219,7 +221,7 @@ pub(super) fn tracker() -> Vec<(&'static str, Value)> {
                 "closed_issues": { "type": "integer", "minimum": 0 },
             })),
         ),
-        ("MilestonePage", page(reference("Milestone"))),
+        ("MilestonePage", partial_page(reference("Milestone"))),
         (
             "MilestoneCreate",
             input(

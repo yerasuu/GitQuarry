@@ -275,11 +275,11 @@ pub async fn render_issue_detail(
     let viewer = login::current_user(ctx, headers).await.map(|u| u.username);
     let logged_in = viewer.is_some();
     let (config, _etag) = target.remote.get_repo_config().await?;
-    let milestones = tracker_client::list_milestones(tracker, &target.uid).await?;
-    let milestone_title = issue
-        .milestone
-        .and_then(|number| milestones.iter().find(|m| m.number == number))
-        .map(|m| (m.number, format!("#{} {}", m.number, m.title)));
+    let listed = tracker_client::list_milestones(tracker, &target.uid).await?;
+    let (milestones, unreadable_milestones) = (listed.items, listed.unreadable);
+    let milestone_title = issue.milestone.and_then(|number| {
+        super::super::milestones::milestone_name(&milestones, unreadable_milestones, number).map(|name| (number, name))
+    });
     // The one the issue already holds stays selectable even when closed;
     // otherwise saving this form would silently clear it.
     let selectable_milestones: Vec<_> = milestones
@@ -366,7 +366,12 @@ pub async fn render_issue_detail(
                 }
                 div class="field" {
                     label { (t::milestone_label(locale)) }
-                    (super::super::milestones::render_milestone_select(&selectable_milestones, issue.milestone, locale))
+                    (super::super::milestones::render_milestone_select(&selectable_milestones, unreadable_milestones, issue.milestone, locale))
+                    (crate::webui::repo::components::unreadable_notice(
+                        unreadable_milestones,
+                        gitquarry_i18n::web::repo::milestones::unreadable_milestones_warning,
+                        locale,
+                    ))
                 }
                 (choices.select(IssueField::Priority, "issue", issue.priority.as_deref(), locale))
                 (choices.select(IssueField::Kind, "issue", issue.kind.as_deref(), locale))
@@ -444,6 +449,7 @@ pub async fn render_issue_detail(
             config: &config,
             choices: &choices,
             milestones: &selectable_milestones,
+            unreadable_milestones,
             milestone: milestone_title.as_ref(),
             can_manage,
             repo_name,

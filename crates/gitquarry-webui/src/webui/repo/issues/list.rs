@@ -2,7 +2,7 @@
 
 use super::fields::{self, FieldChoices, IssueField};
 use super::{can_moderate_comments, state_label, status_badge_class, tracker_unavailable};
-use crate::webui::repo::components::label_pill;
+use crate::webui::repo::components::{label_pill, unreadable_notice};
 use crate::webui::{AppError, csrf_field, repo_link, tracker_client, url_encode};
 use axum::http::HeaderMap;
 use gitquarry_core::app::{AppContext, ResolvedRepo};
@@ -10,6 +10,7 @@ use gitquarry_core::auth::access;
 use gitquarry_core::storage::entities::IssueChoice;
 use gitquarry_i18n::Locale;
 use gitquarry_i18n::web::repo::issues as t;
+use gitquarry_i18n::web::repo::milestones as milestones_t;
 use gitquarry_wire::tracker::{
     AssigneeFilter, IssueQuery, IssueStatus, IssueValueFilter, IssueViewRequest, IssueViewSort, MAX_QUERY_BYTES,
     MAX_QUERY_TERMS, MilestoneFilter as QueryMilestone, MilestoneStatus, MilestoneSummaryDto, QueryError,
@@ -418,7 +419,8 @@ pub async fn render_issues_list(
     let Some(tracker) = &ctx.tracker else {
         return Err(tracker_unavailable(locale));
     };
-    let milestones = tracker_client::list_milestones(tracker, &target.uid).await?;
+    let listed = tracker_client::list_milestones(tracker, &target.uid).await?;
+    let (milestones, unreadable_milestones) = (listed.items, listed.unreadable);
     let (config, _etag) = target.remote.get_repo_config().await?;
     let choices = FieldChoices::new(&config);
     let request = query.request(&milestones, choices.list(IssueField::Priority));
@@ -512,6 +514,8 @@ pub async fn render_issues_list(
 
     Ok(html! {
         (status_tabs(repo_name, query, counts, locale))
+        (unreadable_notice(view.unreadable, t::unreadable_issues_warning, locale))
+        (unreadable_notice(unreadable_milestones, milestones_t::unreadable_milestones_warning, locale))
         form method="get" action=(format!("/{}", url_encode(repo_name))) class="issue-filters" {
             input type="hidden" name="view" value="issues";
             input type="hidden" name="status" value=(status);

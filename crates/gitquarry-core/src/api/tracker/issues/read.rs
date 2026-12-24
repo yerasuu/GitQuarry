@@ -1,6 +1,6 @@
 use super::{IssueNumber, answer};
 use crate::api::auth::ApiPrincipal;
-use crate::api::cursor::{self, Page, PageRequest};
+use crate::api::cursor::{self, Page, PageRequest, PartialPage};
 use crate::api::error::{ApiError, ErrorCode};
 use crate::api::repos::RepoUid;
 use crate::api::resource::Operation;
@@ -111,7 +111,9 @@ fn keeps(q: &IssueQuery, issue: &IssueSummary, milestones: &[MilestoneSummaryDto
 /// `GET /_api/v1/repos/{uid}/issues[?q=][&status=]`: one page of the
 /// repo's issues matching `q`, newest first unless `q` sorts otherwise.
 /// Pages are cut by position in the sorted list, so an issue filed or
-/// changed between two pages can shift what the next one starts with.
+/// changed between two pages can shift what the next one starts with. An
+/// issue that can't be parsed is counted in `unreadable`, and so is a
+/// milestone when `q` names one by title, since it may be the one meant.
 pub(in crate::api) async fn list(
     State(ctx): State<Arc<AppContext>>,
     principal: ApiPrincipal,
@@ -138,15 +140,18 @@ pub(in crate::api) async fn list(
         IssueStatus::Open => "open",
         IssueStatus::Closed => "closed",
     });
-    let mut issues = tracker_client::list_issues(gate.link, repo_uid, status)
+    let listed = tracker_client::list_issues(gate.link, repo_uid, status)
         .await
         .map_err(|e| tracker_error(&e))?;
+    let (mut issues, mut unreadable) = (listed.items, listed.unreadable);
     let by_title =
         matches!(&filter.query.milestone, Some(MilestoneFilter::Named(name)) if name.parse::<u64>().is_err());
     let milestones = if by_title {
-        tracker_client::list_milestones(gate.link, repo_uid)
+        let listed = tracker_client::list_milestones(gate.link, repo_uid)
             .await
-            .map_err(|e| tracker_error(&e))?
+            .map_err(|e| tracker_error(&e))?;
+        unreadable += listed.unreadable;
+        listed.items
     } else {
         Vec::new()
     };
@@ -169,7 +174,11 @@ pub(in crate::api) async fn list(
     let next_cursor = (end < total)
         .then(|| cursor::seal(&ctx.cipher, &scope, &end.to_string()))
         .transpose()?;
-    Ok(Json(Page { items, next_cursor }).into_response())
+    Ok(Json(PartialPage {
+        page: Page { items, next_cursor },
+        unreadable,
+    })
+    .into_response())
 }
 
 /// `GET /_api/v1/repos/{uid}/issues/{number}`: one issue, with the `ETag`

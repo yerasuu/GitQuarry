@@ -14,7 +14,8 @@ const MAX_ALL_ITEMS: usize = 1000;
 /// One page of the listing at `url`, or under `--all` every page up to
 /// [`MAX_ALL_ITEMS`] as one: the first page's fields, every page's `items`,
 /// the last page's `next_cursor` and `budget_exhausted`, and `truncated`
-/// if any page was.
+/// if any page was. `unreadable` is the highest any page gave: pages of one
+/// repo repeat the same count, so adding them up would count records twice.
 pub async fn list(client: &Client, url: &Url, page: &PageArgs, out: Output) -> Result<Value> {
     let mut body = client.get(page_url(url, page, page.cursor.as_deref())).await?;
     if !page.all {
@@ -41,6 +42,10 @@ pub async fn list(client: &Client, url: &Url, page: &PageArgs, out: Output) -> R
         }
         if let Some(exhausted) = next.get("budget_exhausted") {
             body["budget_exhausted"] = exhausted.clone();
+        }
+        let unreadable = |page: &Value| page.get("unreadable").and_then(Value::as_u64).unwrap_or(0);
+        if unreadable(&next) > unreadable(&body) {
+            body["unreadable"] = next["unreadable"].clone();
         }
         body["next_cursor"] = next.get("next_cursor").cloned().unwrap_or(Value::Null);
     }

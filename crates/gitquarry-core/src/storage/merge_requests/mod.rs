@@ -16,9 +16,11 @@
 
 use super::removal::delete_confirmed;
 use super::uid::Uid;
+use super::undecodable::{Undecodable, is_undecodable};
 use super::{Backend, Cas, REPOS_PREFIX};
 use crate::crypto::Cipher;
 use anyhow::{Context, Result, bail};
+use gitquarry_wire::PartialListing;
 use s3db::Collection;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -118,6 +120,34 @@ pub async fn list_merge_requests(
     cipher: &Arc<Cipher>,
     uid: &Uid,
 ) -> Result<Vec<MergeRequestMeta>> {
+    Ok(scan_merge_requests(backend, cipher, uid, Undecodable::Fail)
+        .await?
+        .items)
+}
+
+/// [`list_merge_requests`] for a page or an answer that shows them: an MR
+/// that was decrypted but can't be parsed is logged and counted instead of
+/// failing the rest. The caller must show the count, and anything that writes
+/// from the listing must use [`list_merge_requests`].
+///
+/// # Errors
+///
+/// As [`list_merge_requests`] for anything else, a failed decrypt included:
+/// that is the wrong key or tampering, not one damaged MR.
+pub async fn list_readable_merge_requests(
+    backend: &Arc<dyn Backend>,
+    cipher: &Arc<Cipher>,
+    uid: &Uid,
+) -> Result<PartialListing<MergeRequestMeta>> {
+    scan_merge_requests(backend, cipher, uid, Undecodable::Skip).await
+}
+
+async fn scan_merge_requests(
+    backend: &Arc<dyn Backend>,
+    cipher: &Arc<Cipher>,
+    uid: &Uid,
+    undecodable: Undecodable,
+) -> Result<PartialListing<MergeRequestMeta>> {
     let collection = merges_collection(uid);
     let names: Vec<String> = collection
         .list_names(backend.as_ref())
@@ -132,19 +162,27 @@ pub async fn list_merge_requests(
         let backend = Arc::clone(backend);
         let cipher = Arc::clone(cipher);
         set.spawn(async move {
-            collection
+            let read = collection
                 .get::<MergeRequestMeta>(backend.as_ref(), &cipher, &name)
-                .await
-                .with_context(|| format!("reading merge request {name}"))
+                .await;
+            (name, read)
         });
     }
-    let mut mrs = Vec::new();
+    let mut items = Vec::new();
+    let mut unreadable = 0;
     while let Some(result) = set.join_next().await {
-        let (mr, _etag) = result.context("a merge request read task failed")??;
-        mrs.extend(mr);
+        let (name, read) = result.context("a merge request read task failed")?;
+        match read {
+            Ok((mr, _etag)) => items.extend(mr),
+            Err(e) if undecodable == Undecodable::Skip && is_undecodable(&e) => {
+                tracing::warn!(target: "gitquarry_core::storage::merge_requests", repo = %uid, merge_request = %name, error = %format!("{e:#}"), "a merge request can't be parsed; left out of a listing");
+                unreadable += 1;
+            }
+            Err(e) => return Err(e.context(format!("reading merge request {name}"))),
+        }
     }
-    mrs.sort_unstable_by_key(|mr| std::cmp::Reverse(mr.number));
-    Ok(mrs)
+    items.sort_unstable_by_key(|mr| std::cmp::Reverse(mr.number));
+    Ok(PartialListing { items, unreadable })
 }
 
 fn mr_comments_collection(uid: &Uid, number: u64) -> Collection {

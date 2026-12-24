@@ -29,7 +29,11 @@ pub(super) async fn handler_issue_view(
         Err(e) => return error_response(e),
     };
     match listings.issues(&state, &target).await {
-        Ok(listing) => Json(cut(&listing.issues, &states, &request)).into_response(),
+        Ok(listing) => Json(IssueViewPage {
+            unreadable: listing.unreadable,
+            ..cut(&listing.issues, &states, &request)
+        })
+        .into_response(),
         Err(e) => error_response(e),
     }
 }
@@ -90,6 +94,7 @@ fn cut(all: &[IssueMeta], states: &[WorkflowState], request: &IssueViewRequest) 
         page,
         issues,
         pinned,
+        unreadable: 0,
     }
 }
 

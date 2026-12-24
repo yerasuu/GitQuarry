@@ -161,6 +161,9 @@ pub struct IssueViewPage {
     pub issues: Vec<IssueSummary>,
     /// The repo's open pinned issues, whatever the filters.
     pub pinned: Vec<IssueRefDto>,
+    /// As [`crate::PartialListing::unreadable`].
+    #[serde(default)]
+    pub unreadable: usize,
 }
 
 /// Variants are only ever added; one this build doesn't know reads as

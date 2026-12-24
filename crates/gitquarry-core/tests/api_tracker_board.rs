@@ -662,3 +662,78 @@ async fn the_board_schema_holds_the_fields_an_answer_sends() {
             .all(|name| card.get(name).is_some())
     );
 }
+
+/// Gives a stored issue or milestone a status no version writes: it still
+/// decrypts, but can't be parsed.
+async fn damage(fx: &Fixture, kind: &str, number: u64) {
+    let collection = s3db::Collection::new_owned(format!("repos/{}/{kind}", fx.repo));
+    let (backend, name) = (fx.ctx.backend(), number.to_string());
+    let (record, etag) = collection
+        .get::<Value>(backend.as_ref(), &fx.ctx.cipher, &name)
+        .await
+        .unwrap();
+    let mut record = record.unwrap();
+    record["status"] = json!("Archived");
+    collection
+        .put(backend.as_ref(), &fx.ctx.cipher, &name, &record, etag.as_deref())
+        .await
+        .unwrap();
+}
+
+/// One damaged issue or milestone took the whole list down with it (#918).
+#[tokio::test]
+async fn damaged_issues_and_milestones_are_counted_beside_the_rest() {
+    let fx = fixture(true).await;
+    let alice = fx.token("alice", &[ApiScope::TrackerWrite]).await;
+    for title in ["one", "two", "three"] {
+        fx.file(&alice, title).await;
+        fx.open_milestone(&alice, title).await;
+    }
+    damage(&fx, "issues", 2).await;
+
+    // The milestone is whole, so a filter naming one by title misses nothing
+    // but the issue.
+    for path in ["/issues", "/issues?q=milestone:two"] {
+        let page = fx.get(path, &alice).await;
+        assert_eq!(page.status, StatusCode::OK, "{path}: {}", page.body);
+        assert_eq!(json(&page)["unreadable"], 1, "{path}: {}", page.body);
+    }
+    assert_eq!(numbers(&fx.get("/issues", &alice).await), [3, 1]);
+    assert_eq!(json(&fx.get("/milestones", &alice).await)["unreadable"], 0);
+
+    damage(&fx, "milestones", 1).await;
+    let page = fx.get("/milestones", &alice).await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    assert_eq!(json(&page)["unreadable"], 1, "{}", page.body);
+    let mut left = numbers(&page);
+    left.sort_unstable();
+    assert_eq!(left, [2, 3]);
+    let page = fx.get("/issues?q=milestone:one", &alice).await;
+    assert_eq!(
+        json(&page)["unreadable"],
+        2,
+        "milestone \"one\" may be the damaged one: {}",
+        page.body
+    );
+}
+
+/// Failing to decrypt means the wrong key or a swapped object, which leaving
+/// the record out would hide.
+#[tokio::test]
+async fn an_issue_or_milestone_that_does_not_decrypt_still_fails_its_list() {
+    let fx = fixture(true).await;
+    let alice = fx.token("alice", &[ApiScope::TrackerWrite]).await;
+    fx.file(&alice, "one").await;
+    fx.open_milestone(&alice, "one").await;
+    for kind in ["issues", "milestones"] {
+        let (backend, key) = (fx.ctx.backend(), format!("repos/{}/{kind}/1.json", fx.repo));
+        let (_sealed, etag) = backend.get(&key).await.unwrap();
+        assert!(etag.is_some(), "nothing at {key}");
+        backend
+            .put_cas(&key, b"not sealed".to_vec(), etag.as_deref())
+            .await
+            .unwrap();
+        let page = fx.get(&format!("/{kind}"), &alice).await;
+        assert!(page.status.is_server_error(), "{kind}: {} {}", page.status, page.body);
+    }
+}

@@ -38,6 +38,7 @@ use axum::Json;
 use axum::extract::State;
 use axum::http::{HeaderMap, Uri};
 use axum::response::{IntoResponse, Response};
+use gitquarry_wire::PartialListing;
 use serde::Serialize;
 use std::borrow::Cow;
 use std::ops::Bound;
@@ -226,6 +227,8 @@ struct Hits {
     next_cursor: Option<String>,
     /// The page stopped at [`MAX_SEARCH_REPOS`], not at `limit`.
     budget_exhausted: bool,
+    /// Merge requests that can't be parsed, over the repos this page examined.
+    unreadable: usize,
 }
 
 /// `GET /_api/v1/search?type=&q=[&status=&namespace=&repo=&limit=&cursor=]`:
@@ -272,6 +275,7 @@ pub(super) async fn search(
     let mut items = Vec::with_capacity(page.limit());
     let mut next = None;
     let mut budget_exhausted = false;
+    let mut unreadable = 0;
     if let Some(raw) = query.repo.as_deref() {
         let (target, permission) = repo(&ctx, &principal, Area::Repo, RepoUid::parse(raw), Operation::Read).await?;
         if scan.spans_tree() {
@@ -286,7 +290,8 @@ pub(super) async fn search(
         let uid = target.resolved.uid.clone();
         let found = hits(&ctx, &headers, &query, scan, target, permission).await?;
         let skip = start.map_or(0, |p| p.skip);
-        next = take(found, skip, page.limit(), &mut items).map(|skip| Position { repo: uid, skip });
+        unreadable = found.unreadable;
+        next = take(found.items, skip, page.limit(), &mut items).map(|skip| Position { repo: uid, skip });
     } else {
         let lower = start.as_ref().map_or(Bound::Unbounded, |p| Bound::Included(&p.repo));
         let mut named = principal
@@ -307,7 +312,8 @@ pub(super) async fn search(
             examined += 1;
             let found = readable_hits(&ctx, &principal, &headers, &query, scan, uid).await?;
             let skip = start.as_ref().filter(|p| &p.repo == uid).map_or(0, |p| p.skip);
-            if let Some(skip) = take(found, skip, page.limit() - items.len(), &mut items) {
+            unreadable += found.unreadable;
+            if let Some(skip) = take(found.items, skip, page.limit() - items.len(), &mut items) {
                 next = Some(Position {
                     repo: uid.clone(),
                     skip,
@@ -330,6 +336,7 @@ pub(super) async fn search(
         items,
         next_cursor,
         budget_exhausted,
+        unreadable,
     })
     .into_response())
 }
@@ -343,6 +350,11 @@ fn take(found: Vec<Hit>, skip: usize, room: usize, items: &mut Vec<Hit>) -> Opti
     (skip + taken < total).then_some(skip + taken)
 }
 
+/// Hits of a scan that leaves nothing out.
+fn all(items: Vec<Hit>) -> PartialListing<Hit> {
+    PartialListing { items, unreadable: 0 }
+}
+
 /// The hits in the repo `uid`, none when this token may not see them.
 async fn readable_hits(
     ctx: &AppContext,
@@ -351,7 +363,7 @@ async fn readable_hits(
     query: &Query,
     scan: Scan,
     uid: &Uid,
-) -> Result<Vec<Hit>, ApiError> {
+) -> Result<PartialListing<Hit>, ApiError> {
     let (target, permission) = match repo(
         ctx,
         principal,
@@ -362,11 +374,11 @@ async fn readable_hits(
     .await
     {
         Ok(found) => found,
-        Err(e) if matches!(e.code(), ErrorCode::NotFound | ErrorCode::Forbidden) => return Ok(Vec::new()),
+        Err(e) if matches!(e.code(), ErrorCode::NotFound | ErrorCode::Forbidden) => return Ok(all(Vec::new())),
         Err(e) => return Err(e),
     };
     if scan.spans_tree() && principal.require_path(uid, "").is_err() {
-        return Ok(Vec::new());
+        return Ok(all(Vec::new()));
     }
     hits(ctx, headers, query, scan, target, permission).await
 }
@@ -380,26 +392,30 @@ async fn hits(
     scan: Scan,
     target: Target,
     permission: Permission,
-) -> Result<Vec<Hit>, ApiError> {
+) -> Result<PartialListing<Hit>, ApiError> {
     if let Some(ns) = &query.namespace
         && target.full_name.rsplit_once('/').map(|(n, _)| n) != Some(ns.as_str())
     {
-        return Ok(Vec::new());
+        return Ok(all(Vec::new()));
     }
     match scan {
         Scan::Repos => {
             if !matches_repo(target.config(), &query.q) {
-                return Ok(Vec::new());
+                return Ok(all(Vec::new()));
             }
-            Ok(vec![Hit::Repo(target.resource(ctx, headers, permission).await?)])
+            Ok(all(vec![Hit::Repo(target.resource(ctx, headers, permission).await?)]))
         }
         Scan::Merges => {
             let repo = RepoRef::of(headers, &target);
             let found = merges::matching(ctx, headers, target, permission, query.status, &query.q).await?;
-            Ok(found
-                .into_iter()
-                .map(|mr| Hit::Merge(MergeHit { mr, repo: repo.clone() }))
-                .collect())
+            Ok(PartialListing {
+                items: found
+                    .items
+                    .into_iter()
+                    .map(|mr| Hit::Merge(MergeHit { mr, repo: repo.clone() }))
+                    .collect(),
+                unreadable: found.unreadable,
+            })
         }
         Scan::Commits => {
             let (index, _) = search_index::get_search_index(ctx.backend().as_ref(), &ctx.cipher, &target.resolved.uid)
@@ -408,19 +424,17 @@ async fn hits(
             // A repo not pushed to since indexing shipped has no index; it is
             // left out rather than read with git.
             let Some(index) = index.filter(|index| index.last_indexed_sha.is_some()) else {
-                return Ok(Vec::new());
+                return Ok(all(Vec::new()));
             };
             let repo = RepoRef::of(headers, &target);
-            Ok(index
-                .into_matching_commits(&query.q)
-                .map(|commit| {
-                    Hit::Commit(CommitHit {
-                        repo: repo.clone(),
-                        sha: commit.sha,
-                        subject: commit.subject,
-                    })
+            let hits = index.into_matching_commits(&query.q).map(|commit| {
+                Hit::Commit(CommitHit {
+                    repo: repo.clone(),
+                    sha: commit.sha,
+                    subject: commit.subject,
                 })
-                .collect())
+            });
+            Ok(all(hits.collect()))
         }
     }
 }

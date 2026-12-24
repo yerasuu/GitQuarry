@@ -33,6 +33,7 @@ struct Loaded {
     at: Instant,
     bytes: usize,
     issues: Arc<Vec<IssueMeta>>,
+    unreadable: usize,
 }
 
 /// Empty while its scan runs; whoever asks meanwhile waits for that scan.
@@ -40,6 +41,8 @@ type Slot = Arc<OnceCell<Loaded>>;
 
 pub(super) struct Listing {
     pub(super) issues: Arc<Vec<IssueMeta>>,
+    /// Issues left out of `issues`, see [`issues::list_readable_issues`].
+    pub(super) unreadable: usize,
     /// Read for this very call, not kept from an earlier one or shared with
     /// one already running.
     pub(super) fresh: bool,
@@ -67,33 +70,37 @@ impl IssueListings {
         Arc::clone(slots.entry(uid.clone()).or_default())
     }
 
-    /// Every issue of `target`, newest first, as of some moment after the
-    /// last write that finished before this call.
+    /// Every issue of `target` that can be parsed, newest first, as of some
+    /// moment after the last write that finished before this call.
     ///
     /// # Errors
     ///
-    /// When the bucket can't be listed; the next call tries again.
+    /// When the bucket can't be listed or an issue can't be read or
+    /// decrypted; the next call tries again.
     pub(super) async fn issues(&self, state: &TrackerState, target: &TrackerTarget) -> Result<Listing> {
         let slot = self.slot(&target.uid);
         let mut fresh = false;
         let loaded = slot
             .get_or_try_init(|| async {
                 fresh = true;
-                let issues = issues::list_issues(&state.backend, &state.cipher, &target.uid).await?;
-                let bytes = issues
+                let listed = issues::list_readable_issues(&state.backend, &state.cipher, &target.uid).await?;
+                let bytes = listed
+                    .items
                     .iter()
                     .map(|issue| size_of::<IssueMeta>() + issue.title.len() + issue.body.len())
                     .sum();
                 anyhow::Ok(Loaded {
                     at: Instant::now(),
                     bytes,
-                    issues: Arc::new(issues),
+                    issues: Arc::new(listed.items),
+                    unreadable: listed.unreadable,
                 })
             })
             .await?;
         self.shed(&slot);
         Ok(Listing {
             issues: Arc::clone(&loaded.issues),
+            unreadable: loaded.unreadable,
             fresh,
         })
     }

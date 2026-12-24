@@ -97,7 +97,7 @@ async fn create_rejects_a_branch_into_itself() {
 
     assert_eq!(Rejection::of(&err).map(Rejection::kind), Some(RejectionKind::Invalid));
     assert!(err.to_string().contains("itself"), "{err:#}");
-    assert!(list(&ctx, &target, None).await.unwrap().is_empty());
+    assert!(list(&ctx, &target, None).await.unwrap().items.is_empty());
 }
 
 #[tokio::test]
@@ -155,10 +155,10 @@ async fn list_returns_newest_first_and_filters_by_status() {
     close(&ctx, &target, 1, None, gitquarry_i18n::Locale::Es).await.unwrap();
 
     let all = list(&ctx, &target, None).await.unwrap();
-    assert_eq!(all.iter().map(|mr| mr.number).collect::<Vec<_>>(), vec![2, 1]);
+    assert_eq!(all.items.iter().map(|mr| mr.number).collect::<Vec<_>>(), vec![2, 1]);
 
     let open = list(&ctx, &target, Some(MrStatus::Open)).await.unwrap();
-    assert_eq!(open.iter().map(|mr| mr.number).collect::<Vec<_>>(), vec![2]);
+    assert_eq!(open.items.iter().map(|mr| mr.number).collect::<Vec<_>>(), vec![2]);
 }
 
 #[tokio::test]

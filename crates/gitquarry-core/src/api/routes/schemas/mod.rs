@@ -51,7 +51,29 @@ fn enveloped(fields: Value) -> Value {
 fn page(item: Value) -> Value {
     object(json!({
         "items": { "type": "array", "items": item },
-        "next_cursor": { "type": ["string", "null"], "description": "Pass back as `cursor` for the next page; `null` on the last." },
+        "next_cursor": next_cursor(),
+    }))
+}
+
+fn next_cursor() -> Value {
+    json!({ "type": ["string", "null"], "description": "Pass back as `cursor` for the next page; `null` on the last." })
+}
+
+/// How many stored records a listing had to leave out.
+fn unreadable() -> Value {
+    json!({
+        "type": "integer",
+        "minimum": 0,
+        "description": "Stored records left out because they are damaged and can't be read, whatever the filters; the server's log names them. Above 0, the listing is incomplete.",
+    })
+}
+
+/// [`page`] of a listing that can leave damaged records out.
+fn partial_page(item: Value) -> Value {
+    object(json!({
+        "items": { "type": "array", "items": item },
+        "next_cursor": next_cursor(),
+        "unreadable": unreadable(),
     }))
 }
 

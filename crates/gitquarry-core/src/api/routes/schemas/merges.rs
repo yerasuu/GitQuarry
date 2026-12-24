@@ -1,5 +1,6 @@
 use super::{
-    enveloped, flag, input, object, or_null, page, reference, sha, text, text_or_null, texts, time, time_or_null, uid,
+    enveloped, flag, input, object, or_null, partial_page, reference, sha, text, text_or_null, texts, time,
+    time_or_null, uid,
 };
 use serde_json::{Value, json};
 
@@ -57,7 +58,7 @@ pub(super) fn merges() -> Vec<(&'static str, Value)> {
     };
     vec![
         ("MergeRequest", enveloped(merge_request_fields())),
-        ("MergeRequestPage", page(reference("MergeRequest"))),
+        ("MergeRequestPage", partial_page(reference("MergeRequest"))),
         ("MergeRequestView", enveloped(view)),
         (
             "Review",

@@ -10,6 +10,14 @@ msg!(no_pulls_or_no_access_hint() {
     Locale::En => "(no pull requests, or you don't have access to see them)",
 });
 
+msg!(
+    /// `count` as the peer reports it, for records damaged in its own bucket.
+    unreadable_pulls_warning(count: usize) {
+        Locale::Es => "faltan pull requests en esta lista: la instancia remota no puede leer {count} porque su registro esta dañado",
+        Locale::En => "some pull requests are missing from this list: the peer can't read {count} because the stored record is damaged",
+    }
+);
+
 msg!(link_credential_prompt_prefix() {
     Locale::Es => "Vincula una credencial hacia esta instancia en ",
     Locale::En => "Link a credential toward this peer at ",

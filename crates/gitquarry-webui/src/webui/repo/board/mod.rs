@@ -245,7 +245,8 @@ pub async fn render_board(
     };
 
     let label_names: Vec<&str> = config.labels.iter().map(|label| label.name.as_str()).collect();
-    let milestones = tracker_client::list_milestones(tracker, &target.uid).await?;
+    let listed = tracker_client::list_milestones(tracker, &target.uid).await?;
+    let (milestones, unreadable_milestones) = (listed.items, listed.unreadable);
 
     let mut columns_markup = Vec::with_capacity(column_count);
     for (column_index, column) in board.columns.iter().enumerate() {
@@ -383,6 +384,11 @@ pub async fn render_board(
 
     Ok(html! {
         h2 class="tracker-title" { (t::board_heading(locale)) }
+        (crate::webui::repo::components::unreadable_notice(
+            unreadable_milestones,
+            gitquarry_i18n::web::repo::milestones::unreadable_milestones_warning,
+            locale,
+        ))
         @if board.columns.is_empty() {
             div class="empty-state" { div class="empty-state-title" { (t::no_columns_hint(locale)) } }
         }

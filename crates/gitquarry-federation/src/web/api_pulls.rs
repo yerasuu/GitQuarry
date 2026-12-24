@@ -172,6 +172,8 @@ fn core_error(error: &anyhow::Error) -> Response {
     }
 }
 
+/// `GET /_api/pulls?repo=`: the repo's merge requests as an array, those core
+/// couldn't read counted in `gitquarry_wire::UNREADABLE_HEADER`.
 pub(crate) async fn handler_list_get(
     State(state): State_,
     headers: HeaderMap,
@@ -184,7 +186,7 @@ pub(crate) async fn handler_list_get(
         return *resp;
     }
     match state.core.list_merge_requests(repo).await {
-        Ok(prs) => json_response(StatusCode::OK, &prs),
+        Ok(prs) => gitquarry_wire::with_unreadable(json_response(StatusCode::OK, &prs.items), prs.unreadable),
         Err(e) => core_error(&e),
     }
 }
