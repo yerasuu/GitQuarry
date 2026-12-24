@@ -17,12 +17,11 @@ use crate::webui::{
 use axum::extract::{Form, State};
 use axum::http::HeaderMap;
 use axum::response::{IntoResponse, Redirect, Response};
-use gitquarry_auth_crypto::webauthn::RelyingParty;
 use gitquarry_core::app::AppContext;
-use gitquarry_core::backup::dest::Dest;
 use gitquarry_core::backup::inventory::Selection;
 use gitquarry_core::backup::report::{self, BackupRun, Outcome, Trigger};
 use gitquarry_core::backup::schedule;
+use gitquarry_core::domain::server_settings;
 use gitquarry_core::storage;
 use gitquarry_core::storage::Cas;
 use gitquarry_core::storage::entities::ServerSettings;
@@ -209,6 +208,28 @@ fn is_async(headers: &HeaderMap) -> bool {
     headers.contains_key(crate::webui::ASYNC_HEADER)
 }
 
+const SAVED: &str = "saved to the bucket. Restart the server to apply.";
+
+/// Stores a changed section. Returns the settings to show, which are the
+/// refused ones when it was refused so the form keeps what was typed, and the
+/// text of why nothing was saved.
+async fn save(
+    ctx: &AppContext,
+    changed: Result<ServerSettings, server_settings::Refused>,
+    etag: Option<&str>,
+    locale: gitquarry_i18n::Locale,
+) -> Result<(ServerSettings, Result<(), String>), AppError> {
+    let settings = match changed {
+        Ok(settings) => settings,
+        Err(refused) => return Ok((*refused.unsaved, Err(refused.error.text(locale)))),
+    };
+    let saved = match storage::settings::put_settings(ctx.backend().as_ref(), &settings, etag, &ctx.cipher).await? {
+        Cas::Ok => Ok(()),
+        Cas::Conflict => Err(gitquarry_i18n::shared::cas_conflict(locale)),
+    };
+    Ok((settings, saved))
+}
+
 // ---------------------------------------------------------------- footer --
 
 #[derive(serde::Deserialize)]
@@ -270,12 +291,8 @@ pub(crate) async fn handler_settings_footer_post(
         source_link: non_empty(form.source_link),
         ..current
     };
-    let cas_conflict_msg = gitquarry_i18n::shared::cas_conflict(locale);
-    let flash =
-        match storage::settings::put_settings(ctx.backend().as_ref(), &settings, etag.as_deref(), &ctx.cipher).await? {
-            Cas::Ok => Flash::Ok("saved to the bucket. Restart the server to apply."),
-            Cas::Conflict => Flash::Err(&cas_conflict_msg),
-        };
+    let (settings, saved) = save(&ctx, Ok(settings), etag.as_deref(), locale).await?;
+    let flash = saved.as_ref().map_or_else(|e| Flash::Err(e), |()| Flash::Ok(SAVED));
     let content = render_footer_page(&settings, &csrf_field(&headers), Some(flash), locale);
     if is_async(&headers) {
         return Ok(axum::response::Html(content.into_string()).into_response());
@@ -353,28 +370,13 @@ pub(crate) async fn handler_settings_network_post(
     require_csrf(&headers, &form.csrf)?;
     let locale = effective_locale(&ctx, &headers).await;
     let (current, etag) = storage::settings::get_settings(ctx.backend().as_ref(), &ctx.cipher).await?;
-    let public_url = non_empty(form.public_url.trim().to_string());
-    // Checked here, once, so everything reading the stored value (the
-    // passkey routes) can take it as a valid relying party.
-    let public_url_ok = public_url
-        .as_deref()
-        .is_none_or(|url| RelyingParty::from_public_url(url).is_ok());
-    let settings = ServerSettings {
+    let change = server_settings::Network {
         web_bind: non_empty(form.web_bind),
         ssh_bind: non_empty(form.ssh_bind),
-        public_url,
-        ..current
+        public_url: non_empty(form.public_url),
     };
-    let cas_conflict_msg = gitquarry_i18n::shared::cas_conflict(locale);
-    let invalid_public_url_msg = gitquarry_i18n::web::settings::settings_public_url_invalid(locale);
-    let flash = if !public_url_ok {
-        Flash::Err(&invalid_public_url_msg)
-    } else {
-        match storage::settings::put_settings(ctx.backend().as_ref(), &settings, etag.as_deref(), &ctx.cipher).await? {
-            Cas::Ok => Flash::Ok("saved to the bucket. Restart the server to apply."),
-            Cas::Conflict => Flash::Err(&cas_conflict_msg),
-        }
-    };
+    let (settings, saved) = save(&ctx, change.apply(current), etag.as_deref(), locale).await?;
+    let flash = saved.as_ref().map_or_else(|e| Flash::Err(e), |()| Flash::Ok(SAVED));
     let content = render_network_page(&settings, &csrf_field(&headers), Some(flash), locale);
     if is_async(&headers) {
         return Ok(axum::response::Html(content.into_string()).into_response());
@@ -461,39 +463,14 @@ pub(crate) async fn handler_settings_mirrors_cache_post(
     require_csrf(&headers, &form.csrf)?;
     let locale = effective_locale(&ctx, &headers).await;
     let (current, etag) = storage::settings::get_settings(ctx.backend().as_ref(), &ctx.cipher).await?;
-    let mirrors_max_age = non_empty(form.mirrors_max_age);
-    let mirrors_max_size = non_empty(form.mirrors_max_size);
-    let mirrors_large_repo_threshold = non_empty(form.mirrors_large_repo_threshold);
-    let validation_error = mirrors_max_age
-        .as_deref()
-        .and_then(|age| gitquarry_core::mirror::gc::parse_age(age).err())
-        .or_else(|| {
-            mirrors_max_size
-                .as_deref()
-                .and_then(|size| gitquarry_core::mirror::gc::parse_size(size).err())
-        })
-        .or_else(|| {
-            mirrors_large_repo_threshold
-                .as_deref()
-                .and_then(|size| gitquarry_core::mirror::gc::parse_size(size).err())
-        })
-        .map(|e| e.to_string());
-    let settings = ServerSettings {
-        mirrors_dir: non_empty(form.mirrors_dir),
-        mirrors_max_age,
-        mirrors_max_size,
-        mirrors_large_repo_threshold,
-        ..current
+    let change = server_settings::MirrorsCache {
+        dir: non_empty(form.mirrors_dir),
+        max_age: non_empty(form.mirrors_max_age),
+        max_size: non_empty(form.mirrors_max_size),
+        large_repo_threshold: non_empty(form.mirrors_large_repo_threshold),
     };
-    let cas_conflict_msg = gitquarry_i18n::shared::cas_conflict(locale);
-    let flash = if let Some(msg) = &validation_error {
-        Flash::Err(msg)
-    } else {
-        match storage::settings::put_settings(ctx.backend().as_ref(), &settings, etag.as_deref(), &ctx.cipher).await? {
-            Cas::Ok => Flash::Ok("saved to the bucket. Restart the server to apply."),
-            Cas::Conflict => Flash::Err(&cas_conflict_msg),
-        }
-    };
+    let (settings, saved) = save(&ctx, change.apply(current), etag.as_deref(), locale).await?;
+    let flash = saved.as_ref().map_or_else(|e| Flash::Err(e), |()| Flash::Ok(SAVED));
     let content = render_mirrors_cache_page(&settings, &csrf_field(&headers), Some(flash), locale);
     if is_async(&headers) {
         return Ok(axum::response::Html(content.into_string()).into_response());
@@ -505,7 +482,7 @@ pub(crate) async fn handler_settings_mirrors_cache_post(
 
 #[derive(serde::Deserialize)]
 pub(crate) struct ExternalMirrorsForm {
-    /// One host per line or comma-separated — see [`parse_mirror_hosts`].
+    /// One host per line or comma-separated.
     /// Extra hosts only: the forges with a built-in client are always
     /// allowed and aren't in this field.
     #[serde(default)]
@@ -569,59 +546,14 @@ pub(crate) async fn handler_settings_external_mirrors_post(
     require_csrf(&headers, &form.csrf)?;
     let locale = effective_locale(&ctx, &headers).await;
     let (current, etag) = storage::settings::get_settings(ctx.backend().as_ref(), &ctx.cipher).await?;
-    // Caught here instead of only at the next restart (where
-    // `gitquarry_mirror_external`'s own host check is what actually
-    // consumes this): a typo shouldn't need a server bounce to surface as
-    // an error, and shouldn't lose the rest of the form to a separate error
-    // page either — a rejected value re-renders this same page with
-    // everything else still filled in.
-    let mirror_extra_hosts = parse_mirror_hosts(&form.mirror_extra_hosts);
-    let bad_mirror_host = mirror_extra_hosts.iter().find(|host| !is_host_pattern(host)).cloned();
-    let validation_error =
-        bad_mirror_host.map(|host| gitquarry_i18n::shared::settings::invalid_mirror_host_pattern(locale, &host));
-    let settings = ServerSettings {
-        mirror_extra_hosts: mirror_extra_hosts.clone(),
-        ..current
-    };
-    let cas_conflict_msg = gitquarry_i18n::shared::cas_conflict(locale);
-    let flash = if let Some(msg) = &validation_error {
-        Flash::Err(msg)
-    } else {
-        match storage::settings::put_settings(ctx.backend().as_ref(), &settings, etag.as_deref(), &ctx.cipher).await? {
-            Cas::Ok => Flash::Ok("saved to the bucket. Restart the server to apply."),
-            Cas::Conflict => Flash::Err(&cas_conflict_msg),
-        }
-    };
+    let change = server_settings::ExternalMirrorHosts::parse(&form.mirror_extra_hosts);
+    let (settings, saved) = save(&ctx, change.apply(current), etag.as_deref(), locale).await?;
+    let flash = saved.as_ref().map_or_else(|e| Flash::Err(e), |()| Flash::Ok(SAVED));
     let content = render_external_mirrors_page(&settings, &csrf_field(&headers), Some(flash), locale);
     if is_async(&headers) {
         return Ok(axum::response::Html(content.into_string()).into_response());
     }
     Ok(render_page(&ctx, &headers, "external-mirrors", content, locale).await)
-}
-
-/// Splits the textarea into host patterns — newline *or* comma separated,
-/// since an operator pasting a list will use either, and lowercased because
-/// a host comparison that depends on how it was typed isn't a comparison.
-fn parse_mirror_hosts(raw: &str) -> Vec<String> {
-    raw.split(['\n', ','])
-        .map(|entry| entry.trim().to_ascii_lowercase())
-        .filter(|entry| !entry.is_empty())
-        .collect()
-}
-
-/// A host name, or a `*.` prefix followed by one, optionally behind
-/// `http://` (which also allows plain http, see
-/// `gitquarry_mirror_external::validate::check_host_allowed`). ASCII only:
-/// an IDN typed in unicode can't be compared safely against what a URL
-/// carries, so it has to be given in punycode.
-fn is_host_pattern(pattern: &str) -> bool {
-    let pattern = pattern.strip_prefix("http://").unwrap_or(pattern);
-    let host = pattern.strip_prefix("*.").unwrap_or(pattern);
-    !host.is_empty()
-        && host != "."
-        && host
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-'))
 }
 
 // ------------------------------------------------------------------ oidc --
@@ -708,55 +640,18 @@ pub(crate) async fn handler_settings_oidc_post(
     require_csrf(&headers, &form.csrf)?;
     let locale = effective_locale(&ctx, &headers).await;
     let (current, etag) = storage::settings::get_settings(ctx.backend().as_ref(), &ctx.cipher).await?;
-    let oidc_issuer_url = non_empty(form.oidc_issuer_url);
-    let oidc_client_id = non_empty(form.oidc_client_id);
-    let oidc_redirect_base_url = non_empty(form.oidc_redirect_base_url);
-    // Write-only field: `render_oidc_page` never echoes the stored secret
-    // back, since `type="password"` hides it from the screen but not from
-    // the page source, where it would sit in plain text for anything that
-    // reads the DOM or caches the response. So a blank submission means
-    // "leave it as it is" — the same shape the external-mirror token field
-    // already uses. The one exception is blanking it alongside the rest of
-    // the OIDC block, which reads as "turn OIDC off" and clears the secret
-    // too rather than stranding it against the all-4-or-none rule below.
-    let oidc_still_configured =
-        oidc_issuer_url.is_some() || oidc_client_id.is_some() || oidc_redirect_base_url.is_some();
-    let oidc_client_secret = match non_empty(form.oidc_client_secret) {
-        Some(submitted) => Some(submitted),
-        None if oidc_still_configured => current.oidc_client_secret.clone(),
-        None => None,
+    let change = server_settings::Oidc {
+        issuer_url: non_empty(form.oidc_issuer_url),
+        client_id: non_empty(form.oidc_client_id),
+        // `render_oidc_page` never echoes the stored secret back, since
+        // `type="password"` hides it from the screen but not from the page
+        // source, where it would sit in plain text for anything that reads the
+        // DOM or caches the response. So blank has to mean "as it is".
+        client_secret: non_empty(form.oidc_client_secret),
+        redirect_base_url: non_empty(form.oidc_redirect_base_url),
     };
-    let oidc_fields = (
-        oidc_issuer_url,
-        oidc_client_id,
-        oidc_client_secret,
-        oidc_redirect_base_url,
-    );
-    // Same "all 4 or none" rule `gitquarry_auth_crypto::oidc::discover` enforces at startup.
-    let validation_error = if !matches!(
-        oidc_fields,
-        (Some(_), Some(_), Some(_), Some(_)) | (None, None, None, None)
-    ) {
-        Some(gitquarry_i18n::shared::settings::oidc_fields_go_together(locale))
-    } else {
-        None
-    };
-    let settings = ServerSettings {
-        oidc_issuer_url: oidc_fields.0,
-        oidc_client_id: oidc_fields.1,
-        oidc_client_secret: oidc_fields.2,
-        oidc_redirect_base_url: oidc_fields.3,
-        ..current
-    };
-    let cas_conflict_msg = gitquarry_i18n::shared::cas_conflict(locale);
-    let flash = if let Some(msg) = &validation_error {
-        Flash::Err(msg)
-    } else {
-        match storage::settings::put_settings(ctx.backend().as_ref(), &settings, etag.as_deref(), &ctx.cipher).await? {
-            Cas::Ok => Flash::Ok("saved to the bucket. Restart the server to apply."),
-            Cas::Conflict => Flash::Err(&cas_conflict_msg),
-        }
-    };
+    let (settings, saved) = save(&ctx, change.apply(current), etag.as_deref(), locale).await?;
+    let flash = saved.as_ref().map_or_else(|e| Flash::Err(e), |()| Flash::Ok(SAVED));
     let content = render_oidc_page(&settings, &csrf_field(&headers), Some(flash), locale);
     if is_async(&headers) {
         return Ok(axum::response::Html(content.into_string()).into_response());
@@ -1055,11 +950,7 @@ pub(crate) async fn handler_settings_backup_post(
     let locale = effective_locale(&ctx, &headers).await;
     let (current, etag) = storage::settings::get_settings(ctx.backend().as_ref(), &ctx.cipher).await?;
 
-    // Everything that can be checked without touching the network is checked
-    // here, so a typo is an error next to the field rather than a schedule
-    // that quietly never works. `Dest::validate_against` re-reads
-    // `gitquarry.toml` for exactly that reason.
-    let settings = match build_backup_settings(&ctx, form, current.clone()) {
+    let settings = match build_backup_settings(&ctx, form, current.clone(), locale) {
         Ok(settings) => settings,
         Err(message) => {
             let content = render_backup_page(&current, &[], &csrf_field(&headers), Some(Flash::Err(&message)), locale);
@@ -1070,12 +961,10 @@ pub(crate) async fn handler_settings_backup_post(
         }
     };
 
-    let cas_conflict_msg = gitquarry_i18n::shared::cas_conflict(locale);
-    let flash =
-        match storage::settings::put_settings(ctx.backend().as_ref(), &settings, etag.as_deref(), &ctx.cipher).await? {
-            Cas::Ok => Flash::Ok("saved to the bucket."),
-            Cas::Conflict => Flash::Err(&cas_conflict_msg),
-        };
+    let (settings, saved) = save(&ctx, Ok(settings), etag.as_deref(), locale).await?;
+    let flash = saved
+        .as_ref()
+        .map_or_else(|e| Flash::Err(e), |()| Flash::Ok("saved to the bucket."));
     let runs = report::list_recent(ctx.backend().as_ref(), &ctx.cipher, report::LIST_LIMIT).await?;
     let content = render_backup_page(&settings, &runs, &csrf_field(&headers), Some(flash), locale);
     if is_async(&headers) {
@@ -1091,42 +980,31 @@ fn build_backup_settings(
     ctx: &AppContext,
     form: BackupForm,
     current: ServerSettings,
+    locale: gitquarry_i18n::Locale,
 ) -> Result<ServerSettings, String> {
-    let dest = non_empty(form.backup_dest);
-    if let Some(raw) = &dest {
-        let target = Dest::parse(raw).map_err(|e| format!("{e:#}"))?;
-        let config = gitquarry_core::config::Config::load_from(&ctx.config_path).map_err(|e| format!("{e:#}"))?;
-        target
-            .validate_against(&config, &ctx.bucket)
-            .map_err(|e| format!("{e:#}"))?;
-    }
-    // Validated the same way the job itself would, so an interval that
-    // wouldn't parse is refused here rather than silently falling back to
-    // the default on every run.
-    let interval = non_empty(form.interval);
-    if let Some(raw) = &interval {
-        gitquarry_core::mirror::gc::parse_age(raw).map_err(|e| format!("interval: {e:#}"))?;
-    }
-
-    Ok(ServerSettings {
-        backup_dest: dest,
-        backup_enabled: checked(&form.enabled),
-        backup_interval: interval,
-        backup_snapshot: Some(checked(&form.snapshot)),
-        backup_snapshot_blobs: Some(checked(&form.snapshot_blobs)),
-        backup_include_git: Some(checked(&form.class_git)),
-        backup_include_lfs: Some(checked(&form.class_lfs)),
-        backup_include_releases: Some(checked(&form.class_releases)),
-        backup_include_avatars: Some(checked(&form.class_avatars)),
-        backup_include_entities: Some(checked(&form.class_entities)),
-        backup_include_audit: Some(checked(&form.class_audit)),
-        backup_include_derived: Some(checked(&form.class_derived)),
-        backup_keep: parse_optional_u32(&form.keep, "snapshots to keep")?,
-        backup_audit_keep_months: parse_optional_u32(&form.audit_keep_months, "audit months")?,
-        backup_delete_grace_days: parse_optional_u32(&form.delete_grace_days, "delete grace days")?,
-        backup_concurrency: parse_optional_u32(&form.concurrency, "concurrency")?,
-        ..current
-    })
+    let change = server_settings::Backup {
+        dest: non_empty(form.backup_dest),
+        enabled: checked(&form.enabled),
+        interval: non_empty(form.interval),
+        snapshot: checked(&form.snapshot),
+        snapshot_blobs: checked(&form.snapshot_blobs),
+        classes: Selection {
+            git: checked(&form.class_git),
+            lfs: checked(&form.class_lfs),
+            releases: checked(&form.class_releases),
+            avatars: checked(&form.class_avatars),
+            entities: checked(&form.class_entities),
+            audit: checked(&form.class_audit),
+            derived: checked(&form.class_derived),
+        },
+        keep: parse_optional_u32(&form.keep, "snapshots to keep")?,
+        audit_keep_months: parse_optional_u32(&form.audit_keep_months, "audit months")?,
+        delete_grace_days: parse_optional_u32(&form.delete_grace_days, "delete grace days")?,
+        concurrency: parse_optional_u32(&form.concurrency, "concurrency")?,
+    };
+    change
+        .apply(current, &ctx.config_path, &ctx.bucket)
+        .map_err(|refused| refused.error.text(locale))
 }
 
 /// Starts a run and returns immediately. A backup walks the whole bucket and

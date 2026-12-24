@@ -20,6 +20,7 @@ pub mod repo;
 pub mod repo_batch;
 pub mod repo_config_repair;
 pub mod repo_select;
+pub mod server_settings;
 pub mod unfinished_creation;
 pub mod webhook;
 pub mod workflow;

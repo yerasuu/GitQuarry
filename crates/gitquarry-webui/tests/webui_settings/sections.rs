@@ -148,3 +148,71 @@ async fn an_external_mirror_host_may_be_marked_for_plain_http() {
         .unwrap();
     assert_eq!(settings.mirror_extra_hosts, ["gitea.lan", "http://*.internal.test"]);
 }
+
+/// A refused save shows why, in the reader's language, and gives the form back
+/// as it was filled in, with nothing stored.
+#[tokio::test]
+async fn a_refused_section_says_why_and_keeps_what_was_typed() {
+    let gq = Instance::new().await;
+    let root = gq.login("root").await;
+    for (section, fields, why) in [
+        (
+            "network",
+            &[("web_bind", "127.0.0.1:81"), ("public_url", "http://git.example.com")][..],
+            "the public URL must be https://",
+        ),
+        (
+            "mirrors-cache",
+            &[("mirrors_dir", "/var/typed"), ("mirrors_max_age", "soon")],
+            "soon",
+        ),
+        ("mirrors-cache", &[("mirrors_large_repo_threshold", "huge")], "huge"),
+        (
+            "oidc",
+            &[("oidc_issuer_url", "https://idp.typed.example")],
+            "OIDC: the 4 fields",
+        ),
+    ] {
+        let page = gq.post(&format!("/_settings/{section}"), &root, fields).await;
+        assert_eq!(page.status, StatusCode::OK);
+        assert!(page.body.contains(why), "{section}: {}", page.body);
+        for (name, typed) in fields {
+            let kept = format!(r#"name="{name}" value="{typed}""#);
+            assert!(page.body.contains(&kept), "{section}: no {kept} in {}", page.body);
+        }
+    }
+    let (_, etag) = gitquarry_core::storage::settings::get_settings(gq.ctx.backend().as_ref(), &gq.ctx.cipher)
+        .await
+        .unwrap();
+    assert_eq!(etag, None, "a refused section was stored");
+}
+
+/// The page never shows the secret, so a blank field means "as it is", and
+/// clearing the other three turns OIDC off with its secret.
+#[tokio::test]
+async fn a_blank_oidc_secret_is_kept_until_oidc_is_cleared() {
+    let gq = Instance::new().await;
+    let root = gq.login("root").await;
+    let stored = || async {
+        gitquarry_core::storage::settings::get_settings(gq.ctx.backend().as_ref(), &gq.ctx.cipher)
+            .await
+            .unwrap()
+            .0
+    };
+    let fields = |id, secret| {
+        [
+            ("oidc_issuer_url", "https://idp.example.com"),
+            ("oidc_client_id", id),
+            ("oidc_client_secret", secret),
+            ("oidc_redirect_base_url", "https://git.example.com"),
+        ]
+    };
+    gq.post("/_settings/oidc", &root, &fields("one", "top-secret")).await;
+    let page = gq.post("/_settings/oidc", &root, &fields("two", "")).await;
+    assert!(!page.body.contains("top-secret"), "{}", page.body);
+    let settings = stored().await;
+    assert_eq!(settings.oidc_client_id.as_deref(), Some("two"));
+    assert_eq!(settings.oidc_client_secret.as_deref(), Some("top-secret"));
+    gq.post("/_settings/oidc", &root, &[]).await;
+    assert_eq!(stored().await.oidc_client_secret, None);
+}
