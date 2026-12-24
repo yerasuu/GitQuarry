@@ -1710,7 +1710,7 @@ async fn land(
     let mirror = ctx.open_mirror(target).await?;
     let git_dir = &mirror.path;
     let Ready {
-        mut mr,
+        mr,
         mr_etag,
         manifest,
         manifest_etag,
@@ -1798,11 +1798,10 @@ async fn land(
             pusher: Some(merged_by.to_string()),
         },
     );
-    // Fired here, not after the metadata `put_merge_request` below: the
+    // Fired here, not after the metadata update below: the
     // merge commit landing on the target branch is what "merged" means,
-    // and that CAS above just confirmed it — a concurrent-edit conflict on
-    // the MR's own metadata afterward doesn't unmerge it (see that put's
-    // own comment).
+    // and that CAS above just confirmed it — whatever happens to the MR's
+    // own metadata afterward doesn't unmerge it (see [`record_merged`]).
     crate::events::emit(
         ctx,
         crate::events::RepoEvent::MergeRequest {
@@ -1852,26 +1851,50 @@ async fn land(
         });
     }
 
-    let stamp = now_stamp();
-    mr.status = MrStatus::Merged;
-    mr.merge_commit_sha = Some(merge_sha.clone());
-    mr.merged_by = Some(merged_by.to_string());
-    mr.merged_at = Some(stamp.clone());
-    mr.updated_at = stamp;
-    // The merge itself already landed on the target branch at this point —
-    // a CAS conflict here (someone edited the MR concurrently) must not
-    // roll that back, so it's a warning, not a bail: the merge commit stays
-    // the source of truth regardless of whether this metadata update wins.
-    if merge_requests::put_merge_request(backend.as_ref(), &ctx.cipher, &target.uid, &mr, mr_etag.as_deref()).await?
-        == Cas::Conflict
-    {
-        warn!(
-            number,
-            "merge request merged but its metadata CAS conflicted (concurrent edit) — status may not show as merged"
-        );
-    }
+    record_merged(ctx, target, (mr, mr_etag), &merge_sha, merged_by).await?;
 
     Ok((MergeOutcome::Merged(merge_sha), head_sha))
+}
+
+/// Marks `mr` as merged at `merge_sha`, on top of whatever edit got in since
+/// it was read: the target branch already has the commit, so this can only
+/// catch up with it, never refuse it. Losing every attempt is a warning for
+/// the same reason.
+async fn record_merged(
+    ctx: &AppContext,
+    target: &ResolvedRepo,
+    (mut mr, mut etag): (MergeRequestMeta, Option<String>),
+    merge_sha: &str,
+    merged_by: &str,
+) -> Result<()> {
+    const MAX_ATTEMPTS: u32 = 6;
+    let backend = ctx.backend();
+    let number = mr.number;
+    let stamp = now_stamp();
+    for attempt in 1..=MAX_ATTEMPTS {
+        mr.status = MrStatus::Merged;
+        mr.merge_commit_sha = Some(merge_sha.to_string());
+        mr.merged_by = Some(merged_by.to_string());
+        mr.merged_at = Some(stamp.clone());
+        mr.updated_at.clone_from(&stamp);
+        let cas =
+            merge_requests::put_merge_request(backend.as_ref(), &ctx.cipher, &target.uid, &mr, etag.as_deref()).await?;
+        if cas == Cas::Ok {
+            return Ok(());
+        }
+        if attempt == MAX_ATTEMPTS {
+            break;
+        }
+        crate::storage::cas_retry_backoff(attempt).await;
+        let (current, current_etag) =
+            merge_requests::get_merge_request(backend.as_ref(), &ctx.cipher, &target.uid, number).await?;
+        match current {
+            Some(current) if current.status != MrStatus::Merged => (mr, etag) = (current, current_etag),
+            Some(_) | None => return Ok(()),
+        }
+    }
+    warn!(number, repo = %target.uid, "merge request merged, but edits kept it from being marked as merged");
+    Ok(())
 }
 
 /// Records an MR as merged without touching git at all — `mirror::external`'s

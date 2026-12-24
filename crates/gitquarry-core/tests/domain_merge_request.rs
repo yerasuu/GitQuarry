@@ -7,12 +7,14 @@ use gitquarry_core::events::{MergeRequestAction, RepoEvent};
 use gitquarry_core::mirror;
 use gitquarry_core::storage::Cas;
 use gitquarry_core::storage::merge_requests::{
-    CommentAnchor, DiffSide, MergeRequestMeta, MergeStrategy, MrReview, MrStatus, ReviewVerdict,
+    self, CommentAnchor, DiffSide, MergeRequestMeta, MergeStrategy, MrReview, MrStatus, ReviewVerdict,
 };
 use gitquarry_core::storage::remote::{Manifest, Remote};
 use gitquarry_core::storage::uid::Uid;
+use gitquarry_test_support::interrupted::{Before, Interrupted};
 use gitquarry_test_support::{ctx, git};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 /// What a caller with no page to protect passes as `diff`'s `max_bytes`.
 const NO_CAP: u64 = u64::MAX;
@@ -1301,6 +1303,70 @@ async fn merge_succeeds_cleanly_and_updates_the_manifest_and_mr_status() {
         .await
         .is_err()
     );
+}
+
+/// An edit saved while the merge was landing used to leave the MR open for
+/// good, with its commit already on the target branch (#854).
+#[tokio::test]
+async fn a_merge_is_recorded_over_an_edit_saved_meanwhile() {
+    let dir = tempfile::tempdir().unwrap();
+    let calm = Arc::new(ctx(dir.path()));
+    let target = test_target(&calm).await;
+    init_target_mirror(&calm, &target, false).await;
+    let new = NewMergeRequest {
+        source_repo: &target.uid,
+        source_branch: "feature",
+        target_branch: "main",
+        title: "Add widget",
+        description: "d",
+        author: "alice",
+    };
+    create(&calm, &target, new, gitquarry_i18n::Locale::Es).await.unwrap();
+
+    let editor = Arc::clone(&calm);
+    let edit = async move {
+        let (backend, uid) = (editor.backend(), Uid::from("team/proj".to_string()));
+        let (mr, etag) = merge_requests::get_merge_request(backend.as_ref(), &editor.cipher, &uid, 1)
+            .await
+            .unwrap();
+        let edited = MergeRequestMeta {
+            title: "Add a better widget".to_string(),
+            ..mr.unwrap()
+        };
+        let cas =
+            merge_requests::put_merge_request(backend.as_ref(), &editor.cipher, &uid, &edited, etag.as_deref()).await;
+        assert_eq!(cas.unwrap(), Cas::Ok);
+    };
+    let bucket = Arc::new(Interrupted::new(
+        Arc::clone(&calm.backend),
+        Before::Put,
+        "repos/team/proj/merges/1.json",
+        edit,
+    ));
+    let raced = AppContext {
+        backend: Arc::clone(&bucket) as _,
+        ..ctx(dir.path())
+    };
+    let outcome = merge(
+        &raced,
+        &target,
+        1,
+        "bob",
+        MergeStrategy::Merge,
+        gitquarry_i18n::Locale::Es,
+    )
+    .await
+    .unwrap();
+    assert!(bucket.happened().await);
+    let MergeOutcome::Merged(merge_sha) = outcome else {
+        panic!("expected a clean merge");
+    };
+
+    let mr = get(&calm, &target, 1).await.unwrap().unwrap();
+    assert_eq!(mr.status, MrStatus::Merged);
+    assert_eq!(mr.merge_commit_sha, Some(merge_sha));
+    assert_eq!(mr.merged_by.as_deref(), Some("bob"));
+    assert_eq!(mr.title, "Add a better widget");
 }
 
 /// An MR from `feature`, which adds a file named `100644`, into a `main`
