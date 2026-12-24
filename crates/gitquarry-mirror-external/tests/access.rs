@@ -276,3 +276,30 @@ fn capping_never_splits_a_character() {
     let capped = cap_error(&multibyte);
     assert!(capped.ends_with("… (truncated)"));
 }
+
+/// The names the settings form and the commands share: each reads back as
+/// itself, and one that isn't there is an error that lists the others, unlike
+/// a stored value, which falls back.
+#[test]
+fn the_names_of_a_mirrors_settings_are_strict() {
+    use gitquarry_mirror_external::access::{ExternalMirrorProvider, OnDiverge, RefDeletionMode, SyncDirection};
+
+    for name in ["github", "gitlab", "codeberg", "other"] {
+        assert_eq!(name.parse::<ExternalMirrorProvider>().unwrap().as_str(), name);
+    }
+    for name in ["push_only", "pull_only", "bidirectional"] {
+        assert_eq!(name.parse::<SyncDirection>().unwrap().as_str(), name);
+    }
+    for name in ["confirm", "auto", "off"] {
+        assert_eq!(name.parse::<RefDeletionMode>().unwrap().as_str(), name);
+    }
+    for name in ["local_wins", "remote_wins", "newest_wins", "manual"] {
+        assert_eq!(name.parse::<OnDiverge>().unwrap().as_str(), name);
+    }
+    let error = "push-only".parse::<SyncDirection>().unwrap_err().to_string();
+    assert_eq!(
+        error,
+        "unknown value \"push-only\" (one of: push_only, pull_only, bidirectional)"
+    );
+    assert!("".parse::<OnDiverge>().is_err());
+}

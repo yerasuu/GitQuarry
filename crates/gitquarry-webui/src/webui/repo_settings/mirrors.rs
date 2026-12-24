@@ -46,15 +46,6 @@ pub(crate) async fn fetch_mr_links_by_mirror(
     Ok(by_mirror)
 }
 
-fn parse_provider(s: &str) -> ExternalMirrorProvider {
-    match s {
-        "gitlab" => ExternalMirrorProvider::GitLab,
-        "codeberg" => ExternalMirrorProvider::Codeberg,
-        "other" => ExternalMirrorProvider::Other,
-        _ => ExternalMirrorProvider::GitHub,
-    }
-}
-
 fn provider_label(p: ExternalMirrorProvider) -> &'static str {
     match p {
         ExternalMirrorProvider::GitHub => "GitHub",
@@ -64,34 +55,9 @@ fn provider_label(p: ExternalMirrorProvider) -> &'static str {
     }
 }
 
-fn parse_direction(s: &str) -> SyncDirection {
-    match s {
-        "push_only" => SyncDirection::PushOnly,
-        "pull_only" => SyncDirection::PullOnly,
-        _ => SyncDirection::Bidirectional,
-    }
-}
-
-fn parse_deletions(s: &str) -> RefDeletionMode {
-    match s {
-        "confirm" => RefDeletionMode::Confirm,
-        "auto" => RefDeletionMode::Auto,
-        _ => RefDeletionMode::Off,
-    }
-}
-
-fn parse_on_diverge(s: &str) -> OnDiverge {
-    match s {
-        "local_wins" => OnDiverge::LocalWins,
-        "remote_wins" => OnDiverge::RemoteWins,
-        "newest_wins" => OnDiverge::NewestWins,
-        _ => OnDiverge::Manual,
-    }
-}
-
 /// Reads the tag, deletion, conflict and priority fields of the add and edit
 /// forms into `mirror`. A value the select doesn't offer falls back to the
-/// setting that overwrites and deletes nothing; a number that doesn't parse
+/// default, which overwrites and deletes nothing; a number that doesn't parse
 /// is refused rather than read as the default, so a typo never widens the
 /// cap. Range checks are `access::validate_external_mirror`'s.
 ///
@@ -105,7 +71,7 @@ fn apply_sync_settings(
 ) -> Result<(), String> {
     use gitquarry_i18n::web::repo_settings as t;
     mirror.tag_patterns = gitquarry_core::domain::repo::parse_csv_field(&form.tag_patterns);
-    mirror.deletions = parse_deletions(&form.deletions);
+    mirror.deletions = form.deletions.parse().unwrap_or_default();
     mirror.move_tags = form.move_tags == "1";
     mirror.max_deletions_per_run = match form.max_deletions_per_run.trim() {
         "" => None,
@@ -129,10 +95,10 @@ fn apply_sync_settings(
         priority => SyncPriority(priority.parse().map_err(|_| t::mirror_invalid_sync_priority(locale))?),
     };
     mirror.on_diverge = ConflictPolicy {
-        branches: parse_on_diverge(&form.on_diverge_branches),
-        tags: parse_on_diverge(&form.on_diverge_tags),
-        releases: parse_on_diverge(&form.on_diverge_releases),
-        assets: parse_on_diverge(&form.on_diverge_assets),
+        branches: form.on_diverge_branches.parse().unwrap_or_default(),
+        tags: form.on_diverge_tags.parse().unwrap_or_default(),
+        releases: form.on_diverge_releases.parse().unwrap_or_default(),
+        assets: form.on_diverge_assets.parse().unwrap_or_default(),
     };
     Ok(())
 }
@@ -166,8 +132,8 @@ pub(super) async fn save_mirror(
             let mut mirror = ExternalMirror {
                 remote_url: form.remote_url.trim().to_string(),
                 token: gitquarry_mirror_external::publish::MirrorToken::new(form.token.trim().to_string()),
-                provider: parse_provider(&form.provider),
-                direction: parse_direction(&form.direction),
+                provider: form.provider.parse().unwrap_or_default(),
+                direction: form.direction.parse().unwrap_or_default(),
                 enabled: form.mirror_enabled == "1",
                 sync_merge_requests: form.sync_merge_requests == "1",
                 sync_releases: form.sync_releases == "1",
@@ -211,8 +177,8 @@ pub(super) async fn save_mirror(
             if rotated_token {
                 mirror.token = gitquarry_mirror_external::publish::MirrorToken::new(form.token.trim().to_string());
             }
-            mirror.provider = parse_provider(&form.provider);
-            mirror.direction = parse_direction(&form.direction);
+            mirror.provider = form.provider.parse().unwrap_or_default();
+            mirror.direction = form.direction.parse().unwrap_or_default();
             mirror.enabled = form.mirror_enabled == "1";
             mirror.sync_merge_requests = form.sync_merge_requests == "1";
             mirror.sync_releases = form.sync_releases == "1";

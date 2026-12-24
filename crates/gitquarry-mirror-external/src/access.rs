@@ -53,6 +53,76 @@ pub fn cap_error(text: &str) -> String {
     format!("{}… (truncated)", &text[..cut])
 }
 
+/// A value none of an enum's names is. The names are the ones the settings
+/// form sends and `as_str` gives.
+#[derive(Debug, Clone, PartialEq)]
+pub struct UnknownName {
+    pub given: String,
+    pub known: &'static [&'static str],
+}
+
+impl std::fmt::Display for UnknownName {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "unknown value {:?} (one of: {})", self.given, self.known.join(", "))
+    }
+}
+
+impl std::error::Error for UnknownName {}
+
+/// The names of an enum whose [`std::str::FromStr`] takes those and no other,
+/// so a typo is an error where a stored value a later binary wrote is not.
+macro_rules! gitquarry_names {
+    ($enum:ident { $($variant:ident = $name:literal),+ $(,)? }) => {
+        impl $enum {
+            pub fn as_str(self) -> &'static str {
+                match self {
+                    $(Self::$variant => $name,)+
+                }
+            }
+        }
+
+        impl std::str::FromStr for $enum {
+            type Err = UnknownName;
+
+            fn from_str(given: &str) -> Result<Self, UnknownName> {
+                match given {
+                    $($name => Ok(Self::$variant),)+
+                    _ => Err(UnknownName {
+                        given: given.to_string(),
+                        known: &[$($name),+],
+                    }),
+                }
+            }
+        }
+    };
+}
+
+gitquarry_names!(ExternalMirrorProvider {
+    GitHub = "github",
+    GitLab = "gitlab",
+    Codeberg = "codeberg",
+    Other = "other",
+});
+
+gitquarry_names!(SyncDirection {
+    PushOnly = "push_only",
+    PullOnly = "pull_only",
+    Bidirectional = "bidirectional",
+});
+
+gitquarry_names!(RefDeletionMode {
+    Confirm = "confirm",
+    Auto = "auto",
+    Off = "off",
+});
+
+gitquarry_names!(OnDiverge {
+    LocalWins = "local_wins",
+    RemoteWins = "remote_wins",
+    NewestWins = "newest_wins",
+    Manual = "manual",
+});
+
 #[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
 pub enum ExternalMirrorProvider {
     #[default]
@@ -197,18 +267,6 @@ pub struct ConflictPolicy {
     /// Release assets. Reserved until assets sync (#271).
     #[serde(default)]
     pub assets: OnDiverge,
-}
-
-impl OnDiverge {
-    /// The stored name, for logs and audit details.
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::LocalWins => "local_wins",
-            Self::RemoteWins => "remote_wins",
-            Self::NewestWins => "newest_wins",
-            Self::Manual => "manual",
-        }
-    }
 }
 
 impl ConflictPolicy {

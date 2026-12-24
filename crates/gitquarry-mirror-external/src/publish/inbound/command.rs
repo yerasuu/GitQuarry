@@ -89,13 +89,13 @@ pub fn parse_args(rest: &[String]) -> Result<Option<Args>> {
     }))
 }
 
+/// One of the forges a client here knows, which [`ExternalMirrorProvider::Other`]
+/// isn't.
 fn parse_provider(raw: &str) -> Result<ExternalMirrorProvider> {
-    Ok(match raw {
-        "github" => ExternalMirrorProvider::GitHub,
-        "gitlab" => ExternalMirrorProvider::GitLab,
-        "codeberg" => ExternalMirrorProvider::Codeberg,
-        other => bail!("unknown provider {other:?} (github, gitlab or codeberg)"),
-    })
+    raw.parse()
+        .ok()
+        .filter(|provider| *provider != ExternalMirrorProvider::Other)
+        .with_context(|| format!("unknown provider {raw:?} (github, gitlab or codeberg)"))
 }
 
 /// The provider of a mirror's public remote, for the three public forges
