@@ -1,6 +1,7 @@
 //! `scripts/deploy/smoke.sh` against the real binary serving a canary repo
 //! over ssh and HTTP: green, pinned and wrong host key, a dead server, the
-//! canary branch gone afterwards, and no secret in the output.
+//! canary branch gone afterwards, no secret in the output, and an instance
+//! with its web UI off.
 
 use gitquarry_core::app::AppContext;
 use gitquarry_core::auth::entities::Permission;
@@ -319,6 +320,39 @@ async fn the_smoke_script_passes_a_good_server_and_fails_a_bad_one() {
     assert!(!run.text.contains("PASS ssh-hostkey"), "{}", run.text);
     assert!(took < Duration::from_secs(60), "took {took:?}");
     assert_no_secret(&run, &key);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_without_the_web_ui_passes_only_when_that_is_expected() {
+    if !tools_available() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let key: PathBuf = dir.path().join("canary_key");
+    let key_pub = keygen(&key);
+    seed(dir.path(), &key_pub).await;
+
+    let mut server = Server::start(dir.path());
+    let (run, _) = smoke(&server, &key, &["--no-web-ui"]);
+    assert_eq!(run.code, Some(1), "{}", run.text);
+    assert!(run.text.contains("FAIL no-web-ui"), "{}", run.text);
+    server.stop();
+
+    let config = dir.path().join("gitquarry.toml");
+    let with_ui = std::fs::read_to_string(&config).unwrap();
+    std::fs::write(&config, format!("{with_ui}\n[web]\nenabled = false\n")).unwrap();
+    let server = Server::start(dir.path());
+    let (run, _) = smoke(&server, &key, &["--no-web-ui"]);
+    assert_eq!(run.code, Some(0), "{}", run.text);
+    for check in ["readyz", "ls-remote-ssh", "ls-remote-http", "clone-back", "no-web-ui"] {
+        assert!(run.text.contains(&format!("PASS {check}\n")), "{check}:\n{}", run.text);
+    }
+    assert!(!run.text.contains("home-page"), "{}", run.text);
+    assert_no_secret(&run, &key);
+
+    let (run, _) = smoke(&server, &key, &[]);
+    assert_eq!(run.code, Some(1), "{}", run.text);
+    assert!(run.text.contains("FAIL web-login"), "{}", run.text);
 }
 
 #[test]

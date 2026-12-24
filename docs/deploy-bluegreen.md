@@ -154,6 +154,7 @@ the deploy user.
 | `STOP_TIMEOUT` | 200 | seconds for a `stop` (above `stop_grace_period`, 150 s) |
 | `RUNTIME_TIMEOUT` | 600 | seconds for any other adapter or fetch call |
 | `SMOKE_REPO`, `SMOKE_HOST_KEY_FILE`, `SMOKE_USER`, `SMOKE_TIMEOUT` | required, empty, `git`, 30 | smoke.sh's arguments |
+| `SMOKE_WEB_UI` | `yes` | `no` for an instance with `[web] enabled = false`: smoke.sh runs with `--no-web-ui` |
 | `SMOKE_SSH_KEY`, `SMOKE_HTTP_TOKEN`, `SMOKE_HTTP_USER`, `SMOKE_HTTP_PASSWORD` | from the environment | smoke.sh's credentials; passed to smoke.sh only |
 | `AUDIT_CMD`, `RUNNER_CMD` | empty | the hooks below |
 | `RUNTIME_*` | | exported as they are to the adapter and `FETCH` |

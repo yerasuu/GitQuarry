@@ -5,7 +5,7 @@
 #
 # usage: smoke.sh --web URL --ssh HOST:PORT --repo OWNER/NAME
 #                 [--expect-host-key-file FILE] [--user NAME]
-#                 [--timeout SECS] [--keep-going]
+#                 [--timeout SECS] [--no-web-ui] [--keep-going]
 #
 # Credentials come only from the environment (never arguments, never
 # printed): SMOKE_SSH_KEY (path to the canary user's private key) and
@@ -22,13 +22,14 @@ REPO=
 EXPECT_FILE=
 SSH_USER=git
 TIMEOUT=30
+WEB_UI=1
 KEEP_GOING=0
 
 usage() {
     cat >&2 <<'USAGE'
 usage: smoke.sh --web URL --ssh HOST:PORT --repo OWNER/NAME
                 [--expect-host-key-file FILE] [--user NAME]
-                [--timeout SECS] [--keep-going]
+                [--timeout SECS] [--no-web-ui] [--keep-going]
 environment: SMOKE_SSH_KEY (private key path), SMOKE_HTTP_TOKEN or
              SMOKE_HTTP_USER + SMOKE_HTTP_PASSWORD
 USAGE
@@ -54,6 +55,10 @@ while [ $# -gt 0 ]; do
         --timeout) TIMEOUT=$2 ;;
         esac
         shift 2
+        ;;
+    --no-web-ui)
+        WEB_UI=0
+        shift
         ;;
     --keep-going)
         KEEP_GOING=1
@@ -398,6 +403,18 @@ check_page() {
 check_home() { check_page "$WEB/" home; }
 check_repo_page() { check_page "$WEB/$REPO" repo; }
 
+# `[web] enabled = false`: a page that answers means the colour started on
+# another config than the one the deploy is for.
+check_no_web_ui() {
+    for path in / /_login; do
+        out=$(fetch "$WEB$path") || return 1
+        [ "${out%% *}" = 404 ] || {
+            echo "$path answered ${out%% *}, not 404: the web UI is on"
+            return 1
+        }
+    done
+}
+
 HOSTKEY_WARN=
 check readyz check_readyz
 check ssh-hostkey check_hostkey
@@ -407,7 +424,9 @@ check ls-remote-http check_ls_http
 check push-canary check_push
 check clone-back check_clone_back
 check delete-canary check_delete
-if [ "$HAVE_CURL" = 1 ]; then
+if [ "$HAVE_CURL" = 1 ] && [ "$WEB_UI" = 0 ]; then
+    check no-web-ui check_no_web_ui
+elif [ "$HAVE_CURL" = 1 ]; then
     [ -z "${SMOKE_HTTP_USER:-}" ] || check web-login check_web_login
     check home-page check_home
     check repo-page check_repo_page

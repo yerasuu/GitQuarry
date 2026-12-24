@@ -173,6 +173,7 @@ SMOKE_REPO=
 SMOKE_HOST_KEY_FILE=
 SMOKE_USER=git
 SMOKE_TIMEOUT=30
+SMOKE_WEB_UI=yes
 AUDIT_CMD=
 RUNNER_CMD=
 
@@ -224,6 +225,7 @@ while IFS= read -r cf_text || [ -n "$cf_text" ]; do
     SMOKE_HOST_KEY_FILE) SMOKE_HOST_KEY_FILE=$cf_value ;;
     SMOKE_USER) SMOKE_USER=$cf_value ;;
     SMOKE_TIMEOUT) SMOKE_TIMEOUT=$cf_value ;;
+    SMOKE_WEB_UI) SMOKE_WEB_UI=$cf_value ;;
     SMOKE_SSH_KEY) D_SMOKE_SSH_KEY=$cf_value ;;
     SMOKE_HTTP_TOKEN) D_SMOKE_HTTP_TOKEN=$cf_value ;;
     SMOKE_HTTP_USER) D_SMOKE_HTTP_USER=$cf_value ;;
@@ -254,6 +256,10 @@ need_abs RELEASE_REPO "$RELEASE_REPO"
 need_abs SIGNERS "$SIGNERS"
 [ -n "$SMOKE_REPO" ] || die_usage "SMOKE_REPO is required"
 [ -z "$SMOKE_HOST_KEY_FILE" ] || need_abs SMOKE_HOST_KEY_FILE "$SMOKE_HOST_KEY_FILE"
+case "$SMOKE_WEB_UI" in
+yes | no) ;;
+*) die_usage "SMOKE_WEB_UI must be yes or no" ;;
+esac
 [ -z "$AUDIT_CMD" ] || need_abs AUDIT_CMD "$AUDIT_CMD"
 [ -z "$RUNNER_CMD" ] || need_abs RUNNER_CMD "$RUNNER_CMD"
 for cf_key in READY_TIMEOUT WATCH_INTERVAL WATCH_FAILURES STOP_TIMEOUT RUNTIME_TIMEOUT SMOKE_TIMEOUT; do
@@ -578,6 +584,7 @@ smoke() {
     set -- --web "$(web_of "$1")" --ssh "$(ssh_of "$1")" --repo "$SMOKE_REPO" --user "$SMOKE_USER" \
         --timeout "$SMOKE_TIMEOUT"
     [ -z "$SMOKE_HOST_KEY_FILE" ] || set -- "$@" --expect-host-key-file "$SMOKE_HOST_KEY_FILE"
+    [ "$SMOKE_WEB_UI" = yes ] || set -- "$@" --no-web-ui
     SMOKE_SSH_KEY=$D_SMOKE_SSH_KEY SMOKE_HTTP_TOKEN=$D_SMOKE_HTTP_TOKEN SMOKE_HTTP_USER=$D_SMOKE_HTTP_USER \
         SMOKE_HTTP_PASSWORD=$D_SMOKE_HTTP_PASSWORD sh "$SCRIPT_DIR/smoke.sh" "$@" </dev/null >"$WORK/smoke.out" 2>&1
     sm_rc=$?

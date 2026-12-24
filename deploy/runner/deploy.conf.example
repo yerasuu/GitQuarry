@@ -18,3 +18,5 @@ SMOKE_SSH_KEY=/etc/gitquarry/canary_key
 #SMOKE_HTTP_TOKEN=
 #SMOKE_HTTP_USER=canary
 #SMOKE_HTTP_PASSWORD=
+# For an instance with [web] enabled = false:
+#SMOKE_WEB_UI=no

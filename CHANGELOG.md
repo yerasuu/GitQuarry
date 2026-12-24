@@ -61,6 +61,8 @@ serves for the running version.
 - `gitquarry federation peer|sister|token` links and manages peer instances
   and issues federation tokens on the server, as `/_peers` and
   `/_account/tokens` do.
+- `smoke.sh --no-web-ui` and `SMOKE_WEB_UI=no` in `deploy.conf` deploy an
+  instance whose web UI is off.
 - Releases carry `gitquarry-X.Y.Z-vendor.tar.gz`, every dependency source the
   build needs, so a tag can be rebuilt with neither `git.yerasuu.com` nor
   crates.io reachable (`scripts/release-build.sh --vendor`, or

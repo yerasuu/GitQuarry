@@ -13,8 +13,9 @@ scripts/deploy/smoke.sh --web http://127.0.0.1:8081 --ssh 127.0.0.1:2223 \
 ```
 
 Options: `--user NAME` (ssh login name, default `git`; the key picks the
-account), `--timeout SECS` (every network call, default 30), `--keep-going`
-(run every check instead of stopping at the first failure).
+account), `--timeout SECS` (every network call, default 30), `--no-web-ui`
+(the instance has `[web] enabled = false`: `/` and `/_login` must answer 404,
+and the login, home and repo pages are not checked), `--keep-going` (run every check instead of stopping at the first failure).
 
 Exit codes: 0 every check passed, 1 a check failed, 2 usage error (nothing
 was contacted). Output is one `PASS name` / `FAIL name` / `WARN ...` line per

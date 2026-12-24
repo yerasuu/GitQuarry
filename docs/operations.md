@@ -462,4 +462,5 @@ mirrors and webhooks, an account's ssh and GPG keys (the API takes one ssh key
 when it creates a user), and changing a password or 2FA. What is already set keeps working with the UI off.
 
 `/_raw/*` knows the web session and nothing else, so with the UI off it gives a
-private repo's files to nobody: read those through `/_api/v1` or git.
+private repo's files to nobody: read those through `/_api/v1` or git. A deploy
+with `scripts/deploy` needs `SMOKE_WEB_UI=no` in its `deploy.conf`.
