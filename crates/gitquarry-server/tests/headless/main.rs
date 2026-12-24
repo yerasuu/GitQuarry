@@ -6,3 +6,4 @@ mod federation;
 mod instance;
 mod settings;
 mod startup;
+mod users;

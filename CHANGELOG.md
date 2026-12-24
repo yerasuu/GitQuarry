@@ -68,6 +68,10 @@ serves for the running version.
   does: footer, network, mirrors cache, external mirror hosts, OIDC and
   backups. The OIDC client secret is read from a terminal, stdin or a file and
   never shown.
+- `gitquarry user` manages an account that exists: password, ssh and GPG keys,
+  2FA with its recovery codes, sessions, email addresses, admin and moderator
+  roles, quota and permissions. Passkeys, which only a browser can make, are
+  listed and removed.
 - `smoke.sh --no-web-ui` and `SMOKE_WEB_UI=no` in `deploy.conf` deploy an
   instance whose web UI is off.
 - The deletion preview of a mirror also names the releases and release assets the next run would delete or queue, and says when the first run, the cap or too many releases missing at once would hold them back.

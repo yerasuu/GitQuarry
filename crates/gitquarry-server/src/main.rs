@@ -27,8 +27,9 @@
 //!   admin and access tokens without the web UI (`[web] enabled = false`), see
 //!   [`gitquarry_domain::commands::init`], [`gitquarry_domain::commands::admin`]
 //!   and [`gitquarry_domain::commands::token`].
-//! - `settings`: human-run, changes what `/_settings` does, see
-//!   [`gitquarry_domain::commands::settings`].
+//! - `settings`, `user`: human-run, change what `/_settings`, `/_users` and an
+//!   account's own pages do, see [`gitquarry_domain::commands::settings`] and
+//!   [`gitquarry_domain::commands::user`].
 //! - `federation`: human-run, links and manages peers and federation tokens
 //!   without the web UI, see [`gitquarry::federation_command`].
 //! - `fsck`: human-run, checks for stray objects, with `--archived-credentials`
@@ -205,6 +206,7 @@ async fn dispatch() -> Result<()> {
         Some("pre-receive-hook") => run_hook().await,
         Some("init") => commands::init::run(&args[2..]).await,
         Some("admin") => commands::admin::run(&args[2..]).await,
+        Some("user") => commands::user::run(&args[2..]).await,
         Some("settings") => commands::settings::run(&args[2..]).await,
         Some("token") => commands::token::run(&args[2..]).await,
         Some("federation") => gitquarry::federation_command::run(&args[2..]).await,

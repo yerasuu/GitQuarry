@@ -93,10 +93,6 @@ gitquarry-federation = { path = "../gitquarry-federation" }
 # tests/backup_restore_blobs.rs publishes and downloads real packages, so a
 # change to that crate's keys or records breaks the test, not a restore.
 gitquarry-artifacts = { path = "../gitquarry-artifacts" }
-# tests/auth_domain_user_totp.rs derives TOTP codes on its own, independent
-# of gitquarry-auth-crypto (a real dependency that owns this in production).
-data-encoding = { workspace = true }
-sha1 = { workspace = true }
 # tests/webhooks_delivery.rs captures every log line to check none carries a
 # webhook secret; same version and features gitquarry-webui's tests use.
 tracing-subscriber = { version = "0.3.23", default-features = false, features = ["fmt"] }
