@@ -148,6 +148,7 @@ serves for the running version.
 
 ### Changed
 
+- The mirror provider "Codeberg" is now shown as "Gitea/Forgejo (Codeberg)", since it works with any Gitea or Forgejo host. Existing mirrors are unchanged.
 - A backup marks its replica with `.conf/replica.json`, and a server started on
   a marked bucket never purges deleted repos on its own; purging one by hand
   still works. See `docs/operations.md` for a replica that takes over for good.

@@ -459,3 +459,33 @@ async fn a_release_page_names_its_mirrors_only_to_who_may_manage_them() {
         assert!(!page.body.contains("backup"), "{}", page.body);
     }
 }
+
+/// The stored value and the form's stay `codeberg`: only the label says that
+/// any Gitea or Forgejo host is meant.
+#[tokio::test]
+async fn the_gitea_provider_is_not_labelled_as_codeberg_alone() {
+    let gq = Instance::new().await;
+    let mirror = seed(&gq, false).await;
+    let uid = gq.resolved().await.uid;
+    let (current, etag) = access::get_external_mirror(gq.ctx.backend().as_ref(), &gq.ctx.cipher, &uid, &mirror.id)
+        .await
+        .unwrap();
+    let mut current = current.unwrap();
+    current.provider = ExternalMirrorProvider::Codeberg;
+    access::set_external_mirror(
+        gq.ctx.backend().as_ref(),
+        &gq.ctx.cipher,
+        &uid,
+        &current,
+        etag.as_deref(),
+    )
+    .await
+    .unwrap();
+    let html = page(&gq).await;
+    assert!(
+        html.contains(r#"<option value="codeberg" selected>Gitea/Forgejo (Codeberg)</option>"#),
+        "{html}"
+    );
+    // The two forms (new and edit) and the mirror's own row.
+    assert_eq!(html.matches("Gitea/Forgejo (Codeberg)").count(), 3, "{html}");
+}

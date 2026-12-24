@@ -59,7 +59,7 @@ fn provider_label(p: ExternalMirrorProvider) -> &'static str {
     match p {
         ExternalMirrorProvider::GitHub => "GitHub",
         ExternalMirrorProvider::GitLab => "GitLab",
-        ExternalMirrorProvider::Codeberg => "Codeberg",
+        ExternalMirrorProvider::Codeberg => "Gitea/Forgejo (Codeberg)",
         ExternalMirrorProvider::Other => "other",
     }
 }
@@ -504,7 +504,7 @@ fn render_mirror_form(
             select name="provider" {
                 option value="github" selected[provider == ExternalMirrorProvider::GitHub] { "GitHub" }
                 option value="gitlab" selected[provider == ExternalMirrorProvider::GitLab] { "GitLab" }
-                option value="codeberg" selected[provider == ExternalMirrorProvider::Codeberg] { "Codeberg" }
+                option value="codeberg" selected[provider == ExternalMirrorProvider::Codeberg] { (provider_label(ExternalMirrorProvider::Codeberg)) }
                 option value="other" selected[provider == ExternalMirrorProvider::Other] { "other" }
             }
             select name="direction" {

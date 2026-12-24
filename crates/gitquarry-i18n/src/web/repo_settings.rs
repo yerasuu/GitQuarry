@@ -255,8 +255,8 @@ msg!(permissions_heading() { Locale::Es => "permisos por usuario", Locale::En =>
 
 msg!(mirrors_heading() { Locale::Es => "espejos externos", Locale::En => "external mirrors" });
 msg!(mirrors_prose() {
-    Locale::Es => "Sincroniza refs (ramas/tags) con un repo en GitHub, GitLab o Codeberg via git plano — sin API de proveedor, solo push/pull por https con un token embebido en la URL. Barrido periodico, mas \"sincronizar ahora\" por mirror.",
-    Locale::En => "Syncs refs (branches/tags) with a repo on GitHub, GitLab, or Codeberg over plain git — no provider API, just push/pull over https with a token embedded in the URL. Periodic sweep, plus a per-mirror \"sync now\".",
+    Locale::Es => "Sincroniza refs (ramas/tags) con un repo en GitHub, GitLab, Gitea o Forgejo (Codeberg) via git plano — sin API de proveedor, solo push/pull por https con un token embebido en la URL. Barrido periodico, mas \"sincronizar ahora\" por mirror.",
+    Locale::En => "Syncs refs (branches/tags) with a repo on GitHub, GitLab, Gitea, or Forgejo (Codeberg) over plain git — no provider API, just push/pull over https with a token embedded in the URL. Periodic sweep, plus a per-mirror \"sync now\".",
 });
 msg!(mirrors_on_replica() {
     Locale::Es => "Este bucket es la réplica de un backup (.conf/replica.json): sus espejos, tanto externos como de publicación, no se sincronizan solos. «Sincronizar ahora» y «publicar ahora» sí funcionan, y llegan al remoto real, que el origen de la réplica puede seguir sincronizando.",

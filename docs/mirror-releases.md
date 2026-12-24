@@ -28,7 +28,7 @@ first, 24 hours at most); "sync now" retries at once.
 | Provider | Releases | Assets | Draft | Prerelease |
 |---|---|---|---|---|
 | GitHub (and GitHub Enterprise Server) | yes | yes, both ways | yes | yes |
-| Gitea / Forgejo (provider "Codeberg", any Gitea or Forgejo host) | yes | yes (attachments), both ways | yes | yes |
+| Gitea / Forgejo (provider "Gitea/Forgejo (Codeberg)", any host running either) | yes | yes (attachments), both ways | yes | yes |
 | GitLab | metadata only | no: GitLab release assets are links to files hosted elsewhere, so nothing is uploaded or downloaded (state "no binary assets") | no | no |
 | Other (Bitbucket, any git host) | none | none | | |
 
