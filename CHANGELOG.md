@@ -76,6 +76,9 @@ serves for the running version.
   permissions on it and changes every setting of its settings tab.
 - `gitquarry webhook` adds, edits and removes a repo's webhooks, rotates their
   secret, lists deliveries and sends one again.
+- `gitquarry mirror list|show|add|edit|sync|delete` manages a repo's external
+  mirrors beside the deletion queue commands it already had, and `mirror
+  forced|restore-forced` lists and puts back what a forced sync overwrote.
 - `smoke.sh --no-web-ui` and `SMOKE_WEB_UI=no` in `deploy.conf` deploy an
   instance whose web UI is off.
 - The deletion preview of a mirror also names the releases and release assets the next run would delete or queue, and says when the first run, the cap or too many releases missing at once would hold them back.

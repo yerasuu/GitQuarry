@@ -7,6 +7,7 @@ pub mod federation_command;
 pub mod healthcheck;
 mod instance_lock;
 mod local_dirs;
+pub mod mirror_command;
 pub mod mirror_sync;
 pub mod release_compat;
 pub mod rotate;

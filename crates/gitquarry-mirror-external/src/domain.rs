@@ -97,6 +97,20 @@ impl MirrorRecords {
     pub fn restorable(&self) -> usize {
         self.restorable_deletions + self.restorable_forces
     }
+
+    /// What the audit entry of deleting the mirror called `name` says.
+    pub fn audit_detail(&self, name: &str, mirror_id: &str) -> String {
+        let MirrorRecords {
+            pending,
+            restorable_deletions,
+            restorable_forces,
+            total,
+        } = self;
+        format!(
+            "{name} ({mirror_id}): purged {total} record(s) ({restorable_deletions} restorable deletion(s), \
+             {restorable_forces} restorable forced overwrite(s), {pending} pending deletion(s))"
+        )
+    }
 }
 
 /// Whether [`delete`] may purge records that can still restore something.

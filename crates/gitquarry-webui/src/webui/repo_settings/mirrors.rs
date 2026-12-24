@@ -328,10 +328,7 @@ pub(super) async fn delete_mirror(
         actor,
         "mirror.delete",
         name,
-        Some(format!(
-            "{display_name} ({}): purged {} record(s) ({} restorable deletion(s), {} restorable forced overwrite(s), {} pending deletion(s))",
-            mirror_id, records.total, records.restorable_deletions, records.restorable_forces, records.pending
-        )),
+        Some(records.audit_detail(&display_name, mirror_id)),
     )
     .await;
     Ok((FlashOutcome::Ok(t::mirror_removed(locale, records.total)), None))
