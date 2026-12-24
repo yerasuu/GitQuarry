@@ -42,6 +42,12 @@ fn writers_of(git_dir: &Path) -> Arc<RwLock<()>> {
     Arc::clone(writers.entry(git_dir.to_path_buf()).or_default())
 }
 
+/// Whether a git that [`writing`] announced is still at work in `git_dir`. A
+/// `false` lasts only while the caller holds the mirror's exclusive lock.
+pub(crate) fn is_being_written(git_dir: &Path) -> bool {
+    writers_of(git_dir).try_write_owned().is_err()
+}
+
 /// Removes the abandoned lock files of `git_dir` and its refs, waiting for the
 /// ones that may still have an owner, and first for every git that [`writing`]
 /// announced there, however long it takes. Best-effort: one that can't be removed

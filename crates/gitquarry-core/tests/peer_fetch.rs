@@ -1114,3 +1114,42 @@ async fn the_locks_of_a_git_that_outlived_its_visitor_are_not_removed() {
     let mirror = next.await.unwrap().unwrap();
     assert_eq!(git(&mirror.path, &["for-each-ref"]).await.lines().count(), count);
 }
+
+/// Whoever opened the mirror went away while git was writing its refs, and the
+/// next one is refused at once because the peer has to wait its turn.
+#[tokio::test]
+async fn a_refused_fetch_does_not_remove_a_mirror_a_git_is_still_writing() {
+    use gitquarry_core::mirror::peer::PeerFetchBusy;
+
+    let _turn = HANGING_PEERS.lock().await;
+    let count = 40_000;
+    let base = many_refs_remote(ManyRefs::new(count, "refs/heads/b")).await;
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = Arc::new(gitquarry_test_support::lab_peers(dir.path()));
+    let path = ctx.mirrors_root.join("_remote/unhurried/acme/demo");
+    let open = || {
+        let (ctx, base) = (Arc::clone(&ctx), base.clone());
+        tokio::spawn(async move { ctx.open_remote_mirror_at("unhurried", &base, "acme/demo").await })
+    };
+    let view = open();
+    let writer = freeze_ref_writer_when(&path, |mirror| !branch_locks(mirror).is_empty()).await;
+    let locks = branch_locks(&path);
+    // Long enough for the peer to be left alone as one that stalled.
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(40)).await;
+    view.abort();
+    assert!(view.await.unwrap_err().is_cancelled());
+    tokio::time::resume();
+
+    let err = open().await.unwrap().map(drop).unwrap_err();
+    assert!(err.chain().any(|cause| cause.is::<PeerFetchBusy>()), "{err:#}");
+    let kept = locks.iter().filter(|lock| lock.exists()).count();
+    drop(writer);
+    assert_eq!(kept, locks.len(), "the mirror was removed from under a git at work");
+
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(60)).await;
+    tokio::time::resume();
+    let mirror = open().await.unwrap().unwrap();
+    assert_eq!(git(&mirror.path, &["for-each-ref"]).await.lines().count(), count);
+}

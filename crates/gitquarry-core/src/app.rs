@@ -891,7 +891,8 @@ impl AppContext {
     /// left without a complete fetch is removed, and so is any whose peer sent
     /// more than a repository needs
     /// ([`crate::git::remote_output::RemoteFlood`]). One whose caller went away
-    /// mid-fetch stays, but no call returns it before a fetch completes.
+    /// mid-fetch stays, also past a failed call while its git is still writing,
+    /// but no call returns it before a fetch completes.
     pub async fn open_remote_mirror_at(
         &self,
         peer_label: &str,
@@ -964,9 +965,14 @@ impl AppContext {
     /// complete, from before or because another request filled it in the
     /// meantime: without this every failed name would stay on disk, and count
     /// against the peer's limit, until `gc`.
+    ///
+    /// Also left alone while a git that outlived its request still writes in
+    /// it, which can take minutes: that git would fail halfway, or put back
+    /// part of the directory. The next fetch waits for it and goes on from
+    /// what it left.
     async fn discard_incomplete_peer_mirror(&self, rel: &str, path: &Path) {
         let _guard = self.locks.lock(rel).await;
-        if crate::mirror::peer::is_complete(path).await {
+        if crate::mirror::peer::is_complete(path).await || crate::git::stale_locks::is_being_written(path) {
             return;
         }
         if let Err(e) = tokio::fs::remove_dir_all(path).await
