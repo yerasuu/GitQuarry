@@ -20,6 +20,8 @@ use std::sync::Arc;
 pub struct Plan {
     uid: Uid,
     full_name: String,
+    /// The name index had no name for the repo, so [`recreate`] claims this one.
+    newly_named: bool,
     /// Non-admin accounts that will reach the repo all the same, sorted: a
     /// grant, a namespace or a group of their own opens it, or their default
     /// permission does. Those live on the users and groups, not in the config.
@@ -88,6 +90,7 @@ pub async fn plan(backend: &Arc<dyn Backend>, cipher: &Arc<Cipher>, uid: &Uid, n
     Ok(Plan {
         uid: uid.clone(),
         full_name,
+        newly_named: claimed.is_empty(),
         still_granted,
         was_deleted: settings::list_deleted_repo_uids(backend.as_ref()).await?.contains(uid),
     })
@@ -112,8 +115,8 @@ async fn check_free(backend: &dyn Backend, cipher: &Cipher, name: &str) -> Resul
 ///
 /// # Errors
 ///
-/// A config appeared since the plan, another repo took the name over (the new
-/// config is taken back then), or the bucket failed.
+/// A config appeared since the plan, another repo or a group took the name (the
+/// new config is taken back then), or the bucket failed.
 pub async fn recreate(backend: &dyn Backend, cipher: &Cipher, plan: &Plan) -> Result<()> {
     let uid = &plan.uid;
     let config = RepoConfig {
@@ -135,6 +138,13 @@ pub async fn recreate(backend: &dyn Backend, cipher: &Cipher, plan: &Plan) -> Re
             "another repo took the name '{}' meanwhile, nothing was changed",
             plan.full_name
         );
+    }
+    // A group made since the plan. Not for a name the repo already had, which a
+    // group can't have taken since.
+    if plan.newly_named && access::namespace_reserved_since(backend, &plan.full_name).await? {
+        discard(backend, cipher, uid).await?;
+        settings::release_repo_name(backend, cipher, &plan.full_name, uid).await?;
+        bail!("'{}' became a group meanwhile, nothing was changed", plan.full_name);
     }
     // The lost config may have been a listed one.
     settings::set_visible_index(backend, cipher, uid, false).await;

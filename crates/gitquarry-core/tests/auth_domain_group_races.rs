@@ -5,7 +5,7 @@ use gitquarry_core::app::AppContext;
 use gitquarry_core::auth::access;
 use gitquarry_core::auth::domain::group;
 use gitquarry_core::auth::entities::Group;
-use gitquarry_core::domain::repo;
+use gitquarry_core::domain::{repo, repo_config_repair};
 use gitquarry_core::storage::entities::{OwnerRef, Visibility};
 use gitquarry_core::storage::settings;
 use gitquarry_core::storage::uid::Uid;
@@ -181,4 +181,27 @@ async fn a_group_that_gets_a_subgroup_while_it_is_deleted_stays() {
     lab.assert_path_is("group").await;
     let reserved = access::namespace_reserved(lab.calm.backend.as_ref(), &lab.calm.cipher, "acme").await;
     assert!(reserved.unwrap());
+}
+
+/// The operator is shown the plan before anything is written.
+#[tokio::test]
+async fn a_recreated_config_leaves_its_new_name_to_a_group_that_took_it_since() {
+    let lab = Lab::new().await;
+    let (backend, cipher) = (&lab.calm.backend, &lab.calm.cipher);
+    let uid = create_repo(&lab.calm, "acme/web").await.unwrap().uid;
+    backend.delete(&format!("repos/{uid}/.conf/config.json")).await.unwrap();
+    settings::release_repo_name(backend.as_ref(), cipher, "acme/web", &uid)
+        .await
+        .unwrap();
+    let plan = repo_config_repair::plan(backend, cipher, &uid, Some(PATH))
+        .await
+        .unwrap();
+    assert!(create_group(&lab.calm, "team", Some(&lab.acme)).await);
+
+    let recreated = repo_config_repair::recreate(backend.as_ref(), cipher, &plan).await;
+
+    assert!(recreated.is_err());
+    lab.assert_path_is("group").await;
+    let config = settings::find_repo_config(backend.as_ref(), uid.as_str(), cipher).await;
+    assert!(config.unwrap().is_none());
 }
