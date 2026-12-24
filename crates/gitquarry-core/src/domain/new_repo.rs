@@ -12,14 +12,16 @@ use anyhow::{Result, bail};
 /// Runs `upload` (whatever of the repo's contents `manifest` needs), then
 /// stores `config` and `manifest`, and adds the repo to the owner and
 /// visibility indexes. `false` if another create took `config.full_name`
-/// over first; then, as on an error, what was written of `dest` is removed.
+/// over first; then, as on an error before the repo exists, what was written
+/// of `dest` is removed.
 ///
 /// `dest` must come from [`AppContext::create_repo`] for `config.full_name`,
 /// with nothing written to it yet.
 ///
 /// # Errors
 ///
-/// `upload` or a write failed.
+/// `upload` or a write failed. The repo stays if only its name couldn't be
+/// confirmed: it is whole by then, and the name most likely its own.
 pub(super) async fn store(
     ctx: &AppContext,
     dest: &ResolvedRepo,
@@ -33,29 +35,36 @@ pub(super) async fn store(
         store_identity(ctx, dest, config, manifest, locale).await
     }
     .await;
-    if !matches!(stored, Ok(true)) {
+    if let Err(e) = stored {
         discard(ctx, dest, &config.full_name).await;
-        return stored;
+        return Err(e);
     }
     let backend = ctx.backend();
+    // After the manifest, because until it is there another create may take the
+    // name for a dead claim.
+    let confirmed = settings::confirm_repo_name(backend.as_ref(), &ctx.cipher, &config.full_name, &dest.uid).await;
+    if matches!(confirmed, Ok(false)) {
+        discard(ctx, dest, &config.full_name).await;
+        return confirmed;
+    }
+    // Anybody may have found the repo and pushed to it since the manifest
+    // landed, so one whose name couldn't be confirmed is kept, and listed.
     if let Some(owner) = &config.owner {
         settings::add_owner_index(backend.as_ref(), &ctx.cipher, owner, &dest.uid).await;
     }
     settings::set_visible_index(backend.as_ref(), &ctx.cipher, &dest.uid, config.visibility.is_listed()).await;
-    Ok(true)
+    confirmed
 }
 
 /// The manifest goes after the config: it is what makes a repo exist, and one
-/// without its config reads as a live, public repo with no owner. The name is
-/// confirmed after both, because until the manifest is there another create
-/// may take it for a dead claim.
+/// without its config reads as a live, public repo with no owner.
 async fn store_identity(
     ctx: &AppContext,
     dest: &ResolvedRepo,
     config: &RepoConfig,
     manifest: &Manifest,
     locale: gitquarry_i18n::Locale,
-) -> Result<bool> {
+) -> Result<()> {
     // Both create-only: `dest` was minted for this repo, so anything already
     // there isn't its own.
     let backend = ctx.backend();
@@ -64,7 +73,7 @@ async fn store_identity(
     {
         bail!("{}", gitquarry_i18n::shared::repo::copy_seems_to_have_failed(locale));
     }
-    settings::confirm_repo_name(backend.as_ref(), &ctx.cipher, &config.full_name, &dest.uid).await
+    Ok(())
 }
 
 /// Best-effort: the caller reports what stopped the creation, not this.

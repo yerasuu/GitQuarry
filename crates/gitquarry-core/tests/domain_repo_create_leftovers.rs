@@ -353,6 +353,22 @@ async fn a_takeover_decided_before_the_repo_existed_does_not_land_after_it() {
     }
 }
 
+/// By then the repo exists, and whoever found it may have pushed to it.
+#[tokio::test]
+async fn a_creation_that_cannot_confirm_its_name_keeps_the_repo() {
+    for how in EVERY_WAY {
+        let lab = Lab::new().await;
+        let broken = lab.faulty(
+            "broken",
+            |key, etag| key.contains("/repo-name/") && etag.is_some(),
+            Fault::Refuse,
+        );
+        assert!(lab.make(&broken, how).await.is_err(), "{how:?}");
+        let kept = lab.healthy.resolve_repo(NAME).await.unwrap().unwrap();
+        lab.assert_only(&kept).await;
+    }
+}
+
 /// A read cache also remembers that a repo wasn't there, for longer than a
 /// creation takes.
 #[tokio::test]
