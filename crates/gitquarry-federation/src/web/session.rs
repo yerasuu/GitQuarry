@@ -73,3 +73,9 @@ pub(crate) fn escape_html(s: &str) -> String {
         .replace('"', "&quot;")
         .replace('\'', "&#39;")
 }
+
+/// Catalog text on its way into the page. Apostrophes stay: none of it goes
+/// inside a single-quoted attribute.
+pub(crate) fn escape_text(message: String) -> String {
+    message.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+}

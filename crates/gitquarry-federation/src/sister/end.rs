@@ -5,6 +5,8 @@ use crate::access::{self, sister_index};
 use crate::entities::{Peer, PeerAccessLevel};
 use crate::user_error::UserError;
 use anyhow::Result;
+use gitquarry_i18n::web::federation_peers as t;
+use gitquarry_i18n::web::federation_tokens::no_such_peer;
 use s3db::{Backend, Cas, Cipher};
 use std::collections::HashSet;
 
@@ -20,7 +22,10 @@ use std::collections::HashSet;
 /// An unknown peer, a bucket error, or a peer changed at the same time.
 pub async fn end(backend: &dyn Backend, cipher: &Cipher, name: &str) -> Result<()> {
     if access::get_peer(backend, cipher, name).await?.is_none() {
-        return Err(UserError::new(format!("no such linked peer: {name}")).into());
+        return Err({
+            let name = name.to_string();
+            UserError::translated(move |l| no_such_peer(l, &name)).into()
+        });
     }
     deactivate(backend, cipher, name).await?;
     access::delete_peer_credential(backend, cipher, &instance_uid(), name).await?;
@@ -109,10 +114,11 @@ pub(super) async fn lift_ban_of(
         return Ok(());
     };
     if lift(backend, cipher, peer, etag.as_deref()).await? == Cas::Conflict {
-        return Err(UserError::new(format!(
-            "'{peer_name}' changed while the bans of '{sister_name}' were being lifted, retry"
-        ))
-        .into());
+        return Err({
+            let name = peer_name.to_string();
+            let sister = sister_name.to_string();
+            UserError::translated(move |l| t::changed_while_lifting(l, &name, &sister)).into()
+        });
     }
     Ok(())
 }

@@ -33,12 +33,12 @@ const SSH_DEFAULT_PORT: u16 = 22;
 /// [`require_secure_transport`]'s refusal without the peer's address or the
 /// config key, neither of which is for whoever asked for the call.
 fn insecure_peer() -> UserError {
-    UserError::new("the peer uses http:// and insecure peers are not allowed")
+    UserError::translated(gitquarry_i18n::web::federation_peers::peer_insecure)
 }
 
 /// [`require_no_credentials`]'s refusal, likewise.
 fn credentials_in_url() -> UserError {
-    UserError::new("the peer's URL has credentials in it, which is not allowed")
+    UserError::translated(gitquarry_i18n::web::federation_peers::peer_url_credentials)
 }
 
 /// The URL of one peer call: dereferenced to dial it, displayed as

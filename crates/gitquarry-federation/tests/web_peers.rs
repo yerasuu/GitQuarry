@@ -205,3 +205,66 @@ async fn the_page_needs_no_inline_style_or_handler() {
         "no way to send the level: {form}"
     );
 }
+
+async fn send_in_spanish(state: &Arc<FederationState>, form: Option<&str>) -> String {
+    let req = match form {
+        Some(_) => Request::post("/_peers").header("content-type", "application/x-www-form-urlencoded"),
+        None => Request::get("/_peers"),
+    };
+    let req = req
+        .header("x-gitquarry-user", "alice")
+        .header("x-gitquarry-csrf", "csrf-from-core")
+        .header("x-gitquarry-locale", "es")
+        .body(Body::from(form.unwrap_or_default().to_string()))
+        .unwrap();
+    send(&router(Arc::clone(state)), req).await.body
+}
+
+#[tokio::test]
+async fn the_page_and_its_refusals_follow_the_language_core_names() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = federation_state(dir.path(), "http://127.0.0.1:1");
+    let html = send_in_spanish(&state, None).await;
+    for text in ["aún no hay instancias enlazadas.", "añadir un par", "nivel de acceso"] {
+        assert!(html.contains(text), "{text}: {html}");
+    }
+    assert!(!html.contains("add a peer"), "{html}");
+
+    put_peer(&state, "acme").await;
+    let html = send_in_spanish(&state, None).await;
+    for text in [
+        "solo explorar",
+        "solicitar hermandad",
+        "motivo (obligatorio)",
+        "eliminar",
+    ] {
+        assert!(html.contains(text), "{text}: {html}");
+    }
+
+    for (form, answer) in [
+        ("action=ban_peer&name=acme&reason=", "un veto necesita un motivo"),
+        (
+            "action=ban_peer&name=nobody&reason=x",
+            "no hay ningún par enlazado con ese nombre: nobody",
+        ),
+        (
+            "action=add_peer&name=-rf&web_base_url=https://a.example&git_base_url=https://a.example",
+            "nombre de par no válido",
+        ),
+        (
+            "action=add_peer&name=other&web_base_url=ftp://a.example&git_base_url=https://a.example",
+            "se esperaba https:// o http://",
+        ),
+        (
+            "action=request_sister&name=nobody",
+            "no hay ningún par enlazado con ese nombre: nobody",
+        ),
+        (
+            "action=set_rate_limit&name=acme&rate_limit=lots",
+            "límite de peticiones no válido",
+        ),
+    ] {
+        let html = send_in_spanish(&state, Some(form)).await;
+        assert!(html.contains(answer), "{form}: {html}");
+    }
+}

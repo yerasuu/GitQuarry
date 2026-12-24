@@ -6,6 +6,7 @@ use crate::entities::Peer;
 use crate::user_error::UserError;
 use crate::validate::instance_key;
 use anyhow::{Result, bail};
+use gitquarry_i18n::web::federation_peers as t;
 use s3db::{Backend, Cas, Cipher};
 use std::collections::HashSet;
 
@@ -17,18 +18,18 @@ const MAX_PEER_NAME_LEN: usize = 128;
 /// this looser rule is what lets an older name still be unlinked or banned.
 pub fn validate_peer_name(name: &str) -> Result<()> {
     if name.trim().is_empty() || name.len() > MAX_PEER_NAME_LEN {
-        bail!("empty or too-long peer name (max {MAX_PEER_NAME_LEN})");
+        bail!(UserError::translated(|l| t::peer_name_length(l, MAX_PEER_NAME_LEN)));
     }
     if name.contains(|c: char| c.is_control()) {
-        bail!("invalid peer name (control characters)");
+        bail!(UserError::translated(t::peer_name_control));
     }
     if name.contains('/') || name.contains('\\') {
-        bail!("invalid peer name (can't contain '/' or '\\\\')");
+        bail!(UserError::translated(t::peer_name_slash));
     }
     // Core joins the name into `mirrors_root/_remote/<name>/<repo>`, where
     // `..` would climb out of `_remote` into the local uid-keyed mirrors.
     if name == "." || name == ".." {
-        bail!("invalid peer name ('.' and '..' aren't names)");
+        bail!(UserError::translated(t::peer_name_dots));
     }
     Ok(())
 }
@@ -46,13 +47,13 @@ pub fn validate_peer_name(name: &str) -> Result<()> {
 pub fn validate_new_peer_name(name: &str) -> Result<()> {
     validate_peer_name(name)?;
     if !name.starts_with(|c: char| c.is_ascii_alphanumeric()) || name.ends_with(' ') {
-        bail!("invalid peer name (must start with a letter or a digit, and not end with a space)");
+        bail!(UserError::translated(t::peer_name_edges));
     }
     if !name
         .chars()
         .all(|c| c.is_ascii_alphanumeric() || matches!(c, ' ' | '.' | '_' | '-' | ':'))
     {
-        bail!("invalid peer name (only ASCII letters, digits, spaces, '.', '_', '-' and ':')");
+        bail!(UserError::translated(t::peer_name_charset));
     }
     Ok(())
 }
@@ -126,7 +127,8 @@ pub async fn update_peer(backend: &dyn Backend, cipher: &Cipher, peer: &Peer, et
 
 /// What whoever changes `name` is told when another change overtook theirs.
 pub(crate) fn changed_meanwhile(name: &str) -> UserError {
-    UserError::new(format!("'{name}' changed at the same time, try again"))
+    let name = name.to_string();
+    UserError::translated(move |l| t::changed_meanwhile(l, &name))
 }
 
 /// Deletes a peer's own object if it is still at `etag`. `Conflict` means it

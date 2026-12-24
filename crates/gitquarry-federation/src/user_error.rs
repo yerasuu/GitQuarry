@@ -34,10 +34,20 @@ impl UserError {
         }
     }
 
+    fn in_locale(&self, locale: Locale) -> String {
+        self.translated
+            .as_ref()
+            .map_or_else(|| self.to_string(), |message| message(locale))
+    }
+
     /// `error`'s outermost sentence marked as showable, for a check that only
     /// ever quotes what the user sent. What caused it stays behind it, for the
     /// log alone.
     pub fn from_check(error: anyhow::Error) -> anyhow::Error {
+        // Already worded for the user, translation included.
+        if error.is::<UserError>() {
+            return error;
+        }
         let shown = Self::new(error.to_string());
         if error.chain().len() > 1 {
             error.context(shown)
@@ -70,16 +80,17 @@ pub(crate) fn explain(what: &str, error: &anyhow::Error) -> String {
 
 /// [`explain`] in `locale`, with `failed` for an error that carries no
 /// [`UserError`].
-pub(crate) fn explain_in(locale: Locale, failed: fn(Locale) -> String, error: &anyhow::Error) -> String {
+pub(crate) fn explain_in(locale: Locale, failed: impl Fn(Locale) -> String, error: &anyhow::Error) -> String {
     let shown = logged(&failed(Locale::En), error);
-    shown.map_or_else(
-        || failed(locale),
-        |user| {
-            user.translated
-                .as_ref()
-                .map_or_else(|| user.to_string(), |message| message(locale))
-        },
-    )
+    shown.map_or_else(|| failed(locale), |user| user.in_locale(locale))
+}
+
+/// `error` in `locale`: the catalog's sentence where it has one, otherwise as
+/// written. For an error whose whole text the page may show.
+pub(crate) fn worded(locale: Locale, error: &anyhow::Error) -> String {
+    error
+        .downcast_ref::<UserError>()
+        .map_or_else(|| error.to_string(), |user| user.in_locale(locale))
 }
 
 fn logged<'a>(what: &str, error: &'a anyhow::Error) -> Option<&'a UserError> {

@@ -7,13 +7,16 @@
 
 use crate::entities::{Peer, PeerAccessLevel};
 use crate::state::{FederationState, State_};
-use crate::user_error::explain;
+use crate::user_error::{explain_in, worded};
 use crate::validate::{PeerTransport, require_usable_peer};
-use crate::web::session::{escape_html, forwarded_csrf, forwarded_user};
+use crate::web::session::{escape_html, escape_text as text, forwarded_csrf, forwarded_locale, forwarded_user};
 use crate::{access, domain};
 use axum::extract::{Form, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{Html, IntoResponse, Response};
+use gitquarry_i18n::Locale;
+use gitquarry_i18n::web::federation_peers as t;
+use gitquarry_i18n::web::federation_tokens::no_such_peer;
 use gitquarry_wire::address::shown_url;
 use serde::Deserialize;
 
@@ -44,11 +47,11 @@ fn access_level_value(level: PeerAccessLevel) -> &'static str {
     }
 }
 
-fn access_level_label(level: PeerAccessLevel) -> &'static str {
+fn access_level_label(level: PeerAccessLevel, locale: Locale) -> String {
     match level {
-        PeerAccessLevel::BrowseOnly => "browse-only",
-        PeerAccessLevel::BrowseAndFork => "browse + fork",
-        PeerAccessLevel::Full => "full (browse + fork + PR-proxy)",
+        PeerAccessLevel::BrowseOnly => t::browse_only(locale),
+        PeerAccessLevel::BrowseAndFork => t::browse_and_fork(locale),
+        PeerAccessLevel::Full => t::full_access(locale),
     }
 }
 
@@ -64,12 +67,14 @@ fn unauthorized() -> Response {
 /// read it is a 503 that still says how the action before it went
 /// (`outcome`), never a page claiming there are no peers.
 async fn peers_page(state: &FederationState, headers: &HeaderMap, message: Option<String>, outcome: &str) -> Response {
+    let locale = forwarded_locale(headers);
     match access::list_peer_records(state.backend.as_ref(), &state.cipher).await {
         Ok(peers) => Html(render_page(
             &peers,
             &forwarded_csrf(headers),
             message,
             state.peer_transport,
+            locale,
         ))
         .into_response(),
         Err(e) => {
@@ -78,8 +83,9 @@ async fn peers_page(state: &FederationState, headers: &HeaderMap, message: Optio
             (
                 StatusCode::SERVICE_UNAVAILABLE,
                 Html(format!(
-                    "<p>{}</p><p>the linked instances can't be read right now, try again later.</p>",
-                    escape_html(outcome)
+                    "<p>{}</p><p>{}</p>",
+                    escape_html(outcome),
+                    text(t::unreadable(locale))
                 )),
             )
                 .into_response()
@@ -119,6 +125,7 @@ pub(crate) async fn handler_peers_post(
     let Some(actor) = forwarded_user(&headers) else {
         return unauthorized();
     };
+    let locale = forwarded_locale(&headers);
     let message = match form.action.as_str() {
         "add_peer" => {
             let name = form.name.trim();
@@ -135,22 +142,22 @@ pub(crate) async fn handler_peers_post(
             .await
             {
                 Ok(Some(_)) => None,
-                Ok(None) => Some(format!("a peer named '{name}' already exists")),
-                Err(e) => Some(explain("linking the peer", &e)),
+                Ok(None) => Some(t::already_exists(locale, name)),
+                Err(e) => Some(explain_in(locale, t::linking_failed, &e)),
             }
         }
         "delete_peer" => match domain::peer::delete(state.backend.as_ref(), &state.cipher, form.name.trim()).await {
             Ok(()) => None,
-            Err(e) => Some(explain("unlinking the peer", &e)),
+            Err(e) => Some(explain_in(locale, t::unlinking_failed, &e)),
         },
         "set_access_level" => match parse_access_level(form.access_level.trim()) {
-            None => Some(format!("invalid access level: {}", form.access_level)),
+            None => Some(t::invalid_access_level(locale, &form.access_level)),
             Some(level) => {
                 match domain::peer::set_access_level(state.backend.as_ref(), &state.cipher, form.name.trim(), level)
                     .await
                 {
                     Ok(()) => None,
-                    Err(e) => Some(explain("changing the access level", &e)),
+                    Err(e) => Some(explain_in(locale, t::access_level_failed, &e)),
                 }
             }
         },
@@ -166,8 +173,8 @@ pub(crate) async fn handler_peers_post(
             .await
             {
                 Ok(true) => None,
-                Ok(false) => Some(format!("no such linked peer: {}", form.name.trim())),
-                Err(e) => Some(explain("banning the peer", &e)),
+                Ok(false) => Some(no_such_peer(locale, form.name.trim())),
+                Err(e) => Some(explain_in(locale, t::banning_failed, &e)),
             }
         }
         "unban_peer" => match domain::peer::unban(
@@ -179,11 +186,11 @@ pub(crate) async fn handler_peers_post(
         .await
         {
             Ok(true) => None,
-            Ok(false) => Some(format!("'{}' isn't currently banned", form.name.trim())),
-            Err(e) => Some(explain("unbanning the peer", &e)),
+            Ok(false) => Some(t::not_banned(locale, form.name.trim())),
+            Err(e) => Some(explain_in(locale, t::unbanning_failed, &e)),
         },
         "set_rate_limit" => match parse_rate_limit(&form.rate_limit) {
-            None => Some(format!("invalid rate limit: {}", form.rate_limit)),
+            None => Some(t::invalid_rate_limit(locale, &form.rate_limit)),
             Some(max) => {
                 match domain::peer::set_rate_limit_override(
                     state.backend.as_ref(),
@@ -194,22 +201,22 @@ pub(crate) async fn handler_peers_post(
                 .await
                 {
                     Ok(()) => None,
-                    Err(e) => Some(explain("setting the rate limit", &e)),
+                    Err(e) => Some(explain_in(locale, t::rate_limit_failed, &e)),
                 }
             }
         },
-        "request_sister" => request_sister(&state, form.name.trim()).await,
+        "request_sister" => request_sister(&state, form.name.trim(), locale).await,
         "end_sister" => match crate::sister::end(state.backend.as_ref(), &state.cipher, form.name.trim()).await {
             Ok(()) => None,
-            Err(e) => Some(explain("ending the sister status", &e)),
+            Err(e) => Some(explain_in(locale, t::ending_sister_failed, &e)),
         },
-        other => Some(format!("unknown action: {other}")),
+        other => Some(gitquarry_i18n::shared::unknown_action(locale, other)),
     };
     // Any of these can change whose address carries which override, and
     // which peers' repos core lists.
     state.peer_overrides.forget().await;
     state.peer_repos.forget();
-    peers_page(&state, &headers, message, "the change was saved.").await
+    peers_page(&state, &headers, message, &t::change_saved(locale)).await
 }
 
 /// Section 7's initiator side: marks `sister_requested` locally, then
@@ -218,49 +225,40 @@ pub(crate) async fn handler_peers_post(
 /// both sides confirm in that single round trip. Otherwise this side is
 /// left in the "requested, waiting on the other admin" state, same as
 /// [`crate::sister::request`]'s own doc comment describes.
-async fn request_sister(state: &FederationState, name: &str) -> Option<String> {
+async fn request_sister(state: &FederationState, name: &str, locale: Locale) -> Option<String> {
     let secret = match crate::sister::request(state.backend.as_ref(), &state.cipher, name).await {
         Ok(secret) => secret,
-        Err(e) => return Some(explain("requesting sister status", &e)),
+        Err(e) => return Some(explain_in(locale, t::sister_request_failed, &e)),
     };
     let Some(peer) = access::get_peer(state.backend.as_ref(), &state.cipher, name)
         .await
         .ok()
         .flatten()
     else {
-        return Some(format!("no such linked peer: {name}"));
+        return Some(no_such_peer(locale, name));
     };
     let my_name = match &state.self_announce {
         Some(info) => info.name.clone(),
-        None => {
-            return Some(format!(
-                "sister requested locally — this instance has no own_web_base_url/own_git_base_url configured, so it can't identify itself to '{name}'; set both to complete the handshake"
-            ));
-        }
+        None => return Some(t::sister_needs_own_urls(locale, name)),
     };
     match crate::instance_client::sister_handshake(&peer.web_base_url, &my_name, &secret, state.peer_transport).await {
         Ok(true) => {
             if let Err(e) =
                 crate::sister::confirm_after_handshake(state.backend.as_ref(), &state.cipher, name, &secret).await
             {
-                return Some(explain(
-                    &format!("the handshake was confirmed by '{name}', but saving it here"),
-                    &e,
-                ));
+                return Some(explain_in(locale, |l| t::handshake_save_failed(l, name), &e));
             }
             None
         }
-        Ok(false) => Some(format!(
-            "sister requested — waiting for '{name}' to request sister status back before this confirms"
-        )),
-        Err(e) => Some(format!(
-            "sister requested locally, but not confirmed: {}",
-            explain(&format!("the handshake call to '{name}'"), &e)
+        Ok(false) => Some(t::sister_awaiting(locale, name)),
+        Err(e) => Some(t::sister_not_confirmed(
+            locale,
+            &explain_in(locale, |l| t::handshake_call_failed(l, name), &e),
         )),
     }
 }
 
-fn access_level_select(csrf: &str, name: &str, current: PeerAccessLevel) -> String {
+fn access_level_select(csrf: &str, name: &str, current: PeerAccessLevel, locale: Locale) -> String {
     let mut options = String::new();
     for level in [
         PeerAccessLevel::BrowseOnly,
@@ -271,7 +269,7 @@ fn access_level_select(csrf: &str, name: &str, current: PeerAccessLevel) -> Stri
         options.push_str(&format!(
             "<option value=\"{}\"{selected}>{}</option>",
             access_level_value(level),
-            access_level_label(level)
+            text(access_level_label(level, locale))
         ));
     }
     format!(
@@ -279,48 +277,60 @@ fn access_level_select(csrf: &str, name: &str, current: PeerAccessLevel) -> Stri
          <input type=\"hidden\" name=\"csrf\" value=\"{csrf}\">\
          <input type=\"hidden\" name=\"action\" value=\"set_access_level\">\
          <input type=\"hidden\" name=\"name\" value=\"{name}\">\
-         <select name=\"access_level\" aria-label=\"access level\">{options}</select>\
-         <button type=\"submit\">set</button>\
-         </form>"
+         <select name=\"access_level\" aria-label=\"{}\">{options}</select>\
+         <button type=\"submit\">{}</button>\
+         </form>",
+        escape_html(&t::access_level(locale)),
+        text(t::set_button(locale))
     )
 }
 
-fn rate_limit_control(csrf: &str, name: &str, current: Option<u32>) -> String {
+fn rate_limit_control(csrf: &str, name: &str, current: Option<u32>, locale: Locale) -> String {
     let value = current.map(|max| max.to_string()).unwrap_or_default();
     format!(
         "<form method=\"post\" action=\"/_peers\" class=\"inline-form\">\
          <input type=\"hidden\" name=\"csrf\" value=\"{csrf}\">\
          <input type=\"hidden\" name=\"action\" value=\"set_rate_limit\">\
          <input type=\"hidden\" name=\"name\" value=\"{name}\">\
-         <input aria-label=\"public requests per window\" name=\"rate_limit\" value=\"{value}\" size=\"6\" inputmode=\"numeric\" placeholder=\"default\">\
-         <button type=\"submit\">set</button></form>"
+         <input aria-label=\"{}\" name=\"rate_limit\" value=\"{value}\" size=\"6\" inputmode=\"numeric\" placeholder=\"{}\">\
+         <button type=\"submit\">{}</button></form>",
+        escape_html(&t::rate_limit_header(locale)),
+        escape_html(&t::default_placeholder(locale)),
+        text(t::set_button(locale))
     )
 }
 
-fn ban_control(csrf: &str, name: &str, peer: &Peer) -> String {
+fn ban_control(csrf: &str, name: &str, peer: &Peer, locale: Locale) -> String {
     if peer.banned {
         format!(
-            "<span class=\"muted\">banned: {}</span><br>\
+            "<span class=\"muted\">{}</span><br>\
              <form method=\"post\" action=\"/_peers\" class=\"inline-form\">\
              <input type=\"hidden\" name=\"csrf\" value=\"{csrf}\">\
              <input type=\"hidden\" name=\"action\" value=\"unban_peer\">\
              <input type=\"hidden\" name=\"name\" value=\"{name}\">\
-             <button type=\"submit\">unban</button></form>",
-            escape_html(peer.ban_reason.as_deref().unwrap_or(""))
+             <button type=\"submit\">{}</button></form>",
+            escape_html(&t::banned_because(locale, peer.ban_reason.as_deref().unwrap_or(""))),
+            text(t::unban_button(locale))
         )
     } else {
         let note = if peer.sister_ban_overridden {
-            "<span class=\"muted\">unbanned here, so sisters' bans for it are ignored until it is linked anew</span><br>"
+            format!(
+                "<span class=\"muted\">{}</span><br>",
+                text(t::ban_overridden_note(locale))
+            )
         } else {
-            ""
+            String::new()
         };
         format!(
             "{note}<form method=\"post\" action=\"/_peers\" class=\"inline-form\">\
              <input type=\"hidden\" name=\"csrf\" value=\"{csrf}\">\
              <input type=\"hidden\" name=\"action\" value=\"ban_peer\">\
              <input type=\"hidden\" name=\"name\" value=\"{name}\">\
-             <input name=\"reason\" aria-label=\"ban reason\" placeholder=\"reason (required)\" size=\"20\">\
-             <button type=\"submit\">ban</button></form>"
+             <input name=\"reason\" aria-label=\"{}\" placeholder=\"{}\" size=\"20\">\
+             <button type=\"submit\">{}</button></form>",
+            escape_html(&t::ban_reason_label(locale)),
+            escape_html(&t::ban_reason_placeholder(locale)),
+            text(t::ban_button(locale))
         )
     }
 }
@@ -328,20 +338,22 @@ fn ban_control(csrf: &str, name: &str, peer: &Peer) -> String {
 /// Section 7's mutual-consent status for one row — only offered at all for
 /// a manually-linked peer (`!auto_linked`), matching [`crate::sister::request`]'s
 /// own rejection of an auto-linked one.
-fn sister_control(csrf: &str, name: &str, peer: &Peer) -> String {
+fn sister_control(csrf: &str, name: &str, peer: &Peer, locale: Locale) -> String {
     if peer.auto_linked {
-        return "<span class=\"muted\">n/a (auto-linked)</span>".to_string();
+        return format!("<span class=\"muted\">{}</span>", text(t::sister_unavailable(locale)));
     }
     if peer.sister_confirmed {
         return format!(
-            "<span class=\"muted\">sisters</span><br>{}",
-            end_sister_control(csrf, name, "end sister status")
+            "<span class=\"muted\">{}</span><br>{}",
+            text(t::sisters(locale)),
+            end_sister_control(csrf, name, &t::end_sister_button(locale))
         );
     }
     if peer.sister_requested {
         return format!(
-            "<span class=\"muted\">requested, awaiting other side</span><br>{}",
-            end_sister_control(csrf, name, "withdraw")
+            "<span class=\"muted\">{}</span><br>{}",
+            text(t::awaiting_other_side(locale)),
+            end_sister_control(csrf, name, &t::withdraw_button(locale))
         );
     }
     format!(
@@ -349,7 +361,8 @@ fn sister_control(csrf: &str, name: &str, peer: &Peer) -> String {
          <input type=\"hidden\" name=\"csrf\" value=\"{csrf}\">\
          <input type=\"hidden\" name=\"action\" value=\"request_sister\">\
          <input type=\"hidden\" name=\"name\" value=\"{name}\">\
-         <button type=\"submit\">request sister status</button></form>"
+         <button type=\"submit\">{}</button></form>",
+        text(t::request_sister_button(locale))
     )
 }
 
@@ -359,7 +372,8 @@ fn end_sister_control(csrf: &str, name: &str, label: &str) -> String {
          <input type=\"hidden\" name=\"csrf\" value=\"{csrf}\">\
          <input type=\"hidden\" name=\"action\" value=\"end_sister\">\
          <input type=\"hidden\" name=\"name\" value=\"{name}\">\
-         <button type=\"submit\">{label}</button></form>"
+         <button type=\"submit\">{}</button></form>",
+        text(label.to_string())
     )
 }
 
@@ -367,74 +381,98 @@ fn end_sister_control(csrf: &str, name: &str, label: &str) -> String {
 /// peer stored with `http://`, or with credentials in a URL, shows as refused
 /// instead of silently failing.
 /// A banned peer is cut off anyway, and a sister's ban stub has no web URL.
-fn refusal_status(peer: &Peer, transport: PeerTransport) -> String {
+fn refusal_status(peer: &Peer, transport: PeerTransport, locale: Locale) -> String {
     if peer.banned {
         return String::new();
     }
     match require_usable_peer(&peer.web_base_url, &peer.git_base_url, transport) {
         Ok(()) => String::new(),
-        Err(e) => format!("<br><strong>{}</strong>", escape_html(&e.to_string())),
+        Err(e) => format!("<br><strong>{}</strong>", escape_html(&worded(locale, &e))),
     }
 }
 
 /// The delete button every row ends with.
-fn delete_control(csrf: &str, name: &str) -> String {
+fn delete_control(csrf: &str, name: &str, locale: Locale) -> String {
     format!(
         "<form method=\"post\" action=\"/_peers\" class=\"inline-form\">\
          <input type=\"hidden\" name=\"csrf\" value=\"{csrf}\">\
          <input type=\"hidden\" name=\"action\" value=\"delete_peer\">\
          <input type=\"hidden\" name=\"name\" value=\"{name}\">\
-         <button type=\"submit\">delete</button></form>"
+         <button type=\"submit\">{}</button></form>",
+        text(t::delete_button(locale))
     )
 }
 
-fn render_page(peers: &[Peer], csrf: &str, message: Option<String>, transport: PeerTransport) -> String {
+fn render_page(
+    peers: &[Peer],
+    csrf: &str,
+    message: Option<String>,
+    transport: PeerTransport,
+    locale: Locale,
+) -> String {
     let csrf = escape_html(csrf);
     let mut rows = String::new();
     if peers.is_empty() {
-        rows.push_str("<tr><td colspan=\"9\"><em>no linked instances yet.</em></td></tr>");
+        rows.push_str(&format!(
+            "<tr><td colspan=\"9\"><em>{}</em></td></tr>",
+            text(t::none_linked(locale))
+        ));
     }
     for peer in peers {
         let name = escape_html(&peer.name);
         if peer.is_stub() && !peer.banned {
             let why = if peer.sister_ban_overridden {
-                "not linked: unbanned here, so sisters' bans for it are ignored until it is deleted"
+                t::stub_ban_overridden(locale)
             } else {
-                "not linked: left by a ban a sister lifted"
+                t::stub_ban_lifted(locale)
             };
             rows.push_str(&format!(
-                "<tr><td>{name}</td><td colspan=\"7\"><span class=\"muted\">{why}</span></td><td>{}</td></tr>",
-                delete_control(&csrf, &name)
+                "<tr><td>{name}</td><td colspan=\"7\"><span class=\"muted\">{}</span></td><td>{}</td></tr>",
+                text(why),
+                delete_control(&csrf, &name, locale)
             ));
             continue;
         }
         rows.push_str(&format!(
             "<tr><td>{name}{}</td><td><code>{}</code></td><td><code>{}</code></td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
-            refusal_status(peer, transport),
+            refusal_status(peer, transport, locale),
             escape_html(&shown_url(peer.known_web_url())),
             escape_html(&shown_url(&peer.git_base_url)),
             escape_html(&peer.linked_at),
-            access_level_select(&csrf, &name, peer.access_level),
-            rate_limit_control(&csrf, &name, peer.rate_limit_override),
-            ban_control(&csrf, &name, peer),
-            sister_control(&csrf, &name, peer),
-            delete_control(&csrf, &name),
+            access_level_select(&csrf, &name, peer.access_level, locale),
+            rate_limit_control(&csrf, &name, peer.rate_limit_override, locale),
+            ban_control(&csrf, &name, peer, locale),
+            sister_control(&csrf, &name, peer, locale),
+            delete_control(&csrf, &name, locale),
         ));
     }
     let banner = message
         .map(|m| format!("<p class=\"flash flash-warn\">{}</p>", escape_html(&m)))
         .unwrap_or_default();
     format!(
-        "<p class=\"muted\">stored under <code>.conf/peers/&lt;name&gt;.json</code>.</p>\
+        "<p class=\"muted\">{stored} <code>.conf/peers/&lt;name&gt;.json</code>.</p>\
          {banner}\
-         <div class=\"table-scroll\"><table class=\"list\"><tr><th>name</th><th>web url</th><th>git url</th><th>linked</th><th>access level</th><th>public requests per window</th><th>ban</th><th>sister</th><th></th></tr>{rows}</table></div>\
-         <section class=\"card card-pad settings-section\"><h3>add a peer</h3>\
+         <div class=\"table-scroll\"><table class=\"list\"><tr><th>{h_name}</th><th>{h_web}</th><th>{h_git}</th><th>{h_linked}</th><th>{h_access}</th><th>{h_rate}</th><th>{h_ban}</th><th>{h_sister}</th><th></th></tr>{rows}</table></div>\
+         <section class=\"card card-pad settings-section\"><h3>{h_add}</h3>\
          <form method=\"post\" action=\"/_peers\">\
          <input type=\"hidden\" name=\"csrf\" value=\"{csrf}\">\
          <input type=\"hidden\" name=\"action\" value=\"add_peer\">\
-         <div class=\"field\"><label for=\"peer-name\">name</label><input id=\"peer-name\" name=\"name\" size=\"30\"></div>\
-         <div class=\"field\"><label for=\"peer-web_base_url\">web base url</label><input id=\"peer-web_base_url\" name=\"web_base_url\" size=\"50\" placeholder=\"https://otherhost:8080\"></div>\
-         <div class=\"field\"><label for=\"peer-git_base_url\">git base url</label><input id=\"peer-git_base_url\" name=\"git_base_url\" size=\"50\" placeholder=\"ssh://otherhost:2222\"></div>\
-         <button type=\"submit\">link</button></form></section>"
+         <div class=\"field\"><label for=\"peer-name\">{h_name}</label><input id=\"peer-name\" name=\"name\" size=\"30\"></div>\
+         <div class=\"field\"><label for=\"peer-web_base_url\">{web_field}</label><input id=\"peer-web_base_url\" name=\"web_base_url\" size=\"50\" placeholder=\"https://otherhost:8080\"></div>\
+         <div class=\"field\"><label for=\"peer-git_base_url\">{git_field}</label><input id=\"peer-git_base_url\" name=\"git_base_url\" size=\"50\" placeholder=\"ssh://otherhost:2222\"></div>\
+         <button type=\"submit\">{link}</button></form></section>",
+        stored = text(t::stored_under(locale)),
+        h_name = text(t::name_header(locale)),
+        h_web = text(t::web_url_header(locale)),
+        h_git = text(t::git_url_header(locale)),
+        h_linked = text(t::linked_header(locale)),
+        h_access = text(t::access_level(locale)),
+        h_rate = text(t::rate_limit_header(locale)),
+        h_ban = text(t::ban_header(locale)),
+        h_sister = text(t::sister_header(locale)),
+        h_add = text(t::add_heading(locale)),
+        web_field = text(t::web_base_url_field(locale)),
+        git_field = text(t::git_base_url_field(locale)),
+        link = text(t::link_button(locale)),
     )
 }

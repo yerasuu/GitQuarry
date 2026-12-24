@@ -15,6 +15,7 @@
 pub mod audit;
 pub mod auth;
 pub mod chrome;
+pub mod federation_peers;
 pub mod federation_tokens;
 pub mod mirror_diff;
 pub mod mirror_force;

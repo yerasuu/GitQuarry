@@ -31,6 +31,8 @@ use crate::validate::{
     validate_web_base_url,
 };
 use anyhow::{Result, bail};
+use gitquarry_i18n::web::federation_peers as t;
+use gitquarry_i18n::web::federation_tokens::no_such_peer;
 use gitquarry_wire::Uid;
 use gitquarry_wire::address::shown_url;
 use gitquarry_wire::time::format_unix_secs;
@@ -102,20 +104,29 @@ pub struct SisterBanEntry {
 pub async fn request(backend: &dyn Backend, cipher: &Cipher, name: &str) -> Result<String> {
     let (peer, etag) = Peer::get(backend, cipher, name).await?;
     let Some(mut peer) = peer else {
-        return Err(UserError::new(format!("no such linked peer: {name}")).into());
+        return Err({
+            let name = name.to_string();
+            UserError::translated(move |l| no_such_peer(l, &name)).into()
+        });
     };
     if peer.banned {
-        return Err(UserError::new(format!("'{name}' is banned — unban it first")).into());
+        return Err({
+            let name = name.to_string();
+            UserError::translated(move |l| t::banned_unban_first(l, &name)).into()
+        });
     }
     refuse_banned_address(backend, cipher, &peer).await?;
     if peer.auto_linked {
-        return Err(UserError::new(format!(
-            "'{name}' was auto-linked via gossip — sister status requires a manually-linked peer"
-        ))
-        .into());
+        return Err({
+            let name = name.to_string();
+            UserError::translated(move |l| t::auto_linked_no_sister(l, &name)).into()
+        });
     }
     if peer.sister_confirmed {
-        return Err(UserError::new(format!("'{name}' is already a sister")).into());
+        return Err({
+            let name = name.to_string();
+            UserError::translated(move |l| t::already_sister(l, &name)).into()
+        });
     }
     peer.sister_requested = true;
     access::update_peer(backend, cipher, &peer, etag.as_deref()).await?;
@@ -128,11 +139,11 @@ pub async fn request(backend: &dyn Backend, cipher: &Cipher, name: &str) -> Resu
 /// other name must not get it a handshake.
 async fn refuse_banned_address(backend: &dyn Backend, cipher: &Cipher, peer: &Peer) -> Result<()> {
     if let Some(ban) = access::ban_at(backend, cipher, &peer.web_base_url).await? {
-        return Err(UserError::new(format!(
-            "'{}' is the instance banned here as '{}' — unban it first",
-            peer.name, ban
-        ))
-        .into());
+        return Err({
+            let name = peer.name.to_string();
+            let banned = ban.to_string();
+            UserError::translated(move |l| t::address_banned_as(l, &name, &banned)).into()
+        });
     }
     Ok(())
 }
@@ -236,10 +247,16 @@ pub async fn receive_handshake(
 pub async fn confirm_after_handshake(backend: &dyn Backend, cipher: &Cipher, name: &str, secret: &str) -> Result<()> {
     let (peer, etag) = Peer::get(backend, cipher, name).await?;
     let Some(mut peer) = peer else {
-        return Err(UserError::new(format!("no such linked peer: {name}")).into());
+        return Err({
+            let name = name.to_string();
+            UserError::translated(move |l| no_such_peer(l, &name)).into()
+        });
     };
     if peer.banned {
-        return Err(UserError::new(format!("'{name}' was banned during the handshake")).into());
+        return Err({
+            let name = name.to_string();
+            UserError::translated(move |l| t::banned_during_handshake(l, &name)).into()
+        });
     }
     refuse_banned_address(backend, cipher, &peer).await?;
     peer.sister_confirmed = true;

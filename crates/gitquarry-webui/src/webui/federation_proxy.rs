@@ -201,7 +201,11 @@ pub(crate) async fn proxy_peers(State(ctx): State_, req: Request) -> Result<Resp
         .await
         .map(|u| u.username)
         .unwrap_or_default();
-    let mut extra = vec![(USER_HEADER, username), (CSRF_HEADER, session_csrf_value(&headers))];
+    let mut extra = vec![
+        (USER_HEADER, username),
+        (CSRF_HEADER, session_csrf_value(&headers)),
+        (LOCALE_HEADER, effective_locale(&ctx, &headers).await.code().to_string()),
+    ];
     extra.extend(content_type_header(&headers));
     let method = reqwest::Method::from_bytes(req.method().as_str().as_bytes()).unwrap_or(reqwest::Method::GET);
     let body = match capped_body(req).await {

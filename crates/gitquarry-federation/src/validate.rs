@@ -3,7 +3,9 @@
 //! `gitquarry-core`'s own `validate.rs` (not shared: this crate never links
 //! against core, by design — see the workspace split doc).
 
+use crate::user_error::UserError;
 use anyhow::{Result, bail};
+use gitquarry_i18n::web::federation_peers as t;
 use gitquarry_wire::address::shown_url;
 
 const MAX_INSTANCE_URL_LEN: usize = 512;
@@ -27,13 +29,16 @@ pub const MAX_BANNED_BY_CHARS: usize = 64;
 pub fn validate_ban_reason(reason: &str) -> Result<()> {
     let reason = reason.trim();
     if reason.is_empty() {
-        bail!("a ban needs a reason");
+        bail!(UserError::translated(t::ban_needs_reason));
     }
     if reason.chars().count() > MAX_BAN_REASON_CHARS {
-        bail!("a ban reason is at most {MAX_BAN_REASON_CHARS} characters");
+        bail!(UserError::translated(|l| t::ban_reason_too_long(
+            l,
+            MAX_BAN_REASON_CHARS
+        )));
     }
     if reason.contains(char::is_control) {
-        bail!("a ban reason is one line of text, without control characters");
+        bail!(UserError::translated(t::ban_reason_control));
     }
     Ok(())
 }
@@ -123,11 +128,8 @@ pub fn require_secure_transport(url: &str, transport: PeerTransport) -> Result<(
     if transport == PeerTransport::AllowInsecure || has_secure_scheme(url) {
         return Ok(());
     }
-    bail!(
-        "peer uses http:// and insecure peers are not allowed: {} (re-add it with https://, or set \
-         allow_insecure_peers = true in gitquarry-federation.toml for a lab)",
-        shown_url(url)
-    )
+    let url = shown_url(url);
+    bail!(UserError::translated(move |l| t::insecure_url(l, &url)))
 }
 
 /// The credentials half of the validators above, on its own for a peer stored
@@ -139,12 +141,10 @@ pub fn require_secure_transport(url: &str, transport: PeerTransport) -> Result<(
 /// A URL with a password, or with a user unless it is `ssh://`, and one that
 /// can't be parsed, since nothing then says it has neither.
 pub fn require_no_credentials(url: &str) -> Result<()> {
-    let parsed = reqwest::Url::parse(url).map_err(|e| anyhow::anyhow!("invalid instance URL ({e})"))?;
+    let parsed = reqwest::Url::parse(url).map_err(unparsable)?;
     if has_credentials(&parsed) {
-        bail!(
-            "peer URL with credentials in it, which is not allowed: {} (delete the peer and link it again without them)",
-            shown_url(url)
-        );
+        let url = shown_url(url);
+        bail!(UserError::translated(move |l| t::stored_url_credentials(l, &url)));
     }
     Ok(())
 }
@@ -161,6 +161,11 @@ pub fn require_usable_peer(web_base_url: &str, git_base_url: &str, transport: Pe
         require_no_credentials(url)?;
     }
     Ok(())
+}
+
+fn unparsable(error: impl std::fmt::Display) -> UserError {
+    let detail = error.to_string();
+    UserError::translated(move |l| t::unparsable_url(l, &detail))
 }
 
 fn has_credentials(url: &reqwest::Url) -> bool {
@@ -200,26 +205,24 @@ fn has_secure_scheme(url: &str) -> bool {
         .any(|scheme| url.get(..scheme.len()).is_some_and(|s| s.eq_ignore_ascii_case(scheme)))
 }
 
-fn validate_url(url: &str, schemes: &[&str]) -> Result<()> {
+fn validate_url(url: &str, schemes: &'static [&'static str]) -> Result<()> {
     let url = url.trim();
     if url.is_empty() || url.len() > MAX_INSTANCE_URL_LEN {
-        bail!("empty or too-long instance URL (max {MAX_INSTANCE_URL_LEN})");
+        bail!(UserError::translated(|l| t::url_length(l, MAX_INSTANCE_URL_LEN)));
     }
-    let rest = schemes
-        .iter()
-        .find_map(|scheme| url.strip_prefix(scheme))
-        .ok_or_else(|| {
-            anyhow::anyhow!(
-                "invalid instance URL (expected {}): {}",
-                schemes.join(" or "),
-                shown_url(url)
-            )
-        })?;
+    let Some(rest) = schemes.iter().find_map(|scheme| url.strip_prefix(scheme)) else {
+        let (schemes, url) = (schemes.to_vec(), shown_url(url));
+        bail!(UserError::translated(move |l| {
+            t::url_scheme(l, &schemes.join(&format!(" {} ", t::or(l))), &url)
+        }));
+    };
     if rest.is_empty() || rest.starts_with('/') {
-        bail!("invalid instance URL (missing host): {}", shown_url(url));
+        let url = shown_url(url);
+        bail!(UserError::translated(move |l| t::url_missing_host(l, &url)));
     }
     if url.contains(|c: char| c.is_control() || c.is_whitespace()) {
-        bail!("invalid instance URL (disallowed characters): {}", shown_url(url));
+        let url = shown_url(url);
+        bail!(UserError::translated(move |l| t::url_disallowed_characters(l, &url)));
     }
     require_plain_address(url)
 }
@@ -232,9 +235,9 @@ fn validate_url(url: &str, schemes: &[&str]) -> Result<()> {
 /// option (git itself refuses that only since 2.17). Core's `peer_guard`
 /// applies the same rule to whatever reaches it.
 fn require_plain_address(url: &str) -> Result<()> {
-    let parsed = reqwest::Url::parse(url).map_err(|e| anyhow::anyhow!("invalid instance URL ({e})"))?;
+    let parsed = reqwest::Url::parse(url).map_err(unparsable)?;
     if has_credentials(&parsed) {
-        bail!("invalid instance URL (credentials in it): a peer URL names a host only");
+        bail!(UserError::translated(t::url_credentials));
     }
     let plain = |s: &str| {
         !s.is_empty()
@@ -249,7 +252,8 @@ fn require_plain_address(url: &str) -> Result<()> {
     };
     let user = parsed.username();
     if !host_ok || !(user.is_empty() || plain(user)) {
-        bail!("invalid instance URL (its host or user is not a plain name): {url}");
+        let url = url.to_string();
+        bail!(UserError::translated(move |l| t::url_not_plain(l, &url)));
     }
     Ok(())
 }
@@ -291,7 +295,10 @@ pub fn require_same_host(web_base_url: &str, git_base_url: &str) -> Result<()> {
     };
     match (host(web_base_url), host(git_base_url)) {
         (Some(web), Some(git)) if web == git => Ok(()),
-        _ => bail!("git URL {git_base_url} is not on the host of web URL {web_base_url}"),
+        _ => {
+            let (git, web) = (git_base_url.to_string(), web_base_url.to_string());
+            bail!(UserError::translated(move |l| t::git_host_mismatch(l, &git, &web)))
+        }
     }
 }
 

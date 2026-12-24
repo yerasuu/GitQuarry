@@ -12,6 +12,7 @@ use crate::validate::{
     PeerTransport, require_same_host, validate_ban_reason, validate_git_base_url, validate_web_base_url,
 };
 use anyhow::{Context, Result};
+use gitquarry_i18n::web::federation_peers as t;
 use gitquarry_wire::Uid;
 use gitquarry_wire::address::shown_url;
 use gitquarry_wire::time::format_unix_secs;
@@ -110,22 +111,19 @@ pub(crate) async fn check_new(
     if let Some(existing) = &existing
         && existing.banned
     {
-        return Err(UserError::new(format!(
-            "'{name}' was previously banned ({}) — unban it first",
-            existing.ban_reason.as_deref().unwrap_or("no reason recorded")
-        ))
+        let (name, reason) = (name.to_string(), existing.ban_reason.clone());
+        return Err(UserError::translated(move |l| {
+            let reason = reason.clone().unwrap_or_else(|| t::no_reason_recorded(l));
+            t::previously_banned(l, &name, &reason)
+        })
         .into());
     }
     refuse_known_instance(backend, cipher, name, web_base_url).await?;
     if auto_linked {
         require_same_host(web_base_url, git_base_url).map_err(UserError::from_check)?;
     }
-    check_git_base_url(git_base_url, transport)
-        .await
-        .map_err(UserError::from_check)?;
-    verify_instance(web_base_url, transport)
-        .await
-        .map_err(UserError::from_check)?;
+    check_git_base_url(git_base_url, transport).await.map_err(unverified)?;
+    verify_instance(web_base_url, transport).await.map_err(unverified)?;
     // Again, since the dials take seconds in which it may have been banned or linked.
     refuse_known_instance(backend, cipher, name, web_base_url).await?;
     let stub = existing.filter(Peer::is_stub);
@@ -144,6 +142,16 @@ pub(crate) async fn check_new(
     Ok(CheckedPeer { peer, replaces })
 }
 
+/// [`UserError::from_check`] for a failed dial: what went wrong is only
+/// worded in English, so other languages say what it was about.
+fn unverified(error: anyhow::Error) -> anyhow::Error {
+    if error.is::<UserError>() {
+        return error;
+    }
+    let detail = error.to_string();
+    error.context(UserError::translated(move |l| t::instance_check_failed(l, &detail)))
+}
+
 /// Refuses the instance at `web_base_url` if it is stored under a name other
 /// than `name`, saying what to do about that one first.
 async fn refuse_known_instance(backend: &dyn Backend, cipher: &Cipher, name: &str, web_base_url: &str) -> Result<()> {
@@ -151,21 +159,20 @@ async fn refuse_known_instance(backend: &dyn Backend, cipher: &Cipher, name: &st
     let ban = access::instance_bans(&known)
         .map(|(_, ban)| ban)
         .find(|p| p.name != name);
+    let url = web_base_url.to_string();
     let refusal = if let Some(banned) = ban {
-        format!(
-            "the instance at {web_base_url} was banned as '{}' ({}) — unban it first",
-            banned.name,
-            banned.ban_reason.as_deref().unwrap_or("no reason recorded")
-        )
+        let (name, reason) = (banned.name.clone(), banned.ban_reason.clone());
+        UserError::translated(move |l| {
+            let reason = reason.clone().unwrap_or_else(|| t::no_reason_recorded(l));
+            t::instance_banned_as(l, &url, &name, &reason)
+        })
     } else if let Some(linked) = known.iter().find(|p| p.name != name && !p.is_stub()) {
-        format!(
-            "the instance at {web_base_url} is already linked as '{0}' — delete '{0}' first to link it under another name",
-            linked.name
-        )
+        let name = linked.name.clone();
+        UserError::translated(move |l| t::instance_linked_as(l, &url, &name))
     } else {
         return Ok(());
     };
-    Err(UserError::new(refusal).into())
+    Err(refusal.into())
 }
 
 /// Moderator/admin action: raises or lowers an existing linked peer's
@@ -243,7 +250,10 @@ pub async fn delete(backend: &dyn Backend, cipher: &Cipher, name: &str) -> Resul
     refuse_banned(&peer)?;
     let deleted = access::delete_peer_object(backend, name, &etag)
         .await
-        .context(UserError::new(format!("couldn't delete '{name}', it is still linked")))?;
+        .with_context(|| {
+            let name = name.to_string();
+            UserError::translated(move |l| t::still_linked(l, &name))
+        })?;
     if deleted == Cas::Conflict {
         return Err(access::changed_meanwhile(name).into());
     }
@@ -253,16 +263,13 @@ pub async fn delete(backend: &dyn Backend, cipher: &Cipher, name: &str) -> Resul
 /// Deleting the record of a banned peer would erase the ban.
 fn refuse_banned(peer: &Peer) -> Result<()> {
     if peer.banned {
-        let how = if peer.sister_confirmed {
-            "end its sister status, so that the ban sync doesn't resume, and unban it"
+        let message = if peer.sister_confirmed {
+            t::banned_sister_before_delete
         } else {
-            "unban it"
+            t::banned_before_delete
         };
-        return Err(UserError::new(format!(
-            "'{}' is banned: {how} before deleting it, or the ban is lost",
-            peer.name
-        ))
-        .into());
+        let name = peer.name.clone();
+        return Err(UserError::translated(move |l| message(l, &name)).into());
     }
     Ok(())
 }

@@ -481,7 +481,8 @@ async fn peers_asserts_the_session_s_user_and_csrf_token_to_federation() {
     let Session { cookie: session, csrf } = Session::login(&app, "alice").await;
     let request = Request::builder()
         .uri("/_peers")
-        .header(header::COOKIE, &session)
+        .header(header::COOKIE, format!("{}; locale=es", session))
+        .header("x-gitquarry-locale", "xx")
         .header("x-gitquarry-user", "mallory")
         .body(Body::empty())
         .unwrap();
@@ -491,6 +492,9 @@ async fn peers_asserts_the_session_s_user_and_csrf_token_to_federation() {
     let got = received(&mut rx);
     assert_eq!(got.method, "GET");
     assert_eq!(got.uri, "/_peers");
+    // The language core resolved, never the client's own claim.
+    assert_eq!(got.header("x-gitquarry-locale"), Some("es"));
+    assert_eq!(got.headers.get_all("x-gitquarry-locale").iter().count(), 1);
     assert_signed(&got);
     assert_eq!(got.header("x-gitquarry-user"), Some("alice"));
     assert_eq!(got.headers.get_all("x-gitquarry-user").iter().count(), 1);

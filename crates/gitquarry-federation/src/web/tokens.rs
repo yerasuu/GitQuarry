@@ -11,7 +11,9 @@
 use crate::entities::{AccessToken, Peer};
 use crate::state::State_;
 use crate::user_error::explain_in;
-use crate::web::session::{escape_html, forwarded_csrf, forwarded_locale, forwarded_user, forwarded_user_uid};
+use crate::web::session::{
+    escape_html, escape_text as text, forwarded_csrf, forwarded_locale, forwarded_user, forwarded_user_uid,
+};
 use crate::{access, domain};
 use anyhow::Context;
 use axum::extract::{Form, State};
@@ -475,10 +477,4 @@ pub fn render_page(
         h_peer = text(t::peer_header(locale)),
         h_linked = text(t::linked_header(locale)),
     )
-}
-
-/// Catalog text on its way into the page. Apostrophes stay: none of it goes
-/// inside a single-quoted attribute.
-fn text(message: String) -> String {
-    message.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
 }
