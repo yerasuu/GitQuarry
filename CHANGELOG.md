@@ -227,6 +227,7 @@ serves for the running version.
 - The external mirrors and backup settings pages say that a change applies without a restart. They asked for one that was never needed.
 - A repository description typed on the web is held to the API's rules: up to 1024 bytes, with no control characters. Any text was stored.
 - Adding a GPG key the account already has is refused; `/_account/keys` stored it twice. Removing an SSH key, a GPG key or an additional email the account doesn't have now says so, and no longer ends the account's web sessions. It was reported as saved.
+- The success notices of the server settings pages follow the reader's language.
 - A merge request can no longer be moved onto a closed milestone with a hand-made request, as for issues.
 - Saving a merge request whose milestone cannot be read keeps the milestone instead of answering "does not exist"; a tracker failure while moving it to another shows as a server error.
 - A damaged comment or review no longer fails the whole merge request page: the rest is shown and the page says how many cannot be read.

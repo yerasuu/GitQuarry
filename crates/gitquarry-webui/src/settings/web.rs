@@ -221,8 +221,6 @@ fn is_async(headers: &HeaderMap) -> bool {
     headers.contains_key(crate::webui::ASYNC_HEADER)
 }
 
-const SAVED: &str = "saved to the bucket. Restart the server to apply.";
-
 /// Stores a changed `section` and records it with the names of the fields that
 /// differ from `before`, as `gitquarry settings` does. Returns the settings to
 /// show, which are the refused ones when it was refused so the form keeps what
@@ -333,7 +331,8 @@ pub(crate) async fn handler_settings_footer_post(
         locale,
     )
     .await?;
-    let flash = saved.as_ref().map_or_else(|e| Flash::Err(e), |()| Flash::Ok(SAVED));
+    let notice = gitquarry_i18n::web::settings::settings_saved_restart(locale);
+    let flash = saved.as_ref().map_or_else(|e| Flash::Err(e), |()| Flash::Ok(&notice));
     let content = render_footer_page(&settings, &csrf_field(&headers), Some(flash), locale);
     if is_async(&headers) {
         return Ok(axum::response::Html(content.into_string()).into_response());
@@ -418,7 +417,8 @@ pub(crate) async fn handler_settings_network_post(
     };
     let changed = change.apply(current.clone());
     let (settings, saved) = save(&ctx, &headers, "network", &current, changed, etag.as_deref(), locale).await?;
-    let flash = saved.as_ref().map_or_else(|e| Flash::Err(e), |()| Flash::Ok(SAVED));
+    let notice = gitquarry_i18n::web::settings::settings_saved_restart(locale);
+    let flash = saved.as_ref().map_or_else(|e| Flash::Err(e), |()| Flash::Ok(&notice));
     let content = render_network_page(&settings, &csrf_field(&headers), Some(flash), locale);
     if is_async(&headers) {
         return Ok(axum::response::Html(content.into_string()).into_response());
@@ -522,7 +522,8 @@ pub(crate) async fn handler_settings_mirrors_cache_post(
         locale,
     )
     .await?;
-    let flash = saved.as_ref().map_or_else(|e| Flash::Err(e), |()| Flash::Ok(SAVED));
+    let notice = gitquarry_i18n::web::settings::settings_saved_restart(locale);
+    let flash = saved.as_ref().map_or_else(|e| Flash::Err(e), |()| Flash::Ok(&notice));
     let content = render_mirrors_cache_page(&settings, &csrf_field(&headers), Some(flash), locale);
     if is_async(&headers) {
         return Ok(axum::response::Html(content.into_string()).into_response());
@@ -715,7 +716,8 @@ pub(crate) async fn handler_settings_oidc_post(
     };
     let changed = change.apply(current.clone());
     let (settings, saved) = save(&ctx, &headers, "oidc", &current, changed, etag.as_deref(), locale).await?;
-    let flash = saved.as_ref().map_or_else(|e| Flash::Err(e), |()| Flash::Ok(SAVED));
+    let notice = gitquarry_i18n::web::settings::settings_saved_restart(locale);
+    let flash = saved.as_ref().map_or_else(|e| Flash::Err(e), |()| Flash::Ok(&notice));
     let content = render_oidc_page(&settings, &csrf_field(&headers), Some(flash), locale);
     if is_async(&headers) {
         return Ok(axum::response::Html(content.into_string()).into_response());
@@ -1035,9 +1037,8 @@ pub(crate) async fn handler_settings_backup_post(
         locale,
     )
     .await?;
-    let flash = saved
-        .as_ref()
-        .map_or_else(|e| Flash::Err(e), |()| Flash::Ok("saved to the bucket."));
+    let notice = gitquarry_i18n::shared::saved_to_bucket(locale);
+    let flash = saved.as_ref().map_or_else(|e| Flash::Err(e), |()| Flash::Ok(&notice));
     let runs = report::list_recent(ctx.backend().as_ref(), &ctx.cipher, report::LIST_LIMIT).await?;
     let content = render_backup_page(&settings, &runs, &csrf_field(&headers), Some(flash), locale);
     if is_async(&headers) {

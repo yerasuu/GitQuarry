@@ -314,3 +314,24 @@ async fn only_a_section_read_at_startup_asks_for_a_restart() {
     let page = gq.post("/_settings/external-mirrors", &spanish, &hosts).await;
     assert!(page.body.contains("guardado en el bucket."), "{}", page.body);
 }
+
+/// The success notices stayed in English whatever the reader's language
+/// (#974).
+#[tokio::test]
+async fn a_saved_section_says_so_in_the_readers_language() {
+    let gq = Instance::new().await;
+    let mut root = gq.login("root").await;
+    root.cookie.push_str("; locale=es");
+    for (path, notice) in [
+        (
+            "/_settings/footer",
+            "guardado en el bucket. Reinicia el servidor para aplicarlo.",
+        ),
+        ("/_settings/backup", "guardado en el bucket."),
+    ] {
+        let page = gq.post(path, &root, &[]).await;
+        assert_eq!(page.status, StatusCode::OK, "{path}: {}", page.body);
+        assert!(page.body.contains(notice), "{path}: {}", page.body);
+        assert!(!page.body.contains("saved to the bucket"), "{path}: {}", page.body);
+    }
+}

@@ -18,6 +18,11 @@ msg!(
     }
 );
 
+msg!(settings_saved_restart() {
+    Locale::Es => "guardado en el bucket. Reinicia el servidor para aplicarlo.",
+    Locale::En => "saved to the bucket. Restart the server to apply.",
+});
+
 msg!(settings_footer_heading() { Locale::Es => "pie de pagina", Locale::En => "footer" });
 msg!(settings_source_link_prose() {
     Locale::Es => "El enlace \"codigo fuente\" del pie de pagina. Un repo ya alojado aca (namespace/nombre) o una URL http(s) completa. Vacio lo oculta.",
