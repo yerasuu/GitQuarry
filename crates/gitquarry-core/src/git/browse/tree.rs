@@ -64,7 +64,7 @@ pub async fn entry_at(git_dir: &Path, rev: &str, path: &str) -> Result<Option<Tr
 /// `git cat-file -t` of `rev:path`; `None` when it names nothing.
 async fn entry_kind_at(git_dir: &Path, rev: &str, path: &str) -> Result<Option<String>> {
     let spec = tree_spec(rev, path);
-    let out = tokio::process::Command::from(gitquarry_config::child_command("git"))
+    let out = crate::git::git_command()
         .env("GIT_DIR", git_dir)
         .args(["cat-file", "-t", "--end-of-options", &spec])
         .stderr(std::process::Stdio::null())

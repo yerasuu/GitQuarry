@@ -10,7 +10,6 @@ use std::ffi::OsStr;
 use std::path::Path;
 use std::process::Stdio;
 use tokio::io::AsyncWriteExt;
-use tokio::process::Command;
 
 /// One entry of a tree, as `git ls-tree` lists it.
 #[derive(Debug)]
@@ -62,7 +61,7 @@ impl std::error::Error for Refused {}
 /// `git <args>` in `git_dir`, with `index` as its index file and `stdin`
 /// written to it.
 async fn git(git_dir: &Path, index: Option<&Path>, args: &[&OsStr], stdin: Option<&[u8]>) -> Result<Vec<u8>> {
-    let mut cmd = Command::from(gitquarry_config::child_command("git"));
+    let mut cmd = super::git_command();
     cmd.env("GIT_DIR", git_dir)
         // A path is matched byte for byte, never as a glob.
         .env("GIT_LITERAL_PATHSPECS", "1")

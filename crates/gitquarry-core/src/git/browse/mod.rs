@@ -32,12 +32,11 @@ pub use tree::*;
 use anyhow::{Context, Result};
 use std::ffi::OsStr;
 use std::path::Path;
-use tokio::process::Command;
 
 /// Symbolic ref HEAD points to (`refs/heads/main`), or None if the repo is
 /// empty / HEAD doesn't point to anything resolvable.
 pub async fn resolve_head(git_dir: &Path) -> Result<Option<String>> {
-    let out = Command::from(gitquarry_config::child_command("git"))
+    let out = crate::git::git_command()
         .env("GIT_DIR", git_dir)
         .args(["symbolic-ref", "-q", "HEAD"])
         .output()
@@ -56,7 +55,7 @@ pub async fn resolve_head(git_dir: &Path) -> Result<Option<String>> {
     // created looks like, e.g. right after `/_new`, before the first push.
     // Without this check that unborn ref would be handed to `ls-tree`/`log`
     // downstream as if it named a real commit and fail loudly.
-    let verify = Command::from(gitquarry_config::child_command("git"))
+    let verify = crate::git::git_command()
         .env("GIT_DIR", git_dir)
         .args(["rev-parse", "--verify", "-q", "--end-of-options", &head])
         .stdout(std::process::Stdio::null())
@@ -72,7 +71,7 @@ pub async fn resolve_head(git_dir: &Path) -> Result<Option<String>> {
 /// before it's trusted enough to write into the manifest.
 pub async fn resolve_commit(git_dir: &Path, rev: &str) -> Result<Option<String>> {
     let spec = format!("{rev}^{{commit}}");
-    let out = Command::from(gitquarry_config::child_command("git"))
+    let out = crate::git::git_command()
         .env("GIT_DIR", git_dir)
         .args(["rev-parse", "--verify", "-q", "--end-of-options", &spec])
         .output()
@@ -200,7 +199,7 @@ async fn unless_unknown_rev(git_dir: &Path, revs: &str, error: anyhow::Error) ->
 
 /// The object id `name` stands for, `None` when git can't resolve it.
 async fn resolve_name(git_dir: &Path, name: &str) -> std::io::Result<Option<String>> {
-    let out = Command::from(gitquarry_config::child_command("git"))
+    let out = crate::git::git_command()
         .env("GIT_DIR", git_dir)
         .args(["rev-parse", "--verify", "-q", "--end-of-options", name])
         .output()
@@ -214,7 +213,7 @@ async fn resolve_name(git_dir: &Path, name: &str) -> std::io::Result<Option<Stri
 /// `true` as well when git couldn't be asked, so the caller keeps the failure
 /// it already has.
 async fn object_exists(git_dir: &Path, sha: &str) -> bool {
-    Command::from(gitquarry_config::child_command("git"))
+    crate::git::git_command()
         .env("GIT_DIR", git_dir)
         .args(["cat-file", "-e", "--end-of-options", sha])
         .output()

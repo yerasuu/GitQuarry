@@ -557,6 +557,7 @@ serves for the running version.
 - A push, a merge or a new tag that runs into the purge of its repository is refused and leaves nothing in the bucket. It could succeed and leave its pack there, or a tag could bring the repository back without settings.
 - Commits an earlier version pulled from a forge without storing them are no longer lost with the next push when the forge has since rewritten or deleted their branch or tag, the repository has that tag elsewhere, or only another of its mirrors tracks it. They are listed with the mirror's applied deletions, restorable for the same time, and never pushed on their own.
 - The sync of an external mirror that runs before a clone and is cut after 5 seconds remembers the branches and tags it had already pushed. It forgot them, so one deleted on either side before the next sync came back.
+- Leaving a page, or a request that is cut, stops the git processes that were reading the repository for it. They used to run to their end.
 
 ### Security
 

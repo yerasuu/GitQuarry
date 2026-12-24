@@ -54,11 +54,20 @@ use std::process::Stdio;
 use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 
+/// `git`, killed when its caller is gone: a client that leaves or a timeout
+/// drops the future, and git would go on for nobody. Not for one that takes lock
+/// files in the mirror, see [`run_writer`].
+fn git_command() -> Command {
+    let mut cmd = Command::from(gitquarry_config::child_command("git"));
+    cmd.kill_on_drop(true);
+    cmd
+}
+
 /// Runs `git <args>` (with `GIT_DIR` if given) and returns raw stdout.
 /// Takes an explicit `git_dir` instead of inheriting the environment because
 /// the server handles several repos at once in the same process.
 async fn run(git_dir: Option<&Path>, args: &[&OsStr]) -> Result<Vec<u8>> {
-    let mut cmd = Command::from(gitquarry_config::child_command("git"));
+    let mut cmd = git_command();
     if let Some(dir) = git_dir {
         cmd.env("GIT_DIR", dir);
     }
@@ -93,8 +102,8 @@ async fn run_writer(git_dir: &Path, args: &[&OsStr], input: &[u8]) -> Result<Vec
 }
 
 /// Keeps `held` until git is gone, also if the future is dropped before. A git
-/// that takes more than `max_memory` bytes is killed, but not one with something
-/// `held`: killed, it would leave its locks behind.
+/// that takes more than `max_memory` bytes or whose future is dropped is killed,
+/// but not one with something `held`: killed, it would leave its locks behind.
 async fn feed(
     git_dir: &Path,
     args: &[&OsStr],
@@ -102,13 +111,13 @@ async fn feed(
     held: Option<stale_locks::Writing>,
     max_memory: Option<u64>,
 ) -> Result<Vec<u8>> {
-    let mut child = Command::from(gitquarry_config::child_command("git"))
+    let mut child = git_command()
         .env("GIT_DIR", git_dir)
         .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .kill_on_drop(max_memory.is_some())
+        .kill_on_drop(held.is_none())
         .spawn()
         .with_context(|| format!("couldn't run git {}", describe(args)))?;
     let pid = child.id();
@@ -223,7 +232,7 @@ pub(crate) async fn run_truncating_accepting(
 ) -> Result<(Vec<u8>, bool)> {
     use tokio::io::AsyncReadExt;
 
-    let mut cmd = Command::from(gitquarry_config::child_command("git"));
+    let mut cmd = git_command();
     if let Some(dir) = git_dir {
         cmd.env("GIT_DIR", dir);
     }
@@ -301,7 +310,7 @@ pub fn scratch_dir(git_dir: &Path) -> Result<tempfile::TempDir> {
 /// called — this only asks whether the connection between them exists, not
 /// how to make it exist.
 pub async fn is_ancestor(git_dir: &Path, ancestor: &str, descendant: &str) -> Result<bool> {
-    let status = Command::from(gitquarry_config::child_command("git"))
+    let status = git_command()
         .current_dir(git_dir)
         .args(["merge-base", "--is-ancestor", "--end-of-options"])
         .args([ancestor, descendant])
@@ -326,7 +335,7 @@ pub async fn is_ancestor(git_dir: &Path, ancestor: &str, descendant: &str) -> Re
 /// `Ok(false)` for any refusal by git (a missing object, a sha that names
 /// nothing); `Err` only when git can't be run.
 pub async fn objects_complete(git_dir: &Path, sha: &str) -> Result<bool> {
-    let status = Command::from(gitquarry_config::child_command("git"))
+    let status = git_command()
         .env("GIT_DIR", git_dir)
         .args([
             "rev-list",
@@ -434,7 +443,7 @@ pub async fn merge_tree(
     args.push("--end-of-options".to_string());
     args.push(ours.to_string());
     args.push(theirs.to_string());
-    let out = Command::from(gitquarry_config::child_command("git"))
+    let out = git_command()
         .env("GIT_DIR", git_dir)
         .args(&args)
         .output()
@@ -527,7 +536,7 @@ pub async fn commit_tree(
     }
     args.push(OsStr::new("-m"));
     args.push(OsStr::new(message));
-    let mut cmd = Command::from(gitquarry_config::child_command("git"));
+    let mut cmd = git_command();
     cmd.env("GIT_DIR", git_dir)
         .args(&args)
         .env("GIT_AUTHOR_NAME", author.0)
@@ -851,7 +860,7 @@ pub async fn oversized_new_blobs(
         shas.push('\n');
     }
 
-    let mut child = Command::from(gitquarry_config::child_command("git"))
+    let mut child = git_command()
         .env("GIT_DIR", git_dir)
         .arg("cat-file")
         .arg("--batch-check=%(objectname) %(objecttype) %(objectsize)")
@@ -1113,10 +1122,9 @@ pub async fn repack(git_dir: &Path, max_pack_size_bytes: u64) -> Result<()> {
 /// Only when git can't run at all or doesn't finish within `limit` (it is
 /// killed then); a damaged repo is a non-empty `Ok`.
 pub async fn fsck_connectivity(git_dir: &Path, limit: std::time::Duration) -> Result<Vec<String>> {
-    let mut cmd = Command::from(gitquarry_config::child_command("git"));
+    let mut cmd = git_command();
     cmd.env("GIT_DIR", git_dir)
-        .args(["fsck", "--connectivity-only", "--no-dangling", "--no-progress"])
-        .kill_on_drop(true);
+        .args(["fsck", "--connectivity-only", "--no-dangling", "--no-progress"]);
     // Dropping the output future on timeout drops the child, and kill_on_drop reaps it.
     let out = tokio::time::timeout(limit, cmd.output())
         .await

@@ -92,7 +92,7 @@ pub async fn signed_shas(git_dir: &Path, shas: &[&str]) -> Result<std::collectio
     if shas.is_empty() {
         return Ok(signed);
     }
-    let mut child = tokio::process::Command::from(gitquarry_config::child_command("git"))
+    let mut child = crate::git::git_command()
         .env("GIT_DIR", git_dir)
         .args(["cat-file", "--batch"])
         .stdin(std::process::Stdio::piped())
