@@ -143,6 +143,7 @@ serves for the running version.
 
 ### Fixed
 
+- Adding a note to a board whose notes already hold 240 KiB is refused with the reason. It failed as a server error a little past that.
 - Linking a peer credential twice at once keeps the last one, or says that it wasn't stored. It said it was linked with the other secret in place.
 - Listing merge requests, issues or milestones fails when one of them can't be read or decrypted, and the log names it. It was left out in silence, as if it had never existed.
 - A commit's "verified" badge is worked out again after a GPG key or an email changes even if the bucket fails once right then. It could go on vouching for a key its account had removed.

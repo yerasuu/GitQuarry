@@ -4,6 +4,7 @@ use common::{test_state, test_target};
 use gitquarry_tracker::domain::board::*;
 use gitquarry_tracker::domain::issue;
 use gitquarry_tracker::storage::board::CardRef;
+use s3db::Cas;
 
 #[tokio::test]
 async fn get_on_a_fresh_repo_is_an_empty_board() {
@@ -255,6 +256,45 @@ async fn column_names_and_notes_are_capped() {
     ));
     let fits = CardRef::Note(format!("first line\nsecond{}", "n".repeat(1024)));
     add_card(&state, &target, 0, fits, "alice", locale).await.unwrap();
+}
+
+/// Long notes used to fill the board's object before its card cap did, and the
+/// next one failed as a storage error (#854).
+#[tokio::test]
+async fn a_board_full_of_long_notes_refuses_one_more_and_still_changes() {
+    let dir = tempfile::tempdir().unwrap();
+    let (state, _fake) = test_state(dir.path()).await;
+    let target = test_target();
+    let locale = gitquarry_i18n::Locale::En;
+    for i in 0..16 {
+        add_column(&state, &target, &format!("{i:-<64}")).await.unwrap();
+    }
+    let note = || CardRef::Note("n".repeat(2 * 1024));
+
+    let mut added = 0;
+    let refused = loop {
+        match add_card(&state, &target, added % 16, note(), "alice", locale).await {
+            Ok(moved) => assert_eq!(moved.cas, Cas::Ok),
+            Err(e) => break e,
+        }
+        added += 1;
+    };
+
+    assert!(is_invalid(&refused), "{refused:#}");
+    assert_eq!(added, 120);
+    let (board, _etag) = get(&state, &target).await.unwrap();
+    let first = board.columns[0].cards[0].id;
+    assert_eq!(remove_card(&state, &target, first, locale).await.unwrap(), Cas::Ok);
+    for _ in added - 1..200 {
+        let card = CardRef::Note("n".to_string());
+        let moved = add_card(&state, &target, 0, card, "alice", locale).await.unwrap();
+        assert_eq!(moved.cas, Cas::Ok);
+    }
+    let (board, _etag) = get(&state, &target).await.unwrap();
+    let last = board.columns[0].cards[0].id;
+    move_card_to_column(&state, &target, last, 1, "alice", locale)
+        .await
+        .unwrap();
 }
 
 #[tokio::test]

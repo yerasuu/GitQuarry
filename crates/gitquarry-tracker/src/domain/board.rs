@@ -38,9 +38,13 @@ const MAX_NOTE_BYTES: usize = 2 * 1024;
 /// more than anyone uses.
 const MAX_COLUMNS: usize = 16;
 
-/// With every card a maximal note this keeps the board object around
-/// 400 KiB; boards past this belong in issues and milestones.
+/// Boards past this belong in issues and milestones.
 const MAX_CARDS: usize = 200;
+
+/// Most text all the notes of a board hold together. `s3db` refuses an object
+/// over 256 KiB, which [`MAX_CARDS`] notes of [`MAX_NOTE_BYTES`] would be; the
+/// rest is room for the columns and every card's own fields.
+const MAX_ALL_NOTES_BYTES: usize = 240 * 1024;
 
 /// A WIP limit is advisory, so this only rules out values that can't be
 /// one: a column can never hold more than [`MAX_CARDS`] anyway.
@@ -247,6 +251,20 @@ pub async fn add_card(
         bail!(DomainError::Invalid(format!(
             "too many cards on the board (max {MAX_CARDS})"
         )));
+    }
+    if let CardRef::Note(text) = &card {
+        let notes = board.columns.iter().flat_map(|c| &c.cards);
+        let stored: usize = notes
+            .map(|c| match &c.card {
+                CardRef::Note(text) => text.len(),
+                CardRef::Issue(_) | CardRef::MergeRequest(_) => 0,
+            })
+            .sum();
+        if stored + text.len() > MAX_ALL_NOTES_BYTES {
+            bail!(DomainError::Invalid(format!(
+                "too much text in the board's notes (max {MAX_ALL_NOTES_BYTES} bytes in all)"
+            )));
+        }
     }
     if !matches!(card, CardRef::Note(_)) && board.columns.iter().flat_map(|c| &c.cards).any(|c| c.card == card) {
         bail!(DomainError::Invalid(i18n::board_card_already_on_board(locale)));
