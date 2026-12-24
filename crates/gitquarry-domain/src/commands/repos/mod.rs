@@ -11,14 +11,12 @@ mod render;
 mod usage;
 
 use super::operator;
-use anyhow::{Context, Result, bail};
+use anyhow::{Result, bail};
 use args::{Args, Command, USAGE};
 use gitquarry_core::app::AppContext;
 use gitquarry_core::domain::repo_batch::{self, BatchError};
-use gitquarry_core::{config, storage};
 use purge::PurgeOutcome;
 use serde_json::{Value, json};
-use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub async fn run(rest: &[String]) -> Result<()> {
@@ -33,7 +31,7 @@ pub async fn run(rest: &[String]) -> Result<()> {
         }
         Some(args) => args,
     };
-    let ctx = open(args.bucket.clone()).await?;
+    let ctx = operator::instance(args.bucket.clone()).await?;
     match &args.command {
         Command::List => {
             let rows = gitquarry_core::domain::repo_select::select(&ctx, &args.selector).await?;
@@ -189,62 +187,4 @@ async fn purge_command(ctx: &AppContext, args: &Args) -> Result<()> {
         );
     }
     Ok(())
-}
-
-/// An instance over the configured bucket with every optional module off:
-/// nothing here serves, and no mirror syncs behind the command.
-async fn open(bucket: Option<String>) -> Result<AppContext> {
-    let config_path = config::Config::resolve_path()?;
-    let conf =
-        config::Config::load_from(&config_path).with_context(|| format!("couldn't read {}", config_path.display()))?;
-    let bucket = match bucket {
-        Some(b) => b,
-        None => conf
-            .default_bucket_name()
-            .map(str::to_string)
-            .context("--bucket NAME required (config has more than one bucket and no default_bucket)")?,
-    };
-    let bucket_cfg = conf.bucket(&bucket)?.clone();
-    let backend = storage::build_backend(&bucket_cfg)?.backend;
-    let cipher =
-        gitquarry_core::crypto::bootstrap::open_cipher(backend.as_ref(), bucket_cfg.passphrase.expose()).await?;
-    gitquarry_core::migrations::ensure_readable(backend.as_ref(), &cipher).await?;
-    Ok(AppContext {
-        bucket,
-        ssh_bind: String::new(),
-        mirrors_root: std::env::temp_dir().join("gitquarry-repos-command"),
-        config_path,
-        exe_path: std::env::current_exe().context("locating the gitquarry binary")?,
-        backend,
-        locks: Default::default(),
-        names_in_creation: Default::default(),
-        copy_slots: Default::default(),
-        incoming_bytes: Default::default(),
-        cipher: Arc::new(cipher),
-        mirror_max_age: std::time::Duration::from_secs(60),
-        mirror_max_size_bytes: 0,
-        mirror_large_repo_threshold_bytes: u64::MAX,
-        oidc: None,
-        search_rate_limiter: Default::default(),
-        tracker_write_rate_limiter: Default::default(),
-        login_attempts: Default::default(),
-        username_lookups: Default::default(),
-        git_rate_limiter: Default::default(),
-        suggest_rate_limiter: Default::default(),
-        api_limits: Default::default(),
-        lfs_limits: Default::default(),
-        federation: None,
-        tracker: None,
-        artifacts: None,
-        allow_push_create: false,
-        trust_forwarded_for: false,
-        webhooks: Default::default(),
-        mirror_asset_trust: Default::default(),
-        events: Default::default(),
-        mirror_sync: None,
-        visible_repo_uids_cache: Default::default(),
-        home_page_cache: Default::default(),
-        shutdown: Default::default(),
-        readiness: Default::default(),
-    })
 }
