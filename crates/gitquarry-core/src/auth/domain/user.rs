@@ -347,7 +347,7 @@ pub async fn set_email(
 }
 
 /// Puts `previous` back as `username`'s primary address in place of `lost`,
-/// whose claim another account won, or leaves them without one if somebody
+/// which another request won, or leaves them without one if somebody
 /// took that one as well while the record didn't have it.
 ///
 /// # Errors
@@ -367,7 +367,10 @@ async fn restore_email(ctx: &AppContext, username: &str, lost: &str, previous: O
         && !access::confirm_email(ctx.backend().as_ref(), &ctx.cipher, previous, username).await?
     {
         replace(previous, None).await?;
+        access::release_email(ctx.backend().as_ref(), &ctx.cipher, previous, username).await;
     }
+    // Still theirs when it was lost to a secondary address.
+    access::release_email(ctx.backend().as_ref(), &ctx.cipher, lost, username).await;
     invalidate_cached_signatures(ctx).await;
     Ok(())
 }
@@ -980,6 +983,8 @@ pub async fn add_secondary_email(
         })
         .await
         .context("another account took the address meanwhile, and it couldn't be taken off this one: remove it")?;
+        access::release_secondary_email(backend.as_ref(), &ctx.cipher, &email, username).await;
+        invalidate_cached_signatures(ctx).await;
         bail!("{}", gitquarry_i18n::shared::auth::email_already_associated(locale));
     }
     Ok(Cas::Ok)

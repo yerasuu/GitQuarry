@@ -150,6 +150,7 @@ serves for the running version.
 - A push that lands while the repository's settings are being saved counts against its owner's storage quota. Its size was left out for good.
 - Deleting a repository fails, with nothing changed, when it can't be listed for the purge that follows its grace window. It used to be deleted anyway and its data stayed in the bucket for good.
 - An email address claimed by an account that ended up without it, after a crash or two edits at once, can be set on another account or used to create one, and so can an ssh key when creating an account. It stayed refused as already taken for good.
+- An address that one account sets as its email while another adds it as an additional one stays with one of them. Both could end up with it, and the commits of one were shown as the other's.
 - A merge request edited at the very moment it was merged shows as merged. It stayed open, with its commit already on the target branch.
 - A group can no longer be deleted while a subgroup of it is being created, which left the subgroup without its parent and its name free for whoever took the parent's next. A group and a repository created with the same path at the same time no longer both succeed: at most one stays, and sometimes neither, so try again.
 - `gitquarry fsck` no longer lists LFS objects, releases, merge requests, issues, webhooks and mirror records as unexpected. Only objects gitquarry never writes are left in that list.

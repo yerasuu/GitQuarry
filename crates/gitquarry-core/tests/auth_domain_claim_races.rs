@@ -326,3 +326,61 @@ async fn an_account_created_with_an_email_taken_meanwhile_is_not_created() {
     assert!(lab.user("alice").await.is_none());
     assert_eq!(lab.holder(EMAIL).await.as_deref(), Some("bob"));
 }
+
+/// How many claims on secondary addresses the bucket has.
+async fn secondary_claims(lab: &Lab) -> usize {
+    let claims = lab.calm.backend.list_prefix(".conf/index/secondary-email/").await;
+    claims.unwrap().len()
+}
+
+#[tokio::test]
+async fn an_address_added_while_another_account_sets_it_as_its_email_is_refused() {
+    let lab = Lab::new(&["alice", "bob"]).await;
+    let bobs = Arc::clone(&lab.calm);
+    let (busy, bucket) = lab.interrupted(Before::Put, ALICE, async move {
+        assert_eq!(set_email(&bobs, "bob", EMAIL).await.unwrap(), Cas::Ok);
+    });
+
+    let added = add_email(&busy, "alice").await;
+
+    assert!(bucket.happened().await);
+    assert!(added.is_err(), "{added:?}");
+    assert!(lab.user("alice").await.unwrap().secondary_emails.is_empty());
+    assert_eq!(secondary_claims(&lab).await, 0);
+    assert_eq!(lab.holder(EMAIL).await.as_deref(), Some("bob"));
+}
+
+#[tokio::test]
+async fn an_email_set_while_another_account_adds_the_address_is_refused() {
+    let lab = Lab::new(&["alice", "bob"]).await;
+    set_email(&lab.calm, "alice", "old@example.com").await.unwrap();
+    let bobs = Arc::clone(&lab.calm);
+    let (busy, bucket) = lab.interrupted(Before::Put, ALICE, async move {
+        assert_eq!(add_email(&bobs, "bob").await.unwrap(), Cas::Ok);
+    });
+
+    let set = set_email(&busy, "alice", EMAIL).await;
+
+    assert!(bucket.happened().await);
+    assert!(set.is_err(), "{set:?}");
+    assert_eq!(lab.holder("old@example.com").await.as_deref(), Some("alice"));
+    assert!(lab.calm.backend.get(EMAIL_CLAIM).await.unwrap().1.is_none());
+    let found = access::resolve_by_any_email(lab.calm.backend.as_ref(), &lab.calm.cipher, EMAIL).await;
+    assert_eq!(found.unwrap().map(|u| u.username).as_deref(), Some("bob"));
+}
+
+#[tokio::test]
+async fn an_account_created_with_an_email_added_elsewhere_meanwhile_is_not_created() {
+    let lab = Lab::new(&["bob"]).await;
+    let bobs = Arc::clone(&lab.calm);
+    let (busy, bucket) = lab.interrupted(Before::Put, ALICE, async move {
+        assert_eq!(add_email(&bobs, "bob").await.unwrap(), Cas::Ok);
+    });
+
+    let created = user::create(&busy, newcomer(Some(EMAIL), None)).await;
+
+    assert!(bucket.happened().await);
+    assert_eq!(created.unwrap(), None);
+    assert!(lab.user("alice").await.is_none());
+    assert!(lab.calm.backend.get(EMAIL_CLAIM).await.unwrap().1.is_none());
+}

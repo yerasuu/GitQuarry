@@ -50,13 +50,23 @@ pub(crate) async fn claim_email(backend: &dyn Backend, cipher: &Cipher, email: &
 }
 
 /// Settles [`claim_email`] once `username`'s record has the address — same
-/// contract [`super::pubkey::confirm_pubkey`] has.
+/// contract [`super::pubkey::confirm_pubkey`] has, except that `false` also
+/// means it became somebody's secondary address meanwhile, `username`'s own
+/// included. The claim is still `username`'s then: release it once the record
+/// doesn't have the address.
+///
+/// The two kinds of address have an index each, so neither claim stops the
+/// other. Both sides look at the other index after their record is written, so
+/// the last to write sees the first; two that see each other both give up.
 ///
 /// # Errors
 ///
-/// The claim couldn't be read or written, or kept changing.
+/// A claim couldn't be read or written, or kept changing.
 pub(crate) async fn confirm_email(backend: &dyn Backend, cipher: &Cipher, email: &str, username: &str) -> Result<bool> {
-    username_claim::confirm::<EmailPointer>(&User::EMAIL_INDEX, backend, cipher, email, username).await
+    Ok(
+        username_claim::confirm::<EmailPointer>(&User::EMAIL_INDEX, backend, cipher, email, username).await?
+            && resolve_by_secondary_email(backend, cipher, email).await?.is_none(),
+    )
 }
 
 /// Best-effort delete of `username`'s claim on a primary address — same
@@ -130,18 +140,22 @@ pub async fn claim_secondary_email(
 }
 
 /// Settles [`claim_secondary_email`] once `username`'s record lists the
-/// address — same contract [`super::pubkey::confirm_pubkey`] has.
+/// address — same contract as [`confirm_email`], with `false` for an address
+/// that became somebody's primary one.
 ///
 /// # Errors
 ///
-/// The claim couldn't be read or written, or kept changing.
+/// A claim couldn't be read or written, or kept changing.
 pub async fn confirm_secondary_email(
     backend: &dyn Backend,
     cipher: &Cipher,
     email: &str,
     username: &str,
 ) -> Result<bool> {
-    username_claim::confirm::<UsernamePointer>(&SECONDARY_EMAIL_INDEX, backend, cipher, email, username).await
+    Ok(
+        username_claim::confirm::<UsernamePointer>(&SECONDARY_EMAIL_INDEX, backend, cipher, email, username).await?
+            && super::pubkey::resolve_by_email(backend, cipher, email).await?.is_none(),
+    )
 }
 
 /// Best-effort delete of `username`'s claim on a secondary email — same
