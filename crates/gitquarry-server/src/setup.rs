@@ -176,7 +176,11 @@ async fn handler_get(State(state): State_, Query(query): Query<TokenQuery>) -> R
     if !state.token_matches(&query.token) {
         return token_refused();
     }
-    Html(render_form(None, state.prefill.as_ref(), &state.token)).into_response()
+    let values = state
+        .prefill
+        .as_ref()
+        .map_or_else(FieldValues::blank, FieldValues::from);
+    Html(render_form(None, state.prefill.is_some(), &values, &state.token)).into_response()
 }
 
 /// Every field is driver-prefixed and read only by that one driver's arm of
@@ -268,7 +272,8 @@ async fn handler_post(State(state): State_, Form(form): Form<WizardForm>) -> Res
                 StatusCode::BAD_REQUEST,
                 Html(render_form(
                     Some(&format!("{e:#}")),
-                    state.prefill.as_ref(),
+                    state.prefill.is_some(),
+                    &FieldValues::from(&form),
                     &state.token,
                 )),
             )
@@ -555,10 +560,10 @@ async fn seed_admin_user(
     Ok(())
 }
 
-/// Every field the form can pre-fill, minus the admin user (never
-/// pre-filled: seeding one is the entire reason this run of the wizard
-/// exists). [`Self::blank`] for the no-config-at-all path; [`Self::from`] for
-/// the existing-but-fresh-bucket one.
+/// Every field the form shows a value in, which is all of them but the
+/// passwords: those are never written back into a page. The admin user is only
+/// there on a refused submit, never from a config: seeding one is the reason
+/// the wizard runs.
 struct FieldValues {
     name: String,
     driver: &'static str,
@@ -571,6 +576,8 @@ struct FieldValues {
     r2_account_id: String,
     r2_access_key_id: String,
     local_bucket: String,
+    admin_username: String,
+    admin_email: String,
 }
 
 impl FieldValues {
@@ -587,6 +594,8 @@ impl FieldValues {
             r2_account_id: String::new(),
             r2_access_key_id: String::new(),
             local_bucket: String::new(),
+            admin_username: String::new(),
+            admin_email: String::new(),
         }
     }
 }
@@ -619,11 +628,35 @@ impl From<&Prefill> for FieldValues {
     }
 }
 
-fn render_form(error: Option<&str>, prefill: Option<&Prefill>, token: &str) -> String {
+impl From<&WizardForm> for FieldValues {
+    fn from(form: &WizardForm) -> Self {
+        FieldValues {
+            name: form.name.clone(),
+            driver: match form.driver.as_str() {
+                "r2" => "r2",
+                "local" => "local",
+                _ => "s3",
+            },
+            s3_bucket: form.s3_bucket.clone(),
+            s3_region: form.s3_region.clone(),
+            s3_endpoint_url: form.s3_endpoint_url.clone(),
+            s3_access_key_id: form.s3_access_key_id.clone(),
+            s3_path_style: form.s3_path_style == "1",
+            r2_bucket: form.r2_bucket.clone(),
+            r2_account_id: form.r2_account_id.clone(),
+            r2_access_key_id: form.r2_access_key_id.clone(),
+            local_bucket: form.local_bucket.clone(),
+            admin_username: form.admin_username.clone(),
+            admin_email: form.admin_email.clone(),
+        }
+    }
+}
+
+fn render_form(error: Option<&str>, prefilled: bool, v: &FieldValues, token: &str) -> String {
     let flash = error
         .map(|e| format!("<p class=\"flash flash-err\">{}</p>", esc(e)))
         .unwrap_or_default();
-    let intro = if prefill.is_some() {
+    let intro = if prefilled {
         r#"<p class="muted">This bucket's config already connects fine, but nobody has created an
 admin user for the web UI yet — everything below is filled in from <code>gitquarry.toml</code>,
 edit anything that needs it. Secrets are never shown: leave them blank to keep the stored ones.
@@ -634,18 +667,25 @@ storage driver and its credentials, the passphrase that encrypts everything that
 and an admin user for the web UI. It gets saved to <code>gitquarry.toml</code> (local) and to the
 bucket itself.</p>"#
     };
-    let v = prefill.map(FieldValues::from).unwrap_or_else(FieldValues::blank);
     let selected = |driver: &str| if v.driver == driver { "selected" } else { "" };
     let checked = |flag: bool| if flag { "checked" } else { "" };
     let val = esc; // same escaping an attribute value needs as a text node
     // Secrets are never rendered back: this page is served to whoever
     // reaches the port before an admin exists. Blank keeps the stored one.
-    let keep_hint = if prefill.is_some() {
+    let keep_hint = if prefilled {
         r#" placeholder="(stored — leave blank to keep)""#
     } else {
         ""
     };
-    let passphrase_attrs = if prefill.is_some() { keep_hint } else { " required" };
+    let passphrase_attrs = if prefilled { keep_hint } else { " required" };
+    // Left out when empty so a fresh form has no `value` on the admin fields.
+    let typed = |value: &str| {
+        if value.is_empty() {
+            String::new()
+        } else {
+            format!(r#" value="{}""#, esc(value))
+        }
+    };
     let body = format!(
         r#"{intro}
 <p class="muted">This page doesn't use JavaScript, so it shows all three drivers' fields together
@@ -696,8 +736,8 @@ shared between sections.</p>
 </table>
 <h4>admin user (web UI)</h4>
 <table class="commit-meta">
-<tr><td>username</td><td><input name="admin_username" size="30" required></td></tr>
-<tr><td>email</td><td><input type="email" name="admin_email" size="30" placeholder="optional, but only settable here or later via /_users"></td></tr>
+<tr><td>username</td><td><input name="admin_username" size="30" required{admin_username}></td></tr>
+<tr><td>email</td><td><input type="email" name="admin_email" size="30"{admin_email} placeholder="optional, but only settable here or later via /_users"></td></tr>
 <tr><td>password</td><td><input type="password" name="admin_password" size="30" required></td></tr>
 <tr><td>confirm password</td><td><input type="password" name="admin_password_confirm" size="30" required></td></tr>
 </table>
@@ -717,6 +757,8 @@ shared between sections.</p>
         r2_account_id = val(&v.r2_account_id),
         r2_access_key_id = val(&v.r2_access_key_id),
         local_bucket = val(&v.local_bucket),
+        admin_username = typed(&v.admin_username),
+        admin_email = typed(&v.admin_email),
     );
     layout("setup", "", &body, "", "", "", gitquarry_i18n::Locale::DEFAULT)
 }

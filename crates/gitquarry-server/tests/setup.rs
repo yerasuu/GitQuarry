@@ -533,3 +533,41 @@ async fn an_admin_name_taken_by_a_repo_or_a_group_is_refused_until_another_is_ty
     let (admin, _) = access::get_user(backend, &outcome.cipher, "admin").await.unwrap();
     assert!(admin.unwrap().is_admin);
 }
+
+#[tokio::test]
+async fn a_refused_submit_keeps_what_was_typed_except_the_passwords() {
+    let dir = tempfile::tempdir().unwrap();
+    let wizard = start(&dir.path().join("gitquarry.toml"), None).await;
+    let fields = [
+        ("name", "typed-name"),
+        ("driver", "r2"),
+        ("s3_bucket", "typed-s3-bucket"),
+        ("s3_region", "typed-region"),
+        ("s3_endpoint_url", "https://typed.example"),
+        ("s3_access_key_id", "typed-s3-key-id"),
+        ("s3_secret_access_key", "hidden-s3-secret"),
+        ("s3_path_style", "1"),
+        ("r2_bucket", "typed-r2-bucket"),
+        ("r2_account_id", "typed-account"),
+        ("r2_access_key_id", "typed-r2-key-id"),
+        ("r2_secret_access_key", "hidden-r2-secret"),
+        ("local_bucket", "/typed/directory"),
+        ("passphrase", "hidden-passphrase"),
+        ("admin_username", "typed-admin"),
+        ("admin_email", "typed\"@example.com"),
+        ("admin_password", "hidden-password"),
+        ("admin_password_confirm", "hidden-mismatch"),
+    ];
+    let (status, html) = wizard.post(&fields).await;
+    assert_eq!(status, 400, "{html}");
+    for (field, value) in fields {
+        if value.starts_with("hidden-") {
+            assert!(!html.contains(value), "{field} was rendered back: {html}");
+        } else if value.starts_with("typed-") || value.starts_with("https://typed") || value.starts_with('/') {
+            assert!(html.contains(&format!(r#"value="{value}""#)), "{field} lost: {html}");
+        }
+    }
+    assert!(html.contains(r#"value="typed&quot;@example.com""#), "{html}");
+    assert!(html.contains(r#"<option value="r2" selected>"#), "{html}");
+    assert!(html.contains(r#"name="s3_path_style" value="1" checked"#), "{html}");
+}
