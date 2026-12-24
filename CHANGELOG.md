@@ -143,6 +143,7 @@ serves for the running version.
 
 ### Fixed
 
+- Creating a user on `/_users` with an email or SSH key that is already in use says so. It said that the name was taken.
 - Adding a note to a board whose notes already hold 240 KiB is refused with the reason. It failed as a server error a little past that.
 - Linking a peer credential twice at once keeps the last one, or says that it wasn't stored. It said it was linked with the other secret in place.
 - Listing merge requests, issues or milestones fails when one of them can't be read or decrypted, and the log names it. It was left out in silence, as if it had never existed.

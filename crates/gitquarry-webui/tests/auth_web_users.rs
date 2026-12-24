@@ -217,3 +217,45 @@ async fn toggle_federation_moderator_flips_the_flag_and_nothing_else() {
     carol.post(&app, "/_users", &fields).await;
     assert!(!user(&ctx, "alice").await.is_federation_moderator);
 }
+
+#[tokio::test]
+async fn a_refused_user_says_what_is_taken_in_the_viewers_language() {
+    use gitquarry_i18n::Locale::{En, Es};
+    use gitquarry_i18n::shared::auth::{email_already_associated, key_already_associated, name_already_taken};
+    const KEY: &str = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIK787z0ABFAXS4w2j6x8H+c/+hhOEFYZwauXxV9nstMy alice@laptop";
+    let dir = tempfile::tempdir().unwrap();
+    let (ctx, app, carol) = setup(dir.path()).await;
+    let first = [
+        ("user_action", "add_user"),
+        ("username", "bob"),
+        ("email", "bob@example.com"),
+        ("pubkey", KEY),
+    ];
+    carol.post(&app, "/_users", &first).await;
+    assert_eq!(user(&ctx, "bob").await.pubkeys.len(), 1);
+
+    let spanish = Session {
+        cookie: format!("{}; locale=es", carol.cookie),
+        csrf: carol.csrf.clone(),
+    };
+    for (session, locale) in [(&carol, En), (&spanish, Es)] {
+        for (username, email, pubkey, refusal) in [
+            ("dan", "bob@example.com", "", email_already_associated(locale)),
+            ("dan", "", KEY, key_already_associated(locale)),
+            ("dan", "dan@example.com", KEY, key_already_associated(locale)),
+            ("alice", "bob@example.com", KEY, name_already_taken(locale, "alice")),
+        ] {
+            let fields = [
+                ("user_action", "add_user"),
+                ("username", username),
+                ("email", email),
+                ("pubkey", pubkey),
+            ];
+            let html = session.post(&app, "/_users", &fields).await.body;
+            assert!(html.contains(&refusal), "{username} {email}: {html}");
+            if username == "dan" {
+                assert!(!html.contains(&name_already_taken(locale, "dan")), "{html}");
+            }
+        }
+    }
+}

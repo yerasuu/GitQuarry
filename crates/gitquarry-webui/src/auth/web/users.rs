@@ -20,6 +20,7 @@ use gitquarry_core::auth::access;
 use gitquarry_core::auth::domain;
 use gitquarry_core::auth::entities::{Permission, User};
 use gitquarry_core::storage::Cas;
+use gitquarry_core::storage::settings;
 use gitquarry_core::storage::uid::Uid;
 use maud::{Markup, PreEscaped, html};
 use std::collections::{BTreeSet, HashMap};
@@ -260,6 +261,44 @@ pub(crate) async fn handler_users_post(
     .into_response())
 }
 
+/// Which of the three things [`domain::user::create`] claims was in the way,
+/// since it only says that one was. A claim another creation hasn't finished
+/// shows no holder, so what is left once the name is free is blamed on the
+/// key or the email, never on the name.
+async fn taken_refusal(
+    ctx: &gitquarry_core::app::AppContext,
+    username: &str,
+    email: &str,
+    pubkey: Option<&str>,
+    locale: gitquarry_i18n::Locale,
+) -> Result<String> {
+    use gitquarry_i18n::shared::auth;
+    let backend = ctx.backend();
+    let backend = backend.as_ref();
+    if access::namespace_reserved(backend, &ctx.cipher, username).await?
+        || settings::repo_name_claim(backend, &ctx.cipher, username)
+            .await?
+            .is_some()
+    {
+        return Ok(auth::name_already_taken(locale, username));
+    }
+    if let Some(pubkey) = pubkey {
+        let fingerprint = access::key_fingerprint(pubkey)?;
+        if email.is_empty()
+            || access::resolve_by_fingerprint(backend, &ctx.cipher, &fingerprint)
+                .await?
+                .is_some()
+        {
+            return Ok(auth::key_already_associated(locale));
+        }
+    }
+    Ok(if email.is_empty() {
+        auth::name_already_taken(locale, username)
+    } else {
+        auth::email_already_associated(locale)
+    })
+}
+
 /// One user's worth of read-modify-write, per action — replaces the old
 /// single whole-blob CAS: every branch here touches only the one user
 /// object the action names (plus, for `add_user`/`delete_user`/pubkey
@@ -299,7 +338,10 @@ pub(crate) async fn apply_users_action(
                 Ok(cas) => cas,
                 Err(e) => return Ok(Err(e.to_string())),
             };
-            cas.ok_or_else(|| gitquarry_i18n::shared::auth::name_already_taken(locale, username))
+            match cas {
+                Some(cas) => Ok(cas),
+                None => Err(taken_refusal(ctx, username, &form.email, pubkey.as_deref(), locale).await?),
+            }
         }
         "delete_user" => {
             domain::user::delete(ctx, &form.username).await?;
