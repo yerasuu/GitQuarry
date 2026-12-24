@@ -203,10 +203,10 @@ async fn remote_sha(ctx: &AppContext, mirror: &ExternalMirror, ref_name: &str) -
 }
 
 /// Whether `sha` and its history are in the served mirror, after fetching
-/// any pack of the bucket it lacks: the pack a remote-side force uploaded
+/// any pack of the bucket it lacks: the pack [`super::keep_objects`] uploaded
 /// changes no ref, so a mirror already in line with the manifest never
 /// downloaded it.
-async fn objects_present(resolved: &ResolvedRepo, served: &Path, sha: &str) -> Result<bool> {
+pub(crate) async fn objects_present(resolved: &ResolvedRepo, served: &Path, sha: &str) -> Result<bool> {
     if gitquarry_core::git::objects_complete(served, sha).await? {
         return Ok(true);
     }

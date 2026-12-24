@@ -18,6 +18,7 @@ mod release_queue;
 mod release_trash_command;
 mod release_trash_retention;
 mod restore;
+mod unsaved;
 
 pub(crate) use apply::run_deletions;
 pub(crate) use pending::purge_expired_applied;
@@ -40,3 +41,4 @@ pub use restore::{
     AUDIT_DELETION_RESTORED, RestorePlan, RestoreRefused, RestoreRequest, preview_restore, restorable,
     restore_deleted_ref,
 };
+pub(crate) use unsaved::keep_unsaved;

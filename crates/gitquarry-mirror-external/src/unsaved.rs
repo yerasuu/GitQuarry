@@ -31,7 +31,9 @@ pub(crate) struct Unsaved {
 /// `mirror` pulls again without losing a commit: its remote is at the same sha
 /// or, for a branch, ahead of it. The rest stay as they are
 /// ([`Unsaved::left`]), since the served mirror may be the one place that has
-/// their commits.
+/// their commits. Any manifest write drops them from it, so they are kept as
+/// records first (`crate::deletion::keep_unsaved`), except the ones
+/// [`needs_record`] leaves out.
 ///
 /// The `last_synced` of every mirror of the repo is corrected first, for every
 /// unsaved ref and whatever `mirror` tracks: any manifest write drops the ref
@@ -92,6 +94,13 @@ pub(crate) async fn take_back_unsaved_refs(
     }
 
     let pullable = pulled_again(mirror, bare_repo, &unsaved, &saved, remote_refs).await?;
+    let mut lost = Vec::new();
+    for (name, sha) in unsaved.iter().filter(|(name, _)| !pullable.contains(*name)) {
+        if needs_record(mirror, bare_repo, name, sha, saved.get(name), remote_refs).await? {
+            lost.push((name.clone(), sha.clone()));
+        }
+    }
+    crate::deletion::keep_unsaved(ctx, resolved, mirror, bare_repo, &lost).await?;
     let left: BTreeSet<String> = unsaved.into_keys().filter(|name| !pullable.contains(name)).collect();
     info!(repo = %resolved.uid, mirror = %mirror.id, pulled_again = pullable.len(), left = left.len(), "refs pulled earlier were never stored");
 
@@ -125,6 +134,40 @@ fn corrections<'a>(
         let held = synced_to.get(name).map(String::as_str);
         (held.is_none() || synced == sha).then_some((name.as_str(), held))
     })
+}
+
+/// Whether an unsaved ref that isn't pulled again has to be kept as a record.
+/// Not a branch that the bucket has further ahead: nothing of it is lost.
+///
+/// TODO(#837): nor one that the remote of `mirror` rewrote, where storing it
+/// would drop nothing `saved` in the bucket. It is only reported as diverged,
+/// until it is decided whether such commits become refs of this repo again.
+async fn needs_record(
+    mirror: &ExternalMirror,
+    bare_repo: &Path,
+    name: &str,
+    sha: &str,
+    saved: Option<&String>,
+    remote_refs: &HashMap<String, String>,
+) -> Result<bool> {
+    let rewritten = mirror.direction.allows_pull()
+        && crate::deletion::in_scope(mirror, name)
+        && remote_refs.get(name).is_some_and(|remote| remote != sha);
+    let Some(saved) = saved else {
+        return Ok(!rewritten);
+    };
+    // Another host may have stored `saved` since, with no object of it here.
+    if !name.starts_with("refs/heads/")
+        || !gitquarry_core::git::missing_objects(bare_repo, [saved.as_str()])
+            .await?
+            .is_empty()
+    {
+        return Ok(true);
+    }
+    if gitquarry_core::git::is_ancestor(bare_repo, sha, saved).await? {
+        return Ok(false);
+    }
+    Ok(!(rewritten && gitquarry_core::git::is_ancestor(bare_repo, saved, sha).await?))
 }
 
 /// The unsaved refs `mirror` can take back. A tag only at the very object its

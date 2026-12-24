@@ -38,6 +38,7 @@ mod restore;
 
 pub(crate) use record::purge_expired;
 pub use record::{ForcedOverwrite, ForcedRestorePoint, ForcedStatus, list_forced, restorable, restore_points};
+pub(crate) use restore::objects_present;
 pub use restore::{
     AUDIT_REF_FORCE_RESTORED, ForceRestorePlan, ForceRestoreRefused, ForceRestoreRequest, remote_recovery_command,
     restore_overwritten,
@@ -51,6 +52,7 @@ use crate::pulled_refs::{MANIFEST_CAS_MAX_RETRIES, Persisted, PulledRef, persist
 use anyhow::{Result, bail};
 use gitquarry_core::app::{AppContext, ResolvedRepo};
 use std::fmt;
+use std::path::Path;
 use std::str::FromStr;
 use tracing::{info, warn};
 
@@ -457,7 +459,7 @@ async fn force_remote(
     let (name, record) = record::record_forced(ctx, &resolved.uid, &mirror.id, wanted).await?;
     // A pack nothing references if the push then fails: it costs storage
     // until the next `gitquarry repack`, which drops it, and nothing else.
-    if let Err(e) = keep_remote_objects(ctx, resolved, workspace, &wanted.overwritten_sha).await {
+    if let Err(e) = keep_objects(ctx, resolved, workspace.git_dir(), &wanted.overwritten_sha).await {
         discard_record(ctx, resolved, mirror, &name).await;
         return Err(e);
     }
@@ -497,8 +499,9 @@ async fn force_remote(
 }
 
 /// Uploads a pack of what `sha` reaches that no ref of the manifest does, so
-/// the bucket holds the remote's overwritten history. Counted against the
-/// owner's quota like any pack.
+/// the bucket holds a history only a record names: the remote's overwritten
+/// one, or one never stored (`crate::deletion::keep_unsaved`). Counted against
+/// the owner's quota like any pack. `git_dir` has all of it.
 ///
 /// The pack leaves out what the refs reach, and there is no manifest write to
 /// conflict if one of them goes meanwhile and a repack drops its objects. So
@@ -509,13 +512,7 @@ async fn force_remote(
 /// # Errors
 ///
 /// A bucket or git failure, or refs that changed during every attempt.
-async fn keep_remote_objects(
-    ctx: &AppContext,
-    resolved: &ResolvedRepo,
-    workspace: &Workspace,
-    sha: &str,
-) -> Result<()> {
-    let git_dir = workspace.git_dir();
+pub(crate) async fn keep_objects(ctx: &AppContext, resolved: &ResolvedRepo, git_dir: &Path, sha: &str) -> Result<()> {
     let mut manifest = resolved.remote.get_manifest_uncached().await?;
     for attempt in 1..=MANIFEST_CAS_MAX_RETRIES {
         let mut tips: Vec<String> = manifest.refs.values().cloned().collect();
@@ -544,7 +541,7 @@ async fn keep_remote_objects(
         manifest = now;
         gitquarry_core::storage::cas_retry_backoff(attempt).await;
     }
-    bail!("this repo's refs kept changing while the overwritten history was being stored; nothing was forced")
+    bail!("this repo's refs kept changing while the history of {sha} was being stored")
 }
 
 /// [`ForceDirection::RemoteWins`]: the remote's objects are packed from the

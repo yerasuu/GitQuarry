@@ -86,11 +86,12 @@ pub struct RestorePlan {
     pub already_there: bool,
 }
 
-/// Whether `record` can be restored now: applied, not restored, and within
-/// `mirror`'s retention.
+/// Whether `record` can be restored now: applied, not restored, with its
+/// objects in the bucket, and within `mirror`'s retention.
 pub fn restorable(mirror: &ExternalMirror, record: &PendingDeletion) -> bool {
     record.kind == PendingKind::Ref
         && record.status == PendingStatus::Applied
+        && record.is_kept()
         && !pending::expired(record, &pending::retention_cutoff(mirror))
 }
 
@@ -204,7 +205,7 @@ async fn prepare(
         None => false,
     };
     if !already_there {
-        if !gitquarry_core::git::objects_complete(&local_mirror.path, sha).await? {
+        if !crate::force::objects_present(resolved, &local_mirror.path, sha).await? {
             return Err(RestoreRefused::ObjectsMissing.into());
         }
         if record.side == DeletionSide::Local {

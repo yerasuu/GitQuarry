@@ -214,7 +214,12 @@ saved.
   can pull again without losing a commit (the remote is at the same sha or, for
   a branch, ahead of it) are put back at the manifest's sha and pulled. The
   others are neither pushed nor recorded by the run; one the remote holds at
-  another sha is reported `Diverged`.
+  another sha is reported `Diverged`. The next manifest write drops them from
+  the bare repo, maybe the last place with their commits, so the run first keeps
+  them as records of a deletion here (`deletion::keep_unsaved`, §8.1), never as
+  refs, which a mirror would push. Not those the remote rewrote where the bucket
+  lacks the ref or has a branch at an ancestor (#837, open), nor a branch the
+  bucket has further ahead.
 - **Push.** `git push --end-of-options <url> <ref>:<ref>` with no force. The
   crate also has `push_atomic_to_remote_url` and `push_atomic_with_leases`
   (`--atomic` plus `--force-with-lease=<ref>:<expected>`, an empty expected
@@ -742,6 +747,10 @@ overwritten): `ref_name`, `side`, `class`, `expected_sha` (the `last_synced`
 sha the ref still had), `created_at` (when it was applied), `decided_by`
 (`mirror:<id>` for `Auto`, the approving user for `Confirm`) and
 `decided_at`. `record_pending` never touches an applied or restored record.
+A record of commits pulled and never stored (§2.4) has the same shape, with
+`decided_by` = `mirror:<id>`. Its objects aren't in the bucket yet when it is
+written, so `decided_at` stays empty, and the record not restorable, until
+`force::keep_objects` has uploaded them; the next run completes one cut short.
 
 **Retention.** `ExternalMirror::applied_retention_days` (1 to 365,
 `#[serde(default)]`, `None` = `DEFAULT_APPLIED_RETENTION_DAYS` = 30, checked

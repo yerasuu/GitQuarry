@@ -58,6 +58,10 @@ pub enum PendingStatus {
     /// `created_at` is when the deletion was applied, `decided_by` is
     /// `mirror:<id>` for `Auto` or the user who approved it for `Confirm`, and
     /// `decided_at` when that was decided.
+    ///
+    /// Also what keeps commits a sync pulled and never stored
+    /// (`deletion::unsaved`). Its `decided_at` stays `None` until their
+    /// objects are in the bucket ([`PendingDeletion::is_kept`]).
     Applied,
     /// An [`Self::Applied`] record whose ref a user restored
     /// (`deletion::restore_deleted_ref`), with `restored_by` and
@@ -138,6 +142,13 @@ pub struct PendingDeletion {
 }
 
 impl PendingDeletion {
+    /// Whether the bucket holds the objects of this applied record. `false`
+    /// only for one whose objects a run was still uploading, which nothing may
+    /// be restored from: the ref would name what the bucket doesn't have.
+    pub(super) fn is_kept(&self) -> bool {
+        self.decided_at.is_some()
+    }
+
     fn queued(candidate: &DeletionCandidate) -> Self {
         PendingDeletion {
             ref_name: candidate.ref_name.clone(),
@@ -570,6 +581,30 @@ pub(crate) async fn record_applied(
     decided_by: &str,
     decided_at: Option<&str>,
 ) -> Result<String> {
+    let decided_at = decided_at.map_or_else(now, str::to_string);
+    write_applied(ctx, uid, mirror_id, candidate, decided_by, Some(decided_at)).await
+}
+
+/// [`record_applied`] for commits whose objects the bucket doesn't have yet:
+/// not restorable until the caller sets its `decided_at`, once it does.
+pub(super) async fn record_unsaved(
+    ctx: &AppContext,
+    uid: &Uid,
+    mirror_id: &str,
+    candidate: &DeletionCandidate,
+    decided_by: &str,
+) -> Result<String> {
+    write_applied(ctx, uid, mirror_id, candidate, decided_by, None).await
+}
+
+async fn write_applied(
+    ctx: &AppContext,
+    uid: &Uid,
+    mirror_id: &str,
+    candidate: &DeletionCandidate,
+    decided_by: &str,
+    decided_at: Option<String>,
+) -> Result<String> {
     let secs = unix_now();
     let created_at = gitquarry_core::storage::audit::format_unix_secs(secs);
     let name = format!(
@@ -581,7 +616,7 @@ pub(crate) async fn record_applied(
         side: candidate.side,
         expected_sha: candidate.expected_sha.clone(),
         class: candidate.class,
-        decided_at: Some(decided_at.map_or_else(|| created_at.clone(), str::to_string)),
+        decided_at,
         created_at,
         status: PendingStatus::Applied,
         decided_by: Some(decided_by.to_string()),

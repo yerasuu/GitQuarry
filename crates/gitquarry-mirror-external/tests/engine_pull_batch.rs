@@ -10,7 +10,7 @@ use gitquarry_mirror_external::engine::{
 use gitquarry_mirror_external::{access, deletion, domain};
 use gitquarry_test_support::{Work, ctx, git};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
@@ -41,6 +41,8 @@ struct Watched {
     trap: Mutex<Option<Trap>>,
     once_opened: Mutex<Option<RaceOnceOpened>>,
     record_writes: AtomicUsize,
+    /// Uploads of a pack fail while set.
+    refuses_packs: AtomicBool,
 }
 
 impl Watched {
@@ -110,6 +112,9 @@ impl Backend for Watched {
     }
     async fn put_stream(&self, key: &str, source: &Path) -> anyhow::Result<()> {
         if key.ends_with(".pack") {
+            if self.refuses_packs.load(Ordering::Relaxed) {
+                anyhow::bail!("the bucket is down");
+            }
             self.writes.lock().unwrap().push("pack");
         }
         self.inner.put_stream(key, source).await
@@ -151,6 +156,7 @@ impl World {
             trap: Mutex::default(),
             once_opened: Mutex::default(),
             record_writes: AtomicUsize::default(),
+            refuses_packs: AtomicBool::default(),
         });
         let ctx = AppContext {
             backend: Arc::clone(&watched) as Arc<dyn Backend>,
@@ -1142,4 +1148,170 @@ async fn the_first_sweep_after_upgrading_deletes_nothing() {
             }
         }
     }
+}
+
+/// Writes a manifest that says nothing about `LOST`, as any push would: the
+/// served mirror then drops every ref the bucket doesn't have.
+async fn another_ref_is_written(w: &World) {
+    let base = w.base.clone();
+    w.edit_manifest(|m| {
+        m.refs.insert("refs/heads/other".to_string(), base);
+    })
+    .await;
+}
+
+/// The shas of `name` that a user can still get back, as records of
+/// deletions here.
+async fn kept(w: &World, name: &str) -> Vec<String> {
+    deletion::list_pending(&w.ctx, &w.repo.uid, &w.mirror_id)
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|r| r.ref_name == name && r.status == deletion::PendingStatus::Applied)
+        .map(|r| r.expected_sha)
+        .collect()
+}
+
+/// Restores `name` from its record as `host` sees the repo.
+async fn restore(w: &World, host: &AppContext, name: &str) {
+    let repo = host.resolve_repo("alice/source").await.unwrap().unwrap();
+    let request = deletion::RestoreRequest {
+        side: deletion::DeletionSide::Local,
+        ref_name: name,
+        expected_sha: None,
+    };
+    deletion::restore_deleted_ref(host, &repo, &w.stored().await, request, "alice")
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn unsaved_commits_of_a_branch_the_forge_deleted_can_be_restored() {
+    for direction in [access::SyncDirection::PullOnly, access::SyncDirection::Bidirectional] {
+        let w = World::new().await;
+        let unsaved = w.forge_gets(&[LOST], "pulled\n").await;
+        w.pulled_but_never_stored(LOST, &unsaved).await;
+        git(&w.target, &["update-ref", "-d", LOST]).await;
+        w.configure(|m| m.direction = direction).await;
+        // In line with the manifest before the commits get to the bucket.
+        drop(w.other_host.open_mirror(&w.repo).await.unwrap());
+
+        w.sync().await;
+        w.sync().await;
+
+        assert_eq!(
+            kept(&w, LOST).await,
+            std::slice::from_ref(&unsaved),
+            "{direction:?}: once"
+        );
+        restore(&w, &w.other_host, LOST).await;
+        assert_eq!(w.holds(LOST).await, Some(unsaved), "{direction:?}");
+        w.assert_bucket_is_whole().await;
+    }
+}
+
+/// A ref restored from such a record would name objects only the served mirror
+/// has.
+#[tokio::test]
+async fn unsaved_commits_whose_upload_failed_are_not_restorable_until_the_next_run() {
+    let w = World::new().await;
+    let unsaved = w.forge_gets(&[LOST], "pulled\n").await;
+    w.pulled_but_never_stored(LOST, &unsaved).await;
+    git(&w.target, &["update-ref", "-d", LOST]).await;
+    let restorable = async || {
+        let mirror = w.stored().await;
+        let records = deletion::list_pending(&w.ctx, &w.repo.uid, &w.mirror_id).await.unwrap();
+        records
+            .iter()
+            .map(|r| deletion::restorable(&mirror, r))
+            .collect::<Vec<_>>()
+    };
+
+    w.watched.refuses_packs.store(true, Ordering::Relaxed);
+    w.sync().await;
+    assert_eq!(restorable().await, [false]);
+
+    w.watched.refuses_packs.store(false, Ordering::Relaxed);
+    w.sync().await;
+    assert_eq!(restorable().await, [true]);
+    restore(&w, &w.ctx, LOST).await;
+    assert_eq!(w.holds(LOST).await, Some(unsaved));
+    w.assert_bucket_is_whole().await;
+}
+
+#[tokio::test]
+async fn kept_commits_are_never_pushed_to_the_forge() {
+    let w = World::new().await;
+    let unsaved = w.forge_gets(&[LOST], "pulled\n").await;
+    w.pulled_but_never_stored(LOST, &unsaved).await;
+    git(&w.target, &["update-ref", "-d", LOST]).await;
+    w.configure(|m| {
+        m.direction = access::SyncDirection::Bidirectional;
+        m.deletions = access::RefDeletionMode::Auto;
+        m.on_diverge.branches = access::OnDiverge::LocalWins;
+    })
+    .await;
+
+    w.sync().await;
+    another_ref_is_written(&w).await;
+    w.sync().await;
+    w.sync().await;
+
+    assert_eq!(kept(&w, LOST).await, [unsaved]);
+    assert_eq!(w.holds(LOST).await, None);
+    assert_eq!(w.forge_holds(LOST).await, None);
+    assert_eq!(w.forge_holds("refs/heads/other").await, Some(w.base.clone()));
+}
+
+#[tokio::test]
+async fn an_unsaved_tag_the_bucket_has_elsewhere_can_be_restored() {
+    let w = World::new().await;
+    let tag = "refs/tags/v1";
+    git(&w.target, &["update-ref", tag, &w.base]).await;
+    w.sync().await;
+    let unsaved = w.commit("moved\n").await;
+    let again = w.commit("moved again\n").await;
+    let target = w.target.to_string_lossy().to_string();
+    git(w.work.path(), &["push", "-qf", &target, &format!("{unsaved}:{tag}")]).await;
+    w.pulled_but_never_stored(tag, &unsaved).await;
+    git(w.work.path(), &["push", "-qf", &target, &format!("{again}:{tag}")]).await;
+
+    w.sync().await;
+
+    assert_eq!(w.holds(tag).await, Some(w.base.clone()), "the bucket's tag stays");
+    assert_eq!(kept(&w, tag).await, std::slice::from_ref(&unsaved));
+    w.edit_manifest(|m| {
+        m.refs.remove(tag);
+    })
+    .await;
+    restore(&w, &w.ctx, tag).await;
+    assert_eq!(w.holds(tag).await, Some(unsaved));
+    w.assert_bucket_is_whole().await;
+}
+
+#[tokio::test]
+async fn unsaved_commits_only_a_later_mirror_tracks_outlive_an_earlier_mirrors_write() {
+    let w = World::new().await;
+    let unsaved = w.forge_gets(&[LOST], "pulled\n").await;
+    w.pulled_but_never_stored(LOST, &unsaved).await;
+    let (_, second) = w.second_mirror(&[("refs/heads/main", &w.base), (LOST, &unsaved)]).await;
+    // Nobody but the served mirror has them any more.
+    let rewritten = w.commit("rewritten\n").await;
+    let second_url = second.to_string_lossy().to_string();
+    git(
+        w.work.path(),
+        &["push", "-qf", &second_url, &format!("{rewritten}:{LOST}")],
+    )
+    .await;
+    w.store_local(|m| {
+        m.branch_patterns = ["main".to_string(), "new".to_string()].into();
+    })
+    .await;
+    let new = w.forge_gets(&["refs/heads/new"], "new\n").await;
+
+    w.sweep().await;
+
+    assert_eq!(w.holds("refs/heads/new").await, Some(new));
+    assert_eq!(kept(&w, LOST).await, [unsaved]);
+    assert_eq!(ref_of(&second, LOST).await, Some(rewritten));
 }

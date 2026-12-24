@@ -438,6 +438,7 @@ serves for the running version.
 - Generated release notes and source archives no longer fail when a repacked repository is synced at that moment.
 - A pull of an external mirror that runs into the purge of its repository leaves nothing in the bucket. It could bring back a repository without settings.
 - Restoring a branch or tag that a mirror deleted no longer brings back a repository purged at that moment.
+- Commits an earlier version pulled from a forge without storing them are no longer lost with the next push when the forge has since deleted their branch or tag, the repository has that tag elsewhere, or only another of its mirrors tracks it. They are listed with the mirror's applied deletions, restorable for the same time, and never pushed on their own.
 
 ### Security
 
