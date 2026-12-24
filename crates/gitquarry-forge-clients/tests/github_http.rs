@@ -5,7 +5,7 @@
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::IntoResponse;
 use gitquarry_forge_clients::github::GitHubForge;
-use gitquarry_forge_clients::{Conditional, ForgeApi, ForgeError, MrPatch, Pacing, next_link};
+use gitquarry_forge_clients::{Conditional, ForgeApi, ForgeError, MrPatch, NewRemoteMr, Pacing, next_link};
 use gitquarry_test_support::fake_github::FakeGitHub;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
@@ -348,4 +348,95 @@ async fn a_quota_whose_reset_is_already_past_is_not_retried_at_once() {
         started.elapsed()
     );
     assert_eq!(hits.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn a_get_is_retried_through_server_errors_with_a_growing_wait() {
+    let (url, hits) = failing_first(2, || StatusCode::BAD_GATEWAY.into_response()).await;
+    let forge = GitHubForge::with_pacing(&url, "tok", quick_pacing()).unwrap();
+
+    let started = Instant::now();
+    assert!(forge.get_merge_request(7).await.unwrap().is_some());
+
+    // 1 s after the first failure, 2 s after the second.
+    assert!(started.elapsed() >= Duration::from_secs(3), "{:?}", started.elapsed());
+    assert_eq!(hits.load(Ordering::SeqCst), 3);
+}
+
+#[tokio::test]
+async fn a_failing_get_stops_at_the_attempt_cap() {
+    let (url, hits) = failing_first(u32::MAX, || StatusCode::BAD_GATEWAY.into_response()).await;
+    let pacing = Pacing {
+        max_attempts: 2,
+        ..quick_pacing()
+    };
+    let forge = GitHubForge::with_pacing(&url, "tok", pacing).unwrap();
+
+    let err = forge.get_merge_request(7).await.unwrap_err();
+
+    assert!(matches!(
+        err.downcast_ref::<ForgeError>(),
+        Some(ForgeError::Status { status: 502, .. })
+    ));
+    assert_eq!(hits.load(Ordering::SeqCst), 2);
+}
+
+fn new_mr() -> NewRemoteMr {
+    NewRemoteMr {
+        title: "t".into(),
+        body: "b".into(),
+        head: "feature".into(),
+        base: "main".into(),
+    }
+}
+
+#[tokio::test]
+async fn a_post_is_not_repeated_after_a_server_error() {
+    let (url, hits) = failing_first(u32::MAX, || StatusCode::BAD_GATEWAY.into_response()).await;
+    let forge = GitHubForge::with_pacing(&url, "tok", quick_pacing()).unwrap();
+
+    let err = forge.create_merge_request(new_mr()).await.unwrap_err();
+
+    assert!(matches!(
+        err.downcast_ref::<ForgeError>(),
+        Some(ForgeError::Status { status: 502, .. })
+    ));
+    assert_eq!(hits.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn a_post_whose_answer_is_lost_is_not_repeated() {
+    use tokio::io::AsyncReadExt;
+
+    // Reads the request and hangs up without answering: the forge may have
+    // created the PR, so sending it again could create a second one.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let accepted = Arc::new(AtomicU32::new(0));
+    {
+        let accepted = accepted.clone();
+        tokio::spawn(async move {
+            loop {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                accepted.fetch_add(1, Ordering::SeqCst);
+                let mut seen = Vec::new();
+                let mut buf = [0u8; 4096];
+                while !seen.ends_with(b"}") {
+                    match socket.read(&mut buf).await {
+                        Ok(n) if n > 0 => seen.extend_from_slice(&buf[..n]),
+                        _ => break,
+                    }
+                }
+            }
+        });
+    }
+    let forge = GitHubForge::with_pacing(&format!("http://{addr}/acme/demo"), "tok", quick_pacing()).unwrap();
+
+    let err = forge.create_merge_request(new_mr()).await.unwrap_err();
+
+    assert!(matches!(
+        err.downcast_ref::<ForgeError>(),
+        Some(ForgeError::Transport(_))
+    ));
+    assert_eq!(accepted.load(Ordering::SeqCst), 1);
 }
