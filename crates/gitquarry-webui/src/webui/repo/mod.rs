@@ -31,7 +31,7 @@ pub(crate) mod log;
 pub(crate) mod merges;
 #[cfg(feature = "tracker")]
 pub(crate) mod milestones;
-mod moved;
+pub(crate) mod moved;
 mod refs;
 pub(crate) mod releases;
 mod stats;
@@ -829,7 +829,7 @@ pub(crate) async fn handler_repo(
         ))
     };
     let Some(resolved) = ctx.resolve_repo(&name).await? else {
-        let moved = moved::redirect(&ctx, &headers, &raw_repo, raw_query.as_deref()).await?;
+        let moved = moved::redirect(&ctx, &headers, "", &raw_repo, &["blob"], raw_query.as_deref()).await?;
         return moved.ok_or_else(not_found);
     };
     let (config, _etag) = resolved.remote.find_repo_config().await?.ok_or_else(not_found)?;

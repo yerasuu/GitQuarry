@@ -32,6 +32,7 @@ toml = { workspace = true }
 axum = { workspace = true }
 futures = { workspace = true }
 gitquarry-core = { workspace = true }
+gitquarry-i18n = { workspace = true }
 gitquarry-test-support = { workspace = true }
 s3db = { workspace = true }
 tempfile = { workspace = true }

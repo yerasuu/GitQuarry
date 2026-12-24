@@ -190,6 +190,8 @@ struct Answer {
     etag: bool,
     /// The schema of a dry run's answer, where it isn't `content`'s.
     preview: Option<&'static str>,
+    /// The schema of the `301`'s body, where a name may be a former one.
+    moved: Option<&'static str>,
 }
 
 impl Answer {
@@ -199,6 +201,7 @@ impl Answer {
             created: false,
             etag: false,
             preview: None,
+            moved: None,
         }
     }
 
@@ -207,6 +210,7 @@ impl Answer {
         created: false,
         etag: false,
         preview: None,
+        moved: None,
     };
 
     const fn created(self) -> Answer {
@@ -220,6 +224,13 @@ impl Answer {
     const fn previewed_as(self, schema: &'static str) -> Answer {
         Answer {
             preview: Some(schema),
+            ..self
+        }
+    }
+
+    const fn moved_as(self, schema: &'static str) -> Answer {
+        Answer {
+            moved: Some(schema),
             ..self
         }
     }

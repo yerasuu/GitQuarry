@@ -33,6 +33,10 @@ struct Redirected {
 }
 
 impl AppError {
+    pub(crate) fn is_not_found(&self) -> bool {
+        self.status == StatusCode::NOT_FOUND
+    }
+
     pub(crate) fn bad_request(error: anyhow::Error) -> Self {
         AppError {
             status: StatusCode::BAD_REQUEST,

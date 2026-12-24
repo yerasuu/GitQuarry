@@ -68,15 +68,20 @@ pub(super) fn repo_routes() -> Vec<Route> {
             "/repos",
             "repo",
             vec![
-                Op::get("list_repos", repos::list, Answer::json("RepoPage"))
-                    .doc(
-                        "List the repos the token names",
-                        "One page of the repos the token names and may read, in uid order. Repos gone or no \
-                         longer readable are left out, so a page can hold fewer than `limit` items and still \
-                         have a `next_cursor`.",
-                    )
-                    .needs(Scope(RepoRead))
-                    .query(REPOS_QUERY),
+                Op::get(
+                    "list_repos",
+                    repos::list,
+                    Answer::json("RepoPage").moved_as("RepoMoved"),
+                )
+                .doc(
+                    "List the repos the token names",
+                    "One page of the repos the token names and may read, in uid order. Repos gone or no \
+                     longer readable are left out, so a page can hold fewer than `limit` items and still \
+                     have a `next_cursor`. A `full_name` the repo had before a move redirects a token that may \
+                     read the repo to its present name; for any other token it matches nothing.",
+                )
+                .needs(Scope(RepoRead))
+                .query(REPOS_QUERY),
                 Op::post("create_repo", repos::create, Answer::json("Repo").created())
                     .doc(
                         "Create an empty repo",

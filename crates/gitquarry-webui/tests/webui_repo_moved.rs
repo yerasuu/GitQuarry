@@ -142,3 +142,65 @@ async fn a_new_repo_under_the_former_name_shows_its_own_page() {
     assert_eq!(page.status, StatusCode::OK);
     assert!(page.body.contains("the successor"), "{}", page.body);
 }
+
+/// Each `/_raw/` kind under `repo`, with a query to keep where it takes one.
+fn raw_paths(repo: &str) -> [String; 7] {
+    let sha = "a".repeat(40);
+    [
+        format!("/_raw/plain/{repo}?ref=main&path=src/a%20b.rs"),
+        format!("/_raw/plain/{repo}/refs/heads/release/v1/src/lib.rs"),
+        format!("/_raw/patch/{repo}?sha={sha}"),
+        format!("/_raw/rawdiff/{repo}?sha={sha}"),
+        format!("/_raw/snapshot/{repo}?ref=v1.0&fmt=zip"),
+        format!("/_raw/atom/{repo}"),
+        format!("/_raw/release_asset/{repo}?tag=v1.0&filename=a.tar.gz"),
+    ]
+}
+
+#[tokio::test]
+async fn raw_files_and_feeds_redirect_from_the_former_name_of_a_public_repo() {
+    let gq = Instance::with_moved_repo(Visibility::Public).await;
+
+    for (asked, sent_to) in raw_paths(OLD).iter().zip(raw_paths(NEW)) {
+        let page = gq.get(asked, None).await;
+        assert_eq!(
+            redirect(&page),
+            (StatusCode::MOVED_PERMANENTLY, Some(sent_to.as_str())),
+            "{asked}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn raw_files_and_feeds_of_a_hidden_repo_redirect_only_who_holds_a_grant() {
+    for visibility in [Visibility::Private, Visibility::Unlisted] {
+        let gq = Instance::with_moved_repo(visibility).await;
+        let rita = Session::login(&gq.app, "rita").await;
+        let alice = Session::login(&gq.app, "alice").await;
+        let eve = Session::login(&gq.app, "eve").await;
+
+        for (asked, sent_to) in raw_paths(OLD).iter().zip(raw_paths(NEW)) {
+            let page = gq.get(asked, Some(&rita)).await;
+            assert_eq!(
+                redirect(&page),
+                (StatusCode::MOVED_PERMANENTLY, Some(sent_to.as_str())),
+                "{visibility:?} {asked}"
+            );
+        }
+        for (who, session) in [("nobody", None), ("alice", Some(&alice)), ("eve", Some(&eve))] {
+            for (old, never) in raw_paths(OLD).iter().zip(raw_paths("alice/nope")) {
+                let moved = gq.get(old, session).await;
+                let never = gq.get(&never, session).await;
+                assert_eq!(moved.status, StatusCode::NOT_FOUND, "{visibility:?} {who} {old}");
+                assert_eq!(moved.status, never.status, "{visibility:?} {who} {old}");
+                assert_eq!(moved.headers, never.headers, "{visibility:?} {who} {old}");
+                // The refusal repeats the name that was asked for.
+                assert_eq!(
+                    moved.body,
+                    never.body.replace("alice/nope", OLD),
+                    "{visibility:?} {who} {old}"
+                );
+            }
+        }
+    }
+}

@@ -93,6 +93,10 @@ serves for the running version.
   redirected; anyone else gets the answer of a name that never existed. The
   redirect ends for good when a new repo or a group takes the name. Moves made
   before this version left no redirect.
+- `/_raw/` links (files, patches, diffs, snapshots, atom feeds, release assets)
+  and `GET /_api/v1/repos?full_name=` redirect from a repo's former name too,
+  to the same readers; an API token needs the repo in its scope. An entry of
+  `POST /_api/v1/batch` now carries the read's `location` header.
 - `gitquarry repos grant USER PERMISSION` and `gitquarry repos revoke USER`
   give or take away one user's permission on every repo selected, with the
   same plan, `--plan-digest` and audit entries as the other bulk actions.

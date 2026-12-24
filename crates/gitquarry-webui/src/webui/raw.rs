@@ -7,14 +7,17 @@
 //! page on a bad ref, a missing blob, or anything else that goes wrong.
 
 use super::compound_path::resolve_compound_path;
-use super::repo::{can_view_repo, require_filename, require_sha, require_tag};
+use super::repo::{can_view_repo, moved, require_filename, require_sha, require_tag};
 use super::{AppError, State_, effective_locale, export};
-use axum::extract::{Path, Query, State};
+use axum::extract::{Path, Query, RawQuery, State};
 use axum::http::HeaderMap;
 use axum::response::Response;
 use gitquarry_core::app::{AppContext, Mirror, ResolvedRepo};
 use gitquarry_core::{git, validate};
 use std::collections::HashMap;
+
+/// What separates the repo from the branch in `/_raw/plain/<repo>/refs/heads/<branch>/<file>`.
+const PLAIN_MARKER: &[&str] = &["refs", "heads"];
 
 async fn resolve_visible_repo(
     ctx: &AppContext,
@@ -67,10 +70,37 @@ async fn resolve_mirror_and_default_rev(
     Ok((mirror, default_rev))
 }
 
+/// What a handler answers with `result`: its response, its refusal as plain
+/// text, or, when the repo wasn't found under a name it had before a move,
+/// the redirect to its new one ([`moved::redirect`], which also says who gets
+/// it). `kind` and `raw_repo` are the segments of the request's own path.
+async fn answer(
+    ctx: &AppContext,
+    headers: &HeaderMap,
+    kind: &str,
+    raw_repo: &str,
+    query: Option<&str>,
+    result: Result<Response, AppError>,
+) -> Response {
+    let error = match result {
+        Ok(response) => return response,
+        Err(error) => error,
+    };
+    if !error.is_not_found() {
+        return error.into_plain_response();
+    }
+    let marker: &[&str] = if kind == "plain" { PLAIN_MARKER } else { &[] };
+    match moved::redirect(ctx, headers, &format!("/_raw/{kind}"), raw_repo, marker, query).await {
+        Ok(redirect) => redirect.unwrap_or_else(|| error.into_plain_response()),
+        Err(e) => e.into_plain_response(),
+    }
+}
+
 pub(crate) async fn handler_raw_plain(
     State(ctx): State_,
     Path(raw_repo): Path<String>,
     Query(params): Query<HashMap<String, String>>,
+    RawQuery(query): RawQuery,
     headers: HeaderMap,
 ) -> Response {
     let locale = effective_locale(&ctx, &headers).await;
@@ -78,7 +108,7 @@ pub(crate) async fn handler_raw_plain(
         // GitHub-style `.../refs/heads/{branch...}/{path...}` embedded in
         // the wildcard capture, tried first — see `compound_path`'s module
         // doc for why the split can't just assume a fixed segment count.
-        if let Some(compound) = resolve_compound_path(&ctx, &headers, &raw_repo, &["refs", "heads"]).await? {
+        if let Some(compound) = resolve_compound_path(&ctx, &headers, &raw_repo, PLAIN_MARKER).await? {
             return export::plain(&compound.mirror.path, &compound.branch, &compound.path, locale).await;
         }
         let (name, _display_name, resolved) = resolve_visible_repo(&ctx, &headers, &raw_repo, locale).await?;
@@ -90,13 +120,14 @@ pub(crate) async fn handler_raw_plain(
         export::plain(&mirror.path, rev, path, locale).await
     }
     .await;
-    result.unwrap_or_else(AppError::into_plain_response)
+    answer(&ctx, &headers, "plain", &raw_repo, query.as_deref(), result).await
 }
 
 pub(crate) async fn handler_raw_patch(
     State(ctx): State_,
     Path(raw_repo): Path<String>,
     Query(params): Query<HashMap<String, String>>,
+    RawQuery(query): RawQuery,
     headers: HeaderMap,
 ) -> Response {
     let locale = effective_locale(&ctx, &headers).await;
@@ -107,13 +138,14 @@ pub(crate) async fn handler_raw_patch(
         export::patch(&mirror.path, sha).await
     }
     .await;
-    result.unwrap_or_else(AppError::into_plain_response)
+    answer(&ctx, &headers, "patch", &raw_repo, query.as_deref(), result).await
 }
 
 pub(crate) async fn handler_raw_rawdiff(
     State(ctx): State_,
     Path(raw_repo): Path<String>,
     Query(params): Query<HashMap<String, String>>,
+    RawQuery(query): RawQuery,
     headers: HeaderMap,
 ) -> Response {
     let locale = effective_locale(&ctx, &headers).await;
@@ -124,13 +156,14 @@ pub(crate) async fn handler_raw_rawdiff(
         export::rawdiff(&mirror.path, sha).await
     }
     .await;
-    result.unwrap_or_else(AppError::into_plain_response)
+    answer(&ctx, &headers, "rawdiff", &raw_repo, query.as_deref(), result).await
 }
 
 pub(crate) async fn handler_raw_snapshot(
     State(ctx): State_,
     Path(raw_repo): Path<String>,
     Query(params): Query<HashMap<String, String>>,
+    RawQuery(query): RawQuery,
     headers: HeaderMap,
 ) -> Response {
     let locale = effective_locale(&ctx, &headers).await;
@@ -149,10 +182,15 @@ pub(crate) async fn handler_raw_snapshot(
         export::snapshot(&git_dir, &name, rev, fmt, locale).await
     }
     .await;
-    result.unwrap_or_else(AppError::into_plain_response)
+    answer(&ctx, &headers, "snapshot", &raw_repo, query.as_deref(), result).await
 }
 
-pub(crate) async fn handler_raw_atom(State(ctx): State_, Path(raw_repo): Path<String>, headers: HeaderMap) -> Response {
+pub(crate) async fn handler_raw_atom(
+    State(ctx): State_,
+    Path(raw_repo): Path<String>,
+    RawQuery(query): RawQuery,
+    headers: HeaderMap,
+) -> Response {
     let locale = effective_locale(&ctx, &headers).await;
     let result: Result<Response, AppError> = async {
         let (name, display_name, resolved) = resolve_visible_repo(&ctx, &headers, &raw_repo, locale).await?;
@@ -160,13 +198,14 @@ pub(crate) async fn handler_raw_atom(State(ctx): State_, Path(raw_repo): Path<St
         export::atom(&mirror.path, &name, display_name.as_deref(), &default_rev).await
     }
     .await;
-    result.unwrap_or_else(AppError::into_plain_response)
+    answer(&ctx, &headers, "atom", &raw_repo, query.as_deref(), result).await
 }
 
 pub(crate) async fn handler_raw_release_asset(
     State(ctx): State_,
     Path(raw_repo): Path<String>,
     Query(params): Query<HashMap<String, String>>,
+    RawQuery(query): RawQuery,
     headers: HeaderMap,
 ) -> Response {
     let locale = effective_locale(&ctx, &headers).await;
@@ -178,5 +217,5 @@ pub(crate) async fn handler_raw_release_asset(
         export::release_asset(&resolved.remote, tag, filename, with_drafts, locale).await
     }
     .await;
-    result.unwrap_or_else(AppError::into_plain_response)
+    answer(&ctx, &headers, "release_asset", &raw_repo, query.as_deref(), result).await
 }

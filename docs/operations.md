@@ -385,7 +385,14 @@ a name nobody ever had. For an unlisted repo that means a permission on it, as
 for a private one: its address is what opens it, and renaming it is how that
 address is taken back. A former name stays free to take: the redirect ends
 for good once a new repo, a repo moved there or a group takes it, and while
-the repo is soft-deleted. `/_api/v1` and the `/_raw/` links don't redirect.
+the repo is soft-deleted.
+
+The `/_raw/` links (files, patches, diffs, snapshots, atom feeds and release
+assets) redirect by the same rules. `/_api/v1` addresses repos by uid, which a
+move doesn't change; its one lookup by name, `GET /_api/v1/repos?full_name=`,
+redirects a token whose scope and owner can read the repo, so `gq -R` keeps
+finding it by a former name.
+
 The redirects live in `.conf/index/repo-redirect/`, one small object per
 former name, and are part of every backup.
 

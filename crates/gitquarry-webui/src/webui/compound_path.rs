@@ -82,7 +82,7 @@ pub(crate) async fn resolve_compound_path(
     }))
 }
 
-fn find_marker(segments: &[&str], marker: &[&str]) -> Option<usize> {
+pub(super) fn find_marker(segments: &[&str], marker: &[&str]) -> Option<usize> {
     if marker.is_empty() || segments.len() <= marker.len() {
         return None;
     }

@@ -287,9 +287,9 @@ fn discovery() -> Vec<(&'static str, Value)> {
                         "headers": {
                             "type": "object",
                             "additionalProperties": text(),
-                            "description": "The read's `etag`, `retry-after` and `ratelimit-*` headers, the ones it sent, by lowercase name.",
+                            "description": "The read's `etag`, `location`, `retry-after` and `ratelimit-*` headers, the ones it sent, by lowercase name.",
                         },
-                        "body": { "description": "The read's JSON answer: its endpoint's schema on a 2xx, an `Error` otherwise." },
+                        "body": { "description": "The read's JSON answer: its endpoint's schema on a 2xx or 3xx, an `Error` otherwise." },
                     })),
                 },
             })),

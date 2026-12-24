@@ -155,7 +155,11 @@ still be running: a dry run shows what is left.
 
 `GET /_api/v1/repos?full_name=team/api`
 finds a name's uid: a page holding that one repo, or an empty one when the
-token can't read it. A uid the token can't see, whether it doesn't name it,
+token can't read it. A name the repo had before a move answers a token that
+can read the repo with a `301` to the same lookup of its present name, which
+the body gives too (`{"full_name": "team/new-name"}`); for any other token it
+is the same empty page. Nothing else in `/_api/v1` redirects, since a uid
+survives a move. A uid the token can't see, whether it doesn't name it,
 its owner can't read it, it was deleted, it never existed or it is not a
 uid at all, answers the same `not_found` body; so does a merge request
 `{number}` that is missing or not a number, and a release `{tag}` or asset
@@ -464,8 +468,8 @@ its own: each read is checked as the `GET` it stands for.
 The answer is `{responses: [{id, status, headers, body}]}`, in the order of
 `requests`. Each entry is what that `GET` answers this token on its own: the
 same status, body and `revision`, the same `not_found` for a repo it can't
-see, the same `forbidden` outside its paths, and its `etag`, `retry-after`
-and `ratelimit-*` headers. A failing read never fails the others.
+see, the same `forbidden` outside its paths, and its `etag`, `location`,
+`retry-after` and `ratelimit-*` headers. A failing read never fails the others.
 
 - A `path` is a `GET` of a JSON endpoint, from `/_api/v1/`, with only the
   query parameters that endpoint documents, each once. Anything else is

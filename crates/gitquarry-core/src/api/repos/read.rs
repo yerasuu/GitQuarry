@@ -1,17 +1,20 @@
 use super::{RepoUid, default_branch, repo, repo_resource};
+use crate::api::PREFIX;
 use crate::api::auth::{ApiPrincipal, Area};
 use crate::api::cursor::{self, Page, PageRequest};
 use crate::api::error::{ApiError, ErrorCode};
 use crate::api::resource::Operation;
 use crate::app::AppContext;
 use crate::auth::entities::Permission;
+use crate::domain::repo_redirect;
 use crate::storage::settings;
 use crate::storage::uid::Uid;
 use crate::validate;
 use axum::Json;
 use axum::extract::State;
-use axum::http::{HeaderMap, StatusCode, Uri};
+use axum::http::{HeaderMap, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
+use serde::Serialize;
 use std::ops::Bound;
 use std::sync::Arc;
 
@@ -51,7 +54,8 @@ fn filter(query: Option<&str>) -> Result<Filter, ApiError> {
 /// is how a client finds a name's uid. Repos gone, soft-deleted or no longer
 /// readable are left out, so a page can hold fewer than `limit` items and
 /// still have a `next_cursor`, and a `full_name` the token can't read gives
-/// an empty page, as a missing one does.
+/// an empty page, as a missing one does. One the repo had before a move is
+/// answered by [`former_name`].
 pub(in crate::api) async fn list(
     State(ctx): State<Arc<AppContext>>,
     principal: ApiPrincipal,
@@ -73,12 +77,15 @@ pub(in crate::api) async fn list(
     let lower = after.as_ref().map_or(Bound::Unbounded, Bound::Excluded);
     // `Some(None)`: a name nothing claims, which matches no repo.
     let only = match &filter.full_name {
-        Some(full_name) => Some(
-            ctx.resolve_repo(full_name)
-                .await
-                .map_err(|e| ApiError::internal(&e))?
-                .map(|resolved| resolved.uid),
-        ),
+        Some(full_name) => {
+            let resolved = ctx.resolve_repo(full_name).await.map_err(|e| ApiError::internal(&e))?;
+            if resolved.is_none()
+                && let Some(redirect) = former_name(&ctx, &principal, full_name, uri.query()).await?
+            {
+                return Ok(redirect);
+            }
+            Some(resolved.map(|resolved| resolved.uid))
+        }
         None => None,
     };
     let backend = ctx.backend();
@@ -134,6 +141,56 @@ pub(in crate::api) async fn list(
         _ => None,
     };
     Ok(Json(Page { items, next_cursor }).into_response())
+}
+
+/// The 301 from the lookup of `former`, a name its repo had before a move, to
+/// the same lookup, `query`, of the name it has now.
+///
+/// `None` unless this token would find the repo under that name, so that any
+/// other gets the empty page of a name nobody ever had. Being public isn't
+/// enough, as it isn't for [`list`].
+async fn former_name(
+    ctx: &AppContext,
+    principal: &ApiPrincipal,
+    former: &str,
+    query: Option<&str>,
+) -> Result<Option<Response>, ApiError> {
+    let Some(moved) = repo_redirect::moved(ctx, former)
+        .await
+        .map_err(|e| ApiError::internal(&e))?
+    else {
+        return Ok(None);
+    };
+    let permission = principal
+        .permission_on(ctx, Area::Repo, &moved.resolved.uid, &moved.full_name)
+        .await
+        .map_err(|e| ApiError::internal(&e))?;
+    if permission < Some(Permission::Reporter) {
+        return Ok(None);
+    }
+    let kept = form_urlencoded::parse(query.unwrap_or_default().as_bytes()).filter(|(key, _)| key != "full_name");
+    let query = form_urlencoded::Serializer::new(String::new())
+        .extend_pairs(kept)
+        .append_pair("full_name", &moved.full_name)
+        .finish();
+    // The body is for a client that follows no redirect, and for a batch,
+    // whose entries are JSON.
+    Ok(Some(
+        (
+            StatusCode::MOVED_PERMANENTLY,
+            [(header::LOCATION, format!("{PREFIX}/repos?{query}"))],
+            Json(RepoMoved {
+                full_name: moved.full_name,
+            }),
+        )
+            .into_response(),
+    ))
+}
+
+/// The body of a [`former_name`] redirect.
+#[derive(Serialize)]
+struct RepoMoved {
+    full_name: String,
 }
 
 /// `GET /_api/v1/repos/{uid}`: the repo, if the token may read it, with an

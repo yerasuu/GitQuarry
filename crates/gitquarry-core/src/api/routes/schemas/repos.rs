@@ -19,6 +19,10 @@ pub(super) fn repos() -> Vec<(&'static str, Value)> {
         ),
         ("RepoPage", page(reference("Repo"))),
         (
+            "RepoMoved",
+            object(json!({ "full_name": { "type": "string", "description": "What the repo is called now." } })),
+        ),
+        (
             "RepoCreate",
             input(
                 &["name"],

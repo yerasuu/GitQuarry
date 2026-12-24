@@ -1955,6 +1955,7 @@ dependencies = [
  "clap_complete",
  "futures",
  "gitquarry-core",
+ "gitquarry-i18n",
  "gitquarry-test-support",
  "rand 0.10.3",
  "reqwest 0.13.5",

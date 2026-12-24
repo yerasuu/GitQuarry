@@ -114,3 +114,30 @@ async fn repo_commands_find_the_uid_by_name_and_fork_through_it() {
     let copy = server.ctx.resolve_repo("alice/proj-copy").await.unwrap().unwrap();
     assert_eq!(fork.json()["uid"], copy.uid.as_str());
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_repo_is_found_by_the_name_it_had_before_a_move() {
+    let server = Server::start().await;
+    let resolved = server.ctx.resolve_repo(REPO).await.unwrap().unwrap();
+    let alice = gitquarry_core::domain::repo::resolve_owner_ref(&server.ctx, "alice")
+        .await
+        .unwrap()
+        .unwrap();
+    gitquarry_core::domain::repo::rename(
+        &server.ctx,
+        &resolved,
+        REPO,
+        "alice/renamed",
+        alice,
+        None,
+        gitquarry_i18n::Locale::En,
+    )
+    .await
+    .unwrap()
+    .unwrap();
+
+    let view = server.gq(&["repo", "view", REPO, "--json"]).await;
+
+    view.ok();
+    assert_eq!(view.json()["full_name"], "alice/renamed");
+}

@@ -273,6 +273,14 @@ fn responses(op: &Op) -> Value {
             json!({ "description": "OK", "headers": headers, "content": content }),
         );
     }
+    if let Some(schema) = op.answer.moved {
+        let mut moved = headers;
+        moved.insert("Location".into(), header_ref("Location"));
+        responses.insert(
+            "301".into(),
+            json!({ "description": "The repo had that name before a move; `Location` is the same request with the one it has now.", "headers": moved, "content": json_content(schema) }),
+        );
+    }
     let mut codes: Vec<ErrorCode> = EVERY.to_vec();
     if op.writes() {
         codes.extend(WRITES);
@@ -473,7 +481,7 @@ fn components(schemas: Map<String, Value>) -> Value {
             "Retry-After": { "description": "On a `429`: seconds to wait.", "schema": { "type": "integer" } },
             "WWW-Authenticate": { "description": "On a `401`: the Bearer challenge.", "schema": { "type": "string" } },
             "ETag": { "description": "The resource's strong entity tag, for `If-Match`.", "schema": { "type": "string" } },
-            "Location": { "description": "The new resource's path.", "schema": { "type": "string" } },
+            "Location": { "description": "The path of the new resource, or of the request to send instead.", "schema": { "type": "string" } },
             "Idempotent-Replayed": {
                 "description": "`true` on an answer replayed from the first request with this `Idempotency-Key`.",
                 "schema": { "type": "string", "const": "true" },

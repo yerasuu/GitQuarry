@@ -49,8 +49,9 @@ const FORWARDED: [&str; 3] = ["host", "x-forwarded-proto", "x-forwarded-for"];
 
 /// The headers of a read's answer its entry keeps; the rest describe the
 /// transport, which is the batch's.
-const KEPT: [&str; 6] = [
+const KEPT: [&str; 7] = [
     "etag",
+    "location",
     "retry-after",
     "ratelimit-limit",
     "ratelimit-remaining",
