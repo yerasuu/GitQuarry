@@ -39,6 +39,27 @@ msg!(comment_failed() {
     Locale::En => "commenting on the peer failed, try again later",
 });
 
+msg!(comment_peer_not_linked() {
+    Locale::Es => "esa instancia no está vinculada",
+    Locale::En => "no such linked peer",
+});
+msg!(comment_peer_banned() {
+    Locale::Es => "la instancia remota está bloqueada",
+    Locale::En => "peer is banned",
+});
+msg!(comment_peer_not_allowed() {
+    Locale::Es => "la instancia remota no tiene permiso para recibir comentarios desde aquí",
+    Locale::En => "peer isn't allowed to receive PR-proxy writes",
+});
+msg!(comment_no_credential() {
+    Locale::Es => "no has vinculado ninguna credencial para esa instancia",
+    Locale::En => "no linked credential for this peer",
+});
+msg!(comment_peer_unreadable() {
+    Locale::Es => "no se puede leer la instancia vinculada, inténtalo más tarde",
+    Locale::En => "the linked peer can't be read, try again later",
+});
+
 msg!(peer_unavailable() {
     Locale::Es => "no se pudo leer de la instancia remota, intentalo mas tarde",
     Locale::En => "couldn't read from the peer, try again later",
