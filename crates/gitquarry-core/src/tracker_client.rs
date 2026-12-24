@@ -70,9 +70,23 @@ async fn get_listing<T: DeserializeOwned>(tracker: &TrackerLink, url: Url) -> Re
             unreadable: 0,
         });
     };
+    partial(resp, &url).await
+}
+
+/// [`get_listing`] for a route every tracker has and that answers an empty
+/// list for a repo with nothing in it: a 404 there is a wrong address or a
+/// broken tracker, and reading it as "no issues" would hide that.
+async fn get_issue_listing(tracker: &TrackerLink, url: Url) -> Result<PartialListing<IssueSummary>> {
+    let (resp, url) = fetch(tracker, url.clone())
+        .await?
+        .ok_or_else(|| anyhow!("gitquarry-tracker returned 404 Not Found for {url}"))?;
+    partial(resp, &url).await
+}
+
+async fn partial<T: DeserializeOwned>(resp: reqwest::Response, url: &Url) -> Result<PartialListing<T>> {
     let unreadable = unreadable_in(resp.headers());
     Ok(PartialListing {
-        items: decode(resp, &url).await?,
+        items: decode(resp, url).await?,
         unreadable,
     })
 }
@@ -188,7 +202,7 @@ pub async fn list_issues(
     if let Some(status) = status {
         url.query_pairs_mut().append_pair("status", status);
     }
-    get_listing(tracker, url).await
+    get_issue_listing(tracker, url).await
 }
 
 /// Every issue set to milestone `number`, open and closed. A tracker that
@@ -239,7 +253,7 @@ pub async fn issues_by_number(
     let mut url = endpoint(tracker, uid, &["issues"])?;
     let joined = numbers.iter().map(u64::to_string).collect::<Vec<_>>().join(",");
     url.query_pairs_mut().append_pair("numbers", &joined);
-    get_listing(tracker, url).await
+    get_issue_listing(tracker, url).await
 }
 
 /// Every workflow state id some issue on `uid` is in, open or closed.

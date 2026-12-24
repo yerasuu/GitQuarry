@@ -167,13 +167,19 @@ async fn a_404_on_a_lookup_is_none_not_an_error() {
             .unwrap()
             .is_none()
     );
-    assert!(
-        tracker_client::list_issues(&tracker, &uid(), None)
-            .await
-            .unwrap()
-            .items
-            .is_empty()
-    );
+}
+
+/// A 404 on a listing is a tracker without the route, not a repo without
+/// issues (#795).
+#[tokio::test]
+async fn a_404_on_an_issue_listing_is_an_error_not_an_empty_list() {
+    let (tracker, _) = tracker_answering(StatusCode::NOT_FOUND, "").await;
+    let err = tracker_client::list_issues(&tracker, &uid(), None).await.unwrap_err();
+    assert!(err.to_string().contains("404"), "{err}");
+    let err = tracker_client::issues_by_number(&tracker, &uid(), &[1])
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("404"), "{err}");
 }
 
 #[tokio::test]
