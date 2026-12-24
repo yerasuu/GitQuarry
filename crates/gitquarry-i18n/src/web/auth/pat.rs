@@ -60,3 +60,100 @@ msg!(paths_hint() {
     Locale::Es => "Solo para tokens de API: limita un repositorio a esos subdirectorios. Un repositorio sin rutas queda entero.",
     Locale::En => "API tokens only: confines a repo to those subdirectories. A repo with no paths stays open in full.",
 });
+
+msg!(token_created() {
+    Locale::Es => "token creado.",
+    Locale::En => "token created.",
+});
+msg!(token_revoked() {
+    Locale::Es => "revocado.",
+    Locale::En => "revoked.",
+});
+msg!(revoke_failed() {
+    Locale::Es => "no se ha podido revocar el token, sigue activo.",
+    Locale::En => "couldn't delete the token, it is still active.",
+});
+msg!(revoke_copy_left() {
+    Locale::Es => "token revocado, pero en el bucket queda una copia sellada de su hash.",
+    Locale::En => "token revoked, but a sealed copy of its hash is still in the bucket.",
+});
+msg!(invalid_entry(entry: &str) {
+    Locale::Es => "entrada no válida: {entry}",
+    Locale::En => "invalid entry: {entry}",
+});
+msg!(invalid_permission(permission: &str) {
+    Locale::Es => "permiso no válido: {permission}",
+    Locale::En => "invalid permission: {permission}",
+});
+msg!(no_wildcard() {
+    Locale::Es => "un token de acceso personal no puede abarcar todos los repositorios: nómbralos uno a uno.",
+    Locale::En => "a personal access token can't scope to all repos — list them explicitly",
+});
+msg!(invalid_path_entry(line: &str) {
+    Locale::Es => "entrada de rutas no válida: {line}",
+    Locale::En => "invalid path entry: {line}",
+});
+msg!(invalid_path(path: &str) {
+    Locale::Es => "ruta no válida: {path}",
+    Locale::En => "invalid path: {path}",
+});
+msg!(paths_on_git_token() {
+    Locale::Es => "las rutas solo valen para tokens de API: un clon de git siempre lleva el repositorio entero.",
+    Locale::En => "paths apply only to API tokens: a git clone always carries the whole repo",
+});
+msg!(try_again() {
+    Locale::Es => "inténtalo de nuevo.",
+    Locale::En => "try again.",
+});
+msg!(invalid_days(raw: &str) {
+    Locale::Es => "número de días no válido: {raw}",
+    Locale::En => "invalid number of days: {raw}",
+});
+msg!(enter_days() {
+    Locale::Es => "escribe la duración del token en días.",
+    Locale::En => "enter the token's lifetime in days.",
+});
+msg!(no_maximum() {
+    Locale::Es => "esta instancia no fija una duración máxima.",
+    Locale::En => "this instance sets no maximum lifetime.",
+});
+msg!(zero_days() {
+    Locale::Es => "un token vive al menos 1 día.",
+    Locale::En => "a token lives at least 1 day",
+});
+msg!(above_max(max: u32, requested: u32) {
+    Locale::Es => "un token vive como mucho {max} días en esta instancia, no {requested}.",
+    Locale::En => "a token lives at most {max} days on this instance, not {requested}",
+});
+msg!(expiry_required(max: u32) {
+    Locale::Es => "un token tiene que caducar en esta instancia, en un plazo de {max} días.",
+    Locale::En => "a token must expire on this instance, within {max} days",
+});
+msg!(invalid_label(max: usize) {
+    Locale::Es => "la etiqueta no puede estar vacía, pasar de {max} bytes ni llevar caracteres de control.",
+    Locale::En => "a label can't be empty, longer than {max} bytes or hold control characters.",
+});
+msg!(no_repo_scope() {
+    Locale::Es => "un token necesita al menos un repositorio.",
+    Locale::En => "a token needs at least one repo scope",
+});
+msg!(no_api_scope() {
+    Locale::Es => "un token de API necesita al menos un scope.",
+    Locale::En => "an API token needs at least one scope",
+});
+msg!(no_repo_for_scope() {
+    Locale::Es => "un token con scopes de repositorio o de tracker necesita al menos un repositorio.",
+    Locale::En => "a token with repo or tracker scopes needs at least one repo",
+});
+msg!(path_repo_not_named() {
+    Locale::Es => "una lista de rutas nombra un repositorio que el token no incluye.",
+    Locale::En => "a path list names a repo the token does not",
+});
+msg!(path_count(max: usize) {
+    Locale::Es => "la lista de rutas de un repositorio lleva de 1 a {max} rutas.",
+    Locale::En => "a repo's path list needs 1 to {max} paths",
+});
+msg!(root_path() {
+    Locale::Es => "una lista de rutas no puede llevar la raíz del repositorio: deja ese repositorio fuera de la lista.",
+    Locale::En => "a path list can't hold the repo root; leave the repo out of it instead",
+});

@@ -16,7 +16,7 @@ use crate::storage::removal::delete_confirmed;
 use crate::storage::token_audit;
 use crate::storage::uid::Uid;
 use crate::validate;
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use s3db::txn;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -53,6 +53,36 @@ pub enum Lifetime {
     /// Only while the operator sets no maximum.
     NoExpiry,
 }
+
+/// Why [`create`] or [`create_api`] refuse what a token was asked to cover,
+/// typed so a caller can word it for its user.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GrantError {
+    NoRepoScope,
+    NoApiScope,
+    NoRepoForScope,
+    PathRepoNotNamed,
+    PathCount { max: usize },
+    RootPath,
+}
+
+impl fmt::Display for GrantError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            GrantError::NoRepoScope => write!(f, "a token needs at least one repo scope"),
+            GrantError::NoApiScope => write!(f, "an API token needs at least one scope"),
+            GrantError::NoRepoForScope => write!(f, "a token with repo or tracker scopes needs at least one repo"),
+            GrantError::PathRepoNotNamed => write!(f, "a path list names a repo the token does not"),
+            GrantError::PathCount { max } => write!(f, "a repo's path list needs 1 to {max} paths"),
+            GrantError::RootPath => write!(
+                f,
+                "a path list can't hold the repo root; leave the repo out of it instead"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for GrantError {}
 
 /// Why a [`Lifetime`] is refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -146,8 +176,8 @@ fn expiry_after(days: u32) -> String {
 ///
 /// # Errors
 ///
-/// No repo scope, an invalid label, a [`LifetimeError`] (downcast it to
-/// tell); storage failures.
+/// A [`GrantError`] for no repo scope, an invalid label or a
+/// [`LifetimeError`] (downcast to tell); storage failures.
 pub async fn create(
     ctx: &AppContext,
     owner_uid: &Uid,
@@ -156,7 +186,7 @@ pub async fn create(
     lifetime: Lifetime,
 ) -> Result<Option<(PersonalAccessToken, String)>> {
     if scopes.is_empty() {
-        bail!("a token needs at least one repo scope");
+        return Err(GrantError::NoRepoScope.into());
     }
     insert(ctx, owner_uid, label, scopes, None, lifetime).await
 }
@@ -170,8 +200,8 @@ pub async fn create(
 ///
 /// # Errors
 ///
-/// An invalid label, no scope, no repo for a repo-bound scope, a path
-/// list breaking the rules above, or a [`LifetimeError`]; storage failures.
+/// An invalid label or path, a [`GrantError`] or a [`LifetimeError`];
+/// storage failures.
 pub async fn create_api(
     ctx: &AppContext,
     owner_uid: &Uid,
@@ -181,21 +211,24 @@ pub async fn create_api(
     lifetime: Lifetime,
 ) -> Result<Option<(PersonalAccessToken, String)>> {
     if grant.scopes.is_empty() {
-        bail!("an API token needs at least one scope");
+        return Err(GrantError::NoApiScope.into());
     }
     if scopes.is_empty() && grant.scopes.iter().any(|scope| scope.is_repo_bound()) {
-        bail!("a token with repo or tracker scopes needs at least one repo");
+        return Err(GrantError::NoRepoForScope.into());
     }
     for (repo_uid, paths) in &grant.paths {
         if !scopes.contains_key(repo_uid) {
-            bail!("a path list names a repo the token does not");
+            return Err(GrantError::PathRepoNotNamed.into());
         }
         if paths.is_empty() || paths.len() > MAX_PATHS_PER_REPO {
-            bail!("a repo's path list needs 1 to {MAX_PATHS_PER_REPO} paths");
+            return Err(GrantError::PathCount {
+                max: MAX_PATHS_PER_REPO,
+            }
+            .into());
         }
         for path in paths {
             if path.is_empty() {
-                bail!("a path list can't hold the repo root; leave the repo out of it instead");
+                return Err(GrantError::RootPath.into());
             }
             validate::validate_tree_path(path)?;
         }

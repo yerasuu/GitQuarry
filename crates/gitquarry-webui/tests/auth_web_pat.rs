@@ -587,3 +587,64 @@ async fn the_page_stops_naming_a_repo_once_its_owner_revokes_the_grant() {
     assert!(html.contains("<td>ci</td>"), "{html}");
     assert!(!html.contains("bob/secret"), "{html}");
 }
+
+/// Every answer of the form, not only its labels, is in the viewer's language.
+#[tokio::test]
+async fn the_answers_follow_the_viewers_language() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, session) = app_with_alice(dir.path()).await;
+    let spanish = Session {
+        cookie: format!("{}; locale=es", session.cookie),
+        csrf: session.csrf,
+    };
+
+    let create = |extra: &[(&'static str, &'static str)]| {
+        let mut fields = vec![
+            ("pat_action", "create"),
+            ("label", "ci"),
+            ("scopes", "alice/proj:reporter"),
+        ];
+        for &(name, value) in extra {
+            fields.retain(|(field, _)| *field != name);
+            fields.push((name, value));
+        }
+        fields
+    };
+    for (extra, answer) in [
+        (vec![], "token creado."),
+        (vec![("scopes", "alice/proj")], "entrada no válida: alice/proj"),
+        (vec![("scopes", "alice/proj:boss")], "permiso no válido: boss"),
+        (vec![("scopes", "*:owner")], "no puede abarcar todos los repositorios"),
+        (vec![("scopes", "")], "un token necesita al menos un repositorio."),
+        (vec![("label", "")], "la etiqueta no puede estar vacía"),
+        (vec![("expires_days", "0")], "un token vive al menos 1 día."),
+        (vec![("expires_days", "9999")], "no 9999."),
+        (vec![("expires_days", "soon")], "número de días no válido: soon"),
+        (vec![("lifetime", "custom")], "escribe la duración del token en días."),
+        (vec![("lifetime", "never")], "tiene que caducar en esta instancia"),
+        (
+            vec![("paths", "alice/proj:docs")],
+            "las rutas solo valen para tokens de API",
+        ),
+        (vec![("kind", "api")], "un token de API necesita al menos un scope."),
+        (
+            vec![("kind", "api"), ("repo:read", "1"), ("paths", "alice/proj:../x")],
+            "ruta no válida: ../x",
+        ),
+        (
+            vec![("kind", "api"), ("repo:read", "1"), ("paths", "alice/proj:")],
+            "no puede llevar la raíz del repositorio",
+        ),
+    ] {
+        let html = spanish.post(&app, "/_account/pat", &create(&extra)).await.body;
+        assert!(html.contains(answer), "{extra:?}: {html}");
+    }
+
+    let html = pat_page(&app, &spanish).await;
+    let marker = r#"name="uid" value=""#;
+    let start = html.find(marker).unwrap() + marker.len();
+    let uid = &html[start..start + html[start..].find('"').unwrap()];
+    let revoke = [("pat_action", "revoke"), ("uid", uid)];
+    let html = spanish.post(&app, "/_account/pat", &revoke).await.body;
+    assert!(html.contains("revocado."), "{html}");
+}

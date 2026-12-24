@@ -20,7 +20,7 @@ use std::collections::BTreeSet;
 use std::time::{SystemTime, UNIX_EPOCH};
 use subtle::ConstantTimeEq;
 
-const MAX_PAT_LABEL_LEN: usize = 128;
+pub const MAX_PAT_LABEL_LEN: usize = 128;
 
 pub(crate) fn now_secs() -> u64 {
     SystemTime::now()

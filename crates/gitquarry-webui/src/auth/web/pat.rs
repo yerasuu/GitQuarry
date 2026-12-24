@@ -20,11 +20,15 @@ use axum::http::HeaderMap;
 use axum::response::{IntoResponse, Response};
 use gitquarry_core::auth::access;
 use gitquarry_core::auth::domain;
-use gitquarry_core::auth::domain::pat::{DEFAULT_LIFETIME_DAYS, Lifetime, MAX_LIFETIME_DAYS};
+use gitquarry_core::auth::domain::pat::{
+    DEFAULT_LIFETIME_DAYS, GrantError, Lifetime, LifetimeError, MAX_LIFETIME_DAYS,
+};
 use gitquarry_core::auth::entities::{ApiGrant, ApiScope, Permission, PersonalAccessToken, User};
 use gitquarry_core::storage::settings;
 use gitquarry_core::storage::uid::Uid;
+use gitquarry_core::validate::validate_tree_path;
 use gitquarry_i18n::Locale;
+use gitquarry_i18n::web::auth::pat as t;
 use maud::{Markup, PreEscaped, html};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -95,17 +99,17 @@ async fn repo_uid_to_name_map(
 /// rejected explicitly rather than failing as a repo that doesn't exist: a PAT
 /// can never scope to "every repo", same rule federation's own fine-grained
 /// tokens follow.
-fn parse_scopes_field(entry_list: &str) -> Result<Vec<(String, Permission)>, String> {
+fn parse_scopes_field(entry_list: &str, locale: Locale) -> Result<Vec<(String, Permission)>, String> {
     let mut entries = Vec::new();
     for entry in entry_list.split(',') {
         let entry = entry.trim();
         if entry.is_empty() {
             continue;
         }
-        let (repo, perm) = entry.split_once(':').ok_or_else(|| format!("invalid entry: {entry}"))?;
+        let (repo, perm) = entry.split_once(':').ok_or_else(|| t::invalid_entry(locale, entry))?;
         let repo = repo.trim();
         if repo == "*" {
-            return Err("a personal access token can't scope to all repos — list them explicitly".to_string());
+            return Err(t::no_wildcard(locale));
         }
         let perm = match perm.trim() {
             "guest" => Permission::Guest,
@@ -113,11 +117,18 @@ fn parse_scopes_field(entry_list: &str) -> Result<Vec<(String, Permission)>, Str
             "developer" => Permission::Developer,
             "maintainer" => Permission::Maintainer,
             "owner" => Permission::Owner,
-            other => return Err(format!("invalid permission: {other}")),
+            other => return Err(t::invalid_permission(locale, other)),
         };
         entries.push((repo.to_string(), perm));
     }
     Ok(entries)
+}
+
+/// What the page says for a failure that isn't the user's to read; the cause
+/// goes to the log.
+fn failed(error: &impl std::fmt::Display, locale: Locale) -> String {
+    tracing::error!(target: "gitquarry_webui::pat", error = %format!("{error:#}"), "a token request failed");
+    gitquarry_i18n::shared::internal_error(locale)
 }
 
 /// The uid of the repo the form calls `name`. One this session can't open
@@ -137,15 +148,14 @@ async fn resolve_repo(
     let backend = ctx.backend();
     if let Some(uid) = settings::resolve_repo_name(backend.as_ref(), &ctx.cipher, name)
         .await
-        .map_err(|e| e.to_string())?
+        .map_err(|e| failed(&e, locale))?
         && let Some((config, _etag)) = settings::find_repo_config(backend.as_ref(), uid.as_str(), &ctx.cipher)
             .await
-            .map_err(|e| e.to_string())?
+            .map_err(|e| failed(&e, locale))?
     {
-        let viewable = can_view_repo(ctx, headers, name, &config).await.map_err(|error| {
-            tracing::error!(target: "gitquarry_webui::pat", ?error, "couldn't check access to a token's repo");
-            gitquarry_i18n::shared::internal_error(locale)
-        })?;
+        let viewable = can_view_repo(ctx, headers, name, &config)
+            .await
+            .map_err(|error| failed(&format!("{error:?}"), locale))?;
         if viewable {
             return Ok(uid);
         }
@@ -159,7 +169,7 @@ async fn resolve_scopes(
     entry_list: &str,
     locale: Locale,
 ) -> Result<BTreeMap<Uid, Permission>, String> {
-    let entries = parse_scopes_field(entry_list)?;
+    let entries = parse_scopes_field(entry_list, locale)?;
     let mut scopes = BTreeMap::new();
     for (repo, perm) in entries {
         scopes.insert(resolve_repo(ctx, headers, &repo, locale).await?, perm);
@@ -182,9 +192,11 @@ async fn resolve_paths(
     for line in lines.lines().map(str::trim).filter(|line| !line.is_empty()) {
         let (repo, path) = line
             .split_once(':')
-            .ok_or_else(|| format!("invalid path entry: {line}"))?;
+            .ok_or_else(|| t::invalid_path_entry(locale, line))?;
+        let path = path.trim();
+        validate_tree_path(path).map_err(|_| t::invalid_path(locale, path))?;
         let uid = resolve_repo(ctx, headers, repo.trim(), locale).await?;
-        paths.entry(uid).or_default().insert(path.trim().to_string());
+        paths.entry(uid).or_default().insert(path.to_string());
     }
     Ok(paths)
 }
@@ -282,12 +294,9 @@ pub(crate) async fn handler_pat_post(
     let outcome = match form.action.as_str() {
         "create" => create_token(&ctx, &headers, &me, &form, locale).await.map(|secret| {
             pending_secret = Some(secret);
-            "token created.".to_string()
+            t::token_created(locale)
         }),
-        "revoke" => domain::pat::revoke(&ctx, &me.uid, &form.uid, me.is_admin)
-            .await
-            .map(|()| "revoked.".to_string())
-            .map_err(|e| e.to_string()),
+        "revoke" => revoke_token(&ctx, &me, &form.uid, locale).await,
         other => Err(gitquarry_i18n::shared::unknown_action(locale, other)),
     };
 
@@ -326,6 +335,25 @@ pub(crate) async fn handler_pat_post(
     .into_response())
 }
 
+/// A failed [`domain::pat::revoke`] leaves the token either still live or
+/// gone with an archived copy behind, and the user has to know which.
+async fn revoke_token(
+    ctx: &gitquarry_core::app::AppContext,
+    me: &User,
+    uid: &str,
+    locale: Locale,
+) -> Result<String, String> {
+    let Err(error) = domain::pat::revoke(ctx, &me.uid, uid, me.is_admin).await else {
+        return Ok(t::token_revoked(locale));
+    };
+    tracing::error!(target: "gitquarry_webui::pat", error = %format!("{error:#}"), "couldn't revoke a token");
+    Err(match access::get_pat(ctx.backend().as_ref(), &ctx.cipher, uid).await {
+        Ok(Some(_)) => t::revoke_failed(locale),
+        Ok(None) => t::revoke_copy_left(locale),
+        Err(e) => failed(&e, locale),
+    })
+}
+
 async fn create_token(
     ctx: &gitquarry_core::app::AppContext,
     headers: &HeaderMap,
@@ -334,22 +362,43 @@ async fn create_token(
     locale: Locale,
 ) -> Result<String, String> {
     let scopes = resolve_scopes(ctx, headers, &form.scopes, locale).await?;
-    let lifetime = requested_lifetime(form, ctx.api_limits.max_token_lifetime_days())?;
+    let lifetime = requested_lifetime(form, ctx.api_limits.max_token_lifetime_days(), locale)?;
+    let label = form.label.trim();
+    access::validate_pat_label(label).map_err(|_| t::invalid_label(locale, access::MAX_PAT_LABEL_LEN))?;
     let created = if form.kind == "api" {
         let grant = ApiGrant {
             scopes: form.api_scopes(),
             paths: resolve_paths(ctx, headers, &form.paths, locale).await?,
         };
-        domain::pat::create_api(ctx, &me.uid, form.label.trim(), scopes, grant, lifetime).await
+        domain::pat::create_api(ctx, &me.uid, label, scopes, grant, lifetime).await
     } else {
         if !form.paths.trim().is_empty() {
-            return Err("paths apply only to API tokens: a git clone always carries the whole repo".to_string());
+            return Err(t::paths_on_git_token(locale));
         }
-        domain::pat::create(ctx, &me.uid, form.label.trim(), scopes, lifetime).await
+        domain::pat::create(ctx, &me.uid, label, scopes, lifetime).await
     };
-    match created.map_err(|e| e.to_string())? {
+    match created.map_err(|e| refusal(&e, locale))? {
         Some((_token, secret)) => Ok(secret),
-        None => Err("try again.".to_string()),
+        None => Err(t::try_again(locale)),
+    }
+}
+
+fn refusal(error: &anyhow::Error, locale: Locale) -> String {
+    if let Some(&refused) = error.downcast_ref::<LifetimeError>() {
+        return match refused {
+            LifetimeError::ZeroDays => t::zero_days(locale),
+            LifetimeError::AboveMax { requested, max } => t::above_max(locale, max, requested),
+            LifetimeError::ExpiryRequired { max } => t::expiry_required(locale, max),
+        };
+    }
+    match error.downcast_ref::<GrantError>() {
+        Some(GrantError::NoRepoScope) => t::no_repo_scope(locale),
+        Some(GrantError::NoApiScope) => t::no_api_scope(locale),
+        Some(GrantError::NoRepoForScope) => t::no_repo_for_scope(locale),
+        Some(GrantError::PathRepoNotNamed) => t::path_repo_not_named(locale),
+        Some(&GrantError::PathCount { max }) => t::path_count(locale, max),
+        Some(GrantError::RootPath) => t::root_path(locale),
+        None => failed(error, locale),
     }
 }
 
@@ -357,20 +406,18 @@ async fn create_token(
 /// over the `lifetime` choice, since a browser keeps the preselected choice
 /// when only the number was filled in; with neither, the default applies.
 /// The operator maximum is enforced by `domain::pat`, not here.
-fn requested_lifetime(form: &PatForm, max: Option<u32>) -> Result<Lifetime, String> {
+fn requested_lifetime(form: &PatForm, max: Option<u32>, locale: Locale) -> Result<Lifetime, String> {
     let days = |raw: &str| {
         raw.parse()
             .map(Lifetime::Days)
-            .map_err(|_| format!("invalid number of days: {raw}"))
+            .map_err(|_| t::invalid_days(locale, raw))
     };
     match (form.lifetime.as_str(), form.expires_days.trim()) {
         (_, typed) if !typed.is_empty() => days(typed),
         ("", _) => Ok(Lifetime::Default),
-        ("custom", _) => Err("enter the token's lifetime in days.".to_string()),
+        ("custom", _) => Err(t::enter_days(locale)),
         ("never", _) => Ok(Lifetime::NoExpiry),
-        ("max", _) => max
-            .map(Lifetime::Days)
-            .ok_or_else(|| "this instance sets no maximum lifetime.".to_string()),
+        ("max", _) => max.map(Lifetime::Days).ok_or_else(|| t::no_maximum(locale)),
         (preset, _) => days(preset),
     }
 }
@@ -379,7 +426,6 @@ fn requested_lifetime(form: &PatForm, max: Option<u32>) -> Result<Lifetime, Stri
 /// allows them, then the maximum itself or, with none, no expiry, then a
 /// custom number of days. The default lifetime is preselected.
 fn lifetime_field(max: Option<u32>, locale: Locale) -> Markup {
-    use gitquarry_i18n::web::auth::pat as t;
     let default = max.map_or(DEFAULT_LIFETIME_DAYS, |max| max.min(DEFAULT_LIFETIME_DAYS));
     let presets = [30, DEFAULT_LIFETIME_DAYS];
     let hint = match max {
@@ -423,7 +469,6 @@ fn render_pat_page(
     max_lifetime_days: Option<u32>,
     locale: Locale,
 ) -> Markup {
-    use gitquarry_i18n::web::auth::pat as t;
     let action_url = "/_account/pat";
     html! {
       div id="pat-body" {
