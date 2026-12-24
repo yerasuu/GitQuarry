@@ -11,6 +11,7 @@ use gitquarry_core::storage::merge_requests::{
 };
 use gitquarry_core::storage::remote::{Manifest, Remote};
 use gitquarry_core::storage::uid::Uid;
+use gitquarry_i18n::Locale;
 use gitquarry_test_support::interrupted::{Before, Interrupted};
 use gitquarry_test_support::{ctx, git};
 use std::path::{Path, PathBuf};
@@ -733,6 +734,41 @@ async fn diff_is_empty_when_the_forks_branch_doesnt_exist() {
     let d = diff(&ctx, &target, &git_dir, &mr, NO_CAP).await.unwrap();
     assert!(d.diff.is_empty());
     assert!(d.commits.is_empty());
+}
+
+#[tokio::test]
+async fn a_merge_is_refused_as_not_a_branch_once_the_fork_deleted_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = ctx(dir.path());
+    let target = test_target(&ctx).await;
+    init_target_mirror(&ctx, &target, false).await;
+    let fork_uid = Uid::from("team/fork".to_string());
+    gitquarry_test_support::repo_config(ctx.backend().as_ref(), &ctx.cipher, &fork_uid, "team/fork").await;
+    ctx.remote_for_uid(&fork_uid)
+        .put_manifest(&Manifest::default(), None)
+        .await
+        .unwrap();
+    let mr = MergeRequestMeta {
+        number: 1,
+        source_repo: fork_uid,
+        source_branch: "feature".to_string(),
+        target_branch: "main".to_string(),
+        status: MrStatus::Open,
+        ..Default::default()
+    };
+    merge_requests::put_merge_request(ctx.backend().as_ref(), &ctx.cipher, &target.uid, &mr, None)
+        .await
+        .unwrap();
+
+    let err = preview_merge(&ctx, &target, 1, &MergeStrategy::Merge, Locale::En)
+        .await
+        .err()
+        .expect("nothing to merge");
+    let refusal = err
+        .downcast_ref::<Rejection>()
+        .unwrap_or_else(|| panic!("not a refusal: {err:#}"));
+    assert_eq!(refusal.kind(), RejectionKind::Blocked, "{err:#}");
+    assert!(err.to_string().contains("'feature' isn't a branch"), "{err:#}");
 }
 
 #[tokio::test]

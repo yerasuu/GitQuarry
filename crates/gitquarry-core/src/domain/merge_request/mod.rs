@@ -1451,16 +1451,27 @@ async fn ready(
     if mr.is_draft {
         return Err(reject(RejectionKind::WrongStatus, msg::merge_request_is_draft(locale)));
     }
-    let head_ref = fetch_source_ref(ctx, target, git_dir, &mr).await?;
-
-    let (manifest, manifest_etag) = target.remote.get_manifest().await?;
-    let target_ref = format!("refs/heads/{}", mr.target_branch);
     let gone = |branch: &str| {
         reject(
             RejectionKind::Blocked,
             gitquarry_i18n::shared::repo::not_a_branch(locale, branch),
         )
     };
+    let head_ref = match fetch_source_ref(ctx, target, git_dir, &mr).await {
+        Ok(head_ref) => head_ref,
+        // Git fails the same way on a branch the fork no longer has as on a
+        // real fault; only the first is a refusal.
+        Err(e) => {
+            let deleted = match source_fork(ctx, &mr).await? {
+                Some(source) => !branch_exists(&source.remote, &mr.source_branch).await?,
+                None => false,
+            };
+            return Err(if deleted { gone(&mr.source_branch) } else { e });
+        }
+    };
+
+    let (manifest, manifest_etag) = target.remote.get_manifest().await?;
+    let target_ref = format!("refs/heads/{}", mr.target_branch);
     let target_sha = manifest
         .refs
         .get(&target_ref)
