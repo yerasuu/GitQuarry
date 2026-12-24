@@ -27,6 +27,7 @@ use crate::time::now_secs;
 use crate::user_error::UserError;
 use anyhow::{Context, Result, bail};
 use gitquarry_wire::Uid;
+use gitquarry_wire::address::shown_url;
 use gitquarry_wire::time::format_unix_secs;
 use s3db::{Backend, Cas, Cipher, Collection, list_all_keys};
 use serde::{Deserialize, Serialize};
@@ -58,7 +59,8 @@ pub struct PeerCredential {
 }
 
 /// Leaves the secret out: it is stored to be sent, so it is in clear here,
-/// and a `{:?}` of anything holding one would log it.
+/// and a `{:?}` of anything holding one would log it. The URL goes without the
+/// credentials an old link may have in it.
 impl std::fmt::Debug for PeerCredential {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("PeerCredential")
@@ -66,7 +68,7 @@ impl std::fmt::Debug for PeerCredential {
             .field("label", &self.label)
             .field("linked_at", &self.linked_at)
             .field("peer_link_id", &self.peer_link_id)
-            .field("peer_web_base_url", &self.peer_web_base_url)
+            .field("peer_web_base_url", &shown_url(&self.peer_web_base_url))
             .finish()
     }
 }

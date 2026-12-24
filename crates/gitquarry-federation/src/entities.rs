@@ -11,6 +11,7 @@
 
 use crate::validate::instance_key;
 use gitquarry_wire::Uid;
+use gitquarry_wire::address::shown_url;
 use s3db::Entity;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -34,7 +35,7 @@ pub enum PeerAccessLevel {
 /// anything. Never referenced by uid elsewhere (unlike `User`/`Group` in
 /// core), so no `#[entity(index)]` field is needed: `name` is both the
 /// display label and the S3 key segment.
-#[derive(Debug, Default, Serialize, Deserialize, Entity)]
+#[derive(Default, Serialize, Deserialize, Entity)]
 #[entity(collection = ".conf/peers")]
 pub struct Peer {
     #[entity(key)]
@@ -141,6 +142,25 @@ pub struct Peer {
     /// version doesn't send it, which covers the name alone.
     #[serde(default)]
     pub banned_web_url: String,
+}
+
+/// By hand for the URLs: an old link may hold credentials in one, and a `{:?}`
+/// of a peer would log them.
+impl std::fmt::Debug for Peer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Peer")
+            .field("name", &self.name)
+            .field("web_base_url", &shown_url(&self.web_base_url))
+            .field("git_base_url", &shown_url(&self.git_base_url))
+            .field("banned_web_url", &shown_url(&self.banned_web_url))
+            .field("access_level", &self.access_level)
+            .field("banned", &self.banned)
+            .field("synced_from_sister", &self.synced_from_sister)
+            .field("sister_requested", &self.sister_requested)
+            .field("sister_confirmed", &self.sister_confirmed)
+            .field("auto_linked", &self.auto_linked)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Peer {

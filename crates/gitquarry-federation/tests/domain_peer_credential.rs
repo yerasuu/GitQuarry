@@ -209,3 +209,24 @@ fn debug_output_leaves_the_secret_out() {
     assert!(!shown.contains("opensesame"), "{shown}");
     assert!(shown.contains("laptop"), "{shown}");
 }
+
+/// A link from before such URLs were refused keeps them as they were typed.
+#[test]
+fn debug_output_leaves_the_credentials_in_a_url_out() {
+    let url = "https://bob:opensesame@acme.example";
+    let peer = Peer {
+        name: "acme".to_string(),
+        web_base_url: url.to_string(),
+        git_base_url: url.to_string(),
+        banned_web_url: url.to_string(),
+        ..Default::default()
+    };
+    let credential = access::PeerCredential {
+        peer_web_base_url: url.to_string(),
+        ..Default::default()
+    };
+    for shown in [format!("{peer:?}"), format!("{credential:?}")] {
+        assert!(!shown.contains("opensesame"), "{shown}");
+        assert!(shown.contains("acme.example"), "{shown}");
+    }
+}
