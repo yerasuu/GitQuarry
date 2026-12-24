@@ -37,9 +37,9 @@ use crate::backup::heads::{self, BrokenDirs, Copied, Destination};
 use crate::backup::inventory::{self, Class, Selection, is_package_version};
 use crate::backup::pager::{KeyPages, PAGE_SIZE};
 use crate::backup::report::BackupRun;
-use crate::backup::restore_blobs::{BlobReport, BlobRestore};
+use crate::backup::restore_blobs::{BlobReport, BlobRestore, stored};
 use crate::backup::restore_refs::{ChangedRepo, LiveRefs, ReposDiffer, repo_key};
-use crate::backup::restore_repo::{Mode, REFS_CHANGED};
+use crate::backup::restore_repo::{Mode, PACK_WITHOUT_IDX, REFS_CHANGED, idx_of_pack};
 use crate::crypto::{Cipher, CompressionStrategy};
 use crate::storage::remote::{MANIFEST_SUFFIX, PACK_CATALOG_SUFFIX};
 use crate::storage::uid::Uid;
@@ -578,7 +578,10 @@ pub struct RestoreReport {
 /// A snapshot holding git data restores each repo's `packs.json` and
 /// `refs.json` only if every pack of that repo opened; otherwise the live
 /// ones are left as they are and the withheld ones are listed in the
-/// failures. So are those of a repo pushed to since the restore began.
+/// failures. So are those of a repo pushed to since the restore began. A
+/// `.pack` whose `.idx` neither opened nor is live isn't written: every `.pack`
+/// that is there counts as a pack of the repo, and one without its `.idx` fails
+/// the clones that the live refs still serve.
 ///
 /// A restored package version whose blobs the live bucket lacks gets them
 /// from the replica at `snapshot`, each written before the version that
@@ -638,6 +641,8 @@ pub async fn restore(
     // exist (kb note #30, same rule as `restore_repo`), and the catalog
     // follows the refs (decision #588).
     let mut withheld: HashMap<String, &str> = HashMap::new();
+    // A pack's `.idx` comes right before its `.pack` in that order.
+    let mut last_idx: Option<String> = None;
     let mut blobs = BlobRestore {
         backup: snapshot.as_ref(),
         snapshot_prefix: &prefix,
@@ -718,7 +723,13 @@ pub async fn restore(
                 }
             }
         }
-        let outcome = if dry_run {
+        let idx = idx_of_pack(live_key);
+        let outcome = if let Some(idx) = &idx
+            && last_idx.as_ref() != Some(idx)
+            && !stored(dest, idx).await?
+        {
+            Err(anyhow::anyhow!(PACK_WITHOUT_IDX))
+        } else if dry_run {
             verify_one(snapshot.as_ref(), snapshot_cipher, &snapshot_key, size).await
         } else if let Some((uid, MANIFEST_SUFFIX)) = repo {
             live_refs
@@ -747,6 +758,9 @@ pub async fn restore(
             Ok(bytes) => {
                 report.restored += 1;
                 report.bytes += bytes;
+                if live_key.ends_with(".idx") {
+                    last_idx = Some(live_key.to_string());
+                }
             }
             Err(e) => {
                 if let Some((uid, tail)) = repo

@@ -556,6 +556,7 @@ serves for the running version.
 - Switching snapshots off with `backup_keep` set no longer prunes the last complete snapshot when the newer ones are incomplete.
 - A snapshot whose deletion stops half-way is listed as incomplete, and so is one restored with fewer objects than it had.
 - `gitquarry restore --repo` prefers a complete snapshot to a newer incomplete one and says which it passed over, lists the live refs it would undo, and no longer overwrites a push that lands while it runs.
+- `gitquarry restore`, of a snapshot or a single repository, no longer writes a `.pack` whose `.idx` can't be restored, and says so. That pack broke every clone of the live repository.
 - `gitquarry fsck` reports repositories that lost their `refs.json`, and packs with only one of their two files.
 - `migrate`, `record-deploy`, `repack`, `repos`, `backup`, `fsck --git` and the mirror commands stop with an error on a bucket that no server has initialized. They created its encryption key.
 - Migrating teams to group members no longer lowers a group owner's access or loses a scoped grant, and a migration stays pending while a record can't be read or an index entry can't be written.

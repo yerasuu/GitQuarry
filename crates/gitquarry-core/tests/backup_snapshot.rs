@@ -413,7 +413,9 @@ async fn lfs_objects_and_packs_survive_a_snapshot_restore_at_any_size() {
     let objects = [
         ("repos/r1/lfs/small", patterned(100)),
         ("repos/r1/lfs/big", patterned(3 << 20)),
+        ("repos/r1/objects/pack/pack-aa.idx", patterned(50)),
         ("repos/r1/objects/pack/pack-aa.pack", patterned(200)),
+        ("repos/r1/objects/pack/pack-bb.idx", patterned(50)),
         ("repos/r1/objects/pack/pack-bb.pack", patterned((1 << 20) + 1)),
     ];
     for (key, body) in &objects {
@@ -434,13 +436,13 @@ async fn lfs_objects_and_packs_survive_a_snapshot_restore_at_any_size() {
     .await
     .unwrap();
     assert!(manifest.complete, "capture failures: {:?}", run.failures);
-    assert_eq!(manifest.objects, 4);
+    assert_eq!(manifest.objects, 6);
 
     let report = snapshot::restore(&backup, &backup_cipher, restored.as_ref(), &c, "snap1", Mode::Apply)
         .await
         .unwrap();
     assert!(report.failures.is_empty(), "restore failures: {:?}", report.failures);
-    assert_eq!(report.restored, 4);
+    assert_eq!(report.restored, 6);
 
     for (key, body) in &objects {
         // The envelope is kept end to end: the live readers of these keys
@@ -598,6 +600,9 @@ async fn a_pack_that_fails_its_restore_withholds_that_repos_catalog_and_refs() {
     let src = backend(dir.path());
     let restored = backend(restored_dir.path());
     let c = cipher();
+    for key in ["r1/objects/pack/pack-aa.idx", "r2/objects/pack/pack-bb.idx"] {
+        put_stream_sealed(&src, &c, &format!("repos/{key}"), &patterned(50)).await;
+    }
     put_stream_sealed(&src, &c, "repos/r1/objects/pack/pack-aa.pack", &patterned(200)).await;
     put_sealed(&src, &c, "repos/r1/packs.json", b"{\"format\":1}").await;
     put_sealed(&src, &c, "repos/r1/refs.json", b"{\"new\":true}").await;
@@ -627,7 +632,7 @@ async fn a_pack_that_fails_its_restore_withholds_that_repos_catalog_and_refs() {
             "{:?}",
             report.failures
         );
-        assert_eq!(report.restored, 2, "{mode:?}: r2's pack and refs");
+        assert_eq!(report.restored, 4, "{mode:?}: r1's idx, r2's pack, idx and refs");
     }
     assert_eq!(
         read_sealed(&restored, &c, "repos/r1/refs.json").await.unwrap(),
@@ -637,6 +642,54 @@ async fn a_pack_that_fails_its_restore_withholds_that_repos_catalog_and_refs() {
     assert_eq!(
         read_sealed(&restored, &c, "repos/r2/refs.json").await.unwrap(),
         b"{\"r2\":true}"
+    );
+}
+
+/// The live refs still serve clones, and one of those reads every `.pack`.
+#[tokio::test]
+async fn a_pack_whose_idx_fails_its_restore_is_not_written() {
+    let dir = tempfile::tempdir().unwrap();
+    let restored_dir = tempfile::tempdir().unwrap();
+    let src = backend(dir.path());
+    let restored = backend(restored_dir.path());
+    let c = cipher();
+    // `aa` loses its `.idx` below, and `bb` never had one in the snapshot.
+    for pack in [
+        "pack-aa.idx",
+        "pack-aa.pack",
+        "pack-bb.pack",
+        "pack-cc.idx",
+        "pack-cc.pack",
+    ] {
+        let key = format!("repos/r1/objects/pack/{pack}");
+        put_stream_sealed(&src, &c, &key, &patterned(200)).await;
+    }
+    put_sealed(&src, &c, "repos/r1/refs.json", b"{\"new\":true}").await;
+    let mut run = fresh_run();
+    snapshot::capture(&src, &c, &src, &c, "snap1", &[Class::Git], 2, &mut run)
+        .await
+        .unwrap();
+    corrupt(&src, ".conf/backups/snap1/repos/r1/objects/pack/pack-aa.idx").await;
+    put_sealed(&restored, &c, "repos/r1/refs.json", b"{\"old\":true}").await;
+
+    for mode in [Mode::DryRun, Mode::Apply] {
+        let report = snapshot::restore(&src, &c, restored.as_ref(), &c, "snap1", mode)
+            .await
+            .unwrap();
+        assert_eq!(report.failures.len(), 4, "{mode:?}: {:?}", report.failures);
+        assert_eq!(report.restored, 2, "{mode:?}");
+    }
+    assert_eq!(
+        list_all_keys(restored.as_ref(), "").await.unwrap(),
+        [
+            "repos/r1/objects/pack/pack-cc.idx",
+            "repos/r1/objects/pack/pack-cc.pack",
+            "repos/r1/refs.json"
+        ]
+    );
+    assert_eq!(
+        read_sealed(&restored, &c, "repos/r1/refs.json").await.unwrap(),
+        b"{\"old\":true}"
     );
 }
 

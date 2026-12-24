@@ -48,7 +48,7 @@ use crate::validate::validate_lfs_oid;
 use anyhow::{Context, Result, bail};
 use futures::future;
 use futures::stream::{self, Stream, StreamExt, TryStreamExt};
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use std::sync::Arc;
 use tempfile::TempPath;
 
@@ -189,7 +189,8 @@ impl RepoKeys {
 /// `deleted_at`, or a live `refs.json` that changed since the restore began,
 /// which is then left as it is. A single object's failure, including a replica object that
 /// doesn't decrypt under its own key, is reported in
-/// [`RepoRestoreReport::failures`] instead, and withholds `refs.json`.
+/// [`RepoRestoreReport::failures`] instead, and withholds `refs.json`. So does a
+/// `.pack` left out because its `.idx` neither was restored nor is live.
 pub async fn restore_repo(
     backup: &Arc<dyn Backend>,
     live: &Arc<dyn Backend>,
@@ -255,39 +256,60 @@ pub async fn restore_repo(
         unchecked: Vec::new(),
     };
 
-    let blobs = keys_under(backup, &keys.prefix).try_filter(|(key, _)| {
-        future::ready(
-            *key != keys.refs
-                && *key != keys.catalog
-                && matches!(
-                    inventory::classify(key),
-                    Class::Git | Class::Lfs | Class::Releases | Class::Unknown
-                ),
-        )
-    });
-    let mut copies = std::pin::pin!(
-        blobs
-            .map_ok(|(key, size)| async move {
-                let outcome = match lfs_oid(&key) {
-                    Some(oid) => restore_lfs(backup.as_ref(), live.as_ref(), dry_run, cipher, &key, oid).await,
-                    None => {
-                        let dest = (!dry_run).then_some(live.as_ref());
-                        copy_raw(backup.as_ref(), dest, cipher, &key, size).await.map(Some)
+    let mut restored_idx: HashSet<String> = HashSet::new();
+    // The copies overlap, and a `.pack` may only follow its own `.idx`.
+    for packs in [false, true] {
+        let blobs = keys_under(backup, &keys.prefix).try_filter(|(key, _)| {
+            future::ready(
+                *key != keys.refs
+                    && *key != keys.catalog
+                    && idx_of_pack(key).is_some() == packs
+                    && matches!(
+                        inventory::classify(key),
+                        Class::Git | Class::Lfs | Class::Releases | Class::Unknown
+                    ),
+            )
+        });
+        let mut copied_idx = Vec::new();
+        {
+            let restored_idx = &restored_idx;
+            let mut copies = std::pin::pin!(
+                blobs
+                    .map_ok(|(key, size)| async move {
+                        let outcome = match (lfs_oid(&key), idx_of_pack(&key)) {
+                            (Some(oid), _) => {
+                                restore_lfs(backup.as_ref(), live.as_ref(), dry_run, cipher, &key, oid).await
+                            }
+                            (None, Some(idx))
+                                if !restored_idx.contains(&idx)
+                                    && !restore_blobs::stored(live.as_ref(), &idx).await? =>
+                            {
+                                Err(anyhow::anyhow!(PACK_WITHOUT_IDX))
+                            }
+                            (None, _) => {
+                                let dest = (!dry_run).then_some(live.as_ref());
+                                copy_raw(backup.as_ref(), dest, cipher, &key, size).await.map(Some)
+                            }
+                        };
+                        Ok::<_, anyhow::Error>((key, outcome))
+                    })
+                    .try_buffer_unordered(DEFAULT_CONCURRENCY)
+            );
+            while let Some((key, outcome)) = copies.try_next().await? {
+                match outcome {
+                    Ok(Some(bytes)) => {
+                        report.replica_objects += 1;
+                        report.replica_bytes += bytes;
+                        if key.ends_with(".idx") {
+                            copied_idx.push(key);
+                        }
                     }
-                };
-                Ok::<_, anyhow::Error>((key, outcome))
-            })
-            .try_buffer_unordered(DEFAULT_CONCURRENCY)
-    );
-    while let Some((key, outcome)) = copies.try_next().await? {
-        match outcome {
-            Ok(Some(bytes)) => {
-                report.replica_objects += 1;
-                report.replica_bytes += bytes;
+                    Ok(None) => report.lfs_kept += 1,
+                    Err(e) => report.failures.push(format!("{key}: {e:#}")),
+                }
             }
-            Ok(None) => report.lfs_kept += 1,
-            Err(e) => report.failures.push(format!("{key}: {e:#}")),
         }
+        restored_idx.extend(copied_idx);
     }
 
     let from_snapshot = !source_prefix.is_empty();
@@ -355,6 +377,15 @@ pub async fn restore_repo(
     }
     look_for_missing(backup, live, cipher, &keys.prefix, &mut report).await;
     Ok(report)
+}
+
+pub(super) const PACK_WITHOUT_IDX: &str = "not restored: its .idx couldn't be, and git can't read a pack without it";
+
+/// The key of the `.idx` that goes with the pack at `key`, `None` if `key` isn't
+/// a `.pack`. A publish mirror's packs count too.
+pub(super) fn idx_of_pack(key: &str) -> Option<String> {
+    let base = key.strip_suffix(".pack").filter(|key| key.contains("/objects/pack/"))?;
+    Some(format!("{base}.idx"))
 }
 
 pub(super) const REFS_CHANGED: &str = "someone pushed to the repo while it was being restored, so its refs.json was left as it \

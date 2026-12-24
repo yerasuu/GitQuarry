@@ -281,6 +281,29 @@ async fn a_dry_run_reports_a_large_corrupt_replica_pack_and_writes_nothing() {
     a_corrupt_replica_pack_is_refused(&noise(3 << 20), (1 << 20) + 1, true).await;
 }
 
+/// Every `.pack` that is there counts, so one alone would break a live repo
+/// whose refs are left as they are.
+#[tokio::test]
+async fn a_replica_pack_whose_idx_is_corrupt_is_not_restored() {
+    let Purged {
+        ctx, live, backup, uid, ..
+    } = &purged_repo_with("hello\n").await;
+    let prefix = format!("repos/{uid}/objects/pack/");
+    let stored = list_all_keys(backup.as_ref(), &prefix).await.unwrap();
+    let idx = stored.iter().find(|key| key.ends_with(".idx")).unwrap();
+    let (mut sealed, etag) = backup.get(idx).await.unwrap();
+    *sealed.last_mut().unwrap() ^= 0x01;
+    backup.put_cas(idx, sealed, etag.as_deref()).await.unwrap();
+
+    for mode in [Mode::DryRun, Mode::Apply] {
+        let report = restore_repo(backup, live, &ctx.cipher, uid, None, mode).await.unwrap();
+        assert!(!report.refs_restored, "{report:?}");
+        assert_eq!(report.failures.len(), 2, "{report:?}");
+    }
+    let written = list_all_keys(live.as_ref(), &prefix).await.unwrap();
+    assert_eq!(written, Vec::<String>::new());
+}
+
 #[tokio::test]
 async fn a_large_clean_replica_pack_restores() {
     let Purged {
