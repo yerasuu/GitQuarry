@@ -25,7 +25,7 @@ async-trait = { workspace = true }
 # in serve.rs (`s3db::txn::recover_stale`).
 s3db = { workspace = true, features = ["streaming"] }
 
-tokio = { workspace = true, features = ["rt-multi-thread", "macros", "io-std", "io-util", "process", "fs", "net", "signal", "sync", "time"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "io-std", "io-util", "process", "fs", "net", "sync", "time"] }
 
 # The setup wizard's own tiny axum server (serve.rs hands off to normal
 # startup once it succeeds).

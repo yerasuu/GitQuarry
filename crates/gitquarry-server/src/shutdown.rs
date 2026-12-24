@@ -1,5 +1,5 @@
-//! The SIGTERM/SIGINT half of the graceful shutdown: which signals start a
-//! drain, how long it waits, and what it logs. The state it drives lives in
+//! What the server does on SIGTERM/SIGINT ([`Signals`]): how long each step
+//! waits and what it logs. The state it drives lives in
 //! [`gitquarry_core::shutdown`].
 //!
 //! The sequence after the first signal:
@@ -14,6 +14,7 @@
 
 use anyhow::{Result, bail};
 use gitquarry_core::shutdown::{Grace, Shutdown, Unready};
+use gitquarry_wire::shutdown::Signals;
 use std::time::Duration;
 use tokio::time::Instant;
 use tracing::{info, warn};
@@ -23,54 +24,6 @@ const PROGRESS_EVERY: Duration = Duration::from_secs(10);
 /// How long the forced ssh disconnects get to reach their clients once the
 /// grace is over.
 const DISCONNECT_FLUSH: Duration = Duration::from_secs(5);
-
-/// SIGTERM (what `docker stop` and the container runtimes send) and SIGINT
-/// (Ctrl-C), registered once at startup so a second one is still seen while
-/// the first is being handled.
-pub(crate) struct Signals {
-    #[cfg(unix)]
-    term: tokio::signal::unix::Signal,
-    #[cfg(unix)]
-    int: tokio::signal::unix::Signal,
-}
-
-impl Signals {
-    /// Registering replaces the default action (exit), so this must happen
-    /// before anything that ought to be drained starts.
-    pub(crate) fn register() -> Result<Self> {
-        #[cfg(unix)]
-        {
-            use anyhow::Context;
-            use tokio::signal::unix::{SignalKind, signal};
-            Ok(Signals {
-                term: signal(SignalKind::terminate()).context("couldn't register the SIGTERM handler")?,
-                int: signal(SignalKind::interrupt()).context("couldn't register the SIGINT handler")?,
-            })
-        }
-        #[cfg(not(unix))]
-        {
-            Ok(Signals {})
-        }
-    }
-
-    pub(crate) async fn recv(&mut self) {
-        #[cfg(unix)]
-        {
-            tokio::select! {
-                _ = self.term.recv() => {}
-                _ = self.int.recv() => {}
-            }
-        }
-        #[cfg(not(unix))]
-        {
-            // Without a handler to register, an error here means Ctrl-C
-            // can't be observed at all: waiting forever is all that's left.
-            if tokio::signal::ctrl_c().await.is_err() {
-                std::future::pending::<()>().await;
-            }
-        }
-    }
-}
 
 /// Runs after the first signal, before [`drain`]: marks the process
 /// unready and keeps serving for `unready`. `Err` when a second signal

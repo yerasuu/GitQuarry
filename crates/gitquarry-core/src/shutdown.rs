@@ -13,21 +13,16 @@
 //! and [`TaskTracker`](https://docs.rs/tokio-util/0.7.20/tokio_util/task/task_tracker/struct.TaskTracker.html).
 
 use anyhow::{Context, Result, bail};
+use gitquarry_wire::shutdown::CountedListener;
 use std::collections::BTreeMap;
 use std::future::Future;
-use std::io;
-use std::net::SocketAddr;
-use std::pin::Pin;
 use std::str::FromStr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::task::{self, Poll};
 use std::time::Duration;
-use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::TcpListener;
 use tokio_util::sync::{CancellationToken, WaitForCancellationFutureOwned};
 use tokio_util::task::TaskTracker;
-use tokio_util::task::task_tracker::TaskTrackerToken;
 
 /// How long a periodic task's pass may go on once a drain starts. Short of
 /// [`Grace::DEFAULT`], so a pass stuck on a peer that never answers doesn't
@@ -230,11 +225,8 @@ impl Shutdown {
 
     /// Wraps the web listener so each accepted connection counts as in
     /// flight until it closes.
-    pub fn http_listener(&self, listener: TcpListener) -> HttpListener {
-        HttpListener {
-            listener,
-            connections: self.http_connections.clone(),
-        }
+    pub fn http_listener(&self, listener: TcpListener) -> CountedListener {
+        CountedListener::new(listener, self.http_connections.clone())
     }
 
     pub fn in_flight(&self) -> InFlight {
@@ -378,71 +370,5 @@ impl FromStr for Unready {
             .parse::<u64>()
             .with_context(|| format!("shutdown unready phase '{s}' is not a whole number of seconds"))?;
         Unready::try_from(secs)
-    }
-}
-
-/// The web listener as [`Shutdown::http_listener`] returns it.
-#[derive(Debug)]
-pub struct HttpListener {
-    listener: TcpListener,
-    connections: TaskTracker,
-}
-
-impl axum::serve::Listener for HttpListener {
-    type Io = HttpConnection;
-    type Addr = SocketAddr;
-
-    async fn accept(&mut self) -> (HttpConnection, SocketAddr) {
-        // axum's own impl retries and backs off on accept errors.
-        let (stream, addr) = axum::serve::Listener::accept(&mut self.listener).await;
-        let connection = HttpConnection {
-            stream,
-            _in_flight: self.connections.token(),
-        };
-        (connection, addr)
-    }
-
-    fn local_addr(&self) -> io::Result<SocketAddr> {
-        self.listener.local_addr()
-    }
-}
-
-/// One accepted web connection; counts as in flight until dropped, which
-/// hyper does when the connection closes.
-#[derive(Debug)]
-pub struct HttpConnection {
-    stream: TcpStream,
-    _in_flight: TaskTrackerToken,
-}
-
-impl AsyncRead for HttpConnection {
-    fn poll_read(mut self: Pin<&mut Self>, cx: &mut task::Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.stream).poll_read(cx, buf)
-    }
-}
-
-impl AsyncWrite for HttpConnection {
-    fn poll_write(mut self: Pin<&mut Self>, cx: &mut task::Context<'_>, buf: &[u8]) -> Poll<io::Result<usize>> {
-        Pin::new(&mut self.stream).poll_write(cx, buf)
-    }
-
-    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut task::Context<'_>) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.stream).poll_flush(cx)
-    }
-
-    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut task::Context<'_>) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.stream).poll_shutdown(cx)
-    }
-
-    fn poll_write_vectored(
-        mut self: Pin<&mut Self>,
-        cx: &mut task::Context<'_>,
-        bufs: &[io::IoSlice<'_>],
-    ) -> Poll<io::Result<usize>> {
-        Pin::new(&mut self.stream).poll_write_vectored(cx, bufs)
-    }
-
-    fn is_write_vectored(&self) -> bool {
-        self.stream.is_write_vectored()
     }
 }

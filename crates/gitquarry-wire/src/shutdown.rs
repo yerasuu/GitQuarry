@@ -10,8 +10,9 @@
 //!
 //! `gitquarry-core` has its own, richer coordinator
 //! (`gitquarry_core::shutdown`: an unready phase, ssh sessions, forced
-//! disconnects). It is not reused here because the modules don't depend on
-//! core, and what the two share is only the state machine over tokio-util's
+//! disconnects), and the server its own drain. They can't be reused here
+//! because the modules don't depend on core; what the two share is
+//! [`Signals`] and [`CountedListener`], which live here, over tokio-util's
 //! [`CancellationToken`](https://docs.rs/tokio-util/0.7.20/tokio_util/sync/struct.CancellationToken.html)
 //! and [`TaskTracker`](https://docs.rs/tokio-util/0.7.20/tokio_util/task/task_tracker/struct.TaskTracker.html).
 
@@ -168,10 +169,7 @@ impl ModuleShutdown {
     ///
     /// When the server stops with an I/O error before any drain.
     pub async fn serve(&self, listener: TcpListener, app: Router, grace: Grace, module: &'static str) -> Result<()> {
-        let listener = CountedListener {
-            listener,
-            connections: self.connections.clone(),
-        };
+        let listener = CountedListener::new(listener, self.connections.clone());
         let server = axum::serve(listener, app)
             .with_graceful_shutdown(self.drain.clone().cancelled_owned())
             .into_future();
@@ -225,9 +223,10 @@ impl ModuleShutdown {
     }
 }
 
-/// SIGTERM (what `docker stop` sends) and SIGINT (Ctrl-C), registered once
-/// so a second one is still seen while the first is being handled.
-struct Signals {
+/// SIGTERM (what `docker stop` and the container runtimes send) and SIGINT
+/// (Ctrl-C), registered once at startup so a second one is still seen while
+/// the first is being handled.
+pub struct Signals {
     #[cfg(unix)]
     term: tokio::signal::unix::Signal,
     #[cfg(unix)]
@@ -235,7 +234,14 @@ struct Signals {
 }
 
 impl Signals {
-    fn register() -> Result<Self> {
+    /// Registering replaces the default action (exit), so this must happen
+    /// before anything that ought to be drained starts. Must run inside a
+    /// tokio runtime.
+    ///
+    /// # Errors
+    ///
+    /// When a signal handler can't be registered.
+    pub fn register() -> Result<Self> {
         #[cfg(unix)]
         {
             use tokio::signal::unix::{SignalKind, signal};
@@ -250,7 +256,8 @@ impl Signals {
         }
     }
 
-    async fn recv(&mut self) {
+    /// Resolves at the next SIGTERM or SIGINT.
+    pub async fn recv(&mut self) {
         #[cfg(unix)]
         {
             tokio::select! {
@@ -272,9 +279,17 @@ impl Signals {
 /// The listener with each accepted connection counted as in flight until it
 /// closes, which is what lets a drain tell a finished server from one with
 /// a request or a body stream still open.
-struct CountedListener {
+#[derive(Debug)]
+pub struct CountedListener {
     listener: TcpListener,
     connections: TaskTracker,
+}
+
+impl CountedListener {
+    /// Counts in `connections`, whose owner closes it when the drain starts.
+    pub fn new(listener: TcpListener, connections: TaskTracker) -> Self {
+        CountedListener { listener, connections }
+    }
 }
 
 impl axum::serve::Listener for CountedListener {
@@ -298,7 +313,8 @@ impl axum::serve::Listener for CountedListener {
 
 /// One accepted connection; counts as in flight until hyper drops it when
 /// the connection closes.
-struct CountedConnection {
+#[derive(Debug)]
+pub struct CountedConnection {
     stream: TcpStream,
     _in_flight: TaskTrackerToken,
 }

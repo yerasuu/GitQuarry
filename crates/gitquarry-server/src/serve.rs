@@ -721,7 +721,7 @@ pub async fn run(rest: &[String]) -> Result<()> {
 
     // From here on a signal drains instead of killing the process; before
     // this point there's nothing to drain, so the default exit is right.
-    let mut signals = crate::shutdown::Signals::register()?;
+    let mut signals = gitquarry_wire::shutdown::Signals::register()?;
 
     // Detached, same reasoning as the periodic sweep just below: a repo
     // that was actively in use before a restart shouldn't make its next
