@@ -327,6 +327,22 @@ async fn a_next_link_off_the_api_is_refused() {
 }
 
 #[tokio::test]
+async fn a_list_that_never_ends_is_an_error_at_the_page_cap() {
+    let (forge, paths) = inline_forge(|_, headers| {
+        let host = headers.get("host").and_then(|h| h.to_str().ok()).unwrap_or_default();
+        let link = format!("<http://{host}/api/v3/repos/o/r/releases?page=2>; rel=\"next\"");
+        ([("link", link)], axum::Json(json!([]))).into_response()
+    })
+    .await;
+
+    // A list cut at the cap would read downstream as every later release
+    // having been deleted on the forge.
+    let err = forge.list_releases(None).await.unwrap_err().to_string();
+    assert!(err.contains("runs past 20 pages"), "unexpected error: {err}");
+    assert_eq!(paths.lock().unwrap().len(), 20);
+}
+
+#[tokio::test]
 async fn no_error_carries_the_token_a_forge_echoes_back() {
     let (forge, _) = inline_forge(|_, headers| {
         let presented = headers
