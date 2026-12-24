@@ -555,3 +555,90 @@ async fn a_credential_that_keeps_losing_its_write_says_so_in_the_viewers_languag
     let html = send(&router(state), req).await.body;
     assert!(html.contains("no dejaba de cambiar al mismo tiempo"), "{html}");
 }
+
+/// The page alice gets for `form`, and what core is told to write in its audit
+/// trail for it, as `action target detail`.
+async fn reported(state: &Arc<FederationState>, form: &str) -> (String, Option<String>) {
+    let req = as_alice(Request::post("/_account/tokens"))
+        .header("content-type", "application/x-www-form-urlencoded")
+        .body(Body::from(form.to_string()))
+        .unwrap();
+    let mut page = send(&router(Arc::clone(state)), req).await;
+    let note = gitquarry_wire::take_audit(&mut page.headers);
+    let note = note.map(|n| format!("{} {} {}", n.action, n.target, n.detail.unwrap_or_default()));
+    (page.body, note)
+}
+
+/// The page answers 200 either way, so this is all core has to go by.
+#[tokio::test]
+async fn only_an_action_that_changed_something_is_reported_for_the_audit_trail() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = federation_state(dir.path(), &fake_core().await);
+    let peer = Peer {
+        name: "acme".to_string(),
+        web_base_url: "https://acme.example".to_string(),
+        git_base_url: "https://acme.example".to_string(),
+        ..Default::default()
+    };
+    access::put_peer(state.backend.as_ref(), &state.cipher, &peer, None)
+        .await
+        .unwrap();
+
+    let refused = reported(&state, "action=create&label=ci&repos=bob/secret").await;
+    assert_eq!(refused.1, None);
+    let created = reported(&state, "action=create&label=ci&repos=alice/demo").await;
+    let token = domain::token::list_for_owner(state.backend.as_ref(), &state.cipher, "alice")
+        .await
+        .unwrap()
+        .remove(0);
+    let uid = token.uid.as_str();
+    assert_eq!(created.1, Some(format!("federation_token.create {uid} owner=alice")));
+
+    for (form, expected) in [
+        ("action=revoke&uid=no-such-uid".to_string(), None),
+        (
+            format!("action=revoke&uid={uid}"),
+            Some(format!("federation_token.revoke {uid} owner=alice")),
+        ),
+        (format!("action=revoke&uid={uid}"), None),
+        ("action=unlink_peer&peer=acme".to_string(), None),
+        ("action=link_peer&peer=nobody&secret=s3cr3t".to_string(), None),
+        (
+            "action=link_peer&peer=acme&secret=s3cr3t".to_string(),
+            Some("peer_credential.link acme ".to_string()),
+        ),
+        (
+            "action=unlink_peer&peer=acme".to_string(),
+            Some("peer_credential.unlink acme ".to_string()),
+        ),
+        ("action=make_coffee".to_string(), None),
+    ] {
+        assert_eq!(reported(&state, &form).await.1, expected, "{form}");
+    }
+}
+
+/// A revocation that fails after its delete leaves a dead token that no retry
+/// finds, so this is the only chance to report it; one that fails before
+/// leaves the token live.
+#[tokio::test]
+async fn a_failed_revocation_is_reported_only_if_the_token_is_gone() {
+    for (kept, is_reported) in [(".conf/tokens/.history/", true), (".conf/tokens/", false)] {
+        let dir = tempfile::tempdir().unwrap();
+        let state = federation_state(dir.path(), &fake_core().await);
+        seed_token(&state, false).await;
+        let token = domain::token::list_for_owner(state.backend.as_ref(), &state.cipher, "alice")
+            .await
+            .unwrap()
+            .remove(0);
+        let state = Arc::new(FederationState {
+            backend: Undeletable::over(Arc::clone(&state.backend), kept),
+            ..Arc::unwrap_or_clone(state)
+        });
+        let (html, note) = reported(&state, &format!("action=revoke&uid={}", token.uid)).await;
+        let left = domain::token::list_for_owner(state.backend.as_ref(), &state.cipher, "alice")
+            .await
+            .unwrap();
+        assert_eq!(left.is_empty(), is_reported, "{kept}: {html}");
+        assert_eq!(note.is_some(), is_reported, "{kept}: {html}");
+    }
+}

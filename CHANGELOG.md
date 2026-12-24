@@ -221,6 +221,7 @@ serves for the running version.
 
 ### Fixed
 
+- Unlinking a peer on `/_peers`, or changing its access level or rate limit, says so when it isn't linked any more. It looked done.
 - `gitquarry mirror force` and `gitquarry mirror restore-forced`, and the same from the web, take the repo's mirror lease like the syncs do, and wait up to 20 seconds for it. Run while a server was syncing that repo's mirrors, they could rewrite a ref under it.
 - A group description typed on the web is held to the API's rules: up to 1024 bytes, with no control characters. Any text was stored.
 - The external mirrors and backup settings pages say that a change applies without a restart. They asked for one that was never needed.
@@ -576,6 +577,7 @@ serves for the running version.
 
 ### Security
 
+- What is done on `/_peers` and with federation tokens and peer credentials on `/_account/tokens` is in the audit trail under the acting user (`peer.add`, `peer.ban`, `federation_token.create`, `peer_credential.link`...), as from `gitquarry federation`. It needs core and `gitquarry-federation` of this version.
 - An SSH key added or removed on `/_users` is in the audit trail with its fingerprint, as from `/_account/keys` and `gitquarry user ssh-key`.
 - `/_account/keys` refuses a private key pasted as a GPG key, as `gitquarry user gpg-key add` does. It was stored, encrypted like everything in the bucket: whoever pasted one should remove it there and consider it exposed.
 - Deleting a user revokes their federation tokens also while federation is off. They stayed in the bucket, and once federation was turned back on they worked for the next account created with that name.

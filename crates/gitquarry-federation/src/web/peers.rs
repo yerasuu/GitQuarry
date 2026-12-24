@@ -18,6 +18,7 @@ use gitquarry_i18n::Locale;
 use gitquarry_i18n::web::federation_peers as t;
 use gitquarry_i18n::web::federation_tokens::no_such_peer;
 use gitquarry_wire::address::shown_url;
+use gitquarry_wire::{AuditNote, with_audit};
 use serde::Deserialize;
 
 fn parse_access_level(s: &str) -> Option<PeerAccessLevel> {
@@ -126,37 +127,57 @@ pub(crate) async fn handler_peers_post(
         return unauthorized();
     };
     let locale = forwarded_locale(&headers);
+    let name = form.name.trim();
+    // What core writes in its audit trail, under the names `gitquarry
+    // federation` gives the same actions.
+    let mut done = None;
+    let mut record = |action: &str, detail: Option<String>| {
+        done = Some(AuditNote {
+            action: format!("peer.{action}"),
+            target: name.to_string(),
+            detail,
+        });
+    };
     let message = match form.action.as_str() {
         "add_peer" => {
-            let name = form.name.trim();
+            let (web, git) = (form.web_base_url.trim(), form.git_base_url.trim());
             match domain::peer::add(
                 state.backend.as_ref(),
                 &state.cipher,
                 name,
-                form.web_base_url.trim(),
-                form.git_base_url.trim(),
+                web,
+                git,
                 PeerAccessLevel::Full,
                 false,
                 state.peer_transport,
             )
             .await
             {
-                Ok(Some(_)) => None,
+                Ok(Some(_)) => {
+                    record("add", Some(format!("web={} git={}", shown_url(web), shown_url(git))));
+                    None
+                }
                 Ok(None) => Some(t::already_exists(locale, name)),
                 Err(e) => Some(explain_in(locale, t::linking_failed, &e)),
             }
         }
-        "delete_peer" => match domain::peer::delete(state.backend.as_ref(), &state.cipher, form.name.trim()).await {
-            Ok(()) => None,
+        "delete_peer" => match domain::peer::delete(state.backend.as_ref(), &state.cipher, name).await {
+            Ok(true) => {
+                record("remove", None);
+                None
+            }
+            Ok(false) => Some(no_such_peer(locale, name)),
             Err(e) => Some(explain_in(locale, t::unlinking_failed, &e)),
         },
         "set_access_level" => match parse_access_level(form.access_level.trim()) {
             None => Some(t::invalid_access_level(locale, &form.access_level)),
             Some(level) => {
-                match domain::peer::set_access_level(state.backend.as_ref(), &state.cipher, form.name.trim(), level)
-                    .await
-                {
-                    Ok(()) => None,
+                match domain::peer::set_access_level(state.backend.as_ref(), &state.cipher, name, level).await {
+                    Ok(true) => {
+                        record("access", Some(access_level_value(level).to_string()));
+                        None
+                    }
+                    Ok(false) => Some(no_such_peer(locale, name)),
                     Err(e) => Some(explain_in(locale, t::access_level_failed, &e)),
                 }
             }
@@ -165,69 +186,81 @@ pub(crate) async fn handler_peers_post(
             match domain::peer::ban(
                 state.backend.as_ref(),
                 &state.cipher,
-                form.name.trim(),
+                name,
                 &form.reason,
                 &actor,
                 state.peer_transport,
             )
             .await
             {
-                Ok(true) => None,
-                Ok(false) => Some(no_such_peer(locale, form.name.trim())),
+                Ok(true) => {
+                    record("ban", Some(form.reason.trim().to_string()));
+                    None
+                }
+                Ok(false) => Some(no_such_peer(locale, name)),
                 Err(e) => Some(explain_in(locale, t::banning_failed, &e)),
             }
         }
-        "unban_peer" => match domain::peer::unban(
-            state.backend.as_ref(),
-            &state.cipher,
-            form.name.trim(),
-            state.peer_transport,
-        )
-        .await
-        {
-            Ok(true) => None,
-            Ok(false) => Some(t::not_banned(locale, form.name.trim())),
-            Err(e) => Some(explain_in(locale, t::unbanning_failed, &e)),
-        },
+        "unban_peer" => {
+            match domain::peer::unban(state.backend.as_ref(), &state.cipher, name, state.peer_transport).await {
+                Ok(true) => {
+                    record("unban", None);
+                    None
+                }
+                Ok(false) => Some(t::not_banned(locale, name)),
+                Err(e) => Some(explain_in(locale, t::unbanning_failed, &e)),
+            }
+        }
         "set_rate_limit" => match parse_rate_limit(&form.rate_limit) {
             None => Some(t::invalid_rate_limit(locale, &form.rate_limit)),
             Some(max) => {
-                match domain::peer::set_rate_limit_override(
-                    state.backend.as_ref(),
-                    &state.cipher,
-                    form.name.trim(),
-                    max,
-                )
-                .await
-                {
-                    Ok(()) => None,
+                match domain::peer::set_rate_limit_override(state.backend.as_ref(), &state.cipher, name, max).await {
+                    Ok(true) => {
+                        record(
+                            "rate_limit",
+                            Some(max.map_or_else(|| "default".to_string(), |max| max.to_string())),
+                        );
+                        None
+                    }
+                    Ok(false) => Some(no_such_peer(locale, name)),
                     Err(e) => Some(explain_in(locale, t::rate_limit_failed, &e)),
                 }
             }
         },
-        "request_sister" => request_sister(&state, form.name.trim(), locale).await,
-        "end_sister" => match crate::sister::end(state.backend.as_ref(), &state.cipher, form.name.trim()).await {
-            Ok(()) => None,
+        "request_sister" => match crate::sister::request(state.backend.as_ref(), &state.cipher, name).await {
+            Ok(secret) => {
+                // Stored whatever becomes of the handshake.
+                record("request_sister", None);
+                offer_handshake(&state, name, &secret, locale).await
+            }
+            Err(e) => Some(explain_in(locale, t::sister_request_failed, &e)),
+        },
+        "end_sister" => match crate::sister::end(state.backend.as_ref(), &state.cipher, name).await {
+            Ok(()) => {
+                record("end_sister", None);
+                None
+            }
             Err(e) => Some(explain_in(locale, t::ending_sister_failed, &e)),
         },
         other => Some(gitquarry_i18n::shared::unknown_action(locale, other)),
     };
     // Whatever became of it: one that failed half-way may have changed a peer.
     state.forget_peers().await;
-    peers_page(&state, &headers, message, &t::change_saved(locale)).await
+    let page = peers_page(&state, &headers, message, &t::change_saved(locale)).await;
+    match &done {
+        Some(note) => with_audit(page, note),
+        None => page,
+    }
 }
 
-/// Section 7's initiator side: marks `sister_requested` locally, then
-/// immediately attempts the handshake round-trip. `Ok(true)` back from the
+/// Section 7's initiator side, once [`crate::sister::request`] marked
+/// `sister_requested` locally: attempts the handshake round-trip with the
+/// `secret` it staged. `Ok(true)` back from the
 /// other side means it already had `sister_requested` set for us too —
 /// both sides confirm in that single round trip. Otherwise this side is
 /// left in the "requested, waiting on the other admin" state, same as
 /// [`crate::sister::request`]'s own doc comment describes.
-async fn request_sister(state: &FederationState, name: &str, locale: Locale) -> Option<String> {
-    let secret = match crate::sister::request(state.backend.as_ref(), &state.cipher, name).await {
-        Ok(secret) => secret,
-        Err(e) => return Some(explain_in(locale, t::sister_request_failed, &e)),
-    };
+async fn offer_handshake(state: &FederationState, name: &str, secret: &str, locale: Locale) -> Option<String> {
     let Some(peer) = access::get_peer(state.backend.as_ref(), &state.cipher, name)
         .await
         .ok()
@@ -239,10 +272,10 @@ async fn request_sister(state: &FederationState, name: &str, locale: Locale) -> 
         Some(info) => info.name.clone(),
         None => return Some(t::sister_needs_own_urls(locale, name)),
     };
-    match crate::instance_client::sister_handshake(&peer.web_base_url, &my_name, &secret, state.peer_transport).await {
+    match crate::instance_client::sister_handshake(&peer.web_base_url, &my_name, secret, state.peer_transport).await {
         Ok(true) => {
             if let Err(e) =
-                crate::sister::confirm_after_handshake(state.backend.as_ref(), &state.cipher, name, &secret).await
+                crate::sister::confirm_after_handshake(state.backend.as_ref(), &state.cipher, name, secret).await
             {
                 return Some(explain_in(locale, |l| t::handshake_save_failed(l, name), &e));
             }

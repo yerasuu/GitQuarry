@@ -10,6 +10,7 @@
 
 pub mod address;
 pub mod artifacts;
+mod audit;
 mod instance;
 pub mod ipc;
 mod listing;
@@ -21,6 +22,7 @@ pub mod tls;
 pub mod tracker;
 mod uid;
 
+pub use audit::{AUDIT_HEADER, AuditNote, take_audit, with_audit};
 pub use instance::InstanceInfo;
 pub use listing::{PartialListing, UNREADABLE_HEADER, unreadable_in, with_unreadable};
 pub use merge_request::{

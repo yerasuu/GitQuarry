@@ -21,6 +21,7 @@ use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{Html, IntoResponse, Response};
 use gitquarry_i18n::Locale;
 use gitquarry_i18n::web::federation_tokens as t;
+use gitquarry_wire::{AuditNote, with_audit};
 use serde::Deserialize;
 use std::collections::BTreeSet;
 
@@ -153,35 +154,52 @@ pub(crate) async fn handler_tokens_post(
 
     let locale = forwarded_locale(&headers);
     let mut pending_secret = None;
+    // What core writes in its audit trail; a token's under the names `gitquarry
+    // federation token` gives the same actions.
+    let mut done = None;
+    let mut record = |action: &str, target: &str, detail: Option<String>| {
+        done = Some(AuditNote {
+            action: action.to_string(),
+            target: target.to_string(),
+            detail,
+        });
+    };
+    let owner = || Some(format!("owner={username}"));
+    let peer = form.peer.trim();
     let message = match form.action.as_str() {
         "create" => match create_token(&state, &username, &form, locale).await {
-            Ok(secret) => {
+            Ok((uid, secret)) => {
+                record("federation_token.create", uid.as_str(), owner());
                 pending_secret = Some(secret);
                 t::token_created(locale)
             }
             Err(e) => e,
         },
-        "revoke" => match domain::token::revoke(state.backend.as_ref(), &state.cipher, &username, &form.uid).await {
-            Ok(true) => t::token_revoked(locale),
-            Ok(false) => t::no_such_token(locale),
-            Err(e) => explain_in(locale, t::revoking_failed, &e),
-        },
+        "revoke" => {
+            let (revoked, message) = revoke_token(&state, &username, &form.uid, locale).await;
+            if revoked {
+                record("federation_token.revoke", &form.uid, owner());
+            }
+            message
+        }
         "link_peer" => match link_peer(&state, &user_uid, &form, locale).await {
-            Ok(()) => t::credential_linked(locale),
+            Ok(()) => {
+                record("peer_credential.link", peer, None);
+                t::credential_linked(locale)
+            }
             Err(e) => e,
         },
         "unlink_peer" => {
-            match domain::peer_credential::delete(state.backend.as_ref(), &state.cipher, &user_uid, form.peer.trim())
-                .await
-            {
-                Ok(()) => t::credential_unlinked(locale),
-                Err(e) => explain_in(locale, t::unlinking_failed, &e),
+            let (unlinked, message) = unlink_peer(&state, &user_uid, peer, locale).await;
+            if unlinked {
+                record("peer_credential.unlink", peer, None);
             }
+            message
         }
         other => gitquarry_i18n::shared::unknown_action(locale, other),
     };
 
-    tokens_page(
+    let page = tokens_page(
         &state,
         &headers,
         &username,
@@ -189,7 +207,56 @@ pub(crate) async fn handler_tokens_post(
         Some(&message),
         pending_secret.as_deref(),
     )
-    .await
+    .await;
+    match &done {
+        Some(note) => with_audit(page, note),
+        None => page,
+    }
+}
+
+/// Whether the token is gone, and what the user is told. The two part ways
+/// when [`domain::token::revoke`] fails after its delete: the token is dead by
+/// then, and a retry finds none to report.
+async fn revoke_token(
+    state: &crate::state::FederationState,
+    username: &str,
+    uid: &str,
+    locale: Locale,
+) -> (bool, String) {
+    let (backend, cipher) = (state.backend.as_ref(), &state.cipher);
+    let held = matches!(access::get_token(backend, cipher, uid).await, Ok(Some(token)) if token.owner == username);
+    match domain::token::revoke(backend, cipher, username, uid).await {
+        Ok(true) => (true, t::token_revoked(locale)),
+        Ok(false) => (false, t::no_such_token(locale)),
+        Err(e) => {
+            let gone = held && matches!(access::get_token(backend, cipher, uid).await, Ok(None));
+            (gone, explain_in(locale, t::revoking_failed, &e))
+        }
+    }
+}
+
+/// [`revoke_token`] for a peer credential, whose delete also passes over one
+/// that isn't there.
+async fn unlink_peer(
+    state: &crate::state::FederationState,
+    user_uid: &gitquarry_wire::Uid,
+    peer: &str,
+    locale: Locale,
+) -> (bool, String) {
+    let (backend, cipher) = (state.backend.as_ref(), &state.cipher);
+    let is_held = async || -> anyhow::Result<bool> {
+        let held = domain::peer_credential::list(backend, cipher, user_uid).await?;
+        Ok(held.iter().any(|(name, _)| name == peer))
+    };
+    // Unknown counts as held: an entry too many beats a change without one.
+    let held = is_held().await.unwrap_or(true);
+    match domain::peer_credential::delete(backend, cipher, user_uid, peer).await {
+        Ok(()) => (held, t::credential_unlinked(locale)),
+        Err(e) => {
+            let gone = held && matches!(is_held().await, Ok(false));
+            (gone, explain_in(locale, t::unlinking_failed, &e))
+        }
+    }
 }
 
 /// The checks `domain::peer_credential::set` makes are repeated here only to
@@ -247,13 +314,13 @@ fn requested_lifetime(raw: &str, max_days: u32, locale: Locale) -> Result<u32, S
 /// comment) — existence-only, same as the single-binary predecessor's
 /// `resolve_repo_name`: whether `username` can actually access it is a
 /// live decision made at *use* time (`/_internal/authorize`), not gated
-/// again here.
+/// again here. Returns the token's uid and its secret.
 async fn create_token(
     state: &crate::state::FederationState,
     username: &str,
     form: &TokenForm,
     locale: Locale,
-) -> Result<String, String> {
+) -> Result<(gitquarry_wire::Uid, String), String> {
     let names: BTreeSet<&str> = form
         .repos
         .split(',')
@@ -319,7 +386,7 @@ async fn create_token(
     )
     .await
     {
-        Ok(Some((_token, secret))) => Ok(secret),
+        Ok(Some((token, secret))) => Ok((token.uid, secret)),
         Ok(None) => Err(t::id_collision(locale)),
         Err(e) => Err(explain_in(locale, t::creating_failed, &e)),
     }

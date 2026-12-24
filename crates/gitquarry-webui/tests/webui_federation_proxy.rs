@@ -771,3 +771,111 @@ async fn a_slow_fork_from_a_peer_is_waited_for_and_audited() {
         .unwrap();
     assert!(audit.iter().any(|e| e.detail.as_deref() == Some("acme:acme/demo")));
 }
+
+/// A core whose federation answers everything with these `x-gitquarry-audit`
+/// headers.
+async fn reporting(root: &std::path::Path, reports: &'static [&'static str]) -> (Arc<AppContext>, axum::Router) {
+    let federation = axum::Router::new().fallback(move || async move {
+        let headers = reports.iter().map(|report| (gitquarry_wire::AUDIT_HEADER, *report));
+        let mut response = "a page".into_response();
+        for (name, value) in headers {
+            response.headers_mut().append(name, value.parse().unwrap());
+        }
+        response
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, federation).await.unwrap() });
+    let ctx = Arc::new(federated(root, url));
+    let app = gitquarry_webui::webui::router(Arc::clone(&ctx));
+    (ctx, app)
+}
+
+/// `actor action target detail` of every entry, oldest first.
+async fn audited(ctx: &AppContext) -> Vec<String> {
+    let mut entries = gitquarry_core::storage::audit::list_recent(&ctx.backend(), &ctx.cipher)
+        .await
+        .unwrap();
+    entries.reverse();
+    entries
+        .into_iter()
+        .map(|e| {
+            let detail = e.detail.unwrap_or_default();
+            format!("{} {} {} {detail}", e.actor, e.action, e.target)
+        })
+        .collect()
+}
+
+/// Only federation knows whether an action on its pages worked, and only core
+/// who asked for it and where the trail is.
+#[tokio::test]
+async fn what_federation_did_is_audited_under_the_session_s_user() {
+    for (path, report, entry) in [
+        (
+            "/_peers",
+            "action=peer.ban&target=Jos%C3%A9&detail=sends+spam&actor=mallory",
+            "alice peer.ban Jos\u{e9} sends spam",
+        ),
+        (
+            "/_account/tokens",
+            "action=federation_token.revoke&target=uid-1&detail=owner%3Dalice",
+            "alice federation_token.revoke uid-1 owner=alice",
+        ),
+        (
+            "/_account/tokens",
+            "action=peer_credential.link&target=acme",
+            "alice peer_credential.link acme ",
+        ),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let (ctx, app) = reporting(dir.path(), Vec::leak(vec![report])).await;
+        user(&ctx, "alice", true).await;
+        let alice = Session::login(&app, "alice").await;
+
+        // A page that is only read changes nothing, whatever it says.
+        let response = get(&app, path, Some(&alice.cookie)).await;
+        assert!(response.headers.get(gitquarry_wire::AUDIT_HEADER).is_none());
+        assert!(audited(&ctx).await.is_empty(), "GET {path}");
+
+        let body = format!("action=x&csrf={}", alice.csrf);
+        let response = post_form(&app, path, Some(&alice.cookie), &body).await;
+        assert_eq!(response.status, StatusCode::OK);
+        assert!(response.headers.get(gitquarry_wire::AUDIT_HEADER).is_none());
+        assert_eq!(audited(&ctx).await, [entry]);
+    }
+}
+
+/// The trail says nothing federation has no say in, nor what a client or a
+/// caller of its public API put there.
+#[tokio::test]
+async fn no_other_report_reaches_the_audit_trail_or_the_client() {
+    for (path, reports) in [
+        ("/_peers", &["action=user.toggle_admin&target=mallory"][..]),
+        ("/_peers", &["action=federation_token.revoke&target=uid-1"]),
+        ("/_account/tokens", &["action=peer.ban&target=acme"]),
+        ("/_peers", &["action=peer.ban&target=a", "action=peer.ban&target=b"]),
+        ("/_peers", &["not a report"]),
+        // A module of an earlier version.
+        ("/_peers", &[]),
+        ("/_api/pulls", &["action=peer.ban&target=acme"]),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let (ctx, app) = reporting(dir.path(), reports).await;
+        user(&ctx, "alice", true).await;
+        let alice = Session::login(&app, "alice").await;
+        let request = Request::post(path)
+            .header(header::COOKIE, &alice.cookie)
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .header(gitquarry_wire::AUDIT_HEADER, "action=peer.ban&target=forged")
+            .body(Body::from(format!("action=x&csrf={}", alice.csrf)))
+            .unwrap();
+        let response = send(&app, request).await;
+        assert_eq!(response.status, StatusCode::OK, "{path} {reports:?}");
+        assert!(response.body.contains("a page"));
+        assert!(
+            response.headers.get(gitquarry_wire::AUDIT_HEADER).is_none(),
+            "{path} {reports:?}"
+        );
+        assert!(audited(&ctx).await.is_empty(), "{path} {reports:?}");
+    }
+}

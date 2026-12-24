@@ -222,6 +222,11 @@ async fn a_node_without_a_ui_is_linked_browsed_forked_and_proposed_to() {
     ];
     let page = alice.post(&a, "/_account/tokens", &credential).await;
     assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    let trail = alice.get(&a, "/_audit").await.body;
+    for action in ["peer.add", "peer_credential.link"] {
+        assert!(trail.contains(action), "no {action} entry: {trail}");
+    }
+    assert!(!trail.contains(token.trim()), "the credential is in the audit trail");
     let page = alice.get(&a, &format!("/_remote/node-b/{REPO}?view=merges")).await;
     assert!(page.body.contains("From afar"), "{}", page.body);
     let comment = [

@@ -109,7 +109,9 @@ async fn a_sister_deleted_while_its_list_is_applied_leaves_no_ban() {
         Arc::clone(&bucket),
         Before::Put,
         ".conf/peers/victim.json",
-        async move { peer::delete(admins.as_ref(), &admins_cipher, "sis").await.unwrap() },
+        async move {
+            peer::delete(admins.as_ref(), &admins_cipher, "sis").await.unwrap();
+        },
     );
 
     sister::reconcile_with_sister(&busy, &cipher, &sis, "shared", AllowInsecure)

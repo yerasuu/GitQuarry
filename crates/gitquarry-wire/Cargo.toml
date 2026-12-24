@@ -9,6 +9,7 @@ license.workspace = true
 [dependencies]
 serde = { workspace = true }
 serde_json = { workspace = true }
+form_urlencoded = { workspace = true }
 rand = { workspace = true }
 axum = { workspace = true }
 reqwest = { workspace = true }

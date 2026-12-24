@@ -13,6 +13,10 @@
 //!   module doc comment), since it has no session state of its own to
 //!   validate against.
 //!
+//! What an action on `/_peers` or `/_account/tokens` changed, only federation
+//! knows; it says so in [`gitquarry_wire::AUDIT_HEADER`], which this side
+//! records under the session's user and never relays.
+//!
 //! Every request also carries `X-Internal-Token`, matching
 //! [`gitquarry_core::app::FederationLink::internal_token`] — federation's entire
 //! router requires it (its own `web` module doc comment explains why: core
@@ -30,8 +34,10 @@ use axum::body::Bytes;
 use axum::extract::{Request, State};
 use axum::http::{HeaderMap, HeaderName, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use gitquarry_core::app::FederationLink;
+use gitquarry_core::app::{AppContext, FederationLink};
+use gitquarry_wire::AuditNote;
 use gitquarry_wire::ipc::SignedRequestBuilderExt;
+use std::sync::Arc;
 
 const USER_HEADER: &str = "x-gitquarry-user";
 const USER_UID_HEADER: &str = "x-gitquarry-user-uid";
@@ -70,6 +76,9 @@ pub fn is_hop_by_hop(name: &HeaderName) -> bool {
     )
 }
 
+/// Federation's answer as the client gets it. What it says it did
+/// ([`gitquarry_wire::AUDIT_HEADER`]) is dropped here: only
+/// [`send_for_user`] knows for whom it was.
 pub async fn send(
     federation: &FederationLink,
     method: reqwest::Method,
@@ -77,6 +86,69 @@ pub async fn send(
     extra_headers: &[(&str, String)],
     body: Bytes,
 ) -> Response {
+    exchange(federation, method, url, extra_headers, body).await.0
+}
+
+/// A request of the logged-in `username` to one of federation's own pages.
+struct UserRequest {
+    username: String,
+    method: reqwest::Method,
+    url: reqwest::Url,
+    headers: Vec<(&'static str, String)>,
+    body: Bytes,
+    /// What the actions of this page may be called in the audit trail, so that
+    /// a module can't write an entry about anything else.
+    audited_as: &'static [&'static str],
+}
+
+/// [`send`], with what federation says it changed written to the audit trail
+/// under the user who asked. To its end even if the browser leaves, which
+/// would otherwise be a way to act without an entry.
+async fn send_for_user(ctx: &Arc<AppContext>, request: UserRequest) -> anyhow::Result<Response> {
+    let shutdown = ctx.shutdown.clone();
+    let ctx = Arc::clone(ctx);
+    shutdown
+        .run_to_end(async move {
+            let Some(federation) = &ctx.federation else {
+                return federation_unavailable();
+            };
+            let acts = request.method == reqwest::Method::POST;
+            let (response, note) = exchange(
+                federation,
+                request.method,
+                request.url,
+                &request.headers,
+                request.body,
+            )
+            .await;
+            let Some(note) = note else {
+                return response;
+            };
+            if !acts || !request.audited_as.iter().any(|area| note.action.starts_with(area)) {
+                tracing::warn!(target: "webui::federation_proxy", action = note.action, "federation reported an action that isn't this page's, it is not in the audit trail");
+                return response;
+            }
+            gitquarry_core::storage::audit::record(
+                ctx.backend().as_ref(),
+                &ctx.cipher,
+                &request.username,
+                &note.action,
+                &note.target,
+                note.detail,
+            )
+            .await;
+            response
+        })
+        .await
+}
+
+async fn exchange(
+    federation: &FederationLink,
+    method: reqwest::Method,
+    url: reqwest::Url,
+    extra_headers: &[(&str, String)],
+    body: Bytes,
+) -> (Response, Option<AuditNote>) {
     let mut req = federation
         .http
         .request(method, url)
@@ -85,15 +157,17 @@ pub async fn send(
     for (name, value) in extra_headers {
         req = req.header(*name, value);
     }
-    let resp = match req.send().await {
+    let mut resp = match req.send().await {
         Ok(resp) => resp,
         Err(e) => {
             // The error names federation's loopback address, and `/_api/*`
             // answers anyone.
             tracing::warn!(target: "webui::federation_proxy", error = %format!("{:#}", anyhow::Error::new(e)), "couldn't reach gitquarry-federation");
-            return (StatusCode::BAD_GATEWAY, "federation is unreachable, try again later").into_response();
+            let answer = (StatusCode::BAD_GATEWAY, "federation is unreachable, try again later").into_response();
+            return (answer, None);
         }
     };
+    let note = gitquarry_wire::take_audit(resp.headers_mut());
     let status = resp.status();
     let mut builder = Response::builder().status(status.as_u16());
     for (name, value) in resp.headers() {
@@ -102,9 +176,10 @@ pub async fn send(
         }
     }
     let bytes = resp.bytes().await.unwrap_or_default();
-    builder
+    let answer = builder
         .body(axum::body::Body::from(bytes))
-        .unwrap_or_else(|_| (StatusCode::BAD_GATEWAY, "malformed response from federation").into_response())
+        .unwrap_or_else(|_| (StatusCode::BAD_GATEWAY, "malformed response from federation").into_response());
+    (answer, note)
 }
 
 /// Forwards `Authorization` (a `Bearer` fine-grained token, if present) and
@@ -202,7 +277,7 @@ pub(crate) async fn proxy_peers(State(ctx): State_, req: Request) -> Result<Resp
         .map(|u| u.username)
         .unwrap_or_default();
     let mut extra = vec![
-        (USER_HEADER, username),
+        (USER_HEADER, username.clone()),
         (CSRF_HEADER, session_csrf_value(&headers)),
         (LOCALE_HEADER, effective_locale(&ctx, &headers).await.code().to_string()),
     ];
@@ -217,7 +292,15 @@ pub(crate) async fn proxy_peers(State(ctx): State_, req: Request) -> Result<Resp
         Ok(url) => url,
         Err(e) => return Ok(e.into_response()),
     };
-    let answer = send(federation, method, url, &extra, body).await;
+    let request = UserRequest {
+        username,
+        method,
+        url,
+        headers: extra,
+        body,
+        audited_as: &["peer."],
+    };
+    let answer = send_for_user(&ctx, request).await?;
     Ok(framed(answer, async |content| {
         let locale = effective_locale(&ctx, &headers).await;
         layout(
@@ -265,7 +348,15 @@ pub(crate) async fn proxy_tokens(State(ctx): State_, req: Request) -> Result<Res
         Ok(url) => url,
         Err(e) => return Ok(e.into_response()),
     };
-    let answer = send(federation, method, url, &extra, body).await;
+    let request = UserRequest {
+        username: user.username,
+        method,
+        url,
+        headers: extra,
+        body,
+        audited_as: &["federation_token.", "peer_credential."],
+    };
+    let answer = send_for_user(&ctx, request).await?;
     Ok(framed(answer, async |content| {
         let locale = effective_locale(&ctx, &headers).await;
         let content = maud::PreEscaped(content.to_owned());

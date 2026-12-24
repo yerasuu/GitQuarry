@@ -304,3 +304,85 @@ async fn why_a_peer_could_not_be_checked_follows_the_viewers_language() {
         }
     }
 }
+
+/// What core is told to write in its audit trail for `form`, as
+/// `action target detail`.
+async fn reported(state: &Arc<FederationState>, form: &str) -> Option<String> {
+    let req = Request::post("/_peers")
+        .header("x-gitquarry-user", "alice")
+        .header("content-type", "application/x-www-form-urlencoded")
+        .body(Body::from(form.to_string()))
+        .unwrap();
+    let mut page = send(&router(Arc::clone(state)), req).await;
+    assert_eq!(page.status, StatusCode::OK, "{form}");
+    let note = gitquarry_wire::take_audit(&mut page.headers)?;
+    Some(format!(
+        "{} {} {}",
+        note.action,
+        note.target,
+        note.detail.unwrap_or_default()
+    ))
+}
+
+/// The page answers 200 either way, so this is all core has to go by.
+#[tokio::test]
+async fn only_an_action_that_changed_something_is_reported_for_the_audit_trail() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = federation_state(dir.path(), "http://127.0.0.1:1");
+    put_peer(&state, "acme").await;
+
+    for (form, expected) in [
+        (
+            "action=set_access_level&name=acme&access_level=full",
+            Some("peer.access acme full"),
+        ),
+        ("action=set_access_level&name=acme&access_level=root", None),
+        ("action=set_access_level&name=nobody&access_level=full", None),
+        (
+            "action=set_rate_limit&name=acme&rate_limit=5",
+            Some("peer.rate_limit acme 5"),
+        ),
+        (
+            "action=set_rate_limit&name=acme&rate_limit=",
+            Some("peer.rate_limit acme default"),
+        ),
+        ("action=set_rate_limit&name=nobody&rate_limit=5", None),
+        ("action=unban_peer&name=acme", None),
+        ("action=ban_peer&name=acme&reason=", None),
+        ("action=ban_peer&name=nobody&reason=spam", None),
+        (
+            "action=ban_peer&name=acme&reason=+sends+spam+",
+            Some("peer.ban acme sends spam"),
+        ),
+        ("action=delete_peer&name=acme", None),
+        ("action=request_sister&name=acme", None),
+        ("action=unban_peer&name=acme", Some("peer.unban acme ")),
+        // Asked for here, though nobody can be told of it.
+        ("action=request_sister&name=acme", Some("peer.request_sister acme ")),
+        ("action=end_sister&name=acme", Some("peer.end_sister acme ")),
+        ("action=end_sister&name=nobody", None),
+        (
+            "action=add_peer&name=acme&web_base_url=https://a.example&git_base_url=https://a.example",
+            None,
+        ),
+        ("action=delete_peer&name=acme", Some("peer.remove acme ")),
+        ("action=delete_peer&name=acme", None),
+        ("action=make_coffee&name=acme", None),
+    ] {
+        assert_eq!(reported(&state, form).await.as_deref(), expected, "{form}");
+    }
+}
+
+#[tokio::test]
+async fn an_action_on_a_peer_that_is_not_linked_says_so() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = federation_state(dir.path(), "http://127.0.0.1:1");
+    for form in [
+        "action=set_access_level&name=nobody&access_level=full",
+        "action=set_rate_limit&name=nobody&rate_limit=5",
+        "action=delete_peer&name=nobody",
+    ] {
+        let html = post(&state, form).await;
+        assert!(html.contains("flash-warn") && html.contains("nobody"), "{form}: {html}");
+    }
+}

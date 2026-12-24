@@ -181,48 +181,48 @@ async fn refuse_known_instance(backend: &dyn Backend, cipher: &Cipher, name: &st
 
 /// Moderator/admin action: raises or lowers an existing linked peer's
 /// [`PeerAccessLevel`] — the manual override `entities::Peer::access_level`'s
-/// own doc comment describes ("a moderator can raise it afterward"). A
-/// no-op, not an error, if `name` isn't currently linked — same tolerance
-/// [`delete`] already has for an unknown name.
+/// own doc comment describes ("a moderator can raise it afterward").
+/// `Ok(false)`, with nothing changed, if `name` isn't currently linked — same
+/// tolerance [`delete`] already has for an unknown name.
 pub async fn set_access_level(
     backend: &dyn Backend,
     cipher: &Cipher,
     name: &str,
     access_level: PeerAccessLevel,
-) -> Result<()> {
+) -> Result<bool> {
     let (peer, etag) = Peer::get(backend, cipher, name).await?;
     let Some(mut peer) = peer else {
-        return Ok(());
+        return Ok(false);
     };
     peer.access_level = access_level;
     access::update_peer(backend, cipher, &peer, etag.as_deref()).await?;
-    Ok(())
+    Ok(true)
 }
 
 /// Moderator/admin action: `max` public requests per window for callers
 /// attributed to `name` (`entities::Peer::rate_limit_override`), or the
-/// instance's own ceiling again with `None`. A no-op if `name` isn't linked,
-/// like [`set_access_level`].
+/// instance's own ceiling again with `None`. `Ok(false)` if `name` isn't
+/// linked, like [`set_access_level`].
 pub async fn set_rate_limit_override(
     backend: &dyn Backend,
     cipher: &Cipher,
     name: &str,
     max: Option<u32>,
-) -> Result<()> {
+) -> Result<bool> {
     let (peer, etag) = Peer::get(backend, cipher, name).await?;
     let Some(mut peer) = peer else {
-        return Ok(());
+        return Ok(false);
     };
     peer.rate_limit_override = max;
     access::update_peer(backend, cipher, &peer, etag.as_deref()).await?;
-    Ok(())
+    Ok(true)
 }
 
 /// Unlinks `name` after purging every credential held for it: each user's
 /// and the sister handshake secret. The bans it brought as a sister are lifted
 /// ([`sister::lift_bans_from`]): it could no longer lift them, and unlinking a
-/// hostile sister is also how to be rid of what it banned. A no-op for a name that isn't linked,
-/// apart from that purge. Never touches core's own `_remote/<peer>/*`
+/// hostile sister is also how to be rid of what it banned. `Ok(false)` for a name that isn't linked,
+/// a no-op apart from that purge. Never touches core's own `_remote/<peer>/*`
 /// mirrors (federation layer 2); those stay on disk as a disposable cache
 /// until core's own mirror GC reclaims them.
 ///
@@ -237,7 +237,7 @@ pub async fn set_rate_limit_override(
 /// A credential that couldn't be purged or a ban that couldn't be lifted, with the peer still linked so the
 /// unlink can be retried. Even then a later link under the same name never
 /// receives it: credentials are bound to [`Peer::link_id`].
-pub async fn delete(backend: &dyn Backend, cipher: &Cipher, name: &str) -> Result<()> {
+pub async fn delete(backend: &dyn Backend, cipher: &Cipher, name: &str) -> Result<bool> {
     access::validate_peer_name(name).map_err(UserError::from_check)?;
     if let Some(peer) = access::get_peer(backend, cipher, name).await? {
         refuse_banned(&peer)?;
@@ -249,7 +249,7 @@ pub async fn delete(backend: &dyn Backend, cipher: &Cipher, name: &str) -> Resul
     // Again, on the very record the delete below is conditional on: it may
     // have been banned since.
     let (Some(peer), Some(etag)) = Peer::get(backend, cipher, name).await? else {
-        return Ok(());
+        return Ok(false);
     };
     refuse_banned(&peer)?;
     let deleted = access::delete_peer_object(backend, name, &etag)
@@ -261,7 +261,7 @@ pub async fn delete(backend: &dyn Backend, cipher: &Cipher, name: &str) -> Resul
     if deleted == Cas::Conflict {
         return Err(access::changed_meanwhile(name).into());
     }
-    Ok(())
+    Ok(true)
 }
 
 /// Deleting the record of a banned peer would erase the ban.
