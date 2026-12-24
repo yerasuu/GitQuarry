@@ -140,15 +140,23 @@ impl GitLabForge {
         }
     }
 
-    /// The tag a release id stands for, as a listing or lookup of this
-    /// client already saw it.
-    fn tag_of(&self, id: u64) -> Result<String> {
-        self.release_tags
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .get(&id)
-            .cloned()
-            .ok_or_else(|| anyhow!("GitLab release {id} was not listed by this client; list the releases first"))
+    /// The tag a release id stands for, `None` when no release has it. An id
+    /// this client has not seen in an answer (kept in a release link by an
+    /// earlier client, after a 304 listed nothing) is looked up by listing
+    /// every release once.
+    async fn tag_of(&self, id: u64) -> Result<Option<String>> {
+        let find = || {
+            self.release_tags
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .get(&id)
+                .cloned()
+        };
+        if let Some(tag) = find() {
+            return Ok(Some(tag));
+        }
+        self.list_releases(None).await?;
+        Ok(find())
     }
 }
 
@@ -240,8 +248,10 @@ impl ReleaseApi for GitLabForge {
     }
 
     async fn get_release(&self, id: u64) -> Result<Option<RemoteRelease>> {
-        let tag = self.tag_of(id)?;
-        self.get_release_by_tag(&tag).await
+        match self.tag_of(id).await? {
+            Some(tag) => self.get_release_by_tag(&tag).await,
+            None => Ok(None),
+        }
     }
 
     async fn create_release(&self, tag: &str, fields: &ReleaseFields) -> Result<RemoteRelease> {
@@ -269,7 +279,12 @@ impl ReleaseApi for GitLabForge {
         if fields.draft || fields.prerelease {
             bail!("GitLab releases have no draft or prerelease state");
         }
-        let tag = self.tag_of(id)?;
+        let Some(tag) = self.tag_of(id).await? else {
+            bail!(
+                "no release of {} has the id {id}",
+                self.project_path.replace("%2F", "/")
+            );
+        };
         let url = self.project_url(&["releases", &tag])?.to_string();
         let req = self.request(Method::PUT, &url).json(&GlEditRelease {
             name: &fields.title,
@@ -280,7 +295,9 @@ impl ReleaseApi for GitLabForge {
     }
 
     async fn delete_release(&self, id: u64) -> Result<DeleteOutcome> {
-        let tag = self.tag_of(id)?;
+        let Some(tag) = self.tag_of(id).await? else {
+            return Ok(DeleteOutcome::Gone);
+        };
         let url = self.project_url(&["releases", &tag])?.to_string();
         match self.http.send(self.request(Method::DELETE, &url)).await {
             Ok(_) => Ok(DeleteOutcome::Deleted),

@@ -7,7 +7,7 @@
 //! its assets are links. Every request is recorded; knobs stage the next
 //! response.
 
-use crate::fake_github::{Recorded, git_smart_http, rate_limited, real_tags};
+use crate::fake_github::{Recorded, git_smart_http, rate_limited, real_tags, sha256_hex};
 use axum::extract::{Request, State};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
@@ -262,6 +262,7 @@ async fn handle(State(state): State<Shared>, headers: HeaderMap, req: Request) -
         host,
         query: &query,
         body: &body,
+        if_none_match: headers.get(header::IF_NONE_MATCH).and_then(|v| v.to_str().ok()),
     };
     api.route(&method, &segments)
 }
@@ -271,6 +272,7 @@ struct Api<'a> {
     host: &'a str,
     query: &'a str,
     body: &'a [u8],
+    if_none_match: Option<&'a str>,
 }
 
 impl Api<'_> {
@@ -356,6 +358,13 @@ impl Api<'_> {
             header::HeaderName::from_static("x-total"),
             HeaderValue::from(inner.releases.len()),
         );
+        // GitLab's API answers every GET with a weak ETag of its body.
+        let body = serde_json::to_vec(&slice).unwrap();
+        let etag = format!("W/\"{}\"", &sha256_hex(&body)[..32]);
+        if self.if_none_match == Some(etag.as_str()) {
+            return (StatusCode::NOT_MODIFIED, [(header::ETAG, etag)]).into_response();
+        }
+        headers.insert(header::ETAG, HeaderValue::from_str(&etag).unwrap());
         (headers, axum::Json(slice)).into_response()
     }
 

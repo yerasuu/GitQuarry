@@ -359,3 +359,66 @@ async fn a_surviving_release_with_links_or_files_the_sync_never_copied_is_kept()
     assert_eq!(report.conflicts, vec!["v1".to_string()], "{report:?}");
     assert!(w.repo.remote.get_release("v1").await.unwrap().1.is_some());
 }
+
+#[tokio::test]
+async fn a_local_edit_reaches_gitlab_after_a_sweep_that_got_a_304() {
+    let w = world().await;
+    w.local_release("One", false, false).await;
+    // The first sweep writes to the forge and drops the list's etag, the
+    // second stores it, the third is answered 304.
+    for _ in 0..3 {
+        w.sweep().await;
+    }
+    let last_list = w
+        .fake
+        .requests()
+        .into_iter()
+        .rfind(|r| r.method == "GET" && r.path == RELEASES)
+        .unwrap();
+    assert!(last_list.headers.contains_key("if-none-match"));
+
+    w.edit_local("Uno", false, false).await;
+    let report = w.pass().await;
+
+    assert_eq!(
+        report.updated,
+        vec![("v1".to_string(), ReleaseSide::Remote)],
+        "{report:?}"
+    );
+    assert_eq!(w.fake.releases()[0].body["name"], "Uno");
+}
+
+#[tokio::test]
+async fn a_release_deleted_on_one_side_is_deleted_on_the_other_under_auto() {
+    let w = world().await;
+    w.deletions(RefDeletionMode::Auto).await;
+    w.local_release("One", false, false).await;
+    for _ in 0..3 {
+        w.sweep().await;
+    }
+    release::delete(&w.repo, "v1").await.unwrap();
+    let report = w.pass().await;
+    assert_eq!(
+        report.deleted,
+        vec![("v1".to_string(), ReleaseSide::Remote)],
+        "{report:?}"
+    );
+    assert!(w.fake.releases().is_empty());
+    let tag = git(&w.fake.git_dir, &["tag", "--list"]).await;
+    assert_eq!(tag.trim(), "v1", "the tag went with its release");
+
+    w.local_release("Two", false, false).await;
+    for _ in 0..3 {
+        w.sweep().await;
+    }
+    let forge = w.forge();
+    let id = forge.get_release_by_tag("v1").await.unwrap().unwrap().id;
+    forge.delete_release(id).await.unwrap();
+    let report = w.pass().await;
+    assert_eq!(
+        report.deleted,
+        vec![("v1".to_string(), ReleaseSide::Local)],
+        "{report:?}"
+    );
+    assert_eq!(w.repo.remote.list_release_trash(Some("v1")).await.unwrap().len(), 1);
+}

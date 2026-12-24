@@ -158,12 +158,28 @@ async fn a_release_for_a_missing_tag_is_refused_before_anything_is_written() {
 }
 
 #[tokio::test]
-async fn an_id_this_client_never_listed_is_an_error_not_a_vanished_release() {
-    let (_fake, forge) = fake_forge().await;
+async fn a_fresh_client_finds_a_release_by_an_id_it_never_listed() {
+    let (fake, forge) = fake_forge().await;
+    add_tags(&fake, &["v1"]).await;
+    let id = forge.create_release("v1", &fields("One")).await.unwrap().id;
+    let fresh_client = || GitLabForge::with_pacing(&fake.repo_url(), &fake.token, quick_pacing()).unwrap();
 
-    let err = forge.get_release(42).await.unwrap_err();
+    assert_eq!(fresh_client().get_release(id).await.unwrap().unwrap().tag, "v1");
+    let edited = fresh_client().update_release(id, &fields("Uno")).await.unwrap();
+    assert_eq!(edited.fields, fields("Uno"));
 
-    assert!(err.to_string().contains("list the releases first"), "{err:#}");
+    assert!(fresh_client().get_release(42).await.unwrap().is_none());
+    assert!(fresh_client().update_release(42, &fields("Uno")).await.is_err());
+    assert_eq!(fresh_client().delete_release(42).await.unwrap(), DeleteOutcome::Gone);
+    fake.forbid(true);
+    assert!(
+        fresh_client().get_release(42).await.is_err(),
+        "a failed lookup read as a vanished release"
+    );
+    fake.forbid(false);
+
+    assert_eq!(fresh_client().delete_release(id).await.unwrap(), DeleteOutcome::Deleted);
+    assert!(fake.releases().is_empty());
 }
 
 #[tokio::test]
