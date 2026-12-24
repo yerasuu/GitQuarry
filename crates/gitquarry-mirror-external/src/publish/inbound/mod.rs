@@ -115,6 +115,8 @@ pub struct Request {
     pub base: PublicBranch,
     /// Decides the ref the pull request's head is fetched from.
     pub provider: ExternalMirrorProvider,
+    /// `config::MirrorsSection::pack_max_memory`, for the fetch.
+    pub pack_memory: Option<u64>,
 }
 
 /// Looks at pull request `request.pr` of the public remote of `mirror`, a
@@ -169,6 +171,7 @@ pub async fn dry_run(
         mirror,
         log: &log,
         epoch,
+        pack_memory: request.pack_memory,
     };
     let mut seen = Seen::default();
     let verdict = match job.run(&pull_ref, &base_ref, token, &mut seen).await {
@@ -237,6 +240,7 @@ struct Job<'a> {
     mirror: &'a PublishMirror,
     log: &'a PublishLog,
     epoch: u32,
+    pack_memory: Option<u64>,
 }
 
 impl Job<'_> {
@@ -258,6 +262,7 @@ impl Job<'_> {
             token.expose(),
             &refspecs,
             MAX_QUARANTINE_BYTES,
+            self.pack_memory,
         );
         match tokio::time::timeout(FETCH_TIMEOUT, fetch).await {
             Err(_elapsed) => return Err(refuse(Reason::TooLarge(Cap::FetchTime), None, None)),

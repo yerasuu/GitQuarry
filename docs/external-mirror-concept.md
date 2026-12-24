@@ -236,8 +236,11 @@ saved.
 - Each git process that holds the remote's refs is stopped at 1 GiB of memory
   (over two million refs), with the whole run: a remote can list more of them
   than the memory of this server holds. `ls-remote` has it as a process limit; a
-  fetch or a push is watched (`ref_memory`, Linux only), without counting
-  the processes that read or write the pack, whose need grows with the repo.
+  fetch or a push is watched (`gitquarry_core::git::process_memory`, Linux
+  only). The processes that read or write the pack are not held to it, because
+  their need grows with the repo: `[mirrors] pack_max_memory_mib` sets a limit
+  for each of them, and for the `pack-objects` that stores what was pulled in
+  the bucket. There is none by default ([configuration.md](configuration.md)).
 - External arguments go after `--end-of-options`.
 
 ### 2.5 Tags `[V]` (task #257, `plan_moved_tag`)

@@ -310,6 +310,7 @@ pub(in crate::publish) async fn execute(
         mirror.token.expose(),
         &leases,
         &refspecs,
+        ctx.mirror_pack_memory,
     )
     .await
     .context("the public remote refused the push; nothing was published")?;

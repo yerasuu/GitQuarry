@@ -1,4 +1,5 @@
-//! `[mirrors]`: what an external mirror's server-side downloads may reach.
+//! `[mirrors]`: what an external mirror's server-side downloads may reach, and
+//! the memory git may take for them.
 
 use gitquarry_wire::address::Cidr;
 use serde::de::{Error, IgnoredAny};
@@ -6,16 +7,42 @@ use serde::{Deserialize, Deserializer};
 use std::collections::BTreeMap;
 use std::fmt;
 use std::net::IpAddr;
+use std::num::NonZeroU32;
 
 /// `[mirrors]` in `gitquarry.toml`. Optional; a malformed entry stops startup.
 ///
 /// ```toml
+/// [mirrors]
+/// pack_max_memory_mib = 2048
+///
 /// [mirrors.forges."ghes.example.com"]
 /// asset_trusted_cidrs = ["10.0.0.0/8"]
 /// ```
 #[derive(Debug, Clone, Default)]
 pub struct MirrorsSection {
     pub asset_trust: AssetTrust,
+    /// Most memory each git process that reads or writes the packs exchanged
+    /// with a mirror's forge may take; the run it belongs to is stopped past it.
+    /// No limit by default: what a legitimate one needs grows with the repo.
+    pub pack_max_memory_mib: Option<NonZeroU32>,
+}
+
+impl MirrorsSection {
+    /// [`Self::pack_max_memory_mib`] in bytes.
+    pub fn pack_max_memory(&self) -> Option<u64> {
+        self.pack_max_memory_mib.map(|mib| u64::from(mib.get()) << 20)
+    }
+}
+
+/// What `gitquarry config check` prints of the section.
+impl fmt::Display for MirrorsSection {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}; pack_max_memory_mib: ", self.asset_trust)?;
+        match self.pack_max_memory_mib {
+            Some(mib) => write!(f, "{mib}"),
+            None => f.write_str("none"),
+        }
+    }
 }
 
 /// The networks a release asset download may be redirected into, per forge
@@ -86,6 +113,7 @@ impl<'de> Deserialize<'de> for MirrorsSection {
             /// The key before ranges belonged to a forge, kept only to say
             /// where its value goes now.
             asset_trusted_cidrs: Option<IgnoredAny>,
+            pack_max_memory_mib: Option<NonZeroU32>,
             forges: BTreeMap<String, Forge>,
         }
         #[derive(Deserialize)]
@@ -124,6 +152,7 @@ impl<'de> Deserialize<'de> for MirrorsSection {
         }
         Ok(MirrorsSection {
             asset_trust: AssetTrust(trust),
+            pack_max_memory_mib: section.pack_max_memory_mib,
         })
     }
 }

@@ -133,6 +133,8 @@ pub struct AppContext {
     /// `config::MirrorsSection::asset_trust`: networks a release asset
     /// redirect from each forge host may reach.
     pub mirror_asset_trust: crate::config::AssetTrust,
+    /// `config::MirrorsSection::pack_max_memory`, in bytes.
+    pub mirror_pack_memory: Option<u64>,
     /// Clone/fetch flood tracker for `git::http`'s `info/refs`/`upload-pack`
     /// handlers — see [`GitRateLimiter`].
     pub git_rate_limiter: GitRateLimiter,

@@ -262,6 +262,7 @@ impl Applier<'_> {
             mirror.token.expose(),
             &[(ref_name.clone(), candidate.expected_sha.clone())],
             &[format!(":{ref_name}")],
+            self.ctx.mirror_pack_memory,
         )
         .await
         .map_err(|e| {

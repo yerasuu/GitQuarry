@@ -198,7 +198,7 @@ async fn pack_objects_for_tips_packs_every_new_tip_into_one_pack() {
     let two = commit_with_files(&git_dir, Some(&base), &[("f.txt", "two\n")], "two").await;
     let out = tempfile::tempdir().unwrap();
 
-    let pack = pack_objects_for_tips(&git_dir, [one.as_str(), two.as_str()], &[base], out.path())
+    let pack = pack_objects_for_tips(&git_dir, [one.as_str(), two.as_str()], &[base], out.path(), None)
         .await
         .unwrap()
         .expect("two new commits make a pack");
@@ -217,7 +217,7 @@ async fn pack_objects_for_tips_makes_no_pack_when_nothing_is_new() {
     let base = commit_with_files(&git_dir, None, &[("f.txt", "base\n")], "base").await;
     let out = tempfile::tempdir().unwrap();
 
-    let pack = pack_objects_for_tips(&git_dir, [base.as_str()], std::slice::from_ref(&base), out.path())
+    let pack = pack_objects_for_tips(&git_dir, [base.as_str()], std::slice::from_ref(&base), out.path(), None)
         .await
         .unwrap();
     assert!(pack.is_none());
@@ -246,14 +246,14 @@ async fn pack_objects_for_tips_refuses_a_tip_that_isnt_a_sha() {
 
     for tip in ["--all", "^HEAD", "HEAD"] {
         assert!(
-            pack_objects_for_tips(&git_dir, [tip], std::slice::from_ref(&base), out.path())
+            pack_objects_for_tips(&git_dir, [tip], std::slice::from_ref(&base), out.path(), None)
                 .await
                 .is_err(),
             "{tip}"
         );
     }
     assert!(
-        pack_objects_for_tips(&git_dir, [base.as_str()], &["--all".to_string()], out.path())
+        pack_objects_for_tips(&git_dir, [base.as_str()], &["--all".to_string()], out.path(), None)
             .await
             .is_err()
     );
@@ -274,9 +274,43 @@ async fn pack_objects_for_tips_takes_thousands_of_existing_tips() {
     have_tips.push(base);
     let out = tempfile::tempdir().unwrap();
 
-    let pack = pack_objects_for_tips(&git_dir, [next.as_str()], &have_tips, out.path())
+    let pack = pack_objects_for_tips(&git_dir, [next.as_str()], &have_tips, out.path(), None)
         .await
         .unwrap()
         .expect("the new commit makes a pack");
     assert_eq!(pack_object_ids(&pack), vec![next]);
+}
+
+/// Without a limit the same pack is made: what big blobs need is legitimate
+/// until the operator says otherwise.
+#[tokio::test]
+async fn pack_objects_for_tips_is_stopped_past_the_memory_it_is_given() {
+    let work = gitquarry_test_support::Work::new().await;
+    // Alike and incompressible, so that git holds several of them for as long as
+    // it takes to look for deltas: seconds, where the watch looks every 100 ms.
+    let mut state = 1_u64;
+    let noise: String = std::iter::repeat_with(|| {
+        state = state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+        char::from(b' ' + (state >> 58) as u8)
+    })
+    .take(24 << 20)
+    .collect();
+    let versions: Vec<(String, String)> = (0..4).map(|n| (format!("v{n}"), format!("{n}{noise}"))).collect();
+    let files: Vec<(&str, &str)> = versions
+        .iter()
+        .map(|(name, text)| (name.as_str(), text.as_str()))
+        .collect();
+    let tip = work.commit(&files, "big").await;
+    let out = tempfile::tempdir().unwrap();
+
+    let err = pack_objects_for_tips(&work.git_dir(), [tip.as_str()], &[], out.path(), Some(32 << 20))
+        .await
+        .unwrap_err();
+    assert!(format!("{err:#}").contains("pack_max_memory_mib"), "{err:#}");
+
+    let pack = pack_objects_for_tips(&work.git_dir(), [tip.as_str()], &[], out.path(), None)
+        .await
+        .unwrap()
+        .expect("a pack of the commit");
+    assert_eq!(pack_object_ids(&pack).len(), 6);
 }

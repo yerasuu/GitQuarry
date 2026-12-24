@@ -4,7 +4,7 @@
 use gitquarry_core::app::{AppContext, ResolvedRepo};
 use gitquarry_mirror_external::engine::{SyncTrigger, sync_mirror_once};
 use gitquarry_mirror_external::{access, domain};
-use gitquarry_test_support::{Work, ctx, git};
+use gitquarry_test_support::{Work, ctx, git, work_remote};
 use std::io::Write;
 use std::path::Path;
 
@@ -144,4 +144,44 @@ async fn a_run_fetches_a_bounded_number_of_refs_and_the_next_one_the_rest() {
     assert_eq!(second.failure_summary(), None);
     let (manifest, _) = repo.remote.get_manifest().await.unwrap();
     assert_eq!(manifest.refs.len(), 300);
+}
+
+/// The operator's limit reaches the sync, which says why the branch isn't there,
+/// and a later run with more memory brings it.
+#[tokio::test]
+async fn a_pull_over_the_configured_memory_fails_and_says_which_key_limits_it() {
+    let root = tempfile::tempdir().unwrap();
+    let mut ctx = ctx(root.path());
+    let repo = gitquarry_test_support::repo(&ctx, "alice/source").await;
+    let work = Work::new().await;
+    let big: Vec<(String, String)> = (0..6)
+        .map(|n| (format!("big{n}"), n.to_string().repeat(128 << 20)))
+        .collect();
+    let files: Vec<(&str, &str)> = big.iter().map(|(name, text)| (name.as_str(), text.as_str())).collect();
+    work.commit(&files, "big").await;
+    let url = format!("{}/acme/demo", work_remote(&work).await);
+    let mirror = mirror_to(&ctx, &repo, Path::new(&url), access::SyncDirection::PullOnly).await;
+    let (mut settings, etag) = gitquarry_core::storage::settings::get_settings(ctx.backend().as_ref(), &ctx.cipher)
+        .await
+        .unwrap();
+    settings.mirror_extra_hosts.push("http://127.0.0.1".to_string());
+    gitquarry_core::storage::settings::put_settings(ctx.backend().as_ref(), &settings, etag.as_deref(), &ctx.cipher)
+        .await
+        .unwrap();
+
+    ctx.mirror_pack_memory = Some(64 << 20);
+    let limited = sync_mirror_once(&ctx, &repo, &mirror, SyncTrigger::Sweep)
+        .await
+        .unwrap();
+    assert_eq!(limited.pulled, 0);
+    assert_eq!(limited.errors.len(), 1, "{:?}", limited.errors);
+    let (name, error) = &limited.errors[0];
+    assert_eq!(name, "refs/heads/main");
+    assert!(error.contains("pack_max_memory_mib"), "{error}");
+
+    ctx.mirror_pack_memory = None;
+    let unlimited = sync_mirror_once(&ctx, &repo, &mirror, SyncTrigger::Sweep)
+        .await
+        .unwrap();
+    assert_eq!(unlimited.pulled, 1, "{:?}", unlimited.errors);
 }

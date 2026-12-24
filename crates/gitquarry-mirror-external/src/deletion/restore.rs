@@ -158,7 +158,7 @@ pub async fn restore_deleted_ref(
     if !prepared.plan.already_there {
         match record.side {
             DeletionSide::Local => recreate_local(resolved, bare_repo, ref_name, sha).await?,
-            DeletionSide::Remote => recreate_remote(mirror, bare_repo, ref_name, sha).await?,
+            DeletionSide::Remote => recreate_remote(ctx, mirror, bare_repo, ref_name, sha).await?,
         }
     }
     mark_restored(ctx, resolved, &mirror.id, &prepared.name, actor).await?;
@@ -336,6 +336,7 @@ async fn recreate_local(resolved: &ResolvedRepo, bare_repo: &std::path::Path, re
 /// Pushes `sha` to the forge under a lease that the ref must not exist ([git-push: --force-with-lease](https://git-scm.com/docs/git-push#Documentation/git-push.txt---force-with-leaseltrefnamegt),
 /// an empty `<expect>`).
 async fn recreate_remote(
+    ctx: &AppContext,
     mirror: &ExternalMirror,
     bare_repo: &std::path::Path,
     ref_name: &str,
@@ -347,6 +348,7 @@ async fn recreate_remote(
         mirror.token.expose(),
         &[(ref_name.to_string(), String::new())],
         &[format!("{sha}:{ref_name}")],
+        ctx.mirror_pack_memory,
     )
     .await;
     let Err(e) = pushed else {

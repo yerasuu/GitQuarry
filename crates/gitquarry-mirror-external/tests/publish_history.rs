@@ -553,6 +553,7 @@ async fn a_lease_on_a_value_the_remote_no_longer_holds_refuses_the_whole_push() 
         TOKEN,
         &[("refs/heads/main".to_string(), first)],
         &[format!("{replacement}:refs/heads/main")],
+        None,
     )
     .await
     .unwrap_err();

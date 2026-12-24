@@ -9,6 +9,7 @@
 
 use anyhow::{Context, Result, bail};
 use gitquarry_core::git::KillGroup;
+use gitquarry_core::git::process_memory::{self, Held};
 use gitquarry_core::git::remote_output::{RemoteFlood, read_stderr, read_stdout};
 use std::ffi::OsStr;
 use std::path::Path;
@@ -115,17 +116,27 @@ fn credential_args() -> [&'static OsStr; 8] {
 /// [`run`] with a forge token attached out of band — see [`TOKEN_ENV`].
 /// `url` stays the plain `https://host/owner/repo` the mirror stored, so
 /// neither argv nor an error string can leak the credential.
-async fn run_authed(git_dir: Option<&Path>, token: &str, args: &[&OsStr]) -> Result<Vec<u8>> {
+async fn run_authed(git_dir: Option<&Path>, token: &str, args: &[&OsStr], pack_memory: Option<u64>) -> Result<Vec<u8>> {
     run_authed_with(
         Command::from(gitquarry_config::child_command("git")),
         git_dir,
         token,
         args,
+        pack_memory,
     )
     .await
 }
 
-async fn run_authed_with(mut cmd: Command, git_dir: Option<&Path>, token: &str, args: &[&OsStr]) -> Result<Vec<u8>> {
+/// `pack_memory`: most bytes of memory each of git's helpers that work on objects
+/// may take (`AppContext::mirror_pack_memory`). Everything in this module that
+/// moves objects from or to a remote takes it, and stops the run past it.
+async fn run_authed_with(
+    mut cmd: Command,
+    git_dir: Option<&Path>,
+    token: &str,
+    args: &[&OsStr],
+    pack_memory: Option<u64>,
+) -> Result<Vec<u8>> {
     let mut full: Vec<&OsStr> = credential_args().to_vec();
     full.extend_from_slice(args);
     if let Some(dir) = git_dir {
@@ -160,10 +171,18 @@ async fn run_authed_with(mut cmd: Command, git_dir: Option<&Path>, token: &str, 
             .map_err(|_elapsed| anyhow::anyhow!("git {} timed out after {GIT_OP_TIMEOUT:?}", describe(args)))?
             // One message, since callers redact and pass on only the outermost.
             .map_err(|e| anyhow::anyhow!("git {} was stopped: {e:#}", describe(args)))?,
-        () = crate::ref_memory::exceeded(leader, REFS_MAX_MEMORY) => bail!(
-            "git {} was stopped: the remote sent more than git can hold in {REFS_MAX_MEMORY} bytes of memory",
-            describe(args)
-        ),
+        held = process_memory::remote_run_exceeds(leader, REFS_MAX_MEMORY, pack_memory) => match held {
+            Held::Refs => bail!(
+                "git {} was stopped: the remote sent more than git can hold in {REFS_MAX_MEMORY} bytes of memory",
+                describe(args)
+            ),
+            Held::Packs => bail!(
+                "git {} was stopped: handling its objects took more than the {} bytes of memory \
+                 [mirrors] pack_max_memory_mib allows",
+                describe(args),
+                pack_memory.unwrap_or_default()
+            ),
+        },
     };
     group.disarm();
     if !status.success() {
@@ -177,7 +196,7 @@ async fn run_authed_with(mut cmd: Command, git_dir: Option<&Path>, token: &str, 
 }
 
 /// Memory each git process that holds a forge's refs may take, over two million
-/// of them. A fetch or a push is watched for it (`crate::ref_memory`), since what
+/// of them. A fetch or a push is watched for it (`process_memory`), since what
 /// its other processes need grows with the repository; `git ls-remote` handles
 /// nothing but refs, so it has it as a limit it can't get past.
 const REFS_MAX_MEMORY: u64 = 1024 * 1024 * 1024;
@@ -312,6 +331,7 @@ pub async fn ls_remote_refs(url: &str, token: &str) -> Result<std::collections::
             OsStr::new("--end-of-options"),
             OsStr::new(url),
         ],
+        None,
     )
     .await
     .map_err(|e| {
@@ -335,15 +355,27 @@ pub async fn ls_remote_refs(url: &str, token: &str) -> Result<std::collections::
 /// building here, unlike the pre-receive hook's push-to-S3 path.
 ///
 /// Same out-of-band credential as [`ls_remote_refs`].
-pub async fn push_to_remote_url(bare_repo: &Path, url: &str, token: &str, refspecs: &[String]) -> Result<()> {
-    push(bare_repo, url, token, &[], refspecs).await
+pub async fn push_to_remote_url(
+    bare_repo: &Path,
+    url: &str,
+    token: &str,
+    refspecs: &[String],
+    pack_memory: Option<u64>,
+) -> Result<()> {
+    push(bare_repo, url, token, &[], refspecs, pack_memory).await
 }
 
 /// [`push_to_remote_url`] with `--atomic`: every ref moves or none does. A
 /// remote that can't do atomic pushes refuses the whole push rather than
 /// applying part of it.
-pub async fn push_atomic_to_remote_url(bare_repo: &Path, url: &str, token: &str, refspecs: &[String]) -> Result<()> {
-    push(bare_repo, url, token, &[OsStr::new("--atomic")], refspecs).await
+pub async fn push_atomic_to_remote_url(
+    bare_repo: &Path,
+    url: &str,
+    token: &str,
+    refspecs: &[String],
+    pack_memory: Option<u64>,
+) -> Result<()> {
+    push(bare_repo, url, token, &[OsStr::new("--atomic")], refspecs, pack_memory).await
 }
 
 /// [`push_atomic_to_remote_url`] that may also replace the refs named in
@@ -359,6 +391,7 @@ pub async fn push_atomic_with_leases(
     token: &str,
     leases: &[(String, String)],
     refspecs: &[String],
+    pack_memory: Option<u64>,
 ) -> Result<()> {
     let flags: Vec<String> = leases
         .iter()
@@ -366,15 +399,22 @@ pub async fn push_atomic_with_leases(
         .collect();
     let mut all = vec![OsStr::new("--atomic")];
     all.extend(flags.iter().map(OsStr::new));
-    push(bare_repo, url, token, &all, refspecs).await
+    push(bare_repo, url, token, &all, refspecs, pack_memory).await
 }
 
-async fn push(bare_repo: &Path, url: &str, token: &str, flags: &[&OsStr], refspecs: &[String]) -> Result<()> {
+async fn push(
+    bare_repo: &Path,
+    url: &str,
+    token: &str,
+    flags: &[&OsStr],
+    refspecs: &[String],
+    pack_memory: Option<u64>,
+) -> Result<()> {
     let mut args: Vec<&OsStr> = vec![OsStr::new("push")];
     args.extend_from_slice(flags);
     args.extend([OsStr::new("--end-of-options"), OsStr::new(url)]);
     args.extend(refspecs.iter().map(OsStr::new));
-    run_authed(Some(bare_repo), token, &args)
+    run_authed(Some(bare_repo), token, &args, pack_memory)
         .await
         .map_err(|e| anyhow::anyhow!(redact_url(&e.to_string())))?;
     Ok(())
@@ -510,8 +550,9 @@ pub async fn fetch_untrusted(
     token: &str,
     refspecs: &[String],
     max_bytes: u64,
+    pack_memory: Option<u64>,
 ) -> Result<Fetched> {
-    let fetch = fetch_untrusted_unbounded(quarantine, url, token, refspecs);
+    let fetch = fetch_untrusted_unbounded(quarantine, url, token, refspecs, pack_memory);
     let watch = async {
         let mut tick = tokio::time::interval(QUARANTINE_POLL);
         loop {
@@ -591,7 +632,13 @@ fn allowed_transport(url: &str) -> Option<&'static str> {
     }
 }
 
-async fn fetch_untrusted_unbounded(quarantine: &Path, url: &str, token: &str, refspecs: &[String]) -> Result<()> {
+async fn fetch_untrusted_unbounded(
+    quarantine: &Path,
+    url: &str,
+    token: &str,
+    refspecs: &[String],
+    pack_memory: Option<u64>,
+) -> Result<()> {
     let mut args: Vec<&OsStr> = ["-c", "protocol.allow=never"].into_iter().map(OsStr::new).collect();
     if let Some(transport) = allowed_transport(url) {
         args.extend([OsStr::new("-c"), OsStr::new(transport)]);
@@ -623,7 +670,7 @@ async fn fetch_untrusted_unbounded(quarantine: &Path, url: &str, token: &str, re
     // §4, see [`isolate`].
     let mut cmd = Command::from(gitquarry_config::child_command("git"));
     isolate(cmd.as_std_mut())?;
-    run_authed_with(cmd, Some(quarantine), token, &args)
+    run_authed_with(cmd, Some(quarantine), token, &args, pack_memory)
         .await
         .map_err(|e| anyhow::anyhow!(redact_url(&e.to_string())))?;
     Ok(())
@@ -632,7 +679,13 @@ async fn fetch_untrusted_unbounded(quarantine: &Path, url: &str, token: &str, re
 /// Fetches `ref_name`'s tip commit and its tree from `url` into `bare_repo`
 /// without moving any ref (depth 1): enough for a local commit built on top
 /// of it to be pushed as a fast-forward without the remote's whole history.
-pub async fn fetch_tip_from_remote_url(bare_repo: &Path, url: &str, token: &str, ref_name: &str) -> Result<()> {
+pub async fn fetch_tip_from_remote_url(
+    bare_repo: &Path,
+    url: &str,
+    token: &str,
+    ref_name: &str,
+    pack_memory: Option<u64>,
+) -> Result<()> {
     run_authed(
         Some(bare_repo),
         token,
@@ -643,6 +696,7 @@ pub async fn fetch_tip_from_remote_url(bare_repo: &Path, url: &str, token: &str,
             OsStr::new(url),
             OsStr::new(ref_name),
         ],
+        pack_memory,
     )
     .await
     .map_err(|e| anyhow::anyhow!(redact_url(&e.to_string())))?;

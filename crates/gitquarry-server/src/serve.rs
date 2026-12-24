@@ -246,7 +246,7 @@ pub async fn run(rest: &[String]) -> Result<()> {
         allow_push_create,
         trust_forwarded_for,
         webhooks_cfg,
-        mirror_asset_trust,
+        mirrors_cfg,
         api_cfg,
         lfs_cfg,
         config_shutdown,
@@ -260,7 +260,7 @@ pub async fn run(rest: &[String]) -> Result<()> {
         let allow_push_create = conf.allow_push_create();
         let trust_forwarded_for = conf.trust_forwarded_for();
         let webhooks_cfg = conf.webhooks().clone();
-        let mirror_asset_trust = conf.mirrors().asset_trust.clone();
+        let mirrors_cfg = conf.mirrors().clone();
         let api_cfg = conf.api().clone();
         let lfs_cfg = conf.lfs().clone();
         // Without --bucket: whatever `default_bucket` names, or the single
@@ -355,7 +355,7 @@ pub async fn run(rest: &[String]) -> Result<()> {
                 allow_push_create,
                 trust_forwarded_for,
                 webhooks_cfg,
-                mirror_asset_trust,
+                mirrors_cfg,
                 api_cfg,
                 lfs_cfg,
                 config_shutdown,
@@ -374,7 +374,7 @@ pub async fn run(rest: &[String]) -> Result<()> {
                 allow_push_create,
                 trust_forwarded_for,
                 webhooks_cfg,
-                mirror_asset_trust,
+                mirrors_cfg,
                 api_cfg,
                 lfs_cfg,
                 config_shutdown,
@@ -407,7 +407,7 @@ pub async fn run(rest: &[String]) -> Result<()> {
             false,
             false,
             Default::default(),
-            config::AssetTrust::default(),
+            config::MirrorsSection::default(),
             config::ApiSection::default(),
             config::LfsSection::default(),
             (None, None),
@@ -644,7 +644,8 @@ pub async fn run(rest: &[String]) -> Result<()> {
         allow_push_create,
         trust_forwarded_for,
         webhooks: webhooks_cfg,
-        mirror_asset_trust,
+        mirror_pack_memory: mirrors_cfg.pack_max_memory(),
+        mirror_asset_trust: mirrors_cfg.asset_trust,
         events: Default::default(),
         mirror_sync: Some(Arc::new(crate::mirror_sync::MirrorExternalHook::default())),
         visible_repo_uids_cache: Default::default(),

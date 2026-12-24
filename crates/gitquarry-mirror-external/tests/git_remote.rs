@@ -1,6 +1,6 @@
 use gitquarry_core::git::{list_refs, update_ref};
 use gitquarry_mirror_external::git_remote::*;
-use gitquarry_test_support::{Flood, flooding_remote, git};
+use gitquarry_test_support::{Flood, Work, flooding_remote, git, work_remote};
 use std::path::Path;
 
 fn capture_git(git_dir: &Path, args: &[&str], stdin: &str) -> String {
@@ -124,7 +124,7 @@ async fn an_untrusted_fetch_uses_only_the_transport_its_url_names() {
     ] {
         let quarantine = dir.path().join(format!("q-{allowed}-{}", url.len()));
         git(dir.path(), &["init", "-q", "--bare", &quarantine.to_string_lossy()]).await;
-        let fetched = fetch_untrusted(&quarantine, &url, "t", &refspecs, 10 << 20).await;
+        let fetched = fetch_untrusted(&quarantine, &url, "t", &refspecs, 10 << 20, None).await;
         assert_eq!(fetched.is_ok(), allowed, "{url}: {fetched:?}");
         assert_eq!(
             list_refs(&quarantine)
@@ -156,7 +156,7 @@ async fn a_forge_that_floods_a_fetch_with_messages_is_given_up_on() {
     git(dir.path(), &["init", "-q", "--bare"]).await;
 
     let refspecs = ["+refs/heads/a:refs/heads/fetched".to_string()];
-    let err = fetch_untrusted(dir.path(), &url, "t", &refspecs, 10 << 20)
+    let err = fetch_untrusted(dir.path(), &url, "t", &refspecs, 10 << 20, None)
         .await
         .unwrap_err();
 
@@ -184,8 +184,8 @@ async fn a_forge_that_floods_a_fetch_or_a_push_with_refs_is_given_up_on() {
     update_ref(dir.path(), "refs/heads/main", &sha).await.unwrap();
     let main = ["refs/heads/main:refs/heads/main".to_string()];
     let url = format!("{}/acme/demo", flooding_remote(Flood::EndlessRefs).await);
-    let fetched = fetch_untrusted(dir.path(), &url, "t", &main, 10 << 20).await;
-    let pushed = push_to_remote_url(dir.path(), &url, "t", &main).await;
+    let fetched = fetch_untrusted(dir.path(), &url, "t", &main, 10 << 20, None).await;
+    let pushed = push_to_remote_url(dir.path(), &url, "t", &main, None).await;
 
     for (run, outcome) in [("fetch", fetched.map(|_| ())), ("push", pushed)] {
         // Not the message of the timeout, which also ends the run, in the end.
@@ -204,4 +204,51 @@ async fn a_forge_that_floods_a_fetch_or_a_push_with_refs_is_given_up_on() {
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     }
     panic!("still running: {:?}", running_against(&url));
+}
+
+/// A pack under 1 MiB that needs 128 MiB of memory, over and over, so that one
+/// look of the watch in between isn't what decides. With more objects than git
+/// unpacks one by one, so that `index-pack` takes it.
+async fn small_pack_of_huge_blobs() -> Work {
+    let work = Work::new().await;
+    let names: Vec<String> = (0..120).map(|n| format!("f{n}")).collect();
+    let big: Vec<(String, String)> = (0..6)
+        .map(|n| (format!("big{n}"), n.to_string().repeat(128 << 20)))
+        .collect();
+    let small = names.iter().map(|name| (name.as_str(), name.as_str()));
+    let files: Vec<(&str, &str)> = small
+        .chain(big.iter().map(|(name, text)| (name.as_str(), text.as_str())))
+        .collect();
+    work.commit(&files, "big").await;
+    work
+}
+
+#[tokio::test]
+async fn a_pack_that_takes_more_memory_than_the_operator_allows_is_given_up_on() {
+    let work = small_pack_of_huge_blobs().await;
+    let url = format!("{}/acme/demo", work_remote(&work).await);
+    let main = ["refs/heads/main:refs/heads/main".to_string()];
+    let fetch = async |limit| {
+        let dir = tempfile::tempdir().unwrap();
+        git(dir.path(), &["init", "-q", "--bare"]).await;
+        fetch_untrusted(dir.path(), &url, "t", &main, 10 << 20, limit).await
+    };
+
+    let err = fetch(Some(64 << 20)).await.unwrap_err();
+    assert!(format!("{err:#}").contains("67108864 bytes"), "{err:#}");
+    assert!(format!("{err:#}").contains("pack_max_memory_mib"), "{err:#}");
+    assert_eq!(fetch(Some(1 << 30)).await.unwrap(), Fetched::Done);
+    assert_eq!(fetch(None).await.unwrap(), Fetched::Done);
+
+    let public = tempfile::tempdir().unwrap();
+    git(public.path(), &["init", "-q", "--bare"]).await;
+    let to = public.path().to_string_lossy();
+    let head = ["HEAD:refs/heads/main".to_string()];
+    let err = push_to_remote_url(&work.git_dir(), &to, "t", &head, Some(64 << 20))
+        .await
+        .unwrap_err();
+    assert!(format!("{err:#}").contains("pack_max_memory_mib"), "{err:#}");
+    push_to_remote_url(&work.git_dir(), &to, "t", &head, None)
+        .await
+        .unwrap();
 }

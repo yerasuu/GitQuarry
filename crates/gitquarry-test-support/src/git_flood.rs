@@ -81,12 +81,7 @@ pub async fn many_refs_remote(refs: Arc<ManyRefs>) -> String {
     let work = Work::new().await;
     let oid = work.commit(&[("a.txt", "a")], "init").await;
     let blob = crate::git::git(work.path(), &["rev-parse", "HEAD:a.txt"]).await;
-    let packs = tempfile::tempdir().unwrap();
-    let pack = gitquarry_core::git::pack_all_objects(&work.git_dir(), packs.path())
-        .await
-        .unwrap()
-        .unwrap();
-    let pack: Arc<[u8]> = std::fs::read(pack.pack_path).unwrap().into();
+    let pack = pack_of(&work).await;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move {
@@ -108,6 +103,33 @@ pub async fn many_refs_remote(refs: Arc<ManyRefs>) -> String {
                 .collect();
             let pack = Arc::clone(&pack);
             tokio::spawn(async move { answer_many_refs(socket, &listed, &pack).await.ok() });
+        }
+    });
+    format!("http://{addr}")
+}
+
+async fn pack_of(work: &Work) -> Arc<[u8]> {
+    let packs = tempfile::tempdir().unwrap();
+    let pack = gitquarry_core::git::pack_all_objects(&work.git_dir(), packs.path())
+        .await
+        .unwrap()
+        .unwrap();
+    std::fs::read(pack.pack_path).unwrap().into()
+}
+
+/// A forge with a branch `main` at `work`'s `HEAD`, which answers every fetch
+/// with all of `work`'s objects. Unlike a path, it runs no git of its own next
+/// to the one that fetches.
+pub async fn work_remote(work: &Work) -> String {
+    let head = crate::git::git(work.path(), &["rev-parse", "HEAD"]).await;
+    let listed = Arc::new([(b"refs/heads/main".to_vec(), head)]);
+    let pack = pack_of(work).await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        while let Ok((socket, _)) = listener.accept().await {
+            let (listed, pack) = (Arc::clone(&listed), Arc::clone(&pack));
+            tokio::spawn(async move { answer_many_refs(socket, &listed[..], &pack).await.ok() });
         }
     });
     format!("http://{addr}")

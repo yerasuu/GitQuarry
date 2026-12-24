@@ -146,6 +146,7 @@ serves for the running version.
 - `/_peers` sets a linked peer's own public rate limit (requests per window
   for callers at the address of its web or git URL); an empty field returns
   it to the instance's limit. It applies to the next request.
+- `[mirrors] pack_max_memory_mib`: the most memory each git process that reads or writes the packs exchanged with an external forge may take. A run that goes over it is stopped, and the mirror's refs show an error that names the key. There is no limit by default. Linux only. `gitquarry config check` prints it.
 
 ### Changed
 

@@ -142,7 +142,7 @@ async fn restore_unredacted(
         }
         match record.side {
             Side::Local => restore_local(ctx, resolved, &served.path, &record).await?,
-            Side::Remote => restore_remote(mirror, &served.path, &record).await?,
+            Side::Remote => restore_remote(ctx, mirror, &served.path, &record).await?,
         }
     }
     mark_restored(ctx, resolved, &mirror.id, &name, actor).await?;
@@ -258,7 +258,12 @@ async fn restore_local(
 
 /// [git-push: --force-with-lease](https://git-scm.com/docs/git-push#Documentation/git-push.txt---force-with-leaseltrefnamegtltexpectgt):
 /// the forge takes it only while it still holds the forced sha.
-async fn restore_remote(mirror: &ExternalMirror, served: &Path, record: &ForcedOverwrite) -> Result<()> {
+async fn restore_remote(
+    ctx: &AppContext,
+    mirror: &ExternalMirror,
+    served: &Path,
+    record: &ForcedOverwrite,
+) -> Result<()> {
     let ref_name = &record.ref_name;
     let pushed = crate::git_remote::push_atomic_with_leases(
         served,
@@ -266,6 +271,7 @@ async fn restore_remote(mirror: &ExternalMirror, served: &Path, record: &ForcedO
         mirror.token.expose(),
         &[(ref_name.clone(), record.written_sha.clone())],
         &[format!("{}:{ref_name}", record.overwritten_sha)],
+        ctx.mirror_pack_memory,
     )
     .await;
     let Err(e) = pushed else {

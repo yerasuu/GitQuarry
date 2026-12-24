@@ -1040,12 +1040,16 @@ pub async fn sync_mirror_once(
             }
             None => continue,
             Some(RefAction::Record(sha)) => Ok(sha),
-            Some(RefAction::Push(sha)) => {
-                crate::git_remote::push_to_remote_url(bare_repo, &url, &token, &[format!("{ref_name}:{ref_name}")])
-                    .await
-                    .inspect(|()| report.pushed += 1)
-                    .map(|()| sha)
-            }
+            Some(RefAction::Push(sha)) => crate::git_remote::push_to_remote_url(
+                bare_repo,
+                &url,
+                &token,
+                &[format!("{ref_name}:{ref_name}")],
+                ctx.mirror_pack_memory,
+            )
+            .await
+            .inspect(|()| report.pushed += 1)
+            .map(|()| sha),
             Some(RefAction::Pull(sha)) => {
                 let allowed = async {
                     check_inbound(gate.as_ref(), ctx, bare_repo, &ref_name, local_sha, &sha).await?;
@@ -1071,6 +1075,7 @@ pub async fn sync_mirror_once(
                     &token,
                     &[(ref_name.clone(), lease.clone())],
                     &[format!("{ref_name}:{ref_name}")],
+                    ctx.mirror_pack_memory,
                 )
                 .await;
                 if pushed.is_ok() {
@@ -1391,6 +1396,7 @@ async fn prefetch_remote_objects(
         mirror.token.expose(),
         &refspecs,
         MAX_SWEEP_FETCH_BYTES,
+        ctx.mirror_pack_memory,
     )
     .await
     {

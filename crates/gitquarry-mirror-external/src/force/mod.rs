@@ -470,6 +470,7 @@ async fn force_remote(
         mirror.token.expose(),
         &[(ref_name.clone(), wanted.overwritten_sha.clone())],
         &[format!("{}:{ref_name}", wanted.written_sha)],
+        ctx.mirror_pack_memory,
     )
     .await;
     let Err(e) = pushed else {
@@ -541,7 +542,10 @@ async fn store_history(
         let absent = gitquarry_core::git::missing_objects(git_dir, tips.iter().map(String::as_str)).await?;
         tips.retain(|tip| !absent.contains(tip));
         let scratch = gitquarry_core::git::scratch_dir(git_dir)?;
-        if let Some(pack) = gitquarry_core::git::pack_objects_for_push(git_dir, sha, &tips, scratch.path()).await? {
+        if let Some(pack) =
+            gitquarry_core::git::pack_objects_for_tips(git_dir, [sha], &tips, scratch.path(), ctx.mirror_pack_memory)
+                .await?
+        {
             let bytes = tokio::fs::metadata(&pack.pack_path).await.map_or(0, |m| m.len());
             uploaded.insert(pack.base_name.clone());
             resolved

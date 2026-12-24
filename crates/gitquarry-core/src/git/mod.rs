@@ -29,6 +29,7 @@ mod lfs_pointers;
 mod object_format;
 mod peer_fetch;
 mod peer_watch;
+pub mod process_memory;
 mod ref_changes;
 pub(crate) mod ref_dry_run;
 pub mod remote_output;
@@ -80,7 +81,7 @@ async fn run(git_dir: Option<&Path>, args: &[&OsStr]) -> Result<Vec<u8>> {
 /// read: a command that starts printing before it has read all its input
 /// would otherwise fill the stdout pipe while we are still blocked on stdin.
 async fn run_with_stdin(git_dir: &Path, args: &[&OsStr], input: &[u8]) -> Result<Vec<u8>> {
-    feed(git_dir, args, input, None).await
+    feed(git_dir, args, input, None, None).await
 }
 
 /// [`run_with_stdin`] for a git that writes in the mirror at `git_dir`. It
@@ -88,19 +89,29 @@ async fn run_with_stdin(git_dir: &Path, args: &[&OsStr], input: &[u8]) -> Result
 /// for it and `mirror::gc` keeps the mirror.
 async fn run_writer(git_dir: &Path, args: &[&OsStr], input: &[u8]) -> Result<Vec<u8>> {
     let writing = stale_locks::writing(git_dir).await;
-    feed(git_dir, args, input, Some(writing)).await
+    feed(git_dir, args, input, Some(writing), None).await
 }
 
-/// Keeps `held` until git is gone, also if the future is dropped before.
-async fn feed(git_dir: &Path, args: &[&OsStr], input: &[u8], held: Option<stale_locks::Writing>) -> Result<Vec<u8>> {
+/// Keeps `held` until git is gone, also if the future is dropped before. A git
+/// that takes more than `max_memory` bytes is killed, but not one with something
+/// `held`: killed, it would leave its locks behind.
+async fn feed(
+    git_dir: &Path,
+    args: &[&OsStr],
+    input: &[u8],
+    held: Option<stale_locks::Writing>,
+    max_memory: Option<u64>,
+) -> Result<Vec<u8>> {
     let mut child = Command::from(gitquarry_config::child_command("git"))
         .env("GIT_DIR", git_dir)
         .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
+        .kill_on_drop(max_memory.is_some())
         .spawn()
         .with_context(|| format!("couldn't run git {}", describe(args)))?;
+    let pid = child.id();
     let mut stdin = child.stdin.take().context("git stdin was not piped")?;
     let feed = async move {
         let written = stdin.write_all(input).await;
@@ -117,6 +128,14 @@ async fn feed(git_dir: &Path, args: &[&OsStr], input: &[u8], held: Option<stale_
         });
         let (written, out) = tokio::join!(feed, ended);
         (written, out.unwrap_or_else(|e| Err(std::io::Error::other(e))))
+    } else if let Some(max) = max_memory {
+        tokio::select! {
+            ran = async { tokio::join!(feed, ended) } => ran,
+            () = process_memory::process_exceeds(pid, max) => bail!(
+                "git {} was stopped: it took more than the {max} bytes of memory [mirrors] pack_max_memory_mib allows",
+                describe(args)
+            ),
+        }
     } else {
         tokio::join!(feed, ended)
     };
@@ -649,7 +668,7 @@ pub async fn pack_objects_for_push(
     have_tips: &[String],
     out_dir: &Path,
 ) -> Result<Option<PackFiles>> {
-    pack_objects_for_tips(git_dir, [new_sha], have_tips, out_dir).await
+    pack_objects_for_tips(git_dir, [new_sha], have_tips, out_dir, None).await
 }
 
 /// [`pack_objects_for_push`] for several new tips at once: one pack holding
@@ -660,19 +679,21 @@ pub async fn pack_objects_for_push(
 /// # Errors
 ///
 /// Any tip that isn't a full hex sha is refused before git runs (see
-/// [`rev_walk_input`]), as is a tip missing from `git_dir`.
+/// [`rev_walk_input`]), as is a tip missing from `git_dir`. A git that takes more
+/// than `max_memory` bytes is stopped, where the system has a `/proc` to watch it.
 pub async fn pack_objects_for_tips<'a>(
     git_dir: &Path,
     new_tips: impl IntoIterator<Item = &'a str>,
     have_tips: &[String],
     out_dir: &Path,
+    max_memory: Option<u64>,
 ) -> Result<Option<PackFiles>> {
     let input = rev_walk_input(new_tips, have_tips)?;
     let prefix = out_dir.join("pack");
     // `--revs` walks inside pack-objects itself, so the object list is
     // never buffered here the way a separate `rev-list --objects` is.
     let args = [OsStr::new("pack-objects"), OsStr::new("--revs"), prefix.as_os_str()];
-    let out = run_with_stdin(git_dir, &args, &input).await?;
+    let out = feed(git_dir, &args, &input, None, max_memory).await?;
     let pack = pack_files(out_dir, &out)?;
     if pack_object_count(&pack.pack_path).await? == 0 {
         // pack-objects writes a header-only pack for an empty walk. Removed

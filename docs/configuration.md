@@ -43,6 +43,9 @@ passphrase = "..."         # mandatory: encrypts everything uploaded
 # allow_hosts = []                 # exact host names trusted to resolve to private space
 # allow_cidrs = []                 # ranges or single addresses delivery may reach
 
+# [mirrors]                        # external and publish mirrors
+# pack_max_memory_mib = 2048       # memory each git process on their packs may take; unset = no limit
+
 # [mirrors.forges."ghes.example.com"]      # one external forge host, quoted
 # asset_trusted_cidrs = ["10.0.0.0/8"]     # private ranges its release asset redirects may reach
 
@@ -90,6 +93,20 @@ connect straight to the resolved address and ignore `HTTP_PROXY`/`HTTPS_PROXY`.
 A malformed entry, a host name as a range for instance, stops startup, and so
 does the former `[mirrors] asset_trusted_cidrs`, which opened its ranges to
 every forge; `gitquarry config check` prints the ranges per host.
+
+`[mirrors] pack_max_memory_mib` limits the memory of each git process that
+reads or writes the packs a mirror exchanges with its forge (`index-pack`,
+`unpack-objects`, `pack-objects`, and the `rev-list` that checks what arrived). A
+small pack can be made to need far more memory than its size, so set it when a
+forge, or whoever can push to a repository mirrored from it, isn't trusted with
+this server's. Past it the run is stopped and the mirror's refs show an error
+that names the key; the next run tries again. There is no limit by default,
+because a large repository or file needs a lot too, and `index-pack` more the
+more processors there are. It is a watch, not a hard limit: it looks ten times a
+second, adds up nothing between processes, and works on Linux only. It covers
+neither fetches from federation peers, which have a fixed limit, nor clones and
+pushes to this server. Like every key it can be given as
+`GITQUARRY__MIRRORS__PACK_MAX_MEMORY_MIB` or `--set mirrors.pack_max_memory_mib=2048`.
 
 `gitquarry-hook.log`, in each mirror's git directory, is the pre-receive hook's operator log, one append per
 push. Once it passes `log_max_mib` the file moves to `gitquarry-hook.log.1`,

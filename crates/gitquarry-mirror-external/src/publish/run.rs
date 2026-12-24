@@ -280,7 +280,8 @@ async fn execute_snapshot(
         // public objects, and having the parent locally is what lets `git
         // push` see the new commit as the fast-forward it is.
         if let Some(parent) = &push.parent {
-            git_remote::fetch_tip_from_remote_url(&scratch_repo, url, token, &push.ref_name).await?;
+            git_remote::fetch_tip_from_remote_url(&scratch_repo, url, token, &push.ref_name, ctx.mirror_pack_memory)
+                .await?;
             if !has_commit(&scratch_repo, &to_hex(parent)).await? {
                 bail!(
                     "{}: the public branch moved while this run was building on {}; nothing was pushed",
@@ -291,7 +292,7 @@ async fn execute_snapshot(
         }
         refspecs.push(format!("{}:{}", to_hex(&push.commit), push.ref_name));
     }
-    git_remote::push_atomic_to_remote_url(&scratch_repo, url, token, &refspecs).await?;
+    git_remote::push_atomic_to_remote_url(&scratch_repo, url, token, &refspecs, ctx.mirror_pack_memory).await?;
     run.outcome = RunOutcome::Published;
     Ok(())
 }

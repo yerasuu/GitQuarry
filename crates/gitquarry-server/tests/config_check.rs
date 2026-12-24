@@ -156,7 +156,10 @@ fn a_good_config_reports_every_check_ok() {
         &out,
         "ok webhooks: [webhooks] absent: https only; allow_hosts: none; allow_cidrs: none",
     );
-    assert_has(&out, "ok mirrors: [mirrors] absent: asset_trusted_cidrs: none");
+    assert_has(
+        &out,
+        "ok mirrors: [mirrors] absent: asset_trusted_cidrs: none; pack_max_memory_mib: none",
+    );
     // The module's own file is found in the cwd and only informs.
     assert_has(
         &out,
@@ -364,7 +367,7 @@ fn mirrors_asset_trusted_cidrs_are_reported_and_a_hostname_fails() {
     assert_eq!(out.status.code(), Some(0), "{}", text(&out));
     assert_has(
         &out,
-        "ok mirrors: [mirrors] valid: asset_trusted_cidrs: ghes.example.com -> 10.0.0.0/8",
+        "ok mirrors: [mirrors] valid: asset_trusted_cidrs: ghes.example.com -> 10.0.0.0/8; pack_max_memory_mib: none",
     );
 
     let bad = s.config(
@@ -385,6 +388,28 @@ fn mirrors_asset_trusted_cidrs_are_reported_and_a_hostname_fails() {
 
 /// The loader is the one the server starts with, so refusing here is
 /// refusing to start.
+#[test]
+fn the_memory_limit_of_mirror_packs_is_reported_from_the_file_and_the_environment() {
+    let s = Setup::new();
+    s.initialise();
+    let config = s.config(PASSPHRASE, "\n[mirrors]\npack_max_memory_mib = 512\n");
+
+    let out = s.check(&config, |_| {});
+    assert_has(
+        &out,
+        "ok mirrors: [mirrors] valid: asset_trusted_cidrs: none; pack_max_memory_mib: 512",
+    );
+
+    let out = s.check(&config, |cmd| {
+        cmd.env("GITQUARRY__MIRRORS__PACK_MAX_MEMORY_MIB", "1024");
+    });
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+    assert_has(
+        &out,
+        "ok mirrors: [mirrors] valid: asset_trusted_cidrs: none; pack_max_memory_mib: 1024",
+    );
+}
+
 #[test]
 fn the_former_global_asset_trusted_cidrs_fails_naming_the_new_shape() {
     let s = Setup::new();

@@ -152,6 +152,7 @@ pub async fn run(rest: &[String]) -> Result<()> {
         pr: args.pr,
         base: args.base,
         provider: args.provider.unwrap_or_else(|| provider_for(&mirror.remote_url)),
+        pack_memory: conf.mirrors().pack_max_memory(),
     };
 
     let private = gitquarry_core::git::scratch_dir(&std::env::temp_dir())?;

@@ -22,7 +22,7 @@ mod web;
 
 pub use fake_proxy::FakeProxy;
 pub use git::{Work, git};
-pub use git_flood::{FLOOD_ERROR, Flood, ManyRefs, flooding_remote, many_refs_remote};
+pub use git_flood::{FLOOD_ERROR, Flood, ManyRefs, flooding_remote, many_refs_remote, work_remote};
 pub use logs::warnings;
 pub use tracker::{
     CoreApiPort, TrackerFixture, serve_core_tracker_api, spawn_counted_tracker, spawn_tracker, tracker_fixture,
@@ -110,6 +110,7 @@ pub fn ctx(root: &Path) -> AppContext {
         trust_forwarded_for: false,
         webhooks: Default::default(),
         mirror_asset_trust: Default::default(),
+        mirror_pack_memory: None,
         events: Default::default(),
         mirror_sync: None,
         visible_repo_uids_cache: Default::default(),

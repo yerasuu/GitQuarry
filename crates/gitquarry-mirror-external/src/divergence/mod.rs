@@ -428,6 +428,7 @@ impl Workspace {
                 mirror.token.expose(),
                 &[refspec],
                 limits.max_fetch_bytes,
+                ctx.mirror_pack_memory,
             ),
         )
         .await

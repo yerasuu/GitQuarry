@@ -378,6 +378,7 @@ pub(crate) async fn open(bucket: Option<String>, mirrors_root: &std::path::Path)
         trust_forwarded_for: false,
         webhooks: Default::default(),
         mirror_asset_trust: Default::default(),
+        mirror_pack_memory: conf.mirrors().pack_max_memory(),
         events: Default::default(),
         mirror_sync: None,
         visible_repo_uids_cache: Default::default(),

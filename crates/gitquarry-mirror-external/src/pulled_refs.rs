@@ -122,7 +122,14 @@ async fn write_unsettled(
         have_tips.retain(|tip| !absent.contains(tip));
         let scratch = gitquarry_core::git::scratch_dir(git_dir)?;
         let new_tips = unsettled.iter().map(|pull| pull.sha.as_str());
-        let pack = match gitquarry_core::git::pack_objects_for_tips(git_dir, new_tips, &have_tips, scratch.path()).await
+        let pack = match gitquarry_core::git::pack_objects_for_tips(
+            git_dir,
+            new_tips,
+            &have_tips,
+            scratch.path(),
+            ctx.mirror_pack_memory,
+        )
+        .await
         {
             Ok(pack) => pack,
             Err(e) => {

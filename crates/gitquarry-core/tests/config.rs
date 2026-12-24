@@ -703,6 +703,18 @@ fn mirrors_reject_nonsense() {
 }
 
 #[test]
+fn mirrors_pack_memory_has_no_limit_until_one_is_set() {
+    assert_eq!(load(MIRRORS_BASE).unwrap().mirrors().pack_max_memory(), None);
+    let with = |value: &str| load(&format!("{MIRRORS_BASE}\n[mirrors]\npack_max_memory_mib = {value}\n"));
+    let config = with("2048").unwrap();
+    assert_eq!(config.mirrors().pack_max_memory(), Some(2 << 30));
+    for bad in ["0", "-1", "\"2GiB\""] {
+        let err = with(bad).unwrap_err();
+        assert!(format!("{err:#}").contains("pack_max_memory_mib"), "{bad}: {err:#}");
+    }
+}
+
+#[test]
 fn mirrors_former_global_ranges_are_refused_even_empty() {
     for old in ["[\"10.0.0.0/8\"]", "[]", "\"10.0.0.0/8\""] {
         let err = load(&format!("{MIRRORS_BASE}\n[mirrors]\nasset_trusted_cidrs = {old}\n")).unwrap_err();

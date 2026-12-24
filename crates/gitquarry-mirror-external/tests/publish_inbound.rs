@@ -137,6 +137,7 @@ impl Fixture {
             pr: pr.parse().unwrap(),
             base: "main".parse().unwrap(),
             provider: ExternalMirrorProvider::GitHub,
+            pack_memory: None,
         };
         let out = dry_run(
             self.ctx.backend().as_ref(),
@@ -612,9 +613,16 @@ async fn a_fetch_over_its_disk_budget_is_stopped_before_it_lands() {
     let (_dir, source, quarantine) = incompressible_remote(32 * 1024 * 1024).await;
     let refspecs = ["+refs/heads/main:refs/inbound/head".to_string()];
 
-    let fetched = fetch_untrusted(&quarantine, &source.to_string_lossy(), "t", &refspecs, 1024 * 1024)
-        .await
-        .unwrap();
+    let fetched = fetch_untrusted(
+        &quarantine,
+        &source.to_string_lossy(),
+        "t",
+        &refspecs,
+        1024 * 1024,
+        None,
+    )
+    .await
+    .unwrap();
 
     assert_eq!(fetched, Fetched::OverBudget);
     // git was killed mid-transfer, so it never got as far as writing the ref.
@@ -626,7 +634,7 @@ async fn a_fetch_over_its_disk_budget_is_stopped_before_it_lands() {
         .unwrap();
     assert!(!head.status.success(), "the fetch ran to the end");
 
-    let fetched = fetch_untrusted(&quarantine, &source.to_string_lossy(), "t", &refspecs, 1 << 30)
+    let fetched = fetch_untrusted(&quarantine, &source.to_string_lossy(), "t", &refspecs, 1 << 30, None)
         .await
         .unwrap();
     assert_eq!(fetched, Fetched::Done);
@@ -689,6 +697,7 @@ async fn untrusted_fetch_in_a_poisoned_environment() {
         "t",
         &refspecs,
         1 << 30,
+        None,
     )
     .await
     .unwrap();
@@ -829,6 +838,7 @@ async fn proxied_fetch_in_a_child() {
         "t",
         &refspecs,
         1 << 30,
+        None,
     )
     .await;
     assert!(fetched.is_err(), "nothing serves that host");

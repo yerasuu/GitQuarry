@@ -403,7 +403,7 @@ pub(crate) async fn upload_new_objects<'a>(
     // One pack for the whole push, not one per ref: each walk runs against
     // every existing tip, so a walk per ref is quadratic in a push of many
     // tags (kb #215).
-    let Some(pack) = git::pack_objects_for_tips(git_dir, new_tips, &have_tips, tmp_dir.path()).await? else {
+    let Some(pack) = git::pack_objects_for_tips(git_dir, new_tips, &have_tips, tmp_dir.path(), None).await? else {
         return Ok(0);
     };
     uploaded.insert(pack.base_name.clone());
