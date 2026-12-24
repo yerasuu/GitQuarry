@@ -557,6 +557,7 @@ serves for the running version.
 
 ### Security
 
+- Creating or revoking an API token on the web is in the audit trail (`pat.create`, `pat.revoke`).
 - Saving `/_settings`, and changing one's own SSH and GPG keys, password, second factor or email addresses, is in the audit trail under the acting user (`settings.<section>` with the names of the changed fields, `user.<action>`). Only the commands left an entry.
 - What is pasted as an SSH key and isn't one is no longer repeated in the error, on the web pages and in the API's answer. It could be the private key.
 - A configuration file with an unknown word where a key takes one of a few, or with a `listen` or `internal_bind` that isn't an `ip:port`, is refused without repeating the value, which may be a secret pasted into the wrong line. The key and the line are still named.

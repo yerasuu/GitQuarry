@@ -648,3 +648,56 @@ async fn the_answers_follow_the_viewers_language() {
     let html = spanish.post(&app, "/_account/pat", &revoke).await.body;
     assert!(html.contains("revocado."), "{html}");
 }
+
+/// The same entries `gitquarry token` and the API write.
+#[tokio::test]
+async fn creating_and_revoking_a_token_is_audited() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = Arc::new(ctx(dir.path()));
+    for name in ["alice", "bob"] {
+        user(&ctx, name, false).await;
+    }
+    gitquarry_test_support::repo(&ctx, "alice/proj").await;
+    let app = gitquarry_webui::webui::router(Arc::clone(&ctx));
+    let alice = Session::login(&app, "alice").await;
+    let bob = Session::login(&app, "bob").await;
+    let (backend, cipher) = (ctx.backend(), &ctx.cipher);
+    let owner = gitquarry_core::auth::access::get_user(backend.as_ref(), cipher, "alice")
+        .await
+        .unwrap()
+        .0
+        .unwrap()
+        .uid;
+
+    let create = [
+        ("pat_action", "create"),
+        ("label", "ci"),
+        ("scopes", "alice/proj:reporter"),
+    ];
+    let html = alice.post(&app, "/_account/pat", &create).await.body;
+    let secret = revealed_secret(&html).to_string();
+    let tokens = gitquarry_core::auth::access::list_tokens_for_owner(backend.as_ref(), cipher, &owner)
+        .await
+        .unwrap();
+    let uid = tokens[0].uid.as_str();
+    let revoke = [("pat_action", "revoke"), ("uid", uid)];
+    // Somebody else's token and one already gone: nothing was revoked.
+    bob.post(&app, "/_account/pat", &revoke).await;
+    alice.post(&app, "/_account/pat", &revoke).await;
+    alice.post(&app, "/_account/pat", &revoke).await;
+
+    let mut entries = gitquarry_core::storage::audit::list_recent(&backend, cipher)
+        .await
+        .unwrap();
+    entries.reverse();
+    let found: Vec<_> = entries
+        .iter()
+        .map(|entry| (entry.actor.as_str(), entry.action.as_str(), entry.target.as_str()))
+        .collect();
+    assert_eq!(found, [("alice", "pat.create", uid), ("alice", "pat.revoke", uid)]);
+    let detail = format!("token={uid} owner={owner}");
+    for entry in &entries {
+        assert_eq!(entry.detail.as_deref(), Some(detail.as_str()));
+        assert!(!detail.contains(&secret));
+    }
+}

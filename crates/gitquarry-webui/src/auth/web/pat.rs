@@ -343,15 +343,43 @@ async fn revoke_token(
     uid: &str,
     locale: Locale,
 ) -> Result<String, String> {
-    let Err(error) = domain::pat::revoke(ctx, &me.uid, uid, me.is_admin).await else {
+    // `pat::revoke` passes over a token that isn't there or isn't theirs to
+    // revoke, and the audit trail must not say it was.
+    let revocable = access::get_pat(ctx.backend().as_ref(), &ctx.cipher, uid)
+        .await
+        .map_err(|e| failed(&e, locale))?
+        .filter(|token| token.owner_uid == me.uid || me.is_admin);
+    let outcome = domain::pat::revoke(ctx, &me.uid, uid, me.is_admin).await;
+    let left = if outcome.is_ok() {
+        Ok(None)
+    } else {
+        access::get_pat(ctx.backend().as_ref(), &ctx.cipher, uid).await
+    };
+    if let (Some(token), Ok(None)) = (&revocable, &left) {
+        record(ctx, me, "pat.revoke", token).await;
+    }
+    let Err(error) = outcome else {
         return Ok(t::token_revoked(locale));
     };
     tracing::error!(target: "gitquarry_webui::pat", error = %format!("{error:#}"), "couldn't revoke a token");
-    Err(match access::get_pat(ctx.backend().as_ref(), &ctx.cipher, uid).await {
+    Err(match left {
         Ok(Some(_)) => t::revoke_failed(locale),
         Ok(None) => t::revoke_copy_left(locale),
         Err(e) => failed(&e, locale),
     })
+}
+
+/// The entry `gitquarry token` writes for the same change.
+async fn record(ctx: &gitquarry_core::app::AppContext, me: &User, action: &str, token: &PersonalAccessToken) {
+    gitquarry_core::storage::audit::record(
+        ctx.backend().as_ref(),
+        &ctx.cipher,
+        &me.username,
+        action,
+        token.uid.as_str(),
+        Some(format!("token={} owner={}", token.uid, token.owner_uid)),
+    )
+    .await;
 }
 
 async fn create_token(
@@ -378,7 +406,10 @@ async fn create_token(
         domain::pat::create(ctx, &me.uid, label, scopes, lifetime).await
     };
     match created.map_err(|e| refusal(&e, locale))? {
-        Some((_token, secret)) => Ok(secret),
+        Some((token, secret)) => {
+            record(ctx, me, "pat.create", &token).await;
+            Ok(secret)
+        }
         None => Err(t::try_again(locale)),
     }
 }
