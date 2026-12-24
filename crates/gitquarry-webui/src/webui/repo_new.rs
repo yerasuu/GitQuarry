@@ -11,8 +11,8 @@
 //! as `is_admin` already bypasses per-repo grants everywhere else.
 
 use super::{
-    AppError, Flash, State_, csrf_field, effective_density, effective_locale, effective_theme, layout, non_empty,
-    render_flash, require_csrf, url_encode,
+    AppError, Flash, State_, csrf_field, effective_density, effective_locale, effective_theme, layout, render_flash,
+    require_csrf, url_encode,
 };
 use crate::auth::web::login;
 use crate::settings::web::require_admin;
@@ -125,7 +125,15 @@ pub(crate) async fn handler_new_post(
         "unlisted" => Visibility::Unlisted,
         _ => Visibility::Public,
     };
-    let description = non_empty(form.description);
+    // Unchecked with a template, because the new repo takes the template's own.
+    let description = match gitquarry_core::validate::validate_repo_description(&form.description) {
+        Ok(description) => description,
+        Err(_) if from_template => None,
+        Err(e) => {
+            let group_names = access::list_group_names(ctx.backend().as_ref()).await?;
+            return Ok(error_page(&ctx, &headers, &me.username, &group_names, &e.to_string()).await);
+        }
+    };
     let location = format!("/{}", url_encode(&name));
     // To its end even if this browser leaves: a create cut half-way leaves
     // objects that nothing removes, and a finished one must be audited.

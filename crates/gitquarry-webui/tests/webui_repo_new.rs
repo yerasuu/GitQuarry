@@ -194,3 +194,22 @@ async fn only_an_admin_reaches_the_form() {
     assert_eq!(status, StatusCode::FORBIDDEN);
     assert!(s.ctx.resolve_repo("bob/web").await.unwrap().is_none());
 }
+
+/// The rules of the API and `gitquarry repo create`, which this form went past.
+#[tokio::test]
+async fn a_description_the_api_refuses_is_refused_here_too() {
+    let s = site().await;
+    let csrf = get(&s.app, "/_new", &s.alice).await.csrf();
+    let long = "x".repeat(1025);
+    for (description, why) in [("one\u{7}two", "control characters"), (&long, "too long")] {
+        let fields = [
+            ("namespace", "acme"),
+            ("name", "described"),
+            ("description", description),
+            ("csrf", csrf.as_str()),
+        ];
+        let page = post_form(&s.app, "/_new", Some(&s.alice), &fields).await;
+        assert!(page.body.contains(why), "{}", page.body);
+        assert!(s.ctx.resolve_repo("acme/described").await.unwrap().is_none());
+    }
+}

@@ -117,3 +117,17 @@ async fn a_save_audits_the_visibility_flip_and_a_description_change() {
         Some("visibility=public->private archived=false is_template=false description_changed=true")
     );
 }
+
+/// The rules of the API and `gitquarry repo set`, which this form went past.
+#[tokio::test]
+async fn a_description_the_api_refuses_is_refused_here_too() {
+    let gq = Instance::new().await;
+    let root = gq.login("root").await;
+    let long = "x".repeat(1025);
+    for (description, why) in [("one\u{7}two", "control characters"), (&long, "too long")] {
+        let page = gq.save(&root, &[("description", description), ("archived", "1")]).await;
+        assert!(page.body.contains(why), "{}", page.body);
+        let config = gq.config().await;
+        assert!(config.description.is_none() && !config.archived);
+    }
+}

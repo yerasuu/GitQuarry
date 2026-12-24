@@ -3,7 +3,7 @@
 //! [`save_conf`]'s doc comment).
 
 use super::{FlashOutcome, RepoConfForm};
-use crate::webui::{AppError, Flash, non_empty, render_flash, repo_link};
+use crate::webui::{AppError, Flash, render_flash, repo_link};
 use gitquarry_core::domain;
 use gitquarry_core::storage::Cas;
 use gitquarry_core::storage::entities::{RepoConfig, Visibility};
@@ -39,8 +39,12 @@ pub(super) async fn save_conf(
     };
     let archived = form.archived == "1";
     let is_template = form.is_template == "1";
+    let description = match gitquarry_core::validate::validate_repo_description(&form.description) {
+        Ok(description) => description,
+        Err(e) => return Ok(FlashOutcome::Invalid(e.to_string())),
+    };
     let patch = domain::repo::ConfPatch {
-        description: non_empty(form.description.clone()),
+        description,
         owner: new_owner,
         visibility,
         archived,
