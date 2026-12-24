@@ -34,7 +34,8 @@ it and leaves that backup or that repo alone until its next check. The holder
 renews the lease every 40 seconds and deletes it when done; if it is killed,
 the lease expires two minutes after its last renewal and the work is anybody's
 again. A backup that was cut still waits its interval, as before. "Sync now"
-and "publish now" wait up to 20 seconds for the other server and then ask to
+and "publish now", a forced sync and its restore, on the web or by command,
+wait up to 20 seconds for the other server and then ask to
 try again. Expiry compares each server's clock with the time the holder wrote,
 so servers sharing a bucket need clocks that agree to well within two minutes
 (NTP). Leases are never backed up, and a manual backup (`gitquarry backup`, "run

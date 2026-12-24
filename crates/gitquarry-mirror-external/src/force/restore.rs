@@ -11,6 +11,7 @@
 use super::record::{self, ForcedOverwrite, ForcedStatus};
 use crate::access::{self, ExternalMirror};
 use crate::divergence::Side;
+use crate::sweep_lease;
 use anyhow::{Result, bail};
 use gitquarry_core::app::{AppContext, ResolvedRepo};
 use gitquarry_core::storage::Cas;
@@ -89,7 +90,9 @@ pub struct ForceRestorePlan {
 /// # Errors
 ///
 /// [`ForceRestoreRefused`] when nothing was written; an unreachable forge or
-/// a refusal by it, without the mirror's token; a bucket error.
+/// a refusal by it, without the mirror's token; a bucket error; another server
+/// on the same bucket that kept this repo's mirrors to itself
+/// ([`sweep_lease`]), and then nothing ran.
 pub async fn restore_overwritten(
     ctx: &AppContext,
     resolved: &ResolvedRepo,
@@ -97,17 +100,25 @@ pub async fn restore_overwritten(
     request: ForceRestoreRequest<'_>,
     actor: &str,
 ) -> Result<ForceRestorePlan> {
-    restore_unredacted(ctx, resolved, mirror, request, actor)
+    let _sweep_guard = ctx.locks.lock(&crate::engine::sweep_lock_key(&resolved.uid)).await;
+    let lease = sweep_lease::take(ctx, &resolved.uid).await?;
+    let Some(restored) = lease
+        .run(restore_unredacted(ctx, resolved, mirror, request, actor))
         .await
-        .map_err(|e| match e.downcast_ref::<ForceRestoreRefused>() {
-            Some(_) => e,
-            None => anyhow::anyhow!(crate::git_remote::redact_secrets(
-                &format!("{e:#}"),
-                &[mirror.token.expose()]
-            )),
-        })
+    else {
+        bail!(sweep_lease::LOST);
+    };
+    restored.map_err(|e| match e.downcast_ref::<ForceRestoreRefused>() {
+        Some(_) => e,
+        None => anyhow::anyhow!(crate::git_remote::redact_secrets(
+            &format!("{e:#}"),
+            &[mirror.token.expose()]
+        )),
+    })
 }
 
+/// [`restore_overwritten`] once it is this caller's turn: it holds the repo's
+/// sweep lock and its lease.
 async fn restore_unredacted(
     ctx: &AppContext,
     resolved: &ResolvedRepo,
@@ -115,7 +126,6 @@ async fn restore_unredacted(
     request: ForceRestoreRequest<'_>,
     actor: &str,
 ) -> Result<ForceRestorePlan> {
-    let _sweep_guard = ctx.locks.lock(&crate::engine::sweep_lock_key(&resolved.uid)).await;
     let (name, record) = record::list_named(ctx.backend().as_ref(), &ctx.cipher, &resolved.uid, &mirror.id)
         .await?
         .into_iter()

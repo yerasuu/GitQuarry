@@ -49,6 +49,7 @@ use crate::divergence::{
     CommitPage, DiffLimits, Divergence, DivergenceRefused, MirrorRefName, Offsets, Pins, Side, Workspace,
 };
 use crate::pulled_refs::{MANIFEST_CAS_MAX_RETRIES, Persisted, PulledRef, persist_pulled_refs};
+use crate::sweep_lease;
 use anyhow::{Result, bail};
 use gitquarry_core::app::{AppContext, ResolvedRepo};
 use std::collections::BTreeSet;
@@ -238,10 +239,12 @@ pub async fn preview_force(
 /// as `actor`, after every check of [`preview_force`] against the request's
 /// pins, and returns the record that can undo it.
 ///
-/// Holds the repo's sweep lock throughout, so no sync of this repo's mirrors
-/// interleaves with it. The record is written before the overwrite and
-/// removed again if the overwrite doesn't happen; the mirror then remembers
-/// the ref as synced at the written sha. Audited as [`AUDIT_REF_FORCE`].
+/// Holds the repo's sweep lock and its lease ([`sweep_lease`]) throughout, so
+/// no sync of this repo's mirrors interleaves with it, neither here nor in
+/// another process on the bucket: the command runs beside the server. The
+/// record is written before the overwrite and removed again if the overwrite
+/// doesn't happen; the mirror then remembers the ref as synced at the written
+/// sha. Audited as [`AUDIT_REF_FORCE`].
 ///
 /// # Errors
 ///
@@ -249,7 +252,9 @@ pub async fn preview_force(
 /// preview, including a remote that moved between the fetch and the push
 /// (the lease); an unreachable forge or a git or bucket failure, without the
 /// mirror's token. Nothing is overwritten in any of these cases, except that
-/// a bucket or a forge which stops answering can leave it unknown; the record then stays.
+/// a bucket or a forge which stops answering, or a lease lost on the way, can
+/// leave it unknown; the record then stays. Another server that kept this
+/// repo's mirrors to itself: nothing ran.
 pub async fn apply_force(
     ctx: &AppContext,
     resolved: &ResolvedRepo,
@@ -265,11 +270,15 @@ pub async fn apply_force(
         return Err(ForceRefused::ConfirmationMismatch.into());
     }
     let _sweep_guard = ctx.locks.lock(&crate::engine::sweep_lock_key(&resolved.uid)).await;
+    let lease = sweep_lease::take(ctx, &resolved.uid).await?;
     let by = ForcedBy::User {
         actor,
         confirm_head: confirmation.confirm_head,
     };
-    force_pinned(ctx, resolved, mirror, request, pins, by).await
+    match lease.run(force_pinned(ctx, resolved, mirror, request, pins, by)).await {
+        Some(forced) => forced,
+        None => bail!(sweep_lease::LOST),
+    }
 }
 
 /// The force a conflict level other than `Manual` applies on its own during a
@@ -279,7 +288,7 @@ pub async fn apply_force(
 /// ([`ForceRefused::HeadNeedsConfirmation`]): nobody is there to give its
 /// confirmation.
 ///
-/// The caller holds the repo's sweep lock (the sync does, through
+/// The caller holds the repo's sweep lock and its lease (the sync does, through
 /// `engine::sync_repo_mirrors` or `engine::sync_one_mirror_now`) and must
 /// not hold the repo's own lock, which the workspace takes shared.
 pub(crate) async fn apply_policy(

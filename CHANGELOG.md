@@ -221,6 +221,7 @@ serves for the running version.
 
 ### Fixed
 
+- `gitquarry mirror force` and `gitquarry mirror restore-forced`, and the same from the web, take the repo's mirror lease like the syncs do, and wait up to 20 seconds for it. Run while a server was syncing that repo's mirrors, they could rewrite a ref under it.
 - A group description typed on the web is held to the API's rules: up to 1024 bytes, with no control characters. Any text was stored.
 - The external mirrors and backup settings pages say that a change applies without a restart. They asked for one that was never needed.
 - A repository description typed on the web is held to the API's rules: up to 1024 bytes, with no control characters. Any text was stored.

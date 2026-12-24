@@ -3,7 +3,11 @@
 
 use gitquarry_core::app::{AppContext, ResolvedRepo};
 use gitquarry_core::storage::uid::Uid;
+use gitquarry_mirror_external::divergence::{DiffLimits, MirrorRefName, Pins, Side};
 use gitquarry_mirror_external::engine::{SyncTrigger, sync_one_mirror_now, sync_repo_mirrors};
+use gitquarry_mirror_external::force::{
+    ForceConfirmation, ForceDirection, ForceRequest, ForceRestoreRequest, apply_force, restore_overwritten,
+};
 use gitquarry_mirror_external::publish::PublishMirror;
 use gitquarry_mirror_external::publish::run::publish_mirror_now;
 use gitquarry_mirror_external::{access, domain};
@@ -179,6 +183,56 @@ async fn a_publish_somebody_asked_for_waits_for_the_other_instance_too() {
     let refused = tokio::time::timeout(Duration::from_secs(600), asked)
         .await
         .expect("the publish asked for never gave up")
+        .unwrap_err();
+    assert!(refused.to_string().contains("another instance"), "{refused:#}");
+}
+
+/// `gitquarry mirror force` and `mirror restore-forced` rewrite a ref the
+/// sweep of a running server may be syncing.
+#[tokio::test]
+async fn a_force_and_its_restore_wait_for_the_other_instance_too() {
+    let root = tempfile::tempdir().unwrap();
+    let (blue, green) = two_instances(root.path());
+    let forge = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let uid = mirrored_repo(&blue, &forge).await;
+    let mirror = domain::list(&green, &uid).await.unwrap().remove(0);
+
+    let _by_blue = sweep(&blue, &uid);
+    let _held = reached(&forge).await;
+
+    tokio::time::pause();
+    let green_repo = resolved(&green, &uid);
+    let main: MirrorRefName = "refs/heads/main".parse().unwrap();
+    let (local, remote) = ("a".repeat(40), "b".repeat(40));
+    let request = ForceRequest {
+        ref_name: &main,
+        direction: ForceDirection::LocalWins,
+        pins: Some(Pins {
+            local: &local,
+            remote: &remote,
+        }),
+        limits: DiffLimits::default(),
+    };
+    let confirmation = ForceConfirmation {
+        typed_ref_name: main.as_str(),
+        confirm_head: true,
+    };
+    let forced = apply_force(&green, &green_repo, &mirror, &request, confirmation, "alice");
+    let refused = tokio::time::timeout(Duration::from_secs(600), forced)
+        .await
+        .expect("the force never gave up")
+        .unwrap_err();
+    assert!(refused.to_string().contains("another instance"), "{refused:#}");
+
+    let request = ForceRestoreRequest {
+        side: Side::Remote,
+        ref_name: main.as_str(),
+        overwritten_sha: &remote,
+    };
+    let restored = restore_overwritten(&green, &green_repo, &mirror, request, "alice");
+    let refused = tokio::time::timeout(Duration::from_secs(600), restored)
+        .await
+        .expect("the restore never gave up")
         .unwrap_err();
     assert!(refused.to_string().contains("another instance"), "{refused:#}");
 }
