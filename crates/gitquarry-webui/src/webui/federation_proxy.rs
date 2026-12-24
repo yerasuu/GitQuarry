@@ -337,6 +337,7 @@ pub(crate) async fn proxy_remote_comment(
     // `content_type_header` forwarding the original `urlencoded` value.
     let extra = vec![
         (USER_UID_HEADER, user.uid.to_string()),
+        (LOCALE_HEADER, effective_locale(&ctx, &headers).await.code().to_string()),
         ("content-type", "application/json".to_string()),
     ];
     let body = serde_json::to_vec(&serde_json::json!({

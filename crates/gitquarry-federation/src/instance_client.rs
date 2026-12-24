@@ -14,6 +14,7 @@ use crate::sister::{BanEventWire, SisterBanEntry};
 use crate::user_error::UserError;
 use crate::validate::{PeerTransport, clamp_peer_text, is_repo_name, require_no_credentials, require_secure_transport};
 use anyhow::{Context, Result, bail};
+use gitquarry_i18n::web::remote_pulls;
 use gitquarry_wire::address::{classify, shown_url};
 use gitquarry_wire::{InstanceInfo, RepoSummary};
 use serde::de::DeserializeOwned;
@@ -359,10 +360,8 @@ pub async fn post_comment(
         .with_context(|| url.unreachable())?;
     if !resp.status().is_success() {
         let status = resp.status();
-        return Err(anyhow::Error::new(url.refused(status)).context(UserError::new(format!(
-            "the peer refused the comment ({})",
-            status.as_u16()
-        ))));
+        let shown = UserError::translated(move |l| remote_pulls::comment_refused(l, status.as_u16()));
+        return Err(anyhow::Error::new(url.refused(status)).context(shown));
     }
     Ok(())
 }

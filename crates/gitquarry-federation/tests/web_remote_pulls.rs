@@ -1,6 +1,7 @@
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use gitquarry_federation::access;
+use gitquarry_federation::domain::peer_credential;
 use gitquarry_federation::entities::{Peer, PeerAccessLevel};
 use gitquarry_federation::state::FederationState;
 use gitquarry_federation::web::router;
@@ -107,5 +108,64 @@ async fn a_peer_or_credential_that_cannot_be_read_is_an_outage() {
             StatusCode::SERVICE_UNAVAILABLE,
             "{key}"
         );
+    }
+}
+
+/// The notice for a comment that the peer at `url` gets with a linked
+/// credential, for a viewer whose language core says is `locale`.
+async fn comment_notice(state: &Arc<FederationState>, url: &str, locale: &str) -> String {
+    let peer = Peer {
+        name: "acme".to_string(),
+        web_base_url: url.to_string(),
+        git_base_url: url.to_string(),
+        access_level: PeerAccessLevel::Full,
+        ..Default::default()
+    };
+    let (_, etag) = Peer::get(state.backend.as_ref(), &state.cipher, "acme").await.unwrap();
+    access::put_peer(state.backend.as_ref(), &state.cipher, &peer, etag.as_deref())
+        .await
+        .unwrap();
+    let uid = Uid::new();
+    peer_credential::set(state.backend.as_ref(), &state.cipher, &uid, "acme", "token_secret", "")
+        .await
+        .unwrap();
+    let body = serde_json::json!({"peer": "acme", "repo": "acme/demo", "number": 1, "body": "hi"});
+    let req = Request::post("/_remote_pulls/comment")
+        .header("content-type", "application/json")
+        .header("x-gitquarry-user-uid", uid.to_string())
+        .header("x-gitquarry-locale", locale)
+        .body(Body::from(serde_json::to_vec(&body).unwrap()))
+        .unwrap();
+    let page = send(&router(Arc::clone(state)), req).await;
+    assert_eq!(page.status, StatusCode::BAD_GATEWAY, "{}", page.body);
+    page.body
+}
+
+#[tokio::test]
+async fn why_a_comment_was_not_taken_is_told_in_the_viewers_language() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = federation_state(dir.path(), "http://127.0.0.1:1");
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let refuses = format!("http://{}", listener.local_addr().unwrap());
+    let app = axum::Router::new().fallback(|| async { StatusCode::FORBIDDEN });
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let unreachable = "http://127.0.0.1:1";
+
+    for (url, locale, expected) in [
+        (
+            refuses.as_str(),
+            "es",
+            "la instancia remota ha rechazado el comentario (403)",
+        ),
+        (refuses.as_str(), "en", "the peer refused the comment (403)"),
+        (
+            unreachable,
+            "es",
+            "no se ha podido comentar en la instancia remota, inténtalo más tarde",
+        ),
+        (unreachable, "en", "commenting on the peer failed, try again later"),
+    ] {
+        let notice = comment_notice(&state, url, locale).await;
+        assert!(notice.contains(expected), "{url} in {locale}: {notice}");
     }
 }

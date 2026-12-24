@@ -14,12 +14,13 @@
 
 use crate::entities::PeerAccessLevel;
 use crate::state::State_;
-use crate::user_error::explain;
-use crate::web::session::forwarded_user_uid;
+use crate::user_error::explain_in;
+use crate::web::session::{forwarded_locale, forwarded_user_uid};
 use crate::{access, domain, instance_client};
 use axum::extract::{Json, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
+use gitquarry_i18n::web::remote_pulls::comment_failed;
 use serde::{Deserialize, Serialize};
 
 fn json_response<T: Serialize>(status: StatusCode, body: &T) -> Response {
@@ -94,6 +95,9 @@ pub(crate) async fn handler_comment_post(
     .await
     {
         Ok(()) => json_response(StatusCode::OK, &serde_json::json!({ "ok": true })),
-        Err(e) => json_error(StatusCode::BAD_GATEWAY, &explain("commenting on the peer", &e)),
+        Err(e) => json_error(
+            StatusCode::BAD_GATEWAY,
+            &explain_in(forwarded_locale(&headers), comment_failed, &e),
+        ),
     }
 }

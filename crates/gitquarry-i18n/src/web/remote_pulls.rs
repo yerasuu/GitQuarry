@@ -30,6 +30,15 @@ msg!(log_in_to_comment_hint() {
     Locale::En => "Log in, then link a credential toward this peer, to comment here.",
 });
 
+msg!(comment_refused(status: u16) {
+    Locale::Es => "la instancia remota ha rechazado el comentario ({status})",
+    Locale::En => "the peer refused the comment ({status})",
+});
+msg!(comment_failed() {
+    Locale::Es => "no se ha podido comentar en la instancia remota, inténtalo más tarde",
+    Locale::En => "commenting on the peer failed, try again later",
+});
+
 msg!(peer_unavailable() {
     Locale::Es => "no se pudo leer de la instancia remota, intentalo mas tarde",
     Locale::En => "couldn't read from the peer, try again later",

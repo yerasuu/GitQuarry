@@ -619,7 +619,7 @@ async fn a_remote_comment_is_csrf_checked_here_and_re_encoded_without_the_token(
     let response = post_form(
         &app,
         "/_remote_pulls/comment",
-        Some(&session),
+        Some(&format!("{session}; locale=es")),
         &format!("{form}&csrf={csrf}"),
     )
     .await;
@@ -630,6 +630,7 @@ async fn a_remote_comment_is_csrf_checked_here_and_re_encoded_without_the_token(
     assert_signed(&got);
     assert_eq!(got.header("content-type"), Some("application/json"));
     assert_eq!(got.header("x-gitquarry-user-uid"), Some(uid.as_str()));
+    assert_eq!(got.header("x-gitquarry-locale"), Some("es"));
     let json: serde_json::Value = serde_json::from_slice(&got.body).unwrap();
     assert_eq!(
         json,

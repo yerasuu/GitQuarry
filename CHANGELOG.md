@@ -148,6 +148,7 @@ serves for the running version.
 
 ### Fixed
 
+- Why a comment on a peer's merge request wasn't posted follows the viewer's language. It was in English only.
 - Why a peer couldn't be checked on `/_peers` follows the viewer's language. The technical part was in English only.
 - Moving a repository is in the audit trail (`repo.move`, and `repo.batch.move` for a bulk move) also when its old name couldn't be released or its new one couldn't be confirmed, and the entry says which. Such a move left no trace there.
 - Creating a user on `/_users` with an email or SSH key that is already in use says so. It said that the name was taken.
