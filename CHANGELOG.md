@@ -148,6 +148,7 @@ serves for the running version.
 
 ### Fixed
 
+- An approval by a guest of the repo, directly or through a group, no longer counts for its required reviewers or `CODEOWNERS`, and a guest can't be made a required reviewer. The refused merge and the required reviewers page name the ones already asked for: give them a higher role or remove them. A guest's request for changes still blocks the merge.
 - The setup wizard refuses an admin username that is already a repo's or a group's and asks for another. A repo's name was accepted, so its page and the account's shared an address; with a group's, setup finished without creating any admin.
 - Why a comment on a peer's merge request wasn't posted follows the viewer's language. It was in English only.
 - Why a peer couldn't be checked on `/_peers` follows the viewer's language. The technical part was in English only.

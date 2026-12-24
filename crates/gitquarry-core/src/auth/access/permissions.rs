@@ -80,11 +80,42 @@ pub async fn holds_repo_grant(
     repo: &str,
     repo_uid: &Uid,
 ) -> Result<bool> {
+    Ok(stored_repo_grant(backend, cipher, user, repo, repo_uid)
+        .await?
+        .is_some())
+}
+
+/// Whether an approval by `user` counts for a merge into `repo`: they hold a
+/// grant on it as [`holds_repo_grant`] tells, above [`Permission::Guest`],
+/// which doesn't even let them read the code they would approve.
+///
+/// # Errors
+///
+/// When the repo's group chain can't be read.
+pub async fn approval_counts(
+    backend: &dyn Backend,
+    cipher: &Cipher,
+    user: &User,
+    repo: &str,
+    repo_uid: &Uid,
+) -> Result<bool> {
+    let grant = stored_repo_grant(backend, cipher, user, repo, repo_uid).await?;
+    Ok(grant.is_some_and(|permission| permission > Permission::Guest))
+}
+
+/// [`repo_grant`], with the group chain read from the bucket.
+async fn stored_repo_grant(
+    backend: &dyn Backend,
+    cipher: &Cipher,
+    user: &User,
+    repo: &str,
+    repo_uid: &Uid,
+) -> Result<Option<Permission>> {
     let chain = match repo.rsplit_once('/') {
         Some((ns, _)) => ancestor_group_chain(backend, cipher, ns).await?,
         None => Vec::new(),
     };
-    Ok(repo_grant(user, &chain, repo, repo_uid).is_some())
+    Ok(repo_grant(user, &chain, repo, repo_uid))
 }
 
 /// `true` if `user` can manage the innermost group of `chain` — add/remove

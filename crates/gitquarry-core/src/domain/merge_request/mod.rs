@@ -845,10 +845,10 @@ pub struct CountedReviews {
 /// a deleted one, could approve it. A review that says which account made it
 /// ([`MrReview::author_uid`]) never counts for another one.
 ///
-/// An approval counts only while its author holds a grant on the repo
-/// ([`access::holds_repo_grant`]). A change request also counts from an admin
-/// and from who has the repo through `default_permission` alone: they are no
-/// strangers, and a merge held back by mistake is easier to put right than one
+/// An approval counts only while its author holds a grant on the repo above
+/// guest ([`access::approval_counts`]). A change request also counts from a
+/// guest, from an admin and from who has the repo through `default_permission`
+/// alone: they are no strangers, and a merge held back by mistake is easier to put right than one
 /// that landed over their objection.
 ///
 /// # Errors
@@ -879,9 +879,7 @@ pub async fn counted_reviews(
     let mut split = CountedReviews::default();
     for name in approved_by {
         let counts = match reviewer(&name).await? {
-            Some(user) => {
-                access::holds_repo_grant(backend.as_ref(), &ctx.cipher, &user, full_name, &target.uid).await?
-            }
+            Some(user) => access::approval_counts(backend.as_ref(), &ctx.cipher, &user, full_name, &target.uid).await?,
             None => false,
         };
         split.side(counts).approved_by.push(name);
@@ -1369,8 +1367,8 @@ async fn required_reviewers(
     Ok(RequiredReviewers { names, codeowners })
 }
 
-/// Which of `owners`, asked for by `CODEOWNERS`, hold no grant on the repo, so
-/// that waiting for their approval never ends; only the first
+/// Which of `owners`, asked for by `CODEOWNERS`, hold no grant on the repo that
+/// makes their approval count, so that waiting for it never ends; only the first
 /// [`MAX_CODEOWNERS_LOOKUPS`] are looked at.
 ///
 /// # Errors
@@ -1387,7 +1385,7 @@ async fn codeowners_without_grant(
         // A team or an email, as GitHub's file allows, is no username, and must
         // not reach the storage key an account is read from.
         if access::validate_username(name).is_err()
-            || !crate::domain::repo::holds_grant(ctx, &repo_config.full_name, &target.uid, name).await?
+            || !crate::domain::repo::can_approve(ctx, &repo_config.full_name, &target.uid, name).await?
         {
             without.push(name.clone());
         }
@@ -1398,7 +1396,8 @@ async fn codeowners_without_grant(
 /// Both sorted.
 struct MissingReviewers {
     names: Vec<String>,
-    /// Those of `names` who did approve, but hold no grant on the repo.
+    /// Those of `names` who did approve, but hold no grant on the repo that
+    /// makes it count.
     approved_without_grant: Vec<String>,
 }
 

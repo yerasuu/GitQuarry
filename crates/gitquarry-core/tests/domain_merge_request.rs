@@ -2083,6 +2083,49 @@ async fn a_codeowners_approval_counts_only_while_its_author_holds_a_grant() {
     assert!(matches!(merged.unwrap(), MergeOutcome::Merged(_)));
 }
 
+/// Neither one asked for in the repo's settings nor one `CODEOWNERS` names.
+#[tokio::test]
+async fn a_guests_approval_satisfies_no_required_review() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = ctx(dir.path());
+    let target = test_target(&ctx).await;
+    reviewer(&ctx, &target, "carol").await;
+    repo::set_required_reviewers(&ctx, &target, "carol", gitquarry_i18n::Locale::En)
+        .await
+        .unwrap();
+    set_grant(&ctx, &target, "carol", Some(Permission::Guest)).await;
+    gitquarry_test_support::account(&ctx, "dave", None).await;
+    set_grant(&ctx, &target, "dave", Some(Permission::Guest)).await;
+    open_mr_requiring_dave(&ctx, &target).await;
+
+    let refusal = merge_refusal(&ctx, &target).await;
+    assert!(refusal.contains("on this repo: carol ("), "{refusal}");
+    assert!(refusal.contains("on this repo: dave ("), "{refusal}");
+    for name in ["carol", "dave"] {
+        review_current_head(&ctx, &target, 1, name, ReviewVerdict::Approved, "")
+            .await
+            .unwrap();
+    }
+
+    let refusal = merge_refusal(&ctx, &target).await;
+    assert!(refusal.contains("missing approval from: carol, dave"), "{refusal}");
+    assert!(refusal.contains("don't count: dave"), "{refusal}");
+
+    for name in ["carol", "dave"] {
+        set_grant(&ctx, &target, name, Some(Permission::Reporter)).await;
+    }
+    let merged = merge(
+        &ctx,
+        &target,
+        1,
+        "bob",
+        MergeStrategy::Merge,
+        gitquarry_i18n::Locale::En,
+    )
+    .await;
+    assert!(matches!(merged.unwrap(), MergeOutcome::Merged(_)));
+}
+
 #[tokio::test]
 async fn a_configured_reviewer_who_lost_the_grant_no_longer_satisfies_the_requirement() {
     let dir = tempfile::tempdir().unwrap();

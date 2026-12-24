@@ -35,7 +35,8 @@ The full feature list of GitQuarry as published in 0.7.0. The README carries the
   issues its title or description names (`closes #N`, `fixes #N`,
   `resolves #N`) only when it merges into the default branch, as on GitHub;
   the repo's settings (required reviewers page) can make a merge into any
-  branch close them too. A required reviewer who loses access to the repo
+  branch close them too. A guest's approval doesn't count for them. A
+  required reviewer who loses access to the repo, or is left as a guest,
   still blocks its merges: the refusal and that page
   (`?view=settings_reviewers`, open to the repo's owners and maintainers) name
   them, and removing them from the list lifts the block. The refusal also

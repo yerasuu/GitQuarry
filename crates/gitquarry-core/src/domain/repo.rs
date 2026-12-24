@@ -1731,8 +1731,18 @@ pub(crate) async fn holds_grant(ctx: &AppContext, full_name: &str, uid: &Uid, us
     }
 }
 
+/// [`holds_grant`] for someone asked to approve merges: whether their approval
+/// would count ([`access::approval_counts`]).
+pub(crate) async fn can_approve(ctx: &AppContext, full_name: &str, uid: &Uid, username: &str) -> Result<bool> {
+    let (user, _etag) = access::get_user(ctx.backend().as_ref(), &ctx.cipher, username).await?;
+    match user {
+        Some(user) => access::approval_counts(ctx.backend().as_ref(), &ctx.cipher, &user, full_name, uid).await,
+        None => Ok(false),
+    }
+}
+
 /// The `required_reviewers` of `config` who hold no grant on the repo `uid`
-/// any more, sorted. They still have to approve before a merge: dropping the
+/// any more, or only as guests, sorted. They still have to approve before a merge: dropping the
 /// requirement here would let through what the repo's owner asked to have
 /// reviewed. This is for telling whoever can edit the list that an approval by
 /// a name on it doesn't count (on a private repo it can't even be given).
@@ -1747,7 +1757,7 @@ pub async fn required_reviewers_without_grant(
 ) -> Result<BTreeSet<String>> {
     let mut without = BTreeSet::new();
     for username in &config.required_reviewers {
-        if !holds_grant(ctx, &config.full_name, uid, username).await? {
+        if !can_approve(ctx, &config.full_name, uid, username).await? {
             without.insert(username.clone());
         }
     }
@@ -1755,7 +1765,7 @@ pub async fn required_reviewers_without_grant(
 }
 
 /// Parses `"alice, bob, ..."`, hard-validating each name not already stored
-/// is an account holding a grant on the repo — unlike [`set_topics`]'s
+/// is an account whose approval counts on the repo — unlike [`set_topics`]'s
 /// silently-drop-the-bad-token tolerance, a typo'd required reviewer would
 /// make every future MR on this repo permanently unmergeable
 /// (`domain::merge_request::missing_required_reviewers` has no way to know
@@ -1774,7 +1784,7 @@ pub async fn set_required_reviewers(
     let mut required_reviewers = BTreeSet::new();
     for username in raw_csv.split(',').map(str::trim).filter(|n| !n.is_empty()) {
         if !config.required_reviewers.contains(username)
-            && !holds_grant(ctx, &config.full_name, &resolved.uid, username).await?
+            && !can_approve(ctx, &config.full_name, &resolved.uid, username).await?
         {
             bail!("{}", gitquarry_i18n::shared::repo::invalid_assignee(locale, username));
         }

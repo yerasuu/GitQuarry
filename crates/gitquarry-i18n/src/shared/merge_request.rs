@@ -105,22 +105,22 @@ msg!(
 
 msg!(
     /// Follows `merge_request_missing_required_reviewers` when some of those
-    /// names lost their grant on the repo after being required: on a private
+    /// names lost their grant on the repo, or were left as guests, after being required: on a private
     /// repo they can't open the merge request to approve it, so waiting for
     /// them never ends.
     required_reviewers_without_grant(names: &str) {
-        Locale::Es => "sin acceso concedido en este repo: {names} (un maintainer puede quitarlos en los ajustes del repo, reviewers requeridos)",
-        Locale::En => "without access granted on this repo: {names} (a maintainer can remove them in the repo's settings, required reviewers)",
+        Locale::Es => "sin acceso concedido en este repo: {names} (el rol guest no basta; un maintainer puede quitarlos en los ajustes del repo, reviewers requeridos)",
+        Locale::En => "without access granted on this repo: {names} (the guest role isn't enough; a maintainer can remove them in the repo's settings, required reviewers)",
     }
 );
 
 msg!(
     /// Follows `merge_request_missing_required_reviewers` when someone named
-    /// there did approve but holds no grant on the repo: the page still shows
+    /// there did approve but holds no grant on the repo, or only as guest: the page still shows
     /// that review, so the refusal says why it isn't enough.
     merge_request_approvals_without_grant(names: &str) {
-        Locale::Es => "no cuentan las aprobaciones de quien no tiene acceso concedido en este repo: {names}",
-        Locale::En => "approvals from people without access granted on this repo don't count: {names}",
+        Locale::Es => "no cuentan las aprobaciones de guests ni de quien no tiene acceso concedido en este repo: {names}",
+        Locale::En => "approvals from guests and from people without access granted on this repo don't count: {names}",
     }
 );
 
@@ -129,8 +129,8 @@ msg!(
     /// asks for people whose approval wouldn't count. Says the same for a name
     /// with no account, so writing one there can't probe usernames.
     merge_request_codeowners_without_grant(branch: &str, names: &str) {
-        Locale::Es => "el CODEOWNERS de '{branch}' pide la aprobación de quien no tiene acceso concedido en este repo: {names} (dales acceso o cambia ese archivo)",
-        Locale::En => "CODEOWNERS on '{branch}' asks for approval from people without access granted on this repo: {names} (grant them access or change that file)",
+        Locale::Es => "el CODEOWNERS de '{branch}' pide la aprobación de quien no tiene acceso concedido en este repo: {names} (dales un rol por encima de guest o cambia ese archivo)",
+        Locale::En => "CODEOWNERS on '{branch}' asks for approval from people without access granted on this repo: {names} (grant them a role above guest or change that file)",
     }
 );
 

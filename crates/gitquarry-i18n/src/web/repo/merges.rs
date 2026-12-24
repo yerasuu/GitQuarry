@@ -100,8 +100,8 @@ msg!(outdated_review_marker() {
     Locale::En => "outdated: on an earlier commit of the branch",
 });
 msg!(review_without_grant_marker() {
-    Locale::Es => "no cuenta: sin acceso concedido en este repo",
-    Locale::En => "doesn't count: no access granted on this repo",
+    Locale::Es => "no cuenta: sin acceso concedido en este repo, o solo como guest",
+    Locale::En => "doesn't count: no access granted on this repo, or only as guest",
 });
 msg!(review_verdict_label() { Locale::Es => "veredicto", Locale::En => "verdict" });
 msg!(submit_review_button() { Locale::Es => "enviar revision", Locale::En => "submit review" });

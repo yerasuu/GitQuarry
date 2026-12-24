@@ -288,6 +288,13 @@ async fn merge_detail_shows_reviews_and_their_collapsed_state() {
 
     add_user(&f.ctx, "bob", Some(Permission::Guest)).await;
     let html = detail(&f, None).await;
+    assert!(!html.contains("approved by: bob"), "{html}");
+    assert!(html.contains("or only as guest"), "{html}");
+
+    user::set_repo_perm(&f.ctx, "bob", "team/proj", Some(Permission::Reporter), Locale::En)
+        .await
+        .unwrap();
+    let html = detail(&f, None).await;
     assert!(html.contains("approved by: bob"), "{html}");
     assert!(html.contains("lgtm"), "{html}");
     assert!(!html.contains("no reviews yet"), "{html}");
