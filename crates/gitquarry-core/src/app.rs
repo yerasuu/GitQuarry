@@ -567,8 +567,14 @@ impl LoginAttempts {
 pub struct GitRateLimiter {
     by_ip: Mutex<HashMap<String, Vec<Instant>>>,
     by_user: Mutex<HashMap<String, Vec<Instant>>>,
+    refused_tokens_by_client: crate::api::limits::Windows,
 }
 
+/// Refused tokens one client address may send per minute before none of its
+/// tokens is looked up: as many as failed passwords
+/// ([`LOGIN_MAX_FAILURES_PER_CLIENT`]). It spares the lookups more than it
+/// protects the secrets, 160 random bits each.
+const GIT_TOKEN_MAX_FAILURES_PER_CLIENT: u32 = 30;
 const GIT_RATE_LIMIT_ANONYMOUS_MAX: usize = 30;
 const GIT_RATE_LIMIT_AUTHENTICATED_MAX: usize = 120;
 const GIT_RATE_LIMIT_WINDOW: Duration = Duration::from_secs(60);
@@ -603,6 +609,22 @@ impl GitRateLimiter {
     /// username instead, at [`GIT_RATE_LIMIT_AUTHENTICATED_MAX`].
     pub fn check_authenticated(&self, username: &str) -> bool {
         rate_limit_check(&self.by_user, username, GIT_RATE_LIMIT_AUTHENTICATED_MAX)
+    }
+
+    /// Whether `client` sent so many refused tokens within the last minute that
+    /// its next one must be refused unchecked.
+    pub(crate) fn token_guesses_spent(&self, client: &str) -> bool {
+        self.refused_tokens_by_client
+            .peek(client, GIT_TOKEN_MAX_FAILURES_PER_CLIENT)
+            .exceeded()
+    }
+
+    /// Counts one token from `client` that opened nothing. Not for one that
+    /// couldn't be checked: that says nothing about the token.
+    pub(crate) fn count_refused_token(&self, client: &str) {
+        let _ = self
+            .refused_tokens_by_client
+            .hit(client, GIT_TOKEN_MAX_FAILURES_PER_CLIENT);
     }
 
     /// How many distinct IPs/usernames are currently at the ceiling — for

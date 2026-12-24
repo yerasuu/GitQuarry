@@ -16,6 +16,8 @@ use std::time::{Duration, Instant};
 
 /// Mirrors `app::LOGIN_MAX_ATTEMPTS`.
 const LOGIN_MAX_ATTEMPTS: usize = 5;
+/// Mirrors `app::GIT_TOKEN_MAX_FAILURES_PER_CLIENT`.
+const TOKEN_MAX_FAILURES_PER_CLIENT: usize = 30;
 /// Mirrors `app::GIT_RATE_LIMIT_ANONYMOUS_MAX`.
 const GIT_RATE_LIMIT_ANONYMOUS_MAX: usize = 30;
 
@@ -410,6 +412,45 @@ async fn a_token_federation_cannot_check_is_not_called_a_wrong_one() {
         let password = upload_pack_refs(&client, &base, "alice/proj").basic_auth("alice", Some(PASSWORD));
         assert_eq!(password.send().await.unwrap().status(), StatusCode::OK);
     }
+}
+
+/// An expired, revoked or mistyped token used to go on to the password check and
+/// count as a wrong password, which refuses the passwords sent from its address.
+#[tokio::test]
+async fn a_refused_token_is_no_failed_login_and_guessing_one_is_capped_per_address() {
+    const GOOD: &str = "token_abababababababababababababababababababab";
+    let dir = tempfile::tempdir().unwrap();
+    let mut ctx = gitquarry_test_support::ctx(dir.path());
+    create_user(&ctx, "alice", Some(PASSWORD)).await;
+    let repo_uid = create_repo(&ctx, "alice/proj", Visibility::Private).await;
+    ctx.federation = Some(FederationLink {
+        base_url: spawn_fake_token_resolver(GOOD, false, repo_uid).await,
+        internal_token: "unused".to_string(),
+        http: gitquarry_wire::ipc::loopback_client().unwrap(),
+        peer_transport: gitquarry_core::peer_guard::PeerTransport::SecureOnly,
+    });
+    let ctx = Arc::new(ctx);
+    let base = serve(Arc::clone(&ctx)).await;
+    let unknown = [format!("token_{}", "0".repeat(40)), format!("gqpat_{}", "0".repeat(40))];
+
+    for (ip, token) in ["127.0.0.21", "127.0.0.22"].into_iter().zip(&unknown) {
+        let client = client_from(ip);
+        let fetch = async |user: &str, password: Option<&str>| {
+            let request = upload_pack_refs(&client, &base, "alice/proj").basic_auth(user, password);
+            request.send().await.unwrap().status()
+        };
+        for _ in 0..TOKEN_MAX_FAILURES_PER_CLIENT {
+            assert_eq!(fetch(token, None).await, StatusCode::UNAUTHORIZED);
+        }
+        assert_eq!(ctx.login_attempts.penalty(token), Duration::ZERO);
+        assert_eq!(fetch("alice", Some(PASSWORD)).await, StatusCode::OK);
+
+        // Past the cap no token is looked up, so a right guess looks like a wrong one.
+        assert_eq!(fetch(token, None).await, StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(fetch(GOOD, None).await, StatusCode::TOO_MANY_REQUESTS);
+    }
+    let elsewhere = upload_pack_refs(&client_from("127.0.0.23"), &base, "alice/proj").basic_auth(GOOD, None::<&str>);
+    assert_eq!(elsewhere.send().await.unwrap().status(), StatusCode::OK);
 }
 
 #[tokio::test]

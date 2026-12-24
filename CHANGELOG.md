@@ -592,6 +592,7 @@ serves for the running version.
 
 ### Security
 
+- An expired, revoked or wrong access token sent by git no longer counts as a failed login, so a job left with an old token doesn't get the passwords sent from its address refused. Refused tokens have a limit of their own, 30 a minute per address: past it git gets a 429 for any token from there until the minute ends.
 - What is done on `/_peers` and with federation tokens and peer credentials on `/_account/tokens` is in the audit trail under the acting user (`peer.add`, `peer.ban`, `federation_token.create`, `peer_credential.link`...), as from `gitquarry federation`. It needs core and `gitquarry-federation` of this version.
 - An SSH key added or removed on `/_users` is in the audit trail with its fingerprint, as from `/_account/keys` and `gitquarry user ssh-key`.
 - `/_account/keys` refuses a private key pasted as a GPG key, as `gitquarry user gpg-key add` does. It was stored, encrypted like everything in the bucket: whoever pasted one should remove it there and consider it exposed.

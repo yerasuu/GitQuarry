@@ -724,8 +724,9 @@ pub(super) enum Denial {
     Forbidden,
     /// The caller is known and can't see the repo, or there is none.
     NotFound,
-    /// [`crate::app::LoginAttempts::begin`] refused the password attempt
-    /// before checking it.
+    /// [`crate::app::LoginAttempts::begin`] refused the password attempt, or
+    /// [`crate::app::GitRateLimiter::token_guesses_spent`] the token, before
+    /// checking it.
     TooManyAttempts,
     /// The password matched, but the account has two-factor authentication
     /// on, and Basic auth has no way to carry the second factor.
@@ -867,8 +868,13 @@ fn basic_credentials(headers: &HeaderMap) -> Option<(String, String)> {
 /// rate-limited per submitted username and per `client` via
 /// [`crate::app::LoginAttempts`], the same gate the web login form applies,
 /// decided before Argon2 even runs so a refused attempt costs nothing.
-/// Neither token path touches `login_attempts`: a wrong/expired/out-of-scope
-/// token is never a guessed password, so there's nothing to throttle.
+///
+/// A username shaped like a token never gets there: a wrong, expired or
+/// out-of-scope token is no guessed password, and counting it as one would
+/// refuse the passwords sent from the same address. Guessing one is capped per
+/// `client` by [`crate::app::GitRateLimiter::token_guesses_spent`] instead, and
+/// past that cap no token is looked up, a good one included, so that the answer
+/// never says which guess was right.
 async fn authenticate(
     ctx: &AppContext,
     headers: &HeaderMap,
@@ -878,10 +884,16 @@ async fn authenticate(
     let Some((username, password)) = basic_credentials(headers) else {
         return Ok(Err(Denial::Unauthorized));
     };
+    let is_local_token = crate::api::auth::well_formed_secret(&username);
+    let is_token =
+        is_local_token || (ctx.federation.is_some() && crate::auth::federation_token::is_token_shaped(&username));
+    if is_token && ctx.git_rate_limiter.token_guesses_spent(client) {
+        return Ok(Err(Denial::TooManyAttempts));
+    }
     if let Some(cred) = resolve_local_pat(ctx, &username, repo_uid).await? {
         return Ok(Ok(cred));
     }
-    if let Some(federation) = &ctx.federation {
+    if let Some(federation) = ctx.federation.as_ref().filter(|_| !is_local_token) {
         match crate::auth::federation_token::resolve_token(federation, &username, repo_uid).await {
             Ok(outcome) => {
                 if outcome.ok
@@ -898,11 +910,15 @@ async fn authenticate(
                 // Tried as a password it would count against the client, and
                 // the 401 would make git forget a token that may be good.
                 // Anything else is a username: passwords don't need federation.
-                if crate::auth::federation_token::is_token_shaped(&username) {
+                if is_token {
                     return Ok(Err(Denial::Unavailable));
                 }
             }
         }
+    }
+    if is_token {
+        ctx.git_rate_limiter.count_refused_token(client);
+        return Ok(Err(Denial::Unauthorized));
     }
     match ctx.login_attempts.begin(Some(client), &username) {
         Attempt::After(wait) => tokio::time::sleep(wait).await,
@@ -929,9 +945,8 @@ async fn authenticate(
 /// recognizable by its `gqpat_` prefix, so a real password or a real
 /// federation token never even reaches the hash lookup below. `None` on any
 /// mismatch (wrong prefix, unknown/expired secret, an API token, or
-/// `repo_uid` outside the token's `scopes`) — deliberately not distinguished from "not a PAT
-/// at all", so a malformed token attempt just falls through to the next
-/// credential type instead of being treated as a login failure.
+/// `repo_uid` outside the token's `scopes`) — deliberately not distinguished
+/// from "not a PAT at all": the caller answers every one of them alike.
 async fn resolve_local_pat(ctx: &AppContext, secret: &str, repo_uid: &Uid) -> Result<Option<Credential>> {
     if !secret.starts_with("gqpat_") {
         return Ok(None);
@@ -939,8 +954,8 @@ async fn resolve_local_pat(ctx: &AppContext, secret: &str, repo_uid: &Uid) -> Re
     let Some(token) = access::resolve_by_secret(ctx.backend().as_ref(), &ctx.cipher, secret).await? else {
         return Ok(None);
     };
-    // An API token is never a git credential (decision #144), so it falls
-    // through like any other secret that isn't one.
+    // An API token is never a git credential (decision #144), so it is
+    // refused like any other secret that isn't one.
     if token.api.is_some() {
         return Ok(None);
     }

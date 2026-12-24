@@ -27,7 +27,7 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 /// `gqpat_` and 40 lowercase hex, as `access::generate_secret` mints them.
-fn well_formed_secret(secret: &str) -> bool {
+pub(crate) fn well_formed_secret(secret: &str) -> bool {
     secret
         .strip_prefix("gqpat_")
         .is_some_and(|hex| hex.len() == 40 && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
