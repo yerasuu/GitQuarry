@@ -5,12 +5,14 @@
 
 use crate::access::{ExternalMirror, RefStatusReason, RefSyncStatus, stored_status, update_mirror_if};
 use anyhow::{Context, Result};
-use gitquarry_core::app::AppContext;
+use gitquarry_core::app::{AppContext, ResolvedRepo};
 use gitquarry_core::storage::uid::Uid;
 use s3db::payload::MAX_OBJECT_BYTES;
 use serde::Serialize;
 use std::collections::BTreeMap;
-use tracing::warn;
+use std::ops::{Deref, DerefMut};
+use std::sync::Arc;
+use tracing::{info, warn};
 
 /// Bytes of the record that ref entries never take, so the settings form and
 /// `access::set_mirror_error` can still write one that is full of refs.
@@ -62,7 +64,7 @@ impl RefChanges {
     ///
     /// The mirror is gone, or the record can't be read or written; none of the
     /// changes is stored then.
-    pub(crate) async fn write(self, ctx: &AppContext, uid: &Uid, mirror_id: &str) -> Result<()> {
+    pub(crate) async fn write(&self, ctx: &AppContext, uid: &Uid, mirror_id: &str) -> Result<()> {
         if self.0.is_empty() {
             return Ok(());
         }
@@ -111,6 +113,83 @@ impl RefChanges {
             changed = true;
         }
         Ok((changed, left_out))
+    }
+}
+
+/// The changes of a run that may be dropped at any await, as the one before
+/// serving a clone is after a few seconds. The refs it had synced by then are
+/// still recorded, in the background: one that is missing from the record and
+/// then deleted on one side would come back from the other.
+pub(crate) struct CutSafe<'a> {
+    changes: RefChanges,
+    ctx: &'a AppContext,
+    uid: &'a Uid,
+    mirror: &'a ExternalMirror,
+}
+
+impl<'a> CutSafe<'a> {
+    /// `mirror` as the run compares by it.
+    pub(crate) fn new(ctx: &'a AppContext, resolved: &'a ResolvedRepo, mirror: &'a ExternalMirror) -> Self {
+        Self {
+            changes: RefChanges::default(),
+            ctx,
+            uid: &resolved.uid,
+            mirror,
+        }
+    }
+
+    /// The run wrote its changes itself, or gave up on it.
+    pub(crate) fn settled(mut self) {
+        self.changes.0.clear();
+    }
+}
+
+impl Deref for CutSafe<'_> {
+    type Target = RefChanges;
+
+    fn deref(&self) -> &RefChanges {
+        &self.changes
+    }
+}
+
+impl DerefMut for CutSafe<'_> {
+    fn deref_mut(&mut self) -> &mut RefChanges {
+        &mut self.changes
+    }
+}
+
+impl Drop for CutSafe<'_> {
+    fn drop(&mut self) {
+        let mut synced = std::mem::take(&mut self.changes);
+        synced.0.retain(|_, change| matches!(change, RefChange::Synced(_)));
+        // Nothing can be spawned where the runtime is already gone.
+        if synced.0.is_empty() || tokio::runtime::Handle::try_current().is_err() {
+            return;
+        }
+        let compared_by: BTreeMap<_, _> = synced
+            .0
+            .keys()
+            .filter_map(|name| Some((name.clone(), self.mirror.last_synced.get(name)?.clone())))
+            .collect();
+        // The long-lived backend, since this outlives the request.
+        let (backend, cipher) = (Arc::clone(&self.ctx.backend), Arc::clone(&self.ctx.cipher));
+        let (uid, id) = (self.uid.clone(), self.mirror.id.clone());
+        self.ctx.shutdown.spawn(async move {
+            let written = update_mirror_if(backend.as_ref(), &cipher, &uid, &id, "ref state", |mirror| {
+                // The repo's sweep lock and lease went with the run, so a later
+                // one may have recorded a newer sha already.
+                synced
+                    .0
+                    .retain(|name, _| mirror.last_synced.get(name) == compared_by.get(name));
+                Ok(synced.apply(mirror)?.0)
+            });
+            match written.await {
+                Ok(()) => info!(repo = %uid, mirror = %id, "recorded the refs a sync had moved before it was cut"),
+                Err(e) => {
+                    warn!(repo = %uid, mirror = %id, error = %format!("{e:#}"), "couldn't record the refs a sync had moved before it was cut");
+                }
+            }
+        });
     }
 }
 

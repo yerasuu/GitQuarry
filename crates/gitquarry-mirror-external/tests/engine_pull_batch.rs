@@ -1488,3 +1488,55 @@ async fn a_push_the_cache_has_not_seen_is_not_kept_as_an_unsaved_ref() {
     assert!(kept(&w, "refs/heads/main").await.is_empty());
     assert_eq!(w.stored().await.last_synced.get("refs/heads/main"), Some(&w.base));
 }
+
+/// The sync before serving a clone is dropped after a few seconds, here while
+/// the forge is still taking the second push.
+#[tokio::test]
+async fn a_sync_cut_short_remembers_the_push_it_had_made() {
+    use std::os::unix::fs::PermissionsExt;
+    const FIRST: &str = "refs/heads/a";
+    const SECOND: &str = "refs/heads/b";
+    let w = World::new().await;
+    w.configure(|m| m.direction = access::SyncDirection::Bidirectional)
+        .await;
+    w.edit_manifest(|m| {
+        for name in [FIRST, SECOND] {
+            m.refs.insert(name.to_string(), w.base.clone());
+        }
+    })
+    .await;
+    let reached = w.root.path().join("second-push");
+    let hook = w.target.join("hooks/update");
+    std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    std::fs::write(
+        &hook,
+        format!(
+            "#!/bin/sh\n[ \"$1\" = {SECOND} ] || exit 0\n: > '{}'\nexec sleep 60\n",
+            reached.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mut mirror = w.stored().await;
+    mirror.remote_url = w.target.to_string_lossy().to_string();
+
+    tokio::select! {
+        report = sync_mirror_once(&w.ctx, &w.repo, &mirror, SyncTrigger::PreServe) => panic!("not cut: {report:?}"),
+        () = async {
+            while !reached.exists() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        } => {}
+    }
+
+    assert_eq!(w.forge_holds(FIRST).await, Some(w.base.clone()));
+    for _ in 0..200 {
+        let stored = w.stored().await;
+        if stored.last_synced.get(FIRST) == Some(&w.base) {
+            assert_eq!(stored.last_synced.get(SECOND), None);
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("the push of {FIRST} was forgotten");
+}

@@ -11,7 +11,7 @@
 use crate::access::{self, RefStatusReason, RefSyncStatus};
 use crate::git_remote::peels_to_commit;
 use crate::pulled_refs::{Persisted, PulledRef, persist_pulled_refs};
-use crate::ref_state::RefChanges;
+use crate::ref_state::{CutSafe, RefChanges};
 use crate::sweep_lease;
 use crate::unsaved::take_back_unsaved_refs;
 use anyhow::{Result, bail};
@@ -715,7 +715,7 @@ async fn write_ref_state(
     ctx: &AppContext,
     resolved: &ResolvedRepo,
     mirror: &access::ExternalMirror,
-    changes: RefChanges,
+    changes: &RefChanges,
 ) {
     if let Err(e) = changes.write(ctx, &resolved.uid, &mirror.id).await {
         warn!(repo = %resolved.uid, mirror = %mirror.id, error = %format!("{e:#}"), "couldn't record the refs' state");
@@ -897,7 +897,7 @@ pub async fn sync_mirror_once(
     // Deletions first, so the loop below sees which refs they settled. `Off`
     // skips the phase altogether: no extra read, no reason, exactly the
     // behaviour from before deletions could be propagated.
-    let mut changes = RefChanges::default();
+    let mut changes = CutSafe::new(ctx, resolved, mirror);
     let mut deletion_reasons = BTreeMap::new();
     let mut settled = BTreeSet::new();
     for r in refused {
@@ -1148,7 +1148,8 @@ pub async fn sync_mirror_once(
         record_outcome(&mut changes, &ref_name, outcome, &mut report);
     }
     // Before the conflicts: a force records its own ref.
-    write_ref_state(ctx, resolved, mirror, changes).await;
+    write_ref_state(ctx, resolved, mirror, &changes).await;
+    changes.settled();
     // The quarantine sits inside the served mirror: removed while its lock
     // is still held.
     drop(prefetch);
@@ -1441,7 +1442,7 @@ async fn resolve_conflicts(
             }
         }
     }
-    write_ref_state(ctx, resolved, mirror, changes).await;
+    write_ref_state(ctx, resolved, mirror, &changes).await;
 }
 
 /// Action of the audit entry for a tag a sync moved to follow the other side.
