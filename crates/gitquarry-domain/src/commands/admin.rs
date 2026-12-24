@@ -1,7 +1,7 @@
 //! `gitquarry admin create`: an instance admin without the setup wizard or
 //! `/_users`, through the same [`gitquarry_core::auth::domain::user::create`].
 
-use super::{operator, secret_input};
+use super::{operator, public_key, secret_input};
 use anyhow::{Context, Result, bail};
 use gitquarry_core::auth::access;
 use gitquarry_core::auth::domain::user::{self, NewUser};
@@ -12,7 +12,8 @@ use std::path::PathBuf;
 
 const USAGE: &str = "\
 usage:
-  gitquarry admin create NAME [--email EMAIL] [--password-file FILE] [--bucket NAME]
+  gitquarry admin create NAME [--email EMAIL] [--pubkey KEY | --pubkey-file FILE]
+                         [--password-file FILE] [--bucket NAME]
 
 Creates an account that administers the instance: the first one of a new
 bucket (after 'gitquarry init'), or one more.
@@ -21,12 +22,17 @@ The password is asked for twice on a terminal, else read from stdin; or it
 is the content of FILE. A final line break is not part of it. It is never
 taken as an argument.
 
+KEY is an OpenSSH public key ('ssh-ed25519 AAAA... comment'), and
+--pubkey-file reads it from a file such as ~/.ssh/id_ed25519.pub. With one the
+account can push over ssh at once.
+
 Works beside a running server, except on a local `redb` bucket, which one
 process at a time can open.";
 
 struct Args {
     username: String,
     email: Option<String>,
+    pubkey: Option<public_key::Source>,
     password_file: Option<PathBuf>,
     bucket: Option<String>,
 }
@@ -40,11 +46,16 @@ fn parse(rest: &[String]) -> Result<Option<Args>> {
         Some(other) => bail!("unknown subcommand: {other}\n\n{USAGE}"),
         None => bail!("missing subcommand\n\n{USAGE}"),
     }
-    let (mut username, mut email, mut password_file, mut bucket) = (None, None, None, None);
+    let (mut username, mut email, mut pubkey, mut password_file, mut bucket) = (None, None, None, None, None);
     while let Some(arg) = it.next() {
         let mut value = || it.next().cloned().with_context(|| format!("{arg} needs a value"));
         match arg.as_str() {
             "--email" => email = Some(validate_secondary_email(&value()?)?),
+            "--pubkey" | "--pubkey-file" if pubkey.is_some() => {
+                bail!("--pubkey and --pubkey-file are one key, given once\n\n{USAGE}")
+            }
+            "--pubkey" => pubkey = Some(public_key::Source::Argument(value()?)),
+            "--pubkey-file" => pubkey = Some(public_key::Source::File(PathBuf::from(value()?))),
             "--password-file" => password_file = Some(PathBuf::from(value()?)),
             "--bucket" => bucket = Some(value()?),
             "--help" | "-h" => return Ok(None),
@@ -58,6 +69,7 @@ fn parse(rest: &[String]) -> Result<Option<Args>> {
     Ok(Some(Args {
         username,
         email,
+        pubkey,
         password_file,
         bucket,
     }))
@@ -68,6 +80,8 @@ pub async fn run(rest: &[String]) -> Result<()> {
         println!("{USAGE}"); // stdout, not tracing, because --help output is the CLI's answer
         return Ok(());
     };
+    // Before the password is asked for, which a wrong key would waste.
+    let pubkey = args.pubkey.map(public_key::read_ssh).transpose()?;
     let ctx = operator::instance(args.bucket)
         .await
         .context("couldn't open the bucket (`gitquarry init` sets up a new one)")?;
@@ -76,14 +90,16 @@ pub async fn run(rest: &[String]) -> Result<()> {
     let new_user = NewUser {
         username,
         email: args.email,
-        pubkey: None,
+        pubkey: pubkey.as_deref(),
         password_plain: Some(&password),
         is_admin: true,
         repos_field: "",
         locale: Locale::En,
     };
     if user::create(&ctx, new_user).await?.is_none() {
-        bail!("'{username}' or its email is already taken by an account, a group or a repo; nothing was created");
+        bail!(
+            "'{username}', its email or its ssh key is already taken by an account, a group or a repo; nothing was created"
+        );
     }
     audit::record(
         ctx.backend().as_ref(),

@@ -1,7 +1,7 @@
 //! `gitquarry init`, `admin create` and `token`: a bucket set up, and access
 //! given and taken back, without ever opening the web UI.
 
-use crate::instance::Instance;
+use crate::instance::{Instance, ssh_key};
 use gitquarry_core::auth::access;
 use gitquarry_core::domain::repo;
 use gitquarry_core::storage::audit::{self, AuditEntry};
@@ -89,6 +89,38 @@ async fn admin_create_refuses_what_the_users_page_would() {
     assert!(error.contains("invalid email"), "{error}");
     let ctx = instance.ctx().await;
     assert_eq!(access::list_usernames(ctx.backend().as_ref()).await.unwrap(), ["root"]);
+}
+
+#[tokio::test]
+async fn admin_create_takes_one_public_key_and_says_nothing_of_a_private_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let instance = Instance::new(dir.path(), "");
+    instance.ok(&["init"], "");
+    let private = dir.path().join("key");
+    let public = ssh_key(&private);
+    let line = std::fs::read_to_string(&public).unwrap();
+    let create = |name: &str, rest: &[&str]| {
+        let mut args = vec!["admin", "create", name];
+        args.extend_from_slice(rest);
+        instance.refused(&args, "pw")
+    };
+
+    let error = create("root", &["--pubkey-file", &private.to_string_lossy()]);
+    let secret = std::fs::read_to_string(&private).unwrap();
+    let body = secret.lines().nth(1).unwrap();
+    assert!(error.contains("not one OpenSSH public key"), "{error}");
+    assert!(!error.contains(body), "{error}");
+    let error = create("root", &["--pubkey", &line, "--pubkey-file", &public]);
+    assert!(error.contains("given once"), "{error}");
+
+    instance.ok(&["admin", "create", "root", "--pubkey", &line], "pw");
+    let ctx = instance.ctx().await;
+    let (root, _) = access::get_user(ctx.backend().as_ref(), &ctx.cipher, "root")
+        .await
+        .unwrap();
+    assert_eq!(root.unwrap().pubkeys, [line.trim()]);
+    let error = create("other", &["--pubkey", &line]);
+    assert!(error.contains("ssh key is already taken"), "{error}");
 }
 
 #[tokio::test]

@@ -2,7 +2,7 @@
 //! setup wizard but names the commands that replace it, and once they ran it
 //! serves programs and no page.
 
-use crate::instance::{Instance, Server};
+use crate::instance::{Instance, Server, ssh_key};
 use gitquarry_core::storage::list_all_keys;
 use gitquarry_test_support::module_process::free_port;
 use gitquarry_test_support::{Work, files_backend};
@@ -119,42 +119,17 @@ async fn a_new_instance_reaches_its_first_repo_without_a_page() {
     let instance = Instance::new(dir.path(), NO_UI);
     let config = std::fs::read_to_string(instance.config()).unwrap();
     std::fs::write(instance.config(), format!("allow_push_create = true\n{config}")).unwrap();
-    instance.ok(&["init"], "");
-    instance.ok(&["admin", "create", "root"], "pw");
-    let token = |user: &str, rest: &[&str]| {
-        let mut args = vec!["token", "create", "--user", user, "--label", "setup"];
-        args.extend_from_slice(rest);
-        instance.ok(&args, "").trim().to_string()
-    };
-    let users = token("root", &["--scope", "admin:write"]);
-
     let key = dir.path().join("key");
-    let keygen = std::process::Command::new("ssh-keygen")
-        .args(["-q", "-t", "ed25519", "-N", "", "-C", "alice", "-f"])
-        .arg(&key)
-        .status()
-        .unwrap();
-    assert!(keygen.success());
-    let pubkey = std::fs::read_to_string(key.with_extension("pub")).unwrap();
+    let pubkey = ssh_key(&key);
+    instance.ok(&["init"], "");
+    instance.ok(&["admin", "create", "root", "--pubkey-file", &pubkey], "pw");
 
     let server = Server::start(&instance, free_port());
-    let http = reqwest::Client::builder().no_proxy().build().unwrap();
-    let post = |path: &str, token: &str, body: serde_json::Value| {
-        http.post(format!("{}{path}", server.url()))
-            .bearer_auth(token)
-            .header("content-type", "application/json")
-            .body(body.to_string())
-            .send()
-    };
-    let alice = serde_json::json!({"username": "alice", "is_admin": true, "pubkey": pubkey.trim()});
-    let created = post("/_api/v1/users", &users, alice).await.unwrap();
-    assert_eq!(created.status(), 201, "{}", created.text().await.unwrap());
-
     let work = Work::new().await;
     work.commit(&[("README", "first\n")], "first").await;
     let push = std::process::Command::new("timeout")
         .args(["300", "git", "push"])
-        .arg(format!("ssh://git@127.0.0.1:{}/alice/first", server.ssh_port))
+        .arg(format!("ssh://git@127.0.0.1:{}/root/first", server.ssh_port))
         .arg("HEAD:refs/heads/main")
         .current_dir(work.path())
         .env(
@@ -169,8 +144,28 @@ async fn a_new_instance_reaches_its_first_repo_without_a_page() {
         .unwrap();
     assert!(push.status.success(), "{}", String::from_utf8_lossy(&push.stderr));
 
-    let repos = token("alice", &["--scope", "repo:admin", "--repo", "alice/first:owner"]);
-    let second = post("/_api/v1/repos", &repos, serde_json::json!({"name": "second"}))
+    let create = [
+        "token",
+        "create",
+        "--user",
+        "root",
+        "--label",
+        "setup",
+        "--scope",
+        "repo:admin",
+        "--repo",
+        "root/first:owner",
+    ];
+    let token = instance.ok(&create, "");
+    let second = reqwest::Client::builder()
+        .no_proxy()
+        .build()
+        .unwrap()
+        .post(format!("{}/_api/v1/repos", server.url()))
+        .bearer_auth(token.trim())
+        .header("content-type", "application/json")
+        .body(serde_json::json!({"name": "second"}).to_string())
+        .send()
         .await
         .unwrap();
     assert_eq!(second.status(), 201, "{}", second.text().await.unwrap());

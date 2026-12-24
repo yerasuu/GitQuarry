@@ -59,6 +59,8 @@ serves for the running version.
   an account's access tokens on the server, with the web UI on or off. A
   password is asked for on the terminal or read from stdin or
   `--password-file`, never taken as an argument; a new token is printed once.
+  `admin create --pubkey KEY` or `--pubkey-file FILE` gives the administrator an
+  ssh key, so the first push needs neither a page nor a second account.
 - `gitquarry federation peer|sister|token` links and manages peer instances
   and issues federation tokens on the server, as `/_peers` and
   `/_account/tokens` do.

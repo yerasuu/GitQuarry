@@ -9,6 +9,7 @@ pub mod fsck;
 pub mod init;
 pub mod migrate;
 pub mod operator;
+mod public_key;
 pub mod record_deploy;
 pub mod recreate_repo_config;
 pub mod repack;

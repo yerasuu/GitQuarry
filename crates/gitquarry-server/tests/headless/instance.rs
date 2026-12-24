@@ -117,6 +117,17 @@ impl Instance {
     }
 }
 
+/// Generates an ssh key at `path` and returns the path of its public half.
+pub fn ssh_key(path: &Path) -> String {
+    let generated = Command::new("ssh-keygen")
+        .args(["-q", "-t", "ed25519", "-N", "", "-C", "test", "-f"])
+        .arg(path)
+        .status()
+        .unwrap();
+    assert!(generated.success());
+    path.with_extension("pub").to_string_lossy().into_owned()
+}
+
 /// The server, killed on drop.
 pub struct Server {
     child: Child,

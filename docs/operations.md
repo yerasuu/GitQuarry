@@ -117,7 +117,7 @@ shorter than the unready phase; the blue/green compose file has the labels.
 | Command | What it does |
 | --- | --- |
 | `gitquarry init [--bucket NAME]` | Create the bucket's data key, sealed with the config's `passphrase`, as the setup wizard does. Leaves a bucket that has one as it is |
-| `gitquarry admin create NAME [--email EMAIL] [--password-file FILE] [--bucket NAME]` | Create an instance admin. The password is asked for twice on a terminal, or read from FILE or stdin, never an argument. Refuses a name that is taken, by a repo or namespace too. Audited as `user.add_user` by `operator` |
+| `gitquarry admin create NAME [--email EMAIL] [--pubkey KEY \| --pubkey-file FILE] [--password-file FILE] [--bucket NAME]` | Create an instance admin, who with a public ssh key can push at once. The password is asked for twice on a terminal, or read from FILE or stdin, never an argument. Refuses a name that is taken, by a repo or namespace too, and an email or key another account has. Audited as `user.add_user` by `operator` |
 | `gitquarry token create --user NAME --label TEXT [--repo OWNER/NAME:PERMISSION]... [--scope SCOPE]... [--path OWNER/NAME:PATH]... [--expires-days N \| --no-expiry]` | Create an access token for an account, with the rules of `/_account/pat`: an API token if it has a `--scope`, a git token if not. The token goes to stdout, alone and only this once; the rest to stderr |
 | `gitquarry token list --user NAME` / `token revoke UID --user NAME` | An account's access tokens (never their secrets), or revoke one |
 | `gitquarry federation peer list\|add\|remove\|access\|rate-limit\|ban\|unban ...`, `sister request\|end NAME`, `token create\|list\|revoke ...` | What `/_peers` and `/_account/tokens` do; `gitquarry federation --help` has the arguments, and [federation-concept.md](federation-concept.md) the meaning |
@@ -465,18 +465,16 @@ until there is a config, a data key and a user:
 
 ```bash
 gitquarry init
-gitquarry admin create alice
+gitquarry admin create alice --pubkey-file ~/.ssh/id_ed25519.pub
 gitquarry token create --user alice --label setup --scope admin:write
 ```
 
 That token manages users, groups and tokens through the API. A token with
 `repo:*` or `tracker:*` scopes has to name a repo that exists, so the first
-repo comes from a push over ssh: set `allow_push_create = true`, create an
-account with an ssh key (`POST /_api/v1/users` takes `pubkey`; the admin made
-above has none and can't be given one without the UI), push to
-`ssh://git@host:2222/<that account>/<repo>`, then create its token with
-`--scope repo:admin --repo <that account>/<repo>:owner`. If that account is an
-admin, its token creates the other repos through the API.
+repo comes from a push over ssh: set `allow_push_create = true`, push to
+`ssh://git@host:2222/alice/<repo>`, then create a token with
+`--scope repo:admin --repo alice/<repo>:owner`. As alice is an admin, that
+token creates the other repos through the API.
 
 A bucket on the `redb` engine opens in one process only: stop the server before
 running a command on it.
