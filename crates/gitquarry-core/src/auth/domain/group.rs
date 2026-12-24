@@ -13,18 +13,23 @@ use super::claims::mark_attempt;
 use crate::app::AppContext;
 use crate::auth::access;
 use crate::auth::entities::{Group, Permission, User};
-use crate::storage::Cas;
 use crate::storage::uid::Uid;
+use crate::storage::{Cas, cas_retry_backoff, is_stored, settings};
 use anyhow::{Context, Result, bail};
 use s3db::txn::{self, TxnOp};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Reserves the namespace (shared with [`crate::auth::entities::User`]
-/// names) and writes the group object in one create-only [`txn::run`]
-/// transaction — same reasoning as [`crate::auth::domain::user::create`]: either
-/// both land or neither does, no manual rollback-on-failure in between.
-/// `None` if the resulting path is already taken (by a user, a group, or a
-/// stray namespace entry).
+/// names) and writes the group object and the indexes that lead to it in one
+/// create-only [`txn::run`] transaction — same reasoning as
+/// [`crate::auth::domain::user::create`]: either all land or none does.
+/// `None` if the resulting path is already taken (by a user, a group, a repo,
+/// or a stray namespace entry), or if `parent` was deleted meanwhile.
+///
+/// A repo's name and a deleted parent are other objects than the ones written
+/// here, so both are checked again after the write, and [`delete`] and
+/// `AppContext::create_repo` do the same on their side: whichever writes last
+/// sees the other one. Two that see each other both give up.
 ///
 /// `parent` nests this group inside an existing one: the stored `name`
 /// becomes `<parent>/<segment>` — a group's name *is* its full path (see
@@ -40,6 +45,11 @@ use std::collections::{BTreeMap, BTreeSet};
 /// one already needs to manage the group). Every other forge
 /// (GitLab/GitHub/Codeberg groups and orgs, ...) makes the creator an owner
 /// for the same reason.
+///
+/// # Errors
+///
+/// A write or a check failed, or the group had to be taken back and couldn't
+/// be: it exists then.
 pub async fn create(
     ctx: &AppContext,
     segment: &str,
@@ -54,7 +64,7 @@ pub async fn create(
     // reservation below only guards against other users/groups, which is the
     // other half of the same rule (`access::namespace_reserved`, checked by
     // `AppContext::create_repo`).
-    if crate::storage::settings::repo_name_claim(ctx.backend().as_ref(), &ctx.cipher, &name)
+    if settings::repo_name_claim(ctx.backend().as_ref(), &ctx.cipher, &name)
         .await?
         .is_some()
     {
@@ -76,20 +86,41 @@ pub async fn create(
             kind: "group".to_string(),
         },
     )?];
+    ops.extend(group.uid_claim_op()?);
     mark_attempt(&mut ops);
+    if let Some(parent_uid) = &group.parent {
+        ops.push(access::child_group_index_op(parent_uid, &group.uid)?);
+    }
     ops.push(group.create_op()?);
     let cas = txn::run(ctx.backend().as_ref(), &ctx.cipher, ops).await?;
     if cas == Cas::Conflict {
         return Ok(None);
     }
-    let _ = group.claim_uid(ctx.backend().as_ref(), &ctx.cipher).await;
-    if let Some(parent_uid) = &group.parent {
-        access::add_child_group_index(ctx.backend().as_ref(), &ctx.cipher, parent_uid, &group.uid).await;
+    if settings::repo_name_claimed_since(ctx.backend().as_ref(), &group.name).await?
+        || !still_there(ctx, parent).await?
+    {
+        delete(ctx, &group.name, locale)
+            .await
+            .context("the group's name or its parent went to another request, and the new group couldn't be removed")?;
+        return Ok(None);
     }
     for member_uid in group.members.keys() {
         access::add_user_group_index(ctx.backend().as_ref(), &ctx.cipher, member_uid, &group.uid).await;
     }
     Ok(Some(cas))
+}
+
+/// Whether `parent`, read before its new subgroup was written, still exists.
+async fn still_there(ctx: &AppContext, parent: Option<&Group>) -> Result<bool> {
+    let Some(parent) = parent else { return Ok(true) };
+    // Not `ctx.backend()`: within a web request that one keeps answering what
+    // the request read at its start.
+    let backend = ctx.backend.as_ref();
+    if !is_stored(backend, &Group::COLLECTION.key(&parent.name)?).await? {
+        return Ok(false);
+    }
+    let (current, _etag) = access::get_group(backend, &ctx.cipher, &parent.name).await?;
+    Ok(current.is_some_and(|current| current.uid == parent.uid))
 }
 
 /// The path a group named `segment` under `parent` (top level when `None`)
@@ -125,27 +156,52 @@ pub fn full_name(segment: &str, parent: Option<&Group>, locale: gitquarry_i18n::
 /// *different* user or group claim `name` and inherit membership over
 /// descendants nobody meant to hand them. The operator deletes the
 /// subgroups first — nothing here deletes a tree recursively, same as
-/// nothing deletes a group's repos for it.
+/// nothing deletes a group's repos for it. A subgroup created while this runs
+/// counts too: the group is put back as it was.
 ///
 /// # Errors
 ///
 /// Subgroups left, or the bucket kept the group: nothing is released then,
-/// so nobody else can take the name of a group that still grants access.
+/// so nobody else can take the name of a group that still grants access. The
+/// group kept changing, or it couldn't be put back over a new subgroup, which
+/// the message says.
 pub async fn delete(ctx: &AppContext, name: &str, locale: gitquarry_i18n::Locale) -> Result<()> {
+    const MAX_ATTEMPTS: u32 = 5;
     let backend = ctx.backend();
     let backend = backend.as_ref();
     // Releasing the namespace anyway would free the name of a user called `name`.
-    let Some(group) = access::get_group(backend, &ctx.cipher, name).await?.0 else {
+    let (Some(mut group), Some(mut etag)) = access::get_group(backend, &ctx.cipher, name).await? else {
         return Ok(());
     };
-    let children = access::list_child_groups(backend, &ctx.cipher, &group.uid).await?;
-    if !children.is_empty() {
-        bail!(
-            "{}",
-            gitquarry_i18n::shared::auth::group_still_has_subgroups(locale, children.len())
-        );
+    refuse_with_subgroups(ctx, &group, locale).await?;
+    let mut attempt = 1;
+    while access::delete_group_object(backend, name, &etag).await? == Cas::Conflict {
+        if attempt == MAX_ATTEMPTS {
+            bail!("{}", gitquarry_i18n::shared::cas_conflict(locale));
+        }
+        cas_retry_backoff(attempt).await;
+        attempt += 1;
+        match access::get_group(backend, &ctx.cipher, name).await? {
+            // What is put back or released below has to be what was deleted.
+            (Some(current), Some(current_etag)) if current.uid == group.uid => {
+                group = current;
+                etag = current_etag;
+            }
+            // Gone, or another group of the same name: not this call's to
+            // clean up after.
+            _ => return Ok(()),
+        }
     }
-    access::delete_group_object(backend, &ctx.cipher, name).await?;
+    // One created since the check above has already seen its parent exist.
+    if let Err(refusal) = refuse_with_subgroups(ctx, &group, locale).await {
+        // Create-only, and nobody else can take the name: it is still reserved.
+        let restored = access::put_group(backend, &ctx.cipher, &group, None).await;
+        if !matches!(restored, Ok(Cas::Ok)) {
+            let reason = restored.map_or_else(|e| format!("{e:#}"), |_| "it exists again".to_string());
+            return Err(refusal.context(format!("group {name} was deleted and couldn't be put back ({reason})")));
+        }
+        return Err(refusal);
+    }
     if let Some(parent_uid) = &group.parent {
         access::remove_child_group_index(backend, &ctx.cipher, parent_uid, &group.uid).await;
     }
@@ -158,6 +214,18 @@ pub async fn delete(ctx: &AppContext, name: &str, locale: gitquarry_i18n::Locale
     }
     let _ = group.release_uid(backend).await;
     access::release_namespace(backend, name).await;
+    Ok(())
+}
+
+/// `Err`, saying how many, if `group` has subgroups.
+async fn refuse_with_subgroups(ctx: &AppContext, group: &Group, locale: gitquarry_i18n::Locale) -> Result<()> {
+    let children = access::list_child_groups(ctx.backend().as_ref(), &ctx.cipher, &group.uid).await?;
+    if !children.is_empty() {
+        bail!(
+            "{}",
+            gitquarry_i18n::shared::auth::group_still_has_subgroups(locale, children.len())
+        );
+    }
     Ok(())
 }
 

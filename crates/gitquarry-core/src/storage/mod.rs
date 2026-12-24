@@ -116,6 +116,15 @@ fn build_with(cfg: &BucketConfig, resilience: s3db::ResilienceConfig) -> anyhow:
     })
 }
 
+/// Whether `key` is in the bucket at this moment. Asked with a LIST, which no
+/// read cache answers: a `get` may repeat what this request already read, or
+/// miss what another process wrote in the last seconds, and a check made again
+/// after a write is there to see exactly that.
+pub(crate) async fn is_stored(backend: &dyn Backend, key: &str) -> anyhow::Result<bool> {
+    let found = backend.list_prefix(key).await?;
+    Ok(found.iter().any(|(stored, _size)| stored == key))
+}
+
 /// Delay before a CAS-conflict retry, exponential (capped) with a little
 /// jitter — every counter/get-modify-put retry loop in this codebase used to
 /// retry immediately with no delay at all (`storage::issues::next_issue_number`

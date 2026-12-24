@@ -505,7 +505,7 @@ pub struct Passkey {
 /// the name (`access::ancestor_group_names`) instead of walking
 /// [`Self::parent`] pointers on a permission check, which is a hot path.
 /// `parent` is still stored: it keys the child-group index
-/// (`access::add_child_group_index`), which is the only way to enumerate a
+/// (`access::child_group_index_op`), which is the only way to enumerate a
 /// group's subgroups without scanning every group in the bucket.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize, Entity)]
 #[entity(collection = ".conf/groups")]

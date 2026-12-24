@@ -116,6 +116,17 @@ pub async fn namespace_reserved(backend: &dyn Backend, cipher: &Cipher, name: &s
         .is_some())
 }
 
+/// [`namespace_reserved`] asked again by whoever has just claimed `name` as a
+/// repo's: a user or group that reserved it since the first check either shows
+/// up here or finds the repo's claim itself.
+///
+/// # Errors
+///
+/// `name` can't be a namespace, or the bucket couldn't be read.
+pub(crate) async fn namespace_reserved_since(backend: &dyn Backend, name: &str) -> Result<bool> {
+    crate::storage::is_stored(backend, &namespace_reservation_key(name)?).await
+}
+
 /// Best-effort delete of a namespace reservation — call only after the
 /// corresponding user/group has actually been deleted, or (on a failed
 /// `add_user`/`add_group` after the reservation succeeded) to release a

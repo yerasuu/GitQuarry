@@ -4,9 +4,9 @@ use crate::auth::entities::Group;
 use crate::crypto::Cipher;
 use crate::storage::Backend;
 use crate::storage::Cas;
-use crate::storage::removal::delete_confirmed;
 use crate::storage::uid::Uid;
 use anyhow::{Context, Result};
+use s3db::txn::TxnOp;
 use std::sync::Arc;
 
 /// How many nested groups deep a repo namespace may be. Bounds the fan-out
@@ -88,15 +88,17 @@ pub async fn put_group(
     group.put(backend, cipher, expected_etag).await
 }
 
-/// Deletes a group's own object — same authoritative step as
-/// [`super::users::delete_user_object`].
+/// Deletes a group's own object if it is still at `etag` — same authoritative
+/// step as [`super::users::delete_user_object`], and like it leaves no archived
+/// copy.
 ///
 /// # Errors
 ///
-/// The group still exists, so the caller must not go on to release its
+/// The group may still exist, so the caller must not go on to release its
 /// index entries.
-pub async fn delete_group_object(backend: &dyn Backend, cipher: &Cipher, name: &str) -> Result<()> {
-    delete_confirmed(backend, cipher, &Group::COLLECTION, name)
+pub async fn delete_group_object(backend: &dyn Backend, name: &str, etag: &str) -> Result<Cas> {
+    backend
+        .delete_cas(&Group::COLLECTION.key(name)?, etag)
         .await
         .with_context(|| format!("couldn't delete group {name}, it still exists"))
 }
@@ -176,14 +178,12 @@ fn child_group_index(parent_uid: &Uid) -> s3db::Collection {
 /// `storage::settings`'s repo-owner index. The only way to enumerate a
 /// group's subgroups without listing every group in the bucket, which at any
 /// real group count is exactly the scan these indexes exist to avoid.
-/// Best-effort, same tolerance as every other index here: a missed write
-/// hides a subgroup from its parent's page until something touches it again,
-/// never a correctness problem — permission resolution reads the chain off
-/// the group's own `name` ([`ancestor_group_names`]), never this index.
-pub async fn add_child_group_index(backend: &dyn Backend, cipher: &Cipher, parent_uid: &Uid, child_uid: &Uid) {
-    let _ = child_group_index(parent_uid)
-        .put(backend, cipher, child_uid.as_str(), &(), None)
-        .await;
+/// Part of the transaction that creates the subgroup, not best-effort like
+/// the other indexes here: `domain::group::delete` tells from it that a group
+/// still has subgroups. Permission resolution reads the chain off the group's
+/// own `name` ([`ancestor_group_names`]), never this index.
+pub(crate) fn child_group_index_op(parent_uid: &Uid, child_uid: &Uid) -> Result<TxnOp> {
+    TxnOp::create(child_group_index(parent_uid).key(child_uid.as_str())?, &())
 }
 
 pub async fn remove_child_group_index(backend: &dyn Backend, cipher: &Cipher, parent_uid: &Uid, child_uid: &Uid) {

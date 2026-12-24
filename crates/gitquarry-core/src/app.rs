@@ -747,7 +747,15 @@ impl AppContext {
             },
         )
         .await?;
-        Ok(claimed.then(|| ResolvedRepo {
+        if !claimed {
+            return Ok(None);
+        }
+        // A group made since the check above holds the same path.
+        if crate::auth::access::namespace_reserved_since(self.backend().as_ref(), full_name).await? {
+            crate::storage::settings::release_repo_name(self.backend().as_ref(), &self.cipher, full_name, &uid).await?;
+            return Ok(None);
+        }
+        Ok(Some(ResolvedRepo {
             remote: self.remote_for_uid(&uid),
             uid,
         }))

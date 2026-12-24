@@ -462,6 +462,12 @@ async fn relocate(
     if !claimed {
         return Ok(None);
     }
+    // A group made since the check above holds the same path.
+    if crate::auth::access::namespace_reserved_since(ctx.backend().as_ref(), new_full_name).await? {
+        storage::settings::release_unused_repo_name(ctx.backend().as_ref(), &ctx.cipher, new_full_name, &resolved.uid)
+            .await?;
+        return Ok(None);
+    }
 
     let new_config = RepoConfig {
         full_name: new_full_name.to_string(),

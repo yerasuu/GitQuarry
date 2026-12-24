@@ -1,0 +1,184 @@
+//! A group and a repo taking one path at once, and a subgroup created while
+//! its parent is deleted: neither may leave the two of them standing (#853).
+
+use gitquarry_core::app::AppContext;
+use gitquarry_core::auth::access;
+use gitquarry_core::auth::domain::group;
+use gitquarry_core::auth::entities::Group;
+use gitquarry_core::domain::repo;
+use gitquarry_core::storage::entities::{OwnerRef, Visibility};
+use gitquarry_core::storage::settings;
+use gitquarry_core::storage::uid::Uid;
+use gitquarry_i18n::Locale;
+use gitquarry_test_support::ctx;
+use gitquarry_test_support::interrupted::{Before, Interrupted};
+use std::sync::Arc;
+
+const PATH: &str = "acme/team";
+/// The claim on [`PATH`] as a repo's name: URL-safe base64 of it.
+const REPO_CLAIM: &str = ".conf/index/repo-name/YWNtZS90ZWFt.json";
+const ACME: &str = ".conf/groups/acme.json";
+
+/// A bucket with the group `acme` in it.
+struct Lab {
+    dir: tempfile::TempDir,
+    calm: Arc<AppContext>,
+    acme: Group,
+}
+
+impl Lab {
+    async fn new() -> Lab {
+        let dir = tempfile::tempdir().unwrap();
+        let calm = Arc::new(ctx(dir.path()));
+        assert!(create_group(&calm, "acme", None).await);
+        let acme = group_called(&calm, "acme").await.unwrap();
+        Lab { dir, calm, acme }
+    }
+
+    /// The same bucket, where `action` happens right before the first `call`
+    /// on `key`. Read through a request's cache, as the web does, so a check
+    /// made twice only counts if the second one reaches the bucket.
+    fn interrupted(
+        &self,
+        call: Before,
+        key: impl Into<String>,
+        action: impl Future<Output = ()> + Send + 'static,
+    ) -> (AppContext, Arc<Interrupted>) {
+        let bucket = Arc::new(Interrupted::new(Arc::clone(&self.calm.backend), call, key, action));
+        let ctx = AppContext {
+            backend: Arc::new(s3db::RequestCache::new(Arc::clone(&bucket) as _)),
+            ..ctx(&self.dir.path().join("other"))
+        };
+        (ctx, bucket)
+    }
+
+    /// Exactly one of the two holds [`PATH`], and nothing of the other stays.
+    async fn assert_path_is(&self, holder: &str) {
+        let backend = self.calm.backend.as_ref();
+        let claimed = settings::repo_name_claim(backend, &self.calm.cipher, PATH).await;
+        let reserved = access::namespace_reserved(backend, &self.calm.cipher, PATH).await;
+        let is_group = group_called(&self.calm, PATH).await.is_some();
+        assert_eq!(claimed.unwrap().is_some(), holder == "repo", "the repo's claim");
+        assert_eq!(reserved.unwrap(), holder == "group", "the group's reservation");
+        assert_eq!(is_group, holder == "group", "the group");
+        let children = access::list_child_groups(backend, &self.calm.cipher, &self.acme.uid).await;
+        assert_eq!(children.unwrap().len(), usize::from(holder == "group"), "subgroups");
+    }
+}
+
+/// Whether it was created.
+async fn create_group(ctx: &AppContext, segment: &str, parent: Option<&Group>) -> bool {
+    group::create(ctx, segment, None, Uid::new(), parent, Locale::En)
+        .await
+        .unwrap()
+        .is_some()
+}
+
+async fn group_called(ctx: &AppContext, name: &str) -> Option<Group> {
+    access::get_group(ctx.backend.as_ref(), &ctx.cipher, name)
+        .await
+        .unwrap()
+        .0
+}
+
+async fn create_repo(ctx: &AppContext, full_name: &str) -> Option<gitquarry_core::app::ResolvedRepo> {
+    let owner = Some(OwnerRef::Group(Uid::new()));
+    repo::create(ctx, full_name, None, owner, None, Visibility::Private)
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_repo_created_while_a_group_takes_its_path_is_refused() {
+    let lab = Lab::new().await;
+    let (other, acme) = (Arc::clone(&lab.calm), lab.acme.clone());
+    let (busy, bucket) = lab.interrupted(Before::Put, REPO_CLAIM, async move {
+        assert!(create_group(&other, "team", Some(&acme)).await);
+    });
+
+    let created = create_repo(&busy, PATH).await;
+
+    assert!(bucket.happened().await);
+    assert!(created.is_none());
+    lab.assert_path_is("group").await;
+}
+
+#[tokio::test]
+async fn a_repo_moved_while_a_group_takes_its_path_stays_where_it_was() {
+    let lab = Lab::new().await;
+    let moving = create_repo(&lab.calm, "acme/web").await.unwrap();
+    let (other, acme) = (Arc::clone(&lab.calm), lab.acme.clone());
+    let (busy, bucket) = lab.interrupted(Before::Put, REPO_CLAIM, async move {
+        assert!(create_group(&other, "team", Some(&acme)).await);
+    });
+
+    let resolved = busy.resolve_repo("acme/web").await.unwrap().unwrap();
+    let owner = OwnerRef::Group(lab.acme.uid.clone());
+    let moved = repo::rename(&busy, &resolved, "acme/web", PATH, owner, None, Locale::En)
+        .await
+        .unwrap();
+
+    assert!(bucket.happened().await);
+    assert_eq!(moved, None);
+    lab.assert_path_is("group").await;
+    let found = lab.calm.resolve_repo("acme/web").await.unwrap();
+    assert_eq!(found.map(|repo| repo.uid), Some(moving.uid));
+}
+
+#[tokio::test]
+async fn a_group_created_while_a_repo_takes_its_path_is_refused() {
+    let lab = Lab::new().await;
+    let reservation = access::namespace_reservation_key(PATH).unwrap();
+    let other = Arc::clone(&lab.calm);
+    let (busy, bucket) = lab.interrupted(Before::Put, reservation, async move {
+        assert!(create_repo(&other, PATH).await.is_some());
+    });
+
+    let created = create_group(&busy, "team", Some(&lab.acme)).await;
+
+    assert!(bucket.happened().await);
+    assert!(!created);
+    lab.assert_path_is("repo").await;
+}
+
+/// The subgroup's name would be free for whoever takes `acme` next to inherit.
+#[tokio::test]
+async fn a_subgroup_whose_parent_is_deleted_meanwhile_is_not_created() {
+    let lab = Lab::new().await;
+    let other = Arc::clone(&lab.calm);
+    let child = format!(".conf/groups/{PATH}.json");
+    let (busy, bucket) = lab.interrupted(Before::Put, child, async move {
+        group::delete(&other, "acme", Locale::En).await.unwrap();
+    });
+    // What a web request has already read when it gets to creating it.
+    access::get_group(busy.backend.as_ref(), &busy.cipher, "acme")
+        .await
+        .unwrap();
+
+    let created = create_group(&busy, "team", Some(&lab.acme)).await;
+
+    assert!(bucket.happened().await);
+    assert!(!created);
+    assert!(group_called(&lab.calm, "acme").await.is_none());
+    lab.assert_path_is("nobody").await;
+}
+
+/// The other order: the delete found no subgroups, and one is complete before
+/// the group goes.
+#[tokio::test]
+async fn a_group_that_gets_a_subgroup_while_it_is_deleted_stays() {
+    let lab = Lab::new().await;
+    let (other, acme) = (Arc::clone(&lab.calm), lab.acme.clone());
+    let (busy, bucket) = lab.interrupted(Before::Delete, ACME, async move {
+        assert!(create_group(&other, "team", Some(&acme)).await);
+    });
+
+    let err = group::delete(&busy, "acme", Locale::En).await.unwrap_err();
+
+    assert!(bucket.happened().await);
+    assert!(err.to_string().contains("subgroup"), "{err:#}");
+    assert_eq!(group_called(&lab.calm, "acme").await, Some(lab.acme.clone()));
+    lab.assert_path_is("group").await;
+    let reserved = access::namespace_reserved(lab.calm.backend.as_ref(), &lab.calm.cipher, "acme").await;
+    assert!(reserved.unwrap());
+}
