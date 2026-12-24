@@ -214,7 +214,7 @@ fn verdict_label(verdict: ReviewVerdict, locale: Locale) -> String {
     }
 }
 
-/// The review thread plus its collapsed [`domain::merge_request::review_summary`]
+/// The review thread plus its collapsed [`domain::merge_request::counted_reviews`]
 /// state, and — for a logged-in viewer — the submit form. The verdict
 /// options offered depend on whether the viewer authored the MR: an author
 /// can only leave a neutral review (`domain::merge_request::add_review`
@@ -236,6 +236,7 @@ async fn render_body(ctx: &AppContext, target: &ResolvedRepo, repo_name: &str, b
 #[allow(clippy::too_many_arguments)]
 fn render_reviews(
     reviews: &[MrReview],
+    split: &domain::merge_request::CountedReviews,
     bodies: &[String],
     head_sha: Option<&str>,
     repo_name: &str,
@@ -246,7 +247,12 @@ fn render_reviews(
     headers: &HeaderMap,
     locale: Locale,
 ) -> Markup {
-    let summary = domain::merge_request::review_summary(reviews, head_sha);
+    let summary = &split.counted;
+    let is_discounted = |review: &MrReview| match review.verdict {
+        ReviewVerdict::Approved => split.discounted.approved_by.contains(&review.author),
+        ReviewVerdict::ChangesRequested => split.discounted.changes_requested_by.contains(&review.author),
+        ReviewVerdict::Commented => false,
+    };
     let is_own_mr = viewer == Some(mr_author);
 
     html! {
@@ -272,6 +278,9 @@ fn render_reviews(
                         @if let Some(sha) = &review.head_sha {
                             " " code { (gitquarry_core::validate::short_sha(sha)) }
                         }
+                    }
+                    @if is_discounted(review) {
+                        " — " em { (t::review_without_grant_marker(locale)) }
                     }
                 }
                 @if !review.body.is_empty() {
@@ -631,6 +640,9 @@ pub(super) async fn render_merge_detail(
     let commit_avatars = super::components::commit_avatars(ctx, git_dir, &d.commits).await;
     let comments = domain::merge_request::list_comments(ctx, target, number).await?;
     let reviews = domain::merge_request::list_reviews(ctx, target, number).await?;
+    let counted =
+        domain::merge_request::counted_reviews(ctx, target, &target_config.full_name, &reviews, d.head_sha.as_deref())
+            .await?;
     let viewer = login::current_user(ctx, headers).await.map(|u| u.username);
     let logged_in = viewer.is_some();
     let diff_view = effective_diff_view(headers);
@@ -858,7 +870,7 @@ pub(super) async fn render_merge_detail(
             None => div class="scroll-x full-bleed" { (side_by_side_diff(&d.diff)) },
         }
 
-        (render_reviews(&reviews, &review_htmls, d.head_sha.as_deref(), repo_name, repo_uid, mr.number, viewer.as_deref(), &mr.author, headers, locale))
+        (render_reviews(&reviews, &counted, &review_htmls, d.head_sha.as_deref(), repo_name, repo_uid, mr.number, viewer.as_deref(), &mr.author, headers, locale))
 
         h4 { (t::comments_heading(locale)) }
         @if thread.is_empty() {

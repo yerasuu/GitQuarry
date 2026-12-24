@@ -1,4 +1,5 @@
 use gitquarry_core::app::{AppContext, ResolvedRepo};
+use gitquarry_core::auth::domain::user;
 use gitquarry_core::auth::entities::Permission;
 use gitquarry_core::domain::merge_request::*;
 use gitquarry_core::domain::repo;
@@ -2053,7 +2054,7 @@ async fn an_approval_does_not_count_for_a_new_account_under_a_deleted_ones_name(
         .await
         .unwrap();
 
-    gitquarry_core::auth::domain::user::delete(&ctx, "dave").await.unwrap();
+    user::delete(&ctx, "dave").await.unwrap();
     merge_refusal(&ctx, &target).await;
     gitquarry_test_support::account(&ctx, "dave", None).await;
     merge_refusal(&ctx, &target).await;
@@ -2534,6 +2535,7 @@ async fn merge_rejects_a_mr_with_pending_changes_requested() {
     let ctx = ctx(dir.path());
     let target = test_target(&ctx).await;
     init_target_mirror(&ctx, &target, false).await;
+    reviewer(&ctx, &target, "bob").await;
     let mr = create_test_mr(&ctx, &target).await;
     review_current_head(
         &ctx,
@@ -2584,6 +2586,57 @@ async fn merge_rejects_a_mr_with_pending_changes_requested() {
         .await
         .is_ok()
     );
+}
+
+/// Anyone can review a public repo, so a stranger could otherwise keep a merge
+/// request from ever landing, as could a reviewer whose access was revoked.
+#[tokio::test]
+async fn a_change_request_blocks_only_while_its_author_has_access() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = ctx(dir.path());
+    let target = test_target(&ctx).await;
+    init_target_mirror(&ctx, &target, false).await;
+    reviewer(&ctx, &target, "carol").await;
+    gitquarry_test_support::account(&ctx, "mallory", None).await;
+    let mr = create_test_mr(&ctx, &target).await;
+    gitquarry_test_support::user(&ctx, "root", true).await;
+    for author in ["carol", "mallory"] {
+        review_current_head(&ctx, &target, mr.number, author, ReviewVerdict::ChangesRequested, "no")
+            .await
+            .unwrap();
+    }
+
+    let refusal = merge_refusal(&ctx, &target).await;
+    assert!(refusal.contains("unresolved requested changes"), "{refusal}");
+
+    set_grant(&ctx, &target, "carol", None).await;
+    let default = async |permission| {
+        user::set_repo_perm(&ctx, "carol", "*", permission, gitquarry_i18n::Locale::En)
+            .await
+            .unwrap();
+    };
+    default(Some(Permission::Reporter)).await;
+    merge_refusal(&ctx, &target).await;
+
+    default(None).await;
+    review_current_head(&ctx, &target, mr.number, "root", ReviewVerdict::ChangesRequested, "no")
+        .await
+        .unwrap();
+    merge_refusal(&ctx, &target).await;
+
+    review_current_head(&ctx, &target, mr.number, "root", ReviewVerdict::Commented, "")
+        .await
+        .unwrap();
+    let merged = merge(
+        &ctx,
+        &target,
+        mr.number,
+        "bob",
+        MergeStrategy::Merge,
+        gitquarry_i18n::Locale::En,
+    )
+    .await;
+    assert!(matches!(merged.unwrap(), MergeOutcome::Merged(_)));
 }
 
 #[tokio::test]

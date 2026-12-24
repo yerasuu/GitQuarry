@@ -32,8 +32,8 @@ pub(super) fn merges() -> Vec<(&'static str, Value)> {
             "head_sha": { "anyOf": [sha(), { "type": "null" }], "description": "The source branch's head now, the one a review must name." },
             "mergeability": or_null(object(json!({ "conflicts": texts(), "fast_forwardable": flag() }))),
             "reviews": object(json!({
-                "approved_by": texts(),
-                "changes_requested_by": texts(),
+                "approved_by": { "type": "array", "items": text(), "description": "Who approves `head_sha` and holds a grant on the repo; without one an approval doesn't count." },
+                "changes_requested_by": { "type": "array", "items": text(), "description": "Who asks for changes and has the repo through a grant, `default_permission` or being an admin; any of them blocks the merge." },
                 "items": { "type": "array", "items": reference("Review") },
             })),
             "comments": { "type": "array", "items": reference("Comment") },

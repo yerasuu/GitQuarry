@@ -143,10 +143,11 @@ struct Mergeability {
 
 #[derive(Debug, Serialize)]
 struct Reviews {
-    /// Reviewers whose latest review approves the current `head_sha`.
+    /// Reviewers with a grant on the repo whose latest review approves the
+    /// current `head_sha`.
     approved_by: Vec<String>,
-    /// Reviewers whose latest review requests changes, whichever head it
-    /// was made on; any blocks a merge.
+    /// Reviewers with any permission on the repo whose latest review requests
+    /// changes, whichever head it was made on; any blocks a merge.
     changes_requested_by: Vec<String>,
     /// Every review, oldest first.
     items: Vec<ReviewBody>,
@@ -277,7 +278,10 @@ pub(super) async fn view_resource(
     };
 
     let reviews = mrs::list_reviews(ctx, target, number).await.map_err(internal)?;
-    let summary = mrs::review_summary(&reviews, head_sha.as_deref());
+    let summary = mrs::counted_reviews(ctx, target, &gate.target.full_name, &reviews, head_sha.as_deref())
+        .await
+        .map_err(internal)?
+        .counted;
     let reviews = Reviews {
         approved_by: summary.approved_by,
         changes_requested_by: summary.changes_requested_by,

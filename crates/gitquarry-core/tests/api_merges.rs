@@ -547,6 +547,37 @@ async fn a_review_is_bound_to_the_head_its_reviewer_saw() {
     assert_eq!(view["reviews"]["items"][0]["current"], true);
 }
 
+/// What the lists name is what a merge would count; the reviews themselves stay.
+#[tokio::test]
+async fn a_reviewer_without_a_grant_is_not_listed_as_approving_or_blocking() {
+    let dir = tempfile::tempdir().unwrap();
+    let fx = fixture(dir.path()).await;
+    let alice = fx.token("alice", WRITE).await;
+    let number = fx.open(&alice, "topic-merge").await;
+    let uri = format!("/_api/v1/repos/:uid/merges/{number}/reviews");
+    let head = fx.tips["topic-merge"].as_str();
+    for (name, verdict) in [("bob", "approved"), ("carol", "changes_requested")] {
+        let token = fx.token(name, WRITE).await;
+        let page = fx
+            .post(&uri, &token, json!({"verdict": verdict, "head_sha": head}))
+            .await;
+        assert_eq!(page.status, StatusCode::CREATED, "{}", page.body);
+    }
+    let view = fx.view(number, &alice).await;
+    assert_eq!(view["reviews"]["approved_by"], json!(["bob"]));
+    assert_eq!(view["reviews"]["changes_requested_by"], json!(["carol"]));
+
+    for name in ["bob", "carol"] {
+        gitquarry_core::domain::repo::set_permission(&fx.ctx, &fx.repo, name, None, Locale::En)
+            .await
+            .unwrap();
+    }
+    let view = fx.view(number, &alice).await;
+    assert_eq!(view["reviews"]["approved_by"], json!([]));
+    assert_eq!(view["reviews"]["changes_requested_by"], json!([]));
+    assert_eq!(view["reviews"]["items"].as_array().unwrap().len(), 2);
+}
+
 #[tokio::test]
 async fn comment_edit_and_state_changes_follow_the_web_ui_rules() {
     let dir = tempfile::tempdir().unwrap();

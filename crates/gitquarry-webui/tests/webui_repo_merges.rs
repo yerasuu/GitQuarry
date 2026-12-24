@@ -283,9 +283,15 @@ async fn merge_detail_shows_reviews_and_their_collapsed_state() {
         .await
         .unwrap();
     let html = detail(&f, None).await;
+    assert!(!html.contains("approved by: bob"), "{html}");
+    assert!(html.contains("no access granted on this repo"), "{html}");
+
+    add_user(&f.ctx, "bob", Some(Permission::Guest)).await;
+    let html = detail(&f, None).await;
     assert!(html.contains("approved by: bob"), "{html}");
     assert!(html.contains("lgtm"), "{html}");
     assert!(!html.contains("no reviews yet"), "{html}");
+    assert!(!html.contains("no access granted on this repo"), "{html}");
 }
 
 /// The review form sends back the head its page showed, so a review
@@ -338,7 +344,12 @@ async fn an_approval_of_an_earlier_head_is_shown_as_outdated() {
     merge_request::add_review(&f.ctx, &f.repo, 1, new, Locale::En)
         .await
         .unwrap();
-    assert!(!detail(&f, None).await.contains("outdated"));
+    add_user(&f.ctx, "bob", Some(Permission::Reporter)).await;
+    let html = detail(&f, None).await;
+    assert!(
+        html.contains("approved by: bob") && !html.contains("outdated"),
+        "{html}"
+    );
 
     f.work.commit(&[("f.txt", "hello\nmoved\n")], "move on").await;
     f.work.push(&f.repo, "refs/heads/main").await;
@@ -355,7 +366,7 @@ async fn an_approval_of_an_earlier_head_is_shown_as_outdated() {
 async fn an_unrecognized_verdict_falls_back_to_the_neutral_one() {
     let f = fixture().await;
     open_mr(&f).await;
-    add_user(&f.ctx, "bob", None).await;
+    add_user(&f.ctx, "bob", Some(Permission::Reporter)).await;
     let bob = login(&f.app, "bob").await;
     let uid = f.repo.uid.to_string();
     let head = feature_head(&f).await;

@@ -74,7 +74,7 @@ msg!(
 
 msg!(
     /// `domain::merge_request::merge`: at least one reviewer's *latest*
-    /// verdict (`domain::merge_request::review_summary`) is
+    /// verdict that counts (`domain::merge_request::counted_reviews`) is
     /// `ChangesRequested` — merging is blocked until they either submit a
     /// new verdict or the requested changes land.
     merge_request_changes_requested_pending() {
@@ -116,8 +116,8 @@ msg!(
 
 msg!(
     /// Follows `merge_request_missing_required_reviewers` when someone named
-    /// there did approve but holds no grant on the repo: the page lists that
-    /// approval, so the refusal says why it isn't enough.
+    /// there did approve but holds no grant on the repo: the page still shows
+    /// that review, so the refusal says why it isn't enough.
     merge_request_approvals_without_grant(names: &str) {
         Locale::Es => "no cuentan las aprobaciones de quien no tiene acceso concedido en este repo: {names}",
         Locale::En => "approvals from people without access granted on this repo don't count: {names}",

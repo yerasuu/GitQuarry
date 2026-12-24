@@ -95,6 +95,10 @@ msg!(outdated_review_marker() {
     Locale::Es => "desactualizada: sobre un commit anterior de la rama",
     Locale::En => "outdated: on an earlier commit of the branch",
 });
+msg!(review_without_grant_marker() {
+    Locale::Es => "no cuenta: sin acceso concedido en este repo",
+    Locale::En => "doesn't count: no access granted on this repo",
+});
 msg!(review_verdict_label() { Locale::Es => "veredicto", Locale::En => "verdict" });
 msg!(submit_review_button() { Locale::Es => "enviar revision", Locale::En => "submit review" });
 msg!(own_merge_request_review_hint() {

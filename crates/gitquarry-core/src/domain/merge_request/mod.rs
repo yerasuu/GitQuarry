@@ -798,8 +798,9 @@ pub struct ReviewSummary {
 /// pushing new commits is not how a request for changes gets dismissed; the
 /// reviewer does that with a later review.
 ///
-/// `approved_by` is everyone who approved, with a grant on the repo or not;
-/// for a required reviewer [`merge`] counts only an approval with one.
+/// Everyone who reviewed is in it, with a grant on the repo or not: only
+/// [`counted_reviews`] tells whose verdict counts. This is all there is to
+/// show for a peer's merge request, whose accounts can't be looked up here.
 pub fn review_summary(reviews: &[MrReview], head_sha: Option<&str>) -> ReviewSummary {
     let mut latest = std::collections::HashMap::new();
     for review in reviews {
@@ -819,6 +820,76 @@ pub fn review_summary(reviews: &[MrReview], head_sha: Option<&str>) -> ReviewSum
     summary.approved_by.sort_unstable();
     summary.changes_requested_by.sort_unstable();
     summary
+}
+
+/// The [`review_summary`] of a merge request, split by whether each verdict
+/// counts.
+#[derive(Debug, Default)]
+pub struct CountedReviews {
+    pub counted: ReviewSummary,
+    /// Verdicts to show that neither approve nor block anything.
+    pub discounted: ReviewSummary,
+}
+
+/// Which of `reviews` count for a merge request of `target`, whose full name
+/// is `full_name`. Anyone who can read a public repo can review it, and a
+/// review names its author by username, so without this a stranger could block
+/// a merge for good, and a revoked reviewer, or a new account under the name of
+/// a deleted one, could approve it.
+///
+/// An approval counts only while its author holds a grant on the repo
+/// ([`access::holds_repo_grant`]). A change request also counts from an admin
+/// and from who has the repo through `default_permission` alone: they are no
+/// strangers, and a merge held back by mistake is easier to put right than one
+/// that landed over their objection.
+///
+/// # Errors
+///
+/// When an account or the repo's group chain can't be read.
+pub async fn counted_reviews(
+    ctx: &AppContext,
+    target: &ResolvedRepo,
+    full_name: &str,
+    reviews: &[MrReview],
+    head_sha: Option<&str>,
+) -> Result<CountedReviews> {
+    let backend = ctx.backend();
+    let ReviewSummary {
+        approved_by,
+        changes_requested_by,
+    } = review_summary(reviews, head_sha);
+    let mut split = CountedReviews::default();
+    for name in approved_by {
+        let counts = match access::get_user(backend.as_ref(), &ctx.cipher, &name).await?.0 {
+            Some(user) => {
+                access::holds_repo_grant(backend.as_ref(), &ctx.cipher, &user, full_name, &target.uid).await?
+            }
+            None => false,
+        };
+        split.side(counts).approved_by.push(name);
+    }
+    for name in changes_requested_by {
+        let counts = match access::get_user(backend.as_ref(), &ctx.cipher, &name).await?.0 {
+            Some(user) => {
+                user.is_admin
+                    || user.default_permission.is_some()
+                    || access::holds_repo_grant(backend.as_ref(), &ctx.cipher, &user, full_name, &target.uid).await?
+            }
+            None => false,
+        };
+        split.side(counts).changes_requested_by.push(name);
+    }
+    Ok(split)
+}
+
+impl CountedReviews {
+    fn side(&mut self, counts: bool) -> &mut ReviewSummary {
+        if counts {
+            &mut self.counted
+        } else {
+            &mut self.discounted
+        }
+    }
 }
 
 /// Whether `review` was made against `head_sha`, the source head being
@@ -1313,39 +1384,22 @@ struct MissingReviewers {
     approved_without_grant: Vec<String>,
 }
 
-/// Which of `required` still have to approve. An approval counts only while
-/// its author holds a grant on the repo ([`crate::domain::repo::holds_grant`]):
-/// anyone who can read a public repo can review it, and a review names its
-/// author by username, so otherwise a revoked reviewer, or a new account under
-/// the name of a deleted one, would satisfy the requirement.
-///
-/// # Errors
-///
-/// When an account or the repo's group chain can't be read.
-async fn missing_required_reviewers(
-    ctx: &AppContext,
-    target: &ResolvedRepo,
-    repo_config: &RepoConfig,
-    required: BTreeSet<String>,
-    summary: &ReviewSummary,
-) -> Result<MissingReviewers> {
-    let mut names = Vec::new();
-    let mut approved_without_grant = Vec::new();
-    for name in required {
-        // Looked up only for names that approved: `CODEOWNERS` can name any
-        // number of people, and each lookup reads the bucket.
-        if summary.approved_by.binary_search(&name).is_ok() {
-            if crate::domain::repo::holds_grant(ctx, &repo_config.full_name, &target.uid, &name).await? {
-                continue;
-            }
-            approved_without_grant.push(name.clone());
-        }
-        names.push(name);
-    }
-    Ok(MissingReviewers {
+/// Which of `required` still have to approve, by the reviews that count.
+fn missing_required_reviewers(required: BTreeSet<String>, reviews: &CountedReviews) -> MissingReviewers {
+    let approved = |summary: &ReviewSummary, name: &String| summary.approved_by.binary_search(name).is_ok();
+    let names: Vec<String> = required
+        .into_iter()
+        .filter(|name| !approved(&reviews.counted, name))
+        .collect();
+    let approved_without_grant = names
+        .iter()
+        .filter(|name| approved(&reviews.discounted, name))
+        .cloned()
+        .collect();
+    MissingReviewers {
         names,
         approved_without_grant,
-    })
+    }
 }
 
 /// What every gate of [`merge`] passed with, read once so the write lands
@@ -1408,15 +1462,15 @@ async fn ready(
     // the head anyone saw earlier: an approval of any other head approves
     // code that isn't the code being merged.
     let reviews = list_reviews(ctx, target, number).await?;
-    let summary = review_summary(&reviews, Some(&head_sha));
-    if !summary.changes_requested_by.is_empty() {
+    let (repo_config, _etag) = target.remote.get_repo_config().await?;
+    let reviews = counted_reviews(ctx, target, &repo_config.full_name, &reviews, Some(&head_sha)).await?;
+    if !reviews.counted.changes_requested_by.is_empty() {
         return Err(reject(
             RejectionKind::Blocked,
             msg::merge_request_changes_requested_pending(locale),
         ));
     }
 
-    let (repo_config, _etag) = target.remote.get_repo_config().await?;
     let RequiredReviewers {
         names: required,
         codeowners,
@@ -1424,7 +1478,7 @@ async fn ready(
     let MissingReviewers {
         names: missing,
         mut approved_without_grant,
-    } = missing_required_reviewers(ctx, target, &repo_config, required, &summary).await?;
+    } = missing_required_reviewers(required, &reviews);
     if !missing.is_empty() {
         let mut message = msg::merge_request_missing_required_reviewers(locale, &missing.join(", "));
         let mut without_grant =
@@ -1437,9 +1491,10 @@ async fn ready(
             message.push_str(&msg::required_reviewers_without_grant(locale, &names));
         }
         // One who did approve is explained below instead.
+        let approved = &reviews.discounted.approved_by;
         let waited_for = codeowners
             .iter()
-            .filter(|name| missing.contains(name) && summary.approved_by.binary_search(name).is_err());
+            .filter(|name| missing.contains(name) && approved.binary_search(name).is_err());
         let owners_without_grant = codeowners_without_grant(ctx, target, &repo_config, waited_for).await?;
         if !owners_without_grant.is_empty() {
             message.push_str("; ");
@@ -1607,7 +1662,8 @@ async fn move_target_ref(
 /// GET view that already holds it, so there's no reentrant-lock risk here.
 ///
 /// `Err` if `number` doesn't exist, isn't `Open`, is still a draft, has a
-/// reviewer's latest verdict at [`ReviewVerdict::ChangesRequested`], or the
+/// reviewer's latest verdict that counts ([`counted_reviews`]) at
+/// [`ReviewVerdict::ChangesRequested`], or the
 /// target branch or the source fork has since been deleted; a merge race (the target branch
 /// moved between reading its manifest and the CAS write below) surfaces as
 /// [`gitquarry_i18n::shared::cas_conflict`] — same "reload and retry" contract
