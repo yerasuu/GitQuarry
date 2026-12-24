@@ -208,6 +208,7 @@ serves for the running version.
 
 ### Fixed
 
+- Adding a GPG key the account already has is refused; `/_account/keys` stored it twice. Removing an SSH key, a GPG key or an additional email the account doesn't have now says so, and no longer ends the account's web sessions. It was reported as saved.
 - A mirrored branch or tag that diverged or failed, and then went back to the commit both sides last agreed on, shows as in sync again. It kept its old status, which for a tag also held its release back.
 - An asset that an immutable GitHub release refuses to take or to replace is asked once, not on every sweep, and shows as "immutable" instead of an error. "Sync now" asks again.
 - A release already on both sides of a mirror is no longer updated, and its assets no longer copied, while its tag points at different commits on the two sides. It waits as "tag not synced".

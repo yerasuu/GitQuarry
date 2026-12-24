@@ -66,6 +66,38 @@ msg!(
 );
 
 msg!(
+    /// `auth::domain::user::remove_pubkey`: nothing to remove.
+    no_such_ssh_key() {
+        Locale::Es => "la cuenta no tiene ninguna clave ssh con esa huella",
+        Locale::En => "the account has no ssh key with that fingerprint",
+    }
+);
+
+msg!(
+    /// `auth::domain::user::remove_gpg_key`: nothing to remove.
+    no_such_gpg_key() {
+        Locale::Es => "la cuenta no tiene ninguna clave GPG con esa huella",
+        Locale::En => "the account has no GPG key with that fingerprint",
+    }
+);
+
+msg!(
+    /// `auth::domain::user::add_gpg_key`: a key with this fingerprint is stored.
+    gpg_key_already_held(fingerprint: &str) {
+        Locale::Es => "la cuenta ya tiene la clave GPG {fingerprint}",
+        Locale::En => "the account already has the GPG key {fingerprint}",
+    }
+);
+
+msg!(
+    /// `auth::domain::user::remove_secondary_email`: nothing to remove.
+    no_such_secondary_email() {
+        Locale::Es => "esa no es ninguna de las direcciones adicionales de la cuenta",
+        Locale::En => "that is none of the additional addresses of the account",
+    }
+);
+
+msg!(
     /// A `perm` form field that isn't one of the five
     /// `auth::access::Permission` tier names — confirmed
     /// duplicated verbatim across `auth::domain::group::set_member`,

@@ -165,23 +165,12 @@ pub async fn run(rest: &[String]) -> Result<()> {
         "ssh-key add" => add_ssh_key(&ctx, &account, &mut args).await?,
         "ssh-key remove" => {
             let fingerprint = args.value()?;
-            ensure!(
-                account
-                    .pubkeys
-                    .iter()
-                    .any(|key| access::key_fingerprint(key).is_ok_and(|held| held == fingerprint)),
-                "'{username}' has no ssh key with that fingerprint ('gitquarry user ssh-key list' shows them)"
-            );
             saved(user::remove_pubkey(&ctx, &username, &fingerprint, Locale::En).await?)?;
             Done::new("user.remove_pubkey", "ssh key removed, web sessions ended").detail(fingerprint)
         }
         "gpg-key add" => add_gpg_key(&ctx, &account, args.path("--file")).await?,
         "gpg-key remove" => {
             let fingerprint = args.value()?;
-            ensure!(
-                account.gpg_keys.iter().any(|key| key.fingerprint == fingerprint),
-                "'{username}' has no GPG key with that fingerprint ('gitquarry user gpg-key list' shows them)"
-            );
             saved(user::remove_gpg_key(&ctx, &username, &fingerprint, Locale::En).await?)?;
             Done::new("user.remove_gpg_key", "GPG key removed").detail(fingerprint)
         }
@@ -253,10 +242,6 @@ pub async fn run(rest: &[String]) -> Result<()> {
         }
         "email remove" => {
             let email = args.value()?;
-            ensure!(
-                account.secondary_emails.contains(&email),
-                "that is none of the other addresses of '{username}' ('gitquarry user show' lists them)"
-            );
             saved(user::remove_secondary_email(&ctx, &username, &email, Locale::En).await?)?;
             Done::new("user.remove_secondary_email", "email removed")
         }
@@ -354,11 +339,6 @@ async fn add_ssh_key(ctx: &AppContext, account: &User, args: &mut Args) -> Resul
 async fn add_gpg_key(ctx: &AppContext, account: &User, file: Option<PathBuf>) -> Result<Done> {
     let key = public_key::read_gpg(file).await?;
     let fingerprint = gitquarry_gpg::fingerprint(&key).await?;
-    ensure!(
-        account.gpg_keys.iter().all(|held| held.fingerprint != fingerprint),
-        "'{}' already has the GPG key {fingerprint}",
-        account.username
-    );
     saved(user::add_gpg_key(ctx, &account.username, &key, Locale::En).await?)?;
     let said = format!("GPG key {fingerprint} added");
     Ok(Done::new("user.add_gpg_key", said).detail(fingerprint))

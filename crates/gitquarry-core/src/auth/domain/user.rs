@@ -606,6 +606,12 @@ async fn withdraw(ctx: &AppContext, username: &str, remove: impl Fn(&mut User)) 
     bail!("the account {username} kept changing concurrently")
 }
 
+/// Takes the key with `fingerprint` off `username` and ends their web sessions.
+///
+/// # Errors
+///
+/// `username` doesn't exist or has no such key, with nothing changed: told as
+/// done, a mistyped fingerprint would leave a leaked key working.
 pub async fn remove_pubkey(
     ctx: &AppContext,
     username: &str,
@@ -613,8 +619,12 @@ pub async fn remove_pubkey(
     locale: gitquarry_i18n::Locale,
 ) -> Result<Cas> {
     let (mut user, etag) = require_user(ctx, username, locale).await?;
+    let held = user.pubkeys.len();
     user.pubkeys
         .retain(|k| access::key_fingerprint(k).map(|fp| fp != fingerprint).unwrap_or(true));
+    if user.pubkeys.len() == held {
+        bail!("{}", gitquarry_i18n::shared::auth::no_such_ssh_key(locale));
+    }
     // Removing a key is how an owner answers "this key leaked", so web
     // sessions issued while it was valid go too — see [`set_password`].
     user.session_epoch = user.session_epoch.wrapping_add(1);
@@ -759,7 +769,8 @@ pub async fn delete_filter(
 /// own doc comment for why. `Err` (via [`gitquarry_gpg::fingerprint`]) if
 /// `armored_key` isn't a well-formed OpenPGP public key block; the
 /// fingerprint it returns is what gets stored alongside the key, once,
-/// rather than re-derived by every future render/removal.
+/// rather than re-derived by every future render/removal. `Err` too for a key
+/// `username` already has, which is replaced by removing it first.
 pub async fn add_gpg_key(
     ctx: &AppContext,
     username: &str,
@@ -768,6 +779,12 @@ pub async fn add_gpg_key(
 ) -> Result<Cas> {
     let fingerprint = gitquarry_gpg::fingerprint(armored_key).await?;
     let (mut user, etag) = require_user(ctx, username, locale).await?;
+    if user.gpg_keys.iter().any(|held| held.fingerprint == fingerprint) {
+        bail!(
+            "{}",
+            gitquarry_i18n::shared::auth::gpg_key_already_held(locale, &fingerprint)
+        );
+    }
     user.gpg_keys.push(crate::auth::entities::GpgKeyEntry {
         armored: armored_key.to_string(),
         fingerprint,
@@ -779,6 +796,9 @@ pub async fn add_gpg_key(
     Ok(cas)
 }
 
+/// # Errors
+///
+/// `username` doesn't exist or has no key with `fingerprint`.
 pub async fn remove_gpg_key(
     ctx: &AppContext,
     username: &str,
@@ -786,7 +806,11 @@ pub async fn remove_gpg_key(
     locale: gitquarry_i18n::Locale,
 ) -> Result<Cas> {
     let (mut user, etag) = require_user(ctx, username, locale).await?;
+    let held = user.gpg_keys.len();
     user.gpg_keys.retain(|k| k.fingerprint != fingerprint);
+    if user.gpg_keys.len() == held {
+        bail!("{}", gitquarry_i18n::shared::auth::no_such_gpg_key(locale));
+    }
     let cas = access::put_user(ctx.backend().as_ref(), &ctx.cipher, &user, etag.as_deref()).await?;
     if cas == Cas::Ok {
         invalidate_cached_signatures(ctx).await;
@@ -1027,6 +1051,9 @@ pub async fn add_secondary_email(
     Ok(Cas::Ok)
 }
 
+/// # Errors
+///
+/// `username` doesn't exist or `email` is none of their additional addresses.
 pub async fn remove_secondary_email(
     ctx: &AppContext,
     username: &str,
@@ -1034,7 +1061,9 @@ pub async fn remove_secondary_email(
     locale: gitquarry_i18n::Locale,
 ) -> Result<Cas> {
     let (mut user, etag) = require_user(ctx, username, locale).await?;
-    user.secondary_emails.remove(email);
+    if !user.secondary_emails.remove(email) {
+        bail!("{}", gitquarry_i18n::shared::auth::no_such_secondary_email(locale));
+    }
     let cas = access::put_user(ctx.backend().as_ref(), &ctx.cipher, &user, etag.as_deref()).await?;
     if cas == Cas::Ok {
         access::release_secondary_email(ctx.backend().as_ref(), &ctx.cipher, email, username).await;

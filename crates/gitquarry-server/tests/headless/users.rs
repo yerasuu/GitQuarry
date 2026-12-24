@@ -274,7 +274,7 @@ async fn addresses_roles_quota_and_permissions() {
         (&["email", "add", "bob", "nowhere"][..], "invalid email"),
         (
             &["email", "remove", "bob", "x@example.com"],
-            "none of the other addresses",
+            "none of the additional addresses",
         ),
         (&["admin", "set", "bob", "maybe"], "neither on nor off"),
         (&["quota", "set", "bob", "lots"], "lots"),

@@ -92,7 +92,7 @@ async fn add_gpg_key_then_remove_by_fingerprint_roundtrips() {
 }
 
 #[tokio::test]
-async fn remove_gpg_key_is_a_noop_for_an_unknown_fingerprint() {
+async fn a_gpg_key_is_stored_once_and_an_unknown_one_is_not_removed() {
     if !gpg_available() {
         return;
     }
@@ -102,9 +102,12 @@ async fn remove_gpg_key_is_a_noop_for_an_unknown_fingerprint() {
     let key = generate_key();
     user::add_gpg_key(&ctx, "alice", &key, Locale::En).await.unwrap();
 
-    user::remove_gpg_key(&ctx, "alice", "0000000000000000000000000000000000000000", Locale::En)
+    let error = user::add_gpg_key(&ctx, "alice", &key, Locale::En).await.unwrap_err();
+    assert!(error.to_string().contains("already has"), "{error:#}");
+    let error = user::remove_gpg_key(&ctx, "alice", "0000000000000000000000000000000000000000", Locale::En)
         .await
-        .unwrap();
+        .unwrap_err();
+    assert!(error.to_string().contains("no GPG key"), "{error:#}");
     let (user, _etag) = access::get_user(ctx.backend().as_ref(), &ctx.cipher, "alice")
         .await
         .unwrap();

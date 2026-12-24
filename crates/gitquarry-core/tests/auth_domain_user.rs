@@ -220,3 +220,29 @@ async fn repos_granted_at_account_creation_show_up_on_the_repo() {
     .unwrap();
     assert_eq!(granted_on(&ctx, &repo_uid).await, ["bob"]);
 }
+
+/// Told as done, a mistyped fingerprint would leave a leaked key in place.
+#[tokio::test]
+async fn removing_what_the_account_does_not_have_is_refused_and_changes_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = gitquarry_test_support::ctx(dir.path());
+    let before = account(&ctx, "alice", None).await;
+
+    let error = user::remove_pubkey(&ctx, "alice", "SHA256:none", Locale::En)
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("no ssh key"), "{error:#}");
+    let error = user::remove_secondary_email(&ctx, "alice", "x@example.com", Locale::En)
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("additional addresses"), "{error:#}");
+
+    let (after, _etag) = access::get_user(ctx.backend().as_ref(), &ctx.cipher, "alice")
+        .await
+        .unwrap();
+    assert_eq!(
+        after.unwrap().session_epoch,
+        before.session_epoch,
+        "the sessions were ended"
+    );
+}
