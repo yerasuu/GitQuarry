@@ -19,9 +19,10 @@
 //! within [`TTL`].
 
 use crate::crypto::Cipher;
-use crate::storage::Backend;
+use crate::storage::uid::Uid;
+use crate::storage::{Backend, Cas, REPOS_PREFIX, get_json, list_all_keys};
 use anyhow::{Context, Result};
-use s3db::lsm::WriterLease;
+use s3db::lsm::{LeaseRecord, WriterLease};
 use std::future::Future;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -34,6 +35,9 @@ use tracing::{debug, warn};
 /// (`crate::backup::inventory`): it says what this bucket's servers are doing
 /// right now.
 pub const PREFIX: &str = ".conf/leases";
+
+/// What a lease on a repo's mirror work is called, before `/` and the repo's uid.
+pub const MIRROR_SYNC: &str = "mirror-sync";
 
 /// How long a lease outlives its holder's last renewal: the wait before the
 /// work of an instance that was killed can be taken over. A holder renews
@@ -185,4 +189,69 @@ async fn keep(
         warn!(lease = %name, error = %format!("{e:#}"), "lease not renewed, trying again");
     }
     held.release(backend.as_ref(), &cipher).await;
+}
+
+/// A lease on the mirror work of a repo that no longer exists.
+#[derive(Debug)]
+pub struct OrphanLease {
+    pub uid: Uid,
+    etag: String,
+}
+
+fn mirror_lease_key(uid: &Uid) -> String {
+    format!("{PREFIX}/{MIRROR_SYNC}/{uid}/WRITER-LEASE.json")
+}
+
+/// Every repo whose mirror work has a lease stored, alive or not, whether or not
+/// the repo exists.
+///
+/// # Errors
+///
+/// The leases couldn't be listed.
+pub async fn repos_with_mirror_lease(backend: &dyn Backend) -> Result<Vec<Uid>> {
+    let prefix = format!("{PREFIX}/{MIRROR_SYNC}/");
+    let keys = list_all_keys(backend, &prefix).await?;
+    Ok(keys
+        .iter()
+        .filter_map(|key| key.strip_prefix(&prefix)?.strip_suffix("/WRITER-LEASE.json"))
+        .filter(|uid| !uid.contains('/'))
+        .map(|uid| Uid::from(uid.to_string()))
+        .collect())
+}
+
+/// The expired leases on the mirror work of repos of which nothing is left. One
+/// still alive isn't an orphan even so: its holder is finishing, and gives it
+/// back itself. Nor is that of a repo that only lost its config or refs, which
+/// may get them back.
+///
+/// # Errors
+///
+/// The leases or the repos couldn't be listed, or a lease couldn't be read.
+pub async fn orphan_mirror_leases(backend: &dyn Backend, cipher: &Cipher) -> Result<Vec<OrphanLease>> {
+    let mut orphans = Vec::new();
+    for uid in repos_with_mirror_lease(backend).await? {
+        let (record, etag) = get_json::<LeaseRecord>(backend, &mirror_lease_key(&uid), cipher)
+            .await
+            .with_context(|| format!("reading the lease on the mirrors of repo {uid}"))?;
+        let Some(etag) = etag.filter(|_| record.is_expired(now_ms())) else {
+            continue;
+        };
+        if list_all_keys(backend, &format!("{REPOS_PREFIX}/{uid}/"))
+            .await?
+            .is_empty()
+        {
+            orphans.push(OrphanLease { uid, etag });
+        }
+    }
+    Ok(orphans)
+}
+
+/// Deletes the lease unless it changed since [`orphan_mirror_leases`] read it,
+/// which is the `Conflict`: somebody holds it again.
+///
+/// # Errors
+///
+/// The bucket refused or failed.
+pub async fn remove_orphan(backend: &dyn Backend, orphan: &OrphanLease) -> Result<Cas> {
+    backend.delete_cas(&mirror_lease_key(&orphan.uid), &orphan.etag).await
 }

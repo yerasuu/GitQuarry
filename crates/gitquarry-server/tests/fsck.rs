@@ -6,12 +6,14 @@ use gitquarry_core::app::AppContext;
 use gitquarry_core::backup::replica_mark;
 use gitquarry_core::crypto::bootstrap;
 use gitquarry_core::domain::repo;
+use gitquarry_core::lease;
 use gitquarry_core::storage::entities::{OwnerRef, Visibility};
 use gitquarry_core::storage::uid::Uid;
-use gitquarry_core::storage::{list_all_keys, settings};
+use gitquarry_core::storage::{list_all_keys, put_json, settings};
 use gitquarry_i18n::Locale;
 use gitquarry_test_support::undeletable::Undeletable;
 use gitquarry_test_support::{account, backend, ctx};
+use s3db::lsm::LeaseRecord;
 use std::path::Path;
 use std::process::Command;
 use std::sync::Arc;
@@ -495,13 +497,56 @@ async fn a_repo_whose_former_namespace_is_gone_is_not_put_back() {
     assert!(ctx.resolve_repo("nobody/proj").await.unwrap().is_none());
 }
 
+/// Leases on the mirrors of three repos: of a purged one, of one that exists,
+/// and one of a purged repo that a server still holds.
+async fn with_mirror_leases(ctx: &AppContext) -> [Uid; 3] {
+    let live = repo::create(ctx, "alice/live", None, None, None, Visibility::Private).await;
+    let uids = [Uid::new(), live.unwrap().unwrap().uid, Uid::new()];
+    for uid in &uids {
+        let record = LeaseRecord {
+            holder_id: "a server".to_string(),
+            acquired_at_ms: 0,
+            renewed_at_ms: if *uid == uids[2] { u64::MAX } else { 0 },
+            ttl_ms: 1,
+        };
+        put_json(ctx.backend.as_ref(), &lease_key(uid), &record, None, &ctx.cipher)
+            .await
+            .unwrap();
+    }
+    uids
+}
+
+fn lease_key(uid: &Uid) -> String {
+    format!("{}/mirror-sync/{uid}/WRITER-LEASE.json", lease::PREFIX)
+}
+
 #[tokio::test]
-async fn a_replica_keeps_its_stranded_repos() {
+async fn an_expired_lease_of_a_purged_repo_is_removed_with_apply() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = write_config(dir.path(), &dir.path().join("bucket"));
+    let [purged, live, held] = with_mirror_leases(&opened(dir.path()).await).await;
+    let before = listed(&dir.path().join("bucket")).await;
+
+    let out = fsck(&config, &[]);
+    assert!(out.contains(&format!("- repo {purged}")), "{out}");
+    assert!(!out.contains(live.as_str()) && !out.contains(held.as_str()), "{out}");
+    assert_eq!(listed(&dir.path().join("bucket")).await, before);
+
+    let out = fsck(&config, &["--apply"]);
+    assert!(out.contains("1 lease(s) removed"), "{out}");
+    let mut kept = before;
+    kept.retain(|key| *key != lease_key(&purged));
+    assert_eq!(listed(&dir.path().join("bucket")).await, kept);
+}
+
+#[tokio::test]
+async fn a_replica_keeps_its_leases_and_its_stranded_repos() {
     let dir = tempfile::tempdir().unwrap();
     let config = write_config(dir.path(), &dir.path().join("bucket"));
     {
         let ctx = opened(dir.path()).await;
         account(&ctx, "alice", None).await;
+        with_mirror_leases(&ctx).await;
         with_a_stranded_repo(&ctx, "alice/proj").await;
         ctx.backend
             .put_cas(replica_mark::KEY, b"mark".to_vec(), None)
@@ -513,7 +558,10 @@ async fn a_replica_keeps_its_stranded_repos() {
     let (succeeded, out) = run_fsck(&config, &["--apply"]);
 
     assert!(!succeeded, "{out}");
-    assert!(out.contains("no repo is put back"), "{out}");
+    assert!(
+        out.contains("no lease is removed") && out.contains("no repo is put back"),
+        "{out}"
+    );
     assert_eq!(listed(&dir.path().join("bucket")).await, before);
     let ctx = opened(dir.path()).await;
     assert!(ctx.resolve_repo("alice/proj").await.unwrap().is_none());

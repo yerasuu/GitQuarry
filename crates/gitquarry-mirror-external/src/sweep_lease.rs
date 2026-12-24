@@ -22,7 +22,7 @@ const USER_WAIT: Duration = Duration::from_secs(20);
 const USER_RETRY: Duration = Duration::from_secs(1);
 
 fn name(uid: &Uid) -> String {
-    format!("mirror-sync/{uid}")
+    format!("{}/{uid}", lease::MIRROR_SYNC)
 }
 
 /// For a sweep nobody asked for: `None` while another instance is at this

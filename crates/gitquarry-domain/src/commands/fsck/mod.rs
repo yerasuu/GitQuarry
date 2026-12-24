@@ -21,7 +21,8 @@
 //!
 //! And it reports a name a repo was moved away from and still holds, which
 //! `--apply` releases, see [`names`]; the redirects that outlived their use,
-//! which `--apply` removes, see [`redirects`]; and the permissions that a
+//! which `--apply` removes, see [`redirects`]; the leases left on the mirrors of
+//! purged repos, which it removes too, see [`leases`]; and the permissions that a
 //! group's team may have been given by mistake, see [`team_grants`].
 //!
 //! `--archived-credentials` runs a different check instead, see
@@ -33,6 +34,7 @@
 mod archived_credentials;
 mod git;
 mod inherited_data;
+mod leases;
 mod names;
 mod redirects;
 mod team_grants;
@@ -44,6 +46,7 @@ use gitquarry_core::backup::inventory;
 use gitquarry_core::domain::unfinished_creation;
 use gitquarry_core::storage::uid::Uid;
 use gitquarry_core::{config, storage};
+use leases::OrphanLeases;
 use names::FormerNames;
 use redirects::EndedRedirects;
 use std::collections::HashSet;
@@ -81,7 +84,8 @@ has left. If that is because another repo took the new name during the move,
 the repo opens under no name, and --apply puts it back under the former one,
 with that name's owner. And so is a redirect from a former name whose repo was purged, or
 whose name another repo or a group has taken: --apply removes it, except on a
-backup's replica, where it exits 1 if there are any.
+backup's replica, where it exits 1 if there are any. The same goes for the
+lease that a server killed during a mirror sync left on a repo purged since.
 
 It also lists, and never changes, the permissions that the 0.5 migration from
 teams to group members may have given by mistake: those on a repo with no
@@ -255,6 +259,7 @@ pub async fn run(rest: &[String]) -> Result<()> {
     let without_refs = unfinished_creation::repos_without_manifest(&backend).await?;
     let former_names = FormerNames::find(backend.as_ref(), &bucket_cfg).await?;
     let ended_redirects = EndedRedirects::find(backend.as_ref(), &bucket_cfg).await?;
+    let orphan_leases = OrphanLeases::find(backend.as_ref(), &bucket_cfg).await?;
     let team_grants = TeamGrants::find(backend.as_ref(), &bucket_cfg).await?;
 
     if markers.is_empty()
@@ -264,6 +269,7 @@ pub async fn run(rest: &[String]) -> Result<()> {
         && half_packs.is_empty()
         && former_names.is_empty()
         && ended_redirects.is_empty()
+        && orphan_leases.is_empty()
         && team_grants.is_empty()
     {
         info!("gitquarry: fsck clean -- {} repo(s) checked, nothing odd.", repos.len());
@@ -303,16 +309,17 @@ pub async fn run(rest: &[String]) -> Result<()> {
 
     former_names.report();
     ended_redirects.report();
+    orphan_leases.report();
     team_grants.report();
 
     if !apply {
         info!(
             "(dry-run -- run again with --apply to delete the placeholders, put back or release the former names and \
-             remove the redirects)"
+             remove the redirects and leases)"
         );
         return Ok(());
     }
-    if markers.is_empty() && former_names.is_empty() && ended_redirects.is_empty() {
+    if markers.is_empty() && former_names.is_empty() && ended_redirects.is_empty() && orphan_leases.is_empty() {
         info!("nothing --apply can fix (what was found is left untouched).");
         return Ok(());
     }
@@ -324,6 +331,7 @@ pub async fn run(rest: &[String]) -> Result<()> {
     let stranded = former_names.put_back(backend.as_ref()).await?;
     let unreleased = former_names.release(backend.as_ref()).await;
     let unremoved = ended_redirects.remove(backend.as_ref()).await?;
+    let leases_left = orphan_leases.remove(backend.as_ref()).await?;
     if stranded > 0 {
         bail!("{stranded} repo(s) couldn't be put back under a name that opens them, see above");
     }
@@ -332,6 +340,9 @@ pub async fn run(rest: &[String]) -> Result<()> {
     }
     if unremoved > 0 {
         bail!("{unremoved} redirect(s) weren't removed, see above");
+    }
+    if leases_left > 0 {
+        bail!("{leases_left} lease(s) weren't removed, see above");
     }
     Ok(())
 }

@@ -109,6 +109,9 @@ serves for the running version.
   took the new one during a move that couldn't be undone, and `--apply` puts
   them back under the former name, with the owner that name has. Only an admin's
   bulk move got them back.
+- `gitquarry fsck` lists the leases that a server killed during a mirror sync
+  left on repos purged since, and `--apply` removes them, except on a backup's
+  replica.
 - `gitquarry repos grant USER PERMISSION` and `gitquarry repos revoke USER`
   give or take away one user's permission on every repo selected, with the
   same plan, `--plan-digest` and audit entries as the other bulk actions.
