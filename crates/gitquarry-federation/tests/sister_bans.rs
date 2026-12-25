@@ -386,3 +386,69 @@ async fn lifting_a_ban_taken_over_from_a_sister_sticks() {
         assert!(!is_banned(backend, &cipher, name).await, "{name}");
     }
 }
+
+#[tokio::test]
+async fn one_unban_is_enough_when_a_sister_had_banned_the_peer_too() {
+    let dir = tempfile::tempdir().unwrap();
+    let backend = backend(dir.path());
+    let backend = backend.as_ref();
+    let cipher = cipher();
+    for name in ["pushed", "listed"] {
+        link(backend, &cipher, name, &format!("https://{name}.example")).await;
+        assert!(
+            peer::ban(backend, &cipher, name, "ours", "admin", AllowInsecure)
+                .await
+                .unwrap()
+        );
+    }
+    let bans = ["pushed", "listed"].map(|name| entry(name, &format!("https://{name}.example")));
+    let sis = spawn_sister(backend, &cipher, bans.to_vec()).await;
+    let reconcile = || sister::reconcile_with_sister(backend, &cipher, &sis, "shared", AllowInsecure);
+
+    sister::apply_ban_event(backend, &cipher, "sis", &ban("pushed", "https://pushed.example"))
+        .await
+        .unwrap();
+    reconcile().await.unwrap();
+    for name in ["pushed", "listed"] {
+        let stored = access::get_peer(backend, &cipher, name).await.unwrap().unwrap();
+        assert!(stored.banned && stored.synced_from_sister.is_none(), "{stored:?}");
+        assert_eq!(stored.ban_reason.as_deref(), Some("ours"));
+        assert!(peer::unban(backend, &cipher, name, AllowInsecure).await.unwrap());
+    }
+    reconcile().await.unwrap();
+
+    for name in ["pushed", "listed"] {
+        assert!(!is_banned(backend, &cipher, name).await, "{name}");
+    }
+}
+
+/// Versions that list every ban, not only their own, send this instance's
+/// back: no decision of the sister's to override.
+#[tokio::test]
+async fn a_local_ban_echoed_back_leaves_later_sister_bans_in_force() {
+    let dir = tempfile::tempdir().unwrap();
+    let backend = backend(dir.path());
+    let backend = backend.as_ref();
+    let cipher = cipher();
+    link(backend, &cipher, "acme", "https://acme.example").await;
+    assert!(
+        peer::ban(backend, &cipher, "acme", "ours", "admin", AllowInsecure)
+            .await
+            .unwrap()
+    );
+    let own = access::get_peer(backend, &cipher, "acme").await.unwrap().unwrap();
+    let echo = BanEventWire {
+        reason: own.ban_reason,
+        banned_by: own.banned_by,
+        banned_at: own.banned_at,
+        ..ban("acme", "https://acme.example")
+    };
+    sister::apply_ban_event(backend, &cipher, "sis", &echo).await.unwrap();
+    assert!(peer::unban(backend, &cipher, "acme", AllowInsecure).await.unwrap());
+
+    sister::apply_ban_event(backend, &cipher, "sis", &ban("acme", "https://acme.example"))
+        .await
+        .unwrap();
+
+    assert!(is_banned(backend, &cipher, "acme").await);
+}

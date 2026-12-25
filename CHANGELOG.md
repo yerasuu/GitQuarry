@@ -838,6 +838,9 @@ serves for the running version.
 - Banning a peer that a sister had already banned makes the ban this
   instance's own: that sister can no longer lift it, the other sisters are
   told, and lifting it later sticks even if the sister still lists its ban.
+- Lifting your own ban of a peer that a sister banned afterwards takes one
+  unban: the sister's ban came back at the next reconciliation and had to be
+  lifted again.
 - A ban, unban, access level, rate limit or sister change on `/_peers` that
   another change to the same peer overtook now says so and asks to try again;
   it was reported as saved without being stored.

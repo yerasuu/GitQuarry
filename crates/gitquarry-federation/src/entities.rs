@@ -130,8 +130,9 @@ pub struct Peer {
     /// credential matches.
     #[serde(default)]
     pub link_id: String,
-    /// An admin here lifted a ban this peer had from a sister, or replaced it
-    /// with one of their own: sisters' bans for it are ignored from then on,
+    /// An admin here lifted a ban this peer had from a sister, or it has or
+    /// had one of their own next to a sister's, whichever came first:
+    /// sisters' bans for it are ignored from then on,
     /// so the next reconciliation doesn't undo that decision. Unlinking drops
     /// it with the peer, so a peer linked anew follows its sisters again.
     #[serde(default)]

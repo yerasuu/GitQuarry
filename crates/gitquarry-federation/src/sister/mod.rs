@@ -369,8 +369,9 @@ impl BanBudget {
 ///
 /// A ban never lands on a peer that is, or is being made, a sister here (that
 /// relationship is both admins' decision), nor on one whose sister ban an
-/// admin here lifted ([`Peer::sister_ban_overridden`]). A new ban
-/// counts against [`MAX_BANS_PER_SISTER`].
+/// admin here lifted ([`Peer::sister_ban_overridden`]). One of a peer this
+/// instance banned itself changes nothing but that mark, so that lifting the
+/// ban here is enough. A new ban counts against [`MAX_BANS_PER_SISTER`].
 ///
 /// An unban only lifts a ban that this same sister put here: a ban this
 /// instance issued itself, or learned from another sister, is not
@@ -418,12 +419,18 @@ async fn apply_one(
     access::validate_peer_name(&event.peer_name).map_err(UserError::from_check)?;
     let (existing, etag) = Peer::get(backend, cipher, &event.peer_name).await?;
     let peer = match (event.action, existing) {
-        // Already banned here on someone else's word — most often this
-        // instance's own ban echoing back through the sister's list.
-        // Re-attributing it would stop a later local unban from reaching
-        // the sisters (`domain::peer::unban` propagates only this
-        // instance's own bans) and drop it from `total_bans_issued`.
-        (BanAction::Ban, Some(peer)) if peer.banned && peer.synced_from_sister.as_deref() != Some(sister_name) => {
+        // Already banned here on someone else's word: re-attributing it would
+        // stop a later local unban from reaching the sisters
+        // (`domain::peer::unban` propagates only this instance's own bans) and
+        // drop it from `total_bans_issued`.
+        (BanAction::Ban, Some(mut peer)) if peer.banned && peer.synced_from_sister.as_deref() != Some(sister_name) => {
+            // The sister wants it banned as well. Left unrecorded, it would ban
+            // the peer again as soon as the admin here lifts their own ban.
+            if peer.synced_from_sister.is_none() && !peer.sister_ban_overridden && !echoes(event, &peer) {
+                peer.sister_ban_overridden = true;
+                // A lost race is caught by the next tick, as below.
+                let _ = peer.put(backend, cipher, etag.as_deref()).await?;
+            }
             return Ok(Applied::Done);
         }
         (BanAction::Ban, Some(peer)) if peer.sister_confirmed || peer.sister_requested => {
@@ -505,6 +512,16 @@ async fn apply_one(
     // this codebase already has.
     let _ = peer.put(backend, cipher, etag.as_deref()).await?;
     Ok(Applied::BanStored)
+}
+
+/// Whether `event` is only this instance's own ban of `peer` coming back, with
+/// the text as a sister stores it: versions that list every ban, not only the
+/// ones they issued, do that.
+fn echoes(event: &BanEventWire, peer: &Peer) -> bool {
+    let reason = peer.ban_reason.as_deref().unwrap_or_default();
+    event.banned_at == peer.banned_at
+        && event.banned_by == clamp_ban_text(&peer.banned_by, MAX_BANNED_BY_CHARS)
+        && event.reason.as_deref().unwrap_or_default() == clamp_ban_text(reason, MAX_BAN_REASON_CHARS)
 }
 
 /// Applies an event `sister` pushed, as [`apply_ban_event`] does, and takes a
