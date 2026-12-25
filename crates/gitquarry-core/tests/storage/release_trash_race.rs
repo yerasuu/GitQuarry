@@ -103,7 +103,10 @@ impl Backend for Interleave {
     }
 
     async fn list_prefix(&self, prefix: &str) -> anyhow::Result<Vec<(String, u64)>> {
-        self.inner.list_prefix(prefix).await
+        let listed = self.inner.list_prefix(prefix).await?;
+        // How a read past the cache ends when there is no live release.
+        self.fire(prefix, Window::RestoreAfterPurgeReadsRelease).await;
+        Ok(listed)
     }
 
     async fn get_range(&self, key: &str, offset: u64, len: u64) -> anyhow::Result<Vec<u8>> {
@@ -115,6 +118,7 @@ impl Backend for Interleave {
     }
 
     async fn get_stream(&self, key: &str, dest: &Path) -> anyhow::Result<()> {
+        self.fire(key, Window::TrashBetweenPurgeReads).await;
         self.inner.get_stream(key, dest).await
     }
 

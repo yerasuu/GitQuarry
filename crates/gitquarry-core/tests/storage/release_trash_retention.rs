@@ -5,6 +5,7 @@ use gitquarry_core::storage::audit::format_unix_secs;
 use gitquarry_core::storage::remote::*;
 use gitquarry_core::storage::{Backend, Cas, get_json, put_json};
 use gitquarry_test_support::{backend, cipher};
+use s3db::{CacheConfig, CachedBackend};
 use serde_json::{Value, json};
 use std::path::Path;
 use std::sync::Arc;
@@ -197,6 +198,20 @@ async fn bytes_a_live_release_lists_again_are_kept() {
     assert_eq!(f.remote().put_release(&entry.record.meta, None).await.unwrap(), Cas::Ok);
 
     f.remote().purge_expired_trash(&id, ORIGIN, CUTOFF).await.unwrap();
+
+    assert!(f.has_bytes().await, "the live release lost its asset");
+}
+
+#[tokio::test]
+async fn bytes_another_process_has_just_listed_again_are_kept() {
+    let f = Fixture::new();
+    let id = f.trashed(|_| {}).await;
+    let entry = f.remote().list_release_trash(Some(TAG)).await.unwrap().remove(0);
+    let server: Arc<dyn Backend> = Arc::new(CachedBackend::new(Arc::clone(&f.store), CacheConfig::default()));
+    assert_eq!(remote(&server).get_release(TAG).await.unwrap().1, None);
+    assert_eq!(f.remote().put_release(&entry.record.meta, None).await.unwrap(), Cas::Ok);
+
+    remote(&server).purge_expired_trash(&id, ORIGIN, CUTOFF).await.unwrap();
 
     assert!(f.has_bytes().await, "the live release lost its asset");
 }

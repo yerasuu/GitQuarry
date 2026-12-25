@@ -24,6 +24,7 @@
 use super::{AssetMeta, RELEASE_META_SUFFIX, RELEASES_PREFIX, ReleaseMeta, Remote};
 use crate::crypto::Cipher;
 use crate::storage::audit::format_unix_secs;
+use crate::storage::uncached::Uncached;
 use crate::storage::{Backend, Cas, cas_retry_backoff, get_json, list_all_keys, put_json};
 use anyhow::{Context, Result};
 use gitquarry_wire::time::unix_secs;
@@ -31,6 +32,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::str::FromStr;
+use std::sync::Arc;
 use tracing::warn;
 
 const TRASH_PREFIX: &str = "release-trash";
@@ -792,9 +794,14 @@ impl Remote {
         tag: &str,
         except: &TrashId,
     ) -> Result<(BTreeMap<String, TrashStatus>, BTreeSet<String>)> {
+        // The cache can miss a release, or an asset of it, that another process has just restored.
+        let bucket = Remote {
+            backend: Arc::new(Uncached(Arc::clone(&self.backend))),
+            ..self.clone()
+        };
         let mut records = BTreeMap::new();
         let mut kept = BTreeSet::new();
-        for entry in self.list_release_trash(Some(tag)).await? {
+        for entry in bucket.list_release_trash(Some(tag)).await? {
             if &entry.id == except {
                 continue;
             }
@@ -803,7 +810,7 @@ impl Remote {
             }
             records.insert(entry.id.as_str().to_string(), entry.record.status);
         }
-        let (live, live_etag) = self
+        let (live, live_etag) = bucket
             .get_release(tag)
             .await
             .with_context(|| format!("reading release {tag} before purging {except}"))?;
