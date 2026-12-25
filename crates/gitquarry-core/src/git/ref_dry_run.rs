@@ -30,7 +30,8 @@ fn is_zero(oid: &str) -> bool {
 /// a hook git's quarantine variables already say so.
 ///
 /// If the future is dropped, git still ends on its own, since killing it would
-/// leave its locks behind, and [`stale_locks::clear`] waits for it.
+/// leave its locks behind, and [`stale_locks::clear`] waits for it, also from
+/// another process than this one.
 ///
 /// # Errors
 ///
@@ -70,6 +71,11 @@ pub(crate) async fn refusal(
         cmd.env("GIT_OBJECT_DIRECTORY", objects);
     }
     let writing = stale_locks::writing(git_dir).await;
+    if let Some(checking) = stale_locks::checking(git_dir).await {
+        // As its stdout only because that reaches git without `unsafe`. The few
+        // bytes git answers there overwrite those of the last one.
+        cmd.stdout(checking);
+    }
     let mut child = cmd.spawn().context("couldn't run git update-ref --stdin")?;
     let mut stdin = child.stdin.take().context("update-ref --stdin stdin")?;
     let ended = tokio::spawn(async move {

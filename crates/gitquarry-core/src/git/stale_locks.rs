@@ -4,6 +4,7 @@
 
 use std::collections::HashMap;
 use std::ffi::OsStr;
+use std::fs::{File, TryLockError};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 use std::time::Duration;
@@ -15,6 +16,13 @@ use tokio::time::Instant;
 /// one may still have its owner, which holds it for well under this unless it
 /// is one that [`writing`] announced.
 const ABANDONED_AFTER: Duration = Duration::from_secs(10);
+
+const POLL: Duration = Duration::from_millis(50);
+
+/// File in a mirror that a git which only checks refs keeps locked (`flock(2)`),
+/// so that other processes know of it: the `pre-receive` hook runs one, and
+/// outlives a push whose client left.
+const CHECKING: &str = ".gitquarry-checking-refs";
 
 /// By mirror, held for reading by each git that [`writing`] announced.
 static WRITERS: LazyLock<Mutex<HashMap<PathBuf, Arc<RwLock<()>>>>> = LazyLock::new(Mutex::default);
@@ -42,20 +50,55 @@ fn writers_of(git_dir: &Path) -> Arc<RwLock<()>> {
     Arc::clone(writers.entry(git_dir.to_path_buf()).or_default())
 }
 
-/// Whether a git that [`writing`] announced is still at work in `git_dir`. A
-/// `false` lasts only while the caller holds the mirror's exclusive lock.
+/// Announces to every process a git that holds the locks of the refs it checks,
+/// waiting for a [`clear`] under way. Whoever has the file open keeps the
+/// announcement, so git is handed it: that one ends when git does, even if the
+/// process that started it was killed.
+///
+/// `None`, which is logged, where the file can't be locked: some network
+/// filesystems can't, and a push must not fail for it.
+pub(super) async fn checking(git_dir: &Path) -> Option<File> {
+    lock_checking(git_dir, File::try_lock_shared).await
+}
+
+/// Polls, because a blocked `flock(2)` would keep its thread, and the lock once
+/// it came, after the caller is gone.
+async fn lock_checking(git_dir: &Path, try_lock: fn(&File) -> Result<(), TryLockError>) -> Option<File> {
+    let path = git_dir.join(CHECKING);
+    let opened = File::options().create(true).truncate(false).write(true).open(&path);
+    let error = match opened {
+        Ok(file) => loop {
+            match try_lock(&file) {
+                Ok(()) => return Some(file),
+                Err(TryLockError::WouldBlock) => tokio::time::sleep(POLL).await,
+                Err(TryLockError::Error(e)) => break e,
+            }
+        },
+        Err(e) => e,
+    };
+    tracing::warn!(path = %path.display(), %error, "couldn't lock the file that tells whether a push is checking refs");
+    None
+}
+
+/// Whether a git that [`writing`] or [`checking`] announced is still at work in
+/// `git_dir`. For the first, a `false` lasts only while the caller holds the
+/// mirror's exclusive lock; a hook that outlived its push can still start one of
+/// the second.
 pub(crate) fn is_being_written(git_dir: &Path) -> bool {
     writers_of(git_dir).try_write_owned().is_err()
+        || File::open(git_dir.join(CHECKING)).is_ok_and(|file| matches!(file.try_lock(), Err(TryLockError::WouldBlock)))
 }
 
 /// Removes the abandoned lock files of `git_dir` and its refs, waiting for the
 /// ones that may still have an owner, and first for every git that [`writing`]
-/// announced there, however long it takes. Best-effort: one that can't be removed
+/// or [`checking`] announced there, however long it takes. Best-effort: one that can't be removed
 /// is logged, and git reports it when it gets in the way.
 ///
 /// The caller must hold the mirror's exclusive lock.
 pub(crate) async fn clear(git_dir: &Path) {
     drop(writers_of(git_dir).write_owned().await);
+    // Kept to the end, since a hook takes no lock of ours before it starts one.
+    let _none_checking = lock_checking(git_dir, File::try_lock).await;
     let mut locks = Vec::new();
     let mut dirs = vec![git_dir.join("refs")];
     collect(git_dir, &mut locks, None).await;
@@ -79,7 +122,7 @@ pub(super) async fn clear_one(lock: &Path) {
         if unwritten.is_some_and(|age| age >= ABANDONED_AFTER) || asked.elapsed() >= ABANDONED_AFTER {
             break;
         }
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        tokio::time::sleep(POLL).await;
     }
     match tokio::fs::remove_file(lock).await {
         Ok(()) => tracing::warn!(path = %lock.display(), "removed a lock file whose git was killed"),

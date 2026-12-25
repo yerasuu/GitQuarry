@@ -22,7 +22,7 @@ async fn manifest(root: &Path, ctx: &AppContext) -> Manifest {
         .0
 }
 
-async fn mirror_path(ctx: &AppContext) -> PathBuf {
+pub(super) async fn mirror_path(ctx: &AppContext) -> PathBuf {
     let resolved = ctx.resolve_repo("alice/proj").await.unwrap().unwrap();
     ctx.open_mirror_read(&resolved).await.unwrap().path.clone()
 }
@@ -53,7 +53,7 @@ async fn assert_refused(root: &Path, ctx: &AppContext, work: &Work, args: &[&str
 
 /// Sends receive-pack `commands` as they are, for what git's own client
 /// refuses to send, with a pack of no objects behind them.
-async fn raw_push(work: &Work, url: &str, commands: &[String]) -> (reqwest::StatusCode, String) {
+pub(super) async fn raw_push(work: &Work, url: &str, commands: &[String]) -> (reqwest::StatusCode, String) {
     let mut body = Vec::new();
     for (i, command) in commands.iter().enumerate() {
         let capabilities = if i == 0 { "\0report-status" } else { "" };
