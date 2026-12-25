@@ -233,6 +233,7 @@ serves for the running version.
 - Mirrors that share a forge token ask the forge one request at a time between
   them, not each on its own, so a sweep of several no longer trips GitHub's
   secondary rate limits.
+- `gq mr view` says when the server left a damaged comment or review out.
 - Redirects from a moved repository's former name (web, raw and git) say `Cache-Control: no-store`, so a browser or client doesn't keep following one after the name is reused.
 - The notices after saving a repository's labels, topics, default branch, protections, required reviewers, LFS limit or signed commits, and the error for a new name with no letter or digit, follow the reader's language.
 - Creating a user with an SSH key on `/_users` records the key's fingerprint in the audit log.

@@ -275,6 +275,7 @@ pub async fn run(command: Command, ctx: &Ctx) -> Result<()> {
         Command::View { target } => {
             let body = client.get(mr_url(&client, &target, None).await?).await?;
             ctx.out.show(&body, describe);
+            ctx.out.more(&body);
         }
         Command::Create {
             repo,

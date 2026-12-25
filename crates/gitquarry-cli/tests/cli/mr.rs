@@ -224,3 +224,36 @@ async fn a_list_says_when_the_server_left_a_damaged_merge_request_out() {
     assert_eq!(body["items"].as_array().unwrap().len(), 2);
     assert_eq!(body["unreadable"], 1);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_view_says_when_the_server_left_a_damaged_comment_out() {
+    let server = Server::start().await;
+    server
+        .gq(&[
+            "mr", "create", "-R", REPO, "--source", "feature", "--target", "main", "--title", "t", "--json",
+        ])
+        .await
+        .ok();
+    server
+        .gq(&["mr", "comment", "-R", REPO, "1", "--body", "hi", "--json"])
+        .await
+        .ok();
+    let uid = server.ctx.resolve_repo(REPO).await.unwrap().unwrap().uid;
+    let comments = s3db::Collection::new_owned(format!("repos/{uid}/merges/1/comments"));
+    let backend = server.ctx.backend();
+    let name = comments.list_names(backend.as_ref()).await.unwrap().remove(0);
+    let (record, etag) = comments
+        .get::<serde_json::Value>(backend.as_ref(), &server.ctx.cipher, &name)
+        .await
+        .unwrap();
+    let mut record = record.unwrap();
+    record["created_at"] = serde_json::json!(5);
+    comments
+        .put(backend.as_ref(), &server.ctx.cipher, &name, &record, etag.as_deref())
+        .await
+        .unwrap();
+
+    let run = server.gq(&["mr", "view", "-R", REPO, "1"]).await;
+
+    assert!(run.ok().stderr.contains("left out 1"), "{}", run.stderr);
+}
