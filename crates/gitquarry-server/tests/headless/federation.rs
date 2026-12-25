@@ -282,7 +282,7 @@ async fn a_node_without_a_ui_is_linked_browsed_forked_and_proposed_to() {
     let trail = alice.get(&a, "/_audit").await.body;
     for (action, number) in [("merge_request.comment", 1), ("merge_request.create", 2)] {
         assert!(trail.contains(action), "no {action} entry: {trail}");
-        assert!(trail.contains(&format!("_remote/node-b/{REPO}#{number}")), "{trail}");
+        assert!(trail.contains(&format!("_remote/node-b/{REPO}!{number}")), "{trail}");
     }
 
     // B's own trail names the account there, and nothing A was refused.
@@ -299,9 +299,9 @@ async fn a_node_without_a_ui_is_linked_browsed_forked_and_proposed_to() {
     assert_eq!(
         federated,
         [
-            format!("bob merge_request.comment {REPO}#1"),
-            format!("bob merge_request.create {REPO}#1"),
-            format!("bob merge_request.create {REPO}#2"),
+            format!("bob merge_request.comment {REPO}!1"),
+            format!("bob merge_request.create {REPO}!1"),
+            format!("bob merge_request.create {REPO}!2"),
         ]
     );
 

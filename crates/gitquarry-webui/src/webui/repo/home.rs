@@ -366,7 +366,8 @@ pub(crate) async fn handler_index(
                 }
             }
             "merge_request.merge" => {
-                if let Some((repo, number)) = e.target.rsplit_once('#')
+                // `#` in entries written before merge requests took `!`.
+                if let Some((repo, number)) = e.target.rsplit_once(['!', '#'])
                     && visible_names.contains(repo)
                     && let Ok(number) = number.parse::<u64>()
                 {

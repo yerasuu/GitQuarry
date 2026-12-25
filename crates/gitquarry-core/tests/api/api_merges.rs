@@ -1765,3 +1765,32 @@ async fn an_oversize_description_left_as_it_is_does_not_block_an_edit() {
     let page = patch(json!({"description": format!("{long}y")})).await;
     assert_eq!(code(&page), "invalid_parameter", "{}", page.body);
 }
+
+#[tokio::test]
+async fn the_audit_log_names_a_merge_request_with_a_bang() {
+    let dir = tempfile::tempdir().unwrap();
+    let fx = fixture(dir.path()).await;
+    let bob = fx.token("bob", MERGE).await;
+    let number = fx.open(&bob, "topic-merge").await;
+    let mr = format!("/_api/v1/repos/:uid/merges/{number}");
+    let page = fx.post(&format!("{mr}/comments"), &bob, json!({"body": "lgtm"})).await;
+    assert_eq!(page.status, StatusCode::CREATED, "{}", page.body);
+    let page = fx
+        .post(&format!("{mr}/merge"), &bob, json!({"strategy": "merge"}))
+        .await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+
+    let mut entries: Vec<(String, String)> =
+        gitquarry_core::storage::audit::list_recent(&fx.ctx.backend(), &fx.ctx.cipher)
+            .await
+            .unwrap()
+            .into_iter()
+            .filter(|e| e.action.starts_with("merge_request."))
+            .map(|e| (e.action, e.target))
+            .collect();
+    entries.sort();
+    let target = format!("alice/proj!{number}");
+    let expected = ["merge_request.comment", "merge_request.create", "merge_request.merge"]
+        .map(|action| (action.to_string(), target.clone()));
+    assert_eq!(entries, expected);
+}

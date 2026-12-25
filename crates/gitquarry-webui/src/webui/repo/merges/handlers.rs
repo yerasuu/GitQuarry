@@ -270,7 +270,7 @@ pub(crate) async fn handler_create_post(
         &ctx.cipher,
         &me.username,
         "merge_request.create",
-        &format!("{name}#{}", mr.number),
+        &format!("{name}!{}", mr.number),
         None,
     )
     .await;
@@ -373,7 +373,7 @@ pub(crate) async fn handler_close_post(
         &ctx.cipher,
         &me.username,
         "merge_request.close",
-        &format!("{name}#{}", form.number),
+        &format!("{name}!{}", form.number),
         None,
     )
     .await;
@@ -413,7 +413,7 @@ pub(crate) async fn handler_reopen_post(
         &ctx.cipher,
         &me.username,
         "merge_request.reopen",
-        &format!("{name}#{}", form.number),
+        &format!("{name}!{}", form.number),
         None,
     )
     .await;
@@ -497,7 +497,7 @@ pub(crate) async fn handler_comment_post(
         &ctx.cipher,
         &me.username,
         "merge_request.comment",
-        &format!("{name}#{}", form.number),
+        &format!("{name}!{}", form.number),
         None,
     )
     .await;
@@ -560,7 +560,7 @@ pub(crate) async fn handler_comment_edit_post(
         &ctx.cipher,
         &me.username,
         "merge_request.comment.edit",
-        &format!("{name}#{}", form.number),
+        &format!("{name}!{}", form.number),
         None,
     )
     .await;
@@ -615,7 +615,7 @@ pub(crate) async fn handler_comment_delete_post(
         &ctx.cipher,
         &me.username,
         "merge_request.comment.delete",
-        &format!("{name}#{}", form.number),
+        &format!("{name}!{}", form.number),
         None,
     )
     .await;
@@ -698,7 +698,7 @@ pub(crate) async fn handler_review_post(
         &ctx.cipher,
         &me.username,
         "merge_request.review",
-        &format!("{name}#{}", form.number),
+        &format!("{name}!{}", form.number),
         None,
     )
     .await;
@@ -776,7 +776,7 @@ pub(crate) async fn handler_merge_post(
                 &ctx.cipher,
                 &me.username,
                 "merge_request.merge",
-                &format!("{name}#{}", form.number),
+                &format!("{name}!{}", form.number),
                 Some(sha),
             )
             .await;
@@ -943,7 +943,7 @@ pub(crate) async fn handler_edit_metadata_post(
         &ctx.cipher,
         &me.username,
         "merge_request.edit_metadata",
-        &format!("{name}#{}", form.number),
+        &format!("{name}!{}", form.number),
         None,
     )
     .await;
@@ -980,7 +980,7 @@ pub(crate) async fn handler_mark_draft_post(
         &ctx.cipher,
         &me.username,
         "merge_request.mark_draft",
-        &format!("{name}#{}", form.number),
+        &format!("{name}!{}", form.number),
         None,
     )
     .await;
@@ -1020,7 +1020,7 @@ pub(crate) async fn handler_mark_ready_post(
         &ctx.cipher,
         &me.username,
         "merge_request.mark_ready",
-        &format!("{name}#{}", form.number),
+        &format!("{name}!{}", form.number),
         None,
     )
     .await;

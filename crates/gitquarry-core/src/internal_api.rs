@@ -512,7 +512,7 @@ async fn audit_federated(ctx: &AppContext, account: &str, action: &str, repo: &s
         &ctx.cipher,
         account,
         action,
-        &format!("{repo}#{number}"),
+        &format!("{repo}!{number}"),
         Some("via=federation".to_string()),
     )
     .await;

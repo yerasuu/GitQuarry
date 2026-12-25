@@ -640,7 +640,7 @@ async fn a_remote_comment_is_csrf_checked_here_and_re_encoded_without_the_token(
     );
     assert_eq!(
         audited(&ctx).await,
-        ["bob merge_request.comment _remote/instance-b/acme/demo#7 "]
+        ["bob merge_request.comment _remote/instance-b/acme/demo!7 "]
     );
 }
 
@@ -701,7 +701,7 @@ async fn a_remote_comment_that_was_not_taken_goes_back_with_the_reason() {
         assert_eq!(page.location(), "/_remote/instance-b/acme/demo?view=merge&number=7");
         let flash = page.cookie("gq_flash");
         assert!(flash.contains(&url_encode(shown)), "{flash}");
-        let entry = |why| format!("bob merge_request.unconfirmed _remote/instance-b/acme/demo#7 action=comment, {why}");
+        let entry = |why| format!("bob merge_request.unconfirmed _remote/instance-b/acme/demo!7 action=comment, {why}");
         assert_eq!(audited(&ctx).await, Vec::from_iter(trail.map(entry)));
     }
 }
@@ -795,7 +795,7 @@ async fn a_new_remote_merge_request_is_checked_forwarded_and_audited() {
     let trail = audited(&ctx).await;
     assert_eq!(trail.len(), 1, "{trail:?}");
     assert!(
-        trail[0].starts_with("bob merge_request.create _remote/instance-b/acme/demo#12"),
+        trail[0].starts_with("bob merge_request.create _remote/instance-b/acme/demo!12"),
         "{trail:?}"
     );
 }
@@ -1304,7 +1304,7 @@ async fn a_write_on_a_peer_that_got_no_answer_is_audited_as_unconfirmed() {
         (
             "/_remote_pulls/comment",
             comment.as_str(),
-            format!("_remote/acme{}/acme/demo#7 action=comment", &long[..196]),
+            format!("_remote/acme{}/acme/demo!7 action=comment", &long[..196]),
         ),
         (
             "/_remote_pulls/create",

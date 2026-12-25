@@ -178,7 +178,7 @@ pub(super) struct PeerWrite<'a, B> {
 impl<B> PeerWrite<'_, B> {
     /// The target of its audit entries.
     pub(super) fn target(&self) -> String {
-        let number = self.number.map(|number| format!("#{number}")).unwrap_or_default();
+        let number = self.number.map(|number| format!("!{number}")).unwrap_or_default();
         format!("_remote/{}/{}{number}", auditable(self.peer), auditable(self.repo))
     }
 }

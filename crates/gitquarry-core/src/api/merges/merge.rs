@@ -108,7 +108,7 @@ pub(in crate::api) async fn merge(
                     principal,
                     "merge_request.merge",
                     &resolved.uid,
-                    &format!("{}#{number}", gate.target.full_name),
+                    &format!("{}!{number}", gate.target.full_name),
                     Some(sha.clone()),
                 )
                 .await;

@@ -1155,9 +1155,9 @@ async fn what_a_peer_s_token_writes_is_audited_under_its_account() {
     assert_eq!(
         trail,
         [
-            "bob merge_request.comment acme/demo#1 via=federation".to_string(),
-            format!("bob merge_request.create acme/demo#{} via=federation", opened["number"]),
-            "bob merge_request.merge acme/demo#1 via=federation".to_string(),
+            "bob merge_request.comment acme/demo!1 via=federation".to_string(),
+            format!("bob merge_request.create acme/demo!{} via=federation", opened["number"]),
+            "bob merge_request.merge acme/demo!1 via=federation".to_string(),
         ]
     );
 }

@@ -922,6 +922,48 @@ async fn bulk_close_applies_to_every_checked_row() {
     }
 }
 
+#[tokio::test]
+async fn the_audit_log_names_a_merge_request_with_a_bang() {
+    let f = fixture().await;
+    add_user(&f.ctx, "carol", Some(Permission::Developer)).await;
+    let carol = login(&f.app, "carol").await;
+    let uid = f.repo.uid.as_str();
+
+    let create = [
+        ("repo_uid", uid),
+        ("source_branch", "feature"),
+        ("target_branch", "main"),
+        ("title", "Add widget"),
+        ("description", "d"),
+    ];
+    let response = carol.post(&f.app, "/_merges/create/team/proj", &create).await;
+    assert_eq!(response.status, StatusCode::SEE_OTHER, "{}", response.body);
+    for (route, extra) in [
+        ("comment", Some(("body", "hello"))),
+        ("close", None),
+        ("reopen", None),
+        ("merge", None),
+    ] {
+        let fields: Vec<_> = [("repo_uid", uid), ("number", "1")].into_iter().chain(extra).collect();
+        let response = carol
+            .post(&f.app, &format!("/_merges/{route}/team/proj"), &fields)
+            .await;
+        assert_eq!(response.status, StatusCode::SEE_OTHER, "{route}: {}", response.body);
+    }
+
+    let entries: Vec<(String, String)> = gitquarry_core::storage::audit::list_recent(&f.ctx.backend(), &f.ctx.cipher)
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|e| e.action.starts_with("merge_request."))
+        .map(|e| (e.action, e.target))
+        .collect();
+    for action in ["create", "comment", "close", "reopen", "merge"] {
+        let entry = (format!("merge_request.{action}"), "team/proj!1".to_string());
+        assert!(entries.contains(&entry), "{action}: {entries:?}");
+    }
+}
+
 /// The form is open to anonymous visitors of a public repo, so whoever pushes
 /// the template would otherwise choose how much each of them costs.
 #[tokio::test]

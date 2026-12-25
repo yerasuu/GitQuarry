@@ -164,7 +164,7 @@ pub(crate) async fn handler_create_post(
                 &ctx.cipher,
                 &user.username,
                 "merge_request.create",
-                &format!("{link_name}#{number}"),
+                &format!("{link_name}!{number}"),
                 None,
             )
             .await;

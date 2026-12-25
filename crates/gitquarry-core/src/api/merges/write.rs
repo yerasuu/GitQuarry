@@ -32,7 +32,7 @@ async fn record(
         principal,
         action,
         &gate.target.resolved.uid,
-        &format!("{}#{number}", gate.target.full_name),
+        &format!("{}!{number}", gate.target.full_name),
         detail,
     )
     .await;

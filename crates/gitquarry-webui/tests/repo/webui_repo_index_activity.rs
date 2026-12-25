@@ -103,11 +103,10 @@ async fn describes_pushes_releases_and_merged_mrs() {
         &ctx.cipher,
         "alice",
         "merge_request.merge",
-        "acme/two#41",
+        "acme/two!41",
         None,
     )
     .await;
-
     let entries = sidebar(ctx).await;
     for expected in [
         "acme/one 1 commit pushed to main",
@@ -121,6 +120,26 @@ async fn describes_pushes_releases_and_merged_mrs() {
             "missing {expected:?} in {entries:?}"
         );
     }
+}
+
+/// Audit entries written before merge requests took `!` name one with `#`.
+#[tokio::test]
+async fn reads_a_merged_mr_the_audit_log_names_with_a_hash() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = Arc::new(ctx(dir.path()));
+    pushed_repo(&ctx, "acme/one", Visibility::Public, 1, 1, Some("main")).await;
+    gitquarry_core::storage::audit::record(
+        ctx.backend().as_ref(),
+        &ctx.cipher,
+        "alice",
+        "merge_request.merge",
+        "acme/one#40",
+        None,
+    )
+    .await;
+
+    let entries = sidebar(ctx).await;
+    assert!(entries.iter().any(|e| e == "acme/one MR !40 merged"), "{entries:?}");
 }
 
 #[tokio::test]
@@ -144,7 +163,7 @@ async fn never_mentions_a_repo_the_viewer_cannot_see() {
         &ctx.cipher,
         "alice",
         "merge_request.merge",
-        "acme/secret#7",
+        "acme/secret!7",
         None,
     )
     .await;
