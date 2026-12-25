@@ -207,6 +207,7 @@ serves for the running version.
   for callers at the address of its web or git URL); an empty field returns
   it to the instance's limit. It applies to the next request.
 - `[mirrors] pack_max_memory_mib`: the most memory each git process that reads or writes the packs exchanged with an external forge, or the pack a history publish mirror keeps in the bucket, may take. A run that goes over it is stopped, and the mirror's refs show an error that names the key. There is no limit by default. Linux only. `gitquarry config check` prints it.
+- `[maintenance] repack_at_packs`: after a push that leaves a repository with that many packs, the server consolidates them as `gitquarry repack` does, which also deletes the packs of pushes that failed after their upload and corrects the repository's size. Off by default. Clones and pushes of that repository wait meanwhile.
 
 ### Changed
 

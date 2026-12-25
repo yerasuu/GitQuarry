@@ -413,6 +413,22 @@ fn rejects_lfs_limits_outside_their_range_or_unknown_keys() {
 }
 
 #[test]
+fn the_automatic_repack_is_off_unless_given_a_number_of_packs_in_range() {
+    assert_eq!(load(ONE_BUCKET).unwrap().maintenance().repack_at_packs, 0);
+    let section = |line: &str| load(&format!("{ONE_BUCKET}\n[maintenance]\n{line}\n"));
+    assert_eq!(section("").unwrap().maintenance().repack_at_packs, 0);
+    for packs in [0, 2, 10_000] {
+        let config = section(&format!("repack_at_packs = {packs}")).unwrap();
+        assert_eq!(config.maintenance().repack_at_packs, packs);
+    }
+    for packs in [1, 10_001] {
+        let err = section(&format!("repack_at_packs = {packs}")).unwrap_err();
+        assert!(format!("{err:#}").contains("out of range"), "{err:#}");
+    }
+    assert!(section("repack_at_pack = 50").is_err());
+}
+
+#[test]
 fn the_shutdown_grace_is_unset_by_default_and_read_in_seconds() {
     assert_eq!(load(ONE_BUCKET).unwrap().shutdown_grace(), None);
     let config = load(&format!("shutdown_grace_secs = 30\n{ONE_BUCKET}")).unwrap();

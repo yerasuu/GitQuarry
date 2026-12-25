@@ -364,6 +364,36 @@ impl LfsSection {
     }
 }
 
+/// `[maintenance]`: what the server does to a repo's storage by itself.
+/// Optional, and off unless a key turns it on.
+///
+/// ```toml
+/// [maintenance]
+/// repack_at_packs = 50
+/// ```
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct MaintenanceSection {
+    /// Packs at which a push gets its repo repacked, see
+    /// [`crate::maintenance::auto`]. `0`, the default, never does; otherwise
+    /// from 2 to 10000.
+    pub repack_at_packs: usize,
+}
+
+impl MaintenanceSection {
+    fn check(&self, path: &Path) -> Result<()> {
+        // A repack leaves one pack, so at 1 every push would start another.
+        if !matches!(self.repack_at_packs, 0 | 2..=10_000) {
+            bail!(
+                "[maintenance] repack_at_packs = {} in {} is out of range (use 2 to 10000, or 0 for no automatic repack)",
+                self.repack_at_packs,
+                path.display()
+            );
+        }
+        Ok(())
+    }
+}
+
 /// `[web]` in `gitquarry.toml`: the browsing UI. Optional.
 ///
 /// ```toml
@@ -422,6 +452,8 @@ struct RawConfig {
     webhooks: crate::webhooks::DestinationPolicy,
     #[serde(default)]
     mirrors: MirrorsSection,
+    #[serde(default)]
+    maintenance: MaintenanceSection,
     /// Which bucket this instance serves when no `--bucket` is passed. Only
     /// meaningful with several sections configured, which is the normal
     /// shape once a bucket exists purely as a backup destination
@@ -519,6 +551,7 @@ pub struct Config {
     web: WebSection,
     webhooks: crate::webhooks::DestinationPolicy,
     mirrors: MirrorsSection,
+    maintenance: MaintenanceSection,
     default_bucket: Option<String>,
     push_create: Option<Visibility>,
     trust_forwarded_for: bool,
@@ -663,6 +696,7 @@ impl Config {
         }
         raw.api.check(path)?;
         raw.lfs.check(path)?;
+        raw.maintenance.check(path)?;
         let shutdown_grace = raw
             .shutdown_grace_secs
             .map(crate::shutdown::Grace::try_from)
@@ -683,6 +717,7 @@ impl Config {
             web: raw.web,
             webhooks: raw.webhooks,
             mirrors: raw.mirrors,
+            maintenance: raw.maintenance,
             default_bucket: raw.default_bucket,
             push_create: raw.allow_push_create.then_some(raw.push_create_visibility),
             trust_forwarded_for: raw.trust_forwarded_for,
@@ -749,6 +784,11 @@ impl Config {
     /// `[mirrors]`, or its defaults when the section is absent.
     pub fn mirrors(&self) -> &MirrorsSection {
         &self.mirrors
+    }
+
+    /// `[maintenance]`, or its defaults when the section is absent.
+    pub fn maintenance(&self) -> &MaintenanceSection {
+        &self.maintenance
     }
 
     /// The visibility of a repo created by pushing to a name that doesn't

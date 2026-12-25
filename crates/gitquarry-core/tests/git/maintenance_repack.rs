@@ -7,6 +7,7 @@ use gitquarry_core::storage::uid::Uid;
 use gitquarry_core::{git, mirror, storage};
 use gitquarry_test_support::{Work, ctx};
 use std::path::Path;
+use std::sync::Arc;
 use std::time::Duration;
 
 const MAIN: &str = "refs/heads/main";
@@ -331,4 +332,40 @@ async fn a_mirror_synced_during_the_repack_drops_the_old_packs_afterwards() {
     local.sort();
     assert_eq!(local, repo.remote.list_pack_names().await.unwrap());
     assert!(git::objects_complete(&mirror.path, &head).await.unwrap());
+}
+
+/// What says that objects are still needed may have been written by another process a moment ago.
+#[tokio::test]
+async fn the_kept_objects_are_not_read_from_the_cache() {
+    const RECORD: &str = "record";
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = ctx(dir.path());
+    let (repo, ..) = two_packs(&ctx).await;
+    let cached: Arc<dyn Backend> = Arc::new(s3db::CachedBackend::new(
+        Arc::clone(&ctx.backend),
+        s3db::CacheConfig::default(),
+    ));
+    ctx.backend.put_cas(RECORD, b"old".to_vec(), None).await.unwrap();
+    let (_, etag) = cached.get(RECORD).await.unwrap();
+    let written = ctx.backend.put_cas(RECORD, b"new".to_vec(), etag.as_deref()).await;
+    assert_eq!(written.unwrap(), storage::Cas::Ok);
+    assert_eq!(cached.get(RECORD).await.unwrap().0, b"old");
+    let kept = async |backend: &dyn Backend, _: &Cipher, _: &Uid| {
+        assert_eq!(backend.get(RECORD).await?.0, b"new");
+        assert!(backend.delete(RECORD).await.is_err());
+        Ok(Vec::new())
+    };
+
+    let outcome = repack_repo(
+        &cached,
+        &ctx.cipher,
+        &repo.uid,
+        git::DEFAULT_MAX_PACK_SIZE_BYTES,
+        &ctx.locks,
+        kept,
+    )
+    .await
+    .unwrap();
+
+    assert!(matches!(outcome, RepackOutcome::Repacked { .. }), "{outcome:?}");
 }

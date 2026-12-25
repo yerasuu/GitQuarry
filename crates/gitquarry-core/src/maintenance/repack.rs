@@ -21,6 +21,7 @@ use crate::app::Locks;
 use crate::crypto::Cipher;
 use crate::storage::remote::{Remote, RepoStore};
 use crate::storage::uid::Uid;
+use crate::storage::uncached::Uncached;
 use crate::storage::{Backend, Cas};
 use crate::{git, storage, validate};
 use anyhow::{Context, Result, bail};
@@ -29,6 +30,7 @@ use gitquarry_wire::without_contents;
 use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::Arc;
+use tokio::sync::OwnedRwLockWriteGuard;
 use tracing::{info, warn};
 
 /// An object [`repack_repo`] keeps although no ref of the manifest reaches
@@ -81,7 +83,9 @@ pub enum RepackOutcome {
 /// refs, never before: a ref deleted after that read is still in the mirror,
 /// and one deleted before it has its record written first (the deleting side
 /// records before it deletes), so no object is missed between the two reads.
-/// It runs with the lock held, so it must not take this repo's lock itself.
+/// It runs with the lock held, so it must not take this repo's lock itself. The
+/// backend it gets is read-only and never answers from the read cache, where a
+/// record another process has just written may be missing.
 ///
 /// Afterwards the repo's best-effort `pack_bytes` counter is set to the
 /// measured total with a CAS, correcting the drift `mirror::hook` (which only
@@ -101,7 +105,59 @@ pub async fn repack_repo(
     mirror_locks: &Locks,
     kept_objects: impl AsyncFn(&dyn Backend, &Cipher, &Uid) -> Result<Vec<KeptObject>>,
 ) -> Result<RepackOutcome> {
-    let _guard = mirror_locks.lock(repo_uid.as_str()).await;
+    let copy = match prepare(backend, cipher, repo_uid, mirror_locks).await? {
+        Prepared::AlreadyPacked(stats) => return Ok(RepackOutcome::AlreadyPacked(stats)),
+        Prepared::Ready(copy) => copy,
+    };
+    let kept = kept_objects(&Uncached(Arc::clone(backend)), cipher, repo_uid).await?;
+    finish(copy, &kept, backend.as_ref(), cipher, repo_uid, max_pack_size_bytes).await
+}
+
+/// [`repack_repo`] for a spawned task: the future of a generic `AsyncFn`
+/// can't be proved `Send`, that of a [`ReadKeptObjects`] is.
+///
+/// # Errors
+///
+/// As [`repack_repo`].
+pub(super) async fn repack_repo_spawned(
+    backend: &Arc<dyn Backend>,
+    cipher: &Arc<Cipher>,
+    repo_uid: &Uid,
+    max_pack_size_bytes: u64,
+    mirror_locks: &Locks,
+    kept_objects: ReadKeptObjects,
+) -> Result<RepackOutcome> {
+    let copy = match prepare(backend, cipher, repo_uid, mirror_locks).await? {
+        Prepared::AlreadyPacked(stats) => return Ok(RepackOutcome::AlreadyPacked(stats)),
+        Prepared::Ready(copy) => copy,
+    };
+    let kept = kept_objects(&Uncached(Arc::clone(backend)), cipher, repo_uid).await?;
+    finish(copy, &kept, backend.as_ref(), cipher, repo_uid, max_pack_size_bytes).await
+}
+
+enum Prepared {
+    AlreadyPacked(PackStats),
+    Ready(ThrowawayCopy),
+}
+
+/// The repo as [`prepare`] found it, its exclusive lock held.
+struct ThrowawayCopy {
+    remote: Remote,
+    mirror: tempfile::TempDir,
+    old_packs: Vec<String>,
+    before: PackStats,
+    _guard: OwnedRwLockWriteGuard<()>,
+}
+
+/// Lists the packs, fences the writers and downloads the repo, in that order:
+/// see [`repack_repo`].
+async fn prepare(
+    backend: &Arc<dyn Backend>,
+    cipher: &Arc<Cipher>,
+    repo_uid: &Uid,
+    mirror_locks: &Locks,
+) -> Result<Prepared> {
+    let guard = mirror_locks.lock(repo_uid.as_str()).await;
     let remote = Remote::new(
         Arc::clone(backend),
         format!("{}/{repo_uid}", storage::REPOS_PREFIX),
@@ -112,17 +168,37 @@ pub async fn repack_repo(
     let old_packs = store.list_pack_names().await?;
     let before = pack_stats(backend.as_ref(), repo_uid).await?;
     if old_packs.len() <= 1 {
-        return Ok(RepackOutcome::AlreadyPacked(before));
+        return Ok(Prepared::AlreadyPacked(before));
     }
     store.fence_writers().await.context("nothing was repacked or deleted")?;
 
-    let tmp = tempfile::tempdir().context("creating temp directory")?;
-    let mirror_path = tmp.path();
+    let mirror = tempfile::tempdir().context("creating temp directory")?;
+    let mirror_path = mirror.path();
     git::init_bare(mirror_path, crate::mirror::stored_object_format(&remote).await?).await?;
     let refused = crate::mirror::sync_bare_repo_from_s3(&remote, mirror_path).await?;
     keep_refused(mirror_path, &refused).await?;
-    let kept = kept_objects(backend.as_ref(), cipher, repo_uid).await?;
-    let kept = keep(mirror_path, &kept).await?;
+    Ok(Prepared::Ready(ThrowawayCopy {
+        remote,
+        mirror,
+        old_packs,
+        before,
+        _guard: guard,
+    }))
+}
+
+/// Repacks `copy` with `kept` in it, and replaces the packs in the bucket.
+async fn finish(
+    copy: ThrowawayCopy,
+    kept: &[KeptObject],
+    backend: &dyn Backend,
+    cipher: &Cipher,
+    repo_uid: &Uid,
+    max_pack_size_bytes: u64,
+) -> Result<RepackOutcome> {
+    let store = copy.remote.store();
+    let mirror_path = copy.mirror.path();
+    let before = copy.before;
+    let kept = keep(mirror_path, kept).await?;
     info!(repo = %repo_uid, packs = before.count, kept, "running git repack");
     git::repack(mirror_path, max_pack_size_bytes).await?;
 
@@ -140,7 +216,7 @@ pub async fn repack_repo(
     }
 
     let mut deleted = 0;
-    for base_name in &old_packs {
+    for base_name in &copy.old_packs {
         store.delete_pack(base_name).await?;
         deleted += 1;
     }
@@ -150,7 +226,7 @@ pub async fn repack_repo(
         warn!(repo = %repo_uid, error = %without_contents(&e), "a local mirror may keep the packs just deleted until the next push");
     }
 
-    let after = record_pack_bytes(backend.as_ref(), cipher, repo_uid).await?;
+    let after = record_pack_bytes(backend, cipher, repo_uid).await?;
     Ok(RepackOutcome::Repacked {
         before,
         after,
@@ -212,13 +288,21 @@ async fn record_pack_bytes(backend: &dyn Backend, cipher: &Cipher, repo_uid: &Ui
 /// Counted straight from the backend's own per-object sizes in one listing,
 /// no per-pack round trip.
 pub async fn pack_stats(backend: &dyn Backend, repo_uid: &Uid) -> Result<PackStats> {
+    let sizes = pack_sizes(backend, repo_uid).await?;
+    Ok(PackStats {
+        count: sizes.len(),
+        bytes: sizes.iter().sum(),
+    })
+}
+
+pub(super) async fn pack_sizes(backend: &dyn Backend, repo_uid: &Uid) -> Result<Vec<u64>> {
     let prefix = format!("{}/{repo_uid}/objects/pack/", storage::REPOS_PREFIX);
     let objects = backend.list_prefix(&prefix).await?;
-    let packs = objects.iter().filter(|(k, _)| k.ends_with(".pack"));
-    Ok(PackStats {
-        count: packs.clone().count(),
-        bytes: packs.map(|(_, size)| *size).sum(),
-    })
+    Ok(objects
+        .into_iter()
+        .filter(|(key, _)| key.ends_with(".pack"))
+        .map(|(_, size)| size)
+        .collect())
 }
 
 /// Prefix of the refs [`keep`] writes. Only ever in the throwaway mirror,

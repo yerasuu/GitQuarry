@@ -30,7 +30,8 @@
 use super::pack_catalog::{PACK_CATALOG_SUFFIX, PackCatalog};
 use super::{REPO_CONFIG_SUFFIX, Remote, list_all_keys};
 use crate::storage::entities::RepoConfig;
-use crate::storage::{Cas, cas_retry_backoff, get_json, put_json};
+use crate::storage::uncached::Uncached;
+use crate::storage::{Backend, Cas, cas_retry_backoff, get_json, put_json};
 use anyhow::{Context, Result, bail};
 use futures::stream::{self, TryStreamExt};
 use gitquarry_wire::without_contents;
@@ -38,6 +39,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::Path;
+use std::sync::Arc;
 use tracing::warn;
 
 /// Name of the object that acts as a repo's source of truth: refs + HEAD.
@@ -89,16 +91,7 @@ impl<'a> RepoStore<'a> {
 
     async fn get_uncached<T: DeserializeOwned>(&self, suffix: &str) -> Result<T> {
         let key = self.remote.key(suffix);
-        let sealed = tempfile::Builder::new()
-            .prefix(".gitquarry-tmp-")
-            .tempfile()
-            .with_context(|| format!("creating a temp file for {key}"))?
-            .into_temp_path();
-        // The only read of a whole object that no cache answers.
-        self.remote.backend.get_stream(&key, &sealed).await?;
-        let sealed = tokio::fs::read(&sealed)
-            .await
-            .with_context(|| format!("reading downloaded {key}"))?;
+        let (sealed, _etag) = Uncached(Arc::clone(&self.remote.backend)).get(&key).await?;
         let plain = self
             .remote
             .cipher

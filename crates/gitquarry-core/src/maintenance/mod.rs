@@ -2,5 +2,6 @@
 //! shared by the operator commands (`gitquarry-domain`) and anything the
 //! server runs itself.
 
+pub mod auto;
 pub mod lfs;
 pub mod repack;

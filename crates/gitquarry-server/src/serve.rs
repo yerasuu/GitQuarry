@@ -248,6 +248,7 @@ pub async fn run(rest: &[String]) -> Result<()> {
         trust_forwarded_for,
         webhooks_cfg,
         mirrors_cfg,
+        maintenance_cfg,
         api_cfg,
         lfs_cfg,
         config_shutdown,
@@ -262,6 +263,7 @@ pub async fn run(rest: &[String]) -> Result<()> {
         let trust_forwarded_for = conf.trust_forwarded_for();
         let webhooks_cfg = conf.webhooks().clone();
         let mirrors_cfg = conf.mirrors().clone();
+        let maintenance_cfg = conf.maintenance().clone();
         let api_cfg = conf.api().clone();
         let lfs_cfg = conf.lfs().clone();
         // Without --bucket: whatever `default_bucket` names, or the single
@@ -357,6 +359,7 @@ pub async fn run(rest: &[String]) -> Result<()> {
                 trust_forwarded_for,
                 webhooks_cfg,
                 mirrors_cfg,
+                maintenance_cfg,
                 api_cfg,
                 lfs_cfg,
                 config_shutdown,
@@ -376,6 +379,7 @@ pub async fn run(rest: &[String]) -> Result<()> {
                 trust_forwarded_for,
                 webhooks_cfg,
                 mirrors_cfg,
+                maintenance_cfg,
                 api_cfg,
                 lfs_cfg,
                 config_shutdown,
@@ -385,7 +389,7 @@ pub async fn run(rest: &[String]) -> Result<()> {
         // First run, no `gitquarry.toml` at all yet — `[federation]`/`[tracker]`/`[artifacts]` can't
         // exist either, and the setup wizard writes a bucket-only config, so
         // `trust_forwarded_for` is off too until an operator opts in by hand,
-        // and `[api]`, `[lfs]`, `[webhooks]` and the shutdown
+        // and `[api]`, `[lfs]`, `[webhooks]`, `[maintenance]` and the shutdown
         // grace keep their defaults.
         if !config::Config::web_without_file()?.enabled {
             return Err(needs_setup_commands(
@@ -411,6 +415,7 @@ pub async fn run(rest: &[String]) -> Result<()> {
             false,
             Default::default(),
             config::MirrorsSection::default(),
+            config::MaintenanceSection::default(),
             config::ApiSection::default(),
             config::LfsSection::default(),
             (None, None),
@@ -704,6 +709,13 @@ pub async fn run(rest: &[String]) -> Result<()> {
         .register(gitquarry_core::domain::merge_request::source_push_consumer(Arc::clone(
             &ctx,
         )));
+    if maintenance_cfg.repack_at_packs > 0 {
+        ctx.events.register(gitquarry_core::maintenance::auto::push_consumer(
+            Arc::clone(&ctx),
+            maintenance_cfg.repack_at_packs,
+            gitquarry_mirror_external::kept_objects,
+        ));
+    }
 
     // Warms `ctx.visible_repo_uids_cache` before either server accepts a
     // connection, so the very first hit on the home page (this deployment's

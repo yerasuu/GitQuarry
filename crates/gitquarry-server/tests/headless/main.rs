@@ -4,6 +4,7 @@
 mod accounts;
 mod federation;
 mod instance;
+mod maintenance;
 mod mirrors;
 mod publish_mirrors;
 mod repo;

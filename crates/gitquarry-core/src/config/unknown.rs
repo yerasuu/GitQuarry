@@ -2,7 +2,7 @@
 //! misspelt ones: the key they stood for keeps its default. They are only
 //! warned about, so that a file written for a newer version, or with a section
 //! this one dropped, still starts the server. `[api]`, `[lfs]`, `[web]`,
-//! `[webhooks]` and `[mirrors]` refuse theirs instead
+//! `[webhooks]`, `[mirrors]` and `[maintenance]` refuse theirs instead
 //! (`deny_unknown_fields`), so they aren't looked into here.
 
 use super::{ArtifactsSection, FederationSection, HooksSection, RawConfig, ResilienceConfig, TrackerSection};
