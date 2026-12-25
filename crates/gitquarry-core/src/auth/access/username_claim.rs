@@ -42,6 +42,42 @@ pub(super) async fn claim<C: Claim>(
         .await
 }
 
+/// Whether the claim on `raw` names `username`, whatever their record says.
+///
+/// # Errors
+///
+/// The claim couldn't be read.
+pub(super) async fn is_claimed_by<C: Claim>(
+    index: &SecondaryIndex,
+    backend: &dyn Backend,
+    cipher: &Cipher,
+    raw: &str,
+    username: &str,
+) -> Result<bool> {
+    let (holder, _etag) = index.resolve::<C>(backend, cipher, raw).await?;
+    Ok(holder.is_some_and(|holder| holder.username() == username))
+}
+
+/// Removes `username`'s claim on `raw` although their record has the value,
+/// for a claim just made that turned out to be another account's by right.
+///
+/// # Errors
+///
+/// The claim couldn't be read or deleted.
+pub(super) async fn withdraw<C: Claim>(
+    index: &SecondaryIndex,
+    backend: &dyn Backend,
+    cipher: &Cipher,
+    raw: &str,
+    username: &str,
+) -> Result<()> {
+    let (holder, etag) = index.resolve::<C>(backend, cipher, raw).await?;
+    if let Some(etag) = etag.filter(|_| holder.is_some_and(|holder| holder.username() == username)) {
+        backend.delete_cas(&index.key(raw)?, &etag).await?;
+    }
+    Ok(())
+}
+
 /// Settles `username`'s claim on `raw` once their record holds the value:
 /// `false` if another account took the claim over before that, and then the
 /// value has to leave `username`'s record.

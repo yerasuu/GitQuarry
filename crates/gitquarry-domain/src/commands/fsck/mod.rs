@@ -23,8 +23,10 @@
 //! `--apply` releases, see `names`; the redirects that outlived their use,
 //! which `--apply` removes, see `redirects`; the leases left on the mirrors of
 //! purged repos, which it removes too, see `leases`; the permissions that a
-//! group's team may have been given by mistake, see `team_grants`; and the
-//! accounts that hold a private GPG key, see `gpg_private_keys`.
+//! group's team may have been given by mistake, see `team_grants`; the
+//! accounts that hold a private GPG key, see `gpg_private_keys`; and the users
+//! and groups that lost the reservation of their name, addresses or keys, which
+//! `--apply` makes again, see `reservations`.
 //!
 //! `--archived-credentials` runs a different check instead, see
 //! `archived_credentials`. `--unfinished-repos` is another one, see
@@ -39,6 +41,7 @@ mod inherited_data;
 mod leases;
 mod names;
 mod redirects;
+mod reservations;
 mod team_grants;
 mod trail;
 mod unfinished_repos;
@@ -52,6 +55,7 @@ use gpg_private_keys::GpgPrivateKeys;
 use leases::OrphanLeases;
 use names::FormerNames;
 use redirects::EndedRedirects;
+use reservations::LostReservations;
 use std::collections::HashSet;
 use team_grants::TeamGrants;
 use tracing::{info, warn};
@@ -99,6 +103,13 @@ the repo's settings; saving a right one there again takes it off this list.
 And it lists, by fingerprint and never the key, the accounts whose stored GPG
 key is a private one, which versions up to 0.7 accepted. It changes nothing:
 remove it with 'gitquarry user gpg-key remove', and take the key as exposed.
+
+It also lists the users and groups whose name, emails or ssh keys are no longer
+reserved for them, which versions up to 0.7 could cause: another account could
+take them. --apply reserves them again, except on a backup's replica. One that
+two accounts have, or that a repo took as its name, is only reported, and while
+a user's record can't be read no email or key is reserved, since it may be
+theirs: --apply exits 1 for each it had to leave.
 
 With --archived-credentials it scans nothing of the above and instead counts,
 per collection, the sealed copies the storage archived of deleted users,
@@ -269,6 +280,7 @@ pub async fn run(rest: &[String]) -> Result<()> {
     let orphan_leases = OrphanLeases::find(backend.as_ref(), &bucket_cfg).await?;
     let team_grants = TeamGrants::find(backend.as_ref(), &bucket_cfg).await?;
     let gpg_private_keys = GpgPrivateKeys::find(backend.as_ref(), &bucket_cfg).await?;
+    let reservations = LostReservations::find(backend.as_ref(), &bucket_cfg).await?;
 
     if markers.is_empty()
         && unexpected.is_empty()
@@ -280,6 +292,7 @@ pub async fn run(rest: &[String]) -> Result<()> {
         && orphan_leases.is_empty()
         && team_grants.is_empty()
         && gpg_private_keys.is_empty()
+        && reservations.is_empty()
     {
         info!("gitquarry: fsck clean -- {} repo(s) checked, nothing odd.", repos.len());
         return Ok(());
@@ -321,15 +334,21 @@ pub async fn run(rest: &[String]) -> Result<()> {
     orphan_leases.report();
     team_grants.report();
     gpg_private_keys.report();
+    reservations.report();
 
     if !apply {
         info!(
-            "(dry-run -- run again with --apply to delete the placeholders, put back or release the former names and \
-             remove the redirects and leases)"
+            "(dry-run -- run again with --apply to delete the placeholders, put back or release the former names, \
+             remove the redirects and leases and restore the lost reservations)"
         );
         return Ok(());
     }
-    if markers.is_empty() && former_names.is_empty() && ended_redirects.is_empty() && orphan_leases.is_empty() {
+    if markers.is_empty()
+        && former_names.is_empty()
+        && ended_redirects.is_empty()
+        && orphan_leases.is_empty()
+        && reservations.none_lost()
+    {
         info!("nothing --apply can fix (what was found is left untouched).");
         return Ok(());
     }
@@ -342,6 +361,7 @@ pub async fn run(rest: &[String]) -> Result<()> {
     let unreleased = former_names.release(backend.as_ref()).await;
     let unremoved = ended_redirects.remove(backend.as_ref()).await?;
     let leases_left = orphan_leases.remove(backend.as_ref()).await?;
+    let unreserved = reservations.restore(backend.as_ref()).await?;
     if stranded > 0 {
         bail!("{stranded} repo(s) couldn't be put back under a name that opens them, see above");
     }
@@ -353,6 +373,9 @@ pub async fn run(rest: &[String]) -> Result<()> {
     }
     if leases_left > 0 {
         bail!("{leases_left} lease(s) weren't removed, see above");
+    }
+    if unreserved > 0 {
+        bail!("{unreserved} lost reservation(s) weren't restored, see above");
     }
     Ok(())
 }

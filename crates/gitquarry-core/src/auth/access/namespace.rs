@@ -37,7 +37,7 @@ const SUBGROUP_PATH_INDEX: SecondaryIndex = SecondaryIndex::new(INDEX_PREFIX, "g
 
 /// Which of the two indexes owns `name`'s reservation — by shape, so the
 /// answer never depends on lookup order or on what already exists.
-fn namespace_index(name: &str) -> &'static SecondaryIndex {
+pub(super) fn namespace_index(name: &str) -> &'static SecondaryIndex {
     if name.contains('/') {
         &SUBGROUP_PATH_INDEX
     } else {

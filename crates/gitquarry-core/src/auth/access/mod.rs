@@ -33,7 +33,8 @@
 //! (the actual grant-resolution logic), [`pubkey`] (SSH fingerprint index),
 //! [`username_claim`] (settling a claim on a key or an address),
 //! [`namespace`] (the shared user/group name reservation), [`repo_index`]
-//! (per-repo permission-grant index), [`login_throttle`] (password-login
+//! (per-repo permission-grant index), [`reservations`] (finding and restoring lost
+//! ones), [`login_throttle`] (password-login
 //! counter). Every `pub` item each one declares is re-exported here so
 //! every existing `access::xxx` call site keeps working unchanged.
 //!
@@ -52,6 +53,7 @@ mod permissions;
 mod pubkey;
 mod quota;
 mod repo_index;
+mod reservations;
 mod username_claim;
 mod users;
 
@@ -65,6 +67,7 @@ pub use permissions::*;
 pub use pubkey::*;
 pub use quota::*;
 pub use repo_index::*;
+pub use reservations::*;
 pub use users::*;
 
 use anyhow::Result;

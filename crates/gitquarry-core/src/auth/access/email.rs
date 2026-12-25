@@ -23,7 +23,7 @@ pub(crate) const SECONDARY_EMAIL_INDEX: SecondaryIndex =
 /// An entry of [`User::EMAIL_INDEX`] as the claims `#[entity(index)]`
 /// generates store it.
 #[derive(Default, PartialEq, Serialize, Deserialize)]
-struct EmailPointer {
+pub(super) struct EmailPointer {
     key: String,
 }
 

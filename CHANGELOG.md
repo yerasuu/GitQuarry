@@ -193,6 +193,7 @@ serves for the running version.
   What holds issues, a board, milestones or release trash is listed and never
   deleted.
 - `gitquarry fsck --inherited-data` lists the forks and repos made from a template that still hold drafts, release trash, issues, board or milestones of the repo they were copied from, and how sure each finding is. It deletes nothing.
+- `gitquarry fsck` lists the users and groups whose name, email addresses or SSH keys are no longer reserved for them, which a bug up to 0.7 could cause: another account could take them, and nobody could log in by a lost key or email. `--apply` reserves them again, unless somebody else has them too, a user's record can't be read (for emails and keys) or the bucket is a backup's replica; it exits 1 if it left any.
 - `gitquarry fsck` lists the permissions that the migration from teams to group members may have given by mistake: on repositories with no `config.json`, and on those that had been moved out of the team's group. It changes none of them.
 - `gitquarry repos list --usage` and `gitquarry repos reconcile-usage`.
 - `gitquarry recreate-repo-config UID [--name NAMESPACE/NAME] [--apply]`: gives a repository whose `config.json` is missing a new one, private and with no owner, without touching its refs. For a repository with no backup to restore it from, or whose refs must not go back to the backup's. It lists the accounts that still reach the repository through a grant of their own.
