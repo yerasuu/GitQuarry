@@ -222,4 +222,20 @@ pub struct MrDetail {
     /// Comments and reviews the instance couldn't read and left out.
     #[serde(default)]
     pub unreadable: usize,
+    /// Comments the instance left out because the thread is too large to
+    /// send whole: `comments` holds the newest ones that fit. 0 from a peer
+    /// that predates this field, which sends them all.
+    #[serde(default)]
+    pub comments_omitted: usize,
+    /// As `comments_omitted`, for `reviews`. The latest review of someone may
+    /// be among those left out.
+    #[serde(default)]
+    pub reviews_omitted: usize,
+}
+
+impl MrDetail {
+    /// Most entries sent, and read from a peer, of each of the two threads.
+    pub const MAX_THREAD_ENTRIES: usize = 500;
+    /// Most bytes of JSON sent of each of the two threads.
+    pub const MAX_THREAD_BYTES: usize = 1024 * 1024;
 }

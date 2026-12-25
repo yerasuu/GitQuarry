@@ -25,9 +25,12 @@ use gitquarry_core::storage::merge_requests::MergeRequestMeta;
 use gitquarry_i18n::Locale;
 use gitquarry_i18n::web::remote_pulls as remote_pulls_t;
 use gitquarry_i18n::web::repo::merges as pulls_t;
-use gitquarry_wire::{MrDetail, MrStatus, PartialListing, ReviewVerdict, unreadable_in};
+use gitquarry_wire::{MrComment, MrDetail, MrReview, MrStatus, PartialListing, ReviewVerdict, unreadable_in};
 use maud::{PreEscaped, html};
-use std::collections::HashMap;
+use serde::Deserialize;
+use serde::de::{Deserializer, SeqAccess, Visitor};
+use std::collections::{HashMap, VecDeque};
+use std::marker::PhantomData;
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
@@ -54,7 +57,14 @@ const LIST_TTL: Duration = Duration::from_secs(15);
 /// Shorter than [`LIST_TTL`] because a viewer who has just commented expects
 /// the comment on the page they land on, and nothing here learns of it.
 const DETAIL_TTL: Duration = Duration::from_secs(3);
-const CACHE_MAX_ENTRIES: usize = 256;
+const LIST_CACHE_ENTRIES: usize = 256;
+/// Fewer than [`LIST_CACHE_ENTRIES`] because each can reach [`MAX_DETAIL_BYTES`].
+const DETAIL_CACHE_ENTRIES: usize = 32;
+
+/// Largest merge request detail read from a peer, the same as
+/// `gitquarry-federation` reads of any answer. One of this version sends some
+/// 2 MiB of threads at most; an earlier one sends them whole.
+const MAX_DETAIL_BYTES: usize = 8 * 1024 * 1024;
 
 /// Outcomes keyed by peer address, repo and credential, so two viewers whose
 /// credentials the peer treats differently never see each other's answer.
@@ -64,13 +74,15 @@ type Outcome<T> = Option<Arc<T>>;
 
 struct PeerCallCache<T> {
     ttl: Duration,
+    max_entries: usize,
     entries: Mutex<HashMap<String, (Instant, Outcome<T>)>>,
 }
 
 impl<T> PeerCallCache<T> {
-    fn new(ttl: Duration) -> Self {
+    fn new(ttl: Duration, max_entries: usize) -> Self {
         Self {
             ttl,
+            max_entries,
             entries: Mutex::new(HashMap::new()),
         }
     }
@@ -85,11 +97,11 @@ impl<T> PeerCallCache<T> {
 
     fn put(&self, key: String, outcome: Outcome<T>) {
         let mut map = self.entries.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        if map.len() >= CACHE_MAX_ENTRIES {
-            map.retain(|_, (at, _)| at.elapsed() < self.ttl);
-            if map.len() >= CACHE_MAX_ENTRIES {
-                map.clear();
-            }
+        // Each may hold megabytes of a peer's choosing, so none outlives its
+        // use until the map fills up.
+        map.retain(|_, (at, _)| at.elapsed() < self.ttl);
+        if map.len() >= self.max_entries {
+            map.clear();
         }
         map.insert(key, (Instant::now(), outcome));
     }
@@ -122,8 +134,9 @@ impl<T> PeerCallCache<T> {
 }
 
 static LIST_CACHE: LazyLock<PeerCallCache<PartialListing<MergeRequestMeta>>> =
-    LazyLock::new(|| PeerCallCache::new(LIST_TTL));
-static DETAIL_CACHE: LazyLock<PeerCallCache<MrDetail>> = LazyLock::new(|| PeerCallCache::new(DETAIL_TTL));
+    LazyLock::new(|| PeerCallCache::new(LIST_TTL, LIST_CACHE_ENTRIES));
+static DETAIL_CACHE: LazyLock<PeerCallCache<MrDetail>> =
+    LazyLock::new(|| PeerCallCache::new(DETAIL_TTL, DETAIL_CACHE_ENTRIES));
 
 async fn fetch_remote_pull_requests(
     peer: &CheckedPeerUrl,
@@ -166,9 +179,107 @@ async fn fetch_remote_pull_request_detail(
     if !resp.status().is_success() {
         bail!("{url} returned {}", resp.status());
     }
-    resp.json()
-        .await
+    let body = read_capped(resp, &url).await?;
+    serde_json::from_slice::<PeerDetail>(&body)
+        .map(MrDetail::from)
         .with_context(|| format!("{url} returned malformed JSON"))
+}
+
+/// The body, refused once it passes [`MAX_DETAIL_BYTES`] instead of buffered
+/// whole.
+async fn read_capped(mut resp: reqwest::Response, url: &str) -> Result<Vec<u8>> {
+    let mut body = Vec::new();
+    while let Some(chunk) = resp
+        .chunk()
+        .await
+        .with_context(|| format!("{url} broke off its answer"))?
+    {
+        if body.len() + chunk.len() > MAX_DETAIL_BYTES {
+            bail!("{url} returned more than {MAX_DETAIL_BYTES} bytes");
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(body)
+}
+
+/// [`MrDetail`] as a peer sends it, holding only the newest
+/// [`MrDetail::MAX_THREAD_ENTRIES`] of each thread. The peer may predate that
+/// limit or ignore it, and an entry of three bytes, `{},`, takes dozens of
+/// times that in memory and on the page.
+#[derive(Deserialize)]
+struct PeerDetail {
+    #[serde(default)]
+    mr: MergeRequestMeta,
+    #[serde(default)]
+    comments: Newest<MrComment>,
+    #[serde(default)]
+    reviews: Newest<MrReview>,
+    #[serde(default)]
+    head_sha: Option<String>,
+    #[serde(default)]
+    unreadable: usize,
+    #[serde(default)]
+    comments_omitted: usize,
+    #[serde(default)]
+    reviews_omitted: usize,
+}
+
+impl From<PeerDetail> for MrDetail {
+    fn from(peer: PeerDetail) -> Self {
+        MrDetail {
+            mr: peer.mr,
+            comments_omitted: peer.comments_omitted.saturating_add(peer.comments.dropped),
+            comments: peer.comments.entries.into(),
+            reviews_omitted: peer.reviews_omitted.saturating_add(peer.reviews.dropped),
+            reviews: peer.reviews.entries.into(),
+            head_sha: peer.head_sha,
+            unreadable: peer.unreadable,
+        }
+    }
+}
+
+/// The last [`MrDetail::MAX_THREAD_ENTRIES`] of a JSON array, the others
+/// dropped as they are parsed.
+struct Newest<T> {
+    entries: VecDeque<T>,
+    dropped: usize,
+}
+
+impl<T> Default for Newest<T> {
+    fn default() -> Self {
+        Newest {
+            entries: VecDeque::new(),
+            dropped: 0,
+        }
+    }
+}
+
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for Newest<T> {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Entries<T>(PhantomData<T>);
+
+        impl<'de, T: Deserialize<'de>> Visitor<'de> for Entries<T> {
+            type Value = Newest<T>;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("an array")
+            }
+
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Newest<T>, A::Error> {
+                let mut newest = Newest::default();
+                while let Some(entry) = seq.next_element()? {
+                    if newest.entries.len() == MrDetail::MAX_THREAD_ENTRIES {
+                        newest.entries.pop_front();
+                        newest.dropped += 1;
+                    }
+                    newest.entries.push_back(entry);
+                }
+                Ok(newest)
+            }
+        }
+
+        deserializer.deserialize_seq(Entries(PhantomData))
+    }
 }
 
 fn status_label(status: MrStatus, locale: Locale) -> String {
@@ -256,6 +367,8 @@ pub(super) async fn render_remote_pull_detail(
         reviews,
         head_sha,
         unreadable,
+        comments_omitted,
+        reviews_omitted,
     } = &*DETAIL_CACHE
         .through(
             format!(
@@ -285,13 +398,14 @@ pub(super) async fn render_remote_pull_detail(
         (unreadable_notice(*unreadable, remote_pulls_t::unreadable_pull_thread_warning, locale))
         @let summary = gitquarry_core::domain::merge_request::review_summary(reviews, head_sha.as_deref());
         h4 { (pulls_t::reviews_heading(locale)) }
+        (unreadable_notice(*reviews_omitted, remote_pulls_t::omitted_reviews_notice, locale))
         @if !summary.approved_by.is_empty() {
             p class="muted" { (pulls_t::approved_by_prefix(locale)) (summary.approved_by.join(", ")) }
         }
         @if !summary.changes_requested_by.is_empty() {
             p class="muted" { (pulls_t::changes_requested_by_prefix(locale)) (summary.changes_requested_by.join(", ")) }
         }
-        @if reviews.is_empty() && *unreadable == 0 {
+        @if reviews.is_empty() && *unreadable == 0 && *reviews_omitted == 0 {
             p class="muted" { (pulls_t::no_reviews_hint(locale)) }
         }
         @for review in reviews.iter() {
@@ -315,7 +429,8 @@ pub(super) async fn render_remote_pull_detail(
         }
 
         h4 { (pulls_t::comments_heading(locale)) }
-        @if comments.is_empty() && *unreadable == 0 {
+        (unreadable_notice(*comments_omitted, remote_pulls_t::omitted_comments_notice, locale))
+        @if comments.is_empty() && *unreadable == 0 && *comments_omitted == 0 {
             p class="muted" { (pulls_t::no_comments_hint(locale)) }
         }
         @for comment in comments.iter() {

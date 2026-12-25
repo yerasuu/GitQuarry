@@ -805,3 +805,104 @@ async fn a_peer_reads_a_merge_request_past_a_damaged_comment() {
     assert_eq!(json["unreadable"], 1, "{json}");
     assert_eq!(json["comments"], serde_json::json!([]));
 }
+
+/// `acme/demo` with merge request 1 open, from `feature` into `main`.
+async fn repo_with_a_merge_request(
+    dir: &Path,
+) -> (Arc<gitquarry_core::app::AppContext>, gitquarry_core::app::ResolvedRepo) {
+    use gitquarry_core::domain::merge_request;
+
+    let ctx = Arc::new(gitquarry_test_support::ctx(dir));
+    let target = gitquarry_test_support::repo(&ctx, "acme/demo").await;
+    let work = gitquarry_test_support::Work::new().await;
+    work.commit(&[("a.txt", "one\n")], "first").await;
+    gitquarry_test_support::git(work.path(), &["switch", "-q", "-c", "feature"]).await;
+    work.commit(&[("a.txt", "two\n")], "second").await;
+    work.push(&target, "refs/heads/main").await;
+    let new = merge_request::NewMergeRequest {
+        source_repo: &target.uid,
+        source_branch: "feature",
+        target_branch: "main",
+        title: "t",
+        description: "d",
+        author: "alice",
+    };
+    merge_request::create(&ctx, &target, new, gitquarry_i18n::Locale::En)
+        .await
+        .unwrap();
+    (ctx, target)
+}
+
+async fn detail(ctx: &Arc<gitquarry_core::app::AppContext>) -> gitquarry_wire::MrDetail {
+    let resp = handler_mr_detail(State(Arc::clone(ctx)), query(&[("repo", "acme/demo"), ("number", "1")])).await;
+    let (status, json) = body_status(resp).await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    serde_json::from_value(json).unwrap()
+}
+
+/// Anyone who may comment can make the thread as long as they like: what a
+/// peer reads stays bounded, and a comment just made is always in it.
+#[tokio::test]
+async fn a_peer_reads_the_newest_of_a_thread_too_large_to_send_whole() {
+    use gitquarry_core::storage::merge_requests::{MrComment, MrReview, add_mr_comment, add_mr_review};
+
+    const ENTRIES: usize = 40;
+    let dir = tempfile::tempdir().unwrap();
+    let (ctx, target) = repo_with_a_merge_request(dir.path()).await;
+    let backend = ctx.backend();
+    for i in 0..ENTRIES {
+        let body = format!("{i} {}", "x".repeat(60 * 1024));
+        let comment = MrComment {
+            author: "mallory".to_string(),
+            body: body.clone(),
+            ..Default::default()
+        };
+        add_mr_comment(backend.as_ref(), &ctx.cipher, &target.uid, 1, &comment)
+            .await
+            .unwrap();
+        let review = MrReview {
+            author: "mallory".to_string(),
+            body,
+            ..Default::default()
+        };
+        add_mr_review(backend.as_ref(), &ctx.cipher, &target.uid, 1, &review)
+            .await
+            .unwrap();
+    }
+
+    let detail = detail(&ctx).await;
+
+    let sent = serde_json::to_vec(&detail).unwrap().len();
+    assert!(sent < 3 * 1024 * 1024, "{sent} bytes sent");
+    let number = |body: &str| body.split(' ').next().unwrap().parse::<usize>().unwrap();
+    let comments: Vec<_> = detail.comments.iter().map(|c| number(&c.body)).collect();
+    let reviews: Vec<_> = detail.reviews.iter().map(|r| number(&r.body)).collect();
+    assert!(!comments.is_empty() && !reviews.is_empty());
+    assert_eq!(comments, (detail.comments_omitted..ENTRIES).collect::<Vec<_>>());
+    assert_eq!(reviews, (detail.reviews_omitted..ENTRIES).collect::<Vec<_>>());
+}
+
+#[tokio::test]
+async fn a_thread_of_many_short_comments_is_cut_by_their_number() {
+    use gitquarry_core::storage::merge_requests::{MrComment, add_mr_comment};
+    use gitquarry_wire::MrDetail;
+
+    let dir = tempfile::tempdir().unwrap();
+    let (ctx, target) = repo_with_a_merge_request(dir.path()).await;
+    let backend = ctx.backend();
+    for i in 0..MrDetail::MAX_THREAD_ENTRIES + 3 {
+        let comment = MrComment {
+            body: i.to_string(),
+            ..Default::default()
+        };
+        add_mr_comment(backend.as_ref(), &ctx.cipher, &target.uid, 1, &comment)
+            .await
+            .unwrap();
+    }
+
+    let detail = detail(&ctx).await;
+
+    assert_eq!(detail.comments.len(), MrDetail::MAX_THREAD_ENTRIES);
+    assert_eq!(detail.comments_omitted, 3);
+    assert_eq!(detail.comments[0].body, "3");
+}

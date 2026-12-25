@@ -15,6 +15,7 @@
 //! proposes merging from — same as a GitHub MR belongs to the upstream repo.
 
 use super::removal::delete_confirmed;
+use super::thread::{TailLimit, ThreadTail};
 use super::uid::Uid;
 use super::undecodable::{Undecodable, is_undecodable};
 use super::{Backend, Cas, REPOS_PREFIX};
@@ -237,6 +238,22 @@ pub async fn list_readable_mr_reviews(
     super::thread::list_readable_thread(mr_reviews_collection(uid, number), backend, cipher).await
 }
 
+/// The newest reviews on `number` that fit in `limit`, see
+/// [`super::thread::list_newest_readable`].
+///
+/// # Errors
+///
+/// As [`super::thread::list_newest_readable`].
+pub async fn list_newest_mr_reviews(
+    backend: &dyn Backend,
+    cipher: &Cipher,
+    uid: &Uid,
+    number: u64,
+    limit: TailLimit,
+) -> Result<ThreadTail<MrReview>> {
+    super::thread::list_newest_readable(mr_reviews_collection(uid, number), backend, cipher, limit).await
+}
+
 /// Appends one comment to `number`'s thread. `Err` only on a genuine
 /// backend/serialization failure or the astronomically unlikely nanos+random
 /// key collision — never a routine [`Cas::Conflict`], since every key is
@@ -293,6 +310,21 @@ pub async fn list_readable_mr_comments_with_keys(
     number: u64,
 ) -> Result<PartialListing<(String, MrComment)>> {
     super::thread::list_readable_thread(mr_comments_collection(uid, number), backend, cipher).await
+}
+
+/// [`list_newest_mr_reviews`] for the comments.
+///
+/// # Errors
+///
+/// As [`super::thread::list_newest_readable`].
+pub async fn list_newest_mr_comments(
+    backend: &dyn Backend,
+    cipher: &Cipher,
+    uid: &Uid,
+    number: u64,
+    limit: TailLimit,
+) -> Result<ThreadTail<MrComment>> {
+    super::thread::list_newest_readable(mr_comments_collection(uid, number), backend, cipher, limit).await
 }
 
 pub async fn get_mr_comment(

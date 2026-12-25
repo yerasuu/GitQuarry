@@ -31,6 +31,8 @@ use crate::owner_quota::OverQuota;
 use crate::storage;
 use crate::storage::Backend;
 use crate::storage::entities::{OwnerRef, Visibility};
+use crate::storage::merge_requests;
+use crate::storage::thread::TailLimit;
 use crate::storage::uid::Uid;
 use anyhow::{Context, Result};
 use axum::Router;
@@ -438,8 +440,8 @@ pub async fn handler_mr_list(
     }
 }
 
-/// `GET /_internal/merge-requests?repo=&number=` — one MR plus its comments
-/// and reviews.
+/// `GET /_internal/merge-requests?repo=&number=` — one MR plus the newest
+/// of its comments and reviews, as many as [`MrDetail`] allows.
 pub async fn handler_mr_detail(
     State(ctx): State<Arc<AppContext>>,
     Query(params): Query<HashMap<String, String>>,
@@ -459,28 +461,20 @@ pub async fn handler_mr_detail(
         Ok(None) => return json_error(StatusCode::NOT_FOUND, "no such merge request"),
         Err(e) => return internal_failure("reading a merge request", &e),
     };
-    let mut unreadable = 0;
-    let comments = match merge_request::list_readable_comments(&ctx, &target, number).await {
-        Ok(listed) => {
-            unreadable += listed.unreadable;
-            listed.items.into_iter().map(|(_key, comment)| comment).collect()
-        }
-        Err(e) => return internal_failure("reading a merge request's comments", &e),
+    // Whoever may comment decides how long the threads are, and federation
+    // stops waiting after `LOOPBACK_REQUEST_TIMEOUT`.
+    let limit = || TailLimit {
+        entries: MrDetail::MAX_THREAD_ENTRIES,
+        bytes: MrDetail::MAX_THREAD_BYTES,
     };
-    let reviews = match merge_request::list_readable_reviews(&ctx, &target, number).await {
-        // The peer this ends up at has no use for our account ids.
-        Ok(listed) => {
-            unreadable += listed.unreadable;
-            listed
-                .items
-                .into_iter()
-                .map(|(_key, review)| MrReview {
-                    author_uid: None,
-                    ..review
-                })
-                .collect()
-        }
-        Err(e) => return internal_failure("reading a merge request's reviews", &e),
+    let backend = ctx.backend();
+    let threads = tokio::try_join!(
+        merge_requests::list_newest_mr_comments(backend.as_ref(), &ctx.cipher, &target.uid, number, limit()),
+        merge_requests::list_newest_mr_reviews(backend.as_ref(), &ctx.cipher, &target.uid, number, limit()),
+    );
+    let (comments, reviews) = match threads {
+        Ok(threads) => threads,
+        Err(e) => return internal_failure("reading a merge request's comments and reviews", &e),
     };
     let head_sha = match merge_request::source_head(&ctx, &target, &mr).await {
         Ok(head_sha) => head_sha,
@@ -490,10 +484,20 @@ pub async fn handler_mr_detail(
         StatusCode::OK,
         &MrDetail {
             mr,
-            comments,
-            reviews,
+            unreadable: comments.unreadable + reviews.unreadable,
+            comments: comments.items,
+            comments_omitted: comments.omitted,
+            // The peer this ends up at has no use for our account ids.
+            reviews: reviews
+                .items
+                .into_iter()
+                .map(|review| MrReview {
+                    author_uid: None,
+                    ..review
+                })
+                .collect(),
+            reviews_omitted: reviews.omitted,
             head_sha,
-            unreadable,
         },
     )
 }

@@ -324,8 +324,8 @@ impl CoreClient {
             })
     }
 
-    /// `GET /_internal/merge-requests?repo=&number=` — one MR plus its
-    /// comments.
+    /// `GET /_internal/merge-requests?repo=&number=` — one MR plus the
+    /// newest of its comments and reviews; core bounds how many.
     pub async fn merge_request_detail(&self, repo: &str, number: u64) -> Result<Option<MrDetail>> {
         self.get_json(&["merge-requests"], &[("repo", repo), ("number", &number.to_string())])
             .await

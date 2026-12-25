@@ -11,6 +11,7 @@ use super::undecodable::{Undecodable, is_undecodable};
 use super::{Backend, Cas};
 use crate::crypto::Cipher;
 use anyhow::{Context, Result, bail};
+use futures::stream::{self, StreamExt};
 use gitquarry_wire::PartialListing;
 use s3db::Collection;
 use serde::Serialize;
@@ -123,5 +124,81 @@ async fn scan_thread<T: serde::de::DeserializeOwned + Default + Send + 'static>(
     Ok(PartialListing {
         items: found.into_iter().map(|(_, key, value)| (key, value)).collect(),
         unreadable,
+    })
+}
+
+/// How much of a thread [`list_newest_readable`] gives.
+pub struct TailLimit {
+    pub entries: usize,
+    /// Of the entries as JSON.
+    pub bytes: usize,
+}
+
+/// The end of a thread, as [`list_newest_readable`] gives it.
+pub struct ThreadTail<T> {
+    /// Oldest first.
+    pub items: Vec<T>,
+    /// Entries that can't be parsed, among those that were read.
+    pub unreadable: usize,
+    /// Entries left out for `limit`, damaged or not.
+    pub omitted: usize,
+}
+
+/// Entries [`list_newest_readable`] reads at once, and so holds beyond the
+/// ones it keeps.
+const TAIL_READS: usize = 32;
+
+/// The newest entries of a thread that fit in `limit`, for an answer that has
+/// no second page. Unlike [`list_readable_thread`] it doesn't read the rest,
+/// so a thread anyone can add to costs no more than `limit` to show, its
+/// names aside. The first entry that doesn't fit ends it, so what is left out
+/// is always the oldest.
+///
+/// # Errors
+///
+/// As [`list_readable_thread`].
+pub async fn list_newest_readable<T: Serialize + serde::de::DeserializeOwned + Default>(
+    collection: Collection,
+    backend: &dyn Backend,
+    cipher: &Cipher,
+    limit: TailLimit,
+) -> Result<ThreadTail<T>> {
+    let names = collection.list_names(backend).await?;
+    let mut omitted = names.len();
+    let collection = &collection;
+    let mut reads = stream::iter(names.into_iter().rev().take(limit.entries))
+        .map(|key| async move {
+            let read = collection.get::<T>(backend, cipher, &key).await;
+            (key, read)
+        })
+        .buffered(TAIL_READS);
+    let mut items = Vec::new();
+    let mut unreadable = 0;
+    let mut room = limit.bytes;
+    while let Some((key, read)) = reads.next().await {
+        match read {
+            Ok((Some(value), _etag)) => {
+                let len = serde_json::to_vec(&value).context("measuring a thread entry")?.len() + 1;
+                let Some(left) = room.checked_sub(len) else {
+                    break;
+                };
+                room = left;
+                items.push(value);
+            }
+            // Deleted since the listing, as in `scan_thread`.
+            Ok((None, _etag)) => {}
+            Err(e) if is_undecodable(&e) => {
+                tracing::warn!(target: "gitquarry_core::storage::thread", entry = %key, error = %format!("{e:#}"), "a thread entry can't be parsed; left out of a listing");
+                unreadable += 1;
+            }
+            Err(e) => return Err(e.context(format!("reading thread entry {key}"))),
+        }
+        omitted -= 1;
+    }
+    items.reverse();
+    Ok(ThreadTail {
+        items,
+        unreadable,
+        omitted,
     })
 }

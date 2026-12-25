@@ -565,7 +565,7 @@ can act as them on chosen repos:
 |---|---|---|
 | `GET /_api/instance`, `/_api/banned-peers` | public | same |
 | `GET /_api/repos[/name]` | public repos | plus private/limited repos the token lists and its owner can still read (Reporter) |
-| `GET /_api/pulls?repo=` (`X-Gitquarry-Unreadable: N` when N damaged merge requests are missing from it), `/_api/pulls/detail?repo=&number=` | public repos only | a token that lists the repo |
+| `GET /_api/pulls?repo=` (`X-Gitquarry-Unreadable: N` when N damaged merge requests are missing from it), `/_api/pulls/detail?repo=&number=` (the newest 500 comments and 500 reviews, up to 1 MiB of each; `comments_omitted` and `reviews_omitted` count the rest) | public repos only | a token that lists the repo |
 | `POST /_api/pulls` (JSON: repo, source_branch, target_branch, title, description, optional source_repo) | 401 | `write` token covering the repo, owner at least Reporter |
 | `POST /_api/pulls/comment` (repo, number, body) | 401 | same |
 | `POST /_api/pulls/merge` (repo, number, strategy) | 401 | `merge` token and owner at least Developer |

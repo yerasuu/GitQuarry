@@ -25,6 +25,21 @@ msg!(
     }
 );
 
+msg!(
+    /// `count` as the peer reports it, plus those of its answer this server dropped.
+    omitted_comments_notice(count: usize) {
+        Locale::Es => "el hilo es demasiado largo: faltan {count} comentarios anteriores, que estan en la instancia remota",
+        Locale::En => "this thread is too long to show whole: the oldest {count} comments are left out and can be read on the peer",
+    }
+);
+msg!(
+    /// As `omitted_comments_notice`. Someone's latest review may be among them.
+    omitted_reviews_notice(count: usize) {
+        Locale::Es => "hay demasiadas revisiones: faltan {count} revisiones anteriores, que estan en la instancia remota, y las aprobaciones y peticiones de cambios de aqui no las cuentan",
+        Locale::En => "there are too many reviews to show: the oldest {count} reviews are left out and can be read on the peer, and the approvals and change requests here don't count them",
+    }
+);
+
 msg!(link_credential_prompt_prefix() {
     Locale::Es => "Vincula una credencial hacia esta instancia en ",
     Locale::En => "Link a credential toward this peer at ",

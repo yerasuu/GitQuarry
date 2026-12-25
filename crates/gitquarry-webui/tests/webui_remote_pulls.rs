@@ -3,6 +3,7 @@
 //! the federation lookup and whatever the peer points at.
 
 use axum::http::StatusCode;
+use futures::StreamExt;
 use gitquarry_core::app::{AppContext, FederationLink};
 use gitquarry_core::peer_guard::PeerTransport;
 use gitquarry_core::storage::entities::{RepoConfig, Visibility};
@@ -323,4 +324,98 @@ async fn a_pull_request_page_warns_of_what_the_peer_could_not_read() {
 
     assert_eq!(page.status, StatusCode::OK, "{}", page.body);
     assert!(page.body.contains("the peer can't read 2"), "{}", page.body);
+}
+
+/// Merge request 1 as shown when the peer answers its detail with `answer`.
+async fn pull_request_page(answer: axum::routing::MethodRouter) -> gitquarry_test_support::Page {
+    let dir_b = tempfile::tempdir().unwrap();
+    let git_base_url = git_peer(dir_b.path()).await;
+    let web_base_url = serve(axum::Router::new().route("/_api/pulls/detail", answer)).await;
+    let federation = federation_knowing(web_base_url, git_base_url).await;
+    let dir_a = tempfile::tempdir().unwrap();
+    let (app, alice) = instance(dir_a.path(), federation, PeerTransport::AllowInsecure).await;
+    alice
+        .get(&app, "/_remote/instance-b/acme/demo?view=merge&number=1")
+        .await
+}
+
+#[tokio::test]
+async fn a_pull_request_page_says_how_much_of_the_thread_the_peer_left_out() {
+    let page = pull_request_page(axum::routing::get(|| async {
+        axum::Json(serde_json::json!({
+            "mr": { "number": 1 },
+            "comments": [{ "author": "bob", "body": "the newest" }],
+            "comments_omitted": 41,
+            "reviews_omitted": 7,
+        }))
+    }))
+    .await;
+
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    assert!(page.body.contains("the newest"), "{}", page.body);
+    assert!(page.body.contains("41 comments"), "{}", page.body);
+    assert!(page.body.contains("7 reviews"), "{}", page.body);
+}
+
+/// A peer of an earlier version sends its threads whole, and a hostile one
+/// as many entries as it likes, each far smaller sent than held or rendered.
+#[tokio::test]
+async fn only_the_newest_entries_of_a_peer_s_endless_thread_are_kept() {
+    use gitquarry_wire::MrDetail;
+
+    let page = pull_request_page(axum::routing::get(|| async {
+        let count = MrDetail::MAX_THREAD_ENTRIES + 25;
+        let bodies = |what: &str| -> Vec<_> {
+            (0..count)
+                .map(|i| serde_json::json!({ "body": format!("{what}-{i}.") }))
+                .collect()
+        };
+        axum::Json(serde_json::json!({
+            "mr": { "number": 1 },
+            "comments": bodies("comment"),
+            "reviews": bodies("review"),
+            // Added to what is dropped here, so it must not overflow.
+            "reviews_omitted": usize::MAX,
+        }))
+    }))
+    .await;
+
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    for what in ["comment", "review"] {
+        assert!(!page.body.contains(&format!("{what}-24.")), "{what}");
+        assert!(page.body.contains(&format!("{what}-25.")), "{what}");
+        assert!(
+            page.body
+                .contains(&format!("{what}-{}.", MrDetail::MAX_THREAD_ENTRIES + 24)),
+            "{what}"
+        );
+    }
+    assert!(page.body.contains("25 comments"), "{}", page.body);
+}
+
+#[tokio::test]
+async fn a_peer_s_oversized_answer_is_not_read_to_its_end() {
+    const CHUNK: usize = 1024 * 1024;
+    const CHUNKS: usize = 64;
+    let sent = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&sent);
+    let page = pull_request_page(axum::routing::get(move || {
+        let counter = Arc::clone(&counter);
+        async move {
+            let filler = futures::stream::iter(0..CHUNKS).map(move |_| {
+                counter.fetch_add(1, Ordering::SeqCst);
+                "x".repeat(CHUNK)
+            });
+            let body = futures::stream::once(async { r#"{"mr":{"number":1},"filler":""#.to_string() })
+                .chain(filler)
+                .chain(futures::stream::once(async { r#""}"#.to_string() }))
+                .map(Ok::<_, std::io::Error>);
+            axum::body::Body::from_stream(body)
+        }
+    }))
+    .await;
+
+    assert_eq!(page.status, StatusCode::BAD_REQUEST, "{}", page.body);
+    let sent = sent.load(Ordering::SeqCst);
+    assert!(sent < CHUNKS, "all {sent} MiB were read");
 }
