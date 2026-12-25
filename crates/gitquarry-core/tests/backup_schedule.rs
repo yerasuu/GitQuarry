@@ -293,7 +293,9 @@ fn patterned(len: usize) -> Vec<u8> {
 fn blobs() -> Vec<(&'static str, Vec<u8>)> {
     vec![
         ("repos/r1/objects/pack/pack-aa.pack", patterned(200)),
+        ("repos/r1/objects/pack/pack-aa.idx", patterned(150)),
         ("repos/r1/objects/pack/pack-bb.pack", patterned((1 << 20) + 1)),
+        ("repos/r1/objects/pack/pack-bb.idx", patterned(150)),
         ("repos/r1/lfs/small", patterned(100)),
         ("repos/r1/lfs/big", patterned(3 << 20)),
         ("repos/r1/releases/v1/assets/tool.tar.gz", patterned(300)),
