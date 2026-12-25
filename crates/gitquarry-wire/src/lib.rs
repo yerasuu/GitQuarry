@@ -15,6 +15,7 @@ pub mod hex;
 mod instance;
 pub mod ipc;
 mod listing;
+pub mod mentions;
 mod merge_request;
 mod record_error;
 mod repo;

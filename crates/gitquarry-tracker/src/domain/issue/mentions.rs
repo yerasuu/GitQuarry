@@ -10,8 +10,8 @@ use super::relations::{IssueRefs, issue_ref};
 use crate::state::{TrackerState, TrackerTarget};
 use crate::storage::issues::{self, IssueMeta};
 use anyhow::Result;
+use gitquarry_wire::mentions::{MentionKind, mentioned_numbers};
 use gitquarry_wire::tracker::WorkflowState;
-use std::collections::BTreeSet;
 
 /// Bodies scanned per page view, newest issues first; an older mention past
 /// this is missed and the list says it is partial. A body is up to 64 KiB,
@@ -23,46 +23,15 @@ const MAX_SCANNED: usize = 500;
 /// instead, so the two cuts differ, but both only matter past 100 mentions.
 pub(super) const MAX_MENTIONS_SHOWN: usize = 100;
 
-/// Distinct numbers one body can mention and have them count, in the order
-/// they first appear. The index writes one entry per number mentioned, so
-/// this bounds the writes one edit causes; the scan applies the same cut so
-/// both answer alike.
-const MAX_MENTIONS_PER_BODY: usize = 100;
-
-/// The numbers `text` mentions as `{sigil}N`, by the same rule webui links
-/// one with (`webui::markdown::scan_number_mentions`): the sigil not glued
-/// to the end of a word, then digits. Unlike webui it reads raw text, so a
-/// mention inside a code block counts here though it renders as plain code
-/// there. Past [`MAX_MENTIONS_PER_BODY`] distinct numbers the rest are
-/// ignored.
-pub(super) fn mentioned_numbers(text: &str, sigil: char) -> BTreeSet<u64> {
-    let mut found = BTreeSet::new();
-    for (at, _) in text.match_indices(sigil) {
-        if found.len() == MAX_MENTIONS_PER_BODY {
-            break;
-        }
-        let glued = text[..at]
-            .bytes()
-            .next_back()
-            .is_some_and(|b| b.is_ascii_alphanumeric());
-        let rest = &text[at + sigil.len_utf8()..];
-        let digits = &rest[..rest.find(|c: char| !c.is_ascii_digit()).unwrap_or(rest.len())];
-        if !glued && let Ok(number) = digits.parse() {
-            found.insert(number);
-        }
-    }
-    found
-}
-
-fn mentions(text: &str, sigil: char, number: u64) -> bool {
-    mentioned_numbers(text, sigil).contains(&number)
+fn mentions(text: &str, kind: MentionKind, number: u64) -> bool {
+    mentioned_numbers(text, kind).contains(&number)
 }
 
 /// `all` newest first, as `list_issues` returns it. `number` itself is
 /// skipped: an issue mentioning its own number isn't a reference.
 pub(super) fn mentioned_in(all: &[IssueMeta], number: u64, states: &[WorkflowState]) -> IssueRefs {
     refs_where(all, states, |issue| {
-        issue.number != number && mentions(&issue.body, '#', number)
+        issue.number != number && mentions(&issue.body, MentionKind::Issue, number)
     })
 }
 
@@ -96,7 +65,7 @@ pub async fn merge_request_mentions(
             && found
                 .issues
                 .iter()
-                .all(|issue| mentioned_numbers(&issue.body, '!').contains(&number))
+                .all(|issue| mentioned_numbers(&issue.body, MentionKind::MergeRequest).contains(&number))
         {
             let states = super::workflow_states(state, target).await?;
             unreadable.extend(found.unreadable);
@@ -113,7 +82,9 @@ pub async fn merge_request_mentions(
     let all = issues::list_readable_issues(&state.backend, &state.cipher, &target.uid).await?;
     let states = super::workflow_states(state, target).await?;
     Ok(MergeRequestMentions {
-        mentioned_in: refs_where(&all.items, &states, |issue| mentions(&issue.body, '!', number)),
+        mentioned_in: refs_where(&all.items, &states, |issue| {
+            mentions(&issue.body, MentionKind::MergeRequest, number)
+        }),
         unreadable: all.unreadable,
     })
 }

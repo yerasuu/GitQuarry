@@ -3,7 +3,6 @@
 //! commit/compare. Anything used by exactly one view lives in that view's
 //! own file instead.
 
-use crate::webui::markdown::MentionKind;
 use crate::webui::{csrf_field, esc, repo_link, url_encode};
 use axum::http::HeaderMap;
 use futures::stream::{self, StreamExt};
@@ -15,6 +14,7 @@ use gitquarry_core::git::browse::{CommitInfo, RefInfo};
 use gitquarry_core::validate;
 use gitquarry_i18n::Locale;
 use gitquarry_i18n::web::repo::components as t;
+use gitquarry_wire::mentions::{MentionKind, scan_number_mentions};
 use maud::{Markup, PreEscaped, html};
 
 /// The `.w-*` class for a percentage, clamped to the whole-percent rules
@@ -660,8 +660,7 @@ pub(crate) async fn resolve_number_mentions(
     let mut wanted = HashSet::new();
     for body in bodies {
         let mut in_body = HashSet::new();
-        let mentioned = crate::webui::markdown::scan_number_mentions(body)
-            .into_iter()
+        let mentioned = scan_number_mentions(body)
             .map(|(_, key)| key)
             .filter(|key| in_body.insert(*key))
             .take(MAX_RESOLVED_MENTIONS);

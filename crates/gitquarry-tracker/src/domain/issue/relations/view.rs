@@ -4,11 +4,12 @@
 
 use super::{MAX_PARENT_DEPTH, Mirror};
 use crate::domain::issue::index;
-use crate::domain::issue::mentions::{self, MAX_MENTIONS_SHOWN, mentioned_numbers};
+use crate::domain::issue::mentions::{self, MAX_MENTIONS_SHOWN};
 use crate::state::{TrackerState, TrackerTarget};
 use crate::storage::issue_index::IssueLinks;
 use crate::storage::issues::{self, IssueMeta, IssueStatus};
 use anyhow::Result;
+use gitquarry_wire::mentions::{MentionKind, mentioned_numbers};
 use gitquarry_wire::tracker::WorkflowState;
 use std::collections::{BTreeSet, HashMap};
 
@@ -141,7 +142,7 @@ async fn by_index(
             .all(|b| says(b, &|i| i.blocked_by.contains(&number)))
         && mentioned
             .iter()
-            .all(|m| says(m, &|i| mentioned_numbers(&i.body, '#').contains(&number)));
+            .all(|m| says(m, &|i| mentioned_numbers(&i.body, MentionKind::Issue).contains(&number)));
     if !agrees {
         index::stale(state, target);
         return Ok(None);

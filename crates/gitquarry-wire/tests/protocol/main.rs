@@ -4,6 +4,7 @@ mod address;
 mod audit;
 mod ipc;
 mod loopback_redirect;
+mod mentions;
 mod record_error;
 mod repo;
 mod shutdown;

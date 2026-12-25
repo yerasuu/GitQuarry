@@ -26,6 +26,7 @@
 //! `.readme .markdown-alert-*` in `style/*.css`.
 
 use super::esc;
+use gitquarry_wire::mentions::{MentionKind, scan_number_mentions};
 use pulldown_cmark::{CodeBlockKind, CowStr, Event, LinkType, Options, Parser, Tag, TagEnd, html};
 use std::collections::HashMap;
 
@@ -190,15 +191,6 @@ fn is_absolute(url: &str) -> bool {
     })
 }
 
-/// What a mention's sigil names: `#123` is an issue, `!123` a merge request
-/// (the GitLab convention, kb #169). The two number sequences are
-/// independent, so the sigil is the only thing that tells them apart.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) enum MentionKind {
-    Issue,
-    MergeRequest,
-}
-
 /// Same, plus `#123` and `!123` mentions turned into links. `mentions` maps a
 /// kind and number to its href; a mention missing from it stays plain text
 /// rather than becoming a dead link, so the caller decides what exists by
@@ -357,14 +349,9 @@ fn link_mentions<'a>(events: Vec<Event<'a>>, mentions: &HashMap<(MentionKind, u6
 }
 
 fn push_linked_text<'a>(out: &mut Vec<Event<'a>>, text: &str, mentions: &HashMap<(MentionKind, u64), String>) {
-    let spans = scan_number_mentions(text);
-    if spans.is_empty() {
-        out.push(Event::Text(CowStr::from(text.to_string())));
-        return;
-    }
     let mut last = 0;
-    for (span, key) in &spans {
-        let Some(href) = mentions.get(key) else {
+    for (span, key) in scan_number_mentions(text) {
+        let Some(href) = mentions.get(&key) else {
             continue;
         };
         if span.start > last {
@@ -383,43 +370,6 @@ fn push_linked_text<'a>(out: &mut Vec<Event<'a>>, text: &str, mentions: &HashMap
     if last < text.len() {
         out.push(Event::Text(CowStr::from(text[last..].to_string())));
     }
-}
-
-/// Byte spans of every `#<digits>` and `!<digits>` in `text`, with the kind
-/// and number parsed. A sigil glued to the end of a word (`abc#1`, `a!1`) is
-/// not a mention -- it is far more often part of an identifier or a URL
-/// fragment than a reference. Requiring digits right after `!` is what keeps
-/// an image (`![alt](x)`) or `!important` out.
-pub(crate) fn scan_number_mentions(text: &str) -> Vec<(std::ops::Range<usize>, (MentionKind, u64))> {
-    let bytes = text.as_bytes();
-    let mut spans = Vec::new();
-    let mut i = 0;
-    while i < bytes.len() {
-        let kind = match bytes[i] {
-            b'#' => Some(MentionKind::Issue),
-            b'!' => Some(MentionKind::MergeRequest),
-            _ => None,
-        };
-        if let Some(kind) = kind
-            && i.checked_sub(1)
-                .map(|p| bytes[p])
-                .is_none_or(|b| !b.is_ascii_alphanumeric())
-        {
-            let mut j = i + 1;
-            while j < bytes.len() && bytes[j].is_ascii_digit() {
-                j += 1;
-            }
-            if j > i + 1 {
-                if let Ok(number) = text[i + 1..j].parse::<u64>() {
-                    spans.push((i..j, (kind, number)));
-                }
-                i = j;
-                continue;
-            }
-        }
-        i += 1;
-    }
-    spans
 }
 
 /// Buffers a fenced code block's text between its `Start`/`End` events (they

@@ -19,7 +19,6 @@
 //! once every changed issue is reconciled, so a crash in between leaves the
 //! index untrusted rather than wrong.
 
-use super::mentions::mentioned_numbers;
 use crate::state::{TrackerState, TrackerTarget};
 use crate::storage::issue_index::{self as index, IndexObject, IssueLinks, MergeRequestLinks, OwnLinks};
 use crate::storage::issues::{self, IssueMeta};
@@ -27,6 +26,7 @@ use crate::storage::scan::is_undecodable;
 use anyhow::Result;
 use futures::stream::{self, StreamExt, TryStreamExt};
 use gitquarry_wire::Uid;
+use gitquarry_wire::mentions::{MentionKind, mentioned_numbers};
 use gitquarry_wire::without_contents;
 use s3db::Cas;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -58,14 +58,14 @@ const LOG_TARGET: &str = "gitquarry_tracker::domain::issue::index";
 /// What `issue` says about other issues, as the index records it.
 pub(super) fn own_links(issue: &IssueMeta) -> OwnLinks {
     let not_itself = |numbers: &[u64]| numbers.iter().copied().filter(|n| *n != issue.number).collect();
-    let mut mentions = mentioned_numbers(&issue.body, '#');
+    let mut mentions = mentioned_numbers(&issue.body, MentionKind::Issue);
     mentions.remove(&issue.number);
     OwnLinks {
         parent: issue.parent.filter(|p| *p != issue.number),
         blocks: not_itself(&issue.blocks),
         blocked_by: not_itself(&issue.blocked_by),
         mentions,
-        merge_request_mentions: mentioned_numbers(&issue.body, '!'),
+        merge_request_mentions: mentioned_numbers(&issue.body, MentionKind::MergeRequest),
     }
 }
 
