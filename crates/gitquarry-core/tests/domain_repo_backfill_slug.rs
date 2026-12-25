@@ -3,6 +3,7 @@
 //! tightened its charset) a clean slug the first time a uid-based listing
 //! loads it.
 
+use gitquarry_core::auth::access::reserve_namespace;
 use gitquarry_core::domain::repo;
 use gitquarry_core::storage;
 use gitquarry_core::storage::entities::Visibility;
@@ -108,4 +109,36 @@ async fn returns_the_updated_at_it_stored() {
         assert!(returned.display_name.is_some(), "{name}: nothing was backfilled");
         assert_eq!(returned, stored, "{name}");
     }
+}
+
+/// `/team/legacy-name` would lead to both.
+#[tokio::test]
+async fn leaves_a_slug_that_a_group_holds() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = gitquarry_test_support::ctx(dir.path());
+    let resolved = repo::create(&ctx, "team/legacy name", None, None, None, Visibility::Public)
+        .await
+        .unwrap()
+        .unwrap();
+    let backend = ctx.backend.as_ref();
+    assert!(
+        reserve_namespace(backend, &ctx.cipher, "team/legacy-name", "group")
+            .await
+            .unwrap()
+    );
+    let (config, etag) = resolved.remote.get_repo_config().await.unwrap();
+
+    let returned = repo::backfill_slug(
+        Arc::clone(&ctx.backend),
+        Arc::clone(&ctx.cipher),
+        &resolved.uid,
+        config.clone(),
+        etag,
+    )
+    .await;
+
+    assert_eq!(returned, config);
+    assert_eq!(resolved.remote.get_repo_config().await.unwrap().0, config);
+    let claim = storage::settings::repo_name_claim(backend, &ctx.cipher, "team/legacy-name");
+    assert!(claim.await.unwrap().is_none());
 }

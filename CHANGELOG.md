@@ -227,6 +227,7 @@ serves for the running version.
 ### Fixed
 
 - A server started on a backup's replica no longer runs the scheduled backup, whose settings, copied from the source, name the replica itself as destination. A backup asked for by hand still runs, and so does the schedule once the mark is deleted: see `docs/operations.md`.
+- A repository whose old name isn't a valid path no longer takes, when a list first shows it, a cleaned-up name that a group or an account already has. Both would have answered at the same address.
 - The "saved" notices of the account pages, `/_users` and a repository's general settings, and the number errors of the backup form, follow the reader's language.
 - When a forge's rate limit stops an external mirror's merge request or release sync, the syncs after it leave the forge's API alone until the time it gave, and the mirrors page keeps saying so. Each one asked again with the limit still on, which can make it longer. "Sync now", a new token or a new URL asks at once. A merge request the limit kept from being opened on the forge no longer uses up one of its five attempts.
 - An external mirror's merge request and release syncs wait as long as the forge asks when it gives `Retry-After` with a server error, or as a date; the wait was ignored. They also send a forge one request at a time, reads included, and say so when it answers 304 to a request that wasn't conditional, instead of "malformed JSON".

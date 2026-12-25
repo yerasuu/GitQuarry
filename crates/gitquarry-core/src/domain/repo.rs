@@ -1647,10 +1647,10 @@ pub fn slugify_repo_name(display_name: &str) -> Option<String> {
 /// is derived from it. Never propagates an error — a cosmetic migration
 /// failing must never break the listing page that triggered it (same
 /// fail-quiet spirit `webui::repo::list_visible_repos`'s own doc comment
-/// already applies to privacy checks); a name collision on the derived slug
-/// just leaves `config` as it was, retried on the next load, and a lost race
-/// answers the config the winner stored, since the name in `config` may no
-/// longer open the repo.
+/// already applies to privacy checks); a derived slug that another repo, a user
+/// or a group holds just leaves `config` as it was, retried on the next load,
+/// and a lost race answers the config the winner stored, since the name in
+/// `config` may no longer open the repo.
 ///
 /// Deliberately only called from the uid-based listing paths (home index,
 /// profile, group pages) — not from `AppContext::resolve_repo` or any
@@ -1704,6 +1704,12 @@ pub async fn backfill_slug(
     } else {
         format!("{namespace}/{slug}")
     };
+    if !matches!(
+        crate::auth::access::namespace_reserved(backend.as_ref(), &cipher, &new_full_name).await,
+        Ok(false)
+    ) {
+        return config;
+    }
     let claimed = storage::settings::claim_repo_name_self_healing(backend.as_ref(), &cipher, &new_full_name, uid, {
         let backend = Arc::clone(&backend);
         let cipher = Arc::clone(&cipher);
@@ -1718,6 +1724,14 @@ pub async fn backfill_slug(
     })
     .await;
     if !matches!(claimed, Ok(true)) {
+        return config;
+    }
+    // A group made since the check above holds the same path.
+    if !matches!(
+        crate::auth::access::namespace_reserved_since(backend.as_ref(), &new_full_name).await,
+        Ok(false)
+    ) {
+        storage::settings::try_release_unused_repo_name(backend.as_ref(), &cipher, &new_full_name, uid).await;
         return config;
     }
 
