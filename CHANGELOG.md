@@ -1120,6 +1120,7 @@ serves for the running version.
 - Showing a merge request with a very long thread, or the merge requests of a repository with many, no longer starts every read from the bucket at once: 32 at a time. In `/_api/v1`, a page of comments or reviews, and the comments of a merge request's view, no longer hold the whole thread in memory; what they answer doesn't change.
 - The words after the language of a fenced code block no longer end up as CSS classes of the page, which let the author of a README, issue or comment give the block the look of another part of the site.
 - A merge request opened or a comment sent through `POST /_api/pulls` and `/_api/pulls/comment`, as other instances do, is in the audit trail of the instance that receives it: `merge_request.create` and `merge_request.comment`, under the account the token belongs to and with `via=federation` as detail. It left no entry before.
+- A merge made through `POST /_api/pulls/merge`, with a federation token, is in the audit trail too, as `merge_request.merge` with `via=federation` as detail, and in the recent activity of the home page. It left no entry before.
 
 ### Upgrade notes
 

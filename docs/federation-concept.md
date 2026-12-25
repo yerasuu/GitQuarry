@@ -622,9 +622,10 @@ can act as them on chosen repos:
 A `description` or comment `body` is at most 64 KiB with no NUL, as on
 `/_api/v1`; past that the answer is 422.
 
-Core records a merge request opened or a comment sent this way in its audit trail, as
-`merge_request.create` and `merge_request.comment` on `<repo>#<number>`, under the
-token's owner and with `via=federation` as detail.
+Core records a merge request opened or merged, or a comment sent, this way in its audit
+trail, as `merge_request.create`, `merge_request.merge` and `merge_request.comment` on
+`<repo>#<number>`, under the token's owner and with `via=federation` as detail. What is
+refused, a merge with conflicts included, leaves no entry.
 
 Errors: 401 for a missing or invalid token; 403 naming `merge` when the token
 lacks it for a merge, whatever the repo; otherwise 403 with one message for "token does

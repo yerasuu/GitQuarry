@@ -643,6 +643,7 @@ pub async fn handler_mr_merge(State(ctx): State<Arc<AppContext>>, body: Bytes) -
     };
     match merge_request::merge(&ctx, &target, req.number, &req.merged_by, req.strategy, Locale::DEFAULT).await {
         Ok(merge_request::MergeOutcome::Merged(sha)) => {
+            audit_federated(&ctx, &req.merged_by, "merge_request.merge", &req.repo, req.number).await;
             json_response(StatusCode::OK, &MergeResultResponse::Merged { merged: true, sha })
         }
         Ok(merge_request::MergeOutcome::Conflict(conflicting_paths)) => json_response(
