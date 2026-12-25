@@ -6,6 +6,7 @@
 use crate::ref_state::encoded_len;
 use anyhow::{Result, bail};
 use gitquarry_core::app::{AppContext, ResolvedRepo};
+use gitquarry_core::events::{self, RepoEvent};
 use gitquarry_core::storage::Cas;
 use gitquarry_core::storage::remote::Manifest;
 use gitquarry_wire::without_contents;
@@ -182,6 +183,9 @@ async fn write_unsettled(
                     uploaded_bytes,
                 )
                 .await;
+                if !uploaded.is_empty() {
+                    announce_packs(ctx, resolved);
+                }
                 return Ok(());
             }
             Cas::Conflict if attempt < MANIFEST_CAS_MAX_RETRIES => {
@@ -192,6 +196,12 @@ async fn write_unsettled(
         }
     }
     bail!("too many CAS conflicts persisting pulled refs to S3 (giving up after {MANIFEST_CAS_MAX_RETRIES} attempts)")
+}
+
+/// For whoever has just stored a pack that no push brought.
+pub(crate) fn announce_packs(ctx: &AppContext, resolved: &ResolvedRepo) {
+    let repo_uid = resolved.uid.clone();
+    events::emit(ctx, RepoEvent::PacksPulled { repo_uid });
 }
 
 /// `read`, or the bucket's manifest where `read` would fail a ref: the hook of a

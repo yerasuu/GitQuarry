@@ -48,7 +48,7 @@ use crate::access::{ExternalMirror, OnDiverge};
 use crate::divergence::{
     CommitPage, DiffLimits, Divergence, DivergenceRefused, MirrorRefName, Offsets, Pins, Side, Workspace,
 };
-use crate::pulled_refs::{MANIFEST_CAS_MAX_RETRIES, Persisted, PulledRef, persist_pulled_refs};
+use crate::pulled_refs::{MANIFEST_CAS_MAX_RETRIES, Persisted, PulledRef, announce_packs, persist_pulled_refs};
 use crate::sweep_lease;
 use anyhow::{Result, bail};
 use gitquarry_core::app::{AppContext, ResolvedRepo};
@@ -533,7 +533,11 @@ pub(crate) async fn keep_objects(ctx: &AppContext, resolved: &ResolvedRepo, git_
     if resolved.remote.discard_if_purged(&uploaded).await? {
         bail!("the repo is gone, the history of {sha} was not stored");
     }
-    stored
+    stored?;
+    if !uploaded.is_empty() {
+        announce_packs(ctx, resolved);
+    }
+    Ok(())
 }
 
 /// Adds to `uploaded` every pack that may have reached the bucket, also when it

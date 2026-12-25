@@ -736,7 +736,7 @@ pub async fn run(rest: &[String]) -> Result<()> {
             &ctx,
         )));
     if maintenance_cfg.repack_at_packs > 0 {
-        ctx.events.register(gitquarry_core::maintenance::auto::push_consumer(
+        ctx.events.register(gitquarry_core::maintenance::auto::consumer(
             Arc::clone(&ctx),
             maintenance_cfg.repack_at_packs,
             gitquarry_mirror_external::kept_objects,

@@ -19,16 +19,16 @@ use tokio::time::Instant;
 use tracing::{info, warn};
 
 /// How long a repo whose repack failed is left alone. Each attempt downloads the whole repo with its
-/// lock held, which a damaged one would otherwise go through at every push.
+/// lock held, which a damaged one would otherwise go through at every push or pull.
 const RETRY_FAILED_AFTER: Duration = Duration::from_secs(60 * 60);
 
-/// The bus consumer that, after a push, merge or API commit, repacks the repo if it has `at_packs`
-/// packs or more. One repack runs at a time in this process, each holding its repo's exclusive lock,
-/// so clones and pushes of that repo wait for it.
+/// The bus consumer that, after a push, merge, API commit or pull of an external mirror, repacks the
+/// repo if it has `at_packs` packs or more. One repack runs at a time in this process, each holding its
+/// repo's exclusive lock, so clones and pushes of that repo wait for it.
 ///
 /// `kept_objects` is handed to [`repack::repack_repo`] unchanged. A failure is only logged: the push
-/// has its answer already.
-pub fn push_consumer(ctx: Arc<AppContext>, at_packs: usize, kept_objects: ReadKeptObjects) -> Consumer {
+/// or sync is over already.
+pub fn consumer(ctx: Arc<AppContext>, at_packs: usize, kept_objects: ReadKeptObjects) -> Consumer {
     let auto = Arc::new(AutoRepack {
         ctx,
         at_packs,
@@ -36,7 +36,7 @@ pub fn push_consumer(ctx: Arc<AppContext>, at_packs: usize, kept_objects: ReadKe
         failed: Mutex::default(),
     });
     Arc::new(move |event| {
-        let RepoEvent::Push { repo_uid, .. } = event else {
+        let (RepoEvent::Push { repo_uid, .. } | RepoEvent::PacksPulled { repo_uid }) = event else {
             return;
         };
         if auto.ctx.shutdown.is_draining() {
@@ -44,7 +44,7 @@ pub fn push_consumer(ctx: Arc<AppContext>, at_packs: usize, kept_objects: ReadKe
         }
         let task = Arc::clone(&auto);
         // Not `spawn`, which a drain waits for: a repack cut anywhere loses nothing, and the next push
-        // starts it again.
+        // or pull starts it again.
         auto.ctx.shutdown.spawn_periodic(async move {
             if let Err(e) = task.repack_if_due(&repo_uid).await {
                 warn!(repo = %repo_uid, error = %without_contents(&e), "automatic repack failed");

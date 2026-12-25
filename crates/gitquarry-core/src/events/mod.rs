@@ -102,6 +102,12 @@ pub enum RepoEvent {
         refs: Vec<RefUpdate>,
         pusher: Option<String>,
     },
+    /// An external mirror's sync, or a force on one, stored a pack in the repo.
+    /// Apart from `Push`, whose consumers record who pushed and tell webhooks and
+    /// merge requests: a sync has no pusher and never raised any of that.
+    PacksPulled {
+        repo_uid: Uid,
+    },
     MergeRequest {
         repo_uid: Uid,
         number: u64,

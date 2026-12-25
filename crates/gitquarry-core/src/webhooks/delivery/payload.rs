@@ -110,7 +110,7 @@ pub(crate) fn kind(event: &RepoEvent) -> Option<(WebhookEvent, &Uid)> {
         RepoEvent::MergeRequest { repo_uid, .. } => Some((WebhookEvent::MergeRequest, repo_uid)),
         RepoEvent::MergeRequestComment { repo_uid, .. } => Some((WebhookEvent::MergeRequestComment, repo_uid)),
         RepoEvent::MergeRequestReview { repo_uid, .. } => Some((WebhookEvent::MergeRequestReview, repo_uid)),
-        RepoEvent::Release { .. } => None,
+        RepoEvent::Release { .. } | RepoEvent::PacksPulled { .. } => None,
     }
 }
 
@@ -193,7 +193,7 @@ pub(crate) fn render(event: &RepoEvent, repo_path: &str) -> Option<String> {
             });
             body.sender = Some(Sender { name: author });
         }
-        RepoEvent::Release { .. } => return None,
+        RepoEvent::Release { .. } | RepoEvent::PacksPulled { .. } => return None,
     }
     let json = serde_json::to_string(&body).ok()?;
     (json.len() <= MAX_PAYLOAD_BYTES).then_some(json)

@@ -5,6 +5,7 @@
 //! level applies in a sync are `conflict_policy.rs`'s.
 
 use gitquarry_core::app::{AppContext, ResolvedRepo};
+use gitquarry_core::events::RepoEvent;
 use gitquarry_core::storage::audit::AuditEntry;
 use gitquarry_mirror_external::access::{ExternalMirror, OnDiverge, RefSyncStatus};
 use gitquarry_mirror_external::divergence::{DiffLimits, DivergenceRefused, MirrorRefName, Pins, Side};
@@ -17,6 +18,7 @@ use gitquarry_mirror_external::force::{
 };
 use gitquarry_test_support::{Work, ctx, git};
 use std::path::PathBuf;
+use std::sync::Arc;
 
 const MAIN: &str = "refs/heads/main";
 const TOKEN: &str = "ghp_SENTINEL_FORCE_TOKEN";
@@ -318,6 +320,24 @@ async fn local_wins_overwrites_the_remote_records_it_and_audits_it() {
     );
     assert!(command.ends_with(&format!("{}:{MAIN}", f.remote)), "{command}");
     assert!(!command.contains(TOKEN));
+}
+
+/// The remote's overwritten history goes into a pack here, although no ref moves.
+#[tokio::test]
+async fn both_directions_say_that_they_stored_a_pack() {
+    for direction in [ForceDirection::LocalWins, ForceDirection::RemoteWins] {
+        let f = Fixture::new().await;
+        let (raise, raised) = std::sync::mpsc::channel();
+        f.ctx.events.register(Arc::new(move |event| raise.send(event).unwrap()));
+
+        f.apply(direction).await.unwrap();
+
+        let events: Vec<_> = raised.try_iter().collect();
+        assert!(
+            matches!(events.as_slice(), [RepoEvent::PacksPulled { repo_uid }] if *repo_uid == f.repo.uid),
+            "{direction:?}: {events:?}"
+        );
+    }
 }
 
 #[tokio::test]

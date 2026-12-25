@@ -51,7 +51,7 @@ passphrase = "..."         # mandatory: encrypts everything uploaded
 # asset_trusted_cidrs = ["10.0.0.0/8"]     # private ranges its release asset redirects may reach
 
 # [maintenance]                    # off by default
-# repack_at_packs = 50             # repack a repo after a push that leaves it with this many packs (2 to 10000); 0 = never
+# repack_at_packs = 50             # repack a repo after a push or pull that leaves it with this many packs (2 to 10000); 0 = never
 
 # [hooks]                         # the pre-receive hook's operator log
 # log_max_mib = 16                 # size at which gitquarry-hook.log rotates (default 16)
@@ -133,10 +133,10 @@ covered either, even in a repository mirrored from a forge. Like every key it ca
 `GITQUARRY__MIRRORS__PACK_MAX_MEMORY_MIB` or `--set mirrors.pack_max_memory_mib=2048`.
 
 `[maintenance] repack_at_packs` makes the server run `gitquarry repack` by
-itself: each push adds a pack to the bucket, and after a push, merge or API
-commit that leaves a repo with that many, they are consolidated into one (or
-more, of up to 1 GiB each; packs of half that or more don't count). It is off by
-default (`0`). The packs are counted in the bucket, so those of a push that
+itself: each push adds a pack to the bucket, and after a push, merge, API
+commit or external mirror pull that leaves a repo with that many, they are
+consolidated into one (or more, of up to 1 GiB each; packs of half that or more
+don't count). It is off by default (`0`). The packs are counted in the bucket, so those of a push that
 failed after its upload count too: the repack deletes them and corrects the
 repo's size, which didn't include them. It keeps what the command keeps, such as the
 objects of refs an external mirror deleted that can still be restored. Weigh
@@ -146,7 +146,10 @@ before turning it on:
   pushes and pages of that repo wait until it ends; other repos don't. One repo
   is repacked at a time.
 - A low number repacks a busy repo often: start at 50 or more.
-- What an external mirror pulls doesn't start one; the next push to that repo does.
+- What the server pulls from an external mirror counts too, also just before
+  serving a clone, which then waits for the repack like any other. `gitquarry
+  mirror sync` runs outside the server and doesn't start one; the next push or
+  pull does.
 - A failure is logged (`automatic repack failed`), changes nothing for clients
   and isn't tried again for an hour.
 - Stop any server up to 0.7.0 on the same bucket first: it can lose a push that

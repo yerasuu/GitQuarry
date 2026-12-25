@@ -4,7 +4,7 @@ use futures::future::BoxFuture;
 use gitquarry_core::app::{AppContext, ResolvedRepo};
 use gitquarry_core::crypto::Cipher;
 use gitquarry_core::events::{RepoEvent, emit};
-use gitquarry_core::maintenance::auto::push_consumer;
+use gitquarry_core::maintenance::auto::consumer;
 use gitquarry_core::maintenance::repack::{KeptObject, ReadKeptObjects, pack_stats};
 use gitquarry_core::storage::uid::Uid;
 use gitquarry_core::storage::{Backend, settings};
@@ -20,8 +20,7 @@ const AT_PACKS: usize = 3;
 
 async fn with_auto_repack(root: &Path, kept_objects: ReadKeptObjects) -> (Arc<AppContext>, ResolvedRepo) {
     let ctx = Arc::new(ctx(root));
-    ctx.events
-        .register(push_consumer(Arc::clone(&ctx), AT_PACKS, kept_objects));
+    ctx.events.register(consumer(Arc::clone(&ctx), AT_PACKS, kept_objects));
     let repo = gitquarry_test_support::repo(&ctx, "alice/repo").await;
     (ctx, repo)
 }

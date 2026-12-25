@@ -2,6 +2,7 @@
 //! manifest, and what happens to each ref when that write is raced or fails.
 
 use gitquarry_core::app::{AppContext, ResolvedRepo};
+use gitquarry_core::events::RepoEvent;
 use gitquarry_core::mirror::MirrorSyncHook;
 use gitquarry_core::storage::remote::{MANIFEST_SUFFIX, Manifest};
 use gitquarry_core::storage::{Backend, Cas};
@@ -1775,4 +1776,66 @@ async fn a_head_already_chosen_here_is_not_the_forges_to_change() {
     assert_eq!(w.sync().await.pulled, 1);
 
     assert_eq!(w.manifest().await.head.as_deref(), Some("refs/heads/main"));
+}
+
+/// What each sync raised, in order.
+fn recorded_events(ctx: &AppContext) -> Arc<Mutex<Vec<RepoEvent>>> {
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let recorder = Arc::clone(&events);
+    ctx.events
+        .register(Arc::new(move |event| recorder.lock().unwrap().push(event)));
+    events
+}
+
+/// `Push` would put an entry in the audit log and call the webhooks.
+#[tokio::test]
+async fn a_pull_with_a_pack_says_so_and_is_not_announced_as_a_push() {
+    let w = World::new().await;
+    let events = recorded_events(&w.ctx);
+
+    let new = w.forge_gets(&["refs/heads/new"], "new\n").await;
+    w.sync().await;
+
+    let raised = std::mem::take(&mut *events.lock().unwrap());
+    assert!(
+        matches!(raised.as_slice(), [RepoEvent::PacksPulled { repo_uid }] if *repo_uid == w.repo.uid),
+        "{raised:?}"
+    );
+
+    // Its objects are here already, so no pack comes with it.
+    git(&w.target, &["update-ref", "refs/heads/again", &new]).await;
+    w.sync().await;
+    assert_eq!(w.holds("refs/heads/again").await, Some(new));
+    assert!(events.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_repo_that_only_gets_pulls_is_repacked() {
+    const AT_PACKS: usize = 3;
+    let mut w = World::new().await;
+    let ctx = Arc::new(ctx_over(&w.other_host, w.root.path()));
+    ctx.events.register(gitquarry_core::maintenance::auto::consumer(
+        Arc::clone(&ctx),
+        AT_PACKS,
+        gitquarry_mirror_external::kept_objects,
+    ));
+    w.ctx.events = ctx.events.clone();
+
+    let mut pulled = Vec::new();
+    for (name, packs) in [("refs/heads/a", 2), ("refs/heads/b", 1)] {
+        pulled.push((name, w.forge_gets(&[name], name).await));
+        w.sync().await;
+        let settled = tokio::time::timeout(Duration::from_secs(60), async {
+            while ctx.shutdown.in_flight().tasks > 0 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        });
+        settled.await.expect("the automatic repack never ended");
+        assert_eq!(w.repo.remote.list_pack_names().await.unwrap().len(), packs);
+    }
+
+    for (name, sha) in pulled {
+        assert_eq!(w.holds(name).await, Some(sha));
+    }
+    w.assert_bucket_is_whole().await;
 }
