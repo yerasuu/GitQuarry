@@ -27,6 +27,7 @@ use axum::routing::{get, post};
 use axum::{Extension, Router};
 use gitquarry_wire::ipc::{AcceptedTokens, require_internal_token};
 use gitquarry_wire::shutdown::{Grace, ModuleShutdown};
+use gitquarry_wire::without_contents;
 use std::sync::Arc;
 
 // Shared so the handler submodules (`use super::*`) reach them unchanged.
@@ -74,11 +75,11 @@ fn error_response(e: anyhow::Error) -> Response {
             (StatusCode::CONFLICT, Json(body)).into_response()
         }
         None if e.is::<CoreUnavailable>() => {
-            tracing::error!(target: "gitquarry_tracker::web", error = %format!("{e:#}"), "call to gitquarry-core failed");
+            tracing::error!(target: "gitquarry_tracker::web", error = %without_contents(&e), "call to gitquarry-core failed");
             json_error(StatusCode::BAD_GATEWAY, "gitquarry-core request failed")
         }
         None => {
-            tracing::error!(target: "gitquarry_tracker::web", error = %format!("{e:#}"), "tracker request failed");
+            tracing::error!(target: "gitquarry_tracker::web", error = %without_contents(&e), "tracker request failed");
             json_error(StatusCode::INTERNAL_SERVER_ERROR, "internal error")
         }
     }

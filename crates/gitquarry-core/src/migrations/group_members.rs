@@ -31,6 +31,7 @@ use crate::crypto::Cipher;
 use crate::storage::uid::Uid;
 use crate::storage::{Backend, Cas, settings};
 use anyhow::Result;
+use gitquarry_wire::without_contents;
 use std::sync::Arc;
 use tracing::{info, warn};
 
@@ -57,7 +58,7 @@ pub async fn run(backend: &Arc<dyn Backend>, cipher: &Arc<Cipher>, mode: Mode) -
                 if mode == Mode::Apply
                     && let Err(e) = access::index_user_group(backend.as_ref(), cipher, member_uid, &group.uid).await
                 {
-                    warn!(group = %group.uid, user = %member_uid, error = %format!("{e:#}"), "couldn't index a member");
+                    warn!(group = %group.uid, user = %member_uid, error = %without_contents(&e), "couldn't index a member");
                     incomplete += 1;
                 }
             }

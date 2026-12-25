@@ -9,6 +9,7 @@ use gitquarry_core::config::BucketConfig;
 use gitquarry_core::crypto::{Cipher, bootstrap};
 use gitquarry_core::migrations;
 use gitquarry_core::storage::{Backend, Cas, list_all_keys};
+use gitquarry_wire::without_contents;
 use s3db::Collection;
 use serde_json::Value;
 use tracing::{info, warn};
@@ -55,7 +56,7 @@ impl SisterSecrets {
             match orphan_etag(backend, &cipher, &peer, &key).await {
                 Ok(Some(etag)) => found.orphans.push(Orphan { peer, key, etag }),
                 Ok(None) => {}
-                Err(e) => found.unreadable.push(format!("{key}: {e:#}")),
+                Err(e) => found.unreadable.push(format!("{key}: {}", without_contents(&e))),
             }
         }
         Ok(found)
@@ -111,7 +112,7 @@ impl SisterSecrets {
                     info!("the secret of {peer} changed just now, so it was left as it is; run fsck again to see it");
                 }
                 Err(e) => {
-                    warn!("the secret of {peer} couldn't be deleted: {e:#}");
+                    warn!("the secret of {peer} couldn't be deleted: {}", without_contents(&e));
                     failed += 1;
                 }
             }

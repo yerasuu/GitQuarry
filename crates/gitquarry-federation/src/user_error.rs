@@ -4,6 +4,7 @@
 //! was marked as written for the user.
 
 use gitquarry_i18n::Locale;
+use gitquarry_wire::without_contents;
 use std::fmt;
 
 type Translation = Box<dyn Fn(Locale) -> String + Send + Sync>;
@@ -96,7 +97,7 @@ pub(crate) fn worded(locale: Locale, error: &anyhow::Error) -> String {
 fn logged<'a>(what: &str, error: &'a anyhow::Error) -> Option<&'a UserError> {
     let shown = error.downcast_ref::<UserError>();
     if shown.is_none() || error.chain().len() > 1 {
-        tracing::warn!(target: "gitquarry_federation::user_error", what, error = %format!("{error:#}"), "request failed");
+        tracing::warn!(target: "gitquarry_federation::user_error", what, error = %without_contents(error), "request failed");
     }
     shown
 }

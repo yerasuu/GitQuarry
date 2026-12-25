@@ -18,6 +18,7 @@ mod sweep;
 
 use crate::access::{self};
 use gitquarry_core::app::AppContext;
+use gitquarry_wire::without_contents;
 pub use mirror::{AUDIT_REF_MOVED, sync_mirror_once};
 pub use repo::{sort_by_sync_priority, sync_one_mirror_now, sync_repo_mirrors};
 pub use report::SyncReport;
@@ -67,7 +68,7 @@ impl SyncTrigger {
 /// credentialed URL, but the far side's text inside them (a `remote:` line,
 /// an API error body) is whatever the forge chose to send.
 pub(crate) fn redacted(e: &anyhow::Error, mirror: &access::ExternalMirror) -> String {
-    crate::git_remote::redact_secrets(&format!("{e:#}"), &[mirror.token.expose()])
+    crate::git_remote::redact_secrets(&without_contents(e), &[mirror.token.expose()])
 }
 
 /// How often [`run_periodic_sync`] sweeps every repo with at least one
@@ -86,7 +87,7 @@ pub async fn run_periodic_sync(ctx: Arc<AppContext>) {
     let mut ticker = tokio::time::interval(SYNC_INTERVAL);
     while ctx.shutdown.next_tick(&mut ticker).await {
         if let Err(e) = sync_all_repos_once(&ctx).await {
-            warn!("sync tick failed: {e:#}");
+            warn!("sync tick failed: {}", without_contents(&e));
         }
     }
 }

@@ -88,6 +88,7 @@ use gitquarry_core::config;
 use gitquarry_core::mirror;
 use gitquarry_domain::commands;
 use gitquarry_mirror_external::kept_objects;
+use gitquarry_wire::without_contents;
 use std::process::ExitCode;
 use tracing::error;
 use tracing_subscriber::filter::filter_fn;
@@ -137,7 +138,7 @@ async fn main() -> ExitCode {
     match dispatch().await {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            error!("{e:#}");
+            error!("{}", without_contents(&e));
             if std::env::args().nth(1).as_deref() == Some("pre-receive-hook") {
                 error!(
                     target: mirror::HOOK_CLIENT_TARGET,

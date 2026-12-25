@@ -13,6 +13,7 @@ use anyhow::{Context, Result, bail};
 use gitquarry_core::auth::entities::{PersonalAccessToken, User};
 use gitquarry_core::storage::history::{count_deleted_history, forget_deleted_history};
 use gitquarry_core::storage::{Backend, REPOS_PREFIX, list_all_keys};
+use gitquarry_wire::without_contents;
 use s3db::Collection;
 use std::collections::BTreeSet;
 use tracing::{info, warn};
@@ -54,7 +55,7 @@ pub(super) async fn run(backend: &dyn Backend, apply: bool) -> Result<()> {
         // Keep going: the re-count below reports every collection still
         // holding copies, not just the first that failed.
         if let Err(e) = forget_deleted_history(backend, &swept.collection).await {
-            warn!(collection = %swept.collection.prefix, "purge failed: {e:#}");
+            warn!(collection = %swept.collection.prefix, "purge failed: {}", without_contents(&e));
         }
     }
 

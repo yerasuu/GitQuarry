@@ -136,6 +136,7 @@ use crate::storage::{Backend, Cas};
 use anyhow::{Context, Result};
 use futures::stream::{self, StreamExt};
 use gitquarry_wire::time::unix_secs;
+use gitquarry_wire::without_contents;
 use s3db::Singleton;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -571,7 +572,7 @@ where
         match record {
             Ok((record, _etag)) => records.extend(record),
             Err(e) => {
-                warn!(name, error = %format!("{e:#}"), "a data migration couldn't read this record");
+                warn!(name, error = %without_contents(&e), "a data migration couldn't read this record");
                 unreadable += 1;
             }
         }

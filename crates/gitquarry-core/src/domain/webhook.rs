@@ -24,6 +24,7 @@ use crate::webhooks::{
 };
 use anyhow::Context;
 use gitquarry_wire::time::unix_secs;
+use gitquarry_wire::without_contents;
 use s3db::Collection;
 use std::collections::BTreeSet;
 use std::fmt;
@@ -104,7 +105,7 @@ impl fmt::Display for WebhookError {
             WebhookError::TooMany => write!(f, "a repo can have at most {MAX_WEBHOOKS_PER_REPO} webhooks"),
             WebhookError::NotFound => f.write_str("no such webhook"),
             WebhookError::Conflict => f.write_str("the webhook kept changing concurrently; nothing was saved"),
-            WebhookError::Storage(e) => write!(f, "{e:#}"),
+            WebhookError::Storage(e) => f.write_str(&without_contents(e)),
         }
     }
 }
@@ -323,7 +324,7 @@ pub async fn delete(ctx: &AppContext, repo_uid: &Uid, id: &WebhookId) -> Result<
         .context("couldn't delete the webhook, it is still configured")?;
     delivery::hooks_changed();
     if let Err(e) = delivery::purge_webhook(ctx, repo_uid, id).await {
-        tracing::warn!(target: "gitquarry::webhooks", webhook = %id, error = %format!("{e:#}"),
+        tracing::warn!(target: "gitquarry::webhooks", webhook = %id, error = %without_contents(&e),
             "couldn't delete a deleted webhook's deliveries; the delivery worker will");
     }
     forget_history(ctx, &collection, id)

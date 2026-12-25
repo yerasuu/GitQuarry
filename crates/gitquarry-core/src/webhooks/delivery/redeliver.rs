@@ -7,6 +7,7 @@ use crate::storage::uid::Uid;
 use crate::storage::{Cas, cas_retry_backoff};
 use crate::webhooks::{StoredWebhook, WebhookId};
 use gitquarry_wire::time::unix_millis;
+use gitquarry_wire::without_contents;
 use std::fmt;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
@@ -43,7 +44,7 @@ impl fmt::Display for RedeliverError {
                 retry_after.as_secs().max(1)
             ),
             RedeliverError::Conflict => f.write_str("the delivery kept changing concurrently; nothing was queued"),
-            RedeliverError::Storage(e) => write!(f, "{e:#}"),
+            RedeliverError::Storage(e) => f.write_str(&without_contents(e)),
         }
     }
 }

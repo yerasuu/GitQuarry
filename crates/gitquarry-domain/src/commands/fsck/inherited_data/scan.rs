@@ -9,6 +9,7 @@ use gitquarry_core::storage::audit::format_unix_secs;
 use gitquarry_core::storage::remote::{Remote, TrashId};
 use gitquarry_core::storage::uid::Uid;
 use gitquarry_core::storage::{Backend, REPOS_PREFIX, get_json, list_all_keys, settings};
+use gitquarry_wire::without_contents;
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -100,7 +101,7 @@ pub(super) async fn repo(backend: &Arc<dyn Backend>, cipher: &Arc<Cipher>, uid: 
     let config = match settings::find_repo_config(backend.as_ref(), uid.as_str(), cipher).await {
         Ok(found) => found.map(|(config, _etag)| config),
         Err(e) => {
-            unreadable.push(format!("{prefix}.conf/config.json: {e:#}"));
+            unreadable.push(format!("{prefix}.conf/config.json: {}", without_contents(&e)));
             None
         }
     };
@@ -127,7 +128,7 @@ pub(super) async fn repo(backend: &Arc<dyn Backend>, cipher: &Arc<Cipher>, uid: 
     while let Some((kind, key, read)) = reads.next().await {
         match read {
             Ok((value, _etag)) => entries.extend(dated(kind, key, &value)),
-            Err(e) => unreadable.push(format!("{key}: {e:#}")),
+            Err(e) => unreadable.push(format!("{key}: {}", without_contents(&e))),
         }
     }
     drop(reads);
@@ -141,7 +142,7 @@ pub(super) async fn repo(backend: &Arc<dyn Backend>, cipher: &Arc<Cipher>, uid: 
         let key = format!("{prefix}{BOARD_SUFFIX}");
         match get_json::<Value>(backend.as_ref(), &key, cipher).await {
             Ok((value, etag)) => board = etag.map(|_| value),
-            Err(e) => unreadable.push(format!("{key}: {e:#}")),
+            Err(e) => unreadable.push(format!("{key}: {}", without_contents(&e))),
         }
     }
 
@@ -247,7 +248,7 @@ async fn releases(remote: &Remote, prefix: &str, entries: &mut Vec<Entry>, unrea
     let tags = match remote.list_release_tags().await {
         Ok(tags) => tags,
         Err(e) => {
-            unreadable.push(format!("{prefix}releases/: {e:#}"));
+            unreadable.push(format!("{prefix}releases/: {}", without_contents(&e)));
             return;
         }
     };
@@ -272,7 +273,7 @@ async fn releases(remote: &Remote, prefix: &str, entries: &mut Vec<Entry>, unrea
                     edited_at: meta.updated_at.map(format_unix_secs),
                 }),
             }),
-            Err(e) => unreadable.push(format!("{key}: {e:#}")),
+            Err(e) => unreadable.push(format!("{key}: {}", without_contents(&e))),
         }
     }
 }

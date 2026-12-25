@@ -53,6 +53,7 @@ use crate::validate::validate_lfs_oid;
 use anyhow::{Context, Result, bail};
 use futures::future;
 use futures::stream::{self, Stream, StreamExt, TryStreamExt};
+use gitquarry_wire::without_contents;
 use std::collections::{BTreeSet, HashSet};
 use std::sync::Arc;
 use tempfile::TempPath;
@@ -323,7 +324,7 @@ pub async fn restore_repo(
                         }
                     }
                     Ok(None) => report.lfs_kept += 1,
-                    Err(e) => report.failures.push(format!("{key}: {e:#}")),
+                    Err(e) => report.failures.push(format!("{key}: {}", without_contents(&e))),
                 }
             }
         }
@@ -358,7 +359,7 @@ pub async fn restore_repo(
     while let Some((live_key, outcome)) = entities.try_next().await? {
         match outcome {
             Ok(_) => report.entity_objects += 1,
-            Err(e) => report.failures.push(format!("{live_key}: {e:#}")),
+            Err(e) => report.failures.push(format!("{live_key}: {}", without_contents(&e))),
         }
     }
 
@@ -461,16 +462,19 @@ async fn look_for_missing(
 ) {
     match restore_missing::release_assets(backup, live.as_ref(), cipher, repo_prefix).await {
         Ok(missing) => report.missing.extend(missing),
-        Err(e) => report.unchecked.push(format!("release assets: {e:#}")),
+        Err(e) => report
+            .unchecked
+            .push(format!("release assets: {}", without_contents(&e))),
     }
     if !report.refs_restored {
         return;
     }
     match restore_missing::lfs_objects(backup, live, cipher, repo_prefix).await {
         Ok(missing) => report.missing.extend(missing),
-        Err(e) => report
-            .unchecked
-            .push(format!("git history and the LFS objects it points to: {e:#}")),
+        Err(e) => report.unchecked.push(format!(
+            "git history and the LFS objects it points to: {}",
+            without_contents(&e)
+        )),
     }
 }
 

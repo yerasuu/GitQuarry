@@ -5,6 +5,7 @@ use crate::crypto::Cipher;
 use crate::storage::{Backend, Cas};
 use anyhow::Result;
 use futures::stream::{self, StreamExt};
+use gitquarry_wire::without_contents;
 use s3db::{Singleton, Update};
 use serde::{Deserialize, Serialize};
 
@@ -109,7 +110,7 @@ pub async fn bump_password_login_count(backend: &dyn Backend, cipher: &Cipher, d
     if let Err(error) = bumped {
         tracing::warn!(
             delta,
-            error = format!("{error:#}"),
+            error = without_contents(&error),
             "couldn't update the password-login counter"
         );
     }

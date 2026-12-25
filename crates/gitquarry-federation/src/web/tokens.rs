@@ -21,6 +21,7 @@ use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{Html, IntoResponse, Response};
 use gitquarry_i18n::Locale;
 use gitquarry_i18n::web::federation_tokens as t;
+use gitquarry_wire::without_contents;
 use gitquarry_wire::{AuditNote, with_audit};
 use serde::Deserialize;
 use std::collections::BTreeSet;
@@ -57,7 +58,7 @@ async fn load_page_data(
     let max_lifetime_days = match state.core.max_token_lifetime_days().await {
         Ok(days) => Some(days),
         Err(e) => {
-            tracing::warn!(target: "gitquarry_federation::web::tokens", error = %format!("{e:#}"), "couldn't ask core for the longest token lifetime");
+            tracing::warn!(target: "gitquarry_federation::web::tokens", error = %without_contents(&e), "couldn't ask core for the longest token lifetime");
             None
         }
     };
@@ -97,7 +98,7 @@ async fn tokens_page(
             locale,
         )),
         Err(e) => {
-            tracing::error!(target: "gitquarry_federation::web::tokens", error = %format!("{e:#}"), "couldn't read the token page");
+            tracing::error!(target: "gitquarry_federation::web::tokens", error = %without_contents(&e), "couldn't read the token page");
             let body = format!(
                 "{}<p>{}</p>",
                 render_outcome(message, pending_secret, locale),
@@ -283,7 +284,7 @@ async fn link_peer(
 }
 
 fn core_unavailable(error: &anyhow::Error, locale: Locale) -> String {
-    tracing::error!(target: "gitquarry_federation::web::tokens", error = %format!("{error:#}"), "core lookup failed while creating a token");
+    tracing::error!(target: "gitquarry_federation::web::tokens", error = %without_contents(error), "core lookup failed while creating a token");
     t::core_unavailable(locale)
 }
 

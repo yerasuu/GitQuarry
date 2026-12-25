@@ -19,10 +19,11 @@ use axum::extract::{Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use gitquarry_wire::ipc::json_response;
+use gitquarry_wire::without_contents;
 use serde::Deserialize;
 
 fn unavailable(error: &anyhow::Error) -> Response {
-    tracing::warn!(target: "gitquarry_federation::gossip", error = %format!("{error:#}"), "couldn't list the linked peers");
+    tracing::warn!(target: "gitquarry_federation::gossip", error = %without_contents(error), "couldn't list the linked peers");
     (StatusCode::SERVICE_UNAVAILABLE, "linked peers unavailable").into_response()
 }
 

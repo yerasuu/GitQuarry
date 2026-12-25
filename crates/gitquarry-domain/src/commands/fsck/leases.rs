@@ -9,6 +9,7 @@ use gitquarry_core::crypto::bootstrap;
 use gitquarry_core::lease::{self, OrphanLease};
 use gitquarry_core::migrations;
 use gitquarry_core::storage::{Backend, Cas};
+use gitquarry_wire::without_contents;
 use tracing::{info, warn};
 
 pub(super) struct OrphanLeases(Vec<OrphanLease>);
@@ -67,7 +68,7 @@ impl OrphanLeases {
                     );
                 }
                 Err(e) => {
-                    warn!("the lease of repo {uid} couldn't be removed: {e:#}");
+                    warn!("the lease of repo {uid} couldn't be removed: {}", without_contents(&e));
                     failed += 1;
                 }
             }

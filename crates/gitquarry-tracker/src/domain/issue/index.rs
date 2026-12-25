@@ -27,6 +27,7 @@ use crate::storage::scan::is_undecodable;
 use anyhow::Result;
 use futures::stream::{self, StreamExt, TryStreamExt};
 use gitquarry_wire::Uid;
+use gitquarry_wire::without_contents;
 use s3db::Cas;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{LazyLock, Mutex, PoisonError};
@@ -74,7 +75,7 @@ pub(super) async fn begin(state: &TrackerState, target: &TrackerTarget) -> Optio
     match index::mark_pending(state.backend.as_ref(), &state.cipher, &target.uid).await {
         Ok(name) => Some(name),
         Err(e) => {
-            tracing::warn!(target: LOG_TARGET, repo = %target.uid, error = %format!("{e:#}"), "writing an issue index marker failed");
+            tracing::warn!(target: LOG_TARGET, repo = %target.uid, error = %without_contents(&e), "writing an issue index marker failed");
             None
         }
     }
@@ -97,7 +98,7 @@ pub(super) async fn finish(state: &TrackerState, target: &TrackerTarget, marker:
                 converged = false;
             }
             Err(e) => {
-                tracing::warn!(target: LOG_TARGET, repo = %target.uid, issue = number, error = %format!("{e:#}"), "updating the issue index failed; left for a rebuild");
+                tracing::warn!(target: LOG_TARGET, repo = %target.uid, issue = number, error = %without_contents(&e), "updating the issue index failed; left for a rebuild");
                 converged = false;
             }
         }
@@ -113,7 +114,7 @@ pub(super) async fn finish(state: &TrackerState, target: &TrackerTarget, marker:
         done = index::clear_pending(backend, &target.uid, name).await;
     }
     if let Err(e) = done {
-        tracing::warn!(target: LOG_TARGET, repo = %target.uid, error = %format!("{e:#}"), "finishing an issue index update failed; left for a rebuild");
+        tracing::warn!(target: LOG_TARGET, repo = %target.uid, error = %without_contents(&e), "finishing an issue index update failed; left for a rebuild");
     }
 }
 
@@ -217,7 +218,7 @@ async fn trusted(state: &TrackerState, target: &TrackerTarget) -> Option<BTreeSe
     let index_state = match index::read_state(state.backend.as_ref(), &target.uid).await {
         Ok(index_state) => index_state,
         Err(e) => {
-            tracing::warn!(target: LOG_TARGET, repo = %target.uid, error = %format!("{e:#}"), "reading the issue index state failed; scanning");
+            tracing::warn!(target: LOG_TARGET, repo = %target.uid, error = %without_contents(&e), "reading the issue index state failed; scanning");
             return None;
         }
     };
@@ -256,7 +257,7 @@ async fn still_unread(state: &TrackerState, target: &TrackerTarget) -> Option<BT
         }
         Ok(None) => None,
         Err(e) => {
-            tracing::warn!(target: LOG_TARGET, repo = %target.uid, error = %format!("{e:#}"), "checking the issues left out of the issue index failed; scanning");
+            tracing::warn!(target: LOG_TARGET, repo = %target.uid, error = %without_contents(&e), "checking the issues left out of the issue index failed; scanning");
             unread_object(state, target, IndexObject::PartlyBuilt, &e).await;
             None
         }
@@ -279,7 +280,7 @@ pub(super) async fn issue_links(
             None
         }
         Err(e) => {
-            tracing::warn!(target: LOG_TARGET, repo = %target.uid, issue = issue.number, error = %format!("{e:#}"), "reading the issue index failed; scanning");
+            tracing::warn!(target: LOG_TARGET, repo = %target.uid, issue = issue.number, error = %without_contents(&e), "reading the issue index failed; scanning");
             unread_object(state, target, IndexObject::IssueLinks(issue.number), &e).await;
             None
         }
@@ -297,7 +298,7 @@ pub(super) async fn merge_request_links(
     match index::get_merge_request_links(state.backend.as_ref(), &state.cipher, &target.uid, number).await {
         Ok(links) => Some((links, unread)),
         Err(e) => {
-            tracing::warn!(target: LOG_TARGET, repo = %target.uid, merge_request = number, error = %format!("{e:#}"), "reading the issue index failed; scanning");
+            tracing::warn!(target: LOG_TARGET, repo = %target.uid, merge_request = number, error = %without_contents(&e), "reading the issue index failed; scanning");
             unread_object(state, target, IndexObject::MergeRequestLinks(number), &e).await;
             None
         }
@@ -312,7 +313,7 @@ async fn unread_object(state: &TrackerState, target: &TrackerTarget, object: Ind
     if is_undecodable(e) {
         rebuild_in_background(state, target);
     } else if let Err(e) = may_replace(state, &target.uid, object).await {
-        tracing::warn!(target: LOG_TARGET, repo = %target.uid, ?object, error = %format!("{e:#}"), "checking an object of the issue index failed");
+        tracing::warn!(target: LOG_TARGET, repo = %target.uid, ?object, error = %without_contents(&e), "checking an object of the issue index failed");
     }
 }
 
@@ -350,7 +351,7 @@ fn rebuild_in_background(state: &TrackerState, target: &TrackerTarget) {
                 tracing::info!(target: LOG_TARGET, repo = %target.uid, "issues changed during the issue index rebuild; it stays unbuilt until the next one");
             }
             Err(e) => {
-                tracing::warn!(target: LOG_TARGET, repo = %target.uid, error = %format!("{e:#}"), "rebuilding the issue index failed");
+                tracing::warn!(target: LOG_TARGET, repo = %target.uid, error = %without_contents(&e), "rebuilding the issue index failed");
             }
         }
     });

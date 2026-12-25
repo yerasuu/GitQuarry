@@ -8,6 +8,7 @@ use gitquarry_core::crypto::bootstrap;
 use gitquarry_core::domain::repo_redirect::{self, End, Ended};
 use gitquarry_core::migrations;
 use gitquarry_core::storage::{Backend, Cas, settings};
+use gitquarry_wire::without_contents;
 use tracing::{info, warn};
 
 pub(super) struct EndedRedirects(Vec<Ended>);
@@ -69,7 +70,10 @@ impl EndedRedirects {
                     );
                 }
                 Err(e) => {
-                    warn!("the redirect from {former} couldn't be removed: {e:#}");
+                    warn!(
+                        "the redirect from {former} couldn't be removed: {}",
+                        without_contents(&e)
+                    );
                     failed += 1;
                 }
             }

@@ -19,6 +19,7 @@ use gitquarry_i18n::Locale;
 use gitquarry_i18n::web::federation_peers as t;
 use gitquarry_i18n::web::federation_tokens::no_such_peer;
 use gitquarry_wire::address::shown_url;
+use gitquarry_wire::without_contents;
 use gitquarry_wire::{AuditNote, with_audit};
 use serde::Deserialize;
 
@@ -80,7 +81,7 @@ async fn peers_page(state: &FederationState, headers: &HeaderMap, message: Optio
         ))
         .into_response(),
         Err(e) => {
-            tracing::error!(target: "gitquarry_federation::web::peers", error = %format!("{e:#}"), "couldn't list the peers");
+            tracing::error!(target: "gitquarry_federation::web::peers", error = %without_contents(&e), "couldn't list the peers");
             let outcome = message.as_deref().unwrap_or(outcome);
             (
                 StatusCode::SERVICE_UNAVAILABLE,

@@ -22,6 +22,7 @@ use crate::storage::uid::Uid;
 use crate::{git, mirror, validate};
 use anyhow::{Context, Result};
 use futures::stream::TryStreamExt;
+use gitquarry_wire::without_contents;
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
@@ -105,7 +106,7 @@ pub(super) async fn still_needed(
         match ask(src, cipher, &witness, &keys, kept_objects).await {
             Ok(found) => needed.extend(found),
             Err(e) => {
-                let why = format!("can't tell whether it is still needed: {e:#}");
+                let why = format!("can't tell whether it is still needed: {}", without_contents(&e));
                 needed.extend(keys.into_iter().map(|key| (key.to_string(), why.clone())));
             }
         }

@@ -8,6 +8,7 @@ use crate::domain::webhook;
 use crate::storage::uid::Uid;
 use crate::storage::{Cas, audit, cas_retry_backoff, settings};
 use crate::webhooks::{StoredWebhook, WebhookId};
+use gitquarry_wire::without_contents;
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
 use std::sync::atomic::Ordering;
@@ -47,7 +48,7 @@ pub(super) async fn poll(inner: &Arc<Inner>) -> anyhow::Result<usize> {
             Ok(Some(next)) => next,
             Ok(None) => continue,
             Err(e) => {
-                tracing::warn!(target: "gitquarry::webhooks", repo = %uid, error = %format!("{e:#}"),
+                tracing::warn!(target: "gitquarry::webhooks", repo = %uid, error = %without_contents(&e),
                     "webhook delivery pass over a repo failed");
                 now + RETRY_PASS_AFTER.as_millis() as u64
             }
@@ -215,7 +216,7 @@ async fn attempt(inner: &Inner, uid: &Uid, stored: &StoredWebhook, delivery: Del
     .await;
     if let Err(e) = settle(inner, uid, &delivery.webhook_id, &delivery.id, token, outcome, elapsed).await {
         tracing::warn!(target: "gitquarry::webhooks", repo = %uid, delivery = %delivery.id,
-            error = %format!("{e:#}"), "couldn't record a webhook delivery attempt; its claim will expire");
+            error = %without_contents(&e), "couldn't record a webhook delivery attempt; its claim will expire");
     }
 }
 

@@ -29,6 +29,7 @@ use gitquarry_core::storage::uid::Uid;
 use gitquarry_core::validate::validate_tree_path;
 use gitquarry_i18n::Locale;
 use gitquarry_i18n::web::auth::pat as t;
+use gitquarry_wire::without_contents;
 use maud::{Markup, PreEscaped, html};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -120,8 +121,8 @@ fn parse_scopes_field(entry_list: &str, locale: Locale) -> Result<Vec<(String, P
 
 /// What the page says for a failure that isn't the user's to read; the cause
 /// goes to the log.
-fn failed(error: &impl std::fmt::Display, locale: Locale) -> String {
-    tracing::error!(target: "gitquarry_webui::pat", error = %format!("{error:#}"), "a token request failed");
+fn failed(error: &anyhow::Error, locale: Locale) -> String {
+    tracing::error!(target: "gitquarry_webui::pat", error = %without_contents(error), "a token request failed");
     gitquarry_i18n::shared::internal_error(locale)
 }
 
@@ -149,7 +150,7 @@ async fn resolve_repo(
     {
         let viewable = can_view_repo(ctx, headers, name, &config)
             .await
-            .map_err(|error| failed(&format!("{error:?}"), locale))?;
+            .map_err(|error| failed(error.cause(), locale))?;
         if viewable {
             return Ok(uid);
         }
@@ -349,7 +350,7 @@ async fn revoke_token(
     let Err(error) = outcome else {
         return Ok(t::token_revoked(locale));
     };
-    tracing::error!(target: "gitquarry_webui::pat", error = %format!("{error:#}"), "couldn't revoke a token");
+    tracing::error!(target: "gitquarry_webui::pat", error = %without_contents(&error), "couldn't revoke a token");
     Err(match left {
         Ok(Some(_)) => t::revoke_failed(locale),
         Ok(None) => t::revoke_copy_left(locale),

@@ -25,6 +25,7 @@ use gitquarry_mirror_external::force::{
     ForceRestoreRequest, ForcedOverwrite, ForcedStatus, apply_force, list_forced, preview_force,
     remote_recovery_command, restorable, restore_overwritten,
 };
+use gitquarry_wire::without_contents;
 use maud::{Markup, PreEscaped, html};
 use std::collections::HashMap;
 
@@ -97,7 +98,7 @@ fn refused_text(error: &anyhow::Error, locale: Locale) -> String {
         Some(DivergenceRefused::FetchTimedOut) => d::refused_timed_out(locale),
         // Already without the mirror's token: the force redacts every error
         // it doesn't type.
-        None => cap_error(&format!("{error:#}")),
+        None => cap_error(&without_contents(error)),
     }
 }
 
@@ -108,7 +109,7 @@ fn restore_refused_text(error: &anyhow::Error, locale: Locale) -> String {
         Some(ForceRestoreRefused::Moved { sha: None }) => t::restore_refused_gone(locale),
         Some(ForceRestoreRefused::ObjectsMissing) => t::restore_refused_objects_missing(locale),
         Some(ForceRestoreRefused::Policy(reason)) => t::refused_policy(locale, reason),
-        None => cap_error(&format!("{error:#}")),
+        None => cap_error(&without_contents(error)),
     }
 }
 

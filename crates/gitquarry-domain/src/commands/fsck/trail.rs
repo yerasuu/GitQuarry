@@ -7,6 +7,7 @@ use gitquarry_core::crypto::Cipher;
 use gitquarry_core::domain::repo::audited_new_name;
 use gitquarry_core::storage::audit::{AUDIT_ROOT_PUBLIC, AuditEntry, format_unix_secs};
 use gitquarry_core::storage::{Backend, get_json, list_all_keys};
+use gitquarry_wire::without_contents;
 
 const READS_AT_ONCE: usize = 16;
 
@@ -42,7 +43,7 @@ pub(super) async fn read(
     while let Some((key, read)) = reads.next().await {
         match read {
             Ok((entry, _etag)) => entries.push(entry),
-            Err(e) => unreadable.push(format!("{key}: {e:#}")),
+            Err(e) => unreadable.push(format!("{key}: {}", without_contents(&e))),
         }
     }
     entries

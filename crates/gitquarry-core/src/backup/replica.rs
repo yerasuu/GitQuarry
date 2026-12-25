@@ -77,6 +77,7 @@ use crate::crypto::Cipher;
 use crate::storage::Backend;
 use anyhow::{Context, Result, anyhow, bail};
 use futures::stream::{self, StreamExt};
+use gitquarry_wire::without_contents;
 use std::collections::HashSet;
 use std::sync::Arc;
 
@@ -332,7 +333,7 @@ async fn run_batch(
             }
             Err(e) => {
                 broken.lost(&work.key);
-                run.count_failure(work.class, &work.key, &format!("{e:#}"));
+                run.count_failure(work.class, &work.key, &without_contents(&e));
             }
         }
     }

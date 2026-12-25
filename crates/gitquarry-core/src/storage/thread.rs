@@ -14,6 +14,7 @@ use anyhow::{Context, Result, bail};
 use futures::stream::{self, StreamExt};
 use gitquarry_wire::PartialListing;
 use gitquarry_wire::time::unix_nanos;
+use gitquarry_wire::without_contents;
 use s3db::Collection;
 use serde::Serialize;
 
@@ -162,7 +163,7 @@ async fn visit_records<T: serde::de::DeserializeOwned + Default>(
 
 fn warn_undecodable(collection: &Collection, name: &str, error: &anyhow::Error) {
     let record = collection.key(name).unwrap_or_else(|_| name.to_string());
-    tracing::warn!(target: "gitquarry_core::storage::thread", %record, error = %format!("{error:#}"), "a record can't be parsed; left out of a listing");
+    tracing::warn!(target: "gitquarry_core::storage::thread", %record, error = %without_contents(error), "a record can't be parsed; left out of a listing");
 }
 
 /// How much of a listing [`list_newest_readable`] gives.

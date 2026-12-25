@@ -11,6 +11,7 @@ use crate::domain::repo_redirect;
 use crate::storage::{Backend, Cas, settings};
 use anyhow::{Context, Result};
 use futures::stream::{self, Stream, TryStreamExt};
+use gitquarry_wire::without_contents;
 use std::sync::Arc;
 use tracing::info;
 
@@ -53,7 +54,11 @@ pub(super) async fn note_versions_without_blobs(
                     run.note_incomplete_version(&key, first, blobs.len());
                 }
             }
-            Err(e) => run.count_failure(Class::Entities, &key, &format!("the replica's copy: {e:#}")),
+            Err(e) => run.count_failure(
+                Class::Entities,
+                &key,
+                &format!("the replica's copy: {}", without_contents(&e)),
+            ),
         }
     }
     Ok(())
@@ -109,7 +114,7 @@ pub(super) async fn drop_ended_redirects(
                 former,
                 "redirect taken off the replica: its name was taken at the source"
             ),
-            Err(e) => run.count_failure(inventory::classify(&key), &key, &format!("{e:#}")),
+            Err(e) => run.count_failure(inventory::classify(&key), &key, &without_contents(&e)),
         }
     }
     Ok(())

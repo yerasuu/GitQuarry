@@ -15,12 +15,13 @@ use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::Response;
 use gitquarry_wire::address::shown_url;
 use gitquarry_wire::ipc::{json_error, json_response};
+use gitquarry_wire::without_contents;
 use serde::Deserialize;
 
 /// For a bucket that can't be read, where a 401 or an empty list would tell
 /// the sister something else: it lifts every ban a list leaves out.
 fn storage_unavailable(error: &anyhow::Error) -> Response {
-    tracing::error!(target: "gitquarry_federation::web::sister", error = %format!("{error:#}"), "couldn't read the peers for a sister");
+    tracing::error!(target: "gitquarry_federation::web::sister", error = %without_contents(error), "couldn't read the peers for a sister");
     json_error(StatusCode::SERVICE_UNAVAILABLE, "storage unavailable, try again later")
 }
 
@@ -98,7 +99,7 @@ pub(crate) async fn handler_verify_post(State(state): State_, body: Bytes) -> Re
     match sister::verify_staged_secret(state.backend.as_ref(), &state.cipher, &req.instance_name, &req.secret).await {
         Ok(ok) => json_response(StatusCode::OK, &serde_json::json!({ "ok": ok })),
         Err(e) => {
-            tracing::error!(target: "gitquarry_federation::web::sister", error = %format!("{e:#}"), "sister verify failed");
+            tracing::error!(target: "gitquarry_federation::web::sister", error = %without_contents(&e), "sister verify failed");
             json_error(StatusCode::INTERNAL_SERVER_ERROR, "couldn't check the secret")
         }
     }
@@ -130,7 +131,7 @@ pub(crate) async fn handler_ban_event_post(State(state): State_, headers: Header
                 sister = %sister_peer.name,
                 peer = %sister::loggable_name(&event.peer_name),
                 action = ?event.action,
-                error = %format!("{e:#}"),
+                error = %without_contents(&e),
                 "sister ban event refused"
             );
             failure(&e, "applying the ban event")
@@ -159,7 +160,7 @@ pub(crate) async fn handler_end_post(State(state): State_, headers: HeaderMap) -
             json_response(StatusCode::OK, &serde_json::json!({ "ok": true }))
         }
         Err(e) => {
-            tracing::warn!(target: "gitquarry_federation::web::sister", sister = %sister_peer.name, error = %format!("{e:#}"), "couldn't end the relationship a sister ended");
+            tracing::warn!(target: "gitquarry_federation::web::sister", sister = %sister_peer.name, error = %without_contents(&e), "couldn't end the relationship a sister ended");
             failure(&e, "ending the relationship")
         }
     }

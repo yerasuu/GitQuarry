@@ -8,6 +8,7 @@ use crate::storage::uid::Uid;
 use crate::storage::{Cas, list_all_keys, settings};
 use crate::webhooks::{WebhookEvent, WebhookId};
 use anyhow::Context;
+use gitquarry_wire::without_contents;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::PoisonError;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -182,7 +183,7 @@ pub(super) async fn drop_pointer(ctx: &AppContext, repo_uid: &Uid, webhook_id: &
         Err(e) => Err(e),
     };
     if let Err(e) = deleted {
-        tracing::warn!(target: "gitquarry::webhooks", repo = %repo_uid, delivery = %id, error = %format!("{e:#}"),
+        tracing::warn!(target: "gitquarry::webhooks", repo = %repo_uid, delivery = %id, error = %without_contents(&e),
             "couldn't drop a webhook queue pointer; the next pass retries");
     }
 }

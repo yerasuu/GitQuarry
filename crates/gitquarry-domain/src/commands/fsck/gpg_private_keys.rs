@@ -15,6 +15,7 @@ use gitquarry_core::config::BucketConfig;
 use gitquarry_core::crypto::{Cipher, bootstrap};
 use gitquarry_core::migrations;
 use gitquarry_core::storage::{Backend, audit};
+use gitquarry_wire::without_contents;
 use tracing::{info, warn};
 
 const READS_AT_ONCE: usize = 16;
@@ -65,7 +66,9 @@ impl GpgPrivateKeys {
                         found.holders.push(Holder { username, fingerprints });
                     }
                 }
-                Err(e) => found.unreadable.push(format!("user {username}: {e:#}")),
+                Err(e) => found
+                    .unreadable
+                    .push(format!("user {username}: {}", without_contents(&e))),
             }
         }
         drop(reads);
@@ -129,7 +132,10 @@ impl GpgPrivateKeys {
                     }
                 }
                 Err(e) => {
-                    warn!("the private GPG key of {username} couldn't be removed: {e:#}");
+                    warn!(
+                        "the private GPG key of {username} couldn't be removed: {}",
+                        without_contents(&e)
+                    );
                     failed += 1;
                 }
             }

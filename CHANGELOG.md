@@ -653,6 +653,7 @@ serves for the running version.
 
 ### Security
 
+- A stored record that decrypts but can't be parsed is reported by its name only. `gitquarry fsck`, the errors of the other commands, the warnings in the server and module logs, backup reports, a refused ssh command and some pages of the web UI also quoted the value that didn't fit, which could be a private GPG key, a token or a recovery code. Logs and backup reports written before keep it: check those of an instance where such a record was reported (`is invalid: invalid type`).
 - An expired, revoked or wrong access token sent by git no longer counts as a failed login, so a job left with an old token doesn't get the passwords sent from its address refused. Refused tokens have a limit of their own, 30 a minute per address: past it git gets a 429 for any token from there until the minute ends.
 - What is done on `/_peers` and with federation tokens and peer credentials on `/_account/tokens` is in the audit trail under the acting user (`peer.add`, `peer.ban`, `federation_token.create`, `peer_credential.link`...), as from `gitquarry federation`. It needs core and `gitquarry-federation` of this version.
 - Such an action that takes federation more than 15 seconds, as linking a slow peer does, is waited for up to 2 minutes and recorded. It answered 502 and left nothing in the audit trail, though the change could be made. One that gets no answer is recorded as `peer.unconfirmed`, `federation_token.unconfirmed` or `peer_credential.unconfirmed`, with the action asked for.

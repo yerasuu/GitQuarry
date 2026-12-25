@@ -7,6 +7,7 @@ use futures::stream::{self, TryStreamExt};
 use gitquarry_core::app::{AppContext, ResolvedRepo};
 use gitquarry_core::backup::replica_mark;
 use gitquarry_core::storage::uid::Uid;
+use gitquarry_wire::without_contents;
 use std::time::Duration;
 use tracing::{info, warn};
 
@@ -66,7 +67,7 @@ async fn sweep_repo(ctx: &AppContext, uid: &Uid) {
         uid: uid.clone(),
     };
     if let Err(e) = sync_repo_mirrors(ctx, &resolved, SyncTrigger::Sweep).await {
-        warn!("sync failed for repo {uid}: {e:#}");
+        warn!("sync failed for repo {uid}: {}", without_contents(&e));
     }
     if ctx.shutdown.is_draining() {
         return;
@@ -76,7 +77,7 @@ async fn sweep_repo(ctx: &AppContext, uid: &Uid) {
     // run cut short by that hook's few-second timeout would leave no
     // record of what it did.
     if let Err(e) = crate::publish::run::publish_repo_mirrors(ctx, &resolved).await {
-        warn!(repo = %uid, error = %format!("{e:#}"), "publish sweep failed");
+        warn!(repo = %uid, error = %without_contents(&e), "publish sweep failed");
     }
 }
 

@@ -4,6 +4,7 @@ use crate::crypto::Cipher;
 use anyhow::{Context, Result};
 use futures::stream::{self, StreamExt};
 use gitquarry_wire::time::unix_secs;
+use gitquarry_wire::without_contents;
 use s3db::{Collection, SecondaryIndex, Segment, Singleton};
 use serde::{Deserialize, Serialize};
 
@@ -617,7 +618,7 @@ pub(crate) async fn try_drop_repo_redirect(backend: &dyn Backend, name: &str) {
         tracing::warn!(
             target: "gitquarry::repo",
             name,
-            error = format!("{error:#}"),
+            error = without_contents(&error),
             "couldn't remove the redirect a taken name had"
         );
     }
@@ -630,7 +631,7 @@ pub(crate) async fn try_release_unused_repo_name(backend: &dyn Backend, cipher: 
         tracing::warn!(
             full_name,
             uid = uid.as_str(),
-            error = format!("{error:#}"),
+            error = without_contents(&error),
             "couldn't release a repo name"
         );
     }

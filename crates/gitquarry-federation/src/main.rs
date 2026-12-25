@@ -13,6 +13,7 @@ use gitquarry_federation::state::FederationState;
 use gitquarry_federation::validate::{PeerTransport, require_same_host, require_usable_peer};
 use gitquarry_federation::web;
 use gitquarry_wire::shutdown::ModuleShutdown;
+use gitquarry_wire::without_contents;
 use std::sync::Arc;
 use std::time::Duration;
 use tracing_subscriber::EnvFilter;
@@ -46,7 +47,7 @@ async fn main() {
         // `main`, keeps the runtime from waiting on it (blocking tasks are waited for on drop).
         Ok(()) => std::process::exit(0),
         Err(e) => {
-            tracing::error!(target: "gitquarry_federation", error = %format!("{e:#}"), "fatal");
+            tracing::error!(target: "gitquarry_federation", error = %without_contents(&e), "fatal");
             std::process::exit(1);
         }
     }
@@ -133,7 +134,7 @@ async fn run() -> Result<()> {
         if let Some(self_info) = &tick_state.self_announce {
             let (backend, cipher) = (tick_state.backend.as_ref(), tick_state.cipher.as_ref());
             if let Err(e) = tick_state.gossip.refresh_bans(backend, cipher, peer_transport).await {
-                tracing::warn!(target: "gitquarry_federation", error = %format!("{e:#}"), "couldn't read the bans before contacting the seeds; the first gossip tick drops what is banned");
+                tracing::warn!(target: "gitquarry_federation", error = %without_contents(&e), "couldn't read the bans before contacting the seeds; the first gossip tick drops what is banned");
             }
             // The bootstrap only fills the in-memory gossip table, so a drain
             // drops it rather than wait for seeds that may never answer.
@@ -183,13 +184,13 @@ async fn warn_about_stored_peers(state: &FederationState) {
     let peers = match gitquarry_federation::access::list_all_peers(state.backend.as_ref(), &state.cipher).await {
         Ok(peers) => peers,
         Err(e) => {
-            tracing::warn!(target: "gitquarry_federation", error = %format!("{e:#}"), "couldn't list peers to check their URLs");
+            tracing::warn!(target: "gitquarry_federation", error = %without_contents(&e), "couldn't list peers to check their URLs");
             return;
         }
     };
     for peer in peers.iter().filter(|p| !p.banned) {
         if let Err(e) = require_usable_peer(&peer.web_base_url, &peer.git_base_url, state.peer_transport) {
-            tracing::warn!(target: "gitquarry_federation", peer = %peer.name, error = %format!("{e:#}"), "stored peer is refused: no call or credential goes to that URL");
+            tracing::warn!(target: "gitquarry_federation", peer = %peer.name, error = %without_contents(&e), "stored peer is refused: no call or credential goes to that URL");
         }
     }
     for peer in &peers {

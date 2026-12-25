@@ -21,6 +21,7 @@ use gitquarry_mirror_external::divergence::{
     Offsets, Pins, RefSide, Side, TagKind, Workspace,
 };
 use gitquarry_mirror_external::domain;
+use gitquarry_wire::without_contents;
 use maud::{Markup, PreEscaped, html};
 
 /// A difference just computed, rendered in the response to the click that
@@ -143,7 +144,7 @@ pub(super) async fn view_diff(
                 Some(refused) => refused_text(refused, locale),
                 // Already without the mirror's token: `Workspace::open`
                 // redacts every error it doesn't type.
-                None => cap_error(&format!("{e:#}")),
+                None => cap_error(&without_contents(&e)),
             }),
             None,
         )),

@@ -23,12 +23,13 @@ use axum::response::Response;
 use gitquarry_i18n::Locale;
 use gitquarry_i18n::web::remote_pulls as t;
 use gitquarry_wire::ipc::{json_error, json_response};
+use gitquarry_wire::without_contents;
 use serde::Deserialize;
 
 /// A bucket that can't be read must not pass for a peer or a credential that
 /// isn't there: the user would link again what already is.
 fn storage_unavailable(locale: Locale, error: &anyhow::Error) -> Response {
-    tracing::error!(target: "gitquarry_federation::web::remote_pulls", error = %format!("{error:#}"), "couldn't read a peer or its credential");
+    tracing::error!(target: "gitquarry_federation::web::remote_pulls", error = %without_contents(error), "couldn't read a peer or its credential");
     json_error(StatusCode::SERVICE_UNAVAILABLE, &t::comment_peer_unreadable(locale))
 }
 

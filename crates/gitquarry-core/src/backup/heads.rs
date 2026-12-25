@@ -40,6 +40,7 @@ use crate::storage::Backend;
 use crate::storage::remote::MANIFEST_SUFFIX;
 use anyhow::{Context, Result, anyhow, bail};
 use futures::stream::{self, StreamExt};
+use gitquarry_wire::without_contents;
 use std::collections::HashSet;
 use std::future::Future;
 use std::io::SeekFrom;
@@ -166,7 +167,7 @@ pub(crate) async fn read(
                         left += 1;
                     }
                     Ok(None) => run.count(class, None),
-                    Err(e) => run.count_failure(class, &key, &format!("{e:#}")),
+                    Err(e) => run.count_failure(class, &key, &without_contents(&e)),
                 }
             }
         }
@@ -358,7 +359,7 @@ where
                         if let Some(dir) = inventory::named_dir(&key) {
                             broken.dirs.insert(dir);
                         }
-                        run.count_failure(class, &key, &format!("{e:#}"));
+                        run.count_failure(class, &key, &without_contents(&e));
                     }
                 }
             }

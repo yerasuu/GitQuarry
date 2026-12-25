@@ -13,6 +13,7 @@ use crate::storage::uid::Uid;
 use crate::storage::{Backend, Cas, get_json, settings};
 use anyhow::{Context, Result, bail};
 use gitquarry_wire::time::unix_secs;
+use gitquarry_wire::without_contents;
 use std::sync::Arc;
 use tracing::warn;
 
@@ -138,7 +139,7 @@ pub(crate) async fn release_purged(
             continue;
         };
         if let Err(e) = release_one(src, dest.as_ref(), cipher, &key, uid).await {
-            run.count_failure(inventory::classify(&key), &key, &format!("{e:#}"));
+            run.count_failure(inventory::classify(&key), &key, &without_contents(&e));
         }
     }
     Ok(())
@@ -151,7 +152,7 @@ async fn release_one(src: &dyn Backend, dest: &dyn Backend, cipher: &Cipher, key
     // Only a convenience for whoever restores the repo there, so it must not
     // keep the entry in place, which is what gets the repo purged.
     if let Err(e) = restart_grace(dest, cipher, uid).await {
-        warn!(repo = %uid, error = %format!("{e:#}"), "couldn't reset the deletion of a purged repo at the replica");
+        warn!(repo = %uid, error = %without_contents(&e), "couldn't reset the deletion of a purged repo at the replica");
     }
     dest.delete(key)
         .await

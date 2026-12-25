@@ -29,6 +29,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use gitquarry_wire::ipc::AcceptedTokens;
 use gitquarry_wire::ipc::{json_error, json_response};
+use gitquarry_wire::without_contents;
 use serde::Serialize;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -69,7 +70,7 @@ fn router(ctx: Arc<AppContext>) -> Router {
 /// a real label or assignee as unknown and hide the fault. The cause stays
 /// in core's log, not in the response.
 fn storage_failure(what: &str, error: &anyhow::Error) -> Response {
-    tracing::error!(target: "gitquarry_core::tracker_api", error = %format!("{error:#}"), "{what} failed");
+    tracing::error!(target: "gitquarry_core::tracker_api", error = %without_contents(error), "{what} failed");
     json_error(StatusCode::INTERNAL_SERVER_ERROR, &format!("{what} failed"))
 }
 

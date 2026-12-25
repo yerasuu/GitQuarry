@@ -9,6 +9,7 @@ use gitquarry_core::config::BucketConfig;
 use gitquarry_core::crypto::{Cipher, bootstrap};
 use gitquarry_core::migrations;
 use gitquarry_core::storage::Backend;
+use gitquarry_wire::without_contents;
 use tracing::{info, warn};
 
 #[derive(Default)]
@@ -101,7 +102,7 @@ impl LostReservations {
                     left += 1;
                 }
                 Err(e) => {
-                    warn!("{reservation} couldn't be reserved: {e:#}");
+                    warn!("{reservation} couldn't be reserved: {}", without_contents(&e));
                     left += 1;
                 }
             }

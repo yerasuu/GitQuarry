@@ -20,12 +20,13 @@ use axum::response::{IntoResponse, Response};
 use gitquarry_wire::Uid;
 use gitquarry_wire::address::shown_url;
 use gitquarry_wire::ipc::json_response;
+use gitquarry_wire::without_contents;
 use serde::{Deserialize, Serialize};
 
 /// For peers that can't be read from the bucket: core treats any failure as
 /// "nothing to show", but must not be told there are no peers.
 fn peers_unavailable(error: &anyhow::Error) -> Response {
-    tracing::error!(target: "gitquarry_federation::internal_out", error = %format!("{error:#}"), "couldn't read the peers");
+    tracing::error!(target: "gitquarry_federation::internal_out", error = %without_contents(error), "couldn't read the peers");
     (
         StatusCode::SERVICE_UNAVAILABLE,
         "the peers can't be read, try again later",
@@ -291,7 +292,7 @@ pub(crate) async fn handler_tokens_resolve_post(State(state): State_, body: Byte
         Ok(Some(resolved)) => resolved,
         Ok(None) => return json_response(StatusCode::OK, &NOT_RESOLVED),
         Err(e) => {
-            tracing::error!(target: "gitquarry_federation::internal_out", error = %format!("{e:#}"), "couldn't look a token up");
+            tracing::error!(target: "gitquarry_federation::internal_out", error = %without_contents(&e), "couldn't look a token up");
             return (
                 StatusCode::SERVICE_UNAVAILABLE,
                 "the token can't be read, try again later",
@@ -333,7 +334,7 @@ pub(crate) async fn handler_tokens_revoke_owner_post(State(state): State_, body:
     match crate::domain::token::revoke_all_for_owner(state.backend.as_ref(), &state.cipher, &req.owner).await {
         Ok(revoked) => json_response(StatusCode::OK, &RevokeOwnerResponse { revoked }),
         Err(e) => {
-            tracing::warn!(target: "gitquarry_federation::tokens", owner = %req.owner, error = %format!("{e:#}"), "couldn't revoke a deleted account's tokens");
+            tracing::warn!(target: "gitquarry_federation::tokens", owner = %req.owner, error = %without_contents(&e), "couldn't revoke a deleted account's tokens");
             (StatusCode::INTERNAL_SERVER_ERROR, "couldn't revoke the tokens").into_response()
         }
     }

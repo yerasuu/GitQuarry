@@ -10,6 +10,7 @@ use crate::storage::{Backend, INDEX_PREFIX};
 use anyhow::Result;
 use futures::stream::{self, StreamExt};
 use gitquarry_wire::PartialListing;
+use gitquarry_wire::without_contents;
 use s3db::Collection;
 use std::sync::Arc;
 
@@ -120,7 +121,7 @@ pub async fn list_repo_permissions(
                 .items
                 .extend(user.and_then(|u| u.repos.get(repo_uid).copied().map(|p| (u, p)))),
             Err(e) => {
-                tracing::warn!(%uid, error = %format!("{e:#}"), "a user can't be read; left out of a listing");
+                tracing::warn!(%uid, error = %without_contents(&e), "a user can't be read; left out of a listing");
                 granted.unreadable += 1;
             }
         }

@@ -10,6 +10,7 @@ use gitquarry_tracker::core_client::CoreClient;
 use gitquarry_tracker::state::TrackerState;
 use gitquarry_tracker::web;
 use gitquarry_wire::shutdown::ModuleShutdown;
+use gitquarry_wire::without_contents;
 use std::sync::Arc;
 use tracing_subscriber::EnvFilter;
 
@@ -42,7 +43,7 @@ async fn main() {
         // `main`, keeps the runtime from waiting on it (blocking tasks are waited for on drop).
         Ok(()) => std::process::exit(0),
         Err(e) => {
-            tracing::error!(target: "gitquarry_tracker", error = %format!("{e:#}"), "fatal");
+            tracing::error!(target: "gitquarry_tracker", error = %without_contents(&e), "fatal");
             std::process::exit(1);
         }
     }

@@ -14,6 +14,7 @@ use crate::crypto::Cipher;
 use crate::storage::{Backend, is_stored, settings};
 use anyhow::Result;
 use futures::stream::{self, StreamExt};
+use gitquarry_wire::without_contents;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
@@ -179,7 +180,7 @@ pub async fn check_reservations(backend: &dyn Backend, cipher: &Cipher) -> Resul
         let user = match read {
             Ok((user, _etag)) => user,
             Err(e) => {
-                check.unreadable.push(format!("user {name}: {e:#}"));
+                check.unreadable.push(format!("user {name}: {}", without_contents(&e)));
                 check.unreadable_user = true;
                 continue;
             }
@@ -237,7 +238,9 @@ pub async fn check_reservations(backend: &dyn Backend, cipher: &Cipher) -> Resul
                 what: format!("name {}", reservation.holder.name()),
                 holders: vec![reservation.holder.to_string(), format!("repo {uid}")],
             }),
-            Err(e) => check.unreadable.push(format!("{reservation}: {e:#}")),
+            Err(e) => check
+                .unreadable
+                .push(format!("{reservation}: {}", without_contents(&e))),
         }
     }
     Ok(check)

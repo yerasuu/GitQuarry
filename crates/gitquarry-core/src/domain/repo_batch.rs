@@ -31,6 +31,7 @@ use crate::storage::entities::{OwnerRef, RepoConfig, Visibility};
 use crate::storage::uid::Uid;
 use crate::storage::{self, Cas};
 use crate::validate;
+use gitquarry_wire::without_contents;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashSet};
 use std::fmt::Write;
@@ -287,7 +288,7 @@ impl std::fmt::Display for BatchError {
             Self::NamespaceNotFound(ns) => write!(f, "no user or group named {ns}"),
             Self::UserNotFound(username) => write!(f, "no user named {username}"),
             Self::DigestMismatch { .. } => f.write_str("the repos changed since the plan was made; plan again"),
-            Self::Storage(e) => write!(f, "{e:#}"),
+            Self::Storage(e) => f.write_str(&without_contents(e)),
         }
     }
 }
@@ -392,7 +393,7 @@ pub async fn apply(
             Err(e) => repo::MoveUnsettled::of(e).map(repo::MoveUnsettled::audit_note),
         };
         let grants_dropped = matches!(applied, Ok(ItemOutcome::Applied));
-        let outcome = applied.unwrap_or_else(|e| ItemOutcome::Failed(format!("{e:#}")));
+        let outcome = applied.unwrap_or_else(|e| ItemOutcome::Failed(without_contents(&e)));
         if let Some(note) = audit_note {
             storage::audit::record(
                 ctx.backend().as_ref(),

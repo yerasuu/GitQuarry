@@ -219,3 +219,36 @@ async fn no_key_is_removed_in_a_replica() {
     let ctx = instance(dir.path()).await;
     assert_eq!(stored(&ctx, "alice").await.0.gpg_keys.len(), 1);
 }
+
+/// The decode error of such a record quotes what it holds (#1055).
+#[tokio::test]
+async fn an_account_whose_record_has_a_key_out_of_place_is_reported_without_it() {
+    let dir = tempfile::tempdir().unwrap();
+    {
+        let ctx = instance(dir.path()).await;
+        hold_keys(&ctx, "bob", vec![key("PRIVATE KEY", "AAAA1111")]).await;
+        let users = s3db::Collection::new(".conf/users");
+        let (record, etag) = users
+            .get::<serde_json::Value>(ctx.backend.as_ref(), &ctx.cipher, "bob")
+            .await
+            .unwrap();
+        let mut record = record.unwrap();
+        record["gpg_keys"] = record["gpg_keys"][0]["armored"].take();
+        users
+            .put(ctx.backend.as_ref(), &ctx.cipher, "bob", &record, etag.as_deref())
+            .await
+            .unwrap();
+    }
+
+    for args in [&[][..], &["--apply"]] {
+        let (_, out) = fsck(dir.path(), args);
+        for check in ["the check of private GPG keys", "the check of names, emails and keys"] {
+            let reported = out.split(check).nth(1).unwrap_or_else(|| panic!("no {check}: {out}"));
+            let reported = reported.lines().nth(1).unwrap();
+            assert!(
+                reported.contains("- user bob: ") && reported.contains("isn't a valid record"),
+                "{out}"
+            );
+        }
+    }
+}

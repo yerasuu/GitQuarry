@@ -10,6 +10,7 @@ use crate::auth::entities::User;
 use crate::crypto::Cipher;
 use crate::storage::{Backend, Cas, cas_retry_backoff};
 use anyhow::{Result, bail};
+use gitquarry_wire::without_contents;
 use s3db::SecondaryIndex;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -130,7 +131,7 @@ pub(super) async fn release_stale<C: Claim>(
         Err(error) => tracing::warn!(
             target: "gitquarry::auth",
             index = index.kind,
-            error = format!("{error:#}"),
+            error = without_contents(&error),
             "couldn't check an index claim for staleness"
         ),
     }
@@ -170,7 +171,7 @@ pub(super) async fn release_unused<C: Claim>(
             target: "gitquarry::auth",
             index = index.kind,
             username,
-            error = format!("{error:#}"),
+            error = without_contents(&error),
             "couldn't release an account's index claim"
         );
     }

@@ -18,6 +18,7 @@ use gitquarry_core::storage::remote::Remote;
 use gitquarry_core::storage::uid::Uid;
 use gitquarry_core::storage::{self, Backend};
 use gitquarry_core::{git, mirror, validate};
+use gitquarry_wire::without_contents;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -53,7 +54,10 @@ pub(super) async fn run(backend: Arc<dyn Backend>, cipher: Cipher, repo: Option<
             Ok(problems) => problems,
             // A pack missing from the bucket breaks the ref update of the
             // rebuild itself, which is the same damage fsck would name.
-            Err(e) => vec![format!("couldn't rebuild the repo from the bucket: {e:#}")],
+            Err(e) => vec![format!(
+                "couldn't rebuild the repo from the bucket: {}",
+                without_contents(&e)
+            )],
         };
         if problems.is_empty() {
             continue;

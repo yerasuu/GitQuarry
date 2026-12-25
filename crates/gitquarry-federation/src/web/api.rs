@@ -19,6 +19,7 @@ use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::Response;
 use gitquarry_wire::address::shown_url;
 use gitquarry_wire::ipc::{json_error, json_response};
+use gitquarry_wire::without_contents;
 use gitquarry_wire::{InstanceInfo, RepoSummary};
 use serde::Serialize;
 
@@ -54,7 +55,7 @@ async fn count_bans_issued(state: &FederationState) -> anyhow::Result<u64> {
 /// An unread ban list must not pass for "no bans": both routes that use it
 /// are how others judge this instance.
 fn bans_unavailable(error: &anyhow::Error) -> Response {
-    tracing::error!(target: "gitquarry_federation::web::api", error = %format!("{error:#}"), "couldn't list the bans");
+    tracing::error!(target: "gitquarry_federation::web::api", error = %without_contents(error), "couldn't list the bans");
     json_error(StatusCode::SERVICE_UNAVAILABLE, "ban list unavailable, try again later")
 }
 
@@ -171,7 +172,7 @@ async fn visible_repos(state: &FederationState, headers: &HeaderMap) -> anyhow::
 }
 
 fn listing_unavailable(error: &anyhow::Error) -> Response {
-    tracing::error!(target: "gitquarry_federation::web::api", error = %format!("{error:#}"), "couldn't list the repos");
+    tracing::error!(target: "gitquarry_federation::web::api", error = %without_contents(error), "couldn't list the repos");
     json_error(StatusCode::BAD_GATEWAY, "repo listing unavailable, try again later")
 }
 

@@ -11,6 +11,7 @@ use crate::crypto::Cipher;
 use crate::storage::Backend;
 use anyhow::{Context, Result};
 use futures::stream::{self, Stream, StreamExt, TryStreamExt};
+use gitquarry_wire::without_contents;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
@@ -52,7 +53,7 @@ pub(super) async fn note_versions_without_blobs(
         {
             match blobs {
                 Ok(blobs) => named.extend(blobs.into_iter().map(|blob| (blob, key.clone()))),
-                Err(e) => run.note_broken_version(&key, &format!("can't be read: {e:#}")),
+                Err(e) => run.note_broken_version(&key, &format!("can't be read: {}", without_contents(&e))),
             }
         }
         if named.is_empty() {
@@ -69,7 +70,7 @@ pub(super) async fn note_versions_without_blobs(
             match gap {
                 Ok(Some(gap)) => run.note_broken_version(&key, &gap),
                 Ok(None) => {}
-                Err(e) => run.note_broken_version(&key, &format!("can't be read: {e:#}")),
+                Err(e) => run.note_broken_version(&key, &format!("can't be read: {}", without_contents(&e))),
             }
         }
     }

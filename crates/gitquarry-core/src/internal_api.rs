@@ -46,6 +46,7 @@ use futures::stream::{self, StreamExt, TryStreamExt};
 use gitquarry_i18n::Locale;
 use gitquarry_wire::ipc::AcceptedTokens;
 use gitquarry_wire::ipc::{json_error, json_response};
+use gitquarry_wire::without_contents;
 use gitquarry_wire::{MrDetail, MrReview, RepoSummary};
 use s3db::RequestCache;
 use serde::{Deserialize, Serialize};
@@ -112,7 +113,7 @@ fn merge_request_error(what: &'static str, error: &anyhow::Error) -> Response {
 /// about the repo or the account, and the error's text can name bucket keys,
 /// so it stays in the log.
 fn internal_failure(what: &'static str, error: &anyhow::Error) -> Response {
-    tracing::error!(target: "gitquarry::internal_api", what, error = %format!("{error:#}"), "internal API request failed");
+    tracing::error!(target: "gitquarry::internal_api", what, error = %without_contents(error), "internal API request failed");
     json_error(StatusCode::INTERNAL_SERVER_ERROR, "internal error")
 }
 
@@ -345,7 +346,7 @@ async fn public_summaries(ctx: &AppContext) -> Result<Vec<RepoSummary>> {
 }
 
 fn listing_failed(error: &anyhow::Error) -> Response {
-    tracing::error!(target: "gitquarry_core::internal_api", error = %format!("{error:#}"), "couldn't list the repos");
+    tracing::error!(target: "gitquarry_core::internal_api", error = %without_contents(error), "couldn't list the repos");
     json_error(StatusCode::INTERNAL_SERVER_ERROR, "couldn't list the repos")
 }
 
@@ -684,7 +685,7 @@ fn fork_failure_reason(peer: &str, repo: &str, error: &anyhow::Error) -> String 
     if let Some(over_quota) = error.downcast_ref::<OverQuota>() {
         return over_quota.to_string();
     }
-    tracing::warn!(target: "gitquarry::internal_api", peer, repo, error = %format!("{error:#}"), "couldn't fork from a peer");
+    tracing::warn!(target: "gitquarry::internal_api", peer, repo, error = %without_contents(error), "couldn't fork from a peer");
     "couldn't copy the repo from the peer, try again later".to_string()
 }
 

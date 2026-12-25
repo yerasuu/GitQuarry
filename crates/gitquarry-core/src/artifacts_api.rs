@@ -34,6 +34,7 @@ use gitquarry_wire::artifacts::{
 };
 use gitquarry_wire::ipc::AcceptedTokens;
 use gitquarry_wire::ipc::json_error;
+use gitquarry_wire::without_contents;
 use std::sync::Arc;
 
 /// Serves the artifacts routes on `bind` until the listener fails.
@@ -73,7 +74,7 @@ fn router(ctx: Arc<AppContext>) -> Router {
 /// A read that failed is a 500, never `ok: false`: a denial would hide the
 /// fault behind a refused publish. The cause stays in core's log.
 fn storage_failure(what: &str, error: &anyhow::Error) -> Response {
-    tracing::error!(target: "gitquarry_core::artifacts_api", error = %format!("{error:#}"), "{what} failed");
+    tracing::error!(target: "gitquarry_core::artifacts_api", error = %without_contents(error), "{what} failed");
     json_error(StatusCode::INTERNAL_SERVER_ERROR, &format!("{what} failed"))
 }
 

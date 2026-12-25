@@ -32,6 +32,7 @@ use gitquarry_core::crypto::Cipher;
 use gitquarry_core::storage::uid::Uid;
 use gitquarry_core::storage::{Backend, REPOS_PREFIX};
 use gitquarry_wire::time::unix_secs;
+use gitquarry_wire::without_contents;
 use keys::EpochKeys;
 use std::collections::BTreeMap;
 use tracing::warn;
@@ -148,7 +149,7 @@ pub async fn plan(backend: &dyn Backend, cipher: &Cipher, repo: Option<&Uid>, gr
                 state.status()
             }
             Ok(None) => MirrorStatus::Orphan,
-            Err(e) => MirrorStatus::Unreadable(super::log::stored_error(&format!("{e:#}"))),
+            Err(e) => MirrorStatus::Unreadable(super::log::stored_error(&without_contents(&e))),
         };
         mirrors.push(MirrorGc {
             repo: uid,
@@ -185,7 +186,7 @@ pub async fn apply(backend: &dyn Backend, cipher: &Cipher, report: &mut GcReport
             Err(e) => {
                 mark_removable(
                     mirror,
-                    Verdict::Failed(format!("couldn't read the mirror again: {e:#}")),
+                    Verdict::Failed(format!("couldn't read the mirror again: {}", without_contents(&e))),
                 );
                 continue;
             }
@@ -202,7 +203,7 @@ pub async fn apply(backend: &dyn Backend, cipher: &Cipher, report: &mut GcReport
                     deleted.push(epoch.epoch);
                     Verdict::Deleted
                 }
-                Err(e) => Verdict::Failed(format!("{e:#}")),
+                Err(e) => Verdict::Failed(without_contents(&e)),
             };
         }
         if !deleted.is_empty()
@@ -219,7 +220,7 @@ pub async fn apply(backend: &dyn Backend, cipher: &Cipher, report: &mut GcReport
                 target: "publish::gc",
                 repo = %mirror.repo,
                 mirror = %mirror.mirror_id,
-                error = %format!("{e:#}"),
+                error = %without_contents(&e),
                 "couldn't drop the records of the deleted epochs"
             );
         }
@@ -324,7 +325,10 @@ async fn record_missing(
         // Without a stored moment the grace never starts, which keeps the
         // epoch; saying so is what tells the operator why it never goes.
         for epoch in epochs.iter_mut().filter(|e| missing.contains(&e.epoch)) {
-            epoch.verdict = Verdict::Failed(format!("couldn't record when it was abandoned: {e:#}"));
+            epoch.verdict = Verdict::Failed(format!(
+                "couldn't record when it was abandoned: {}",
+                without_contents(&e)
+            ));
         }
     }
 }

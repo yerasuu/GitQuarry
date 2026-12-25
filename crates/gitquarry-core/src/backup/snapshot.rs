@@ -47,6 +47,7 @@ use crate::storage::{Backend, Cas, get_json, put_json, settings};
 use anyhow::{Context, Result, bail};
 use futures::stream::{self, StreamExt};
 use gitquarry_wire::time::unix_secs;
+use gitquarry_wire::without_contents;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -274,7 +275,7 @@ pub async fn capture(
                 }
                 Err(e) => {
                     broken.lost(&key);
-                    run.count_failure(class, &key, &format!("{e:#}"));
+                    run.count_failure(class, &key, &without_contents(&e));
                 }
             }
         }
@@ -671,7 +672,7 @@ pub async fn restore(
                     withheld.entry(uid.to_string()).or_insert(REFS_CHANGED);
                 }
                 Err(e) => {
-                    report.failures.push(format!("{live_key}: {e:#}"));
+                    report.failures.push(format!("{live_key}: {}", without_contents(&e)));
                     continue;
                 }
             }
@@ -687,7 +688,7 @@ pub async fn restore(
                 .bring_back(live_key, &mut report.blobs, &mut report.failures)
                 .await
         {
-            report.failures.push(format!("{live_key}: {e:#}"));
+            report.failures.push(format!("{live_key}: {}", without_contents(&e)));
             continue;
         }
         if let Some((uid, ".conf/config.json")) = repo {
@@ -711,7 +712,7 @@ pub async fn restore(
                     continue;
                 }
                 Err(e) => {
-                    report.failures.push(format!("{live_key}: {e:#}"));
+                    report.failures.push(format!("{live_key}: {}", without_contents(&e)));
                     continue;
                 }
             }
@@ -761,7 +762,7 @@ pub async fn restore(
                 {
                     withheld.insert(uid.to_string(), "a pack of this repo failed to restore");
                 }
-                report.failures.push(format!("{live_key}: {e:#}"));
+                report.failures.push(format!("{live_key}: {}", without_contents(&e)));
             }
         }
     }

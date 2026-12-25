@@ -17,6 +17,7 @@ use crate::storage::entities::Visibility;
 use crate::storage::{Backend, Cas};
 use crate::validate;
 use anyhow::{Context, Result, bail};
+use gitquarry_wire::without_contents;
 use russh::keys::{Algorithm, PrivateKey, ssh_key::LineEnding};
 use russh::server::{self, Auth, Config, Handle, Msg, Session, VerifiedPublicKey};
 use russh::{Channel, ChannelId, Disconnect, MethodKind, MethodSet};
@@ -288,7 +289,11 @@ impl server::Handler for ConnHandler {
             warn!(error = %e, "ssh request rejected");
             let _ = session
                 .handle()
-                .extended_data(channel, 1, format!("gitquarry: {e:#}\n").into_bytes())
+                .extended_data(
+                    channel,
+                    1,
+                    format!("gitquarry: {}\n", without_contents(&e)).into_bytes(),
+                )
                 .await;
             session.channel_failure(channel)?;
         }

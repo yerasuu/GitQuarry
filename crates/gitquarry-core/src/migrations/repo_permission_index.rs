@@ -16,6 +16,7 @@ use crate::auth::access;
 use crate::crypto::Cipher;
 use crate::storage::Backend;
 use anyhow::Result;
+use gitquarry_wire::without_contents;
 use std::sync::Arc;
 use tracing::warn;
 
@@ -36,7 +37,7 @@ pub async fn run(backend: &Arc<dyn Backend>, cipher: &Arc<Cipher>, mode: Mode) -
             if mode == Mode::Apply
                 && let Err(e) = access::index_repo_permission(backend.as_ref(), cipher, repo_uid, &user.uid).await
             {
-                warn!(repo = %repo_uid, user = %user.uid, error = %format!("{e:#}"), "couldn't index a repo grant");
+                warn!(repo = %repo_uid, user = %user.uid, error = %without_contents(&e), "couldn't index a repo grant");
                 incomplete += 1;
             }
         }

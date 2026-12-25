@@ -47,6 +47,7 @@ use crate::events::{Consumer, RepoEvent};
 use crate::storage::uid::Uid;
 use crate::webhooks::Resolver;
 use gitquarry_wire::time::unix_millis;
+use gitquarry_wire::without_contents;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
@@ -186,7 +187,7 @@ impl Engine {
             let task = engine.clone();
             engine.inner.ctx.shutdown.spawn(async move {
                 if let Err(e) = task.enqueue(&event).await {
-                    tracing::warn!(target: "gitquarry::webhooks", error = %format!("{e:#}"),
+                    tracing::warn!(target: "gitquarry::webhooks", error = %without_contents(&e),
                         "couldn't queue webhook deliveries");
                 }
                 drop(slot);
@@ -241,12 +242,12 @@ impl Engine {
             if last_recovery.is_none_or(|at| at.elapsed() >= RECOVERY_INTERVAL) {
                 match self.recover().await {
                     Ok(_) => last_recovery = Some(tokio::time::Instant::now()),
-                    Err(e) => tracing::warn!(target: "gitquarry::webhooks", error = %format!("{e:#}"),
+                    Err(e) => tracing::warn!(target: "gitquarry::webhooks", error = %without_contents(&e),
                         "webhook queue recovery sweep failed, retrying next tick"),
                 }
             }
             if let Err(e) = self.poll().await {
-                tracing::warn!(target: "gitquarry::webhooks", error = %format!("{e:#}"), "webhook delivery pass failed");
+                tracing::warn!(target: "gitquarry::webhooks", error = %without_contents(&e), "webhook delivery pass failed");
             }
         }
     }

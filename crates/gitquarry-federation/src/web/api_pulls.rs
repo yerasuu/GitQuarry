@@ -21,6 +21,7 @@ use axum::extract::{Query, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::Response;
 use gitquarry_wire::ipc::{json_error, json_response};
+use gitquarry_wire::without_contents;
 use serde::Deserialize;
 use std::collections::HashMap;
 
@@ -146,7 +147,7 @@ async fn authorize_read(
 /// can name internal hosts or keys an anonymous caller has no business
 /// seeing.
 fn upstream_error(status: StatusCode, what: &str, error: &anyhow::Error) -> Response {
-    tracing::error!(target: "gitquarry_federation::web::api_pulls", what, error = %format!("{error:#}"), "PR API dependency failed");
+    tracing::error!(target: "gitquarry_federation::web::api_pulls", what, error = %without_contents(error), "PR API dependency failed");
     json_error(status, &format!("{what} failed, try again later"))
 }
 

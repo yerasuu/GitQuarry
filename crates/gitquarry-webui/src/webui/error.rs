@@ -2,6 +2,7 @@
 
 use axum::http::{StatusCode, header};
 use axum::response::{Html, IntoResponse, Response};
+use gitquarry_wire::without_contents;
 use tracing::error;
 
 tokio::task_local! {
@@ -33,6 +34,11 @@ struct Redirected {
 }
 
 impl AppError {
+    /// For the log only: it may name bucket keys and paths.
+    pub(crate) fn cause(&self) -> &anyhow::Error {
+        &self.error
+    }
+
     pub(crate) fn is_not_found(&self) -> bool {
         self.status == StatusCode::NOT_FOUND
     }
@@ -55,7 +61,7 @@ impl AppError {
     /// handler with nowhere sensible to send them keeps
     /// [`AppError::bad_request`].
     pub(crate) fn flash_back(headers: &axum::http::HeaderMap, to: &str, error: anyhow::Error) -> Self {
-        let cookie = super::flash::error_cookie(headers, &format!("{error:#}"));
+        let cookie = super::flash::error_cookie(headers, &without_contents(&error));
         AppError {
             status: StatusCode::BAD_REQUEST,
             error,
@@ -146,7 +152,7 @@ impl AppError {
         if self.status.is_server_error() && self.status != StatusCode::SERVICE_UNAVAILABLE {
             gitquarry_i18n::shared::internal_error(locale)
         } else {
-            format!("error: {:#}", self.error)
+            format!("error: {}", without_contents(&self.error))
         }
     }
 }
@@ -235,7 +241,7 @@ impl<E: Into<anyhow::Error>> From<E> for AppError {
         // one that is gone can't answer that. The client isn't told which it
         // is: the error names the uid, and that a repo is there at all.
         if error.is::<gitquarry_core::storage::settings::MissingRepoConfig>() {
-            tracing::warn!(error = %format!("{error:#}"), "refusing a repo that has no config.json");
+            tracing::warn!(error = %without_contents(&error), "refusing a repo that has no config.json");
             return AppError::not_found(anyhow::anyhow!("no such repo"));
         }
         AppError {

@@ -10,6 +10,7 @@ use crate::storage::uid::Uid;
 use crate::storage::{Backend, Cas, settings};
 use anyhow::{Context, Result};
 use futures::stream::{self, StreamExt};
+use gitquarry_wire::without_contents;
 use std::sync::Arc;
 
 /// Where a restore takes the redirects from.
@@ -44,7 +45,9 @@ pub(super) async fn bring_back(
     let formers = match former_names(held, uid, &mut redirects.failures).await {
         Ok(formers) => formers,
         Err(e) => {
-            redirects.failures.push(format!("the backup's redirects: {e:#}"));
+            redirects
+                .failures
+                .push(format!("the backup's redirects: {}", without_contents(&e)));
             return redirects;
         }
     };
@@ -52,7 +55,7 @@ pub(super) async fn bring_back(
         match bring_one_back(live, held.cipher, &former, uid, dry_run).await {
             Ok(true) => redirects.restored.push(former),
             Ok(false) => {}
-            Err(e) => redirects.failures.push(format!("{former}: {e:#}")),
+            Err(e) => redirects.failures.push(format!("{former}: {}", without_contents(&e))),
         }
     }
     redirects
@@ -81,7 +84,7 @@ async fn former_names(held: &Held<'_>, uid: &Uid, failures: &mut Vec<String>) ->
         match to {
             Ok(to) if to.as_ref() == Some(uid) => formers.push(former),
             Ok(_) => {}
-            Err(e) => failures.push(format!("{key}: {e:#}")),
+            Err(e) => failures.push(format!("{key}: {}", without_contents(&e))),
         }
     }
     Ok(formers)

@@ -74,6 +74,7 @@ use crate::storage::undecodable::{Undecodable, is_undecodable};
 use anyhow::{Context, Result};
 use futures::stream::{self, StreamExt};
 use gitquarry_wire::PartialListing;
+use gitquarry_wire::without_contents;
 
 const READS_AT_ONCE: usize = 16;
 
@@ -113,7 +114,7 @@ where
         match record {
             Ok(record) => listed.items.extend(record),
             Err(e) if undecodable == Undecodable::Skip && is_undecodable(&e) => {
-                tracing::warn!(error = %format!("{e:#}"), "a damaged record is left out of a listing");
+                tracing::warn!(error = %without_contents(&e), "a damaged record is left out of a listing");
                 listed.unreadable += 1;
             }
             Err(e) => return Err(e),

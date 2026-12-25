@@ -26,6 +26,7 @@ use gitquarry_core::migrations;
 use gitquarry_core::storage::audit::AuditEntry;
 use gitquarry_core::storage::uid::Uid;
 use gitquarry_core::storage::{Backend, REPOS_PREFIX, list_all_keys, settings};
+use gitquarry_wire::without_contents;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use tracing::warn;
 
@@ -116,7 +117,7 @@ impl TeamGrants {
                         grants.entry(repo).or_default().push((name.clone(), tier));
                     }
                 }
-                Err(e) => self.unreadable.push(format!("user {name}: {e:#}")),
+                Err(e) => self.unreadable.push(format!("user {name}: {}", without_contents(&e))),
             }
         }
         grants
@@ -142,7 +143,8 @@ impl TeamGrants {
             let name = match config {
                 Ok(config) => config.map(|(config, _etag)| config.full_name),
                 Err(e) => {
-                    self.unreadable.push(format!("config of repo {uid}: {e:#}"));
+                    self.unreadable
+                        .push(format!("config of repo {uid}: {}", without_contents(&e)));
                     continue;
                 }
             };

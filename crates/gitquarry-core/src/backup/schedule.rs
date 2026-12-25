@@ -17,6 +17,7 @@ use crate::maintenance::repack::ReadKeptObjects;
 use crate::storage::entities::ServerSettings;
 use anyhow::{Context, Result};
 use gitquarry_wire::time::unix_secs;
+use gitquarry_wire::without_contents;
 use std::sync::Arc;
 use std::time::Duration;
 use tracing::{debug, info, warn};
@@ -115,7 +116,7 @@ pub async fn run_for(
     )
     .await
     {
-        run.fail(format!("{e:#}"));
+        run.fail(without_contents(&e));
     } else {
         run.finish();
     }
@@ -266,7 +267,7 @@ pub async fn run_periodic(ctx: Arc<AppContext>, kept_objects: ReadKeptObjects) {
                 );
             }
             Ok(_) => {}
-            Err(e) => warn!(error = %format!("{e:#}"), "scheduled backup not checked or not recorded"),
+            Err(e) => warn!(error = %without_contents(&e), "scheduled backup not checked or not recorded"),
         }
     }
 }

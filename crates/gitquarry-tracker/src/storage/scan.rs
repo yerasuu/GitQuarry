@@ -3,6 +3,7 @@
 use super::READ_CONCURRENCY;
 use anyhow::Result;
 use futures::stream::{self, StreamExt};
+use gitquarry_wire::without_contents;
 use gitquarry_wire::{PartialListing, Uid};
 use s3db::{Backend, Collection};
 use s3db_crypto::Cipher;
@@ -64,7 +65,7 @@ pub(super) async fn read_entries<T: DeserializeOwned + Default>(
             Ok((Some(item), etag)) => found.items.push((name, item, etag)),
             Ok((None, _)) => {}
             Err(e) if undecodable == Undecodable::Skip && is_undecodable(&e) => {
-                tracing::warn!(target: "gitquarry_tracker::storage", repo = %uid, record = %format!("{what} {name}"), error = %format!("{e:#}"), "a record can't be parsed; left out of a listing");
+                tracing::warn!(target: "gitquarry_tracker::storage", repo = %uid, record = %format!("{what} {name}"), error = %without_contents(&e), "a record can't be parsed; left out of a listing");
                 found.undecodable.push(name);
             }
             Err(e) => return Err(e.context(format!("reading {what} {name}"))),

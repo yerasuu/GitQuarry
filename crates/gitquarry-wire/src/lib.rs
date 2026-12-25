@@ -16,6 +16,7 @@ mod instance;
 pub mod ipc;
 mod listing;
 mod merge_request;
+mod record_error;
 mod repo;
 pub mod shutdown;
 pub mod time;
@@ -32,6 +33,7 @@ pub use merge_request::{
     CommentAnchor, DiffSide, MergeRequestMeta, MergeStrategy, MrComment, MrDetail, MrList, MrReview, MrStatus,
     ReviewVerdict,
 };
+pub use record_error::without_contents;
 pub use repo::RepoSummary;
 pub use uid::Uid;
 

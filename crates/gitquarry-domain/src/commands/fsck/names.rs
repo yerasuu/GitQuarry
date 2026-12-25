@@ -14,6 +14,7 @@ use gitquarry_core::migrations;
 use gitquarry_core::storage::Backend;
 use gitquarry_core::storage::settings::{self, FormerNameOutcome, FormerRepoName};
 use gitquarry_core::storage::uid::Uid;
+use gitquarry_wire::without_contents;
 use std::collections::HashMap;
 use tracing::{info, warn};
 
@@ -120,7 +121,10 @@ impl FormerNames {
                     failed += 1;
                 }
                 Err(e) => {
-                    warn!("repo {uid} couldn't be put back under {former}: {e:#}");
+                    warn!(
+                        "repo {uid} couldn't be put back under {former}: {}",
+                        without_contents(&e)
+                    );
                     failed += 1;
                 }
             }
@@ -152,7 +156,7 @@ impl FormerNames {
                      admin's bulk move gives it a new one if one does"
                 ),
                 Err(e) => {
-                    warn!("{former} couldn't be released: {e:#}");
+                    warn!("{former} couldn't be released: {}", without_contents(&e));
                     failed += 1;
                 }
             }

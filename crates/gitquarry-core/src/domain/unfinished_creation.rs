@@ -20,6 +20,7 @@ use crate::storage::remote::MANIFEST_SUFFIX;
 use crate::storage::uid::Uid;
 use crate::storage::{Backend, REPOS_PREFIX};
 use anyhow::{Context, Result, bail};
+use gitquarry_wire::without_contents;
 use s3db::Entity;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -130,7 +131,7 @@ pub async fn sweep(backend: &Arc<dyn Backend>, cipher: &Cipher, action: Action, 
         } else {
             match settle(backend, cipher, &prefix, action, now).await {
                 Ok(state) => state,
-                Err(e) => State::Failed(format!("{e:#}")),
+                Err(e) => State::Failed(without_contents(&e)),
             }
         };
         if !matches!(state, State::WasARepo | State::HoldsData | State::Removed) {
@@ -333,7 +334,7 @@ async fn forget_all_but(backend: &dyn Backend, kept: &HashSet<String>) -> Result
         // Not `Collection::delete`, which would keep a tombstone and a copy of
         // a note nobody restores.
         if let Err(e) = backend.delete(&Sighting::COLLECTION.key(&uid)?).await {
-            warn!(repo = %uid, error = %format!("{e:#}"), "couldn't drop the note of an unfinished repo creation");
+            warn!(repo = %uid, error = %without_contents(&e), "couldn't drop the note of an unfinished repo creation");
         }
     }
     Ok(())

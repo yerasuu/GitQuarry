@@ -15,6 +15,7 @@ use crate::crypto::Cipher;
 use crate::storage::{Backend, Cas, get_json};
 use crate::validate::validate_lfs_oid;
 use anyhow::{Context, Result, bail};
+use gitquarry_wire::without_contents;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
@@ -146,7 +147,7 @@ impl BlobRestore<'_> {
                     report.bytes += bytes;
                 }
                 Ok(Outcome::Missing) => report.missing.push(format!("{key} (needed by {live_key})")),
-                Err(e) => failures.push(format!("{key}: {e:#}")),
+                Err(e) => failures.push(format!("{key}: {}", without_contents(&e))),
             }
             self.seen.insert(sha256);
         }
@@ -178,7 +179,7 @@ impl BlobRestore<'_> {
                 Ok(Outcome::Missing) if known(&report.missing) => {}
                 Ok(Outcome::Missing) => report.missing.push(format!("{key} (deleted during the restore)")),
                 Err(_) if known(failures) => {}
-                Err(e) => failures.push(format!("{key}: {e:#}")),
+                Err(e) => failures.push(format!("{key}: {}", without_contents(&e))),
             }
         }
     }
