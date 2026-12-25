@@ -25,7 +25,7 @@
 //! purged repos, which it removes too, see `leases`; the secrets shared with
 //! instances that are no sister any more, which it deletes, see `sister_secrets`; the permissions that a
 //! group's team may have been given by mistake, see `team_grants`; the
-//! accounts that hold a private GPG key, see `gpg_private_keys`; and the users
+//! accounts that hold a private GPG key, which it removes, see `gpg_private_keys`; and the users
 //! and groups that lost the reservation of their name, addresses or keys, which
 //! `--apply` makes again, see `reservations`.
 //!
@@ -107,8 +107,10 @@ left the team's group, as far as the audit trail tells. Remove a wrong one in
 the repo's settings; saving a right one there again takes it off this list.
 
 And it lists, by fingerprint and never the key, the accounts whose stored GPG
-key is a private one, which versions up to 0.7 accepted. It changes nothing:
-remove it with 'gitquarry user gpg-key remove', and take the key as exposed.
+key is a private one, which versions up to 0.7 accepted. --apply removes those
+keys and nothing else of the account, except on a backup's replica, and exits 1
+if an account couldn't be read or changed. Snapshots and replicas made before
+keep the key, so its owner should take it as exposed and revoke it.
 
 It also lists the users and groups whose name, emails or ssh keys are no longer
 reserved for them, which versions up to 0.7 could cause: another account could
@@ -348,7 +350,7 @@ pub async fn run(rest: &[String]) -> Result<()> {
     if !apply {
         info!(
             "(dry-run -- run again with --apply to delete the placeholders, put back or release the former names, \
-             remove the redirects, leases and sister secrets and restore the lost reservations)"
+             remove the redirects, leases, sister secrets and private GPG keys and restore the lost reservations)"
         );
         return Ok(());
     }
@@ -356,6 +358,7 @@ pub async fn run(rest: &[String]) -> Result<()> {
         && former_names.is_empty()
         && ended_redirects.is_empty()
         && orphan_leases.is_empty()
+        && gpg_private_keys.is_empty()
         && reservations.none_lost()
         && sister_secrets.none_orphan()
     {
@@ -373,6 +376,7 @@ pub async fn run(rest: &[String]) -> Result<()> {
     let leases_left = orphan_leases.remove(backend.as_ref()).await?;
     let unreserved = reservations.restore(backend.as_ref()).await?;
     let secrets_left = sister_secrets.delete(backend.as_ref()).await?;
+    let may_hold_private_keys = gpg_private_keys.remove(backend.as_ref()).await?;
     if stranded > 0 {
         bail!("{stranded} repo(s) couldn't be put back under a name that opens them, see above");
     }
@@ -390,6 +394,9 @@ pub async fn run(rest: &[String]) -> Result<()> {
     }
     if secrets_left > 0 {
         bail!("{secrets_left} sister secret(s) weren't deleted, see above");
+    }
+    if may_hold_private_keys > 0 {
+        bail!("{may_hold_private_keys} account(s) may still hold a private GPG key, see above");
     }
     Ok(())
 }

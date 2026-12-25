@@ -141,14 +141,20 @@ impl std::error::Error for NotAPublicKey {}
 
 /// Whether there is a private key in `armored_key`, by its header alone:
 /// nothing is imported, so it says nothing about whether the key is valid.
+/// Callers remove what it is true for, so a public key whose comment speaks of
+/// a private one isn't taken for one.
 pub fn holds_private_key(armored_key: &str) -> bool {
     // `SECRET KEY` is the header old versions of PGP wrote, which `gpg` still
     // imports.
-    armored_key.contains("PRIVATE KEY") || armored_key.contains("SECRET KEY")
+    armored_key.contains("BEGIN PGP PRIVATE KEY BLOCK") || armored_key.contains("BEGIN PGP SECRET KEY BLOCK")
 }
 
+/// Stricter than [`holds_private_key`]: refusing a key costs its owner a second
+/// try, and storing a private one exposes it.
 fn holds_only_public_keys(armored_key: &str) -> bool {
-    armored_key.contains("BEGIN PGP PUBLIC KEY BLOCK") && !holds_private_key(armored_key)
+    armored_key.contains("BEGIN PGP PUBLIC KEY BLOCK")
+        && !armored_key.contains("PRIVATE KEY")
+        && !armored_key.contains("SECRET KEY")
 }
 
 /// Imports `armored_key` into a scratch keyring and returns its primary

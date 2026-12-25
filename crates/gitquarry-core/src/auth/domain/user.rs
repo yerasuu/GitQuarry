@@ -11,10 +11,11 @@ use crate::auth::access;
 use crate::auth::entities::{Permission, SavedFilter, User};
 use crate::auth::federation_token;
 use crate::auth::username_lookups::Lookup;
-use crate::storage::Cas;
+use crate::crypto::Cipher;
 use crate::storage::history::forget_deleted_history;
 use crate::storage::settings;
 use crate::storage::uid::Uid;
+use crate::storage::{Backend, Cas};
 use anyhow::{Context, Result, bail};
 use gitquarry_auth_crypto::{password, totp};
 use s3db::txn::{self, TxnOp};
@@ -826,6 +827,43 @@ pub async fn remove_gpg_key(
         invalidate_cached_signatures(ctx).await;
     }
     Ok(cas)
+}
+
+/// Takes the private keys off `username`'s GPG keys and returns the fingerprint
+/// of each one removed: none if the account is gone or holds no private key. A
+/// public key stays, also one with the fingerprint of a removed key.
+///
+/// Retries a lost CAS on the record as it is by then, so a concurrent edit is
+/// kept. Takes the bucket, not an [`AppContext`], because `gitquarry fsck` has
+/// only that.
+///
+/// # Errors
+///
+/// The record couldn't be read or written, or kept changing: it still holds
+/// what it held.
+pub async fn remove_private_gpg_keys(backend: &dyn Backend, cipher: &Cipher, username: &str) -> Result<Vec<String>> {
+    const MAX_ATTEMPTS: u32 = 5;
+    for attempt in 1..=MAX_ATTEMPTS {
+        let (Some(mut user), etag) = access::get_user(backend, cipher, username).await? else {
+            return Ok(Vec::new());
+        };
+        let removed: Vec<String> = user
+            .gpg_keys
+            .extract_if(.., |key| gitquarry_gpg::holds_private_key(&key.armored))
+            .map(|key| key.fingerprint)
+            .collect();
+        if removed.is_empty() {
+            return Ok(removed);
+        }
+        match access::put_user(backend, cipher, &user, etag.as_deref()).await? {
+            Cas::Ok => {
+                crate::storage::commit_sig::bump_signing_epoch(backend, cipher).await;
+                return Ok(removed);
+            }
+            Cas::Conflict => crate::storage::cas_retry_backoff(attempt).await,
+        }
+    }
+    bail!("the account {username} kept changing concurrently")
 }
 
 /// Sets (or, `perm: None`, clears) `username`'s per-repo grant for `repo` —

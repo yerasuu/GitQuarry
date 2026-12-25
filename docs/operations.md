@@ -133,7 +133,7 @@ shorter than the unready phase; the blue/green compose file has the labels.
 | `gitquarry webhook list\|add\|edit\|rotate-secret\|remove\|deliveries\|redeliver OWNER/NAME ...` | A repo's webhooks. A generated secret goes to stdout, alone and only this once; a URL that holds a credential can come from `--url-file` |
 | `gitquarry mirror list\|show\|add\|edit\|sync\|delete\|forced\|restore-forced --repo OWNER/NAME ...` | A repo's external mirrors, and what a forced sync overwrote. The forge's token comes from a terminal, stdin or `--token-file` and is never shown |
 | `gitquarry publish-mirror list\|show\|add\|edit\|preview\|publish\|delete --repo OWNER/NAME ...` | A repo's publish mirrors; `preview` says what a publish would push and which checks would stop it |
-| `gitquarry fsck [--apply]` | Report (or remove) objects gitquarry never wrote inside a repo prefix. Also lists the names a move left claimed (they open nothing, but stay taken), which `--apply` releases (leaving the redirect a move leaves) unless the repo's current name doesn't lead to it, the redirects whose repo was purged or whose name was taken, which `--apply` removes except on a backup's replica (exit 1 there), the secrets shared with a sister instance that is unlinked or no sister any more, which `--apply` deletes with the same exception and never if they don't decrypt, and, without touching them, the repos with no `config.json` the [permissions a team may have been given by mistake](#permissions-given-to-a-team-by-mistake) and the accounts whose stored GPG key is a private one, by fingerprint (versions up to 0.7 accepted it: remove it with `gitquarry user gpg-key remove`, and its owner should take it as exposed; snapshots and replicas taken before still hold it). Also lists the users and groups whose name, emails or SSH keys are no longer reserved for them, which `--apply` reserves again except on a replica; one that two accounts have, or a repo took as its name, is only reported, and no email or key is reserved while a user's record can't be read |
+| `gitquarry fsck [--apply]` | Report (or remove) objects gitquarry never wrote inside a repo prefix. Also lists the names a move left claimed (they open nothing, but stay taken), which `--apply` releases (leaving the redirect a move leaves) unless the repo's current name doesn't lead to it, the redirects whose repo was purged or whose name was taken, which `--apply` removes except on a backup's replica (exit 1 there), the secrets shared with a sister instance that is unlinked or no sister any more, which `--apply` deletes with the same exception and never if they don't decrypt, the accounts whose stored GPG key is a private one, by fingerprint, which `--apply` [removes](#private-gpg-keys-in-accounts) with the same exception, and, without touching them, the repos with no `config.json` and the [permissions a team may have been given by mistake](#permissions-given-to-a-team-by-mistake). Also lists the users and groups whose name, emails or SSH keys are no longer reserved for them, which `--apply` reserves again except on a replica; one that two accounts have, or a repo took as its name, is only reported, and no email or key is reserved while a user's record can't be read |
 | `gitquarry fsck --git [--repo NAME] [--tmp-dir PATH] [--timeout SECS]` | Check that every object a repo's refs reach is in the bucket's packs (`git fsck --connectivity-only` on a temporary copy rebuilt from the bucket), for one repo or all, and that git can write every ref (a branch that is not a commit is in no clone). Report only; exit 1 if a repo fails or can't be rebuilt. Each repo is downloaded whole under `--tmp-dir` (default the system temp dir, often a tmpfs; there is no free-space pre-check, so size it for the largest repo) and git is killed after `--timeout` seconds (default 900). Only meaningful on a quiet repo: a push or repack during the check can report a healthy repo as broken |
 | `gitquarry fsck --archived-credentials [--apply]` | Count, per collection, the sealed copies the storage archived of deleted users, personal and federation access tokens, peer credentials, external or publish mirrors and webhooks (counts only, never contents). `--apply` forgets them and counts again; exit 0 none left, 1 a copy is left or the bucket failed. Without `--apply` nothing changes |
 | `gitquarry fsck --unfinished-repos [--apply]` | List what forks and other repo creations left under `repos/<uid>/` when the server was killed half-way (objects with neither `refs.json` nor `config.json`). Deleting takes two runs with `--apply`: the first notes what is there (`.conf/unfinished-creations/`), and one at least 24 hours later deletes it if nothing changed since; any change starts the wait again, so a copy under way in another instance is left alone. A repo that lost its `refs.json` is listed and never deleted, and so is what holds issues, a board, milestones or release trash. `--apply` is refused on a backup's replica (`.conf/replica.json`). Without `--apply` nothing is written. Exit 1 if one couldn't be noted or deleted |
@@ -388,6 +388,31 @@ repo's settings or on `/_users`, is left out; one given when the account was
 created isn't recorded and is listed too. Remove the wrong ones in the repo's
 settings. Saving a right one there again records it, and it is no longer
 listed.
+
+## Private GPG keys in accounts
+
+Versions up to 0.7 accepted a private key pasted as a GPG key and kept it,
+encrypted like everything in the bucket. `gitquarry fsck` lists the accounts
+that still hold one, with its fingerprint and never the key, and changes
+nothing. `gitquarry fsck --apply` removes them, together with everything else it
+repairs, so read the list first:
+
+- only the private keys go. The account keeps its public ones and everything
+  else, but commits and releases signed with a removed key no longer show as
+  verified until its owner adds the public key on `/_account/keys`;
+- each one is in the audit trail as `user.remove_gpg_key`, with its
+  fingerprint;
+- an account whose record can't be read, or whose key couldn't be removed, is
+  named and doesn't stop the others. `--apply` then exits 1, since that account
+  may still hold a private key;
+- on a backup's replica nothing is removed and `--apply` exits 1. Run it on the
+  source: its next backup brings the change to the replica.
+
+Removing the key doesn't undo the exposure. Backup snapshots taken before still
+hold it, a replica does until its next backup, and so do the older versions of
+the object in a bucket with versioning; restoring such a snapshot brings the key
+back to the account. Its owner should consider the key exposed, revoke it and
+make a new one.
 
 ## Bulk repo management
 
