@@ -122,6 +122,19 @@ async fn a_token_that_reads_the_repo_is_redirected_from_its_former_name() {
     }
 }
 
+/// A client may keep following a 301 it has stored after another repo takes
+/// the former name.
+#[tokio::test]
+async fn a_redirect_from_the_former_name_is_not_to_be_stored() {
+    let env = Env::with_moved_repo(Visibility::Public).await;
+    let bearer = env.token(&env.rita, ApiScope::RepoRead, &env.uid).await;
+
+    let page = env.look_up(OLD, &bearer).await;
+
+    assert_eq!(page.status, StatusCode::MOVED_PERMANENTLY, "{}", page.body);
+    assert_eq!(page.headers[header::CACHE_CONTROL], "no-store");
+}
+
 #[tokio::test]
 async fn any_other_token_gets_the_answer_of_a_name_that_never_existed() {
     for visibility in [Visibility::Private, Visibility::Unlisted, Visibility::Public] {

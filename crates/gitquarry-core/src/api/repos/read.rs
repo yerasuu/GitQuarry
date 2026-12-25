@@ -178,7 +178,11 @@ async fn former_name(
     Ok(Some(
         (
             StatusCode::MOVED_PERMANENTLY,
-            [(header::LOCATION, format!("{PREFIX}/repos?{query}"))],
+            // A stored 301 would outlive the former name's reuse.
+            [
+                (header::LOCATION, format!("{PREFIX}/repos?{query}")),
+                (header::CACHE_CONTROL, "no-store".to_string()),
+            ],
             Json(RepoMoved {
                 full_name: moved.full_name,
             }),
