@@ -1,7 +1,7 @@
 //! `domain::issue::change`: one field of an issue changed on its own, as a
 //! bulk action applies it.
 
-mod common;
+use crate::common;
 
 use common::{test_state, test_target};
 use gitquarry_i18n::Locale;

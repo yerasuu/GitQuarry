@@ -2,7 +2,7 @@
 //! bar, the pin cap, the events each change records, and what a lock does
 //! to comments.
 
-mod common;
+use crate::common;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};

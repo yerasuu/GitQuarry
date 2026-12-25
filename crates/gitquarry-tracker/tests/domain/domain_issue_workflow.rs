@@ -1,7 +1,7 @@
 //! `domain::issue::transition` and the open/closed every other consumer
 //! derives from a repo's workflow states.
 
-mod common;
+use crate::common;
 
 use common::{test_state, test_target};
 use gitquarry_i18n::Locale;

@@ -1,7 +1,7 @@
 //! The issue event thread: `domain::issue::events::diff`, what `edit` and
 //! `change` record, the read cap, unknown kinds, and the read route.
 
-mod common;
+use crate::common;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};

@@ -1,7 +1,7 @@
 //! The same issue or MR can be on a board once; notes are freeform and
 //! repeat as they like; a board that already holds duplicates still reads.
 
-mod common;
+use crate::common;
 
 use common::{test_state, test_target};
 use gitquarry_i18n::Locale;

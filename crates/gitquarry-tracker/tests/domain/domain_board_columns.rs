@@ -1,7 +1,7 @@
 //! Reordering columns: the neighbor swap, its edges, and what travels with
 //! a column.
 
-mod common;
+use crate::common;
 
 use common::{test_state, test_target};
 use gitquarry_i18n::Locale;

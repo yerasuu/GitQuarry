@@ -2,8 +2,8 @@
 //! cost in storage reads, and that an answer from memory never hides a write,
 //! crosses repos or damages a stored milestone counter.
 
-mod common;
-mod counting;
+use crate::common;
+use crate::counting;
 
 use common::{test_state, test_target};
 use counting::CountingBackend;

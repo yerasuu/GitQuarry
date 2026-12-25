@@ -1,7 +1,7 @@
 //! An issue's priority and kind: set through `create_with_fields`/`edit`,
 //! checked against the repo's effective sets.
 
-mod common;
+use crate::common;
 
 use common::{test_state, test_target};
 use gitquarry_i18n::Locale;

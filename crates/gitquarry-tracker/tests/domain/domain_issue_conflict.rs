@@ -2,7 +2,7 @@
 //! was made against is refused once the entity has moved on, through the
 //! domain functions and through the loopback routes.
 
-mod common;
+use crate::common;
 
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};

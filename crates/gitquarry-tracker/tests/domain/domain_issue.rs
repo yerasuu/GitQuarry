@@ -1,4 +1,4 @@
-mod common;
+use crate::common;
 
 use common::{test_state, test_target};
 use gitquarry_tracker::domain::issue::*;

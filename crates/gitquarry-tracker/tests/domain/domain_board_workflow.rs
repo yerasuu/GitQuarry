@@ -2,7 +2,7 @@
 //! adding an issue card into a bound column moves the issue, and how a
 //! board stored before the field existed still reads.
 
-mod common;
+use crate::common;
 
 use common::{test_state, test_target};
 use gitquarry_i18n::Locale;

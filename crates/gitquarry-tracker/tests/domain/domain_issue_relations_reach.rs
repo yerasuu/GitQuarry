@@ -2,7 +2,7 @@
 //! `is_moderator`), and the event each mirror write leaves on the other
 //! issue's thread.
 
-mod common;
+use crate::common;
 
 use common::{test_state, test_target};
 use gitquarry_i18n::Locale;

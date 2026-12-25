@@ -1,7 +1,7 @@
 //! Tracker's loopback HTTP API, driven over a real socket the way webui's
 //! client calls it.
 
-mod common;
+use crate::common;
 
 use common::{test_state, test_target};
 use gitquarry_i18n::Locale;

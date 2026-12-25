@@ -3,7 +3,7 @@
 //! `web.rs` covers the same mapping over a socket for issues; these cover
 //! the board and milestone routes and the merge notification.
 
-mod common;
+use crate::common;
 
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};

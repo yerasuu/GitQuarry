@@ -1,7 +1,7 @@
 //! An issue page's relations and a merge request's mentions, over the
 //! loopback API, in a repo holding an issue that decrypts but can't be parsed.
 
-mod common;
+use crate::common;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};

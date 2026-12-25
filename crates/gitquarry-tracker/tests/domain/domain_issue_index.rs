@@ -3,8 +3,8 @@
 //! repo, answers exactly what the scan answers, and any state it can't
 //! vouch for falls back to the scan and gets rebuilt.
 
-mod common;
-mod counting;
+use crate::common;
+use crate::counting;
 
 use common::{test_state, test_target};
 use counting::CountingBackend;

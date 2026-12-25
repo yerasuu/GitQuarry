@@ -1,7 +1,7 @@
 //! Listings read one object per name with a bounded number of reads in
 //! flight, and still come back in their documented order.
 
-mod counting;
+use crate::counting;
 
 use counting::CountingBackend;
 use gitquarry_tracker::storage::issues::{

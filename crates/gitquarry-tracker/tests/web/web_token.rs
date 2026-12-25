@@ -1,7 +1,7 @@
 //! `require_internal_token` as `run_server` layers it onto `web::router`:
 //! the loopback API is closed without the token and the wire-version header.
 
-mod common;
+use crate::common;
 
 use common::{test_state, test_target};
 use gitquarry_test_support::module_process::free_port;
