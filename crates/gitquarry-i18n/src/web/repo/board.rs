@@ -79,7 +79,8 @@ msg!(filter_label_any() { Locale::Es => "cualquier etiqueta", Locale::En => "any
 msg!(filter_label_aria() { Locale::Es => "filtrar por etiqueta", Locale::En => "filter by label" });
 msg!(filter_milestone_any() { Locale::Es => "cualquier hito", Locale::En => "any milestone" });
 msg!(filter_milestone_aria() { Locale::Es => "filtrar por hito", Locale::En => "filter by milestone" });
-msg!(filter_assignee_placeholder() { Locale::Es => "asignado a", Locale::En => "assignee" });
+msg!(filter_assignee_any() { Locale::Es => "cualquier asignado", Locale::En => "any assignee" });
+msg!(filter_assignee_aria() { Locale::Es => "filtrar por asignado", Locale::En => "filter by assignee" });
 msg!(filter_button() { Locale::Es => "filtrar", Locale::En => "filter" });
 msg!(filter_clear() { Locale::Es => "quitar filtros", Locale::En => "clear filters" });
 msg!(filter_active_hint() {
@@ -95,3 +96,9 @@ msg!(move_card_up_label() { Locale::Es => "subir la tarjeta", Locale::En => "mov
 msg!(move_card_down_label() { Locale::Es => "bajar la tarjeta", Locale::En => "move card down" });
 msg!(move_to_column_label() { Locale::Es => "mover a la columna", Locale::En => "move to column" });
 msg!(rename_column_label() { Locale::Es => "nombre de la columna", Locale::En => "column name" });
+
+msg!(estimate_title() { Locale::Es => "estimacion", Locale::En => "estimate" });
+msg!(unassigned_title() { Locale::Es => "sin asignar", Locale::En => "unassigned" });
+msg!(draft_badge() { Locale::Es => "borrador", Locale::En => "draft" });
+msg!(drop_hint() { Locale::Es => "arrastra aqui una tarjeta", Locale::En => "drag a card here" });
+msg!(no_cards_hint() { Locale::Es => "sin tarjetas", Locale::En => "no cards" });

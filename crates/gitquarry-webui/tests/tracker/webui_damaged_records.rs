@@ -203,7 +203,7 @@ async fn the_board_shows_the_other_cards_beside_a_damaged_issue() {
             .unwrap();
     }
     let html = view(&f, "view=board", None).await;
-    assert!(html.contains("#2 Damaged"), "{html}");
+    assert!(html.contains(">Damaged</a>"), "{html}");
     assert!(!html.contains("issues are missing"), "{html}");
     let (issues, name) = (records(&f, "issues"), damaged.to_string());
     rewrite(&f, &issues, &name, "status", json!("Archived")).await;
@@ -221,7 +221,7 @@ async fn the_board_shows_the_other_cards_beside_a_damaged_issue() {
         ),
     ] {
         let html = view(&f, "view=board", Some(cookie)).await;
-        assert!(html.contains("#1 Whole"), "{html}");
+        assert!(html.contains(">Whole</a>"), "{html}");
         assert!(html.contains(card), "{cookie}: {html}");
         assert!(html.contains(warning), "{cookie}: {html}");
     }

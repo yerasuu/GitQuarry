@@ -4,11 +4,12 @@
 //! no labels), and turns dragging off because a drop position would count
 //! only the visible cards.
 
+use super::card::CardData;
 use gitquarry_i18n::Locale;
 use gitquarry_i18n::web::repo::board as t;
-use gitquarry_wire::tracker::{CardRefDto, IssueSummary, MilestoneSummaryDto};
+use gitquarry_wire::tracker::{CardRefDto, MilestoneSummaryDto};
 use maud::{Markup, html};
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 #[derive(Default)]
 pub(super) struct BoardFilter<'a> {
@@ -31,14 +32,14 @@ impl<'a> BoardFilter<'a> {
         self.label.is_some() || self.assignee.is_some() || self.milestone.is_some()
     }
 
-    pub(super) fn shows(&self, card: &CardRefDto, issues: &HashMap<u64, IssueSummary>) -> bool {
+    pub(super) fn shows(&self, card: &CardRefDto, data: &CardData) -> bool {
         if !self.is_active() {
             return true;
         }
         let CardRefDto::Issue(number) = card else {
             return false;
         };
-        let Some(issue) = issues.get(number) else {
+        let Some(issue) = data.issues.get(number) else {
             return false;
         };
         self.label.is_none_or(|l| issue.labels.iter().any(|x| x == l))
@@ -51,10 +52,11 @@ impl<'a> BoardFilter<'a> {
         action: &str,
         label_names: &[&str],
         milestones: &[MilestoneSummaryDto],
+        assignees: &BTreeSet<&str>,
         locale: Locale,
     ) -> Markup {
         html! {
-            form method="get" action=(action) class="board-filter" {
+            form method="get" action=(action) class="board-toolbar" {
                 input type="hidden" name="view" value="board";
                 select name="label" aria-label=(t::filter_label_aria(locale)) {
                     option value="" selected[self.label.is_none()] { (t::filter_label_any(locale)) }
@@ -70,7 +72,16 @@ impl<'a> BoardFilter<'a> {
                         }
                     }
                 }
-                input name="assignee" size="12" value=(self.assignee.unwrap_or("")) placeholder=(t::filter_assignee_placeholder(locale)) aria-label=(t::filter_assignee_placeholder(locale));
+                select name="assignee" aria-label=(t::filter_assignee_aria(locale)) {
+                    option value="" selected[self.assignee.is_none()] { (t::filter_assignee_any(locale)) }
+                    @for name in assignees {
+                        option value=(name) selected[self.assignee == Some(name)] { (name) }
+                    }
+                    // A shared link may name someone with no card here.
+                    @if let Some(name) = self.assignee.filter(|name| !assignees.contains(name)) {
+                        option value=(name) selected { (name) }
+                    }
+                }
                 button type="submit" { (t::filter_button(locale)) }
                 @if self.is_active() {
                     " " a href=(format!("{action}?view=board")) { (t::filter_clear(locale)) }

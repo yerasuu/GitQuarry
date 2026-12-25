@@ -14,7 +14,7 @@ use crate::auth::web::login;
 use crate::webui::{AppError, csrf_field, url_encode};
 use axum::http::HeaderMap;
 use detail::render_issue_actions;
-use fields::{FieldChoices, IssueField};
+pub(in crate::webui::repo) use fields::{FieldChoices, IssueField};
 use gitquarry_core::app::{AppContext, ResolvedRepo};
 use gitquarry_core::auth::entities::Permission;
 use gitquarry_core::storage::entities::RepoConfig;

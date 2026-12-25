@@ -9,14 +9,14 @@ use maud::{Markup, html};
 use std::borrow::Cow;
 
 #[derive(Clone, Copy)]
-pub(super) enum IssueField {
+pub(in crate::webui::repo) enum IssueField {
     Priority,
     Kind,
 }
 
 /// Both lists, resolved once per page rather than per row: a repo on the
 /// defaults gets a fresh `Vec` from each `effective_*` call.
-pub(super) struct FieldChoices<'a> {
+pub(in crate::webui::repo) struct FieldChoices<'a> {
     priorities: Cow<'a, [IssueChoice]>,
     kinds: Cow<'a, [IssueChoice]>,
     priorities_default: bool,
@@ -40,7 +40,7 @@ fn default_name(id: &str, locale: Locale) -> Option<String> {
 }
 
 impl<'a> FieldChoices<'a> {
-    pub(super) fn new(config: &'a RepoConfig) -> Self {
+    pub(in crate::webui::repo) fn new(config: &'a RepoConfig) -> Self {
         Self {
             priorities: config.effective_issue_priorities(),
             kinds: config.effective_issue_kinds(),
@@ -126,7 +126,7 @@ impl<'a> FieldChoices<'a> {
     }
 
     /// One entry as the badge the issue views show it in.
-    pub(super) fn badge(&self, field: IssueField, id: &str, locale: Locale) -> Markup {
+    pub(in crate::webui::repo) fn badge(&self, field: IssueField, id: &str, locale: Locale) -> Markup {
         let (class, title) = match field {
             IssueField::Priority => ("badge warn issue-priority", t::priority_label(locale)),
             IssueField::Kind => ("badge info issue-kind", t::kind_label(locale)),

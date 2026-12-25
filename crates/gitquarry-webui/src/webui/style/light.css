@@ -10,6 +10,8 @@
      the active nav tab and a form error are still two distinct shades of
      red, not literally the same color again. */
   --accent: #9a1b1b; --link: #0b57d0;
+  /* The board's lanes and the cards on them: `--surface*` is too close to `--bg` to read as a lane. */
+  --board-lane: #e8eaee; --board-card: #ffffff;
   --diff-add: #070; --diff-del: #a00; --diff-hunk: #06a;
   /* Low-alpha tints of the same hue, for `.diff-add-line`/`.diff-del-line`'s
      background (`base.css`) — keeps `highlight.js`'s own `.hljs-*` token

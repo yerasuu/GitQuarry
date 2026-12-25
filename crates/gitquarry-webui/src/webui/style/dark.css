@@ -6,6 +6,7 @@
      on why this is back from teal, and why `--danger` still isn't
      re-aliased to it. */
   --accent: #ea6a62; --link: #6ea8fe;
+  --board-lane: #1e2126; --board-card: #282c32;
   --diff-add: #4caf50; --diff-del: #ff6b6b; --diff-hunk: #6ea8fe;
   /* Low-alpha tints of the same hue, for `.diff-add-line`/`.diff-del-line`'s
      background — `--code-bg` is dark, so a low alpha keeps `highlight.js`'s

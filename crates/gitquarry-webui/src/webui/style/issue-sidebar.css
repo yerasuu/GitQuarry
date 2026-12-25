@@ -52,6 +52,4 @@ summary:focus-visible, .task-box:focus-visible, .alert-dismiss:focus-visible {
   /* The hit area grows past the 1em box without changing how it draws. */
   .task-box { position: relative; }
   .task-box::before { content: ""; position: absolute; inset: -0.9em; }
-  .board-column { flex-basis: 85vw; }
-  .board-filter { flex-direction: column; align-items: stretch; }
 }
