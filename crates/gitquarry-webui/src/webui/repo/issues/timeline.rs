@@ -41,7 +41,7 @@ fn issue_link(repo_name: &str, number: u64) -> Markup {
 }
 
 fn merge_request_link(repo_name: &str, number: u64) -> Markup {
-    html! { a href=(repo_link(repo_name, "merge", "").number(number).to_string()) { "#" (number) } }
+    html! { a href=(repo_link(repo_name, "merge", "").number(number).to_string()) { "!" (number) } }
 }
 
 fn optional_issue(repo_name: &str, number: Option<u64>, locale: Locale) -> Markup {

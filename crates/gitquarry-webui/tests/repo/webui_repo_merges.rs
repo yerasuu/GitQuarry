@@ -233,7 +233,7 @@ async fn the_merge_request_forms_show_on_the_issues_they_mention() {
                 .await
                 .body;
             let row = format!(
-                r#"<a href="/_profile/{actor}">{actor}</a></strong> {text} <a href="/team/proj?view=merge&amp;number=1">#1</a>"#
+                r#"<a href="/_profile/{actor}">{actor}</a></strong> {text} <a href="/team/proj?view=merge&amp;number=1">!1</a>"#
             );
             assert_eq!(html.matches(&row).count(), 1, "{row}: {html}");
             assert_eq!(html.matches(text).count(), 1, "{html}");

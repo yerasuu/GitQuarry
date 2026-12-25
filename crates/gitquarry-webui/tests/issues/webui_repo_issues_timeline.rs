@@ -144,7 +144,7 @@ async fn events_and_comments_interleave_in_order() {
 }
 
 #[tokio::test]
-async fn a_close_by_merge_request_links_to_it() {
+async fn events_of_a_merge_request_link_to_it_as_a_merge_request() {
     let f = tracker_fixture(&[]).await;
     let n = issue::create(&f.tracker, &f.target, "Bug", "b", "alice")
         .await
@@ -162,13 +162,39 @@ async fn a_close_by_merge_request_links_to_it() {
     .await
     .unwrap();
 
-    let html = page(&f.ctx, n).await;
-    let row = &html[at(&html, "closed the issue with merge request")..];
-    let link = &row[..at(row, "</a>")];
-    assert!(
-        link.contains("view=merge") && link.contains("number=7") && link.ends_with("#7"),
-        "{html}"
-    );
+    let mention = IssueEventKind::ReferencedByMergeRequest { number: 7 };
+    push_event(&f.tracker, &f.target, n, "carol", mention).await;
+
+    let app = gitquarry_webui::webui::router(Arc::clone(&f.ctx));
+    for (locale, texts) in [
+        (
+            "en",
+            [
+                "closed the issue with merge request",
+                "mentioned the issue in merge request",
+            ],
+        ),
+        (
+            "es",
+            [
+                "cerro el issue con el merge request",
+                "menciono el issue en el merge request",
+            ],
+        ),
+    ] {
+        let uri = format!("/team/proj?view=issue&number={n}");
+        let html = Session::get_as(&app, &uri, Some(&format!("locale={locale}")))
+            .await
+            .body;
+        for text in texts {
+            let row = &html[at(&html, text)..];
+            let link = &row[..at(row, "</a>")];
+            assert!(
+                link.contains("view=merge") && link.contains("number=7") && link.ends_with(">!7"),
+                "{link}"
+            );
+        }
+    }
 }
 
 #[tokio::test]
