@@ -10,6 +10,7 @@
 
 mod cut;
 mod repos;
+mod stdio;
 mod tools;
 mod write;
 
@@ -26,6 +27,7 @@ use rmcp::model::{
 use rmcp::service::{NotificationContext, QuitReason, RequestContext, ServerInitializeError};
 use rmcp::{ErrorData, RoleServer, ServerHandler};
 use serde_json::Value;
+use tokio::io::DuplexStream;
 use tools::{Areas, Tool};
 use write::{Keys, WriteTool};
 
@@ -113,7 +115,15 @@ pub async fn run(args: &Args, ctx: &Ctx) -> Result<()> {
         keys: Keys::default(),
     };
 
-    let running = match rmcp::serve_server(server, rmcp::transport::stdio()).await {
+    let stdio = stdio::open();
+    let served = serve(server, stdio.reader, stdio.writer).await;
+    // A failure means the client no longer reads, and nobody is left to tell.
+    let _ = stdio.flushed.await;
+    served
+}
+
+async fn serve(server: Server, reader: DuplexStream, writer: DuplexStream) -> Result<()> {
+    let running = match rmcp::serve_server(server, (reader, writer)).await {
         Ok(running) => running,
         // The client left before asking for anything.
         Err(ServerInitializeError::ConnectionClosed(_)) => return Ok(()),

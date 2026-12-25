@@ -175,7 +175,8 @@ code, merge requests and issues on a GitQuarry server and, only with
 a subprocess and speaks JSON-RPC with it over stdin and stdout; it opens no
 port, needs nothing on the server beyond `/_api/v1`, and exits when the client
 closes stdin. It answers clients of MCP revision `2026-07-28` (no handshake,
-`server/discover`) and earlier ones that open with `initialize`.
+`server/discover`) and earlier ones that open with `initialize`. A line that isn't
+JSON is answered with the JSON-RPC error -32700 and a null `id`.
 
 **Token.** Create one for the agent on `/_account/pat` (kind "API"), never your
 own:

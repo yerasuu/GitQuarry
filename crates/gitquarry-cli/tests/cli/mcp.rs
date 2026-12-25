@@ -544,10 +544,107 @@ async fn bad_calls_are_answered_and_the_session_goes_on() {
         .await;
     assert_eq!(missing["code"], "not_found");
 
-    session.stdin.write_all(b"not json\n").await.unwrap();
-    let after = session.ok("get_repo", json!({"repo": REPO})).await;
-    assert_eq!(after["full_name"], REPO);
     session.close().await;
+}
+
+/// Mirrors `rmcp`'s `DEFAULT_MAX_LINE_LENGTH`.
+const MAX_LINE: usize = 16 * 1024 * 1024;
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_line_that_is_not_json_is_answered_with_a_parse_error() {
+    let server = Server::start().await;
+    let mut session = Session::read_only(&server).await;
+    let parse_error = json!({
+        "jsonrpc": "2.0", "id": null, "error": {"code": -32700, "message": "Parse error"}
+    });
+    let too_deep = format!(
+        r#"{{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}{}}}"#,
+        "[".repeat(200),
+        "]".repeat(200)
+    );
+    let long = "x".repeat(MAX_LINE - 1);
+    let malformed: [&[u8]; 7] = [
+        b"not json",
+        b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/li",
+        b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"} trailing\r",
+        b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\",\"extra\":\"\xff\"}",
+        b"\xff\xfe\x00",
+        too_deep.as_bytes(),
+        long.as_bytes(),
+    ];
+
+    // The first ones before the session has begun.
+    for line in malformed {
+        session.stdin.write_all(line).await.unwrap();
+        session.stdin.write_all(b"\n").await.unwrap();
+        assert_eq!(session.read().await, parse_error, "{:?}", &line[..line.len().min(80)]);
+    }
+    let repo = session.ok("get_repo", json!({"repo": REPO})).await;
+    assert_eq!(repo["full_name"], REPO);
+    for line in malformed {
+        session.stdin.write_all(line).await.unwrap();
+        session.stdin.write_all(b"\n").await.unwrap();
+        assert_eq!(session.read().await, parse_error);
+    }
+
+    // Read as before: blank lines, a byte order mark, and JSON that is no message.
+    session.stdin.write_all(b"\n\r\n  \n\xEF\xBB\xBF").await.unwrap();
+    session.ok("get_repo", json!({"repo": REPO})).await;
+    session.stdin.write_all(b"[1]\n").await.unwrap();
+    assert_eq!(session.read().await["error"]["code"], -32600);
+
+    // Past the limit a line is dropped as it comes, and answered by its id.
+    let padding = "x".repeat(MAX_LINE);
+    session
+        .write(&json!({"jsonrpc": "2.0", "id": "big", "method": "tools/list", "params": {"padding": padding}}))
+        .await;
+    let refused = session.read().await;
+    assert_eq!(
+        (&refused["id"], &refused["error"]["code"]),
+        (&json!("big"), &json!(-32600))
+    );
+    session.ok("get_repo", json!({"repo": REPO})).await;
+
+    session.stdin.write_all(b"not json\n").await.unwrap();
+    let (rest, stderr) = session.close().await;
+    assert_eq!(serde_json::from_str::<Value>(&rest).unwrap(), parse_error);
+    assert_eq!(stderr, "");
+}
+
+/// The answers to garbage must not land inside another answer, nor pile up
+/// while the client isn't reading.
+#[tokio::test(flavor = "multi_thread")]
+async fn parse_errors_and_answers_do_not_mix() {
+    let server = Server::start().await;
+    let long: String = (0..2000).map(|n| format!("line {n} of a long file\n")).collect();
+    server.push(&[("long.txt", &long)], "long").await;
+    let mut session = Session::read_only(&server).await;
+    session.ok("whoami", json!({})).await;
+
+    const ROUNDS: usize = 40;
+    let call = json!({
+        "name": "get_blob", "arguments": {"repo": REPO, "path": "long.txt", "end": 2000}, "_meta": meta(MODERN)
+    });
+    let mut input = String::new();
+    for n in 0..ROUNDS {
+        let request = json!({"jsonrpc": "2.0", "id": format!("r{n}"), "method": "tools/call", "params": call});
+        input.push_str(&format!("{request}\nnot json\n"));
+    }
+    session.stdin.write_all(input.as_bytes()).await.unwrap();
+    let (mut answers, mut errors) = (0, 0);
+    for _ in 0..2 * ROUNDS {
+        let message = session.read().await;
+        if message["id"].is_null() {
+            assert_eq!(message["error"]["code"], -32700, "{message}");
+            errors += 1;
+        } else {
+            assert!(message["result"].is_object(), "{message}");
+            answers += 1;
+        }
+    }
+    assert_eq!((answers, errors), (ROUNDS, ROUNDS));
+    let (rest, _) = session.close().await;
+    assert_eq!(rest, "");
 }
 
 #[tokio::test(flavor = "multi_thread")]
