@@ -114,6 +114,39 @@ impl ModuleProcess {
         panic!("the module never came up on any of {START_RETRIES} ports:\n{last_log}");
     }
 
+    /// Runs `exe` on an S3 bucket whose endpoint takes connections and never
+    /// answers, and returns once the module has connected to it: it is waiting
+    /// for its bucket then and doesn't serve yet. The sockets are that
+    /// endpoint's, to be kept for as long as the module should wait.
+    pub fn start_on_a_silent_bucket(
+        exe: &str,
+        config_env: &str,
+        dir: &Path,
+        extra: &str,
+    ) -> (Self, (TcpListener, TcpStream)) {
+        let endpoint = TcpListener::bind("127.0.0.1:0").expect("binding the endpoint");
+        let address = endpoint.local_addr().expect("reading the endpoint's address");
+        endpoint.set_nonblocking(true).expect("polling the endpoint");
+        let settings = format!(
+            "driver = \"s3\"\nbucket = \"b\"\nregion = \"us-east-1\"\nendpoint_url = \"http://{address}\"\n\
+             access_key_id = \"k\"\nsecret_access_key = \"s\"\npath_style = true\nallow_insecure_http = true\n\
+             core_internal_url = \"http://127.0.0.1:1/_internal\"\n{extra}"
+        );
+        let module = Self::spawn(exe, config_env, dir, free_port(), &settings, &[]);
+        let deadline = Instant::now() + Duration::from_secs(60);
+        loop {
+            if let Ok((connection, _)) = endpoint.accept() {
+                return (module, (endpoint, connection));
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the module never went to its bucket:\n{}",
+                module.log()
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
     fn start_once(
         exe: &str,
         config_env: &str,
@@ -125,27 +158,11 @@ impl ModuleProcess {
         let port = free_port();
         let bucket = dir.join("bucket");
         std::fs::create_dir_all(&bucket).expect("creating the bucket dir");
-        let config = dir.join("module.toml");
-        crate::private_file::write_private(
-            &config,
-            format!(
-                "driver = \"local\"\nbucket = {:?}\npassphrase = \"secret\"\nlisten = \"127.0.0.1:{port}\"\n\
-                 core_internal_url = \"{core_url}\"\ninternal_token = \"{TOKEN}\"\n{extra}\n",
-                bucket.to_string_lossy()
-            ),
-        )
-        .expect("writing the config");
-        let log = dir.join("module.log");
-        let child = Command::new(exe)
-            .env(config_env, &config)
-            .env("NO_COLOR", "1")
-            .env("RUST_LOG", "info")
-            .envs(env.iter().map(|(name, value)| (name, value)))
-            .stdout(Stdio::null())
-            .stderr(std::fs::File::create(&log).expect("creating the log"))
-            .spawn()
-            .expect("spawning the module");
-        let mut module = ModuleProcess { child, port, log };
+        let settings = format!(
+            "driver = \"local\"\nbucket = {:?}\ncore_internal_url = \"{core_url}\"\n{extra}",
+            bucket.to_string_lossy()
+        );
+        let mut module = Self::spawn(exe, config_env, dir, port, &settings, env);
         // The module derives its key first: seconds of CPU in a debug build,
         // minutes on a machine running many of them at once.
         let deadline = Instant::now() + Duration::from_secs(300);
@@ -163,6 +180,29 @@ impl ModuleProcess {
             std::thread::sleep(Duration::from_millis(50));
         }
         Ok(module)
+    }
+
+    /// Runs `exe` on a config of `settings` plus what every module needs.
+    fn spawn(exe: &str, config_env: &str, dir: &Path, port: u16, settings: &str, env: &[(&str, String)]) -> Self {
+        let config = dir.join("module.toml");
+        crate::private_file::write_private(
+            &config,
+            format!(
+                "passphrase = \"secret\"\nlisten = \"127.0.0.1:{port}\"\ninternal_token = \"{TOKEN}\"\n{settings}\n"
+            ),
+        )
+        .expect("writing the config");
+        let log = dir.join("module.log");
+        let child = Command::new(exe)
+            .env(config_env, &config)
+            .env("NO_COLOR", "1")
+            .env("RUST_LOG", "info")
+            .envs(env.iter().map(|(name, value)| (name, value)))
+            .stdout(Stdio::null())
+            .stderr(std::fs::File::create(&log).expect("creating the log"))
+            .spawn()
+            .expect("spawning the module");
+        ModuleProcess { child, port, log }
     }
 
     pub fn pid(&self) -> u32 {

@@ -56,7 +56,10 @@ async fn run() -> Result<()> {
     let shutdown = ModuleShutdown::install()?;
 
     let backend = s3db::build_backend(&config.backend).context("building the storage backend")?;
-    let cipher = s3db::bootstrap::get_or_create_cipher(backend.as_ref(), config.passphrase.expose()).await?;
+    let bootstrap = s3db::bootstrap::get_or_create_cipher(backend.as_ref(), config.passphrase.expose());
+    let Some(cipher) = shutdown.unless_draining(bootstrap).await? else {
+        return Ok(());
+    };
 
     let core = CoreClient::new(
         config.core_internal_url.clone(),

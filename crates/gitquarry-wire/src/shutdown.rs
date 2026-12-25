@@ -134,6 +134,25 @@ impl ModuleShutdown {
         self.drain.cancelled().await;
     }
 
+    /// Waits for `step`, a part of the startup that holds nothing to finish,
+    /// or until a drain starts: `None` then, with `step` dropped wherever it
+    /// was. For whatever comes before [`Self::serve`] and asks the bucket, which
+    /// may take minutes to answer or never do.
+    ///
+    /// # Errors
+    ///
+    /// Those of `step`.
+    pub async fn unless_draining<T>(&self, step: impl Future<Output = Result<T>>) -> Result<Option<T>> {
+        tokio::select! {
+            biased;
+            () = self.draining() => {
+                info!("stopped before serving");
+                Ok(None)
+            }
+            done = step => done.map(Some),
+        }
+    }
+
     /// Runs `task` detached but counted, so a drain waits for it within the
     /// grace. For periodic work: pair it with [`Self::next_tick`] so it
     /// starts no new pass once draining.

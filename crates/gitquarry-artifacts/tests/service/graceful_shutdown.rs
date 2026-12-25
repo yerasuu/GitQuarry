@@ -119,3 +119,15 @@ async fn a_second_signal_exits_at_once() {
     assert!(module.log().contains("second shutdown signal"), "{}", module.log());
     ModuleProcess::assert_no_process_left(dir.path());
 }
+
+/// The bucket takes the connection and never answers.
+#[test]
+fn a_module_that_waits_for_its_bucket_stops_on_a_signal() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut module, _bucket) = ModuleProcess::start_on_a_silent_bucket(EXE, CONFIG_ENV, dir.path(), "");
+
+    module.sigterm();
+
+    let status = module.wait_exit(Duration::from_secs(5));
+    assert!(status.success(), "{}", module.log());
+}

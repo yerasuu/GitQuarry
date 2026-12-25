@@ -69,7 +69,10 @@ async fn run() -> Result<()> {
     }
 
     let backend = s3db::build_backend(&config.backend)?;
-    let cipher = s3db::bootstrap::get_or_create_cipher(backend.as_ref(), config.passphrase.expose()).await?;
+    let bootstrap = s3db::bootstrap::get_or_create_cipher(backend.as_ref(), config.passphrase.expose());
+    let Some(cipher) = shutdown.unless_draining(bootstrap).await? else {
+        return Ok(());
+    };
 
     let self_announce = match (&config.own_web_base_url, &config.own_git_base_url) {
         (Some(web), Some(git)) => {
@@ -119,7 +122,13 @@ async fn run() -> Result<()> {
         peer_transport,
         peer_repos: Default::default(),
     });
-    check_stored_peers(&state).await;
+    let check = async {
+        check_stored_peers(&state).await;
+        Ok(())
+    };
+    if shutdown.unless_draining(check).await?.is_none() {
+        return Ok(());
+    }
 
     // Seeds are other instances: the listener must not wait on them, and the
     // first tick still comes after the bootstrap it builds on.
