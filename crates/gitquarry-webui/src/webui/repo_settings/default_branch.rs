@@ -40,7 +40,7 @@ pub(super) async fn save_default_branch(
                 Some(branch.to_string()),
             )
             .await;
-            FlashOutcome::Ok("default branch updated.".to_string())
+            FlashOutcome::Ok(gitquarry_i18n::web::repo_settings::default_branch_saved(locale))
         }
         Cas::Conflict => FlashOutcome::Conflict,
     })

@@ -426,6 +426,38 @@ msg!(mr_link_table_header_local() { Locale::Es => "local", Locale::En => "local"
 msg!(mr_link_table_header_external() { Locale::Es => "externa", Locale::En => "external" });
 msg!(mr_link_table_header_cursor() { Locale::Es => "ultimo sync", Locale::En => "last synced" });
 msg!(permission_saved() { Locale::Es => "permiso guardado.", Locale::En => "permission saved." });
+msg!(labels_saved() {
+    Locale::Es => "etiquetas actualizadas.",
+    Locale::En => "labels updated.",
+});
+msg!(topics_saved() {
+    Locale::Es => "temas actualizados.",
+    Locale::En => "topics updated.",
+});
+msg!(default_branch_saved() {
+    Locale::Es => "rama por defecto actualizada.",
+    Locale::En => "default branch updated.",
+});
+msg!(protected_branches_saved() {
+    Locale::Es => "ramas protegidas actualizadas.",
+    Locale::En => "protected branches updated.",
+});
+msg!(protected_tags_saved() {
+    Locale::Es => "tags protegidos actualizados.",
+    Locale::En => "protected tags updated.",
+});
+msg!(required_reviewers_saved() {
+    Locale::Es => "revisores obligatorios actualizados.",
+    Locale::En => "required reviewers updated.",
+});
+msg!(lfs_limit_saved() {
+    Locale::Es => "límite de tamaño de LFS actualizado.",
+    Locale::En => "LFS size limit updated.",
+});
+msg!(signed_commits_saved() {
+    Locale::Es => "exigencia de commits firmados actualizada.",
+    Locale::En => "signed-commit requirement updated.",
+});
 
 msg!(mirror_field_label_retention_days() {
     Locale::Es => "días que se guarda un borrado aplicado (para restaurarlo)",

@@ -16,6 +16,7 @@ pub(super) async fn save_labels(
     name: &str,
     form: &RepoConfForm,
     actor: &str,
+    locale: gitquarry_i18n::Locale,
 ) -> Result<FlashOutcome, AppError> {
     let (cas, labels) = match domain::repo::set_labels(ctx, resolved, &form.labels).await {
         Ok(v) => v,
@@ -32,7 +33,7 @@ pub(super) async fn save_labels(
                 Some(labels.iter().map(|l| l.name.clone()).collect::<Vec<_>>().join(", ")),
             )
             .await;
-            FlashOutcome::Ok("labels updated.".to_string())
+            FlashOutcome::Ok(gitquarry_i18n::web::repo_settings::labels_saved(locale))
         }
         Cas::Conflict => FlashOutcome::Conflict,
     })

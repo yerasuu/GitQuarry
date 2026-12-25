@@ -74,7 +74,7 @@ pub(super) async fn move_repo(
         Err(e) => return Ok(Err(e.to_string())),
     };
     let Some(slug) = domain::repo::slugify_repo_name(&new_display_name) else {
-        return Ok(Err("name must contain at least one letter or digit.".to_string()));
+        return Ok(Err(gitquarry_i18n::shared::repo::repo_name_needs_alnum(locale)));
     };
     let new_name = match validate::sanitize_path(&format!("{new_namespace}/{slug}")) {
         Ok(new_name) => new_name,

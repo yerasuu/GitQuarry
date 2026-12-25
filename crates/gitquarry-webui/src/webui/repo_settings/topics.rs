@@ -20,6 +20,7 @@ pub(super) async fn save_topics(
     name: &str,
     form: &RepoConfForm,
     actor: &str,
+    locale: gitquarry_i18n::Locale,
 ) -> Result<FlashOutcome, AppError> {
     let (cas, topics) = match domain::repo::set_topics(ctx, resolved, &form.topics).await {
         Ok(v) => v,
@@ -36,7 +37,7 @@ pub(super) async fn save_topics(
                 non_empty(topics.iter().cloned().collect::<Vec<_>>().join(", ")),
             )
             .await;
-            FlashOutcome::Ok("topics updated.".to_string())
+            FlashOutcome::Ok(gitquarry_i18n::web::repo_settings::topics_saved(locale))
         }
         Cas::Conflict => FlashOutcome::Conflict,
     })

@@ -38,7 +38,7 @@ pub(super) async fn save_required_reviewers(
                 non_empty(reviewers.iter().cloned().collect::<Vec<_>>().join(", ")),
             )
             .await;
-            FlashOutcome::Ok("required reviewers updated.".to_string())
+            FlashOutcome::Ok(gitquarry_i18n::web::repo_settings::required_reviewers_saved(locale))
         }
         Cas::Conflict => FlashOutcome::Conflict,
     })

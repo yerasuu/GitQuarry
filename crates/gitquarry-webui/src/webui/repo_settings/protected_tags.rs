@@ -33,7 +33,7 @@ pub(super) async fn save_protected_tags(
                 non_empty(tags.iter().cloned().collect::<Vec<_>>().join(", ")),
             )
             .await;
-            FlashOutcome::Ok("protected tags updated.".to_string())
+            FlashOutcome::Ok(gitquarry_i18n::web::repo_settings::protected_tags_saved(locale))
         }
         Cas::Conflict => FlashOutcome::Conflict,
     })

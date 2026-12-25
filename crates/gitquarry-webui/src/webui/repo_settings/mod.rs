@@ -304,14 +304,14 @@ pub(crate) async fn handler_repo_conf_post(
         "set_require_signed_commits" => {
             require_signed_commits::save_require_signed_commits(&ctx, &resolved, &name, &form, actor, locale).await?
         }
-        "set_topics" => topics::save_topics(&ctx, &resolved, &name, &form, actor).await?,
+        "set_topics" => topics::save_topics(&ctx, &resolved, &name, &form, actor, locale).await?,
         "set_required_reviewers" => {
             required_reviewers::save_required_reviewers(&ctx, &resolved, &name, &form, actor, locale).await?
         }
         "set_close_issues_on" => {
             close_issues::save_close_issues_on(&ctx, &resolved, &name, &form, actor, locale).await?
         }
-        "set_labels" => labels::save_labels(&ctx, &resolved, &name, &form, actor).await?,
+        "set_labels" => labels::save_labels(&ctx, &resolved, &name, &form, actor, locale).await?,
         "set_workflow_states" => workflow::save_workflow(&ctx, &resolved, &name, &form, actor, locale).await?,
         "set_issue_priorities" => {
             issue_fields::save_issue_field(&ctx, &resolved, &name, &form, actor, IssueField::Priority, locale).await?
@@ -319,7 +319,9 @@ pub(crate) async fn handler_repo_conf_post(
         "set_issue_kinds" => {
             issue_fields::save_issue_field(&ctx, &resolved, &name, &form, actor, IssueField::Kind, locale).await?
         }
-        "set_lfs_max_blob_size" => lfs_limit::save_lfs_max_blob_size(&ctx, &resolved, &name, &form, actor).await?,
+        "set_lfs_max_blob_size" => {
+            lfs_limit::save_lfs_max_blob_size(&ctx, &resolved, &name, &form, actor, locale).await?
+        }
         "add_mirror" | "edit_mirror" | "sync_mirror_now" => {
             mirrors::save_mirror(&ctx, &resolved, &name, &form, actor, locale).await?
         }

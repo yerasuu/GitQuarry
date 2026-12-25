@@ -15,6 +15,7 @@ pub(super) async fn save_lfs_max_blob_size(
     name: &str,
     form: &RepoConfForm,
     actor: &str,
+    locale: gitquarry_i18n::Locale,
 ) -> Result<FlashOutcome, AppError> {
     let value = non_empty(form.lfs_max_blob_size.clone());
     let (cas, value) = match domain::repo::set_lfs_max_blob_size(ctx, resolved, value).await {
@@ -32,7 +33,7 @@ pub(super) async fn save_lfs_max_blob_size(
                 value,
             )
             .await;
-            FlashOutcome::Ok("LFS size limit updated.".to_string())
+            FlashOutcome::Ok(gitquarry_i18n::web::repo_settings::lfs_limit_saved(locale))
         }
         Cas::Conflict => FlashOutcome::Conflict,
     })

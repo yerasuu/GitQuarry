@@ -15,6 +15,7 @@ mod mirror_force;
 mod mirror_sync_settings;
 mod mirrors;
 mod move_repo;
+mod notices;
 mod permissions;
 mod protected_branches;
 mod publish_mirrors;

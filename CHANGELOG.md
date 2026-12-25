@@ -233,6 +233,7 @@ serves for the running version.
 - Mirrors that share a forge token ask the forge one request at a time between
   them, not each on its own, so a sweep of several no longer trips GitHub's
   secondary rate limits.
+- The notices after saving a repository's labels, topics, default branch, protections, required reviewers, LFS limit or signed commits, and the error for a new name with no letter or digit, follow the reader's language.
 - Creating a user with an SSH key on `/_users` records the key's fingerprint in the audit log.
 - A tracker that answers 404 to a listing (milestones, comments, the board, ...) is reported as an error instead of read as empty.
 - A damaged merge request comment or review no longer fails the API's merge request view or a peer's copy of the page: both show the rest and count what is missing in a new `unreadable` field.
