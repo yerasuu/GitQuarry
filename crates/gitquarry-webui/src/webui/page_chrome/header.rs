@@ -135,25 +135,15 @@ pub(crate) fn tracker_ui_active(ctx: &gitquarry_core::app::AppContext) -> bool {
 /// Title bar + tabs, cgit-style: repo name on top, tabs below (active tab
 /// highlighted), small non-tab links (atom feed) off to the side.
 pub(crate) fn header_bar(repo_name: &str, rev: &str, active: &str, extras: HeaderExtras<'_>) -> String {
-    // `owner` (settings/tags/releases still read it off `HeaderExtras`
-    // for their own page body) isn't read here anymore — the title below
-    // now gets its owner-or-group segment straight from `repo_name` itself
-    // (always `<namespace>/<repo>`, see [`gitquarry_core::validate`]'s own
-    // invariant), not from this separately-resolved display name.
+    let title = repo_title_bar(repo_name, rev, active, &extras);
     let HeaderExtras {
-        display_name,
-        description,
-        archived,
-        visibility,
-        branches,
         menu_extra,
         below_header,
         sub_tabs,
         tracker_active,
-        owner_linked,
         locale,
+        ..
     } = extras;
-    use gitquarry_core::storage::entities::Visibility;
     use gitquarry_i18n::web::chrome;
     let mut tab_defs: Vec<(&str, String)> = vec![
         ("about", chrome::about_tab(locale)),
@@ -193,6 +183,34 @@ pub(crate) fn header_bar(repo_name: &str, rev: &str, active: &str, extras: Heade
             )
         })
         .collect();
+    let menu_extra = maud::PreEscaped(menu_extra.to_string());
+    let below_header = maud::PreEscaped(below_header.to_string());
+    let sub_tabs = maud::PreEscaped(sub_tabs.to_string());
+    maud::html! {
+        (title)
+        (below_header)
+        (tabs_bar(&tabs, active, &menu_extra, &chrome::page_tabs_nav_label(locale), &chrome::page_tabs_toggle_label(locale)))
+        (sub_tabs)
+    }
+    .into_string()
+}
+
+/// The part of [`header_bar`] that shows the repo's own config (name,
+/// visibility, archived, description), apart so that an async save of it can
+/// replace the `#title-bar` of the page it was sent from.
+pub(crate) fn repo_title_bar(repo_name: &str, rev: &str, active: &str, extras: &HeaderExtras<'_>) -> maud::Markup {
+    let &HeaderExtras {
+        display_name,
+        description,
+        archived,
+        visibility,
+        branches,
+        owner_linked,
+        locale,
+        ..
+    } = extras;
+    use gitquarry_core::storage::entities::Visibility;
+    use gitquarry_i18n::web::chrome;
     let atom_link = raw_link("atom", repo_name, "").to_string();
 
     // Settings and the other views exempt from `can_view_repo` still render
@@ -235,9 +253,6 @@ pub(crate) fn header_bar(repo_name: &str, rev: &str, active: &str, extras: Heade
             }
         }
     });
-    let menu_extra = maud::PreEscaped(menu_extra.to_string());
-    let below_header = maud::PreEscaped(below_header.to_string());
-    let sub_tabs = maud::PreEscaped(sub_tabs.to_string());
     // `repo_name` is always `<namespace>/<repo>` (see `title_bar`'s own doc
     // comment on `owner`) — split once rather than plumbing a second,
     // separately-resolved owner string through just for this.
@@ -247,13 +262,7 @@ pub(crate) fn header_bar(repo_name: &str, rev: &str, active: &str, extras: Heade
         linked: owner_linked,
     });
     let title = display_name.unwrap_or(bare_name);
-    maud::html! {
-        (title_bar(title, owner, badge, Some(&atom_link), ref_switcher, sub))
-        (below_header)
-        (tabs_bar(&tabs, active, &menu_extra, &chrome::page_tabs_nav_label(locale), &chrome::page_tabs_toggle_label(locale)))
-        (sub_tabs)
-    }
-    .into_string()
+    title_bar(title, owner, badge, Some(&atom_link), ref_switcher, sub)
 }
 
 /// `display_name`: the repo's `RepoConfig::display_name`, rendered as the

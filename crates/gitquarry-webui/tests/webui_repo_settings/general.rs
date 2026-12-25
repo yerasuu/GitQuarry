@@ -98,6 +98,37 @@ async fn saving_unlisted_and_back_moves_the_repo_off_and_onto_the_index() {
 
 /// The same detail the API records for `PATCH /_api/v1/repos/{uid}`, so a
 /// visibility flip reads alike whichever surface made it.
+/// The title bar is outside the section an async save replaces, and shows the
+/// visibility, the description and the archived notice (#1091).
+#[tokio::test]
+async fn an_async_save_brings_the_title_bar_up_to_date() {
+    let gq = Instance::new().await;
+    let root = gq.login("root").await;
+    let page = gq.get(&settings_url("settings"), Some(&root)).await.body;
+    assert!(page.contains(r##"data-async-extra-target="#title-bar""##), "{page}");
+    assert_eq!(page.matches(r#"id="title-bar""#).count(), 1, "{page}");
+
+    for (visibility, badge) in [
+        ("private", Some("private")),
+        ("unlisted", Some("unlisted")),
+        ("public", None),
+    ] {
+        let fields = [("visibility", visibility), ("description", "Now described")];
+        let saved = gq.save_async(&root, &fields).await;
+        assert_eq!(saved.status, StatusCode::OK, "{}", saved.body);
+        // `app.js` takes the second root element for the extra target.
+        let (section, title) = saved
+            .body
+            .split_once(r#"</div><table id="title-bar""#)
+            .unwrap_or_else(|| panic!("no title bar: {}", saved.body));
+        assert!(section.starts_with(r#"<div id="repo-settings-body">"#), "{section}");
+        assert!(title.ends_with("</table>"), "{title}");
+        assert!(title.contains("Now described"), "{title}");
+        assert_eq!(title.contains(r#"class="badge""#), badge.is_some(), "{title}");
+        assert!(title.contains(badge.unwrap_or_default()), "{title}");
+    }
+}
+
 #[tokio::test]
 async fn a_save_audits_the_visibility_flip_and_a_description_change() {
     let gq = Instance::new().await;

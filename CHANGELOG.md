@@ -665,6 +665,7 @@ serves for the running version.
 - `gitquarry federation peer remove` fails, with nothing added to the audit trail, when another admin unlinks the peer first. It printed that it had unlinked it and recorded a `peer.remove`.
 - `gitquarry federation peer access` and `peer rate-limit` fail in the same way when another admin unlinks the peer first. They reported the change and recorded it.
 - Commenting on a peer's merge request goes back to that merge request, and shows there why if the comment wasn't taken. The browser was left on a page with `{"ok":true}` or the error as JSON. `POST /_remote_pulls/comment` now answers a redirect, never JSON.
+- Saving a repository's general settings updates its title bar at once: the visibility badge, the archived notice and the description there stayed as they were until the page was loaded again.
 
 ### Security
 

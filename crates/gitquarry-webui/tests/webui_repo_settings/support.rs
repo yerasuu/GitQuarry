@@ -1,6 +1,8 @@
 //! The instance every repo-settings test drives: a local bucket, real
 //! password logins, and requests sent through `webui::router`.
 
+use axum::body::Body;
+use axum::http::{Request, header};
 use gitquarry_core::app::AppContext;
 use gitquarry_core::auth::entities::Permission;
 use gitquarry_core::storage::entities::Visibility;
@@ -99,6 +101,21 @@ impl Instance {
     /// `POST /{repo}`, the one route every settings sub-form submits to.
     pub async fn save(&self, session: &Session, fields: &[(&str, &str)]) -> Page {
         self.post(&format!("/{REPO}"), session, fields).await
+    }
+
+    /// [`Self::save`] as `style/app.js` sends a `data-async` form.
+    pub async fn save_async(&self, session: &Session, fields: &[(&str, &str)]) -> Page {
+        let form = form_urlencoded::Serializer::new(String::new())
+            .append_pair("csrf", &session.csrf)
+            .extend_pairs(fields)
+            .finish();
+        let request = Request::post(format!("/{REPO}"))
+            .header(header::COOKIE, &session.cookie)
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .header("x-gq-async", "1")
+            .body(Body::from(form))
+            .unwrap();
+        gitquarry_test_support::send(&self.app, request).await
     }
 
     /// A real password login. The CSRF token comes from an account page

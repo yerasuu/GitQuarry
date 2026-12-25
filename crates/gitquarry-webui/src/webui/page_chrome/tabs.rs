@@ -151,7 +151,7 @@ pub(super) fn title_bar(
         // heading semantics, so this table is pure visual layout — without
         // the override, screen readers would additionally announce it as a
         // 1-row data table on top of the heading.
-        table class="header" role="presentation" {
+        table id="title-bar" class="header" role="presentation" {
             tr {
                 td class="main" {
                     h1 {

@@ -10,7 +10,8 @@ mod widgets;
 
 pub(crate) use badges::{permission_badge_class, permission_label, topic_badges};
 pub(crate) use header::{
-    HeaderExtras, admin_header, breadcrumbs, federation_ui_active, header_bar, owner_is_linkable, tracker_ui_active,
+    HeaderExtras, admin_header, breadcrumbs, federation_ui_active, header_bar, owner_is_linkable, repo_title_bar,
+    tracker_ui_active,
 };
 pub(crate) use layout::{BRAND_MARK_PATH, STYLE, layout_for_viewer, layout_without_ui};
 pub use layout::{init_source_link, layout, resolve_source_link_href};

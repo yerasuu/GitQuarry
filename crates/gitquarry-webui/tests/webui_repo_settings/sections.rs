@@ -3,8 +3,7 @@
 //! both — admin-only GET, CSRF plus per-repo tier on the POST.
 
 use crate::support::*;
-use axum::body::Body;
-use axum::http::{Request, StatusCode, header};
+use axum::http::StatusCode;
 use gitquarry_core::auth::entities::Permission;
 
 /// Regression: 13 sections wrapped badly (or forced `table.tabs`'s own
@@ -122,22 +121,8 @@ async fn every_section_wraps_itself_and_only_the_redirecting_ones_skip_async() {
 async fn an_async_save_answers_with_the_section_fragment() {
     let gq = Instance::new().await;
     let root = gq.login("root").await;
-    let fields = [
-        ("csrf", root.csrf.as_str()),
-        ("conf_action", "set_topics"),
-        ("topics", "rust"),
-    ];
-    let request = Request::post(format!("/{REPO}"))
-        .header(header::COOKIE, &root.cookie)
-        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
-        .header("x-gq-async", "1")
-        .body(Body::from(
-            form_urlencoded::Serializer::new(String::new())
-                .extend_pairs(&fields)
-                .finish(),
-        ))
-        .unwrap();
-    let page = gitquarry_test_support::send(&gq.app, request).await;
+    let fields = [("conf_action", "set_topics"), ("topics", "rust")];
+    let page = gq.save_async(&root, &fields).await;
     assert_eq!(page.status, StatusCode::OK);
     let html = page.body;
     assert!(html.starts_with(r#"<div id="repo-settings-body">"#), "{html}");

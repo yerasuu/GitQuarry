@@ -293,76 +293,76 @@ pub(crate) async fn handler_repo_conf_post(
         )
         .into_response());
     }
+    let header_extras = crate::webui::HeaderExtras {
+        description: config.description.as_deref(),
+        display_name: config.display_name.as_deref(),
+        archived: config.archived,
+        visibility: config.visibility,
+        branches: &[],
+        menu_extra: &actions,
+        below_header: "",
+        sub_tabs: "",
+        tracker_active: tracker_ui_active(&ctx),
+        owner_linked: owner_is_linkable(&ctx, &headers, &name).await,
+        locale,
+    };
     // Async, every other action (general/topics/labels/protected-branches/
     // protected-tags/signed-commits/reviewers/lfs-limit/move/danger-zone's
     // own name-mismatch retry — everything not already handled by the two
     // narrower targets above): `render_settings_section` re-renders the
     // one active section, wrapped in `#repo-settings-body` (see that fn's
     // own doc comment) so `data-async-target="#repo-settings-body"` has
-    // something to swap.
+    // something to swap. The general form changes what the title bar shows
+    // too, so its answer carries that bar for `data-async-extra-target`.
     if is_async {
+        let section = section_for_action(&form.action);
+        let title_bar =
+            (section == "settings").then(|| crate::webui::repo_title_bar(&name, "", "settings", &header_extras));
+        let body = render_settings_section(
+            section,
+            &name,
+            &config,
+            owner_display.as_deref().unwrap_or(""),
+            Namespaces {
+                move_targets: &move_targets,
+            },
+            RepoState {
+                manifest: &manifest,
+                granted: &granted,
+                reviewers_without_grant: &reviewers_without_grant,
+                mirrors: &mirrors_list,
+                unfinished_mirror_deletions: &unfinished_deletions,
+                mr_links: &mr_links_by_mirror,
+                deletion_records: &deletion_records,
+                forced_records: &forced_records,
+                release_links: &release_links,
+                release_trash: &release_trash,
+                publish_mirrors: &publish_mirrors_list,
+                on_replica,
+                webhooks: &webhooks_list,
+                webhook_deliveries: delivery_log.as_ref(),
+            },
+            PageChrome {
+                csrf: &csrf_field(&headers),
+                message: Some(flash),
+                publish_preview: shown_preview.as_ref(),
+                mirror_diff: shown_diff.as_ref(),
+                mirror_force: shown_force.as_ref(),
+                mirror_delete: shown_delete.as_ref(),
+                webhook_secret: shown_secret.as_ref(),
+                retry: retry_form,
+                locale,
+            },
+        );
         return Ok(one_time(
             shown_secret.is_some(),
             axum::response::Html(
-                render_settings_section(
-                    section_for_action(&form.action),
-                    &name,
-                    &config,
-                    owner_display.as_deref().unwrap_or(""),
-                    Namespaces {
-                        move_targets: &move_targets,
-                    },
-                    RepoState {
-                        manifest: &manifest,
-                        granted: &granted,
-                        reviewers_without_grant: &reviewers_without_grant,
-                        mirrors: &mirrors_list,
-                        unfinished_mirror_deletions: &unfinished_deletions,
-                        mr_links: &mr_links_by_mirror,
-                        deletion_records: &deletion_records,
-                        forced_records: &forced_records,
-                        release_links: &release_links,
-                        release_trash: &release_trash,
-                        publish_mirrors: &publish_mirrors_list,
-                        on_replica,
-                        webhooks: &webhooks_list,
-                        webhook_deliveries: delivery_log.as_ref(),
-                    },
-                    PageChrome {
-                        csrf: &csrf_field(&headers),
-                        message: Some(flash),
-                        publish_preview: shown_preview.as_ref(),
-                        mirror_diff: shown_diff.as_ref(),
-                        mirror_force: shown_force.as_ref(),
-                        mirror_delete: shown_delete.as_ref(),
-                        webhook_secret: shown_secret.as_ref(),
-                        retry: retry_form,
-                        locale,
-                    },
-                )
-                .into_string(),
+                maud::html! { (body) @if let Some(title_bar) = title_bar { (title_bar) } }.into_string(),
             ),
         ));
     }
     let density = effective_density(&ctx, &headers).await;
-    let header = crate::webui::header_bar(
-        &name,
-        "",
-        "settings",
-        crate::webui::HeaderExtras {
-            description: config.description.as_deref(),
-            display_name: config.display_name.as_deref(),
-            archived: config.archived,
-            visibility: config.visibility,
-            branches: &[],
-            menu_extra: &actions,
-            below_header: "",
-            sub_tabs: "",
-            tracker_active: tracker_ui_active(&ctx),
-            owner_linked: owner_is_linkable(&ctx, &headers, &name).await,
-            locale,
-        },
-    );
+    let header = crate::webui::header_bar(&name, "", "settings", header_extras);
     let topnav = login::topnav(&ctx, &headers).await;
     let body = render_settings_section(
         section_for_action(&form.action),
