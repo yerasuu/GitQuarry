@@ -22,7 +22,7 @@ pub(crate) async fn mirrors_on_replica(ctx: &gitquarry_core::app::AppContext, se
 }
 
 /// Which of [`settings_sections`]' ids owns a given `RepoConfForm::action` —
-/// [`handler_repo_conf_post`] uses this to know which single section to
+/// [`handler_repo_conf_post`](super::handler_repo_conf_post) uses this to know which single section to
 /// re-render after a save, same job `RepoConfForm`'s own doc comment
 /// describes for `action` itself, just inverted (action → owning page
 /// instead of page → accepted actions). Falls back to `"settings"` (general)
@@ -78,7 +78,7 @@ pub(super) fn section_for_action(action: &str) -> &'static str {
 /// own horizontal scroll) at this page's 17.
 /// `"settings"`, not `"settings_general"`: it's also `header_bar`'s
 /// top-level "Settings" tab target, so a bare `?view=settings` link (the
-/// tab itself, [`handler_repo_conf_post`]'s `restore_repo` redirect) lands
+/// tab itself, [`handler_repo_conf_post`](super::handler_repo_conf_post)'s `restore_repo` redirect) lands
 /// on a real section instead of a dead end that'd need its own
 /// default-redirect.
 fn settings_sections(repo_name: &str, locale: gitquarry_i18n::Locale) -> [(&'static str, String, String); 17] {

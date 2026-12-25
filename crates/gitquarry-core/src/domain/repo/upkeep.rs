@@ -44,7 +44,7 @@ pub async fn toggle_star(ctx: &AppContext, username: &str, repo_uid: &Uid) -> Re
 }
 
 /// Best-effort ±1 on the repo's own `star_count` — same pattern as
-/// [`bump_fork_count`]. A lost race under concurrent star/unstar just
+/// `bump_fork_count`. A lost race under concurrent star/unstar just
 /// drifts by one (see the field's own doc comment); not worth a retry loop
 /// for a display counter. A soft-deleted repo's config is left alone: only
 /// removing a star reaches one, and the count comes back one too high if the

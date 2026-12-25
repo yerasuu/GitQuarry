@@ -23,7 +23,7 @@ use std::path::Path as FsPath;
 /// saved to `.conf/global.json` (most deployments never do — running on the
 /// CLI default is the common case, and `ctx.ssh_bind` already carries the
 /// address actually bound at startup either way). Shared with
-/// [`super::empty_repo_body`]: an empty repo needs the exact same URLs to
+/// [`empty_repo_body`](super::page::empty_repo_body): an empty repo needs the exact same URLs to
 /// push to, not just an existing one to clone from.
 pub(super) async fn render_clone_urls(ctx: &AppContext, repo_name: &str, headers: &HeaderMap) -> Result<Markup> {
     let locale = effective_locale(ctx, headers).await;

@@ -82,7 +82,7 @@ async fn apply_pulls(
 /// bad credential, a rejected non-fast-forward on the remote side, a git
 /// error mid-fetch, ...) only marks that ref [`RefSyncStatus::Error`] and
 /// moves on — never aborts the rest of this mirror's refs, same
-/// log-and-continue discipline [`sync_repo_mirrors`] applies one level up
+/// log-and-continue discipline [`sync_repo_mirrors`](super::sync_repo_mirrors) applies one level up
 /// for mirrors themselves.
 ///
 /// Moving a tag (`move_tags`), propagating a deletion (`deletions`) and
@@ -94,14 +94,14 @@ async fn apply_pulls(
 ///
 /// A mirror whose `deletions_ready` is still `false` propagates no deletion,
 /// and forgets the refs missing here ([`forget_refs_missing_here`]). The
-/// caller sets it once the run is over ([`allow_deletions_from_now_on`]).
+/// caller sets it once the run is over ([`allow_deletions_from_now_on`](super::deletions::allow_deletions_from_now_on)).
 ///
 /// Under [`SyncTrigger::Sweep`] and [`SyncTrigger::Manual`] a diverged branch
 /// or tag whose class level isn't `Manual` is forced after the ref loop,
 /// through `crate::force`'s checks, record, lease and audit (see
 /// `crate::conflict`), with the repo's own lock released first. The caller
 /// holds the repo's sweep lock and read `mirror` under it, as
-/// [`sync_repo_mirrors`] and [`sync_one_mirror_now`] do: another mirror's sync
+/// [`sync_repo_mirrors`](super::sync_repo_mirrors) and [`sync_one_mirror_now`](super::sync_one_mirror_now) do: another mirror's sync
 /// may correct this one's `last_synced`.
 pub async fn sync_mirror_once(
     ctx: &AppContext,

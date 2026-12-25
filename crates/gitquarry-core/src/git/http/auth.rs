@@ -51,7 +51,7 @@ pub(super) enum Authz {
 /// `application/vnd.git-lfs+json` `{"message": "..."}` envelope for the LFS
 /// endpoints (its spec expects exactly that shape on every error response,
 /// not just inside a 200 batch reply's per-object `error` fields — see
-/// [`super::lfs::denial_response`]).
+/// [`denial_response`](crate::git::lfs::denial_response)).
 #[derive(Debug)]
 pub(in crate::git) enum Denial {
     Unauthorized,

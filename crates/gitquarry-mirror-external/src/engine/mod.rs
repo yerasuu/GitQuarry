@@ -37,7 +37,7 @@ pub enum SyncTrigger {
     /// any other step that a timeout mid-way could leave half done.
     PreServe,
     /// The periodic [`run_periodic_sync`] tick. Cut only by a drain or by
-    /// [`REPO_SYNC_LIMIT`], as a process exit would cut it, so it may take
+    /// `REPO_SYNC_LIMIT`, as a process exit would cut it, so it may take
     /// every phase the mirror's own configuration enables.
     Sweep,
     /// A user's "sync now" click ([`sync_one_mirror_now`]). Same set as

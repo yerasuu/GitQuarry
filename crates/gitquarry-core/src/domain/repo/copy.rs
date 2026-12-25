@@ -17,7 +17,7 @@ use gitquarry_wire::time::unix_secs;
 ///
 /// # Errors
 ///
-/// [`OverQuota`], or a read failed.
+/// [`OverQuota`](crate::owner_quota::OverQuota), or a read failed.
 pub(crate) async fn hold_copy_room<'a>(
     ctx: &'a AppContext,
     config: &RepoConfig,
@@ -34,7 +34,7 @@ pub(crate) async fn hold_copy_room<'a>(
 /// What a repo duplication ([`fork`]/[`create_from_template`], both built on
 /// `Remote::copy_contents_to`) takes from its source: the git data, the LFS
 /// objects its pointers name and the search index derived from it. Releases go
-/// one by one ([`Remote::published_releases`]), because `releases/` also holds
+/// one by one ([`Remote::published_releases`](crate::storage::remote::Remote::published_releases)), because `releases/` also holds
 /// what only the source's developers and managers may see.
 ///
 /// A list of what is taken, not of what is left out, because what is left out
@@ -89,7 +89,7 @@ async fn manifest_to_copy(source: &ResolvedRepo, locale: gitquarry_i18n::Locale)
 }
 
 /// Duplicates `source` into a brand-new repo under `dest_owner`, uid and
-/// all — `copy_contents_to` (a genuine duplication, unlike [`rename`]'s
+/// all — `copy_contents_to` (a genuine duplication, unlike [`rename`](super::rename())'s
 /// metadata-only move) plus a fresh `RepoConfig` (`forked_from` set to the
 /// source's uid, counters reset, `archived`/protections *not* inherited —
 /// a fork of an archived repo isn't itself read-only, and branch/tag
@@ -104,7 +104,7 @@ async fn manifest_to_copy(source: &ResolvedRepo, locale: gitquarry_i18n::Locale)
 ///
 /// # Errors
 ///
-/// [`crate::copy_slots::TooManyCopies`], [`OverQuota`], or the source can't be
+/// [`crate::copy_slots::TooManyCopies`], [`OverQuota`](crate::owner_quota::OverQuota), or the source can't be
 /// read or a write failed; nothing of the fork is left then, and its name is
 /// free.
 pub async fn fork(

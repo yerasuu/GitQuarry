@@ -14,7 +14,7 @@ use axum::http::{Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 
 /// Answers a git or LFS request for a repo that doesn't exist step by step
-/// as [`handle`] answers one the caller can't read, so that neither tells
+/// as [`handle`](super::handle) answers one the caller can't read, so that neither tells
 /// them which names are taken: whoever sent no valid credential is asked for
 /// one, as git needs to ever send any, and whoever did gets a 404.
 pub(super) async fn refuse_missing(ctx: &AppContext, kind: Kind, client_key: &str, req: Request) -> Result<Response> {

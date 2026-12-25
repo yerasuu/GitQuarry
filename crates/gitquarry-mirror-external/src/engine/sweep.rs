@@ -102,7 +102,7 @@ async fn sweep_repo(ctx: &AppContext, uid: &Uid) {
 }
 
 /// Lock key for a whole sweep of one repo — deliberately *not* the repo's
-/// own key (`AppContext::open_mirror`'s), which [`sync_mirror_once`] takes
+/// own key (`AppContext::open_mirror`'s), which [`sync_mirror_once`](super::sync_mirror_once) takes
 /// while it runs and which every clone and push needs too.
 ///
 /// Two sweeps of the same repo used to be able to interleave: Track A

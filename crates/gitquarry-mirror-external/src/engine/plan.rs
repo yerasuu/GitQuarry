@@ -153,7 +153,7 @@ async fn fast_forward(
 
 /// Refuses `new_sha` for `ref_name` unless this repo's own push policy would
 /// have let a push write it (see the gate's construction in
-/// [`sync_mirror_once`]). `gate` is `None` only for a mirror that can't pull.
+/// [`sync_mirror_once`](super::sync_mirror_once)). `gate` is `None` only for a mirror that can't pull.
 pub(super) async fn check_inbound(
     gate: Option<&Result<gitquarry_core::mirror::policy::InboundGate, String>>,
     ctx: &AppContext,

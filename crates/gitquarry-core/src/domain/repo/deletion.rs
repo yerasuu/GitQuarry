@@ -36,7 +36,7 @@ pub async fn delete(ctx: &AppContext, resolved: &ResolvedRepo, _full_name: &str)
 /// Undoes [`delete`] within the grace window: clears `deleted_at`, drops
 /// the repo from `.conf/index/repo-deleted`, and restores
 /// `.conf/index/repo-visible` to whatever `visibility` already says (same
-/// rule [`create`]/[`fork`] use, not unconditionally visible again).
+/// rule [`create`](super::create())/[`fork`](super::fork) use, not unconditionally visible again).
 pub async fn restore(ctx: &AppContext, resolved: &ResolvedRepo) -> Result<()> {
     retry_deleted_at(ctx, resolved, Deletion::Restore).await
 }

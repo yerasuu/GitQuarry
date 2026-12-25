@@ -109,7 +109,7 @@ pub(crate) fn style_css_url() -> &'static str {
 /// [`page_chrome::BRAND_MARK_PATH`] draws in the topbar, wrapped in a
 /// standalone SVG document. Built here rather than vendored as its own
 /// file so the mark has one definition; served as a file like every other
-/// asset, since `img-src 'self'` (see [`security_headers`]) is what a
+/// asset, since `img-src 'self'` (see [`security_headers`](super::security_headers)) is what a
 /// `<link rel="icon">` is checked against.
 ///
 /// The fill is a literal colour, not `currentColor` and not the accent
@@ -131,7 +131,7 @@ pub(super) async fn handler_favicon_svg(headers: axum::http::HeaderMap) -> Respo
 /// `GET /_assets/app.js` — this project's own hand-written client JS (see
 /// `style/app.js`'s own doc comment). Served as an actual same-origin file,
 /// not inlined into `<head>` the way `STYLE` is: `script-src 'self'` (see
-/// [`security_headers`]) allows a same-origin *file*, not inline `<script>`
+/// [`security_headers`](super::security_headers)) allows a same-origin *file*, not inline `<script>`
 /// text, so unlike CSS this can't just be spliced into every page.
 async fn handler_app_js(headers: axum::http::HeaderMap) -> Response {
     static ETAG: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| asset_etag(APP_JS));
@@ -260,8 +260,8 @@ pub(crate) fn hljs_line_numbers_js_url() -> &'static str {
 }
 
 /// `/_assets/*` alone: the stylesheet, scripts and icon every page's chrome
-/// ([`layout`]) links. Stateless, so any router can mount it — the one
-/// outside [`router`] being `gitquarry-server`'s setup wizard, a separate
+/// ([`layout`](super::layout)) links. Stateless, so any router can mount it — the one
+/// outside [`router`](super::router) being `gitquarry-server`'s setup wizard, a separate
 /// short-lived server whose page uses the same chrome.
 pub fn asset_routes<S: Clone + Send + Sync + 'static>() -> Router<S> {
     Router::new()

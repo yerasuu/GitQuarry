@@ -5,7 +5,7 @@
 //! `auth::web::favorites`/`git::ssh` all call the same code instead of each
 //! re-implementing the same multi-step orchestration (which is exactly how
 //! `git::ssh`'s implicit-create-on-push ended up skipping `RepoConfig`
-//! entirely — see [`create`]'s doc comment).
+//! entirely — see [`create`](create())'s doc comment).
 //!
 //! Transport-agnostic on purpose: no `gitquarry_webui::webui::AppError`, no CSRF/
 //! session/actor concerns, no audit logging — those stay in whichever

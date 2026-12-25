@@ -7,7 +7,7 @@ use anyhow::Result;
 
 /// What one mirror's ref sweep actually did.
 ///
-/// [`sync_mirror_once`] can't report this by returning `Err`: refs are
+/// [`sync_mirror_once`](super::sync_mirror_once) can't report this by returning `Err`: refs are
 /// independent, so one failing must never abort the rest — every per-ref
 /// outcome is recorded and the sweep runs to the end. Handing the outcomes
 /// back instead of only writing them to each ref's own

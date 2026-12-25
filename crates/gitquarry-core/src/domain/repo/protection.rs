@@ -170,7 +170,7 @@ pub async fn required_reviewers_without_grant(
 }
 
 /// Parses `"alice, bob, ..."`, hard-validating each name not already stored
-/// is an account whose approval counts on the repo — unlike [`set_topics`]'s
+/// is an account whose approval counts on the repo — unlike [`set_topics`](super::set_topics)'s
 /// silently-drop-the-bad-token tolerance, a typo'd required reviewer would
 /// make every future MR on this repo permanently unmergeable
 /// (`domain::merge_request::missing_required_reviewers` has no way to know

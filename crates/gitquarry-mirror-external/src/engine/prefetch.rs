@@ -19,7 +19,7 @@ pub(super) const MAX_FETCH_REFS_PER_SWEEP: usize = 256;
 /// this never completes; that history comes in by a push instead.
 const MAX_SWEEP_FETCH_BYTES: u64 = 2 << 30;
 
-/// Whether [`plan_ref_sync`] reads the remote's objects for this ref: the two
+/// Whether [`plan_ref_sync`](super::plan::plan_ref_sync) reads the remote's objects for this ref: the two
 /// sides differ and both exist (ancestry, or a tag's target), or only the
 /// remote has it and this mirror pulls it. A ref present on one side only
 /// with a `last_synced` sha was deleted, which the planner never acts on
@@ -73,7 +73,7 @@ impl Prefetch {
 /// fsck'd, with no hooks and only the URL's own transport.
 ///
 /// A mirror that can't pull fetches nothing: see the ref loop of
-/// [`sync_mirror_once`] for what it does with a remote sha it lacks.
+/// [`sync_mirror_once`](super::sync_mirror_once) for what it does with a remote sha it lacks.
 ///
 /// `default_branch` is fetched before any other ref, so that the cap never
 /// leaves it for a run after the one that chooses the repo's `HEAD`.

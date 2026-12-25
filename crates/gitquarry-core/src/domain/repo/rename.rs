@@ -13,9 +13,9 @@ use anyhow::{Result, bail};
 /// `new_full_name` in the repo-name index for the *same* uid, rewrite
 /// `full_name`/`owner` on the *same* `RepoConfig` object, release the old
 /// name claim, which from then on redirects to the repo
-/// ([`super::repo_redirect`]) until something else takes it. No git data
+/// ([`repo_redirect`](crate::domain::repo_redirect)) until something else takes it. No git data
 /// moves, nothing gets re-encrypted — unlike
-/// [`fork`]'s `copy_contents_to` (a genuine duplication), a rename has no reason
+/// [`fork`](super::fork)'s `copy_contents_to` (a genuine duplication), a rename has no reason
 /// to touch a single pack. `None` if `new_full_name` is already claimed by
 /// a live repo; `Err` if this call lost the race to a concurrent edit of the
 /// repo's own config (the name claim is rolled back in that case, unless the
@@ -129,7 +129,7 @@ pub enum NameTrouble {
     NewNotConfirmed,
     /// The new name went to another repo, and the move couldn't be undone: the
     /// config carries the new name and owner, the repo holds only the old name,
-    /// and neither opens it. [`super::repo_name_repair`] puts it back.
+    /// and neither opens it. [`repo_name_repair`](crate::domain::repo_name_repair) puts it back.
     NewTaken,
 }
 

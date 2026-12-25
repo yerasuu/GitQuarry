@@ -39,7 +39,7 @@ pub fn new_repo_name(namespace: &str, name: &str, locale: gitquarry_i18n::Locale
 /// `description`/`visibility` from the form) and by `git::ssh`'s
 /// implicit-create-on-first-push (`description: None`,
 /// `visibility: Visibility::default()`, `owner` resolved from the repo's
-/// own namespace segment via [`resolve_owner_ref`] — `None` only for the
+/// own namespace segment via [`resolve_owner_ref`](super::resolve_owner_ref) — `None` only for the
 /// unusual case of a bare repo name with no namespace at all). Before this
 /// existed, ssh's implicit path called `AppContext::create_repo` directly
 /// and never wrote a `RepoConfig` at all — a repo pushed into existence had
@@ -93,7 +93,7 @@ pub async fn create(
 const MAX_REPO_SLUG_LEN: usize = 100;
 
 /// Derives a `sanitize_path`-safe local-name segment from a repo's free-text
-/// `display_name` — unlike [`normalize_topic`], case is preserved (a repo
+/// `display_name` — unlike `normalize_topic`, case is preserved (a repo
 /// slug isn't a search facet, no reason to force it lowercase) and the
 /// result is meant to round-trip back through `sanitize_path` unchanged, not
 /// just be safe to drop into a link. Characters already in
