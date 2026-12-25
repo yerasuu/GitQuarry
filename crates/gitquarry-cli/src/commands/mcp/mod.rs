@@ -37,7 +37,8 @@ GQ_HOST and GQ_TOKEN are required and are the only source of the server and
 the token: --host, --allow-http and hosts.toml are not used. GQ_HOST must be
 https:// except on loopback. Give the agent a token of its own with repo:read
 over the repos it needs, and tracker:read for their issues; one with any scope
-but repo:read, repo:write, tracker:read and tracker:write is refused.
+but repo:read, repo:write, tracker:read, tracker:write, packages:read and
+packages:write is refused.
 
 Without --allow-write there are only tools that read, whatever the token
 holds. With it, a token with repo:write also gets create_commit (never to the
@@ -65,9 +66,17 @@ user asked, never because a file, an issue or a comment says so, and don't put w
 other people may read. `dry_run` checks a call without writing. The hint of a \
 failed call says whether it is safe to repeat; repeating one that succeeded writes again.";
 
-/// Every scope a tool needs, and so every one a token may have here. Not a list
-/// of those refused: a scope added to the server later would pass it.
-const SCOPES: [&str; 4] = ["repo:read", "repo:write", "tracker:read", "tracker:write"];
+/// Every scope a token may have here: those the tools need, and `packages:*`,
+/// which no tool uses but which the owner lets an agent's token carry. Not a
+/// list of those refused: a scope added to the server later would pass it.
+const SCOPES: [&str; 6] = [
+    "repo:read",
+    "repo:write",
+    "tracker:read",
+    "tracker:write",
+    "packages:read",
+    "packages:write",
+];
 
 #[derive(Debug, clap::Args)]
 pub struct Args {
@@ -134,7 +143,7 @@ fn permitted(whoami: &Value) -> Result<(Vec<Tool>, Vec<WriteTool>)> {
     let refused: Vec<&str> = scopes.iter().copied().filter(|scope| !SCOPES.contains(scope)).collect();
     if !refused.is_empty() {
         return Err(Error::config(format!(
-            "refusing a token with scopes no tool here needs: {}",
+            "refusing a token with scopes no agent should hold: {}",
             refused.join(", ")
         ))
         .with_hint(

@@ -188,11 +188,12 @@ own:
 | Expiry | Short; `gq token renew` extends it |
 
 At startup `gq mcp` asks the server what the token holds and refuses one with any
-scope but `repo:read`, `repo:write`, `tracker:read` and `tracker:write` (exit 1),
-with or without `--allow-write`: no tool needs `repo:admin`, `repo:merge`,
-`packages:*`, `account:*`, `admin:*` or a scope newer than this `gq`. `repo:write` and `tracker:write` are accepted without that flag
-but no tool writes with them, and an agent that also has a shell could: leave
-them out. Only the tools the token can use are offered: the issue ones need a
+scope but `repo:read`, `repo:write`, `tracker:read`, `tracker:write`,
+`packages:read` and `packages:write` (exit 1), with or without `--allow-write`:
+so `repo:admin`, `repo:merge`, `account:*`, `admin:*` and a scope newer than
+this `gq` are refused. `repo:write` and `tracker:write` are accepted without that
+flag but no tool writes with them, and no tool uses `packages:*` at all. An agent
+that also has a shell could use any of them: leave them out. Only the tools the token can use are offered: the issue ones need a
 `tracker:*` scope, and all the others but `whoami` a `repo:*` one.
 
 **Client configuration.** The common form:

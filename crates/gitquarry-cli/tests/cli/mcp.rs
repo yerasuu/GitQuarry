@@ -577,8 +577,6 @@ async fn a_token_with_a_scope_no_tool_needs_is_refused_at_startup() {
     let server = Server::start().await;
     for scope in [
         ApiScope::RepoAdmin,
-        ApiScope::PackagesRead,
-        ApiScope::PackagesWrite,
         ApiScope::AccountRead,
         ApiScope::AccountWrite,
         ApiScope::AdminRead,
@@ -590,6 +588,22 @@ async fn a_token_with_a_scope_no_tool_needs_is_refused_at_startup() {
         assert_eq!(run.stdout, "");
         assert!(run.stderr.contains(scope.as_str()), "{}", run.stderr);
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn package_scopes_are_accepted_and_add_no_tool() {
+    let server = Server::start().await;
+    let token = server
+        .token_with(
+            &[REPO],
+            &[ApiScope::RepoRead, ApiScope::PackagesRead, ApiScope::PackagesWrite],
+            &[],
+        )
+        .await;
+    let mut session = Session::spawn(&server, &token, &[]);
+    let list = session.request("tools/list", json!({})).await;
+    assert_eq!(names(&list), TOOLS);
+    session.close().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
