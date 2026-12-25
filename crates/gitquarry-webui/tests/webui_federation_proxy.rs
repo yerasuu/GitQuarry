@@ -845,6 +845,96 @@ async fn what_federation_did_is_audited_under_the_session_s_user() {
     }
 }
 
+/// Linking a sister calls the other instance, which may take its time.
+#[tokio::test]
+async fn an_action_slower_than_the_loopback_timeout_is_waited_for_and_audited() {
+    let federation = axum::Router::new().fallback(|| async {
+        tokio::time::sleep(gitquarry_wire::ipc::LOOPBACK_REQUEST_TIMEOUT + std::time::Duration::from_secs(1)).await;
+        let report = "action=peer.request_sister&target=acme";
+        ([(gitquarry_wire::AUDIT_HEADER, report)], "a page")
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, federation).await.unwrap() });
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = Arc::new(federated(dir.path(), url));
+    let app = gitquarry_webui::webui::router(Arc::clone(&ctx));
+    user(&ctx, "alice", true).await;
+    let alice = Session::login(&app, "alice").await;
+
+    let body = format!("action=request_sister&name=acme&csrf={}", alice.csrf);
+    let response = post_form(&app, "/_peers", Some(&alice.cookie), &body).await;
+
+    assert_eq!(response.status, StatusCode::OK, "{}", response.body);
+    assert_eq!(audited(&ctx).await, ["alice peer.request_sister acme "]);
+}
+
+/// Federation may have made the change before it went away, so the trail says
+/// who asked for what. Nothing typed as a secret is in it.
+#[tokio::test]
+async fn an_action_that_got_no_answer_is_audited_as_unconfirmed() {
+    use tokio::io::AsyncReadExt;
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            let _ = stream.read(&mut [0; 64 * 1024]).await;
+        }
+    });
+    for (path, form, entry) in [
+        (
+            "/_peers",
+            "action=ban_peer&name=acme",
+            "alice peer.unconfirmed acme action=ban_peer, no answer from federation",
+        ),
+        (
+            "/_account/tokens",
+            "action=revoke&uid=uid-1",
+            "alice federation_token.unconfirmed uid-1 action=revoke, no answer from federation",
+        ),
+        (
+            "/_account/tokens",
+            "action=link_peer&peer=acme&secret=s3cr3t",
+            "alice peer_credential.unconfirmed acme action=link_peer, no answer from federation",
+        ),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = Arc::new(federated(dir.path(), url.clone()));
+        let app = gitquarry_webui::webui::router(Arc::clone(&ctx));
+        user(&ctx, "alice", true).await;
+        let alice = Session::login(&app, "alice").await;
+
+        let page = get(&app, path, Some(&alice.cookie)).await;
+        assert_eq!(page.status, StatusCode::BAD_GATEWAY, "{path}");
+        assert!(audited(&ctx).await.is_empty(), "GET {path}");
+
+        let body = format!("{form}&csrf={}", alice.csrf);
+        let response = post_form(&app, path, Some(&alice.cookie), &body).await;
+        assert_eq!(response.status, StatusCode::BAD_GATEWAY, "{form}");
+        assert_eq!(audited(&ctx).await, [entry]);
+    }
+}
+
+/// One that never reached federation changed nothing.
+#[tokio::test]
+async fn an_action_with_no_federation_to_take_it_is_not_audited() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    drop(listener);
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = Arc::new(federated(dir.path(), url));
+    let app = gitquarry_webui::webui::router(Arc::clone(&ctx));
+    user(&ctx, "alice", true).await;
+    let alice = Session::login(&app, "alice").await;
+
+    let body = format!("action=ban_peer&name=acme&csrf={}", alice.csrf);
+    let response = post_form(&app, "/_peers", Some(&alice.cookie), &body).await;
+
+    assert_eq!(response.status, StatusCode::BAD_GATEWAY);
+    assert!(audited(&ctx).await.is_empty());
+}
+
 /// The trail says nothing federation has no say in, nor what a client or a
 /// caller of its public API put there.
 #[tokio::test]

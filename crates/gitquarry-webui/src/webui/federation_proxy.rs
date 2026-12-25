@@ -15,7 +15,8 @@
 //!
 //! What an action on `/_peers` or `/_account/tokens` changed, only federation
 //! knows; it says so in [`gitquarry_wire::AUDIT_HEADER`], which this side
-//! records under the session's user and never relays.
+//! records under the session's user and never relays. An action whose answer
+//! never comes is recorded too, as `unconfirmed`.
 //!
 //! Every request also carries `X-Internal-Token`, matching
 //! [`gitquarry_core::app::FederationLink::internal_token`] — federation's entire
@@ -38,6 +39,7 @@ use gitquarry_core::app::{AppContext, FederationLink};
 use gitquarry_wire::AuditNote;
 use gitquarry_wire::ipc::SignedRequestBuilderExt;
 use std::sync::Arc;
+use std::time::Duration;
 
 const USER_HEADER: &str = "x-gitquarry-user";
 const USER_UID_HEADER: &str = "x-gitquarry-user-uid";
@@ -56,6 +58,11 @@ const LOCALE_HEADER: &str = "x-gitquarry-locale";
 const CLIENT_IP_HEADER: &str = "x-forwarded-for";
 /// The first segment of every route [`proxy_public`] serves.
 const PUBLIC_PREFIXES: [&str; 2] = ["_api", "_federation"];
+
+/// How long an action on federation's pages may take. More than the ordinary
+/// loopback timeout, because it may look up and call another instance, for up
+/// to ten seconds each, besides what it reads and writes in the bucket.
+const ACTION_TIMEOUT: Duration = Duration::from_secs(2 * 60);
 
 fn federation_unavailable() -> Response {
     (
@@ -86,7 +93,17 @@ pub async fn send(
     extra_headers: &[(&str, String)],
     body: Bytes,
 ) -> Response {
-    exchange(federation, method, url, extra_headers, body).await.0
+    match exchange(federation, method, url, extra_headers, body, None).await {
+        Ok((response, _note)) => response,
+        Err(e) => unanswered(e),
+    }
+}
+
+fn unanswered(e: reqwest::Error) -> Response {
+    // The error names federation's loopback address, and `/_api/*`
+    // answers anyone.
+    tracing::warn!(target: "webui::federation_proxy", error = %format!("{:#}", anyhow::Error::new(e)), "couldn't reach gitquarry-federation");
+    (StatusCode::BAD_GATEWAY, "federation is unreachable, try again later").into_response()
 }
 
 /// A request of the logged-in `username` to one of federation's own pages.
@@ -101,9 +118,35 @@ struct UserRequest {
     audited_as: &'static [&'static str],
 }
 
+impl UserRequest {
+    /// What the audit trail says of an action that got no answer: it may have
+    /// been done or not. Named as federation names the rest of its kind, with
+    /// what the user typed, which nothing has checked.
+    fn unconfirmed(&self) -> AuditNote {
+        let typed = |key: &str| {
+            let value = form_urlencoded::parse(&self.body).find(|(name, _)| name == key)?.1;
+            let value: String = value.trim().chars().filter(|c| !c.is_control()).take(200).collect();
+            (!value.is_empty()).then_some(value)
+        };
+        let action = typed("action").unwrap_or_default();
+        let area = match action.as_str() {
+            "link_peer" | "unlink_peer" => "peer_credential.",
+            _ => self.audited_as.first().copied().unwrap_or_default(),
+        };
+        AuditNote {
+            action: format!("{area}unconfirmed"),
+            target: ["name", "uid", "peer", "label"]
+                .into_iter()
+                .find_map(typed)
+                .unwrap_or_default(),
+            detail: Some(format!("action={action}, no answer from federation")),
+        }
+    }
+}
+
 /// [`send`], with what federation says it changed written to the audit trail
-/// under the user who asked. To its end even if the browser leaves, which
-/// would otherwise be a way to act without an entry.
+/// under the user who asked, or that it never said. To its end even if the
+/// browser leaves, which would otherwise be a way to act without an entry.
 async fn send_for_user(ctx: &Arc<AppContext>, request: UserRequest) -> anyhow::Result<Response> {
     let shutdown = ctx.shutdown.clone();
     let ctx = Arc::clone(ctx);
@@ -113,14 +156,23 @@ async fn send_for_user(ctx: &Arc<AppContext>, request: UserRequest) -> anyhow::R
                 return federation_unavailable();
             };
             let acts = request.method == reqwest::Method::POST;
-            let (response, note) = exchange(
+            let answer = exchange(
                 federation,
-                request.method,
-                request.url,
+                request.method.clone(),
+                request.url.clone(),
                 &request.headers,
-                request.body,
+                request.body.clone(),
+                acts.then_some(ACTION_TIMEOUT),
             )
             .await;
+            let (response, note) = match answer {
+                Ok(answer) => answer,
+                Err(e) => {
+                    // Without a connection federation never got the request.
+                    let note = (acts && !e.is_connect()).then(|| request.unconfirmed());
+                    (unanswered(e), note)
+                }
+            };
             let Some(note) = note else {
                 return response;
             };
@@ -142,13 +194,15 @@ async fn send_for_user(ctx: &Arc<AppContext>, request: UserRequest) -> anyhow::R
         .await
 }
 
+/// `timeout` replaces the one of the link's client.
 async fn exchange(
     federation: &FederationLink,
     method: reqwest::Method,
     url: reqwest::Url,
     extra_headers: &[(&str, String)],
     body: Bytes,
-) -> (Response, Option<AuditNote>) {
+    timeout: Option<Duration>,
+) -> reqwest::Result<(Response, Option<AuditNote>)> {
     let mut req = federation
         .http
         .request(method, url)
@@ -157,16 +211,10 @@ async fn exchange(
     for (name, value) in extra_headers {
         req = req.header(*name, value);
     }
-    let mut resp = match req.send().await {
-        Ok(resp) => resp,
-        Err(e) => {
-            // The error names federation's loopback address, and `/_api/*`
-            // answers anyone.
-            tracing::warn!(target: "webui::federation_proxy", error = %format!("{:#}", anyhow::Error::new(e)), "couldn't reach gitquarry-federation");
-            let answer = (StatusCode::BAD_GATEWAY, "federation is unreachable, try again later").into_response();
-            return (answer, None);
-        }
-    };
+    if let Some(timeout) = timeout {
+        req = req.timeout(timeout);
+    }
+    let mut resp = req.send().await?;
     let note = gitquarry_wire::take_audit(resp.headers_mut());
     let status = resp.status();
     let mut builder = Response::builder().status(status.as_u16());
@@ -179,7 +227,7 @@ async fn exchange(
     let answer = builder
         .body(axum::body::Body::from(bytes))
         .unwrap_or_else(|_| (StatusCode::BAD_GATEWAY, "malformed response from federation").into_response());
-    (answer, note)
+    Ok((answer, note))
 }
 
 /// Forwards `Authorization` (a `Bearer` fine-grained token, if present) and
