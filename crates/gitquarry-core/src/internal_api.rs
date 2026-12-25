@@ -34,6 +34,7 @@ use crate::storage::entities::{OwnerRef, Visibility};
 use crate::storage::merge_requests;
 use crate::storage::thread::TailLimit;
 use crate::storage::uid::Uid;
+use crate::validate;
 use anyhow::{Context, Result};
 use axum::Router;
 use axum::body::Bytes;
@@ -510,6 +511,14 @@ struct CreateMergeRequestBody {
     author: String,
 }
 
+/// Federation forwards what a peer or token client sent as it came, so the
+/// limit `/_api/v1` puts on the same text is applied here. 422, since
+/// federation passes only that and 404 on to its caller.
+fn refused_text(field: &str, text: &str) -> Option<Response> {
+    let e = validate::validate_text_body(text).err()?;
+    Some(json_error(StatusCode::UNPROCESSABLE_ENTITY, &format!("`{field}`: {e}")))
+}
+
 /// `POST /_internal/merge-requests` — caller (`gitquarry-federation`'s
 /// `web::api_pulls::handler_create_post`) has already authorized `author` on
 /// `repo` via `POST /_internal/authorize`, same division of labor this
@@ -518,6 +527,9 @@ pub async fn handler_mr_create(State(ctx): State<Arc<AppContext>>, body: Bytes) 
     let Ok(req) = serde_json::from_slice::<CreateMergeRequestBody>(&body) else {
         return json_error(StatusCode::BAD_REQUEST, "invalid JSON body");
     };
+    if let Some(refused) = refused_text("description", &req.description) {
+        return refused;
+    }
     let target = match live_repo_or_404(&ctx, &req.repo).await {
         Ok(target) => target,
         Err(resp) => return *resp,
@@ -554,6 +566,9 @@ pub async fn handler_mr_comment(State(ctx): State<Arc<AppContext>>, body: Bytes)
     let Ok(req) = serde_json::from_slice::<CommentMergeRequestBody>(&body) else {
         return json_error(StatusCode::BAD_REQUEST, "invalid JSON body");
     };
+    if let Some(refused) = refused_text("body", &req.body) {
+        return refused;
+    }
     let target = match live_repo_or_404(&ctx, &req.repo).await {
         Ok(target) => target,
         Err(resp) => return *resp,

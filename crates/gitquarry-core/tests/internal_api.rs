@@ -988,3 +988,43 @@ async fn a_peer_s_list_of_long_merge_requests_is_cut_by_size() {
     assert!(omitted < COUNT);
     assert_eq!(numbers, (omitted + 1..=COUNT).rev().collect::<Vec<_>>());
 }
+
+/// What `/_api/pulls` forwards is held to the size `/_api/v1` takes. 422,
+/// because federation passes only that and 404 on to the peer.
+#[tokio::test]
+async fn a_peer_s_comment_or_description_over_64_kib_is_refused() {
+    const MAX: usize = 64 * 1024;
+    let dir = tempfile::tempdir().unwrap();
+    let (ctx, _target) = repo_with_a_merge_request(dir.path()).await;
+    let bytes = |json: serde_json::Value| Bytes::from(serde_json::to_vec(&json).unwrap());
+
+    for (text, refusal) in [
+        ("x".repeat(MAX + 1), "text too long (max 65536 bytes)"),
+        ("a\0b".to_string(), "invalid text (NUL character)"),
+    ] {
+        let comment = bytes(serde_json::json!({ "repo": "acme/demo", "number": 1, "author": "alice", "body": text }));
+        let (status, json) = body_status(handler_mr_comment(State(Arc::clone(&ctx)), comment).await).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{}", json["error"]);
+        assert_eq!(json["error"], format!("`body`: {refusal}"));
+
+        let create = bytes(serde_json::json!({
+            "repo": "acme/demo", "source_repo": "acme/demo", "source_branch": "feature",
+            "target_branch": "main", "title": "t", "description": text, "author": "alice"
+        }));
+        let (status, json) = body_status(handler_mr_create(State(Arc::clone(&ctx)), create).await).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{}", json["error"]);
+        assert_eq!(json["error"], format!("`description`: {refusal}"));
+    }
+    assert!(detail(&ctx).await.comments.is_empty());
+
+    let comment =
+        bytes(serde_json::json!({ "repo": "acme/demo", "number": 1, "author": "alice", "body": "x".repeat(MAX) }));
+    let (status, json) = body_status(handler_mr_comment(State(Arc::clone(&ctx)), comment).await).await;
+    assert_eq!(status, StatusCode::OK, "{}", json["error"]);
+    let create = bytes(serde_json::json!({
+        "repo": "acme/demo", "source_repo": "acme/demo", "source_branch": "feature",
+        "target_branch": "main", "title": "t", "description": "x".repeat(MAX), "author": "alice"
+    }));
+    let (status, json) = body_status(handler_mr_create(State(ctx), create).await).await;
+    assert_eq!(status, StatusCode::OK, "{}", json["error"]);
+}

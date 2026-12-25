@@ -594,6 +594,9 @@ can act as them on chosen repos:
 | `POST /_api/pulls/comment` (repo, number, body) | 401 | same |
 | `POST /_api/pulls/merge` (repo, number, strategy) | 401 | `merge` token and owner at least Developer |
 
+A `description` or comment `body` is at most 64 KiB with no NUL, as on
+`/_api/v1`; past that the answer is 422.
+
 Errors: 401 for a missing or invalid token; 403 naming `merge` when the token
 lacks it for a merge, whatever the repo; otherwise 403 with one message for "token does
 not cover it", "repo does not exist" and "owner lacks access" alike; core's error

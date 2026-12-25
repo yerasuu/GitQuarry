@@ -206,6 +206,7 @@ serves for the running version.
 
 ### Changed
 
+- `POST /_api/pulls` and `POST /_api/pulls/comment` refuse a description or comment over 64 KiB, or holding a NUL character, with a 422 naming the field: the limit `/_api/v1` already had. Peers and token clients that send longer text are now rejected.
 - The external mirrors tab tells what a sync held back on purpose (diverged refs, deletions a breaker stopped, release conflicts, the forge's rate limit) apart from a failed sync, and words it in the page's language. `gitquarry mirror list` adds a `NOTICE` column and `mirror show` a `last-notice` line with its kind; `-` means the last error is a real failure, or there is none.
 - The mirror provider "Codeberg" is now shown as "Gitea/Forgejo (Codeberg)", since it works with any Gitea or Forgejo host. Existing mirrors are unchanged.
 - A backup marks its replica with `.conf/replica.json`, and a server started on
