@@ -112,7 +112,7 @@ pub(crate) async fn handler_comment_post(
         &peer.web_base_url,
         &form.repo,
         form.number,
-        form.body.trim(),
+        &form.body,
         &credential.secret,
         state.peer_transport,
     )

@@ -618,7 +618,8 @@ pub(crate) async fn proxy_remote_comment(
     );
     // The peer refuses it too, but without saying why.
     let text = validate::normalize_newlines(&form.body);
-    validate::validate_text_body(text.trim()).map_err(|e| AppError::flash_back(&headers, &merge, e))?;
+    let text = validate::trim_blank_lines(&text);
+    validate::validate_text_body(text).map_err(|e| AppError::flash_back(&headers, &merge, e))?;
     #[derive(Deserialize)]
     struct Commented {
         #[allow(dead_code)]

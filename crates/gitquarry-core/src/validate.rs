@@ -233,6 +233,18 @@ pub fn normalize_newlines(text: &str) -> Cow<'_, str> {
     }
 }
 
+/// `text` without the blank lines before it and the blanks after it, for a
+/// comment: empty if there is nothing else. The indentation of its first line
+/// stays, because in Markdown it can make a code block. Of the line breaks only
+/// LF counts, so a browser's go through [`normalize_newlines`] first.
+#[must_use]
+pub fn trim_blank_lines(text: &str) -> &str {
+    let text = text.trim_end();
+    let indented = text.len() - text.trim_start().len();
+    let line = text[..indented].rfind('\n').map_or(0, |at| at + 1);
+    &text[line..]
+}
+
 /// Cuts `text` to the length [`validate_text_body`] accepts, for text nobody
 /// typed into a form that could refuse it.
 pub fn truncate_text_body(text: &mut String) {

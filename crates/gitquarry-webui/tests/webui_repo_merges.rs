@@ -1164,3 +1164,41 @@ async fn the_comment_edit_form_keeps_a_leading_newline_of_the_body() {
 
     assert!(html.contains(">\n\nfirst</textarea>"), "{html}");
 }
+
+/// The indentation of the first line makes a Markdown code block (#1081).
+#[tokio::test]
+async fn a_merge_request_comment_keeps_the_indentation_it_starts_with() {
+    let f = fixture().await;
+    open_mr(&f).await;
+    add_user(&f.ctx, "bob", None).await;
+    let bob = login(&f.app, "bob").await;
+    let post = async |route: &str, fields: &[(&str, &str)]| {
+        let to = [("repo_uid", f.repo.uid.as_str()), ("number", "1")];
+        let path = format!("/_merges/{route}/team/proj");
+        let page = bob.post(&f.app, &path, &[&to[..], fields].concat()).await;
+        assert_eq!(page.status, StatusCode::SEE_OTHER, "{route}: {}", page.body);
+    };
+    let stored = async || merge_request::list_comments(&f.ctx, &f.repo, 1).await.unwrap();
+    let typed = ("body", "\r\n    let a;\r\n    let b;\r\n");
+    let kept = "    let a;\n    let b;";
+
+    post("comment", &[typed]).await;
+    post("comment", &[typed, ("anchor_path", "f.txt"), ("anchor_line", "2")]).await;
+    let comments = stored().await;
+    assert_eq!(comments.len(), 2);
+    assert!(comments.iter().all(|(_, c)| c.body == kept), "{comments:?}");
+
+    let mr = merge_request::get(&f.ctx, &f.repo, 1).await.unwrap().unwrap();
+    let head = merge_request::source_head(&f.ctx, &f.repo, &mr).await.unwrap().unwrap();
+    post("review", &[typed, ("head_sha", &head)]).await;
+    let reviews = merge_request::list_reviews(&f.ctx, &f.repo, 1).await.unwrap();
+    assert_eq!(reviews[0].body, kept);
+
+    let id = comments[0].0.as_str();
+    for (typed, kept) in [("\tcode\r\n", "\tcode"), (" \r\n ", "")] {
+        post("comment_edit", &[("comment_id", id), ("body", typed)]).await;
+        let comments = stored().await;
+        let (_, edited) = comments.iter().find(|(key, _)| key == id).unwrap();
+        assert_eq!(edited.body, kept);
+    }
+}

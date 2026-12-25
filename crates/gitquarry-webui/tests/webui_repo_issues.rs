@@ -564,6 +564,41 @@ async fn issue_forms_store_line_breaks_as_lf() {
     assert_eq!(comments().await[0].1.body, "g\nh");
 }
 
+/// The indentation of the first line makes a Markdown code block (#1081).
+#[tokio::test]
+async fn a_comment_keeps_the_indentation_it_starts_with() {
+    let f = tracker_fixture(&[]).await;
+    gitquarry_tracker::domain::issue::create(&f.tracker, &f.target, "Bug", "", "alice")
+        .await
+        .unwrap();
+    gitquarry_test_support::user(&f.ctx, "alice", false).await;
+    let app = gitquarry_webui::webui::router(Arc::clone(&f.ctx));
+    let alice = Session::login(&app, "alice").await;
+    let stored = async || {
+        gitquarry_tracker::domain::issue::list_comments(&f.tracker, &f.target, 1)
+            .await
+            .unwrap()
+    };
+    let to = [("repo", "team/proj"), ("number", "1")];
+
+    let text = [("body", "\r\n    let a;\r\n    let b;\r\n")];
+    let page = alice.post(&app, "/_issues/comment", &[&to[..], &text].concat()).await;
+    assert_eq!(page.status, StatusCode::SEE_OTHER, "{}", page.body);
+    let (id, comment) = stored().await.remove(0);
+    assert_eq!(comment.body, "    let a;\n    let b;");
+    let page = alice.get(&app, "/team/proj?view=issue&number=1").await;
+    assert!(page.body.contains("<pre><code>let a;\nlet b;"), "{}", page.body);
+
+    for (typed, kept) in [("\tcode\r\n", "\tcode"), (" \r\n ", "")] {
+        let edit = [("comment_id", id.as_str()), ("body", typed)];
+        let page = alice
+            .post(&app, "/_issues/comment/edit", &[&to[..], &edit].concat())
+            .await;
+        assert_eq!(page.status, StatusCode::SEE_OTHER, "{}", page.body);
+        assert_eq!(stored().await[0].1.body, kept);
+    }
+}
+
 /// The HTML parser drops a newline right after `<textarea>`, so a body that
 /// starts with one lost it on the next save (#1076).
 #[tokio::test]

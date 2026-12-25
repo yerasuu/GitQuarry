@@ -481,8 +481,8 @@ pub(crate) async fn handler_comment_post(
     let locale = effective_locale(&ctx, &headers).await;
     let (resolved, name) = resolve_target(&ctx, &headers, &repo, &form.repo_uid, locale).await?;
 
-    let body = validate::normalize_newlines(form.body.trim());
-    let body = body.as_ref();
+    let body = validate::normalize_newlines(&form.body);
+    let body = validate::trim_blank_lines(&body);
     validate::validate_text_body(body).map_err(mr_error(&headers, &name, form.number))?;
     match parse_anchor(&form)? {
         Some(anchor) => {
@@ -533,8 +533,8 @@ pub(crate) async fn handler_comment_edit_post(
     let locale = effective_locale(&ctx, &headers).await;
     let (resolved, name) = resolve_target(&ctx, &headers, &repo, &form.repo_uid, locale).await?;
 
-    let body = validate::normalize_newlines(form.body.trim());
-    let body = body.as_ref();
+    let body = validate::normalize_newlines(&form.body);
+    let body = validate::trim_blank_lines(&body);
     validate::validate_text_body(body).map_err(mr_error(&headers, &name, form.number))?;
 
     let cas = domain::merge_request::edit_comment(
@@ -675,8 +675,8 @@ pub(crate) async fn handler_review_post(
             Some(sha)
         }
     };
-    let body = validate::normalize_newlines(form.body.trim());
-    let body = body.as_ref();
+    let body = validate::normalize_newlines(&form.body);
+    let body = validate::trim_blank_lines(&body);
     validate::validate_text_body(body).map_err(mr_error(&headers, &name, form.number))?;
     domain::merge_request::add_review(
         &ctx,

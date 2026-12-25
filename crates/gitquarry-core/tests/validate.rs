@@ -168,3 +168,20 @@ fn repo_uid_accepts_only_the_minted_shape() {
     assert!(validate_repo_uid("0123456789ABCDEF0123456789ABCDEF").is_err());
     assert!(validate_repo_uid("0123456789abcdef0123456789abcde/").is_err());
 }
+
+/// A comment that starts with an indented code block lost its first
+/// indentation (#1081).
+#[test]
+fn a_comment_loses_its_blank_edges_but_not_its_indentation() {
+    for (text, kept) in [
+        ("    let a;\n    let b;\n", "    let a;\n    let b;"),
+        ("\n \t\n\tcode\n\ntext \n\n", "\tcode\n\ntext"),
+        ("\r\n  a\r\n", "  a"),
+        ("hi", "hi"),
+        (" \n\t\n ", ""),
+        ("   ", ""),
+        ("", ""),
+    ] {
+        assert_eq!(trim_blank_lines(text), kept, "{text:?}");
+    }
+}

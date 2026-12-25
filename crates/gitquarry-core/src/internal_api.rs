@@ -569,14 +569,15 @@ pub async fn handler_mr_comment(State(ctx): State<Arc<AppContext>>, body: Bytes)
     let Ok(req) = serde_json::from_slice::<CommentMergeRequestBody>(&body) else {
         return json_error(StatusCode::BAD_REQUEST, "invalid JSON body");
     };
-    if let Some(refused) = refused_text("body", &req.body) {
+    let text = validate::trim_blank_lines(&req.body);
+    if let Some(refused) = refused_text("body", text) {
         return refused;
     }
     let target = match live_repo_or_404(&ctx, &req.repo).await {
         Ok(target) => target,
         Err(resp) => return *resp,
     };
-    match merge_request::add_comment(&ctx, &target, req.number, &req.author, &req.body, Locale::DEFAULT).await {
+    match merge_request::add_comment(&ctx, &target, req.number, &req.author, text, Locale::DEFAULT).await {
         Ok(()) => json_response(StatusCode::OK, &serde_json::json!({ "ok": true })),
         Err(e) => merge_request_error("comment", &e),
     }

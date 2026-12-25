@@ -276,7 +276,7 @@ pub(crate) async fn handler_comment_post(State(state): State_, headers: HeaderMa
     };
     match state
         .core
-        .comment_merge_request(&form.repo, form.number, &owner, form.body.trim())
+        .comment_merge_request(&form.repo, form.number, &owner, &form.body)
         .await
     {
         Ok(()) => json_response(StatusCode::OK, &serde_json::json!({ "ok": true })),

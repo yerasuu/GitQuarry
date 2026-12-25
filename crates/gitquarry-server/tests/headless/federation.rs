@@ -236,7 +236,7 @@ async fn a_node_without_a_ui_is_linked_browsed_forked_and_proposed_to() {
         ("peer", "node-b"),
         ("repo", REPO),
         ("number", "1"),
-        ("body", "Looks good from A"),
+        ("body", "    let a;\r\n\r\nLooks good from A\r\n"),
     ];
     let page = alice.post(&a, "/_remote_pulls/comment", &comment).await;
     assert_eq!(page.status, StatusCode::SEE_OTHER, "{}", page.body);
@@ -252,7 +252,7 @@ async fn a_node_without_a_ui_is_linked_browsed_forked_and_proposed_to() {
         .await
         .unwrap();
     assert!(
-        detail.contains("Looks good from A") && detail.contains("bob"),
+        detail.contains(r#""    let a;\n\nLooks good from A""#) && detail.contains("bob"),
         "{detail}"
     );
 

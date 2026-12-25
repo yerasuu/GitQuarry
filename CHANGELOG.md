@@ -658,6 +658,7 @@ serves for the running version.
 - Commits an earlier version pulled from a forge without storing them are no longer lost with the next push when the forge has since rewritten or deleted their branch or tag, the repository has that tag elsewhere, or only another of its mirrors tracks it. They are listed with the mirror's applied deletions, restorable for the same time, and never pushed on their own.
 - The sync of an external mirror that runs before a clone and is cut after 5 seconds remembers the branches and tags it had already pushed. It forgot them, so one deleted on either side before the next sync came back.
 - Leaving a page, or a request that is cut, stops the git processes that were reading the repository for it. They used to run to their end.
+- An issue or merge request comment, or a review, typed on the web keeps the indentation of its first line, so one that starts with an indented code block is shown as such. A comment on a peer's merge request does too when both instances run this version. Blank lines around the text are still dropped.
 - Commenting on a peer's merge request goes back to that merge request, and shows there why if the comment wasn't taken. The browser was left on a page with `{"ok":true}` or the error as JSON. `POST /_remote_pulls/comment` now answers a redirect, never JSON.
 
 ### Security
