@@ -1,7 +1,7 @@
 //! `[web] enabled = false`: every page but the licence answers 404 and
 //! everything a program calls on the same port keeps working. The two route
-//! lists are read out of `webui/mod.rs`, so a route added tomorrow is held to
-//! the half it was put in.
+//! lists are read out of `webui/mod.rs` and `webui/assets.rs`, so a route
+//! added tomorrow is held to the half it was put in.
 
 use axum::Router;
 use axum::body::Body;
@@ -19,14 +19,15 @@ use std::path::Path;
 use std::sync::Arc;
 
 const ROUTES_SOURCE: &str = include_str!("../src/webui/mod.rs");
+const ASSET_ROUTES_SOURCE: &str = include_str!("../src/webui/assets.rs");
 
 /// The licence and what its page links: the pages that stay.
 const LICENSE: [&str; 3] = ["/_license", "/_assets/style.css", "/_assets/favicon.svg"];
 
 /// The paths registered between two markers of the source, `{..}` segments
 /// filled in.
-fn routes(from: &str, to: &str) -> Vec<String> {
-    let (_, rest) = ROUTES_SOURCE.split_once(from).expect("the start of the table");
+fn routes(source: &str, from: &str, to: &str) -> Vec<String> {
+    let (_, rest) = source.split_once(from).expect("the start of the table");
     let (table, _) = rest.split_once(to).expect("the end of the table");
     table
         .split(".route(")
@@ -48,14 +49,18 @@ fn routes(from: &str, to: &str) -> Vec<String> {
 }
 
 fn page_paths() -> Vec<String> {
-    let mut pages = routes("\npub fn asset_routes", "\n}\n");
-    pages.extend(routes("\n#[cfg(feature = \"tracker\")]\nfn tracker_routes", "\n}\n"));
-    pages.extend(routes("\nfn page_routes", "\n}\n"));
+    let mut pages = routes(ASSET_ROUTES_SOURCE, "\npub fn asset_routes", "\n}\n");
+    pages.extend(routes(
+        ROUTES_SOURCE,
+        "\n#[cfg(feature = \"tracker\")]\nfn tracker_routes",
+        "\n}\n",
+    ));
+    pages.extend(routes(ROUTES_SOURCE, "\nfn page_routes", "\n}\n"));
     pages
 }
 
 fn machine_paths() -> Vec<String> {
-    routes("\nfn machine_routes", "\n}\n")
+    routes(ROUTES_SOURCE, "\nfn machine_routes", "\n}\n")
 }
 
 fn without_ui(root: &Path) -> AppContext {
