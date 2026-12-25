@@ -11,7 +11,7 @@ use gitquarry_core::backup::restore_repo::Mode;
 use gitquarry_core::backup::snapshot;
 use gitquarry_core::crypto::CompressionStrategy;
 use gitquarry_core::storage::Backend;
-use gitquarry_test_support::{backend, cipher, files_backend};
+use gitquarry_test_support::{backend, cipher, files_backend, no_kept_objects};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -89,7 +89,7 @@ async fn a_replica_carries_a_sisters_secret_between_any_two_engines() {
         );
 
         for _ in 0..2 {
-            let pruned = prune_replica(&src, &dest, &cipher(), Selection::default(), 0, 1)
+            let pruned = prune_replica(&src, &dest, &cipher(), Selection::default(), 0, 1, no_kept_objects)
                 .await
                 .unwrap();
             assert_eq!((pruned.noted, pruned.deleted), (0, 0), "{from} to {to}");
