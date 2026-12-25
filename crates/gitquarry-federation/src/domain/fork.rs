@@ -68,11 +68,11 @@ pub async fn request_fork(
     let Some(peer) = access::get_peer(backend, cipher, req.peer_name).await? else {
         return Err(UserError::new(format!("no such linked peer: {}", req.peer_name)).into());
     };
-    if peer.banned {
+    if let Some(ban) = access::ban_on(backend, cipher, &peer).await? {
         return Err(UserError::new(format!(
             "peer '{}' is banned: {}",
             req.peer_name,
-            peer.ban_reason.as_deref().unwrap_or("no reason recorded")
+            ban.reason.as_deref().unwrap_or("no reason recorded")
         ))
         .into());
     }

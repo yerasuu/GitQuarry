@@ -948,8 +948,7 @@ pub async fn run_auto_link_tick(
         .as_ref()
         .and_then(|own| instance_key(&own.web_base_url));
     let banned = banned_instances(&peers);
-    // Of a peer that is still to be asked: neither banned nor at a banned one's address.
-    let open = |p: &Peer| !p.banned && instance_key(&p.web_base_url).is_none_or(|instance| !banned.contains(&instance));
+    let open = crate::access::open_in(&peers);
     let known = Arc::new(Known {
         sources: peers.iter().filter(|p| is_source(p)).map(|p| p.name.clone()).collect(),
         linked: peers

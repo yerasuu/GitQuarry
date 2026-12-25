@@ -2,6 +2,7 @@
 
 use super::{credential_for, instance_uid, is_active_sister};
 use crate::access::{self, sister_index};
+use crate::domain::peer::reset_covered_link;
 use crate::entities::{Peer, PeerAccessLevel};
 use crate::user_error::UserError;
 use crate::validate::PeerTransport;
@@ -43,7 +44,10 @@ pub async fn end(backend: &dyn Backend, cipher: &Cipher, name: &str) -> Result<(
 /// As [`end`].
 pub async fn end_from_sister(backend: &dyn Backend, cipher: &Cipher, sister: &Peer) -> Result<()> {
     let now = access::get_peer(backend, cipher, &sister.name).await?;
-    if now.is_some_and(|now| is_active_sister(&now) && now.link_id == sister.link_id) {
+    let Some(now) = now.filter(|now| now.link_id == sister.link_id) else {
+        return Ok(());
+    };
+    if is_active_sister(backend, cipher, &now).await? {
         end(backend, cipher, &sister.name).await?;
     }
     Ok(())
@@ -68,9 +72,11 @@ impl EndNotice {
             if access::validate_peer_name(name).is_err() {
                 return Ok(None);
             }
-            let Some(sister) = access::get_peer(backend, cipher, name).await?.filter(is_active_sister) else {
+            let sister = access::get_peer(backend, cipher, name).await?;
+            let Some(sister) = sister.filter(|p| p.sister_confirmed) else {
                 return Ok(None);
             };
+            // `None` for a banned one.
             let secret = credential_for(backend, cipher, name).await?;
             Ok::<_, anyhow::Error>(secret.map(|secret| Self { sister, secret }))
         };
@@ -139,10 +145,9 @@ pub async fn deactivate(backend: &dyn Backend, cipher: &Cipher, name: &str) -> R
 /// A bucket error, or a peer changed at the same time; the bans not reached
 /// yet stay for a retry.
 pub async fn lift_bans_from(backend: &dyn Backend, cipher: &Cipher, sister_name: &str) -> Result<()> {
-    for listed in access::list_all_peers(backend, cipher).await? {
-        if listed.is_banned_by_sister(sister_name) {
-            lift_ban_of(backend, cipher, sister_name, &listed.name).await?;
-        }
+    let peers = access::list_all_peers(backend, cipher).await?;
+    for listed in peers.iter().filter(|p| p.is_banned_by_sister(sister_name)) {
+        lift_ban_of(backend, cipher, sister_name, &listed.name, &peers).await?;
     }
     Ok(())
 }
@@ -179,17 +184,19 @@ pub(super) async fn lift_orphaned_bans(backend: &dyn Backend, cipher: &Cipher, p
 }
 
 /// Lifts the ban of `peer_name` if it still stands on `sister_name`'s word.
+/// `peers` as for [`lift`].
 pub(super) async fn lift_ban_of(
     backend: &dyn Backend,
     cipher: &Cipher,
     sister_name: &str,
     peer_name: &str,
+    peers: &[Peer],
 ) -> Result<()> {
     let (peer, etag) = Peer::get(backend, cipher, peer_name).await?;
     let Some(peer) = peer.filter(|p| p.is_banned_by_sister(sister_name)) else {
         return Ok(());
     };
-    if lift(backend, cipher, peer, etag.as_deref()).await? == Cas::Conflict {
+    if lift(backend, cipher, peer, etag.as_deref(), peers).await? == Cas::Conflict {
         return Err({
             let name = peer_name.to_string();
             let sister = sister_name.to_string();
@@ -201,8 +208,27 @@ pub(super) async fn lift_ban_of(
 
 /// Clears a sister's ban from `peer`, or removes the record if the ban was
 /// all there was to it. `Conflict` if the peer is no longer at `etag`, with
-/// nothing changed: the ban there now may be this instance's own.
-pub(super) async fn lift(backend: &dyn Backend, cipher: &Cipher, mut peer: Peer, etag: Option<&str>) -> Result<Cas> {
+/// nothing lifted: the ban there now may be this instance's own.
+///
+/// The other links the ban covered, looked for in `peers`, the full list, come
+/// out of it at `BrowseOnly` like `peer` itself. They are taken down first, so
+/// a failure or a `Conflict` on one leaves the ban standing.
+pub(super) async fn lift(
+    backend: &dyn Backend,
+    cipher: &Cipher,
+    mut peer: Peer,
+    etag: Option<&str>,
+    peers: &[Peer],
+) -> Result<Cas> {
+    let instance = peer.instance();
+    let covered = peers.iter().filter(|p| {
+        !p.banned && instance.is_some() && p.instance() == instance && access::ban_covering(peers, p).is_some()
+    });
+    for link in covered {
+        if reset_covered_link(backend, cipher, &link.name, false).await? == Cas::Conflict {
+            return Ok(Cas::Conflict);
+        }
+    }
     let sister_name = peer.synced_from_sister.take();
     let stored = if peer.is_stub() {
         match etag {

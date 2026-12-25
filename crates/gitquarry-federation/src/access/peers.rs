@@ -6,11 +6,15 @@ use crate::entities::Peer;
 use crate::user_error::UserError;
 use crate::validate::instance_key;
 use anyhow::{Result, bail};
+use futures::stream::{StreamExt, TryStreamExt};
 use gitquarry_i18n::web::federation_peers as t;
 use s3db::{Backend, Cas, Cipher};
 use std::collections::HashSet;
 
 const MAX_PEER_NAME_LEN: usize = 128;
+
+/// Records [`list_peer_records`] reads at once.
+const CONCURRENT_READS: usize = 16;
 
 /// What every stored peer name keeps to, whenever it was stored: it's a
 /// literal S3 key segment (`.conf/peers/<name>.json`). A name about to be
@@ -72,8 +76,8 @@ pub async fn get_peer(backend: &dyn Backend, cipher: &Cipher, name: &str) -> Res
 /// The bans among `peers` that hold for a whole instance, each with its
 /// [`Peer::instance`]. `peers` has to have every record of the instances asked
 /// about: a sister can't cut off a sister of this instance, nor a peer whose
-/// sister ban was lifted here, and what it banned under a name nobody linked
-/// must not do so by address.
+/// sister ban was lifted here, and what it banned under another name must not do
+/// so by address.
 pub(crate) fn instance_bans(peers: &[Peer]) -> impl Iterator<Item = (String, &Peer)> {
     let beyond_sisters: HashSet<String> = peers
         .iter()
@@ -84,14 +88,55 @@ pub(crate) fn instance_bans(peers: &[Peer]) -> impl Iterator<Item = (String, &Pe
         .iter()
         .filter(|p| p.banned)
         .filter_map(|p| Some((p.instance()?, p)))
-        .filter(move |(instance, p)| {
-            !(p.is_stub() && p.synced_from_sister.is_some() && beyond_sisters.contains(instance))
-        })
+        .filter(move |(instance, p)| !(p.synced_from_sister.is_some() && beyond_sisters.contains(instance)))
+}
+
+/// The ban that cuts `peer` off, stored on its own record or on another one of
+/// its instance ([`instance_bans`]). `peers` has to have every record of that
+/// instance. [`Peer::banned`] alone misses the second kind, so it never decides
+/// whether a peer may do something.
+pub fn ban_covering<'a>(peers: &'a [Peer], peer: &'a Peer) -> Option<&'a Peer> {
+    if peer.banned {
+        return Some(peer);
+    }
+    let linked = peer.instance().filter(|_| !peer.is_stub())?;
+    instance_bans(peers).find_map(|(instance, ban)| (instance == linked).then_some(ban))
+}
+
+/// Tells the peers no ban covers, as [`ban_covering`] does but for many of
+/// them, going through `peers` once.
+pub(crate) fn open_in(peers: &[Peer]) -> impl Fn(&Peer) -> bool + use<> {
+    let banned: HashSet<String> = instance_bans(peers).map(|(instance, _)| instance).collect();
+    move |peer| !peer.banned && peer.instance().is_none_or(|instance| !banned.contains(&instance))
+}
+
+/// A ban in force, for whoever has to say why a peer is refused.
+pub(crate) struct StandingBan {
+    pub(crate) reason: Option<String>,
+}
+
+/// [`ban_covering`] for a `peer` just read, with the other records as they are
+/// now. Reads them all, as a ban may be on any of them.
+///
+/// # Errors
+///
+/// A record that can't be read, which might be the ban: the peer must not be
+/// taken for one that isn't banned.
+pub(crate) async fn ban_on(backend: &dyn Backend, cipher: &Cipher, peer: &Peer) -> Result<Option<StandingBan>> {
+    let of = |ban: &Peer| StandingBan {
+        reason: ban.ban_reason.clone(),
+    };
+    if peer.banned {
+        return Ok(Some(of(peer)));
+    }
+    let known = peers_at(backend, cipher, &peer.web_base_url).await?;
+    Ok(ban_covering(&known, peer).map(of))
 }
 
 /// The links in `peers` to the instance `peer` links, under other names: made
-/// before [`crate::domain::peer::add`] refused the second one. Each keeps its
-/// own access level and ban, so an admin has to be told to delete one.
+/// before [`crate::domain::peer::add`] refused the second one. A ban covers them
+/// all ([`ban_covering`]), but each keeps its own access level, so an admin has
+/// to be told to delete one.
 pub fn other_links<'a>(peers: &'a [Peer], peer: &'a Peer) -> impl Iterator<Item = &'a Peer> {
     let instance = peer.instance().filter(|_| !peer.is_stub());
     peers
@@ -161,6 +206,14 @@ pub async fn list_all_peers(backend: &dyn Backend, cipher: &Cipher) -> Result<Ve
     Ok(peers)
 }
 
+/// The linked peers no ban covers ([`ban_covering`]).
+pub(crate) async fn list_open_peers(backend: &dyn Backend, cipher: &Cipher) -> Result<Vec<Peer>> {
+    let mut peers = list_all_peers(backend, cipher).await?;
+    let open = open_in(&peers);
+    peers.retain(open);
+    Ok(peers)
+}
+
 /// Every stored `Peer`, stubs of lifted bans included ([`Peer::is_stub`]), so
 /// an admin can see and delete them, via the collection's own key listing then a concurrent
 /// fan-out of tiny per-peer GETs. The peer count is admin/moderator-curated
@@ -168,12 +221,12 @@ pub async fn list_all_peers(backend: &dyn Backend, cipher: &Cipher) -> Result<Ve
 /// render without a cache of its own.
 pub async fn list_peer_records(backend: &dyn Backend, cipher: &Cipher) -> Result<Vec<Peer>> {
     let names = Peer::list_keys(backend).await?;
-    let mut peers = Vec::with_capacity(names.len());
-    for name in names {
-        if let (Some(peer), _) = Peer::get(backend, cipher, &name).await? {
-            peers.push(peer);
-        }
-    }
+    let mut peers: Vec<Peer> = futures::stream::iter(names)
+        .map(|name| async move { anyhow::Ok(Peer::get(backend, cipher, &name).await?.0) })
+        .buffer_unordered(CONCURRENT_READS)
+        .try_filter_map(|peer| async move { Ok(peer) })
+        .try_collect()
+        .await?;
     peers.sort_by(|a, b| a.name.cmp(&b.name));
     Ok(peers)
 }

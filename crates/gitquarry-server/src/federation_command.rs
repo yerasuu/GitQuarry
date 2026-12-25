@@ -245,7 +245,8 @@ async fn peer(ctx: &AppContext, config: &Config, action: &str, args: &Args) -> R
 
 async fn list_peers(ctx: &AppContext) -> Result<()> {
     println!("name\tweb_url\tgit_url\taccess\trate_limit\tsister\tbanned"); // stdout: the table is the CLI's answer
-    for peer in access::list_peer_records(ctx.backend().as_ref(), &ctx.cipher).await? {
+    let peers = access::list_peer_records(ctx.backend().as_ref(), &ctx.cipher).await?;
+    for peer in &peers {
         let sister = if peer.sister_confirmed {
             "confirmed"
         } else if peer.sister_requested {
@@ -262,11 +263,7 @@ async fn list_peers(ctx: &AppContext) -> Result<()> {
             access_level_name(peer.access_level),
             peer.rate_limit_override
                 .map_or_else(|| "default".to_string(), |max| max.to_string()),
-            if peer.banned {
-                peer.ban_reason.as_deref().unwrap_or("yes")
-            } else {
-                "no"
-            },
+            access::ban_covering(&peers, peer).map_or("no", |ban| ban.ban_reason.as_deref().unwrap_or("yes")),
         );
     }
     Ok(())

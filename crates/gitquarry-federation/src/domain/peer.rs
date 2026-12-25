@@ -11,6 +11,7 @@ use crate::validate::{
     PeerTransport, require_same_host, validate_ban_reason, validate_git_base_url, validate_web_base_url,
 };
 use anyhow::{Context, Result};
+use futures::future::join_all;
 use gitquarry_i18n::web::federation_peers as t;
 use gitquarry_wire::Uid;
 use gitquarry_wire::address::shown_url;
@@ -316,9 +317,10 @@ fn refuse_banned(peer: &Peer) -> Result<()> {
 /// public (`entities::Peer::ban_reason`'s own doc comment) and mandatory,
 /// never an afterthought, and sisters keep only as much of it as that
 /// allows. `Ok(false)` if `name` isn't currently linked at all — nothing to
-/// ban. Revokes browse/fork/PR-proxy immediately: every
-/// enforcement site checks `banned` before `access_level`, never a second
-/// code path that could forget to.
+/// ban. Revokes browse/fork/PR-proxy immediately, for every other link to the
+/// same instance too: it is stored on this record alone, in one write that
+/// can't be left half done, and every enforcement site asks
+/// [`access::ban_covering`] before `access_level`.
 ///
 /// A ban a sister had put here becomes this instance's own: that sister can
 /// no longer lift it, the others are told of it, and once it is lifted here
@@ -372,56 +374,152 @@ pub async fn ban(
 /// same minimal grant an auto-link starts at, requiring a moderator to
 /// consciously raise it again. Without this, unbanning would silently
 /// hand back `Full`/`BrowseAndFork` with a single click, undermining the
-/// ban. `Ok(false)` if `name` isn't linked or isn't currently banned.
+/// ban. `Ok(false)` if `name` isn't linked or no ban covers it.
+///
+/// The instance is what gets unbanned: every ban of it goes, whichever of its
+/// links or names each is stored on, and every link one covered is reset.
 ///
 /// Lifting a ban that came from a sister is this admin's decision against
-/// it: [`Peer::sister_ban_overridden`] keeps that sister's list from banning
-/// the peer again until it is linked anew. For a name nobody linked, only the
-/// record holding that decision is left ([`Peer::is_stub`]); with no decision
-/// to hold, none is.
+/// it: [`Peer::sister_ban_overridden`], set on all of them, keeps that sister's
+/// list from banning the peer again until it is linked anew. For a name nobody
+/// linked, only the record holding that decision is left ([`Peer::is_stub`]);
+/// with no decision to hold, none is.
+///
+/// # Errors
+///
+/// A bucket error, or a record changed at the same time. The instance is still
+/// banned then, by the bans not reached yet; if others were already lifted the
+/// error names them, and calling this again with any of its links lifts the rest.
 pub async fn unban(backend: &dyn Backend, cipher: &Cipher, name: &str, transport: PeerTransport) -> Result<bool> {
-    let (peer, etag) = Peer::get(backend, cipher, name).await?;
-    let Some(mut peer) = peer else {
+    let records = access::list_peer_records(backend, cipher).await?;
+    let Some(target) = records.iter().find(|p| p.name == name) else {
         return Ok(false);
     };
-    if !peer.banned {
+    if access::ban_covering(&records, target).is_none() {
         return Ok(false);
     }
+    let instance = target.instance();
+    let covered = records
+        .iter()
+        .filter(|p| p.name == name || (instance.is_some() && p.instance() == instance))
+        .filter(|p| access::ban_covering(&records, p).is_some());
+    let (mut bans, mut links) = (Vec::new(), Vec::new());
+    for record in covered {
+        if let (Some(peer), Some(etag)) = Peer::get(backend, cipher, &record.name).await? {
+            if peer.banned {
+                bans.push((peer, etag));
+            } else {
+                links.push(peer.name);
+            }
+        }
+    }
+    let overridden = bans
+        .iter()
+        .any(|(p, _)| p.synced_from_sister.is_some() || p.sister_ban_overridden);
+    // Before any ban goes, so that no failure leaves a link open at its old level.
+    for link in &links {
+        if reset_covered_link(backend, cipher, link, overridden).await? == Cas::Conflict {
+            return Err(access::changed_meanwhile(link).into());
+        }
+    }
+
+    let mut lifted = Vec::with_capacity(bans.len());
+    let mut failure = None;
+    for (peer, etag) in bans {
+        let banned_as = peer.name.clone();
+        match lift_ban(backend, cipher, peer, &etag, overridden).await {
+            Ok(ban) => lifted.push(ban),
+            Err(e) => {
+                failure = Some((banned_as, e));
+                break;
+            }
+        }
+    }
+    // Those lifted are, whatever became of the rest, so the sisters are told.
+    join_all(
+        lifted
+            .iter()
+            .filter(|ban| ban.own)
+            .map(|ban| sister::push_ban_event(backend, cipher, &ban.event, transport)),
+    )
+    .await;
+    let Some((left, e)) = failure else {
+        return Ok(true);
+    };
+    if lifted.is_empty() {
+        return Err(e);
+    }
+    let gone = lifted
+        .iter()
+        .map(|ban| format!("'{}'", ban.event.peer_name))
+        .collect::<Vec<_>>()
+        .join(", ");
+    Err(e.context(UserError::translated(move |l| t::partly_unbanned(l, &gone, &left))))
+}
+
+/// Takes a link that another record's ban covers down to `BrowseOnly`, for that
+/// ban to be lifted next, and marks it [`Peer::sister_ban_overridden`] if
+/// `overridden`. Leaves one that has a ban of its own by now as it is.
+/// `Conflict` if it changed at the same time, with nothing stored.
+pub(crate) async fn reset_covered_link(
+    backend: &dyn Backend,
+    cipher: &Cipher,
+    name: &str,
+    overridden: bool,
+) -> Result<Cas> {
+    let (Some(mut link), etag) = Peer::get(backend, cipher, name).await? else {
+        return Ok(Cas::Ok);
+    };
+    let settled = link.access_level == PeerAccessLevel::BrowseOnly && (link.sister_ban_overridden || !overridden);
+    if link.banned || settled {
+        return Ok(Cas::Ok);
+    }
+    link.access_level = PeerAccessLevel::BrowseOnly;
+    link.sister_ban_overridden |= overridden;
+    access::put_peer(backend, cipher, &link, etag.as_deref()).await
+}
+
+struct LiftedBan {
+    /// This instance's own, and so the sisters' to be told of.
+    own: bool,
+    event: BanEventWire,
+}
+
+/// Lifts the one ban stored on `peer`, read at `etag`.
+async fn lift_ban(
+    backend: &dyn Backend,
+    cipher: &Cipher,
+    mut peer: Peer,
+    etag: &str,
+    overridden: bool,
+) -> Result<LiftedBan> {
     let lifted_from = peer.synced_from_sister.take();
     peer.banned = false;
     peer.ban_reason = None;
     peer.banned_at = None;
     peer.banned_by = String::new();
     peer.access_level = PeerAccessLevel::BrowseOnly;
-    peer.sister_ban_overridden |= lifted_from.is_some();
-    let git_base_url = shown_url(&peer.git_base_url);
-    let peer_name = peer.name.clone();
-    match etag {
-        Some(etag) if peer.is_stub() && !peer.sister_ban_overridden => {
-            if access::delete_peer_object(backend, name, &etag).await? == Cas::Conflict {
-                return Err(access::changed_meanwhile(name).into());
-            }
+    peer.sister_ban_overridden |= overridden;
+    if peer.is_stub() && !peer.sister_ban_overridden {
+        if access::delete_peer_object(backend, &peer.name, etag).await? == Cas::Conflict {
+            return Err(access::changed_meanwhile(&peer.name).into());
         }
-        etag => access::update_peer(backend, cipher, &peer, etag.as_deref()).await?,
-    }
-    if let Some(sister_name) = lifted_from {
-        sister_index::remove_sister_ban(backend, &sister_name, name).await;
     } else {
-        sister::push_ban_event(
-            backend,
-            cipher,
-            &BanEventWire {
-                peer_name,
-                git_base_url,
-                web_base_url: None,
-                action: BanAction::Unban,
-                reason: None,
-                banned_by: String::new(),
-                banned_at: None,
-            },
-            transport,
-        )
-        .await;
+        access::update_peer(backend, cipher, &peer, Some(etag)).await?;
     }
-    Ok(true)
+    if let Some(sister_name) = &lifted_from {
+        sister_index::remove_sister_ban(backend, sister_name, &peer.name).await;
+    }
+    Ok(LiftedBan {
+        own: lifted_from.is_none(),
+        event: BanEventWire {
+            git_base_url: shown_url(&peer.git_base_url),
+            peer_name: peer.name,
+            web_base_url: None,
+            action: BanAction::Unban,
+            reason: None,
+            banned_by: String::new(),
+            banned_at: None,
+        },
+    })
 }

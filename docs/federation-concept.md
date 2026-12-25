@@ -339,13 +339,22 @@ a banned peer is cut off whatever its level.
   public host (from `own_web_base_url`) or the fixed label `gitquarry`, never
   derived from storage config. Nothing acts on another instance's
   `total_bans_issued`; it is exposure only.
+- A ban is of the instance, told by the host and port of its web URL. In a bucket
+  where one instance is linked under two names (versions up to 0.7 allowed it) the
+  ban is stored on the link it was put on and cuts every other one off too:
+  browsing, forks, merge requests, credentials, rate limit override, sister sync.
+  The exception is a sister's ban of one link, which doesn't reach another that
+  is a sister here, is being made one, or had its sister ban lifted.
 - Unban clears the ban and resets the level to `browse_only` (never restores the
-  old level).
+  old level). From any of the links it lifts every ban of the instance and resets
+  every link. Links are reset before a ban is lifted, so one that changed at the
+  same time leaves the instance banned; if only some bans could be lifted, the
+  error says which, the instance stays banned, and unbanning again lifts the rest.
 - A banned peer cannot be deleted (the ban would be lost); unban first. A banned
   peer is never auto-linked and is not asked for gossip.
-- A ban covers the host and port of the peer's web URL, whatever name comes with
-  it: a manual link, an auto-link, an announce and a sister handshake are all
-  refused until the unban. So does a sister's ban of a name not linked here,
+- A ban also holds for whatever name comes with that host and port later: a manual
+  link, an auto-link, an announce and a sister handshake are all refused until
+  the unban. So does a sister's ban of a name not linked here,
   through the web URL it carries (`banned_web_url` in the stub), unless the
   instance there is a sister of this one, is being made one, or had its sister
   ban lifted here; from a sister on a version that sends no web URL it covers

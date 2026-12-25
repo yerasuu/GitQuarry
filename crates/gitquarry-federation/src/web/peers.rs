@@ -356,8 +356,10 @@ fn rate_limit_control(csrf: &str, name: &str, current: Option<u32>, locale: Loca
     )
 }
 
-fn ban_control(csrf: &str, name: &str, peer: &Peer, locale: Locale) -> String {
-    if peer.banned {
+/// `ban` is the one that covers `peer`, which may be on another link; lifting
+/// it from here lifts that one.
+fn ban_control(csrf: &str, name: &str, peer: &Peer, ban: Option<&Peer>, locale: Locale) -> String {
+    if let Some(ban) = ban {
         format!(
             "<span class=\"muted\">{}</span><br>\
              <form method=\"post\" action=\"/_peers\" class=\"inline-form\">\
@@ -365,7 +367,7 @@ fn ban_control(csrf: &str, name: &str, peer: &Peer, locale: Locale) -> String {
              <input type=\"hidden\" name=\"action\" value=\"unban_peer\">\
              <input type=\"hidden\" name=\"name\" value=\"{name}\">\
              <button type=\"submit\">{}</button></form>",
-            escape_html(&t::banned_because(locale, peer.ban_reason.as_deref().unwrap_or(""))),
+            escape_html(&t::banned_because(locale, ban.ban_reason.as_deref().unwrap_or(""))),
             text(t::unban_button(locale))
         )
     } else {
@@ -437,8 +439,8 @@ fn end_sister_control(csrf: &str, name: &str, label: &str) -> String {
 /// peer stored with `http://`, or with credentials in a URL, shows as refused
 /// instead of silently failing.
 /// A banned peer is cut off anyway, and a sister's ban stub has no web URL.
-fn refusal_status(peer: &Peer, transport: PeerTransport, locale: Locale) -> String {
-    if peer.banned {
+fn refusal_status(peer: &Peer, banned: bool, transport: PeerTransport, locale: Locale) -> String {
+    if banned {
         return String::new();
     }
     match require_usable_peer(&peer.web_base_url, &peer.git_base_url, transport) {
@@ -447,11 +449,11 @@ fn refusal_status(peer: &Peer, transport: PeerTransport, locale: Locale) -> Stri
     }
 }
 
-/// Empty for a peer whose instance is linked once.
-fn linked_twice_status(peers: &[Peer], peer: &Peer, locale: Locale) -> String {
+/// Empty for a peer whose instance is linked once. `ban` as for [`ban_control`].
+fn linked_twice_status(peers: &[Peer], peer: &Peer, ban: Option<&Peer>, locale: Locale) -> String {
     access::other_links(peers, peer)
         .map(|other| {
-            let note = if other.banned && !peer.banned {
+            let note = if ban.is_some_and(|ban| ban.name == other.name) {
                 t::twin_banned(locale, &other.name)
             } else {
                 t::linked_twice(locale, &other.name)
@@ -503,16 +505,17 @@ fn render_page(
             ));
             continue;
         }
+        let ban = access::ban_covering(peers, peer);
         rows.push_str(&format!(
             "<tr><td>{name}{}{}</td><td><code>{}</code></td><td><code>{}</code></td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
-            refusal_status(peer, transport, locale),
-            linked_twice_status(peers, peer, locale),
+            refusal_status(peer, ban.is_some(), transport, locale),
+            linked_twice_status(peers, peer, ban, locale),
             escape_html(&shown_url(peer.known_web_url())),
             escape_html(&shown_url(&peer.git_base_url)),
             escape_html(&peer.linked_at),
             access_level_select(&csrf, &name, peer.access_level, locale),
             rate_limit_control(&csrf, &name, peer.rate_limit_override, locale),
-            ban_control(&csrf, &name, peer, locale),
+            ban_control(&csrf, &name, peer, ban, locale),
             sister_control(&csrf, &name, peer, locale),
             delete_control(&csrf, &name, locale),
         ));

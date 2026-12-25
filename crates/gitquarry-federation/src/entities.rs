@@ -63,8 +63,9 @@ pub struct Peer {
     #[serde(default)]
     pub access_level: PeerAccessLevel,
     /// Cuts off browse/fork/PR-proxy immediately regardless of
-    /// `access_level` (section 6) — checked *before* `access_level` at
-    /// every enforcement site, never a separate bypassable code path.
+    /// `access_level` (section 6), and every other link to the same instance
+    /// with it. So an enforcement site asks [`crate::access::ban_covering`],
+    /// never this field alone, and does it *before* looking at `access_level`.
     #[serde(default)]
     pub banned: bool,
     /// Mandatory, always non-empty whenever `banned` is `true` — validated

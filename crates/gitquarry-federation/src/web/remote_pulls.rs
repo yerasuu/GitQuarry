@@ -59,8 +59,10 @@ pub(crate) async fn handler_comment_post(
         Ok(None) => return json_error(StatusCode::NOT_FOUND, &t::comment_peer_not_linked(locale)),
         Err(e) => return storage_unavailable(locale, &e),
     };
-    if peer.banned {
-        return json_error(StatusCode::FORBIDDEN, &t::comment_peer_banned(locale));
+    match access::ban_on(state.backend.as_ref(), &state.cipher, &peer).await {
+        Ok(None) => {}
+        Ok(Some(_)) => return json_error(StatusCode::FORBIDDEN, &t::comment_peer_banned(locale)),
+        Err(e) => return storage_unavailable(locale, &e),
     }
     if peer.access_level != PeerAccessLevel::Full {
         return json_error(StatusCode::FORBIDDEN, &t::comment_peer_not_allowed(locale));

@@ -298,6 +298,9 @@ These must be run in the strict pass unless noted. In the lab pass the guard is 
 | FED-E-017 | AM | Ban while a fork or browse is in flight | Start a fork of a big repo, ban mid-flight | RISK: checks happen before the fetch; the in-flight operation completes; document | none |
 | FED-E-018 | MB | `is_federation_moderator` toggle | Admin toggles on `bob`; `bob` opens `/_peers`; toggle off | Access granted then revoked immediately (session re-evaluated per request); a non-admin cannot toggle | `webui_federation_proxy.rs::a_federation_moderator_reaches_peers_without_being_admin` |
 | FED-E-019 | SEC | Moderator privilege confusion | `mod` (not admin) tries admin pages (`/_users`, `/_settings`) and `mod` tries to toggle their own flag | Refused; the flag grants only `/_peers` | none |
+| FED-E-020 | AE | Ban of an instance linked twice | Two links to one address, ban one | Both cut off from browse, fork, comments, credentials, index, rate limit override and sister sync; `/_peers` and `peer list` show the ban on both | `ban_all_links.rs::a_ban_of_one_link_cuts_the_other_off_everywhere`, `ban_all_links.rs::a_sisters_ban_and_its_lifting_reach_every_link` |
+| FED-E-021 | AE | Unban of an instance linked twice | Unban from either link, with one or two bans standing | All lifted, both links at `browse_only` | `ban_all_links.rs::lifting_the_ban_from_either_link_opens_both_at_the_lowest_level`, `ban_all_links.rs::one_unban_lifts_the_bans_of_both_links` |
+| FED-E-022 | AE | Unban overtaken by another change | Change one of the links during the unban | Error naming what was lifted and what wasn't; the instance stays banned; a retry lifts the rest | `ban_all_links.rs::an_unban_that_lifts_only_some_bans_says_so_and_can_be_repeated`, `ban_all_links.rs::a_link_changed_during_an_unban_keeps_the_ban_and_its_change` |
 
 ### F. Gossip (beacon announce, discovery, join)
 

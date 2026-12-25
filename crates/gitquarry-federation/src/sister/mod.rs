@@ -50,11 +50,12 @@ fn instance_uid() -> Uid {
 
 const MAX_LOGGED_NAME_CHARS: usize = 128;
 
-/// Whether ban sync runs with `peer`, in either direction. A ban suspends it
-/// without ending the relationship: both sides stay `sister_confirmed`, so an
-/// unban resumes the sync without another handshake.
-fn is_active_sister(peer: &Peer) -> bool {
-    peer.sister_confirmed && !peer.banned
+/// Whether ban sync runs with `peer`, just read, in either direction. A ban
+/// that covers it suspends that without ending the relationship: both sides
+/// stay `sister_confirmed`, so an unban resumes the sync without another
+/// handshake.
+async fn is_active_sister(backend: &dyn Backend, cipher: &Cipher, peer: &Peer) -> Result<bool> {
+    Ok(peer.sister_confirmed && access::ban_on(backend, cipher, peer).await?.is_none())
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
@@ -269,12 +270,12 @@ pub async fn confirm_after_handshake(backend: &dyn Backend, cipher: &Cipher, nam
 /// authenticates every outbound sister call. `None` while `sister_name` is
 /// banned, so a ban landing mid-round stops the calls that round had left.
 pub async fn credential_for(backend: &dyn Backend, cipher: &Cipher, sister_name: &str) -> Result<Option<String>> {
-    let Some(sister) = access::get_peer(backend, cipher, sister_name)
-        .await?
-        .filter(|p| !p.banned)
-    else {
+    let Some(sister) = access::get_peer(backend, cipher, sister_name).await? else {
         return Ok(None);
     };
+    if access::ban_on(backend, cipher, &sister).await?.is_some() {
+        return Ok(None);
+    }
     Ok(access::get_peer_credential(backend, cipher, &instance_uid(), &sister)
         .await?
         .map(|c| c.secret))
@@ -290,11 +291,13 @@ pub async fn sister_by_secret(backend: &dyn Backend, cipher: &Cipher, secret: &s
     let Some(name) = sister_index::sister_name_by_secret(backend, cipher, secret).await? else {
         return Ok(None);
     };
-    let Some(peer) = access::get_peer(backend, cipher, &name).await?.filter(is_active_sister) else {
+    let Some(peer) = access::get_peer(backend, cipher, &name).await? else {
         return Ok(None);
     };
     let stored = access::get_peer_credential(backend, cipher, &instance_uid(), &peer).await?;
-    Ok(stored.is_some_and(|c| secrets_match(&c.secret, secret)).then_some(peer))
+    // The secret first, as in [`verify_staged_secret`].
+    let proven = stored.is_some_and(|c| secrets_match(&c.secret, secret));
+    Ok((proven && is_active_sister(backend, cipher, &peer).await?).then_some(peer))
 }
 
 /// Stores the secret both sides now share for `peer`, findable by
@@ -375,12 +378,13 @@ impl BanBudget {
 /// An unban only lifts a ban that this same sister put here: a ban this
 /// instance issued itself, or learned from another sister, is not
 /// `sister_name`'s to clear. Like a local [`crate::domain::peer::unban`],
-/// it drops `access_level` to `BrowseOnly` instead of restoring it. A stub
-/// goes with its ban.
+/// it drops `access_level` to `BrowseOnly` instead of restoring it, on every
+/// link the ban covered. A stub goes with its ban.
 ///
-/// The ban of a linked peer applies by name, whatever URLs the event has. A
-/// stub keeps those that pass today's rules, and through its web URL the ban
-/// also covers that instance under any other name ([`access::instance_bans`]).
+/// The ban of a linked peer applies by name, whatever URLs the event has, and
+/// from there to the other links of that instance. A stub keeps those that pass
+/// today's rules, and through its web URL the ban also covers that instance
+/// under any other name ([`access::instance_bans`]).
 ///
 /// # Errors
 ///
@@ -500,7 +504,8 @@ async fn apply_one(
         (BanAction::Unban, Some(peer)) => {
             if peer.is_banned_by_sister(sister_name) {
                 // A lost race is caught by the next tick, as below.
-                let _ = end::lift(backend, cipher, peer, etag.as_deref()).await?;
+                let peers = access::list_all_peers(backend, cipher).await?;
+                let _ = end::lift(backend, cipher, peer, etag.as_deref(), &peers).await?;
             }
             return Ok(Applied::Done);
         }
@@ -544,11 +549,14 @@ pub async fn receive_ban_event(
 /// relationship marks it over ([`deactivate`]) and then lifts its bans, so a
 /// ban stored too late to be lifted there finds the mark here, and goes. A
 /// `sister` that is only banned keeps its bans, but nothing more of it is to
-/// be applied: `false` in both cases.
+/// be applied: `false` in both cases. Runs once per ban stored, so it doesn't
+/// read every peer for a ban on another link of `sister`: the next round, or
+/// its next call, finds that one.
 async fn still_applies(backend: &dyn Backend, cipher: &Cipher, sister: &Peer, peer_name: &str) -> Result<bool> {
     let now = access::get_peer(backend, cipher, &sister.name).await?;
     let Some(now) = now.filter(|now| now.sister_confirmed && now.link_id == sister.link_id) else {
-        end::lift_ban_of(backend, cipher, &sister.name, peer_name).await?;
+        let peers = access::list_all_peers(backend, cipher).await?;
+        end::lift_ban_of(backend, cipher, &sister.name, peer_name, &peers).await?;
         return Ok(false);
     };
     Ok(!now.banned)
@@ -599,8 +607,8 @@ pub(crate) fn sent_web_url(peer: &Peer) -> Option<String> {
 /// and a drain waiting for that request, wait one call's timeout at most
 /// however many sisters don't answer.
 pub async fn push_ban_event(backend: &dyn Backend, cipher: &Cipher, event: &BanEventWire, transport: PeerTransport) {
-    let sisters = match access::list_all_peers(backend, cipher).await {
-        Ok(peers) => peers.into_iter().filter(is_active_sister).collect::<Vec<_>>(),
+    let sisters = match access::list_open_peers(backend, cipher).await {
+        Ok(peers) => peers.into_iter().filter(|p| p.sister_confirmed).collect::<Vec<_>>(),
         Err(e) => {
             tracing::warn!(
                 target: "gitquarry_federation::sister",
@@ -680,10 +688,11 @@ async fn merge_sister_bans(
     sister: &Peer,
     remote_bans: &[SisterBanEntry],
 ) -> Result<()> {
-    let still_active = access::get_peer(backend, cipher, &sister.name)
-        .await?
-        .is_some_and(|now| is_active_sister(&now) && now.link_id == sister.link_id);
-    if !still_active {
+    let now = access::get_peer(backend, cipher, &sister.name).await?;
+    let Some(now) = now.filter(|now| now.link_id == sister.link_id) else {
+        return Ok(());
+    };
+    if !is_active_sister(backend, cipher, &now).await? {
         return Ok(());
     }
     let remote_names: std::collections::HashSet<&str> = remote_bans.iter().map(|b| b.peer_name.as_str()).collect();
@@ -731,27 +740,15 @@ async fn merge_sister_bans(
         );
     }
 
-    let locally_synced_from_this_sister = access::list_all_peers(backend, cipher)
-        .await?
-        .into_iter()
-        .filter(|p| p.is_banned_by_sister(&sister.name));
-    for peer in locally_synced_from_this_sister {
-        if !remote_names.contains(peer.name.as_str()) {
-            apply_ban_event(
-                backend,
-                cipher,
-                &sister.name,
-                &BanEventWire {
-                    peer_name: peer.name.clone(),
-                    git_base_url: peer.git_base_url.clone(),
-                    web_base_url: None,
-                    action: BanAction::Unban,
-                    reason: None,
-                    banned_by: String::new(),
-                    banned_at: None,
-                },
-            )
-            .await?;
+    let peers = access::list_all_peers(backend, cipher).await?;
+    let no_longer_listed = peers
+        .iter()
+        .filter(|p| p.is_banned_by_sister(&sister.name) && !remote_names.contains(p.name.as_str()));
+    for listed in no_longer_listed {
+        let (now, etag) = Peer::get(backend, cipher, &listed.name).await?;
+        if let Some(peer) = now.filter(|p| p.is_banned_by_sister(&sister.name)) {
+            // A lost race is caught by the next tick.
+            let _ = end::lift(backend, cipher, peer, etag.as_deref(), &peers).await?;
         }
     }
     Ok(())
@@ -794,13 +791,14 @@ pub async fn run_periodic_reconcile_tick(
         if let Err(e) = end::lift_orphaned_bans(backend, cipher, &peers).await {
             tracing::warn!(target: "gitquarry_federation::sister", error = %format!("{e:#}"), "couldn't lift the bans of sisters that are gone");
         }
+        let open = access::open_in(&peers);
         // Before any of them is called, as a slow one would hold up the rest.
-        for sister in peers.iter().filter(|p| is_active_sister(p)) {
+        for sister in peers.iter().filter(|p| p.sister_confirmed && open(p)) {
             if let Err(e) = index_sister(backend, cipher, sister, &peers).await {
                 tracing::warn!(target: "gitquarry_federation::sister", sister = %sister.name, error = %format!("{e:#}"), "couldn't update a sister's lookups; its calls may be refused");
             }
         }
-        for sister in peers.into_iter().filter(is_active_sister) {
+        for sister in peers.into_iter().filter(|p| p.sister_confirmed && open(p)) {
             let secret = match credential_for(backend, cipher, &sister.name).await {
                 Ok(Some(secret)) => secret,
                 _ => continue,

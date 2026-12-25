@@ -429,7 +429,7 @@ async fn an_instance_already_linked_twice_is_pointed_out_on_the_peers_page() {
     ban(&state, "old").await;
     let page = peers_action(&state, "set_access_level", "new", "").await.body;
     assert!(
-        page.contains("&#39;old&#39;, which is banned, but this link still works"),
+        page.contains("&#39;old&#39;, whose ban covers this link too: delete this one"),
         "{page}"
     );
 }

@@ -38,6 +38,7 @@ struct PeerLookup {
     web_base_url: String,
     git_base_url: String,
     access_level: PeerAccessLevel,
+    /// By any ban that covers the peer, not only one on its own record.
     banned: bool,
 }
 
@@ -49,15 +50,18 @@ struct PeerLookup {
 /// so a banned peer is cut off from browsing as well, not just fork/PR-proxy.
 pub(crate) async fn handler_peer_lookup(State(state): State_, Path(name): Path<String>) -> Response {
     match access::get_peer(state.backend.as_ref(), &state.cipher, &name).await {
-        Ok(Some(peer)) => json_response(
-            StatusCode::OK,
-            &PeerLookup {
-                web_base_url: peer.web_base_url,
-                git_base_url: peer.git_base_url,
-                access_level: peer.access_level,
-                banned: peer.banned,
-            },
-        ),
+        Ok(Some(peer)) => match access::ban_on(state.backend.as_ref(), &state.cipher, &peer).await {
+            Ok(ban) => json_response(
+                StatusCode::OK,
+                &PeerLookup {
+                    web_base_url: peer.web_base_url,
+                    git_base_url: peer.git_base_url,
+                    access_level: peer.access_level,
+                    banned: ban.is_some(),
+                },
+            ),
+            Err(e) => peers_unavailable(&e),
+        },
         Ok(None) => (StatusCode::NOT_FOUND, "no such peer").into_response(),
         Err(e) => peers_unavailable(&e),
     }
@@ -75,13 +79,12 @@ struct PeerInfo {
 /// `AppContext::peer_cache`. Excludes banned peers: cut off means cut off
 /// everywhere, not just fork/PR-proxy.
 pub(crate) async fn handler_peers_list(State(state): State_) -> Response {
-    let peers = match access::list_all_peers(state.backend.as_ref(), &state.cipher).await {
+    let peers = match access::list_open_peers(state.backend.as_ref(), &state.cipher).await {
         Ok(peers) => peers,
         Err(e) => return peers_unavailable(&e),
     };
     let out: Vec<PeerInfo> = peers
         .into_iter()
-        .filter(|p| !p.banned)
         .map(|p| PeerInfo {
             name: p.name,
             web_base_url: shown_url(&p.web_base_url),
@@ -107,10 +110,9 @@ pub(crate) async fn handler_peer_repos(State(state): State_) -> Response {
 }
 
 async fn listed_peers(state: &FederationState) -> anyhow::Result<Vec<ListedPeer>> {
-    let peers = access::list_all_peers(state.backend.as_ref(), &state.cipher).await?;
+    let peers = access::list_open_peers(state.backend.as_ref(), &state.cipher).await?;
     Ok(peers
         .into_iter()
-        .filter(|p| !p.banned)
         .map(|p| ListedPeer {
             name: p.name,
             web_base_url: p.web_base_url,
@@ -212,8 +214,10 @@ pub(crate) async fn handler_credential_lookup(
         Ok(None) => return (StatusCode::NOT_FOUND, "no such peer").into_response(),
         Err(e) => return peers_unavailable(&e),
     };
-    if peer.banned {
-        return (StatusCode::FORBIDDEN, "peer is banned").into_response();
+    match access::ban_on(state.backend.as_ref(), &state.cipher, &peer).await {
+        Ok(None) => {}
+        Ok(Some(_)) => return (StatusCode::FORBIDDEN, "peer is banned").into_response(),
+        Err(e) => return peers_unavailable(&e),
     }
     if peer.access_level != PeerAccessLevel::Full {
         return (StatusCode::FORBIDDEN, "peer isn't linked at full access level").into_response();

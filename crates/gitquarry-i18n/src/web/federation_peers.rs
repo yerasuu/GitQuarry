@@ -209,6 +209,10 @@ msg!(changed_meanwhile(name: &str) {
     Locale::Es => "'{name}' ha cambiado al mismo tiempo, inténtalo de nuevo",
     Locale::En => "'{name}' changed at the same time, try again",
 });
+msg!(partly_unbanned(lifted: &str, left: &str) {
+    Locale::Es => "la instancia sigue vetada: el veto se ha levantado de {lifted}, pero no de '{left}'; inténtalo de nuevo",
+    Locale::En => "the instance is still banned: the ban was lifted from {lifted}, but not from '{left}', try again",
+});
 msg!(no_reason_recorded() { Locale::Es => "sin motivo registrado", Locale::En => "no reason recorded" });
 msg!(previously_banned(name: &str, reason: &str) {
     Locale::Es => "'{name}' se vetó anteriormente ({reason}); levanta antes el veto",
@@ -227,8 +231,8 @@ msg!(linked_twice(name: &str) {
     Locale::En => "the same instance as '{name}': delete one of the two",
 });
 msg!(twin_banned(name: &str) {
-    Locale::Es => "es la misma instancia que '{name}', que está vetada, pero este enlace sigue funcionando: veta este también, o elimínalo",
-    Locale::En => "the same instance as '{name}', which is banned, but this link still works: ban this one too, or delete it",
+    Locale::Es => "es la misma instancia que '{name}', cuyo veto también cubre este enlace: elimina este",
+    Locale::En => "the same instance as '{name}', whose ban covers this link too: delete this one",
 });
 msg!(instance_check_failed(detail: &str) {
     Locale::Es => "no se ha podido comprobar la instancia: {detail}",

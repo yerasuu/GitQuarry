@@ -305,7 +305,7 @@ impl PeerOverrides {
 }
 
 async fn load_overrides(backend: &dyn Backend, cipher: &Cipher, transport: PeerTransport) -> HashMap<String, u32> {
-    let peers = match access::list_all_peers(backend, cipher).await {
+    let peers = match access::list_open_peers(backend, cipher).await {
         Ok(peers) => peers,
         Err(e) => {
             tracing::warn!(target: "gitquarry_federation::rate_limit", error = %format!("{e:#}"), "couldn't read the peers' rate limit overrides");
@@ -313,8 +313,8 @@ async fn load_overrides(backend: &dyn Backend, cipher: &Cipher, transport: PeerT
         }
     };
     let mut lookups = tokio::task::JoinSet::new();
-    // A banned peer is cut off everywhere, a raised ceiling included.
-    for (order, peer) in peers.into_iter().filter(|p| !p.banned).enumerate() {
+    // Only open ones: a banned peer is cut off everywhere, a raised ceiling included.
+    for (order, peer) in peers.into_iter().enumerate() {
         let Some(max) = peer.rate_limit_override else {
             continue;
         };
@@ -338,7 +338,7 @@ async fn load_overrides(backend: &dyn Backend, cipher: &Cipher, transport: PeerT
     if tokio::time::timeout(RESOLVE_BUDGET, all).await.is_err() {
         tracing::warn!(target: "gitquarry_federation::rate_limit", budget_secs = RESOLVE_BUDGET.as_secs(), "resolving the overridden peers' hosts ran out of time; the rest go without their override until the next reload");
     }
-    // `list_all_peers` is sorted by name: where two peers with an override
+    // `list_open_peers` is sorted by name: where two peers with an override
     // share an address the first name wins.
     resolved.sort_by_key(|(order, _, _)| *order);
     let mut by_client = HashMap::with_capacity(resolved.len());

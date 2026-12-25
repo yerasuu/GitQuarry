@@ -177,7 +177,7 @@ async fn run() -> Result<()> {
 /// a URL were refused are kept as they are and refused at call time
 /// (`validate::require_usable_peer`); this names them once at startup so
 /// the operator sees what stopped working. Links to an instance that has
-/// another are named too, since a ban of one leaves the other working. Never
+/// another are named too, since each has an access level of its own. Never
 /// fatal.
 async fn warn_about_stored_peers(state: &FederationState) {
     let peers = match gitquarry_federation::access::list_all_peers(state.backend.as_ref(), &state.cipher).await {
@@ -194,7 +194,7 @@ async fn warn_about_stored_peers(state: &FederationState) {
     }
     for peer in &peers {
         for other in gitquarry_federation::access::other_links(&peers, peer) {
-            tracing::warn!(target: "gitquarry_federation", peer = %peer.name, other = %other.name, "one instance is linked under two names, each with its own access level and ban: delete one on /_peers");
+            tracing::warn!(target: "gitquarry_federation", peer = %peer.name, other = %other.name, "one instance is linked under two names, each with its own access level: delete one on /_peers");
         }
     }
 }

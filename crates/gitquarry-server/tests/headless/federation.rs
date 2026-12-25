@@ -12,6 +12,8 @@ use gitquarry_core::domain::repo;
 use gitquarry_core::peer_guard::PeerTransport;
 use gitquarry_core::storage::audit;
 use gitquarry_core::storage::entities::Visibility;
+use gitquarry_federation::access;
+use gitquarry_federation::entities::Peer;
 use gitquarry_federation::gossip::GossipCandidateWire;
 use gitquarry_federation::state::FederationState;
 use gitquarry_i18n::Locale;
@@ -436,7 +438,31 @@ async fn a_node_without_a_ui_links_becomes_a_sister_bans_and_gossips() {
     }
     let error = b.refused(&["federation", "peer", "remove", "mallory"], "");
     assert!(error.contains("mallory"), "{error}");
-    b.ok(&["federation", "peer", "unban", "mallory"], "");
+
+    // A second link to it, as versions up to 0.7 allowed: one ban, one unban.
+    let bucket = b.ctx().await;
+    let (stored, _) = Peer::get(bucket.backend().as_ref(), &bucket.cipher, "mallory")
+        .await
+        .unwrap();
+    let twin = Peer {
+        name: "mallory-2".to_string(),
+        banned: false,
+        ..stored.unwrap()
+    };
+    access::put_peer(bucket.backend().as_ref(), &bucket.cipher, &twin, None)
+        .await
+        .unwrap();
+    let ban_column = |list: &str| -> Vec<String> {
+        let rows = list.lines().filter(|line| line.starts_with("mallory"));
+        rows.map(|row| row.split('\t').next_back().unwrap().to_string())
+            .collect()
+    };
+    let list = b.ok(&["federation", "peer", "list"], "");
+    assert_eq!(ban_column(&list), ["sends spam"; 2], "{list}");
+    b.ok(&["federation", "peer", "unban", "mallory-2"], "");
+    let list = b.ok(&["federation", "peer", "list"], "");
+    assert_eq!(ban_column(&list), ["no"; 2], "{list}");
+    b.ok(&["federation", "peer", "remove", "mallory-2"], "");
     let list = banned(a_url.clone()).await;
     assert!(!list.contains("mallory"), "{list}");
     b.ok(&["federation", "peer", "remove", "mallory"], "");
