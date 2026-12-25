@@ -213,7 +213,9 @@ async fn peer(ctx: &AppContext, config: &Config, action: &str, args: &Args) -> R
                 "full" => PeerAccessLevel::Full,
                 other => bail!("'{other}' is not browse_only, browse_and_fork or full"),
             };
-            domain::peer::set_access_level(backend, cipher, name, level).await?;
+            // As for `remove`, here and in `rate-limit`.
+            let set = domain::peer::set_access_level(backend, cipher, name, level).await?;
+            ensure!(set, "no peer is called '{name}'");
             record(ctx, "peer.access", name, Some(access_level_name(level).to_string())).await;
             "changed"
         }
@@ -226,7 +228,8 @@ async fn peer(ctx: &AppContext, config: &Config, action: &str, args: &Args) -> R
                         .with_context(|| format!("'{value}' is neither a number of requests nor `default`"))?,
                 ),
             };
-            domain::peer::set_rate_limit_override(backend, cipher, name, max).await?;
+            let set = domain::peer::set_rate_limit_override(backend, cipher, name, max).await?;
+            ensure!(set, "no peer is called '{name}'");
             record(ctx, "peer.rate_limit", name, Some(args.values[1].clone())).await;
             "changed"
         }
