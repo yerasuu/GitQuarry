@@ -7,7 +7,7 @@ use axum::body::Body;
 use axum::http::{Method, Request, StatusCode, header};
 use gitquarry_core::api;
 use gitquarry_core::api::limits::ApiLimits;
-use gitquarry_core::app::AppContext;
+use gitquarry_core::app::{AppContext, TrackerLink};
 use gitquarry_core::auth::domain::pat::{self, Lifetime};
 use gitquarry_core::auth::entities::{ApiGrant, ApiScope, Permission};
 use gitquarry_core::config::ApiSection;
@@ -20,6 +20,7 @@ use gitquarry_wire::tracker::{IssueFlagDto, IssueFlagRequest};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// `alice`'s private `alice/proj`, where `dave` is a developer, `bob` a
 /// reporter and `eve` nothing.
@@ -484,6 +485,76 @@ async fn pages_are_capped_and_resume_from_the_cursor() {
         .await;
     assert_eq!(page.status, StatusCode::BAD_REQUEST, "{}", page.body);
     assert_eq!(code(&page), "invalid_cursor");
+}
+
+/// Forwards to the tracker at `base_url` and adds up the bytes of its answers.
+async fn measured(base_url: String) -> (String, Arc<AtomicUsize>) {
+    let bytes = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&bytes);
+    let forward = move |request: Request<Body>| {
+        let (base_url, counted) = (base_url.clone(), Arc::clone(&counted));
+        async move {
+            let answer = reqwest::Client::new()
+                .get(format!("{base_url}{}", request.uri()))
+                .headers(request.headers().clone())
+                .send()
+                .await
+                .unwrap();
+            let status = answer.status();
+            let body = answer.bytes().await.unwrap();
+            counted.fetch_add(body.len(), Ordering::SeqCst);
+            (status, body)
+        }
+    };
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let app = axum::Router::new().fallback(forward);
+    tokio::spawn(async move { axum::serve(listener, app).await });
+    (format!("http://{addr}"), bytes)
+}
+
+/// A page of one issue used to fetch every issue of the repo with its body
+/// (#794).
+#[tokio::test]
+async fn a_page_fetches_only_its_own_issues_from_the_tracker() {
+    const BODY: usize = 20_000;
+    let mut fx = fixture(true).await;
+    let alice = fx.token("alice", &[ApiScope::TrackerWrite]).await;
+    let mut filed = Vec::new();
+    for n in 0..5 {
+        filed.push(fx.file(&alice, &format!("bug {n}"), &"x".repeat(BODY)).await);
+    }
+    let link = fx.ctx.tracker.as_ref().unwrap();
+    let (base_url, bytes) = measured(link.base_url.clone()).await;
+    let tracker = TrackerLink {
+        base_url,
+        internal_token: link.internal_token.clone(),
+        http: link.http.clone(),
+    };
+    let base = gitquarry_test_support::ctx(fx._dir.path());
+    fx.ctx = Arc::new(AppContext {
+        tracker: Some(tracker),
+        backend: Arc::clone(&fx.ctx.backend),
+        cipher: Arc::clone(&fx.ctx.cipher),
+        ..base
+    });
+
+    // Limits that change between pages: a page starts where the last one ended.
+    let mut seen = Vec::new();
+    let mut cursor = String::new();
+    for limit in [1, 2, 1, 1] {
+        let before = bytes.load(Ordering::SeqCst);
+        let query = format!("/issues?q=bug%20sort:created-asc&limit={limit}&cursor={cursor}");
+        let page = fx.get(&query, &alice).await;
+        assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+        let sent = bytes.load(Ordering::SeqCst) - before;
+        assert!(sent < (limit + 1) * BODY, "{sent} bytes for a page of {limit}");
+        assert!(sent > limit * BODY, "{sent} bytes: not through the measured link");
+        seen.extend(numbers(&page));
+        cursor = json(&page)["next_cursor"].as_str().unwrap_or_default().to_string();
+    }
+    assert_eq!(seen, filed);
+    assert_eq!(cursor, "", "a page after the last one");
 }
 
 #[tokio::test]

@@ -125,7 +125,7 @@ pub enum IssueViewSort {
     Priority(Vec<String>),
 }
 
-/// `GET /_internal/issues/view?view=<json>` (webui → tracker): one page of
+/// `GET /_internal/issues/view?view=<json>` (core and webui → tracker): one page of
 /// the filtered listing, so the rest of the repo's issues stay in tracker.
 /// Every filter set must match.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -148,6 +148,11 @@ pub struct IssueViewRequest {
     /// 1-based; a page past the last one reads as the last one.
     pub page: usize,
     pub page_size: usize,
+    /// Starts the answer after this many matches, whatever `page` says, for a
+    /// listing whose page size may change from one page to the next. Past the
+    /// last match the answer has no issues.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offset: Option<usize>,
 }
 
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
@@ -155,7 +160,7 @@ pub struct IssueViewPage {
     /// Matches by status, whichever one the request lists.
     pub open: usize,
     pub closed: usize,
-    /// The page served.
+    /// The page served; means nothing under [`IssueViewRequest::offset`].
     pub page: usize,
     /// The rows of that page, the only ones sent with their bodies.
     pub issues: Vec<IssueSummary>,

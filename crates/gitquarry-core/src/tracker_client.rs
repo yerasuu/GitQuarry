@@ -188,28 +188,18 @@ pub async fn health(tracker: &TrackerLink) -> Result<()> {
 
 // ---- issues ----
 
-pub async fn list_issues(
-    tracker: &TrackerLink,
-    uid: &Uid,
-    status: Option<&str>,
-) -> Result<PartialListing<IssueSummary>> {
-    let mut url = endpoint(tracker, uid, &["issues"])?;
-    if let Some(status) = status {
-        url.query_pairs_mut().append_pair("status", status);
-    }
-    get_listing(tracker, url).await
-}
-
 /// Every issue set to milestone `number`, open and closed. A tracker that
 /// predates the filter answers with every issue of the repo, so check each
-/// one's `milestone`.
+/// one's `milestone`. Every `body` comes empty.
 pub async fn issues_in_milestone(
     tracker: &TrackerLink,
     uid: &Uid,
     number: u64,
 ) -> Result<PartialListing<IssueSummary>> {
     let mut url = endpoint(tracker, uid, &["issues"])?;
-    url.query_pairs_mut().append_pair("milestone", &number.to_string());
+    url.query_pairs_mut()
+        .append_pair("milestone", &number.to_string())
+        .append_pair("brief", "1");
     get_listing(tracker, url).await
 }
 

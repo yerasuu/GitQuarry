@@ -1,5 +1,5 @@
 //! One filtered, sorted page of a repo's issues, cut here so the loopback
-//! answer carries only what the web UI's issue list shows.
+//! answer carries only what the web UI's issue list or the API's shows.
 
 use super::dto::issue_summary;
 use super::listing::IssueListings;
@@ -84,7 +84,7 @@ fn cut(all: &[IssueMeta], states: &[WorkflowState], request: &IssueViewRequest) 
     let page = request.page.clamp(1, matched.len().div_ceil(size).max(1));
     let issues = matched
         .into_iter()
-        .skip((page - 1) * size)
+        .skip(request.offset.unwrap_or((page - 1) * size))
         .take(size)
         .map(|(issue, _)| issue_summary(issue.clone(), states))
         .collect();

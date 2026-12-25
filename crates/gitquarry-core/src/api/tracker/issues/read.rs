@@ -12,7 +12,8 @@ use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use gitquarry_wire::tracker::{
-    AssigneeFilter, IssueQuery, IssueStatus, IssueSummary, MilestoneFilter, MilestoneSummaryDto, QuerySort, StateFilter,
+    AssigneeFilter, IssueQuery, IssueStatus, IssueValueFilter, IssueViewRequest, IssueViewSort, MilestoneFilter,
+    MilestoneSummaryDto, QuerySort, StateFilter,
 };
 use std::sync::Arc;
 
@@ -80,32 +81,45 @@ fn filter(uri: &Uri, me: &str) -> Result<Filter, ApiError> {
     Ok(Filter { query, status, scope })
 }
 
-/// Whether `issue` passes every filter of `q` but its state and sort,
-/// as the web UI's issue list (tracker's `/_internal/issues/view`) does.
-fn keeps(q: &IssueQuery, issue: &IssueSummary, milestones: &[MilestoneSummaryDto]) -> bool {
-    let assigned = |name: &str| issue.assignees.iter().any(|a| a == name);
-    q.labels.iter().all(|l| issue.labels.contains(l))
-        && (!q.no_label || issue.labels.is_empty())
-        && match &q.assignee {
-            None => true,
-            Some(AssigneeFilter::None) => issue.assignees.is_empty(),
-            // Resolved to the token's owner by `filter`.
-            Some(AssigneeFilter::Me) => false,
-            Some(AssigneeFilter::User(name)) => assigned(name),
-        }
-        && match (&q.milestone, issue.milestone) {
-            (None, _) => true,
-            (Some(MilestoneFilter::None), milestone) => milestone.is_none(),
-            (Some(MilestoneFilter::Named(_)), None) => false,
-            (Some(MilestoneFilter::Named(name)), Some(number)) => {
-                name.parse() == Ok(number) || milestones.iter().any(|m| m.number == number && m.title == *name)
-            }
-        }
-        && q.author.as_ref().is_none_or(|author| issue.author == *author)
-        && q.text.iter().all(|word| {
-            let word = word.to_ascii_lowercase();
-            issue.title.to_ascii_lowercase().contains(&word) || issue.body.to_ascii_lowercase().contains(&word)
-        })
+/// What tracker is asked for: the `limit` issues after the first `skip` that
+/// `filter` keeps. `milestones` turns a milestone named by title into numbers.
+fn view_request(filter: Filter, milestones: &[MilestoneSummaryDto], skip: usize, limit: usize) -> IssueViewRequest {
+    let q = filter.query;
+    IssueViewRequest {
+        status: filter.status,
+        // Resolved to the token's owner by `filter`; as it stands it names nobody.
+        matches_nothing: q.assignee == Some(AssigneeFilter::Me),
+        labels: q.labels,
+        no_label: q.no_label,
+        assignee: q.assignee.and_then(|assignee| match assignee {
+            AssigneeFilter::None => Some(IssueValueFilter::Unset),
+            AssigneeFilter::Me => None,
+            AssigneeFilter::User(name) => Some(IssueValueFilter::Is(name)),
+        }),
+        milestone: q.milestone.map(|milestone| match milestone {
+            MilestoneFilter::None => IssueValueFilter::Unset,
+            MilestoneFilter::Named(name) => IssueValueFilter::Is(name.parse().map_or_else(
+                |_| {
+                    milestones
+                        .iter()
+                        .filter(|m| m.title == name)
+                        .map(|m| m.number)
+                        .collect()
+                },
+                |number| vec![number],
+            )),
+        }),
+        author: q.author,
+        text: q.text,
+        sort: match q.sort {
+            Some(QuerySort::CreatedAsc) => IssueViewSort::Oldest,
+            Some(QuerySort::UpdatedDesc) => IssueViewSort::Updated,
+            _ => IssueViewSort::Newest,
+        },
+        page_size: limit,
+        offset: Some(skip),
+        ..IssueViewRequest::default()
+    }
 }
 
 /// `GET /_api/v1/repos/{uid}/issues[?q=][&status=]`: one page of the
@@ -136,42 +150,35 @@ pub(in crate::api) async fn list(
         })
         .transpose()?
         .unwrap_or(0);
-    let status = filter.status.map(|s| match s {
-        IssueStatus::Open => "open",
-        IssueStatus::Closed => "closed",
-    });
-    let listed = tracker_client::list_issues(gate.link, repo_uid, status)
-        .await
-        .map_err(|e| tracker_error(&e))?;
-    let (mut issues, mut unreadable) = (listed.items, listed.unreadable);
     let by_title =
         matches!(&filter.query.milestone, Some(MilestoneFilter::Named(name)) if name.parse::<u64>().is_err());
-    let milestones = if by_title {
+    let (milestones, unread_milestones) = if by_title {
         let listed = tracker_client::list_milestones(gate.link, repo_uid)
             .await
             .map_err(|e| tracker_error(&e))?;
-        unreadable += listed.unreadable;
-        listed.items
+        (listed.items, listed.unreadable)
     } else {
-        Vec::new()
+        (Vec::new(), 0)
     };
-    issues.retain(|issue| keeps(&filter.query, issue, &milestones));
-    match filter.query.sort {
-        Some(QuerySort::CreatedAsc) => issues.sort_by_key(|issue| issue.number),
-        Some(QuerySort::UpdatedDesc) => {
-            issues.sort_by(|a, b| b.updated_at.cmp(&a.updated_at).then_with(|| b.number.cmp(&a.number)))
-        }
-        _ => issues.sort_by_key(|issue| std::cmp::Reverse(issue.number)),
-    }
-    let total = issues.len();
-    let end = skip.saturating_add(page.limit()).min(total);
-    let items = issues
+    let status = filter.status;
+    let request = view_request(filter, &milestones, skip, page.limit());
+    let view = tracker_client::issue_view(gate.link, repo_uid, &request)
+        .await
+        .map_err(|e| tracker_error(&e))?;
+    let unreadable = view.unreadable + unread_milestones;
+    let total = match status {
+        Some(IssueStatus::Open) => view.open,
+        Some(IssueStatus::Closed) => view.closed,
+        None => view.open + view.closed,
+    };
+    let end = skip.saturating_add(view.issues.len());
+    let more = !view.issues.is_empty() && end < total;
+    let items = view
+        .issues
         .into_iter()
-        .skip(skip)
-        .take(page.limit())
         .map(|issue| gate.issue(&headers, issue))
         .collect();
-    let next_cursor = (end < total)
+    let next_cursor = more
         .then(|| cursor::seal(&ctx.cipher, &scope, &end.to_string()))
         .transpose()?;
     Ok(Json(PartialPage {

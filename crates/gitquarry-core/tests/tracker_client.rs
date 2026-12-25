@@ -7,6 +7,7 @@ use gitquarry_core::tracker_client::{self, TrackerRefusal};
 use gitquarry_test_support::module_process::free_port;
 use gitquarry_wire::Uid;
 use gitquarry_wire::ipc::INTERNAL_TOKEN_HEADER;
+use gitquarry_wire::tracker::IssueViewRequest;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -72,10 +73,10 @@ fn last_target(fake: &Fake) -> String {
 #[tokio::test]
 async fn a_request_carries_the_internal_token_and_the_repo_uid() {
     let (tracker, fake) = tracker_answering(StatusCode::OK, "[]").await;
-    let issues = tracker_client::list_issues(&tracker, &uid(), None).await.unwrap();
-    assert!(issues.items.is_empty());
+    let ids = tracker_client::issue_state_ids(&tracker, &uid()).await.unwrap();
+    assert!(ids.is_empty());
     let seen = fake.seen.lock().unwrap();
-    assert_eq!(seen[0].target, "/_internal/issues?uid=abc123");
+    assert_eq!(seen[0].target, "/_internal/issues/state-ids?uid=abc123");
     assert_eq!(seen[0].token.as_deref(), Some(TOKEN));
 }
 
@@ -90,21 +91,21 @@ async fn a_base_url_with_a_trailing_slash_does_not_double_it() {
 #[tokio::test]
 async fn query_values_are_encoded_as_one_value_each() {
     let (tracker, fake) = tracker_answering(StatusCode::OK, "[]").await;
-    tracker_client::list_issues(&tracker, &uid(), Some("a&uid=evil#x y"))
+    tracker_client::search_issues(&tracker, &uid(), "a&uid=evil#x y", 10)
         .await
         .unwrap();
     let target = last_target(&fake);
-    assert!(target.starts_with("/_internal/issues?uid=abc123&status="), "{target}");
+    assert!(target.starts_with("/_internal/issues?uid=abc123&q="), "{target}");
     assert!(!target.contains('#') && !target.contains(' '), "{target}");
     assert_eq!(target.matches("uid=").count(), 1, "{target}");
-    assert!(target.contains("status=a%26uid%3Devil%23x+y"), "{target}");
+    assert!(target.contains("q=a%26uid%3Devil%23x+y"), "{target}");
 }
 
 #[tokio::test]
 async fn a_narrowed_issue_list_asks_tracker_for_only_those_issues() {
     let (tracker, fake) = tracker_answering(StatusCode::OK, "[]").await;
     tracker_client::issues_in_milestone(&tracker, &uid(), 4).await.unwrap();
-    assert_eq!(last_target(&fake), "/_internal/issues?uid=abc123&milestone=4");
+    assert_eq!(last_target(&fake), "/_internal/issues?uid=abc123&milestone=4&brief=1");
     tracker_client::search_issues(&tracker, &uid(), "a&limit=9", 10)
         .await
         .unwrap();
@@ -118,8 +119,11 @@ async fn a_narrowed_issue_list_asks_tracker_for_only_those_issues() {
 async fn a_uid_with_separators_stays_in_its_query_value() {
     let (tracker, fake) = tracker_answering(StatusCode::OK, "[]").await;
     let hostile = Uid::from("x&uid=other/../y".to_string());
-    tracker_client::list_issues(&tracker, &hostile, None).await.unwrap();
-    assert_eq!(last_target(&fake), "/_internal/issues?uid=x%26uid%3Dother%2F..%2Fy");
+    tracker_client::issue_state_ids(&tracker, &hostile).await.unwrap();
+    assert_eq!(
+        last_target(&fake),
+        "/_internal/issues/state-ids?uid=x%26uid%3Dother%2F..%2Fy"
+    );
 }
 
 #[tokio::test]
@@ -174,7 +178,9 @@ async fn a_404_on_a_lookup_is_none_not_an_error() {
 #[tokio::test]
 async fn a_404_on_an_issue_listing_is_an_error_not_an_empty_list() {
     let (tracker, _) = tracker_answering(StatusCode::NOT_FOUND, "").await;
-    let err = tracker_client::list_issues(&tracker, &uid(), None).await.unwrap_err();
+    let err = tracker_client::issue_view(&tracker, &uid(), &IssueViewRequest::default())
+        .await
+        .unwrap_err();
     assert!(err.to_string().contains("404"), "{err}");
     let err = tracker_client::issues_by_number(&tracker, &uid(), &[1])
         .await
@@ -286,10 +292,10 @@ async fn a_tracker_that_never_answers_times_out() {
 #[tokio::test]
 async fn an_unusable_base_url_fails_before_any_request() {
     let tracker = link("not a url".to_string());
-    let err = tracker_client::list_issues(&tracker, &uid(), None).await.unwrap_err();
+    let err = tracker_client::issue_state_ids(&tracker, &uid()).await.unwrap_err();
     assert!(err.to_string().contains("isn't a valid URL"), "{err}");
     let tracker = link("mailto:ops@example.com".to_string());
-    let err = tracker_client::list_issues(&tracker, &uid(), None).await.unwrap_err();
+    let err = tracker_client::issue_state_ids(&tracker, &uid()).await.unwrap_err();
     assert!(err.to_string().contains("can't carry a path"), "{err}");
 }
 

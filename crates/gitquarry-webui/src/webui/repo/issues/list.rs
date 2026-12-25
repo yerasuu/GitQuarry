@@ -348,6 +348,7 @@ impl IssueListQuery {
             },
             page: self.page,
             page_size: PAGE_SIZE,
+            offset: None,
         }
     }
 }
