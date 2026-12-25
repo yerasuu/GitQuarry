@@ -19,7 +19,7 @@ One binary, `gitquarry` (`crates/gitquarry-server`), over `gitquarry-core` (ssh,
 
 ## Storage
 
-- `s3db`/`s3db-crypto`/`s3db-macros` are a separate project (`https://git.yerasuu.com/yerasuu/s3db`), a git dependency pinned by tag, never a branch. Changing the engine means tagging there first, then bumping the tag here. Fetching needs `net.git-fetch-with-cli` (already set) and a reachable instance — which it is not while its own bucket is being migrated, so build before stopping the server.
+- `s3db`/`s3db-crypto`/`s3db-macros` are a separate project (`https://git.yerasuu.com/yerasuu/s3db`), a git dependency pinned by tag, never a branch (exception by owner order of 2026-12-25: branch `develop` until s3db 0.8.0 is published, then back to a tag). Changing the engine means tagging there first, then bumping the tag here. Fetching needs `net.git-fetch-with-cli` (already set) and a reachable instance — which it is not while its own bucket is being migrated, so build before stopping the server.
 - New entities use `s3db` (`Collection`/`Entity`/`SecondaryIndex`), not the `Remote` prefix pattern — except LFS objects, release files and git data (packs/manifest), which stay on `Remote`.
 - `#[entity(collection = "…")]` needs a literal, so a per-repo collection is built with `Collection::new_owned(prefix)` — see `settings::owner_index`, `access::repo_permission_index`.
 
@@ -58,6 +58,10 @@ One binary, `gitquarry` (`crates/gitquarry-server`), over `gitquarry-core` (ssh,
   (upload-pack/receive-pack excepted — they don't take it).
 - `unsafe_code = forbid`, clippy `all = warn`, no bypasses.
   `cargo fmt` before committing (`max_width = 120`).
+- Every dependency (normal, dev, build, target-specific), even one used by a single crate, is
+  declared in `[workspace.dependencies]` of the root `Cargo.toml`; crates only write
+  `workspace = true` plus the features they need, and `default-features = false` goes in the
+  workspace entry. Caught by: `dependency-outside-workspace`.
 - No speculative abstraction: fix what was asked, nothing alongside
   it. No oversized files — a module outgrowing its siblings becomes
   a directory module. Custom macros only after a pattern repeats
@@ -250,6 +254,7 @@ are heuristics too weak to block and only ask a human to look.
 | AI attribution in commits | `check-practices.sh` → `ai-attribution` |
 | Format violations | `cargo fmt --check` |
 | Semver breaks (libraries) | `cargo semver-checks` |
+| Dependency declared in a member | `check-practices.sh` → `dependency-outside-workspace` |
 
 <!-- kanbrain:start v0.9.22 -->
 ## Project memory: kanbrain
