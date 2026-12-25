@@ -14,7 +14,7 @@
 //! as rmp 0.8 writes them: integers in their smallest form, strings, arrays
 //! and maps with the smallest length header, and every float as a 9-byte
 //! float 64. If s3db changes its encoding this goes stale silently, which is
-//! what the boundary test in `tests/domain_package.rs` is there to catch.
+//! what the boundary test in `tests/registry/domain_package.rs` is there to catch.
 
 use anyhow::{Context, Result};
 use serde::Serialize;

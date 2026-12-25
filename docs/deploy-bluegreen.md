@@ -281,7 +281,7 @@ Same release, two processes: safe by construction.
   process holds the bucket: one that is killed never keeps another from
   starting, publishing or deleting, except for the blobs it was reclaiming
   (up to 10 minutes). Tested with two real processes by
-  `crates/gitquarry-artifacts/tests/two_processes.rs`.
+  `crates/gitquarry-artifacts/tests/service/two_processes.rs`.
 
 Two releases, one process each: not proven, and refused here.
 

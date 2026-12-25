@@ -1117,7 +1117,7 @@ mod npm {
     }
 
     /// The document without the publish times, which depend on the clock, and
-    /// without `_rev`; `tests/web_removal.rs` checks what that is for.
+    /// without `_rev`; `tests/registry/web_removal.rs` checks what that is for.
     fn without_times(mut doc: Value) -> Value {
         let doc_fields = doc.as_object_mut().unwrap();
         doc_fields.remove("_rev");
