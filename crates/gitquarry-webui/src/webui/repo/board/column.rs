@@ -51,6 +51,10 @@ pub(super) fn render_column(
                     }
                 }
             }
+            // Above the cards, so that the panel opens next to its button.
+            @if can_manage {
+                (column_menu(page, column_index, column, bound))
+            }
             div class="board-cards" {
                 @for card in column.cards.iter().filter(|c| filter.shows(&c.card, &page.data)) {
                     (render_card(page, card, place))
@@ -60,7 +64,6 @@ pub(super) fn render_column(
                 }
             }
             @if can_manage {
-                (column_menu(page, column_index, column, bound))
                 (add_card(page, column_index))
             }
         }

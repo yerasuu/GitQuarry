@@ -112,3 +112,15 @@ async fn every_form_on_the_board_that_posts_carries_the_csrf_token() {
         assert!(form.contains(r#"name="csrf""#), "{form}");
     }
 }
+
+/// The panel opens in the flow, so where it sits in the column is where the
+/// reader has to look for it: by its button, not below every card.
+#[tokio::test]
+async fn a_column_menu_opens_above_the_cards() {
+    let f = tracker_fixture(&[]).await;
+    two_columns(&f).await;
+    let html = page_as(&f, "dev", Permission::Developer).await;
+    let menu = html.find(r#"<summary aria-label="actions of column A">"#).unwrap();
+    let cards = html.find(r#"<div class="board-cards">"#).unwrap();
+    assert!(menu < cards, "{html}");
+}

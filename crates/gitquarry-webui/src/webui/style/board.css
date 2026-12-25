@@ -44,7 +44,7 @@
                     background: var(--board-card); box-shadow: var(--shadow); }
 .board-column > .board-menu > .board-menu-panel { margin: 0 0 0.5rem; }
 .board-menu-action, .board-menu-form { margin: 0; }
-.board-menu-action button { width: 100%; text-align: left; background: transparent; border-color: transparent; box-shadow: none; }
+#content .board-menu-action button { width: 100%; justify-content: flex-start; text-align: left; background: transparent; border-color: transparent; box-shadow: none; }
 .board-menu-section > summary { padding: var(--pad-y-sm) var(--pad-x-sm); border-radius: var(--radius-sm); cursor: pointer; }
 .board-menu-action button:hover, .board-menu-section > summary:hover { background: var(--surface-3); }
 .board-menu-danger > summary, .board-menu-danger button { color: var(--danger-600); }
