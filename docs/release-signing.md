@@ -8,7 +8,7 @@ what each piece proves, and what it leaves open.
 Scripts: `scripts/deploy/make-provenance.sh`, `scripts/deploy/sign-release.sh`
 (owner's machine), `scripts/deploy/verify-release.sh` (deploy target).
 Signers: `deploy/release-signers`. Tested by
-`crates/gitquarry-server/tests/release_verify.rs`.
+`crates/gitquarry-server/tests/mirror/release_verify.rs`.
 
 Based on [git verify-tag](https://git-scm.com/docs/git-verify-tag),
 [git config: gpg.ssh.allowedSignersFile, gpg.minTrustLevel](https://git-scm.com/docs/git-config)

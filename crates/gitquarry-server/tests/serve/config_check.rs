@@ -615,15 +615,15 @@ fn the_example_configs_of_the_modules_hold_no_unknown_key() {
     for (name, example) in [
         (
             "gitquarry-federation.toml",
-            include_str!("../../../deploy/gitquarry-federation.minio-test.toml.example"),
+            include_str!("../../../../deploy/gitquarry-federation.minio-test.toml.example"),
         ),
         (
             "gitquarry-tracker.toml",
-            include_str!("../../../gitquarry-tracker.toml.example"),
+            include_str!("../../../../gitquarry-tracker.toml.example"),
         ),
         (
             "gitquarry-artifacts.toml",
-            include_str!("../../../gitquarry-artifacts.toml.example"),
+            include_str!("../../../../gitquarry-artifacts.toml.example"),
         ),
     ] {
         write_private(s.path(name), example).unwrap();

@@ -850,7 +850,7 @@ every action there, and audits `mirror.delete` with detail `<mirror id>:
 purged N record(s) (D restorable deletion(s), F restorable forced
 overwrite(s), P pending deletion(s))`. `gitquarry repack` reads restore
 points only from the records of existing mirrors, so after the deletion it no
-longer keeps their objects (`gitquarry-server/tests/mirror_force_repack.rs`).
+longer keeps their objects (`gitquarry-server/tests/mirror/mirror_force_repack.rs`).
 A repo's soft deletion leaves its mirrors and records untouched, since
 restoring the repo undoes it; its purge (`domain::repo::purge`, after the
 grace or by an admin, both confirmed by typing the repo's name) removes the

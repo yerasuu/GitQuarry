@@ -10,7 +10,7 @@ Building blocks it calls, each with its own contract:
 [release-compat.md](release-compat.md) (`gitquarry release-compat`, the reader
 floor), `scripts/deploy/README.md` (`smoke.sh`), and
 `deploy/docker-compose.bluegreen.yml` (colours, volumes, `stop_grace_period`).
-Tested by `crates/gitquarry-server/tests/deploy_bluegreen.rs`.
+Tested by `crates/gitquarry-server/tests/deploy/deploy_bluegreen.rs`.
 
 ## Invocation
 

@@ -73,7 +73,7 @@ $key -T gitquarry-deploy@127.0.0.1 id    # `unknown argument`, exit 2
 $key -tt gitquarry-deploy@127.0.0.1      # `PTY allocation request failed`
 ```
 
-`crates/gitquarry-server/tests/deploy_runner.rs` runs the same calls, plus
+`crates/gitquarry-server/tests/deploy/deploy_runner.rs` runs the same calls, plus
 sftp and a port forward, against a real sshd set up from these files.
 
 ## Where each secret lives
