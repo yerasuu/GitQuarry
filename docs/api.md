@@ -103,6 +103,7 @@ changes, and everything in a repo below it:
 | `GET`, `POST /_api/v1/repos/{uid}/merges` | List merge requests (`?status=`, `?q=`), open one (from a fork: `source_repo` is its uid) |
 | `GET`, `PATCH /_api/v1/repos/{uid}/merges/{number}` | One merge request; edit its title, description, labels, assignees, reviewers |
 | `GET /_api/v1/repos/{uid}/merges/{number}/comments` | Its comments, oldest first |
+| `GET /_api/v1/repos/{uid}/merges/{number}/reviews` | Its reviews, oldest first |
 | `GET /_api/v1/repos/{uid}/merges/{number}/diff` | What it changes, from the merge base, for a fork too (`?path=`) |
 | `POST /_api/v1/repos/{uid}/merges/{number}/{comments,reviews}` | Comment, review |
 | `POST /_api/v1/repos/{uid}/merges/{number}/merge` | Merge it (`repo:merge`) |
@@ -585,11 +586,13 @@ Lists answer `{items, next_cursor}` and take `limit` (default 50, at most
 `invalid_parameter` and its hint names the maximum). No list gives a `total`:
 counting would mean walking the whole history, tree or bucket listing.
 
-A merge request's `comments` holds the oldest that fit in one answer. When that
-is fewer than its `comments_total`, `GET .../merges/{number}/comments` lists them
-all; a page of long comments ends before `limit` and has a `next_cursor`.
+A merge request's `comments` and `reviews.items` hold the oldest that fit in one
+answer, the room shared between them. When that is fewer than its
+`comments_total` or `reviews_total`, `GET .../merges/{number}/comments` or
+`.../reviews` lists them all; a page of long ones ends before `limit` and has a
+`next_cursor`. `approved_by` and `changes_requested_by` count every review.
 
-The lists of users, merge requests, issues, milestones and the comments of an issue or a merge request also answer `unreadable`:
+The lists of users, merge requests, issues, milestones, the comments of an issue or a merge request and a merge request's reviews also answer `unreadable`:
 how many stored records are missing from the list because they are damaged and
 can't be parsed. Above 0 the list is incomplete, on every page and whatever the
 filters, since nothing is known about what is missing; the server's log names

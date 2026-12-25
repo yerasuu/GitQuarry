@@ -639,7 +639,8 @@ pub(super) async fn render_merge_detail(
     let listed_reviews = domain::merge_request::list_readable_reviews(ctx, target, number).await?;
     let unreadable_comments = listed_comments.unreadable;
     let unreadable_reviews = listed_reviews.unreadable;
-    let (comments, reviews) = (listed_comments.items, listed_reviews.items);
+    let comments = listed_comments.items;
+    let reviews: Vec<_> = listed_reviews.items.into_iter().map(|(_key, review)| review).collect();
     let counted =
         domain::merge_request::counted_reviews(ctx, target, &target_config.full_name, &reviews, d.head_sha.as_deref())
             .await?;

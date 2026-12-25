@@ -51,33 +51,44 @@ pub async fn list(client: &Client, url: &Url, page: &PageArgs, out: Output) -> R
     }
 }
 
-/// Puts every comment of the merge request at `url` in `mr`, its view, which
-/// leaves out the ones that don't fit in one answer.
-pub async fn all_comments(client: &Client, url: &Url, mr: &mut Value) -> Result<()> {
-    let shown = mr["comments"].as_array().map_or(0, Vec::len);
-    // Missing from a server that never leaves any out.
-    let total = mr["comments_total"].as_u64().unwrap_or(0);
-    if usize::try_from(total).is_ok_and(|total| total <= shown) {
-        return Ok(());
+/// Puts every comment and review of the merge request at `url` in `mr`, its
+/// view, which leaves out the ones that don't fit in one answer.
+pub async fn whole_threads(client: &Client, url: &Url, mr: &mut Value) -> Result<()> {
+    for (segment, pointer, total_key) in [
+        ("comments", "/comments", "comments_total"),
+        ("reviews", "/reviews/items", "reviews_total"),
+    ] {
+        let shown = mr.pointer(pointer).and_then(Value::as_array).map_or(0, Vec::len);
+        // Missing from a server that never leaves any out.
+        let total = mr[total_key].as_u64().unwrap_or(0);
+        if usize::try_from(total).is_ok_and(|total| total <= shown) {
+            continue;
+        }
+        let entries = every_item(client, &below(url, segment)?).await?;
+        mr[total_key] = entries.len().into();
+        if let Some(list) = mr.pointer_mut(pointer) {
+            *list = entries.into();
+        }
     }
-    let url = below(url, "comments")?;
-    let mut comments = Vec::new();
+    Ok(())
+}
+
+/// The `items` of every page of the listing at `url`, however many.
+async fn every_item(client: &Client, url: &Url) -> Result<Vec<Value>> {
+    let mut items = Vec::new();
     let mut cursor = None;
     loop {
         let mut page_url = url.clone();
         append_query(&mut page_url, &[("cursor", cursor.as_deref())]);
         let mut page = client.get(page_url).await?;
-        if let Some(items) = page["items"].as_array_mut() {
-            comments.append(items);
+        if let Some(more) = page["items"].as_array_mut() {
+            items.append(more);
         }
         cursor = page["next_cursor"].as_str().map(str::to_string);
         if cursor.is_none() {
-            break;
+            return Ok(items);
         }
     }
-    mr["comments_total"] = comments.len().into();
-    mr["comments"] = comments.into();
-    Ok(())
 }
 
 /// `url` with one more path segment.

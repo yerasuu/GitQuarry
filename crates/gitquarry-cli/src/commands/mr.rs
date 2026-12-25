@@ -273,7 +273,7 @@ pub async fn run(command: Command, ctx: &Ctx) -> Result<()> {
         Command::View { target } => {
             let url = mr_url(&client, &target, None).await?;
             let mut body = client.get(url.clone()).await?;
-            paging::all_comments(&client, &url, &mut body).await?;
+            paging::whole_threads(&client, &url, &mut body).await?;
             ctx.out.show(&body, describe);
             ctx.out.more(&body);
         }

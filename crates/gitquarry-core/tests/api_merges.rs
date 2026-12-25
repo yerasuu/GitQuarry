@@ -1416,6 +1416,140 @@ async fn merge_request_comments_are_paged_like_every_other_list() {
     assert_eq!(page["items"].as_array().unwrap().len(), 2);
 }
 
+/// Every page of `uri`, none of which may count a damaged record.
+async fn every_item(fx: &Fixture, uri: &str, bearer: &str) -> Vec<Value> {
+    let mut listed = Vec::new();
+    let mut next = uri.to_string();
+    loop {
+        let page = fx.get(&next, bearer).await;
+        assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+        let page = body(&page);
+        assert_eq!(page["unreadable"], 0);
+        listed.extend(page["items"].as_array().unwrap().iter().cloned());
+        let Some(cursor) = page["next_cursor"].as_str() else {
+            return listed;
+        };
+        next = format!("{uri}?cursor={cursor}");
+    }
+}
+
+fn bodies(items: &[Value]) -> Vec<&str> {
+    items.iter().map(|item| item["body"].as_str().unwrap()).collect()
+}
+
+/// 25 bodies of 60 kB, 1.5 MB in all: more than one answer holds.
+fn long_bodies() -> Vec<String> {
+    (0..25).map(|n| format!("{n:02}{}", "c".repeat(60_000))).collect()
+}
+
+#[tokio::test]
+async fn reviews_over_the_response_cap_are_viewed_cut_and_listed_whole() {
+    let dir = tempfile::tempdir().unwrap();
+    let fx = fixture(dir.path()).await;
+    let bob = fx.token("bob", WRITE).await;
+    let alice = fx.token("alice", WRITE).await;
+    let number = fx.open(&bob, "topic-ff").await;
+    let reviews = format!("/_api/v1/repos/:uid/merges/{number}/reviews");
+    let head = fx.view(number, &bob).await["head_sha"].clone();
+    let sent = long_bodies();
+    for text in &sent {
+        let review = json!({"verdict": "commented", "head_sha": head, "body": text});
+        let page = fx.post(&reviews, &alice, review).await;
+        assert!(page.status.is_success(), "{}", page.body);
+    }
+
+    let view = fx.view(number, &bob).await;
+    let shown = view["reviews"]["items"].as_array().unwrap();
+    assert!((10..25).contains(&shown.len()), "{}", shown.len());
+    assert_eq!(shown[0]["body"], sent[0].as_str());
+    assert_eq!(view["reviews_total"], 25);
+
+    let listed = every_item(&fx, &reviews, &bob).await;
+    assert_eq!(bodies(&listed), sent);
+    assert_eq!(listed[0], shown[0], "the view and the list show a review alike");
+}
+
+/// Neither thread may take the whole answer from the other.
+#[tokio::test]
+async fn long_reviews_and_comments_share_the_view() {
+    let dir = tempfile::tempdir().unwrap();
+    let fx = fixture(dir.path()).await;
+    let bob = fx.token("bob", WRITE).await;
+    let alice = fx.token("alice", WRITE).await;
+    let number = fx.open(&bob, "topic-ff").await;
+    let mr = format!("/_api/v1/repos/:uid/merges/{number}");
+    let head = fx.view(number, &bob).await["head_sha"].clone();
+    for text in long_bodies() {
+        let review = json!({"verdict": "commented", "head_sha": head, "body": text});
+        fx.post(&format!("{mr}/reviews"), &alice, review).await;
+        fx.post(&format!("{mr}/comments"), &alice, json!({"body": text})).await;
+    }
+
+    let view = fx.view(number, &bob).await;
+
+    for shown in [&view["reviews"]["items"], &view["comments"]] {
+        let shown = shown.as_array().unwrap().len();
+        assert!((5..12).contains(&shown), "{shown}");
+    }
+    assert_eq!(
+        (&view["reviews_total"], &view["comments_total"]),
+        (&json!(25), &json!(25))
+    );
+}
+
+#[tokio::test]
+async fn merge_request_reviews_are_paged_like_every_other_list() {
+    let dir = tempfile::tempdir().unwrap();
+    let fx = fixture(dir.path()).await;
+    let bob = fx.token("bob", WRITE).await;
+    let alice = fx.token("alice", WRITE).await;
+    let number = fx.open(&bob, "topic-ff").await;
+    let other = fx.open(&bob, "topic-merge").await;
+    let at = |number: u64, query: &str| format!("/_api/v1/repos/:uid/merges/{number}/reviews{query}");
+    let head = fx.view(number, &bob).await["head_sha"].clone();
+    for (verdict, text) in [
+        ("commented", "one"),
+        ("changes_requested", "two"),
+        ("approved", "three"),
+    ] {
+        let review = json!({"verdict": verdict, "head_sha": head, "body": text});
+        let page = fx.post(&at(number, ""), &alice, review).await;
+        assert!(page.status.is_success(), "{}", page.body);
+    }
+
+    let first = body(&fx.get(&at(number, "?limit=2"), &bob).await);
+    assert_eq!(bodies(first["items"].as_array().unwrap()), ["one", "two"]);
+    assert_eq!(first["items"][0]["current"], true);
+    let cursor = first["next_cursor"].as_str().unwrap();
+    let rest = format!("?limit=2&cursor={cursor}");
+    let second = body(&fx.get(&at(number, &rest), &bob).await);
+    assert_eq!(bodies(second["items"].as_array().unwrap()), ["three"]);
+    assert_eq!(second["next_cursor"], Value::Null);
+
+    let whole = fx.view(number, &bob).await;
+    assert_eq!(whole["reviews"]["items"].as_array().unwrap().len(), 3);
+    assert_eq!(whole["reviews_total"], 3);
+
+    let confined = fx.token_for("bob", READ, &["src"]).await;
+    let carol = fx.token("carol", READ).await;
+    let comments = format!("/_api/v1/repos/:uid/merges/{number}/comments?cursor={cursor}");
+    for (uri, bearer, expected) in [
+        (at(other, &rest), &bob, "invalid_cursor"),
+        (comments, &bob, "invalid_cursor"),
+        (at(number, "?limit=0"), &bob, "invalid_parameter"),
+        (at(99, ""), &bob, "not_found"),
+        (at(number, &rest), &carol, "invalid_cursor"),
+        (at(number, ""), &confined, "forbidden"),
+    ] {
+        let page = fx.get(&uri, bearer).await;
+        assert_eq!(code(&page), expected, "{uri}: {}", page.body);
+    }
+    damage(&fx, &format!("repos/{}/merges/{number}/reviews", fx.repo)).await;
+    let page = body(&fx.get(&at(number, ""), &bob).await);
+    assert_eq!(page["unreadable"], 1);
+    assert_eq!(page["items"].as_array().unwrap().len(), 2);
+}
+
 impl Fixture {
     async fn diff(&self, number: u64, query: &str, bearer: &str) -> Page {
         let uri = format!("/_api/v1/repos/:uid/merges/{number}/diff{query}");

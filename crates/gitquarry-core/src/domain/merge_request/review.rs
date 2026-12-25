@@ -99,7 +99,7 @@ pub async fn list_readable_reviews(
     ctx: &AppContext,
     target: &ResolvedRepo,
     number: u64,
-) -> Result<PartialListing<MrReview>> {
+) -> Result<PartialListing<(String, MrReview)>> {
     merge_requests::list_readable_mr_reviews(&ctx.backend(), &ctx.cipher, &target.uid, number).await
 }
 

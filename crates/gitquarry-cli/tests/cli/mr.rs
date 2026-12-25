@@ -1,4 +1,4 @@
-use crate::server::{REPO, Server, comment_past_the_response_cap};
+use crate::server::{REPO, Server, comment_past_the_response_cap, review_past_the_response_cap};
 use gitquarry_core::storage::merge_requests::{self, MergeRequestMeta};
 
 #[tokio::test(flavor = "multi_thread")]
@@ -281,4 +281,24 @@ async fn diff_and_a_view_past_the_response_cap() {
     let comments = view["comments"].as_array().unwrap();
     assert_eq!(comments.len(), 25);
     assert!(comments[24]["body"].as_str().unwrap().starts_with("comment 25 "));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_view_holds_every_review_past_the_response_cap() {
+    let server = Server::start().await;
+    server
+        .gq(&[
+            "mr", "create", "-R", REPO, "--source", "feature", "--target", "main", "--title", "t",
+        ])
+        .await
+        .ok();
+    review_past_the_response_cap(&server).await;
+
+    let run = server.gq(&["mr", "view", "-R", REPO, "1", "--json"]).await;
+
+    let view = run.ok().json();
+    assert_eq!(view["reviews_total"], 25);
+    let reviews = view["reviews"]["items"].as_array().unwrap();
+    assert_eq!(reviews.len(), 25);
+    assert!(reviews[24]["body"].as_str().unwrap().starts_with("review 25 "));
 }

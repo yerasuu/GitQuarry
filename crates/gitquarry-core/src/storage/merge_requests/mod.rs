@@ -233,12 +233,8 @@ pub async fn list_readable_mr_reviews(
     cipher: &Arc<Cipher>,
     uid: &Uid,
     number: u64,
-) -> Result<PartialListing<MrReview>> {
-    let found = super::thread::list_readable_thread(mr_reviews_collection(uid, number), backend, cipher).await?;
-    Ok(PartialListing {
-        items: found.items.into_iter().map(|(_key, review)| review).collect(),
-        unreadable: found.unreadable,
-    })
+) -> Result<PartialListing<(String, MrReview)>> {
+    super::thread::list_readable_thread(mr_reviews_collection(uid, number), backend, cipher).await
 }
 
 /// Appends one comment to `number`'s thread. `Err` only on a genuine

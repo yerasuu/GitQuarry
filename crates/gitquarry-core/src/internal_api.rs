@@ -474,7 +474,7 @@ pub async fn handler_mr_detail(
             listed
                 .items
                 .into_iter()
-                .map(|review| MrReview {
+                .map(|(_key, review)| MrReview {
                     author_uid: None,
                     ..review
                 })

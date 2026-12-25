@@ -263,7 +263,8 @@ Answers are kept small, and say so when something is missing:
   400 lines and 32 KiB of the description, and 20 comments and 20 reviews
   unless `limit` says otherwise; `comments_next_start` and
   `reviews_next_start` are the `comments_start` and `reviews_start` to go on
-  from, out of `comments_total` and `reviews_total`.
+  from, out of `comments_total` and `reviews_total`. Both it and `gq mr view`
+  fetch the comments and reviews the API's view has no room for.
 - The text of one `get_merge_request` or `list_issue_comments` answer is at
   most 64 KiB. Past that the longest comments and reviews end in `[truncated]`;
   a smaller `limit` shows more of each.

@@ -1,3 +1,4 @@
+use super::thread::Room;
 use super::{Access, Gate, MrBody, MrNumber, Verdict, domain_error, no_such_mr};
 use crate::api::auth::{ApiPrincipal, Area};
 use crate::api::cursor::{self, Page, PageRequest, PartialPage};
@@ -8,7 +9,7 @@ use crate::app::AppContext;
 use crate::auth::entities::Permission;
 use crate::domain::merge_request::{self as mrs, StatusFilter};
 use crate::storage::entities::Visibility;
-use crate::storage::merge_requests::{CommentAnchor, DiffSide, MrComment, MrStatus};
+use crate::storage::merge_requests::{CommentAnchor, DiffSide, MrComment, MrReview, MrStatus};
 use crate::validate;
 use axum::Json;
 use axum::extract::State;
@@ -131,11 +132,14 @@ pub(super) struct ViewBody {
     /// `null` unless the merge request is open and its source still there.
     mergeability: Option<Mergeability>,
     reviews: Reviews,
-    /// The oldest ones, as many as fit in the answer; [`comments`] lists all.
+    /// The oldest ones, as many as fit in the answer;
+    /// [`super::thread::comments`] lists all.
     comments: Vec<CommentBody>,
     /// Comments there are, damaged ones aside. Also what makes the `ETag`
     /// change when one is added that `comments` has no room for.
     comments_total: usize,
+    /// As `comments_total`, for `reviews.items`.
+    reviews_total: usize,
     /// Stored reviews and comments left out because they are damaged.
     unreadable: usize,
     /// Whether this token may edit, close, reopen or flip the draft flag
@@ -161,7 +165,8 @@ struct Reviews {
     /// Reviewers with any permission on the repo whose latest review requests
     /// changes, whichever head it was made on; any blocks a merge.
     changes_requested_by: Vec<String>,
-    /// Every review, oldest first.
+    /// The oldest ones, as many as fit in the answer;
+    /// [`super::thread::reviews`] lists all.
     items: Vec<ReviewBody>,
 }
 
@@ -207,32 +212,19 @@ impl From<(String, MrComment)> for CommentBody {
     }
 }
 
-/// Bytes left in an answer for the comments it lists.
-struct Room(usize);
-
-/// Kept free of comments for what surrounds them: the resource envelope, or a
-/// page's cursor and count.
-const ENVELOPE_BYTES: usize = 1024;
-
-impl Room {
-    /// What the response cap leaves beside `others`, the rest of the answer.
-    fn beside<T: Serialize>(ctx: &AppContext, others: &T) -> Result<Room, ApiError> {
-        let taken = json_len(others)? + ENVELOPE_BYTES;
-        Ok(Room(ctx.api_limits.max_response_bytes().saturating_sub(taken)))
+impl ReviewBody {
+    /// `head_sha` is the source's head now, which tells whether the review is
+    /// still current.
+    pub(super) fn new(review: MrReview, head_sha: Option<&str>) -> Self {
+        ReviewBody {
+            current: mrs::review_is_current(&review, head_sha),
+            author: review.author,
+            verdict: review.verdict.into(),
+            body: review.body,
+            created_at: review.created_at,
+            head_sha: review.head_sha,
+        }
     }
-
-    /// Whether `comment` still fits, taking its room if it does.
-    fn take(&mut self, comment: &CommentBody) -> Result<bool, ApiError> {
-        let left = self.0.checked_sub(json_len(comment)? + 1);
-        self.0 = left.unwrap_or(0);
-        Ok(left.is_some())
-    }
-}
-
-fn json_len<T: Serialize>(value: &T) -> Result<usize, ApiError> {
-    serde_json::to_vec(value)
-        .map(|json| json.len())
-        .map_err(|e| ApiError::internal(&anyhow::Error::new(e)))
 }
 
 impl From<&CommentAnchor> for AnchorBody {
@@ -246,59 +238,6 @@ impl From<&CommentAnchor> for AnchorBody {
             line: anchor.line,
         }
     }
-}
-
-/// `GET /_api/v1/repos/{uid}/merges/{number}/comments`: one page of the merge
-/// request's comments, oldest first. A page ends before `limit` rather than
-/// go over the response cap.
-pub(in crate::api) async fn comments(
-    State(ctx): State<Arc<AppContext>>,
-    principal: ApiPrincipal,
-    uid: RepoUid,
-    number: MrNumber,
-    page: PageRequest,
-) -> Result<Response, ApiError> {
-    let gate = Gate::open(&ctx, &principal, uid, Access::Read).await?;
-    let target = &gate.target.resolved;
-    let number = number.get()?;
-    let scope = format!("merges.comments:{}:{}:{number}", principal.token().uid, target.uid);
-    // The last comment's key: they sort by the time they were made, and a
-    // comment deleted between two pages moves no other.
-    let after = page.position(&ctx.cipher, &scope)?;
-    let internal = |e: anyhow::Error| ApiError::internal(&e);
-    mrs::get(&ctx, target, number)
-        .await
-        .map_err(internal)?
-        .ok_or_else(no_such_mr)?;
-    let listed = mrs::list_readable_comments(&ctx, target, number)
-        .await
-        .map_err(internal)?;
-    let mut comments = listed
-        .items
-        .into_iter()
-        .filter(|(id, _)| after.as_ref().is_none_or(|after| id > after))
-        .map(CommentBody::from)
-        .peekable();
-    let mut room = Room::beside(&ctx, &())?;
-    let mut items: Vec<CommentBody> = Vec::with_capacity(page.limit());
-    while items.len() < page.limit()
-        && let Some(comment) = comments.peek()
-    {
-        // The first one goes in regardless, or its page would never advance.
-        if !room.take(comment)? && !items.is_empty() {
-            break;
-        }
-        items.extend(comments.next());
-    }
-    let next_cursor = match (comments.peek(), items.last().and_then(|c| c.id.as_deref())) {
-        (Some(_), Some(last)) => Some(cursor::seal(&ctx.cipher, &scope, last)?),
-        _ => None,
-    };
-    Ok(Json(PartialPage {
-        page: Page { items, next_cursor },
-        unreadable: listed.unreadable,
-    })
-    .into_response())
 }
 
 /// `GET /_api/v1/repos/{uid}/merges/{number}`: the merge request with its
@@ -388,26 +327,11 @@ pub(super) async fn view_resource(
         .await
         .map_err(internal)?;
     let mut unreadable = listed_reviews.unreadable;
-    let reviews = listed_reviews.items;
+    let reviews: Vec<_> = listed_reviews.items.into_iter().map(|(_key, review)| review).collect();
     let summary = mrs::counted_reviews(ctx, target, &gate.target.full_name, &reviews, head_sha.as_deref())
         .await
         .map_err(internal)?
         .counted;
-    let reviews = Reviews {
-        approved_by: summary.approved_by,
-        changes_requested_by: summary.changes_requested_by,
-        items: reviews
-            .into_iter()
-            .map(|review| ReviewBody {
-                current: mrs::review_is_current(&review, head_sha.as_deref()),
-                author: review.author,
-                verdict: review.verdict.into(),
-                body: review.body,
-                created_at: review.created_at,
-                head_sha: review.head_sha,
-            })
-            .collect(),
-    };
     let listed_comments = mrs::list_readable_comments(ctx, target, number)
         .await
         .map_err(internal)?;
@@ -417,24 +341,30 @@ pub(super) async fn view_resource(
     let can_manage = can_write && mrs::may_manage(&mr.author, &principal.user().username, Some(gate.permission));
     let can_merge = gate.can_merge(ctx, principal).await?;
     let (id, stamps) = gate.identity(&mr);
+    let reviews_total = reviews.len();
+    let comments_total = listed_comments.items.len();
+    let reviews: Vec<_> = reviews
+        .into_iter()
+        .map(|review| ReviewBody::new(review, head_sha.as_deref()))
+        .collect();
+    let comments: Vec<_> = listed_comments.items.into_iter().map(CommentBody::from).collect();
     let mut body = ViewBody {
         mr: MrBody::from(mr),
         source_repo,
         head_sha,
         mergeability,
-        reviews,
+        reviews: Reviews {
+            approved_by: summary.approved_by,
+            changes_requested_by: summary.changes_requested_by,
+            items: Vec::new(),
+        },
         comments: Vec::new(),
-        comments_total: listed_comments.items.len(),
+        comments_total,
+        reviews_total,
         unreadable,
         can_manage,
         can_merge,
     };
-    let mut room = Room::beside(ctx, &body)?;
-    for comment in listed_comments.items.into_iter().map(CommentBody::from) {
-        if !room.take(&comment)? {
-            break;
-        }
-        body.comments.push(comment);
-    }
+    (body.reviews.items, body.comments) = Room::beside(ctx, &body)?.share(reviews, comments)?;
     Ok(Resource::new(headers, id, stamps, Some(gate.permission), body))
 }

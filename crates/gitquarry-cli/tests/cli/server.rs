@@ -291,3 +291,14 @@ pub async fn comment_past_the_response_cap(server: &Server) {
             .ok();
     }
 }
+
+/// 25 reviews of merge request 1, 1.5 MB in all: more than one API answer holds.
+pub async fn review_past_the_response_cap(server: &Server) {
+    for n in 1..=25 {
+        let body = format!("review {n} {}", "r".repeat(60_000));
+        server
+            .gq(&["mr", "review", "-R", REPO, "1", "--comment", "--body", &body])
+            .await
+            .ok();
+    }
+}

@@ -3,7 +3,7 @@
 
 mod write;
 
-use crate::server::{REPO, Run, Server, comment_past_the_response_cap, run_gq};
+use crate::server::{REPO, Run, Server, comment_past_the_response_cap, review_past_the_response_cap, run_gq};
 use gitquarry_core::auth::entities::ApiScope;
 use gitquarry_core::storage::entities::Visibility;
 use gitquarry_core::storage::merge_requests::{self, MergeRequestMeta};
@@ -837,6 +837,30 @@ async fn every_comment_of_a_huge_thread_can_be_reached() {
 
     assert_eq!(last["comments_total"], 25);
     assert!(last["comments"][0]["body"].as_str().unwrap().starts_with("comment 25 "));
+    session.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn every_review_of_a_huge_thread_can_be_reached() {
+    let server = Server::start().await;
+    open_merge_request(&server, "d").await;
+    review_past_the_response_cap(&server).await;
+    let mut session = Session::read_only(&server).await;
+
+    let last = session
+        .ok(
+            "get_merge_request",
+            json!({"repo": REPO, "number": 1, "reviews_start": 25, "limit": 5}),
+        )
+        .await;
+
+    assert_eq!(last["reviews_total"], 25);
+    assert!(
+        last["reviews"]["items"][0]["body"]
+            .as_str()
+            .unwrap()
+            .starts_with("review 25 ")
+    );
     session.close().await;
 }
 

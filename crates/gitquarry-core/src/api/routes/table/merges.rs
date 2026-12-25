@@ -68,9 +68,9 @@ pub(super) fn merge_routes() -> Vec<Route> {
                 .doc(
                     "View a merge request",
                     "With its reviews, comments, source head and, while open, whether it would merge \
-                         cleanly. The `ETag` covers the source head. `comments` holds the oldest that fit in the \
-                         answer; when that is fewer than `comments_total`, list them all with \
-                         `list_merge_request_comments`.",
+                         cleanly. The `ETag` covers the source head. `comments` and `reviews.items` hold the oldest \
+                         that fit in the answer; when that is fewer than `comments_total` or `reviews_total`, list \
+                         them all with `list_merge_request_comments` or `list_merge_request_reviews`.",
                 )
                 .needs(read),
                 manage(
@@ -130,6 +130,18 @@ pub(super) fn merge_routes() -> Vec<Route> {
             "/repos/{uid}/merges/{number}/reviews",
             "merge_request.reviews",
             vec![
+                Op::get(
+                    "list_merge_request_reviews",
+                    merges::reviews,
+                    Answer::json("ReviewPage"),
+                )
+                .doc(
+                    "List a merge request's reviews",
+                    "Oldest first. A page of long reviews can hold fewer than `limit` and still have a \
+                         `next_cursor`.",
+                )
+                .needs(read)
+                .query(PAGE_QUERY),
                 Op::post("review_merge_request", merges::review, Answer::json("Review").created())
                     .doc(
                         "Review a merge request",

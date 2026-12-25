@@ -5,8 +5,8 @@
 //!
 //! The collection lists (`GET`) and opens (`POST`); one merge request is
 //! read (`GET`, with an `ETag`) and edited (`PATCH`, `If-Match`) at its
-//! number; its comments are listed and its diff read below it; comments and
-//! reviews are `POST`ed there too; and each status
+//! number; its comments and reviews are listed and its diff read below it;
+//! comments and reviews are `POST`ed there too; and each status
 //! change is a `POST` action of its own (`merge`, `close`, `reopen`, `ready`,
 //! `draft`), so each keeps the precondition and `409` code its
 //! `StateChange` or merge gate answers with. A merge request has no uid:
@@ -23,11 +23,13 @@
 mod diff;
 mod merge;
 mod read;
+mod thread;
 mod write;
 
 pub(super) use diff::diff;
 pub(super) use merge::merge;
-pub(super) use read::{comments, list, status, view};
+pub(super) use read::{list, status, view};
+pub(super) use thread::{comments, reviews};
 pub(super) use write::{close, comment, create, draft, edit, ready, reopen, review};
 
 use super::auth::{ApiPrincipal, Area};

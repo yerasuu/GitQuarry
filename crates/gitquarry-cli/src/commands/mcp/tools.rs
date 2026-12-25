@@ -659,7 +659,7 @@ async fn merge_request(client: &Client, repos: &Repos, args: GetMergeRequestArgs
         .url(client, &args.repo, &["merges", &args.number.to_string()])
         .await?;
     let mut body = client.get(url.clone()).await?;
-    paging::all_comments(client, &url, &mut body).await?;
+    paging::whole_threads(client, &url, &mut body).await?;
     if !cut::merge_request(&mut body, &part) {
         return Err(Error::usage("`start` is past the end of the description"));
     }
