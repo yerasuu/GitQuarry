@@ -11,7 +11,7 @@ use crate::app::AppContext;
 use crate::backup::dest::{self, Dest, Source};
 use crate::backup::inventory::Selection;
 use crate::backup::report::{self, BackupRun, Outcome, Trigger};
-use crate::backup::{prune, replica, snapshot};
+use crate::backup::{prune, replica, replica_mark, snapshot};
 use crate::lease::{self, Lease};
 use crate::storage::entities::ServerSettings;
 use anyhow::{Context, Result};
@@ -252,8 +252,10 @@ pub async fn run_periodic(ctx: Arc<AppContext>) {
 
 /// One check of the schedule: runs the backup when one is due, and returns
 /// its record. `None` when none is due, when another server on this bucket
-/// holds the backup's lease ([`LEASE`]), or when this one is on its way out
-/// (from [`crate::shutdown::Shutdown::withdraw`] on): its successor runs it.
+/// holds the backup's lease ([`LEASE`]), when this one is on its way out
+/// (from [`crate::shutdown::Shutdown::withdraw`] on): its successor runs it, or
+/// when the bucket is a backup's replica ([`replica_mark`]): its settings are a
+/// copy of the source's, so the run would write to the source's destination.
 ///
 /// The lease is kept for the whole run, and a run goes on even if the lease
 /// is lost on the way: whoever takes it next finds this run's `Running`
@@ -262,10 +264,18 @@ pub async fn run_periodic(ctx: Arc<AppContext>) {
 ///
 /// # Errors
 ///
-/// The settings, the run records or the lease couldn't be read or written.
+/// The settings, the run records, the replica mark or the lease couldn't be
+/// read or written.
 pub async fn run_if_due(ctx: &AppContext) -> Result<Option<BackupRun>> {
     // Before the lease, which costs writes: most checks end here.
     if ctx.shutdown.is_withdrawn() || !due(ctx).await? {
+        return Ok(None);
+    }
+    if replica_mark::is_replica(ctx.backend().as_ref()).await? {
+        debug!(
+            mark = replica_mark::KEY,
+            "scheduled backup skipped: this bucket is a backup's replica"
+        );
         return Ok(None);
     }
     let Some(lease) = Lease::try_acquire(&ctx.backend, &ctx.cipher, LEASE, lease::TTL).await? else {

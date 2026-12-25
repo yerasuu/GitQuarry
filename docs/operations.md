@@ -209,10 +209,15 @@ the release trash or from the records of deleted and overwritten refs. "Sync
 now" and "publish now" still work, and reach the real remote. Both mirror pages
 of a repo's settings say so while the mark is there.
 
+Nor does it run the scheduled backup, whose settings and destination are the
+source's: that destination is the replica itself. `gitquarry backup` and "run
+now" still work.
+
 If a replica takes over from its source for good, first
 stop the backups that write to it, then delete `.conf/replica.json` with the
 provider's tools: the next sweep purges every deleted repo whose window is over,
-and external mirrors sync again.
+external mirrors sync again and the scheduled backup runs again, so set another
+backup destination first.
 
 Retention at the destination (days to keep objects deleted here, snapshots to
 keep, audit months) runs only after a backup with no failures, so a run that

@@ -3,7 +3,7 @@
 
 use gitquarry_core::app::AppContext;
 use gitquarry_core::backup::report::{self, Outcome, Trigger};
-use gitquarry_core::backup::schedule;
+use gitquarry_core::backup::{replica_mark, schedule};
 use gitquarry_core::lease::{self, Lease};
 use gitquarry_core::storage::entities::ServerSettings;
 use gitquarry_core::storage::settings::{get_settings, put_settings};
@@ -105,4 +105,20 @@ async fn an_instance_on_its_way_out_starts_no_scheduled_backup() {
     assert_eq!(runs_recorded(&blue).await, 0);
 
     assert!(schedule::run_if_due(&green).await.unwrap().is_some());
+}
+
+/// Its settings are the source's, so its destination is the source's too: the
+/// replica itself, or the snapshots the source still writes.
+#[tokio::test]
+async fn a_backups_replica_starts_no_scheduled_backup() {
+    let root = tempfile::tempdir().unwrap();
+    let (served, _) = two_instances(root.path()).await;
+    let mark = served.backend.put_cas(replica_mark::KEY, b"mark".to_vec(), None);
+    mark.await.unwrap();
+
+    assert!(schedule::run_if_due(&served).await.unwrap().is_none());
+    assert_eq!(runs_recorded(&served).await, 0);
+
+    served.backend.delete(replica_mark::KEY).await.unwrap();
+    assert!(schedule::run_if_due(&served).await.unwrap().is_some());
 }
