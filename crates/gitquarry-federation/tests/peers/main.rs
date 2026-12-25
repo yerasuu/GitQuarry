@@ -1,5 +1,6 @@
 //! Linking, listing and dialing peers.
 
+mod announce_answer;
 mod announce_cap;
 mod forget_peers;
 mod instance_name;

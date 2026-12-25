@@ -112,6 +112,8 @@ pub struct AnnounceRequest {
 
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub struct AnnounceResponse {
+    /// Only the first [`MAX_RELAYED_CANDIDATES`] are read.
+    #[serde(deserialize_with = "crate::capped::first::<_, _, MAX_RELAYED_CANDIDATES>")]
     pub known_peers: Vec<GossipCandidateWire>,
     /// Whether `known_peers` are the peers the answering instance has itself
     /// linked rather than what it merely heard of. Only then do they

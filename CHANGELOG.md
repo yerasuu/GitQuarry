@@ -679,6 +679,7 @@ serves for the running version.
 
 ### Security
 
+- Only the first 64 candidates of a peer's gossip answer are read. An answer of tiny entries within the 8 MiB limit was built whole before the list was cut, at several times that in memory.
 - Only the first 20 topics of a repo entry are kept while a linked peer's repo list is read. One entry with millions of short topics within the 8 MiB limit took several times that in memory. This instance's own `/_api/repos` lists at most 20 per repo too.
 - A linked peer's repo list is refused past 20000 entries. An answer of tiny entries within the 8 MiB limit took several times that in memory. A peer with more public repos than that is shown without repos, and can't be forked from.
 - A stored record that decrypts but can't be parsed is reported by its name only. `gitquarry fsck`, the errors of the other commands, the warnings in the server and module logs, backup reports, a refused ssh command and some pages of the web UI also quoted the value that didn't fit, which could be a private GPG key, a token or a recovery code. Logs and backup reports written before keep it: check those of an instance where such a record was reported (`is invalid: invalid type`). The same holds for the sync, publish and restore errors a mirror records and shows.

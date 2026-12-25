@@ -9,6 +9,7 @@ mod error;
 
 pub use error::PeerCallError;
 
+use crate::capped::Capped;
 use crate::gossip::{AnnounceResponse, GossipCandidateWire};
 use crate::sister::{BanEventWire, SisterBanEntry};
 use crate::user_error::UserError;
@@ -18,8 +19,8 @@ use gitquarry_i18n::web::remote_pulls;
 use gitquarry_wire::address::{classify, shown_url};
 use gitquarry_wire::{InstanceInfo, RepoSummary};
 use reqwest::StatusCode;
-use serde::de::{DeserializeOwned, Deserializer, IgnoredAny, SeqAccess, Visitor};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
 use std::fmt;
 use std::net::{IpAddr, SocketAddr};
 use std::time::Duration;
@@ -254,44 +255,6 @@ pub async fn verify_instance(web_base_url: &str, transport: PeerTransport) -> Re
 const MAX_DESCRIPTION_CHARS: usize = 500;
 const MAX_TOPIC_CHARS: usize = 50;
 
-/// A peer's `/_api/repos`, kept up to [`MAX_PEER_REPOS`]. What is past it is
-/// parsed without being held.
-struct PeerListing {
-    repos: Vec<RepoSummary>,
-    over: bool,
-}
-
-impl<'de> Deserialize<'de> for PeerListing {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
-        struct Entries;
-
-        impl<'de> Visitor<'de> for Entries {
-            type Value = PeerListing;
-
-            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                f.write_str("an array")
-            }
-
-            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> std::result::Result<PeerListing, A::Error> {
-                let mut repos = Vec::new();
-                while repos.len() < MAX_PEER_REPOS {
-                    match seq.next_element()? {
-                        Some(repo) => repos.push(repo),
-                        None => return Ok(PeerListing { repos, over: false }),
-                    }
-                }
-                let mut over = false;
-                while seq.next_element::<IgnoredAny>()?.is_some() {
-                    over = true;
-                }
-                Ok(PeerListing { repos, over })
-            }
-        }
-
-        deserializer.deserialize_seq(Entries)
-    }
-}
-
 /// `<web_base_url>/_api/repos` — every repo the peer currently exposes,
 /// without those whose name no gitquarry instance could have given a repo
 /// ([`is_repo_name`]) and with its texts cut to size.
@@ -306,7 +269,7 @@ pub async fn fetch_repos(web_base_url: &str, transport: PeerTransport) -> Result
     if !resp.status().is_success() {
         bail!(url.refused(resp.status()));
     }
-    let listed: PeerListing = read_json(resp, &url).await?;
+    let listed: Capped<RepoSummary, MAX_PEER_REPOS> = read_json(resp, &url).await?;
     if listed.over {
         bail!(PeerCallError::TooManyRepos {
             url: url.to_string(),
@@ -314,7 +277,7 @@ pub async fn fetch_repos(web_base_url: &str, transport: PeerTransport) -> Result
         });
     }
     Ok(listed
-        .repos
+        .items
         .into_iter()
         .filter(|repo| is_repo_name(&repo.name))
         .map(|repo| RepoSummary {

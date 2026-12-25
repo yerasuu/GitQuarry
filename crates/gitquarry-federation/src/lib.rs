@@ -13,6 +13,7 @@
 
 pub mod access;
 mod backoff;
+mod capped;
 pub mod config;
 pub mod core_client;
 pub mod domain;
