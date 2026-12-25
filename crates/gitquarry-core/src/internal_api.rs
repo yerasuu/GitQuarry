@@ -22,12 +22,14 @@
 use crate::app::{AppContext, ResolvedRepo};
 use crate::auth::access;
 use crate::auth::domain::pat::MAX_LIFETIME_DAYS;
-use crate::auth::entities::Permission;
+use crate::auth::entities::{Permission, User};
 use crate::copy_slots::TooManyCopies;
+use crate::crypto::Cipher;
 use crate::domain::merge_request;
 use crate::domain::remote_fork::{EmptySource, SeedFromRemote, seed_from_remote};
 use crate::owner_quota::OverQuota;
 use crate::storage;
+use crate::storage::Backend;
 use crate::storage::entities::{OwnerRef, Visibility};
 use crate::storage::uid::Uid;
 use anyhow::{Context, Result};
@@ -41,6 +43,7 @@ use futures::stream::{self, StreamExt, TryStreamExt};
 use gitquarry_i18n::Locale;
 use gitquarry_wire::ipc::AcceptedTokens;
 use gitquarry_wire::{MrDetail, MrReview, RepoSummary};
+use s3db::RequestCache;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -214,7 +217,14 @@ pub async fn handler_authorize_and_summarize(State(ctx): State<Arc<AppContext>>,
     let Ok(req) = serde_json::from_slice::<AuthorizeAndSummarizeRequest>(&body) else {
         return json_error(StatusCode::BAD_REQUEST, "invalid JSON body");
     };
-    match summary_for(&ctx, &req.username, &req.uid, req.require).await {
+    let backend = ctx.backend();
+    let repo = async {
+        match caller(&ctx, &req.username).await? {
+            Some(user) => summary_for(backend.as_ref(), &ctx.cipher, &user, &req.uid, req.require).await,
+            None => Ok(None),
+        }
+    };
+    match repo.await {
         Ok(repo) => json_response(
             StatusCode::OK,
             &AuthorizeAndSummarizeResponse {
@@ -226,18 +236,32 @@ pub async fn handler_authorize_and_summarize(State(ctx): State<Arc<AppContext>>,
     }
 }
 
-/// `None` when `username` holds less than `require` on the repo, or when it
+/// The account a token acts for; `None` when it is gone, and with it all the
+/// token could open.
+async fn caller(ctx: &AppContext, username: &str) -> Result<Option<User>> {
+    let (user, _etag) = access::get_user(ctx.backend().as_ref(), &ctx.cipher, username)
+        .await
+        .context("reading the token's owner")?;
+    Ok(user)
+}
+
+/// `None` when `user` holds less than `require` on the repo, or when it
 /// doesn't exist or is soft-deleted.
-async fn summary_for(ctx: &AppContext, username: &str, uid: &Uid, require: Permission) -> Result<Option<RepoSummary>> {
-    let backend = ctx.backend();
-    let config = match storage::settings::find_repo_config(backend.as_ref(), uid.as_str(), &ctx.cipher)
+async fn summary_for(
+    backend: &dyn Backend,
+    cipher: &Cipher,
+    user: &User,
+    uid: &Uid,
+    require: Permission,
+) -> Result<Option<RepoSummary>> {
+    let config = match storage::settings::find_repo_config(backend, uid.as_str(), cipher)
         .await
         .with_context(|| format!("reading the config of repo {uid}"))?
     {
         Some((config, _etag)) if config.deleted_at.is_none() => config,
         _ => return Ok(None),
     };
-    let held = access::effective_permission_for(backend.as_ref(), &ctx.cipher, username, &config.full_name)
+    let held = access::effective_permission_for_user(backend, cipher, user, &config.full_name)
         .await
         .with_context(|| format!("authorizing on repo {uid}"))?;
     Ok((held >= Some(require)).then(|| repo_summary(&config)))
@@ -261,16 +285,27 @@ struct VisibleReposRequest {
 /// however many the token names. In no particular order, none twice.
 ///
 /// Fails whole when any of them can't be read, as [`handler_public_repos`] does.
+///
+/// A token may name hundreds, so what their checks share, the account and the
+/// groups, is read from the bucket for this request and reused by all of them.
+/// Nothing is kept for the next one: a revoked permission counts at once.
 pub async fn handler_visible_repos(State(ctx): State<Arc<AppContext>>, body: Bytes) -> Response {
     let Ok(req) = serde_json::from_slice::<VisibleReposRequest>(&body) else {
         return json_error(StatusCode::BAD_REQUEST, "invalid JSON body");
     };
-    let (of_ctx, username, require) = (&ctx, &req.username, req.require);
-    let of_token = stream::iter(req.uids)
-        .map(|uid| async move { summary_for(of_ctx, username, &uid, require).await })
-        .buffer_unordered(CONCURRENT_SUMMARIES)
-        .try_filter_map(|repo| std::future::ready(Ok(repo)))
-        .try_collect::<Vec<_>>();
+    let (cipher, require) = (&ctx.cipher, req.require);
+    let of_token = async {
+        let Some(user) = caller(&ctx, &req.username).await? else {
+            return Ok(Vec::new());
+        };
+        let (reads, user) = (&RequestCache::new(ctx.backend()), &user);
+        stream::iter(req.uids)
+            .map(|uid| async move { summary_for(reads, cipher, user, &uid, require).await })
+            .buffer_unordered(CONCURRENT_SUMMARIES)
+            .try_filter_map(|repo| std::future::ready(Ok(repo)))
+            .try_collect::<Vec<_>>()
+            .await
+    };
     match tokio::try_join!(public_summaries(&ctx), of_token) {
         Ok((mut repos, of_token)) => {
             let mut seen: HashSet<String> = repos.iter().map(|repo| repo.name.clone()).collect();

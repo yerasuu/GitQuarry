@@ -9,8 +9,8 @@ use gitquarry_core::storage::entities::Visibility;
 use gitquarry_core::storage::{Backend, Cas};
 use std::collections::HashMap;
 use std::path::Path;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 async fn body_status(resp: Response) -> (StatusCode, serde_json::Value) {
@@ -200,11 +200,26 @@ struct SlowConfigs {
     started: AtomicU64,
     under_way: AtomicUsize,
     most: AtomicUsize,
+    /// Every key read, once for each time.
+    read: Mutex<Vec<String>>,
+}
+
+impl SlowConfigs {
+    fn over(inner: Arc<dyn Backend>) -> Arc<Self> {
+        Arc::new(SlowConfigs {
+            inner,
+            started: AtomicU64::new(0),
+            under_way: AtomicUsize::new(0),
+            most: AtomicUsize::new(0),
+            read: Mutex::default(),
+        })
+    }
 }
 
 #[async_trait::async_trait]
 impl Backend for SlowConfigs {
     async fn get(&self, key: &str) -> anyhow::Result<(Vec<u8>, Option<String>)> {
+        self.read.lock().unwrap().push(key.to_string());
         if !key.ends_with("/config.json") {
             return self.inner.get(key).await;
         }
@@ -271,12 +286,7 @@ async fn public_repos_are_read_a_bounded_number_at_a_time_and_listed_in_order() 
     let indexed = storage::settings::list_visible_repo_uids(ctx.backend().as_ref())
         .await
         .unwrap();
-    let slow = Arc::new(SlowConfigs {
-        inner: ctx.backend(),
-        started: AtomicU64::new(0),
-        under_way: AtomicUsize::new(0),
-        most: AtomicUsize::new(0),
-    });
+    let slow = SlowConfigs::over(ctx.backend());
     ctx.backend = Arc::clone(&slow) as Arc<dyn Backend>;
 
     let (status, json) = body_status(handler_public_repos(State(Arc::new(ctx))).await).await;
@@ -676,6 +686,51 @@ async fn visible_repos_lists_the_public_ones_and_those_of_the_token_its_owner_ma
     let body = serde_json::json!({ "username": "alice", "uids": uids, "require": "reporter" });
     let resp = handler_visible_repos(State(Arc::clone(&ctx)), Bytes::from(body.to_string())).await;
     assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
+}
+
+/// What a token's listing costs the bucket, at the most repos a token may name.
+#[tokio::test]
+async fn a_token_s_listing_reads_the_owner_once_and_two_objects_for_each_repo() {
+    use gitquarry_core::auth::domain::pat::MAX_REPOS_PER_TOKEN;
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut ctx = gitquarry_test_support::ctx(dir.path());
+    let alice = gitquarry_test_support::account(&ctx, "alice", None).await;
+    gitquarry_core::auth::domain::group::create(&ctx, "acme", None, alice.uid, None, gitquarry_i18n::Locale::En)
+        .await
+        .unwrap()
+        .expect("the group's name is free");
+    let mut uids = Vec::with_capacity(MAX_REPOS_PER_TOKEN);
+    for n in 0..MAX_REPOS_PER_TOKEN {
+        let repo = gitquarry_test_support::repo(&ctx, &format!("acme/demo{n}")).await;
+        uids.push(repo.uid);
+    }
+    let slow = SlowConfigs::over(ctx.backend());
+    ctx.backend = Arc::clone(&slow) as Arc<dyn Backend>;
+    let ctx = Arc::new(ctx);
+    let reads_for = async |username: &str, listed: usize| {
+        slow.read.lock().unwrap().clear();
+        let body = serde_json::json!({ "username": username, "uids": uids, "require": "reporter" });
+        let resp = handler_visible_repos(State(Arc::clone(&ctx)), Bytes::from(body.to_string())).await;
+        let (status, json) = body_status(resp).await;
+        assert_eq!(status, StatusCode::OK, "{json}");
+        assert_eq!(json.as_array().unwrap().len(), listed, "{username}");
+        std::mem::take(&mut *slow.read.lock().unwrap())
+    };
+
+    let read = reads_for("alice", MAX_REPOS_PER_TOKEN).await;
+    let of = |part: &str| read.iter().filter(|key| key.contains(part)).count();
+    assert_eq!(of("users/"), 1, "of {} reads", read.len());
+    assert_eq!(of("/config.json"), MAX_REPOS_PER_TOKEN);
+    assert_eq!(of("/repo-name/"), MAX_REPOS_PER_TOKEN);
+    // The repos looked at together may all ask for their group before the first
+    // answer is there to reuse.
+    let groups = of("groups/");
+    assert!((1..=16).contains(&groups), "{groups} reads of one group");
+    assert_eq!(read.len(), 1 + 2 * MAX_REPOS_PER_TOKEN + groups);
+
+    // A token whose owner is gone opens nothing, whatever it names.
+    assert_eq!(reads_for("nobody", 0).await.len(), 1);
 }
 
 /// The federation of 0.7.0 speaks wire version 1 and would ask core repo by

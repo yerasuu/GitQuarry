@@ -227,6 +227,7 @@ serves for the running version.
 - The issue list only asks the tracker for the rows it shows, so a visit to
   a repo with many issues no longer transfers all of them.
 - The list of public repositories that other instances ask for reads up to 16 of them from the bucket at once. One after another, an instance with many on a slow bucket ran out of time and answered an error.
+- `/_api/repos` with a federation token reads the token's owner once and their groups a few times at most, and two objects for each repository the token names, instead of five or more: about 520 reads for a token with 256 repositories of one group, where it took 1280. Every permission is still checked on each request.
 
 ### Fixed
 
