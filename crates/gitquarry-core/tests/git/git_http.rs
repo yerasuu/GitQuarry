@@ -3,6 +3,9 @@
 //! only `into_make_service_with_connect_info` provides.
 
 use gitquarry_core::app::{AppContext, FederationLink};
+use gitquarry_core::auth::access;
+use gitquarry_core::auth::domain::pat::{self, Lifetime};
+use gitquarry_core::auth::entities::{ApiGrant, ApiScope, Permission};
 use gitquarry_core::storage::entities::Visibility;
 use gitquarry_core::storage::uid::Uid;
 use gitquarry_test_support::PASSWORD;
@@ -10,6 +13,7 @@ use gitquarry_test_support::PASSWORD;
 use axum::body::Bytes;
 use axum::http::{Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
+use std::collections::BTreeMap;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -407,7 +411,13 @@ async fn a_token_federation_cannot_check_is_not_called_a_wrong_one() {
             .header(header::CONTENT_TYPE, LFS_JSON)
             .body(r#"{"operation":"download","objects":[]}"#);
         assert_eq!(batch.send().await.unwrap().status(), StatusCode::SERVICE_UNAVAILABLE);
-        assert_eq!(ctx.login_attempts.penalty(&token), Duration::ZERO);
+        for _ in 0..LOGIN_MAX_ATTEMPTS {
+            let fetch = upload_pack_refs(&client, &base, "alice/proj").basic_auth("alice", Some(&token));
+            assert_eq!(fetch.send().await.unwrap().status(), StatusCode::SERVICE_UNAVAILABLE);
+        }
+        for name in [token.as_str(), "alice"] {
+            assert_eq!(ctx.login_attempts.penalty(name), Duration::ZERO);
+        }
 
         let password = upload_pack_refs(&client, &base, "alice/proj").basic_auth("alice", Some(PASSWORD));
         assert_eq!(password.send().await.unwrap().status(), StatusCode::OK);
@@ -433,21 +443,30 @@ async fn a_refused_token_is_no_failed_login_and_guessing_one_is_capped_per_addre
     let base = serve(Arc::clone(&ctx)).await;
     let unknown = [format!("token_{}", "0".repeat(40)), format!("gqpat_{}", "0".repeat(40))];
 
-    for (ip, token) in ["127.0.0.21", "127.0.0.22"].into_iter().zip(&unknown) {
+    let guesses = [
+        ("127.0.0.21", unknown[0].as_str(), None),
+        ("127.0.0.22", unknown[1].as_str(), None),
+        ("127.0.0.24", "alice", Some(unknown[0].as_str())),
+        ("127.0.0.25", "alice", Some(unknown[1].as_str())),
+        // Were it told apart, a stolen token would find its owner by trying names.
+        ("127.0.0.26", "bob", Some(GOOD)),
+    ];
+    for (ip, user, password) in guesses {
         let client = client_from(ip);
         let fetch = async |user: &str, password: Option<&str>| {
             let request = upload_pack_refs(&client, &base, "alice/proj").basic_auth(user, password);
             request.send().await.unwrap().status()
         };
         for _ in 0..TOKEN_MAX_FAILURES_PER_CLIENT {
-            assert_eq!(fetch(token, None).await, StatusCode::UNAUTHORIZED);
+            assert_eq!(fetch(user, password).await, StatusCode::UNAUTHORIZED);
         }
-        assert_eq!(ctx.login_attempts.penalty(token), Duration::ZERO);
+        assert_eq!(ctx.login_attempts.penalty(user), Duration::ZERO);
         assert_eq!(fetch("alice", Some(PASSWORD)).await, StatusCode::OK);
 
         // Past the cap no token is looked up, so a right guess looks like a wrong one.
-        assert_eq!(fetch(token, None).await, StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(fetch(user, password).await, StatusCode::TOO_MANY_REQUESTS);
         assert_eq!(fetch(GOOD, None).await, StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(fetch("alice", Some(GOOD)).await, StatusCode::TOO_MANY_REQUESTS);
     }
     let elsewhere = upload_pack_refs(&client_from("127.0.0.23"), &base, "alice/proj").basic_auth(GOOD, None::<&str>);
     assert_eq!(elsewhere.send().await.unwrap().status(), StatusCode::OK);
@@ -589,6 +608,106 @@ async fn an_account_with_two_factor_on_is_refused_its_password_and_told_to_use_a
     assert!(response.headers().contains_key(header::WWW_AUTHENTICATE));
     let body = response.text().await.unwrap();
     assert!(body.contains("personal access token"), "{body}");
+}
+
+/// Every way to send a token that opens nothing must look alike, or the answer
+/// would tell a guesser which part was right.
+#[tokio::test]
+async fn a_personal_token_is_taken_as_its_owners_password() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = Arc::new(gitquarry_test_support::ctx(dir.path()));
+    create_user(&ctx, "alice", Some(PASSWORD)).await;
+    create_user(&ctx, "bob", Some(PASSWORD)).await;
+    let repo = create_repo(&ctx, "alice/proj", Visibility::Private).await;
+    // A token needs no password: two-factor authentication doesn't stop it.
+    let backend = ctx.backend();
+    let (user, etag) = access::get_user(backend.as_ref(), &ctx.cipher, "alice").await.unwrap();
+    let mut alice = user.unwrap();
+    alice.totp_enabled = true;
+    access::put_user(backend.as_ref(), &ctx.cipher, &alice, etag.as_deref())
+        .await
+        .unwrap();
+    let git_token = async |ceiling: Permission| {
+        let scopes = BTreeMap::from([(repo.clone(), ceiling)]);
+        let created = pat::create(&ctx, &alice.uid, "git", scopes, Lifetime::Default).await;
+        created.unwrap().unwrap().1
+    };
+    let writer = git_token(Permission::Owner).await;
+    let reader = git_token(Permission::Reporter).await;
+    let grant = ApiGrant {
+        scopes: [ApiScope::RepoAdmin].into(),
+        paths: BTreeMap::new(),
+    };
+    let scopes = BTreeMap::from([(repo.clone(), Permission::Owner)]);
+    let created = pat::create_api(&ctx, &alice.uid, "api", scopes, grant, Lifetime::Default).await;
+    let api = created.unwrap().unwrap().1;
+    let base = serve(Arc::clone(&ctx)).await;
+    let client = reqwest::Client::new();
+    let fetch = |user: &str, password: &str| {
+        answer(upload_pack_refs(&client, &base, "alice/proj").basic_auth(user, Some(password)))
+    };
+    let push = async |password: &str| {
+        let request = client
+            .post(format!("{base}/alice/proj/git-receive-pack"))
+            .basic_auth("alice", Some(password))
+            .body("0000");
+        request.send().await.unwrap().status()
+    };
+    let batch = |user: &str, password: &str| {
+        let request = client
+            .post(format!("{base}/alice/proj/info/lfs/objects/batch"))
+            .basic_auth(user, Some(password))
+            .header(header::CONTENT_TYPE, LFS_JSON)
+            .body(r#"{"operation":"download","objects":[]}"#);
+        answer(request)
+    };
+
+    // More than the failed logins an account gets for free.
+    for _ in 0..LOGIN_MAX_ATTEMPTS + 1 {
+        assert_eq!(fetch("alice", &writer).await.0, StatusCode::OK);
+    }
+    assert_eq!(batch("alice", &writer).await.0, StatusCode::OK);
+    assert_eq!(push(&writer).await, StatusCode::OK);
+    assert_eq!(fetch("alice", &reader).await.0, StatusCode::OK);
+    assert_eq!(push(&reader).await, StatusCode::FORBIDDEN);
+    assert_eq!(fetch(&writer, "").await.0, StatusCode::OK);
+
+    let unknown = format!("gqpat_{}", "0".repeat(40));
+    let refused = fetch("alice", &unknown).await;
+    assert_eq!(refused.0, StatusCode::UNAUTHORIZED);
+    let lfs_refused = batch("alice", &unknown).await;
+    assert_eq!(lfs_refused.0, StatusCode::UNAUTHORIZED);
+    for (user, password) in [
+        ("bob", &writer),
+        ("Alice", &writer),
+        ("nobody", &writer),
+        ("", &writer),
+        ("alice", &api),
+        ("nobody", &unknown),
+    ] {
+        assert_eq!(fetch(user, password).await, refused, "{user}");
+        assert_eq!(batch(user, password).await, lfs_refused, "{user}");
+    }
+    for user in ["alice", "bob"] {
+        assert_eq!(ctx.login_attempts.penalty(user), Duration::ZERO, "{user}");
+    }
+}
+
+#[tokio::test]
+async fn a_federation_token_is_taken_as_its_owners_password() {
+    const GOOD: &str = "token_abababababababababababababababababababab";
+    let dir = tempfile::tempdir().unwrap();
+    let base = serve_with_federation_token(dir.path(), GOOD, false).await;
+    let client = reqwest::Client::new();
+    let fetch = |user: &str, password: &str| {
+        answer(upload_pack_refs(&client, &base, "alice/proj").basic_auth(user, Some(password)))
+    };
+
+    assert_eq!(fetch("alice", GOOD).await.0, StatusCode::OK);
+    let refused = fetch("alice", &format!("token_{}", "0".repeat(40))).await;
+    assert_eq!(refused.0, StatusCode::UNAUTHORIZED);
+    assert_eq!(fetch("bob", GOOD).await, refused);
+    assert_eq!(fetch("Alice", GOOD).await, refused);
 }
 
 /// Sends `GIT_RATE_LIMIT_ANONYMOUS_MAX` anonymous fetches that must all be

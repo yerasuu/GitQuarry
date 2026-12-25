@@ -18,6 +18,17 @@ instance admin: the check is made on each request, so a demoted admin's
 tokens lose it at once. Neither needs a repo, and neither reaches into a
 repo.
 
+Git and Git LFS over HTTPS take a git token, or a federation token from
+`/_account/tokens`, in either field of the credentials they ask for: as the
+password, with the username of the token's owner spelled exactly as it is, or
+as the username, with any password or none. A token next to somebody else's
+username is refused like an unknown one. An account with two-factor
+authentication on can use its tokens this way; its password is refused.
+
+```sh
+git clone https://alice@git.example.com/alice/proj.git   # paste the token as the password
+```
+
 ### Merging
 
 Merging a merge request, a dry run included, needs `repo:merge` or

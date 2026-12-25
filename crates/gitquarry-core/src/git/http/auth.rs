@@ -191,12 +191,41 @@ pub(super) fn basic_credentials(headers: &HeaderMap) -> Option<(String, String)>
     Some((user.to_string(), pass.to_string()))
 }
 
+/// A secret sent where a token may be, and whose it has to be.
+#[derive(Clone, Copy)]
+struct Presented<'a> {
+    secret: &'a str,
+    /// The username typed next to a token sent as the password, compared as
+    /// it is: usernames are case-sensitive. `None` for a token sent as the
+    /// username, which names nobody.
+    owner: Option<&'a str>,
+}
+
+impl Presented<'_> {
+    fn belongs_to(self, username: &str) -> bool {
+        self.owner.is_none_or(|owner| owner == username)
+    }
+}
+
+/// Whether `secret` has the shape of a token this server could take, so that
+/// it is checked as one and never as a password. A federation token is one
+/// only while there is a federation to ask.
+fn is_token(ctx: &AppContext, secret: &str) -> bool {
+    crate::api::auth::well_formed_secret(secret)
+        || (ctx.federation.is_some() && crate::auth::federation_token::is_token_shaped(secret))
+}
+
 /// Resolves whichever credential `git clone`/`push` sent as HTTP Basic auth.
-/// The username field is tried as a token secret first (GitHub's own
-/// `https://<token>@host/...` convention — the password field is unused
-/// for that shape, often empty or a placeholder): a local personal access
-/// token (`gqpat_...`, resolved entirely within core, no federation
-/// dependency) is tried first, then a federation-issued fine-grained token
+/// A token is taken as the username (GitHub's own `https://<token>@host/...`
+/// convention, where the password is unused, often empty or a placeholder) or
+/// as the password next to its owner's username, what git's credential prompt
+/// and most forges ask for. Whose the token is comes from the token alone: with
+/// anyone else's username it is refused as an unknown one is. A password that
+/// isn't [shaped like a token](is_token) is never looked up as one, nor
+/// sent to federation.
+///
+/// A local personal access token (`gqpat_...`, resolved entirely within core,
+/// no federation dependency) is tried first, then a federation-issued fine-grained token
 /// via `POST /_internal-out/tokens/resolve` on `ctx.federation` if
 /// configured; falling through to the plain username/password path covers
 /// every existing local-password client unchanged. That fallback is
@@ -204,7 +233,7 @@ pub(super) fn basic_credentials(headers: &HeaderMap) -> Option<(String, String)>
 /// [`crate::app::LoginAttempts`], the same gate the web login form applies,
 /// decided before Argon2 even runs so a refused attempt costs nothing.
 ///
-/// A username shaped like a token never gets there: a wrong, expired or
+/// Either field shaped like a token never gets there: a wrong, expired or
 /// out-of-scope token is no guessed password, and counting it as one would
 /// refuse the passwords sent from the same address. Guessing one is capped per
 /// `client` by [`crate::app::GitRateLimiter::token_guesses_spent`] instead, and
@@ -219,20 +248,31 @@ pub(super) async fn authenticate(
     let Some((username, password)) = basic_credentials(headers) else {
         return Ok(Err(Denial::Unauthorized));
     };
-    let is_local_token = crate::api::auth::well_formed_secret(&username);
-    let is_token =
-        is_local_token || (ctx.federation.is_some() && crate::auth::federation_token::is_token_shaped(&username));
+    let presented = if !is_token(ctx, &username) && is_token(ctx, &password) {
+        Presented {
+            secret: &password,
+            owner: Some(&username),
+        }
+    } else {
+        Presented {
+            secret: &username,
+            owner: None,
+        }
+    };
+    let is_local_token = crate::api::auth::well_formed_secret(presented.secret);
+    let is_token = is_token(ctx, presented.secret);
     if is_token && ctx.git_rate_limiter.token_guesses_spent(client) {
         return Ok(Err(Denial::TooManyAttempts));
     }
-    if let Some(cred) = resolve_local_pat(ctx, &username, repo_uid).await? {
+    if let Some(cred) = resolve_local_pat(ctx, presented, repo_uid).await? {
         return Ok(Ok(cred));
     }
     if let Some(federation) = ctx.federation.as_ref().filter(|_| !is_local_token) {
-        match crate::auth::federation_token::resolve_token(federation, &username, repo_uid).await {
+        match crate::auth::federation_token::resolve_token(federation, presented.secret, repo_uid).await {
             Ok(outcome) => {
                 if outcome.ok
                     && let Some(resolved_username) = outcome.username
+                    && presented.belongs_to(&resolved_username)
                 {
                     return Ok(Ok(Credential::Token {
                         username: resolved_username,
@@ -276,17 +316,18 @@ pub(super) async fn authenticate(
     Ok(Ok(Credential::Password(Box::new(user))))
 }
 
-/// Tries the Basic-Auth username as a local personal access token secret —
+/// Tries what Basic auth presented as a local personal access token secret —
 /// recognizable by its `gqpat_` prefix, so a real password or a real
 /// federation token never even reaches the hash lookup below. `None` on any
-/// mismatch (wrong prefix, unknown/expired secret, an API token, or
-/// `repo_uid` outside the token's `scopes`) — deliberately not distinguished
-/// from "not a PAT at all": the caller answers every one of them alike.
-async fn resolve_local_pat(ctx: &AppContext, secret: &str, repo_uid: &Uid) -> Result<Option<Credential>> {
-    if !secret.starts_with("gqpat_") {
+/// mismatch (wrong prefix, unknown/expired secret, an API token,
+/// `repo_uid` outside the token's `scopes`, or another user's token) —
+/// deliberately not distinguished from "not a PAT at all": the caller answers
+/// every one of them alike.
+async fn resolve_local_pat(ctx: &AppContext, presented: Presented<'_>, repo_uid: &Uid) -> Result<Option<Credential>> {
+    if !presented.secret.starts_with("gqpat_") {
         return Ok(None);
     }
-    let Some(token) = access::resolve_by_secret(ctx.backend().as_ref(), &ctx.cipher, secret).await? else {
+    let Some(token) = access::resolve_by_secret(ctx.backend().as_ref(), &ctx.cipher, presented.secret).await? else {
         return Ok(None);
     };
     // An API token is never a git credential (decision #144), so it is
@@ -300,6 +341,9 @@ async fn resolve_local_pat(ctx: &AppContext, secret: &str, repo_uid: &Uid) -> Re
     let Some(user) = access::resolve_user_uid(ctx.backend().as_ref(), &ctx.cipher, &token.owner_uid).await? else {
         return Ok(None);
     };
+    if !presented.belongs_to(&user.username) {
+        return Ok(None);
+    }
     access::touch_pat_last_used(ctx.backend().as_ref(), &ctx.cipher, &token).await;
     Ok(Some(Credential::Pat {
         username: user.username,
