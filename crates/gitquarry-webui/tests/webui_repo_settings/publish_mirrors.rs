@@ -722,3 +722,36 @@ async fn archived_copies_the_bucket_kept_are_listed_and_can_be_purged_again() {
     assert!(left.is_empty(), "{left:?}");
     assert_eq!(gq.save(&alice, &fields).await.status, StatusCode::NOT_FOUND);
 }
+
+/// Without a `.field` wrapper a label and its control flow inline and run
+/// into their neighbours.
+#[tokio::test]
+async fn every_form_control_sits_in_its_own_stacked_field() {
+    let gq = Instance::new().await;
+    seed(&gq).await;
+    let root = gq.login("root").await;
+    let page = gq.get(&settings_url("settings_publish"), Some(&root)).await;
+
+    let forms: Vec<&str> = page
+        .body
+        .split("<form")
+        .filter_map(|chunk| chunk.split("</form>").next())
+        .filter(|form| {
+            form.contains(r#"value="add_publish_mirror""#) || form.contains(r#"value="edit_publish_mirror""#)
+        })
+        .collect();
+    assert_eq!(forms.len(), 2, "{}", page.body);
+    for form in forms {
+        let mut parts = form.split(r#"<div class="field">"#);
+        let mut outside = parts.next().unwrap().to_string();
+        for part in parts {
+            let (field, rest) = part.split_once("</div>").unwrap();
+            assert_eq!(field.matches("<label").count(), 1, "one label per field: {field}");
+            outside.push_str(rest);
+        }
+        let outside = outside.replace(r#"<input type="hidden""#, "");
+        for tag in ["<label", "<input", "<select", "<textarea"] {
+            assert!(!outside.contains(tag), "{tag} outside a field: {outside}");
+        }
+    }
+}

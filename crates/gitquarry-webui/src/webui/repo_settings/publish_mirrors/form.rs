@@ -150,6 +150,19 @@ impl FormValues {
     }
 }
 
+/// The control sits inside its `label`, so `.field`'s full-width rule for
+/// direct children doesn't stretch the box.
+fn checkbox(name: &str, checked: bool, text: &str) -> Markup {
+    html! {
+        div class="field" {
+            label {
+                input type="checkbox" name=(name) value="1" checked[checked];
+                " " (text)
+            }
+        }
+    }
+}
+
 /// `retry` is the rejected submission of this very form, if there was one.
 /// It supplies the typed values and, on an edit, the etag the browser
 /// loaded, so a conflict stays a conflict.
@@ -175,73 +188,96 @@ pub(super) fn render_form(
             } @else {
                 input type="hidden" name="conf_action" value="add_publish_mirror";
             }
-            label { (t::field_label(locale)) " " input name="label" value=(v.label); }
-            label {
-                (t::field_remote_url(locale)) " "
+            div class="field" {
+                label { (t::field_label(locale)) }
+                input name="label" value=(v.label);
+            }
+            div class="field" {
+                label { (t::field_remote_url(locale)) }
                 input type="url" name="remote_url" value=(v.remote_url) required size="40";
             }
-            label {
-                (t::field_token(locale)) " "
+            div class="field" {
+                label { (t::field_token(locale)) }
                 input type="password" name="token" size="24" autocomplete="off"
                     placeholder=(if existing.is_some() && !mirror.token.is_empty() { t::token_placeholder_keep(locale) } else { t::token_placeholder_new(locale) });
                 @if existing.is_some() && !mirror.token.is_empty() {
-                    " " span class="hint" { (gitquarry_i18n::shared::settings::mirror_token_host_change_hint(locale)) }
+                    span class="hint" { (gitquarry_i18n::shared::settings::mirror_token_host_change_hint(locale)) }
                 }
             }
-            label {
-                input type="checkbox" name="mirror_enabled" value="1" checked[v.enabled];
-                " " (t::field_enabled(locale))
-            }
-            label {
-                (t::field_run_mode(locale)) " "
+            (checkbox("mirror_enabled", v.enabled, &t::field_enabled(locale)))
+            div class="field" {
+                label { (t::field_run_mode(locale)) }
                 select name="publish_run_mode" {
                     option value="snapshot" selected[!v.history_mode] { (t::run_mode_snapshot(locale)) }
                     option value="history" selected[v.history_mode] { (t::run_mode_history(locale)) }
                 }
             }
-            label { (t::field_publisher_name(locale)) " " input name="publish_publisher_name" value=(v.publisher_name) size="24"; }
-            label { (t::field_publisher_email(locale)) " " input type="email" name="publish_publisher_email" value=(v.publisher_email) size="30"; }
-            label {
-                (t::field_mode(locale)) " "
+            div class="field" {
+                label { (t::field_publisher_name(locale)) }
+                input name="publish_publisher_name" value=(v.publisher_name) size="24";
+            }
+            div class="field" {
+                label { (t::field_publisher_email(locale)) }
+                input type="email" name="publish_publisher_email" value=(v.publisher_email) size="30";
+            }
+            div class="field" {
+                label { (t::field_mode(locale)) }
                 select name="publish_mode" {
                     option value="allowlist" selected[!v.exclude_mode] { (t::mode_allowlist(locale)) }
                     option value="exclude" selected[v.exclude_mode] { (t::mode_exclude(locale)) }
                 }
             }
-            label { (t::field_include(locale)) br; textarea name="publish_include" rows="4" cols="40" { (v.include) } }
-            label { (t::field_exclude(locale)) br; textarea name="publish_exclude" rows="4" cols="40" { (v.exclude) } }
-            label {
-                input type="checkbox" name="publish_exclude_submodules" value="1" checked[v.exclude_submodules];
-                " " (t::field_exclude_submodules(locale))
+            div class="field" {
+                label { (t::field_include(locale)) }
+                textarea name="publish_include" rows="4" cols="40" { (v.include) }
             }
-            label {
-                input type="checkbox" name="publish_strip_empty_dirs" value="1" checked[v.strip_empty_dirs];
-                " " (t::field_strip_empty_dirs(locale))
+            div class="field" {
+                label { (t::field_exclude(locale)) }
+                textarea name="publish_exclude" rows="4" cols="40" { (v.exclude) }
             }
-            label { (t::field_branches(locale)) " " input name="publish_branches" value=(v.branches) size="30"; }
-            label { (t::field_tags(locale)) " " input name="publish_tags" value=(v.tags) size="30"; }
-            label { (t::field_identities(locale)) br; textarea name="publish_identities" rows="3" cols="60" { (v.identities) } }
-            label {
-                (t::field_unmapped(locale)) " "
+            (checkbox("publish_exclude_submodules", v.exclude_submodules, &t::field_exclude_submodules(locale)))
+            (checkbox("publish_strip_empty_dirs", v.strip_empty_dirs, &t::field_strip_empty_dirs(locale)))
+            div class="field" {
+                label { (t::field_branches(locale)) }
+                input name="publish_branches" value=(v.branches) size="30";
+            }
+            div class="field" {
+                label { (t::field_tags(locale)) }
+                input name="publish_tags" value=(v.tags) size="30";
+            }
+            div class="field" {
+                label { (t::field_identities(locale)) }
+                textarea name="publish_identities" rows="3" cols="60" { (v.identities) }
+            }
+            div class="field" {
+                label { (t::field_unmapped(locale)) }
                 select name="publish_unmapped" {
                     option value="block" selected[!v.passthrough] { (t::unmapped_block(locale)) }
                     option value="passthrough" selected[v.passthrough] { (t::unmapped_passthrough(locale)) }
                 }
             }
-            label { (t::field_spdx(locale)) " " input name="publish_spdx" value=(v.spdx) size="20"; }
-            label { (t::field_secret_allowlist(locale)) br; textarea name="publish_secret_allowlist" rows="3" cols="60" { (v.allowlist) } }
+            div class="field" {
+                label { (t::field_spdx(locale)) }
+                input name="publish_spdx" value=(v.spdx) size="20";
+            }
+            div class="field" {
+                label { (t::field_secret_allowlist(locale)) }
+                textarea name="publish_secret_allowlist" rows="3" cols="60" { (v.allowlist) }
+            }
             @if existing.is_some() {
                 fieldset {
                     legend { (t::field_epoch(locale, mirror.filter_epoch)) }
-                    label {
-                        // Never pre-checked, not even on a retry: each bump
-                        // is its own explicit decision.
-                        input type="checkbox" name="publish_confirm_epoch_bump" value="1";
-                        " " strong { (t::confirm_epoch_bump(locale)) }
+                    div class="field" {
+                        label {
+                            // Never pre-checked, not even on a retry: each bump
+                            // is its own explicit decision.
+                            input type="checkbox" name="publish_confirm_epoch_bump" value="1";
+                            " " strong { (t::confirm_epoch_bump(locale)) }
+                        }
                     }
                 }
             }
-            button type="submit" { (if existing.is_some() { t::save_button(locale) } else { t::add_button(locale) }) }
+            p { button type="submit" { (if existing.is_some() { t::save_button(locale) } else { t::add_button(locale) }) } }
         }
     }
 }
