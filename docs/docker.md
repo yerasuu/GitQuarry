@@ -102,7 +102,9 @@ module and core talk over loopback only: the module's `listen` and
 `core_internal_url` must match core's `tracker_url`/`artifacts_url` and
 `internal_bind`. The compose file has no profile for them: to run core alone,
 start only that service (`up -d gitquarry`). After recreating `gitquarry`, recreate the modules too
-(`up -d --force-recreate`): they stay attached to the old namespace.
+(`up -d --force-recreate`): they stay attached to the old namespace. Podman
+refuses to recreate a container whose network others share: there, run `down`
+(never `-v`) and then `up -d`.
 Core's `/_readyz` is 503 while a configured module is down. The module config
 files are in `.dockerignore`, so they never enter an image layer; federation
 is opt-in: it starts only with `--profile federation` (or `COMPOSE_PROFILES=federation`
