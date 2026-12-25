@@ -667,7 +667,7 @@ pub(crate) fn spawn_git_subcommand(
 /// `POST .../git-upload-pack`/`git-receive-pack` negotiation. stdin/stdout/
 /// stderr are all piped: the caller writes the request body (if any) to
 /// stdin, then reads stdout/stderr to completion — see
-/// `crate::git::http::run_stateless_rpc`.
+/// `run_stateless_rpc` in `crate::git::http`.
 pub(crate) fn spawn_git_subcommand_http(
     ctx: &AppContext,
     git_subcmd: &str,

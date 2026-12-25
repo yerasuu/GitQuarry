@@ -1,0 +1,424 @@
+//! git smart-HTTP: `GET .../info/refs?service=git-upload-pack|git-receive-pack`,
+//! `POST .../git-upload-pack`, `POST .../git-receive-pack` — the protocol a
+//! plain `git clone`/`push http://...` speaks, see
+//! <https://git-scm.com/docs/http-protocol>. One of the two publicly
+//! supported transports (alongside [`super::ssh`]); this module owns the wire
+//! protocol only — it never renders HTML and never calls into
+//! `gitquarry_webui::webui::repo`/`gitquarry_webui::webui::repo_settings`, and vice versa. It
+//! has to live alongside `gitquarry_webui::webui`'s router rather than owning its own
+//! listener (unlike [`super::ssh`]) because both transports are meant to
+//! share one HTTP port — so it's wired in as [`middleware`], a layer over
+//! the whole router (see `gitquarry_webui::webui::run_server`): it short-circuits the
+//! three paths above before the browsing-UI's `/{*repo}` catch-all route
+//! ever sees them, and passes everything else through unchanged — same
+//! shape as `webui`'s own `security_headers` layer.
+//!
+//! Repo names can contain `/`, so (unlike a `{owner}/{repo}/info/refs`-style
+//! route some forges use) there's no way to express "wildcard path, then a
+//! literal suffix" as a router pattern; the suffix is stripped procedurally
+//! in [`classify`] instead.
+
+mod auth;
+mod pack;
+mod route;
+mod unreadable;
+
+use crate::app::{AppContext, ResolvedRepo};
+use crate::auth::entities::Permission;
+use crate::storage::entities::RepoConfig;
+use crate::validate;
+use anyhow::{Context, Result};
+pub(crate) use auth::client_key;
+use auth::{Authz, authorize, too_many_requests};
+pub(in crate::git) use auth::{Denial, NEEDS_TOKEN, TOKEN_UNCHECKED};
+use axum::body::Bytes;
+use axum::extract::{Request, State};
+use axum::http::{Method, StatusCode};
+use axum::middleware::Next;
+use axum::response::{IntoResponse, Response};
+use pack::{
+    MAX_PACK_BODY_BYTES, MAX_UPLOAD_PACK_BODY_BYTES, PackBody, info_refs_response, receive_push, spool_body,
+    upload_pack_response,
+};
+pub(crate) use route::is_fetch;
+use route::{Kind, advertised_subcommand, classify, speaks_git};
+use std::sync::Arc;
+use tracing::{error, warn};
+use unreadable::{answer_moved, refuse_missing};
+
+/// Request bodies for `POST .../info/lfs/objects/batch` only ever list
+/// oids/sizes, never file content — a generous cap, well above any real
+/// batch, just to keep a malformed/hostile request from buffering unbounded
+/// memory before it's even parsed.
+pub(super) const MAX_LFS_BATCH_BYTES: usize = 8 * 1024 * 1024;
+
+pub async fn middleware(
+    State(ctx): State<Arc<AppContext>>,
+    axum::extract::ConnectInfo(addr): axum::extract::ConnectInfo<std::net::SocketAddr>,
+    req: Request,
+    next: Next,
+) -> Response {
+    let Some((repo, kind, oid)) = classify(req.uri().path()) else {
+        return next.run(req).await;
+    };
+    if !kind.valid_method(req.method()) {
+        return next.run(req).await;
+    }
+    let Ok(name) = validate::sanitize_path(repo) else {
+        return next.run(req).await;
+    };
+    let speaks_git = speaks_git(kind, oid, &req);
+    let found = match existing_repo(&ctx, &name).await {
+        Ok(found) => found,
+        Err(e) => {
+            error!(error = %e, "git-http repo lookup failed");
+            return (StatusCode::INTERNAL_SERVER_ERROR, "internal error").into_response();
+        }
+    };
+    let oid = oid.map(str::to_string);
+    let client = client_key(&ctx, req.headers(), addr.ip());
+    let result = match found {
+        // Sent on unless the repo is anyone's to read: a 400 about the
+        // malformed request would tell a private repo from a missing one.
+        Some(found) if !speaks_git && !found.config.visibility.is_readable_by_link() => return next.run(req).await,
+        Some(found) => handle(&ctx, &name, found, kind, oid.as_deref(), client, req).await,
+        None if !speaks_git => return next.run(req).await,
+        None => match crate::domain::repo_redirect::moved(&ctx, &name).await {
+            Ok(Some(moved)) => answer_moved(&ctx, &moved, kind, &client, req).await,
+            Ok(None) => refuse_missing(&ctx, kind, &client, req).await,
+            Err(e) => Err(e.context("looking for where a repo moved")),
+        },
+    };
+    match result {
+        Ok(resp) => resp,
+        Err(e) => match e.downcast_ref::<ClientError>() {
+            Some(client_error) => client_error.response(kind),
+            None => {
+                error!(error = %e, "git-http request failed");
+                (StatusCode::INTERNAL_SERVER_ERROR, "internal error").into_response()
+            }
+        },
+    }
+}
+
+struct Found {
+    resolved: ResolvedRepo,
+    config: RepoConfig,
+}
+
+/// The repo called `name` and its config. `None` also for a soft-deleted one
+/// (`domain::repo::delete`), invisible over every transport until restored or
+/// purged, and for one with no config, which nothing says who may read.
+async fn existing_repo(ctx: &AppContext, name: &str) -> Result<Option<Found>> {
+    let Some(resolved) = ctx.resolve_repo(name).await? else {
+        return Ok(None);
+    };
+    let Some((config, _etag)) = resolved.remote.find_repo_config().await? else {
+        warn!(repo = %resolved.uid, "refusing a repo that has no config.json");
+        return Ok(None);
+    };
+    Ok(config.deleted_at.is_none().then_some(Found { resolved, config }))
+}
+
+/// A request the client got wrong, kept apart from server failures so it
+/// is answered with its own 4xx instead of a 500 and an error log line
+/// nobody on the server side can act on.
+#[derive(Debug)]
+pub(super) enum ClientError {
+    BadRequest(&'static str),
+    TooLarge,
+}
+
+impl std::fmt::Display for ClientError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ClientError::BadRequest(reason) => f.write_str(reason),
+            ClientError::TooLarge => f.write_str("request body too large"),
+        }
+    }
+}
+
+impl std::error::Error for ClientError {}
+
+impl ClientError {
+    /// LFS clients parse the error body, git only displays it, hence the
+    /// two shapes.
+    fn response(&self, kind: Kind) -> Response {
+        let status = match self {
+            ClientError::BadRequest(_) => StatusCode::BAD_REQUEST,
+            ClientError::TooLarge => StatusCode::PAYLOAD_TOO_LARGE,
+        };
+        match kind {
+            Kind::InfoRefs | Kind::UploadPack | Kind::ReceivePack => (status, self.to_string()).into_response(),
+            Kind::LfsBatch | Kind::LfsObject | Kind::LfsLocks | Kind::LfsLocksVerify | Kind::LfsLockUnlock => {
+                crate::git::lfs::error_response(status, self.to_string())
+            }
+        }
+    }
+}
+
+/// Buffers a request body up to `limit`, answering 413 past it.
+pub(super) async fn read_capped(body: axum::body::Body, limit: usize, what: &'static str) -> Result<Bytes> {
+    axum::body::to_bytes(body, limit).await.map_err(|e| {
+        let over_limit = std::iter::successors(Some(&e as &(dyn std::error::Error + 'static)), |err| err.source())
+            .any(|err| err.is::<http_body_util::LengthLimitError>());
+        if over_limit {
+            ClientError::TooLarge.into()
+        } else {
+            anyhow::Error::new(e).context(what)
+        }
+    })
+}
+
+async fn handle(
+    ctx: &Arc<AppContext>,
+    name: &str,
+    Found { resolved, config }: Found,
+    kind: Kind,
+    oid: Option<&str>,
+    client_key: String,
+    req: Request,
+) -> Result<Response> {
+    match kind {
+        Kind::InfoRefs | Kind::UploadPack | Kind::ReceivePack => {
+            let advertised = match kind {
+                Kind::InfoRefs => Some(advertised_subcommand(req.uri().query())?),
+                _ => None,
+            };
+            let required = if kind == Kind::ReceivePack {
+                Permission::Developer
+            } else {
+                Permission::Reporter
+            };
+            let actor = match authorize(
+                ctx,
+                req.headers(),
+                &client_key,
+                name,
+                &resolved.uid,
+                config.visibility,
+                required,
+            )
+            .await?
+            {
+                Authz::Allowed(actor) => actor,
+                Authz::Denied(reason) => return Ok(reason.into_git_response()),
+            };
+            // A push opens with `GET info/refs?service=git-receive-pack`, so
+            // that advertisement belongs to the push as much as the POST
+            // after it does and gets the same treatment below.
+            let is_push = kind == Kind::ReceivePack || advertised == Some("receive-pack");
+            // Clone/fetch flood + scraping guard (`GitRateLimiter`'s own doc
+            // comment) — a push is deliberately not covered, same
+            // "read-heavy scraping is the actual threat model here" scoping
+            // that doc comment describes.
+            if !is_push {
+                let under_limit = match &actor {
+                    Some(username) => ctx.git_rate_limiter.check_authenticated(username),
+                    None => ctx.git_rate_limiter.check_anonymous(&client_key),
+                };
+                if !under_limit {
+                    return Ok(too_many_requests());
+                }
+            }
+            // Reads only. Syncing right before a push is actively harmful:
+            // a pull that lands first moves the branch, and the pre-receive
+            // hook then rejects the client's own push as stale ("changed in
+            // S3 since the last fetch") — a sync nobody asked for turning a
+            // valid push into a failure. The push's own refs reach the
+            // external side on the next sweep either way.
+            if !is_push {
+                crate::mirror::sync_external_before_serving(ctx, &resolved).await;
+            }
+            // A fetch only reads the mirror, so it takes the repo's lock
+            // shared and stops queueing behind other fetches and web views
+            // of the same repo; `receive-pack` writes it and still needs
+            // the mirror to itself.
+            match kind {
+                Kind::InfoRefs => {
+                    let mirror = ctx.open_mirror_read(&resolved).await?;
+                    let git_subcmd = advertised.context("info/refs without a parsed service")?;
+                    info_refs_response(ctx, name, &resolved.uid, &mirror, git_subcmd, actor.as_deref()).await
+                }
+                Kind::UploadPack => {
+                    let body = PackBody::from_request(req, MAX_UPLOAD_PACK_BODY_BYTES)?;
+                    let mirror = ctx.open_mirror_read(&resolved).await?;
+                    upload_pack_response(ctx, name, &resolved.uid, mirror, body, actor.as_deref())
+                }
+                Kind::ReceivePack => {
+                    // Spooled before the exclusive lock is taken, so a slow
+                    // uploader holds up nobody else's push, fetch or page
+                    // view of this repo while its pack trickles in.
+                    let pack = spool_body(ctx, PackBody::from_request(req, MAX_PACK_BODY_BYTES)?).await?;
+                    let shutdown = ctx.shutdown.clone();
+                    let (ctx, name) = (Arc::clone(ctx), name.to_string());
+                    shutdown
+                        .run_to_end(async move { receive_push(&ctx, &name, &resolved, pack, actor).await })
+                        .await?
+                }
+                Kind::LfsBatch | Kind::LfsObject | Kind::LfsLocks | Kind::LfsLocksVerify | Kind::LfsLockUnlock => {
+                    unreachable!("handled in the other match arm")
+                }
+            }
+        }
+        Kind::LfsBatch => {
+            let headers = req.headers().clone();
+            let body = read_capped(req.into_body(), MAX_LFS_BATCH_BYTES, "reading LFS batch body").await?;
+            let required = crate::git::lfs::required_permission(&crate::git::lfs::peek_operation(&body));
+            let actor = match authorize(
+                ctx,
+                &headers,
+                &client_key,
+                name,
+                &resolved.uid,
+                config.visibility,
+                required,
+            )
+            .await?
+            {
+                Authz::Allowed(actor) => actor,
+                Authz::Denied(reason) => return Ok(crate::git::lfs::denial_response(reason)),
+            };
+            let _ = actor; // not attributed anywhere for LFS (no git hook runs for this path)
+            crate::git::lfs::batch_response(&resolved.remote, name, &headers, body).await
+        }
+        Kind::LfsObject => {
+            let oid = oid.context("missing LFS oid")?;
+            let is_upload = req.method() == Method::PUT;
+            let required = if is_upload {
+                Permission::Developer
+            } else {
+                Permission::Reporter
+            };
+            let actor = match authorize(
+                ctx,
+                req.headers(),
+                &client_key,
+                name,
+                &resolved.uid,
+                config.visibility,
+                required,
+            )
+            .await?
+            {
+                Authz::Allowed(actor) => actor,
+                Authz::Denied(reason) => return Ok(crate::git::lfs::denial_response(reason)),
+            };
+            let _ = actor;
+            validate::validate_lfs_oid(oid).map_err(|_| ClientError::BadRequest("invalid LFS oid"))?;
+            if is_upload {
+                // The pre-receive hook already blocks pushes to an archived
+                // repo, but LFS uploads never go through that hook (no git
+                // subprocess is spawned for them) — without this check an
+                // archived repo would silently keep accepting new LFS blobs
+                // while ordinary pushes are rejected.
+                if config.archived {
+                    return Ok(crate::git::lfs::denial_response(Denial::Forbidden));
+                }
+                // Same reasoning as the archived check above, for the
+                // owner's storage quota — `mirror::hook` covers ordinary
+                // pushes, LFS uploads need their own gate.
+                if crate::auth::access::check_quota(ctx.backend().as_ref(), &ctx.cipher, config.owner.as_ref())
+                    .await?
+                    .is_some()
+                {
+                    return Ok(crate::git::lfs::denial_response(Denial::Forbidden));
+                }
+                let (resp, written) =
+                    crate::git::lfs::upload_object(&resolved.remote, &ctx.lfs_limits, oid, req).await?;
+                if written > 0 {
+                    crate::storage::settings::bump_lfs_bytes(
+                        ctx.backend().as_ref(),
+                        &ctx.cipher,
+                        &resolved.uid,
+                        written,
+                    )
+                    .await;
+                }
+                Ok(resp)
+            } else {
+                crate::git::lfs::download_object(&resolved.remote, &ctx.lfs_limits, oid).await
+            }
+        }
+        Kind::LfsLocks => {
+            let is_create = req.method() == Method::POST;
+            let required = if is_create {
+                Permission::Developer
+            } else {
+                Permission::Reporter
+            };
+            let headers = req.headers().clone();
+            let actor = match authorize(
+                ctx,
+                &headers,
+                &client_key,
+                name,
+                &resolved.uid,
+                config.visibility,
+                required,
+            )
+            .await?
+            {
+                Authz::Allowed(actor) => actor,
+                Authz::Denied(reason) => return Ok(crate::git::lfs::denial_response(reason)),
+            };
+            let backend = ctx.backend();
+            if is_create {
+                // Same reasoning as the LFS object upload arm above: the
+                // pre-receive hook never sees this request, so an archived
+                // repo needs its own check here too.
+                if config.archived {
+                    return Ok(crate::git::lfs::denial_response(Denial::Forbidden));
+                }
+                let owner = actor.context("authorize() granted Developer without a credential")?;
+                let body = read_capped(req.into_body(), MAX_LFS_BATCH_BYTES, "reading LFS lock create body").await?;
+                crate::git::lfs::create_lock_response(&backend, &ctx.cipher, &resolved.uid, &owner, body).await
+            } else {
+                let query = req.uri().query().unwrap_or("");
+                crate::git::lfs::list_locks_response(&backend, &ctx.cipher, &resolved.uid, query).await
+            }
+        }
+        Kind::LfsLocksVerify => {
+            let actor = match authorize(
+                ctx,
+                req.headers(),
+                &client_key,
+                name,
+                &resolved.uid,
+                config.visibility,
+                Permission::Reporter,
+            )
+            .await?
+            {
+                Authz::Allowed(actor) => actor,
+                Authz::Denied(reason) => return Ok(crate::git::lfs::denial_response(reason)),
+            };
+            let backend = ctx.backend();
+            crate::git::lfs::verify_locks_response(&backend, &ctx.cipher, &resolved.uid, actor.as_deref()).await
+        }
+        Kind::LfsLockUnlock => {
+            let id = oid.context("missing lock id")?;
+            let actor = match authorize(
+                ctx,
+                req.headers(),
+                &client_key,
+                name,
+                &resolved.uid,
+                config.visibility,
+                Permission::Developer,
+            )
+            .await?
+            {
+                Authz::Allowed(actor) => actor,
+                Authz::Denied(reason) => return Ok(crate::git::lfs::denial_response(reason)),
+            };
+            if config.archived {
+                return Ok(crate::git::lfs::denial_response(Denial::Forbidden));
+            }
+            let requester = actor.context("authorize() granted Developer without a credential")?;
+            let backend = ctx.backend();
+            let body = read_capped(req.into_body(), MAX_LFS_BATCH_BYTES, "reading LFS unlock body").await?;
+            crate::git::lfs::unlock_response(&backend, &ctx.cipher, &resolved.uid, id, &requester, body).await
+        }
+    }
+}
