@@ -52,7 +52,9 @@ fn render_ref(r: &RefPreview, history: bool, locale: Locale) -> Markup {
                     }
                 }
                 dt { (t::published_commits(locale)) } dd { (r.published_commits) }
-                dt { (t::collapsed_commits(locale)) } dd { (r.collapsed_commits) }
+                @if let Some(collapsed) = r.collapsed_commits {
+                    dt { (t::collapsed_commits(locale)) } dd { (collapsed) }
+                }
                 @if history {
                     dt { (t::commits_to_rewrite(locale)) } dd { (r.commits_to_rewrite) }
                     dt { (t::commits_reused(locale)) } dd { (r.commits_reused) }

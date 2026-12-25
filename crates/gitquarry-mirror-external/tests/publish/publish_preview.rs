@@ -200,7 +200,6 @@ async fn a_submodule_gitlink_is_excluded_unless_the_mirror_allows_it() {
     let main = fx.main(&mirror(excluding(&[]))).await;
     assert_eq!(main.published_paths, ["LICENSE"]);
     assert_eq!(main.excluded.get(&ExcludedBy::Submodule), Some(&1));
-    assert_eq!(main.collapsed_commits, 1, "the commit only added the gitlink");
 
     let mut keep = mirror(excluding(&[]));
     keep.filter.exclude_submodules = false;
@@ -227,7 +226,6 @@ async fn allowlist_mode_keeps_a_new_top_level_dir_private() {
 
     assert_eq!(main.published_paths, ["LICENSE", "src/lib.rs"]);
     assert_eq!(main.excluded.get(&ExcludedBy::NotInAllowlist), Some(&1));
-    assert_eq!(main.collapsed_commits, 1);
     assert_eq!(main.published_commits, 1);
 }
 
@@ -436,7 +434,7 @@ async fn a_history_past_the_cap_is_previewed_truncated_and_never_passes() {
     let main = &preview.refs[0];
     assert!(main.error.is_none(), "{:?}", main.error);
     assert!(main.history_truncated);
-    assert_eq!(main.published_commits, MAX_PREVIEW_COMMITS);
+    assert_eq!(main.published_commits, 1);
     assert!(main.gates.iter().all(GateReport::passed), "{:?}", main.gates);
     assert!(
         !preview.passed(),
@@ -453,7 +451,36 @@ async fn a_history_within_the_cap_is_not_truncated() {
     let main = fx.main(&mirror(excluding(&[]))).await;
 
     assert!(!main.history_truncated);
-    assert_eq!(main.published_commits, 3);
+}
+
+#[tokio::test]
+async fn a_snapshot_preview_counts_the_one_commit_it_publishes_not_the_history() {
+    let fx = Fixture::new().await;
+    let stream = history(3, &[], |i| format!("{i}\n"));
+    pipe(fx.work.path(), &["fast-import", "--quiet"], &stream, &[]);
+    git(fx.work.path(), &["tag", "v1", "main"]).await;
+    let mut m = mirror(excluding(&[]));
+    m.publish_tags = ["v1".to_string()].into();
+
+    let preview = fx.preview(&m).await;
+
+    let counts: Vec<_> = preview
+        .refs
+        .iter()
+        .map(|r| (r.ref_name.as_str(), r.published_commits, r.collapsed_commits))
+        .collect();
+    // A snapshot run publishes branches only.
+    assert_eq!(counts, [("refs/heads/main", 1, None), ("refs/tags/v1", 0, None)]);
+}
+
+#[tokio::test]
+async fn a_snapshot_preview_of_a_fully_excluded_tree_counts_no_commit() {
+    let fx = Fixture::new().await;
+    fx.work.commit(&[("deploy/run.sh", "echo\n")], "start\n").await;
+
+    let main = fx.main(&mirror(excluding(&["deploy/**"]))).await;
+
+    assert_eq!(main.published_commits, 0);
 }
 
 #[tokio::test]

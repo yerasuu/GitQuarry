@@ -229,7 +229,8 @@ each publishable ref:
 
 - the full list of paths that **will** be published, and the count of paths
   excluded, grouped by the rule that excluded them;
-- the number of commits that collapse to nothing;
+- history mode: the number of commits that collapse to nothing (a snapshot
+  publishes one commit, or none when unchanged);
 - every gate from §5, run in dry-run, with its findings;
 - the resulting public head sha (deterministic, so this is the real one).
 

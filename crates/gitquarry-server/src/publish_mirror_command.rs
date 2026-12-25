@@ -426,11 +426,11 @@ fn previewed(preview: &Preview) -> Result<String> {
                 publish::preview::MAX_PREVIEW_COMMITS
             )?;
         }
-        writeln!(
-            out,
-            "  commits\t{} published, {} left out",
-            r.published_commits, r.collapsed_commits
-        )?;
+        write!(out, "  commits\t{} published", r.published_commits)?;
+        if let Some(collapsed) = r.collapsed_commits {
+            write!(out, ", {collapsed} left out")?;
+        }
+        writeln!(out)?;
         for report in &r.gates {
             gate(&mut out, report)?;
         }

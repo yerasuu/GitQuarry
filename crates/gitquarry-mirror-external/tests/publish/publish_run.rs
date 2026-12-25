@@ -402,10 +402,12 @@ async fn the_preview_shows_the_sha_the_next_publish_pushes() {
     let first = fx.public_head().await.unwrap();
     assert_eq!(first_preview.public_head.as_deref(), Some(first.as_str()));
     assert!(!first_preview.unchanged);
+    assert_eq!(first_preview.published_commits, 1);
 
     let unchanged = previewed_main(&fx).await;
     assert_eq!(unchanged.public_head.as_deref(), Some(first.as_str()));
     assert!(unchanged.unchanged);
+    assert_eq!(unchanged.published_commits, 0);
 
     fx.work
         .commit(&[("src/lib.rs", "pub fn run() {}\n")], "add lib\n")

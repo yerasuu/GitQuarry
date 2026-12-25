@@ -138,6 +138,8 @@ async fn preview_renders_paths_gates_and_the_public_head_escaped() {
     assert!(html.contains("blob-set audit"), "{html}");
     assert!(html.contains("deploy/prod.env"), "{html}");
     assert!(html.contains("config: deploy/**: 1"), "{html}");
+    assert!(html.contains("<dt>published commits</dt><dd>1</dd>"), "{html}");
+    assert!(!html.contains("commits that collapse"), "{html}");
     assert!(html.contains("src/&lt;b&gt;bold&lt;/b&gt;.rs"), "{html}");
     assert!(!html.contains("<b>bold</b>"), "{html}");
 

@@ -724,7 +724,7 @@ async fn the_preview_shows_the_epoch_the_counts_and_the_head_a_publish_pushes() 
         (0, false, false)
     );
     let main = &first.refs[0];
-    assert_eq!((main.commits_to_rewrite, main.collapsed_commits), (2, 1));
+    assert_eq!((main.commits_to_rewrite, main.collapsed_commits), (2, Some(1)));
     fx.publish().await.unwrap();
     assert_eq!(main.public_head, fx.public_head().await);
     assert!(all_objects(&fx.public).await.len() > 1);

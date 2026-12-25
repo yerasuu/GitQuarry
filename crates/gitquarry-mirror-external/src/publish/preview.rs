@@ -84,9 +84,13 @@ pub struct RefPreview {
     /// Entries excluded from the head tree, by the rule that excluded them.
     /// An excluded directory counts once: its children are never read.
     pub excluded: BTreeMap<ExcludedBy, usize>,
+    /// Commits a publish would put on the public side: the rewritten history,
+    /// or in snapshot mode the one snapshot commit, none when
+    /// [`Self::unchanged`], when the filter leaves nothing or for a tag.
     pub published_commits: usize,
-    /// Commits that only touched excluded paths and so never appear.
-    pub collapsed_commits: usize,
+    /// History mode: commits that only touched excluded paths and so never
+    /// appear. `None` for a snapshot, which publishes no history.
+    pub collapsed_commits: Option<usize>,
     /// History mode: commits a publish would rewrite now, and commits an
     /// earlier publish of this epoch already rewrote.
     pub commits_to_rewrite: usize,
@@ -230,6 +234,15 @@ fn preview_ref(
         )?,
         audit::identity_gate(&rewriter, mirror.unmapped),
     ];
+    let (published_commits, collapsed_commits) = match mirror.mode {
+        // Not `public_head`: without a publisher there is none yet, and the
+        // commit is still what a publish is for. Tags get no snapshot.
+        PublishMode::Snapshot => {
+            let new = ref_name.starts_with("refs/heads/") && !unchanged && head_tree.is_some_and(|t| t != EMPTY_TREE);
+            (usize::from(new), None)
+        }
+        PublishMode::History => (rewriter.published.len(), Some(rewriter.collapsed)),
+    };
     let mut excluded = BTreeMap::new();
     count_exclusions(reader, &filter, String::new(), head_commit.tree, false, &mut excluded)?;
     let mut paths = head_tree.map(|t| published_paths(&rewriter, t)).unwrap_or_default();
@@ -244,8 +257,8 @@ fn preview_ref(
         published_paths_total,
         history_truncated,
         excluded,
-        published_commits: rewriter.published.len(),
-        collapsed_commits: rewriter.collapsed,
+        published_commits,
+        collapsed_commits,
         gates,
         error: None,
         ..Default::default()

@@ -135,7 +135,7 @@ fn ref_preview(
         private_head: to_hex(&r.private_object),
         public_head: r.public.map(|oid| to_hex(&oid)),
         commits_to_rewrite: r.rewritten,
-        collapsed_commits: r.collapsed,
+        collapsed_commits: Some(r.collapsed),
         published_commits: r.published.len(),
         error: r.error.clone(),
         ..Default::default()
