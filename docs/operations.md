@@ -183,7 +183,10 @@ replica even when the snapshot has them. An LFS object that is live and intact
 stays as it is. LFS objects and release assets that the repo needs and that
 neither the live bucket nor the replica holds are listed as a warning and don't
 fail the restore; finding them rebuilds the repo in the temporary directory
-(`TMPDIR`), which needs room for its packs.
+(`TMPDIR`), which needs room for its packs. The repo's former names redirect to
+it again, except the ones that another repo or a group has taken since; it lists
+them. A redirect of the backup that can't be read makes the command end with an
+error, with the rest of the repo restored.
 
 The replica never stores an object that doesn't decrypt: the run ends as partial
 naming it, and copies it once the live one is good again. While a pack is
@@ -399,7 +402,8 @@ a name nobody ever had. For an unlisted repo that means a permission on it, as
 for a private one: its address is what opens it, and renaming it is how that
 address is taken back. A former name stays free to take: the redirect ends
 for good once a new repo, a repo moved there or a group takes it or the repo is
-purged, and while the repo is soft-deleted.
+purged (`restore --repo` brings those of a purged one back), and it answers
+nothing while the repo is soft-deleted.
 
 The `/_raw/` links (files, patches, diffs, snapshots, atom feeds and release
 assets) redirect by the same rules. `/_api/v1` addresses repos by uid, which a

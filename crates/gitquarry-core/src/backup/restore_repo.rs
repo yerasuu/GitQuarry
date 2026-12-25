@@ -28,6 +28,10 @@
 //! `packs.json` follows the same rule one step earlier (decision #588): read
 //! and checked up front, written after the packs and before `refs.json`.
 //!
+//! The redirects from the repo's former names come last, from the same place as
+//! the entities ([`super::restore_redirects`]): they aren't under the repo's
+//! prefix, and the repo works without them.
+//!
 //! What it leaves alone: permission grants live on the users and groups
 //! (`User::repos`), which a purge never touches; the repo's name claim and
 //! its owner/visible/permission indexes are derived, and rebuilding them is
@@ -38,6 +42,7 @@ use crate::backup::authenticate;
 use crate::backup::inventory::{self, Class};
 use crate::backup::pager::KeyPages;
 use crate::backup::replica::DEFAULT_CONCURRENCY;
+use crate::backup::restore_redirects::{self, Held};
 use crate::backup::{restore_blobs, restore_missing, snapshot};
 use crate::crypto::Cipher;
 use crate::storage::entities::RepoConfig;
@@ -135,6 +140,13 @@ pub struct RepoRestoreReport {
     pub missing: Vec<String>,
     /// Why `missing` may be short, one line per check that couldn't be made.
     pub unchecked: Vec<String>,
+    /// The repo's former names that redirect to it again. Not the ones that
+    /// something else has taken or left since. Empty when there are `failures`.
+    pub redirects: Vec<String>,
+    /// One line per redirect that couldn't be read or written. The repo is
+    /// restored all the same; one that can't be read in the backup may be
+    /// another repo's.
+    pub redirect_failures: Vec<String>,
 }
 
 /// The keys of one repo, built once from its uid.
@@ -254,6 +266,8 @@ pub async fn restore_repo(
         failures: Vec::new(),
         missing: Vec::new(),
         unchecked: Vec::new(),
+        redirects: Vec::new(),
+        redirect_failures: Vec::new(),
     };
 
     let mut restored_idx: HashSet<String> = HashSet::new();
@@ -347,12 +361,20 @@ pub async fn restore_repo(
     if !report.failures.is_empty() {
         return Ok(report);
     }
+    let held = Held {
+        backup,
+        prefix: source_prefix,
+        cipher,
+    };
     if dry_run {
         if let Some(bytes) = &catalog {
             report.replica_objects += 1;
             report.replica_bytes += bytes.len() as u64;
         }
         report.refs_restored = refs.is_some();
+        let redirects = restore_redirects::bring_back(&held, live.as_ref(), uid, &config.full_name, true).await;
+        report.redirects = redirects.restored;
+        report.redirect_failures = redirects.failures;
         look_for_missing(backup, live, cipher, &keys.prefix, &mut report).await;
         return Ok(report);
     }
@@ -375,6 +397,9 @@ pub async fn restore_repo(
         put_refs(live.as_ref(), &keys.refs, bytes, live_refs_etag.as_deref()).await?;
         report.refs_restored = true;
     }
+    let redirects = restore_redirects::bring_back(&held, live.as_ref(), uid, &config.full_name, false).await;
+    report.redirects = redirects.restored;
+    report.redirect_failures = redirects.failures;
     look_for_missing(backup, live, cipher, &keys.prefix, &mut report).await;
     Ok(report)
 }

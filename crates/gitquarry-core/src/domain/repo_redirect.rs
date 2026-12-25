@@ -138,7 +138,7 @@ async fn is_gone(backend: &dyn Backend, cipher: &Cipher, uid: &Uid) -> Result<bo
 
 /// Whether something other than `uid` goes by `former`. A claim alone doesn't
 /// say so: it may be of a create under way, or left over from one that failed.
-async fn is_taken(backend: &dyn Backend, cipher: &Cipher, former: &str, uid: &Uid) -> Result<bool> {
+pub(crate) async fn is_taken(backend: &dyn Backend, cipher: &Cipher, former: &str, uid: &Uid) -> Result<bool> {
     if access::namespace_reserved(backend, cipher, former).await? {
         return Ok(true);
     }

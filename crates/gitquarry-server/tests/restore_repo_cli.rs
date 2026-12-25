@@ -5,10 +5,11 @@
 use gitquarry_core::app::AppContext;
 use gitquarry_core::backup::snapshot;
 use gitquarry_core::crypto::bootstrap;
-use gitquarry_core::domain::repo;
-use gitquarry_core::storage::entities::Visibility;
+use gitquarry_core::domain::{repo, repo_redirect};
+use gitquarry_core::storage::entities::{OwnerRef, Visibility};
 use gitquarry_core::storage::settings;
-use gitquarry_test_support::{Work, ctx};
+use gitquarry_i18n::Locale;
+use gitquarry_test_support::{Work, account, ctx};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::Arc;
@@ -267,4 +268,44 @@ async fn a_dry_run_lists_the_repos_the_snapshot_holds_as_deleted() {
     ] {
         assert!(stderr.contains(&line), "{line}: {stderr}");
     }
+}
+
+#[tokio::test]
+async fn a_purged_repo_answers_under_its_former_name_once_restored() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = write_config(dir.path());
+    let replica = dir.path().join("replica");
+    std::fs::create_dir(&replica).unwrap();
+    let dest = format!("path:{}", replica.display());
+    let uid = {
+        let ctx = instance(dir.path()).await;
+        let owner = OwnerRef::User(account(&ctx, "alice", None).await.uid);
+        let made = repo::create(&ctx, "alice/old", None, Some(owner.clone()), None, Visibility::Public).await;
+        let repo = made.unwrap().unwrap();
+        repo::rename(&ctx, &repo, "alice/old", "alice/new", owner, None, Locale::En)
+            .await
+            .unwrap()
+            .unwrap();
+        repo.uid
+    };
+    let out = gitquarry(&config, &["backup", "--dest", &dest]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    {
+        let ctx = instance(dir.path()).await;
+        let repo = ctx.resolve_repo("alice/new").await.unwrap().unwrap();
+        repo::delete(&ctx, &repo, "alice/new").await.unwrap();
+        repo::purge(&ctx, &repo, "alice/new").await.unwrap();
+    }
+
+    let restore = ["restore", "--repo", uid.as_str(), "--from", &dest, "--apply"];
+    for args in [&restore[..], &["backfill-repo-index", "--apply"]] {
+        let out = gitquarry(&config, args);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{stderr}");
+        assert_eq!(stderr.contains("  - alice/old"), args[0] == "restore", "{stderr}");
+    }
+
+    let ctx = instance(dir.path()).await;
+    let moved = repo_redirect::moved(&ctx, "alice/old").await.unwrap().unwrap();
+    assert_eq!((moved.resolved.uid, moved.full_name.as_str()), (uid, "alice/new"));
 }

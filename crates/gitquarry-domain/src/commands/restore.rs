@@ -59,7 +59,9 @@ damaged, doesn't stop it.
                 packs, refs, LFS objects and releases from the replica, its
                 config and other entities from <snapshot-id> (default: the
                 newest complete snapshot holding it, or the newest
-                incomplete one if none is). refs.json is written last.
+                incomplete one if none is). refs.json is written last. Its
+                former names redirect to it again, unless something else
+                has taken them since.
                 The replica is the source of git, LFS and releases even
                 when the snapshot holds them too (backup_snapshot_blobs);
                 restore the whole <snapshot-id> to take them from there.
@@ -410,6 +412,47 @@ fn warn_missing_from_repo(report: &RepoRestoreReport) {
     }
 }
 
+fn list_redirects(report: &RepoRestoreReport, mode: Mode) {
+    if report.redirects.is_empty() {
+        return;
+    }
+    info!(
+        "former names of this repo that {} to it again ({}):",
+        if mode == Mode::DryRun {
+            "would redirect"
+        } else {
+            "redirect"
+        },
+        report.redirects.len()
+    );
+    for former in &report.redirects {
+        info!("  - {former}");
+    }
+}
+
+/// Last of all, so that the operator has the rest of the answer by then.
+///
+/// # Errors
+///
+/// A redirect couldn't be read or written.
+fn check_redirects(report: &RepoRestoreReport) -> Result<()> {
+    if report.redirect_failures.is_empty() {
+        return Ok(());
+    }
+    warn!(
+        "redirects from a former name that couldn't be read or written ({}):",
+        report.redirect_failures.len()
+    );
+    for failure in &report.redirect_failures {
+        warn!("  - {failure}");
+    }
+    bail!(
+        "{} redirect(s) can't be restored, so a former name of this repo may not lead to it; nothing else of the \
+         repo is affected",
+        report.redirect_failures.len()
+    )
+}
+
 async fn run_repo(
     resolved: &Resolved,
     live: &Arc<dyn Backend>,
@@ -502,8 +545,9 @@ async fn run_repo(
             );
         }
         warn_missing_from_repo(&report);
+        list_redirects(&report, mode);
         info!("(dry-run -- run again with --apply to actually overwrite them)");
-        return Ok(());
+        return check_redirects(&report);
     }
 
     info!(
@@ -523,6 +567,7 @@ async fn run_repo(
         );
     }
     warn_missing_from_repo(&report);
+    list_redirects(&report, mode);
     // The repo's name claim and its owner/visible/permission indexes are
     // derived and not part of a per-repo restore: without the backfill the
     // repo exists but nothing resolves its name.
@@ -539,5 +584,5 @@ async fn run_repo(
         )),
     )
     .await;
-    Ok(())
+    check_redirects(&report)
 }

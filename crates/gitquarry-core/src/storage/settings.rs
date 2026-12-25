@@ -258,21 +258,24 @@ pub async fn claimed_repo_names(backend: &dyn Backend) -> Result<Vec<String>> {
 
 /// The repo names that have an entry in `index`, one of the base64 ones, sorted.
 async fn names_indexed_under(backend: &dyn Backend, index: &str) -> Result<Vec<String>> {
-    use base64::Engine;
     let prefix = format!("{}/{index}/", super::INDEX_PREFIX);
     let keys = super::list_all_keys(backend, &prefix).await?;
-    // An entry that doesn't decode predates the base64 segments: no lookup
-    // finds it, so it claims nothing.
     let mut names: Vec<String> = keys
         .iter()
-        .filter_map(|key| {
-            let segment = key.strip_prefix(&prefix)?.strip_suffix(".json")?;
-            let name = base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(segment).ok()?;
-            String::from_utf8(name).ok()
-        })
+        .filter_map(|key| indexed_repo_name(key.strip_prefix(&prefix)?))
         .collect();
     names.sort_unstable();
     Ok(names)
+}
+
+/// The repo name that `entry`, a key of one of the base64 indexes without the
+/// index's own prefix, is for. `None` for one that doesn't decode: it predates
+/// the base64 segments, no lookup finds it, so it claims nothing.
+pub(crate) fn indexed_repo_name(entry: &str) -> Option<String> {
+    use base64::Engine;
+    let segment = entry.strip_suffix(".json")?;
+    let name = base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(segment).ok()?;
+    String::from_utf8(name).ok()
 }
 
 /// A claim on a name its repo no longer goes by.
@@ -491,6 +494,39 @@ pub(crate) async fn repo_redirect_entry(
         .resolve::<RepoUidPointer>(backend, cipher, former)
         .await?;
     Ok(pointer.map(|p| p.uid).filter(|uid| !uid.is_empty()).zip(etag))
+}
+
+/// Where the redirects are, with the trailing `/`.
+pub(crate) fn repo_redirect_prefix() -> String {
+    format!("{}/repo-redirect/", super::INDEX_PREFIX)
+}
+
+/// The repo that the redirect stored at `key` leads to, for a backup's copy,
+/// whose key isn't the index's own.
+///
+/// # Errors
+///
+/// The entry couldn't be read.
+pub(crate) async fn repo_redirect_at(backend: &dyn Backend, cipher: &Cipher, key: &str) -> Result<Option<Uid>> {
+    let (pointer, _etag) = super::get_json::<RepoUidPointer>(backend, key, cipher).await?;
+    Ok(Some(pointer.uid).filter(|uid| !uid.is_empty()))
+}
+
+/// Points `former` at `uid` unless it has an entry, which is the `Conflict`.
+///
+/// # Errors
+///
+/// The bucket refused or failed.
+pub(crate) async fn create_repo_redirect(
+    backend: &dyn Backend,
+    cipher: &Cipher,
+    former: &str,
+    uid: &Uid,
+) -> Result<Cas> {
+    let redirect = RepoUidPointer { uid: uid.clone() };
+    REPO_REDIRECT_INDEX
+        .put_raw(backend, cipher, former, &redirect, None)
+        .await
 }
 
 /// Every name that has a redirect, sorted.

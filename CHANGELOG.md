@@ -229,6 +229,7 @@ serves for the running version.
 
 - The milestones page looks up all the issues its descriptions mention in one call to the tracker, instead of one call per mention, and links at most 200 mentions; the ones past that stay plain text. Anyone who can read the repository can open it.
 - An entry of the tracker's issue index that decrypts but can't be parsed is rebuilt in the background. It made every view that needed it read all the repository's issues, for good. One that can't be decrypted is left in place and logged as an error; the views that need it read the issues instead.
+- `gitquarry restore --repo` of a purged repository also brings back the redirects from its former names, except from a name that another repository or a group has taken since, and lists them. A redirect of the backup that can't be read is named, and the command ends with an error once the rest of the repository is restored.
 - A package version whose file fails to copy to the backup's replica is withheld from it until the file is copied, as a repo's `refs.json` is for its packs: the run ends as partial and names it. The replica used to keep the version without its file for good if it was deleted before the next backup.
 - A package version deleted and published again under the same name while a backup runs is withheld from that backup, which ends as partial and names it; the next run copies it. The old record was stored without its files.
 - A dry-run merge through the API no longer waits for the clones and pages reading the repository, nor makes them wait.

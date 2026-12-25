@@ -3,18 +3,19 @@
 use gitquarry_core::app::{AppContext, ResolvedRepo};
 use gitquarry_core::backup::dest::Source;
 use gitquarry_core::backup::report::{Outcome, Trigger};
-use gitquarry_core::backup::restore_repo::{EntitySource, Mode, RefsDiffer, restore_repo};
+use gitquarry_core::backup::restore_repo::{EntitySource, Mode, RefsDiffer, RepoRestoreReport, restore_repo};
 use gitquarry_core::backup::schedule;
 use gitquarry_core::backup::snapshot::{self, SnapshotManifest};
 use gitquarry_core::crypto::{Cipher, CompressionStrategy};
 use gitquarry_core::domain::repo;
-use gitquarry_core::storage::entities::Visibility;
+use gitquarry_core::storage::entities::{OwnerRef, Visibility};
 use gitquarry_core::storage::remote::{
     AssetMeta, Manifest, PACK_CATALOG_FORMAT, PackCatalog, ReleaseMeta, UnsupportedPackCatalog,
 };
 use gitquarry_core::storage::uid::Uid;
 use gitquarry_core::storage::{self, Backend, Cas, get_json, list_all_keys, put_json};
-use gitquarry_test_support::{Work, backend, git};
+use gitquarry_i18n::Locale;
+use gitquarry_test_support::{Work, account, backend, git};
 use sha2::{Digest, Sha256};
 use std::path::Path;
 use std::sync::Arc;
@@ -743,4 +744,135 @@ async fn unreadable_live_refs_do_not_stop_the_restore() {
 
     assert!(report.refs_restored, "{report:?}");
     assert_eq!(read(live, &key).await, read(backup, &key).await);
+}
+
+/// A repo that went by three names before `team/proj`, one of them taken by
+/// another repo since the backup, and then purged.
+async fn purged_after_moves() -> Purged {
+    let dir = tempfile::tempdir().unwrap();
+    let backup_dir = tempfile::tempdir().unwrap();
+    let ctx = gitquarry_test_support::ctx(dir.path());
+    let live = ctx.backend();
+    live.put_cas(".conf/encryption.json", b"{\"salt\":\"test\"}".to_vec(), None)
+        .await
+        .unwrap();
+    let owner = OwnerRef::User(account(&ctx, "team", None).await.uid);
+    let create = async |name: &str| {
+        repo::create(&ctx, name, None, Some(owner.clone()), None, Visibility::Public)
+            .await
+            .unwrap()
+            .expect("the name is free")
+    };
+    let rename = async |from: &str, to: &str| {
+        let repo = ctx.resolve_repo(from).await.unwrap().unwrap();
+        repo::rename(&ctx, &repo, from, to, owner.clone(), None, Locale::En)
+            .await
+            .unwrap()
+            .unwrap();
+    };
+    let resolved = create("team/first").await;
+    for (from, to) in [
+        ("team/first", "team/taken"),
+        ("team/taken", "team/left"),
+        ("team/left", "team/proj"),
+    ] {
+        rename(from, to).await;
+    }
+    create("team/other").await;
+    rename("team/other", "team/elsewhere").await;
+    let source = Source {
+        bucket_name: &ctx.bucket,
+        backend: &live,
+        cipher: &ctx.cipher,
+        config_path: &ctx.config_path,
+    };
+    let dest = format!("path:{}", backup_dir.path().display());
+    let run = schedule::run_for(&source, Trigger::Cli, Some(&dest), None, None)
+        .await
+        .unwrap();
+    assert_eq!(run.outcome, Outcome::Ok, "backup failed: {:?}", run.error);
+
+    repo::delete(&ctx, &resolved, "team/proj").await.unwrap();
+    repo::purge(&ctx, &resolved, "team/proj").await.unwrap();
+    create("team/taken").await;
+    // Another repo left this name after the purge, so it is that one's now.
+    create("team/left").await;
+    rename("team/left", "team/newer").await;
+    Purged {
+        backup: backend(backup_dir.path()),
+        _live_dir: dir,
+        _backup_dir: backup_dir,
+        ctx,
+        live,
+        uid: resolved.uid,
+    }
+}
+
+impl Purged {
+    async fn redirect(&self, former: &str) -> Option<Uid> {
+        storage::settings::repo_redirect(self.live.as_ref(), &self.ctx.cipher, former)
+            .await
+            .unwrap()
+    }
+
+    async fn restore(&self, mode: Mode) -> RepoRestoreReport {
+        restore_repo(&self.backup, &self.live, &self.ctx.cipher, &self.uid, None, mode)
+            .await
+            .unwrap()
+    }
+
+    /// Leaves the replica as the only source of the repo's entities.
+    async fn drop_snapshots(&self) {
+        let keys = list_all_keys(self.backup.as_ref(), ".conf/backups/").await.unwrap();
+        self.backup.delete_many(&keys).await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn a_restored_repo_answers_under_its_former_names_that_are_still_free() {
+    for snapshots in [true, false] {
+        let purged = purged_after_moves().await;
+        if !snapshots {
+            purged.drop_snapshots().await;
+        }
+        let newer = purged.redirect("team/left").await.unwrap();
+        assert_ne!(newer, purged.uid);
+
+        let planned = purged.restore(Mode::DryRun).await;
+        assert_eq!(planned.redirects, ["team/first"]);
+        assert_eq!(purged.redirect("team/first").await, None, "a dry run must not write");
+
+        let report = purged.restore(Mode::Apply).await;
+        assert_eq!(report.entities_from == EntitySource::Replica, !snapshots);
+        assert_eq!(report.redirects, ["team/first"]);
+        assert!(report.redirect_failures.is_empty(), "{report:?}");
+        assert_eq!(purged.redirect("team/first").await, Some(purged.uid.clone()));
+        assert_eq!(purged.redirect("team/taken").await, None, "another repo's name");
+        assert_eq!(purged.redirect("team/left").await, Some(newer));
+        assert!(purged.redirect("team/other").await.is_some());
+
+        let again = purged.restore(Mode::Apply).await;
+        assert!(again.redirects.is_empty(), "{again:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_redirect_that_does_not_decrypt_is_reported_and_never_written_over() {
+    let purged = purged_after_moves().await;
+    purged.drop_snapshots().await;
+    // Unpadded base64 of `team/first` and `team/other`.
+    let [first, other] = ["dGVhbS9maXJzdA", "dGVhbS9vdGhlcg"].map(|n| format!(".conf/index/repo-redirect/{n}.json"));
+    for (bucket, key) in [(&purged.live, &first), (&purged.backup, &other)] {
+        let (_, etag) = bucket.get(key).await.unwrap();
+        bucket.put_cas(key, b"damaged".to_vec(), etag.as_deref()).await.unwrap();
+    }
+
+    let report = purged.restore(Mode::Apply).await;
+
+    assert!(report.failures.is_empty(), "{report:?}");
+    assert!(report.redirects.is_empty(), "{report:?}");
+    assert_eq!(report.redirect_failures.len(), 2, "{report:?}");
+    assert!(report.redirect_failures[0].starts_with(&other), "{report:?}");
+    assert!(report.redirect_failures[1].starts_with("team/first: "), "{report:?}");
+    assert_eq!(read(&purged.live, &first).await.unwrap(), b"damaged");
 }
