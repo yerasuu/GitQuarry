@@ -20,7 +20,9 @@
 //!
 //! A package version deleted during the run takes its blobs and maybe its
 //! package with it, and a restore would bring back its record alone, so
-//! [`write`] leaves out the ones the source no longer has.
+//! [`write`] leaves out the ones the source no longer has. One published again
+//! under the same name since [`read`] may need blobs the run didn't list, and
+//! the record read before it names blobs that may be gone: it is withheld.
 //!
 //! In between they wait, still sealed, in an unlinked scratch file: a run's
 //! memory must not grow with the number of repos.
@@ -28,7 +30,6 @@
 use crate::backup::inventory::{self, Class};
 use crate::backup::pager::KeyPages;
 use crate::backup::report::BackupRun;
-use crate::backup::restore_blobs::stored;
 use crate::storage::Backend;
 use crate::storage::remote::MANIFEST_SUFFIX;
 use anyhow::{Context, Result, anyhow, bail};
@@ -237,9 +238,28 @@ impl Destination<'_> {
     }
 }
 
-/// Whether `key` is a package version that `src` no longer has.
-async fn deleted_since(src: &dyn Backend, key: &str) -> Result<bool> {
-    Ok(inventory::is_package_version(key) && !stored(src, key).await?)
+/// Whether `src` still holds `sealed` at `key`, if that is a package version:
+/// `false` when it was deleted. Every publish seals its record anew, so equal
+/// bytes mean that nobody deleted this one, nor its blobs.
+///
+/// # Errors
+///
+/// It was replaced since, or can't be read.
+async fn still_published(src: &dyn Backend, key: &str, sealed: &[u8]) -> Result<bool> {
+    if !inventory::is_package_version(key) {
+        return Ok(true);
+    }
+    let (current, etag) = src
+        .get(key)
+        .await
+        .context("checking that the version is still published")?;
+    if etag.is_none() {
+        return Ok(false);
+    }
+    if current != sealed {
+        bail!("withheld, the version was deleted and published again meanwhile; the next run tries again");
+    }
+    Ok(true)
 }
 
 /// Stores `heads` through `copy`, `concurrency` at a time, a repo's
@@ -261,7 +281,7 @@ pub(crate) async fn write<F, Fut>(
     copy: F,
 ) -> Result<(u64, u64)>
 where
-    F: Fn(String, Vec<u8>) -> Fut,
+    F: Fn(String, Vec<u8>) -> Fut + Sync,
     Fut: Future<Output = (String, Result<Copied>)> + Send,
 {
     let (mut objects, mut bytes) = (0, 0);
@@ -285,16 +305,15 @@ where
                     );
                     continue;
                 }
-                let store = copy(key.clone(), sealed);
-                let (src, dest) = (heads.src.as_ref(), &dest);
+                let (src, dest, copy) = (heads.src.as_ref(), &dest, &copy);
                 copies.push(async move {
-                    match deleted_since(src, &key).await {
-                        Ok(false) => {}
-                        Ok(true) => return (key, Ok(Copied::Vanished)),
+                    match still_published(src, &key, &sealed).await {
+                        Ok(true) => {}
+                        Ok(false) => return (key, Ok(Copied::Vanished)),
                         Err(e) => return (key, Err(e)),
                     }
                     match dest.lacks(beside).await {
-                        Ok(None) => store.await,
+                        Ok(None) => copy(key, sealed).await,
                         Ok(Some(named)) => {
                             let withheld = anyhow!(
                                 "withheld, {named} was replaced or deleted before it was copied; the next run tries \

@@ -226,6 +226,7 @@ serves for the running version.
 
 ### Fixed
 
+- A package version deleted and published again under the same name while a backup runs is withheld from that backup, which ends as partial and names it; the next run copies it. The old record was stored without its files.
 - A dry-run merge through the API no longer waits for the clones and pages reading the repository, nor makes them wait.
 - A server started on a backup's replica no longer runs the scheduled backup, whose settings, copied from the source, name the replica itself as destination. A backup asked for by hand still runs, and so does the schedule once the mark is deleted: see `docs/operations.md`.
 - A repository whose old name isn't a valid path no longer takes, when a list first shows it, a cleaned-up name that a group or an account already has. Both would have answered at the same address.

@@ -25,6 +25,7 @@ const OLD_ASSET: &str = "repos/r1/releases/v1/assets/aa-tool.tgz";
 const NEW_ASSET: &str = "repos/r1/releases/v1/assets/bb-tool.tgz";
 const RELEASE: &str = "repos/r1/releases/v1/meta.json";
 const VERSION: &str = "artifacts/pkg/raw/tool/versions/1.0.0";
+const NEW_VERSION: &str = "artifacts/pkg/raw/tool/versions/2.0.0";
 /// Listed after every package version.
 const USAGE: &str = "artifacts/quota/usage/user-alice";
 
@@ -276,13 +277,14 @@ async fn a_push_during_a_replica_run_leaves_no_refs_without_their_pack() {
 async fn a_publish_during_a_replica_run_leaves_no_version_without_its_blob() {
     let Buckets { live, backup, _dirs } = buckets().await;
     let publish = Event::Changed {
-        written: &[(NEW_BLOB, "new blob"), (VERSION, "names bbbb")],
+        written: &[(NEW_BLOB, "new blob"), (NEW_VERSION, "names bbbb")],
         deleted: &[],
     };
 
     replicate(&Busy::over(&live, When::Reading(OLD_BLOB), publish), &backup).await;
 
     assert_eq!(read(backup.as_ref(), &cipher(), VERSION).await.unwrap(), "names aaaa");
+    assert_eq!(read(backup.as_ref(), &cipher(), NEW_VERSION).await, None);
 }
 
 /// Its blobs are gone from the live bucket too, so the record alone would come
@@ -316,6 +318,30 @@ async fn a_version_deleted_during_a_snapshot_is_not_in_it() {
         assert_eq!(captured(USAGE).await.unwrap(), "usage");
         assert_eq!(captured(VERSION).await, None, "{classes:?}");
     }
+}
+
+/// The version is stored again under the same name by the time its record is
+/// written, but the one the run read needs a blob that went before the run
+/// could copy it.
+#[tokio::test]
+async fn a_version_deleted_and_published_again_during_a_run_is_withheld() {
+    let republish = Event::Changed {
+        written: &[(NEW_BLOB, "new blob"), (VERSION, "names bbbb")],
+        deleted: &[OLD_BLOB],
+    };
+    let Buckets { live, backup, _dirs } = buckets().await;
+    let busy = Busy::over(&live, When::ListingPast(".conf/encryption.json"), republish);
+
+    let run = replicate(&busy, &backup).await;
+    assert_eq!(read(backup.as_ref(), &cipher(), OLD_BLOB).await, None);
+    assert_eq!(read(backup.as_ref(), &cipher(), VERSION).await, None);
+    assert_eq!(run.outcome, Outcome::Partial);
+    assert_withheld(&run, VERSION);
+
+    let run = replicate(&live, &backup).await;
+    assert_eq!(run.outcome, Outcome::Ok, "{:?}", run.failures);
+    assert_eq!(read(backup.as_ref(), &cipher(), VERSION).await.unwrap(), "names bbbb");
+    assert!(read(backup.as_ref(), &cipher(), NEW_BLOB).await.is_some());
 }
 
 #[tokio::test]
