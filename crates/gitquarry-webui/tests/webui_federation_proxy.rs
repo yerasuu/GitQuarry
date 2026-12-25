@@ -599,7 +599,8 @@ async fn a_remote_comment_is_csrf_checked_here_and_re_encoded_without_the_token(
         .unwrap()
         .uid
         .to_string();
-    let form = "peer=instance-b&repo=acme%2Fdemo&number=7&body=hi+there";
+    // The line break as a browser submits it.
+    let form = "peer=instance-b&repo=acme%2Fdemo&number=7&body=hi%0D%0Athere";
 
     let response = post_form(&app, "/_remote_pulls/comment", None, form).await;
     assert_eq!(response.status, StatusCode::SEE_OTHER);
@@ -634,7 +635,7 @@ async fn a_remote_comment_is_csrf_checked_here_and_re_encoded_without_the_token(
     let json: serde_json::Value = serde_json::from_slice(&got.body).unwrap();
     assert_eq!(
         json,
-        serde_json::json!({ "peer": "instance-b", "repo": "acme/demo", "number": 7, "body": "hi there" })
+        serde_json::json!({ "peer": "instance-b", "repo": "acme/demo", "number": 7, "body": "hi\nthere" })
     );
 }
 

@@ -1020,3 +1020,107 @@ async fn a_merge_request_page_loads_with_the_tracker_down() {
         "{html}"
     );
 }
+
+/// Browsers submit a textarea's line breaks as CRLF, which counted double
+/// against the limit and was stored as sent (#1070).
+#[tokio::test]
+async fn merge_request_forms_store_line_breaks_as_lf() {
+    let f = fixture().await;
+    add_user(&f.ctx, "alice", Some(Permission::Developer)).await;
+    add_user(&f.ctx, "bob", None).await;
+    let alice = login(&f.app, "alice").await;
+    let bob = login(&f.app, "bob").await;
+    let uid = f.repo.uid.as_str();
+    // Exactly the limit with LF, over it with CRLF.
+    let typed = "x\r\n".repeat(32 * 1024);
+    let stored = "x\n".repeat(32 * 1024);
+
+    let page = alice
+        .post(
+            &f.app,
+            "/_merges/create/team/proj",
+            &[
+                ("repo_uid", uid),
+                ("source_branch", "feature"),
+                ("target_branch", "main"),
+                ("title", "Lines"),
+                ("description", &typed),
+            ],
+        )
+        .await;
+    assert_eq!(page.status, StatusCode::SEE_OTHER, "{}", page.body);
+    let mr = merge_request::get(&f.ctx, &f.repo, 1).await.unwrap().unwrap();
+    assert_eq!(mr.description, stored);
+
+    let post = async |session: &Session, path: &str, fields: &[(&str, &str)]| {
+        let mut fields = fields.to_vec();
+        fields.extend([("repo_uid", uid), ("number", "1")]);
+        let response = session.post(&f.app, path, &fields).await;
+        assert_eq!(response.status, StatusCode::SEE_OTHER, "{path}: {}", response.body);
+    };
+    post(
+        &alice,
+        "/_merges/edit_metadata/team/proj",
+        &[("title", "Lines"), ("description", "a\r\nb")],
+    )
+    .await;
+    post(&bob, "/_merges/comment/team/proj", &[("body", "c\r\nd")]).await;
+    let comment_id = merge_request::list_comments(&f.ctx, &f.repo, 1).await.unwrap()[0]
+        .0
+        .clone();
+
+    let mr = merge_request::get(&f.ctx, &f.repo, 1).await.unwrap().unwrap();
+    assert_eq!(mr.description, "a\nb");
+    let comments = merge_request::list_comments(&f.ctx, &f.repo, 1).await.unwrap();
+    assert_eq!(comments[0].1.body, "c\nd");
+
+    post(
+        &bob,
+        "/_merges/comment_edit/team/proj",
+        &[("body", "e\r\nf"), ("comment_id", &comment_id)],
+    )
+    .await;
+    let head = feature_head(&f).await;
+    post(
+        &bob,
+        "/_merges/review/team/proj",
+        &[("body", "g\r\nh"), ("head_sha", &head)],
+    )
+    .await;
+    let comments = merge_request::list_comments(&f.ctx, &f.repo, 1).await.unwrap();
+    assert_eq!(comments[0].1.body, "e\nf");
+    let reviews = merge_request::list_reviews(&f.ctx, &f.repo, 1).await.unwrap();
+    assert_eq!(reviews[0].body, "g\nh");
+}
+
+/// The edit form sends the description back with every save, so one already
+/// over the limit blocked changing anything else (#1070).
+#[tokio::test]
+async fn saving_metadata_keeps_an_oversize_description_that_was_not_edited() {
+    let f = fixture().await;
+    add_user(&f.ctx, "alice", Some(Permission::Developer)).await;
+    let long = "x\n".repeat(40 * 1024);
+    let new = NewMergeRequest {
+        source_repo: &f.repo.uid,
+        source_branch: "feature",
+        target_branch: "main",
+        title: "Long",
+        description: &long,
+        author: "alice",
+    };
+    merge_request::create(&f.ctx, &f.repo, new, Locale::En).await.unwrap();
+    let session = login(&f.app, "alice").await;
+    let typed = long.replace('\n', "\r\n");
+    let fields = [
+        ("number", "1"),
+        ("repo_uid", f.repo.uid.as_str()),
+        ("title", "Renamed"),
+        ("description", typed.as_str()),
+    ];
+
+    let page = session.post(&f.app, "/_merges/edit_metadata/team/proj", &fields).await;
+
+    assert_eq!(page.status, StatusCode::SEE_OTHER, "{}", page.body);
+    let mr = merge_request::get(&f.ctx, &f.repo, 1).await.unwrap().unwrap();
+    assert_eq!((mr.title.as_str(), mr.description), ("Renamed", long));
+}

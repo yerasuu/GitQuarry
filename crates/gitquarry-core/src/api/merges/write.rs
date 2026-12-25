@@ -400,8 +400,13 @@ pub(in crate::api) async fn edit(
             unchanged(ctx, principal, gate, number, headers, &if_match).await?;
             let title = input.title.unwrap_or(current.title);
             validate::validate_issue_title(&title).map_err(|e| invalid("title", &e))?;
+            // One already stored over the limit must not block editing the rest.
+            if let Some(new) = &input.description
+                && *new != current.description
+            {
+                text("description", new)?;
+            }
             let description = input.description.unwrap_or(current.description);
-            text("description", &description)?;
             let labels = csv("labels", input.labels, &current.labels)?;
             let assignees = csv("assignees", input.assignees, &current.assignees)?;
             let reviewers = csv("reviewers", input.reviewers, &current.requested_reviewers)?;

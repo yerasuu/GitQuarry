@@ -474,7 +474,8 @@ pub(crate) async fn proxy_remote_comment(
     };
     // The peer refuses it too, but federation relays that as a bare 502
     // instead of an error on the page the form is on.
-    validate::validate_text_body(form.body.trim()).map_err(|e| {
+    let text = validate::normalize_newlines(&form.body);
+    validate::validate_text_body(text.trim()).map_err(|e| {
         let back = format!(
             "/_remote/{}/{}?view=merge&number={}",
             url_encode(&form.peer),
@@ -494,7 +495,7 @@ pub(crate) async fn proxy_remote_comment(
         ("content-type", "application/json".to_string()),
     ];
     let body = serde_json::to_vec(&serde_json::json!({
-        "peer": form.peer, "repo": form.repo, "number": form.number, "body": form.body,
+        "peer": form.peer, "repo": form.repo, "number": form.number, "body": text,
     }))
     .unwrap_or_default();
     let url = match loopback_url::from_segments(&federation.base_url, &["_remote_pulls", "comment"], &[]) {

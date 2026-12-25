@@ -67,7 +67,8 @@ pub struct NewMergeRequest<'a> {
 
 /// The title and description to store, filling either in from the source
 /// branch's tip commit when the submitted one is blank: its subject becomes
-/// the title, its body the description — the same thing a `git request-pull`
+/// the title, its body (cut to the length limit of a text) the description —
+/// the same thing a `git request-pull`
 /// or a one-commit GitHub MR does, and the only description an MR
 /// necessarily already has.
 ///
@@ -115,6 +116,8 @@ async fn resolve_title_and_description(
 
     let title = if title.is_empty() { subject.trim() } else { title };
     let description = if description.trim().is_empty() {
+        let mut body = crate::validate::normalize_newlines(&body).into_owned();
+        crate::validate::truncate_text_body(&mut body);
         body
     } else {
         description.to_string()

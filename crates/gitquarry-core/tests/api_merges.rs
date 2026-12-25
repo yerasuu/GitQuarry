@@ -1650,3 +1650,60 @@ async fn a_merge_request_with_nothing_to_compare_says_why() {
     assert_eq!(code(&page), "not_found", "{}", page.body);
     assert!(page.body.contains("source branch"), "{}", page.body);
 }
+
+/// A description nobody typed is cut to the limit instead of refusing the
+/// merge request, and never inside a character (#1070).
+#[tokio::test]
+async fn a_description_taken_from_an_oversize_commit_body_is_cut_to_the_limit() {
+    let dir = tempfile::tempdir().unwrap();
+    let fx = fixture(dir.path()).await;
+    let bob = fx.token("bob", WRITE).await;
+    git(fx.work.path(), &["checkout", "-q", "-b", "long", "main"]).await;
+    // One ASCII byte first, so the 64 KiB mark falls inside a two-byte "é".
+    let message = format!("subject\n\na{}", "é".repeat(40_000));
+    fx.work.commit(&[("long.txt", "x\n")], &message).await;
+    fx.work.push(&fx.resolved, "refs/heads/main").await;
+
+    let page = fx
+        .post(
+            "/_api/v1/repos/:uid/merges",
+            &bob,
+            json!({"source_branch": "long", "target_branch": "main"}),
+        )
+        .await;
+
+    assert_eq!(page.status, StatusCode::CREATED, "{}", page.body);
+    let description = body(&page)["description"].as_str().unwrap().to_string();
+    assert_eq!(description, format!("a{}", "é".repeat(32_767)));
+}
+
+/// A description already over the limit used to block every other edit
+/// (#1070).
+#[tokio::test]
+async fn an_oversize_description_left_as_it_is_does_not_block_an_edit() {
+    let dir = tempfile::tempdir().unwrap();
+    let fx = fixture(dir.path()).await;
+    let bob = fx.token("bob", WRITE).await;
+    let long = "x".repeat(64 * 1024 + 1);
+    let new = mrs::NewMergeRequest {
+        source_repo: &fx.repo,
+        source_branch: "topic-merge",
+        target_branch: "main",
+        title: "Long",
+        description: &long,
+        author: "bob",
+    };
+    let number = mrs::create(&fx.ctx, &fx.resolved, new, Locale::En)
+        .await
+        .unwrap()
+        .number;
+    let uri = format!("/_api/v1/repos/:uid/merges/{number}");
+    let patch = |body: Value| fx.call(Method::PATCH, &uri, &bob, Some(body), None);
+
+    let page = patch(json!({"title": "Renamed"})).await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    let page = patch(json!({"title": "Again", "description": long})).await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    let page = patch(json!({"description": format!("{long}y")})).await;
+    assert_eq!(code(&page), "invalid_parameter", "{}", page.body);
+}

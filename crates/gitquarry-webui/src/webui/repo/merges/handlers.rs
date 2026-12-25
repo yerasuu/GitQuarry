@@ -249,7 +249,8 @@ pub(crate) async fn handler_create_post(
     if let Err(e) = validate::validate_rev(target_branch) {
         fail!(e.to_string());
     }
-    if let Err(e) = validate::validate_text_body(&form.description) {
+    let description = validate::normalize_newlines(&form.description);
+    if let Err(e) = validate::validate_text_body(&description) {
         fail!(e.to_string());
     }
 
@@ -258,7 +259,7 @@ pub(crate) async fn handler_create_post(
         source_branch,
         target_branch,
         title: form.title.trim(),
-        description: &form.description,
+        description: &description,
         author: &me.username,
     };
     let mr = match domain::merge_request::create(&ctx, &resolved, new, locale).await {
@@ -480,7 +481,8 @@ pub(crate) async fn handler_comment_post(
     let locale = effective_locale(&ctx, &headers).await;
     let (resolved, name) = resolve_target(&ctx, &headers, &repo, &form.repo_uid, locale).await?;
 
-    let body = form.body.trim();
+    let body = validate::normalize_newlines(form.body.trim());
+    let body = body.as_ref();
     validate::validate_text_body(body).map_err(mr_error(&headers, &name, form.number))?;
     match parse_anchor(&form)? {
         Some(anchor) => {
@@ -531,7 +533,8 @@ pub(crate) async fn handler_comment_edit_post(
     let locale = effective_locale(&ctx, &headers).await;
     let (resolved, name) = resolve_target(&ctx, &headers, &repo, &form.repo_uid, locale).await?;
 
-    let body = form.body.trim();
+    let body = validate::normalize_newlines(form.body.trim());
+    let body = body.as_ref();
     validate::validate_text_body(body).map_err(mr_error(&headers, &name, form.number))?;
 
     let cas = domain::merge_request::edit_comment(
@@ -672,7 +675,8 @@ pub(crate) async fn handler_review_post(
             Some(sha)
         }
     };
-    let body = form.body.trim();
+    let body = validate::normalize_newlines(form.body.trim());
+    let body = body.as_ref();
     validate::validate_text_body(body).map_err(mr_error(&headers, &name, form.number))?;
     domain::merge_request::add_review(
         &ctx,
@@ -865,11 +869,10 @@ pub(crate) async fn handler_edit_metadata_post(
     // comment describes. Tracker off: `domain::merge_request::edit_metadata`
     // discards this value regardless (its own cfg'd write-through), so no
     // validation is needed here either.
+    let current = domain::merge_request::get(&ctx, &resolved, form.number).await?;
     #[cfg(feature = "tracker")]
     let milestone = {
-        let held = domain::merge_request::get(&ctx, &resolved, form.number)
-            .await?
-            .and_then(|mr| mr.milestone);
+        let held = current.as_ref().and_then(|mr| mr.milestone);
         match form.milestone.trim().parse::<u64>() {
             // Nothing to check, so a damaged milestone or a tracker that is
             // down doesn't block the rest of the edit.
@@ -905,14 +908,19 @@ pub(crate) async fn handler_edit_metadata_post(
     };
     #[cfg(not(feature = "tracker"))]
     let milestone = form.milestone.trim().parse::<u64>().ok();
-    validate::validate_text_body(&form.description).map_err(mr_error(&headers, &name, form.number))?;
+    let description = validate::normalize_newlines(&form.description);
+    // The form sends the description back with any edit, and one already
+    // stored over the limit must not block editing the rest.
+    if current.is_none_or(|mr| validate::normalize_newlines(&mr.description) != description) {
+        validate::validate_text_body(&description).map_err(mr_error(&headers, &name, form.number))?;
+    }
     let cas = domain::merge_request::edit_metadata(
         &ctx,
         &resolved,
         form.number,
         domain::merge_request::MrMetadataEdit {
             title: &form.title,
-            description: &form.description,
+            description: &description,
             labels_csv: &form.labels,
             assignees_csv: &form.assignees,
             reviewers_csv: &form.reviewers,

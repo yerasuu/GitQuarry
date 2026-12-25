@@ -14,6 +14,7 @@
 //! repo name — see that module instead.
 
 use anyhow::{Result, bail};
+use std::borrow::Cow;
 
 /// Defensive cap for names that end up on the filesystem or in an S3 url.
 const MAX_PATH_LEN: usize = 512;
@@ -218,6 +219,24 @@ pub fn validate_text_body(text: &str) -> Result<()> {
         bail!("invalid text (NUL character)");
     }
     Ok(())
+}
+
+/// `text` with CRLF and lone CR as LF. A browser submits every line break of
+/// a textarea as CRLF, which would count twice against the limits and never
+/// compare equal to what is stored.
+#[must_use]
+pub fn normalize_newlines(text: &str) -> Cow<'_, str> {
+    if text.contains('\r') {
+        Cow::Owned(text.replace("\r\n", "\n").replace('\r', "\n"))
+    } else {
+        Cow::Borrowed(text)
+    }
+}
+
+/// Cuts `text` to the length [`validate_text_body`] accepts, for text nobody
+/// typed into a form that could refuse it.
+pub fn truncate_text_body(text: &mut String) {
+    text.truncate(text.floor_char_boundary(MAX_TEXT_BODY_LEN));
 }
 
 const MAX_REPO_DISPLAY_NAME_LEN: usize = 256;
