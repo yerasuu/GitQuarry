@@ -202,7 +202,7 @@ async fn can_moderate_comments(ctx: &AppContext, headers: &HeaderMap, repo_name:
 /// gives an MR's own body/comments/reviews, for the same untrusted-markdown
 /// reason.
 async fn render_body(ctx: &AppContext, target: &ResolvedRepo, repo_name: &str, body: &str) -> String {
-    let mentions = super::components::resolve_number_mentions(ctx, target, repo_name, body).await;
+    let mentions = super::components::resolve_number_mentions(ctx, target, repo_name, &[body]).await;
     crate::webui::markdown::render_with_mentions(body, &mentions)
 }
 
@@ -214,7 +214,7 @@ async fn render_issue_body(
     tasks: &crate::webui::markdown::TaskBoxes<'_>,
     body: &str,
 ) -> String {
-    let mentions = super::components::resolve_number_mentions(ctx, target, repo_name, body).await;
+    let mentions = super::components::resolve_number_mentions(ctx, target, repo_name, &[body]).await;
     crate::webui::markdown::render_with_tasks(body, &mentions, tasks)
 }
 

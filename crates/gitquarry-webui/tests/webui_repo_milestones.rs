@@ -11,6 +11,7 @@ use gitquarry_i18n::Locale;
 use gitquarry_test_support::{Session, TrackerFixture, tracker_fixture};
 use gitquarry_tracker::domain::milestone;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 async fn view(f: &TrackerFixture, query: &str, cookie: Option<&str>) -> String {
     let app = gitquarry_webui::webui::router(Arc::clone(&f.ctx));
@@ -262,6 +263,57 @@ async fn a_milestone_description_renders_as_sanitised_markdown_with_mentions() {
     assert!(html.contains("#77"), "{html}");
     assert!(!html.contains("<script>alert(1)"), "{html}");
     assert!(!html.contains("javascript:"), "{html}");
+}
+
+/// Anyone who can read the repo opens this page, so what it asks the tracker
+/// must not grow with the descriptions (#774).
+#[tokio::test]
+async fn the_milestones_page_looks_every_mention_up_at_once() {
+    let f = tracker_fixture(&[]).await;
+    for title in ["one", "two"] {
+        gitquarry_tracker::domain::issue::create(&f.tracker, &f.target, title, "b", "alice")
+            .await
+            .unwrap();
+    }
+    for n in 0..12 {
+        let description = format!("after #1 and #2, not #{} nor #{}", 100 + n, 200 + n);
+        milestone::create(&f.tracker, &f.target, &format!("v{n}"), &description, "", "")
+            .await
+            .unwrap();
+    }
+
+    let before = f.tracker_calls.load(Ordering::SeqCst);
+    let html = view(&f, "view=milestones", None).await;
+    let calls = f.tracker_calls.load(Ordering::SeqCst) - before;
+    for number in [1, 2] {
+        let links = html.matches(&format!(">#{number}</a>")).count();
+        assert_eq!(links, 12, "#{number}: {html}");
+    }
+    assert!(!html.contains(">#100</a>"), "{html}");
+    assert!(calls <= 2, "{calls} calls to the tracker for one page");
+}
+
+/// Only so many numbers are looked up for one page, whatever its milestones
+/// say; the rest stay text.
+#[tokio::test]
+async fn mentions_past_what_one_page_looks_up_stay_text() {
+    let f = tracker_fixture(&[]).await;
+    gitquarry_tracker::domain::issue::create(&f.tracker, &f.target, "one", "b", "alice")
+        .await
+        .unwrap();
+    for n in 0..5_u64 {
+        let missing: Vec<String> = (0..50).map(|i| format!("!{}", 1000 * (n + 1) + i)).collect();
+        let due = format!("2997-01-0{}", n + 1);
+        milestone::create(&f.tracker, &f.target, "v", &missing.join(" "), &due, "")
+            .await
+            .unwrap();
+    }
+    milestone::create(&f.tracker, &f.target, "last", "see #1", "2998-01-01", "")
+        .await
+        .unwrap();
+
+    let html = view(&f, "view=milestones", None).await;
+    assert!(html.contains("see #1"), "{html}");
 }
 
 #[tokio::test]

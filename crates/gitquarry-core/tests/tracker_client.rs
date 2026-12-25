@@ -106,6 +106,10 @@ async fn a_narrowed_issue_list_asks_tracker_for_only_those_issues() {
     let (tracker, fake) = tracker_answering(StatusCode::OK, "[]").await;
     tracker_client::issues_in_milestone(&tracker, &uid(), 4).await.unwrap();
     assert_eq!(last_target(&fake), "/_internal/issues?uid=abc123&milestone=4&brief=1");
+    tracker_client::existing_issues(&tracker, &uid(), &[4, 7])
+        .await
+        .unwrap();
+    assert_eq!(last_target(&fake), "/_internal/issues?uid=abc123&numbers=4%2C7&brief=1");
     tracker_client::search_issues(&tracker, &uid(), "a&limit=9", 10)
         .await
         .unwrap();

@@ -6,6 +6,7 @@
 use crate::webui::markdown::MentionKind;
 use crate::webui::{csrf_field, esc, repo_link, url_encode};
 use axum::http::HeaderMap;
+use futures::stream::{self, StreamExt};
 use gitquarry_core::app::{AppContext, ResolvedRepo};
 use gitquarry_core::auth::{access, entities::User};
 use gitquarry_core::domain;
@@ -56,7 +57,7 @@ pub(crate) fn unreadable_notice(count: usize, message: fn(Locale, usize) -> Stri
     }
 }
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
 use tokio::task::JoinSet;
@@ -627,21 +628,28 @@ pub(super) fn side_by_side_diff(diff: &str) -> Markup {
     }
 }
 
-/// Each distinct mention costs one lookup (tracker or core) on every render
-/// of every body on the page, so past this many the rest of a body's
-/// mentions stay plain text. Counted in order of appearance, so the ones a
-/// reader sees first are the ones linked.
+/// Each distinct mention costs one read on every render of the page, so past
+/// this many the rest of a body's mentions stay plain text. Counted in order of
+/// appearance, so the ones a reader sees first are the ones linked.
 const MAX_RESOLVED_MENTIONS: usize = 50;
 
-/// Every `#123` in `text` that names a real issue and every `!123` that
-/// names a real merge request on `target`, mapped to its link. The sigil
-/// alone decides which is looked up: issue and MR numbers are independent
-/// sequences, so a number can exist as both and only the author's sigil says
-/// which one was meant. Without the `tracker` feature
+/// The same bound for all the bodies resolved together: a page can hold any
+/// number of them, and anyone who can read the repo can ask for it. Within what
+/// tracker looks up in one call.
+const MAX_RESOLVED_TOGETHER: usize = 200;
+
+/// Merge request reads in flight for one page.
+const MENTION_CONCURRENCY: usize = 16;
+
+/// Every `#123` in `bodies` that names a real issue and every `!123` that
+/// names a real merge request on `target`, mapped to its link, the issues in
+/// one call to the tracker. The sigil alone decides which is looked up: issue
+/// and MR numbers are independent sequences, so a number can exist as both and
+/// only the author's sigil says which one was meant. Without the `tracker` feature
 /// (`docs/tracker-binary-split-concept.md`) there are no issues, so `#N`
 /// stays plain text. What isn't in the map isn't linked, which is how a
-/// mention of a number that doesn't exist stays plain text instead of
-/// becoming a dead link.
+/// mention of a number that doesn't exist, or that couldn't be looked up, stays
+/// plain text instead of becoming a dead link.
 ///
 /// Separate from the rendering so the substitution can happen inside
 /// [`crate::webui::markdown::render_with_mentions`], on the parsed event
@@ -652,50 +660,57 @@ pub(crate) async fn resolve_number_mentions(
     ctx: &AppContext,
     target: &ResolvedRepo,
     repo_name: &str,
-    text: &str,
-) -> std::collections::HashMap<(MentionKind, u64), String> {
-    let spans = crate::webui::markdown::scan_number_mentions(text);
-    let mut seen = std::collections::HashSet::new();
-    let keys = spans
-        .iter()
-        .map(|(_, key)| *key)
-        .filter(|key| seen.insert(*key))
-        .take(MAX_RESOLVED_MENTIONS);
-
-    let mut resolved = std::collections::HashMap::new();
-    for (kind, number) in keys {
-        match kind {
-            MentionKind::Issue => {
-                #[cfg(feature = "tracker")]
-                if let Some(tracker) = &ctx.tracker
-                    && crate::webui::tracker_client::get_issue(tracker, &target.uid, number)
-                        .await
-                        .ok()
-                        .flatten()
-                        .is_some()
-                {
-                    resolved.insert(
-                        (kind, number),
-                        repo_link(repo_name, "issue", "").number(number).to_string(),
-                    );
-                }
-            }
-            MentionKind::MergeRequest => {
-                if domain::merge_request::get(ctx, target, number)
-                    .await
-                    .ok()
-                    .flatten()
-                    .is_some()
-                {
-                    resolved.insert(
-                        (kind, number),
-                        repo_link(repo_name, "merge", "").number(number).to_string(),
-                    );
-                }
+    bodies: &[&str],
+) -> HashMap<(MentionKind, u64), String> {
+    let mut wanted = HashSet::new();
+    for body in bodies {
+        let mut in_body = HashSet::new();
+        let mentioned = crate::webui::markdown::scan_number_mentions(body)
+            .into_iter()
+            .map(|(_, key)| key)
+            .filter(|key| in_body.insert(*key))
+            .take(MAX_RESOLVED_MENTIONS);
+        for key in mentioned {
+            if wanted.len() < MAX_RESOLVED_TOGETHER {
+                wanted.insert(key);
             }
         }
     }
-    resolved
+    let numbers = |wanted_kind| -> Vec<u64> {
+        wanted
+            .iter()
+            .filter(|(kind, _)| *kind == wanted_kind)
+            .map(|(_, number)| *number)
+            .collect()
+    };
+
+    let mut found = HashMap::with_capacity(wanted.len());
+    #[cfg(feature = "tracker")]
+    if let Some(tracker) = &ctx.tracker {
+        let issues = numbers(MentionKind::Issue);
+        if !issues.is_empty()
+            && let Ok(listed) = crate::webui::tracker_client::existing_issues(tracker, &target.uid, &issues).await
+        {
+            found.extend(listed.into_iter().map(|number| {
+                let link = repo_link(repo_name, "issue", "").number(number).to_string();
+                ((MentionKind::Issue, number), link)
+            }));
+        }
+    }
+    let merge_requests: Vec<u64> = stream::iter(numbers(MentionKind::MergeRequest))
+        .map(|number| async move {
+            let read = domain::merge_request::get(ctx, target, number).await;
+            read.ok().flatten().map(|_| number)
+        })
+        .buffer_unordered(MENTION_CONCURRENCY)
+        .filter_map(std::future::ready)
+        .collect()
+        .await;
+    found.extend(merge_requests.into_iter().map(|number| {
+        let link = repo_link(repo_name, "merge", "").number(number).to_string();
+        ((MentionKind::MergeRequest, number), link)
+    }));
+    found
 }
 
 /// Inline edit (a collapsed `<details>`, native zero-JS toggle) + delete

@@ -125,7 +125,7 @@ fn render_milestone_row(
 /// A milestone's description as HTML, with the same `#123`/`!123` mention
 /// resolution and untrusted-markdown stripping an issue body gets.
 async fn render_description(ctx: &AppContext, target: &ResolvedRepo, repo_name: &str, description: &str) -> String {
-    let mentions = super::components::resolve_number_mentions(ctx, target, repo_name, description).await;
+    let mentions = super::components::resolve_number_mentions(ctx, target, repo_name, &[description]).await;
     crate::webui::markdown::render_with_mentions(description, &mentions)
 }
 
@@ -178,13 +178,11 @@ pub async fn render_milestones_list(
     };
     let listed = tracker_client::list_milestones_reconciled(tracker, &target.uid).await?;
     let (milestones, unreadable) = (listed.items, listed.unreadable);
-    let mut descriptions = std::collections::HashMap::with_capacity(milestones.len());
-    for milestone in milestones.iter().filter(|m| !m.description.is_empty()) {
-        let html = render_description(ctx, target, repo_name, &milestone.description).await;
-        descriptions.insert(milestone.number, html);
-    }
-    let description_of =
-        |milestone: &MilestoneSummaryDto| descriptions.get(&milestone.number).cloned().unwrap_or_default();
+    let descriptions: Vec<&str> = milestones.iter().map(|m| m.description.as_str()).collect();
+    let mentions = super::components::resolve_number_mentions(ctx, target, repo_name, &descriptions).await;
+    let description_of = |milestone: &MilestoneSummaryDto| {
+        crate::webui::markdown::render_with_mentions(&milestone.description, &mentions)
+    };
     let (open, closed): (Vec<_>, Vec<_>) = milestones.into_iter().partition(|m| m.status == MilestoneStatus::Open);
     let can_manage = can_manage(ctx, headers, repo_name).await?;
     let csrf_html = csrf_field(headers);

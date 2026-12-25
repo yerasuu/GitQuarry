@@ -235,10 +235,23 @@ pub async fn issues_by_number(
     uid: &Uid,
     numbers: &[u64],
 ) -> Result<PartialListing<IssueSummary>> {
+    get_listing(tracker, numbered(tracker, uid, numbers)?).await
+}
+
+fn numbered(tracker: &TrackerLink, uid: &Uid, numbers: &[u64]) -> Result<Url> {
     let mut url = endpoint(tracker, uid, &["issues"])?;
     let joined = numbers.iter().map(u64::to_string).collect::<Vec<_>>().join(",");
     url.query_pairs_mut().append_pair("numbers", &joined);
-    get_listing(tracker, url).await
+    Ok(url)
+}
+
+/// Which of `numbers`, at most 200, are issues of the repo; a damaged one isn't
+/// counted among them.
+pub async fn existing_issues(tracker: &TrackerLink, uid: &Uid, numbers: &[u64]) -> Result<Vec<u64>> {
+    let mut url = numbered(tracker, uid, numbers)?;
+    url.query_pairs_mut().append_pair("brief", "1");
+    let found: Vec<IssueSummary> = get_existing(tracker, url).await?;
+    Ok(found.into_iter().map(|issue| issue.number).collect())
 }
 
 /// Every workflow state id some issue on `uid` is in, open or closed.

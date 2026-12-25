@@ -228,7 +228,7 @@ fn verdict_label(verdict: ReviewVerdict, locale: Locale) -> String {
 /// written by the same people in the same box, so they go through the same
 /// two steps: resolve the `#123` mentions, then render.
 async fn render_body(ctx: &AppContext, target: &ResolvedRepo, repo_name: &str, body: &str) -> String {
-    let mentions = super::components::resolve_number_mentions(ctx, target, repo_name, body).await;
+    let mentions = super::components::resolve_number_mentions(ctx, target, repo_name, &[body]).await;
     crate::webui::markdown::render_with_mentions(body, &mentions)
 }
 

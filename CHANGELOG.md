@@ -226,6 +226,8 @@ serves for the running version.
 
 ### Fixed
 
+- The milestones page looks up all the issues its descriptions mention in one call to the tracker, instead of one call per mention, and links at most 200 mentions; the ones past that stay plain text. Anyone who can read the repository can open it.
+- A damaged entry of the tracker's issue index is rebuilt in the background. It made every view that needed it read all the repository's issues, for good.
 - A package version deleted and published again under the same name while a backup runs is withheld from that backup, which ends as partial and names it; the next run copies it. The old record was stored without its files.
 - A dry-run merge through the API no longer waits for the clones and pages reading the repository, nor makes them wait.
 - A server started on a backup's replica no longer runs the scheduled backup, whose settings, copied from the source, name the replica itself as destination. A backup asked for by hand still runs, and so does the schedule once the mark is deleted: see `docs/operations.md`.
