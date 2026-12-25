@@ -20,7 +20,9 @@ use crate::divergence::{DiffLimits, DivergenceRefused, MirrorRefName, Pins};
 use crate::force::{self, ForceDirection, ForceRefused, ForceRequest, ForcedStatus};
 use anyhow::Result;
 use gitquarry_core::app::{AppContext, ResolvedRepo};
+use gitquarry_core::storage::settings::get_repo_config;
 use gitquarry_core::storage::uid::Uid;
+use gitquarry_core::storage::uncached::Uncached;
 use gitquarry_wire::time::unix_secs;
 use gitquarry_wire::without_contents;
 use std::collections::BTreeSet;
@@ -160,8 +162,9 @@ pub(crate) async fn winner(
 /// and the mirror's forced-overwrite records. A candidate whose two shas are
 /// exactly those of a record a user restored (the loser back at the
 /// overwritten sha, the winner still at the written one) is left alone:
-/// redoing it would undo the restore on every run. A failure to read either
-/// resolves nothing.
+/// redoing it would undo the restore on every run. All of it is read past the
+/// cache, which can still answer from before a restore or a protection that
+/// another process made. A failure to read any of it resolves nothing.
 ///
 /// Once the force cap is reached every remaining candidate is
 /// [`Settled::Capped`]. A side that moved since the loop read it is left for
@@ -175,6 +178,9 @@ pub(crate) async fn resolve(
     candidates: Vec<Candidate>,
 ) -> Vec<(Candidate, Settled)> {
     let mut settled = Vec::with_capacity(candidates.len());
+    if candidates.is_empty() {
+        return settled;
+    }
     let guards = match Guards::load(ctx, resolved, mirror).await {
         Ok(guards) => guards,
         Err(e) => {
@@ -254,11 +260,13 @@ struct Guards {
 
 impl Guards {
     async fn load(ctx: &AppContext, resolved: &ResolvedRepo, mirror: &ExternalMirror) -> Result<Guards> {
-        let (config, _etag) = resolved.remote.get_repo_config().await?;
-        let (manifest, _etag) = resolved.remote.get_manifest().await?;
-        let restored = force::list_forced(ctx, &resolved.uid, &mirror.id)
+        let bucket = Uncached(ctx.backend());
+        let (config, _etag) = get_repo_config(&bucket, resolved.uid.as_str(), &ctx.cipher).await?;
+        let manifest = resolved.remote.get_manifest_uncached().await?;
+        let restored = force::list_named(&bucket, &ctx.cipher, &resolved.uid, &mirror.id)
             .await?
             .into_iter()
+            .map(|(_name, record)| record)
             .filter(|r| r.status == ForcedStatus::Restored)
             .collect();
         Ok(Guards {

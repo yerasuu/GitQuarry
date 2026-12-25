@@ -259,6 +259,7 @@ serves for the running version.
 - Security: a request left half sent to the setup wizard, which needs no token, no longer keeps the server from starting once the setup is done. It waits 5 seconds at most for the requests still open.
 - `gitquarry-tracker`, `gitquarry-artifacts` and `gitquarry-federation` fail a call that the bucket doesn't answer in two minutes, as the server does; at startup they end with an error. They waited for good. Uploads get longer by their size, and a download goes on while it keeps moving.
 - The retention of a backup no longer loads a whole pack (up to 1 GiB) into memory to find out whether an object it had noted as deleted is back in the bucket.
+- A sync of an external mirror that settles conflicts by itself ("on divergence") no longer overwrites again a branch or tag that a command or another server restored, protected or made the default up to 30 seconds before.
 - A server that opened a repository while `gitquarry repack` was running on it no longer keeps the deleted packs in its local copy until the next push.
 - Dragging a card between board columns updates both columns' counters and the over-limit mark, without reloading.
 - Failed badges and code inside error messages are readable in the dark theme.

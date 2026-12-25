@@ -15,9 +15,13 @@ use gitquarry_mirror_external::force::{
     restore_overwritten, restore_points,
 };
 use gitquarry_test_support::{Work, ctx, git};
+use s3db::{CacheConfig, CachedBackend};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
 
 const MAIN: &str = "refs/heads/main";
+const REPO: &str = "alice/conflicts";
 
 fn branch(name: &str) -> String {
     format!("refs/heads/{name}")
@@ -78,7 +82,7 @@ impl World {
         let base = lw.commit(&[("f.txt", "base\n")], "base").await;
         let root = tempfile::tempdir().unwrap();
         let ctx = ctx(root.path());
-        let repo = gitquarry_test_support::repo(&ctx, "alice/conflicts").await;
+        let repo = gitquarry_test_support::repo(&ctx, REPO).await;
         lw.push(&repo, MAIN).await;
 
         let target_dir = tempfile::tempdir().unwrap();
@@ -261,6 +265,25 @@ impl World {
         )
         .await
         .unwrap();
+    }
+
+    /// The same bucket as a server sees it that has just read the repo's config, its
+    /// refs and the forced overwrites: its cache goes on answering with them, whatever
+    /// another process writes.
+    async fn server(&self) -> (AppContext, ResolvedRepo) {
+        let config = CacheConfig {
+            ttl: Duration::from_secs(60 * 60),
+            ..Default::default()
+        };
+        let server = AppContext {
+            backend: Arc::new(CachedBackend::new(self.ctx.backend(), config)),
+            ..ctx(&self._root.path().join("server"))
+        };
+        let repo = server.resolve_repo(REPO).await.unwrap().unwrap();
+        repo.remote.get_repo_config().await.unwrap();
+        repo.remote.get_manifest().await.unwrap();
+        list_forced(&server, &repo.uid, &self.mirror_id).await.unwrap();
+        (server, repo)
     }
 
     async fn protect(&self, branch: Option<&str>, tag: Option<&str>) {
@@ -524,6 +547,56 @@ async fn protected_refs_and_head_are_never_resolved() {
             );
         }
         assert!(w.records().await.is_empty(), "{level:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_restore_another_process_has_just_made_is_not_overwritten_again() {
+    let w = World::new(|m| m.on_diverge.branches = OnDiverge::LocalWins).await;
+    let feature = branch("feature");
+    w.local_branch("feature", &date(10)).await;
+    let there = w.forge_branch("feature", &date(20)).await;
+    assert_eq!(w.sync().await.resolved, [feature.as_str()]);
+    let (server, repo) = w.server().await;
+    w.restore(&w.record(&feature).await).await;
+    // A second force within the same second is refused for its record's name.
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+
+    let report = sync_mirror_once(&server, &repo, &w.mirror().await, SyncTrigger::Sweep)
+        .await
+        .unwrap();
+
+    assert_eq!(report.resolved, Vec::<String>::new());
+    assert_eq!(report.diverged, [feature.as_str()]);
+    assert_eq!(w.remote(&feature).await, Some(there));
+}
+
+#[tokio::test]
+async fn a_branch_another_process_has_just_protected_or_made_default_is_not_resolved() {
+    let w = World::new(|m| m.on_diverge.branches = OnDiverge::LocalWins).await;
+    let mut there = Vec::new();
+    for name in ["stable", "trunk"] {
+        w.local_branch(name, &date(20)).await;
+        there.push(w.forge_branch(name, &date(10)).await);
+    }
+    let (server, repo) = w.server().await;
+    w.protect(Some("stable"), None).await;
+    let (mut manifest, etag) = w.repo.remote.get_manifest().await.unwrap();
+    manifest.head = Some(branch("trunk"));
+    w.repo.remote.put_manifest(&manifest, etag.as_deref()).await.unwrap();
+
+    let report = sync_mirror_once(&server, &repo, &w.mirror().await, SyncTrigger::Sweep)
+        .await
+        .unwrap();
+
+    assert_eq!(report.resolved, Vec::<String>::new());
+    for (name, there) in ["stable", "trunk"].into_iter().zip(there) {
+        assert_eq!(w.remote(&branch(name)).await, Some(there), "{name}");
+        assert_eq!(
+            w.state(&branch(name)).await,
+            (Some(RefSyncStatus::Diverged), Some(RefStatusReason::Protected)),
+            "{name}"
+        );
     }
 }
 
