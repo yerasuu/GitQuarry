@@ -520,10 +520,25 @@ async fn a_server_error_that_names_a_wait_over_the_budget_is_not_retried() {
 
     let err = forge.get_merge_request(7).await.unwrap_err();
 
-    assert!(matches!(
-        err.downcast_ref::<ForgeError>(),
-        Some(ForgeError::Status { status: 503, .. })
-    ));
+    let Some(ForgeError::RateLimited { until }) = err.downcast_ref::<ForgeError>() else {
+        panic!("expected RateLimited, got {err:?}");
+    };
+    let wait = until.duration_since(SystemTime::now()).unwrap();
+    assert!(wait > Duration::from_secs(3500), "{wait:?}");
+    assert_eq!(hits.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn a_post_answered_with_a_server_error_that_names_a_long_wait_holds_off_too() {
+    let (url, hits) = failing_first(u32::MAX, || unavailable_for("3600")).await;
+    let forge = GitHubForge::with_pacing(&url, "tok", quick_pacing()).unwrap();
+
+    let err = forge.create_merge_request(new_mr()).await.unwrap_err();
+
+    assert!(
+        matches!(err.downcast_ref::<ForgeError>(), Some(ForgeError::RateLimited { .. })),
+        "{err:?}"
+    );
     assert_eq!(hits.load(Ordering::SeqCst), 1);
 }
 

@@ -77,7 +77,9 @@ pub enum Conditional<T> {
 #[non_exhaustive]
 pub enum ForgeError {
     /// The forge refused for rate reasons and the wait is longer than
-    /// [`Pacing::max_inline_wait`], or the attempts ran out.
+    /// [`Pacing::max_inline_wait`], or the attempts ran out. Also a server
+    /// error whose `Retry-After` is longer than that: the caller holds off
+    /// the same way.
     RateLimited { until: SystemTime },
     /// A non-success answer. `body` is the whole line (URL, status and
     /// response body) with the token already redacted, since a hostile
@@ -436,9 +438,21 @@ impl ForgeHttp {
             status: status.as_u16(),
             body: crate::redact(&format!("{url} returned {status}: {body}"), &self.token),
         };
-        if status.is_server_error() && repeatable {
+        if status.is_server_error() {
             let named = retry_after(&headers).unwrap_or_default();
-            return self.retry(err, named.clamp(backoff_wait(attempt), LONGEST_WAIT));
+            // Past the inline budget a plain status error would let the next
+            // sync ask again before the forge said it could answer. Nothing is
+            // sent here, so this holds for a POST too.
+            if named > self.pacing.max_inline_wait {
+                let wait = named.min(LONGEST_WAIT);
+                warn!(%url, status = status.as_u16(), wait_secs = wait.as_secs(), "forge unavailable");
+                return Step::Done(Err(ForgeError::RateLimited {
+                    until: SystemTime::now() + wait,
+                }));
+            }
+            if repeatable {
+                return self.retry(err, named.clamp(backoff_wait(attempt), LONGEST_WAIT));
+            }
         }
         Step::Done(Err(err))
     }
