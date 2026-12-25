@@ -22,8 +22,9 @@
 //! And it reports a name a repo was moved away from and still holds, which
 //! `--apply` releases, see [`names`]; the redirects that outlived their use,
 //! which `--apply` removes, see [`redirects`]; the leases left on the mirrors of
-//! purged repos, which it removes too, see [`leases`]; and the permissions that a
-//! group's team may have been given by mistake, see [`team_grants`].
+//! purged repos, which it removes too, see [`leases`]; the permissions that a
+//! group's team may have been given by mistake, see [`team_grants`]; and the
+//! accounts that hold a private GPG key, see [`gpg_private_keys`].
 //!
 //! `--archived-credentials` runs a different check instead, see
 //! [`archived_credentials`]. `--unfinished-repos` is another one, see
@@ -33,6 +34,7 @@
 
 mod archived_credentials;
 mod git;
+mod gpg_private_keys;
 mod inherited_data;
 mod leases;
 mod names;
@@ -46,6 +48,7 @@ use gitquarry_core::backup::inventory;
 use gitquarry_core::domain::unfinished_creation;
 use gitquarry_core::storage::uid::Uid;
 use gitquarry_core::{config, storage};
+use gpg_private_keys::GpgPrivateKeys;
 use leases::OrphanLeases;
 use names::FormerNames;
 use redirects::EndedRedirects;
@@ -92,6 +95,10 @@ teams to group members may have given by mistake: those on a repo with no
 config.json, which count again once it has one, and those on a repo that had
 left the team's group, as far as the audit trail tells. Remove a wrong one in
 the repo's settings; saving a right one there again takes it off this list.
+
+And it lists, by fingerprint and never the key, the accounts whose stored GPG
+key is a private one, which versions up to 0.7 accepted. It changes nothing:
+remove it with 'gitquarry user gpg-key remove', and take the key as exposed.
 
 With --archived-credentials it scans nothing of the above and instead counts,
 per collection, the sealed copies the storage archived of deleted users,
@@ -261,6 +268,7 @@ pub async fn run(rest: &[String]) -> Result<()> {
     let ended_redirects = EndedRedirects::find(backend.as_ref(), &bucket_cfg).await?;
     let orphan_leases = OrphanLeases::find(backend.as_ref(), &bucket_cfg).await?;
     let team_grants = TeamGrants::find(backend.as_ref(), &bucket_cfg).await?;
+    let gpg_private_keys = GpgPrivateKeys::find(backend.as_ref(), &bucket_cfg).await?;
 
     if markers.is_empty()
         && unexpected.is_empty()
@@ -271,6 +279,7 @@ pub async fn run(rest: &[String]) -> Result<()> {
         && ended_redirects.is_empty()
         && orphan_leases.is_empty()
         && team_grants.is_empty()
+        && gpg_private_keys.is_empty()
     {
         info!("gitquarry: fsck clean -- {} repo(s) checked, nothing odd.", repos.len());
         return Ok(());
@@ -311,6 +320,7 @@ pub async fn run(rest: &[String]) -> Result<()> {
     ended_redirects.report();
     orphan_leases.report();
     team_grants.report();
+    gpg_private_keys.report();
 
     if !apply {
         info!(

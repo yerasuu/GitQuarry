@@ -137,12 +137,16 @@ impl std::fmt::Display for NotAPublicKey {
 
 impl std::error::Error for NotAPublicKey {}
 
-/// `SECRET KEY` is the header old versions of PGP wrote, which `gpg` still
-/// imports.
+/// Whether there is a private key in `armored_key`, by its header alone:
+/// nothing is imported, so it says nothing about whether the key is valid.
+pub fn holds_private_key(armored_key: &str) -> bool {
+    // `SECRET KEY` is the header old versions of PGP wrote, which `gpg` still
+    // imports.
+    armored_key.contains("PRIVATE KEY") || armored_key.contains("SECRET KEY")
+}
+
 fn holds_only_public_keys(armored_key: &str) -> bool {
-    armored_key.contains("BEGIN PGP PUBLIC KEY BLOCK")
-        && !armored_key.contains("PRIVATE KEY")
-        && !armored_key.contains("SECRET KEY")
+    armored_key.contains("BEGIN PGP PUBLIC KEY BLOCK") && !holds_private_key(armored_key)
 }
 
 /// Imports `armored_key` into a scratch keyring and returns its primary
