@@ -523,7 +523,7 @@ fn a_damaged_merge_request_is_counted_and_logged_beside_the_rest() {
         });
     });
     assert!(
-        logged.contains("gitquarry_core::storage::merge_requests") && logged.contains("merge_request=2"),
+        logged.contains("gitquarry_core::storage::thread") && logged.contains("/merges/2.json"),
         "{logged}"
     );
 }
