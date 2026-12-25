@@ -1,0 +1,110 @@
+//! What a run does about deleted refs: purges, and the first run that may delete.
+
+use super::SyncTrigger;
+use crate::access::{self};
+use crate::ref_state::RefChanges;
+use anyhow::Result;
+use gitquarry_core::app::{AppContext, ResolvedRepo};
+use gitquarry_core::backup::replica_mark;
+use gitquarry_core::storage::uid::Uid;
+use tracing::warn;
+
+/// Purges what `mirror` keeps for a while so that a user can bring it back,
+/// once its time is over: records of deletions, whatever the mode is now, of
+/// forced overwrites, and the release trash. Each is only logged if it fails.
+///
+/// Never on a backup's replica, which outlives what its source deletes, nor
+/// when its mark can't be read: the next run can still purge.
+pub(super) async fn purge_expired(ctx: &AppContext, resolved: &ResolvedRepo, mirror: &access::ExternalMirror) {
+    match replica_mark::is_replica(ctx.backend().as_ref()).await {
+        Ok(false) => {}
+        Ok(true) => return,
+        Err(e) => {
+            warn!(repo = %resolved.uid, mirror = %mirror.id, error = %format!("{e:#}"), "couldn't tell whether this is a replica, nothing expired is purged");
+            return;
+        }
+    }
+    if let Err(e) = crate::deletion::purge_expired_applied(ctx, &resolved.uid, mirror).await {
+        warn!(repo = %resolved.uid, mirror = %mirror.id, error = %format!("{e:#}"), "couldn't purge expired deletion records");
+    }
+    if let Err(e) = crate::force::purge_expired(ctx, &resolved.uid, mirror).await {
+        warn!(repo = %resolved.uid, mirror = %mirror.id, error = %format!("{e:#}"), "couldn't purge expired forced-overwrite records");
+    }
+    if let Err(e) = crate::deletion::purge_expired_releases(ctx, resolved, &mirror.id).await {
+        warn!(repo = %resolved.uid, mirror = %mirror.id, error = %format!("{e:#}"), "couldn't purge the expired release trash");
+    }
+}
+
+/// Whether this run would delete if [`access::ExternalMirror::deletions_ready`]
+/// didn't hold it back.
+pub(super) fn is_first_deleting_run(mirror: &access::ExternalMirror, trigger: SyncTrigger) -> bool {
+    trigger.may_change_history_or_delete()
+        && mirror.deletions != access::RefDeletionMode::Off
+        && !mirror.deletions_ready
+}
+
+/// Drops what `mirror` last synced of every ref this repo doesn't have, and
+/// returns the mirror without it. Whether such a ref was deleted here or was
+/// pulled and never stored can't be told apart any more, and only the first
+/// may be deleted on the forge: a mirror that pulls brings them all back, and
+/// one that only pushes leaves them there. Holding the deletions back for one
+/// run without this would only have the next one make them.
+///
+/// Whatever the patterns: widening them later would bring the entry back.
+///
+/// A ref in `refused` is here although `local_refs`, read from the served
+/// mirror, may lack it: its entry stays, or deleting it here later would have
+/// the forge bring it back.
+///
+/// # Errors
+///
+/// The mirror's record can't be written.
+pub(super) async fn forget_refs_missing_here(
+    ctx: &AppContext,
+    resolved: &ResolvedRepo,
+    mirror: &access::ExternalMirror,
+    local_refs: &std::collections::HashMap<String, String>,
+    refused: &[gitquarry_core::git::RefusedRef],
+) -> Result<access::ExternalMirror> {
+    let mut kept = mirror.clone();
+    let mut changes = RefChanges::default();
+    kept.last_synced.retain(|name, _| {
+        let here = local_refs.contains_key(name) || refused.iter().any(|r| r.name == *name);
+        if !here {
+            changes.forget(name);
+        }
+        here
+    });
+    let forgotten = mirror.last_synced.len() - kept.last_synced.len();
+    warn!(repo = %resolved.uid, mirror = %mirror.id, forgotten, "first sync that may delete: nothing is deleted, refs missing here are taken as never synced");
+    // On its own and first: the refs' outcomes, written at the end, are at
+    // most one change per ref and don't all touch what was last synced.
+    changes.write(ctx, &resolved.uid, &mirror.id).await?;
+    Ok(kept)
+}
+
+/// Ends the state [`is_first_deleting_run`] is about, after a run whose ref
+/// sync got to the end. Logged, not returned: without it the next run holds
+/// its deletions back too.
+pub(super) async fn allow_deletions_from_now_on(
+    ctx: &AppContext,
+    uid: &Uid,
+    mirror: &access::ExternalMirror,
+    trigger: SyncTrigger,
+) {
+    if !is_first_deleting_run(mirror, trigger) {
+        return;
+    }
+    let ready = access::update_mirror(
+        ctx.backend().as_ref(),
+        &ctx.cipher,
+        uid,
+        &mirror.id,
+        "deletions_ready",
+        |mirror| mirror.deletions_ready = true,
+    )
+    .await;
+    if let Err(e) = ready {
+        warn!(repo = %uid, mirror = %mirror.id, error = %format!("{e:#}"), "couldn't record the mirror's first deleting run");
+    }
+}
