@@ -55,7 +55,7 @@ async fn run() -> Result<()> {
 
     let shutdown = ModuleShutdown::install()?;
 
-    let backend = s3db::build_backend(&config.backend)?;
+    let backend = gitquarry_config::open_bucket(&config.backend)?;
     let bootstrap = s3db::bootstrap::get_or_create_cipher(backend.as_ref(), config.passphrase.expose());
     let Some(cipher) = shutdown.unless_draining(bootstrap).await? else {
         return Ok(());

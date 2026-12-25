@@ -8,15 +8,17 @@ license.workspace = true
 
 [dependencies]
 anyhow = { workspace = true }
+async-trait = { workspace = true }
 dirs = { workspace = true }
-# Only for the driver parameter types, whose keys unknown.rs asks serde for.
-s3db = { workspace = true }
+s3db = { workspace = true, features = ["streaming"] }
 serde = { workspace = true }
+tokio = { workspace = true, features = ["fs", "macros", "time"] }
 toml = { workspace = true }
 tracing = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "sync", "test-util"] }
 tracing-subscriber = { version = "0.3.23", default-features = false, features = ["fmt"] }
 
 [lints.rust]

@@ -131,3 +131,17 @@ fn a_module_that_waits_for_its_bucket_stops_on_a_signal() {
     let status = module.wait_exit(Duration::from_secs(5));
     assert!(status.success(), "{}", module.log());
 }
+
+/// Whoever runs the process can restart it or alert on its exit, which one
+/// that waits for good never gives.
+#[test]
+#[ignore = "waits out the two minutes a call to the bucket is given"]
+fn a_module_whose_bucket_never_answers_gives_up() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut module, _bucket) = ModuleProcess::start_on_a_silent_bucket(EXE, CONFIG_ENV, dir.path(), "");
+
+    let status = module.wait_exit(Duration::from_secs(180));
+
+    assert_eq!(status.code(), Some(1), "{}", module.log());
+    assert!(module.log().contains("didn't answer within"), "{}", module.log());
+}

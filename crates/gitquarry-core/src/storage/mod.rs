@@ -1,7 +1,6 @@
 pub mod audit;
 mod auth_cache;
 pub mod commit_sig;
-mod deadline;
 pub mod entities;
 pub mod history;
 pub mod lfs_locks;
@@ -83,14 +82,7 @@ pub fn build_server_backend(cfg: &BucketConfig) -> anyhow::Result<s3db::Resilien
 }
 
 fn build_with(cfg: &BucketConfig, resilience: s3db::ResilienceConfig) -> anyhow::Result<s3db::ResilientBackend> {
-    let raw = match &cfg.backend {
-        // Left bare: it is recognized below by its type, and a local disk has
-        // no peer that can go silent.
-        s3db::BackendConfig::Local(_) => s3db::build_backend(&cfg.backend)?,
-        s3db::BackendConfig::S3(_) | s3db::BackendConfig::R2(_) => {
-            Arc::new(deadline::DeadlineBackend::new(s3db::build_backend(&cfg.backend)?))
-        }
-    };
+    let raw = gitquarry_config::open_bucket(&cfg.backend)?;
     // `s3db::build_resilient_backend`'s layers in its order, put together here
     // because it takes one cache with one TTL and `auth_cache` needs two.
     let is_local = raw.as_any().is::<s3db::LocalBackend>();

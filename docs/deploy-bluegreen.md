@@ -257,7 +257,7 @@ Same release, two processes: safe by construction.
 - Neither module keeps state outside the bucket that another process can
   make wrong (for deletes, see the last point): each
   builds a plain backend, no write spool and no cache (`gitquarry-tracker/src/main.rs`
-  and `gitquarry-artifacts/src/main.rs`, `s3db::build_backend` then
+  and `gitquarry-artifacts/src/main.rs`, `gitquarry_config::open_bucket` then
   `get_or_create_cipher`), so nothing local is shared or locked.
 - Every read-modify-write is a compare-and-swap on the object's etag. The
   tracker: issue, comment, milestone and board puts take `expected_etag`

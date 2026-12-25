@@ -2,8 +2,10 @@
 //! one. Each binary keeps its own schema and validation; only the lookup
 //! and the read/parse step, with their error wording, live here, along with
 //! [`Secret`], the type of every secret value in those schemas, and
-//! [`child_command`], the environment every child process starts from.
+//! [`child_command`], the environment every child process starts from, and
+//! [`open_bucket`], the bucket each config names.
 
+mod bucket;
 mod child_env;
 mod cli;
 mod overrides;
@@ -18,6 +20,7 @@ use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
 use tracing::warn;
 
+pub use bucket::open_bucket;
 pub use child_env::{NETWORK_ENV, child_command, inherit, inherit_env_sources};
 pub use cli::{Parsed, module_args, parse_args};
 pub use overrides::set_cli;

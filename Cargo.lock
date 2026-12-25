@@ -1973,10 +1973,12 @@ name = "gitquarry-config"
 version = "0.7.0"
 dependencies = [
  "anyhow",
+ "async-trait",
  "dirs",
  "s3db",
  "serde",
  "tempfile",
+ "tokio",
  "toml",
  "tracing",
  "tracing-subscriber",

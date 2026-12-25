@@ -1,4 +1,5 @@
-//! A bound on how long one call to a remote bucket may take.
+//! The bucket named in a config, with a bound on how long one call to a remote
+//! one may take.
 //!
 //! The S3 client `s3db` builds bounds connecting and, through the SDK's
 //! stalled-stream protection, a body that stops moving. Neither covers the
@@ -7,7 +8,7 @@
 //! with it the caller's locks and every later pass of a periodic sweep.
 
 use anyhow::{Context, Result, bail};
-use s3db::{AtomicBackend, Backend, Cas, DeleteOutcome, ListPage, RangeBackend};
+use s3db::{AtomicBackend, Backend, BackendConfig, Cas, DeleteOutcome, ListPage, RangeBackend};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -25,17 +26,31 @@ const DOWNLOAD_STALL: Duration = Duration::from_secs(120);
 
 /// Fails a call to `inner` that outlives its bound with an ordinary,
 /// retryable error. A write cut this way may still have landed, the same
-/// ambiguity as a dropped connection, which `s3db`'s retry and spool layers
-/// above already settle by reading the key back.
+/// ambiguity as a dropped connection, which core's retry and spool layers above
+/// settle by reading the key back and a module's caller has to retry.
 #[derive(Debug)]
-pub(super) struct DeadlineBackend {
+struct DeadlineBackend {
     inner: Arc<dyn Backend>,
 }
 
-impl DeadlineBackend {
-    pub(super) fn new(inner: Arc<dyn Backend>) -> Self {
-        DeadlineBackend { inner }
-    }
+/// The driver of `cfg`, where a call that a remote bucket doesn't answer fails
+/// instead of waiting for good. An upload is given the time its size needs, and
+/// a download goes on for as long as it keeps moving. Every binary opens its
+/// bucket here: s3db's own `build_backend` only bounds connecting.
+///
+/// A local driver comes bare, to be told apart by its type, and a local disk
+/// has no peer that can go silent.
+///
+/// # Errors
+///
+/// What `cfg` says can't be a bucket, such as a malformed endpoint. Nothing is
+/// asked of the bucket yet.
+pub fn open_bucket(cfg: &BackendConfig) -> Result<Arc<dyn Backend>> {
+    let driver = s3db::build_backend(cfg)?;
+    Ok(match cfg {
+        BackendConfig::Local(_) => driver,
+        BackendConfig::S3(_) | BackendConfig::R2(_) => Arc::new(DeadlineBackend { inner: driver }),
+    })
 }
 
 async fn within<T>(limit: Duration, what: &str, key: &str, call: impl Future<Output = Result<T>>) -> Result<T> {
