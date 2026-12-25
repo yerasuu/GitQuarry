@@ -29,3 +29,4 @@ mod domain_unfinished_creation;
 mod domain_webhook;
 mod domain_workflow;
 mod merge_request_push_events;
+mod stale_cache;

@@ -1,7 +1,7 @@
 use super::diff::fetch_source_ref;
 use super::rejection::{RejectionKind, reject, reject_naming};
 use super::review::{CountedReviews, ReviewSummary, counted_reviews, list_reviews};
-use super::{branch_exists, event_head, get, not_found, source_fork, tracker_push};
+use super::{branch_exists, event_head, get, not_found, refresh, source_fork, tracker_push};
 use crate::app::{AppContext, ResolvedRepo};
 use crate::auth::access;
 use crate::git;
@@ -361,7 +361,8 @@ struct Ready {
 }
 
 /// Runs every gate [`merge`] has before it builds anything, in the mirror
-/// at `git_dir` (the target's, its lock held by the caller, shared or not).
+/// at `git_dir` (the target's, its lock held by the caller, shared or not),
+/// which the caller opened after a [`refresh`].
 async fn ready(
     ctx: &AppContext,
     target: &ResolvedRepo,
@@ -518,6 +519,7 @@ pub async fn preview_merge(
     strategy: &MergeStrategy,
     locale: gitquarry_i18n::Locale,
 ) -> Result<MergePreview> {
+    refresh(ctx, target, number).await?;
     let mirror = ctx.open_mirror_read(target).await?;
     let Ready {
         target_sha, head_sha, ..
@@ -683,6 +685,7 @@ async fn land(
     locale: gitquarry_i18n::Locale,
 ) -> Result<(MergeOutcome, String)> {
     let backend = ctx.backend();
+    refresh(ctx, target, number).await?;
     let mirror = ctx.open_mirror(target).await?;
     let git_dir = &mirror.path;
     let Ready {

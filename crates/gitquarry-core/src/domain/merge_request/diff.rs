@@ -2,6 +2,7 @@ use super::source_fork;
 use crate::app::{AppContext, ResolvedRepo};
 use crate::git;
 use crate::storage::merge_requests::MergeRequestMeta;
+use crate::storage::remote::Manifest;
 use anyhow::Result;
 
 #[derive(Default)]
@@ -190,6 +191,102 @@ async fn diff_endpoints(
     Ok(None)
 }
 
+/// The commits a merge of an open merge request would join.
+#[derive(PartialEq)]
+struct Tips {
+    target: String,
+    source: String,
+}
+
+/// The [`Tips`] as the cache and the mirror have them, and whether the two
+/// agree on the target's: a push through this server moves the mirror's at once
+/// and the cached manifest's only when that expires. `None` when a branch or
+/// the fork is gone.
+async fn cached_tips(
+    ctx: &AppContext,
+    target: &ResolvedRepo,
+    git_dir: &std::path::Path,
+    mr: &MergeRequestMeta,
+) -> Result<(Option<Tips>, bool)> {
+    let Ok(Some(head_ref)) = fetch_source_ref(ctx, target, git_dir, mr).await else {
+        return Ok((None, true));
+    };
+    let target_ref = format!("refs/heads/{}", mr.target_branch);
+    let (manifest, _etag) = target.remote.get_manifest().await?;
+    let mirrored = git::browse::resolve_commit(git_dir, &target_ref).await?;
+    let stored = manifest.refs.get(&target_ref).cloned();
+    let agree = mirrored == stored;
+    let source = git::browse::resolve_commit(git_dir, &head_ref).await?;
+    Ok((
+        stored.zip(source).map(|(target, source)| Tips { target, source }),
+        agree,
+    ))
+}
+
+/// The [`Tips`] as the bucket has them now. The mirror at `git_dir` can lack
+/// their objects, since nobody can sync it while its caller holds it open.
+async fn stored_tips(
+    ctx: &AppContext,
+    target: &ResolvedRepo,
+    git_dir: &std::path::Path,
+    mr: &MergeRequestMeta,
+) -> Result<Option<Tips>> {
+    let branch = |manifest: &Manifest, name: &str| manifest.refs.get(&format!("refs/heads/{name}")).cloned();
+    let (manifest, _etag) = target.remote.get_latest_manifest().await?;
+    let source = if mr.source_repo == target.uid {
+        branch(&manifest, &mr.source_branch)
+    } else {
+        let Some(fork) = source_fork(ctx, mr).await? else {
+            return Ok(None);
+        };
+        fork.remote.get_latest_manifest().await?;
+        // Synced to the manifest just read, unlike the target's mirror.
+        fetch_source_ref(ctx, target, git_dir, mr).await?
+    };
+    Ok(branch(&manifest, &mr.target_branch)
+        .zip(source)
+        .map(|(target, source)| Tips { target, source }))
+}
+
+/// What the bucket says after a probe of the [`cached_tips`] gave bad news, or
+/// when those are known to be outdated: a push that solved it, or caused it,
+/// may not have reached this process's cache. Good news is taken from the
+/// cache, or every page would read the bucket; a merge looks again anyway.
+enum Recheck {
+    /// The tips are the same, or can't be read.
+    Stands,
+    Gone,
+    Moved(Tips),
+}
+
+async fn recheck(
+    ctx: &AppContext,
+    target: &ResolvedRepo,
+    git_dir: &std::path::Path,
+    mr: &MergeRequestMeta,
+    cached: Option<&Tips>,
+) -> Recheck {
+    match stored_tips(ctx, target, git_dir, mr).await {
+        Ok(None) => Recheck::Gone,
+        Ok(Some(stored)) if Some(&stored) != cached => Recheck::Moved(stored),
+        Ok(Some(_)) => Recheck::Stands,
+        // Whatever kept the bucket from answering, a page still has the cached
+        // answer to show, and a merge reports the failure itself.
+        Err(_) => Recheck::Stands,
+    }
+}
+
+/// The paths a merge of `tips` conflicts in; `None` when git can't tell.
+async fn conflicting_paths(git_dir: &std::path::Path, tips: &Tips) -> Option<Vec<String>> {
+    match git::merge_tree(git_dir, &tips.target, &tips.source, None).await {
+        Ok(git::MergeTreeOutcome::Conflicted(paths)) => Some(paths),
+        Ok(git::MergeTreeOutcome::Clean(_)) => Some(Vec::new()),
+        // Not told apart, because this only decorates a page (see
+        // [`conflicts`]); a merge attempt reports the real reason.
+        Err(_) => None,
+    }
+}
+
 /// Whether this MR would merge cleanly right now: `None` for a clean
 /// merge, `Some(paths)` for the files that conflict. Dry-run only —
 /// `git merge-tree` writes nothing beyond git's own scratch objects, so
@@ -212,23 +309,21 @@ pub async fn conflicts(
     git_dir: &std::path::Path,
     mr: &MergeRequestMeta,
 ) -> Result<Option<Vec<String>>> {
-    let Ok(Some(head_ref)) = fetch_source_ref(ctx, target, git_dir, mr).await else {
-        return Ok(None);
+    let (cached, agree) = cached_tips(ctx, target, git_dir, mr).await?;
+    let paths = match &cached {
+        Some(tips) => conflicting_paths(git_dir, tips).await.unwrap_or_default(),
+        None => Vec::new(),
     };
-    let (manifest, _etag) = target.remote.get_manifest().await?;
-    let Some(target_sha) = manifest.refs.get(&format!("refs/heads/{}", mr.target_branch)).cloned() else {
-        return Ok(None);
+    let paths = if agree && paths.is_empty() {
+        paths
+    } else {
+        match recheck(ctx, target, git_dir, mr, cached.as_ref()).await {
+            Recheck::Stands => paths,
+            Recheck::Gone => Vec::new(),
+            Recheck::Moved(tips) => conflicting_paths(git_dir, &tips).await.unwrap_or(paths),
+        }
     };
-    let Some(head_sha) = git::browse::resolve_commit(git_dir, &head_ref).await? else {
-        return Ok(None);
-    };
-    match git::merge_tree(git_dir, &target_sha, &head_sha, None).await {
-        Ok(git::MergeTreeOutcome::Conflicted(paths)) => Ok(Some(paths)),
-        Ok(git::MergeTreeOutcome::Clean(_)) => Ok(None),
-        // Any failure is "can't tell" here, because this only decorates a
-        // page (see the doc above); a merge attempt reports the real reason.
-        Err(_) => Ok(None),
-    }
+    Ok(Some(paths).filter(|paths| !paths.is_empty()))
 }
 
 /// Whether this merge request could be merged by moving the target branch
@@ -241,15 +336,22 @@ pub async fn fast_forwardable(
     git_dir: &std::path::Path,
     mr: &MergeRequestMeta,
 ) -> Result<bool> {
-    let Ok(Some(head_ref)) = fetch_source_ref(ctx, target, git_dir, mr).await else {
-        return Ok(false);
+    let (cached, agree) = cached_tips(ctx, target, git_dir, mr).await?;
+    let ahead = async |tips: &Tips| {
+        git::is_ancestor(git_dir, &tips.target, &tips.source)
+            .await
+            .unwrap_or(false)
     };
-    let (manifest, _etag) = target.remote.get_manifest().await?;
-    let Some(target_sha) = manifest.refs.get(&format!("refs/heads/{}", mr.target_branch)).cloned() else {
-        return Ok(false);
+    let can = match &cached {
+        Some(tips) => ahead(tips).await,
+        None => false,
     };
-    let Some(head_sha) = git::browse::resolve_commit(git_dir, &head_ref).await? else {
-        return Ok(false);
-    };
-    Ok(git::is_ancestor(git_dir, &target_sha, &head_sha).await.unwrap_or(false))
+    if agree && (can || cached.is_none()) {
+        return Ok(can);
+    }
+    Ok(match recheck(ctx, target, git_dir, mr, cached.as_ref()).await {
+        Recheck::Stands => can,
+        Recheck::Gone => false,
+        Recheck::Moved(tips) => ahead(&tips).await,
+    })
 }

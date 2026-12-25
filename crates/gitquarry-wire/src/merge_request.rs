@@ -38,7 +38,7 @@ pub enum MergeStrategy {
     FastForward,
 }
 
-#[derive(Debug, Default, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MergeRequestMeta {
     #[serde(default)]
     pub number: u64,

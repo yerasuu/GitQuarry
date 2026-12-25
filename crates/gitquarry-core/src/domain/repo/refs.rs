@@ -21,7 +21,7 @@ const MANIFEST_MAX_ATTEMPTS: u32 = 4;
 pub async fn set_default_branch(resolved: &ResolvedRepo, branch: &str, locale: gitquarry_i18n::Locale) -> Result<Cas> {
     let target = format!("refs/heads/{branch}");
     for attempt in 1..=MANIFEST_MAX_ATTEMPTS {
-        let (mut manifest, etag) = resolved.remote.store().get_manifest().await?;
+        let (mut manifest, etag) = resolved.remote.get_manifest_with([&target]).await?;
         if !manifest.refs.contains_key(&target) {
             bail!("{}", gitquarry_i18n::shared::repo::not_a_branch(locale, branch));
         }

@@ -45,6 +45,7 @@ use crate::storage::Cas;
 use crate::storage::merge_requests::{self, CommentAnchor, MergeRequestMeta, MrComment, MrStatus};
 use crate::storage::remote::Remote;
 use crate::storage::uid::Uid;
+use crate::storage::uncached::Uncached;
 use anyhow::{Context, Result, bail};
 use gitquarry_i18n::shared::merge_request as msg;
 use gitquarry_wire::PartialListing;
@@ -52,22 +53,48 @@ use gitquarry_wire::time::now_stamp;
 use gitquarry_wire::without_contents;
 use rejection::reject;
 use std::collections::BTreeSet;
+use std::sync::Arc;
 use tracing::warn;
 
-/// Never says that a branch is missing from the read cache alone: the hook of a
-/// push stores the refs from a process of its own, and this one's cache answers
-/// with those from before until it expires.
 async fn branch_exists(remote: &Remote, branch: &str) -> Result<bool> {
     let name = format!("refs/heads/{branch}");
-    let read = remote.get_manifest().await?;
-    if read.0.refs.contains_key(&name) {
-        return Ok(true);
-    }
-    if !remote.exists().await? {
-        return Ok(false);
-    }
-    let (manifest, _etag) = remote.reread_manifest(read).await?;
+    let (manifest, _etag) = remote.get_manifest_with([&name]).await?;
     Ok(manifest.refs.contains_key(&name))
+}
+
+/// Leaves this process's cache no older than this call in what decides a merge
+/// of `number`: the merge request itself, which another instance may have
+/// closed, and the branches of both repos, which the hook of a push moves from
+/// a process of its own. A merge can't tell by itself that it read an outdated
+/// source head: it would land it, and nothing would conflict.
+///
+/// The caller must hold no [`crate::app::Mirror`] that it goes on to use, since
+/// only one opened after this follows the branches.
+///
+/// # Errors
+///
+/// The bucket can't be read. A merge request or a repo that isn't there is left
+/// for the caller to find out.
+pub(crate) async fn refresh(ctx: &AppContext, target: &ResolvedRepo, number: u64) -> Result<()> {
+    let backend = ctx.backend();
+    let (read, etag) = merge_requests::get_merge_request(backend.as_ref(), &ctx.cipher, &target.uid, number).await?;
+    let Some(read) = read else {
+        return Ok(());
+    };
+    let uncached = Uncached(Arc::clone(&backend));
+    let (stored, _etag) = merge_requests::get_merge_request(&uncached, &ctx.cipher, &target.uid, number).await?;
+    let mr = stored.unwrap_or_else(|| read.clone());
+    if mr != read {
+        // It conflicts, which is what makes the cache forget the outdated one.
+        merge_requests::put_merge_request(backend.as_ref(), &ctx.cipher, &target.uid, &mr, etag.as_deref()).await?;
+    }
+    target.remote.get_latest_manifest().await?;
+    if mr.source_repo != target.uid
+        && let Some(fork) = source_fork(ctx, &mr).await?
+    {
+        fork.remote.get_latest_manifest().await?;
+    }
+    Ok(())
 }
 
 pub struct NewMergeRequest<'a> {

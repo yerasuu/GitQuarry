@@ -87,8 +87,9 @@ pub(crate) fn not_a_commit(target: &str, locale: gitquarry_i18n::Locale) -> anyh
 }
 
 async fn tag_exists(resolved: &ResolvedRepo, tag: &str) -> Result<bool> {
-    let (manifest, _etag) = resolved.remote.get_manifest().await?;
-    Ok(manifest.refs.contains_key(&format!("refs/tags/{tag}")))
+    let name = format!("refs/tags/{tag}");
+    let (manifest, _etag) = resolved.remote.get_manifest_with([&name]).await?;
+    Ok(manifest.refs.contains_key(&name))
 }
 
 fn not_a_tag(tag: &str, locale: gitquarry_i18n::Locale) -> anyhow::Error {

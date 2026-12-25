@@ -252,6 +252,44 @@ impl Remote {
         self.get_manifest().await
     }
 
+    /// [`Self::get_manifest`], but never without one of `refs` because of the
+    /// cache alone: the hook of a push stores the refs from a process of its own,
+    /// and this one's cache answers with those from before until it expires.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::get_manifest`] and [`Self::reread_manifest`]. A repo without a
+    /// manifest is not one.
+    pub(crate) async fn get_manifest_with<'a>(
+        &self,
+        refs: impl IntoIterator<Item = &'a String>,
+    ) -> Result<(Manifest, Option<String>)> {
+        let read = self.get_manifest().await?;
+        if refs.into_iter().all(|name| read.0.refs.contains_key(name)) {
+            return Ok(read);
+        }
+        self.reread_if_stored(read).await
+    }
+
+    /// The manifest as the bucket holds it now, with its etag, for a decision
+    /// that an outdated one would get wrong without looking wrong. It costs a
+    /// download each time, so not for a page.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::get_manifest_with`].
+    pub(crate) async fn get_latest_manifest(&self) -> Result<(Manifest, Option<String>)> {
+        let read = self.get_manifest().await?;
+        self.reread_if_stored(read).await
+    }
+
+    async fn reread_if_stored(&self, read: (Manifest, Option<String>)) -> Result<(Manifest, Option<String>)> {
+        if read.1.is_none() && !self.exists().await? {
+            return Ok(read);
+        }
+        self.reread_manifest(read).await
+    }
+
     /// The manifest's etag alone, without decrypting or decoding the
     /// manifest itself — for callers that only compare the etag (the
     /// mirror's sync-marker fast path).

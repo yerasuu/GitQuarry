@@ -1005,6 +1005,35 @@ async fn a_push_to_the_source_fails_a_merge_under_the_tag_read_before_it() {
     assert_eq!(fx.branch("main").await.unwrap(), fx.tips["main"]);
 }
 
+/// The push's hook stores the new head from a process of its own, so the
+/// server's cache still has the one the client read.
+#[tokio::test]
+async fn a_push_the_cache_has_not_seen_fails_a_merge_under_the_tag_read_before_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut fx = fixture(dir.path()).await;
+    let bob = fx.token("bob", MERGE).await;
+    let number = fx.open(&bob, "topic-merge").await;
+    let bucket = fx.ctx.backend();
+    fx.ctx = Arc::new(AppContext {
+        backend: Arc::new(s3db::CachedBackend::new(bucket, s3db::CacheConfig::default())),
+        cipher: Arc::clone(&fx.ctx.cipher),
+        ..gitquarry_test_support::ctx(&dir.path().join("server"))
+    });
+    let mr = format!("/_api/v1/repos/:uid/merges/{number}");
+    let read = etag(&fx.get(&mr, &bob).await);
+
+    git(fx.work.path(), &["checkout", "-q", "topic-merge"]).await;
+    fx.work.commit(&[("late.txt", "late\n")], "late change").await;
+    fx.work.push(&fx.resolved, "refs/heads/main").await;
+
+    let merge = format!("{mr}/merge");
+    let page = fx
+        .request(Method::POST, &merge, &bob, Some(json!({})), None, Some(&read))
+        .await;
+    assert_eq!(page.status, StatusCode::PRECONDITION_FAILED, "{}", page.body);
+    assert_eq!(fx.branch("main").await.unwrap(), fx.tips["main"]);
+}
+
 #[tokio::test]
 async fn the_source_repo_of_a_new_merge_request_is_a_uid() {
     let dir = tempfile::tempdir().unwrap();

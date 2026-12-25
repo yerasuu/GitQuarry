@@ -15,6 +15,21 @@ pub fn parse_csv_field(s: &str) -> BTreeSet<String> {
         .collect()
 }
 
+/// The first of `names` that isn't a ref of the repo under `prefix`.
+async fn first_missing<'a>(
+    resolved: &ResolvedRepo,
+    prefix: &str,
+    names: &'a BTreeSet<String>,
+) -> Result<Option<&'a String>> {
+    let refs: Vec<String> = names.iter().map(|name| format!("{prefix}{name}")).collect();
+    let (manifest, _etag) = resolved.remote.get_manifest_with(&refs).await?;
+    let missing = names
+        .iter()
+        .zip(&refs)
+        .find(|(_name, full)| !manifest.refs.contains_key(*full));
+    Ok(missing.map(|(name, _full)| name))
+}
+
 /// Protected branches reject force-push/delete and gate direct pushes to
 /// owners-only — see `mirror::hook::can_push_protected` for the actual
 /// enforcement, this only edits which branches count. `raw_csv` is
@@ -29,17 +44,9 @@ pub async fn set_protected_branches(
     locale: gitquarry_i18n::Locale,
 ) -> Result<(Cas, BTreeSet<String>)> {
     let (mut config, etag) = resolved.remote.get_repo_config().await?;
-    let (manifest, _etag) = resolved.remote.store().get_manifest().await?;
-    let valid: BTreeSet<&str> = manifest
-        .refs
-        .keys()
-        .filter_map(|r| r.strip_prefix("refs/heads/"))
-        .collect();
     let requested = parse_csv_field(raw_csv);
-    for branch in &requested {
-        if !valid.contains(branch.as_str()) {
-            bail!("{}", gitquarry_i18n::shared::repo::not_a_branch(locale, branch));
-        }
+    if let Some(branch) = first_missing(resolved, "refs/heads/", &requested).await? {
+        bail!("{}", gitquarry_i18n::shared::repo::not_a_branch(locale, branch));
     }
     config.protected_branches = requested.clone();
     let cas = storage::settings::put_repo_config(
@@ -64,17 +71,9 @@ pub async fn set_require_signed_commits(
     locale: gitquarry_i18n::Locale,
 ) -> Result<(Cas, BTreeSet<String>)> {
     let (mut config, etag) = resolved.remote.get_repo_config().await?;
-    let (manifest, _etag) = resolved.remote.store().get_manifest().await?;
-    let valid: BTreeSet<&str> = manifest
-        .refs
-        .keys()
-        .filter_map(|r| r.strip_prefix("refs/heads/"))
-        .collect();
     let requested = parse_csv_field(raw_csv);
-    for branch in &requested {
-        if !valid.contains(branch.as_str()) {
-            bail!("{}", gitquarry_i18n::shared::repo::not_a_branch(locale, branch));
-        }
+    if let Some(branch) = first_missing(resolved, "refs/heads/", &requested).await? {
+        bail!("{}", gitquarry_i18n::shared::repo::not_a_branch(locale, branch));
     }
     config.require_signed_commits = requested.clone();
     let cas = storage::settings::put_repo_config(
@@ -99,17 +98,9 @@ pub async fn set_protected_tags(
     locale: gitquarry_i18n::Locale,
 ) -> Result<(Cas, BTreeSet<String>)> {
     let (mut config, etag) = resolved.remote.get_repo_config().await?;
-    let (manifest, _etag) = resolved.remote.store().get_manifest().await?;
-    let valid: BTreeSet<&str> = manifest
-        .refs
-        .keys()
-        .filter_map(|r| r.strip_prefix("refs/tags/"))
-        .collect();
     let requested = parse_csv_field(raw_csv);
-    for tag in &requested {
-        if !valid.contains(tag.as_str()) {
-            bail!("{}", gitquarry_i18n::shared::repo::not_a_tag(locale, tag));
-        }
+    if let Some(tag) = first_missing(resolved, "refs/tags/", &requested).await? {
+        bail!("{}", gitquarry_i18n::shared::repo::not_a_tag(locale, tag));
     }
     config.protected_tags = requested.clone();
     let cas = storage::settings::put_repo_config(

@@ -337,6 +337,11 @@ pub(super) async fn unchanged(
     if_match: &IfMatch,
 ) -> Result<(), ApiError> {
     if if_match.is_given() {
+        // The tag covers the source's head, and the cache would answer it as it
+        // was when the client read it, before a push.
+        mrs::refresh(ctx, &gate.target.resolved, number)
+            .await
+            .map_err(|e| ApiError::internal(&e))?;
         let current = view_resource(ctx, principal, gate, number, headers).await?;
         if_match.check(&current.etag()?)?;
     }
