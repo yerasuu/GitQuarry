@@ -11,12 +11,12 @@ This is the document the crate's source comments cite
 `webui/.../mirrors.rs`, `wire/merge_request.rs`). The anti-loop rules of inbound
 MR comments are in §2.7 and in the module doc of `mr_sync/mod.rs`.
 
-**Status.** §1-§2 describe what is built and was read from the code in this
-tree (branch `next/post-0-7-0`, workspace 0.7.0). Everything from §3 on is the
-design accepted by the owner in kb #278 (from the report in kb #251, extended
-by #295-#298) and is **not built**. Each planned section says `planned: task
-#N`. Board tasks of the plan: #254-#277, #286, #295-#298. Where the board and
-the code disagree, §12 says so.
+**Status.** §1-§2 describe what is built. §3 on is the design accepted by the
+owner in kb #278 (from the report in kb #251, extended by #295-#298), written
+before it was built. Much of it has been built since, release and asset sync
+included, while some "planned: task #N" markers and "today" tables still say
+otherwise. Where this document and the code disagree, the code is right; what
+release sync does for a user is in [mirror-releases.md](mirror-releases.md).
 
 **Notation.** `[V]` is a statement verified in the code (file and symbol
 cited; line numbers are of this tree and drift). `[P]` is the accepted design,
@@ -41,9 +41,9 @@ Two independent tracks run per mirror:
   merge requests and their comments are synced through the forge's REST API
   (§2.7).
 
-Releases (`domain/release.rs`, `releases/<tag>/` in the bucket) have **no
-remote counterpart today**. Syncing them, and propagating deletions, is the
-subject of §3-§11.
+Releases (`domain/release.rs`, `releases/<tag>/` in the bucket) sync in a phase
+that follows Track A on mirrors with `sync_releases` on (`releases/`, §9 and
+[mirror-releases.md](mirror-releases.md)).
 
 ### 1.1 Record `[V]`
 

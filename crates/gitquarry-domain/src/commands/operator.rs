@@ -112,7 +112,7 @@ pub fn config(ctx: &AppContext) -> Result<config::Config> {
 ///
 /// # Errors
 ///
-/// As [`config`], or the HTTP client can't be built.
+/// As [`config()`], or the HTTP client can't be built.
 pub fn tracker(ctx: &AppContext) -> Result<Option<TrackerLink>> {
     config(ctx)?.tracker().map(TrackerLink::new).transpose()
 }

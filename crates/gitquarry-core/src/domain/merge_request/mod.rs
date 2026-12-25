@@ -72,7 +72,7 @@ pub struct NewMergeRequest<'a> {
 /// necessarily already has.
 ///
 /// The title is also *validated* here, which [`create`] never did before —
-/// only [`edit`] ran `validate_issue_title`, so an MR could be created with
+/// only [`edit_metadata`] ran `validate_issue_title`, so an MR could be created with
 /// an empty (or control-character-laden) title and only become
 /// unrepresentable once someone tried to edit it. Falling back to the
 /// commit subject means that no longer needs to be an error in the common

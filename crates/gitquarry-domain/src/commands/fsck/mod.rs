@@ -20,17 +20,17 @@
 //! `.pack` without its `.idx` or the reverse, which git can't read.
 //!
 //! And it reports a name a repo was moved away from and still holds, which
-//! `--apply` releases, see [`names`]; the redirects that outlived their use,
-//! which `--apply` removes, see [`redirects`]; the leases left on the mirrors of
-//! purged repos, which it removes too, see [`leases`]; the permissions that a
-//! group's team may have been given by mistake, see [`team_grants`]; and the
-//! accounts that hold a private GPG key, see [`gpg_private_keys`].
+//! `--apply` releases, see `names`; the redirects that outlived their use,
+//! which `--apply` removes, see `redirects`; the leases left on the mirrors of
+//! purged repos, which it removes too, see `leases`; the permissions that a
+//! group's team may have been given by mistake, see `team_grants`; and the
+//! accounts that hold a private GPG key, see `gpg_private_keys`.
 //!
 //! `--archived-credentials` runs a different check instead, see
-//! [`archived_credentials`]. `--unfinished-repos` is another one, see
-//! [`unfinished_repos`].
+//! `archived_credentials`. `--unfinished-repos` is another one, see
+//! `unfinished_repos`.
 //!
-//! `--inherited-data` only reports, see [`inherited_data`].
+//! `--inherited-data` only reports, see `inherited_data`.
 
 mod archived_credentials;
 mod git;

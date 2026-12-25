@@ -4,8 +4,8 @@
 //! `gitquarry-server`), same position `gitquarry-webui` itself occupies
 //! relative to `gitquarry-server`.
 //!
-//! [`commands`]: human-run operator maintenance (`gitquarry <command> ...`)
-//! — `fsck`/`repack`/`backfill-repo-index`/`recreate-repo-config`. Only `gitquarry-server`'s CLI
-//! dispatcher calls these.
+//! [`commands`]: human-run operator commands (`gitquarry <command> ...`), from
+//! maintenance such as `fsck` and `repack` to administration of repos, users,
+//! settings and tokens. `gitquarry-server`'s CLI dispatcher runs them.
 
 pub mod commands;
