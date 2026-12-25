@@ -50,7 +50,7 @@ use unreadable::{answer_moved, refuse_missing};
 /// oids/sizes, never file content — a generous cap, well above any real
 /// batch, just to keep a malformed/hostile request from buffering unbounded
 /// memory before it's even parsed.
-pub(super) const MAX_LFS_BATCH_BYTES: usize = 8 * 1024 * 1024;
+const MAX_LFS_BATCH_BYTES: usize = 8 * 1024 * 1024;
 
 pub async fn middleware(
     State(ctx): State<Arc<AppContext>>,
@@ -124,7 +124,7 @@ async fn existing_repo(ctx: &AppContext, name: &str) -> Result<Option<Found>> {
 /// is answered with its own 4xx instead of a 500 and an error log line
 /// nobody on the server side can act on.
 #[derive(Debug)]
-pub(super) enum ClientError {
+enum ClientError {
     BadRequest(&'static str),
     TooLarge,
 }
@@ -158,7 +158,7 @@ impl ClientError {
 }
 
 /// Buffers a request body up to `limit`, answering 413 past it.
-pub(super) async fn read_capped(body: axum::body::Body, limit: usize, what: &'static str) -> Result<Bytes> {
+async fn read_capped(body: axum::body::Body, limit: usize, what: &'static str) -> Result<Bytes> {
     axum::body::to_bytes(body, limit).await.map_err(|e| {
         let over_limit = std::iter::successors(Some(&e as &(dyn std::error::Error + 'static)), |err| err.source())
             .any(|err| err.is::<http_body_util::LengthLimitError>());

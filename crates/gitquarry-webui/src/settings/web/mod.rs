@@ -169,13 +169,13 @@ fn settings_page(active: &str, content: Markup, locale: gitquarry_i18n::Locale) 
     }
 }
 
-pub(super) fn field(v: &Option<String>) -> &str {
+fn field(v: &Option<String>) -> &str {
     v.as_deref().unwrap_or("")
 }
 
 /// When a section takes effect once it is saved.
 #[derive(Clone, Copy)]
-pub(super) enum Applies {
+enum Applies {
     AtStartup,
     /// The external mirrors' hosts, read by every check of a mirror's URL, and
     /// the backup, read by every look at its schedule.
@@ -184,7 +184,7 @@ pub(super) enum Applies {
 
 /// `p.muted` above every section's own form, same "where does this go"
 /// prose the old single-page layout showed once.
-pub(super) fn saved_in_bucket_prose(applies: Applies, locale: gitquarry_i18n::Locale) -> Markup {
+fn saved_in_bucket_prose(applies: Applies, locale: gitquarry_i18n::Locale) -> Markup {
     use gitquarry_i18n::web::settings as t;
     let suffix = match applies {
         Applies::AtStartup => t::settings_saved_in_bucket_suffix(locale),
@@ -197,7 +197,7 @@ pub(super) fn saved_in_bucket_prose(applies: Applies, locale: gitquarry_i18n::Lo
     }
 }
 
-pub(super) async fn render_page(
+async fn render_page(
     ctx: &AppContext,
     headers: &HeaderMap,
     active: &'static str,
@@ -222,7 +222,7 @@ pub(super) async fn render_page(
 /// `crate::webui::ASYNC_HEADER`'s own doc comment): a JS client's
 /// `<form data-async>` never actually navigates, so there's no POST result
 /// for a later F5 to warn about resubmitting.
-pub(super) fn is_async(headers: &HeaderMap) -> bool {
+fn is_async(headers: &HeaderMap) -> bool {
     headers.contains_key(crate::webui::ASYNC_HEADER)
 }
 
@@ -230,7 +230,7 @@ pub(super) fn is_async(headers: &HeaderMap) -> bool {
 /// differ from `before`, as `gitquarry settings` does. Returns the settings to
 /// show, which are the refused ones when it was refused so the form keeps what
 /// was typed, and the text of why nothing was saved.
-pub(super) async fn save(
+async fn save(
     ctx: &AppContext,
     headers: &HeaderMap,
     section: &str,
