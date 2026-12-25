@@ -422,6 +422,20 @@ fn refusal_status(peer: &Peer, transport: PeerTransport, locale: Locale) -> Stri
     }
 }
 
+/// Empty for a peer whose instance is linked once.
+fn linked_twice_status(peers: &[Peer], peer: &Peer, locale: Locale) -> String {
+    access::other_links(peers, peer)
+        .map(|other| {
+            let note = if other.banned && !peer.banned {
+                t::twin_banned(locale, &other.name)
+            } else {
+                t::linked_twice(locale, &other.name)
+            };
+            format!("<br><strong>{}</strong>", escape_html(&note))
+        })
+        .collect()
+}
+
 /// The delete button every row ends with.
 fn delete_control(csrf: &str, name: &str, locale: Locale) -> String {
     format!(
@@ -465,8 +479,9 @@ fn render_page(
             continue;
         }
         rows.push_str(&format!(
-            "<tr><td>{name}{}</td><td><code>{}</code></td><td><code>{}</code></td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
+            "<tr><td>{name}{}{}</td><td><code>{}</code></td><td><code>{}</code></td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
             refusal_status(peer, transport, locale),
+            linked_twice_status(peers, peer, locale),
             escape_html(&shown_url(peer.known_web_url())),
             escape_html(&shown_url(&peer.git_base_url)),
             escape_html(&peer.linked_at),

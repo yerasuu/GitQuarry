@@ -408,3 +408,28 @@ async fn a_ban_tells_the_sisters_the_address_without_its_credentials() {
         );
     }
 }
+
+/// Both links stay from a version that allowed them, and only an admin can
+/// tell which one to keep.
+#[tokio::test]
+async fn an_instance_already_linked_twice_is_pointed_out_on_the_peers_page() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = instance(dir.path());
+    store(&state, "old", "https://acme.example").await;
+    store(&state, "new", "https://ACME.example:443/").await;
+    store(&state, "elsewhere", "https://acme.example:8443").await;
+
+    let page = peers_action(&state, "set_access_level", "new", "").await.body;
+    for name in ["old", "new"] {
+        let note = format!("the same instance as &#39;{name}&#39;: delete one");
+        assert_eq!(page.matches(&note).count(), 1, "{name}: {page}");
+    }
+    assert!(!page.contains("as &#39;elsewhere&#39;"), "{page}");
+
+    ban(&state, "old").await;
+    let page = peers_action(&state, "set_access_level", "new", "").await.body;
+    assert!(
+        page.contains("&#39;old&#39;, which is banned, but this link still works"),
+        "{page}"
+    );
+}

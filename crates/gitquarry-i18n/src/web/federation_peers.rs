@@ -222,6 +222,14 @@ msg!(instance_linked_as(url: &str, name: &str) {
     Locale::Es => "la instancia de {url} ya está enlazada como '{name}'; elimina antes '{name}' para enlazarla con otro nombre",
     Locale::En => "the instance at {url} is already linked as '{name}' — delete '{name}' first to link it under another name",
 });
+msg!(linked_twice(name: &str) {
+    Locale::Es => "es la misma instancia que '{name}': elimina uno de los dos",
+    Locale::En => "the same instance as '{name}': delete one of the two",
+});
+msg!(twin_banned(name: &str) {
+    Locale::Es => "es la misma instancia que '{name}', que está vetada, pero este enlace sigue funcionando: veta este también, o elimínalo",
+    Locale::En => "the same instance as '{name}', which is banned, but this link still works: ban this one too, or delete it",
+});
 msg!(instance_check_failed(detail: &str) {
     Locale::Es => "no se ha podido comprobar la instancia: {detail}",
     Locale::En => "{detail}",

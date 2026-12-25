@@ -232,6 +232,7 @@ serves for the running version.
 
 ### Fixed
 
+- `/_peers` and the log of `gitquarry-federation` at startup point out an instance linked under two names, which versions up to 0.7 allowed: a ban of one leaves the other link working until it is banned or deleted too.
 - Linking one federation instance under two names at the same moment, by hand or through gossip, no longer leaves it linked twice: one of the links is refused, or both, and then linking it again works. Nor does linking it just as it is banned under another name.
 - `gitquarry fsck --archived-credentials` also finds the copies of deleted sister secrets in a bucket on the local `files` engine.
 - `gitquarry fsck` lists the secrets shared with a sister instance that is unlinked, or no sister any more, and `--apply` deletes them: unlinking a peer left them in a bucket on the local `files` engine. One that doesn't decrypt, or whose peer doesn't, is listed and never deleted, and nothing is on a backup's replica.

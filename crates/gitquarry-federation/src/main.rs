@@ -118,7 +118,7 @@ async fn run() -> Result<()> {
         peer_transport,
         peer_repos: Default::default(),
     });
-    warn_about_refused_peers(&state).await;
+    warn_about_stored_peers(&state).await;
 
     // Seeds are other instances: the listener must not wait on them, and the
     // first tick still comes after the bootstrap it builds on.
@@ -176,8 +176,10 @@ async fn run() -> Result<()> {
 /// Peers stored before `http://` (or while the opt-in was on) or credentials in
 /// a URL were refused are kept as they are and refused at call time
 /// (`validate::require_usable_peer`); this names them once at startup so
-/// the operator sees what stopped working. Never fatal.
-async fn warn_about_refused_peers(state: &FederationState) {
+/// the operator sees what stopped working. Links to an instance that has
+/// another are named too, since a ban of one leaves the other working. Never
+/// fatal.
+async fn warn_about_stored_peers(state: &FederationState) {
     let peers = match gitquarry_federation::access::list_all_peers(state.backend.as_ref(), &state.cipher).await {
         Ok(peers) => peers,
         Err(e) => {
@@ -188,6 +190,11 @@ async fn warn_about_refused_peers(state: &FederationState) {
     for peer in peers.iter().filter(|p| !p.banned) {
         if let Err(e) = require_usable_peer(&peer.web_base_url, &peer.git_base_url, state.peer_transport) {
             tracing::warn!(target: "gitquarry_federation", peer = %peer.name, error = %format!("{e:#}"), "stored peer is refused: no call or credential goes to that URL");
+        }
+    }
+    for peer in &peers {
+        for other in gitquarry_federation::access::other_links(&peers, peer) {
+            tracing::warn!(target: "gitquarry_federation", peer = %peer.name, other = %other.name, "one instance is linked under two names, each with its own access level and ban: delete one on /_peers");
         }
     }
 }

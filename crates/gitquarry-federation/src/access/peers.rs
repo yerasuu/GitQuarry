@@ -89,6 +89,16 @@ pub(crate) fn instance_bans(peers: &[Peer]) -> impl Iterator<Item = (String, &Pe
         })
 }
 
+/// The links in `peers` to the instance `peer` links, under other names: made
+/// before [`crate::domain::peer::add`] refused the second one. Each keeps its
+/// own access level and ban, so an admin has to be told to delete one.
+pub fn other_links<'a>(peers: &'a [Peer], peer: &'a Peer) -> impl Iterator<Item = &'a Peer> {
+    let instance = peer.instance().filter(|_| !peer.is_stub());
+    peers
+        .iter()
+        .filter(move |p| !p.is_stub() && p.name != peer.name && instance.is_some() && p.instance() == instance)
+}
+
 /// The linked or banned peers of the instance at `web_base_url`, told by
 /// [`instance_key`]: a name is free to change, so what holds for an instance
 /// has to be looked up by where it answers.
