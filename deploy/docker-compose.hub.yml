@@ -144,8 +144,6 @@ services:
     volumes:
       - ${GITQUARRY_CONFIG_DIR:-.}/gitquarry-artifacts.toml:/app/gitquarry-artifacts.toml:ro
 
-# Fixed names so docker-compose.bluegreen.yml (another project) can attach
-# to the same spool instead of getting a prefixed copy.
   # Federation links this instance with others. Opt-in, unlike the two
   # modules above: it only starts with `--profile federation` (or
   # `COMPOSE_PROFILES=federation` in .env), so a setup without
@@ -173,6 +171,8 @@ services:
     volumes:
       - ${GITQUARRY_CONFIG_DIR:-.}/gitquarry-federation.toml:/app/gitquarry-federation.toml:ro
 
+# Fixed names so docker-compose.bluegreen.yml (another project) can attach
+# to the same spool instead of getting a prefixed copy.
 volumes:
   gitquarry-spool:
     name: gitquarry-spool
