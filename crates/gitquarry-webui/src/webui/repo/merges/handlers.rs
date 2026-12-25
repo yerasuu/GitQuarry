@@ -249,6 +249,9 @@ pub(crate) async fn handler_create_post(
     if let Err(e) = validate::validate_rev(target_branch) {
         fail!(e.to_string());
     }
+    if let Err(e) = validate::validate_text_body(&form.description) {
+        fail!(e.to_string());
+    }
 
     let new = domain::merge_request::NewMergeRequest {
         source_repo: &source_uid,
@@ -478,6 +481,7 @@ pub(crate) async fn handler_comment_post(
     let (resolved, name) = resolve_target(&ctx, &headers, &repo, &form.repo_uid, locale).await?;
 
     let body = form.body.trim();
+    validate::validate_text_body(body).map_err(mr_error(&headers, &name, form.number))?;
     match parse_anchor(&form)? {
         Some(anchor) => {
             domain::merge_request::add_line_comment(&ctx, &resolved, form.number, &me.username, body, anchor, locale)
@@ -527,13 +531,16 @@ pub(crate) async fn handler_comment_edit_post(
     let locale = effective_locale(&ctx, &headers).await;
     let (resolved, name) = resolve_target(&ctx, &headers, &repo, &form.repo_uid, locale).await?;
 
+    let body = form.body.trim();
+    validate::validate_text_body(body).map_err(mr_error(&headers, &name, form.number))?;
+
     let cas = domain::merge_request::edit_comment(
         &ctx,
         &resolved,
         form.number,
         &form.comment_id,
         &me.username,
-        form.body.trim(),
+        body,
         locale,
     )
     .await
@@ -665,6 +672,8 @@ pub(crate) async fn handler_review_post(
             Some(sha)
         }
     };
+    let body = form.body.trim();
+    validate::validate_text_body(body).map_err(mr_error(&headers, &name, form.number))?;
     domain::merge_request::add_review(
         &ctx,
         &resolved,
@@ -672,7 +681,7 @@ pub(crate) async fn handler_review_post(
         domain::merge_request::NewReview {
             author: &me.username,
             verdict,
-            body: form.body.trim(),
+            body,
             seen_head,
         },
         locale,
@@ -896,6 +905,7 @@ pub(crate) async fn handler_edit_metadata_post(
     };
     #[cfg(not(feature = "tracker"))]
     let milestone = form.milestone.trim().parse::<u64>().ok();
+    validate::validate_text_body(&form.description).map_err(mr_error(&headers, &name, form.number))?;
     let cas = domain::merge_request::edit_metadata(
         &ctx,
         &resolved,

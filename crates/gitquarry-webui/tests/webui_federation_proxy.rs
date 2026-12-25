@@ -638,6 +638,22 @@ async fn a_remote_comment_is_csrf_checked_here_and_re_encoded_without_the_token(
     );
 }
 
+#[tokio::test]
+async fn a_remote_comment_over_the_limit_is_refused_before_reaching_federation() {
+    let dir = tempfile::tempdir().unwrap();
+    let (ctx, app, mut rx) = wired(dir.path()).await;
+    user(&ctx, "bob", false).await;
+    let Session { cookie, csrf } = Session::login(&app, "bob").await;
+    let long = "x".repeat(64 * 1024 + 1);
+    let form = format!("peer=instance-b&repo=acme%2Fdemo&number=7&body={long}&csrf={csrf}");
+
+    let response = post_form(&app, "/_remote_pulls/comment", Some(&cookie), &form).await;
+
+    assert_eq!(response.status, StatusCode::SEE_OTHER);
+    assert_eq!(response.location(), "/_remote/instance-b/acme/demo?view=merge&number=7");
+    assert_nothing_forwarded(&mut rx, "an oversize comment");
+}
+
 fn url_encode(value: &str) -> String {
     form_urlencoded::byte_serialize(value.as_bytes()).collect()
 }

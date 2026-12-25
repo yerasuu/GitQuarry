@@ -288,6 +288,7 @@ serves for the running version.
 - An external mirror's merge request and release syncs wait as long as the forge asks when it gives `Retry-After` with a server error, or as a date; the wait was ignored. They also send a forge one request at a time, reads included, and say so when it answers 304 to a request that wasn't conditional, instead of "malformed JSON".
 - Unlinking a peer on `/_peers`, or changing its access level or rate limit, says so when it isn't linked any more. It looked done.
 - `gitquarry mirror force` and `gitquarry mirror restore-forced`, and the same from the web, take the repo's mirror lease like the syncs do, and wait up to 20 seconds for it. Run while a server was syncing that repo's mirrors, they could rewrite a ref under it.
+- A merge request description, comment or review typed on the web, a comment on a peer's merge request included, is held to the API's rules: up to 64 KiB, with no NUL. Longer texts were stored.
 - A group description typed on the web is held to the API's rules: up to 1024 bytes, with no control characters. Any text was stored.
 - The external mirrors and backup settings pages say that a change applies without a restart. They asked for one that was never needed.
 - A repository description typed on the web is held to the API's rules: up to 1024 bytes, with no control characters. Any text was stored.

@@ -704,6 +704,89 @@ async fn an_async_merge_that_conflicts_is_an_error_not_a_page() {
     assert!(response.body.contains("f.txt"), "{}", response.body);
 }
 
+/// The forms take the same texts as `/_api/v1`, so the same limit applies.
+#[tokio::test]
+async fn every_merge_request_form_refuses_a_text_over_the_limit() {
+    let f = fixture().await;
+    open_mr(&f).await;
+    add_user(&f.ctx, "alice", Some(Permission::Developer)).await;
+    add_user(&f.ctx, "bob", None).await;
+    let alice = login(&f.app, "alice").await;
+    let bob = login(&f.app, "bob").await;
+    let long = "x".repeat(64 * 1024 + 1);
+    let uid = f.repo.uid.as_str();
+
+    let page = alice
+        .post(
+            &f.app,
+            "/_merges/create/team/proj",
+            &[
+                ("repo_uid", uid),
+                ("source_branch", "feature"),
+                ("target_branch", "main"),
+                ("title", "Too long"),
+                ("description", &long),
+            ],
+        )
+        .await;
+    assert_eq!(page.status, StatusCode::OK);
+    assert!(page.body.contains("text too long"), "no form error");
+    assert!(merge_request::get(&f.ctx, &f.repo, 2).await.unwrap().is_none());
+
+    let comment = bob
+        .post(
+            &f.app,
+            "/_merges/comment/team/proj",
+            &[("repo_uid", uid), ("number", "1"), ("body", "short")],
+        )
+        .await;
+    assert_eq!(comment.status, StatusCode::SEE_OTHER);
+    let comments = merge_request::list_comments(&f.ctx, &f.repo, 1).await.unwrap();
+    let comment_id = comments[0].0.clone();
+
+    let refused = [
+        (&bob, "/_merges/comment/team/proj", vec![("body", long.as_str())]),
+        (
+            &bob,
+            "/_merges/comment/team/proj",
+            vec![("body", long.as_str()), ("anchor_path", "f.txt"), ("anchor_line", "2")],
+        ),
+        (
+            &bob,
+            "/_merges/comment_edit/team/proj",
+            vec![("body", long.as_str()), ("comment_id", comment_id.as_str())],
+        ),
+        (&bob, "/_merges/review/team/proj", vec![("body", long.as_str())]),
+        (
+            &alice,
+            "/_merges/edit_metadata/team/proj",
+            vec![("title", "Add widget"), ("description", long.as_str())],
+        ),
+    ];
+    for (session, path, mut fields) in refused {
+        fields.extend([("repo_uid", uid), ("number", "1")]);
+        let response = session.post(&f.app, path, &fields).await;
+        assert_eq!(response.status, StatusCode::SEE_OTHER, "{path}");
+        assert!(
+            response.cookie("gq_flash").contains("too+long"),
+            "{path}: {:?}",
+            response.headers
+        );
+    }
+
+    let comments = merge_request::list_comments(&f.ctx, &f.repo, 1).await.unwrap();
+    assert_eq!(comments.len(), 1);
+    assert_eq!(comments[0].1.body, "short");
+    assert!(
+        merge_request::list_reviews(&f.ctx, &f.repo, 1)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    let mr = merge_request::get(&f.ctx, &f.repo, 1).await.unwrap().unwrap();
+    assert_eq!(mr.description, "d");
+}
+
 /// The list's checkboxes all share `name="numbers"`, so a selection arrives
 /// as that key repeated once per row.
 #[tokio::test]

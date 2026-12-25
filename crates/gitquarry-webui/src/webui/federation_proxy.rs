@@ -27,7 +27,7 @@ use super::guards::require_login;
 use super::loopback_url::{self, LoopbackUrlError};
 use super::{
     AppError, State_, account_settings_page, admin_header, csrf_field, effective_locale, federation_ui_active,
-    layout_for_viewer, require_csrf,
+    layout_for_viewer, require_csrf, url_encode,
 };
 use crate::auth::web::login;
 use crate::settings::web::require_admin_or_federation_moderator;
@@ -36,6 +36,7 @@ use axum::extract::{Request, State};
 use axum::http::{HeaderMap, HeaderName, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use gitquarry_core::app::{AppContext, FederationLink};
+use gitquarry_core::validate;
 use gitquarry_wire::AuditNote;
 use gitquarry_wire::ipc::SignedRequestBuilderExt;
 use std::sync::Arc;
@@ -471,6 +472,17 @@ pub(crate) async fn proxy_remote_comment(
     let Some(federation) = &ctx.federation else {
         return Ok(federation_unavailable());
     };
+    // The peer refuses it too, but federation relays that as a bare 502
+    // instead of an error on the page the form is on.
+    validate::validate_text_body(form.body.trim()).map_err(|e| {
+        let back = format!(
+            "/_remote/{}/{}?view=merge&number={}",
+            url_encode(&form.peer),
+            url_encode(&form.repo),
+            form.number
+        );
+        AppError::flash_back(&headers, &back, e)
+    })?;
     // Re-encoded as JSON, not forwarded verbatim (the original body was
     // already consumed by the `Form` extractor above to check `csrf`,
     // which federation's own `RemoteCommentForm` doesn't have a field for)
