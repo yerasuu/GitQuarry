@@ -419,19 +419,27 @@ pub async fn handler_mr_detail(
         Ok(None) => return json_error(StatusCode::NOT_FOUND, "no such merge request"),
         Err(e) => return internal_failure("reading a merge request", &e),
     };
-    let comments = match merge_request::list_comments(&ctx, &target, number).await {
-        Ok(comments) => comments.into_iter().map(|(_key, comment)| comment).collect(),
+    let mut unreadable = 0;
+    let comments = match merge_request::list_readable_comments(&ctx, &target, number).await {
+        Ok(listed) => {
+            unreadable += listed.unreadable;
+            listed.items.into_iter().map(|(_key, comment)| comment).collect()
+        }
         Err(e) => return internal_failure("reading a merge request's comments", &e),
     };
-    let reviews = match merge_request::list_reviews(&ctx, &target, number).await {
+    let reviews = match merge_request::list_readable_reviews(&ctx, &target, number).await {
         // The peer this ends up at has no use for our account ids.
-        Ok(reviews) => reviews
-            .into_iter()
-            .map(|review| MrReview {
-                author_uid: None,
-                ..review
-            })
-            .collect(),
+        Ok(listed) => {
+            unreadable += listed.unreadable;
+            listed
+                .items
+                .into_iter()
+                .map(|review| MrReview {
+                    author_uid: None,
+                    ..review
+                })
+                .collect()
+        }
         Err(e) => return internal_failure("reading a merge request's reviews", &e),
     };
     let head_sha = match merge_request::source_head(&ctx, &target, &mr).await {
@@ -445,6 +453,7 @@ pub async fn handler_mr_detail(
             comments,
             reviews,
             head_sha,
+            unreadable,
         },
     )
 }

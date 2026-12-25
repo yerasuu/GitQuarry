@@ -704,3 +704,49 @@ async fn a_federation_of_the_previous_release_is_refused_at_the_door() {
     assert_eq!(resp.status().as_u16(), 409);
     assert!(resp.text().await.unwrap().contains("redeploy both"));
 }
+
+#[tokio::test]
+async fn a_peer_reads_a_merge_request_past_a_damaged_comment() {
+    use gitquarry_core::domain::merge_request;
+    use gitquarry_i18n::Locale;
+
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = Arc::new(gitquarry_test_support::ctx(dir.path()));
+    let target = gitquarry_test_support::repo(&ctx, "acme/demo").await;
+    let work = gitquarry_test_support::Work::new().await;
+    work.commit(&[("a.txt", "one\n")], "first").await;
+    gitquarry_test_support::git(work.path(), &["switch", "-q", "-c", "feature"]).await;
+    work.commit(&[("a.txt", "two\n")], "second").await;
+    work.push(&target, "refs/heads/main").await;
+    let new = merge_request::NewMergeRequest {
+        source_repo: &target.uid,
+        source_branch: "feature",
+        target_branch: "main",
+        title: "t",
+        description: "d",
+        author: "alice",
+    };
+    merge_request::create(&ctx, &target, new, Locale::En).await.unwrap();
+    merge_request::add_comment(&ctx, &target, 1, "alice", "hi", Locale::En)
+        .await
+        .unwrap();
+    let comments = s3db::Collection::new_owned(format!("repos/{}/merges/1/comments", target.uid));
+    let backend = ctx.backend();
+    let name = comments.list_names(backend.as_ref()).await.unwrap().remove(0);
+    let (record, etag) = comments
+        .get::<serde_json::Value>(backend.as_ref(), &ctx.cipher, &name)
+        .await
+        .unwrap();
+    let mut record = record.unwrap();
+    record["created_at"] = serde_json::json!(5);
+    comments
+        .put(backend.as_ref(), &ctx.cipher, &name, &record, etag.as_deref())
+        .await
+        .unwrap();
+
+    let resp = handler_mr_detail(State(ctx), query(&[("repo", "acme/demo"), ("number", "1")])).await;
+    let (status, json) = body_status(resp).await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    assert_eq!(json["unreadable"], 1, "{json}");
+    assert_eq!(json["comments"], serde_json::json!([]));
+}

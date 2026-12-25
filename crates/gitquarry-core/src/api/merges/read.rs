@@ -132,6 +132,8 @@ pub(super) struct ViewBody {
     mergeability: Option<Mergeability>,
     reviews: Reviews,
     comments: Vec<CommentBody>,
+    /// Stored reviews and comments left out because they are damaged.
+    unreadable: usize,
     /// Whether this token may edit, close, reopen or flip the draft flag
     /// of this merge request, and whether it may merge it.
     can_manage: bool,
@@ -283,7 +285,13 @@ pub(super) async fn view_resource(
         None
     };
 
-    let reviews = mrs::list_reviews(ctx, target, number).await.map_err(internal)?;
+    // Showing what can be read is safe: a merge reads the reviews again and
+    // refuses on a damaged one.
+    let listed_reviews = mrs::list_readable_reviews(ctx, target, number)
+        .await
+        .map_err(internal)?;
+    let mut unreadable = listed_reviews.unreadable;
+    let reviews = listed_reviews.items;
     let summary = mrs::counted_reviews(ctx, target, &gate.target.full_name, &reviews, head_sha.as_deref())
         .await
         .map_err(internal)?
@@ -303,9 +311,12 @@ pub(super) async fn view_resource(
             })
             .collect(),
     };
-    let comments = mrs::list_comments(ctx, target, number)
+    let listed_comments = mrs::list_readable_comments(ctx, target, number)
         .await
-        .map_err(internal)?
+        .map_err(internal)?;
+    unreadable += listed_comments.unreadable;
+    let comments = listed_comments
+        .items
         .into_iter()
         .map(|(id, comment)| CommentBody {
             id: Some(id),
@@ -327,6 +338,7 @@ pub(super) async fn view_resource(
         mergeability,
         reviews,
         comments,
+        unreadable,
         can_manage,
         can_merge,
     };

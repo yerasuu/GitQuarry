@@ -255,6 +255,7 @@ pub(super) async fn render_remote_pull_detail(
         comments,
         reviews,
         head_sha,
+        unreadable,
     } = &*DETAIL_CACHE
         .through(
             format!(
@@ -281,6 +282,7 @@ pub(super) async fn render_remote_pull_detail(
         // Read-only: only commenting is proxied cross-instance
         // (`/_remote_pulls/comment`), so a remote PR's reviews are shown as
         // the peer reports them, with no submit form of their own.
+        (unreadable_notice(*unreadable, remote_pulls_t::unreadable_pull_thread_warning, locale))
         @let summary = gitquarry_core::domain::merge_request::review_summary(reviews, head_sha.as_deref());
         h4 { (pulls_t::reviews_heading(locale)) }
         @if !summary.approved_by.is_empty() {
@@ -289,7 +291,7 @@ pub(super) async fn render_remote_pull_detail(
         @if !summary.changes_requested_by.is_empty() {
             p class="muted" { (pulls_t::changes_requested_by_prefix(locale)) (summary.changes_requested_by.join(", ")) }
         }
-        @if reviews.is_empty() {
+        @if reviews.is_empty() && *unreadable == 0 {
             p class="muted" { (pulls_t::no_reviews_hint(locale)) }
         }
         @for review in reviews.iter() {
@@ -313,7 +315,7 @@ pub(super) async fn render_remote_pull_detail(
         }
 
         h4 { (pulls_t::comments_heading(locale)) }
-        @if comments.is_empty() {
+        @if comments.is_empty() && *unreadable == 0 {
             p class="muted" { (pulls_t::no_comments_hint(locale)) }
         }
         @for comment in comments.iter() {

@@ -1282,3 +1282,53 @@ async fn a_merge_request_from_a_fork_follows_a_rewritten_branch_without_writing_
     assert_eq!(conflicts, Some(vec!["shared.txt".to_string()]));
     assert_eq!(git(&mirror.path, &["for-each-ref"]).await, refs);
 }
+
+/// A stored review or comment that still decrypts but can't be parsed leaves
+/// the rest readable and is counted; the merge, which decides on the reviews,
+/// still refuses.
+#[tokio::test]
+async fn a_damaged_comment_and_review_are_counted_not_fatal_to_the_view() {
+    let dir = tempfile::tempdir().unwrap();
+    let fx = fixture(dir.path()).await;
+    let bob = fx.token("bob", WRITE).await;
+    let alice = fx.token("alice", MERGE).await;
+    let number = fx.open(&bob, "topic-ff").await;
+    let merge = format!("/_api/v1/repos/:uid/merges/{number}");
+    let head = fx.view(number, &bob).await["head_sha"].clone();
+    for (route, sent) in [
+        ("comments", json!({"body": "one"})),
+        ("reviews", json!({"verdict": "approved", "head_sha": head})),
+    ] {
+        // Not `bob`: nobody may approve their own merge request.
+        let page = fx.post(&format!("{merge}/{route}"), &alice, sent).await;
+        assert!(page.status.is_success(), "{route}: {}", page.body);
+        damage(&fx, &format!("repos/{}/merges/{number}/{route}", fx.repo)).await;
+    }
+
+    let view = fx.view(number, &bob).await;
+    assert_eq!(view["unreadable"], 2, "{view}");
+    assert_eq!(view["comments"], json!([]));
+    assert_eq!(view["reviews"]["items"], json!([]));
+
+    let page = fx
+        .post(&format!("{merge}/merge"), &alice, json!({"strategy": "merge"}))
+        .await;
+    assert!(page.status.is_server_error(), "{} {}", page.status, page.body);
+}
+
+/// Gives the one record under `prefix` a `created_at` of the wrong type.
+async fn damage(fx: &Fixture, prefix: &str) {
+    let records = s3db::Collection::new_owned(prefix.to_string());
+    let backend = fx.ctx.backend();
+    let name = records.list_names(backend.as_ref()).await.unwrap().remove(0);
+    let (record, etag) = records
+        .get::<Value>(backend.as_ref(), &fx.ctx.cipher, &name)
+        .await
+        .unwrap();
+    let mut record = record.unwrap();
+    record["created_at"] = json!(5);
+    records
+        .put(backend.as_ref(), &fx.ctx.cipher, &name, &record, etag.as_deref())
+        .await
+        .unwrap();
+}

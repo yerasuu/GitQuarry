@@ -219,4 +219,7 @@ pub struct MrDetail {
     /// when the branch is gone; a reader then counts no approval as current.
     #[serde(default)]
     pub head_sha: Option<String>,
+    /// Comments and reviews the instance couldn't read and left out.
+    #[serde(default)]
+    pub unreadable: usize,
 }

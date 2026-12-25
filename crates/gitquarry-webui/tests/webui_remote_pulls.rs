@@ -303,3 +303,24 @@ async fn the_pr_tab_warns_of_merge_requests_the_peer_could_not_read() {
     assert!(page.body.contains("Readable"), "{}", page.body);
     assert!(page.body.contains("the peer can't read 3"), "{}", page.body);
 }
+
+#[tokio::test]
+async fn a_pull_request_page_warns_of_what_the_peer_could_not_read() {
+    let dir_b = tempfile::tempdir().unwrap();
+    let git_base_url = git_peer(dir_b.path()).await;
+    let web_base_url = serve(axum::Router::new().route(
+        "/_api/pulls/detail",
+        axum::routing::get(|| async { axum::Json(serde_json::json!({ "mr": { "number": 1 }, "unreadable": 2 })) }),
+    ))
+    .await;
+    let federation = federation_knowing(web_base_url, git_base_url).await;
+    let dir_a = tempfile::tempdir().unwrap();
+    let (app, alice) = instance(dir_a.path(), federation, PeerTransport::AllowInsecure).await;
+
+    let page = alice
+        .get(&app, "/_remote/instance-b/acme/demo?view=merge&number=1")
+        .await;
+
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    assert!(page.body.contains("the peer can't read 2"), "{}", page.body);
+}

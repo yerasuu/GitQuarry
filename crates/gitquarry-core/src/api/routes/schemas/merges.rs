@@ -38,6 +38,7 @@ pub(super) fn merges() -> Vec<(&'static str, Value)> {
                 "items": { "type": "array", "items": reference("Review") },
             })),
             "comments": { "type": "array", "items": reference("Comment") },
+            "unreadable": { "type": "integer", "minimum": 0, "description": "Reviews and comments left out because the stored record is damaged; the server's log names them. Above 0, `reviews` and `comments` are incomplete." },
             "can_manage": { "type": "boolean", "description": "Whether this token may edit, close, reopen or flip the draft flag." },
             "can_merge": { "type": "boolean", "description": "Whether this token (`repo:merge` or `repo:admin`) and its owner may merge here." },
         });

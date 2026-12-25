@@ -12,6 +12,13 @@ msg!(no_pulls_or_no_access_hint() {
 
 msg!(
     /// `count` as the peer reports it, for records damaged in its own bucket.
+    unreadable_pull_thread_warning(count: usize) {
+        Locale::Es => "faltan comentarios o revisiones de este pull request: la instancia remota no puede leer {count} porque su registro esta dañado",
+        Locale::En => "some comments or reviews of this pull request are missing: the peer can't read {count} because the stored record is damaged",
+    }
+);
+msg!(
+    /// `count` as the peer reports it, for records damaged in its own bucket.
     unreadable_pulls_warning(count: usize) {
         Locale::Es => "faltan pull requests en esta lista: la instancia remota no puede leer {count} porque su registro esta dañado",
         Locale::En => "some pull requests are missing from this list: the peer can't read {count} because the stored record is damaged",
