@@ -517,9 +517,14 @@ impl ConnHandler {
         // itself is a child of this task and is killed if the process exits
         // first (see `spawn_git_subcommand`).
         self.ctx.shutdown.spawn(async move {
+            let client_gone = if git_subcmd == "receive-pack" {
+                ClientGone::Finish
+            } else {
+                ClientGone::Stop
+            };
             let (_, _, status) = tokio::join!(
-                pump_data(&handle, channel, stdout),
-                pump_extended_data(&handle, channel, stderr),
+                pump_data(&handle, channel, stdout, client_gone),
+                pump_extended_data(&handle, channel, stderr, client_gone),
                 child.wait(),
             );
 
@@ -575,7 +580,26 @@ impl ConnHandler {
     }
 }
 
-async fn pump_data(handle: &Handle, channel: ChannelId, mut r: impl AsyncRead + Unpin) {
+/// What to do with git's output once there is no client to send it to.
+#[derive(Clone, Copy)]
+enum ClientGone {
+    /// Close it, which stops a clone nobody waits for.
+    Stop,
+    /// Read it to the end. A push whose pack arrived whole lands anyway, and a
+    /// `receive-pack` killed by its next write would leave it with no event.
+    Finish,
+}
+
+impl ClientGone {
+    async fn settle(self, mut rest: impl AsyncRead + Unpin) {
+        if let ClientGone::Finish = self {
+            // An error ends the output just as EOF does.
+            let _ = tokio::io::copy(&mut rest, &mut tokio::io::sink()).await;
+        }
+    }
+}
+
+async fn pump_data(handle: &Handle, channel: ChannelId, mut r: impl AsyncRead + Unpin, client_gone: ClientGone) {
     let mut buf = [0u8; STDOUT_CHUNK];
     loop {
         match r.read(&mut buf).await {
@@ -584,6 +608,7 @@ async fn pump_data(handle: &Handle, channel: ChannelId, mut r: impl AsyncRead + 
             Ok(0) | Err(_) => break,
             Ok(n) => {
                 if handle.data(channel, buf[..n].to_vec()).await.is_err() {
+                    client_gone.settle(r).await;
                     break;
                 }
             }
@@ -591,7 +616,12 @@ async fn pump_data(handle: &Handle, channel: ChannelId, mut r: impl AsyncRead + 
     }
 }
 
-async fn pump_extended_data(handle: &Handle, channel: ChannelId, mut r: impl AsyncRead + Unpin) {
+async fn pump_extended_data(
+    handle: &Handle,
+    channel: ChannelId,
+    mut r: impl AsyncRead + Unpin,
+    client_gone: ClientGone,
+) {
     let mut buf = [0u8; STDERR_CHUNK];
     loop {
         match r.read(&mut buf).await {
@@ -601,6 +631,7 @@ async fn pump_extended_data(handle: &Handle, channel: ChannelId, mut r: impl Asy
             Ok(n) => {
                 // ext == 1: SSH_EXTENDED_DATA_STDERR.
                 if handle.extended_data(channel, 1, buf[..n].to_vec()).await.is_err() {
+                    client_gone.settle(r).await;
                     break;
                 }
             }

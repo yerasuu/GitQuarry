@@ -4,6 +4,7 @@
 
 use super::refused_refs::{manifest, mirror_path, raw_push};
 use super::{repo_with_trunk_and_side, serve};
+use gitquarry_core::app::AppContext;
 use gitquarry_core::events::RepoEvent;
 use gitquarry_core::storage::Cas;
 use gitquarry_core::storage::search_index::get_search_index;
@@ -24,7 +25,7 @@ exit 0
 ";
 
 /// Installs [`STALL`] in `mirror` and returns its gate, closed.
-fn stall_hook(mirror: &Path) -> PathBuf {
+pub(super) fn stall_hook(mirror: &Path) -> PathBuf {
     let stall = mirror.join("hooks/reference-transaction");
     std::fs::write(&stall, STALL).unwrap();
     std::fs::set_permissions(&stall, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -33,7 +34,7 @@ fn stall_hook(mirror: &Path) -> PathBuf {
     gate
 }
 
-async fn stalled(mirror: &Path) {
+pub(super) async fn stalled(mirror: &Path) {
     let stalled = tokio::time::timeout(Duration::from_secs(30), async {
         while !mirror.join("stalled").exists() {
             tokio::time::sleep(Duration::from_millis(10)).await;
@@ -42,33 +43,26 @@ async fn stalled(mirror: &Path) {
     stalled.await.expect("the hook never checked the refs");
 }
 
-#[tokio::test]
-async fn a_push_whose_client_left_is_announced_and_indexed() {
-    let dir = tempfile::tempdir().unwrap();
-    let (ctx, url, work) = repo_with_trunk_and_side(dir.path()).await;
-    let old = git(work.path(), &["rev-parse", "trunk"]).await;
-    git(work.path(), &["switch", "-q", "trunk"]).await;
-    let new = work.commit(&[("b.rs", "fn b() {}\n")], "second").await;
-    // Its objects first, since `raw_push` sends none.
-    git(work.path(), &["push", "-q", &url, "trunk:refs/heads/next"]).await;
-    let mirror = mirror_path(&ctx).await;
-    let gate = stall_hook(&mirror);
+/// The events raised from now on.
+pub(super) fn watch_pushes(ctx: &AppContext) -> mpsc::Receiver<RepoEvent> {
     let (events, raised) = mpsc::channel();
     let events = Mutex::new(events);
     ctx.events.register(Arc::new(move |event| {
         let _ = events.lock().unwrap().send(event);
     }));
+    raised
+}
 
-    let command = format!("{old} {new} refs/heads/trunk");
-    let push = tokio::spawn(async move { raw_push(&work, &url, &[command]).await });
-    stalled(&mirror).await;
-    push.abort();
-    assert!(push.await.is_err_and(|e| e.is_cancelled()), "the push ended");
-    // The time to notice the closed connection, which nothing here can see.
-    tokio::time::sleep(Duration::from_millis(500)).await;
-    std::fs::remove_file(&gate).unwrap();
+/// Waits for alice's push of `new` to `trunk` to land, be announced among
+/// `raised` and be indexed.
+pub(super) async fn assert_announced_and_indexed(
+    root: &Path,
+    ctx: &AppContext,
+    raised: mpsc::Receiver<RepoEvent>,
+    new: &str,
+) {
     let landed = tokio::time::timeout(Duration::from_secs(30), async {
-        while manifest(dir.path(), &ctx).await.refs["refs/heads/trunk"] != new {
+        while manifest(root, ctx).await.refs["refs/heads/trunk"] != *new {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
     });
@@ -84,19 +78,44 @@ async fn a_push_whose_client_left_is_announced_and_indexed() {
     let Some(RepoEvent::Push { refs, pusher, .. }) = raised.await.unwrap() else {
         panic!("no push event");
     };
-    assert_eq!(refs[0].new.as_deref(), Some(new.as_str()));
+    assert_eq!(refs[0].new.as_deref(), Some(new));
     assert_eq!(pusher.as_deref(), Some("alice"));
     let uid = ctx.resolve_repo("alice/proj").await.unwrap().unwrap().uid;
     let indexed = tokio::time::timeout(Duration::from_secs(30), async {
         loop {
             let (index, _) = get_search_index(ctx.backend.as_ref(), &ctx.cipher, &uid).await.unwrap();
-            if index.is_some_and(|index| index.last_indexed_sha.as_deref() == Some(new.as_str())) {
+            if index.is_some_and(|index| index.last_indexed_sha.as_deref() == Some(new)) {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     });
     indexed.await.expect("the push was never indexed");
+}
+
+#[tokio::test]
+async fn a_push_whose_client_left_is_announced_and_indexed() {
+    let dir = tempfile::tempdir().unwrap();
+    let (ctx, url, work) = repo_with_trunk_and_side(dir.path()).await;
+    let old = git(work.path(), &["rev-parse", "trunk"]).await;
+    git(work.path(), &["switch", "-q", "trunk"]).await;
+    let new = work.commit(&[("b.rs", "fn b() {}\n")], "second").await;
+    // Its objects first, since `raw_push` sends none.
+    git(work.path(), &["push", "-q", &url, "trunk:refs/heads/next"]).await;
+    let mirror = mirror_path(&ctx).await;
+    let gate = stall_hook(&mirror);
+    let pushes = watch_pushes(&ctx);
+
+    let command = format!("{old} {new} refs/heads/trunk");
+    let push = tokio::spawn(async move { raw_push(&work, &url, &[command]).await });
+    stalled(&mirror).await;
+    push.abort();
+    assert!(push.await.is_err_and(|e| e.is_cancelled()), "the push ended");
+    // The time to notice the closed connection, which nothing here can see.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    std::fs::remove_file(&gate).unwrap();
+
+    assert_announced_and_indexed(dir.path(), &ctx, pushes, &new).await;
 }
 
 #[tokio::test]

@@ -51,9 +51,9 @@ async fn assert_refused(root: &Path, ctx: &AppContext, work: &Work, args: &[&str
     stderr
 }
 
-/// Sends receive-pack `commands` as they are, for what git's own client
-/// refuses to send, with a pack of no objects behind them.
-pub(super) async fn raw_push(work: &Work, url: &str, commands: &[String]) -> (reqwest::StatusCode, String) {
+/// What a client sends receive-pack for `commands` as they are, with a pack of
+/// no objects behind them.
+pub(super) fn push_body(work: &Work, commands: &[String]) -> Vec<u8> {
     let mut body = Vec::new();
     for (i, command) in commands.iter().enumerate() {
         let capabilities = if i == 0 { "\0report-status" } else { "" };
@@ -69,6 +69,12 @@ pub(super) async fn raw_push(work: &Work, url: &str, commands: &[String]) -> (re
         .unwrap();
     assert!(empty_pack.status.success());
     body.extend_from_slice(&empty_pack.stdout);
+    body
+}
+
+/// Sends [`push_body`], for what git's own client refuses to send.
+pub(super) async fn raw_push(work: &Work, url: &str, commands: &[String]) -> (reqwest::StatusCode, String) {
+    let body = push_body(work, commands);
     let response = reqwest::Client::new()
         .post(format!("{url}/git-receive-pack"))
         .header("content-type", "application/x-git-receive-pack-request")

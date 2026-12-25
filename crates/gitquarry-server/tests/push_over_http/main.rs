@@ -4,6 +4,7 @@
 //! setup where this process's cached `refs.json` and the bucket's disagree.
 
 mod abandoned_push;
+mod abandoned_ssh_push;
 mod refused_refs;
 
 use gitquarry_core::app::AppContext;
