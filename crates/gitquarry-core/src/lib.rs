@@ -16,6 +16,7 @@ pub mod copy_slots;
 pub mod crypto;
 pub mod domain;
 pub mod events;
+pub mod finish_writes;
 pub mod git;
 pub mod home_page;
 pub mod internal_api;

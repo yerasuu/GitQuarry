@@ -79,6 +79,11 @@ fn router(ctx: Arc<AppContext>) -> Router {
         .route("/_internal/merge-requests/comment", post(handler_mr_comment))
         .route("/_internal/merge-requests/merge", post(handler_mr_merge))
         .route("/_internal/repos/fork-from-remote", post(handler_fork_from_remote))
+        // Federation stops waiting for an answer after a while.
+        .layer(axum::middleware::from_fn_with_state(
+            Arc::clone(&ctx),
+            crate::finish_writes::middleware,
+        ))
         .with_state(ctx)
 }
 

@@ -1006,6 +1006,11 @@ pub fn router(ctx: Arc<AppContext>) -> Router {
         .layer(axum::middleware::from_fn(flash_middleware))
         .layer(axum::middleware::from_fn(robots::middleware))
         .layer(axum::middleware::from_fn(security_headers))
+        // Outside every layer above that sets a task-local, see its doc.
+        .layer(axum::middleware::from_fn_with_state(
+            Arc::clone(&ctx),
+            gitquarry_core::finish_writes::middleware,
+        ))
         // Every HTML/CSS/JS response this app sends is compressible text
         // (`page_chrome::STYLE` alone inlines ~5000 lines of CSS into every
         // page) and none of it is pre-compressed, so this is a straight win

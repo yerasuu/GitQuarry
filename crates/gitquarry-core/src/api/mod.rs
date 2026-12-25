@@ -65,6 +65,11 @@ pub fn router(ctx: &Arc<AppContext>) -> Router<Arc<AppContext>> {
         ))
 }
 
+/// Whether `path` is the batch's, which runs only reads.
+pub(crate) fn is_batch(path: &str) -> bool {
+    path.strip_prefix(PREFIX) == Some(batch::PATH)
+}
+
 async fn not_found() -> ApiError {
     no_such_endpoint()
 }

@@ -126,6 +126,11 @@ fn classify(path: &str) -> Option<(&str, Kind, Option<&str>)> {
     None
 }
 
+/// Whether a `POST` to `path` is a clone or a fetch.
+pub(crate) fn is_fetch(path: &str) -> bool {
+    matches!(classify(path), Some((_, Kind::UploadPack, _)))
+}
+
 /// Shared by the two variable-trailing-segment cases above: `infix`'s last
 /// occurrence splits off the repo name, and whatever's left after it (minus
 /// `trailing`, stripped from the end if non-empty) is the segment — rejected

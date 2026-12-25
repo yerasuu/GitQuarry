@@ -61,6 +61,11 @@ fn router(ctx: Arc<AppContext>) -> Router {
             post(handler_namespace_permission),
         )
         .route("/_internal/artifacts/package-removal", post(handler_package_removal))
+        // Artifacts stops waiting for an answer after a while.
+        .layer(axum::middleware::from_fn_with_state(
+            Arc::clone(&ctx),
+            crate::finish_writes::middleware,
+        ))
         .with_state(ctx)
 }
 
