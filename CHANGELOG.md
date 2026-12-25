@@ -19,7 +19,7 @@ serves for the running version.
 - The loopback contract between core and the tracker changed: every issue
   write now carries the acting user (`IssueChangeRequest` is `{actor,
   change}`), so core and `gitquarry-tracker` must be upgraded together.
-- The loopback wire version between core and its modules is now 2: core, `gitquarry-federation`, `gitquarry-tracker` and `gitquarry-artifacts` must be upgraded together. A module of 0.7.0 next to a newer core, or the other way round, is refused with a 409 on every call and shows in `/_readyz` as `module:<name>`.
+- The loopback wire version between core and its modules is now 2: core, `gitquarry-federation`, `gitquarry-tracker` and `gitquarry-artifacts` must be upgraded together. A module of 0.7.0 next to a newer core, or the other way round, is refused with a 409 on every call, shows in `/_readyz` as `module:<name>`, and is logged as an error by whichever side of this version starts (`runs another wire protocol version`); neither process exits.
 - `[mirrors] asset_trusted_cidrs` is refused at startup, because it opened its
   ranges to every forge. Declare them for the forge host that needs them:
   `[mirrors.forges."ghes.example.com"] asset_trusted_cidrs = ["10.0.0.0/8"]`.

@@ -52,6 +52,22 @@ pub fn listens(pid: u32, port: u16) -> bool {
         .any(|s| s.state == LISTEN && s.local == port && holds_socket(pid, &s.inode))
 }
 
+/// The base URL of a loopback peer built at another wire version: any request
+/// signed at this one's gets the 409 of `gitquarry_wire`'s token layer.
+pub async fn peer_at_another_wire_version() -> String {
+    let app = axum::Router::new().fallback(|headers: axum::http::HeaderMap| async move {
+        if gitquarry_wire::ipc::wire_version_matches(&headers) {
+            axum::http::StatusCode::CONFLICT
+        } else {
+            axum::http::StatusCode::NOT_FOUND
+        }
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("binding");
+    let url = format!("http://{}", listener.local_addr().expect("reading the address"));
+    tokio::spawn(async move { axum::serve(listener, app).await });
+    url
+}
+
 /// How many times [`ModuleProcess::start`] re-picks a port when the child
 /// dies at startup. Between picking and the child's bind, a process that
 /// ignores [`free_port`]'s claim (an OS service) can still take it.
@@ -199,6 +215,15 @@ impl ModuleProcess {
 
     pub fn log(&self) -> String {
         std::fs::read_to_string(&self.log).unwrap_or_default()
+    }
+
+    /// Waits until the log holds `text`.
+    pub async fn wait_log(&self, text: &str) {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !self.log().contains(text) {
+            assert!(Instant::now() < deadline, "no {text:?} in the log:\n{}", self.log());
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
     }
 
     /// No process other than a zombie of this one is left with `needle`

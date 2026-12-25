@@ -35,12 +35,9 @@ pub use uid::Uid;
 /// backward-compatible (a field removed/renamed/re-typed — adding a new
 /// `#[serde(default)]` field doesn't count), or one side starts to call a
 /// loopback route the other's last release lacks. Sent as [`WIRE_VERSION_HEADER`]
-/// on every core↔federation and core↔tracker loopback call in both
-/// directions (`gitquarry-federation::core_client::CoreClient`,
-/// `gitquarry-webui::webui::federation_proxy::send`,
-/// `gitquarry-tracker::core_client::CoreClient` and
-/// `gitquarry-webui::webui::tracker_client`) and checked by both
-/// sides' `require_internal_token` middleware — a mismatch means one binary
+/// on every loopback call between core and a module, in both directions
+/// ([`ipc::SignedRequestBuilderExt`]), and checked by both
+/// sides' [`ipc::require_internal_token`] middleware — a mismatch means one binary
 /// got upgraded without the other, which would otherwise show up as a
 /// confusing serde failure deep inside some specific route instead of one
 /// clear "these two don't speak the same wire version" error at the door.

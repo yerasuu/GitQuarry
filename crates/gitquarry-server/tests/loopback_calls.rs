@@ -7,7 +7,7 @@ use gitquarry_core::app::AppContext;
 use gitquarry_core::config::Config;
 use gitquarry_core::crypto::bootstrap;
 use gitquarry_test_support::FakeProxy;
-use gitquarry_test_support::module_process::free_port;
+use gitquarry_test_support::module_process::{free_port, peer_at_another_wire_version};
 use gitquarry_wire::ipc::INTERNAL_TOKEN_HEADER;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
@@ -170,6 +170,28 @@ async fn a_redirect_at_a_module_address_takes_no_token_with_it() {
         "the redirect's target got core's tokens"
     );
     assert_eq!(ready, reqwest::StatusCode::SERVICE_UNAVAILABLE);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn modules_at_another_wire_version_are_reported_at_startup() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    seed(root, &peer_at_another_wire_version().await).await;
+    let (_server, web_port) = Server::start(root, &[]).await;
+
+    let deadline = Instant::now() + Duration::from_secs(20);
+    for module in ["tracker", "artifacts", "federation"] {
+        let expected = format!("gitquarry-{module} runs another wire protocol version");
+        loop {
+            let log = std::fs::read_to_string(root.join("server.log")).unwrap();
+            if log.contains(&expected) {
+                break;
+            }
+            assert!(Instant::now() < deadline, "{module} not reported:\n{log}");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+    assert_eq!(readyz(web_port).await, reqwest::StatusCode::SERVICE_UNAVAILABLE);
 }
 
 #[tokio::test(flavor = "multi_thread")]

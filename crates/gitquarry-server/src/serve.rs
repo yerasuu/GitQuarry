@@ -797,6 +797,22 @@ pub async fn run(rest: &[String]) -> Result<()> {
         });
     }
 
+    let modules = [
+        ctx.tracker
+            .as_ref()
+            .map(|l| ("gitquarry-tracker", &l.base_url, &l.internal_token)),
+        ctx.artifacts
+            .as_ref()
+            .map(|l| ("gitquarry-artifacts", &l.base_url, &l.internal_token)),
+        ctx.federation
+            .as_ref()
+            .map(|l| ("gitquarry-federation", &l.base_url, &l.internal_token)),
+    ];
+    for (name, base_url, token) in modules.into_iter().flatten() {
+        let url = format!("{}/_internal/health", base_url.trim_end_matches('/'));
+        tokio::spawn(gitquarry_wire::ipc::report_wire_mismatch(name, url, token.clone()));
+    }
+
     ctx.shutdown
         .spawn_periodic(gitquarry_mirror_external::engine::run_periodic_sync(Arc::clone(&ctx)));
     // Same detached treatment, and it stays a no-op on every tick until an

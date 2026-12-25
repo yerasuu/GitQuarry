@@ -159,6 +159,43 @@ pub fn warn_cleartext_url(key: &str, url: &str) {
     }
 }
 
+/// How long [`report_wire_mismatch`] waits for a peer that starts at the same
+/// time, and how often it asks meanwhile.
+const PEER_STARTS_WITHIN: Duration = Duration::from_secs(60);
+const PEER_ASKED_EVERY: Duration = Duration::from_secs(1);
+
+/// Logs an error if `peer`, the other side of a loopback pair, was built at
+/// another [`crate::WIRE_PROTOCOL_VERSION`]. For a process to run detached as
+/// it starts: each refuses the other's calls anyway, but without this nothing
+/// says so until the first one, or until someone asks core's `/_readyz`. It
+/// never stops the process, since the two sides of an upgrade restart one
+/// after the other.
+///
+/// `url` can be any path of the peer behind [`require_internal_token`], routed
+/// or not: only its 409 matters. Gives up on a peer that doesn't answer within
+/// a minute.
+pub async fn report_wire_mismatch(peer: &'static str, url: String, internal_token: String) {
+    let Ok(http) = loopback_client() else {
+        return;
+    };
+    let answer = async {
+        loop {
+            if let Ok(response) = http.get(&url).signed(&internal_token).send().await {
+                return response.status();
+            }
+            tokio::time::sleep(PEER_ASKED_EVERY).await;
+        }
+    };
+    if tokio::time::timeout(PEER_STARTS_WITHIN, answer).await == Ok(StatusCode::CONFLICT) {
+        tracing::error!(
+            peer,
+            wire_version = crate::WIRE_PROTOCOL_VERSION,
+            "{peer} runs another wire protocol version, so every call between it and this process is refused: \
+             deploy core and its modules from one release"
+        );
+    }
+}
+
 #[derive(Serialize)]
 struct ApiError<'a> {
     error: &'a str,

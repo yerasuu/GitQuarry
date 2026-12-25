@@ -66,6 +66,12 @@ async fn run() -> Result<()> {
         )?,
     });
 
+    tokio::spawn(gitquarry_wire::ipc::report_wire_mismatch(
+        "gitquarry",
+        format!("{}/health", config.core_internal_url.trim_end_matches('/')),
+        config.internal_token.expose().to_owned(),
+    ));
+
     web::run_server(
         &config.listen,
         state,

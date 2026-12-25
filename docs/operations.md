@@ -105,6 +105,11 @@ module address) goes to the server log as a `not ready` warning with `reason`
 and `detail` fields, once per change. The setup wizard serves no `/_readyz`,
 so an instance pointed at a bucket nobody has set up never passes.
 
+Core and each module also ask each other once as they start, for up to a minute
+until the other answers, and log an error with `runs another wire protocol
+version` when they come from releases that can't talk. Neither exits: every call
+between them is refused until both run one release.
+
 `gitquarry healthcheck [--url URL] [--timeout SECS]` is the same probe as a
 command: it GETs `--url` (default `http://127.0.0.1:8080/_readyz`; the web
 bind lives in the bucket, so another port needs `--url`), waits up to

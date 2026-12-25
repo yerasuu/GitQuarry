@@ -173,14 +173,17 @@ async fn a_request_without_the_token_is_a_401_and_a_wrong_wire_version_a_409() {
     assert_eq!(unsigned.status(), StatusCode::UNAUTHORIZED);
     let wrong_token = client.get(&url).signed("not-the-token").send().await.unwrap();
     assert_eq!(wrong_token.status(), StatusCode::UNAUTHORIZED);
-    let old_wire = client
-        .get(&url)
-        .header(INTERNAL_TOKEN_HEADER, TOKEN)
-        .header(gitquarry_wire::WIRE_VERSION_HEADER, "0")
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(old_wire.status(), StatusCode::CONFLICT);
+    // A starting module asks for a path core doesn't route.
+    for url in [url, format!("{}/health", server.base)] {
+        let old_wire = client
+            .get(&url)
+            .header(INTERNAL_TOKEN_HEADER, TOKEN)
+            .header(gitquarry_wire::WIRE_VERSION_HEADER, "0")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(old_wire.status(), StatusCode::CONFLICT, "{url}");
+    }
 }
 
 #[tokio::test]
