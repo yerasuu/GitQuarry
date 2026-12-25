@@ -14,6 +14,9 @@ use std::process::{Command, Output};
 
 const SECRET: &str = "secret-marker-355-never-printed";
 
+#[allow(deprecated)] // Still the default engine.
+const FILES: LocalEngine = LocalEngine::Files;
+
 /// One deleted entry per credential collection the sweep covers, as
 /// `(collection prefix, name)`.
 const DELETED: [(&str, &str); 7] = [
@@ -202,16 +205,45 @@ async fn nothing_to_purge_reports_zero_and_succeeds() {
     assert_eq!(keys(&bucket).await, before);
 }
 
+/// A sister's secret is under an empty uid, which the `files` engine lists
+/// with a single slash, as if `.history` were a user.
+#[tokio::test]
+async fn copies_of_a_sisters_secret_are_swept_on_either_engine() {
+    for (engine, name) in [(FILES, "files"), (LocalEngine::Redb, "redb")] {
+        let dir = tempfile::tempdir().unwrap();
+        let bucket = bucket(dir.path());
+        let open = || {
+            s3db::LocalBackend::new(&LocalParams {
+                bucket: bucket.to_string_lossy().to_string(),
+                engine,
+            })
+        };
+        put_and_delete(&open(), ".conf/peer-tokens/", "sis-gone").await;
+        put(&open(), ".conf/peer-tokens/", "sis-live").await;
+        let config = config(dir.path(), &bucket, name);
+
+        let (out, text) = fsck(&config, &["--apply"]);
+
+        assert!(out.status.success(), "{text}");
+        assert!(text.contains("verified: 1 archived copies forgotten"), "{name}: {text}");
+        let left = list_all_keys(&open(), ".conf/peer-tokens/").await.unwrap();
+        assert!(!left.iter().any(|key| key.contains(".history/")), "{name}: {left:?}");
+        assert!(
+            left.iter().any(|key| key.ends_with("/sis-live.json")),
+            "{name}: {left:?}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn apply_fails_when_a_copy_survives_the_purge() {
     let dir = tempfile::tempdir().unwrap();
     let bucket = bucket(dir.path());
     // The Files engine stores one file per key, so a read-only directory
     // makes the bucket refuse exactly the deletes under it.
-    #[allow(deprecated)]
     let files = s3db::LocalBackend::new(&LocalParams {
         bucket: bucket.to_string_lossy().to_string(),
-        engine: LocalEngine::Files,
+        engine: FILES,
     });
     put_and_delete(&files, ".conf/users", "ghost").await;
     let config = config(dir.path(), &bucket, "files");

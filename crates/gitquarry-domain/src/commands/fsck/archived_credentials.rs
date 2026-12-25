@@ -133,10 +133,17 @@ fn report(swept: &Swept) {
 /// their `.history/`, read from `keys` (a listing of `<root>/`). Found from
 /// the keys rather than from the live users or repos, so copies left in the
 /// scope of a user or repo that is itself gone are swept too.
+///
+/// `root` itself is one of them where a sister's secret was deleted on the
+/// `files` engine: it is under an empty uid, and a listing drops that segment.
 fn scopes_with_history(keys: &[String], root: &str, sub: Option<&str>) -> BTreeSet<String> {
     keys.iter()
         .filter_map(|key| {
-            let (id, rest) = key.strip_prefix(root)?.strip_prefix('/')?.split_once('/')?;
+            let under_root = key.strip_prefix(root)?.strip_prefix('/')?;
+            if sub.is_none() && under_root.starts_with(".history/") {
+                return Some(root.to_string());
+            }
+            let (id, rest) = under_root.split_once('/')?;
             let rest = match sub {
                 Some(sub) => rest.strip_prefix(sub)?.strip_prefix('/')?,
                 None => rest,
