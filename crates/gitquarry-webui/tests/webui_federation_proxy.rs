@@ -1120,6 +1120,29 @@ async fn audited(ctx: &AppContext) -> Vec<String> {
         .collect()
 }
 
+/// Nobody is logged in when a sister ends the relationship; federation checked
+/// its secret and names it.
+#[tokio::test]
+async fn an_ending_by_a_sister_is_audited_under_its_name() {
+    const END: &str = "action=peer.end_sister&target=sis";
+    let call = |path: &str| Request::post(path).body(Body::empty()).unwrap();
+
+    let dir = tempfile::tempdir().unwrap();
+    let (ctx, app) = reporting(dir.path(), &[END]).await;
+    for path in ["/_federation/sister/ban-event", "/_api/sister/end"] {
+        send(&app, call(path)).await;
+    }
+    assert_eq!(audited(&ctx).await, [""; 0]);
+    let page = send(&app, call("/_federation/sister/end")).await;
+    assert!(!page.headers.contains_key(gitquarry_wire::AUDIT_HEADER));
+    assert_eq!(audited(&ctx).await, ["sister:sis peer.end_sister sis "]);
+
+    let dir = tempfile::tempdir().unwrap();
+    let (ctx, app) = reporting(dir.path(), &["action=peer.ban&target=sis"]).await;
+    send(&app, call("/_federation/sister/end")).await;
+    assert_eq!(audited(&ctx).await, [""; 0]);
+}
+
 /// Only federation knows whether an action on its pages worked, and only core
 /// who asked for it and where the trail is.
 #[tokio::test]

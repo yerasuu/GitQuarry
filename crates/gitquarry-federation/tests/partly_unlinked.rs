@@ -2,7 +2,7 @@
 //! leaves for core's audit trail (#1080).
 
 use axum::body::Body;
-use axum::http::Request;
+use axum::http::{Request, StatusCode};
 use gitquarry_federation::access;
 use gitquarry_federation::domain::{peer, peer_credential};
 use gitquarry_federation::entities::{Peer, PeerAccessLevel};
@@ -199,4 +199,57 @@ async fn an_ending_that_changes_nothing_is_not_reported() {
 
     assert!(page.contains("nobody"), "{page}");
     assert_eq!(note, None);
+}
+
+/// `POST /_federation/sister/end` as `sis` calls it, over `bucket`.
+async fn sister_ends(dir: &Path, bucket: Arc<dyn Backend>) -> (StatusCode, Option<AuditNote>) {
+    let mut state = Arc::into_inner(federation_state(dir, "http://127.0.0.1:1")).unwrap();
+    state.backend = bucket;
+    let req = Request::post("/_federation/sister/end")
+        .header("authorization", "Bearer shared")
+        .body(Body::empty())
+        .unwrap();
+    let mut page = send(&router(Arc::new(state)), req).await;
+    let note = gitquarry_wire::take_audit(&mut page.headers);
+    (page.status, note)
+}
+
+#[tokio::test]
+async fn an_ending_by_the_sister_is_reported() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = with_sister(dir.path()).await;
+
+    let (status, note) = sister_ends(dir.path(), Arc::clone(&state.backend)).await;
+
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(note, ended(None));
+}
+
+#[tokio::test]
+async fn an_ending_by_the_sister_that_stops_partway_is_reported() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = with_sister(dir.path()).await;
+    let (admins, cipher) = (Arc::clone(&state.backend), Arc::clone(&state.cipher));
+    let busy = Interrupted::new(
+        Arc::clone(&state.backend),
+        Before::Put,
+        ".conf/peers/evil.json",
+        async move {
+            peer::set_rate_limit_override(admins.as_ref(), &cipher, "evil", Some(7))
+                .await
+                .unwrap();
+        },
+    );
+
+    let (status, note) = sister_ends(dir.path(), Arc::new(busy)).await;
+
+    assert_ne!(status, StatusCode::OK);
+    let note = note.expect("nothing for the audit trail");
+    assert_eq!((note.action.as_str(), note.target.as_str()), ("peer.end_sister", "sis"));
+    let detail = note.detail.unwrap();
+    assert!(detail.starts_with("incomplete: "), "{detail}");
+    assert!(
+        detail.ends_with("; sister relationship ended; links reset to browse_only: 1 ('twin'); bans lifted: 1 ('bad')"),
+        "{detail}"
+    );
 }

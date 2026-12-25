@@ -5,7 +5,7 @@
 //! established, never the loopback `X-Internal-Token` (that only proves
 //! "core forwarded this", not "this specific sister sent it").
 
-use crate::sister::{BanEventWire, SisterBanEntry};
+use crate::sister::{BanEventWire, PartlyEnded, SisterBanEntry};
 use crate::state::State_;
 use crate::user_error::{UserError, explain};
 use crate::{access, sister};
@@ -15,7 +15,7 @@ use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::Response;
 use gitquarry_wire::address::shown_url;
 use gitquarry_wire::ipc::{json_error, json_response};
-use gitquarry_wire::without_contents;
+use gitquarry_wire::{AuditNote, with_audit, without_contents};
 use serde::Deserialize;
 
 /// For a bucket that can't be read, where a 401 or an empty list would tell
@@ -141,7 +141,8 @@ pub(crate) async fn handler_ban_event_post(State(state): State_, headers: Header
 
 /// `POST /_federation/sister/end`: the calling sister ended the relationship,
 /// so it ends here as well, with the bans it brought. Bearer authentication as
-/// for the ban-event push; no body.
+/// for the ban-event push; no body. What it changed here is reported for
+/// core's audit trail, which has no user of its own to name for this call.
 pub(crate) async fn handler_end_post(State(state): State_, headers: HeaderMap) -> Response {
     let Some(secret) = bearer_token(&headers) else {
         return json_error(StatusCode::UNAUTHORIZED, "missing bearer token");
@@ -154,14 +155,30 @@ pub(crate) async fn handler_end_post(State(state): State_, headers: HeaderMap) -
     let ended = sister::end_from_sister(state.backend.as_ref(), &state.cipher, &sister_peer).await;
     // Also after a failure, which may have come with some bans lifted.
     state.forget_peers().await;
+    let audited = |response, detail| {
+        let note = AuditNote {
+            action: "peer.end_sister".to_string(),
+            target: sister_peer.name.clone(),
+            detail,
+        };
+        with_audit(response, &note)
+    };
     match ended {
-        Ok(()) => {
+        Ok(ended) => {
+            let response = json_response(StatusCode::OK, &serde_json::json!({ "ok": true }));
+            if !ended {
+                return response;
+            }
             tracing::info!(target: "gitquarry_federation::web::sister", sister = %sister_peer.name, "a sister ended the relationship");
-            json_response(StatusCode::OK, &serde_json::json!({ "ok": true }))
+            audited(response, None)
         }
         Err(e) => {
             tracing::warn!(target: "gitquarry_federation::web::sister", sister = %sister_peer.name, error = %without_contents(&e), "couldn't end the relationship a sister ended");
-            failure(&e, "ending the relationship")
+            let response = failure(&e, "ending the relationship");
+            match PartlyEnded::of(&e) {
+                Some(partly) => audited(response, Some(partly.audit_note())),
+                None => response,
+            }
         }
     }
 }

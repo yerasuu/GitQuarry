@@ -122,21 +122,22 @@ async fn end_steps(backend: &dyn Backend, cipher: &Cipher, name: &str, ending: &
 
 /// The other side of [`end`]: `sister`, as [`super::sister_by_secret`] found it,
 /// ended the relationship. It gives that instance nothing it couldn't do
-/// already, since it can lift every ban it brought here. A no-op if the
-/// relationship is no longer the one it proved to be in.
+/// already, since it can lift every ban it brought here. A no-op, answered with
+/// `false`, if the relationship is no longer the one it proved to be in.
 ///
 /// # Errors
 ///
 /// As [`end`].
-pub async fn end_from_sister(backend: &dyn Backend, cipher: &Cipher, sister: &Peer) -> Result<()> {
+pub async fn end_from_sister(backend: &dyn Backend, cipher: &Cipher, sister: &Peer) -> Result<bool> {
     let now = access::get_peer(backend, cipher, &sister.name).await?;
     let Some(now) = now.filter(|now| now.link_id == sister.link_id) else {
-        return Ok(());
+        return Ok(false);
     };
-    if is_active_sister(backend, cipher, &now).await? {
-        end(backend, cipher, &sister.name).await?;
+    if !is_active_sister(backend, cipher, &now).await? {
+        return Ok(false);
     }
-    Ok(())
+    end(backend, cipher, &sister.name).await?;
+    Ok(true)
 }
 
 /// What tells a sister that the relationship is over. Taken before

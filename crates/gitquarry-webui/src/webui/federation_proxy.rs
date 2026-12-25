@@ -14,6 +14,9 @@
 //!   module doc comment), since it has no session state of its own to
 //!   validate against.
 //!
+//! A sister that ends the relationship through `/_federation/sister/end` is the
+//! one public call that is audited, under the sister's name ([`end_by_sister`]).
+//!
 //! What an action on `/_peers` or `/_account/tokens` changed, only federation
 //! knows; it says so in [`gitquarry_wire::AUDIT_HEADER`], which this side
 //! records under the session's user and never relays. An action whose answer
@@ -94,7 +97,7 @@ pub fn is_hop_by_hop(name: &HeaderName) -> bool {
 
 /// Federation's answer as the client gets it. What it says it did
 /// ([`gitquarry_wire::AUDIT_HEADER`]) is dropped here: only
-/// [`send_for_user`] knows for whom it was.
+/// [`send_for_user`] and [`end_by_sister`] know for whom it was.
 pub async fn send(
     federation: &FederationLink,
     method: reqwest::Method,
@@ -361,6 +364,47 @@ async fn exchange(
     Ok((answer, note))
 }
 
+/// `/_federation/sister/end`. Federation checks the caller's secret and names
+/// the sister in its report, so the entry's actor is `sister:<name>`. Waited for
+/// like any other action, and to its end even if the sister stops waiting, which
+/// would otherwise leave bans lifted here with no entry.
+async fn end_by_sister(
+    ctx: Arc<AppContext>,
+    url: reqwest::Url,
+    headers: Vec<(&'static str, String)>,
+    body: Bytes,
+) -> Response {
+    let shutdown = ctx.shutdown.clone();
+    let ended = shutdown
+        .run_to_end(async move {
+            let Some(federation) = &ctx.federation else {
+                return federation_unavailable();
+            };
+            let post = reqwest::Method::POST;
+            let (response, note) = match exchange(federation, post, url, &headers, body, Some(ACTION_TIMEOUT)).await {
+                Ok(answer) => answer,
+                Err(e) => return unanswered(e),
+            };
+            if let Some(note) = note.filter(|note| note.action == "peer.end_sister") {
+                gitquarry_core::storage::audit::record(
+                    ctx.backend().as_ref(),
+                    &ctx.cipher,
+                    &format!("sister:{}", note.target),
+                    &note.action,
+                    &note.target,
+                    note.detail,
+                )
+                .await;
+            }
+            response
+        })
+        .await;
+    ended.unwrap_or_else(|e| {
+        tracing::error!(target: "webui::federation_proxy", error = %format!("{e:#}"), "a sister's ending didn't finish");
+        StatusCode::INTERNAL_SERVER_ERROR.into_response()
+    })
+}
+
 /// Forwards `Authorization` (a `Bearer` fine-grained token, if present) and
 /// nothing else session-related — this group has no session concerns at
 /// all, see this module's own doc comment.
@@ -428,11 +472,15 @@ pub(crate) async fn proxy_public(State(ctx): State_, req: Request) -> Response {
         CLIENT_IP_HEADER,
         gitquarry_core::api::limits::client(&ctx, req.headers(), req.extensions()),
     ));
+    let ends_sister = method == axum::http::Method::POST && (prefix, tail) == ("_federation", "sister/end");
     let body = match capped_body(req).await {
         Ok(body) => body,
         Err(resp) => return *resp,
     };
     let method = reqwest::Method::from_bytes(method.as_str().as_bytes()).unwrap_or(reqwest::Method::GET);
+    if ends_sister {
+        return end_by_sister(Arc::clone(&ctx), url, headers, body).await;
+    }
     send(federation, method, url, &headers, body).await
 }
 

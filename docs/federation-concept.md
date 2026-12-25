@@ -374,6 +374,9 @@ a banned peer is cut off whatever its level.
   unlinking again does the rest.
 - Ending a sister relationship that fails partway is likewise in the audit trail, as
   `peer.end_sister` with `incomplete: ...`; ending it again does the rest.
+- When it is the sister that ends it (`/_federation/sister/end`), federation reports
+  the same `peer.end_sister`, complete or `incomplete: ...`, and core records it
+  under the actor `sister:<name>`. No other public route writes to the trail.
 - A ban also holds for whatever name comes with that host and port later: a manual
   link, an auto-link, an announce and a sister handshake are all refused until
   the unban. So does a sister's ban of a name not linked here,
