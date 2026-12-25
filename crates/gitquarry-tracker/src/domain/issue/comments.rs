@@ -8,8 +8,8 @@ use crate::state::{TrackerState, TrackerTarget};
 use crate::storage::issues::{self, IssueComment};
 use anyhow::{Context, Result, bail};
 use gitquarry_i18n::Locale;
-use gitquarry_wire::PartialListing;
 use gitquarry_wire::time::now_stamp;
+use gitquarry_wire::{PartialListing, without_contents};
 use s3db::Cas;
 
 /// [`add_comment_as`] for a caller below `Developer`, which a locked issue
@@ -21,7 +21,7 @@ pub async fn add_comment(
     author: &str,
     body: &str,
     locale: Locale,
-) -> Result<()> {
+) -> Result<(String, IssueComment, Option<String>)> {
     let commenter = Commenter {
         username: author,
         is_moderator: false,
@@ -37,6 +37,10 @@ pub struct Commenter<'a> {
     pub is_moderator: bool,
 }
 
+/// Gives the comment as stored, as [`list_readable_comments`] does. Its version
+/// is `None` when it couldn't be read back or was already edited: the comment
+/// is there all the same, so that is no error the caller would retry on.
+///
 /// # Errors
 ///
 /// [`DomainError::NotFound`] if `number` doesn't exist — a comment can't be
@@ -49,7 +53,7 @@ pub async fn add_comment_as(
     commenter: Commenter<'_>,
     body: &str,
     locale: Locale,
-) -> Result<()> {
+) -> Result<(String, IssueComment, Option<String>)> {
     validate_body(body)?;
     let Some(issue) = get(state, target, number).await? else {
         bail!(DomainError::NotFound(i18n::issue_not_found(locale, number)));
@@ -62,7 +66,17 @@ pub async fn add_comment_as(
         body: body.to_string(),
         created_at: now_stamp(),
     };
-    issues::add_issue_comment(state.backend.as_ref(), &state.cipher, &target.uid, number, &comment).await
+    let backend = state.backend.as_ref();
+    let id = issues::add_issue_comment(backend, &state.cipher, &target.uid, number, &comment).await?;
+    let version = match issues::get_issue_comment(backend, &state.cipher, &target.uid, number, &id).await {
+        Ok((Some(stored), version)) if stored.body == comment.body => version,
+        Ok(_) => None,
+        Err(e) => {
+            tracing::warn!(target: "gitquarry_tracker::domain::issue", repo = %target.uid, issue = number, comment = %id, error = %without_contents(&e), "couldn't read a new comment back for its version");
+            None
+        }
+    };
+    Ok((id, comment, version))
 }
 
 /// Oldest first, each paired with the storage key `edit_comment`/

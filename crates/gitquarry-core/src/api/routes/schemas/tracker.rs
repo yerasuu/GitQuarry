@@ -115,11 +115,11 @@ pub(super) fn tracker() -> Vec<(&'static str, Value)> {
         (
             "IssueComment",
             object(json!({
-                "id": { "type": ["string", "null"], "description": "`null` in the answer to the request that adds it." },
+                "id": { "type": ["string", "null"], "description": "`null` only in the dry run of adding it." },
                 "author": text(),
                 "body": text(),
                 "created_at": time(),
-                "etag": { "type": ["string", "null"], "description": "What `If-Match` takes to edit it; `null` where the tracker gives no version." },
+                "etag": { "type": ["string", "null"], "description": "What `If-Match` takes to edit it; `null` in that dry run and where the tracker gives no version." },
             })),
         ),
         ("IssueCommentPage", partial_page(reference("IssueComment"))),

@@ -260,7 +260,7 @@ async fn results_come_in_order_and_a_failure_stops_nothing() {
     assert_eq!(stored["title"], "one, renamed");
     assert_eq!(stored["status"], "closed");
     let comments = json(&fx.get(&format!("/issues/{one}/comments"), &alice).await);
-    assert_eq!(comments["items"].as_array().unwrap().len(), 1, "{comments}");
+    assert_eq!(comments["items"], json!([results[7]["body"]]));
 }
 
 #[tokio::test]

@@ -128,7 +128,8 @@ pub async fn add_issue_event(
     event: &IssueEvent,
 ) -> Result<()> {
     let collection = issue_events_collection(uid, number);
-    append_to_thread(&collection, backend, cipher, event, "issue event").await
+    append_to_thread(&collection, backend, cipher, event, "issue event").await?;
+    Ok(())
 }
 
 /// What one read of an issue's event thread returns.

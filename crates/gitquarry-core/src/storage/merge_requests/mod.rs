@@ -240,7 +240,8 @@ pub async fn add_mr_review(
     review: &MrReview,
 ) -> Result<()> {
     let collection = mr_reviews_collection(uid, number);
-    super::thread::append_to_thread(&collection, backend, cipher, review, "review").await
+    super::thread::append_to_thread(&collection, backend, cipher, review, "review").await?;
+    Ok(())
 }
 
 /// Every review on `number`, oldest first.
@@ -308,14 +309,14 @@ pub async fn list_newest_mr_reviews(
 /// Appends one comment to `number`'s thread. `Err` only on a genuine
 /// backend/serialization failure or the astronomically unlikely nanos+random
 /// key collision — never a routine [`Cas::Conflict`], since every key is
-/// unique by construction.
+/// unique by construction. Gives the comment's key back.
 pub async fn add_mr_comment(
     backend: &dyn Backend,
     cipher: &Cipher,
     uid: &Uid,
     number: u64,
     comment: &MrComment,
-) -> Result<()> {
+) -> Result<String> {
     let collection = mr_comments_collection(uid, number);
     super::thread::append_to_thread(&collection, backend, cipher, comment, "comment").await
 }

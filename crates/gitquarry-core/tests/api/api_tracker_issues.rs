@@ -409,6 +409,39 @@ async fn a_comment_keeps_the_indentation_it_starts_with() {
     assert_eq!(json(&page)["body"], "\tcode");
 }
 
+/// It used to answer `null` for both, so editing a new comment took a listing.
+#[tokio::test]
+async fn a_new_comment_answers_what_editing_it_takes() {
+    let fx = fixture(true).await;
+    let alice = fx.token("alice", &[ApiScope::TrackerWrite]).await;
+    let number = fx.file(&alice, "bug", "").await;
+    let comments = format!("/issues/{number}/comments");
+
+    let dry = fx
+        .post(&format!("{comments}?dry_run=true"), &alice, json!({ "body": "hi" }))
+        .await;
+    assert_eq!(dry.status, StatusCode::OK, "{}", dry.body);
+    assert!(
+        json(&dry)["id"].is_null() && json(&dry)["etag"].is_null(),
+        "{}",
+        dry.body
+    );
+
+    let page = fx.post(&comments, &alice, json!({ "body": "hi" })).await;
+    assert_eq!(page.status, StatusCode::CREATED, "{}", page.body);
+    let added = json(&page);
+    let listed = json(&fx.get(&comments, &alice).await);
+    assert_eq!(listed["items"], json!([added]));
+    let tag = added["etag"].as_str().unwrap();
+    assert_eq!(page.headers[header::ETAG], tag);
+
+    let one = format!("{comments}/{}", added["id"].as_str().unwrap());
+    let page = fx.patch(&one, &alice, json!({ "body": "edited" }), Some(tag)).await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    let page = fx.patch(&one, &alice, json!({ "body": "again" }), Some(tag)).await;
+    assert_eq!(page.status, StatusCode::CONFLICT, "{}", page.body);
+}
+
 #[tokio::test]
 async fn comments_are_added_edited_by_their_author_only_and_deleted() {
     let fx = fixture(true).await;

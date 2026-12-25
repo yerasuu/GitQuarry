@@ -285,8 +285,8 @@ is `invalid_parameter`: the tracker records the token's owner as who filed,
 edited, closed or commented. Writes are audited as `issue.create`,
 `issue.edit`, `issue.close`, `issue.reopen`, `issue.comment`,
 `issue.comment.edit` and `issue.comment.delete`, and take `dry_run` and
-`Idempotency-Key` as every write does. A comment's answer to its `POST` has
-`id` `null`; listing the comments gives it. An issue `{number}` that is
+`Idempotency-Key` as every write does. The answer to a comment's `POST` has the
+`id` and the `etag` its `PATCH` takes; both are `null` in a dry run. An issue `{number}` that is
 missing or not a plain number, and a `{comment_id}` that isn't one, are
 `not_found`.
 

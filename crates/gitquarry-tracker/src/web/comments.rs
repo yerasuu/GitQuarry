@@ -44,7 +44,7 @@ pub(super) async fn handler_issue_comment_add(
         is_moderator: req.is_moderator,
     };
     match issue::add_comment_as(&state, &target, number, commenter, &req.body, API_LOCALE).await {
-        Ok(()) => StatusCode::OK.into_response(),
+        Ok((id, comment, version)) => Json(comment_dto(id, comment, version)).into_response(),
         Err(e) => error_response(e),
     }
 }

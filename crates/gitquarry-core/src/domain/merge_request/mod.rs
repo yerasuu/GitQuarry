@@ -495,6 +495,7 @@ async fn edited(
 
 /// `Err` if `number` doesn't exist — a comment can't be left on an MR that
 /// was never created (or was, somewhere else, but not on this repo).
+/// Gives the comment as stored with its key, as [`list_comments`] does.
 pub async fn add_comment(
     ctx: &AppContext,
     target: &ResolvedRepo,
@@ -502,7 +503,7 @@ pub async fn add_comment(
     author: &str,
     body: &str,
     locale: gitquarry_i18n::Locale,
-) -> Result<()> {
+) -> Result<(String, MrComment)> {
     add_comment_anchored(ctx, target, number, author, body, None, locale).await
 }
 
@@ -520,7 +521,7 @@ pub async fn add_line_comment(
     body: &str,
     anchor: CommentAnchor,
     locale: gitquarry_i18n::Locale,
-) -> Result<()> {
+) -> Result<(String, MrComment)> {
     if anchor.path.is_empty() || anchor.line == 0 {
         return Err(reject(RejectionKind::Invalid, msg::invalid_comment_anchor(locale)));
     }
@@ -535,7 +536,7 @@ async fn add_comment_anchored(
     body: &str,
     anchor: Option<CommentAnchor>,
     locale: gitquarry_i18n::Locale,
-) -> Result<()> {
+) -> Result<(String, MrComment)> {
     if get(ctx, target, number).await?.is_none() {
         return Err(not_found(number, locale));
     }
@@ -546,16 +547,16 @@ async fn add_comment_anchored(
         anchor,
         ..Default::default()
     };
-    merge_requests::add_mr_comment(ctx.backend().as_ref(), &ctx.cipher, &target.uid, number, &comment).await?;
+    let id = merge_requests::add_mr_comment(ctx.backend().as_ref(), &ctx.cipher, &target.uid, number, &comment).await?;
     crate::events::emit(
         ctx,
         crate::events::RepoEvent::MergeRequestComment {
             repo_uid: target.uid.clone(),
             number,
-            author: comment.author,
+            author: comment.author.clone(),
         },
     );
-    Ok(())
+    Ok((id, comment))
 }
 
 /// Oldest first, each paired with the storage key `edit_comment`/

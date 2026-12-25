@@ -226,9 +226,8 @@ pub(super) fn expected_version(if_match: Option<&str>) -> Result<Option<String>,
         })
 }
 
-/// One comment as the API answers it. `id` is `null` only in the answer to
-/// the request that adds it, which the tracker doesn't tell; `etag` is what
-/// `If-Match` takes to edit it.
+/// One comment as the API answers it. `id` is `null` only in the dry run of
+/// adding it, which stores none; `etag` is what `If-Match` takes to edit it.
 #[derive(Debug, Serialize)]
 pub(in crate::api) struct CommentBody {
     id: Option<String>,

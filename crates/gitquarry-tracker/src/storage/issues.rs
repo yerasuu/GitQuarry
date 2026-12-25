@@ -421,14 +421,14 @@ fn issue_comments_collection(uid: &Uid, number: u64) -> Collection {
 }
 
 /// Appends one comment to `number`'s thread — built on the shared
-/// append-only thread helper `pull_requests` also uses.
+/// append-only thread helper `pull_requests` also uses. Gives its key back.
 pub async fn add_issue_comment(
     backend: &dyn Backend,
     cipher: &Cipher,
     uid: &Uid,
     number: u64,
     comment: &IssueComment,
-) -> Result<()> {
+) -> Result<String> {
     let collection = issue_comments_collection(uid, number);
     append_to_thread(&collection, backend, cipher, comment, "issue comment").await
 }

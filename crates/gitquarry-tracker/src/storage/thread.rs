@@ -19,17 +19,18 @@ fn thread_key(at_nanos: u128) -> String {
 }
 
 /// Appends `value` under a fresh [`thread_key`] — same "a `Cas::Conflict`
-/// here can only mean a key collision" contract as core's own.
+/// here can only mean a key collision" contract as core's own. Gives the key
+/// back: it is the entry's only id.
 pub async fn append_to_thread<T: Serialize + Sync>(
     collection: &Collection,
     backend: &dyn Backend,
     cipher: &Cipher,
     value: &T,
     what: &str,
-) -> Result<()> {
+) -> Result<String> {
     let key = thread_key(unix_nanos());
     match collection.put(backend, cipher, &key, value, None).await? {
-        Cas::Ok => Ok(()),
+        Cas::Ok => Ok(key),
         Cas::Conflict => {
             bail!("key collision writing a {what} (nanos+random collision, extremely unlikely)")
         }

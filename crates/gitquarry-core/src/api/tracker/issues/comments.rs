@@ -107,8 +107,8 @@ fn not_the_author() -> ApiError {
 }
 
 /// `POST /_api/v1/repos/{uid}/issues/{number}/comments`: comments on the
-/// issue as the token's owner. Answers `201` with the comment, whose `id`
-/// is `null`: list the comments for it.
+/// issue as the token's owner. Answers `201` with the comment as stored, and
+/// its version as `ETag`.
 pub(in crate::api) async fn add_comment(
     State(ctx): State<Arc<AppContext>>,
     principal: ApiPrincipal,
@@ -139,26 +139,26 @@ pub(super) async fn comment(w: Writer<'_>, mode: Mode, number: u64, input: Comme
     } = w;
     let body = comment_text(&input)?;
     let actor = gate.actor(principal);
-    let status = if mode == Mode::DryRun {
+    if mode == Mode::DryRun {
         gate.existing(number).await?;
-        StatusCode::OK
-    } else {
-        let is_moderator = gate.permission >= Permission::Developer;
+        let comment = CommentBody {
+            id: None,
+            author: actor.to_string(),
+            body: body.to_string(),
+            created_at: gitquarry_wire::time::now_stamp(),
+            etag: None,
+        };
+        return Ok(Json(comment).into_response());
+    }
+    let is_moderator = gate.permission >= Permission::Developer;
+    let comment =
         tracker_client::add_issue_comment(gate.link, &gate.target.resolved.uid, number, actor, body, is_moderator)
             .await
             .map_err(|e| tracker_error(&e))?;
-        gate.record(ctx, principal, "issue.comment", &format!("#{number}"), None)
-            .await;
-        StatusCode::CREATED
-    };
-    let comment = CommentBody {
-        id: None,
-        author: actor.to_string(),
-        body: body.to_string(),
-        created_at: gitquarry_wire::time::now_stamp(),
-        etag: None,
-    };
-    Ok((status, Json(comment)).into_response())
+    gate.record(ctx, principal, "issue.comment", &format!("#{number}"), None)
+        .await;
+    let version = comment.version.clone();
+    answer(StatusCode::CREATED, &CommentBody::from(comment), version.as_deref())
 }
 
 /// `PATCH /_api/v1/repos/{uid}/issues/{number}/comments/{comment_id}`:

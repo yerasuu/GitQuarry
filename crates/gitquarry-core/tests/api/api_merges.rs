@@ -494,6 +494,7 @@ async fn a_dry_run_changes_nothing() {
         )
         .await;
     assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    assert_eq!(body(&page)["id"], Value::Null);
     let page = fx
         .call(
             Method::PATCH,
@@ -1407,8 +1408,9 @@ async fn merge_request_comments_are_paged_like_every_other_list() {
     let number = fx.open(&bob, "topic-ff").await;
     let other = fx.open(&bob, "topic-merge").await;
     let at = |number: u64, query: &str| format!("/_api/v1/repos/:uid/merges/{number}/comments{query}");
-    for body in ["one", "two", "three"] {
-        fx.post(&at(number, ""), &bob, json!({"body": body})).await;
+    let mut added = Vec::new();
+    for text in ["one", "two", "three"] {
+        added.push(body(&fx.post(&at(number, ""), &bob, json!({"body": text})).await));
     }
 
     let first = body(&fx.call(Method::GET, &at(number, "?limit=2"), &bob, None, None).await);
@@ -1422,7 +1424,7 @@ async fn merge_request_comments_are_paged_like_every_other_list() {
     assert_eq!(second["next_cursor"], Value::Null);
 
     let whole = fx.view(number, &bob).await;
-    assert_eq!(whole["comments"].as_array().unwrap().len(), 3);
+    assert_eq!(whole["comments"], Value::from(added), "as adding each one answered it");
     assert_eq!(whole["comments_total"], 3);
 
     let confined = fx.token_for("bob", READ, &["src"]).await;

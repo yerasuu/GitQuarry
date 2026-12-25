@@ -104,7 +104,7 @@ async fn post<B: Serialize, T: DeserializeOwned>(tracker: &TrackerLink, url: Url
 }
 
 /// Same as [`post`], but for a route whose success body is empty
-/// (`StatusCode::OK` with no JSON) — `add_comment`/`delete_comment`.
+/// (`StatusCode::OK` with no JSON), such as deleting a comment.
 async fn post_empty<B: Serialize>(tracker: &TrackerLink, url: Url, body: &B) -> Result<()> {
     let resp = tracker
         .http
@@ -392,7 +392,8 @@ pub async fn list_issue_events(tracker: &TrackerLink, uid: &Uid, number: u64) ->
 }
 
 /// `is_moderator` is whether `actor` is `Developer` or above on the repo,
-/// which a locked issue requires.
+/// which a locked issue requires. Gives the comment as stored; its version is
+/// `None` when the tracker couldn't read it back.
 pub async fn add_issue_comment(
     tracker: &TrackerLink,
     uid: &Uid,
@@ -400,8 +401,8 @@ pub async fn add_issue_comment(
     actor: &str,
     body: &str,
     is_moderator: bool,
-) -> Result<()> {
-    post_empty(
+) -> Result<IssueCommentDto> {
+    post(
         tracker,
         endpoint(tracker, uid, &["issues", &number.to_string(), "comments"])?,
         &AddIssueCommentRequest {

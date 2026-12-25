@@ -168,7 +168,7 @@ struct CommentInput {
 
 /// `POST /_api/v1/repos/{uid}/merges/{number}/comments`: adds a comment to
 /// the thread, or to one diff line with `anchor`. Answers `201` with the
-/// comment.
+/// comment as stored, `id` included.
 pub(in crate::api) async fn comment(
     State(ctx): State<Arc<AppContext>>,
     principal: ApiPrincipal,
@@ -207,19 +207,20 @@ pub(in crate::api) async fn comment(
                     })
                 })
                 .transpose()?;
-            let comment = CommentBody {
-                id: None,
-                author: principal.user().username.clone(),
-                body: body.to_string(),
-                created_at: gitquarry_wire::time::now_stamp(),
-                anchor: anchor.as_ref().map(AnchorBody::from),
-            };
             let resolved = &gate.target.resolved;
-            if mode == Mode::DryRun {
+            let author = principal.user().username.as_str();
+            let (status, comment) = if mode == Mode::DryRun {
                 existing(ctx, gate, number).await?;
+                let comment = CommentBody {
+                    id: None,
+                    author: author.to_string(),
+                    body: body.to_string(),
+                    created_at: gitquarry_wire::time::now_stamp(),
+                    anchor: anchor.as_ref().map(AnchorBody::from),
+                };
+                (StatusCode::OK, comment)
             } else {
-                let author = comment.author.as_str();
-                match anchor {
+                let stored = match anchor {
                     Some(anchor) => {
                         mrs::add_line_comment(ctx, resolved, number, author, body, anchor, Locale::DEFAULT).await
                     }
@@ -227,11 +228,7 @@ pub(in crate::api) async fn comment(
                 }
                 .map_err(|e| domain_error(&e))?;
                 record(ctx, principal, "merge_request.comment", gate, number, None).await;
-            }
-            let status = if mode == Mode::DryRun {
-                StatusCode::OK
-            } else {
-                StatusCode::CREATED
+                (StatusCode::CREATED, CommentBody::from(stored))
             };
             Ok((status, Json(comment)).into_response())
         })

@@ -157,8 +157,7 @@ pub(super) fn tracker_routes() -> Vec<Route> {
                 )
                 .doc(
                     "Comment on an issue",
-                    "As the token's owner. The answer's `id` is `null`: the tracker doesn't tell it, and \
-                     listing the comments does.",
+                    "As the token's owner. The answer carries the `id` and the `etag` that editing it takes.",
                 )
                 .needs(write)
                 .body(Body::Json("IssueCommentCreate")),

@@ -599,7 +599,7 @@ pub async fn handler_mr_comment(State(ctx): State<Arc<AppContext>>, body: Bytes)
         Err(resp) => return *resp,
     };
     match merge_request::add_comment(&ctx, &target, req.number, &req.author, text, Locale::DEFAULT).await {
-        Ok(()) => {
+        Ok(_) => {
             audit_federated(&ctx, &req.author, "merge_request.comment", &req.repo, req.number).await;
             json_response(StatusCode::OK, &serde_json::json!({ "ok": true }))
         }

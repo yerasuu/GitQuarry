@@ -77,7 +77,7 @@ pub(super) fn merges() -> Vec<(&'static str, Value)> {
         (
             "Comment",
             object(json!({
-                "id": { "type": ["string", "null"], "description": "`null` in the answer to the request that adds it." },
+                "id": { "type": ["string", "null"], "description": "`null` only in the dry run of adding it." },
                 "author": text(),
                 "body": text(),
                 "created_at": time(),

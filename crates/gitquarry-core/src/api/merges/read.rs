@@ -183,8 +183,8 @@ pub(super) struct ReviewBody {
 
 #[derive(Debug, Serialize)]
 pub(super) struct CommentBody {
-    /// The comment's key in its thread; `null` in the answer to the
-    /// request that adds it, which the store doesn't hand back.
+    /// The comment's key in its thread; `null` in a dry run, which stores
+    /// none.
     pub(super) id: Option<String>,
     pub(super) author: String,
     pub(super) body: String,

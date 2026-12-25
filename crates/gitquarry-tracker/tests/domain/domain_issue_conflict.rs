@@ -264,9 +264,13 @@ async fn the_routes_hand_out_versions_and_answer_a_stale_edit_with_a_typed_409()
     let uid = target.uid.clone();
     let created = issue::create(&state, &target, "Bug", "b", "alice").await.unwrap();
     let n = created.number;
-    issue::add_comment(&state, &target, n, "alice", "first", Locale::En)
-        .await
-        .unwrap();
+    let (_, added) = call(
+        &state,
+        Method::POST,
+        &format!("/_internal/issues/{n}/comments?uid={uid}"),
+        Some(serde_json::json!({ "actor": "alice", "body": "first" })),
+    )
+    .await;
     milestone::create(&state, &target, "v1", "", "", "").await.unwrap();
 
     let (_, body) = call(&state, Method::GET, &format!("/_internal/issues/{n}?uid={uid}"), None).await;
@@ -279,6 +283,9 @@ async fn the_routes_hand_out_versions_and_answer_a_stale_edit_with_a_typed_409()
     )
     .await;
     let comment = serde_json::from_str::<Vec<IssueCommentDto>>(&body).unwrap().remove(0);
+    let added = serde_json::from_str::<IssueCommentDto>(&added).unwrap();
+    assert_eq!((&added.id, &added.version), (&comment.id, &comment.version));
+    assert!(added.version.is_some());
     let (_, body) = call(&state, Method::GET, &format!("/_internal/milestones/1?uid={uid}"), None).await;
     let milestone_version = serde_json::from_str::<MilestoneSummaryDto>(&body)
         .unwrap()
