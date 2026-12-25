@@ -1,0 +1,100 @@
+//! What the replica still holds and the source no longer does, where keeping it
+//! as it is misleads: nothing else in a run looks at those objects, since the
+//! copy pass walks the source.
+
+use crate::backup::inventory::{self, Class};
+use crate::backup::pager::KeyPages;
+use crate::backup::report::BackupRun;
+use crate::backup::restore_blobs;
+use crate::crypto::Cipher;
+use crate::storage::Backend;
+use anyhow::{Context, Result};
+use futures::stream::{self, Stream, TryStreamExt};
+use std::sync::Arc;
+
+/// Where `gitquarry-artifacts` keeps its records; [`inventory::is_package_version`]
+/// picks the versions.
+const PACKAGES_PREFIX: &str = "artifacts/pkg/";
+
+/// Notes in `run` each package version that only the replica holds and that
+/// names a blob the replica lacks. A run before versions were withheld for that
+/// ([`super::replica`]) could store one, and once it is deleted at the source no
+/// later run copies its blob.
+///
+/// Not a failure: no retry finds the blob, and a run that ends as partial for
+/// good would never reach the retention that removes such a record. One that
+/// can't be read is a failure.
+///
+/// # Errors
+///
+/// Either bucket can't be listed.
+pub(super) async fn note_versions_without_blobs(
+    src: &Arc<dyn Backend>,
+    dest: &Arc<dyn Backend>,
+    cipher: &Cipher,
+    concurrency: usize,
+    run: &mut BackupRun,
+) -> Result<()> {
+    let mut checks = std::pin::pin!(
+        only_at_replica(src, dest, PACKAGES_PREFIX)
+            .try_filter(|key| std::future::ready(inventory::is_package_version(key)))
+            .map_ok(|key| async move {
+                let lacking = lacking_blobs(dest.as_ref(), cipher, &key).await;
+                Ok::<_, anyhow::Error>((key, lacking))
+            })
+            .try_buffered(concurrency.max(1))
+    );
+    while let Some((key, lacking)) = checks.try_next().await? {
+        match lacking {
+            Ok(blobs) => {
+                if let Some(first) = blobs.first() {
+                    run.note_incomplete_version(&key, first, blobs.len());
+                }
+            }
+            Err(e) => run.count_failure(Class::Entities, &key, &format!("the replica's copy: {e:#}")),
+        }
+    }
+    Ok(())
+}
+
+async fn lacking_blobs(dest: &dyn Backend, cipher: &Cipher, key: &str) -> Result<Vec<String>> {
+    let (sealed, etag) = dest.get(key).await.context("reading it")?;
+    if etag.is_none() {
+        return Ok(Vec::new());
+    }
+    let mut lacking = Vec::new();
+    for blob in restore_blobs::blobs_of(cipher, key, &sealed)? {
+        if !restore_blobs::stored(dest, &blob).await? {
+            lacking.push(blob);
+        }
+    }
+    Ok(lacking)
+}
+
+/// The keys under `prefix` that `dest` holds and `src` doesn't.
+fn only_at_replica(
+    src: &Arc<dyn Backend>,
+    dest: &Arc<dyn Backend>,
+    prefix: &str,
+) -> impl Stream<Item = Result<String>> + use<> {
+    let src_keys = KeyPages::new(Arc::clone(src), prefix);
+    let dest_keys = KeyPages::new(Arc::clone(dest), prefix);
+    stream::try_unfold(
+        (src_keys, dest_keys, None::<String>),
+        |(mut src_keys, mut dest_keys, mut src_next)| async move {
+            while let Some((key, _size)) = dest_keys.next().await? {
+                while src_next.as_ref().is_none_or(|src_key| *src_key < key) {
+                    let Some((src_key, _size)) = src_keys.next().await? else {
+                        src_next = None;
+                        break;
+                    };
+                    src_next = Some(src_key);
+                }
+                if src_next.as_ref() != Some(&key) {
+                    return Ok(Some((key, (src_keys, dest_keys, src_next))));
+                }
+            }
+            Ok(None)
+        },
+    )
+}

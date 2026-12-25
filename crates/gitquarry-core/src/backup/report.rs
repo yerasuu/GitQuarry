@@ -125,6 +125,15 @@ pub struct BackupRun {
     /// [`Self::failures`]' cap otherwise hides.
     #[serde(default)]
     pub failures_total: u64,
+    /// Sample of the package versions that only the replica holds, without a
+    /// file they name: published there by an older version, and deleted at the
+    /// source since. Not failures: no retry finds the file. Capped at
+    /// [`MAX_SAMPLES`].
+    #[serde(default)]
+    pub incomplete_versions: Vec<String>,
+    /// How many there were in total, past [`Self::incomplete_versions`]' cap.
+    #[serde(default)]
+    pub incomplete_versions_total: u64,
     /// The `backup_id` of the snapshot half of the run, when one ran.
     #[serde(default)]
     pub snapshot_id: Option<String>,
@@ -178,6 +187,18 @@ impl BackupRun {
     pub fn note_unknown(&mut self, key: &str) {
         if self.unknown_keys.len() < MAX_SAMPLES {
             self.unknown_keys.push(key.to_string());
+        }
+    }
+
+    /// Notes the version record at `key`, which the replica holds without
+    /// `lacking` of the blobs it names, `first` among them.
+    pub fn note_incomplete_version(&mut self, key: &str, first: &str, lacking: usize) {
+        self.incomplete_versions_total += 1;
+        if self.incomplete_versions.len() < MAX_SAMPLES {
+            // One line however many files a version has: the record's size is
+            // bounded.
+            self.incomplete_versions
+                .push(format!("{key}: lacks {lacking} file(s), the first {first}"));
         }
     }
 

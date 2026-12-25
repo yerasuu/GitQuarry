@@ -196,6 +196,13 @@ file is. Packs, LFS objects and release files that the replica already holds at
 the right size are not read again, so damage there goes unnoticed; delete such an
 object at the replica and the next backup copies it again.
 
+A replica written by an older version may keep a package version without one of
+its files. Once that version is deleted at the source, no backup can copy the
+file any more: each run lists such versions, in its output and in
+`/_settings/backup`, without counting them as failures or removing anything. The
+retention below removes them like everything else deleted at the source; without
+it, the record named can be deleted at the replica by hand.
+
 A repo that was deleted when the snapshot was taken stays live if it is live
 when restoring; otherwise it comes back deleted, with its 30-day window starting
 again, so the sweep doesn't purge it at the next start. The dry run lists them.

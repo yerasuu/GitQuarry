@@ -68,6 +68,7 @@ use crate::backup::heads::{self, Broken, Copied, Destination};
 use crate::backup::inventory::{self, Class, Selection};
 use crate::backup::pager::KeyPages;
 use crate::backup::replica_mark;
+use crate::backup::replica_remains;
 use crate::backup::report::BackupRun;
 use crate::backup::restore_blobs;
 use crate::crypto::Cipher;
@@ -230,6 +231,10 @@ pub async fn sync(
         }
     })
     .await?;
+    // Without the blobs in the selection, a replica lacks them by choice.
+    if selection.includes(Class::Entities) && selection.includes(Class::Lfs) {
+        replica_remains::note_versions_without_blobs(src, dest, cipher, concurrency, run).await?;
+    }
     if selection.includes(Class::Entities) {
         deletion::release_purged(src.as_ref(), dest, cipher, run).await?;
     }

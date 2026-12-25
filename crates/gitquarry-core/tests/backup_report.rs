@@ -81,10 +81,17 @@ fn failure_and_unknown_samples_are_capped_but_totals_are_not() {
     for i in 0..(MAX_SAMPLES * 3) {
         run.count_failure(Class::Git, &format!("repos/x/objects/pack/pack-{i}.pack"), "boom");
         run.note_unknown(&format!("brand-new/{i}.json"));
+        run.note_incomplete_version(
+            &format!("artifacts/pkg/raw/a/versions/{i}.json"),
+            "artifacts/blobs/b",
+            1,
+        );
     }
     assert_eq!(run.failures.len(), MAX_SAMPLES);
     assert_eq!(run.unknown_keys.len(), MAX_SAMPLES);
     assert_eq!(run.failures_total, (MAX_SAMPLES * 3) as u64);
+    assert_eq!(run.incomplete_versions.len(), MAX_SAMPLES);
+    assert_eq!(run.incomplete_versions_total, (MAX_SAMPLES * 3) as u64);
     assert_eq!(run.classes["git"].failed, (MAX_SAMPLES * 3) as u64);
 }
 

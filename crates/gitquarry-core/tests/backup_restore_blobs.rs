@@ -392,3 +392,60 @@ async fn a_version_whose_blob_could_not_be_replicated_is_withheld() {
         assert_eq!(raw(&replica, &damaged).await.is_none(), deleted_next);
     }
 }
+
+/// A replica written before versions were withheld may hold one without its
+/// file, and once the version is deleted at the source no run copies the file.
+#[tokio::test]
+async fn a_version_only_the_replica_holds_without_its_file_is_reported() {
+    let Instance {
+        live, backup, files, ..
+    } = &Instance::lost().await;
+    let run = replicate(live, backup).await;
+    assert!(run.incomplete_versions.is_empty(), "{:?}", run.incomplete_versions);
+    let lacking = key(&files[0].0);
+    backup.delete(&lacking).await.unwrap();
+    let record = raw(backup, RECORD).await;
+
+    for _ in 0..2 {
+        let run = replicate(live, backup).await;
+
+        assert_eq!(
+            run.incomplete_versions,
+            [format!("{RECORD}: lacks 1 file(s), the first {lacking}")]
+        );
+        assert_eq!(run.incomplete_versions_total, 1);
+        assert_eq!(
+            run.outcome,
+            Outcome::Ok,
+            "a partial run would keep retention from removing it"
+        );
+        assert_eq!(raw(backup, RECORD).await, record);
+        assert!(raw(backup, &key(&files[1].0)).await.is_some());
+    }
+
+    let mut run = BackupRun::starting("path:/tmp/replica", Trigger::Cli);
+    let without_files = Selection {
+        lfs: false,
+        ..Selection::default()
+    };
+    replica::sync(live, &cipher(), backup, without_files, 2, &mut run)
+        .await
+        .unwrap();
+    assert!(run.incomplete_versions.is_empty(), "{:?}", run.incomplete_versions);
+}
+
+#[tokio::test]
+async fn a_version_only_the_replica_holds_that_does_not_decrypt_is_a_failure_and_stays() {
+    let Instance { live, backup, .. } = &Instance::lost().await;
+    let (_, etag) = backup.get(RECORD).await.unwrap();
+    backup
+        .put_cas(RECORD, b"damaged".to_vec(), etag.as_deref())
+        .await
+        .unwrap();
+
+    let run = replicate(live, backup).await;
+
+    assert_eq!(run.outcome, Outcome::Partial);
+    assert!(run.failures[0].starts_with(RECORD), "{:?}", run.failures);
+    assert_eq!(raw(backup, RECORD).await.as_deref(), Some(&b"damaged"[..]));
+}

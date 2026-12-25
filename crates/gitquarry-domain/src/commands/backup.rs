@@ -179,6 +179,17 @@ fn print_report(run: &BackupRun) {
             info!("    - {key}");
         }
     }
+    if !run.incomplete_versions.is_empty() {
+        warn!(
+            "  package versions deleted here that the replica keeps without some of their files ({} total, first {}); \
+             no backup can copy those any more, so a restore from the replica can't bring these versions back whole:",
+            run.incomplete_versions_total,
+            run.incomplete_versions.len()
+        );
+        for version in &run.incomplete_versions {
+            warn!("    - {version}");
+        }
+    }
     if !run.failures.is_empty() {
         warn!(
             "  failures ({} total, first {}):",

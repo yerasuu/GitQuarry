@@ -235,6 +235,10 @@ msg!(settings_backup_unknown_warning() {
     Locale::Es => "objetos sin clasificar copiados (se copian siempre, pero conviene clasificarlos en backup::inventory):",
     Locale::En => "unclassified objects copied (they always are, but they're worth classifying in backup::inventory):",
 });
+msg!(settings_backup_incomplete_versions_heading() {
+    Locale::Es => "versiones de paquetes borradas aqui que la replica conserva sin algun fichero",
+    Locale::En => "package versions deleted here that the replica keeps without some file",
+});
 msg!(settings_backup_failures_heading() { Locale::Es => "fallos", Locale::En => "failures" });
 msg!(settings_backup_secrets_warning() {
     Locale::Es => "El destino guarda los mismos secretos que este bucket: clave de host ssh, clave de firma, hashes de contrasenas, secretos TOTP, tokens de mirrors. Tratalo como igual de sensible.",
