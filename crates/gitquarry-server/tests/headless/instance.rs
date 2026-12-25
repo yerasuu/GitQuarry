@@ -136,7 +136,7 @@ pub struct Server {
 }
 
 impl Server {
-    /// Starts it on `web_port` and waits until it listens there.
+    /// Starts it on `web_port` and waits until it listens there and over ssh.
     pub fn start(instance: &Instance, web_port: u16) -> Self {
         Self::start_with(instance, web_port, &[])
     }
@@ -167,7 +167,7 @@ impl Server {
         };
         let log = || std::fs::read_to_string(&log).unwrap_or_default();
         let deadline = Instant::now() + STARTUP;
-        while !listens(server.child.id(), web_port) {
+        while !(listens(server.child.id(), web_port) && listens(server.child.id(), ssh_port)) {
             let exited = server.child.try_wait().unwrap();
             assert!(exited.is_none(), "exited at startup:\n{}", log());
             assert!(Instant::now() < deadline, "never listened:\n{}", log());

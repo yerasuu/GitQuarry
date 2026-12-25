@@ -87,7 +87,7 @@ impl CodebergForge {
 }
 
 /// `https://codeberg.org/owner/repo.git` -> `("https://codeberg.org/api/v1", "owner", "repo")`.
-// `pub` so the external integration test (tests/mirror_external_forge_codeberg.rs)
+// `pub` so the external integration test (tests/forges/codeberg.rs)
 // can reach it directly; also called unconditionally from `CodebergForge::new`
 // below, so it can't be `#[cfg(test)]`-gated away.
 pub fn parse_api_base_and_repo(remote_url: &str) -> Result<(String, String, String)> {
@@ -110,7 +110,7 @@ pub fn parse_api_base_and_repo(remote_url: &str) -> Result<(String, String, Stri
 }
 
 // `pub`/pub fields so the external integration test
-// (tests/mirror_external_forge_codeberg.rs) can build/inspect these
+// (tests/forges/codeberg.rs) can build/inspect these
 // deserialization targets directly; also used unconditionally by the
 // `ForgeApi` impl below, so they can't be `#[cfg(test)]`-gated away.
 #[derive(Debug, Deserialize)]
