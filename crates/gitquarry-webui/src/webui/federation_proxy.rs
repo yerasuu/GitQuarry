@@ -17,7 +17,8 @@
 //! What an action on `/_peers` or `/_account/tokens` changed, only federation
 //! knows; it says so in [`gitquarry_wire::AUDIT_HEADER`], which this side
 //! records under the session's user and never relays. An action whose answer
-//! never comes is recorded too, as `unconfirmed`.
+//! never comes is recorded too, as `unconfirmed`, and so is a write of
+//! `/_remote_pulls` that the peer itself never confirmed ([`write_on_peer`]).
 //!
 //! Every request also carries `X-Internal-Token`, matching
 //! [`gitquarry_core::app::FederationLink::internal_token`] — federation's entire
@@ -37,6 +38,7 @@ use axum::extract::{Request, State};
 use axum::http::{HeaderMap, HeaderName, StatusCode, header};
 use axum::response::{IntoResponse, Redirect, Response};
 use gitquarry_core::app::{AppContext, FederationLink};
+use gitquarry_core::auth::entities::User;
 use gitquarry_core::validate;
 use gitquarry_i18n::Locale;
 use gitquarry_i18n::web::remote_pulls;
@@ -131,8 +133,7 @@ impl UserRequest {
     fn unconfirmed(&self) -> AuditNote {
         let typed = |key: &str| {
             let value = form_urlencoded::parse(&self.body).find(|(name, _)| name == key)?.1;
-            let value: String = value.trim().chars().filter(|c| !c.is_control()).take(200).collect();
-            (!value.is_empty()).then_some(value)
+            Some(auditable(&value)).filter(|value| !value.is_empty())
         };
         let action = typed("action").unwrap_or_default();
         let area = match action.as_str() {
@@ -145,8 +146,36 @@ impl UserRequest {
                 .into_iter()
                 .find_map(typed)
                 .unwrap_or_default(),
-            detail: Some(format!("action={action}, no answer from federation")),
+            detail: Some(format!("action={action}, {NO_ANSWER}")),
         }
+    }
+}
+
+/// Why an action is recorded as `unconfirmed` when it was federation that left
+/// it open.
+const NO_ANSWER: &str = "no answer from federation";
+
+/// What a user typed, as the audit trail keeps it when nothing has checked it.
+fn auditable(typed: &str) -> String {
+    typed.trim().chars().filter(|c| !c.is_control()).take(200).collect()
+}
+
+/// A write of `/_remote_pulls` that a user asks for.
+pub(super) struct PeerWrite<'a, B> {
+    /// The last segment of its route, and what its audit entry calls it.
+    pub(super) action: &'static str,
+    pub(super) peer: &'a str,
+    pub(super) repo: &'a str,
+    /// The merge request it is about, unless it opens one.
+    pub(super) number: Option<u64>,
+    pub(super) body: &'a B,
+}
+
+impl<B> PeerWrite<'_, B> {
+    /// The target of its audit entries.
+    pub(super) fn target(&self) -> String {
+        let number = self.number.map(|number| format!("#{number}")).unwrap_or_default();
+        format!("_remote/{}/{}{number}", auditable(self.peer), auditable(self.repo))
     }
 }
 
@@ -200,51 +229,98 @@ async fn send_for_user(ctx: &Arc<AppContext>, request: UserRequest) -> anyhow::R
         .await
 }
 
-/// Asks federation for `action` on a peer, a write of `/_remote_pulls` made with
-/// the credential of the user `user_uid`. Waits for it as long as for any other
-/// action that calls a peer.
+/// Asks federation for `write`, made on the peer with the credential of `user`.
+/// Waits for it as long as for any other action that calls a peer.
+///
+/// One that is done is the caller's to audit. One that may have been, because
+/// the peer or federation didn't say, is recorded here as
+/// `merge_request.unconfirmed`.
 ///
 /// # Errors
 ///
-/// Why it wasn't done, as federation worded it for the user; `None` when it said
-/// nothing that can be read, after which it may have been done.
+/// Why it isn't known to be done, as federation worded it for the user; `None`
+/// when it said nothing that can be read.
 pub(super) async fn write_on_peer<T: DeserializeOwned>(
+    ctx: &AppContext,
     federation: &FederationLink,
-    action: &str,
-    body: &impl Serialize,
-    user_uid: &str,
+    user: &User,
+    write: &PeerWrite<'_, impl Serialize>,
     locale: Locale,
 ) -> Result<T, Option<String>> {
+    let refusal = match ask(federation, user, write, locale).await {
+        Ok(done) => return Ok(done),
+        Err(refusal) => refusal,
+    };
+    if let Some(open) = refusal.left_open_by {
+        gitquarry_core::storage::audit::record(
+            ctx.backend().as_ref(),
+            &ctx.cipher,
+            &user.username,
+            "merge_request.unconfirmed",
+            &write.target(),
+            Some(format!("action={}, {open}", write.action)),
+        )
+        .await;
+    }
+    Err(refusal.message)
+}
+
+struct NotDone {
+    message: Option<String>,
+    /// Who didn't say whether it was done, for the audit trail; `None` if it
+    /// wasn't.
+    left_open_by: Option<&'static str>,
+}
+
+async fn ask<T: DeserializeOwned>(
+    federation: &FederationLink,
+    user: &User,
+    write: &PeerWrite<'_, impl Serialize>,
+    locale: Locale,
+) -> Result<T, NotDone> {
     #[derive(Deserialize)]
     #[serde(untagged)]
     enum Answer<T> {
-        Refused { error: String },
+        Refused {
+            error: String,
+            #[serde(default)]
+            unconfirmed: bool,
+        },
         Done(T),
     }
-    let unanswered = |error: String| {
+    let action = write.action;
+    let unanswered = |error: String, received: bool| {
         tracing::warn!(target: "webui::federation_proxy", action, error, "no answer to a write on a peer");
-        None
+        NotDone {
+            message: None,
+            left_open_by: received.then_some(NO_ANSWER),
+        }
     };
     let url = loopback_url::from_segments(&federation.base_url, &["_remote_pulls", action], &[])
-        .map_err(|_| unanswered("invalid federation address".to_string()))?;
+        .map_err(|_| unanswered("invalid federation address".to_string(), false))?;
     let answer = async {
         let request = federation
             .http
             .post(url)
             .signed(&federation.internal_token)
-            .header(USER_UID_HEADER, user_uid)
+            .header(USER_UID_HEADER, user.uid.as_str())
             .header(LOCALE_HEADER, locale.code())
             .timeout(ACTION_TIMEOUT)
-            .json(body);
+            .json(write.body);
         request.send().await?.bytes().await
     };
-    let answer = answer
-        .await
-        .map_err(|e| unanswered(format!("{:#}", anyhow::Error::new(e))))?;
+    let answer = answer.await.map_err(|e| {
+        // Without a connection federation never got the request.
+        let received = !e.is_connect();
+        unanswered(format!("{:#}", anyhow::Error::new(e)), received)
+    })?;
     match serde_json::from_slice(&answer) {
         Ok(Answer::Done(done)) => Ok(done),
-        Ok(Answer::Refused { error }) => Err(Some(error)),
-        Err(e) => Err(unanswered(e.to_string())),
+        Ok(Answer::Refused { error, unconfirmed }) => Err(NotDone {
+            message: Some(error),
+            left_open_by: unconfirmed.then_some("not confirmed by the peer"),
+        }),
+        Err(e) => Err(unanswered(e.to_string(), true)),
     }
 }
 
@@ -551,12 +627,28 @@ pub(crate) async fn proxy_remote_comment(
     let comment = serde_json::json!({
         "peer": form.peer, "repo": form.repo, "number": form.number, "body": text,
     });
-    write_on_peer::<Commented>(federation, "comment", &comment, user.uid.as_str(), locale)
+    let write = PeerWrite {
+        action: "comment",
+        peer: &form.peer,
+        repo: &form.repo,
+        number: Some(form.number),
+        body: &comment,
+    };
+    write_on_peer::<Commented>(&ctx, federation, &user, &write, locale)
         .await
         .map_err(|refusal| {
             let refusal = refusal.unwrap_or_else(|| remote_pulls::comment_unconfirmed(locale));
             AppError::flash_back(&headers, &merge, anyhow::anyhow!(refusal))
         })?;
+    gitquarry_core::storage::audit::record(
+        ctx.backend().as_ref(),
+        &ctx.cipher,
+        &user.username,
+        "merge_request.comment",
+        &write.target(),
+        None,
+    )
+    .await;
     Ok(Redirect::to(&merge).into_response())
 }
 

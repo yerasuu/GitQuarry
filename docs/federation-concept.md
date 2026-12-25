@@ -645,7 +645,10 @@ with what was typed, when it is refused. The peer's own words are not shown, and
 its 401, 403 and 404 read the same: the credential can't open merge requests there,
 or there is no such repo. One the peer never confirmed may still have been opened,
 and the message says to look for it first. One that was is in core's audit trail as
-`merge_request.create`, with `_remote/<peer>/<repo>#<number>`.
+`merge_request.create`, with `_remote/<peer>/<repo>#<number>`, and a comment as
+`merge_request.comment`. Either that the peer (no answer, a 5xx or one that can't be
+read) or federation didn't confirm is there as `merge_request.unconfirmed`; federation
+says so with `"unconfirmed": true` next to `error`.
 
 ## 11. Known gaps and what is NOT implemented
 

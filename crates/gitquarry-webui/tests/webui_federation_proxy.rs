@@ -638,26 +638,39 @@ async fn a_remote_comment_is_csrf_checked_here_and_re_encoded_without_the_token(
         json,
         serde_json::json!({ "peer": "instance-b", "repo": "acme/demo", "number": 7, "body": "hi\nthere" })
     );
+    assert_eq!(
+        audited(&ctx).await,
+        ["bob merge_request.comment _remote/instance-b/acme/demo#7 "]
+    );
 }
 
 /// The browser was left on the JSON federation answers core with (#1078).
 #[tokio::test]
 async fn a_remote_comment_that_was_not_taken_goes_back_with_the_reason() {
-    for (status, answer, shown) in [
+    for (status, answer, shown, trail) in [
         (
             StatusCode::BAD_GATEWAY,
             r#"{"error":"the peer refused the comment (403)"}"#,
             "refused the comment (403)",
+            None,
+        ),
+        (
+            StatusCode::BAD_GATEWAY,
+            r#"{"error":"the peer said nothing","unconfirmed":true}"#,
+            "the peer said nothing",
+            Some("not confirmed by the peer"),
         ),
         (
             StatusCode::NOT_FOUND,
             "",
             "check the merge request for it before trying again",
+            Some("no answer from federation"),
         ),
         (
             StatusCode::OK,
             "{}",
             "check the merge request for it before trying again",
+            Some("no answer from federation"),
         ),
     ] {
         let dir = tempfile::tempdir().unwrap();
@@ -672,6 +685,8 @@ async fn a_remote_comment_that_was_not_taken_goes_back_with_the_reason() {
         assert_eq!(page.location(), "/_remote/instance-b/acme/demo?view=merge&number=7");
         let flash = page.cookie("gq_flash");
         assert!(flash.contains(&url_encode(shown)), "{flash}");
+        let entry = |why| format!("bob merge_request.unconfirmed _remote/instance-b/acme/demo#7 action=comment, {why}");
+        assert_eq!(audited(&ctx).await, Vec::from_iter(trail.map(entry)));
     }
 }
 
@@ -810,14 +825,31 @@ async fn a_new_remote_merge_request_the_peer_would_refuse_for_its_form_is_not_se
 
 #[tokio::test]
 async fn a_refused_remote_merge_request_keeps_what_was_typed() {
-    for (status, answer, shown) in [
+    for (status, answer, shown, trail) in [
         (
             StatusCode::BAD_GATEWAY,
             r#"{"error":"<b>because</b>"}"#,
             "&lt;b&gt;because&lt;/b&gt;",
+            None,
         ),
-        (StatusCode::NOT_FOUND, "", "check the list for it before trying again"),
-        (StatusCode::OK, "{}", "check the list for it before trying again"),
+        (
+            StatusCode::BAD_GATEWAY,
+            r#"{"error":"the peer said nothing","unconfirmed":true}"#,
+            "the peer said nothing",
+            Some("not confirmed by the peer"),
+        ),
+        (
+            StatusCode::NOT_FOUND,
+            "",
+            "check the list for it before trying again",
+            Some("no answer from federation"),
+        ),
+        (
+            StatusCode::OK,
+            "{}",
+            "check the list for it before trying again",
+            Some("no answer from federation"),
+        ),
     ] {
         let dir = tempfile::tempdir().unwrap();
         let (ctx, app, _rx) = answering(dir.path(), status, answer).await;
@@ -837,7 +869,8 @@ async fn a_refused_remote_merge_request_keeps_what_was_typed() {
         ] {
             assert!(page.body.contains(text), "{text}: {}", page.body);
         }
-        assert_eq!(audited(&ctx).await, [] as [String; 0]);
+        let entry = |why| format!("bob merge_request.unconfirmed _remote/instance-b/acme/demo action=create, {why}");
+        assert_eq!(audited(&ctx).await, Vec::from_iter(trail.map(entry)));
     }
 }
 
@@ -1178,6 +1211,48 @@ async fn an_action_that_got_no_answer_is_audited_as_unconfirmed() {
         let response = post_form(&app, path, Some(&alice.cookie), &body).await;
         assert_eq!(response.status, StatusCode::BAD_GATEWAY, "{form}");
         assert_eq!(audited(&ctx).await, [entry]);
+    }
+}
+
+/// The same for a write on a peer, whose form nothing has checked.
+#[tokio::test]
+async fn a_write_on_a_peer_that_got_no_answer_is_audited_as_unconfirmed() {
+    use tokio::io::AsyncReadExt;
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let hangs_up = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            let _ = stream.read(&mut [0; 64 * 1024]).await;
+        }
+    });
+    let long = "p".repeat(300);
+    let comment = format!("peer=%0Aac%00me{long}&repo=acme%2Fdemo&number=7&body=hi");
+    let entries = [
+        (
+            "/_remote_pulls/comment",
+            comment.as_str(),
+            format!("_remote/acme{}/acme/demo#7 action=comment", &long[..196]),
+        ),
+        (
+            "/_remote_pulls/create",
+            NEW_MERGE,
+            "_remote/instance-b/acme/demo action=create".to_string(),
+        ),
+    ];
+    for (url, reached) in [(hangs_up.as_str(), true), ("http://127.0.0.1:1", false)] {
+        for (path, form, entry) in &entries {
+            let dir = tempfile::tempdir().unwrap();
+            let ctx = Arc::new(federated(dir.path(), url.to_string()));
+            let app = gitquarry_webui::webui::router(Arc::clone(&ctx));
+            user(&ctx, "alice", false).await;
+            let alice = Session::login(&app, "alice").await;
+
+            post_form(&app, path, Some(&alice.cookie), &format!("{form}&csrf={}", alice.csrf)).await;
+
+            let entry = format!("alice merge_request.unconfirmed {entry}, no answer from federation");
+            assert_eq!(audited(&ctx).await, Vec::from_iter(reached.then_some(entry)), "{path}");
+        }
     }
 }
 

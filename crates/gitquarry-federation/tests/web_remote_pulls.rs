@@ -424,3 +424,52 @@ async fn the_credential_of_a_merge_request_follows_no_redirect_and_no_internal_a
     }
     assert!(reached.lock().unwrap().is_empty());
 }
+
+/// Core records in its audit trail a write that may have been done (#1079).
+#[tokio::test]
+async fn a_write_the_peer_neither_took_nor_refused_is_told_apart() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = federation_state(dir.path(), "http://127.0.0.1:1");
+    let uid = Uid::new();
+    let comment = async || {
+        let body = serde_json::json!({"peer": "acme", "repo": "acme/demo", "number": 1, "body": "hi"});
+        let req = Request::post("/_remote_pulls/comment")
+            .header("content-type", "application/json")
+            .header("x-gitquarry-user-uid", uid.to_string())
+            .body(Body::from(body.to_string()))
+            .unwrap();
+        let page = send(&router(Arc::clone(&state)), req).await;
+        assert_eq!(page.status, StatusCode::BAD_GATEWAY, "{}", page.body);
+        serde_json::from_str::<serde_json::Value>(&page.body).unwrap()
+    };
+    let unconfirmed = |answer: &serde_json::Value| answer["unconfirmed"] == true;
+    for (status, open) in [
+        (StatusCode::FORBIDDEN, false),
+        (StatusCode::UNPROCESSABLE_ENTITY, false),
+        (StatusCode::BAD_GATEWAY, true),
+    ] {
+        let (url, _) = peer_answering(move || status.into_response()).await;
+        link_acme(&state, &url, &uid).await;
+        assert_eq!(unconfirmed(&create(&state, Some(&uid), "en").await.1), open, "{status}");
+        let answer = comment().await;
+        assert_eq!(unconfirmed(&answer), open, "{status}");
+        let warned = answer["error"].as_str().unwrap().contains("before trying again");
+        assert_eq!(warned, open, "{answer}");
+    }
+    let (url, _) = peer_answering(|| StatusCode::OK.into_response()).await;
+    link_acme(&state, &url, &uid).await;
+    assert!(unconfirmed(&create(&state, Some(&uid), "en").await.1), "no number");
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let hangs_up = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            let _ = tokio::io::AsyncReadExt::read(&mut stream, &mut [0; 1024]).await;
+        }
+    });
+    for (url, open) in [(hangs_up.as_str(), true), ("http://127.0.0.1:1", false)] {
+        link_acme(&state, url, &uid).await;
+        assert_eq!(unconfirmed(&comment().await), open, "{url}");
+        assert_eq!(unconfirmed(&create(&state, Some(&uid), "en").await.1), open, "{url}");
+    }
+}

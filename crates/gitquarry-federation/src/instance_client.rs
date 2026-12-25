@@ -344,6 +344,8 @@ pub async fn confirm_name(web_base_url: &str, name: &str, transport: PeerTranspo
 ///
 /// A refusal is a [`UserError`] with the peer's status but not its body,
 /// which is another instance's text and goes nowhere near this one's users.
+///
+/// Any other error may come after the peer took it, see [`may_be_done`].
 pub async fn post_comment(
     web_base_url: &str,
     repo_name: &str,
@@ -360,12 +362,46 @@ pub async fn post_comment(
         .send()
         .await
         .with_context(|| url.unreachable())?;
-    if !resp.status().is_success() {
-        let status = resp.status();
+    let status = resp.status();
+    // After which it may have been stored.
+    if status.is_server_error() {
+        bail!(url.refused(status));
+    }
+    if !status.is_success() {
         let shown = UserError::translated(move |l| remote_pulls::comment_refused(l, status.as_u16()));
         return Err(anyhow::Error::new(url.refused(status)).context(shown));
     }
     Ok(())
+}
+
+/// Whether the peer may have done what [`post_comment`] or
+/// [`open_merge_request`] asked although it ended in `error`: it got the
+/// request, and neither refused nor confirmed it.
+pub fn may_be_done(error: &anyhow::Error) -> bool {
+    if error.is::<UserError>() {
+        return false;
+    }
+    match error.downcast_ref::<PeerCallError>() {
+        Some(PeerCallError::Unreachable { .. }) => !error
+            .downcast_ref::<reqwest::Error>()
+            .is_some_and(reqwest::Error::is_connect),
+        Some(
+            PeerCallError::Status { .. }
+            | PeerCallError::TooLarge { .. }
+            | PeerCallError::Interrupted { .. }
+            | PeerCallError::Malformed { .. },
+        ) => true,
+        Some(
+            PeerCallError::InvalidUrl { .. }
+            | PeerCallError::NoHost { .. }
+            | PeerCallError::NoPort { .. }
+            | PeerCallError::ResolveTimeout { .. }
+            | PeerCallError::Unresolvable { .. }
+            | PeerCallError::NoAddress { .. }
+            | PeerCallError::InternalAddress { .. },
+        )
+        | None => false,
+    }
 }
 
 /// The body of a peer's `POST /_api/pulls`.
@@ -390,7 +426,7 @@ pub struct NewPeerMerge<'a> {
 /// or the token reads the same whichever it was: a peer that tells them apart
 /// would otherwise tell a repo the token can't see from one that isn't there.
 ///
-/// Any other error may come after the peer opened it.
+/// Any other error may come after the peer opened it, see [`may_be_done`].
 pub async fn open_merge_request(
     web_base_url: &str,
     new: &NewPeerMerge<'_>,

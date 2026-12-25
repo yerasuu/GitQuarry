@@ -3,7 +3,7 @@
 //! to. `gitquarry-federation` makes the call, as it does for a comment, because
 //! it keeps the credentials. Both branches have to be on the peer already.
 
-use super::federation_proxy;
+use super::federation_proxy::{self, PeerWrite};
 use super::remote_repo::render_remote_header;
 use super::repo::merges::{NewMergeFormValues, new_merge_form};
 use super::{
@@ -13,7 +13,6 @@ use crate::auth::web::login;
 use axum::extract::{Form, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{Html, IntoResponse, Redirect, Response};
-use gitquarry_core::app::FederationLink;
 use gitquarry_core::storage::audit;
 use gitquarry_core::validate;
 use gitquarry_i18n::Locale;
@@ -108,6 +107,12 @@ impl<'a> NewRemoteMerge<'a> {
     }
 }
 
+/// The number the peer gave it.
+#[derive(Deserialize)]
+struct Opened {
+    number: u64,
+}
+
 /// `POST /_remote_pulls/create`, for any logged-in user with a credential for
 /// the peer. A refusal shows the form again with everything typed still in it.
 /// An account over its rate of merge request views gets a 429.
@@ -138,11 +143,22 @@ pub(crate) async fn handler_create_post(
     let link_name = format!("_remote/{}/{repo}", form.peer);
 
     let opened = match NewRemoteMerge::checked(&form, &repo) {
-        Ok(new) => ask_federation(federation, &new, &user.uid.to_string(), locale).await,
+        Ok(new) => {
+            let write = PeerWrite {
+                action: "create",
+                peer: &form.peer,
+                repo: &repo,
+                number: None,
+                body: &new,
+            };
+            federation_proxy::write_on_peer::<Opened>(&ctx, federation, &user, &write, locale)
+                .await
+                .map_err(|refusal| refusal.unwrap_or_else(|| t::create_unconfirmed(locale)))
+        }
         Err(e) => Err(e.to_string()),
     };
     let refusal = match opened {
-        Ok(number) => {
+        Ok(Opened { number }) => {
             audit::record(
                 ctx.backend().as_ref(),
                 &ctx.cipher,
@@ -170,21 +186,4 @@ pub(crate) async fn handler_create_post(
     let topnav = login::topnav(&ctx, &headers).await;
     let page = layout_for_viewer(&ctx, &headers, &repo, &header, &body, &topnav, locale).await;
     Ok((StatusCode::BAD_REQUEST, Html(page)).into_response())
-}
-
-/// The number the peer gave it, or why there is none, worded for the user.
-async fn ask_federation(
-    federation: &FederationLink,
-    new: &NewRemoteMerge<'_>,
-    user_uid: &str,
-    locale: Locale,
-) -> Result<u64, String> {
-    #[derive(Deserialize)]
-    struct Opened {
-        number: u64,
-    }
-    federation_proxy::write_on_peer::<Opened>(federation, "create", new, user_uid, locale)
-        .await
-        .map(|opened| opened.number)
-        .map_err(|refusal| refusal.unwrap_or_else(|| t::create_unconfirmed(locale)))
 }

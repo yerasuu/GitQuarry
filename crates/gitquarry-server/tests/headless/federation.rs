@@ -280,7 +280,10 @@ async fn a_node_without_a_ui_is_linked_browsed_forked_and_proposed_to() {
         page.body
     );
     let trail = alice.get(&a, "/_audit").await.body;
-    assert!(trail.contains(&format!("_remote/node-b/{REPO}#2")), "{trail}");
+    for (action, number) in [("merge_request.comment", 1), ("merge_request.create", 2)] {
+        assert!(trail.contains(action), "no {action} entry: {trail}");
+        assert!(trail.contains(&format!("_remote/node-b/{REPO}#{number}")), "{trail}");
+    }
 
     let page = create(REPO, "nowhere").await;
     assert_eq!(page.status, StatusCode::BAD_REQUEST);

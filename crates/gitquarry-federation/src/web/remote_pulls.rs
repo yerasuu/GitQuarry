@@ -26,7 +26,7 @@ use gitquarry_i18n::Locale;
 use gitquarry_i18n::web::remote_pulls as t;
 use gitquarry_wire::ipc::{json_error, json_response};
 use gitquarry_wire::without_contents;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 /// A bucket that can't be read must not pass for a peer or a credential that
 /// isn't there: the user would link again what already is.
@@ -82,6 +82,23 @@ async fn writable_peer(
     }
 }
 
+/// The answer to a write the peer didn't confirm: why, in `failed`'s words
+/// unless `error` has its own, and in `unconfirmed` whether it may have been
+/// done all the same, for core's audit trail.
+fn not_done(locale: Locale, failed: fn(Locale) -> String, error: &anyhow::Error) -> Response {
+    #[derive(Serialize)]
+    struct NotDone {
+        error: String,
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        unconfirmed: bool,
+    }
+    let answer = NotDone {
+        error: explain_in(locale, failed, error),
+        unconfirmed: instance_client::may_be_done(error),
+    };
+    json_response(StatusCode::BAD_GATEWAY, &answer)
+}
+
 pub(crate) async fn handler_comment_post(
     State(state): State_,
     headers: HeaderMap,
@@ -102,10 +119,14 @@ pub(crate) async fn handler_comment_post(
     .await
     {
         Ok(()) => json_response(StatusCode::OK, &serde_json::json!({ "ok": true })),
-        Err(e) => json_error(
-            StatusCode::BAD_GATEWAY,
-            &explain_in(forwarded_locale(&headers), t::comment_failed, &e),
-        ),
+        Err(e) => {
+            let failed = if instance_client::may_be_done(&e) {
+                t::comment_unconfirmed
+            } else {
+                t::comment_failed
+            };
+            not_done(forwarded_locale(&headers), failed, &e)
+        }
     }
 }
 
@@ -145,9 +166,6 @@ pub(crate) async fn handler_create_post(
     match instance_client::open_merge_request(&peer.web_base_url, &new, &credential.secret, state.peer_transport).await
     {
         Ok(number) => json_response(StatusCode::OK, &serde_json::json!({ "number": number })),
-        Err(e) => json_error(
-            StatusCode::BAD_GATEWAY,
-            &explain_in(forwarded_locale(&headers), t::create_unconfirmed, &e),
-        ),
+        Err(e) => not_done(forwarded_locale(&headers), t::create_unconfirmed, &e),
     }
 }
