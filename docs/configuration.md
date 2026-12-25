@@ -65,10 +65,10 @@ An ssh push to a repo that doesn't exist is refused, as a fetch of it is, unless
 in that namespace, with `push_create_visibility`: `private` unless set, whatever
 the visibility of the other repos there. A push over HTTP never creates a repo.
 Under a name that a repo moved away from, the new repo is
-no more open than the moved one either (`limited` and `unlisted` together give
-`private`). Repos that exist are not changed by these keys. Both can be given as
-`GITQUARRY__ALLOW_PUSH_CREATE` and `GITQUARRY__PUSH_CREATE_VISIBILITY` or with
-`--set`; any other visibility stops startup.
+no more open than the moved one either, even if that one was deleted since
+(`limited` and `unlisted` together give `private`). Repos that exist are not
+changed by these keys. Both can be given as `GITQUARRY__ALLOW_PUSH_CREATE` and
+`GITQUARRY__PUSH_CREATE_VISIBILITY` or with `--set`; any other visibility stops startup.
 
 Repo webhooks are delivered from the server itself, so a destination is
 checked before any request leaves: `https://` only (`http://` with

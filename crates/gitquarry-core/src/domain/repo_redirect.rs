@@ -4,6 +4,8 @@
 //!
 //! [`ended`] and [`remove_ended`] are for the entries that outlived their use.
 //!
+//! [`visibility_of_former`] is for creating a repo under a former name.
+//!
 //! [`moved`] is only for reading. A caller answers with the new name, or serves a fetch
 //! under it, once it has checked that whoever asks may see the repo *under
 //! that name*: permissions follow from the namespace in a name, and the one in
@@ -14,7 +16,7 @@
 use crate::app::{AppContext, ResolvedRepo};
 use crate::auth::access;
 use crate::crypto::Cipher;
-use crate::storage::entities::RepoConfig;
+use crate::storage::entities::{RepoConfig, Visibility};
 use crate::storage::uid::Uid;
 use crate::storage::{self, Backend, Cas, REPOS_PREFIX, settings};
 use anyhow::Result;
@@ -67,6 +69,25 @@ pub async fn moved(ctx: &AppContext, former: &str) -> Result<Option<Moved>> {
         resolved,
         config,
     }))
+}
+
+/// The visibility of the repo that was called `former` before a move, also
+/// where [`moved`] finds none because the repo is soft-deleted or `former` is
+/// claimed: clones of it may still push to that name. `None` if no redirect
+/// says which repo that was, or its config is gone.
+///
+/// Whoever is refused by [`moved`]'s rule mustn't be told it.
+///
+/// # Errors
+///
+/// The redirect or the repo's config couldn't be read.
+pub async fn visibility_of_former(ctx: &AppContext, former: &str) -> Result<Option<Visibility>> {
+    let backend = ctx.backend();
+    let Some(uid) = settings::repo_redirect(backend.as_ref(), &ctx.cipher, former).await? else {
+        return Ok(None);
+    };
+    let found = settings::find_repo_config(backend.as_ref(), uid.as_str(), &ctx.cipher).await?;
+    Ok(found.map(|(config, _etag)| config.visibility))
 }
 
 /// Why a redirect will never be right again.

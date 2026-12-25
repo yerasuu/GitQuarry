@@ -242,8 +242,9 @@ struct AskedRepo {
     name: String,
     /// The visibility of the repo a push creates under `name`, `None` where a
     /// push creates none. For a name a repo moved from, never more open than
-    /// that repo: the push may come from a clone whose remote was never
-    /// updated, and a private repo's contents must not end up in a public one.
+    /// that repo, deleted since or not: the push may come from a clone whose
+    /// remote was never updated, and a private repo's contents must not end up
+    /// in a public one.
     create_as: Option<Visibility>,
 }
 
@@ -350,25 +351,23 @@ impl ConnHandler {
     /// Any other push, which says where the repo went: it must not land in a
     /// repo other than the one its remote names.
     async fn asked_repo(&self, user: &User, git_subcmd: &str, name: String) -> Result<AskedRepo> {
-        let as_asked = |name| AskedRepo {
-            name,
-            create_as: self.ctx.push_create,
-        };
         if self.ctx.resolve_repo(&name).await?.is_some() {
-            return Ok(as_asked(name));
+            return Ok(AskedRepo { name, create_as: None });
         }
+        let create_as = match self.ctx.push_create {
+            Some(configured) if git_subcmd == "receive-pack" => {
+                let former = domain::repo_redirect::visibility_of_former(&self.ctx, &name).await?;
+                Some(former.map_or(configured, |former| configured.strictest(former)))
+            }
+            _ => None,
+        };
         let Some(moved) = domain::repo_redirect::moved(&self.ctx, &name).await? else {
-            return Ok(as_asked(name));
+            return Ok(AskedRepo { name, create_as });
         };
         let backend = self.ctx.backend();
         let permission =
             access::effective_permission_for_user(backend.as_ref(), &self.ctx.cipher, user, &moved.full_name).await?;
-        let create_as = self
-            .ctx
-            .push_create
-            .map(|configured| configured.strictest(moved.config.visibility));
         if permission < Some(Permission::Reporter) {
-            // Whoever lost access to the repo may still have a clone of it.
             return Ok(AskedRepo { name, create_as });
         }
         if git_subcmd == "receive-pack" {
@@ -380,7 +379,10 @@ impl ConnHandler {
                 moved.full_name
             );
         }
-        Ok(as_asked(moved.full_name))
+        Ok(AskedRepo {
+            name: moved.full_name,
+            create_as: None,
+        })
     }
 
     /// Whether `user` owns the namespace a repo called `name` goes in: their

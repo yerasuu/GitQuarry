@@ -237,6 +237,7 @@ serves for the running version.
 
 ### Fixed
 
+- With `allow_push_create = true`, an ssh push to the former name of a repo that was moved and then deleted creates one no more open than the deleted one, as for a repo that was only moved. It took `push_create_visibility` alone, so the push of an old clone of a private repo could publish it where that is `public`.
 - The merge requests of a peer's repo that the peer doesn't list as public (unlisted, limited or private) open again under `/_remote/<peer>/<repo>` for a user with a credential for that peer on `/_account/tokens`, as long as the peer accepts it for the repo. They answered 404 to everyone. The rest of such a repo still does, and so do its merge requests without a credential or with one the peer rejects.
 - A merge request whose reviews are over `[api] max_response_bytes`, alone or with its comments, can be viewed the same way: the view holds the oldest reviews that fit, and `gq mr view` and `gq mcp` fetch the rest.
 - A merge request whose comments are over `[api] max_response_bytes` (1 MiB) can be viewed through the API, `gq mr view` and `gq mcp`, which answered `response_too_large`. The view holds the oldest comments that fit and says how many there are in `comments_total`; `gq` fetches the rest.
