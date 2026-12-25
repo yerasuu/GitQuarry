@@ -106,7 +106,8 @@ pub struct GossipCandidateWire {
 #[derive(Debug, Deserialize)]
 pub struct AnnounceRequest {
     pub instance: GossipCandidateWire,
-    #[serde(default)]
+    /// Only the first [`MAX_RELAYED_CANDIDATES`] are read.
+    #[serde(default, deserialize_with = "crate::capped::first::<_, _, MAX_RELAYED_CANDIDATES>")]
     pub known_peers: Vec<GossipCandidateWire>,
 }
 
