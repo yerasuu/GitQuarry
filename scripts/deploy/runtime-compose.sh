@@ -86,6 +86,10 @@ install)
     ;;
 start)
     colour "$1"
+    # Podman refuses to recreate a container while another, even a stopped
+    # one, shares its network namespace, so the modules of the colour's last
+    # run go before its core does.
+    compose --profile "$1" --profile "modules-$1" rm -f -s "gitquarry-tracker-$1" "gitquarry-artifacts-$1"
     GITQUARRY_IMAGE=$(image_of "$2") compose --profile "$1" up -d --no-deps "gitquarry-$1"
     # Recreated, not just started: a module joins its core's network
     # namespace when it starts, and the core above may be a new container.
