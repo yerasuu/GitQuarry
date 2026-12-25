@@ -63,6 +63,28 @@ struct ReclaimMark {
     taken_at: u64,
 }
 
+/// Whether `key` is where a package blob is stored.
+pub(crate) fn is_blob(key: &str) -> bool {
+    key.strip_prefix(BLOBS_PREFIX).is_some_and(|rest| rest.starts_with('/'))
+}
+
+/// The keys of the blobs named by the version record at `key`, still `sealed`.
+///
+/// # Errors
+///
+/// The record doesn't decrypt, or isn't one.
+pub(crate) fn blobs_of(cipher: &Cipher, key: &str, sealed: &[u8]) -> Result<Vec<String>> {
+    let plain = cipher
+        .open(key, sealed)
+        .context("reading which blobs the version needs")?;
+    let record: VersionFiles = rmp_serde::from_slice(&plain).with_context(|| format!("{key} is invalid"))?;
+    Ok(record
+        .files
+        .into_iter()
+        .map(|file| format!("{BLOBS_PREFIX}/{}", file.sha256))
+        .collect())
+}
+
 /// What became of the blobs the restored package versions name and the live
 /// bucket lacked. Under a dry run, what would.
 #[derive(Debug, Default)]

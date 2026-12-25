@@ -188,7 +188,8 @@ fail the restore; finding them rebuilds the repo in the temporary directory
 The replica never stores an object that doesn't decrypt: the run ends as partial
 naming it, and copies it once the live one is good again. While a pack is
 damaged, the replica keeps the repo's previous `refs.json`, or none if it never
-had one. Packs, LFS objects and release files that the replica already holds at
+had one; a package version with a damaged file is likewise not copied until the
+file is. Packs, LFS objects and release files that the replica already holds at
 the right size are not read again, so damage there goes unnoticed; delete such an
 object at the replica and the next backup copies it again.
 

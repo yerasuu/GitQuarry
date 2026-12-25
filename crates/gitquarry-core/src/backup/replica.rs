@@ -26,7 +26,8 @@
 //! or a publish during the run never leaves the replica naming a pack, an asset
 //! or a blob it lacks; see [`super::heads`]. When a pack of a repo fails to copy
 //! or a repack replaces it first, the replica keeps that repo's previous
-//! `refs.json`; the same goes for a release and its assets.
+//! `refs.json`; the same goes for a release and its assets, and for a package
+//! version and its blobs.
 //!
 //! ## What gets skipped
 //!
@@ -63,15 +64,17 @@
 
 use crate::backup::authenticate;
 use crate::backup::deletion;
-use crate::backup::heads::{self, BrokenDirs, Copied, Destination};
+use crate::backup::heads::{self, Broken, Copied, Destination};
 use crate::backup::inventory::{self, Class, Selection};
 use crate::backup::pager::KeyPages;
 use crate::backup::replica_mark;
 use crate::backup::report::BackupRun;
+use crate::backup::restore_blobs;
 use crate::crypto::Cipher;
 use crate::storage::Backend;
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use futures::stream::{self, StreamExt};
+use std::collections::HashSet;
 use std::sync::Arc;
 
 /// Objects at or under this size are copied through memory and compared
@@ -166,7 +169,7 @@ pub async fn sync(
 
     let batch = concurrency.max(1) * 4;
     let heads = heads::read(src, Some(dest), |class| selection.includes(class), batch, run).await?;
-    let mut broken = BrokenDirs::default();
+    let mut broken = Broken::default();
 
     // The whole bucket, not a list of known prefixes: a prefix nobody
     // taught this module about is exactly the data `Class::Unknown` exists
@@ -209,6 +212,7 @@ pub async fn sync(
         run_batch(src, cipher, dest, pending, &mut broken, run).await;
     }
 
+    let lost_blobs = Arc::new(broken.take_package_blobs());
     let at_dest = Destination {
         backend: dest,
         prefix: "",
@@ -216,8 +220,12 @@ pub async fn sync(
     heads::write(heads, broken, at_dest, batch, run, |key, sealed| {
         let dest = Arc::clone(dest);
         let cipher = Arc::clone(cipher);
+        let lost_blobs = Arc::clone(&lost_blobs);
         async move {
-            let outcome = put_small(dest.as_ref(), &cipher, &key, sealed, true).await;
+            let outcome = match ensure_blobs_copied(&cipher, &key, &sealed, &lost_blobs) {
+                Ok(()) => put_small(dest.as_ref(), &cipher, &key, sealed, true).await,
+                Err(e) => Err(e),
+            };
             (key, outcome)
         }
     })
@@ -226,6 +234,25 @@ pub async fn sync(
         deletion::release_purged(src.as_ref(), dest, cipher, run).await?;
     }
     Ok(())
+}
+
+/// # Errors
+///
+/// The object at `key` is a package version that names one of the `lost` blobs,
+/// or that can't be read to tell.
+fn ensure_blobs_copied(cipher: &Cipher, key: &str, sealed: &[u8], lost: &HashSet<String>) -> Result<()> {
+    if lost.is_empty() || !inventory::is_package_version(key) {
+        return Ok(());
+    }
+    match restore_blobs::blobs_of(cipher, key, sealed)?
+        .into_iter()
+        .find(|blob| lost.contains(blob))
+    {
+        Some(blob) => Err(anyhow!(
+            "withheld, {blob} failed to copy or was deleted meanwhile; the next run tries again"
+        )),
+        None => Ok(()),
+    }
 }
 
 /// One object still to copy.
@@ -268,7 +295,7 @@ async fn run_batch(
     cipher: &Arc<Cipher>,
     dest: &Arc<dyn Backend>,
     batch: Vec<Work>,
-    broken: &mut BrokenDirs,
+    broken: &mut Broken,
     run: &mut BackupRun,
 ) {
     let concurrent = batch.len();

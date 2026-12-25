@@ -33,7 +33,7 @@
 //! rather than at everything.
 
 use crate::backup::deletion::{self, RestoredDeletion};
-use crate::backup::heads::{self, BrokenDirs, Copied, Destination};
+use crate::backup::heads::{self, Broken, Copied, Destination};
 use crate::backup::inventory::{self, Class, Selection, is_package_version};
 use crate::backup::pager::{KeyPages, PAGE_SIZE};
 use crate::backup::report::BackupRun;
@@ -217,7 +217,7 @@ pub async fn capture(
     } else {
         None
     };
-    let mut broken = BrokenDirs::default();
+    let mut broken = Broken::default();
 
     // Paged, not one flat listing: the entity set is small on a small
     // instance and millions of objects on a large one, and this pass has to

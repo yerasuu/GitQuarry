@@ -344,3 +344,51 @@ async fn a_replica_blob_that_does_not_verify_is_a_failure_and_is_not_written() {
         assert!(raw(&instance.live, &key(sha)).await.is_none(), "{sha}");
     }
 }
+
+async fn replicate(live: &Arc<dyn Backend>, replica: &Arc<dyn Backend>) -> BackupRun {
+    let mut run = BackupRun::starting("path:/tmp/replica", Trigger::Cli);
+    replica::sync(live, &cipher(), replica, Selection::default(), 2, &mut run)
+        .await
+        .unwrap();
+    run.finish();
+    run
+}
+
+/// Nothing is ever deleted at the replica, so a record stored there without its
+/// blob would stay for good once the version is deleted at the source.
+#[tokio::test]
+async fn a_version_whose_blob_could_not_be_replicated_is_withheld() {
+    for deleted_next in [true, false] {
+        let Instance { live, files, dirs, .. } = &Instance::backed_up().await;
+        let replica = backend(&dirs[2].path().join("replica"));
+        let damaged = key(&files[0].0);
+        let good = raw(live, &damaged).await.unwrap();
+        plant(live, &damaged, "sealed for another key", b"a small file").await;
+
+        let run = replicate(live, &replica).await;
+
+        assert_eq!(run.outcome, Outcome::Partial);
+        assert!(raw(&replica, RECORD).await.is_none(), "{:?}", run.failures);
+        let withheld = format!("{RECORD}: withheld, {damaged}");
+        assert!(
+            run.failures.iter().any(|line| line.starts_with(&withheld)),
+            "{:?}",
+            run.failures
+        );
+
+        if deleted_next {
+            for key in [RECORD, &damaged, &key(&files[1].0)] {
+                live.delete(key).await.unwrap();
+            }
+        } else {
+            let (_, etag) = live.get(&damaged).await.unwrap();
+            live.put_cas(&damaged, good, etag.as_deref()).await.unwrap();
+        }
+        let run = replicate(live, &replica).await;
+
+        assert_eq!(run.outcome, Outcome::Ok, "{:?}", run.failures);
+        assert_eq!(raw(&replica, RECORD).await, raw(live, RECORD).await);
+        assert_eq!(raw(&replica, RECORD).await.is_none(), deleted_next);
+        assert_eq!(raw(&replica, &damaged).await.is_none(), deleted_next);
+    }
+}

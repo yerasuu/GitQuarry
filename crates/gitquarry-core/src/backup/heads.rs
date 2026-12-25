@@ -24,12 +24,18 @@
 //! under the same name since [`read`] may need blobs the run didn't list, and
 //! the record read before it names blobs that may be gone: it is withheld.
 //!
+//! One whose blob failed to copy is left to the caller ([`Broken`]). The replica
+//! withholds it, since it would keep the record for good if the version were
+//! deleted before the next run. A snapshot keeps it: its restore looks for the
+//! blobs elsewhere and names the ones it doesn't find.
+//!
 //! In between they wait, still sealed, in an unlinked scratch file: a run's
 //! memory must not grow with the number of repos.
 
 use crate::backup::inventory::{self, Class};
 use crate::backup::pager::KeyPages;
 use crate::backup::report::BackupRun;
+use crate::backup::restore_blobs;
 use crate::storage::Backend;
 use crate::storage::remote::MANIFEST_SUFFIX;
 use anyhow::{Context, Result, anyhow, bail};
@@ -53,25 +59,37 @@ pub(crate) enum Copied {
     Vanished,
 }
 
-/// Directories ([`inventory::named_dir`]) with a pack or an asset that didn't
-/// make it into the backup, whose heads [`write`] withholds.
+/// What didn't make it into the backup, for the heads that need it.
 #[derive(Default)]
-pub(crate) struct BrokenDirs(HashSet<String>);
+pub(crate) struct Broken {
+    /// Directories ([`inventory::named_dir`]) lacking a pack or an asset, whose
+    /// heads [`write`] withholds.
+    dirs: HashSet<String>,
+    package_blobs: HashSet<String>,
+}
 
-impl BrokenDirs {
-    /// Notes that `key` isn't in the backup; anything but a pack or an asset is
-    /// ignored. One that vanished counts, since a repack replaces a pack with
-    /// one this run may not have listed.
+impl Broken {
+    /// Notes that `key` isn't in the backup; anything but a pack, an asset or a
+    /// package blob is ignored. One that vanished counts, since a repack
+    /// replaces a pack with one this run may not have listed.
     pub(crate) fn lost(&mut self, key: &str) {
-        if let Some((parent, _name)) = key.rsplit_once('/')
+        if restore_blobs::is_blob(key) {
+            self.package_blobs.insert(key.to_string());
+        } else if let Some((parent, _name)) = key.rsplit_once('/')
             && (parent.ends_with("/objects/pack") || parent.ends_with("/assets"))
         {
-            self.0.insert(format!("{parent}/"));
+            self.dirs.insert(format!("{parent}/"));
         }
     }
 
+    /// The keys of the package blobs noted. [`write`] doesn't look at them: only
+    /// the version record tells which it needs, and it is sealed.
+    pub(crate) fn take_package_blobs(&mut self) -> HashSet<String> {
+        std::mem::take(&mut self.package_blobs)
+    }
+
     fn withholds(&self, key: &str) -> bool {
-        inventory::named_dir(key).is_some_and(|dir| self.0.contains(&dir))
+        inventory::named_dir(key).is_some_and(|dir| self.dirs.contains(&dir))
     }
 }
 
@@ -274,7 +292,7 @@ async fn still_published(src: &dyn Backend, key: &str, sealed: &[u8]) -> Result<
 /// The scratch file can't be read back. A failed `copy` is counted in `run`.
 pub(crate) async fn write<F, Fut>(
     mut heads: Heads,
-    mut broken: BrokenDirs,
+    mut broken: Broken,
     dest: Destination<'_>,
     concurrency: usize,
     run: &mut BackupRun,
@@ -338,7 +356,7 @@ where
                     Err(e) => {
                         // A repo whose catalog wasn't stored keeps its old refs too.
                         if let Some(dir) = inventory::named_dir(&key) {
-                            broken.0.insert(dir);
+                            broken.dirs.insert(dir);
                         }
                         run.count_failure(class, &key, &format!("{e:#}"));
                     }
