@@ -183,6 +183,12 @@ fn require_whole_repo(principal: &ApiPrincipal, uid: &Uid) -> Result<(), ApiErro
     })
 }
 
+/// Whether a request that may read `uid` in some other area may read its
+/// merge requests too, as [`Gate::open`] decides it for [`Access::Read`].
+pub(super) fn may_read(principal: &ApiPrincipal, uid: &Uid) -> bool {
+    principal.ceiling(Area::Repo, uid) >= Some(Operation::Read.needs()) && require_whole_repo(principal, uid).is_ok()
+}
+
 /// A repo the request may act on, and the permission it acts with: the
 /// lower of the owner's and the token's.
 struct Gate {

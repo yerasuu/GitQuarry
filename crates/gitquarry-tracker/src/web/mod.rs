@@ -198,6 +198,10 @@ pub fn router(state: Arc<TrackerState>) -> Router {
             "/_internal/tracker/merge-request-merged",
             post(push::handler_merge_request_merged),
         )
+        .route(
+            "/_internal/tracker/merge-request-referenced",
+            post(push::handler_merge_request_referenced),
+        )
         .layer(axum::middleware::from_fn_with_state(
             Arc::clone(&listings),
             listing::forget_on_write,

@@ -26,6 +26,7 @@ mod push;
 mod rejection;
 mod review;
 mod state;
+mod tracker_push;
 
 pub use diff::{Compared, MrDiff, compared, conflicts, diff, fast_forwardable};
 pub use merge::{MergeOutcome, MergePreview, mark_merged_externally, merge, merge_and_delete_source, preview_merge};
@@ -50,6 +51,7 @@ use gitquarry_wire::PartialListing;
 use gitquarry_wire::time::now_stamp;
 use gitquarry_wire::without_contents;
 use rejection::reject;
+use std::collections::BTreeSet;
 use tracing::warn;
 
 async fn branch_exists(remote: &Remote, branch: &str) -> Result<bool> {
@@ -200,8 +202,22 @@ pub async fn preview_create(
 }
 
 /// Stores the merge request [`preview_create`] describes under the next
-/// number, refused for the same reasons.
+/// number, refused for the same reasons, and has the tracker record it on
+/// the issues it mentions.
 pub async fn create(
+    ctx: &AppContext,
+    target: &ResolvedRepo,
+    new: NewMergeRequest<'_>,
+    locale: gitquarry_i18n::Locale,
+) -> Result<MergeRequestMeta> {
+    let mr = import(ctx, target, new, locale).await?;
+    tracker_push::referenced(ctx, target, mr.number, tracker_push::mentioned_issues(&mr), &mr.author);
+    Ok(mr)
+}
+
+/// [`create`] for a merge request copied from another forge: the `#N` in its
+/// text are that forge's numbers, so no issue here is told of them.
+pub async fn import(
     ctx: &AppContext,
     target: &ResolvedRepo,
     new: NewMergeRequest<'_>,
@@ -376,7 +392,7 @@ pub struct MrMetadataEdit<'a> {
 /// bails with an error naming it, before anything is written. A name the
 /// merge request already holds in that role is kept without the check, so a
 /// revoked grant doesn't block later edits. `actor` is who edited it, named in
-/// the event.
+/// the event and on the issues the edit makes it mention.
 pub async fn edit_metadata(
     ctx: &AppContext,
     target: &ResolvedRepo,
@@ -385,7 +401,11 @@ pub async fn edit_metadata(
     actor: &str,
     locale: gitquarry_i18n::Locale,
 ) -> Result<Cas> {
-    let (mr, etag) = edited(ctx, target, number, &edit, locale).await?;
+    let Edited {
+        mr,
+        etag,
+        newly_mentioned,
+    } = edited(ctx, target, number, &edit, locale).await?;
     let cas = merge_requests::put_merge_request(ctx.backend().as_ref(), &ctx.cipher, &target.uid, &mr, etag.as_deref())
         .await?;
     if cas == Cas::Ok {
@@ -400,6 +420,7 @@ pub async fn edit_metadata(
                 merge_commit_sha: None,
             },
         );
+        tracker_push::referenced(ctx, target, number, newly_mentioned, actor);
     }
     Ok(cas)
 }
@@ -413,21 +434,29 @@ pub async fn preview_edit(
     edit: &MrMetadataEdit<'_>,
     locale: gitquarry_i18n::Locale,
 ) -> Result<MergeRequestMeta> {
-    Ok(edited(ctx, target, number, edit, locale).await?.0)
+    Ok(edited(ctx, target, number, edit, locale).await?.mr)
 }
 
-/// `number` with `edit` applied, and the etag it was read at.
+struct Edited {
+    mr: MergeRequestMeta,
+    /// The one `mr` was read at.
+    etag: Option<String>,
+    /// Issues the edit makes `mr` mention that it didn't before.
+    newly_mentioned: BTreeSet<u64>,
+}
+
+/// `number` with `edit` applied.
 async fn edited(
     ctx: &AppContext,
     target: &ResolvedRepo,
     number: u64,
     edit: &MrMetadataEdit<'_>,
     locale: gitquarry_i18n::Locale,
-) -> Result<(MergeRequestMeta, Option<String>)> {
+) -> Result<Edited> {
     let title =
         crate::validate::validate_issue_title(edit.title).map_err(|e| reject(RejectionKind::Invalid, e.to_string()))?;
     let (config, _etag) = target.remote.get_repo_config().await?;
-    let known_labels: std::collections::BTreeSet<&str> = config.labels.iter().map(|l| l.name.as_str()).collect();
+    let known_labels: BTreeSet<&str> = config.labels.iter().map(|l| l.name.as_str()).collect();
     let mut labels = Vec::new();
     for name in edit.labels_csv.split(',').map(str::trim).filter(|n| !n.is_empty()) {
         if !known_labels.contains(name) {
@@ -470,8 +499,10 @@ async fn edited(
         reviewers.push(username.to_string());
     }
 
+    let mentioned = tracker_push::mentioned_issues(&mr);
     mr.title = title;
     mr.description = edit.description.to_string();
+    let newly_mentioned = &tracker_push::mentioned_issues(&mr) - &mentioned;
     mr.labels = labels;
     mr.assignees = assignees;
     mr.requested_reviewers = reviewers;
@@ -490,7 +521,11 @@ async fn edited(
         let _ = edit.milestone;
     }
     mr.updated_at = now_stamp();
-    Ok((mr, etag))
+    Ok(Edited {
+        mr,
+        etag,
+        newly_mentioned,
+    })
 }
 
 /// `Err` if `number` doesn't exist — a comment can't be left on an MR that

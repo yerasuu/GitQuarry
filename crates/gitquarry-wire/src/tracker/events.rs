@@ -38,4 +38,20 @@ pub struct MergeRequestMergedNotification {
     pub description: String,
 }
 
+/// `POST /_internal/tracker/merge-request-referenced` (core → tracker): pushed
+/// once a merge request is stored whose title or description mentions issues
+/// it didn't mention before. It carries no text of the merge request: an
+/// issue's history is read with `tracker:*` scopes alone, which don't reach
+/// merge requests.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MergeRequestReferencedNotification {
+    pub repo_uid: crate::Uid,
+    pub mr_number: u64,
+    /// Who wrote the mention: the actor of each issue event it records.
+    pub actor: String,
+    /// The issues newly mentioned; a number that names no issue is skipped.
+    pub issues: BTreeSet<u64>,
+}
+
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;

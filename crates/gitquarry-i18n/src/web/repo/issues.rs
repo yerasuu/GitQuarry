@@ -276,6 +276,10 @@ msg!(event_closed_by_merge_request() {
     Locale::Es => "cerro el issue con el merge request",
     Locale::En => "closed the issue with merge request",
 });
+msg!(event_referenced_by_merge_request() {
+    Locale::Es => "menciono el issue en el merge request",
+    Locale::En => "mentioned the issue in merge request",
+});
 msg!(event_reopened() { Locale::Es => "reabrio el issue en", Locale::En => "reopened the issue in" });
 msg!(event_state_changed() { Locale::Es => "cambio el estado:", Locale::En => "changed the state:" });
 msg!(event_parent_changed() { Locale::Es => "cambio el padre:", Locale::En => "changed the parent:" });

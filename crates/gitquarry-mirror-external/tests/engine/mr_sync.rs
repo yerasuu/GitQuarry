@@ -8,7 +8,7 @@ use axum::body::Bytes;
 use axum::extract::{Request, State};
 use axum::http::{Method, StatusCode};
 use axum::response::{IntoResponse, Response};
-use gitquarry_core::app::{AppContext, ResolvedRepo};
+use gitquarry_core::app::{AppContext, ResolvedRepo, TrackerLink};
 use gitquarry_core::domain::merge_request::{self, NewMergeRequest};
 use gitquarry_core::storage::merge_requests::{self, CommentAnchor, DiffSide, MrComment, MrStatus};
 use gitquarry_mirror_external::access::{self, ExternalMirror, ExternalMirrorProvider, ExternalPrLink, SyncDirection};
@@ -404,6 +404,40 @@ async fn discovers_a_new_remote_mr_and_links_it() {
     let links = w.links().await;
     assert_eq!(links.len(), 1);
     assert_eq!((links[0].external_number, links[0].local_number), (7, local[0].number));
+}
+
+/// `#N` in an imported text is the other forge's issue N, which has nothing
+/// to do with the local one.
+#[tokio::test]
+async fn an_imported_mr_tells_the_tracker_of_no_mention() {
+    let calls = Arc::new(RwLock::new(Vec::<String>::new()));
+    let seen = Arc::clone(&calls);
+    let tracker = axum::Router::new().fallback(move |req: Request| {
+        seen.write().unwrap().push(req.uri().path().to_string());
+        std::future::ready(StatusCode::OK)
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base_url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, tracker).await.unwrap() });
+
+    let mut w = world(
+        SyncDirection::Bidirectional,
+        with_mr(FakeMr::open(7, "feature", "fixes #1", "alice", T0)),
+    )
+    .await;
+    w.ctx.tracker = Some(TrackerLink {
+        base_url,
+        internal_token: "unused".to_string(),
+        http: gitquarry_wire::ipc::loopback_client().unwrap(),
+    });
+    w.sweep().await;
+    assert_eq!(w.local_mrs().await.len(), 1);
+    w.local_mr("for #2", "bob").await;
+    w.ctx.shutdown.begin_drain();
+    w.ctx.shutdown.wait_idle().await;
+
+    // Only the local one's.
+    assert_eq!(*calls.read().unwrap(), ["/_internal/tracker/merge-request-referenced"]);
 }
 
 #[tokio::test]

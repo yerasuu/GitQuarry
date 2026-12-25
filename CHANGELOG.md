@@ -139,6 +139,7 @@ serves for the running version.
   assignees, milestone, state, parent and dependencies, who closed it and
   why). A merge request that closes an issue adds a `ClosedByMergeRequest`
   event instead of a comment.
+- An issue's history shows the merge requests that mention it: opening one, or editing its title or description, with `#N` adds a `referenced_by_merge_request` event to issue N, once per merge request. Merge requests imported from another forge add none, and the API leaves the event out for a token that can't read the repository's merge requests. It needs core and `gitquarry-tracker` of this version.
 - Packages and versions can be deleted: `npm unpublish`, and for both formats
   `DELETE /_api/v1/packages/{namespace}/{format}/{package}` and
   `.../versions/{version}` (`packages:write`, with `?dry_run=true`). The

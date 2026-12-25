@@ -2,6 +2,7 @@ use super::{IssueNumber, etag};
 use crate::api::auth::ApiPrincipal;
 use crate::api::cursor::{self, PageRequest};
 use crate::api::error::{ApiError, ErrorCode};
+use crate::api::merges;
 use crate::api::repos::RepoUid;
 use crate::api::resource::Operation;
 use crate::api::tracker::{Gate, tracker_error};
@@ -90,7 +91,9 @@ fn merge(comments: Vec<IssueCommentDto>, events: Vec<IssueEventDto>) -> Vec<Entr
 }
 
 /// `GET /_api/v1/repos/{uid}/issues/{number}/timeline`: one page of the
-/// issue's comments and events, oldest first.
+/// issue's comments and events, oldest first. A mention from a merge request
+/// is left out for a token that can't read the repo's merge requests, which
+/// `tracker:*` alone doesn't reach.
 pub(in crate::api) async fn timeline(
     State(ctx): State<Arc<AppContext>>,
     principal: ApiPrincipal,
@@ -117,9 +120,14 @@ pub(in crate::api) async fn timeline(
     let comments = tracker_client::list_issue_comments(gate.link, repo_uid, number)
         .await
         .map_err(|e| tracker_error(&e))?;
-    let events = tracker_client::list_issue_events(gate.link, repo_uid, number)
+    let mut events = tracker_client::list_issue_events(gate.link, repo_uid, number)
         .await
         .map_err(|e| tracker_error(&e))?;
+    if !merges::may_read(&principal, repo_uid) {
+        events
+            .events
+            .retain(|event| !matches!(event.kind, IssueEventKindDto::ReferencedByMergeRequest { .. }));
+    }
     let partial = events.partial;
     let unreadable = comments.unreadable + events.unreadable;
     let entries = merge(comments.items, events.events);

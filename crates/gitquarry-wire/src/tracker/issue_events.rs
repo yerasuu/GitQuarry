@@ -75,6 +75,10 @@ pub enum IssueEventKindDto {
     ClosedByMergeRequest {
         number: u64,
     },
+    /// Merge request `number` mentions the issue in its title or description.
+    ReferencedByMergeRequest {
+        number: u64,
+    },
     Reopened {
         state: String,
     },

@@ -61,6 +61,11 @@ pub enum IssueEventKind {
     ClosedByMergeRequest {
         number: u64,
     },
+    /// Merge request `number` mentions this issue in its title or
+    /// description.
+    ReferencedByMergeRequest {
+        number: u64,
+    },
     /// Moved from a terminal state into the open `state`.
     Reopened {
         state: String,

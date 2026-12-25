@@ -1,7 +1,7 @@
 use super::diff::fetch_source_ref;
 use super::rejection::{RejectionKind, reject, reject_naming};
 use super::review::{CountedReviews, ReviewSummary, counted_reviews, list_reviews};
-use super::{branch_exists, event_head, get, not_found, source_fork};
+use super::{branch_exists, event_head, get, not_found, source_fork, tracker_push};
 use crate::app::{AppContext, ResolvedRepo};
 use crate::auth::access;
 use crate::git;
@@ -11,7 +11,6 @@ use crate::storage::merge_requests::{self, MergeRequestMeta, MergeStrategy, MrSt
 use crate::storage::remote::{Manifest, Remote};
 use anyhow::{Context, Result, bail};
 use gitquarry_i18n::shared::merge_request as msg;
-use gitquarry_wire::ipc::SignedRequestBuilderExt;
 use gitquarry_wire::time::{now_stamp, unix_secs};
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -800,32 +799,8 @@ async fn land(
     // happened to be unreachable. The close rule is applied here, not in
     // tracker, because only core holds the repo config and `Manifest::head`;
     // not pushing at all also keeps an older tracker from closing anything.
-    if let Some(tracker) = ctx.tracker.as_ref().filter(|_| closes_issues) {
-        let notification = gitquarry_wire::tracker::MergeRequestMergedNotification {
-            repo_uid: target.uid.clone(),
-            mr_number: number,
-            actor: merged_by.to_string(),
-            title: mr.title.clone(),
-            description: mr.description.clone(),
-        };
-        let url = format!(
-            "{}/_internal/tracker/merge-request-merged",
-            tracker.base_url.trim_end_matches('/')
-        );
-        let req = tracker
-            .http
-            .post(&url)
-            .signed(&tracker.internal_token)
-            .json(&notification);
-        ctx.shutdown.spawn(async move {
-            match req.send().await {
-                Ok(resp) if resp.status().is_success() => {}
-                Ok(resp) => {
-                    warn!(status = %resp.status(), "gitquarry-tracker refused the merged-MR notification");
-                }
-                Err(e) => warn!(error = %e, "couldn't notify gitquarry-tracker of a merged MR"),
-            }
-        });
+    if closes_issues {
+        tracker_push::merged(ctx, target, &mr, merged_by);
     }
 
     record_merged(ctx, target, (mr, mr_etag), &merge_sha, merged_by).await?;

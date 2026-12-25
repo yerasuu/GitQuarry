@@ -3,10 +3,12 @@
 
 use crate::state::{TrackerState, TrackerTarget};
 use crate::storage::issue_events::{self, IssueEvent, IssueEventKind, IssueEvents};
-use crate::storage::issues::IssueMeta;
+use crate::storage::issues::{self, IssueMeta};
 use anyhow::Result;
+use futures::StreamExt;
 use gitquarry_wire::time::now_stamp;
 use gitquarry_wire::without_contents;
+use std::collections::BTreeSet;
 
 /// The events that turn `before` into `after`, for the fields an edit can
 /// change: title, labels, assignees, milestone, priority, kind, estimate,
@@ -112,6 +114,52 @@ pub async fn record(
                 issue = number, error = %without_contents(&err), "could not record an issue event");
         }
     }
+}
+
+/// Issues handled at once by [`record_merge_request_references`]: enough for
+/// a text full of mentions to end within core's request timeout.
+const REFERENCE_CONCURRENCY: usize = 8;
+
+/// Records on each of `issues` that merge request `mr_number` mentions it,
+/// once per merge request however often the mention is taken out and put
+/// back. Best-effort per number, since the merge request is already stored:
+/// one that names no issue is skipped, and one that can't be read is logged
+/// and skipped.
+pub async fn record_merge_request_references(
+    state: &TrackerState,
+    target: &TrackerTarget,
+    mr_number: u64,
+    issues: &BTreeSet<u64>,
+    actor: &str,
+) {
+    futures::stream::iter(issues)
+        .for_each_concurrent(REFERENCE_CONCURRENCY, |&number| async move {
+            match lacks_reference(state, target, number, mr_number).await {
+                Ok(true) => {
+                    let kind = IssueEventKind::ReferencedByMergeRequest { number: mr_number };
+                    record(state, target, number, actor, vec![kind]).await;
+                }
+                Ok(false) => {}
+                Err(err) => {
+                    tracing::warn!(target: "gitquarry_tracker::domain::issue::events", repo = %target.uid,
+                        issue = number, error = %without_contents(&err),
+                        "could not record a merge request's reference to an issue");
+                }
+            }
+        })
+        .await;
+}
+
+/// Whether `number` is an issue whose thread, as far as [`list`] reads it,
+/// doesn't name `mr_number` as mentioning it yet.
+async fn lacks_reference(state: &TrackerState, target: &TrackerTarget, number: u64, mr_number: u64) -> Result<bool> {
+    let (issue, _etag) = issues::get_issue(state.backend.as_ref(), &state.cipher, &target.uid, number).await?;
+    if issue.is_none() {
+        return Ok(false);
+    }
+    let reference = IssueEventKind::ReferencedByMergeRequest { number: mr_number };
+    let thread = list(state, target, number).await?;
+    Ok(thread.events.iter().all(|(_, event)| event.kind != reference))
 }
 
 /// The newest [`issue_events::MAX_EVENTS_READ`] events on `number`, see

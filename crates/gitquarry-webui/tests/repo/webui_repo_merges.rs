@@ -167,6 +167,80 @@ async fn merge_detail_links_hash_to_the_issue_and_bang_to_the_merge_request_of_o
     );
 }
 
+#[cfg(feature = "tracker")]
+#[tokio::test]
+async fn the_merge_request_forms_show_on_the_issues_they_mention() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = gitquarry_test_support::ctx(dir.path());
+    let (tracker, link, core_port) = gitquarry_test_support::spawn_tracker(&base).await;
+    let f = fixture_on(
+        dir,
+        AppContext {
+            tracker: Some(link),
+            ..base
+        },
+    )
+    .await;
+    gitquarry_test_support::serve_core_tracker_api(Arc::clone(&f.ctx), core_port).await;
+    let target = gitquarry_tracker::state::TrackerTarget {
+        uid: f.repo.uid.clone(),
+    };
+    for title in ["one", "two"] {
+        gitquarry_tracker::domain::issue::create(&tracker, &target, title, "b", "alice")
+            .await
+            .unwrap();
+    }
+    add_user(&f.ctx, "alice", Some(Permission::Developer)).await;
+    add_user(&f.ctx, "bob", Some(Permission::Developer)).await;
+    let uid = f.repo.uid.as_str();
+    let (alice, bob) = (login(&f.app, "alice").await, login(&f.app, "bob").await);
+    let settle = async || {
+        let idle = async {
+            while f.ctx.shutdown.in_flight().tasks > 0 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(20), idle).await.unwrap();
+    };
+
+    let create = [
+        ("repo_uid", uid),
+        ("source_branch", "feature"),
+        ("target_branch", "main"),
+        ("title", "Add widget"),
+        ("description", "for #1"),
+    ];
+    let page = alice.post(&f.app, "/_merges/create/team/proj", &create).await;
+    assert_eq!(page.status, StatusCode::SEE_OTHER, "{}", page.body);
+    settle().await;
+    let edit = [
+        ("repo_uid", uid),
+        ("number", "1"),
+        ("title", "Add widget for #2"),
+        ("description", "for #1"),
+    ];
+    let page = bob.post(&f.app, "/_merges/edit_metadata/team/proj", &edit).await;
+    assert_eq!(page.status, StatusCode::SEE_OTHER, "{}", page.body);
+    settle().await;
+
+    for (issue, actor) in [(1, "alice"), (2, "bob")] {
+        for (locale, text) in [
+            ("en", "mentioned the issue in merge request"),
+            ("es", "menciono el issue en el merge request"),
+        ] {
+            let uri = format!("/team/proj?view=issue&number={issue}");
+            let html = Session::get_as(&f.app, &uri, Some(&format!("locale={locale}")))
+                .await
+                .body;
+            let row = format!(
+                r#"<a href="/_profile/{actor}">{actor}</a></strong> {text} <a href="/team/proj?view=merge&amp;number=1">#1</a>"#
+            );
+            assert_eq!(html.matches(&row).count(), 1, "{row}: {html}");
+            assert_eq!(html.matches(text).count(), 1, "{html}");
+        }
+    }
+}
+
 /// Anyone who can read the repo opens this page, so what it asks the tracker
 /// must not grow with the thread or the reviews.
 #[cfg(feature = "tracker")]

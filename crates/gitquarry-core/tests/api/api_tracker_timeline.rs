@@ -6,17 +6,18 @@ use axum::body::Body;
 use axum::http::{Method, Request, StatusCode, header};
 use gitquarry_core::api;
 use gitquarry_core::api::limits::ApiLimits;
-use gitquarry_core::app::AppContext;
+use gitquarry_core::app::{AppContext, ResolvedRepo};
 use gitquarry_core::auth::domain::pat::{self, Lifetime};
 use gitquarry_core::auth::entities::{ApiGrant, ApiScope, Permission};
 use gitquarry_core::config::ApiSection;
 use gitquarry_core::storage::entities::Visibility;
 use gitquarry_core::storage::uid::Uid;
 use gitquarry_i18n::Locale;
-use gitquarry_test_support::{Page, account, send, serve_core_tracker_api, spawn_tracker};
+use gitquarry_test_support::{Page, Work, account, git, send, serve_core_tracker_api, spawn_tracker};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::time::Duration;
 
 /// `alice`'s private `alice/proj`, where `dave` is a developer, `bob` a
 /// reporter and `eve` nothing.
@@ -67,12 +68,21 @@ async fn fixture(tracker: bool) -> Fixture {
 
 impl Fixture {
     async fn token(&self, username: &str, scopes: &[ApiScope]) -> String {
+        self.token_within(username, scopes, &[]).await
+    }
+
+    /// A token confined to `paths` of the repo; none leaves it whole.
+    async fn token_within(&self, username: &str, scopes: &[ApiScope], paths: &[&str]) -> String {
         let (user, _) = gitquarry_core::auth::access::get_user(self.ctx.backend().as_ref(), &self.ctx.cipher, username)
             .await
             .unwrap();
         let grant = ApiGrant {
             scopes: scopes.iter().copied().collect(),
-            paths: BTreeMap::new(),
+            paths: if paths.is_empty() {
+                BTreeMap::new()
+            } else {
+                BTreeMap::from([(self.repo.clone(), paths.iter().map(ToString::to_string).collect())])
+            },
         };
         let repos = BTreeMap::from([(self.repo.clone(), Permission::Owner)]);
         let secret = pat::create_api(&self.ctx, &user.unwrap().uid, "agent", repos, grant, Lifetime::Default)
@@ -392,5 +402,138 @@ async fn a_comment_or_event_that_does_not_decrypt_fails_its_thread() {
             "{thread}: {}",
             page.body
         );
+    }
+}
+
+impl Fixture {
+    /// Waits for what core still sends the tracker in the background.
+    async fn settle(&self) {
+        let idle = async {
+            while self.ctx.shutdown.in_flight().tasks > 0 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(20), idle).await.unwrap();
+    }
+
+    async fn push_topic(&self) {
+        let work = Work::new().await;
+        work.commit(&[("a.txt", "one\n")], "base").await;
+        git(work.path(), &["checkout", "-q", "-b", "topic"]).await;
+        work.commit(&[("b.txt", "two\n")], "topic").await;
+        let resolved = ResolvedRepo {
+            uid: self.repo.clone(),
+            remote: self.ctx.remote_for_uid(&self.repo),
+        };
+        work.push(&resolved, "refs/heads/main").await;
+    }
+
+    async fn open_merge(&self, bearer: &str, title: &str, description: &str) -> u64 {
+        let merge = json!({
+            "source_branch": "topic", "target_branch": "main", "title": title, "description": description,
+        });
+        let page = self.post("/merges", bearer, merge).await;
+        assert_eq!(page.status, StatusCode::CREATED, "{}", page.body);
+        self.settle().await;
+        json(&page)["number"].as_u64().unwrap()
+    }
+
+    async fn edit_merge(&self, bearer: &str, number: u64, edit: Value) {
+        let page = self.patch(&format!("/merges/{number}"), bearer, edit, None).await;
+        assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+        self.settle().await;
+    }
+
+    /// Actor and merge request of each reference on `issue`'s timeline.
+    async fn references(&self, issue: u64, bearer: &str) -> Vec<(String, u64)> {
+        let page = self.get(&format!("/issues/{issue}/timeline"), bearer).await;
+        assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+        json(&page)["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|entry| entry["type"] == "referenced_by_merge_request")
+            .map(|entry| {
+                (
+                    entry["actor"].as_str().unwrap().to_string(),
+                    entry["number"].as_u64().unwrap(),
+                )
+            })
+            .collect()
+    }
+}
+
+const TRACKER_AND_REPO: &[ApiScope] = &[ApiScope::TrackerWrite, ApiScope::RepoWrite];
+
+#[tokio::test]
+async fn a_merge_request_shows_once_on_each_issue_it_mentions() {
+    let fx = fixture(true).await;
+    fx.push_topic().await;
+    let alice = fx.token("alice", TRACKER_AND_REPO).await;
+    let dave = fx.token("dave", TRACKER_AND_REPO).await;
+    let (one, two) = (fx.file(&alice, "one", "").await, fx.file(&alice, "two", "").await);
+
+    let mr = fx.open_merge(&dave, &format!("Fix #{one}"), "see #999, !2, x#2").await;
+    let by = |actor: &str| vec![(actor.to_string(), mr)];
+    assert_eq!(fx.references(one, &alice).await, by("dave"));
+    assert!(fx.references(two, &alice).await.is_empty());
+
+    // Changing something else isn't mentioning anything again.
+    fx.edit_merge(&alice, mr, json!({ "assignees": ["dave"] })).await;
+    fx.edit_merge(
+        &alice,
+        mr,
+        json!({ "description": format!("closes #{one} and #{two}") }),
+    )
+    .await;
+    assert_eq!(fx.references(one, &alice).await, by("dave"));
+    assert_eq!(fx.references(two, &alice).await, by("alice"));
+
+    // Nor is taking the mention out and putting it back.
+    fx.edit_merge(&alice, mr, json!({ "title": "Fix", "description": "" }))
+        .await;
+    fx.edit_merge(&alice, mr, json!({ "description": format!("#{one} #{two}") }))
+        .await;
+    assert_eq!(fx.references(one, &alice).await, by("dave"));
+    assert_eq!(fx.references(two, &alice).await, by("alice"));
+}
+
+#[tokio::test]
+async fn a_dry_run_of_a_merge_request_leaves_no_reference() {
+    let fx = fixture(true).await;
+    fx.push_topic().await;
+    let alice = fx.token("alice", TRACKER_AND_REPO).await;
+    let issue = fx.file(&alice, "one", "").await;
+    let merge = json!({
+        "source_branch": "topic", "target_branch": "main", "title": format!("Fix #{issue}"), "description": "d",
+    });
+    let page = fx.post("/merges?dry_run=true", &alice, merge).await;
+    assert!(page.status.is_success(), "{}", page.body);
+    fx.settle().await;
+    assert!(fx.references(issue, &alice).await.is_empty());
+}
+
+/// `tracker:*` scopes don't reach merge requests, and neither does a token
+/// confined to some paths, so the timeline must not tell them of one.
+#[tokio::test]
+async fn a_token_that_cannot_read_merge_requests_is_not_told_of_one() {
+    let fx = fixture(true).await;
+    fx.push_topic().await;
+    let alice = fx.token("alice", TRACKER_AND_REPO).await;
+    let issue = fx.file(&alice, "one", "").await;
+    let mr = fx.open_merge(&alice, &format!("Fix #{issue}"), "d").await;
+
+    let reads_both = &[ApiScope::TrackerRead, ApiScope::RepoRead];
+    let reader = fx.token("bob", reads_both).await;
+    assert_eq!(fx.references(issue, &reader).await, [("alice".to_string(), mr)]);
+
+    let tracker_only = fx.token("bob", &[ApiScope::TrackerRead]).await;
+    let confined = fx.token_within("bob", reads_both, &["docs"]).await;
+    for bearer in [&tracker_only, &confined] {
+        let page = fx.get(&format!("/merges/{mr}"), bearer).await;
+        assert!(page.status.is_client_error(), "{}", page.body);
+        let page = fx.get(&format!("/issues/{issue}/timeline"), bearer).await;
+        assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+        assert!(shape(&page).is_empty(), "{}", page.body);
     }
 }

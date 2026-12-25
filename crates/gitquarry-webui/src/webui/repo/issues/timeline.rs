@@ -99,6 +99,9 @@ fn describe(kind: &IssueEventKindDto, repo_name: &str, locale: Locale) -> Markup
             K::ClosedByMergeRequest { number } => {
                 (t::event_closed_by_merge_request(locale)) " " (merge_request_link(repo_name, *number))
             }
+            K::ReferencedByMergeRequest { number } => {
+                (t::event_referenced_by_merge_request(locale)) " " (merge_request_link(repo_name, *number))
+            }
             K::Reopened { state } => { (t::event_reopened(locale)) " " code { (state) } }
             K::StateChanged { from, to } => {
                 (t::event_state_changed(locale)) " " (change(html! { code { (from) } }, html! { code { (to) } }))

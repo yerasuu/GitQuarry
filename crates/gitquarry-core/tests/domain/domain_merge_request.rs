@@ -1704,6 +1704,51 @@ async fn merge_into_another_branch_closes_issues_with_any_branch() {
     );
 }
 
+#[tokio::test]
+async fn a_tracker_that_is_down_fails_neither_opening_nor_editing_a_merge_request() {
+    let dir = tempfile::tempdir().unwrap();
+    // Bound and dropped, so nothing answers on it.
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let ctx = AppContext {
+        tracker: Some(gitquarry_core::app::TrackerLink {
+            base_url: format!("http://127.0.0.1:{port}"),
+            internal_token: "unused".to_string(),
+            http: reqwest::Client::new(),
+        }),
+        ..ctx(dir.path())
+    };
+    let target = test_target(&ctx).await;
+    put_branch(&target, "main", &"a".repeat(40)).await;
+    put_branch(&target, "feature", &"b".repeat(40)).await;
+    let new = NewMergeRequest {
+        source_repo: &target.uid,
+        source_branch: "feature",
+        target_branch: "main",
+        title: "Add widget for #1",
+        description: "d",
+        author: "alice",
+    };
+    let mr = create(&ctx, &target, new, Locale::En).await.unwrap();
+    let edit = MrMetadataEdit {
+        title: "Add widget",
+        description: "for #2",
+        labels_csv: "",
+        assignees_csv: "",
+        reviewers_csv: "",
+        milestone: None,
+    };
+    let cas = edit_metadata(&ctx, &target, mr.number, edit, "alice", Locale::En)
+        .await
+        .unwrap();
+    assert_eq!(cas, Cas::Ok);
+    let stored = get(&ctx, &target, mr.number).await.unwrap().unwrap();
+    assert_eq!(stored.description, "for #2");
+}
+
 /// A merge lands code on the target branch exactly like a real push does —
 /// but never goes through `mirror::hook::run_pre_receive_hook`, the only
 /// other place `RepoConfig::last_push` used to get stamped. Without its own

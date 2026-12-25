@@ -10,7 +10,8 @@ use axum::http::{Method, Request, StatusCode};
 use common::{test_state, test_target};
 use gitquarry_i18n::Locale;
 use gitquarry_tracker::domain::issue;
-use gitquarry_tracker::state::TrackerState;
+use gitquarry_tracker::state::{TrackerState, TrackerTarget};
+use gitquarry_tracker::storage::issue_events::IssueEventKind;
 use gitquarry_tracker::storage::issues::IssueStatus;
 use http_body_util::BodyExt;
 use std::sync::Arc;
@@ -383,4 +384,64 @@ async fn the_issue_list_reads_only_the_numbers_asked_for() {
     )
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+async fn reference(state: &Arc<TrackerState>, uid: &str, mr_number: u64, actor: &str, issues: &[u64]) -> StatusCode {
+    call(
+        state,
+        Method::POST,
+        "/_internal/tracker/merge-request-referenced",
+        Some(serde_json::json!({ "repo_uid": uid, "mr_number": mr_number, "actor": actor, "issues": issues })),
+    )
+    .await
+    .0
+}
+
+/// Actor and merge request of every event on `number`; any other kind fails.
+async fn references(state: &TrackerState, target: &TrackerTarget, number: u64) -> Vec<(String, u64)> {
+    let listed = issue::events::list(state, target, number).await.unwrap().events;
+    listed
+        .into_iter()
+        .map(|(_, event)| match event.kind {
+            IssueEventKind::ReferencedByMergeRequest { number } => (event.actor.unwrap(), number),
+            other => panic!("{other:?}"),
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn a_reference_is_recorded_once_per_merge_request_on_each_issue_there_is() {
+    let dir = tempfile::tempdir().unwrap();
+    let (state, _fake) = test_state(dir.path()).await;
+    let target = test_target();
+    for title in ["one", "two", "three"] {
+        issue::create(&state, &target, title, "", "alice").await.unwrap();
+    }
+    let uid = target.uid.as_str();
+    assert_eq!(reference(&state, uid, 7, "bob", &[1, 3, 99]).await, StatusCode::OK);
+    assert_eq!(reference(&state, uid, 7, "carol", &[1, 2]).await, StatusCode::OK);
+    assert_eq!(reference(&state, uid, 8, "carol", &[1]).await, StatusCode::OK);
+
+    let by = |actor: &str, number| (actor.to_string(), number);
+    assert_eq!(references(&state, &target, 1).await, [by("bob", 7), by("carol", 8)]);
+    assert_eq!(references(&state, &target, 2).await, [by("carol", 7)]);
+    assert_eq!(references(&state, &target, 3).await, [by("bob", 7)]);
+    assert!(references(&state, &target, 99).await.is_empty());
+}
+
+#[tokio::test]
+async fn a_reference_with_a_malformed_actor_or_repo_is_a_400_and_records_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let (state, _fake) = test_state(dir.path()).await;
+    let target = test_target();
+    issue::create(&state, &target, "one", "", "alice").await.unwrap();
+    let uid = target.uid.as_str();
+    for (uid, actor) in [(uid, ""), (uid, "a/b"), (uid, "a\nb"), ("../x", "bob")] {
+        assert_eq!(
+            reference(&state, uid, 7, actor, &[1]).await,
+            StatusCode::BAD_REQUEST,
+            "{uid} {actor:?}"
+        );
+    }
+    assert!(references(&state, &target, 1).await.is_empty());
 }

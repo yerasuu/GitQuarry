@@ -140,10 +140,11 @@ pub(super) fn tracker() -> Vec<(&'static str, Value)> {
                         "enum": [
                             "renamed", "labeled", "unlabeled", "assigned", "unassigned", "milestone_changed",
                             "priority_changed", "kind_changed", "estimate_changed", "closed",
-                            "closed_by_merge_request", "reopened", "state_changed", "parent_changed",
-                            "blocks_added", "blocks_removed", "blocked_by_added", "blocked_by_removed", "unknown"
+                            "closed_by_merge_request", "referenced_by_merge_request", "reopened", "state_changed",
+                            "parent_changed", "blocks_added", "blocks_removed", "blocked_by_added",
+                            "blocked_by_removed", "unknown"
                         ],
-                        "description": "Of an `event`; `unknown` is one a newer tracker records. The fields of the type follow: `from`/`to`, `label`, `user`, `state`, `number`, `issue`.",
+                        "description": "Of an `event`; `unknown` is one a newer tracker records, and `referenced_by_merge_request` is left out for a token that can't read the repo's merge requests. The fields of the type follow: `from`/`to`, `label`, `user`, `state`, `number`, `issue`.",
                     },
                 },
                 "additionalProperties": true,

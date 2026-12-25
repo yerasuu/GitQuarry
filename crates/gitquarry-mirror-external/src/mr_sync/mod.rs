@@ -287,7 +287,7 @@ async fn create_local_mr_from_remote(
     remote_mr: &RemoteMr,
 ) -> Result<u64> {
     let author = imported_author(mirror, &remote_mr.author);
-    let mr = merge_request::create(
+    let mr = merge_request::import(
         ctx,
         resolved,
         NewMergeRequest {
