@@ -4,6 +4,10 @@ use gitquarry_federation::instance_client::fetch_repos;
 use gitquarry_federation::validate::PeerTransport;
 
 async fn listing(repos: serde_json::Value) -> Vec<gitquarry_wire::RepoSummary> {
+    fetched(repos).await.unwrap()
+}
+
+async fn fetched(repos: serde_json::Value) -> anyhow::Result<Vec<gitquarry_wire::RepoSummary>> {
     let app = axum::Router::new().route(
         "/_api/repos",
         axum::routing::get(move || std::future::ready(axum::Json(repos.clone()))),
@@ -11,7 +15,7 @@ async fn listing(repos: serde_json::Value) -> Vec<gitquarry_wire::RepoSummary> {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     tokio::spawn(async move { axum::serve(listener, app).await });
-    fetch_repos(&url, PeerTransport::AllowInsecure).await.unwrap()
+    fetch_repos(&url, PeerTransport::AllowInsecure).await
 }
 
 #[tokio::test]
@@ -52,4 +56,15 @@ async fn a_huge_description_and_topic_list_are_cut() {
     assert_eq!(description.chars().count(), 500);
     assert_eq!(kept[0].topics.len(), 20);
     assert!(kept[0].topics.iter().all(|topic| topic.chars().count() <= 50));
+}
+
+#[tokio::test]
+async fn a_list_of_too_many_repos_is_refused_rather_than_cut() {
+    let repos = |count| serde_json::Value::from(vec![serde_json::json!({ "name": "a/b" }); count]);
+    assert_eq!(listing(repos(20_000)).await.len(), 20_000);
+    let refused = fetched(repos(20_001)).await.map(|kept| kept.len()).unwrap_err();
+    assert!(
+        refused.to_string().ends_with("listed more than 20000 repos"),
+        "{refused:#}"
+    );
 }

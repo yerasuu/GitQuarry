@@ -304,6 +304,10 @@ msg!(call_too_large(url: &str, max: usize) {
     Locale::Es => "{url} ha respondido con más de {max} bytes",
     Locale::En => "{url} answered with more than {max} bytes",
 });
+msg!(call_too_many_repos(url: &str, max: usize) {
+    Locale::Es => "{url} ha listado más de {max} repositorios",
+    Locale::En => "{url} listed more than {max} repos",
+});
 msg!(call_interrupted(url: &str) {
     Locale::Es => "no se ha podido leer la respuesta de {url}",
     Locale::En => "reading the answer from {url} failed",

@@ -18,8 +18,8 @@ use gitquarry_i18n::web::remote_pulls;
 use gitquarry_wire::address::{classify, shown_url};
 use gitquarry_wire::{InstanceInfo, RepoSummary};
 use reqwest::StatusCode;
-use serde::Serialize;
-use serde::de::DeserializeOwned;
+use serde::de::{DeserializeOwned, Deserializer, IgnoredAny, SeqAccess, Visitor};
+use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::net::{IpAddr, SocketAddr};
 use std::time::Duration;
@@ -33,6 +33,12 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 /// `/_api/repos`, a few hundred bytes per repo; past this the peer is either
 /// broken or trying to exhaust this process's memory.
 pub const MAX_PEER_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
+
+/// Most repos read from a peer's `/_api/repos`, which isn't paginated. Past
+/// the few hundred bytes a repo takes, [`MAX_PEER_RESPONSE_BYTES`] would not
+/// reach this; entries of a few bytes each would be many times as many, at
+/// several times their size in memory.
+pub const MAX_PEER_REPOS: usize = 20_000;
 
 /// `ssh://` has no port in the `url` crate's table of defaults.
 const SSH_DEFAULT_PORT: u16 = 22;
@@ -249,17 +255,67 @@ const MAX_DESCRIPTION_CHARS: usize = 500;
 const MAX_TOPICS: usize = 20;
 const MAX_TOPIC_CHARS: usize = 50;
 
+/// A peer's `/_api/repos`, kept up to [`MAX_PEER_REPOS`]. What is past it is
+/// parsed without being held.
+struct PeerListing {
+    repos: Vec<RepoSummary>,
+    over: bool,
+}
+
+impl<'de> Deserialize<'de> for PeerListing {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
+        struct Entries;
+
+        impl<'de> Visitor<'de> for Entries {
+            type Value = PeerListing;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("an array")
+            }
+
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> std::result::Result<PeerListing, A::Error> {
+                let mut repos = Vec::new();
+                while repos.len() < MAX_PEER_REPOS {
+                    match seq.next_element()? {
+                        Some(repo) => repos.push(repo),
+                        None => return Ok(PeerListing { repos, over: false }),
+                    }
+                }
+                let mut over = false;
+                while seq.next_element::<IgnoredAny>()?.is_some() {
+                    over = true;
+                }
+                Ok(PeerListing { repos, over })
+            }
+        }
+
+        deserializer.deserialize_seq(Entries)
+    }
+}
+
 /// `<web_base_url>/_api/repos` — every repo the peer currently exposes,
 /// without those whose name no gitquarry instance could have given a repo
 /// ([`is_repo_name`]) and with its texts cut to size.
+///
+/// # Errors
+///
+/// A list of more than [`MAX_PEER_REPOS`] is refused whole: a shorter one
+/// would read as the peer no longer having the rest.
 pub async fn fetch_repos(web_base_url: &str, transport: PeerTransport) -> Result<Vec<RepoSummary>> {
     let (url, client) = peer_request(web_base_url, "/_api/repos", transport).await?;
     let resp = client.get(&*url).send().await.with_context(|| url.unreachable())?;
     if !resp.status().is_success() {
         bail!(url.refused(resp.status()));
     }
-    let listed: Vec<RepoSummary> = read_json(resp, &url).await?;
+    let listed: PeerListing = read_json(resp, &url).await?;
+    if listed.over {
+        bail!(PeerCallError::TooManyRepos {
+            url: url.to_string(),
+            max: MAX_PEER_REPOS,
+        });
+    }
     Ok(listed
+        .repos
         .into_iter()
         .filter(|repo| is_repo_name(&repo.name))
         .map(|repo| RepoSummary {
@@ -388,6 +444,7 @@ pub fn may_be_done(error: &anyhow::Error) -> bool {
         Some(
             PeerCallError::Status { .. }
             | PeerCallError::TooLarge { .. }
+            | PeerCallError::TooManyRepos { .. }
             | PeerCallError::Interrupted { .. }
             | PeerCallError::Malformed { .. },
         ) => true,
