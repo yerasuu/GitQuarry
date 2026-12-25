@@ -134,6 +134,14 @@ pub struct BackupRun {
     /// How many there were in total, past [`Self::incomplete_versions`]' cap.
     #[serde(default)]
     pub incomplete_versions_total: u64,
+    /// Sample of the package versions still published at the source that lack a
+    /// file there, or can't be read to tell. Not failures, like [`Self::incomplete_versions`].
+    /// Capped at [`MAX_SAMPLES`].
+    #[serde(default)]
+    pub broken_versions: Vec<String>,
+    /// How many there were in total, past [`Self::broken_versions`]' cap.
+    #[serde(default)]
+    pub broken_versions_total: u64,
     /// The `backup_id` of the snapshot half of the run, when one ran.
     #[serde(default)]
     pub snapshot_id: Option<String>,
@@ -199,6 +207,15 @@ impl BackupRun {
             // bounded.
             self.incomplete_versions
                 .push(format!("{key}: lacks {lacking} file(s), the first {first}"));
+        }
+    }
+
+    /// Notes the version record at `key`, published at the source; `problem`
+    /// says what is wrong with it there.
+    pub fn note_broken_version(&mut self, key: &str, problem: &str) {
+        self.broken_versions_total += 1;
+        if self.broken_versions.len() < MAX_SAMPLES {
+            self.broken_versions.push(format!("{key}: {problem}"));
         }
     }
 

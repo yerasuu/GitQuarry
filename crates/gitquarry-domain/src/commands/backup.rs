@@ -179,6 +179,18 @@ fn print_report(run: &BackupRun) {
             info!("    - {key}");
         }
     }
+    if !run.broken_versions.is_empty() {
+        warn!(
+            "  package versions published here that lack some of their files or can't be read ({} total, first {}); a \
+             missing file can't be downloaded until it is copied back from the replica, if it is there, or the same \
+             bytes are published again:",
+            run.broken_versions_total,
+            run.broken_versions.len()
+        );
+        for version in &run.broken_versions {
+            warn!("    - {version}");
+        }
+    }
     if !run.incomplete_versions.is_empty() {
         warn!(
             "  package versions deleted here that the replica keeps without some of their files ({} total, first {}); \

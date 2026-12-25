@@ -86,7 +86,10 @@ fn failure_and_unknown_samples_are_capped_but_totals_are_not() {
             "artifacts/blobs/b",
             1,
         );
+        run.note_broken_version(&format!("artifacts/pkg/raw/b/versions/{i}.json"), "lacks a file");
     }
+    assert_eq!(run.broken_versions.len(), MAX_SAMPLES);
+    assert_eq!(run.broken_versions_total, (MAX_SAMPLES * 3) as u64);
     assert_eq!(run.failures.len(), MAX_SAMPLES);
     assert_eq!(run.unknown_keys.len(), MAX_SAMPLES);
     assert_eq!(run.failures_total, (MAX_SAMPLES * 3) as u64);

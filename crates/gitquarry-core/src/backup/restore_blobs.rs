@@ -27,7 +27,7 @@ use tokio::time::Instant;
 /// `gitquarry_artifacts::storage::blob`'s own prefix. Core doesn't depend on
 /// that crate; `tests/backup_restore_blobs.rs` uses it to check that this and
 /// [`VersionFiles`] still match.
-const BLOBS_PREFIX: &str = "artifacts/blobs";
+pub(super) const BLOBS_PREFIX: &str = "artifacts/blobs";
 
 /// `gitquarry_artifacts::storage::reclaim`'s marks: one stands while a delete is
 /// deciding whether the blob goes.

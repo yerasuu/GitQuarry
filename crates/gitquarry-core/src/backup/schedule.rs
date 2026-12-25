@@ -9,9 +9,9 @@
 
 use crate::app::AppContext;
 use crate::backup::dest::{self, Dest, Source};
-use crate::backup::inventory::Selection;
+use crate::backup::inventory::{Class, Selection};
 use crate::backup::report::{self, BackupRun, Outcome, Trigger};
-use crate::backup::{prune, replica, replica_mark, snapshot};
+use crate::backup::{prune, replica, replica_mark, snapshot, source_gaps};
 use crate::lease::{self, Lease};
 use crate::storage::entities::ServerSettings;
 use anyhow::{Context, Result};
@@ -180,6 +180,12 @@ async fn execute(
         )
         .await?;
         run.snapshot_id = Some(manifest.id);
+    }
+
+    // Before retention, which may take the replica's copy of a file named here.
+    if selection.includes(Class::Entities) {
+        let replica = resolved.replica.then_some(&resolved.backend);
+        source_gaps::note_versions_without_blobs(backend, replica, source.cipher, concurrency, run).await?;
     }
 
     // Retention last, and only what's explicitly configured. Every branch

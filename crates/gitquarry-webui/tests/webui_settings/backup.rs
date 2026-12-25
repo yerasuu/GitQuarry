@@ -251,6 +251,24 @@ async fn package_versions_the_replica_lacks_files_of_are_listed_on_a_run_that_is
 }
 
 #[tokio::test]
+async fn package_versions_published_without_a_file_are_listed_on_a_run_that_is_ok() {
+    let mut run = BackupRun::starting("bucket:offsite", Trigger::Scheduled);
+    run.note_broken_version("artifacts/pkg/raw/tool/versions/1.json", "lacks 2 file(s)");
+    run.finish();
+
+    let html = backup_page(&ServerSettings::default(), &[run]).await;
+    assert!(html.contains(">ok<"), "{html}");
+    assert!(
+        html.contains("published here that lack some file or can't be read (1)"),
+        "{html}"
+    );
+    assert!(
+        html.contains("artifacts/pkg/raw/tool/versions/1.json: lacks 2 file(s)"),
+        "{html}"
+    );
+}
+
+#[tokio::test]
 async fn a_still_running_run_shows_no_duration_rather_than_zero() {
     let run = BackupRun::starting("self", Trigger::Manual);
     let html = backup_page(&ServerSettings::default(), &[run]).await;

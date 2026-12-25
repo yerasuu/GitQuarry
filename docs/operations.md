@@ -203,6 +203,16 @@ file any more: each run lists such versions, in its output and in
 retention below removes them like everything else deleted at the source; without
 it, the record named can be deleted at the replica by hand.
 
+Each run also lists the package versions still published here that lack one of
+their files, or that can't be read, and says how many of the missing files the
+replica holds. Those files can't be downloaded and no backup brings them back by
+itself. If the replica holds one, copy the object `artifacts/blobs/<sha256>` from
+it to the same key of the live bucket with the provider's tools; otherwise
+publish the same bytes again, under any version. Do it before the retention below
+is due: to it, a file missing here is one deleted here, and it removes the
+replica's copy. This doesn't count as a failure, so it doesn't hold retention
+back.
+
 A repo that was deleted when the snapshot was taken stays live if it is live
 when restoring; otherwise it comes back deleted, with its 30-day window starting
 again, so the sweep doesn't purge it at the next start. The dry run lists them.

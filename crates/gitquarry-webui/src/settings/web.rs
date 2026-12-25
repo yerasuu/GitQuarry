@@ -989,6 +989,15 @@ fn render_backup_page(
                                 @for key in &run.unknown_keys { " " code { (key) } }
                             }
                         }
+                        @if !run.broken_versions.is_empty() {
+                            details {
+                                summary {
+                                    (t::settings_backup_broken_versions_heading(locale))
+                                    " (" (run.broken_versions_total) ")"
+                                }
+                                ul { @for version in &run.broken_versions { li { code { (version) } } } }
+                            }
+                        }
                         @if !run.incomplete_versions.is_empty() {
                             details {
                                 summary {

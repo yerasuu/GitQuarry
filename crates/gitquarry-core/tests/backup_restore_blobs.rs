@@ -7,10 +7,12 @@ use gitquarry_artifacts::config::Limits;
 use gitquarry_artifacts::domain::package::{NewPackageFile, NewPackageVersion, publish_version};
 use gitquarry_artifacts::storage::blob;
 use gitquarry_artifacts::storage::reclaim::Removals;
+use gitquarry_core::backup::dest::Source;
 use gitquarry_core::backup::inventory::Selection;
 use gitquarry_core::backup::replica;
 use gitquarry_core::backup::report::{BackupRun, Outcome, Trigger};
 use gitquarry_core::backup::restore_repo::Mode;
+use gitquarry_core::backup::schedule;
 use gitquarry_core::backup::snapshot::{self, DEFAULT_CLASSES, RestoreReport};
 use gitquarry_core::storage::Backend;
 use gitquarry_test_support::{backend, cipher};
@@ -448,4 +450,76 @@ async fn a_version_only_the_replica_holds_that_does_not_decrypt_is_a_failure_and
     assert_eq!(run.outcome, Outcome::Partial);
     assert!(run.failures[0].starts_with(RECORD), "{:?}", run.failures);
     assert_eq!(raw(backup, RECORD).await.as_deref(), Some(&b"damaged"[..]));
+}
+
+/// A whole run, as the schedule and `gitquarry backup` do it.
+async fn back_up(live: &Arc<dyn Backend>, dest: &str) -> BackupRun {
+    let source = Source {
+        bucket_name: "live",
+        backend: live,
+        cipher: &cipher(),
+        config_path: Path::new("/nonexistent/gitquarry.toml"),
+    };
+    schedule::run_for(&source, Trigger::Cli, Some(dest), None, None)
+        .await
+        .unwrap()
+}
+
+/// No listing shows a blob that isn't there, and the version is still published,
+/// so the copy has nothing to fail on.
+#[tokio::test]
+async fn a_published_version_whose_file_the_source_lost_is_reported_by_every_run() {
+    let Instance { live, files, dirs, .. } = &Instance::backed_up().await;
+    let [first, second] = ["first", "second"].map(|name| {
+        let dest = dirs[2].path().join(name);
+        std::fs::create_dir(&dest).unwrap();
+        format!("path:{}", dest.display())
+    });
+    let lacking = key(&files[0].0);
+    for dest in [&first, "self"] {
+        let run = back_up(live, dest).await;
+        assert_eq!(run.outcome, Outcome::Ok, "{:?} {:?}", run.error, run.failures);
+        assert!(run.broken_versions.is_empty(), "{:?}", run.broken_versions);
+    }
+    live.delete(&lacking).await.unwrap();
+    let record = raw(live, RECORD).await;
+
+    let line = format!("{RECORD}: lacks 1 file(s), the first {lacking}");
+    for (dest, expected) in [
+        (&first[..], format!("{line}; the replica holds 1 of them")),
+        (&second, format!("{line}; the replica holds 0 of them")),
+        (&second, format!("{line}; the replica holds 0 of them")),
+        ("self", line.clone()),
+    ] {
+        let run = back_up(live, dest).await;
+
+        assert_eq!(run.broken_versions, [expected], "{dest}");
+        assert_eq!(run.broken_versions_total, 1);
+        assert_eq!(run.outcome, Outcome::Ok, "{:?} {:?}", run.error, run.failures);
+        assert!(run.incomplete_versions.is_empty(), "{:?}", run.incomplete_versions);
+        assert_eq!(raw(live, RECORD).await, record);
+        assert!(raw(live, &key(&files[1].0)).await.is_some());
+    }
+}
+
+#[tokio::test]
+async fn a_published_version_that_does_not_decrypt_is_listed_fails_the_copy_and_stays() {
+    let Instance { live, .. } = &Instance::backed_up().await;
+    let (_, etag) = live.get(RECORD).await.unwrap();
+    live.put_cas(RECORD, b"damaged".to_vec(), etag.as_deref())
+        .await
+        .unwrap();
+
+    let run = back_up(live, "self").await;
+
+    assert_eq!(run.outcome, Outcome::Partial);
+    assert!(
+        run.failures.iter().all(|line| line.starts_with(RECORD)),
+        "{:?}",
+        run.failures
+    );
+    let unread = format!("{RECORD}: can't be read: ");
+    assert_eq!(run.broken_versions_total, 1);
+    assert!(run.broken_versions[0].starts_with(&unread), "{:?}", run.broken_versions);
+    assert_eq!(raw(live, RECORD).await.as_deref(), Some(&b"damaged"[..]));
 }

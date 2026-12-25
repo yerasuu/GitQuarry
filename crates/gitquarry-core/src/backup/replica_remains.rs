@@ -14,7 +14,7 @@ use std::sync::Arc;
 
 /// Where `gitquarry-artifacts` keeps its records; [`inventory::is_package_version`]
 /// picks the versions.
-const PACKAGES_PREFIX: &str = "artifacts/pkg/";
+pub(super) const PACKAGES_PREFIX: &str = "artifacts/pkg/";
 
 /// Notes in `run` each package version that only the replica holds and that
 /// names a blob the replica lacks. A run before versions were withheld for that
@@ -57,14 +57,20 @@ pub(super) async fn note_versions_without_blobs(
     Ok(())
 }
 
-async fn lacking_blobs(dest: &dyn Backend, cipher: &Cipher, key: &str) -> Result<Vec<String>> {
-    let (sealed, etag) = dest.get(key).await.context("reading it")?;
+/// The keys of the blobs that the version at `key` names; none if it is gone.
+pub(super) async fn blobs_named(backend: &dyn Backend, cipher: &Cipher, key: &str) -> Result<Vec<String>> {
+    let (sealed, etag) = backend.get(key).await.context("reading it")?;
     if etag.is_none() {
         return Ok(Vec::new());
     }
+    restore_blobs::blobs_of(cipher, key, &sealed)
+}
+
+/// Those of [`blobs_named`] that `backend` doesn't hold.
+pub(super) async fn lacking_blobs(backend: &dyn Backend, cipher: &Cipher, key: &str) -> Result<Vec<String>> {
     let mut lacking = Vec::new();
-    for blob in restore_blobs::blobs_of(cipher, key, &sealed)? {
-        if !restore_blobs::stored(dest, &blob).await? {
+    for blob in blobs_named(backend, cipher, key).await? {
+        if !restore_blobs::stored(backend, &blob).await? {
             lacking.push(blob);
         }
     }

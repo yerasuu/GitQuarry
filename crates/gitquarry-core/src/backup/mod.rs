@@ -40,3 +40,4 @@ pub mod restore_refs;
 pub mod restore_repo;
 pub mod schedule;
 pub mod snapshot;
+mod source_gaps;

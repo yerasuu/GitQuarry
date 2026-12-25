@@ -235,6 +235,10 @@ msg!(settings_backup_unknown_warning() {
     Locale::Es => "objetos sin clasificar copiados (se copian siempre, pero conviene clasificarlos en backup::inventory):",
     Locale::En => "unclassified objects copied (they always are, but they're worth classifying in backup::inventory):",
 });
+msg!(settings_backup_broken_versions_heading() {
+    Locale::Es => "versiones de paquetes publicadas aqui a las que les falta algun fichero o que no se pueden leer",
+    Locale::En => "package versions published here that lack some file or can't be read",
+});
 msg!(settings_backup_incomplete_versions_heading() {
     Locale::Es => "versiones de paquetes borradas aqui que la replica conserva sin algun fichero",
     Locale::En => "package versions deleted here that the replica keeps without some file",
