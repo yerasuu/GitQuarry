@@ -416,6 +416,10 @@ fn previewed(preview: &Preview) -> Result<String> {
             writeln!(out, "  error: {}", one_line(Some(error)))?;
             continue;
         }
+        if r.skipped {
+            writeln!(out, "  not published: a snapshot publishes no tags")?;
+            continue;
+        }
         let public = r.public_head.as_deref().unwrap_or("nothing");
         let unchanged = if r.unchanged { " (already there)" } else { "" };
         writeln!(out, "  public head\t{public}{unchanged}")?;

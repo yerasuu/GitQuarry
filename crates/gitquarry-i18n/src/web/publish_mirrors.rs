@@ -12,6 +12,10 @@ msg!(none_hint() { Locale::Es => "(sin espejos de publicación)", Locale::En => 
 msg!(add_heading() { Locale::Es => "nuevo espejo de publicación", Locale::En => "new publish mirror" });
 msg!(add_button() { Locale::Es => "crear", Locale::En => "create" });
 msg!(save_button() { Locale::Es => "guardar", Locale::En => "save" });
+msg!(ref_skipped() {
+    Locale::Es => "no se publica: un snapshot no publica tags.",
+    Locale::En => "not published: a snapshot publishes no tags.",
+});
 msg!(preview_button() { Locale::Es => "vista previa", Locale::En => "preview" });
 msg!(delete_button() { Locale::Es => "eliminar", Locale::En => "delete" });
 msg!(delete_confirm(label: &str) {

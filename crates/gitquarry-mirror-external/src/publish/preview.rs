@@ -1,23 +1,24 @@
 //! The dry run of `docs/publish-mirror-concept.md` §6: for the head of every
 //! publishable ref, what would be published and what every gate says about
-//! it. Reads the repo's local mirror and nothing else; computes the public
+//! it. A snapshot mirror's gates are the run's own
+//! ([`super::snapshot::snapshot_gates`]), over the same inputs. Reads the repo's local mirror and nothing else; computes the public
 //! ids in memory (see [`super::rewrite`]), so there is no scratch repository
 //! to clean up and nothing that a crash halfway could leave behind.
 
-use super::audit::{self, GateReport};
+use super::audit::{self, GateReport, PublishedSet};
 use super::filter::{Decision, ExcludedBy, Filter, REPO_FILTER_PATH, RepoFilterFile};
 use super::log::{self, PublishLog};
 use super::objects::{
     Commit, LocalRef, ObjectKind, ObjectReader, Oid, list_branches_and_tags, parse_tree, to_hex, topo_order_newest,
 };
 use super::rewrite::{EMPTY_TREE, Rewriter, entry_kind, join};
-use super::snapshot::{Snapshot, plan_snapshot};
+use super::snapshot::{Snapshot, add_blob_set_gate, add_excluded, plan_snapshot, snapshot_gates};
 use super::{NEVER_PUBLISHED_REF_PREFIXES, PublishMirror, PublishMode};
 use anyhow::{Context, Result};
 use gitquarry_core::app::{AppContext, ResolvedRepo};
 use gitquarry_core::git::codeowners::segments_match;
 use gitquarry_wire::without_contents;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 
 /// Newest commits the preview rewrites and gates per ref, and the longest
@@ -47,11 +48,11 @@ pub struct Preview {
 
 impl Preview {
     /// Whether a publish run would be allowed to go ahead: every gate of
-    /// every ref clean, and at least one ref to publish.
+    /// every ref clean, and at least one ref a run publishes.
     pub fn passed(&self) -> bool {
         self.host.passed()
             && !self.epoch_bump_needed
-            && !self.refs.is_empty()
+            && self.refs.iter().any(|r| !r.skipped)
             && self
                 .refs
                 .iter()
@@ -64,18 +65,20 @@ impl Preview {
 pub struct RefPreview {
     pub ref_name: String,
     pub private_head: String,
+    /// A run doesn't publish this ref (a tag, in snapshot mode), so it has
+    /// no gates and nothing else here but its names.
+    pub skipped: bool,
     /// What a publish would leave on the public branch, by the mirror's
     /// mode: the snapshot commit, or the one already there when
     /// [`Self::unchanged`]. `None` when the filter leaves nothing, when
-    /// the mode has no publisher to author the commit, or for a tag in
-    /// snapshot mode, which publishes none.
+    /// the mode has no publisher to author the commit, or for a
+    /// [`Self::skipped`] ref.
     pub public_head: Option<String>,
     /// A publish would push nothing: the filtered tree is the one the last
     /// recorded snapshot holds.
     pub unchanged: bool,
     /// The file and gitlink paths of the public head tree, sorted, the first
-    /// [`MAX_PREVIEW_PATHS`] of [`Self::published_paths_total`]. Empty for a
-    /// tag in snapshot mode.
+    /// [`MAX_PREVIEW_PATHS`] of [`Self::published_paths_total`].
     pub published_paths: Vec<String>,
     pub published_paths_total: usize,
     /// Only the newest [`MAX_PREVIEW_COMMITS`] commits were rewritten, so
@@ -88,7 +91,7 @@ pub struct RefPreview {
     pub excluded: BTreeMap<ExcludedBy, usize>,
     /// Commits a publish would put on the public side: the rewritten history,
     /// or in snapshot mode the one snapshot commit, none when
-    /// [`Self::unchanged`], when the filter leaves nothing or for a tag.
+    /// [`Self::unchanged`] or when the filter leaves nothing.
     pub published_commits: usize,
     /// History mode: commits that only touched excluded paths and so never
     /// appear. `None` for a snapshot, which publishes no history.
@@ -169,21 +172,38 @@ pub(super) fn is_published_ref(mirror: &PublishMirror, name: &str) -> bool {
 pub(super) fn preview_refs(git_dir: &Path, mirror: &PublishMirror, log: &PublishLog) -> Result<Vec<RefPreview>> {
     let mut reader = ObjectReader::open(git_dir)?;
     let mut previews = Vec::new();
+    // As in a snapshot run's build: the blob-set audit waits until every
+    // branch has said what it excludes.
+    let mut excluded = HashMap::new();
+    let mut published = Vec::new();
     for LocalRef {
         name: ref_name,
         commit: head,
         ..
     } in selected_refs(git_dir, mirror)?
     {
+        // A snapshot run publishes branches only, so it gates nothing else.
+        if mirror.mode == PublishMode::Snapshot && !ref_name.starts_with("refs/heads/") {
+            previews.push(RefPreview {
+                private_head: head.map(|h| to_hex(&h)).unwrap_or_default(),
+                ref_name,
+                skipped: true,
+                ..Default::default()
+            });
+            continue;
+        }
         let preview = match head {
-            Some(head) => {
-                preview_ref(&mut reader, git_dir, mirror, log, &ref_name, head).unwrap_or_else(|e| RefPreview {
+            Some(head) => preview_ref(&mut reader, git_dir, mirror, log, &ref_name, head, &mut excluded)
+                .map(|(preview, set)| {
+                    published.extend(set.map(|set| (previews.len(), set)));
+                    preview
+                })
+                .unwrap_or_else(|e| RefPreview {
                     ref_name: ref_name.clone(),
                     private_head: to_hex(&head),
                     error: Some(without_contents(&e)),
                     ..Default::default()
-                })
-            }
+                }),
             None => RefPreview {
                 ref_name: ref_name.clone(),
                 error: Some("doesn't point at a commit".to_string()),
@@ -192,9 +212,15 @@ pub(super) fn preview_refs(git_dir: &Path, mirror: &PublishMirror, log: &Publish
         };
         previews.push(preview);
     }
+    for (index, set) in published {
+        add_blob_set_gate(&mut previews[index].gates, &set, &excluded);
+    }
     Ok(previews)
 }
 
+/// One ref's preview. For a snapshot mirror also what its gates found
+/// published, for the blob-set audit the caller still has to add, and its
+/// excluded blobs go into `all_excluded`.
 fn preview_ref(
     reader: &mut ObjectReader,
     git_dir: &Path,
@@ -202,7 +228,8 @@ fn preview_ref(
     log: &PublishLog,
     ref_name: &str,
     head: Oid,
-) -> Result<RefPreview> {
+    all_excluded: &mut HashMap<Oid, String>,
+) -> Result<(RefPreview, Option<PublishedSet>)> {
     let head_commit = super::objects::parse_commit(&reader.read_kind(&head, ObjectKind::Commit)?)?;
     let (repo_file, repo_file_error) = load_repo_filter(reader, head_commit.tree)?;
     let filter = Filter::new(&mirror.filter, repo_file.as_ref());
@@ -216,47 +243,57 @@ fn preview_ref(
     }
     let full_head = rewriter.mapped(&head).flatten();
     let head_tree = full_head.and_then(|c| rewriter.public_tree_of(&c));
-    // A snapshot run publishes branches only; a tag is still gated.
-    let skipped_tag = mirror.mode == PublishMode::Snapshot && !ref_name.starts_with("refs/heads/");
-    let (public_head, unchanged) = match mirror.mode {
-        PublishMode::Snapshot if skipped_tag => (None, false),
-        PublishMode::Snapshot => snapshot_head(mirror, log, ref_name, &head_commit, head_tree)?,
+    // Gated even when unchanged, which a run is not: the preview doesn't ask
+    // the remote, and a run that finds the branch gone publishes it anew.
+    let (public_head, unchanged, set, gates) = match mirror.mode {
+        PublishMode::Snapshot => {
+            add_excluded(all_excluded, &rewriter);
+            let (public_head, unchanged) = snapshot_head(mirror, log, ref_name, &head_commit, head_tree)?;
+            let (set, gates) = snapshot_gates(
+                reader,
+                &rewriter,
+                head_tree.filter(|tree| *tree != EMPTY_TREE),
+                head,
+                ref_name,
+                repo_file_error,
+                mirror,
+            )?;
+            (public_head, unchanged, Some(set), gates)
+        }
         // Only reached for a history too long to preview whole, where the
         // window's ids are not the real public ones.
-        PublishMode::History => (None, false),
+        PublishMode::History => {
+            let set = audit::published_set(&rewriter, &filter);
+            let gates = vec![
+                audit::filter_gate(&set, repo_file_error),
+                audit::blob_set_gate(&set, &rewriter),
+                audit::license_gate(reader, &rewriter, head_tree, mirror.spdx.as_deref())?,
+                audit::secret_gate(
+                    reader,
+                    &set,
+                    rewriter.published.iter().map(|c| (c.private, c.message())),
+                    &mirror.secret_allowlist,
+                )?,
+                audit::identity_gate(&rewriter, mirror.unmapped),
+            ];
+            (None, false, None, gates)
+        }
     };
-
-    let set = audit::published_set(&rewriter, &filter);
-    let gates = vec![
-        audit::filter_gate(&set, repo_file_error),
-        audit::blob_set_gate(&set, &rewriter),
-        audit::license_gate(reader, &rewriter, head_tree, mirror.spdx.as_deref())?,
-        audit::secret_gate(
-            reader,
-            &set,
-            rewriter.published.iter().map(|c| (c.private, c.message())),
-            &mirror.secret_allowlist,
-        )?,
-        audit::identity_gate(&rewriter, mirror.unmapped),
-    ];
     let (published_commits, collapsed_commits) = match mirror.mode {
         // Not `public_head`: without a publisher there is none yet, and the
         // commit is still what a publish is for.
         PublishMode::Snapshot => {
-            let new = !skipped_tag && !unchanged && head_tree.is_some_and(|t| t != EMPTY_TREE);
+            let new = !unchanged && head_tree.is_some_and(|t| t != EMPTY_TREE);
             (usize::from(new), None)
         }
         PublishMode::History => (rewriter.published.len(), Some(rewriter.collapsed)),
     };
     let mut excluded = BTreeMap::new();
     count_exclusions(reader, &filter, String::new(), head_commit.tree, false, &mut excluded)?;
-    let mut paths = head_tree
-        .filter(|_| !skipped_tag)
-        .map(|t| published_paths(&rewriter, t))
-        .unwrap_or_default();
+    let mut paths = head_tree.map(|t| published_paths(&rewriter, t)).unwrap_or_default();
     let published_paths_total = paths.len();
     paths.truncate(MAX_PREVIEW_PATHS);
-    Ok(RefPreview {
+    let preview = RefPreview {
         ref_name: ref_name.to_string(),
         private_head: to_hex(&head),
         public_head: public_head.map(|c| to_hex(&c)),
@@ -268,9 +305,9 @@ fn preview_ref(
         published_commits,
         collapsed_commits,
         gates,
-        error: None,
         ..Default::default()
-    })
+    };
+    Ok((preview, set))
 }
 
 /// The commit a snapshot publish would leave on the branch and whether it is

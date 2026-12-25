@@ -420,3 +420,117 @@ async fn the_preview_shows_the_sha_the_next_publish_pushes() {
     assert_ne!(second, first);
     assert_eq!(second_preview.public_head.as_deref(), Some(second.as_str()));
 }
+
+/// The verdict of a dry run, and whether the run that follows it publishes.
+async fn preview_and_run(fx: &Fixture) -> (bool, anyhow::Result<log::PublishRun>) {
+    fx.work.push(&fx.repo, "refs/heads/main").await;
+    // The fixture's mirror points at a local bare repo, which only the host
+    // gate would refuse.
+    let mirror = PublishMirror {
+        remote_url: "https://example.invalid/acme/public.git".to_string(),
+        ..fx.mirror.clone()
+    };
+    let passed = preview(&fx.ctx, &fx.repo, &mirror).await.unwrap().passed();
+    (passed, publish_mirror_now(&fx.ctx, &fx.repo, &fx.mirror).await)
+}
+
+#[tokio::test]
+async fn a_snapshot_preview_passes_what_a_run_accepts_whatever_history_holds() {
+    let mut fx = Fixture::new().await;
+    fx.mirror.unmapped = UnmappedPolicy::Block;
+    fx.work
+        .commit(
+            &[("LICENSE", MIT), ("config.py", "aws = \"AKIAABCDEFGHIJKLMNOP\"\n")],
+            "start AKIAABCDEFGHIJKLMNOP\n",
+        )
+        .await;
+    // The old content also lived under `deploy/`, but the head holds neither.
+    fx.work
+        .commit(&[("deploy/copy.py", "aws = \"AKIAABCDEFGHIJKLMNOP\"\n")], "copy\n")
+        .await;
+    std::fs::remove_file(fx.work.path().join("config.py")).unwrap();
+    std::fs::remove_file(fx.work.path().join("deploy/copy.py")).unwrap();
+    fx.work.commit(&[], "drop both\n").await;
+
+    let (passed, run) = preview_and_run(&fx).await;
+
+    assert_eq!(run.unwrap().outcome, RunOutcome::Published);
+    assert!(passed);
+}
+
+#[tokio::test]
+async fn a_snapshot_preview_without_a_publisher_blocks_like_the_run() {
+    let mut fx = Fixture::new().await;
+    fx.mirror.publisher = None;
+    start(&fx).await;
+
+    let (passed, run) = preview_and_run(&fx).await;
+
+    assert!(run.is_err());
+    assert!(!passed);
+}
+
+/// `main` and an unrelated `dev`, the latter excluding under `deploy/` a
+/// content that `main` publishes.
+async fn two_branches(fx: &mut Fixture, content: &str) {
+    fx.mirror.publish_branches = ["main".to_string(), "dev".to_string()].into();
+    fx.work
+        .commit(&[("LICENSE", MIT), ("src/a.txt", content)], "main\n")
+        .await;
+    let dir = fx.work.path();
+    git(dir, &["checkout", "-q", "--orphan", "dev"]).await;
+    git(dir, &["rm", "-qrf", "."]).await;
+    fx.work
+        .commit(&[("LICENSE", MIT), ("deploy/a.txt", content)], "dev\n")
+        .await;
+    fx.work.push(&fx.repo, "refs/heads/dev").await;
+    git(fx.work.path(), &["checkout", "-q", "main"]).await;
+}
+
+#[tokio::test]
+async fn content_one_branch_excludes_and_another_publishes_blocks_preview_and_run() {
+    let mut fx = Fixture::new().await;
+    two_branches(&mut fx, PRIVATE).await;
+
+    let (passed, run) = preview_and_run(&fx).await;
+
+    let err = run.unwrap_err();
+    assert!(err.to_string().contains("BlobSet"), "{err:#}");
+    assert_eq!(fx.log().await.runs[0].outcome, RunOutcome::Blocked);
+    assert_eq!(fx.public_head().await, None);
+    assert!(!passed);
+}
+
+#[tokio::test]
+async fn an_empty_file_excluded_by_one_branch_blocks_neither_preview_nor_run() {
+    let mut fx = Fixture::new().await;
+    two_branches(&mut fx, "").await;
+
+    let (passed, run) = preview_and_run(&fx).await;
+
+    assert_eq!(run.unwrap().outcome, RunOutcome::Published);
+    assert!(passed);
+}
+
+#[tokio::test]
+async fn a_snapshot_preview_judges_only_the_branches_a_run_publishes() {
+    let mut fx = Fixture::new().await;
+    fx.mirror.publish_tags = ["v1".to_string()].into();
+    start(&fx).await;
+    let dir = fx.work.path();
+    git(dir, &["checkout", "-q", "--detach"]).await;
+    fx.work
+        .commit(&[("key.py", "aws = \"AKIAABCDEFGHIJKLMNOP\"\n")], "tagged only\n")
+        .await;
+    git(fx.work.path(), &["tag", "v1"]).await;
+    git(fx.work.path(), &["checkout", "-q", "main"]).await;
+
+    let (passed, run) = preview_and_run(&fx).await;
+    assert_eq!(run.unwrap().outcome, RunOutcome::Published);
+    assert!(passed);
+
+    fx.mirror.publish_branches = Default::default();
+    let (passed, run) = preview_and_run(&fx).await;
+    assert!(run.is_err());
+    assert!(!passed, "a run with no branch publishes nothing");
+}

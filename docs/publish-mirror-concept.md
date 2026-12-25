@@ -213,8 +213,16 @@ fail. Partial publishes are not a thing — the push is the last step.
 | Blob-set audit | The set of blob shas in the published trees must be disjoint from the set of blob shas reachable only from excluded paths. Catches the case where an excluded file was *also* committed somewhere public — the content leaks even though the path was filtered. |
 | License gate | The published tree must contain a `LICENSE`/`COPYING` file, and if the mirror declares an SPDX id, it must match. This module exists to publish licensed source; publishing it unlicensed is the wrong default. |
 | Secret scan | Regex + entropy over the published diff *and* commit messages. Findings block by default, with a per-finding allowlist keyed by (path, sha) so a false positive is dismissed once. |
-| Identity gate | If `unmapped = "block"`, every author and committer in the published range resolves in the identity map. |
+| Identity gate | If `unmapped = "block"`, every author and committer in the published range resolves in the identity map. A snapshot commit carries no private identity, so there it requires the mirror's publisher instead. |
 | Host gate | `validate::check_host_allowed` on `remote_url`, at save time and again at publish time — the existing rule, unchanged. |
+
+A snapshot publishes one tree per branch, so its gates look at those trees
+and not at the history that led to them; only the blob-set audit reads
+history, to learn what was ever excluded. Where the preview is stricter than
+the run: it gates a branch whose snapshot it believes unchanged (the run
+skips it, but only after asking the remote), and it never passes a history
+longer than `MAX_PREVIEW_COMMITS`. What it can't see is the public side: a
+branch moved there by somebody else stops only the run.
 
 The blob-set audit is the one that is easy to skip and expensive to miss.
 Path filtering assumes the secret only ever lived at the excluded path. If
@@ -231,7 +239,13 @@ each publishable ref:
   excluded, grouped by the rule that excluded them;
 - history mode: the number of commits that collapse to nothing (a snapshot
   publishes one commit, or none when unchanged);
-- every gate from §5, run in dry-run, with its findings;
+- every gate from §5, run in dry-run, with its findings. A snapshot
+  mirror's are the ones its run applies, on the same inputs: the head tree
+  of each published branch and the fixed snapshot message (not the private
+  history or its messages), the blob-set audit against what every published
+  branch's history excludes, and a configured publisher in place of the
+  identity gate. Tags are listed and not gated, since a snapshot run
+  doesn't publish them, and a mirror matching no branch doesn't pass;
 - the resulting public head sha (deterministic, so this is the real one).
 
 The same preview is available after the fact on any publish run, as the

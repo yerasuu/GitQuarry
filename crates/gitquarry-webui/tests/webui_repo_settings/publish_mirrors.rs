@@ -113,9 +113,7 @@ async fn preview_renders_paths_gates_and_the_public_head_escaped() {
         "start\n",
     )
     .await;
-    std::fs::create_dir_all(work.path().join("deploy")).unwrap();
-    git(work.path(), &["mv", "prod.env", "deploy/prod.env"]).await;
-    let head = work.commit(&[], "hide the env\n").await;
+    let head = work.commit(&[("deploy/prod.env", "X=1\n")], "copy the env\n").await;
     let resolved = gq.resolved().await;
     work.push(&resolved, "refs/heads/main").await;
     let manifest_before = resolved.remote.get_manifest().await.unwrap().0.refs;
@@ -382,6 +380,10 @@ async fn a_truncated_preview_says_so_and_is_not_a_pass() {
             remote_url: "https://github.com/acme/public.git".to_string(),
             publish_branches: ["main".to_string()].into(),
             unmapped: publish::UnmappedPolicy::Passthrough,
+            publisher: Some(Publisher {
+                name: "Acme".to_string(),
+                email: "publish@acme.example".to_string(),
+            }),
             filter: FilterConfig {
                 mode: FilterMode::Exclude,
                 ..Default::default()
@@ -756,4 +758,37 @@ async fn every_form_control_sits_in_its_own_stacked_field() {
             assert!(!outside.contains(tag), "{tag} outside a field: {outside}");
         }
     }
+}
+
+#[tokio::test]
+async fn a_snapshot_preview_says_a_tag_is_not_published() {
+    let gq = Instance::new().await;
+    let uid = gq.resolved().await.uid;
+    let mirror = publish::create(
+        &gq.ctx,
+        &uid,
+        PublishMirror {
+            remote_url: "https://github.com/acme/public.git".to_string(),
+            publish_branches: ["main".to_string()].into(),
+            publish_tags: ["v1".to_string()].into(),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    let work = Work::new().await;
+    work.commit(&[("LICENSE", "SPDX-License-Identifier: MIT\n")], "start\n")
+        .await;
+    git(work.path(), &["tag", "v1"]).await;
+    work.push(&gq.resolved().await, "refs/heads/main").await;
+    let root = gq.login("root").await;
+
+    let fields = [
+        ("conf_action", "preview_publish_mirror"),
+        ("publish_mirror_id", mirror.id.as_str()),
+    ];
+    let html = gq.save(&root, &fields).await.body;
+
+    assert!(html.contains("refs/tags/v1"), "{html}");
+    assert!(html.contains("a snapshot publishes no tags"), "{html}");
 }

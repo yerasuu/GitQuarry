@@ -35,6 +35,8 @@ fn render_ref(r: &RefPreview, history: bool, locale: Locale) -> Markup {
         h5 { code { (r.ref_name) } }
         @if let Some(error) = &r.error {
             p class="flash flash-err" { (t::ref_error(locale)) ": " (error) }
+        } @else if r.skipped {
+            p class="muted" { em { (t::ref_skipped(locale)) } }
         } @else {
             @if r.history_truncated {
                 p class="flash flash-err" { (t::history_truncated(locale, publish::preview::MAX_PREVIEW_COMMITS)) }

@@ -8,7 +8,9 @@ use gitquarry_mirror_external::publish::filter::{ExcludedBy, FilterConfig, Filte
 use gitquarry_mirror_external::publish::preview::{
     MAX_PREVIEW_COMMITS, MAX_PREVIEW_PATHS, Preview, RefPreview, preview,
 };
-use gitquarry_mirror_external::publish::{IdentityMapping, PublishMirror, Publisher, SecretAllow, UnmappedPolicy};
+use gitquarry_mirror_external::publish::{
+    IdentityMapping, PublishMirror, PublishMode, Publisher, SecretAllow, UnmappedPolicy,
+};
 use gitquarry_test_support::{Work, ctx, git};
 
 const MIT: &str = "SPDX-License-Identifier: MIT\n\nPermission is hereby granted...\n";
@@ -56,7 +58,19 @@ fn mirror(filter: FilterConfig) -> PublishMirror {
         filter,
         publish_branches: ["main".to_string()].into(),
         unmapped: UnmappedPolicy::Passthrough,
+        publisher: Some(Publisher {
+            name: "Acme Publisher".to_string(),
+            email: "publish@acme.example".to_string(),
+        }),
         ..Default::default()
+    }
+}
+
+/// History mode gates every published commit, not just the head.
+fn history_mirror(filter: FilterConfig) -> PublishMirror {
+    PublishMirror {
+        mode: PublishMode::History,
+        ..mirror(filter)
     }
 }
 
@@ -89,7 +103,14 @@ async fn a_secret_once_at_a_public_path_then_moved_under_an_excluded_dir_is_caug
     git(fx.work.path(), &["mv", "prod.env", "deploy/prod.env"]).await;
     fx.work.commit(&[], "move the env under deploy\n").await;
 
-    let main = fx.main(&mirror(excluding(&["deploy/**"]))).await;
+    let snapshot = fx.main(&mirror(excluding(&["deploy/**"]))).await;
+    assert_eq!(snapshot.published_paths, ["LICENSE", "src/main.rs"]);
+    assert!(
+        gate(&snapshot, Gate::BlobSet).passed(),
+        "a snapshot doesn't publish the old copy"
+    );
+
+    let main = fx.main(&history_mirror(excluding(&["deploy/**"]))).await;
 
     assert_eq!(
         main.published_paths,
@@ -272,7 +293,7 @@ async fn the_public_head_matches_what_git_would_build_for_the_snapshot() {
 async fn unmapped_identities_block_and_a_mapping_rewrites_them() {
     let fx = Fixture::new().await;
     fx.work.commit(&[("LICENSE", MIT)], "start\n").await;
-    let mut m = mirror(excluding(&[]));
+    let mut m = history_mirror(excluding(&[]));
     m.unmapped = UnmappedPolicy::Block;
 
     let main = fx.main(&m).await;
@@ -328,7 +349,7 @@ async fn secret_scan_covers_content_and_messages_and_honours_the_allowlist() {
     let commit = git(fx.work.path(), &["rev-parse", "HEAD"]).await;
     let blob = git(fx.work.path(), &["rev-parse", "HEAD:config.py"]).await;
 
-    let mut m = mirror(excluding(&[]));
+    let mut m = history_mirror(excluding(&[]));
     let main = fx.main(&m).await;
     let secrets = gate(&main, Gate::Secrets);
     assert!(secrets.findings.contains(&Finding::Secret {
@@ -480,10 +501,6 @@ async fn a_snapshot_preview_publishes_nothing_for_a_tag() {
     git(fx.work.path(), &["tag", "v1", "main"]).await;
     let mut m = mirror(excluding(&[]));
     m.publish_tags = ["v1".to_string()].into();
-    m.publisher = Some(Publisher {
-        name: "Acme Publisher".to_string(),
-        email: "publish@acme.example".to_string(),
-    });
 
     let preview = fx.preview(&m).await;
 
@@ -493,8 +510,8 @@ async fn a_snapshot_preview_publishes_nothing_for_a_tag() {
     assert!(!tag.unchanged);
     assert!(tag.published_paths.is_empty(), "{:?}", tag.published_paths);
     assert_eq!(tag.published_paths_total, 0);
-    // The audit gates still run over the tagged content.
-    assert!(!tag.gates.is_empty());
+    // A run doesn't look at it, so neither does the preview.
+    assert!(tag.skipped && tag.gates.is_empty(), "{:?}", tag.gates);
 }
 
 #[tokio::test]

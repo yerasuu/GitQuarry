@@ -1,8 +1,9 @@
 //! The gates of `docs/publish-mirror-concept.md` §5, each a function from a
-//! finished rewrite to its findings. The preview runs them dry over the
-//! whole rewritten history; a snapshot run ([`super::run`]) runs them over
-//! the one tree it is about to push. Either way a gate with any finding
-//! blocks, and none of them reads or writes anything on the public side.
+//! finished rewrite to its findings. A history publish runs them over the
+//! commits it would push, a snapshot publish over the one tree of each
+//! branch; in both modes the preview runs what the run does. A gate with any
+//! finding blocks, and none of them reads or writes anything on the public
+//! side.
 
 use super::filter::{ExcludedBy, Filter};
 use super::objects::{EMPTY_BLOB, ObjectKind, ObjectReader, Oid, TreeEntry, to_hex};
@@ -168,9 +169,14 @@ pub(crate) fn filter_gate(set: &PublishedSet, repo_filter_error: Option<String>)
 /// path and was later moved under an excluded one (note #46): the path
 /// filter alone says nothing about the old copy.
 pub(crate) fn blob_set_gate(set: &PublishedSet, rewriter: &Rewriter) -> GateReport {
+    blob_set_gate_against(set, &rewriter.excluded_blobs)
+}
+
+/// [`blob_set_gate`] against excluded blobs gathered from several rewrites,
+/// each with the path it was found at.
+pub(crate) fn blob_set_gate_against(set: &PublishedSet, excluded: &HashMap<Oid, String>) -> GateReport {
     blob_set_gate_from(set.blobs.iter().filter_map(|(oid, published_path)| {
-        rewriter
-            .excluded_blobs
+        excluded
             .get(oid)
             .map(|excluded_path| (*oid, published_path.clone(), excluded_path.clone()))
     }))

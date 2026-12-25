@@ -11,12 +11,12 @@
 //! so an excluded blob can't be in it, not even unreferenced — and
 //! [`verify_scratch`] checks exactly that before anything is pushed.
 
-use super::audit::{self, GateReport};
+use super::audit::{self, GateReport, PublishedSet};
 use super::filter::Filter;
 use super::log::{PublicHead, PublishLog};
 use super::objects::{
-    Commit, LocalRef, ObjectKind, ObjectReader, Oid, encode_commit, encode_tree, from_hex, hash_object, parse_commit,
-    split_ident, to_hex,
+    Commit, EMPTY_BLOB, LocalRef, ObjectKind, ObjectReader, Oid, encode_commit, encode_tree, from_hex, hash_object,
+    parse_commit, split_ident, to_hex,
 };
 use super::preview::{count_exclusions, load_repo_filter, published_paths, selected_refs};
 use super::rewrite::{EMPTY_TREE, Rewriter};
@@ -89,8 +89,9 @@ pub(super) struct Build {
     pub refs: Vec<RefBuild>,
     /// Every object written into the scratch repo.
     written: HashSet<Oid>,
-    /// Every blob met at an excluded path, in any published branch's history.
-    excluded: HashSet<Oid>,
+    /// Every blob met at an excluded path, in any published branch's history,
+    /// with the first such path.
+    excluded: HashMap<Oid, String>,
 }
 
 /// The local half of a run: plans, writes and gates every published branch.
@@ -119,9 +120,12 @@ pub(super) fn build(
         stage: &stage,
         mirror,
         written: HashSet::new(),
-        excluded: HashSet::new(),
+        excluded: HashMap::new(),
     };
     let mut refs = Vec::new();
+    // By index into `refs`: the blob-set audit needs what every branch
+    // excludes, so it runs after the last one.
+    let mut published = Vec::new();
     for LocalRef {
         name: ref_name,
         commit: head,
@@ -154,12 +158,17 @@ pub(super) fn build(
                 ref_build.error = Some(foreign);
                 Ok(())
             }
-            (Some(head), Ok(base)) => builder.build_ref(&mut ref_build, head, base.as_ref()),
+            (Some(head), Ok(base)) => builder
+                .build_ref(&mut ref_build, head, base.as_ref())
+                .map(|set| published.extend(set.map(|set| (refs.len(), set)))),
         };
         if let Err(e) = outcome {
             ref_build.error = Some(RefError::Other(without_contents(&e)));
         }
         refs.push(ref_build);
+    }
+    for (index, set) in published {
+        add_blob_set_gate(&mut refs[index].gates, &set, &builder.excluded);
     }
     Ok(Build {
         refs,
@@ -194,12 +203,13 @@ struct Builder<'a> {
     /// Every id [`write_objects`] has confirmed in the scratch repo.
     written: HashSet<Oid>,
     /// Every blob met at an excluded path, in any published history.
-    excluded: HashSet<Oid>,
+    excluded: HashMap<Oid, String>,
 }
 
 impl Builder<'_> {
-    /// Fills `out` for one branch building on `base`.
-    fn build_ref(&mut self, out: &mut RefBuild, head: Oid, base: Option<&PublicHead>) -> Result<()> {
+    /// Fills `out` for one branch building on `base`, and returns what its
+    /// gates found published, `None` when there is nothing new to gate.
+    fn build_ref(&mut self, out: &mut RefBuild, head: Oid, base: Option<&PublicHead>) -> Result<Option<PublishedSet>> {
         let mirror = self.mirror;
         let head_commit = parse_commit(&self.reader.read_kind(&head, ObjectKind::Commit)?)?;
         let (repo_file, repo_file_error) = load_repo_filter(&mut self.reader, head_commit.tree)?;
@@ -211,7 +221,7 @@ impl Builder<'_> {
         for commit in super::objects::topo_order(self.private_git_dir, &head)? {
             rewriter.rewrite_commit(&mut self.reader, commit)?;
         }
-        self.excluded.extend(rewriter.excluded_blobs.keys().copied());
+        add_excluded(&mut self.excluded, &rewriter);
         let tree = rewriter
             .mapped(&head)
             .flatten()
@@ -233,9 +243,8 @@ impl Builder<'_> {
         let planned = plan_snapshot(mirror.publisher.as_ref(), &out.ref_name, &head_commit, tree, base)?;
         if matches!(planned.snapshot, Some(Snapshot::Unchanged { .. })) {
             out.snapshot = planned.snapshot;
-            return Ok(());
+            return Ok(None);
         }
-        let message = snapshot_message(&out.ref_name);
         self.write_tree_objects(&rewriter, tree)?;
         if let (Some(Snapshot::New { commit, .. }), Some(body)) = (planned.snapshot, planned.commit_body) {
             self.write(ObjectKind::Commit, [(commit, body)])?;
@@ -245,21 +254,18 @@ impl Builder<'_> {
         // written, whose ids `write_objects` has just checked against the
         // ones computed here.
         let mut written = ObjectReader::open(self.repo)?;
-        let set = audit::published_set_from([tree], &rewriter.public_trees, &filter);
-        out.gates = vec![
-            audit::filter_gate(&set, repo_file_error),
-            audit::blob_set_gate(&set, &rewriter),
-            audit::license_gate(&mut written, &rewriter, Some(tree), mirror.spdx.as_deref())?,
-            audit::secret_gate(
-                &mut written,
-                &set,
-                [(head, message.as_bytes())],
-                &mirror.secret_allowlist,
-            )?,
-            audit::publisher_gate(mirror.publisher.as_ref()),
-        ];
+        let (set, gates) = snapshot_gates(
+            &mut written,
+            &rewriter,
+            Some(tree),
+            head,
+            &out.ref_name,
+            repo_file_error,
+            mirror,
+        )?;
+        out.gates = gates;
         out.snapshot = planned.snapshot;
-        Ok(())
+        Ok(Some(set))
     }
 
     /// Writes every tree under `root` and every blob they name. Blobs are
@@ -299,6 +305,46 @@ impl Builder<'_> {
         let ids = write_objects(self.repo, self.stage, kind, objects)?;
         self.written.extend(ids);
         Ok(())
+    }
+}
+
+/// The gates of one branch's snapshot, all but the blob-set audit
+/// ([`add_blob_set_gate`]), and the set they looked at. The run and the
+/// preview both get them from here so that neither judges other inputs than
+/// the other: `tree` is the public head tree, `None` when the filter leaves
+/// nothing, and the only message published is the snapshot's own.
+pub(super) fn snapshot_gates(
+    reader: &mut ObjectReader,
+    rewriter: &Rewriter,
+    tree: Option<Oid>,
+    head: Oid,
+    ref_name: &str,
+    repo_file_error: Option<String>,
+    mirror: &PublishMirror,
+) -> Result<(PublishedSet, Vec<GateReport>)> {
+    let set = audit::published_set_from(tree, &rewriter.public_trees, rewriter.filter());
+    let message = snapshot_message(ref_name);
+    let gates = vec![
+        audit::filter_gate(&set, repo_file_error),
+        audit::license_gate(reader, rewriter, tree, mirror.spdx.as_deref())?,
+        audit::secret_gate(reader, &set, [(head, message.as_bytes())], &mirror.secret_allowlist)?,
+        audit::publisher_gate(mirror.publisher.as_ref()),
+    ];
+    Ok((set, gates))
+}
+
+/// The blob-set audit of one branch against what every published branch
+/// excludes: the public repo holds them all, so content one branch keeps
+/// private is out as soon as another publishes it. Goes where the other
+/// modes report it, after the filter audit.
+pub(super) fn add_blob_set_gate(gates: &mut Vec<GateReport>, set: &PublishedSet, excluded: &HashMap<Oid, String>) {
+    gates.insert(1.min(gates.len()), audit::blob_set_gate_against(set, excluded));
+}
+
+/// Gathers one rewrite's excluded blobs into those of every branch.
+pub(super) fn add_excluded(all: &mut HashMap<Oid, String>, rewriter: &Rewriter) {
+    for (oid, path) in &rewriter.excluded_blobs {
+        all.entry(*oid).or_insert_with(|| path.clone());
     }
 }
 
@@ -404,7 +450,11 @@ pub(super) fn verify_scratch(scratch: &Path, build: &Build) -> Result<()> {
             to_hex(stray)
         );
     }
-    if let Some(leak) = present.intersection(&build.excluded).next() {
+    // The empty blob has no content to leak, and the blob-set audit passes it.
+    if let Some(leak) = present
+        .iter()
+        .find(|oid| **oid != EMPTY_BLOB && build.excluded.contains_key(*oid))
+    {
         bail!(
             "the scratch repo holds blob {}, which the filter excludes",
             to_hex(leak)
