@@ -202,7 +202,7 @@ Repos on B (the "remote" for A): `alice/pub` public with 3 commits, a tag and br
 
 | ID | Type | Case | Steps | Expected / hardening | Existing |
 |---|---|---|---|---|---|
-| FED-B-001 | AE | Token compare exact, constant time | Wrong, empty, prefix, longer token | Only the exact token (or `_previous`) matches | `gitquarry-wire/tests/ipc.rs::token_matches_only_the_exact_secret`, `during_a_rotation_both_tokens_match_and_nothing_else` |
+| FED-B-001 | AE | Token compare exact, constant time | Wrong, empty, prefix, longer token | Only the exact token (or `_previous`) matches | `gitquarry-wire/tests/protocol/ipc.rs::token_matches_only_the_exact_secret`, `during_a_rotation_both_tokens_match_and_nothing_else` |
 | FED-B-002 | AM | Federation router rejects missing token with 401 on EVERY route | `curl` each route of `public_routes` and `other_routes` without the header | 401 JSON `missing or invalid internal token` before any handler runs, including `/_internal/health` | none (`web.rs::internal_health_answers_a_plain_ok` is happy path only) |
 | FED-B-003 | AM | Wire version mismatch gives 409 | Send the token with `x-gitquarry-wire-version: 1` and with it absent (see `WIRE_VERSION_HEADER`) | 409 with the redeploy message; after the token check, so a wrong token still gets 401 | `ipc.rs::wire_version_matches_requires_the_exact_current_version` (function only) |
 | FED-B-004 | AE | Core readiness reflects federation | Stop federation, then give core a wrong token | `/_readyz` 503 `module:federation` in both cases | `gitquarry-core/tests/service/readiness.rs::a_configured_module_that_is_down_is_not_ready`, `a_module_at_another_wire_version_is_not_ready` |
@@ -813,7 +813,7 @@ Paths are under `crates/`. `fed` = `gitquarry-federation/tests`.
 | Function | Existing automated tests (file::fn) | Gaps |
 |---|---|---|
 | Config validation | `fed/config.rs`, `gitquarry-core/tests/service/config.rs::rejects_a_federation_section_with_a_blank_internal_token`, `::rejects_a_module_internal_bind_that_is_not_loopback`, `gitquarry-server/tests/serve/config_check.rs` | blank token and previous in federation toml, secret sources, env precedence |
-| Loopback IPC | `gitquarry-wire/tests/ipc.rs` (3), `gitquarry-core/tests/service/readiness.rs` (module cases), `gitquarry-core/tests/service/internal_token_rotation.rs` (tracker only), `webui_federation_proxy.rs` (many) | 401/409 on every federation route (B-002, B-003), federation-pair rotation, `Set-Cookie` relay, origin and headers of proxied HTML |
+| Loopback IPC | `gitquarry-wire/tests/protocol/ipc.rs` (3), `gitquarry-core/tests/service/readiness.rs` (module cases), `gitquarry-core/tests/service/internal_token_rotation.rs` (tracker only), `webui_federation_proxy.rs` (many) | 401/409 on every federation route (B-002, B-003), federation-pair rotation, `Set-Cookie` relay, origin and headers of proxied HTML |
 | Transport / SSRF | `fed/validate.rs` (8), `fed/peer_outbound.rs` (2 of 4), `fed/peer_transport.rs` (14), `gitquarry-core/tests/peer_guard.rs` (5), `webui_remote_pulls.rs` (2) | full address-class table over HTTP, numeric host forms, mixed A/AAAA, redirect codes 301/302/303/307/308 incl. body resend, rebinding |
 | Peer link | `fed/peer_identity.rs`, `fed/peer_git_url.rs`, `fed/domain_peer.rs` (7), `fed/access_peers.rs` (2), `fed/web_peers.rs` (5) | add race, authz at HTTP level for each action, CSRF on `/_peers` for every action beyond the existing one |
 | Moderation | `fed/domain_peer.rs` (ban/unban), `fed/domain_fork.rs` (3), `fed/web_api.rs` (6), `webui_federation_proxy.rs` (moderator) | ban effect on browse and index, concurrency |
@@ -828,7 +828,7 @@ Paths are under `crates/`. `fed` = `gitquarry-federation/tests`.
 | Fork | `fed/domain_fork.rs` (3), `gitquarry-core/tests/api/internal_api.rs::fork_from_remote_rejects_a_namespace_the_acting_user_doesnt_control` | happy path through core, race, mid-failure cleanup, quota, group namespace |
 | Index, search, cache | `fed/peer_repos_cache.rs`, `fed/peer_listing.rs`, `fed/peer_outbound.rs::peer_repos_are_fetched_once_for_repeated_views`, `gitquarry-webui/tests/pages/search_web.rs` (peer cases) | hostile metadata rendering |
 | Rate limit, bodies | `fed/rate_limit.rs` (6), `fed/web.rs` (3), `fed/web_rate_limit_middleware.rs` (4), `webui_federation_proxy.rs` (2 body caps), `fed/peer_outbound.rs::an_oversized_peer_answer_is_refused` | endless body, slow body timeout, `unknown` key |
-| Shutdown | `fed/graceful_shutdown.rs` (3), `gitquarry-wire/tests/shutdown.rs` | sister reconcile pass in flight during drain |
+| Shutdown | `fed/graceful_shutdown.rs` (3), `gitquarry-wire/tests/protocol/shutdown.rs` | sister reconcile pass in flight during drain |
 | Secrets | `fsck_archived_credentials.rs`, `domain_token.rs`, `domain_peer_credential.rs`, `config_check.rs` | log scan with trace, argv scan |
 | Web UI pages | `fed/web_peers.rs`, `fed/web_tokens.rs`, `webui_page_chrome.rs` (UNVERIFIED relevance) | accessibility (labels, roles), hostile data on every page |
 | CLI | `config_check.rs`, `fsck_archived_credentials.rs` | no federation CLI exists |
