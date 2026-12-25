@@ -326,6 +326,27 @@ async fn a_listing_can_be_narrowed_by_milestone_text_and_count() {
     }
 }
 
+/// Ten suggestions, or a milestone's issues, could each bring a body of 64 KiB
+/// that nobody shows (#754).
+#[tokio::test]
+async fn a_brief_listing_leaves_the_bodies_out() {
+    let dir = tempfile::tempdir().unwrap();
+    let served = Served::over(dir.path()).await;
+    let target = test_target();
+    served.seed(&target, 3).await;
+
+    for narrowed in ["&q=issue&limit=2", "&numbers=1,2"] {
+        let full = served.list(&target, narrowed).await;
+        let brief = served.list(&target, &format!("{narrowed}&brief=1")).await;
+        assert!(full.iter().all(|issue| issue.body == "b"), "{narrowed}");
+        assert_eq!(brief.len(), 2, "{narrowed}");
+        for (full, brief) in full.iter().zip(&brief) {
+            assert_eq!(brief.body, "", "{narrowed}");
+            assert_eq!((brief.number, &brief.title), (full.number, &full.title));
+        }
+    }
+}
+
 /// Gives stored issue `number` a status no version writes: it still
 /// decrypts, but can't be parsed.
 async fn damage_issue(state: &TrackerState, target: &TrackerTarget, number: u64) {

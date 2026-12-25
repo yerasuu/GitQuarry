@@ -217,12 +217,14 @@ pub async fn issues_in_milestone(
 /// contains it, ignoring case; an empty `q` matches all. A tracker that
 /// predates the filter answers with every issue of the repo, so match and
 /// cut the answer again. Already a cut meant for completing a name as it is
-/// typed, it doesn't say when an unreadable issue is missing from it.
+/// typed, it doesn't say when an unreadable issue is missing from it. Every
+/// `body` comes empty.
 pub async fn search_issues(tracker: &TrackerLink, uid: &Uid, q: &str, limit: usize) -> Result<Vec<IssueSummary>> {
     let mut url = endpoint(tracker, uid, &["issues"])?;
     url.query_pairs_mut()
         .append_pair("q", q)
-        .append_pair("limit", &limit.to_string());
+        .append_pair("limit", &limit.to_string())
+        .append_pair("brief", "1");
     get_existing(tracker, url).await
 }
 

@@ -110,7 +110,7 @@ async fn a_narrowed_issue_list_asks_tracker_for_only_those_issues() {
         .unwrap();
     assert_eq!(
         last_target(&fake),
-        "/_internal/issues?uid=abc123&q=a%26limit%3D9&limit=10"
+        "/_internal/issues?uid=abc123&q=a%26limit%3D9&limit=10&brief=1"
     );
 }
 

@@ -25,6 +25,7 @@ fn number_param(params: &HashMap<String, String>, name: &str) -> Result<Option<u
 /// `status`, `milestone=N` and `q` (a number's first digits or part of a
 /// title, ignoring case) narrow either, and `limit` keeps the first that
 /// match, so a caller after a few issues isn't sent every body in the repo.
+/// `brief=1` leaves every `body` empty, for one that only shows titles.
 pub(super) async fn handler_issue_list(
     State(state): State<Arc<TrackerState>>,
     Extension(listings): Extension<Arc<IssueListings>>,
@@ -48,6 +49,7 @@ pub(super) async fn handler_issue_list(
         (Ok(milestone), Ok(limit)) => (milestone, limit.map_or(usize::MAX, |limit| limit as usize)),
         (Err(resp), _) | (_, Err(resp)) => return *resp,
     };
+    let brief = params.contains_key("brief");
     let q = params.get("q").map(|q| q.to_lowercase()).filter(|q| !q.is_empty());
     let states = match issue::workflow_states(&state, &target).await {
         Ok(states) => states,
@@ -59,6 +61,13 @@ pub(super) async fn handler_issue_list(
             && q.as_ref()
                 .is_none_or(|q| issue.number.to_string().starts_with(q) || issue.title.to_lowercase().contains(q))
     };
+    let summary = |issue: IssueMeta| {
+        let mut summary = issue_summary(issue, &states);
+        if brief {
+            summary.body = String::new();
+        }
+        summary
+    };
     let listed = match numbers {
         Some(numbers) => issue::get_many(&state, &target, &numbers).await.map(|found| {
             let issues = found
@@ -66,7 +75,7 @@ pub(super) async fn handler_issue_list(
                 .into_iter()
                 .filter(|issue| wanted(issue))
                 .take(limit)
-                .map(|issue| issue_summary(issue, &states))
+                .map(summary)
                 .collect::<Vec<_>>();
             (issues, found.unreadable.len())
         }),
@@ -76,7 +85,7 @@ pub(super) async fn handler_issue_list(
                 .iter()
                 .filter(|issue| wanted(issue))
                 .take(limit)
-                .map(|issue| issue_summary(issue.clone(), &states))
+                .map(|issue| summary(issue.clone()))
                 .collect();
             (issues, listing.unreadable)
         }),
