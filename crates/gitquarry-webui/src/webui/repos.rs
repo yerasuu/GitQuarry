@@ -11,7 +11,7 @@
 //! can't show which is which, so it can't answer "what would I lose if I
 //! left this group".
 
-use super::{AppError, State_, effective_density, effective_locale, effective_theme, layout, tab_links, url_encode};
+use super::{AppError, State_, effective_locale, layout_for_viewer, tab_links, url_encode};
 use crate::auth::web::login;
 use crate::auth::web::profile::{list_owned_repos, render_repo_table};
 use axum::extract::{Query, State};
@@ -78,16 +78,7 @@ pub(crate) async fn handler_repos_get(
     }
     .into_string();
     let topnav = login::topnav(&ctx, &headers).await;
-    Ok(Html(layout(
-        "repos",
-        "",
-        &page,
-        &topnav,
-        effective_theme(&ctx, &headers).await,
-        effective_density(&ctx, &headers).await,
-        locale,
-    ))
-    .into_response())
+    Ok(Html(layout_for_viewer(&ctx, &headers, "repos", "", &page, &topnav, locale).await).into_response())
 }
 
 /// "explore" is a link back to `/`, not a fourth rendering of the same

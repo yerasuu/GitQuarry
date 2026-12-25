@@ -19,8 +19,8 @@
 use super::login;
 use crate::webui::repo::components::unreadable_notice;
 use crate::webui::{
-    AppError, Flash, State_, admin_header, csrf_field, effective_density, effective_locale, effective_theme,
-    federation_ui_active, layout, non_empty, render_flash, require_csrf, url_encode,
+    AppError, Flash, State_, admin_header, csrf_field, effective_locale, federation_ui_active, layout_for_viewer,
+    non_empty, render_flash, require_csrf, url_encode,
 };
 use axum::extract::{Form, Query, State};
 use axum::http::HeaderMap;
@@ -69,15 +69,18 @@ pub(crate) async fn handler_groups_get(
         },
     )
     .into_string();
-    Ok(axum::response::Html(layout(
-        "groups",
-        &admin_header("groups", federation_ui_active(&ctx), locale),
-        &body,
-        &topnav,
-        effective_theme(&ctx, &headers).await,
-        effective_density(&ctx, &headers).await,
-        locale,
-    ))
+    Ok(axum::response::Html(
+        layout_for_viewer(
+            &ctx,
+            &headers,
+            "groups",
+            &admin_header("groups", federation_ui_active(&ctx), locale),
+            &body,
+            &topnav,
+            locale,
+        )
+        .await,
+    )
     .into_response())
 }
 
@@ -251,15 +254,18 @@ pub(crate) async fn handler_groups_post(
         },
     )
     .into_string();
-    Ok(axum::response::Html(layout(
-        "groups",
-        &admin_header("groups", federation_ui_active(&ctx), locale),
-        &body,
-        &topnav,
-        effective_theme(&ctx, &headers).await,
-        effective_density(&ctx, &headers).await,
-        locale,
-    ))
+    Ok(axum::response::Html(
+        layout_for_viewer(
+            &ctx,
+            &headers,
+            "groups",
+            &admin_header("groups", federation_ui_active(&ctx), locale),
+            &body,
+            &topnav,
+            locale,
+        )
+        .await,
+    )
     .into_response())
 }
 

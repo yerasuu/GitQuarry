@@ -16,7 +16,7 @@
 //! private repo's page (an unlisted one opens for anyone with the link).
 
 use super::login;
-use crate::webui::{State_, effective_density, effective_locale, effective_theme, identicon, layout, url_encode};
+use crate::webui::{State_, effective_locale, identicon, layout_for_viewer, url_encode};
 use anyhow::Result;
 use axum::extract::{Path, State};
 use axum::http::HeaderMap;
@@ -81,16 +81,7 @@ pub(crate) async fn handler_profile_get(
         locale,
     )
     .into_string();
-    Ok(Html(layout(
-        &name,
-        "",
-        &body,
-        &topnav,
-        effective_theme(&ctx, &headers).await,
-        effective_density(&ctx, &headers).await,
-        locale,
-    ))
-    .into_response())
+    Ok(Html(layout_for_viewer(&ctx, &headers, &name, "", &body, &topnav, locale).await).into_response())
 }
 
 /// Every repo whose `RepoConfig::owner` uid matches `owner_ref`: `public`

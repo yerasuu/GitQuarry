@@ -15,9 +15,7 @@
 use super::login;
 use super::profile::{list_owned_repos, render_repo_table};
 use crate::webui::repo::components::unreadable_notice;
-use crate::webui::{
-    AppError, State_, effective_density, effective_locale, effective_theme, identicon, layout, url_encode,
-};
+use crate::webui::{AppError, State_, effective_locale, identicon, layout_for_viewer, url_encode};
 use axum::extract::{Path, State};
 use axum::http::HeaderMap;
 use axum::response::{Html, IntoResponse, Response};
@@ -89,16 +87,7 @@ pub(crate) async fn handler_group_get(
     )
     .into_string();
     let topnav = login::topnav(&ctx, &headers).await;
-    Ok(Html(layout(
-        &group.name,
-        "",
-        &body,
-        &topnav,
-        effective_theme(&ctx, &headers).await,
-        effective_density(&ctx, &headers).await,
-        locale,
-    ))
-    .into_response())
+    Ok(Html(layout_for_viewer(&ctx, &headers, &group.name, "", &body, &topnav, locale).await).into_response())
 }
 
 /// Same whole-user fan-out `super::groups` accepts for the same reason: a

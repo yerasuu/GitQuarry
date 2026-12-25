@@ -25,7 +25,9 @@ use crate::webui::repo::tree::render_tree;
 use crate::webui::repo::{
     MAX_DIFF_BYTES, RECENT_LOG_LIMIT, SUMMARY_REFS_LIMIT, components, require_number, require_sha,
 };
-use crate::webui::{AppError, State_, effective_density, effective_locale, effective_theme, layout, repo_link};
+use crate::webui::{
+    AppError, State_, effective_density, effective_locale, effective_theme, layout, layout_for_viewer, repo_link,
+};
 use anyhow::Result;
 use axum::extract::{Path, Query, State};
 use axum::http::HeaderMap;
@@ -116,16 +118,9 @@ pub(crate) async fn handler_remote_repo(
         let header = render_remote_header(&peer_name, &repo_name, &link_name, "", "summary", locale);
         let body =
             maud::html! { p { em { "Empty repo, or the peer hasn't pushed anything to it yet." } } }.into_string();
-        return Ok(Html(layout(
-            &repo_name,
-            &header,
-            &body,
-            &topnav,
-            effective_theme(&ctx, &headers).await,
-            effective_density(&ctx, &headers).await,
-            locale,
-        ))
-        .into_response());
+        return Ok(
+            Html(layout_for_viewer(&ctx, &headers, &repo_name, &header, &body, &topnav, locale).await).into_response(),
+        );
     };
     let default_rev = head.strip_prefix("refs/heads/").unwrap_or(&head);
     let rev = params.get("ref").map_or(default_rev, String::as_str);

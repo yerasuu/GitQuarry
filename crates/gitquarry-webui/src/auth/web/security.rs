@@ -15,8 +15,8 @@
 
 use super::{login, passkey, reauth};
 use crate::webui::{
-    AppError, Flash, State_, account_settings_page, csrf_field, effective_density, effective_locale, effective_theme,
-    federation_ui_active, field, layout, non_empty, render_flash, require_csrf, require_login, settings_section,
+    AppError, Flash, State_, account_settings_page, csrf_field, effective_locale, federation_ui_active, field,
+    layout_for_viewer, non_empty, render_flash, require_csrf, require_login, settings_section,
 };
 use axum::extract::{Form, State};
 use axum::http::HeaderMap;
@@ -39,16 +39,10 @@ pub(crate) async fn handler_security_get(State(ctx): State_, headers: HeaderMap)
     let passkeys = passkey::render_section(&ctx, &user, &csrf, locale).await?;
     let content = render_security_page(&user, &csrf, None, None, None, &passkeys, locale);
     let body = account_settings_page("security", content, federation_ui_active(&ctx), locale).into_string();
-    Ok(axum::response::Html(layout(
-        "security",
-        "",
-        &body,
-        &topnav,
-        effective_theme(&ctx, &headers).await,
-        effective_density(&ctx, &headers).await,
-        locale,
-    ))
-    .into_response())
+    Ok(
+        axum::response::Html(layout_for_viewer(&ctx, &headers, "security", "", &body, &topnav, locale).await)
+            .into_response(),
+    )
 }
 
 #[derive(serde::Deserialize)]
@@ -117,15 +111,18 @@ pub(crate) async fn handler_security_post(
             if headers.contains_key(crate::webui::ASYNC_HEADER) {
                 return Ok(axum::response::Html(content.into_string()).into_response());
             }
-            return Ok(axum::response::Html(layout(
-                "security",
-                "",
-                &account_settings_page("security", content, federation_ui_active(&ctx), locale).into_string(),
-                &topnav,
-                effective_theme(&ctx, &headers).await,
-                effective_density(&ctx, &headers).await,
-                locale,
-            ))
+            return Ok(axum::response::Html(
+                layout_for_viewer(
+                    &ctx,
+                    &headers,
+                    "security",
+                    "",
+                    &account_settings_page("security", content, federation_ui_active(&ctx), locale).into_string(),
+                    &topnav,
+                    locale,
+                )
+                .await,
+            )
             .into_response());
         }};
     }
@@ -228,16 +225,10 @@ pub(crate) async fn handler_security_post(
         return Ok(axum::response::Html(content.into_string()).into_response());
     }
     let body = account_settings_page("security", content, federation_ui_active(&ctx), locale).into_string();
-    Ok(axum::response::Html(layout(
-        "security",
-        "",
-        &body,
-        &topnav,
-        effective_theme(&ctx, &headers).await,
-        effective_density(&ctx, &headers).await,
-        locale,
-    ))
-    .into_response())
+    Ok(
+        axum::response::Html(layout_for_viewer(&ctx, &headers, "security", "", &body, &topnav, locale).await)
+            .into_response(),
+    )
 }
 
 /// All 5 forms below (only 1-3 render at once, depending on 2FA state)

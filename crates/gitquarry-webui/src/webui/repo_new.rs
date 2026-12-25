@@ -11,8 +11,7 @@
 //! as `is_admin` already bypasses per-repo grants everywhere else.
 
 use super::{
-    AppError, Flash, State_, csrf_field, effective_density, effective_locale, effective_theme, layout, render_flash,
-    require_csrf, url_encode,
+    AppError, Flash, State_, csrf_field, effective_locale, layout_for_viewer, render_flash, require_csrf, url_encode,
 };
 use crate::auth::web::login;
 use crate::settings::web::require_admin;
@@ -36,16 +35,10 @@ pub(crate) async fn handler_new_get(State(ctx): State_, headers: HeaderMap) -> R
     let topnav = login::topnav(&ctx, &headers).await;
     let locale = effective_locale(&ctx, &headers).await;
     let body = render_new_form(&me.username, &group_names, &csrf_field(&headers), None, locale).into_string();
-    Ok(axum::response::Html(layout(
-        "new repo",
-        "",
-        &body,
-        &topnav,
-        effective_theme(&ctx, &headers).await,
-        effective_density(&ctx, &headers).await,
-        locale,
-    ))
-    .into_response())
+    Ok(
+        axum::response::Html(layout_for_viewer(&ctx, &headers, "new repo", "", &body, &topnav, locale).await)
+            .into_response(),
+    )
 }
 
 #[derive(serde::Deserialize)]
@@ -179,15 +172,18 @@ async fn no_session_page(ctx: &gitquarry_core::app::AppContext, headers: &Header
     let topnav = login::topnav(ctx, headers).await;
     let locale = effective_locale(ctx, headers).await;
     let message = gitquarry_i18n::web::repo_new::repo_new_no_session_error(locale);
-    axum::response::Html(layout(
-        "new repo",
-        "",
-        &render_flash(Some(Flash::Err(&message)), locale),
-        &topnav,
-        effective_theme(ctx, headers).await,
-        effective_density(ctx, headers).await,
-        locale,
-    ))
+    axum::response::Html(
+        layout_for_viewer(
+            ctx,
+            headers,
+            "new repo",
+            "",
+            &render_flash(Some(Flash::Err(&message)), locale),
+            &topnav,
+            locale,
+        )
+        .await,
+    )
     .into_response()
 }
 
@@ -208,16 +204,7 @@ async fn error_page(
     );
     let topnav = login::topnav(ctx, headers).await;
     let body = content.into_string();
-    axum::response::Html(layout(
-        "new repo",
-        "",
-        &body,
-        &topnav,
-        effective_theme(ctx, headers).await,
-        effective_density(ctx, headers).await,
-        locale,
-    ))
-    .into_response()
+    axum::response::Html(layout_for_viewer(ctx, headers, "new repo", "", &body, &topnav, locale).await).into_response()
 }
 
 fn render_new_form(

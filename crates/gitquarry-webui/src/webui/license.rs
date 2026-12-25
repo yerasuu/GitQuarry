@@ -17,7 +17,7 @@
 //! the network then, through git and the APIs.
 
 use crate::webui::page_chrome::layout_without_ui;
-use crate::webui::{AppError, State_, effective_density, effective_locale, effective_theme, layout};
+use crate::webui::{AppError, State_, effective_locale, layout_for_viewer};
 use axum::extract::State;
 use axum::http::HeaderMap;
 use axum::response::{Html, IntoResponse, Response};
@@ -35,14 +35,5 @@ pub(crate) async fn handler_license_get(State(ctx): State_, headers: HeaderMap) 
         return Ok(Html(layout_without_ui("license", &body, locale)).into_response());
     }
     let topnav = crate::auth::web::login::topnav(&ctx, &headers).await;
-    Ok(Html(layout(
-        "license",
-        "",
-        &body,
-        &topnav,
-        effective_theme(&ctx, &headers).await,
-        effective_density(&ctx, &headers).await,
-        locale,
-    ))
-    .into_response())
+    Ok(Html(layout_for_viewer(&ctx, &headers, "license", "", &body, &topnav, locale).await).into_response())
 }

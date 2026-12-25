@@ -13,8 +13,8 @@
 
 use super::login;
 use crate::webui::{
-    AppError, Flash, State_, TextSize, account_settings_page, csrf_field, effective_density, effective_locale,
-    effective_theme, federation_ui_active, layout, render_flash, require_csrf, require_login, settings_section,
+    AppError, Flash, State_, TextSize, account_settings_page, csrf_field, effective_locale, federation_ui_active,
+    layout_for_viewer, render_flash, require_csrf, require_login, settings_section,
 };
 use axum::extract::{Form, State};
 use axum::http::HeaderMap;
@@ -35,16 +35,10 @@ pub(crate) async fn handler_appearance_get(State(ctx): State_, headers: HeaderMa
     let locale = effective_locale(&ctx, &headers).await;
     let content = render_appearance_page(&user, &csrf_field(&headers), None, locale);
     let body = account_settings_page("appearance", content, federation_ui_active(&ctx), locale).into_string();
-    Ok(axum::response::Html(layout(
-        "appearance",
-        "",
-        &body,
-        &topnav,
-        effective_theme(&ctx, &headers).await,
-        effective_density(&ctx, &headers).await,
-        locale,
-    ))
-    .into_response())
+    Ok(
+        axum::response::Html(layout_for_viewer(&ctx, &headers, "appearance", "", &body, &topnav, locale).await)
+            .into_response(),
+    )
 }
 
 #[derive(serde::Deserialize)]
@@ -126,16 +120,10 @@ pub(crate) async fn handler_appearance_post(
     }
     let topnav = login::topnav(&ctx, &headers).await;
     let body = account_settings_page("appearance", content, federation_ui_active(&ctx), locale).into_string();
-    Ok(axum::response::Html(layout(
-        "appearance",
-        "",
-        &body,
-        &topnav,
-        effective_theme(&ctx, &headers).await,
-        effective_density(&ctx, &headers).await,
-        locale,
-    ))
-    .into_response())
+    Ok(
+        axum::response::Html(layout_for_viewer(&ctx, &headers, "appearance", "", &body, &topnav, locale).await)
+            .into_response(),
+    )
 }
 
 /// All 4 forms below share one `#appearance-body` async target instead of

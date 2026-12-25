@@ -6,8 +6,8 @@ use crate::auth::web::login;
 use crate::webui::repo::bulk::BulkForm;
 use crate::webui::repo::require_writable_repo;
 use crate::webui::{
-    ASYNC_HEADER, AppError, State_, csrf_field, effective_density, effective_locale, effective_theme, layout,
-    repo_link, require_csrf, require_login, url_encode,
+    ASYNC_HEADER, AppError, State_, csrf_field, effective_locale, layout_for_viewer, repo_link, require_csrf,
+    require_login, url_encode,
 };
 use axum::extract::{Form, Path, State};
 use axum::http::HeaderMap;
@@ -225,16 +225,10 @@ pub(crate) async fn handler_create_post(
                 locale,
             )
             .into_string();
-            return Ok(Html(layout(
-                "new merge request",
-                "",
-                &body,
-                &topnav,
-                effective_theme(&ctx, &headers).await,
-                effective_density(&ctx, &headers).await,
-                locale,
-            ))
-            .into_response());
+            return Ok(
+                Html(layout_for_viewer(&ctx, &headers, "new merge request", "", &body, &topnav, locale).await)
+                    .into_response(),
+            );
         }};
     }
 

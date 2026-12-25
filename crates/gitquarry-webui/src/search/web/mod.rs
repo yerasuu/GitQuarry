@@ -35,7 +35,7 @@ mod commits;
 mod filenames;
 
 use crate::auth::web::login;
-use crate::webui::{AppError, State_, effective_density, effective_locale, effective_theme, layout, url_encode};
+use crate::webui::{AppError, State_, effective_locale, layout_for_viewer, url_encode};
 use axum::extract::{Query, State};
 use axum::http::{Extensions, HeaderMap};
 use axum::response::{Html, IntoResponse, Response};
@@ -119,16 +119,7 @@ pub(crate) async fn handler_search_get(
     };
 
     let body = render_search_page(&q, results, locale).into_string();
-    Ok(Html(layout(
-        "search",
-        "",
-        &body,
-        &topnav,
-        effective_theme(&ctx, &headers).await,
-        effective_density(&ctx, &headers).await,
-        locale,
-    ))
-    .into_response())
+    Ok(Html(layout_for_viewer(&ctx, &headers, "search", "", &body, &topnav, locale).await).into_response())
 }
 
 /// `Some(uid)` if `repo` names a local repo this bucket tracks (never true

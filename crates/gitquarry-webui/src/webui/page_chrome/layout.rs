@@ -1,5 +1,8 @@
 //! The outer `<html>` layout, its stylesheet and brand/footer constants.
 
+use axum::http::HeaderMap;
+use gitquarry_core::app::AppContext;
+
 /// One `:root`-scoped block of CSS custom-property declarations per theme —
 /// `src/web/style/{light,dark}.css`, each just the variable list, no
 /// selector wrapper — plus the base pieces (`page-shell.css` to `footer.css`), the actual component styles, which
@@ -218,6 +221,21 @@ pub(crate) fn layout_without_ui(title: &str, body: &str, locale: gitquarry_i18n:
         }
     }
     .into_string()
+}
+
+/// [`layout`] in the theme and density the viewer behind `headers` chose.
+pub(crate) async fn layout_for_viewer(
+    ctx: &AppContext,
+    headers: &HeaderMap,
+    title: &str,
+    header: &str,
+    body: &str,
+    topnav_auth: &str,
+    locale: gitquarry_i18n::Locale,
+) -> String {
+    let theme = crate::webui::effective_theme(ctx, headers).await;
+    let density = crate::webui::effective_density(ctx, headers).await;
+    layout(title, header, body, topnav_auth, theme, density, locale)
 }
 
 pub fn layout(

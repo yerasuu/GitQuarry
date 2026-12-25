@@ -1,7 +1,7 @@
 //! The index page at `/` and its recent activity sidebar.
 
 use crate::auth::web::login;
-use crate::webui::{Page, State_, effective_density, effective_locale, effective_theme, layout, url_encode};
+use crate::webui::{Page, State_, effective_locale, layout_for_viewer, url_encode};
 use anyhow::Result;
 use axum::extract::{Query, State};
 use axum::http::HeaderMap;
@@ -436,15 +436,9 @@ pub(crate) async fn handler_index(
     .into_string();
     let topnav = login::topnav(&ctx, &headers).await;
     let locale = effective_locale(&ctx, &headers).await;
-    Ok(Html(layout(
-        &ctx.bucket,
-        "",
-        &body,
-        &topnav,
-        effective_theme(&ctx, &headers).await,
-        effective_density(&ctx, &headers).await,
-        locale,
-    )))
+    Ok(Html(
+        layout_for_viewer(&ctx, &headers, &ctx.bucket, "", &body, &topnav, locale).await,
+    ))
 }
 
 /// Repos visible to the anonymous-index-viewer or a logged-in-but-

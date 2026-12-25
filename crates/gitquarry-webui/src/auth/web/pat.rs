@@ -12,8 +12,8 @@
 use super::login;
 use crate::webui::repo::{can_list_repo, can_view_repo};
 use crate::webui::{
-    AppError, Flash, State_, account_settings_page, copy_button, csrf_field, effective_density, effective_locale,
-    effective_theme, federation_ui_active, field, layout, render_flash, require_csrf, require_login, settings_section,
+    AppError, Flash, State_, account_settings_page, copy_button, csrf_field, effective_locale, federation_ui_active,
+    field, layout_for_viewer, render_flash, require_csrf, require_login, settings_section,
 };
 use axum::extract::{Form, State};
 use axum::http::HeaderMap;
@@ -51,16 +51,10 @@ pub(crate) async fn handler_pat_get(State(ctx): State_, headers: HeaderMap) -> R
         locale,
     );
     let body = account_settings_page("pat", content, federation_ui_active(&ctx), locale).into_string();
-    Ok(axum::response::Html(layout(
-        "pat",
-        "",
-        &body,
-        &topnav,
-        effective_theme(&ctx, &headers).await,
-        effective_density(&ctx, &headers).await,
-        locale,
-    ))
-    .into_response())
+    Ok(
+        axum::response::Html(layout_for_viewer(&ctx, &headers, "pat", "", &body, &topnav, locale).await)
+            .into_response(),
+    )
 }
 
 /// Every repo uid referenced across `tokens`' `scopes` maps, resolved to
@@ -323,16 +317,10 @@ pub(crate) async fn handler_pat_post(
     }
     let topnav = login::topnav(&ctx, &headers).await;
     let body = account_settings_page("pat", content, federation_ui_active(&ctx), locale).into_string();
-    Ok(axum::response::Html(layout(
-        "pat",
-        "",
-        &body,
-        &topnav,
-        effective_theme(&ctx, &headers).await,
-        effective_density(&ctx, &headers).await,
-        locale,
-    ))
-    .into_response())
+    Ok(
+        axum::response::Html(layout_for_viewer(&ctx, &headers, "pat", "", &body, &topnav, locale).await)
+            .into_response(),
+    )
 }
 
 /// A failed [`domain::pat::revoke`] leaves the token either still live or

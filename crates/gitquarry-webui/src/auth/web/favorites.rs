@@ -24,9 +24,8 @@
 use super::login;
 use crate::webui::repo::{can_list_repo, require_writable_repo};
 use crate::webui::{
-    AppError, Flash, State_, account_settings_page, csrf_field, effective_density, effective_locale, effective_theme,
-    federation_ui_active, is_local_redirect, layout, render_flash, require_csrf, require_login, settings_section,
-    url_encode,
+    AppError, Flash, State_, account_settings_page, csrf_field, effective_locale, federation_ui_active,
+    is_local_redirect, layout_for_viewer, render_flash, require_csrf, require_login, settings_section, url_encode,
 };
 use axum::extract::{Form, Path, State};
 use axum::http::HeaderMap;
@@ -71,16 +70,7 @@ pub(crate) async fn handler_favorites_get(
     let visible = visible_starred(&ctx, &headers, &target.starred).await?;
     let body = render_public_favorites_page(&username, &visible, locale).into_string();
     let topnav = login::topnav(&ctx, &headers).await;
-    Ok(Html(layout(
-        "favorites",
-        "",
-        &body,
-        &topnav,
-        effective_theme(&ctx, &headers).await,
-        effective_density(&ctx, &headers).await,
-        locale,
-    ))
-    .into_response())
+    Ok(Html(layout_for_viewer(&ctx, &headers, "favorites", "", &body, &topnav, locale).await).into_response())
 }
 
 /// Concurrently fetches each starred uid's `RepoConfig`, dropping anything
@@ -189,16 +179,7 @@ pub(crate) async fn handler_account_favorites_get(
     let locale = effective_locale(&ctx, &headers).await;
     let content = render_favorites_page(&me, &csrf_field(&headers), None, &starred, locale);
     let body = account_settings_page("favorites", content, federation_ui_active(&ctx), locale).into_string();
-    Ok(Html(layout(
-        "favorites",
-        "",
-        &body,
-        &topnav,
-        effective_theme(&ctx, &headers).await,
-        effective_density(&ctx, &headers).await,
-        locale,
-    ))
-    .into_response())
+    Ok(Html(layout_for_viewer(&ctx, &headers, "favorites", "", &body, &topnav, locale).await).into_response())
 }
 
 #[derive(serde::Deserialize)]
@@ -266,16 +247,9 @@ pub(crate) async fn handler_account_favorites_post(
         }
         let topnav = login::topnav(&ctx, &headers).await;
         let body = account_settings_page("favorites", content, federation_ui_active(&ctx), locale).into_string();
-        return Ok(Html(layout(
-            "favorites",
-            "",
-            &body,
-            &topnav,
-            effective_theme(&ctx, &headers).await,
-            effective_density(&ctx, &headers).await,
-            locale,
-        ))
-        .into_response());
+        return Ok(
+            Html(layout_for_viewer(&ctx, &headers, "favorites", "", &body, &topnav, locale).await).into_response(),
+        );
     }
 
     if form.star_action != "toggle_star" {
@@ -391,16 +365,7 @@ pub(crate) async fn handler_account_favorites_post(
     let topnav = login::topnav(&ctx, &headers).await;
     let content = render_favorites_page(&me, &csrf_field(&headers), Some(flash), &starred, locale);
     let body = account_settings_page("favorites", content, federation_ui_active(&ctx), locale).into_string();
-    Ok(Html(layout(
-        "favorites",
-        "",
-        &body,
-        &topnav,
-        effective_theme(&ctx, &headers).await,
-        effective_density(&ctx, &headers).await,
-        locale,
-    ))
-    .into_response())
+    Ok(Html(layout_for_viewer(&ctx, &headers, "favorites", "", &body, &topnav, locale).await).into_response())
 }
 
 /// `csrf` is already-rendered trusted HTML (from [`csrf_field`], not user

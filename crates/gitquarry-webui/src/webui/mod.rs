@@ -174,6 +174,7 @@ pub(crate) use locale_pref::effective_locale;
 // `esc`/`non_empty` above.
 pub(crate) use density_pref::{effective_density, handler_toggle_density};
 pub use page_chrome::layout;
+pub(crate) use page_chrome::layout_for_viewer;
 #[cfg(feature = "tracker")]
 pub(crate) use page_chrome::project_subnav;
 // `init_source_link`/`resolve_source_link_href` are `pub`, not `pub(crate)`,

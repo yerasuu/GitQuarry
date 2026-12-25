@@ -16,9 +16,7 @@ mod network;
 mod oidc;
 
 use crate::auth::web::login;
-use crate::webui::{
-    AppError, admin_header, effective_density, effective_locale, effective_theme, federation_ui_active, layout,
-};
+use crate::webui::{AppError, admin_header, effective_locale, federation_ui_active, layout_for_viewer};
 use axum::http::HeaderMap;
 use axum::response::{IntoResponse, Redirect, Response};
 pub(crate) use backup::{handler_settings_backup_get, handler_settings_backup_post, handler_settings_backup_run_post};
@@ -206,15 +204,18 @@ async fn render_page(
 ) -> Response {
     let topnav = login::topnav(ctx, headers).await;
     let body = settings_page(active, content, locale);
-    axum::response::Html(layout(
-        &format!("settings-{active}"),
-        &admin_header("settings", federation_ui_active(ctx), locale),
-        &body.into_string(),
-        &topnav,
-        effective_theme(ctx, headers).await,
-        effective_density(ctx, headers).await,
-        locale,
-    ))
+    axum::response::Html(
+        layout_for_viewer(
+            ctx,
+            headers,
+            &format!("settings-{active}"),
+            &admin_header("settings", federation_ui_active(ctx), locale),
+            &body.into_string(),
+            &topnav,
+            locale,
+        )
+        .await,
+    )
     .into_response()
 }
 

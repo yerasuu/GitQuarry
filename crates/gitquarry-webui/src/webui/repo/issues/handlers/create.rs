@@ -1,8 +1,8 @@
 use super::{resolve_target, tracker_unavailable};
 use crate::auth::web::login;
 use crate::webui::{
-    AppError, State_, effective_density, effective_locale, effective_theme, layout, repo_link, require_csrf,
-    require_login, tracker_client, url_encode,
+    AppError, State_, effective_locale, layout_for_viewer, repo_link, require_csrf, require_login, tracker_client,
+    url_encode,
 };
 use axum::extract::{Form, State};
 use axum::http::HeaderMap;
@@ -71,16 +71,9 @@ pub(crate) async fn handler_create_post(
                 locale,
             )
             .into_string();
-            return Ok(Html(layout(
-                "new issue",
-                "",
-                &body,
-                &topnav,
-                effective_theme(&ctx, &headers).await,
-                effective_density(&ctx, &headers).await,
-                locale,
-            ))
-            .into_response());
+            return Ok(
+                Html(layout_for_viewer(&ctx, &headers, "new issue", "", &body, &topnav, locale).await).into_response(),
+            );
         }
     };
 

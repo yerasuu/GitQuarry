@@ -23,8 +23,7 @@
 //! garbage-collect.
 
 use crate::webui::{
-    AppError, State_, effective_density, effective_locale, effective_theme, esc, get_cookie, is_local_redirect, layout,
-    set_cookie, url_encode,
+    AppError, State_, effective_locale, esc, get_cookie, is_local_redirect, layout_for_viewer, set_cookie, url_encode,
 };
 use anyhow::{Context, Result};
 use axum::extract::{Form, Query, State};
@@ -303,16 +302,7 @@ pub(crate) async fn handler_login(
         }
     }
     .into_string();
-    let mut resp = Html(layout(
-        "login",
-        "",
-        &body,
-        "",
-        effective_theme(&ctx, &headers).await,
-        effective_density(&ctx, &headers).await,
-        locale,
-    ))
-    .into_response();
+    let mut resp = Html(layout_for_viewer(&ctx, &headers, "login", "", &body, "", locale).await).into_response();
     resp.headers_mut().insert(
         cookie_header,
         cookie_value
@@ -429,15 +419,7 @@ pub(crate) async fn handler_login_local(
         let body = login_form(locale, &form.return_to, &form.username, Some(&message), &csrf).into_string();
         return Ok((
             status,
-            Html(layout(
-                "login",
-                "",
-                &body,
-                "",
-                effective_theme(&ctx, &headers).await,
-                effective_density(&ctx, &headers).await,
-                locale,
-            )),
+            Html(layout_for_viewer(&ctx, &headers, "login", "", &body, "", locale).await),
         )
             .into_response());
     };
@@ -516,16 +498,7 @@ pub(crate) async fn handler_login_totp_get(State(ctx): State_, headers: HeaderMa
         }
     }
     .into_string();
-    Ok(Html(layout(
-        "two-factor verification",
-        "",
-        &body,
-        "",
-        effective_theme(&ctx, &headers).await,
-        effective_density(&ctx, &headers).await,
-        locale,
-    ))
-    .into_response())
+    Ok(Html(layout_for_viewer(&ctx, &headers, "two-factor verification", "", &body, "", locale).await).into_response())
 }
 
 #[derive(Deserialize)]

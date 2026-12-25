@@ -12,7 +12,7 @@ pub(crate) use badges::{permission_badge_class, permission_label, topic_badges};
 pub(crate) use header::{
     HeaderExtras, admin_header, breadcrumbs, federation_ui_active, header_bar, owner_is_linkable, tracker_ui_active,
 };
-pub(crate) use layout::{BRAND_MARK_PATH, STYLE, layout_without_ui};
+pub(crate) use layout::{BRAND_MARK_PATH, STYLE, layout_for_viewer, layout_without_ui};
 pub use layout::{init_source_link, layout, resolve_source_link_href};
 pub(crate) use settings::{account_settings_page, field, settings_section};
 #[cfg(feature = "tracker")]

@@ -8,8 +8,8 @@
 
 use super::login;
 use crate::webui::{
-    AppError, State_, account_settings_page, csrf_field, effective_density, effective_locale, effective_theme,
-    federation_ui_active, field, layout, require_csrf, require_login, settings_section,
+    AppError, State_, account_settings_page, csrf_field, effective_locale, federation_ui_active, field,
+    layout_for_viewer, require_csrf, require_login, settings_section,
 };
 use axum::extract::{Multipart, Path, State};
 use axum::http::{HeaderMap, StatusCode, header};
@@ -35,16 +35,7 @@ pub(crate) async fn handler_account_profile_get(State(ctx): State_, headers: Hea
     let locale = effective_locale(&ctx, &headers).await;
     let content = render_profile_section(&user, &csrf_field(&headers), ctx.oidc.is_none(), None, locale);
     let body = account_settings_page("profile", content, federation_ui_active(&ctx), locale).into_string();
-    Ok(Html(layout(
-        "profile",
-        "",
-        &body,
-        &topnav,
-        effective_theme(&ctx, &headers).await,
-        effective_density(&ctx, &headers).await,
-        locale,
-    ))
-    .into_response())
+    Ok(Html(layout_for_viewer(&ctx, &headers, "profile", "", &body, &topnav, locale).await).into_response())
 }
 
 /// The `/_account/profile` page: how this account presents itself — its
@@ -209,21 +200,24 @@ pub(crate) async fn handler_emails_post(
             if headers.contains_key(crate::webui::ASYNC_HEADER) {
                 return Err(AppError::bad_request(anyhow::anyhow!("{}", $msg)));
             }
-            return Ok(axum::response::Html(layout(
-                "profile",
-                "",
-                &account_settings_page(
+            return Ok(axum::response::Html(
+                layout_for_viewer(
+                    &ctx,
+                    &headers,
                     "profile",
-                    render_profile_section(&me, &csrf, self_service, Some(crate::webui::Flash::Err(&$msg)), locale),
-                    federation_ui_active(&ctx),
+                    "",
+                    &account_settings_page(
+                        "profile",
+                        render_profile_section(&me, &csrf, self_service, Some(crate::webui::Flash::Err(&$msg)), locale),
+                        federation_ui_active(&ctx),
+                        locale,
+                    )
+                    .into_string(),
+                    &topnav,
                     locale,
                 )
-                .into_string(),
-                &topnav,
-                effective_theme(&ctx, &headers).await,
-                effective_density(&ctx, &headers).await,
-                locale,
-            ))
+                .await,
+            )
             .into_response());
         }};
     }
@@ -291,16 +285,10 @@ pub(crate) async fn handler_emails_post(
         locale,
     )
     .into_string();
-    Ok(axum::response::Html(layout(
-        "profile",
-        "",
-        &body,
-        &topnav,
-        effective_theme(&ctx, &headers).await,
-        effective_density(&ctx, &headers).await,
-        locale,
-    ))
-    .into_response())
+    Ok(
+        axum::response::Html(layout_for_viewer(&ctx, &headers, "profile", "", &body, &topnav, locale).await)
+            .into_response(),
+    )
 }
 
 pub(crate) async fn handler_avatar_upload_post(

@@ -17,8 +17,8 @@
 
 use super::{login, reauth};
 use crate::webui::{
-    AppError, Flash, State_, account_settings_page, csrf_field, effective_density, effective_locale, effective_theme,
-    federation_ui_active, field, layout, render_flash, require_csrf, require_login, settings_section,
+    AppError, Flash, State_, account_settings_page, csrf_field, effective_locale, federation_ui_active, field,
+    layout_for_viewer, render_flash, require_csrf, require_login, settings_section,
 };
 use axum::extract::{Form, State};
 use axum::http::HeaderMap;
@@ -46,16 +46,10 @@ pub(crate) async fn handler_keys_get(State(ctx): State_, headers: HeaderMap) -> 
         locale,
     )
     .into_string();
-    Ok(axum::response::Html(layout(
-        "keys",
-        "",
-        &body,
-        &topnav,
-        effective_theme(&ctx, &headers).await,
-        effective_density(&ctx, &headers).await,
-        locale,
-    ))
-    .into_response())
+    Ok(
+        axum::response::Html(layout_for_viewer(&ctx, &headers, "keys", "", &body, &topnav, locale).await)
+            .into_response(),
+    )
 }
 
 #[derive(serde::Deserialize)]
@@ -121,21 +115,24 @@ pub(crate) async fn handler_keys_post(
             if headers.contains_key(crate::webui::ASYNC_HEADER) {
                 return Err(AppError::bad_request(anyhow::anyhow!("{}", $msg)));
             }
-            return Ok(axum::response::Html(layout(
-                "keys",
-                "",
-                &account_settings_page(
+            return Ok(axum::response::Html(
+                layout_for_viewer(
+                    &ctx,
+                    &headers,
                     "keys",
-                    render_keys_page(&me, &csrf, Some(Flash::Err(&$msg)), locale),
-                    federation_ui_active(&ctx),
+                    "",
+                    &account_settings_page(
+                        "keys",
+                        render_keys_page(&me, &csrf, Some(Flash::Err(&$msg)), locale),
+                        federation_ui_active(&ctx),
+                        locale,
+                    )
+                    .into_string(),
+                    &topnav,
                     locale,
                 )
-                .into_string(),
-                &topnav,
-                effective_theme(&ctx, &headers).await,
-                effective_density(&ctx, &headers).await,
-                locale,
-            ))
+                .await,
+            )
             .into_response());
         }};
     }
@@ -224,16 +221,10 @@ pub(crate) async fn handler_keys_post(
         locale,
     )
     .into_string();
-    Ok(axum::response::Html(layout(
-        "keys",
-        "",
-        &body,
-        &topnav,
-        effective_theme(&ctx, &headers).await,
-        effective_density(&ctx, &headers).await,
-        locale,
-    ))
-    .into_response())
+    Ok(
+        axum::response::Html(layout_for_viewer(&ctx, &headers, "keys", "", &body, &topnav, locale).await)
+            .into_response(),
+    )
 }
 
 /// The SSH key table alone, wrapped in a stable `id` so a removal can swap

@@ -9,7 +9,7 @@
 //! Public, with no login gate: it is release documentation, the same text
 //! the repository publishes to anyone. Nothing here is instance-specific.
 
-use crate::webui::{AppError, State_, effective_density, effective_locale, effective_theme, layout};
+use crate::webui::{AppError, State_, effective_locale, layout_for_viewer};
 use axum::extract::State;
 use axum::http::HeaderMap;
 use axum::response::{Html, IntoResponse, Response};
@@ -32,14 +32,5 @@ pub(crate) async fn handler_changelog_get(State(ctx): State_, headers: HeaderMap
         div class="readme" { (maud::PreEscaped(super::markdown::render(RELEASE_NOTES))) }
     }
     .into_string();
-    Ok(Html(layout(
-        "changelog",
-        "",
-        &body,
-        &topnav,
-        effective_theme(&ctx, &headers).await,
-        effective_density(&ctx, &headers).await,
-        locale,
-    ))
-    .into_response())
+    Ok(Html(layout_for_viewer(&ctx, &headers, "changelog", "", &body, &topnav, locale).await).into_response())
 }

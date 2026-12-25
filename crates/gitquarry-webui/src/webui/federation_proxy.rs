@@ -26,8 +26,8 @@
 use super::guards::require_login;
 use super::loopback_url::{self, LoopbackUrlError};
 use super::{
-    AppError, State_, account_settings_page, admin_header, csrf_field, effective_density, effective_locale,
-    effective_theme, federation_ui_active, layout, require_csrf,
+    AppError, State_, account_settings_page, admin_header, csrf_field, effective_locale, federation_ui_active,
+    layout_for_viewer, require_csrf,
 };
 use crate::auth::web::login;
 use crate::settings::web::require_admin_or_federation_moderator;
@@ -351,15 +351,16 @@ pub(crate) async fn proxy_peers(State(ctx): State_, req: Request) -> Result<Resp
     let answer = send_for_user(&ctx, request).await?;
     Ok(framed(answer, async |content| {
         let locale = effective_locale(&ctx, &headers).await;
-        layout(
+        layout_for_viewer(
+            &ctx,
+            &headers,
             "peers",
             &admin_header("peers", federation_ui_active(&ctx), locale),
             content,
             &login::topnav(&ctx, &headers).await,
-            effective_theme(&ctx, &headers).await,
-            effective_density(&ctx, &headers).await,
             locale,
         )
+        .await
     })
     .await)
 }
@@ -408,15 +409,16 @@ pub(crate) async fn proxy_tokens(State(ctx): State_, req: Request) -> Result<Res
     Ok(framed(answer, async |content| {
         let locale = effective_locale(&ctx, &headers).await;
         let content = maud::PreEscaped(content.to_owned());
-        layout(
+        layout_for_viewer(
+            &ctx,
+            &headers,
             "tokens",
             "",
             &account_settings_page("tokens", content, federation_ui_active(&ctx), locale).into_string(),
             &login::topnav(&ctx, &headers).await,
-            effective_theme(&ctx, &headers).await,
-            effective_density(&ctx, &headers).await,
             locale,
         )
+        .await
     })
     .await)
 }

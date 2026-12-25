@@ -10,8 +10,8 @@ use super::login;
 use crate::settings::web::require_admin;
 use crate::webui::repo::components::unreadable_notice;
 use crate::webui::{
-    AppError, Flash, State_, admin_header, csrf_field, effective_density, effective_locale, effective_theme,
-    federation_ui_active, layout, non_empty, render_flash, require_csrf,
+    AppError, Flash, State_, admin_header, csrf_field, effective_locale, federation_ui_active, layout_for_viewer,
+    non_empty, render_flash, require_csrf,
 };
 use anyhow::Result;
 use axum::extract::{Form, Query, State};
@@ -50,15 +50,18 @@ pub(crate) async fn handler_users_get(
         (render_users_page(&users, &repo_names, &csrf_field(&headers), None, &q, locale))
     }
     .into_string();
-    Ok(axum::response::Html(layout(
-        "users",
-        &admin_header("users", federation_ui_active(&ctx), locale),
-        &body,
-        &topnav,
-        effective_theme(&ctx, &headers).await,
-        effective_density(&ctx, &headers).await,
-        locale,
-    ))
+    Ok(axum::response::Html(
+        layout_for_viewer(
+            &ctx,
+            &headers,
+            "users",
+            &admin_header("users", federation_ui_active(&ctx), locale),
+            &body,
+            &topnav,
+            locale,
+        )
+        .await,
+    )
     .into_response())
 }
 
@@ -265,15 +268,18 @@ pub(crate) async fn handler_users_post(
         (render_users_page(&users, &repo_names, &csrf_field(&headers), Some(flash), "", locale))
     }
     .into_string();
-    Ok(axum::response::Html(layout(
-        "users",
-        &admin_header("users", federation_ui_active(&ctx), locale),
-        &body,
-        &topnav,
-        effective_theme(&ctx, &headers).await,
-        effective_density(&ctx, &headers).await,
-        locale,
-    ))
+    Ok(axum::response::Html(
+        layout_for_viewer(
+            &ctx,
+            &headers,
+            "users",
+            &admin_header("users", federation_ui_active(&ctx), locale),
+            &body,
+            &topnav,
+            locale,
+        )
+        .await,
+    )
     .into_response())
 }
 

@@ -18,10 +18,7 @@
 //! before forwarding back to core's own
 //! `POST /_internal/repos/fork-from-remote` for the actual git mechanic.
 
-use super::{
-    AppError, State_, effective_density, effective_locale, effective_theme, layout, require_csrf, require_login,
-    url_encode,
-};
+use super::{AppError, State_, effective_locale, layout_for_viewer, require_csrf, require_login, url_encode};
 use crate::auth::web::login;
 use crate::webui::federation_client;
 use axum::extract::{Form, Path, State};
@@ -100,16 +97,7 @@ async fn fork_error_page(
         }
     }
     .into_string();
-    Ok(Html(layout(
-        "fork",
-        "",
-        &body,
-        &topnav,
-        effective_theme(ctx, headers).await,
-        effective_density(ctx, headers).await,
-        locale,
-    ))
-    .into_response())
+    Ok(Html(layout_for_viewer(ctx, headers, "fork", "", &body, &topnav, locale).await).into_response())
 }
 
 /// What to tell whoever asked for a copy that was refused before it started,
