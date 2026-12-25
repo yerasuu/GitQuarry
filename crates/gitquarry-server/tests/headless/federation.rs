@@ -678,3 +678,41 @@ async fn an_unlink_that_fails_partway_is_audited() {
         )
     );
 }
+
+/// Ending a sister relationship, stopped at the instance's own credential.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_sister_end_that_fails_partway_is_audited() {
+    let dir = tempfile::tempdir().unwrap();
+    let instance = Instance::new(dir.path(), "");
+    without_a_module(&instance, dir.path());
+    instance.ok(&["init"], "");
+    let ctx = instance.ctx().await;
+    let backend = ctx.backend();
+    let sister = Peer {
+        name: "sis".to_string(),
+        web_base_url: "http://127.0.0.1:1".to_string(),
+        git_base_url: "http://127.0.0.1:1".to_string(),
+        sister_confirmed: true,
+        ..Default::default()
+    };
+    access::put_peer(backend.as_ref(), &ctx.cipher, &sister, None)
+        .await
+        .unwrap();
+    let held = instance.bucket().join(".conf/peer-tokens");
+    // The `files` engine can't lock what has a directory for a lock file.
+    std::fs::create_dir_all(held.join("sis.json.s3dblock")).unwrap();
+    std::fs::write(held.join("sis.json"), "sealed").unwrap();
+
+    instance.refused(&["federation", "sister", "end", "sis"], "");
+
+    let entries = audit::list_recent(&backend, &ctx.cipher).await.unwrap();
+    let entry = entries
+        .iter()
+        .find(|e| e.action == "peer.end_sister")
+        .expect("nothing in the audit trail");
+    assert_eq!(entry.target, "sis");
+    assert_eq!(
+        entry.detail.as_deref(),
+        Some("incomplete: couldn't delete the credential, it is still linked; sister relationship ended")
+    );
+}

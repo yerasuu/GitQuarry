@@ -1,4 +1,5 @@
-//! What an unlink that fails partway leaves for core's audit trail (#1080).
+//! What an unlink, or the end of a sister relationship, that fails partway
+//! leaves for core's audit trail (#1080).
 
 use axum::body::Body;
 use axum::http::Request;
@@ -53,12 +54,17 @@ async fn with_sister(dir: &Path) -> Arc<FederationState> {
 
 /// `POST /_peers` unlinking `name`, over `bucket`.
 async fn unlink(dir: &Path, bucket: Arc<dyn Backend>, name: &str) -> (String, Option<AuditNote>) {
+    peers_action(dir, bucket, "delete_peer", name).await
+}
+
+/// `POST /_peers` doing `action` on `name`, over `bucket`.
+async fn peers_action(dir: &Path, bucket: Arc<dyn Backend>, action: &str, name: &str) -> (String, Option<AuditNote>) {
     let mut state = Arc::into_inner(federation_state(dir, "http://127.0.0.1:1")).unwrap();
     state.backend = bucket;
     let req = Request::post("/_peers")
         .header("x-gitquarry-user", "alice")
         .header("content-type", "application/x-www-form-urlencoded")
-        .body(Body::from(format!("action=delete_peer&name={name}")))
+        .body(Body::from(format!("action={action}&name={name}")))
         .unwrap();
     let mut page = send(&router(Arc::new(state)), req).await;
     let note = gitquarry_wire::take_audit(&mut page.headers);
@@ -142,5 +148,55 @@ async fn an_unlink_that_changes_nothing_is_not_reported() {
     assert!(page.contains("still linked"), "{page}");
     assert_eq!(note, None);
     let (_, note) = unlink(dir.path(), Arc::clone(&state.backend), "nobody").await;
+    assert_eq!(note, None);
+}
+
+fn ended(detail: Option<&str>) -> Option<AuditNote> {
+    Some(AuditNote {
+        action: "peer.end_sister".to_string(),
+        target: "sis".to_string(),
+        detail: detail.map(str::to_string),
+    })
+}
+
+/// The relationship was over and some bans lifted, with no entry at all.
+#[tokio::test]
+async fn an_ending_that_lifts_only_some_bans_is_reported() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = with_sister(dir.path()).await;
+    let (admins, cipher) = (Arc::clone(&state.backend), Arc::clone(&state.cipher));
+    let busy = Interrupted::new(
+        Arc::clone(&state.backend),
+        Before::Put,
+        ".conf/peers/evil.json",
+        async move {
+            peer::set_rate_limit_override(admins.as_ref(), &cipher, "evil", Some(7))
+                .await
+                .unwrap();
+        },
+    );
+
+    let (_, note) = peers_action(dir.path(), Arc::new(busy), "end_sister", "sis").await;
+
+    let detail = note.expect("nothing for the audit trail").detail.unwrap();
+    assert!(detail.starts_with("incomplete: "), "{detail}");
+    assert!(
+        detail.ends_with("; sister relationship ended; links reset to browse_only: 1 ('twin'); bans lifted: 1 ('bad')"),
+        "{detail}"
+    );
+
+    // The retry has only the bans left to lift, and is a success.
+    let (_, note) = peers_action(dir.path(), Arc::clone(&state.backend), "end_sister", "sis").await;
+    assert_eq!(note, ended(None));
+}
+
+#[tokio::test]
+async fn an_ending_that_changes_nothing_is_not_reported() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = federation_state(dir.path(), "http://127.0.0.1:1");
+
+    let (page, note) = peers_action(dir.path(), Arc::clone(&state.backend), "end_sister", "nobody").await;
+
+    assert!(page.contains("nobody"), "{page}");
     assert_eq!(note, None);
 }

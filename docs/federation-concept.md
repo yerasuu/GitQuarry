@@ -372,6 +372,8 @@ a banned peer is cut off whatever its level.
   lifts the bans it brought before its record goes. If a step fails, the ones before
   it stay done and are in the audit trail as `peer.remove` with `incomplete: ...`;
   unlinking again does the rest.
+- Ending a sister relationship that fails partway is likewise in the audit trail, as
+  `peer.end_sister` with `incomplete: ...`; ending it again does the rest.
 - A ban also holds for whatever name comes with that host and port later: a manual
   link, an auto-link, an announce and a sister handshake are all refused until
   the unban. So does a sister's ban of a name not linked here,

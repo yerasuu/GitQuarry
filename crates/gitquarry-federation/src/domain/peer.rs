@@ -340,13 +340,11 @@ impl PartlyUnlinked {
     }
 
     fn is_nothing(&self) -> bool {
-        let Ending { over, lifted, reset } = &self.ending;
-        !over && lifted.is_empty() && reset.is_empty() && self.credentials == 0
+        self.ending.is_nothing() && self.credentials == 0
     }
 
     /// The detail of the unlink's audit entry. Holds nothing the user who
-    /// unlinked may not see. The names come last and after their count, because
-    /// a sister may have brought more bans than an entry has room for.
+    /// unlinked may not see.
     pub fn audit_note(&self) -> String {
         let mut note = format!(
             "incomplete: not unlinked: {}",
@@ -358,14 +356,7 @@ impl PartlyUnlinked {
         if self.credentials > 0 {
             note.push_str(&format!("; credentials deleted: {}", self.credentials));
         }
-        for (what, names) in [
-            ("links reset to browse_only", &self.ending.reset),
-            ("bans lifted", &self.ending.lifted),
-        ] {
-            if !names.is_empty() {
-                note.push_str(&format!("; {what}: {} ({})", names.len(), quoted(names)));
-            }
-        }
+        self.ending.note_names(&mut note);
         note
     }
 }
@@ -568,7 +559,7 @@ fn partly_unbanned(
     })
 }
 
-fn quoted(names: &[String]) -> String {
+pub(crate) fn quoted(names: &[String]) -> String {
     names
         .iter()
         .map(|name| format!("'{name}'"))

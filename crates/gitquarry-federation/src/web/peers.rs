@@ -264,7 +264,12 @@ pub(crate) async fn handler_peers_post(
                 record("end_sister", None);
                 None
             }
-            Err(e) => Some(explain_in(locale, t::ending_sister_failed, &e)),
+            Err(e) => {
+                if let Some(partly) = crate::sister::PartlyEnded::of(&e) {
+                    record("end_sister", Some(partly.audit_note()));
+                }
+                Some(explain_in(locale, t::ending_sister_failed, &e))
+            }
         },
         other => Some(gitquarry_i18n::shared::unknown_action(locale, other)),
     };

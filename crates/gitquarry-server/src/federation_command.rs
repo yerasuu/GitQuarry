@@ -17,7 +17,7 @@ use gitquarry_domain::commands::operator;
 use gitquarry_federation::config::Config;
 use gitquarry_federation::domain::peer::{PartlyUnbanned, PartlyUnlinked};
 use gitquarry_federation::entities::{Peer, PeerAccessLevel};
-use gitquarry_federation::sister::EndNotice;
+use gitquarry_federation::sister::{EndNotice, PartlyEnded};
 use gitquarry_federation::{access, domain, instance_client, sister};
 use gitquarry_wire::address::shown_url;
 use std::collections::BTreeSet;
@@ -285,6 +285,9 @@ async fn sister_action(ctx: &AppContext, config: &Config, action: &str, name: &s
         let ended = sister::end(backend, cipher, name).await;
         if let Some(notice) = notice {
             notice.send(backend, cipher, config.peer_transport()).await;
+        }
+        if let Some(partly) = ended.as_ref().err().and_then(PartlyEnded::of) {
+            record(ctx, "peer.end_sister", name, Some(partly.audit_note())).await;
         }
         ended?;
         record(ctx, "peer.end_sister", name, None).await;

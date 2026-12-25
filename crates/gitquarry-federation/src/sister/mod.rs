@@ -20,7 +20,7 @@
 
 mod end;
 
-pub use end::{EndNotice, end, end_from_sister};
+pub use end::{EndNotice, PartlyEnded, end, end_from_sister};
 pub(crate) use end::{Ending, deactivate, lift_bans_from};
 
 use crate::access::{self, sister_index};

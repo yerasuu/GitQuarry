@@ -2,7 +2,7 @@
 
 use super::{credential_for, instance_uid, is_active_sister};
 use crate::access::{self, sister_index};
-use crate::domain::peer::{LinkReset, reset_covered_link};
+use crate::domain::peer::{LinkReset, quoted, reset_covered_link};
 use crate::entities::{Peer, PeerAccessLevel};
 use crate::user_error::UserError;
 use crate::validate::PeerTransport;
@@ -26,6 +26,63 @@ pub(crate) struct Ending {
     pub(crate) reset: Vec<String>,
 }
 
+impl Ending {
+    pub(crate) fn is_nothing(&self) -> bool {
+        !self.over && self.lifted.is_empty() && self.reset.is_empty()
+    }
+
+    /// Adds the records it changed to an audit entry's detail. To be added
+    /// last: the names come after their count because a sister may have
+    /// brought more bans than an entry has room for.
+    pub(crate) fn note_names(&self, note: &mut String) {
+        for (what, names) in [
+            ("links reset to browse_only", &self.reset),
+            ("bans lifted", &self.lifted),
+        ] {
+            if !names.is_empty() {
+                note.push_str(&format!("; {what}: {} ({})", names.len(), quoted(names)));
+            }
+        }
+    }
+}
+
+/// An [`end`] that failed after changing something.
+#[derive(Debug)]
+pub struct PartlyEnded {
+    ending: Ending,
+    /// Why it failed, if that may be shown. The rest is in the log.
+    reason: Option<String>,
+}
+
+impl PartlyEnded {
+    /// The [`PartlyEnded`] `error` carries, if anything was changed.
+    pub fn of(error: &anyhow::Error) -> Option<&Self> {
+        error.downcast_ref()
+    }
+
+    /// The detail of the audit entry. Holds nothing the user who ended the
+    /// relationship may not see.
+    pub fn audit_note(&self) -> String {
+        let mut note = format!(
+            "incomplete: {}",
+            self.reason.as_deref().unwrap_or("the bucket failed, see the log")
+        );
+        if self.ending.over {
+            note.push_str("; sister relationship ended");
+        }
+        self.ending.note_names(&mut note);
+        note
+    }
+}
+
+impl std::fmt::Display for PartlyEnded {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ending the sister relationship stopped partway")
+    }
+}
+
+impl std::error::Error for PartlyEnded {}
+
 /// Ends the relationship with `name`, or withdraws the request for it, and
 /// keeps the peer linked, banned if it was: the one way out for a banned
 /// sister, which can't be deleted while banned and whose sync an unban would
@@ -35,7 +92,9 @@ pub(crate) struct Ending {
 ///
 /// # Errors
 ///
-/// An unknown peer, a bucket error, or a peer changed at the same time.
+/// An unknown peer, a bucket error, or a peer changed at the same time. What
+/// was done before the failure stays done, and the error carries it as a
+/// [`PartlyEnded`], for the audit trail.
 pub async fn end(backend: &dyn Backend, cipher: &Cipher, name: &str) -> Result<()> {
     if access::get_peer(backend, cipher, name).await?.is_none() {
         return Err({
@@ -44,9 +103,21 @@ pub async fn end(backend: &dyn Backend, cipher: &Cipher, name: &str) -> Result<(
         });
     }
     let mut ending = Ending::default();
-    deactivate(backend, cipher, name, &mut ending).await?;
+    let Err(error) = end_steps(backend, cipher, name, &mut ending).await else {
+        return Ok(());
+    };
+    if ending.is_nothing() {
+        return Err(error);
+    }
+    let reason = error.downcast_ref::<UserError>().map(UserError::to_string);
+    Err(error.context(PartlyEnded { ending, reason }))
+}
+
+/// The steps of [`end`], each noted in `ending` once it is.
+async fn end_steps(backend: &dyn Backend, cipher: &Cipher, name: &str, ending: &mut Ending) -> Result<()> {
+    deactivate(backend, cipher, name, ending).await?;
     access::delete_peer_credential(backend, cipher, &instance_uid(), name).await?;
-    lift_bans_from(backend, cipher, name, &mut ending).await
+    lift_bans_from(backend, cipher, name, ending).await
 }
 
 /// The other side of [`end`]: `sister`, as [`super::sister_by_secret`] found it,
