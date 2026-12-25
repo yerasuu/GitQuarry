@@ -397,3 +397,46 @@ async fn a_merge_request_cannot_be_moved_onto_a_closed_milestone() {
     assert!(page.status.is_redirection(), "{}: {}", page.status, page.body);
     assert_eq!(stored_mr(&f, mr).await, ("Renamed".to_string(), Some(closed)));
 }
+
+/// An author whose record couldn't be decrypted passed for one with no
+/// account or no picture (#1061).
+#[tokio::test]
+async fn pages_with_avatars_fail_on_an_author_that_cannot_be_decrypted() {
+    let f = tracker_fixture(&[("a.txt", "a\n")]).await;
+    // The address the fixture's commits carry.
+    gitquarry_test_support::account(&f.ctx, "alice", Some("test@example.com")).await;
+    file(&f, "Bug", "b").await;
+    let mr = open_mr(&f).await;
+    let pages = [
+        "view=issues".to_string(),
+        "view=merges".to_string(),
+        format!("view=merge&number={mr}"),
+        "view=summary".to_string(),
+        "view=log".to_string(),
+        "view=tree".to_string(),
+        "view=activity".to_string(),
+        "view=compare&base=main&head=feature".to_string(),
+    ];
+
+    rewrite(&f, &Collection::new(".conf/users"), "alice", "pubkeys", json!("x")).await;
+    for query in &pages {
+        view(&f, query, None).await;
+    }
+
+    let backend = f.ctx.backend();
+    let key = ".conf/users/alice.json";
+    let (_sealed, etag) = backend.get(key).await.unwrap();
+    backend
+        .put_cas(key, b"not sealed".to_vec(), etag.as_deref())
+        .await
+        .unwrap();
+    let app = gitquarry_webui::webui::router(Arc::clone(&f.ctx));
+    let mut shown = Vec::new();
+    for query in &pages {
+        let page = Session::get_as(&app, &format!("/team/proj?{query}"), None).await;
+        if page.status != StatusCode::INTERNAL_SERVER_ERROR {
+            shown.push((query, page.status));
+        }
+    }
+    assert!(shown.is_empty(), "{shown:?}");
+}

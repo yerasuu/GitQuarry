@@ -171,9 +171,9 @@ pub(super) async fn render_summary(
     let (branches, tags) = split_refs(refs);
     let recent = git::browse::log_page_with_stats(bare_repo, rev, RECENT_LOG_LIMIT, 0, None).await?;
     let recent_commit_infos: Vec<_> = recent.iter().map(|(c, _)| c.clone()).collect();
-    let recent_avatars = commit_avatars(ctx, bare_repo, &recent_commit_infos).await;
-    let branch_avatars = ref_avatars(ctx, bare_repo, &branches[..branches.len().min(SUMMARY_REFS_LIMIT)]).await;
-    let tag_avatars = ref_avatars(ctx, bare_repo, &tags[..tags.len().min(SUMMARY_REFS_LIMIT)]).await;
+    let recent_avatars = commit_avatars(ctx, bare_repo, &recent_commit_infos).await?;
+    let branch_avatars = ref_avatars(ctx, bare_repo, &branches[..branches.len().min(SUMMARY_REFS_LIMIT)]).await?;
+    let tag_avatars = ref_avatars(ctx, bare_repo, &tags[..tags.len().min(SUMMARY_REFS_LIMIT)]).await?;
 
     Ok(html! {
         div class="repo-main" {

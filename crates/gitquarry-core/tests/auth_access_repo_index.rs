@@ -3,6 +3,7 @@
 // `auth::access::*`, which is the path visible from outside the crate.
 use gitquarry_core::auth::access::*;
 use gitquarry_core::auth::entities::{Permission, User};
+use gitquarry_core::crypto::CompressionStrategy;
 use gitquarry_core::storage::uid::Uid;
 
 fn user_with_repos(username: &str, repos: &[(&str, Permission)]) -> User {
@@ -97,4 +98,35 @@ async fn clear_repo_permission_index_drops_every_entry_for_that_repo() {
             .items
             .is_empty()
     );
+}
+
+/// Only an account whose record decrypts may be left out and counted: one that
+/// doesn't is a wrong key or corruption (#1061).
+#[tokio::test]
+async fn a_granted_user_that_cannot_be_decrypted_fails_the_list() {
+    let dir = tempfile::tempdir().unwrap();
+    let backend = gitquarry_test_support::backend(dir.path());
+    let cipher = gitquarry_test_support::cipher();
+    let repo_uid = Uid::new();
+    for name in ["alice", "bob"] {
+        let mut user = user_with_repos(name, &[]);
+        user.repos.insert(repo_uid.clone(), Permission::Developer);
+        put_user(backend.as_ref(), &cipher, &user, None).await.unwrap();
+        assert!(user.claim_uid(backend.as_ref(), &cipher).await.unwrap());
+        add_repo_permission_index(backend.as_ref(), &cipher, &repo_uid, &user.uid).await;
+    }
+    let key = ".conf/users/bob.json";
+    let overwrite = async |bytes: Vec<u8>| {
+        let (_, etag) = backend.get(key).await.unwrap();
+        backend.put_cas(key, bytes, etag.as_deref()).await.unwrap();
+    };
+
+    let not_a_user = cipher.seal(key, b"not a record", CompressionStrategy::None).unwrap();
+    overwrite(not_a_user).await;
+    let granted = list_repo_permissions(&backend, &cipher, &repo_uid).await.unwrap();
+    assert_eq!((granted.items.len(), granted.unreadable), (1, 1));
+
+    overwrite(b"garbage".to_vec()).await;
+    let listed = list_repo_permissions(&backend, &cipher, &repo_uid).await;
+    assert!(listed.is_err(), "{} listed", listed.unwrap().items.len());
 }

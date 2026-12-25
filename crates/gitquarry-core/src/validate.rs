@@ -349,7 +349,7 @@ pub fn validate_write_path(path: &str) -> Result<()> {
     Ok(())
 }
 
-const MAX_EMAIL_LEN: usize = 254; // RFC 5321's own limit on a full address.
+pub(crate) const MAX_EMAIL_LEN: usize = 254; // RFC 5321's own limit on a full address.
 
 /// Validates a self-service secondary email
 /// ([`crate::auth::entities::User::secondary_emails`]) before it becomes an

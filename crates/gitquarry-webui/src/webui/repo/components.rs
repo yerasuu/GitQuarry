@@ -106,7 +106,14 @@ impl AvatarMatches {
     }
 }
 
-pub(crate) async fn commit_avatars(ctx: &AppContext, git_dir: &Path, commits: &[CommitInfo]) -> AvatarMatches {
+/// # Errors
+///
+/// The account behind a commit's author email can't be fetched or decrypted.
+pub(crate) async fn commit_avatars(
+    ctx: &AppContext,
+    git_dir: &Path,
+    commits: &[CommitInfo],
+) -> anyhow::Result<AvatarMatches> {
     avatars_for(
         ctx,
         git_dir,
@@ -122,7 +129,11 @@ pub(crate) async fn commit_avatars(ctx: &AppContext, git_dir: &Path, commits: &[
 /// two share this instead of each spawning their own `JoinSet` pair, since
 /// [`ref_table`] needs the exact same matching [`commit_table`] gets, not a
 /// weaker email-only stand-in.
-pub(crate) async fn ref_avatars(ctx: &AppContext, git_dir: &Path, refs: &[RefInfo]) -> AvatarMatches {
+///
+/// # Errors
+///
+/// As [`commit_avatars`].
+pub(crate) async fn ref_avatars(ctx: &AppContext, git_dir: &Path, refs: &[RefInfo]) -> anyhow::Result<AvatarMatches> {
     avatars_for(
         ctx,
         git_dir,
@@ -136,7 +147,7 @@ async fn avatars_for(
     ctx: &AppContext,
     git_dir: &Path,
     entries: impl IntoIterator<Item = (String, char, String)>,
-) -> AvatarMatches {
+) -> anyhow::Result<AvatarMatches> {
     let backend = ctx.backend();
     let cipher = Arc::clone(&ctx.cipher);
     let shutdown = ctx.shutdown.clone();
@@ -224,7 +235,7 @@ async fn avatars_for(
     }
 
     let email_matches =
-        access::avatar_by_commit_email(&backend, &cipher, fallback_email_by_sha.values().cloned()).await;
+        access::avatar_by_commit_email(&backend, &cipher, fallback_email_by_sha.values().cloned()).await?;
 
     let mut out = AvatarMatches::new();
     out.instance_signed = instance_signed;
@@ -238,7 +249,7 @@ async fn avatars_for(
             out.insert(sha, (user.clone(), false));
         }
     }
-    out
+    Ok(out)
 }
 
 /// [`commit_table`]/[`commit_table_with_stats`]/[`ref_table`]'s author cell:

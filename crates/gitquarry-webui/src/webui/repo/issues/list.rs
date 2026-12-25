@@ -442,7 +442,7 @@ pub async fn render_issues_list(
         &ctx.cipher,
         shown.iter().map(|issue| issue.author.clone()),
     )
-    .await;
+    .await?;
     let logged_in = query.me.is_some();
     let can_bulk_manage = can_moderate_comments(ctx, headers, repo_name).await?;
     let no_matches_hint = match status {

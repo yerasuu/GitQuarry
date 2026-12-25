@@ -399,10 +399,10 @@ async fn render_remote_summary(
     let refs = git::browse::list_refs_detailed(bare_repo, "refs/").await?;
     let (branches, tags) = components::split_refs(refs);
     let recent = git::browse::log(bare_repo, rev, RECENT_LOG_LIMIT, None).await?;
-    let avatars = components::commit_avatars(ctx, bare_repo, &recent).await;
+    let avatars = components::commit_avatars(ctx, bare_repo, &recent).await?;
     let branch_avatars =
-        components::ref_avatars(ctx, bare_repo, &branches[..branches.len().min(SUMMARY_REFS_LIMIT)]).await;
-    let tag_avatars = components::ref_avatars(ctx, bare_repo, &tags[..tags.len().min(SUMMARY_REFS_LIMIT)]).await;
+        components::ref_avatars(ctx, bare_repo, &branches[..branches.len().min(SUMMARY_REFS_LIMIT)]).await?;
+    let tag_avatars = components::ref_avatars(ctx, bare_repo, &tags[..tags.len().min(SUMMARY_REFS_LIMIT)]).await?;
     Ok(maud::html! {
         (components::ref_table(link_name, &branches, SUMMARY_REFS_LIMIT, false, &branch_avatars, locale))
         @if !tags.is_empty() {

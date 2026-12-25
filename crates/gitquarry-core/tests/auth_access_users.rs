@@ -48,3 +48,27 @@ fn a_damaged_account_is_logged_by_name_and_without_what_it_holds() {
     assert!(logged.contains("user bob"), "{logged}");
     assert!(!logged.contains("a-recovery-code"), "{logged}");
 }
+
+/// Whoever can push chooses the emails of the commits, so none may fail the
+/// page that looks them up. The `files` engine has the shortest names.
+#[tokio::test]
+async fn an_email_or_author_no_account_can_have_does_not_fail_the_avatars() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = ctx(dir.path());
+    let files = gitquarry_test_support::files_backend(&dir.path().join("files"));
+    for backend in [ctx.backend(), files] {
+        let emails = [
+            "".to_string(),
+            "a/../b\n".to_string(),
+            "x".repeat(254),
+            "x".repeat(100_000),
+        ];
+        let found = avatar_by_commit_email(&backend, &ctx.cipher, emails).await.unwrap();
+        assert!(found.is_empty());
+
+        let authors = ["", ".conf", "..", "a/b", "a\nb", "nobody"].map(str::to_string);
+        let authors = authors.into_iter().chain(["x".repeat(100_000)]);
+        let found = avatar_content_types(&backend, &ctx.cipher, authors).await.unwrap();
+        assert!(found.is_empty());
+    }
+}

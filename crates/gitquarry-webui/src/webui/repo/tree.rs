@@ -40,11 +40,10 @@ pub async fn render_tree(
     // Bounded, single-pass (see `last_touched`'s own doc comment) — one
     // `git log` walk for every row in this listing, not one per row.
     let names: Vec<String> = entries.iter().map(|e| e.name.clone()).collect();
-    let (avatars, touched) = tokio::join!(
+    let (avatars, touched) = tokio::try_join!(
         commit_avatars(ctx, bare_repo, &recent),
         git::browse::last_touched(bare_repo, rev, path, &names),
-    );
-    let touched = touched?;
+    )?;
 
     Ok(html! {
         // Only when scoped to a subdirectory: at the repo root, `breadcrumbs`

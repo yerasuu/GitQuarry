@@ -37,13 +37,12 @@ pub async fn render_log(
     // Counted alongside the avatar lookups rather than after them — the two
     // share nothing, and `rev-list --count` on a long history is the slower
     // of the pair.
-    let (avatars, total) = tokio::join!(commit_avatars(ctx, bare_repo, &commit_infos), async {
+    let (avatars, total) = tokio::try_join!(commit_avatars(ctx, bare_repo, &commit_infos), async {
         match q {
             Some(_) => Ok(None),
             None => git::browse::commit_count(bare_repo, rev, Some(path)).await.map(Some),
         }
-    });
-    let total = total?;
+    })?;
 
     Ok(html! {
         // Only when scoped to a subdirectory: at the repo root, `breadcrumbs`

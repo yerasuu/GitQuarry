@@ -369,7 +369,7 @@ pub(super) async fn render_merges_list(
         &ctx.cipher,
         mrs.iter().map(|mr| mr.author.clone()),
     )
-    .await;
+    .await?;
     let logged_in = login::current_user(ctx, headers).await.is_some();
     // Same `Developer`+ bar `can_merge` already gates a single MR's merge
     // button on — a bulk selection can span MRs opened by different
@@ -634,7 +634,7 @@ pub(super) async fn render_merge_detail(
     } else {
         None
     };
-    let commit_avatars = super::components::commit_avatars(ctx, git_dir, &d.commits).await;
+    let commit_avatars = super::components::commit_avatars(ctx, git_dir, &d.commits).await?;
     let listed_comments = domain::merge_request::list_readable_comments(ctx, target, number).await?;
     let listed_reviews = domain::merge_request::list_readable_reviews(ctx, target, number).await?;
     let unreadable_comments = listed_comments.unreadable;

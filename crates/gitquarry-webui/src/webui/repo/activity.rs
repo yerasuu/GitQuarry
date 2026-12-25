@@ -34,7 +34,7 @@ pub(super) async fn render_activity(
 ) -> Result<String> {
     let mut commits = git::browse::log(bare_repo, rev, ACTIVITY_LOG_LIMIT, None).await?;
     git::browse::mark_signed(bare_repo, &mut commits).await?;
-    let avatars = commit_avatars(ctx, bare_repo, &commits).await;
+    let avatars = commit_avatars(ctx, bare_repo, &commits).await?;
 
     Ok(html! {
         h3 { (t::recent_commits_heading(locale)) }

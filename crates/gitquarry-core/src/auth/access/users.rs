@@ -6,11 +6,11 @@ use crate::storage::Backend;
 use crate::storage::Cas;
 use crate::storage::uid::Uid;
 use crate::storage::undecodable::Undecodable;
+use crate::validate::MAX_EMAIL_LEN;
 use anyhow::{Context, Result, bail};
 use gitquarry_wire::PartialListing;
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
-use tokio::task::JoinSet;
 
 const MAX_USERNAME_LEN: usize = 128;
 
@@ -61,35 +61,35 @@ pub async fn get_user(
 /// Batched avatar-mime lookup for a set of usernames — what a list view
 /// (`IssueMeta::author`/`MergeRequestMeta::author`: denormalized `String`s,
 /// no `User` fetched for them anywhere else today) needs to pick an
-/// uploaded avatar over the identicon fallback per row, without holding a
-/// full `User` per row the way [`super::repo_index::list_repo_permissions`]'s
-/// `JoinSet` does for its own uid-keyed case. A username missing from the
-/// returned map means either no such user or no avatar uploaded — both
-/// cases a caller treats identically (fall back to the identicon), so
-/// there's no reason to distinguish them here.
+/// uploaded avatar over the identicon fallback per row. A username missing
+/// from the returned map has no avatar uploaded, isn't an account (deleted, or
+/// a name none can have), or has a record that decrypts but doesn't parse,
+/// which is logged — cases a caller treats identically (fall back to the
+/// identicon), so there's no reason to distinguish them here.
+///
+/// # Errors
+///
+/// A record can't be fetched or decrypted.
 pub async fn avatar_content_types(
     backend: &Arc<dyn Backend>,
     cipher: &Arc<Cipher>,
     usernames: impl IntoIterator<Item = String>,
-) -> HashMap<String, String> {
-    let distinct: BTreeSet<String> = usernames.into_iter().collect();
-    let mut set = JoinSet::new();
-    for username in distinct {
-        let backend = Arc::clone(backend);
-        let cipher = Arc::clone(cipher);
-        set.spawn(async move {
-            let (user, _) = get_user(backend.as_ref(), &cipher, &username).await.ok()?;
-            let content_type = user.and_then(|u| u.avatar_content_type)?;
-            Some((username, content_type))
-        });
-    }
-    let mut out = HashMap::new();
-    while let Some(result) = set.join_next().await {
-        if let Ok(Some((username, content_type))) = result {
-            out.insert(username, content_type);
-        }
-    }
-    out
+) -> Result<HashMap<String, String>> {
+    let distinct: BTreeSet<String> = usernames
+        .into_iter()
+        // Stored next to an issue or merge request, so not checked here before:
+        // one that isn't a valid key would fail the whole page.
+        .filter(|name| validate_username(name).is_ok() && User::COLLECTION.key(name).is_ok())
+        .collect();
+    let names = distinct.into_iter().collect();
+    let found = super::read_records("user", names, Undecodable::Skip, |username| async move {
+        let (user, _etag) = get_user(backend.as_ref(), cipher, &username).await?;
+        Ok(user
+            .and_then(|user| user.avatar_content_type)
+            .map(|content_type| (username, content_type)))
+    })
+    .await?;
+    Ok(found.items.into_iter().collect())
 }
 
 /// Batched email → `User` lookup for a set of raw git commit-author emails
@@ -101,33 +101,43 @@ pub async fn avatar_content_types(
 /// avatar mime): a matched commit needs the account's real `username` too,
 /// to link/key the avatar `<img>` by — a git commit's `author_name` is
 /// free text, never safe to treat as a username. An email with no matching
-/// account (most commits, for any repo with outside contributors) is simply
-/// absent from the returned map — callers fall back to the plain identicon
-/// keyed on `author_name` in that case, same as before this existed.
+/// account (most commits, for any repo with outside contributors), or whose
+/// account decrypts but doesn't parse, is simply absent from the returned map
+/// — callers fall back to the plain identicon keyed on `author_name`.
+///
+/// # Errors
+///
+/// A claim on an email or its account's record can't be fetched or decrypted.
+/// Never because of the email itself, which is whatever a pusher wrote.
 pub async fn avatar_by_commit_email(
     backend: &Arc<dyn Backend>,
     cipher: &Arc<Cipher>,
     emails: impl IntoIterator<Item = String>,
-) -> HashMap<String, User> {
-    let distinct: BTreeSet<String> = emails.into_iter().filter(|e| !e.is_empty()).collect();
-    let mut set = JoinSet::new();
-    for email in distinct {
-        let backend = Arc::clone(backend);
-        let cipher = Arc::clone(cipher);
-        set.spawn(async move {
-            let user = crate::auth::access::resolve_by_any_email(backend.as_ref(), &cipher, &email)
-                .await
-                .ok()??;
-            Some((email, user))
-        });
-    }
-    let mut out = HashMap::new();
-    while let Some(result) = set.join_next().await {
-        if let Ok(Some((email, user))) = result {
-            out.insert(email, user);
-        }
-    }
-    out
+) -> Result<HashMap<String, User>> {
+    let distinct: BTreeSet<String> = emails
+        .into_iter()
+        .filter(|email| !email.is_empty() && email.len() <= MAX_EMAIL_LEN)
+        .collect();
+    let emails = distinct.into_iter().collect();
+    let found = super::read_records("the user with email", emails, Undecodable::Skip, |email| async move {
+        let user = match super::resolve_by_any_email(backend.as_ref(), cipher, &email).await {
+            Err(e) if is_unstorable_name(&e) => None,
+            resolved => resolved?,
+        };
+        Ok(user.map(|user| (email, user)))
+    })
+    .await?;
+    Ok(found.items.into_iter().collect())
+}
+
+/// Whether a read failed because its key is longer than a file name can be in
+/// a bucket on the `files` engine, where nothing can be stored under it then.
+fn is_unstorable_name(error: &anyhow::Error) -> bool {
+    error.chain().any(|cause| {
+        cause
+            .downcast_ref::<std::io::Error>()
+            .is_some_and(|e| e.kind() == std::io::ErrorKind::InvalidFilename)
+    })
 }
 
 /// CAS-writes one user's full record to their own key.

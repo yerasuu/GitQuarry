@@ -6,11 +6,10 @@ use super::users::resolve_user_uid;
 use crate::auth::entities::{Permission, User};
 use crate::crypto::Cipher;
 use crate::storage::uid::Uid;
+use crate::storage::undecodable::Undecodable;
 use crate::storage::{Backend, INDEX_PREFIX};
 use anyhow::Result;
-use futures::stream::{self, StreamExt};
 use gitquarry_wire::PartialListing;
-use gitquarry_wire::without_contents;
 use s3db::Collection;
 use std::sync::Arc;
 
@@ -93,39 +92,24 @@ pub async fn list_repo_permission_uids(backend: &dyn Backend, repo_uid: &Uid) ->
 /// user whose own `repos` map no longer has `repo_uid` at all; filtered out
 /// below rather than trusted, same doctrine
 /// [`super::users::resolve_user_uid`] already follows for its own hint. One
-/// whose user can't be read is logged and counted: that account may well have
-/// access.
+/// whose user decrypts but doesn't parse is logged and counted: that account may
+/// well have access.
 ///
 /// # Errors
 ///
-/// The index can't be listed.
+/// The index can't be listed, or a user can't be fetched or decrypted.
 pub async fn list_repo_permissions(
     backend: &Arc<dyn Backend>,
     cipher: &Arc<Cipher>,
     repo_uid: &Uid,
 ) -> Result<PartialListing<(User, Permission)>> {
     let uids = list_repo_permission_uids(backend.as_ref(), repo_uid).await?;
-    let mut reads = stream::iter(uids)
-        .map(|uid| async move {
-            let user = resolve_user_uid(backend.as_ref(), cipher, &uid).await;
-            (uid, user)
-        })
-        .buffer_unordered(super::READS_AT_ONCE);
-    let mut granted = PartialListing {
-        items: Vec::new(),
-        unreadable: 0,
-    };
-    while let Some((uid, user)) = reads.next().await {
-        match user {
-            Ok(user) => granted
-                .items
-                .extend(user.and_then(|u| u.repos.get(repo_uid).copied().map(|p| (u, p)))),
-            Err(e) => {
-                tracing::warn!(%uid, error = %without_contents(&e), "a user can't be read; left out of a listing");
-                granted.unreadable += 1;
-            }
-        }
-    }
+    let uids = uids.iter().map(Uid::to_string).collect();
+    let mut granted = super::read_records("user", uids, Undecodable::Skip, |uid| async move {
+        let user = resolve_user_uid(backend.as_ref(), cipher, &Uid::from(uid)).await?;
+        Ok(user.and_then(|u| u.repos.get(repo_uid).copied().map(|p| (u, p))))
+    })
+    .await?;
     granted.items.sort_by(|a, b| a.0.username.cmp(&b.0.username));
     Ok(granted)
 }

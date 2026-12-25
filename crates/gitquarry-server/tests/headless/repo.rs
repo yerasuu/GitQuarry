@@ -1,6 +1,7 @@
 //! `gitquarry repo`: creating a repo, and its settings tab, by command.
 
 use crate::instance::Instance;
+use gitquarry_core::crypto::CompressionStrategy;
 use gitquarry_core::storage::audit;
 use gitquarry_test_support::{Work, git};
 use std::collections::BTreeMap;
@@ -174,16 +175,24 @@ async fn a_permission_list_that_lacks_an_unreadable_account_fails() {
     gitquarry_test_support::user(&instance.ctx().await, "bob", false).await;
     instance.ok(&["repo", "create", "alice/proj"], "");
     instance.ok(&["repo", "permission", "set", "alice/proj", "bob", "developer"], "");
-    let backend = instance.ctx().await.backend;
+    let ctx = instance.ctx().await;
     let key = ".conf/users/bob.json";
-    let (_, etag) = backend.get(key).await.unwrap();
-    backend
-        .put_cas(key, b"garbage".to_vec(), etag.as_deref())
-        .await
+    let not_a_user = ctx
+        .cipher
+        .seal(key, b"not a record", CompressionStrategy::None)
         .unwrap();
 
-    let out = instance.run(&["repo", "permission", "list", "alice/proj"], "");
-    let error = String::from_utf8_lossy(&out.stderr);
-    assert!(!out.status.success(), "{error}");
-    assert!(error.contains("the list is incomplete: 1 account(s)"), "{error}");
+    for (stored, why) in [
+        (not_a_user, "the list is incomplete: 1 account(s)"),
+        // A wrong key or corruption, which no list is given for.
+        (b"garbage".to_vec(), "couldn't read the record of user "),
+    ] {
+        let (_, etag) = ctx.backend.get(key).await.unwrap();
+        ctx.backend.put_cas(key, stored, etag.as_deref()).await.unwrap();
+
+        let out = instance.run(&["repo", "permission", "list", "alice/proj"], "");
+        let error = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success(), "{error}");
+        assert!(error.contains(why), "{error}");
+    }
 }

@@ -33,7 +33,7 @@ pub(super) async fn render_compare(
     let range = format!("{base}..{head}");
     let mut commits = git::browse::log(bare_repo, &range, usize::MAX, None).await?;
     git::browse::mark_signed(bare_repo, &mut commits).await?;
-    let avatars = commit_avatars(ctx, bare_repo, &commits).await;
+    let avatars = commit_avatars(ctx, bare_repo, &commits).await?;
     let diff_view = effective_diff_view(headers);
     let return_to = format!(
         "/{}?view=compare&base={}&head={}",
