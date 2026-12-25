@@ -4,7 +4,7 @@
 
 The webui's top-level "issues" tab was renamed **Tracker** — issues, pull
 requests, board, and milestones already live one level down as
-`project_subnav`'s four entries (`webui/page_chrome.rs`), and the group as a
+`project_subnav`'s four entries (`webui/page_chrome/`), and the group as a
 whole is one "project management" concern, not four unrelated sections. This
 doc plans closing the gap between that group and Jira/Azure Boards-level
 project management, without adopting either's full complexity.
@@ -116,7 +116,7 @@ Not built:
 
 ### Phase 3 — transition history + reporting (not built)
 
-- `storage/issues/mod.rs`: `IssueMeta.transitions: Vec<IssueTransition>` (capped ring), appended inside `domain::issue::transition`.
+- `storage/issues.rs`: `IssueMeta.transitions: Vec<IssueTransition>` (capped ring), appended inside `domain::issue::transition`.
 - `MilestoneMeta`: generalize `open_issues`/`closed_issues` to `counts_by_state: BTreeMap<String, u32>`, maintained the same incremental way the two existing counters already are.
 - New sprint/milestone report view: burndown (remaining `estimate` sum over time, derived from transition timestamps crossing into a terminal state), simple cumulative-flow (count per state per day, computed from transition history on read — no background aggregation job in v1).
 - Saved filters: a `SavedFilter { name, query }` list on the repo (embedded, `RepoConfig`-adjacent, same reasoning as `workflow_states`), `query` a small structured filter (status/assignee/label/milestone AND-only) — not a full JQL-style parser.

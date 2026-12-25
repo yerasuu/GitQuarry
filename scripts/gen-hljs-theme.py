@@ -62,7 +62,7 @@ def render_dark(rules: list[tuple[str, str]]) -> str:
         "   `hljs-light.css`; its theme-independent layout resets skipped, they\n"
         "   live in `hljs-light.css` only) so it slots into this app's existing\n"
         "   light-is-default/dark-is-override cascade (see dark.css's own doc\n"
-        "   comment) without any special-casing at the page_chrome.rs include\n"
+        "   comment) without any special-casing at the page_chrome/layout.rs include\n"
         "   site: same guard conditions as every other theme file, just written as\n"
         "   real selectors instead of bare custom properties (a plain\n"
         "   `.hljs-keyword{...}` rule can't be dropped inside a\n"

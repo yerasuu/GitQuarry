@@ -3,7 +3,7 @@
 ## Status
 
 Built, in `gitquarry-core` (no separate binary, decision #361): the destination
-guard (`webhooks/guard.rs`, `webhooks/address.rs`), the stored webhook
+guard (`webhooks/guard.rs`, `gitquarry-wire/src/address.rs`), the stored webhook
 (`webhooks/entity.rs`, `domain/webhook.rs`), the delivery engine
 (`webhooks/delivery/`), the settings tab in `gitquarry-webui`
 (`webui/repo_settings/webhooks/`) and the wiring in
@@ -82,7 +82,7 @@ webhook; older finished ones are deleted by the queue housekeeping, a pending
 one never is. Deleting a webhook removes its deliveries and queue pointers
 (`purge_webhook`, best effort; the worker removes leftovers).
 
-Classification (`backup/inventory.rs`, `domain/repo.rs`):
+Classification (`backup/inventory.rs`, `domain/repo/`):
 
 - Backup: `webhooks/` is `Class::Entities` (secrets nothing could rebuild);
   `webhook-deliveries/`, `webhook-queue/` and `.conf/index/webhook-queues/` are

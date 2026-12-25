@@ -248,7 +248,7 @@ document.addEventListener("submit", (event) => {
   // `data-html-attr` (theme/density toggles): flip `<html>`'s own attribute
   // the instant the button's clicked -- everything either one affects is
   // plain CSS keyed off that attribute (colors/spacing, and now syntax
-  // highlighting too, see `highlight.rs`'s own doc comment on why it no
+  // highlighting too, see `repo/blob.rs`'s own doc comment on why it no
   // longer bakes a theme into rendered HTML), so this alone is the whole
   // repaint. The fetch below still persists the pick server-side (the
   // cookie, so it's still picked on the next full page load too) and
@@ -451,7 +451,7 @@ new MutationObserver((mutations) => {
 
 // A fifth shape, run once at load rather than delegated: client-side syntax
 // highlighting (`/_assets/hljs.js`, `/_assets/hljs-line-numbers.js`, both
-// loaded `defer` ahead of this file -- see `page_chrome.rs`'s `layout()`).
+// loaded `defer` ahead of this file -- see `page_chrome/layout.rs`'s `layout()`).
 // `repo::blob::render_blob` and every diff renderer
 // (`repo::components::color_diff`/`side_by_side_diff`,
 // `repo::merges::annotated_diff`) emit plain, unhighlighted

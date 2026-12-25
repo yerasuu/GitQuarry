@@ -21,7 +21,7 @@ pub fn cookie_locale(headers: &HeaderMap) -> Option<gitquarry_i18n::Locale> {
 /// default beats built-in default" precedence as
 /// [`super::theme_pref::effective_theme`]/
 /// [`super::text_size::effective_text_size`] — there's no `/_prefs/locale`
-/// toggle UI yet (see `src/i18n/mod.rs`'s own doc comment on what this
+/// toggle UI yet (see `gitquarry-i18n`'s own doc comment on what this
 /// first slice does and doesn't include), so today this only ever resolves
 /// via the account default or the built-in fallback; the cookie check is
 /// here so later commits can add the toggle without touching this function

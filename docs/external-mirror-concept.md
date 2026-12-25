@@ -7,7 +7,7 @@ adapters). The publish mirror (`docs/publish-mirror-concept.md`,
 different feature and is not covered here.
 
 This is the document the crate's source comments cite
-(`access.rs`, `engine.rs`, `lib.rs`, `mr_sync/mod.rs`, `forge-clients/lib.rs`,
+(`access.rs`, `engine/`, `lib.rs`, `mr_sync/mod.rs`, `forge-clients/src/lib.rs`,
 `webui/.../mirrors.rs`, `wire/merge_request.rs`). The anti-loop rules of inbound
 MR comments are in §2.7 and in the module doc of `mr_sync/mod.rs`.
 
@@ -41,7 +41,7 @@ Two independent tracks run per mirror:
   merge requests and their comments are synced through the forge's REST API
   (§2.7).
 
-Releases (`domain/release.rs`, `releases/<tag>/` in the bucket) sync in a phase
+Releases (`domain/release/`, `releases/<tag>/` in the bucket) sync in a phase
 that follows Track A on mirrors with `sync_releases` on (`releases/`, §9 and
 [mirror-releases.md](mirror-releases.md)).
 

@@ -2,7 +2,7 @@
 # Re-vendors highlight.js + its line-numbers plugin + both theme CSS files
 # into crates/gitquarry-webui/src/webui/style/vendor/, the same "pinned by
 # tag, re-run after a bump" story `styler.js`/`styler.css` already follow
-# (see `page_chrome.rs`'s `STYLE` doc comment). Bump HLJS_VERSION/
+# (see `page_chrome/layout.rs`'s `STYLE` doc comment). Bump HLJS_VERSION/
 # LINE_NUMBERS_VERSION below, then run this from the repo root.
 #
 # The two theme CSS files are the one non-literal step: hljs's own

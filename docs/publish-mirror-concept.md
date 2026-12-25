@@ -267,10 +267,10 @@ crates/gitquarry-mirror-external/src/publish/
     rewrite.rs    rewrite_commit / rewrite_tree, tree_cache
     mapping.rs    sharded private→public map, epoch-scoped
     audit.rs      the §5 gates
-    engine.rs     one publish run: plan → rewrite → gate → push → record
+    run.rs        one publish run: plan → rewrite → gate → push → record
 ```
 
-`engine.rs` at 642 lines is already at the edge; `publish` starts as a
+The mirror engine was already at the size limit; `publish` starts as a
 directory module for that reason. `git_remote.rs` gains the plumbing calls
 the rewrite needs (`cat-file --batch`, `mktree`, `hash-object`,
 `commit-tree`) — or the rewrite uses `gix` in-process if the subprocess

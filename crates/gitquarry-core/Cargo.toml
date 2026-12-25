@@ -24,7 +24,7 @@ gitquarry-config = { workspace = true }
 
 # git-smart-HTTP
 axum = { workspace = true, features = ["multipart"] }
-# Outbound HTTP for federation's peer round-trip (src/federation.rs).
+# Outbound HTTP: peer guard, readiness, webhooks and the optional modules' clients.
 reqwest = { workspace = true }
 
 # git/ssh

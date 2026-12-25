@@ -4,7 +4,7 @@ use axum::http::HeaderMap;
 use gitquarry_core::app::AppContext;
 
 /// One `:root`-scoped block of CSS custom-property declarations per theme —
-/// `src/web/style/{light,dark}.css`, each just the variable list, no
+/// `style/{light,dark}.css`, each just the variable list, no
 /// selector wrapper — plus the base pieces (`page-shell.css` to `footer.css`), the actual component styles, which
 /// only ever reference `var(--x)` and so never need to change when a theme
 /// is added. Adding a third theme later (a user-chosen accent, a
