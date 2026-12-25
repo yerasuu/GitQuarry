@@ -1,4 +1,4 @@
-//! The periodic sweep over every repo that has an enabled mirror.
+//! One pass of the periodic sweep over every repo that has an enabled mirror.
 
 use super::SyncTrigger;
 use super::repo::sync_repo_mirrors;
@@ -7,29 +7,8 @@ use futures::stream::{self, TryStreamExt};
 use gitquarry_core::app::{AppContext, ResolvedRepo};
 use gitquarry_core::backup::replica_mark;
 use gitquarry_core::storage::uid::Uid;
-use std::sync::Arc;
 use std::time::Duration;
 use tracing::{info, warn};
-
-/// How often [`run_periodic_sync`] sweeps every repo with at least one
-/// enabled mirror — same granularity as `mirror::gc::SWEEP_INTERVAL`; no
-/// reason for this to tick any faster than that, and no config knob for it
-/// yet (Track A doesn't call for one — see `docs/external-mirror-concept.md`).
-const SYNC_INTERVAL: Duration = Duration::from_secs(15 * 60);
-
-/// Runs [`sync_all_repos_once`] on [`SYNC_INTERVAL`] until a drain starts —
-/// `gitquarry-server` spawns this in-process at startup
-/// (`Shutdown::spawn_periodic`), same as `mirror::gc::run_periodic_sweep`'s own tick.
-/// Never exits on a tick failure, same discipline that sweep already
-/// establishes.
-pub async fn run_periodic_sync(ctx: Arc<AppContext>) {
-    let mut ticker = tokio::time::interval(SYNC_INTERVAL);
-    while ctx.shutdown.next_tick(&mut ticker).await {
-        if let Err(e) = sync_all_repos_once(&ctx).await {
-            warn!("sync tick failed: {e:#}");
-        }
-    }
-}
 
 /// How many *different* repos sync at once. Bounded rather than sequential:
 /// different repos share nothing — separate locks, separate mirrors,
@@ -56,7 +35,7 @@ const REPO_SYNC_LIMIT: Duration = Duration::from_secs(4 * 60 * 60);
 /// Does nothing on a backup's replica, publishing included: its remotes are the
 /// source's, which still syncs them, and here they would be compared with a
 /// copy that is as old as the last backup.
-async fn sync_all_repos_once(ctx: &AppContext) -> Result<()> {
+pub(super) async fn sync_all_repos_once(ctx: &AppContext) -> Result<()> {
     if replica_mark::is_replica(ctx.backend().as_ref()).await? {
         info!(
             mark = replica_mark::KEY,

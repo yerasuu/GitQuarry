@@ -17,11 +17,15 @@ mod report;
 mod sweep;
 
 use crate::access::{self};
+use gitquarry_core::app::AppContext;
 pub use mirror::{AUDIT_REF_MOVED, sync_mirror_once};
 pub use repo::{sort_by_sync_priority, sync_one_mirror_now, sync_repo_mirrors};
 pub use report::SyncReport;
-pub use sweep::run_periodic_sync;
+use std::sync::Arc;
+use std::time::Duration;
 pub(crate) use sweep::sweep_lock_key;
+use sweep::sync_all_repos_once;
+use tracing::warn;
 
 /// Who asked for a sync, which decides what that run may do. The engine
 /// never infers it: every entry point takes it from its caller, so a phase
@@ -64,4 +68,25 @@ impl SyncTrigger {
 /// an API error body) is whatever the forge chose to send.
 pub(crate) fn redacted(e: &anyhow::Error, mirror: &access::ExternalMirror) -> String {
     crate::git_remote::redact_secrets(&format!("{e:#}"), &[mirror.token.expose()])
+}
+
+/// How often [`run_periodic_sync`] sweeps every repo with at least one
+/// enabled mirror — same granularity as `mirror::gc::SWEEP_INTERVAL`; no
+/// reason for this to tick any faster than that, and no config knob for it
+/// yet (Track A doesn't call for one — see `docs/external-mirror-concept.md`).
+const SYNC_INTERVAL: Duration = Duration::from_secs(15 * 60);
+
+/// Runs [`sync_all_repos_once`] on [`SYNC_INTERVAL`] until a drain starts —
+/// `gitquarry-server` spawns this in-process at startup
+/// (`Shutdown::spawn_periodic`), same as `mirror::gc::run_periodic_sweep`'s own tick.
+/// Never exits on a tick failure, same discipline that sweep already
+/// establishes.
+// Stays in this module: `Shutdown` names the task by the function's path.
+pub async fn run_periodic_sync(ctx: Arc<AppContext>) {
+    let mut ticker = tokio::time::interval(SYNC_INTERVAL);
+    while ctx.shutdown.next_tick(&mut ticker).await {
+        if let Err(e) = sync_all_repos_once(&ctx).await {
+            warn!("sync tick failed: {e:#}");
+        }
+    }
 }
