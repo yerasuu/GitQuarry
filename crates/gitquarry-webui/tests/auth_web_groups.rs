@@ -418,3 +418,39 @@ async fn a_description_the_api_refuses_is_refused_here_too() {
     carol.post(&app, "/_groups", &fields).await;
     assert_eq!(stored("acme").await.unwrap().description.as_deref(), Some("Tools"));
 }
+
+/// Overwrites a stored record with something no key opens.
+async fn damage(ctx: &AppContext, key: &str) {
+    let (_, etag) = ctx.backend.get(key).await.unwrap();
+    assert!(etag.is_some(), "no {key}");
+    ctx.backend
+        .put_cas(key, b"garbage".to_vec(), etag.as_deref())
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn the_groups_page_says_how_many_records_cannot_be_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let (ctx, app) = setup(dir.path()).await;
+    acme(&ctx).await;
+    new_group(&ctx, "tools", None, "carol").await;
+    let carol = Session::login(&app, "carol").await;
+    let html = page(&app, "/_groups", &carol).await;
+    assert!(!html.contains("can't be read"), "{html}");
+
+    damage(&ctx, ".conf/groups/tools.json").await;
+    let html = page(&app, "/_groups", &carol).await;
+    assert!(
+        html.contains("some groups are missing from this page: 1 can't be read"),
+        "{html}"
+    );
+    assert!(html.contains("acme"), "{html}");
+
+    damage(&ctx, ".conf/users/bob.json").await;
+    let html = page(&app, "/_groups", &carol).await;
+    assert!(
+        html.contains("or shown as deleted: 1 can't be read"),
+        "bob would pass for a deleted account: {html}"
+    );
+}

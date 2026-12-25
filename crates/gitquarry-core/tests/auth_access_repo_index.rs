@@ -53,7 +53,7 @@ async fn repo_permission_index_lists_only_the_granted_user() {
     put_user(backend.as_ref(), &cipher, &bob, None).await.unwrap();
     let _ = bob.claim_uid(backend.as_ref(), &cipher).await;
 
-    let granted = list_repo_permissions(&backend, &cipher, &repo_uid).await.unwrap();
+    let granted = list_repo_permissions(&backend, &cipher, &repo_uid).await.unwrap().items;
     assert_eq!(granted.len(), 1);
     assert_eq!(granted[0].0.username, "alice");
     assert_eq!(granted[0].1, Permission::Developer);
@@ -72,6 +72,7 @@ async fn removing_a_permission_drops_it_from_the_index() {
         list_repo_permissions(&backend, &cipher, &repo_uid)
             .await
             .unwrap()
+            .items
             .is_empty()
     );
 }
@@ -93,6 +94,7 @@ async fn clear_repo_permission_index_drops_every_entry_for_that_repo() {
         list_repo_permissions(&backend, &cipher, &repo_uid)
             .await
             .unwrap()
+            .items
             .is_empty()
     );
 }

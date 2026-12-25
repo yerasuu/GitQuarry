@@ -8,7 +8,7 @@ use gitquarry_core::storage::entities::{OwnerRef, RepoConfig, Visibility};
 use gitquarry_core::storage::uid::Uid;
 use gitquarry_core::storage::{Backend, settings};
 use gitquarry_test_support::files_backend;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::Arc;
 
@@ -19,6 +19,22 @@ fn backfill(config: &Path) -> Output {
         .env("NO_COLOR", "1")
         .output()
         .unwrap()
+}
+
+/// The config of a bucket at `root`, and where the bucket is.
+fn files_bucket(root: &Path) -> (PathBuf, PathBuf) {
+    let bucket = root.join("bucket");
+    std::fs::create_dir(&bucket).unwrap();
+    let config = root.join("gitquarry.toml");
+    gitquarry_test_support::private_file::write_private(
+        &config,
+        format!(
+            "[buckets.main]\ndriver = \"local\"\nengine = \"files\"\nbucket = {:?}\npassphrase = \"hunter2\"\n",
+            bucket.to_string_lossy()
+        ),
+    )
+    .unwrap();
+    (config, bucket)
 }
 
 /// A public repo of alice's, granted to her, that no index knows about.
@@ -59,17 +75,7 @@ fn log_of(out: &Output) -> String {
 #[tokio::test]
 async fn an_entry_that_cannot_be_written_fails_the_command() {
     let dir = tempfile::tempdir().unwrap();
-    let bucket = dir.path().join("bucket");
-    std::fs::create_dir(&bucket).unwrap();
-    let config = dir.path().join("gitquarry.toml");
-    gitquarry_test_support::private_file::write_private(
-        &config,
-        format!(
-            "[buckets.main]\ndriver = \"local\"\nengine = \"files\"\nbucket = {:?}\npassphrase = \"hunter2\"\n",
-            bucket.to_string_lossy()
-        ),
-    )
-    .unwrap();
+    let (config, bucket) = files_bucket(dir.path());
     let backend = files_backend(&bucket);
     let cipher = bootstrap::get_or_create_cipher(backend.as_ref(), "hunter2")
         .await
@@ -100,5 +106,36 @@ async fn an_entry_that_cannot_be_written_fails_the_command() {
         let out = backfill(&config);
         assert!(out.status.success(), "{entry}: {}", log_of(&out));
         assert!(path.is_file(), "{entry} not written once it could be");
+    }
+}
+
+/// The permissions of a user that can't be read may be missing from the index
+/// too, so the command can't say that it is complete. It still writes the rest.
+#[tokio::test]
+async fn a_user_that_cannot_be_read_fails_the_command() {
+    let dir = tempfile::tempdir().unwrap();
+    let (config, bucket) = files_bucket(dir.path());
+    let backend = files_backend(&bucket);
+    let cipher = bootstrap::get_or_create_cipher(backend.as_ref(), "hunter2")
+        .await
+        .unwrap();
+    let (repo, alice) = unindexed_repo(&backend, &cipher).await;
+    backend
+        .put_cas(".conf/users/mallory.json", b"garbage".to_vec(), None)
+        .await
+        .unwrap();
+
+    // Once with entries to write, once with none left.
+    for _ in 0..2 {
+        let out = backfill(&config);
+        let log = log_of(&out);
+        assert!(!out.status.success(), "{log}");
+        assert!(
+            log.contains("mallory") && log.contains("1 user(s) can't be read"),
+            "{log}"
+        );
+        assert!(!log.contains("indexes rebuilt"), "{log}");
+        let entry = format!(".conf/index/repo-permission/{repo}/{}.json", alice.uid);
+        assert!(bucket.join(entry).is_file(), "{log}");
     }
 }

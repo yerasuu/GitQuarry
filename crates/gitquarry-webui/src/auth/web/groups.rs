@@ -17,6 +17,7 @@
 //! one under it.
 
 use super::login;
+use crate::webui::repo::components::unreadable_notice;
 use crate::webui::{
     AppError, Flash, State_, admin_header, csrf_field, effective_density, effective_locale, effective_theme,
     federation_ui_active, layout, non_empty, render_flash, require_csrf, url_encode,
@@ -45,11 +46,12 @@ pub(crate) async fn handler_groups_get(
     let Some(me) = login::current_user(&ctx, &headers).await else {
         return Ok(login_redirect());
     };
-    let mut groups = domain::group::visible_groups(&ctx, &me).await?;
+    let listed = domain::group::visible_groups(&ctx, &me).await?;
+    let (mut groups, unreadable_groups) = (listed.items, listed.unreadable);
     let q = params.get("q").cloned().unwrap_or_default();
     let q_lower = q.to_ascii_lowercase();
     groups.retain(|g| q.is_empty() || g.name.to_ascii_lowercase().contains(&q_lower));
-    let names = uid_to_username_map(&ctx.backend(), &ctx.cipher).await?;
+    let (names, unreadable_users) = uid_to_username_map(&ctx.backend(), &ctx.cipher).await?;
     let topnav = login::topnav(&ctx, &headers).await;
     let locale = effective_locale(&ctx, &headers).await;
     let body = render_groups_page(
@@ -61,6 +63,8 @@ pub(crate) async fn handler_groups_get(
         PageChrome {
             csrf: &csrf_field(&headers),
             message: None,
+            unreadable_groups,
+            unreadable_users,
             locale,
         },
     )
@@ -82,13 +86,15 @@ pub(crate) async fn handler_groups_get(
 /// fan-out, same cost this page already accepts elsewhere
 /// (`can_manage_group_for`'s per-action fetch) — `/_groups` is not a
 /// hot/high-traffic path, and this mirrors `repo_settings::render_perm_grid`
-/// being handed the whole user list for the same reason.
+/// being handed the whole user list for the same reason. Also how many users
+/// couldn't be read: the page would call those members deleted.
 async fn uid_to_username_map(
     backend: &std::sync::Arc<dyn gitquarry_core::storage::Backend>,
     cipher: &std::sync::Arc<gitquarry_core::crypto::Cipher>,
-) -> Result<HashMap<Uid, String>, AppError> {
+) -> Result<(HashMap<Uid, String>, usize), AppError> {
     let users = access::list_all_users(backend, cipher).await?;
-    Ok(users.into_iter().map(|u| (u.uid, u.username)).collect())
+    let names = users.items.into_iter().map(|u| (u.uid, u.username)).collect();
+    Ok((names, users.unreadable))
 }
 
 #[derive(serde::Deserialize)]
@@ -190,7 +196,8 @@ pub(crate) async fn handler_groups_post(
             Flash::Err(&invalid_msg)
         }
     };
-    let mut groups = domain::group::visible_groups(&ctx, &me).await?;
+    let listed = domain::group::visible_groups(&ctx, &me).await?;
+    let (mut groups, unreadable_groups) = (listed.items, listed.unreadable);
     // A group this same request just created may not show up in the LIST
     // above yet — `create`'s own transaction already returned `Cas::Ok`
     // (the object write landed), but the object-store backend's LIST
@@ -217,7 +224,7 @@ pub(crate) async fn handler_groups_post(
         });
         groups.sort_by(|a, b| a.name.cmp(&b.name));
     }
-    let names = uid_to_username_map(&ctx.backend(), &ctx.cipher).await?;
+    let (names, unreadable_users) = uid_to_username_map(&ctx.backend(), &ctx.cipher).await?;
     // `action_result` is `Ok` past this point (both error arms above
     // already returned) — every successful action refreshes the whole
     // `#groups-list` fragment from a fresh fetch rather than trying to
@@ -238,6 +245,8 @@ pub(crate) async fn handler_groups_post(
         PageChrome {
             csrf: &csrf_field(&headers),
             message: Some(flash),
+            unreadable_groups,
+            unreadable_users,
             locale,
         },
     )
@@ -430,6 +439,10 @@ async fn apply_group_action(
 pub struct PageChrome<'a> {
     pub csrf: &'a str,
     pub(crate) message: Option<Flash<'a>>,
+    /// Groups missing from the page because their records can't be read.
+    pub unreadable_groups: usize,
+    /// Users whose names are missing for the same reason.
+    pub unreadable_users: usize,
     pub locale: gitquarry_i18n::Locale,
 }
 
@@ -441,7 +454,13 @@ pub fn render_groups_page(
     q: &str,
     chrome: PageChrome<'_>,
 ) -> Markup {
-    let PageChrome { csrf, message, locale } = chrome;
+    let PageChrome {
+        csrf,
+        message,
+        unreadable_groups,
+        unreadable_users,
+        locale,
+    } = chrome;
     // Every group this viewer may nest a subgroup under. Full paths, so the
     // `<option>` value is exactly what `full_group_path` prepends.
     let manageable = manageable_group_names(groups, viewer, is_admin);
@@ -458,6 +477,8 @@ pub fn render_groups_page(
             (gitquarry_i18n::web::auth::groups::groups_prose_role_applies_to_every_repo(locale))
         }
         (PreEscaped(render_flash(message, locale)))
+        (unreadable_notice(unreadable_groups, gitquarry_i18n::web::auth::groups::unreadable_groups_warning, locale))
+        (unreadable_notice(unreadable_users, gitquarry_i18n::web::auth::users::unreadable_users_warning, locale))
         form method="get" action="/_groups" {
             input name="q" value=(q) placeholder=(gitquarry_i18n::web::auth::groups::groups_search_placeholder(locale));
             button type="submit" { (gitquarry_i18n::web::auth::groups::groups_search_button(locale)) }

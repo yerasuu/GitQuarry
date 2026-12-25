@@ -15,8 +15,9 @@ pub const UNREADABLE_HEADER: &str = "x-gitquarry-unreadable";
 #[derive(Debug, Clone)]
 pub struct PartialListing<T> {
     pub items: Vec<T>,
-    /// Records left out because they couldn't be parsed. Nothing about them
-    /// is known, so it counts them whatever filter narrowed `items`.
+    /// Records left out because they couldn't be parsed, or for accounts and
+    /// groups because they couldn't be read at all. Nothing about them is
+    /// known, so it counts them whatever filter narrowed `items`.
     pub unreadable: usize,
 }
 

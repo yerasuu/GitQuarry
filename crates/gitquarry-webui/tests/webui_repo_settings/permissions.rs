@@ -207,3 +207,29 @@ async fn a_limited_maintainer_cannot_tell_a_privileged_account_from_a_missing_on
     assert_eq!(existing.status, missing.status, "{}", existing.body);
     assert!(existing.body.contains(REFUSED), "{}", existing.body);
 }
+
+/// Whoever reviews who has access must not take the grid for all of it.
+#[tokio::test]
+async fn perm_grid_says_that_a_granted_user_cannot_be_read() {
+    let gq = Instance::new().await;
+    gq.user_with_perm("bob", Permission::Developer).await;
+    gq.user_with_perm("carol", Permission::Reporter).await;
+    let root = gq.login("root").await;
+    let page = settings_url("settings_permissions");
+    let html = gq.get(&page, Some(&root)).await.body;
+    assert!(!html.contains("some permissions are missing"), "{html}");
+
+    let key = ".conf/users/bob.json";
+    let (_, etag) = gq.ctx.backend.get(key).await.unwrap();
+    gq.ctx
+        .backend
+        .put_cas(key, b"garbage".to_vec(), etag.as_deref())
+        .await
+        .unwrap();
+    let html = gq.get(&page, Some(&root)).await.body;
+    assert!(
+        html.contains("some permissions are missing from this list: 1 users"),
+        "{html}"
+    );
+    row_for(&html, "carol");
+}

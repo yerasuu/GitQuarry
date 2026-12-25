@@ -182,3 +182,11 @@ msg!(set_email_placeholder() {
     Locale::Es => "correo (vacio = ninguno)",
     Locale::En => "email (empty = none)",
 });
+msg!(
+    /// `count` stored users can't be read: they are missing from the page, or
+    /// shown on it as deleted.
+    unreadable_users_warning(count: usize) {
+        Locale::Es => "faltan usuarios en esta página, o salen como eliminados: {count} no se pueden leer; el log del servidor dice cuáles",
+        Locale::En => "some users are missing from this page, or shown as deleted: {count} can't be read; the server log says which",
+    }
+);

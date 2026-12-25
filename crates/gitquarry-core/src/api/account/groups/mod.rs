@@ -15,7 +15,7 @@ pub(in crate::api) use write::{create_group, delete_group, update_group};
 
 use super::{PathUids, require_any};
 use crate::api::auth::{ApiPrincipal, Level};
-use crate::api::cursor::{self, Page, PageRequest};
+use crate::api::cursor::{self, Page, PageRequest, PartialPage};
 use crate::api::error::{ApiError, ErrorCode};
 use crate::api::resource::{Id, Resource, Stamps};
 use crate::app::AppContext;
@@ -28,6 +28,7 @@ use axum::Json;
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
+use gitquarry_wire::PartialListing;
 use serde::Serialize;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -244,20 +245,30 @@ pub(in crate::api) async fn list_groups(
                 .await?,
             );
         }
-        return Ok(Json(Page {
-            items,
-            next_cursor: None,
+        return Ok(Json(PartialPage {
+            page: Page {
+                items,
+                next_cursor: None,
+            },
+            unreadable: 0,
         })
         .into_response());
     }
     let groups = if principal.instance_admin(Level::Read) {
         access::list_all_groups(&ctx.backend(), &ctx.cipher).await
     } else if principal.account(Level::Read) {
-        domain::member_groups(&ctx, &principal.user().uid).await
+        let member_of = domain::member_groups(&ctx, &principal.user().uid).await;
+        member_of.map(|items| PartialListing { items, unreadable: 0 })
     } else {
-        Ok(Vec::new())
+        Ok(PartialListing {
+            items: Vec::new(),
+            unreadable: 0,
+        })
     };
-    let mut groups = groups.map_err(|e| ApiError::internal(&e))?;
+    let PartialListing {
+        items: mut groups,
+        unreadable,
+    } = groups.map_err(|e| ApiError::internal(&e))?;
     groups.sort_by(|a, b| a.name.cmp(&b.name));
     let scope = format!("groups.list:{}", principal.token().uid);
     let after = page.position(&ctx.cipher, &scope)?;
@@ -278,7 +289,11 @@ pub(in crate::api) async fn list_groups(
         (Some(_), Some(last)) => Some(cursor::seal(&ctx.cipher, &scope, last)?),
         _ => None,
     };
-    Ok(Json(Page { items, next_cursor }).into_response())
+    Ok(Json(PartialPage {
+        page: Page { items, next_cursor },
+        unreadable,
+    })
+    .into_response())
 }
 
 /// `GET /_api/v1/groups/{group_uid}`: the group and its members, with an

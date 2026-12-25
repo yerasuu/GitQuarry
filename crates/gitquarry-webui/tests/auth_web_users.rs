@@ -344,3 +344,21 @@ async fn creating_a_user_with_an_ssh_key_is_audited_with_its_fingerprint() {
     let created = entries.iter().find(|e| e.action == "user.add_user").unwrap();
     assert_eq!(created.detail, Some(access::key_fingerprint(PUBKEY).unwrap()));
 }
+
+#[tokio::test]
+async fn the_users_page_says_how_many_accounts_cannot_be_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let (ctx, app, carol) = setup(dir.path()).await;
+    let html = users_page(&app, &carol, "/_users").await;
+    assert!(!html.contains("can't be read"), "{html}");
+
+    let key = ".conf/users/alice.json";
+    let (_, etag) = ctx.backend.get(key).await.unwrap();
+    ctx.backend
+        .put_cas(key, b"garbage".to_vec(), etag.as_deref())
+        .await
+        .unwrap();
+    let html = users_page(&app, &carol, "/_users").await;
+    assert!(html.contains(r#"id="user-card-carol""#), "{html}");
+    assert!(html.contains("1 can't be read"), "{html}");
+}

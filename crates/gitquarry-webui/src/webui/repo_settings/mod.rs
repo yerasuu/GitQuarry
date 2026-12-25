@@ -225,7 +225,8 @@ pub(crate) async fn handler_repo_conf_post(
     if refused_by_deletion && hidden_by_deletion(&config, me.as_ref()) {
         return Err(not_found());
     }
-    let users = access::list_all_users(&ctx.backend(), &ctx.cipher).await?;
+    // A repo can't go to an account that can't be read.
+    let users = access::list_all_users(&ctx.backend(), &ctx.cipher).await?.items;
     let group_names = access::list_group_names(ctx.backend().as_ref()).await?;
     let move_targets = MoveTargets::for_actor(&ctx, me.as_ref(), &name, &users, &group_names).await?;
     let actor = me.as_ref().map_or("", |u| u.username.as_str());
@@ -454,7 +455,7 @@ pub(crate) async fn handler_repo_conf_post(
     // regardless of which action fired.
     if is_async && form.action == "set_perm" {
         return Ok(axum::response::Html(
-            permissions::render_perm_grid_fragment(&name, &granted, &csrf_field(&headers), locale).into_string(),
+            permissions::render_perm_grid_fragment(&name, &granted.items, &csrf_field(&headers), locale).into_string(),
         )
         .into_response());
     }
@@ -952,7 +953,7 @@ pub(crate) async fn mirrors_on_replica(ctx: &gitquarry_core::app::AppContext, se
 /// two more positional params clippy's `too_many_arguments` would flag.
 pub(crate) struct RepoState<'a> {
     pub manifest: &'a Manifest,
-    pub granted: &'a [(User, Permission)],
+    pub granted: &'a gitquarry_wire::PartialListing<(User, Permission)>,
     /// See `required_reviewers::fetch_reviewers_without_grant`.
     pub reviewers_without_grant: &'a std::collections::BTreeSet<String>,
     /// Each mirror with its current etag — the edit form's CAS guard, see
@@ -1276,7 +1277,14 @@ pub(crate) fn render_settings_section(
         "settings_permissions" => crate::webui::settings_section(
             &gitquarry_i18n::web::repo_settings::permissions_heading(locale),
             None,
-            permissions::render_perm_grid(repo_name, granted, csrf, locale),
+            html! {
+                (super::repo::components::unreadable_notice(
+                    granted.unreadable,
+                    gitquarry_i18n::web::repo_settings::unreadable_grants_warning,
+                    locale,
+                ))
+                (permissions::render_perm_grid(repo_name, &granted.items, csrf, locale))
+            },
         ),
         "settings_mirrors" => html! {
             @if let Some(shown) = mirror_force {

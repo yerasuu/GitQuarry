@@ -16,6 +16,7 @@ use crate::auth::entities::{Group, Permission, User};
 use crate::storage::uid::Uid;
 use crate::storage::{Cas, cas_retry_backoff, is_stored, settings};
 use anyhow::{Context, Result, bail};
+use gitquarry_wire::PartialListing;
 use s3db::txn::{self, TxnOp};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -253,12 +254,16 @@ async fn refuse_with_subgroups(ctx: &AppContext, group: &Group, locale: gitquarr
 ///
 /// # Errors
 ///
-/// Storage or decryption failures.
-pub async fn visible_groups(ctx: &AppContext, me: &User) -> Result<Vec<Group>> {
+/// Storage or decryption failures, except that a global admin gets the groups
+/// that can be read and how many can't.
+pub async fn visible_groups(ctx: &AppContext, me: &User) -> Result<PartialListing<Group>> {
     if me.is_admin {
         return access::list_all_groups(&ctx.backend(), &ctx.cipher).await;
     }
-    member_groups(ctx, &me.uid).await
+    Ok(PartialListing {
+        items: member_groups(ctx, &me.uid).await?,
+        unreadable: 0,
+    })
 }
 
 /// [`visible_groups`] without the global-admin case: the groups `user_uid`

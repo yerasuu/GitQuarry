@@ -48,7 +48,10 @@ indexed entry is skipped, running it again does nothing extra.
 
 Without --apply it only counts how many entries are missing, without
 writing anything. With it, every entry that couldn't be written is
-reported, and the exit code is 1 if there is any: run it again.";
+reported, and the exit code is 1 if there is any: run it again.
+
+A user whose record can't be read is reported too, with exit code 1: the
+permissions they have were not checked.";
 
 /// `user:<uid>` / `group:<uid>` — just a hashable dedup key so repos
 /// sharing an owner only trigger one `list_owned_repo_uids` call each,
@@ -169,7 +172,7 @@ pub async fn run(rest: &[String]) -> Result<()> {
     let users = access::list_all_users(&backend, &cipher).await?;
     let mut permission_now: HashMap<Uid, HashSet<Uid>> = HashMap::new();
     let mut needs_permission: Vec<(Uid, Uid)> = Vec::new(); // (repo_uid, user_uid)
-    for user in &users {
+    for user in &users.items {
         for repo_uid in user.repos.keys() {
             if !permission_now.contains_key(repo_uid) {
                 let listed = access::list_repo_permission_uids(backend.as_ref(), repo_uid).await?;
@@ -188,20 +191,28 @@ pub async fn run(rest: &[String]) -> Result<()> {
         );
     }
 
+    let unchecked = || match users.unreadable {
+        0 => Ok(()),
+        count => bail!(
+            "{count} user(s) can't be read, see the warnings above -- their permissions were not checked, so some \
+             may still be missing from the index"
+        ),
+    };
+
     if needs_owner.is_empty() && needs_visible.is_empty() && needs_permission.is_empty() && needs_name.is_empty() {
         info!(
-            "gitquarry: {} repo(s) and {} user(s) checked, indexes already up to date.",
+            "gitquarry: {} repo(s) and {} user(s) checked, no index entry missing.",
             configs.len(),
-            users.len()
+            users.items.len()
         );
-        return Ok(());
+        return unchecked();
     }
 
     info!(
         "gitquarry: {} repo(s) and {} user(s) checked -- {} owner-index entries, {} visible-index, {} \
          permission-index, and {} repo-name entries missing.",
         configs.len(),
-        users.len(),
+        users.items.len(),
         needs_owner.len(),
         needs_visible.len(),
         needs_permission.len(),
@@ -210,7 +221,7 @@ pub async fn run(rest: &[String]) -> Result<()> {
 
     if !apply {
         info!("(dry-run -- run again with --apply to write the indexes)");
-        return Ok(());
+        return unchecked();
     }
 
     let mut failed = 0usize;
@@ -269,6 +280,7 @@ pub async fn run(rest: &[String]) -> Result<()> {
     if failed > 0 {
         bail!("{failed} index entries couldn't be written, see the warnings above -- run it again to retry them");
     }
+    unchecked()?;
     info!("gitquarry: indexes rebuilt.");
     Ok(())
 }

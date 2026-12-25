@@ -8,9 +8,9 @@ use crate::crypto::Cipher;
 use crate::storage::uid::Uid;
 use crate::storage::{Backend, INDEX_PREFIX};
 use anyhow::Result;
+use gitquarry_wire::PartialListing;
 use s3db::Collection;
 use std::sync::Arc;
-use tokio::task::JoinSet;
 
 fn repo_permission_index(repo_uid: &Uid) -> Collection {
     Collection::new_owned(format!("{INDEX_PREFIX}/repo-permission/{repo_uid}"))
@@ -90,29 +90,27 @@ pub async fn list_repo_permission_uids(backend: &dyn Backend, repo_uid: &Uid) ->
 /// entry (a lost race on [`remove_repo_permission_index`]) resolves to a
 /// user whose own `repos` map no longer has `repo_uid` at all; filtered out
 /// below rather than trusted, same doctrine
-/// [`super::users::resolve_user_uid`] already follows for its own hint.
+/// [`super::users::resolve_user_uid`] already follows for its own hint. One
+/// whose user can't be read is logged and counted: that account may well have
+/// access.
+///
+/// # Errors
+///
+/// The index can't be listed.
 pub async fn list_repo_permissions(
     backend: &Arc<dyn Backend>,
     cipher: &Arc<Cipher>,
     repo_uid: &Uid,
-) -> Result<Vec<(User, Permission)>> {
+) -> Result<PartialListing<(User, Permission)>> {
     let uids = list_repo_permission_uids(backend.as_ref(), repo_uid).await?;
-    let mut set = JoinSet::new();
-    for uid in uids {
-        let backend = Arc::clone(backend);
-        let cipher = Arc::clone(cipher);
-        let repo_uid = repo_uid.clone();
-        set.spawn(async move {
+    let mut granted = super::read_each("user", uids, |uid| {
+        let (backend, cipher, repo_uid) = (Arc::clone(backend), Arc::clone(cipher), repo_uid.clone());
+        async move {
             let user = resolve_user_uid(backend.as_ref(), &cipher, &uid).await?;
-            Ok::<_, anyhow::Error>(user.and_then(|u| u.repos.get(&repo_uid).copied().map(|p| (u, p))))
-        });
-    }
-    let mut granted = Vec::new();
-    while let Some(result) = set.join_next().await {
-        if let Ok(Ok(Some(pair))) = result {
-            granted.push(pair);
+            Ok(user.and_then(|u| u.repos.get(&repo_uid).copied().map(|p| (u, p))))
         }
-    }
-    granted.sort_by(|a, b| a.0.username.cmp(&b.0.username));
+    })
+    .await;
+    granted.items.sort_by(|a, b| a.0.username.cmp(&b.0.username));
     Ok(granted)
 }

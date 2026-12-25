@@ -243,6 +243,8 @@ serves for the running version.
 - The notices after saving a repository's labels, topics, default branch, protections, required reviewers, LFS limit or signed commits, and the error for a new name with no letter or digit, follow the reader's language.
 - Creating a user with an SSH key on `/_users` records the key's fingerprint in the audit log.
 - A tracker that answers 404 to a listing (milestones, comments, the board, ...) is reported as an error instead of read as empty.
+- `/_groups`, `/_users` and the permissions of a repository's settings say how many accounts or groups can't be read, and the log says which. They left them out in silence. `GET /_api/v1/groups` counts them in a new `unreadable` field, and `gitquarry repo permission list` exits 1.
+- `gitquarry backfill-repo-index` exits 1 when a user's record can't be read, after indexing the rest. It said the indexes were complete.
 - A damaged merge request comment or review no longer fails the API's merge request view or a peer's copy of the page: both show the rest and count what is missing in a new `unreadable` field.
 - A merge request's page still loads, edit form included, while the tracker is down; it says that the tracker's data is unavailable.
 - The "saved" notices of the account pages, `/_users` and a repository's general settings, and the number errors of the backup form, follow the reader's language.

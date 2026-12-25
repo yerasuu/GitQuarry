@@ -221,6 +221,13 @@ msg!(confirm_label() { Locale::Es => "confirmar", Locale::En => "confirm" });
 msg!(move_button() { Locale::Es => "mover", Locale::En => "move" });
 
 msg!(perm_grid_heading() { Locale::Es => "permisos ssh:// por usuario", Locale::En => "ssh:// permissions by user" });
+msg!(
+    /// `count` users with a permission of their own on the repo can't be read.
+    unreadable_grants_warning(count: usize) {
+        Locale::Es => "faltan permisos en esta lista: {count} usuarios con permiso propio en este repo no se pueden leer; el log del servidor dice cuáles",
+        Locale::En => "some permissions are missing from this list: {count} users with one of their own on this repo can't be read; the server log says which",
+    }
+);
 // Prose is split around two `<code>` elements (`*`, `visibility`) and the
 // `/_users` link text.
 msg!(perm_grid_prose_1() {

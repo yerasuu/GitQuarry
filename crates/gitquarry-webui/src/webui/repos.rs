@@ -39,8 +39,8 @@ pub(crate) async fn handler_repos_get(
     let body = match tab {
         "groups" => {
             let groups = gitquarry_core::auth::domain::group::visible_groups(&ctx, &me).await?;
-            let mut sections = Vec::with_capacity(groups.len());
-            for group in groups {
+            let mut sections = Vec::with_capacity(groups.items.len());
+            for group in groups.items {
                 // `can_see_private: true` — membership in the group (or in
                 // one of its ancestors, which is what put it in
                 // `domain::group::visible_groups`) is exactly the relationship
@@ -49,7 +49,14 @@ pub(crate) async fn handler_repos_get(
                 let repos = list_owned_repos(&ctx, &owner, true, true).await?;
                 sections.push((group, repos));
             }
-            render_groups_tab(&sections, locale)
+            html! {
+                (super::repo::components::unreadable_notice(
+                    groups.unreadable,
+                    gitquarry_i18n::web::auth::groups::unreadable_groups_warning,
+                    locale,
+                ))
+                (render_groups_tab(&sections, locale))
+            }
         }
         "shared" => render_shared_tab(&granted_repos(&ctx, &me).await?, locale),
         _ => {

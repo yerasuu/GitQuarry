@@ -1,4 +1,6 @@
-use super::{enveloped, flag, input, object, or_null, page, reference, text, text_or_null, time_or_null, uid};
+use super::{
+    enveloped, flag, input, object, or_null, page, partial_page, reference, text, text_or_null, time_or_null, uid,
+};
 use serde_json::{Value, json};
 
 fn quota() -> Value {
@@ -89,7 +91,7 @@ pub(super) fn account() -> Vec<(&'static str, Value)> {
                 },
             })),
         ),
-        ("GroupPage", page(reference("Group"))),
+        ("GroupPage", partial_page(reference("Group"))),
         (
             "GroupCreate",
             input(

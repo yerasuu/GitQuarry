@@ -166,3 +166,24 @@ async fn permissions_are_granted_and_a_repo_is_moved() {
     assert_eq!((action.as_str(), target.as_str()), ("repo.move", "alice/proj"));
     assert_eq!(detail.as_deref(), Some("bob/tool"));
 }
+
+#[tokio::test]
+async fn a_permission_list_that_lacks_an_unreadable_account_fails() {
+    let dir = tempfile::tempdir().unwrap();
+    let instance = with_alice(dir.path()).await;
+    gitquarry_test_support::user(&instance.ctx().await, "bob", false).await;
+    instance.ok(&["repo", "create", "alice/proj"], "");
+    instance.ok(&["repo", "permission", "set", "alice/proj", "bob", "developer"], "");
+    let backend = instance.ctx().await.backend;
+    let key = ".conf/users/bob.json";
+    let (_, etag) = backend.get(key).await.unwrap();
+    backend
+        .put_cas(key, b"garbage".to_vec(), etag.as_deref())
+        .await
+        .unwrap();
+
+    let out = instance.run(&["repo", "permission", "list", "alice/proj"], "");
+    let error = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "{error}");
+    assert!(error.contains("the list is incomplete: 1 account(s)"), "{error}");
+}

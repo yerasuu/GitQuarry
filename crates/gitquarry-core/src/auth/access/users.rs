@@ -7,6 +7,7 @@ use crate::storage::Cas;
 use crate::storage::uid::Uid;
 use anyhow::{Context, Result, bail};
 use futures::stream::{self, StreamExt};
+use gitquarry_wire::PartialListing;
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 use tokio::task::JoinSet;
@@ -164,23 +165,25 @@ pub async fn list_usernames(backend: &dyn Backend) -> Result<Vec<String>> {
     User::list_keys(backend).await
 }
 
-/// Every `User`, via [`list_usernames`] then a concurrent fan-out of tiny
-/// per-user GETs — same shape as `webui::repo::list_visible_repos`'s own
-/// listing+fan-out for repos. What lets full-list admin views (`/_users`,
-/// a per-repo permission grid, owner dropdowns) enumerate the whole user
-/// base without decrypting one shared blob that grows with it just to do
-/// that. A user that fails to fetch (network blip, mid-delete race) is
-/// silently dropped from the listing rather than failing the whole page —
-/// same fail-open-on-display choice `list_visible_repos` makes for a repo
-/// whose config fetch errors. Takes an owned `Arc<dyn Backend>` (not
-/// `&dyn Backend`), same reasoning as `storage::audit::list_recent`: each
-/// spawned fetch needs its own `'static` clone.
+/// Every `User` that can be read, by username. Not from one shared blob, which
+/// would grow with the whole user base. A user whose record can't be read, for
+/// whatever reason, is logged and counted, not a failure: one damaged record
+/// would otherwise take down every page that lists users.
 ///
 /// For display only: whoever changes permissions or tells who has access by
 /// the answer needs [`read_every_user`].
-pub async fn list_all_users(backend: &Arc<dyn Backend>, cipher: &Arc<Cipher>) -> Result<Vec<User>> {
-    let mut users: Vec<User> = User::COLLECTION.list_all(backend, cipher).await?;
-    users.sort_by(|a, b| a.username.cmp(&b.username));
+///
+/// # Errors
+///
+/// The bucket can't be listed.
+pub async fn list_all_users(backend: &Arc<dyn Backend>, cipher: &Arc<Cipher>) -> Result<PartialListing<User>> {
+    let names = list_usernames(backend.as_ref()).await?;
+    let mut users = super::read_each("user", names, |name| {
+        let (backend, cipher) = (Arc::clone(backend), Arc::clone(cipher));
+        async move { Ok(get_user(backend.as_ref(), &cipher, &name).await?.0) }
+    })
+    .await;
+    users.items.sort_by(|a, b| a.username.cmp(&b.username));
     Ok(users)
 }
 

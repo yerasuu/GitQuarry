@@ -320,11 +320,16 @@ async fn relocate(ctx: &AppContext, resolved: &ResolvedRepo, name: &str, destina
 
 async fn permissions(ctx: &AppContext, resolved: &ResolvedRepo) -> Result<()> {
     println!("ACCOUNT\tPERMISSION"); // stdout, not tracing, because the list is the CLI's answer
-    let mut granted = access::list_repo_permissions(&ctx.backend(), &ctx.cipher, &resolved.uid).await?;
-    granted.sort_by(|(a, _), (b, _)| a.username.cmp(&b.username));
-    for (user, permission) in granted {
+    let granted = access::list_repo_permissions(&ctx.backend(), &ctx.cipher, &resolved.uid).await?;
+    for (user, permission) in granted.items {
         // stdout, not tracing, because the list is the CLI's answer
         println!("{}\t{}", user.username, args::permission_name(permission));
+    }
+    if granted.unreadable > 0 {
+        bail!(
+            "the list is incomplete: {} account(s) with a permission here can't be read, see the warnings above",
+            granted.unreadable
+        );
     }
     Ok(())
 }

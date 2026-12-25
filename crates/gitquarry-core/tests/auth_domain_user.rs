@@ -171,6 +171,7 @@ async fn granted_on(ctx: &AppContext, repo_uid: &gitquarry_core::storage::uid::U
     access::list_repo_permissions(&ctx.backend(), &ctx.cipher, repo_uid)
         .await
         .unwrap()
+        .items
         .into_iter()
         .map(|(u, _)| u.username)
         .collect()

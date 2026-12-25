@@ -80,7 +80,10 @@ async fn fork_error_page(
     // Only the groups `me` actually belongs to (plus their subgroups), read
     // from the `user-group` index — not every group in the bucket, which
     // this used to list just to filter almost all of it back out.
-    let groups = gitquarry_core::auth::domain::group::visible_groups(ctx, me).await?;
+    // A fork can't go to a group that can't be read.
+    let groups = gitquarry_core::auth::domain::group::visible_groups(ctx, me)
+        .await?
+        .items;
     let topnav = login::topnav(ctx, headers).await;
     let body = html! {
         p class="alert alert-err" { (message) }

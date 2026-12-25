@@ -14,6 +14,7 @@
 
 use super::login;
 use super::profile::{list_owned_repos, render_repo_table};
+use crate::webui::repo::components::unreadable_notice;
 use crate::webui::{
     AppError, State_, effective_density, effective_locale, effective_theme, identicon, layout, url_encode,
 };
@@ -67,16 +68,22 @@ pub(crate) async fn handler_group_get(
     let owner_ref = OwnerRef::Group(group.uid.clone());
     let repos = list_owned_repos(&ctx, &owner_ref, true, true).await?;
     let subgroups = access::list_child_groups(ctx.backend().as_ref(), &ctx.cipher, &group.uid).await?;
-    let names = uid_to_username_map(&ctx).await?;
+    let users = access::list_all_users(&ctx.backend(), &ctx.cipher).await?;
 
     let locale = effective_locale(&ctx, &headers).await;
-    let body = render_group_page(
+    let mut body = unreadable_notice(
+        users.unreadable,
+        gitquarry_i18n::web::auth::users::unreadable_users_warning,
+        locale,
+    )
+    .into_string();
+    body += &render_group_page(
         group,
         &chain,
         first_visible,
         &repos,
         &subgroups,
-        &names,
+        &uid_to_username_map(users.items),
         can_manage,
         locale,
     )
@@ -97,9 +104,8 @@ pub(crate) async fn handler_group_get(
 /// Same whole-user fan-out `super::groups` accepts for the same reason: a
 /// group page renders a bounded member list, and there's no uid → username
 /// index to read instead.
-async fn uid_to_username_map(ctx: &AppContext) -> Result<HashMap<Uid, String>, AppError> {
-    let users = access::list_all_users(&ctx.backend(), &ctx.cipher).await?;
-    Ok(users.into_iter().map(|u| (u.uid, u.username)).collect())
+fn uid_to_username_map(users: Vec<User>) -> HashMap<Uid, String> {
+    users.into_iter().map(|u| (u.uid, u.username)).collect()
 }
 
 /// `chain` is `group`'s own ancestor chain, outermost first, with `group`

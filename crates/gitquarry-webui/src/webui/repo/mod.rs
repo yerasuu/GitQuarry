@@ -894,7 +894,10 @@ pub(crate) async fn handler_repo(
                 locale,
             },
         );
-        let users = gitquarry_core::auth::access::list_all_users(&ctx.backend(), &ctx.cipher).await?;
+        // A repo can't go to an account that can't be read.
+        let users = gitquarry_core::auth::access::list_all_users(&ctx.backend(), &ctx.cipher)
+            .await?
+            .items;
         let group_names = gitquarry_core::auth::access::list_group_names(ctx.backend().as_ref()).await?;
         let granted =
             gitquarry_core::auth::access::list_repo_permissions(&ctx.backend(), &ctx.cipher, &resolved.uid).await?;

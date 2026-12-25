@@ -319,6 +319,7 @@ async fn an_unindexed_grant_is_indexed_and_a_second_run_changes_nothing() {
         access::list_repo_permissions(&backend, &cipher, &repo_uid)
             .await
             .unwrap()
+            .items
             .is_empty()
     );
 
@@ -331,6 +332,7 @@ async fn an_unindexed_grant_is_indexed_and_a_second_run_changes_nothing() {
         access::list_repo_permissions(&backend, &cipher, &repo_uid)
             .await
             .unwrap()
+            .items
             .is_empty()
     );
 
@@ -340,6 +342,7 @@ async fn an_unindexed_grant_is_indexed_and_a_second_run_changes_nothing() {
     let granted: Vec<String> = access::list_repo_permissions(&backend, &cipher, &repo_uid)
         .await
         .unwrap()
+        .items
         .into_iter()
         .map(|(u, p)| format!("{}:{p:?}", u.username))
         .collect();

@@ -8,6 +8,7 @@
 
 use super::login;
 use crate::settings::web::require_admin;
+use crate::webui::repo::components::unreadable_notice;
 use crate::webui::{
     AppError, Flash, State_, admin_header, csrf_field, effective_density, effective_locale, effective_theme,
     federation_ui_active, layout, non_empty, render_flash, require_csrf,
@@ -36,14 +37,19 @@ pub(crate) async fn handler_users_get(
     if let Some(resp) = require_admin(&ctx, &headers, "/_users").await {
         return Ok(resp);
     }
-    let mut users = access::list_all_users(&ctx.backend(), &ctx.cipher).await?;
+    let listed = access::list_all_users(&ctx.backend(), &ctx.cipher).await?;
+    let (mut users, unreadable) = (listed.items, listed.unreadable);
     let q = params.get("q").cloned().unwrap_or_default();
     let q_lower = q.to_ascii_lowercase();
     users.retain(|u| q.is_empty() || u.username.to_ascii_lowercase().contains(&q_lower));
     let repo_names = repo_uid_to_name_map(&ctx, &users).await;
     let topnav = login::topnav(&ctx, &headers).await;
     let locale = effective_locale(&ctx, &headers).await;
-    let body = render_users_page(&users, &repo_names, &csrf_field(&headers), None, &q, locale).into_string();
+    let body = html! {
+        (unreadable_notice(unreadable, gitquarry_i18n::web::auth::users::unreadable_users_warning, locale))
+        (render_users_page(&users, &repo_names, &csrf_field(&headers), None, &q, locale))
+    }
+    .into_string();
     Ok(axum::response::Html(layout(
         "users",
         &admin_header("users", federation_ui_active(&ctx), locale),
@@ -244,7 +250,8 @@ pub(crate) async fn handler_users_post(
                 .into_response(),
         );
     }
-    let users = access::list_all_users(&ctx.backend(), &ctx.cipher).await?;
+    let listed = access::list_all_users(&ctx.backend(), &ctx.cipher).await?;
+    let (users, unreadable) = (listed.items, listed.unreadable);
     let repo_names = repo_uid_to_name_map(&ctx, &users).await;
     if is_async && matches!(form.action.as_str(), "add_user" | "delete_user") {
         return Ok(axum::response::Html(
@@ -253,7 +260,11 @@ pub(crate) async fn handler_users_post(
         .into_response());
     }
     let topnav = login::topnav(&ctx, &headers).await;
-    let body = render_users_page(&users, &repo_names, &csrf_field(&headers), Some(flash), "", locale).into_string();
+    let body = html! {
+        (unreadable_notice(unreadable, gitquarry_i18n::web::auth::users::unreadable_users_warning, locale))
+        (render_users_page(&users, &repo_names, &csrf_field(&headers), Some(flash), "", locale))
+    }
+    .into_string();
     Ok(axum::response::Html(layout(
         "users",
         &admin_header("users", federation_ui_active(&ctx), locale),

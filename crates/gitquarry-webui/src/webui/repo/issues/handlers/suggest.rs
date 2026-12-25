@@ -141,7 +141,9 @@ pub(crate) async fn handler_users_suggest(
     // "not entitled" costs the same as "entitled, nothing matches" and the
     // response time doesn't tell the two apart.
     let mut names = BTreeSet::new();
-    for (user, _perm) in access::list_repo_permissions(&backend, &ctx.cipher, &resolved.uid).await? {
+    // One that can't be read has no name to suggest.
+    let granted = access::list_repo_permissions(&backend, &ctx.cipher, &resolved.uid).await?;
+    for (user, _perm) in granted.items {
         names.insert(user.username);
     }
     // Group members are only reachable through the group chain, not through

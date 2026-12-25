@@ -6,6 +6,7 @@ use crate::storage::Backend;
 use crate::storage::Cas;
 use crate::storage::uid::Uid;
 use anyhow::{Context, Result};
+use gitquarry_wire::PartialListing;
 use s3db::txn::TxnOp;
 use std::sync::Arc;
 
@@ -214,8 +215,17 @@ pub async fn list_group_names(backend: &dyn Backend) -> Result<Vec<String>> {
 }
 
 /// [`super::users::list_all_users`], for [`Group`]s.
-pub async fn list_all_groups(backend: &Arc<dyn Backend>, cipher: &Arc<Cipher>) -> Result<Vec<Group>> {
-    let mut groups: Vec<Group> = Group::COLLECTION.list_all(backend, cipher).await?;
-    groups.sort_by(|a, b| a.name.cmp(&b.name));
+///
+/// # Errors
+///
+/// The bucket can't be listed.
+pub async fn list_all_groups(backend: &Arc<dyn Backend>, cipher: &Arc<Cipher>) -> Result<PartialListing<Group>> {
+    let names = list_group_names(backend.as_ref()).await?;
+    let mut groups = super::read_each("group", names, |name| {
+        let (backend, cipher) = (Arc::clone(backend), Arc::clone(cipher));
+        async move { Ok(get_group(backend.as_ref(), &cipher, &name).await?.0) }
+    })
+    .await;
+    groups.items.sort_by(|a, b| a.name.cmp(&b.name));
     Ok(groups)
 }

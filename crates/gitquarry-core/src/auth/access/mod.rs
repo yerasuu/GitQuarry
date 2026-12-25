@@ -66,3 +66,39 @@ pub use pubkey::*;
 pub use quota::*;
 pub use repo_index::*;
 pub use users::*;
+
+use anyhow::Result;
+use futures::stream::{self, StreamExt};
+use gitquarry_wire::PartialListing;
+
+const READS_AT_ONCE: usize = 16;
+
+/// Reads the record of each of `names`, in no order. One that can't be read is
+/// logged as a `kind`, by name, and counted; `None`, for one deleted since it was
+/// listed or that doesn't belong in the answer, is neither.
+async fn read_each<N, T, R>(kind: &str, names: Vec<N>, read: impl Fn(N) -> R) -> PartialListing<T>
+where
+    N: Clone + std::fmt::Display,
+    R: Future<Output = Result<Option<T>>>,
+{
+    let mut reads = stream::iter(names)
+        .map(|name| {
+            let record = read(name.clone());
+            async move { (name, record.await) }
+        })
+        .buffer_unordered(READS_AT_ONCE);
+    let mut listed = PartialListing {
+        items: Vec::new(),
+        unreadable: 0,
+    };
+    while let Some((name, record)) = reads.next().await {
+        match record {
+            Ok(record) => listed.items.extend(record),
+            Err(e) => {
+                tracing::warn!(kind, %name, error = %format!("{e:#}"), "a record can't be read; left out of a listing");
+                listed.unreadable += 1;
+            }
+        }
+    }
+    listed
+}
