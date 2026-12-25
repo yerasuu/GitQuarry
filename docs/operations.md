@@ -190,7 +190,12 @@ neither the live bucket nor the replica holds are listed as a warning and don't
 fail the restore; finding them rebuilds the repo in the temporary directory
 (`TMPDIR`), which needs room for its packs. The repo's former names redirect to
 it again, except the ones that another repo or a group has taken since; it lists
-them. A redirect of the backup that can't be read makes the command end with an
+them. When no snapshot holds the repo they come from the replica, which keeps
+what is deleted here. Each backup takes off it the redirects whose name another
+repo or a group has at that moment, but one that ended and whose name was free
+again before the next backup is indistinguishable from one the purge deleted: it
+comes back too, and the command warns of it. Creating a repo under the name ends
+it. A redirect of the backup that can't be read makes the command end with an
 error, with the rest of the repo restored.
 
 The replica never stores an object that doesn't decrypt: the run ends as partial

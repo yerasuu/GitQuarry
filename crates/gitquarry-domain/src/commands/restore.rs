@@ -428,6 +428,13 @@ fn list_redirects(report: &RepoRestoreReport, mode: Mode) {
     for former in &report.redirects {
         info!("  - {former}");
     }
+    if report.entities_from == EntitySource::Replica {
+        warn!(
+            "these come from the replica alone, which can't tell a redirect that the purge deleted from one that had \
+             ended before it: if another repo or a group took one of these names after the repo left it, and was gone \
+             by the next backup, the name leads to this repo again. Creating a repo under a name ends its redirect"
+        );
+    }
 }
 
 /// Last of all, so that the operator has the rest of the answer by then.

@@ -2,7 +2,9 @@
 
 use gitquarry_core::app::{AppContext, ResolvedRepo};
 use gitquarry_core::backup::dest::Source;
-use gitquarry_core::backup::report::{Outcome, Trigger};
+use gitquarry_core::backup::inventory::Selection;
+use gitquarry_core::backup::replica;
+use gitquarry_core::backup::report::{BackupRun, Outcome, Trigger};
 use gitquarry_core::backup::restore_repo::{EntitySource, Mode, RefsDiffer, RepoRestoreReport, restore_repo};
 use gitquarry_core::backup::schedule;
 use gitquarry_core::backup::snapshot::{self, SnapshotManifest};
@@ -854,6 +856,98 @@ async fn a_restored_repo_answers_under_its_former_names_that_are_still_free() {
         let again = purged.restore(Mode::Apply).await;
         assert!(again.redirects.is_empty(), "{again:?}");
     }
+}
+
+async fn redirect_at(backend: &Arc<dyn Backend>, ctx: &AppContext, former: &str) -> Option<Uid> {
+    storage::settings::repo_redirect(backend.as_ref(), &ctx.cipher, former)
+        .await
+        .unwrap()
+}
+
+async fn replicate(live: &Arc<dyn Backend>, ctx: &AppContext, backup: &Arc<dyn Backend>) -> BackupRun {
+    let mut run = BackupRun::starting("path:/tmp/replica", Trigger::Cli);
+    replica::sync(live, &ctx.cipher, backup, Selection::default(), 2, &mut run)
+        .await
+        .unwrap();
+    run
+}
+
+/// The replica keeps what the source deletes, so without a run that takes the
+/// entry off it the redirect would come back once the name is free.
+#[tokio::test]
+async fn a_redirect_that_ended_before_a_backup_does_not_come_back_from_the_replica() {
+    let dir = tempfile::tempdir().unwrap();
+    let backup_dir = tempfile::tempdir().unwrap();
+    let ctx = gitquarry_test_support::ctx(dir.path());
+    let live = ctx.backend();
+    live.put_cas(".conf/encryption.json", b"{\"salt\":\"test\"}".to_vec(), None)
+        .await
+        .unwrap();
+    let owner = OwnerRef::User(account(&ctx, "team", None).await.uid);
+    let create = async |name: &str| {
+        repo::create(&ctx, name, None, Some(owner.clone()), None, Visibility::Public)
+            .await
+            .unwrap()
+            .expect("the name is free")
+    };
+    let purge = async |repo: &ResolvedRepo, name: &str| {
+        repo::delete(&ctx, repo, name).await.unwrap();
+        repo::purge(&ctx, repo, name).await.unwrap();
+    };
+    let backup = backend(backup_dir.path());
+    let back_up = async || {
+        let run = replicate(&live, &ctx, &backup).await;
+        assert!(run.failures.is_empty(), "{:?}", run.failures);
+    };
+    let moved = create("team/ended").await;
+    for (from, to) in [("team/ended", "team/kept"), ("team/kept", "team/proj")] {
+        repo::rename(&ctx, &moved, from, to, owner.clone(), None, Locale::En)
+            .await
+            .unwrap()
+            .unwrap();
+    }
+    back_up().await;
+    assert_eq!(redirect_at(&backup, &ctx, "team/ended").await, Some(moved.uid.clone()));
+
+    let taker = create("team/ended").await;
+    back_up().await;
+    assert_eq!(redirect_at(&backup, &ctx, "team/ended").await, None);
+    purge(&taker, "team/ended").await;
+    purge(&moved, "team/proj").await;
+    // The source has neither redirect now, but nothing took this name.
+    back_up().await;
+    assert_eq!(redirect_at(&backup, &ctx, "team/kept").await, Some(moved.uid.clone()));
+
+    let report = restore_repo(&backup, &live, &ctx.cipher, &moved.uid, None, Mode::Apply)
+        .await
+        .unwrap();
+
+    assert_eq!(report.entities_from, EntitySource::Replica);
+    assert_eq!(report.redirects, ["team/kept"], "{report:?}");
+    assert_eq!(redirect_at(&live, &ctx, "team/ended").await, None);
+}
+
+#[tokio::test]
+async fn a_replica_redirect_that_does_not_decrypt_fails_the_run_and_stays() {
+    let purged = purged_after_moves().await;
+    // Unpadded base64 of `team/taken`, which another repo has now.
+    let key = ".conf/index/repo-redirect/dGVhbS90YWtlbg.json";
+    let (_, etag) = purged.backup.get(key).await.unwrap();
+    assert!(etag.is_some());
+    purged
+        .backup
+        .put_cas(key, b"damaged".to_vec(), etag.as_deref())
+        .await
+        .unwrap();
+
+    let run = replicate(&purged.live, &purged.ctx, &purged.backup).await;
+
+    assert!(
+        run.failures.iter().any(|line| line.starts_with(key)),
+        "{:?}",
+        run.failures
+    );
+    assert_eq!(purged.backup.get(key).await.unwrap().0, b"damaged");
 }
 
 #[tokio::test]

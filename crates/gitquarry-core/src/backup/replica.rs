@@ -58,9 +58,11 @@
 //! That's not an oversight: it's what makes an accidental `repack`, an
 //! erroneous repo purge, or a malicious deletion recoverable from the
 //! replica instead of instantly mirrored into it. Removing them is a
-//! separate, opt-in, grace-guarded prune. The one exception is the
-//! `.conf/index/repo-deleted/` entry of a repo the source purged, which would
-//! get the replica's copy purged too; see [`super::deletion`].
+//! separate, opt-in, grace-guarded prune. The exceptions are two index entries:
+//! the `.conf/index/repo-deleted/` one of a repo the source purged, which would
+//! get the replica's copy purged too ([`super::deletion`]), and the redirect
+//! from a name that something else has taken at the source, which would come
+//! back once the name is free ([`super::replica_remains`]).
 
 use crate::backup::authenticate;
 use crate::backup::deletion;
@@ -237,6 +239,7 @@ pub async fn sync(
     }
     if selection.includes(Class::Entities) {
         deletion::release_purged(src.as_ref(), dest, cipher, run).await?;
+        replica_remains::drop_ended_redirects(src, dest, cipher, run).await?;
     }
     Ok(())
 }

@@ -7,10 +7,12 @@ use crate::backup::pager::KeyPages;
 use crate::backup::report::BackupRun;
 use crate::backup::restore_blobs;
 use crate::crypto::Cipher;
-use crate::storage::Backend;
+use crate::domain::repo_redirect;
+use crate::storage::{Backend, Cas, settings};
 use anyhow::{Context, Result};
 use futures::stream::{self, Stream, TryStreamExt};
 use std::sync::Arc;
+use tracing::info;
 
 /// Where `gitquarry-artifacts` keeps its records; [`inventory::is_package_version`]
 /// picks the versions.
@@ -75,6 +77,72 @@ pub(super) async fn lacking_blobs(backend: &dyn Backend, cipher: &Cipher, key: &
         }
     }
     Ok(lacking)
+}
+
+/// Takes off the replica each redirect from a repo's former name that the source
+/// has dropped and whose name something else holds there now: taking a name ends
+/// its redirect for good. Kept, it would lead to the repo again once the name is
+/// free, from the replica or after a restore.
+///
+/// One that the source dropped without its name being taken now stays. The repo
+/// may have been purged, and then a restore needs it. A failure is counted in
+/// `run`.
+///
+/// # Errors
+///
+/// Either bucket can't be listed.
+pub(super) async fn drop_ended_redirects(
+    src: &Arc<dyn Backend>,
+    dest: &Arc<dyn Backend>,
+    cipher: &Cipher,
+    run: &mut BackupRun,
+) -> Result<()> {
+    let prefix = settings::repo_redirect_prefix();
+    let mut keys = std::pin::pin!(only_at_backup(src, dest, "", &prefix));
+    while let Some(key) = keys.try_next().await? {
+        let Some(former) = key.strip_prefix(&prefix).and_then(settings::indexed_repo_name) else {
+            continue;
+        };
+        match drop_if_ended(src.as_ref(), dest.as_ref(), cipher, &key, &former).await {
+            Ok(false) => {}
+            Ok(true) => info!(
+                former,
+                "redirect taken off the replica: its name was taken at the source"
+            ),
+            Err(e) => run.count_failure(inventory::classify(&key), &key, &format!("{e:#}")),
+        }
+    }
+    Ok(())
+}
+
+async fn drop_if_ended(
+    src: &dyn Backend,
+    dest: &dyn Backend,
+    cipher: &Cipher,
+    key: &str,
+    former: &str,
+) -> Result<bool> {
+    let Some((uid, etag)) = settings::repo_redirect_entry(dest, cipher, former)
+        .await
+        .context("reading the replica's copy")?
+    else {
+        return Ok(false);
+    };
+    if !repo_redirect::is_taken(src, cipher, former, &uid)
+        .await
+        .context("looking for who has the name at the source")?
+    {
+        return Ok(false);
+    }
+    // After the check above: a holder that has moved away since left a redirect
+    // of its own before it let go of the name.
+    if src.get(key).await.context("reading the source object")?.1.is_some() {
+        return Ok(false);
+    }
+    Ok(settings::delete_repo_redirect_at(dest, former, &etag)
+        .await
+        .context("deleting the replica's copy")?
+        == Cas::Ok)
 }
 
 /// The keys under `prefix` that `src` doesn't hold and `dest` does, behind `base`:

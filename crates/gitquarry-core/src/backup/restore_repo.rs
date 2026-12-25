@@ -142,6 +142,10 @@ pub struct RepoRestoreReport {
     pub unchecked: Vec<String>,
     /// The repo's former names that redirect to it again. Not the ones that
     /// something else has taken or left since. Empty when there are `failures`.
+    ///
+    /// Under [`EntitySource::Replica`] one may have ended before the repo was
+    /// purged: the replica keeps what the source deletes, and only a run made
+    /// while something else held the name takes the redirect off it.
     pub redirects: Vec<String>,
     /// One line per redirect that couldn't be read or written. The repo is
     /// restored all the same; one that can't be read in the backup may be
