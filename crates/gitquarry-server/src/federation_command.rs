@@ -201,7 +201,8 @@ async fn peer(ctx: &AppContext, config: &Config, action: &str, args: &Args) -> R
             if let Some(partly) = deleted.as_ref().err().and_then(PartlyUnlinked::of) {
                 record(ctx, "peer.remove", name, Some(partly.audit_note())).await;
             }
-            deleted?;
+            // `known_peer` found it, so another admin unlinked it since.
+            ensure!(deleted?, "no peer is called '{name}'");
             record(ctx, "peer.remove", name, None).await;
             "unlinked"
         }
