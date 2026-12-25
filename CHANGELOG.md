@@ -234,6 +234,7 @@ serves for the running version.
 
 ### Fixed
 
+- The merge requests of a peer's repo that the peer doesn't list as public (unlisted, limited or private) open again under `/_remote/<peer>/<repo>` for a user with a credential for that peer on `/_account/tokens`, as long as the peer accepts it for the repo. They answered 404 to everyone. The rest of such a repo still does, and so do its merge requests without a credential or with one the peer rejects.
 - A merge request whose reviews are over `[api] max_response_bytes`, alone or with its comments, can be viewed the same way: the view holds the oldest reviews that fit, and `gq mr view` and `gq mcp` fetch the rest.
 - A merge request whose comments are over `[api] max_response_bytes` (1 MiB) can be viewed through the API, `gq mr view` and `gq mcp`, which answered `response_too_large`. The view holds the oldest comments that fit and says how many there are in `comments_total`; `gq` fetches the rest.
 - A repository filled by an external mirror takes the forge's default branch as its own. It took the first branch by name, and kept it. Only a repository without a default branch yet is given one, and the first branch pulled is still the choice when the mirror's patterns leave the forge's out. One that already has the wrong branch is changed under `Settings`, `Default branch`.

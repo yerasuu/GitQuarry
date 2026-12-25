@@ -460,13 +460,14 @@ These must be run in the strict pass unless noted. In the lab pass the guard is 
 | FED-L-015 | MB | PR tab renders hostile peer data | FP serving PR titles/comments with markup | Everything escaped, links not clickable `javascript:` | `webui_remote_pulls.rs` (guard only) |
 | FED-L-016 | AM | Replay of a comment POST | Resubmit the same form | Duplicate comment is created (no idempotency key); document as accepted or add dedupe | none |
 | FED-L-017 | SEC | Token carried on the wrong route | `Bearer` token on `/_federation/sister/*` | Ignored/401 | none |
+| FED-L-018 | AE | Merge requests of a repo the peer doesn't list | Open `?view=merges` and `?view=merge&number=` of an unlisted, limited or private repo with a credential the peer accepts, one it rejects, none, and as a visitor; with a peer that redirects, fails or sends garbage | Only the accepted credential opens them, with no mirror made; every other case, and every other view, is the 404 of a missing repo; the credential goes only to the address it is bound to | `webui_remote_unlisted.rs`, `headless/federation.rs::the_merge_requests_of_a_repo_a_node_does_not_list_open_with_its_token_alone` |
 
 ### M. Remote browse (tree, blob, log, blame, commit, refs, summary)
 
 | ID | Type | Case | Steps | Expected / hardening | Existing |
 |---|---|---|---|---|---|
 | FED-M-001 | MB | Summary, tree, blob, log, blame, commit | A: `/_remote/b/alice/pub`, `?view=tree&path=`, `?view=blob&path=README`, `?view=log`, `?view=blame&path=...`, `?view=commit&sha=` | Pages render with `remote` badge, links stay under `/_remote/b/alice/pub`, refs table lists branches/tags | none (UI) |
-| FED-M-002 | AE | Anonymous visitor cannot trigger a fetch | Anonymous GET of `/_remote/b/<any existing public repo>` | Sees only what is already mirrored and otherwise is sent to the login page; a repo the peer does not list as public is 404 for everyone. A logged-in view fetches at most once a minute per mirror, with at most 4 peer fetches at once (503 after 30 s of waiting) | `webui_remote_repo.rs::an_anonymous_visit_never_makes_this_server_fetch`, `a_repo_the_peer_does_not_list_is_never_fetched_even_logged_in` |
+| FED-M-002 | AE | Anonymous visitor cannot trigger a fetch | Anonymous GET of `/_remote/b/<any existing public repo>` | Sees only what is already mirrored and otherwise is sent to the login page; a repo the peer does not list as public is 404 for everyone (its merge requests aside, FED-L-018). A logged-in view fetches at most once a minute per mirror, with at most 4 peer fetches at once (503 after 30 s of waiting) | `webui_remote_repo.rs::an_anonymous_visit_never_makes_this_server_fetch`, `a_repo_the_peer_does_not_list_is_never_fetched_even_logged_in` |
 | FED-M-003 | AE | Arbitrary repo names create mirror directories | `/_remote/b/aaaa1 ... aaaaN` for nonexistent repos | Unlisted names are refused before anything is created; a peer gets at most 256 mirrors; a failed first fetch leaves none behind | `webui_remote_repo.rs`, `peer_fetch.rs` |
 | FED-M-004 | SEC | Path traversal in the repo and peer segments | `/_remote/b/..%2f..%2f`, `/_remote/..%2fx/y`, `%00`, backslash, very long, `.git` suffix, encoded slashes | `sanitize_path` and `mirror_path` (only normal components, inside `mirrors_root`) refuse; peer name resolved as one literal segment | `webui_federation_proxy.rs::a_remote_peer_name_cannot_leave_the_peer_lookup_route`, `a_remote_peer_name_is_looked_up_as_one_segment` (peer side); repo side AM |
 | FED-M-005 | SEC | Private on the peer after caching | Browse `b/alice/pub`, make it private on B, browse again | 404 once core's peer list no longer has it (the list is refreshed about every 60 s, and may be shown up to 5 minutes old while a slow peer is asked again). The old mirror stays on disk until GC and is not searched | none |
@@ -656,7 +657,7 @@ Legend: Y allowed, N refused (expected status), L limited to own data, T needs t
 | `/_peers` GET/POST | N login | N 403 | Y | N | N | Y (X-Gitquarry-User trusted) |
 | `/_account/tokens` | N login | L own | L own | N | N | Y (any uid) |
 | `POST /_remote_pulls/comment` | N login | Y (needs credential, peer full) | Y | N | N | Y |
-| `/_remote/{peer}/{repo}` (core) | L listed public repos already mirrored; otherwise login | Y listed public repos | Y | - | - | - |
+| `/_remote/{peer}/{repo}` (core) | L listed public repos already mirrored; otherwise login | Y listed public repos; merge requests of others with a credential the peer accepts | Y | - | - | - |
 | `/_fork/{repo}` peer branch (core) | N login | Y own namespaces | Y | - | - | - |
 | `/_internal-out/*` (federation loopback) | unreachable via core's public router | same | same | - | - | Y |
 | `/_internal/*` (core loopback) | unreachable | unreachable | unreachable | - | - | Y |

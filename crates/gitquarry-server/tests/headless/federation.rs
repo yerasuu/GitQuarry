@@ -22,6 +22,7 @@ use gitquarry_wire::ipc::AcceptedTokens;
 use std::net::SocketAddr;
 use std::path::Path;
 use std::sync::Arc;
+use std::time::Duration;
 
 /// What [`federation_state`] sends to core and core has to accept.
 const TOKEN: &str = "unused";
@@ -260,6 +261,81 @@ async fn a_node_without_a_ui_is_linked_browsed_forked_and_proposed_to() {
     let uid = row.split('\t').next().unwrap();
     b.ok(&["federation", "token", "revoke", uid, "--user", "bob"], "");
     assert_eq!(propose(&token).await.unwrap().status(), 401);
+}
+
+/// B decides with its own rules: the token A's user pasted opens the merge
+/// requests of each repo it covers, and nothing else of them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_merge_requests_of_a_repo_a_node_does_not_list_open_with_its_token_alone() {
+    let (dir_a, dir_b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (a, alice, _) = node_a(dir_a.path()).await;
+    let (b, b_server) = node_b(dir_b.path()).await;
+    let b_url = b_server.url();
+    let ctx = b.ctx().await;
+    let hidden = [
+        ("root/unlisted", Visibility::Unlisted),
+        ("root/limited", Visibility::Limited),
+        ("root/private", Visibility::Private),
+    ];
+    for (name, visibility) in hidden.into_iter().chain([("root/other", Visibility::Private)]) {
+        let owner = repo::resolve_owner_ref(&ctx, "root").await.unwrap();
+        repo::create(&ctx, name, None, owner, None, visibility)
+            .await
+            .unwrap()
+            .unwrap();
+        set_repo_perm(&ctx, "bob", name, Some(Permission::Reporter), Locale::En)
+            .await
+            .unwrap();
+    }
+    let mut create = vec!["federation", "token", "create", "--user", "bob", "--label", "hidden"];
+    create.extend(hidden.iter().flat_map(|(name, _)| ["--repo", name]));
+    let token = b.ok(&create, "");
+    // B's server keeps the accounts it read for a moment, and this process
+    // changed bob's behind its back.
+    let http = reqwest::Client::builder().no_proxy().build().unwrap();
+    tokio::time::timeout(Duration::from_secs(30), async {
+        for (name, _) in hidden {
+            let asked = http.get(format!("{b_url}/_api/pulls?repo={name}"));
+            let asked = asked.bearer_auth(token.trim());
+            while asked.try_clone().unwrap().send().await.unwrap().status() != 200 {
+                tokio::time::sleep(Duration::from_millis(200)).await;
+            }
+        }
+    })
+    .await
+    .expect("node B never accepted its own token");
+
+    let link = [
+        ("action", "add_peer"),
+        ("name", "node-b"),
+        ("web_base_url", b_url.as_str()),
+        ("git_base_url", b_url.as_str()),
+    ];
+    alice.post(&a, "/_peers", &link).await;
+    let merges = |name: &str| format!("/_remote/node-b/{name}?view=merges");
+    for (name, _) in hidden {
+        let page = alice.get(&a, &merges(name)).await;
+        assert_eq!(page.status, StatusCode::NOT_FOUND, "{name}: {}", page.body);
+    }
+
+    let credential = [
+        ("action", "link_peer"),
+        ("peer", "node-b"),
+        ("secret", token.trim()),
+        ("label", "bob"),
+    ];
+    let page = alice.post(&a, "/_account/tokens", &credential).await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    for (name, _) in hidden {
+        let page = alice.get(&a, &merges(name)).await;
+        assert_eq!(page.status, StatusCode::OK, "{name}: {}", page.body);
+        let page = alice.get(&a, &format!("/_remote/node-b/{name}")).await;
+        assert_eq!(page.status, StatusCode::NOT_FOUND, "{name}: {}", page.body);
+    }
+    let missing = alice.get(&a, &merges("root/absent")).await;
+    let uncovered = alice.get(&a, &merges("root/other")).await;
+    assert_eq!(uncovered.status, StatusCode::NOT_FOUND, "{}", uncovered.body);
+    assert_eq!(uncovered.body.replace("root/other", "root/absent"), missing.body);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

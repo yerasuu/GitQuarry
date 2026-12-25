@@ -16,7 +16,7 @@
 use super::remote_pulls::{render_remote_pull_detail, render_remote_pulls_list};
 use crate::auth::web::login;
 use crate::webui;
-use crate::webui::federation_client;
+use crate::webui::federation_client::{self, CredentialLookup};
 use crate::webui::repo::blame::render_blame;
 use crate::webui::repo::blob::render_blob;
 use crate::webui::repo::commit::render_commit;
@@ -32,6 +32,7 @@ use anyhow::Result;
 use axum::extract::{Path, Query, State};
 use axum::http::HeaderMap;
 use axum::response::{Html, IntoResponse, Redirect, Response};
+use gitquarry_core::app::FederationLink;
 use gitquarry_core::auth::entities::User;
 use gitquarry_core::git;
 use gitquarry_core::validate;
@@ -53,6 +54,9 @@ fn federation_unavailable(locale: Locale) -> AppError {
 /// `settings`/`releases`/`pulls`/`stats`/`compare`/`commit`) — none of those
 /// have any meaning without a local `RepoConfig`/uid, and this repo has
 /// neither until someone forks it (federation layer 2's other half).
+///
+/// A repo the peer doesn't list as public opens for its merge requests only,
+/// and only when the peer accepts the viewer's credential ([`unlisted_merges`]).
 pub(crate) async fn handler_remote_repo(
     State(ctx): State_,
     Path((peer_name, raw_repo)): Path<(String, String)>,
@@ -78,15 +82,38 @@ pub(crate) async fn handler_remote_repo(
         )));
     }
 
+    let view = params.get("view").map_or("summary", String::as_str);
+    let viewer = login::current_user(&ctx, &headers).await;
+    // Combined so every link `render_tree`/`render_blob`/`render_log`/
+    // `render_blame`/their own internal breadcrumbs build (they only ever
+    // take a plain `repo_name: &str`) stays under `/_remote/<peer>/<repo>`
+    // for free — `repo_link` needed zero changes for this.
+    let link_name = format!("_remote/{peer_name}/{repo_name}");
+
     // Only what the peer itself lists as public, so a name nobody published
     // never becomes a fetch or a directory here.
     if !peer_lists(federation, &peer_name, &repo_name).await {
-        return Err(AppError::not_found(anyhow::anyhow!(
-            "{}",
-            gitquarry_i18n::shared::repo::repo_not_found_in_bucket(locale, &repo_name)
-        )));
+        let body = match &viewer {
+            Some(viewer) => {
+                unlisted_merges(
+                    federation, &peer_name, &repo_name, view, &params, viewer, &headers, locale,
+                )
+                .await
+            }
+            None => None,
+        };
+        let Some(body) = body else {
+            return Err(AppError::not_found(anyhow::anyhow!(
+                "{}",
+                gitquarry_i18n::shared::repo::repo_not_found_in_bucket(locale, &repo_name)
+            )));
+        };
+        let header = render_remote_header(&peer_name, &repo_name, &link_name, "", "merges", &["merges"]);
+        let topnav = login::topnav(&ctx, &headers).await;
+        return Ok(
+            Html(layout_for_viewer(&ctx, &headers, &repo_name, &header, &body, &topnav, locale).await).into_response(),
+        );
     }
-    let viewer = login::current_user(&ctx, &headers).await;
     // A visitor reads what is already mirrored and never makes this server
     // fetch: fetching is outbound traffic and disk spent on someone's behalf,
     // so it takes an account.
@@ -108,14 +135,9 @@ pub(crate) async fn handler_remote_repo(
         },
     };
     let topnav = login::topnav(&ctx, &headers).await;
-    // Combined so every link `render_tree`/`render_blob`/`render_log`/
-    // `render_blame`/their own internal breadcrumbs build (they only ever
-    // take a plain `repo_name: &str`) stays under `/_remote/<peer>/<repo>`
-    // for free — `repo_link` needed zero changes for this.
-    let link_name = format!("_remote/{peer_name}/{repo_name}");
 
     let Some(head) = git::browse::resolve_head(&mirror.path).await? else {
-        let header = render_remote_header(&peer_name, &repo_name, &link_name, "", "summary", locale);
+        let header = render_remote_header(&peer_name, &repo_name, &link_name, "", "summary", &TABS);
         let body =
             maud::html! { p { em { "Empty repo, or the peer hasn't pushed anything to it yet." } } }.into_string();
         return Ok(
@@ -128,7 +150,6 @@ pub(crate) async fn handler_remote_repo(
     validate::validate_rev(rev).map_err(AppError::bad_request)?;
     validate::validate_tree_path(path).map_err(AppError::bad_request)?;
 
-    let view = params.get("view").map_or("summary", String::as_str);
     let active_tab = match view {
         "log" | "commit" => "log",
         "summary" => "summary",
@@ -187,33 +208,19 @@ pub(crate) async fn handler_remote_repo(
             // against a refresh, and every read queued behind that one.
             drop(mirror);
             let credential = federation_client::lookup_credential(federation, &peer_name, &viewer.uid).await;
-            // The credential's own address wins: federation bound the pair
-            // in one read, so a peer re-linked since `lookup_peer` can't
-            // receive a secret minted for another link.
-            let web_base_url = credential.as_ref().map_or(&peer.web_base_url, |c| &c.web_base_url);
-            let peer_api = gitquarry_core::peer_guard::check(web_base_url, federation.peer_transport)
-                .await
-                .map_err(|e| {
-                    tracing::warn!(target: "gitquarry_webui::remote_repo", peer = %peer_name, error = %format!("{e:#}"), "peer address refused");
-                    AppError::bad_request(anyhow::anyhow!("{}", remote_pulls_t::peer_address_refused(locale)))
-                })?;
-            let credential = credential.as_ref().map(|c| c.secret.as_str());
-            if view == "merges" {
-                render_remote_pulls_list(&peer_api, &repo_name, &link_name, credential, locale).await?
-            } else {
-                let number = require_number(&params, locale)?;
-                render_remote_pull_detail(
-                    &peer_api,
-                    &peer_name,
-                    &repo_name,
-                    number,
-                    Some(viewer),
-                    credential,
-                    &headers,
-                    locale,
-                )
-                .await?
-            }
+            render_merges(
+                federation,
+                &peer.web_base_url,
+                credential.as_ref(),
+                &peer_name,
+                &repo_name,
+                view,
+                &params,
+                viewer,
+                &headers,
+                locale,
+            )
+            .await?
         }
         "blame" => {
             if path.is_empty() {
@@ -231,14 +238,97 @@ pub(crate) async fn handler_remote_repo(
             )));
         }
     };
-    let header = render_remote_header(&peer_name, &repo_name, &link_name, rev, active_tab, locale);
+    let header = render_remote_header(&peer_name, &repo_name, &link_name, rev, active_tab, &TABS);
     Ok(Html(layout(&repo_name, &header, &body, &topnav, theme, density, locale)).into_response())
+}
+
+/// The merge request views of a repo the peer doesn't list. The peer alone
+/// knows whether it exists and who may see it, so it is asked with the
+/// viewer's own credential, and nothing of the repo is mirrored here.
+///
+/// `None`, which the caller answers as a repo that doesn't exist, for every
+/// other view, without a credential, and for any failure: telling a refusal
+/// from an outage or a missing merge request would tell a name that exists
+/// from one that doesn't. The peer's failures are in the log.
+#[allow(clippy::too_many_arguments)]
+async fn unlisted_merges(
+    federation: &FederationLink,
+    peer_name: &str,
+    repo_name: &str,
+    view: &str,
+    params: &HashMap<String, String>,
+    viewer: &User,
+    headers: &HeaderMap,
+    locale: Locale,
+) -> Option<String> {
+    if !matches!(view, "merges" | "merge") {
+        return None;
+    }
+    let credential = federation_client::lookup_credential(federation, peer_name, &viewer.uid).await?;
+    render_merges(
+        federation,
+        &credential.web_base_url,
+        Some(&credential),
+        peer_name,
+        repo_name,
+        view,
+        params,
+        viewer,
+        headers,
+        locale,
+    )
+    .await
+    .ok()
+}
+
+/// The merge request list, or one merge request when `view` is `merge`, read
+/// from the peer. `web_base_url` is only used without a `credential`: that
+/// one's own address wins, because federation bound the pair in one read, so
+/// a peer re-linked since the caller looked it up can't receive a secret
+/// minted for another link.
+#[allow(clippy::too_many_arguments)]
+async fn render_merges(
+    federation: &FederationLink,
+    web_base_url: &str,
+    credential: Option<&CredentialLookup>,
+    peer_name: &str,
+    repo_name: &str,
+    view: &str,
+    params: &HashMap<String, String>,
+    viewer: &User,
+    headers: &HeaderMap,
+    locale: Locale,
+) -> Result<String, AppError> {
+    let web_base_url = credential.map_or(web_base_url, |c| &c.web_base_url);
+    let peer_api = gitquarry_core::peer_guard::check(web_base_url, federation.peer_transport)
+        .await
+        .map_err(|e| {
+            tracing::warn!(target: "gitquarry_webui::remote_repo", peer = %peer_name, error = %format!("{e:#}"), "peer address refused");
+            AppError::bad_request(anyhow::anyhow!("{}", remote_pulls_t::peer_address_refused(locale)))
+        })?;
+    let secret = credential.map(|c| c.secret.as_str());
+    if view == "merge" {
+        let number = require_number(params, locale)?;
+        return render_remote_pull_detail(
+            &peer_api,
+            peer_name,
+            repo_name,
+            number,
+            Some(viewer),
+            secret,
+            headers,
+            locale,
+        )
+        .await;
+    }
+    let link_name = format!("_remote/{peer_name}/{repo_name}");
+    render_remote_pulls_list(&peer_api, repo_name, &link_name, secret, locale).await
 }
 
 /// Whether `peer_name` lists `repo_name` among its public repos, as
 /// federation last read them (cached there for a minute). An unreachable
 /// federation lists nothing.
-async fn peer_lists(federation: &gitquarry_core::app::FederationLink, peer_name: &str, repo_name: &str) -> bool {
+async fn peer_lists(federation: &FederationLink, peer_name: &str, repo_name: &str) -> bool {
     federation_client::peer_repos(federation)
         .await
         .into_iter()
@@ -259,6 +349,10 @@ fn remote_fetch_error(error: anyhow::Error, peer: &str, repo: &str, locale: Loca
     AppError::bad_request(anyhow::anyhow!("{}", remote_pulls_t::peer_unavailable(locale)))
 }
 
+/// The views in the header of a repo the peer lists; an unlisted one has only
+/// the last.
+const TABS: [&str; 4] = ["summary", "log", "tree", "merges"];
+
 /// Minimal chrome for a remote repo page — deliberately not
 /// `page_chrome::header_bar` (its 8-tab bar assumes local-only views like
 /// `settings`/`releases`/`pulls`/`stats` that have no meaning here).
@@ -268,24 +362,17 @@ fn render_remote_header(
     link_name: &str,
     rev: &str,
     active: &str,
-    locale: Locale,
+    tabs: &[&str],
 ) -> String {
-    let _ = locale; // reserved: no translated copy needed yet, this header is 3 plain tab labels
-    let tabs = [
-        ("summary", "summary"),
-        ("log", "log"),
-        ("tree", "tree"),
-        ("merges", "merges"),
-    ];
     maud::html! {
         table class="header" {
             tr { td class="main" { a href="/" { "GitQuarry" } " / " (peer_name) " / " (repo_name) " " span class="badge" { "remote" } } }
         }
         table class="tabs" {
             tr { td {
-                @for (i, (id, label)) in tabs.iter().enumerate() {
+                @for (i, tab) in tabs.iter().enumerate() {
                     @if i > 0 { " | " }
-                    a class=[(active == *id).then_some("active")] href=(repo_link(link_name, id, if *id == "summary" || *id == "merges" { "" } else { rev }).to_string()) { (label) }
+                    a class=[(active == *tab).then_some("active")] href=(repo_link(link_name, tab, if matches!(*tab, "summary" | "merges") { "" } else { rev }).to_string()) { (tab) }
                 }
             } }
         }

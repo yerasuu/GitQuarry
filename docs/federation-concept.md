@@ -208,7 +208,14 @@ have no command, since only this instance's own pages use them.
 
 - Resolves the peer through federation. A banned or unknown peer is a 404, at
   any access level.
-- Only repos the peer itself lists as public open at all.
+- Only repos the peer itself lists as public can be browsed, mirrored and
+  forked. Any other name is a 404, except its merge requests (`?view=merges`,
+  `?view=merge`) for a logged-in user with a credential for the peer (section
+  10) that the peer accepts for that repo, whatever its visibility there. The
+  peer decides, its answer is reused for as long as any other (below), and no
+  mirror of the repo is made. Without a credential the peer is not asked. When
+  it refuses, fails or has no such merge request, the answer is the same 404 as
+  for a repo that doesn't exist.
 - An **anonymous** visitor never makes the server fetch: they see what is already
   mirrored, otherwise they are sent to the login page. A logged-in user triggers
   the fetch.
@@ -232,9 +239,9 @@ have no command, since only this instance's own pages use them.
   through the normal mirror sweep.
 - Error pages of a peer's repo do not show the git command line or the peer's
   address; the detail goes to the log.
-- The merge-requests tab (`?view=merges`, `?view=merge`) sends an anonymous
-  visitor to the login page. A logged-in view reuses the peer's answer for 15 s
-  (3 s for a single merge request), failures included.
+- The merge-requests tab (`?view=merges`, `?view=merge`) of a listed repo sends
+  an anonymous visitor to the login page. A logged-in view reuses the peer's
+  answer for 15 s (3 s for a single merge request), failures included.
 
 ## 6. Peers, access levels, bans, sisters
 
@@ -313,7 +320,7 @@ configuration names the agent's socket (`IdentityAgent`).
 |---|---|
 | `browse_only` | Browse `/_remote/<peer>/*` and list/search its public repos. |
 | `browse_and_fork` | Adds forking from it into a local namespace. |
-| `full` | Adds sending a user's peer credential: the live merge-request tab on the peer and posting comments to it. |
+| `full` | Adds sending a user's peer credential: the live merge-request tab on the peer, also of repos it doesn't list, and posting comments to it. |
 
 A manual link starts at `full`; a gossip auto-link starts at `browse_only`. A
 moderator changes it on `/_peers`. **Ban is checked before the level** at every
@@ -594,8 +601,10 @@ credential pasted again, and unlinking deletes it. Core reads the credential and
 the address federation bound it to in one call and sends the secret only to a
 peer that is linked at `full`, not banned, and on a permitted transport. The tab
 and its comment form (`POST /_remote_pulls/comment`, relayed through federation)
-therefore work only on `full` peers. The tab is a live proxy, never cached across
-viewers (beyond the per-view 15 s / 3 s reuse above), because it depends on the
+therefore work only on `full` peers. For a repo the peer lists as public the
+tab opens without a credential too; for an unlisted, limited or private one the
+credential is the only way in (section 5). The tab is a live proxy, never cached
+across viewers (beyond the per-view 15 s / 3 s reuse above), because it depends on the
 viewer's permission on B.
 
 ## 11. Known gaps and what is NOT implemented
