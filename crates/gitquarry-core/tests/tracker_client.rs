@@ -292,3 +292,30 @@ async fn an_unusable_base_url_fails_before_any_request() {
     let err = tracker_client::list_issues(&tracker, &uid(), None).await.unwrap_err();
     assert!(err.to_string().contains("can't carry a path"), "{err}");
 }
+
+#[tokio::test]
+async fn a_404_on_any_other_listing_is_an_error_too() {
+    let (tracker, _) = tracker_answering(StatusCode::NOT_FOUND, "").await;
+    let (t, u) = (&tracker, uid());
+    for (listing, err) in [
+        (
+            "milestone issues",
+            tracker_client::issues_in_milestone(t, &u, 1).await.err(),
+        ),
+        ("search", tracker_client::search_issues(t, &u, "q", 5).await.err()),
+        ("state ids", tracker_client::issue_state_ids(t, &u).await.err()),
+        ("field ids", tracker_client::issue_field_ids(t, &u).await.err()),
+        ("mentions", tracker_client::merge_request_mentions(t, &u, 1).await.err()),
+        ("comments", tracker_client::list_issue_comments(t, &u, 1).await.err()),
+        ("events", tracker_client::list_issue_events(t, &u, 1).await.err()),
+        ("board", tracker_client::get_board(t, &u).await.err()),
+        ("milestones", tracker_client::list_milestones(t, &u).await.err()),
+        (
+            "reconciled",
+            tracker_client::list_milestones_reconciled(t, &u).await.err(),
+        ),
+    ] {
+        let err = err.unwrap_or_else(|| panic!("{listing}: a 404 read as empty"));
+        assert!(err.to_string().contains("404"), "{listing}: {err}");
+    }
+}

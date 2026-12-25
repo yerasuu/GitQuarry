@@ -62,33 +62,28 @@ async fn get<T: DeserializeOwned>(tracker: &TrackerLink, url: Url) -> Result<Opt
     }
 }
 
-/// A listing with how many records tracker left out of it, empty for a 404.
+/// [`get`] for a route every tracker has and that answers an empty value for a
+/// repo with nothing in it: a 404 there is a wrong address or a broken
+/// tracker, and reading it as "nothing" would hide that.
+async fn get_existing<T: DeserializeOwned>(tracker: &TrackerLink, url: Url) -> Result<T> {
+    let (resp, url) = require(tracker, url).await?;
+    decode(resp, &url).await
+}
+
+/// [`get_existing`] for a listing, with how many records tracker left out.
 async fn get_listing<T: DeserializeOwned>(tracker: &TrackerLink, url: Url) -> Result<PartialListing<T>> {
-    let Some((resp, url)) = fetch(tracker, url).await? else {
-        return Ok(PartialListing {
-            items: Vec::new(),
-            unreadable: 0,
-        });
-    };
-    partial(resp, &url).await
-}
-
-/// [`get_listing`] for a route every tracker has and that answers an empty
-/// list for a repo with nothing in it: a 404 there is a wrong address or a
-/// broken tracker, and reading it as "no issues" would hide that.
-async fn get_issue_listing(tracker: &TrackerLink, url: Url) -> Result<PartialListing<IssueSummary>> {
-    let (resp, url) = fetch(tracker, url.clone())
-        .await?
-        .ok_or_else(|| anyhow!("gitquarry-tracker returned 404 Not Found for {url}"))?;
-    partial(resp, &url).await
-}
-
-async fn partial<T: DeserializeOwned>(resp: reqwest::Response, url: &Url) -> Result<PartialListing<T>> {
+    let (resp, url) = require(tracker, url).await?;
     let unreadable = unreadable_in(resp.headers());
     Ok(PartialListing {
-        items: decode(resp, url).await?,
+        items: decode(resp, &url).await?,
         unreadable,
     })
+}
+
+async fn require(tracker: &TrackerLink, url: Url) -> Result<(reqwest::Response, Url)> {
+    fetch(tracker, url.clone())
+        .await?
+        .ok_or_else(|| anyhow!("gitquarry-tracker returned 404 Not Found for {url}"))
 }
 
 async fn post<B: Serialize, T: DeserializeOwned>(tracker: &TrackerLink, url: Url, body: &B) -> Result<T> {
@@ -202,7 +197,7 @@ pub async fn list_issues(
     if let Some(status) = status {
         url.query_pairs_mut().append_pair("status", status);
     }
-    get_issue_listing(tracker, url).await
+    get_listing(tracker, url).await
 }
 
 /// Every issue set to milestone `number`, open and closed. A tracker that
@@ -228,7 +223,7 @@ pub async fn search_issues(tracker: &TrackerLink, uid: &Uid, q: &str, limit: usi
     url.query_pairs_mut()
         .append_pair("q", q)
         .append_pair("limit", &limit.to_string());
-    Ok(get(tracker, url).await?.unwrap_or_default())
+    get_existing(tracker, url).await
 }
 
 /// One page of the issues `request` matches, with the counts and pins
@@ -238,9 +233,7 @@ pub async fn issue_view(tracker: &TrackerLink, uid: &Uid, request: &IssueViewReq
     let mut url = endpoint(tracker, uid, &["issues", "view"])?;
     let view = serde_json::to_string(request).context("encoding the issue view request")?;
     url.query_pairs_mut().append_pair("view", &view);
-    get(tracker, url)
-        .await?
-        .ok_or_else(|| anyhow!("gitquarry-tracker has no issue view route"))
+    get_existing(tracker, url).await
 }
 
 /// The issues among `numbers` that exist, in one call. Tracker reads each
@@ -253,21 +246,17 @@ pub async fn issues_by_number(
     let mut url = endpoint(tracker, uid, &["issues"])?;
     let joined = numbers.iter().map(u64::to_string).collect::<Vec<_>>().join(",");
     url.query_pairs_mut().append_pair("numbers", &joined);
-    get_issue_listing(tracker, url).await
+    get_listing(tracker, url).await
 }
 
 /// Every workflow state id some issue on `uid` is in, open or closed.
 pub async fn issue_state_ids(tracker: &TrackerLink, uid: &Uid) -> Result<Vec<String>> {
-    Ok(get(tracker, endpoint(tracker, uid, &["issues", "state-ids"])?)
-        .await?
-        .unwrap_or_default())
+    get_existing(tracker, endpoint(tracker, uid, &["issues", "state-ids"])?).await
 }
 
 /// Every priority and kind id some issue on `uid` holds, open or closed.
 pub async fn issue_field_ids(tracker: &TrackerLink, uid: &Uid) -> Result<IssueFieldIdsInUse> {
-    Ok(get(tracker, endpoint(tracker, uid, &["issues", "field-ids"])?)
-        .await?
-        .unwrap_or_default())
+    get_existing(tracker, endpoint(tracker, uid, &["issues", "field-ids"])?).await
 }
 
 pub async fn get_issue(tracker: &TrackerLink, uid: &Uid, number: u64) -> Result<Option<IssueSummary>> {
@@ -285,12 +274,11 @@ pub async fn issue_relations(tracker: &TrackerLink, uid: &Uid, number: u64) -> R
 
 /// Issues of the repo mentioning merge request `number` as `!N`.
 pub async fn merge_request_mentions(tracker: &TrackerLink, uid: &Uid, number: u64) -> Result<MergeRequestMentionsDto> {
-    Ok(get(
+    get_existing(
         tracker,
         endpoint(tracker, uid, &["merge-requests", &number.to_string(), "mentions"])?,
     )
-    .await?
-    .unwrap_or_default())
+    .await
 }
 
 pub async fn create_issue(tracker: &TrackerLink, uid: &Uid, req: &CreateIssueRequest) -> Result<IssueSummary> {
@@ -391,12 +379,11 @@ pub async fn list_issue_comments(
 /// older ones were left out and [`IssueEventsDto::unreadable`] how many
 /// damaged ones were.
 pub async fn list_issue_events(tracker: &TrackerLink, uid: &Uid, number: u64) -> Result<IssueEventsDto> {
-    Ok(get(
+    get_existing(
         tracker,
         endpoint(tracker, uid, &["issues", &number.to_string(), "events"])?,
     )
-    .await?
-    .unwrap_or_default())
+    .await
 }
 
 /// `is_moderator` is whether `actor` is `Developer` or above on the repo,
@@ -466,9 +453,7 @@ pub async fn delete_issue_comment(
 // ---- board ----
 
 pub async fn get_board(tracker: &TrackerLink, uid: &Uid) -> Result<BoardStateDto> {
-    Ok(get(tracker, endpoint(tracker, uid, &["board"])?)
-        .await?
-        .unwrap_or_default())
+    get_existing(tracker, endpoint(tracker, uid, &["board"])?).await
 }
 
 pub async fn add_board_column(tracker: &TrackerLink, uid: &Uid, name: &str) -> Result<bool> {
