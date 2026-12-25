@@ -114,6 +114,21 @@ async fn merges_list_shows_each_mr_linked_by_number() {
 }
 
 #[tokio::test]
+async fn a_merge_request_page_writes_its_number_with_a_bang() {
+    let f = fixture().await;
+    open_mr(&f).await;
+    add_user(&f.ctx, "dev", Some(Permission::Developer)).await;
+    let dev = login(&f.app, "dev").await;
+    let html = dev.get(&f.app, "/team/proj?view=merge&number=1").await.body;
+    assert!(html.contains("<h3>!1 Add widget</h3>"), "{html}");
+    assert!(html.contains("close merge request !1 "), "{html}");
+    assert!(
+        html.contains("merge request !1 'Add widget'? this cannot be undone."),
+        "{html}"
+    );
+}
+
+#[tokio::test]
 async fn merge_detail_404s_for_a_nonexistent_number() {
     let f = fixture().await;
     let status = Session::get_as(&f.app, "/team/proj?view=merge&number=1", None)

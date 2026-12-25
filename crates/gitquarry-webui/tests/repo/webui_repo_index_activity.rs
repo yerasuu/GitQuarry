@@ -114,7 +114,7 @@ async fn describes_pushes_releases_and_merged_mrs() {
         "acme/two 4 commits pushed to master",
         "acme/three 2 commits pushed",
         "acme/one tagged v0.4.3",
-        "acme/two MR #41 merged",
+        "acme/two MR !41 merged",
     ] {
         assert!(
             entries.iter().any(|e| e == expected),

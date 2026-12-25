@@ -2617,11 +2617,10 @@ async fn mark_merged_externally_rejects_a_nonexistent_number() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = ctx(dir.path());
     let target = test_target(&ctx).await;
-    assert!(
-        mark_merged_externally(&ctx, &target, 999, "deadbeef", None)
-            .await
-            .is_err()
-    );
+    let refused = mark_merged_externally(&ctx, &target, 999, "deadbeef", None)
+        .await
+        .unwrap_err();
+    assert_eq!(refused.to_string(), "no such merge request: !999");
 }
 
 /// Assumes `main`/`feature` already exist on `target` — either via
@@ -2988,6 +2987,15 @@ async fn edit_comment_updates_the_body_but_rejects_a_non_author() {
     );
     let comments = list_comments(&ctx, &target, mr.number).await.unwrap();
     assert_eq!(comments[0].1.body, "edited");
+
+    let locale = gitquarry_i18n::Locale::En;
+    let missing = edit_comment(&ctx, &target, mr.number, "gone", "alice", "x", locale)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        missing.to_string(),
+        format!("comment gone not found on MR !{}", mr.number)
+    );
 }
 
 #[tokio::test]

@@ -576,8 +576,17 @@ fn render_mirror_form(
 /// settings-tab operator needs to sanity-check Track B's sync without
 /// digging into storage directly. Nothing here is actionable (no
 /// merge/close/comment buttons) — that's the merge-request pages themselves.
-fn render_mr_links_table(links: &[ExternalPrLink], locale: gitquarry_i18n::Locale) -> Markup {
+fn render_mr_links_table(
+    links: &[ExternalPrLink],
+    provider: ExternalMirrorProvider,
+    locale: gitquarry_i18n::Locale,
+) -> Markup {
     use gitquarry_i18n::web::repo_settings as t;
+    // Each forge's own way of writing the number, as its pages show it.
+    let external_sigil = match provider {
+        ExternalMirrorProvider::GitLab => "!",
+        ExternalMirrorProvider::GitHub | ExternalMirrorProvider::Codeberg | ExternalMirrorProvider::Other => "#",
+    };
     html! {
         @if links.is_empty() {
             p class="muted" { em { (t::no_linked_mrs_hint(locale)) } }
@@ -591,8 +600,8 @@ fn render_mr_links_table(links: &[ExternalPrLink], locale: gitquarry_i18n::Local
                 }
                 @for link in links {
                     tr {
-                        td { "#" (link.local_number) }
-                        td { "#" (link.external_number) }
+                        td { "!" (link.local_number) }
+                        td { (external_sigil) (link.external_number) }
                         td { code { (link.remote_updated_cursor) } }
                     }
                 }
@@ -703,7 +712,7 @@ pub(crate) fn render_mirrors_section(
                         tr {
                             td colspan="5" {
                                 strong { (t::linked_mrs_heading(locale)) }
-                                (render_mr_links_table(mr_links.get(&mirror.id).map_or(&[][..], Vec::as_slice), locale))
+                                (render_mr_links_table(mr_links.get(&mirror.id).map_or(&[][..], Vec::as_slice), mirror.provider, locale))
                             }
                         }
                     }

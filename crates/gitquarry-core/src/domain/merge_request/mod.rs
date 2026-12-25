@@ -658,7 +658,7 @@ pub async fn edit_comment(
     let (comment, etag) =
         merge_requests::get_mr_comment(backend.as_ref(), &ctx.cipher, &target.uid, number, comment_id).await?;
     let Some(mut comment) = comment else {
-        bail!("comment {comment_id} not found on MR #{number}");
+        bail!("comment {comment_id} not found on MR !{number}");
     };
     if comment.author != actor {
         bail!("{}", gitquarry_i18n::shared::merge_request::not_comment_author(locale));
@@ -692,7 +692,7 @@ pub async fn delete_comment(
     let (comment, _etag) =
         merge_requests::get_mr_comment(backend.as_ref(), &ctx.cipher, &target.uid, number, comment_id).await?;
     let Some(comment) = comment else {
-        bail!("comment {comment_id} not found on MR #{number}");
+        bail!("comment {comment_id} not found on MR !{number}");
     };
     if comment.author != actor && !is_moderator {
         bail!("{}", gitquarry_i18n::shared::merge_request::not_comment_author(locale));

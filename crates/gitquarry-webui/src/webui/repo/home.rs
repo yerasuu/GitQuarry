@@ -123,7 +123,7 @@ impl ActivityKind {
                 }
             }
             ActivityKind::Release { tag } => format!("tagged {tag}"),
-            ActivityKind::MrMerged { number } => format!("MR #{number} merged"),
+            ActivityKind::MrMerged { number } => format!("MR !{number} merged"),
         }
     }
 }

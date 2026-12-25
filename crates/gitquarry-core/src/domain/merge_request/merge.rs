@@ -161,7 +161,7 @@ async fn merge_commit(
                     return Err(reject(
                         RejectionKind::Blocked,
                         format!(
-                            "can't rebase merge request #{}: commit {sha} isn't a single-parent commit (merge or root commit in the source branch)",
+                            "can't rebase merge request !{}: commit {sha} isn't a single-parent commit (merge or root commit in the source branch)",
                             mr.number
                         ),
                     ));
@@ -869,7 +869,7 @@ pub async fn mark_merged_externally(
     let backend = ctx.backend();
     let (mr, etag) = merge_requests::get_merge_request(backend.as_ref(), &ctx.cipher, &target.uid, number).await?;
     let Some(mut mr) = mr else {
-        bail!("no such merge request: #{number}");
+        bail!("no such merge request: !{number}");
     };
     if mr.status == MrStatus::Merged {
         return Ok(());
@@ -896,6 +896,6 @@ pub async fn mark_merged_externally(
             );
             Ok(())
         }
-        Cas::Conflict => bail!("concurrent edit while marking merge request #{number} merged externally"),
+        Cas::Conflict => bail!("concurrent edit while marking merge request !{number} merged externally"),
     }
 }

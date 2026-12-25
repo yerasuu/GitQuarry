@@ -408,8 +408,24 @@ async fn linked_prs_show_only_for_a_mirror_with_mr_sync_on() {
         .unwrap();
     let html = mirrors_page(&gq).await;
     assert!(html.contains("linked merge requests"), "{html}");
-    assert!(html.contains("#3"), "{html}");
-    assert!(html.contains("#7"), "{html}");
+    assert!(html.contains("<td>!3</td><td>#7</td>"), "{html}");
+
+    let gq = Instance::new().await;
+    let gitlab = seed(
+        &gq,
+        ExternalMirror {
+            provider: ExternalMirrorProvider::GitLab,
+            sync_merge_requests: true,
+            ..sample_mirror()
+        },
+    )
+    .await;
+    let uid = gq.resolved().await.uid;
+    access::put_mr_link(gq.ctx.backend().as_ref(), &gq.ctx.cipher, &uid, &gitlab.id, &link, None)
+        .await
+        .unwrap();
+    let html = mirrors_page(&gq).await;
+    assert!(html.contains("<td>!3</td><td>!7</td>"), "{html}");
 
     let gq = Instance::new().await;
     seed(&gq, sample_mirror()).await;

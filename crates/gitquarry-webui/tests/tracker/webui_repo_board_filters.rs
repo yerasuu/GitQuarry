@@ -182,4 +182,15 @@ async fn a_merge_request_card_is_found_by_its_title_and_its_assignee() {
     }
     let html = dev.get(&app, "/team/proj?view=board&unassigned=1").await.body;
     assert!(!html.contains(">Add b</a>"), "{html}");
+
+    let query = format!("q=%21{number}");
+    let html = dev.get(&app, &format!("/team/proj?view=board&{query}")).await.body;
+    assert!(html.contains(">Add b</a>"), "{query}: {html}");
+    assert!(
+        html.contains(&format!(
+            r#"<span class="sr-only">merge request </span>!{number}</span>"#
+        )),
+        "{html}"
+    );
+    assert!(!html.contains(&format!("#{number} Add b")), "{html}");
 }

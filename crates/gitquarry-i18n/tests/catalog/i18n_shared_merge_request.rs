@@ -7,6 +7,21 @@ fn merge_request_not_found_carries_the_number() {
 }
 
 #[test]
+fn every_message_naming_a_merge_request_writes_its_number_with_a_bang() {
+    use gitquarry_i18n::web::repo::merges::{close_confirm, merge_confirm, merge_confirm_with_branch_delete};
+    for locale in [Locale::Es, Locale::En] {
+        for text in [
+            merge_request_not_found(locale, 42),
+            merge_confirm(locale, 42, "t"),
+            merge_confirm_with_branch_delete(locale, 42, "t"),
+            close_confirm(locale, 42, "t"),
+        ] {
+            assert!(text.contains("merge request !42"), "{text}");
+        }
+    }
+}
+
+#[test]
 fn merge_request_wrong_status_differs_by_locale() {
     assert_ne!(
         merge_request_wrong_status(Locale::Es),

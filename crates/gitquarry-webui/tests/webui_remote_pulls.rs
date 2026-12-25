@@ -460,6 +460,7 @@ async fn a_pull_request_page_says_how_much_of_the_thread_the_peer_left_out() {
     .await;
 
     assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    assert!(page.body.contains("<h3>!1 "), "{}", page.body);
     assert!(page.body.contains("the newest"), "{}", page.body);
     assert!(page.body.contains("41 comments"), "{}", page.body);
     assert!(page.body.contains("7 reviews"), "{}", page.body);

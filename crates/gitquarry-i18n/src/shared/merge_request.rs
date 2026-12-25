@@ -7,8 +7,8 @@ msg!(
     /// No `MergeRequestMeta` exists for `number` in this repo — confirmed
     /// duplicated across `domain::merge_request::{get, transition, add_comment}`.
     merge_request_not_found(number: u64) {
-        Locale::Es => "no existe el merge request #{number}",
-        Locale::En => "no merge request #{number} exists",
+        Locale::Es => "no existe el merge request !{number}",
+        Locale::En => "no merge request !{number} exists",
     }
 );
 

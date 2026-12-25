@@ -473,7 +473,7 @@ pub(super) async fn render_remote_pull_detail(
     let mut markdown = PeerMarkdown::new();
 
     Ok(html! {
-        h3 { "#" (pr.number) " " (pr.title) }
+        h3 { "!" (pr.number) " " (pr.title) }
         p class="muted" {
             (status_label(pr.status, locale)) " — " code { (pr.source_branch) } " -> " code { (pr.target_branch) }
         }

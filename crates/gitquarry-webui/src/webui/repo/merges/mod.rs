@@ -835,7 +835,7 @@ pub(super) async fn render_merge_detail(
         || !mr.requested_reviewers.is_empty()
         || milestone_title.is_some();
     Ok(html! {
-        h3 { "#" (mr.number) " " (mr.title) }
+        h3 { "!" (mr.number) " " (mr.title) }
         p class="muted" {
             code { (source_label) } " -> " code { (mr.target_branch) }
         }

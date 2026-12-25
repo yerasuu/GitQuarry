@@ -64,12 +64,12 @@ impl CardData {
             ),
             CardRefDto::MergeRequest(number) => match self.merge_requests.get(number) {
                 Some(MrCard::Found(mr)) => Facts {
-                    text: format!("#{number} {}", mr.title),
+                    text: format!("!{number} {}", mr.title),
                     labels: &mr.labels,
                     assignees: Some(&mr.assignees),
                     milestone: None,
                 },
-                _ => bare(format!("#{number}")),
+                _ => bare(format!("!{number}")),
             },
             CardRefDto::Note(text) => bare(text.clone()),
         }
@@ -96,7 +96,8 @@ struct Face<'a> {
     title: Markup,
     /// What the card's menu is called, so that two of them sound different.
     name: String,
-    key: Option<(&'static str, String, u64)>,
+    /// Symbol, kind, and the number as the project writes it (`#N`, `!N`).
+    key: Option<(&'static str, String, String)>,
     labels: &'a [String],
     badges: Markup,
     estimate: Option<u32>,
@@ -145,7 +146,7 @@ impl BoardPage<'_> {
                 a href=(repo_link(self.repo_name, "issue", "").number(number).to_string()) { (issue.title) }
             },
             name: format!("#{number} {}", issue.title),
-            key: Some(("●", t::card_kind_issue(locale), number)),
+            key: Some(("●", t::card_kind_issue(locale), format!("#{number}"))),
             labels: &issue.labels,
             badges: html! {
                 @if let Some(kind) = &issue.kind {
@@ -170,8 +171,8 @@ impl BoardPage<'_> {
                 title: html! {
                     a href=(repo_link(self.repo_name, "merge", "").number(number).to_string()) { (mr.title) }
                 },
-                name: format!("#{number} {}", mr.title),
-                key: Some(("⇄", t::card_kind_merge_request(locale), number)),
+                name: format!("!{number} {}", mr.title),
+                key: Some(("⇄", t::card_kind_merge_request(locale), format!("!{number}"))),
                 labels: &mr.labels,
                 badges: html! {
                     @if mr.status == MrStatus::Merged {
@@ -186,11 +187,11 @@ impl BoardPage<'_> {
                 assignees: Some(&mr.assignees),
             },
             Some(MrCard::Unreadable) => Face::bare(
-                format!("#{number}"),
+                format!("!{number}"),
                 html! { em { (t::unreadable_merge_request_hint(locale, number)) } },
             ),
             Some(MrCard::Missing) | None => Face::bare(
-                format!("#{number}"),
+                format!("!{number}"),
                 html! { em { (t::broken_reference_hint(locale)) } },
             ),
         }
@@ -249,7 +250,7 @@ pub(super) fn render_card(page: &BoardPage<'_>, card: &BoardCardDto, place: Plac
                         span {
                             span aria-hidden="true" { (symbol) " " }
                             span class="sr-only" { (kind) " " }
-                            "#" (number)
+                            (number)
                         }
                     }
                     (face.badges)
