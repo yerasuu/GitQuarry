@@ -1397,7 +1397,7 @@ dependency), then assets, then the other providers.
 - Per `CLAUDE.md`, every test lives in the crate's `tests/` and uses only the
   public API; no real forge in CI.
 - Backup: explicit cases for the new prefixes in
-  `crates/gitquarry-core/tests/backup_inventory.rs` (#276). If the release links
+  `crates/gitquarry-core/tests/backup/backup_inventory.rs` (#276). If the release links
   are lost in a restore, the next run sees every release as new, which is the
   safe side and is documented.
 

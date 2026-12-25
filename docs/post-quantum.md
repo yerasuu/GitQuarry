@@ -66,7 +66,7 @@ The ssh server (russh 0.63.3, default `Config`) offers `mlkem768x25519-sha256`
 first ([RFC 10042](https://www.rfc-editor.org/rfc/rfc10042)). OpenSSH 10.0 and
 later use it by default ([OpenSSH release notes](https://www.openssh.org/releasenotes.html));
 9.x clients fall back to curve25519. A test in
-`crates/gitquarry-core/tests/git_ssh_kex.rs` pins it. To check:
+`crates/gitquarry-core/tests/git/git_ssh_kex.rs` pins it. To check:
 
 ```sh
 ssh -vv -p PORT git@host 2>&1 | grep 'kex: algorithm'

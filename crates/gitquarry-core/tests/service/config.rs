@@ -475,7 +475,7 @@ fn rejects_a_push_create_visibility_that_does_not_exist() {
 
 #[test]
 fn the_configuration_doc_example_loads_with_the_push_create_keys_at_top_level() {
-    let doc = include_str!("../../../docs/configuration.md");
+    let doc = include_str!("../../../../docs/configuration.md");
     let example = doc
         .split("```toml\n")
         .skip(1)
@@ -990,12 +990,12 @@ fn uncommented(text: &str) -> String {
 #[test]
 fn no_example_or_documented_key_is_taken_for_an_unknown_one() {
     let docs = [
-        include_str!("../../../README.md"),
-        include_str!("../../../docs/configuration.md"),
-        include_str!("../../../docs/docker.md"),
-        include_str!("../../../docs/mirror-releases.md"),
-        include_str!("../../../docs/federation-binary-split-concept.md"),
-        include_str!("../../../docs/federation-test-catalog.md"),
+        include_str!("../../../../README.md"),
+        include_str!("../../../../docs/configuration.md"),
+        include_str!("../../../../docs/docker.md"),
+        include_str!("../../../../docs/mirror-releases.md"),
+        include_str!("../../../../docs/federation-binary-split-concept.md"),
+        include_str!("../../../../docs/federation-test-catalog.md"),
     ];
     let of_core = |block: &&str| {
         ["[buckets.", "[federation]", "[artifacts]", "[mirrors."]
@@ -1007,7 +1007,7 @@ fn no_example_or_documented_key_is_taken_for_an_unknown_one() {
         .flat_map(|doc| doc.split("```toml\n").skip(1))
         .filter_map(|block| block.split("```").next())
         .filter(of_core);
-    let example = include_str!("../../../deploy/gitquarry.minio-test.toml.example");
+    let example = include_str!("../../../../deploy/gitquarry.minio-test.toml.example");
     let mut seen = String::new();
     for block in blocks.chain([example]) {
         let mut toml = uncommented(block).replace("<name>", "myrepo");

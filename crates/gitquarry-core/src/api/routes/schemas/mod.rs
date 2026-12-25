@@ -1,6 +1,6 @@
 //! The JSON Schemas of every body `/_api/v1` takes and answers, as the
 //! OpenAPI document's `components.schemas`. Each mirrors the `Serialize` or
-//! `Deserialize` type its handler uses; `tests/api_openapi.rs` holds the
+//! `Deserialize` type its handler uses; `tests/api/api_openapi.rs` holds the
 //! answers of live requests to them.
 
 mod account;

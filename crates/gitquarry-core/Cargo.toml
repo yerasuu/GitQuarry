@@ -88,9 +88,9 @@ tracker = []
 
 [dev-dependencies]
 gitquarry-test-support = { workspace = true }
-# tests/readiness.rs probes a real federation router's `/_internal/health`.
+# tests/service/readiness.rs probes a real federation router's `/_internal/health`.
 gitquarry-federation = { path = "../gitquarry-federation" }
-# tests/backup_restore_blobs.rs publishes and downloads real packages, so a
+# tests/backup/backup_restore_blobs.rs publishes and downloads real packages, so a
 # change to that crate's keys or records breaks the test, not a restore.
 gitquarry-artifacts = { path = "../gitquarry-artifacts" }
 # tests/webhooks_delivery.rs captures every log line to check none carries a

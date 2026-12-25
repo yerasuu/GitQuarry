@@ -10,7 +10,12 @@ use std::path::Path;
 #[tokio::test]
 async fn a_new_repo_is_sha1_when_the_servers_git_defaults_to_sha256() {
     let out = tokio::process::Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", "--ignored", "--nocapture", "new_repo_under_a_sha256_default"])
+        .args([
+            "--exact",
+            "--ignored",
+            "--nocapture",
+            "object_format::new_repo_under_a_sha256_default",
+        ])
         .env("GIT_CONFIG_COUNT", "1")
         .env("GIT_CONFIG_KEY_0", "init.defaultObjectFormat")
         .env("GIT_CONFIG_VALUE_0", "sha256")

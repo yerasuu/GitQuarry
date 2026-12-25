@@ -1,0 +1,31 @@
+//! Repos, merge requests, releases and the other domain operations.
+
+mod domain_commit_signature;
+mod domain_merge_request;
+mod domain_release;
+mod domain_release_asset_signature;
+mod domain_remote_fork;
+mod domain_repo;
+mod domain_repo_backfill_slug;
+mod domain_repo_batch;
+mod domain_repo_batch_grants;
+mod domain_repo_copy_contents;
+mod domain_repo_copy_quota;
+mod domain_repo_create_from_template;
+mod domain_repo_create_leftovers;
+mod domain_repo_delete;
+mod domain_repo_former_name;
+mod domain_repo_move_quota;
+mod domain_repo_name_races;
+mod domain_repo_purge_race;
+mod domain_repo_redirect;
+mod domain_repo_required_reviewers;
+mod domain_repo_search_index;
+mod domain_repo_select;
+mod domain_repo_transfer_target;
+mod domain_repo_unlisted;
+mod domain_server_settings;
+mod domain_unfinished_creation;
+mod domain_webhook;
+mod domain_workflow;
+mod merge_request_push_events;

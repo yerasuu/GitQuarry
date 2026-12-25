@@ -26,7 +26,7 @@ use tokio::io::AsyncReadExt;
 use tokio::time::Instant;
 
 /// `gitquarry_artifacts::storage::blob`'s own prefix. Core doesn't depend on
-/// that crate; `tests/backup_restore_blobs.rs` uses it to check that this and
+/// that crate; `tests/backup/backup_restore_blobs.rs` uses it to check that this and
 /// [`VersionFiles`] still match.
 pub(super) const BLOBS_PREFIX: &str = "artifacts/blobs";
 

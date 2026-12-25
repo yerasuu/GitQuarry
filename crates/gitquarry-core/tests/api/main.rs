@@ -1,0 +1,34 @@
+//! The `/_api/v1` and loopback HTTP surfaces.
+
+mod api;
+mod api_account_groups;
+mod api_account_tokens;
+mod api_account_users;
+mod api_batch;
+mod api_code;
+mod api_commit;
+mod api_error_codes;
+mod api_limits;
+mod api_merges;
+mod api_openapi;
+mod api_packages;
+mod api_releases;
+mod api_repos;
+mod api_repos_abandoned;
+mod api_repos_moved;
+mod api_revision;
+mod api_scopes;
+mod api_search;
+mod api_token_audit;
+mod api_token_lifetime;
+mod api_tokens;
+mod api_tracker_auth;
+mod api_tracker_batch;
+mod api_tracker_board;
+mod api_tracker_issues;
+mod api_tracker_timeline;
+mod api_write;
+mod artifacts_api;
+mod internal_api;
+mod internal_api_deleted_repo;
+mod tracker_api;
