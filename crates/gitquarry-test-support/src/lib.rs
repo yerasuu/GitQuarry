@@ -18,6 +18,7 @@ pub mod leaving_client;
 mod logs;
 pub mod module_process;
 pub mod private_file;
+mod ssh_server;
 mod tracker;
 pub mod undeletable;
 mod web;
@@ -27,6 +28,7 @@ pub use git::{Work, git};
 pub use git_flood::{FLOOD_ERROR, Flood, ManyRefs, flooding_remote, many_refs_remote, work_remote};
 pub use gpg::GpgHome;
 pub use logs::{warnings, warnings_and_errors};
+pub use ssh_server::ssh_server;
 pub use tracker::{
     CoreApiPort, TrackerFixture, serve_core_tracker_api, spawn_counted_tracker, spawn_tracker, tracker_fixture,
 };

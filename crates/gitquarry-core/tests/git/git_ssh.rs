@@ -13,7 +13,6 @@ use gitquarry_core::domain::repo;
 use gitquarry_core::storage::entities::Visibility;
 use gitquarry_core::storage::settings;
 use gitquarry_i18n::Locale;
-use gitquarry_test_support::module_process::free_port;
 use std::path::{Path, PathBuf};
 use std::process::{Output, Stdio};
 use std::sync::Arc;
@@ -52,22 +51,7 @@ impl Server {
         let ctx = Arc::new(ctx);
         gitquarry_test_support::repo(&ctx, REPO).await;
 
-        // run_server only takes an address, so the port is picked first.
-        let port = free_port();
-        let server_ctx = Arc::clone(&ctx);
-        tokio::spawn(async move {
-            gitquarry_core::git::ssh::run_server(&format!("127.0.0.1:{port}"), server_ctx)
-                .await
-                .unwrap();
-        });
-        // The listener only binds after the host key is loaded/created in
-        // the bucket, so wait until it accepts.
-        for _ in 0..100 {
-            if tokio::net::TcpStream::connect(("127.0.0.1", port)).await.is_ok() {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
+        let port = gitquarry_test_support::ssh_server(Arc::clone(&ctx)).await;
 
         Server {
             ctx,
