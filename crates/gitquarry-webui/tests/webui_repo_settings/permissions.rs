@@ -2,6 +2,7 @@ use crate::support::*;
 use axum::http::StatusCode;
 use gitquarry_core::auth::entities::Permission;
 use gitquarry_core::auth::username_lookups::MISSES_PER_MINUTE;
+use gitquarry_core::crypto::CompressionStrategy;
 
 const REFUSED: &str = "too many usernames";
 
@@ -220,12 +221,13 @@ async fn perm_grid_says_that_a_granted_user_cannot_be_read() {
     assert!(!html.contains("some permissions are missing"), "{html}");
 
     let key = ".conf/users/bob.json";
-    let (_, etag) = gq.ctx.backend.get(key).await.unwrap();
-    gq.ctx
-        .backend
-        .put_cas(key, b"garbage".to_vec(), etag.as_deref())
-        .await
+    let sealed = gq
+        .ctx
+        .cipher
+        .seal(key, b"not a user", CompressionStrategy::None)
         .unwrap();
+    let (_, etag) = gq.ctx.backend.get(key).await.unwrap();
+    gq.ctx.backend.put_cas(key, sealed, etag.as_deref()).await.unwrap();
     let html = gq.get(&page, Some(&root)).await.body;
     assert!(
         html.contains("some permissions are missing from this list: 1 users"),

@@ -5,6 +5,7 @@ use crate::crypto::Cipher;
 use crate::storage::Backend;
 use crate::storage::Cas;
 use crate::storage::uid::Uid;
+use crate::storage::undecodable::Undecodable;
 use anyhow::{Context, Result};
 use gitquarry_wire::PartialListing;
 use s3db::txn::TxnOp;
@@ -218,14 +219,13 @@ pub async fn list_group_names(backend: &dyn Backend) -> Result<Vec<String>> {
 ///
 /// # Errors
 ///
-/// The bucket can't be listed.
+/// The bucket can't be listed, or a record can't be fetched or decrypted.
 pub async fn list_all_groups(backend: &Arc<dyn Backend>, cipher: &Arc<Cipher>) -> Result<PartialListing<Group>> {
     let names = list_group_names(backend.as_ref()).await?;
-    let mut groups = super::read_each("group", names, |name| {
-        let (backend, cipher) = (Arc::clone(backend), Arc::clone(cipher));
-        async move { Ok(get_group(backend.as_ref(), &cipher, &name).await?.0) }
+    let mut groups = super::read_records("group", names, Undecodable::Skip, |name| async move {
+        Ok(get_group(backend.as_ref(), cipher, &name).await?.0)
     })
-    .await;
+    .await?;
     groups.items.sort_by(|a, b| a.name.cmp(&b.name));
     Ok(groups)
 }

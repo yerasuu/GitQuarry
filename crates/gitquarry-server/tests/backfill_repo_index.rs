@@ -3,7 +3,7 @@
 
 use gitquarry_core::auth::access;
 use gitquarry_core::auth::entities::{Permission, User};
-use gitquarry_core::crypto::{Cipher, bootstrap};
+use gitquarry_core::crypto::{Cipher, CompressionStrategy, bootstrap};
 use gitquarry_core::storage::entities::{OwnerRef, RepoConfig, Visibility};
 use gitquarry_core::storage::uid::Uid;
 use gitquarry_core::storage::{Backend, settings};
@@ -109,10 +109,10 @@ async fn an_entry_that_cannot_be_written_fails_the_command() {
     }
 }
 
-/// The permissions of a user that can't be read may be missing from the index
+/// The permissions of a user that can't be parsed may be missing from the index
 /// too, so the command can't say that it is complete. It still writes the rest.
 #[tokio::test]
-async fn a_user_that_cannot_be_read_fails_the_command() {
+async fn a_user_that_cannot_be_parsed_fails_the_command() {
     let dir = tempfile::tempdir().unwrap();
     let (config, bucket) = files_bucket(dir.path());
     let backend = files_backend(&bucket);
@@ -120,10 +120,9 @@ async fn a_user_that_cannot_be_read_fails_the_command() {
         .await
         .unwrap();
     let (repo, alice) = unindexed_repo(&backend, &cipher).await;
-    backend
-        .put_cas(".conf/users/mallory.json", b"garbage".to_vec(), None)
-        .await
-        .unwrap();
+    let key = ".conf/users/mallory.json";
+    let sealed = cipher.seal(key, b"not a user", CompressionStrategy::None).unwrap();
+    backend.put_cas(key, sealed, None).await.unwrap();
 
     // Once with entries to write, once with none left.
     for _ in 0..2 {
@@ -138,4 +137,27 @@ async fn a_user_that_cannot_be_read_fails_the_command() {
         let entry = format!(".conf/index/repo-permission/{repo}/{}.json", alice.uid);
         assert!(bucket.join(entry).is_file(), "{log}");
     }
+}
+
+#[tokio::test]
+async fn a_user_that_cannot_be_decrypted_stops_the_command_before_it_writes() {
+    let dir = tempfile::tempdir().unwrap();
+    let (config, bucket) = files_bucket(dir.path());
+    let backend = files_backend(&bucket);
+    let cipher = bootstrap::get_or_create_cipher(backend.as_ref(), "hunter2")
+        .await
+        .unwrap();
+    let (repo, alice) = unindexed_repo(&backend, &cipher).await;
+    backend
+        .put_cas(".conf/users/mallory.json", b"garbage".to_vec(), None)
+        .await
+        .unwrap();
+
+    let out = backfill(&config);
+    let log = log_of(&out);
+
+    assert!(!out.status.success(), "{log}");
+    assert!(log.contains("mallory"), "{log}");
+    let entry = format!(".conf/index/repo-permission/{repo}/{}.json", alice.uid);
+    assert!(!bucket.join(entry).exists(), "{log}");
 }

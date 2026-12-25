@@ -5,6 +5,7 @@
 use gitquarry_core::auth::access;
 use gitquarry_core::auth::entities::{Permission, Team};
 use gitquarry_core::auth::username_lookups::MISSES_PER_MINUTE;
+use gitquarry_core::crypto::CompressionStrategy;
 use std::collections::BTreeSet;
 
 use axum::body::Body;
@@ -419,18 +420,23 @@ async fn a_description_the_api_refuses_is_refused_here_too() {
     assert_eq!(stored("acme").await.unwrap().description.as_deref(), Some("Tools"));
 }
 
-/// Overwrites a stored record with something no key opens.
-async fn damage(ctx: &AppContext, key: &str) {
+async fn overwrite(ctx: &AppContext, key: &str, bytes: Vec<u8>) {
     let (_, etag) = ctx.backend.get(key).await.unwrap();
     assert!(etag.is_some(), "no {key}");
-    ctx.backend
-        .put_cas(key, b"garbage".to_vec(), etag.as_deref())
-        .await
+    ctx.backend.put_cas(key, bytes, etag.as_deref()).await.unwrap();
+}
+
+/// Overwrites a stored record with something that decrypts but isn't one.
+async fn damage(ctx: &AppContext, key: &str) {
+    let sealed = ctx
+        .cipher
+        .seal(key, b"not a record", CompressionStrategy::None)
         .unwrap();
+    overwrite(ctx, key, sealed).await;
 }
 
 #[tokio::test]
-async fn the_groups_page_says_how_many_records_cannot_be_read() {
+async fn the_groups_page_says_how_many_records_cannot_be_parsed() {
     let dir = tempfile::tempdir().unwrap();
     let (ctx, app) = setup(dir.path()).await;
     acme(&ctx).await;
@@ -453,4 +459,20 @@ async fn the_groups_page_says_how_many_records_cannot_be_read() {
         html.contains("or shown as deleted: 1 can't be read"),
         "bob would pass for a deleted account: {html}"
     );
+}
+
+#[tokio::test]
+async fn a_record_that_cannot_be_decrypted_fails_the_groups_page() {
+    for key in [".conf/groups/tools.json", ".conf/users/bob.json"] {
+        let dir = tempfile::tempdir().unwrap();
+        let (ctx, app) = setup(dir.path()).await;
+        acme(&ctx).await;
+        new_group(&ctx, "tools", None, "carol").await;
+        let carol = Session::login(&app, "carol").await;
+
+        overwrite(&ctx, key, b"garbage".to_vec()).await;
+        let page = carol.get(&app, "/_groups").await;
+
+        assert_eq!(page.status, StatusCode::INTERNAL_SERVER_ERROR, "{key}");
+    }
 }

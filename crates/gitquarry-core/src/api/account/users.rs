@@ -188,7 +188,7 @@ pub(in crate::api) async fn list_users(
     let PartialListing {
         items: users,
         unreadable,
-    } = access::list_decodable_users(backend.as_ref(), &ctx.cipher)
+    } = access::list_all_users(&backend, &ctx.cipher)
         .await
         .map_err(|e| ApiError::internal(&e))?;
     let mut remaining = users

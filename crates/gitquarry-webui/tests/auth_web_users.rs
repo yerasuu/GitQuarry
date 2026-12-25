@@ -7,6 +7,7 @@ use gitquarry_core::app::AppContext;
 use gitquarry_core::auth::access;
 use gitquarry_core::auth::domain;
 use gitquarry_core::auth::entities::{Permission, User};
+use gitquarry_core::crypto::CompressionStrategy;
 use gitquarry_test_support::{Session, ctx, post_form, send};
 use std::sync::Arc;
 
@@ -346,19 +347,33 @@ async fn creating_a_user_with_an_ssh_key_is_audited_with_its_fingerprint() {
 }
 
 #[tokio::test]
-async fn the_users_page_says_how_many_accounts_cannot_be_read() {
+async fn the_users_page_says_how_many_accounts_cannot_be_parsed() {
     let dir = tempfile::tempdir().unwrap();
     let (ctx, app, carol) = setup(dir.path()).await;
     let html = users_page(&app, &carol, "/_users").await;
     assert!(!html.contains("can't be read"), "{html}");
 
     let key = ".conf/users/alice.json";
+    let sealed = ctx.cipher.seal(key, b"not a user", CompressionStrategy::None).unwrap();
+    let (_, etag) = ctx.backend.get(key).await.unwrap();
+    ctx.backend.put_cas(key, sealed, etag.as_deref()).await.unwrap();
+    let html = users_page(&app, &carol, "/_users").await;
+    assert!(html.contains(r#"id="user-card-carol""#), "{html}");
+    assert!(html.contains("1 can't be read"), "{html}");
+}
+
+#[tokio::test]
+async fn a_user_that_cannot_be_decrypted_fails_the_users_page() {
+    let dir = tempfile::tempdir().unwrap();
+    let (ctx, app, carol) = setup(dir.path()).await;
+    let key = ".conf/users/alice.json";
     let (_, etag) = ctx.backend.get(key).await.unwrap();
     ctx.backend
         .put_cas(key, b"garbage".to_vec(), etag.as_deref())
         .await
         .unwrap();
-    let html = users_page(&app, &carol, "/_users").await;
-    assert!(html.contains(r#"id="user-card-carol""#), "{html}");
-    assert!(html.contains("1 can't be read"), "{html}");
+
+    let page = carol.get(&app, "/_users").await;
+
+    assert_eq!(page.status, StatusCode::INTERNAL_SERVER_ERROR, "{}", page.body);
 }

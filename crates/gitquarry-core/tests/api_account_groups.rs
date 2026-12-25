@@ -11,6 +11,7 @@ use gitquarry_core::auth::access;
 use gitquarry_core::auth::domain;
 use gitquarry_core::auth::domain::pat::Lifetime;
 use gitquarry_core::auth::entities::{ApiGrant, ApiScope, Group, Permission, User};
+use gitquarry_core::crypto::CompressionStrategy;
 use gitquarry_core::storage::audit;
 use gitquarry_core::storage::uid::Uid;
 use gitquarry_i18n::Locale;
@@ -568,7 +569,7 @@ async fn quotas_and_deletion_are_for_an_admin_and_subgroups_go_first() {
 }
 
 #[tokio::test]
-async fn an_admin_is_told_how_many_groups_cannot_be_read() {
+async fn an_admin_is_told_how_many_groups_cannot_be_parsed() {
     let dir = tempfile::tempdir().unwrap();
     let env = Env::new(dir.path());
     let root = env.user("root", true).await;
@@ -579,14 +580,37 @@ async fn an_admin_is_told_how_many_groups_cannot_be_read() {
     assert_eq!(listed["unreadable"], 0, "{listed}");
 
     let key = ".conf/groups/other.json";
+    let sealed = env
+        .ctx
+        .cipher
+        .seal(key, b"not a group", CompressionStrategy::None)
+        .unwrap();
+    let backend = env.ctx.backend();
+    let (_, etag) = backend.get(key).await.unwrap();
+    backend.put_cas(key, sealed, etag.as_deref()).await.unwrap();
+    let listed = ok(&env.call(Method::GET, "/_api/v1/groups", &admin, None).await);
+    let names: Vec<&Value> = listed["items"].as_array().unwrap().iter().map(|g| &g["name"]).collect();
+    assert_eq!(names, ["team"], "{listed}");
+    assert_eq!(listed["unreadable"], 1, "{listed}");
+}
+
+#[tokio::test]
+async fn a_group_that_cannot_be_decrypted_fails_the_whole_list() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = Env::new(dir.path());
+    let root = env.user("root", true).await;
+    env.group("team", &root, None).await;
+    env.group("other", &root, None).await;
+    let admin = env.token(&root, &[ApiScope::AdminRead]).await;
+    let key = ".conf/groups/other.json";
     let backend = env.ctx.backend();
     let (_, etag) = backend.get(key).await.unwrap();
     backend
         .put_cas(key, b"garbage".to_vec(), etag.as_deref())
         .await
         .unwrap();
-    let listed = ok(&env.call(Method::GET, "/_api/v1/groups", &admin, None).await);
-    let names: Vec<&Value> = listed["items"].as_array().unwrap().iter().map(|g| &g["name"]).collect();
-    assert_eq!(names, ["team"], "{listed}");
-    assert_eq!(listed["unreadable"], 1, "{listed}");
+
+    let page = env.call(Method::GET, "/_api/v1/groups", &admin, None).await;
+
+    assert_eq!(page.status, StatusCode::INTERNAL_SERVER_ERROR, "{}", page.body);
 }

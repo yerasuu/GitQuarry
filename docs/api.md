@@ -592,7 +592,7 @@ answer, the room shared between them. When that is fewer than its
 `.../reviews` lists them all; a page of long ones ends before `limit` and has a
 `next_cursor`. `approved_by` and `changes_requested_by` count every review.
 
-The lists of users, merge requests, issues, milestones, the comments of an issue or a merge request and a merge request's reviews also answer `unreadable`:
+The lists of users, groups, merge requests, issues, milestones, the comments of an issue or a merge request and a merge request's reviews also answer `unreadable`:
 how many stored records are missing from the list because they are damaged and
 can't be parsed. Above 0 the list is incomplete, on every page and whatever the
 filters, since nothing is known about what is missing; the server's log names

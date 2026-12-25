@@ -78,7 +78,7 @@ pub async fn settle_password_login_count(backend: &dyn Backend, cipher: &Cipher)
 
 /// [`any_password_login`] from the user records alone.
 async fn any_password_record(backend: &dyn Backend, cipher: &Cipher) -> Result<bool> {
-    // Not `list_all_users`, which leaves out the records it couldn't read.
+    // Not `list_all_users`, which leaves out the records it couldn't parse.
     let mut users = stream::iter(super::list_usernames(backend).await?)
         .map(|username| async move { super::get_user(backend, cipher, &username).await })
         .buffer_unordered(USER_READS);

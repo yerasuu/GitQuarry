@@ -50,8 +50,9 @@ Without --apply it only counts how many entries are missing, without
 writing anything. With it, every entry that couldn't be written is
 reported, and the exit code is 1 if there is any: run it again.
 
-A user whose record can't be read is reported too, with exit code 1: the
-permissions they have were not checked.";
+A user whose record can't be parsed is reported too, with exit code 1: the
+permissions they have were not checked. One that can't be decrypted stops the
+command before it writes.";
 
 /// `user:<uid>` / `group:<uid>` — just a hashable dedup key so repos
 /// sharing an owner only trigger one `list_owned_repo_uids` call each,

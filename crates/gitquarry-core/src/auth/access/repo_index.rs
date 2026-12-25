@@ -8,6 +8,7 @@ use crate::crypto::Cipher;
 use crate::storage::uid::Uid;
 use crate::storage::{Backend, INDEX_PREFIX};
 use anyhow::Result;
+use futures::stream::{self, StreamExt};
 use gitquarry_wire::PartialListing;
 use s3db::Collection;
 use std::sync::Arc;
@@ -103,14 +104,27 @@ pub async fn list_repo_permissions(
     repo_uid: &Uid,
 ) -> Result<PartialListing<(User, Permission)>> {
     let uids = list_repo_permission_uids(backend.as_ref(), repo_uid).await?;
-    let mut granted = super::read_each("user", uids, |uid| {
-        let (backend, cipher, repo_uid) = (Arc::clone(backend), Arc::clone(cipher), repo_uid.clone());
-        async move {
-            let user = resolve_user_uid(backend.as_ref(), &cipher, &uid).await?;
-            Ok(user.and_then(|u| u.repos.get(&repo_uid).copied().map(|p| (u, p))))
+    let mut reads = stream::iter(uids)
+        .map(|uid| async move {
+            let user = resolve_user_uid(backend.as_ref(), cipher, &uid).await;
+            (uid, user)
+        })
+        .buffer_unordered(super::READS_AT_ONCE);
+    let mut granted = PartialListing {
+        items: Vec::new(),
+        unreadable: 0,
+    };
+    while let Some((uid, user)) = reads.next().await {
+        match user {
+            Ok(user) => granted
+                .items
+                .extend(user.and_then(|u| u.repos.get(repo_uid).copied().map(|p| (u, p)))),
+            Err(e) => {
+                tracing::warn!(%uid, error = %format!("{e:#}"), "a user can't be read; left out of a listing");
+                granted.unreadable += 1;
+            }
         }
-    })
-    .await;
+    }
     granted.items.sort_by(|a, b| a.0.username.cmp(&b.0.username));
     Ok(granted)
 }

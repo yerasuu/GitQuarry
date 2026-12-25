@@ -254,8 +254,8 @@ async fn refuse_with_subgroups(ctx: &AppContext, group: &Group, locale: gitquarr
 ///
 /// # Errors
 ///
-/// Storage or decryption failures, except that a global admin gets the groups
-/// that can be read and how many can't.
+/// Storage or decryption failures. A global admin gets a count of the group
+/// records that don't parse instead of an error for them.
 pub async fn visible_groups(ctx: &AppContext, me: &User) -> Result<PartialListing<Group>> {
     if me.is_admin {
         return access::list_all_groups(&ctx.backend(), &ctx.cipher).await;

@@ -5,9 +5,8 @@ use crate::crypto::Cipher;
 use crate::storage::Backend;
 use crate::storage::Cas;
 use crate::storage::uid::Uid;
-use crate::storage::undecodable::{Undecodable, is_undecodable};
+use crate::storage::undecodable::Undecodable;
 use anyhow::{Context, Result, bail};
-use futures::stream::{self, StreamExt};
 use gitquarry_wire::PartialListing;
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
@@ -166,26 +165,19 @@ pub async fn list_usernames(backend: &dyn Backend) -> Result<Vec<String>> {
     User::list_keys(backend).await
 }
 
-/// Every `User` that can be read, by username. Not from one shared blob, which
-/// would grow with the whole user base. A user whose record can't be read, for
-/// whatever reason, is logged and counted, not a failure: one damaged record
-/// would otherwise take down every page that lists users.
+/// Every `User`, by username. Not from one shared blob, which would grow with
+/// the whole user base. A record that decrypts but doesn't parse is logged and
+/// counted, not a failure: one damaged record would otherwise take down every
+/// page that lists users.
 ///
 /// For display only: whoever changes permissions or tells who has access by
 /// the answer needs [`read_every_user`].
 ///
 /// # Errors
 ///
-/// The bucket can't be listed.
+/// The bucket can't be listed, or a record can't be fetched or decrypted.
 pub async fn list_all_users(backend: &Arc<dyn Backend>, cipher: &Arc<Cipher>) -> Result<PartialListing<User>> {
-    let names = list_usernames(backend.as_ref()).await?;
-    let mut users = super::read_each("user", names, |name| {
-        let (backend, cipher) = (Arc::clone(backend), Arc::clone(cipher));
-        async move { Ok(get_user(backend.as_ref(), &cipher, &name).await?.0) }
-    })
-    .await;
-    users.items.sort_by(|a, b| a.username.cmp(&b.username));
-    Ok(users)
+    read_users(backend.as_ref(), cipher, Undecodable::Skip).await
 }
 
 /// Every `User`, by username, for a caller that would leave access standing, or
@@ -199,40 +191,12 @@ pub(crate) async fn read_every_user(backend: &dyn Backend, cipher: &Cipher) -> R
     Ok(read_users(backend, cipher, Undecodable::Fail).await?.items)
 }
 
-/// Every `User`, by username, for a listing whose reader is told how many
-/// damaged records it leaves out. Unlike [`list_all_users`], it never takes a
-/// bucket or a key that fails for a damaged record.
-///
-/// # Errors
-///
-/// The listing or any one record couldn't be read or decrypted; the error names
-/// the user.
-pub(crate) async fn list_decodable_users(backend: &dyn Backend, cipher: &Cipher) -> Result<PartialListing<User>> {
-    read_users(backend, cipher, Undecodable::Skip).await
-}
-
 async fn read_users(backend: &dyn Backend, cipher: &Cipher, undecodable: Undecodable) -> Result<PartialListing<User>> {
-    const READS_AT_ONCE: usize = 16;
-    let mut reads = stream::iter(list_usernames(backend).await?)
-        .map(|username| async move {
-            let read = get_user(backend, cipher, &username).await;
-            read.with_context(|| format!("couldn't read the record of user {username}"))
-        })
-        .buffer_unordered(READS_AT_ONCE);
-    let mut users = PartialListing {
-        items: Vec::new(),
-        unreadable: 0,
-    };
-    while let Some(read) = reads.next().await {
-        match read {
-            Ok((user, _etag)) => users.items.extend(user),
-            Err(e) if undecodable == Undecodable::Skip && is_undecodable(&e) => {
-                tracing::warn!(error = %format!("{e:#}"), "a damaged user is left out of a listing");
-                users.unreadable += 1;
-            }
-            Err(e) => return Err(e),
-        }
-    }
+    let names = list_usernames(backend).await?;
+    let mut users = super::read_records("user", names, undecodable, |name| async move {
+        Ok(get_user(backend, cipher, &name).await?.0)
+    })
+    .await?;
     users.items.sort_by(|a, b| a.username.cmp(&b.username));
     Ok(users)
 }

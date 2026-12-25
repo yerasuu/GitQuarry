@@ -445,7 +445,7 @@ async fn apply_group_action(
 pub struct PageChrome<'a> {
     pub csrf: &'a str,
     pub(crate) message: Option<Flash<'a>>,
-    /// Groups missing from the page because their records can't be read.
+    /// Groups missing from the page because their records can't be parsed.
     pub unreadable_groups: usize,
     /// Users whose names are missing for the same reason.
     pub unreadable_users: usize,
