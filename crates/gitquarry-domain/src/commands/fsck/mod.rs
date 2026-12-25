@@ -22,7 +22,8 @@
 //! And it reports a name a repo was moved away from and still holds, which
 //! `--apply` releases, see `names`; the redirects that outlived their use,
 //! which `--apply` removes, see `redirects`; the leases left on the mirrors of
-//! purged repos, which it removes too, see `leases`; the permissions that a
+//! purged repos, which it removes too, see `leases`; the secrets shared with
+//! instances that are no sister any more, which it deletes, see `sister_secrets`; the permissions that a
 //! group's team may have been given by mistake, see `team_grants`; the
 //! accounts that hold a private GPG key, see `gpg_private_keys`; and the users
 //! and groups that lost the reservation of their name, addresses or keys, which
@@ -42,6 +43,7 @@ mod leases;
 mod names;
 mod redirects;
 mod reservations;
+mod sister_secrets;
 mod team_grants;
 mod trail;
 mod unfinished_repos;
@@ -56,6 +58,7 @@ use leases::OrphanLeases;
 use names::FormerNames;
 use redirects::EndedRedirects;
 use reservations::LostReservations;
+use sister_secrets::SisterSecrets;
 use std::collections::HashSet;
 use team_grants::TeamGrants;
 use tracing::{info, warn};
@@ -92,7 +95,10 @@ the repo opens under no name, and --apply puts it back under the former one,
 with that name's owner. And so is a redirect from a former name whose repo was purged, or
 whose name another repo or a group has taken: --apply removes it, except on a
 backup's replica, where it exits 1 if there are any. The same goes for the
-lease that a server killed during a mirror sync left on a repo purged since.
+lease that a server killed during a mirror sync left on a repo purged since,
+and for the secret shared with a sister instance that is unlinked or no sister
+any more, which versions up to 0.7 left in a bucket on the local files engine.
+One that doesn't open is only reported.
 
 It also lists, and never changes, the permissions that the 0.5 migration from
 teams to group members may have given by mistake: those on a repo with no
@@ -281,6 +287,7 @@ pub async fn run(rest: &[String]) -> Result<()> {
     let team_grants = TeamGrants::find(backend.as_ref(), &bucket_cfg).await?;
     let gpg_private_keys = GpgPrivateKeys::find(backend.as_ref(), &bucket_cfg).await?;
     let reservations = LostReservations::find(backend.as_ref(), &bucket_cfg).await?;
+    let sister_secrets = SisterSecrets::find(backend.as_ref(), &bucket_cfg).await?;
 
     if markers.is_empty()
         && unexpected.is_empty()
@@ -293,6 +300,7 @@ pub async fn run(rest: &[String]) -> Result<()> {
         && team_grants.is_empty()
         && gpg_private_keys.is_empty()
         && reservations.is_empty()
+        && sister_secrets.is_empty()
     {
         info!("gitquarry: fsck clean -- {} repo(s) checked, nothing odd.", repos.len());
         return Ok(());
@@ -335,11 +343,12 @@ pub async fn run(rest: &[String]) -> Result<()> {
     team_grants.report();
     gpg_private_keys.report();
     reservations.report();
+    sister_secrets.report();
 
     if !apply {
         info!(
             "(dry-run -- run again with --apply to delete the placeholders, put back or release the former names, \
-             remove the redirects and leases and restore the lost reservations)"
+             remove the redirects, leases and sister secrets and restore the lost reservations)"
         );
         return Ok(());
     }
@@ -348,6 +357,7 @@ pub async fn run(rest: &[String]) -> Result<()> {
         && ended_redirects.is_empty()
         && orphan_leases.is_empty()
         && reservations.none_lost()
+        && sister_secrets.none_orphan()
     {
         info!("nothing --apply can fix (what was found is left untouched).");
         return Ok(());
@@ -362,6 +372,7 @@ pub async fn run(rest: &[String]) -> Result<()> {
     let unremoved = ended_redirects.remove(backend.as_ref()).await?;
     let leases_left = orphan_leases.remove(backend.as_ref()).await?;
     let unreserved = reservations.restore(backend.as_ref()).await?;
+    let secrets_left = sister_secrets.delete(backend.as_ref()).await?;
     if stranded > 0 {
         bail!("{stranded} repo(s) couldn't be put back under a name that opens them, see above");
     }
@@ -376,6 +387,9 @@ pub async fn run(rest: &[String]) -> Result<()> {
     }
     if unreserved > 0 {
         bail!("{unreserved} lost reservation(s) weren't restored, see above");
+    }
+    if secrets_left > 0 {
+        bail!("{secrets_left} sister secret(s) weren't deleted, see above");
     }
     Ok(())
 }

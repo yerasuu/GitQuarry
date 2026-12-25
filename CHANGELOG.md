@@ -232,6 +232,7 @@ serves for the running version.
 
 ### Fixed
 
+- `gitquarry fsck` lists the secrets shared with a sister instance that is unlinked, or no sister any more, and `--apply` deletes them: unlinking a peer left them in a bucket on the local `files` engine. One that doesn't decrypt, or whose peer doesn't, is listed and never deleted, and nothing is on a backup's replica.
 - Sister instances keep working after a bucket is moved from the local `files` engine with `s3db-local-migrate`: each side's calls were refused until the peer was unlinked and the handshake repeated. The secret goes back to its place the first time it is read.
 - A backup of a bucket on the local `files` engine carries the secrets shared with sister instances. Every run failed to copy them, ended as partial, and left them out of the replica and of the snapshots.
 - The deletion preview of an external mirror says that the first run with `deletions` on deletes and queues nothing, instead of listing what it would delete.
@@ -922,7 +923,7 @@ serves for the running version.
   since the bans can't be checked.
 - Unlinking a federation peer now deletes its sister secret on the `files`
   storage engine too, where it stayed in the bucket. For a peer unlinked before
-  this, link it again and delete it, or end the sister status on the other side.
+  this, run `gitquarry fsck --apply`.
 - Federation only auto-links when `own_web_base_url` and `own_git_base_url`
   are set: without them it can't tell itself from a candidate.
 - Gossip forgets: an entry nobody has reported for 24 h, and a linked peer's
