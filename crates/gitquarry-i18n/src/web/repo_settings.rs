@@ -307,6 +307,55 @@ msg!(ref_status_in_sync() { Locale::Es => "al dia", Locale::En => "in sync" });
 msg!(ref_status_diverged() { Locale::Es => "divergido", Locale::En => "diverged" });
 msg!(ref_status_error() { Locale::Es => "error", Locale::En => "error" });
 msg!(mirror_last_error() { Locale::Es => "sync fallido", Locale::En => "sync failed" });
+msg!(mirror_held_back() { Locale::Es => "retenido", Locale::En => "held back" });
+msg!(notice_diverged(refs: &str) {
+    Locale::Es => "divergen y no se sincronizan (ningún lado es ancestro del otro, o un tag apunta a otro sitio): {refs}",
+    Locale::En => "diverged and not synced (neither side is an ancestor of the other, or a tag points elsewhere): {refs}",
+});
+msg!(notice_resolutions_capped(max: usize, refs: &str) {
+    Locale::Es => "la resolución automática de conflictos ya ha forzado {max} refs en 24 horas; siguen divergiendo: {refs}",
+    Locale::En => "automatic conflict resolution already forced {max} refs in 24 hours; still diverged: {refs}",
+});
+msg!(notice_deletions_capped(cap: u32, refs: &str) {
+    Locale::Es => "los borrados superan el tope de {cap} por ejecución, no se ha borrado nada; sube el máximo de borrados o bórralos a mano: {refs}",
+    Locale::En => "the deletions are over the cap of {cap} per run, nothing was deleted; raise the maximum or delete them by hand: {refs}",
+});
+msg!(notice_deletions_remote_empty(refs: &str) {
+    Locale::Es => "el remoto no lista ningún ref (URL errónea, repo vacío o token sin acceso), no se ha borrado nada: {refs}",
+    Locale::En => "the remote lists no refs (wrong URL, empty repository or a token that sees nothing), nothing was deleted: {refs}",
+});
+msg!(notice_release_first_run(list: &str) {
+    Locale::Es => "la primera sincronización con borrados no borra releases; la siguiente puede hacerlo: {list}",
+    Locale::En => "the first sync with deletions deletes no releases; the next one may: {list}",
+});
+msg!(notice_release_vanished(vanished: usize, linked: usize, list: &str) {
+    Locale::Es => "faltan a la vez {vanished} de los {linked} releases enlazados, no se ha borrado nada; revisa el token: {list}",
+    Locale::En => "{vanished} of the {linked} linked releases are missing at once, nothing was deleted; check the token: {list}",
+});
+msg!(notice_release_capped(left: u32, list: &str) {
+    Locale::Es => "los releases superan los {left} borrados que quedaban del tope, no se ha borrado nada: {list}",
+    Locale::En => "the releases are more than the {left} deletions left of the cap, nothing was deleted: {list}",
+});
+msg!(notice_release_queue_full(count: usize) {
+    Locale::Es => "la cola de borrados de releases está llena, {count} sin encolar; aprueba o descarta los que esperan",
+    Locale::En => "the release deletion queue is full, {count} not queued; approve or discard queued ones",
+});
+msg!(notice_release_conflicts(list: &str) {
+    Locale::Es => "releases cambiados en los dos lados desde la última sincronización: {list}",
+    Locale::En => "releases changed on both sides since the last sync: {list}",
+});
+msg!(notice_asset_conflicts(list: &str) {
+    Locale::Es => "assets cambiados en los dos lados desde la última sincronización: {list}",
+    Locale::En => "assets changed on both sides since the last sync: {list}",
+});
+msg!(notice_rate_limited(until: &str) {
+    Locale::Es => "el límite de peticiones de la forja aplaza la sincronización hasta {until}",
+    Locale::En => "the forge's rate limit postpones the sync until {until}",
+});
+msg!(notice_and_more(list: &str, more: usize) {
+    Locale::Es => "{list} y {more} más",
+    Locale::En => "{list} and {more} more",
+});
 msg!(add_mirror_heading() { Locale::Es => "agregar espejo", Locale::En => "add mirror" });
 msg!(sync_now_button() { Locale::Es => "sincronizar ahora", Locale::En => "sync now" });
 msg!(delete_mirror_button() { Locale::Es => "eliminar", Locale::En => "delete" });
@@ -630,6 +679,10 @@ msg!(restore_refused_policy(reason: &str) {
     Locale::En => "refused by this repo's policy: {reason}",
 });
 msg!(deletions_preview_nothing() { Locale::Es => "la próxima ejecución no borraría nada.", Locale::En => "the next run would delete nothing." });
+msg!(deletions_preview_first_run(refs: &str) {
+    Locale::Es => "la primera ejecución con borrados no borra ni encola nada; la siguiente puede con: {refs}",
+    Locale::En => "the first run with deletions on deletes and queues nothing; the one after may: {refs}",
+});
 msg!(deletions_preview_queue(refs: &str) {
     Locale::Es => "la próxima ejecución pondría en cola para aprobar: {refs}",
     Locale::En => "the next run would queue for approval: {refs}",

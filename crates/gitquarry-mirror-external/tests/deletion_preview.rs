@@ -129,6 +129,19 @@ async fn a_preview_plans_against_both_sides_and_writes_nothing() {
     assert_eq!(second.plan, first.plan);
     assert_eq!(second.pending.len(), 2);
     assert!(second.pending.iter().all(|e| e.status == PendingStatus::Pending));
+    assert!(!second.first_run);
+
+    let (_, etag) = domain::get(&ctx, &repo.uid, &stored.id).await.unwrap().unwrap();
+    let unready = ExternalMirror {
+        deletions_ready: false,
+        ..stored.clone()
+    };
+    Collection::new_owned(format!("{REPOS_PREFIX}/{}/mirrors", repo.uid))
+        .put(ctx.backend().as_ref(), &ctx.cipher, &unready.id, &unready, Some(&etag))
+        .await
+        .unwrap();
+    let held = preview_deletions(&ctx, &repo.uid, &stored.id).await.unwrap();
+    assert!(held.first_run);
 }
 
 #[tokio::test]

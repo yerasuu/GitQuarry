@@ -18,6 +18,7 @@ pub mod engine;
 pub mod force;
 pub mod git_remote;
 mod mr_sync;
+pub mod notice;
 pub mod publish;
 mod pulled_refs;
 mod rate_limit;

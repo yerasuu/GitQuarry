@@ -61,7 +61,8 @@ that follows Track A on mirrors with `sync_releases` on (`releases/`, §9 and
 | `last_synced` | ref name to the last sha this mirror synced: the three-way comparison's memory (§2.3) |
 | `ref_status` | ref name to `InSync` / `Diverged` / `Error(text)`, UI-facing, kept apart from `last_synced` so a failing ref never loses its last good sha |
 | `ref_status_reasons` | ref name to why its status is what it is (`TagMoved`, `NotACommit`, ...), written in the same write as the status (`set_ref_status_with_reason`) |
-| `last_error` | why the last sync failed as a whole (credential rejected, host unreachable); `None` when it recovered |
+| `last_error` | what the last sync didn't do: a failure (credential rejected, host unreachable) or something it held back on purpose; `None` when it recovered |
+| `last_notice` | set when `last_error` is no failure: its kind (diverged, deletions held back by a breaker, release conflicts, rate limit, ...) and names, which the mirrors tab words in the reader's language and `gitquarry mirror list|show` prints as a code |
 | `sync_merge_requests`, `mr_export_failures`, `mr_discovery_cursor` | Track B state (§2.7) |
 | `rate_limited_until` | Unix time the forge's rate limit ends; the MR and release syncs of a sweep or a pre-serve run send it nothing before (`rate_limit.rs`, §9.4) |
 

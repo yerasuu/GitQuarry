@@ -43,6 +43,7 @@ mod lfs_limit;
 mod mirror_deletions;
 mod mirror_diff;
 mod mirror_force;
+mod mirror_notice;
 mod mirrors;
 mod move_repo;
 pub(crate) use move_repo::MoveTargets;

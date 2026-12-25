@@ -779,3 +779,136 @@ async fn the_preview_names_the_releases_a_run_would_queue() {
     assert_eq!(fake.releases().len(), 1);
     assert!(records(&gq, &mirror).await.is_empty(), "a preview queued a deletion");
 }
+
+/// An owner's repo whose mirror has synced `main` with the forge and still
+/// holds `feature` and `topic`, which the forge lacks although they were
+/// synced once.
+async fn deleted_on_the_forge(
+    gq: &Instance,
+    settle: impl FnOnce(&mut ExternalMirror),
+) -> (gitquarry_test_support::fake_github::FakeGitHub, ExternalMirror) {
+    use gitquarry_core::storage::settings;
+    use gitquarry_mirror_external::engine::{SyncTrigger, sync_repo_mirrors};
+    use gitquarry_test_support::fake_github::FakeGitHub;
+
+    let repo = gq.resolved().await;
+    let work = Work::new().await;
+    let sha = work.commit(&[("f.txt", "one\n")], "one").await;
+    work.push(&repo, "refs/heads/main").await;
+    let backend = gq.ctx.backend();
+    let (mut allowed, etag) = settings::get_settings(backend.as_ref(), &gq.ctx.cipher).await.unwrap();
+    allowed.mirror_extra_hosts.push("http://127.0.0.1".to_string());
+    settings::put_settings(backend.as_ref(), &allowed, etag.as_deref(), &gq.ctx.cipher)
+        .await
+        .unwrap();
+    let fake = FakeGitHub::start("acme", "demo").await;
+    let created = gitquarry_mirror_external::domain::create(
+        &gq.ctx,
+        &repo.uid,
+        ExternalMirror {
+            remote_url: fake.repo_url("acme", "demo"),
+            token: gitquarry_mirror_external::publish::MirrorToken::new(fake.token.clone()),
+            provider: ExternalMirrorProvider::GitHub,
+            direction: SyncDirection::Bidirectional,
+            enabled: true,
+            deletions: RefDeletionMode::Auto,
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    sync_repo_mirrors(&gq.ctx, &repo, SyncTrigger::Sweep).await.unwrap();
+    for name in ["feature", "topic"] {
+        gitquarry_test_support::git(work.path(), &["branch", name]).await;
+    }
+    work.push(&repo, "refs/heads/main").await;
+    let (mut mirror, etag) = gitquarry_mirror_external::domain::get(&gq.ctx, &repo.uid, &created.id)
+        .await
+        .unwrap()
+        .unwrap();
+    for name in ["refs/heads/feature", "refs/heads/topic"] {
+        mirror.last_synced.insert(name.to_string(), sha.clone());
+    }
+    settle(&mut mirror);
+    // Straight into the collection: saving keeps what the sync last wrote.
+    s3db::Collection::new_owned(format!(
+        "{}/{}/mirrors",
+        gitquarry_core::storage::REPOS_PREFIX,
+        repo.uid
+    ))
+    .put(
+        gq.ctx.backend().as_ref(),
+        &gq.ctx.cipher,
+        &mirror.id,
+        &mirror,
+        Some(&etag),
+    )
+    .await
+    .unwrap();
+    (fake, mirror)
+}
+
+#[tokio::test]
+async fn the_preview_says_the_first_run_with_deletions_deletes_nothing() {
+    let gq = Instance::new().await;
+    let (_fake, mirror) = deleted_on_the_forge(&gq, |m| m.deletions_ready = false).await;
+
+    let alice = gq.login("alice").await;
+    let fields = [("conf_action", "preview_deletions"), ("mirror_id", mirror.id.as_str())];
+    let preview = gq.save(&alice, &fields).await;
+
+    assert!(
+        preview
+            .body
+            .contains("the first run with deletions on deletes and queues nothing; the one after may: refs/heads/feature, refs/heads/topic"),
+        "{}",
+        preview.body
+    );
+    assert!(!preview.body.contains("the next run would delete:"), "{}", preview.body);
+}
+
+#[tokio::test]
+async fn deletions_a_breaker_held_back_show_in_the_readers_language_and_not_as_a_failure() {
+    use gitquarry_mirror_external::engine::{SyncTrigger, sync_repo_mirrors};
+
+    let gq = Instance::new().await;
+    let (_fake, mirror) = deleted_on_the_forge(&gq, |m| m.max_deletions_per_run = Some(1)).await;
+    sync_repo_mirrors(&gq.ctx, &gq.resolved().await, SyncTrigger::Sweep)
+        .await
+        .unwrap();
+
+    let mut root = gq.login("root").await;
+    let session = root.cookie.clone();
+    for (locale, badge, text, flashed) in [
+        (
+            "en",
+            "held back",
+            "over the cap of 1 per run, nothing was deleted",
+            "the deletions are over the cap",
+        ),
+        (
+            "es",
+            "retenido",
+            "superan el tope de 1 por ejecución, no se ha borrado nada",
+            "los borrados superan el tope",
+        ),
+    ] {
+        root.cookie = format!("{session}; locale={locale}");
+        let page = gq.get(&settings_url("settings_mirrors"), Some(&root)).await;
+        assert!(page.body.contains(badge), "{locale}: {}", page.body);
+        assert!(page.body.contains(text), "{locale}: {}", page.body);
+        assert!(
+            !page.body.contains("sync failed") && !page.body.contains("sync fallido"),
+            "{locale}"
+        );
+
+        let sync = [("conf_action", "sync_mirror_now"), ("mirror_id", mirror.id.as_str())];
+        let flash = gq.save(&root, &sync).await;
+        assert!(flash.body.contains(&format!("<span>{flashed}")), "{}", flash.body);
+        assert!(
+            !flash.body.contains("<span>deletions blocked"),
+            "{locale}: {}",
+            flash.body
+        );
+    }
+}

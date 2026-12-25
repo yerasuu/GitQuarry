@@ -552,3 +552,21 @@ fn a_fresh_release_link_stores_only_its_identity() {
     let back: gitquarry_mirror_external::release_link::ExternalReleaseLink = serde_json::from_value(json).unwrap();
     assert_eq!(back, link);
 }
+
+#[test]
+fn a_notice_kind_a_later_binary_adds_still_reads() {
+    let mut json = serde_json::to_value(sample_mirror("m1")).unwrap();
+    assert!(json.get("last_notice").is_none(), "{json}");
+    json["last_notice"] = serde_json::json!({ "kind": "from_the_future", "refs": 3 });
+    let mirror: ExternalMirror = serde_json::from_value(json).unwrap();
+    assert_eq!(
+        mirror.last_notice,
+        Some(gitquarry_mirror_external::notice::SyncNotice::Unknown)
+    );
+}
+
+#[test]
+fn a_notice_stores_only_the_first_names_of_a_long_list() {
+    let listed: gitquarry_mirror_external::notice::Listed<usize> = (0..25).collect();
+    assert_eq!((listed.items.len(), listed.more), (20, 5));
+}

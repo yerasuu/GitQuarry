@@ -12,6 +12,7 @@ use super::pending::{
 };
 use super::plan::{DeletionBlock, DeletionCandidate, DeletionDecision, DeletionSide, ProtectedRefs, plan_deletions};
 use crate::access::{self, ExternalMirror, RefStatusReason};
+use crate::notice::{HeldRef, SyncNotice};
 use anyhow::{Context, Result};
 use gitquarry_core::app::{AppContext, ResolvedRepo};
 use gitquarry_core::mirror::policy::InboundGate;
@@ -36,6 +37,8 @@ pub(crate) struct DeletionRun {
     pub(crate) pending: Vec<String>,
     /// Why a circuit breaker applied nothing, with every candidate named.
     pub(crate) blocked: Option<String>,
+    /// [`Self::blocked`] for a reader's language.
+    pub(crate) notice: Option<SyncNotice>,
     /// `(ref, error)` for a deletion that was refused or failed; already
     /// redacted. The ref loop records them as errors and leaves them.
     pub(crate) failed: Vec<(String, String)>,
@@ -123,6 +126,18 @@ pub(crate) async fn run_deletions(
             .await;
         }
         run.blocked = Some(message);
+        let refs = plan
+            .candidates
+            .iter()
+            .map(|c| HeldRef {
+                side: c.side,
+                ref_name: c.ref_name.clone(),
+            })
+            .collect();
+        run.notice = Some(match block {
+            DeletionBlock::RemoteEmpty => SyncNotice::DeletionsRemoteEmpty { refs },
+            DeletionBlock::Capped { cap } => SyncNotice::DeletionsCapped { cap, refs },
+        });
         return Ok(run);
     }
 

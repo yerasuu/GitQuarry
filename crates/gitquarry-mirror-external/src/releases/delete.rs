@@ -21,6 +21,7 @@ use super::{ReleaseReport, ReleaseSide, ReleaseSkip};
 use crate::access::{ExternalMirror, RefDeletionMode, ReleaseSyncState};
 use crate::deletion::{DeletionSide, PendingRelease};
 use crate::engine::SyncTrigger;
+use crate::notice::SyncNotice;
 use crate::rate_limit::limited_until;
 use crate::release_link::{self, ExternalReleaseLink};
 use anyhow::{Result, bail};
@@ -331,6 +332,22 @@ pub(super) async fn hold_back(
 ) {
     let (ctx, mirror) = (run.ctx, run.mirror);
     let message = block_text(block, &candidates);
+    let releases = candidates
+        .iter()
+        .map(|c| match &c.asset {
+            None => c.tag.clone(),
+            Some(asset) => format!("{} {asset}", c.tag),
+        })
+        .collect();
+    let notice = match block {
+        ReleaseDeletionBlock::FirstRun => SyncNotice::ReleaseDeletionsFirstRun { releases },
+        ReleaseDeletionBlock::MassVanish { vanished, linked } => SyncNotice::ReleaseDeletionsVanished {
+            vanished,
+            linked,
+            releases,
+        },
+        ReleaseDeletionBlock::Capped { left } => SyncNotice::ReleaseDeletionsCapped { left, releases },
+    };
     let blocked = ReleaseSyncState::Skipped(BLOCKED_TEXT.to_string());
     let prior = |c: &Candidate| match &c.asset {
         None => run.prior.get(&c.tag),
@@ -366,6 +383,7 @@ pub(super) async fn hold_back(
         }
     }
     report.deletions_blocked = Some(message);
+    report.deletions_notice = Some(notice);
 }
 
 /// Applies `candidates` all or none, like the ref phase: a [`breaker`]

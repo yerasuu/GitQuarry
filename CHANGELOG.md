@@ -203,6 +203,7 @@ serves for the running version.
 
 ### Changed
 
+- The external mirrors tab tells what a sync held back on purpose (diverged refs, deletions a breaker stopped, release conflicts, the forge's rate limit) apart from a failed sync, and words it in the page's language. `gitquarry mirror list` adds a `NOTICE` column and `mirror show` a `last-notice` line with its kind; `-` means the last error is a real failure, or there is none.
 - The mirror provider "Codeberg" is now shown as "Gitea/Forgejo (Codeberg)", since it works with any Gitea or Forgejo host. Existing mirrors are unchanged.
 - A backup marks its replica with `.conf/replica.json`, and a server started on
   a marked bucket never purges deleted repos on its own; purging one by hand
@@ -229,6 +230,7 @@ serves for the running version.
 
 ### Fixed
 
+- The deletion preview of an external mirror says that the first run with `deletions` on deletes and queues nothing, instead of listing what it would delete.
 - An issue or merge request page looks all the `#N`/`!N` mentions of its thread up in one go instead of comment by comment, and links at most 200 distinct ones per page.
 - Checking a GPG key or signature no longer starts `gpg-agent` and `scdaemon` for its scratch keyring; they could stay running when the server or a command stopped before removing it.
 - The milestones page looks up all the issues its descriptions mention in one call to the tracker, instead of one call per mention, and links at most 200 mentions; the ones past that stay plain text. Anyone who can read the repository can open it.

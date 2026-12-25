@@ -3,7 +3,7 @@
 
 use super::pending::{PendingDeletion, PendingStatus, list_pending};
 use super::plan::{DeletionCandidate, DeletionDecision, DeletionPlan, DeletionSide, ProtectedRefs, plan_deletions};
-use crate::access;
+use crate::access::{self, RefDeletionMode};
 use crate::releases::{self, ReleaseDeletionPreview};
 use anyhow::{Result, bail};
 use gitquarry_core::app::{AppContext, ResolvedRepo};
@@ -18,6 +18,10 @@ pub struct DeletionPreview {
     pub releases: ReleaseDeletionPreview,
     /// The queue as it stands, which the plan would reconcile on a real run.
     pub pending: Vec<PendingDeletion>,
+    /// The next run is the first one that may delete, so it applies and
+    /// queues none of [`Self::plan`]; the one after may
+    /// (`ExternalMirror::deletions_ready`).
+    pub first_run: bool,
 }
 
 /// One release, or one asset of it, that a run would delete.
@@ -66,6 +70,7 @@ pub async fn preview_deletions(ctx: &AppContext, uid: &Uid, mirror_id: &str) -> 
 
     let released_tags = super::apply::released_tags(&repo).await?;
     let local_refs: HashMap<String, String> = refs.into_iter().collect();
+    let first_run = mirror.deletions != RefDeletionMode::Off && !mirror.deletions_ready;
     if !mirror.deletions_ready {
         // The next run forgets these instead of deleting them on the forge.
         mirror.last_synced.retain(|name, _| local_refs.contains_key(name));
@@ -102,5 +107,6 @@ pub async fn preview_deletions(ctx: &AppContext, uid: &Uid, mirror_id: &str) -> 
         plan,
         releases,
         pending,
+        first_run,
     })
 }

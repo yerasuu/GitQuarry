@@ -12,6 +12,7 @@
 //! this needs no crypto handling of its own beyond that — same shape as
 //! an external forge's API credential.
 
+use crate::notice::SyncNotice;
 use crate::validate::{
     validate_mirror_label, validate_mirror_tag_patterns, validate_mirror_token, validate_mirror_url,
 };
@@ -463,6 +464,11 @@ pub struct ExternalMirror {
     /// is visible.
     #[serde(default)]
     pub last_error: Option<String>,
+    /// Set when [`Self::last_error`] isn't a failure but something the sync
+    /// left undone on purpose. Always written together with it
+    /// ([`set_mirror_outcome`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_notice: Option<SyncNotice>,
     /// Track B, opt-in and off by default: bidirectional MR/MR sync against
     /// this same mirror's `remote_url`/`token` — no separate credential.
     /// Every `ExternalMirrorProvider` except `Other` has a real
@@ -1047,6 +1053,24 @@ pub async fn set_mirror_error(
     mirror_id: &str,
     error: Option<String>,
 ) -> Result<()> {
+    set_mirror_outcome(backend, cipher, uid, mirror_id, error, None).await
+}
+
+/// [`set_mirror_error`] with the [`ExternalMirror::last_notice`] that says
+/// `error` is no failure; `None` for one that is.
+///
+/// # Errors
+///
+/// No such mirror, a bucket error, or a record that other writers kept
+/// changing.
+pub async fn set_mirror_outcome(
+    backend: &dyn Backend,
+    cipher: &Cipher,
+    uid: &Uid,
+    mirror_id: &str,
+    error: Option<String>,
+    notice: Option<SyncNotice>,
+) -> Result<()> {
     let collection = mirrors_collection(uid);
     for attempt in 1..=UPDATE_MAX_RETRIES {
         let (mirror, etag) = collection.get::<ExternalMirror>(backend, cipher, mirror_id).await?;
@@ -1056,10 +1080,11 @@ pub async fn set_mirror_error(
         let error = error
             .as_deref()
             .map(|e| cap_error(&crate::git_remote::redact_secrets(e, &[mirror.token.expose()])));
-        if mirror.last_error == error {
+        if mirror.last_error == error && mirror.last_notice == notice {
             return Ok(());
         }
         mirror.last_error = error;
+        mirror.last_notice = notice.clone();
         match collection
             .put(backend, cipher, mirror_id, &mirror, etag.as_deref())
             .await?

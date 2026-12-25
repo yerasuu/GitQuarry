@@ -14,6 +14,7 @@ use gitquarry_mirror_external::access::{
 };
 use gitquarry_mirror_external::domain;
 use gitquarry_mirror_external::engine::{self, SyncTrigger};
+use gitquarry_mirror_external::notice::SyncNotice;
 use gitquarry_mirror_external::publish::MirrorToken;
 use gitquarry_mirror_external::release_link;
 use gitquarry_mirror_external::releases::{self, ReleaseSide, ReleaseSkip};
@@ -299,11 +300,18 @@ async fn the_first_sweep_after_upgrading_deletes_no_release() {
         assert!(w.has_local("v1").await, "{deletions:?}");
         let last_error = w.stored().await.last_error.unwrap();
         assert!(last_error.contains("first sync"), "{last_error}");
+        assert_eq!(
+            w.stored().await.last_notice,
+            Some(SyncNotice::ReleaseDeletionsFirstRun {
+                releases: ["v1".to_string()].into_iter().collect()
+            })
+        );
 
         w.sweep().await;
 
         assert_eq!(w.has_local("v1").await, deletions == RefDeletionMode::Confirm);
         assert_eq!(w.stored().await.last_error, None, "{deletions:?}");
+        assert_eq!(w.stored().await.last_notice, None, "{deletions:?}");
     }
 }
 

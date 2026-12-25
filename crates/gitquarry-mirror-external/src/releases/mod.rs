@@ -34,6 +34,7 @@ pub use resolve::{AUDIT_RELEASE_FORCE, RELEASE_DATE_TOLERANCE};
 use crate::access::{self, ExternalMirror, ExternalMirrorProvider, RefDeletionMode};
 use crate::deletion::{PendingDeletion, ReleaseDeletion};
 use crate::engine::SyncTrigger;
+use crate::notice::SyncNotice;
 use crate::rate_limit;
 use anyhow::{Result, bail};
 use gitquarry_core::app::{AppContext, ResolvedRepo};
@@ -53,6 +54,8 @@ pub struct ReleaseReport {
     pub deleted: Vec<(String, ReleaseSide)>,
     /// Why every release deletion of this pass was held back, naming them.
     pub deletions_blocked: Option<String>,
+    /// [`Self::deletions_blocked`] for a reader's language.
+    pub deletions_notice: Option<SyncNotice>,
     /// `(tag, side overwritten)` for each release changed on both sides
     /// that the mirror's `on_diverge.releases` level settled. The version
     /// overwritten is kept in its link (`ExternalReleaseLink::overwritten`).
@@ -90,30 +93,35 @@ impl ReleaseReport {
     /// One line naming what did not sync, or `None`. Conflicts count, like
     /// a diverged ref does for the ref phase; skips and back-offs don't.
     pub fn failure_summary(&self) -> Option<String> {
+        self.outcome().map(|(text, _)| text)
+    }
+
+    /// [`Self::failure_summary`] with the notice of one that is no failure.
+    pub(crate) fn outcome(&self) -> Option<(String, Option<SyncNotice>)> {
         if let Some(unsupported) = &self.unsupported {
-            return Some(unsupported.clone());
+            return Some((unsupported.clone(), None));
         }
         if let Some((tag, error)) = self.errors.first() {
             let more = match self.errors.len() {
                 1 => String::new(),
                 n => format!(" (and {} more release(s) failed)", n - 1),
             };
-            return Some(format!("release {tag}: {error}{more}"));
+            return Some((format!("release {tag}: {error}{more}"), None));
         }
         if let Some(until) = self.postponed {
-            return Some(format!(
-                "release sync postponed: {}",
-                forge::ForgeError::RateLimited { until }
-            ));
+            let text = format!("release sync postponed: {}", forge::ForgeError::RateLimited { until });
+            return Some((text, Some(SyncNotice::rate_limited(until))));
         }
         if let Some(blocked) = &self.deletions_blocked {
-            return Some(blocked.clone());
+            return Some((blocked.clone(), self.deletions_notice.clone()));
         }
         if !self.conflicts.is_empty() {
-            return Some(format!(
+            let text = format!(
                 "release(s) changed on both sides since the last sync: {}",
                 self.conflicts.join(", ")
-            ));
+            );
+            let releases = self.conflicts.iter().cloned().collect();
+            return Some((text, Some(SyncNotice::ReleaseConflicts { releases })));
         }
         if !self.asset_conflicts.is_empty() {
             let named: Vec<String> = self
@@ -121,10 +129,12 @@ impl ReleaseReport {
                 .iter()
                 .map(|(tag, name)| format!("{tag} {name}"))
                 .collect();
-            return Some(format!(
+            let text = format!(
                 "release asset(s) changed on both sides since the last sync: {}",
                 named.join(", ")
-            ));
+            );
+            let assets = named.into_iter().collect();
+            return Some((text, Some(SyncNotice::AssetConflicts { assets })));
         }
         None
     }

@@ -353,6 +353,7 @@ pub(super) async fn save_deletions(
             let refs_text = match preview.plan.decision {
                 DeletionDecision::Nothing if !texts.is_empty() => None,
                 DeletionDecision::Nothing => Some(t::deletions_preview_nothing(locale)),
+                _ if preview.first_run => Some(t::deletions_preview_first_run(locale, &refs)),
                 DeletionDecision::Queue => Some(t::deletions_preview_queue(locale, &refs)),
                 DeletionDecision::Apply => Some(t::deletions_preview_apply(locale, &refs)),
                 DeletionDecision::Blocked(DeletionBlock::Capped { cap }) => {

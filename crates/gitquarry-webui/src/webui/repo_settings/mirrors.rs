@@ -240,7 +240,16 @@ pub(super) async fn save_mirror(
                 return Err(AppError::not_found(anyhow::anyhow!("no such mirror")));
             };
             if let Err(e) = gitquarry_mirror_external::engine::sync_one_mirror_now(ctx, resolved, &mirror).await {
-                return Ok(FlashOutcome::Invalid(e.to_string()));
+                let error = e.to_string();
+                // Only when what is stored is this run's: a sync can fail
+                // before it records anything.
+                let held = domain::get(ctx, &resolved.uid, &mirror.id)
+                    .await
+                    .map_err(AppError::from)?
+                    .filter(|(stored, _)| stored.last_error.as_deref() == Some(error.as_str()))
+                    .and_then(|(stored, _)| stored.last_notice)
+                    .and_then(|notice| super::mirror_notice::text(&notice, locale));
+                return Ok(FlashOutcome::Invalid(held.unwrap_or(error)));
             }
             // Recorded like every other mirror action on this tab: this one
             // pushes the repo's refs to a third party on demand, which is
@@ -657,12 +666,17 @@ pub(crate) fn render_mirrors_section(
                             // whatever the last successful sync left, not
                             // what this mirror looks like now.
                             @if let Some(error) = &mirror.last_error {
-                                span class="badge danger" title=(error) { (t::mirror_last_error(locale)) }
-                                // Spelled out too, not only in the tooltip: a
-                                // failure the sync can't get past on its own (a
-                                // sha256 repo against a sha1-only forge) needs
-                                // the operator to read what to fix.
-                                " " span class="muted" { (error) }
+                                @if let Some(held) = mirror.last_notice.as_ref().and_then(|n| super::mirror_notice::text(n, locale)) {
+                                    span class="badge warn" title=(error) { (t::mirror_held_back(locale)) }
+                                    " " span class="muted" { (held) }
+                                } @else {
+                                    span class="badge danger" title=(error) { (t::mirror_last_error(locale)) }
+                                    // Spelled out too, not only in the tooltip: a
+                                    // failure the sync can't get past on its own (a
+                                    // sha256 repo against a sha1-only forge) needs
+                                    // the operator to read what to fix.
+                                    " " span class="muted" { (error) }
+                                }
                                 " "
                             }
                             @if mirror.ref_status.is_empty() && mirror.last_error.is_none() {

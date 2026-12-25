@@ -97,6 +97,7 @@ async fn a_mirror_is_added_edited_synced_and_deleted() {
     let error = instance.refused(&args("sync", &["--mirror", id]), "");
     assert!(error.contains("127.0.0.1") && !error.contains("next-token"), "{error}");
     assert_ne!(shown(&instance, id)["last-error"], "-");
+    assert_eq!(shown(&instance, id)["last-notice"], "-");
 
     instance.ok(&args("delete", &["--mirror", id]), "");
     assert_eq!(instance.ok(&args("list", &[]), "").lines().count(), 1);

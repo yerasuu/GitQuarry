@@ -10,6 +10,7 @@ use crate::access::{RefDeletionMode, ReleaseSyncState};
 use crate::deletion::{
     AUDIT_DELETION_PENDING, MAX_QUEUED_RELEASE_DELETIONS, PendingDeletion, PendingStatus, sync_release_queue,
 };
+use crate::notice::SyncNotice;
 use anyhow::Result;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -92,6 +93,7 @@ pub(super) async fn settle(
              {} deletion(s) were not queued; approve or discard queued ones",
             queue.full
         ));
+        report.deletions_notice = Some(SyncNotice::ReleaseQueueFull { not_queued: queue.full });
     }
 
     let mut apply = Vec::with_capacity(candidates.len());

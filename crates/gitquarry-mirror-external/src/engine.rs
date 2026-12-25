@@ -10,6 +10,7 @@
 
 use crate::access::{self, RefStatusReason, RefSyncStatus};
 use crate::git_remote::peels_to_commit;
+use crate::notice::SyncNotice;
 use crate::pulled_refs::{Persisted, PulledRef, persist_pulled_refs};
 use crate::rate_limit::limited_until;
 use crate::ref_state::{CutSafe, RefChanges};
@@ -279,15 +280,16 @@ async fn sync_phases(
 ) -> Option<String> {
     let refs = sync_mirror_once(ctx, resolved, mirror, trigger).await;
     let refs_synced = refs.is_ok();
+    // The text for `last_error`, and the notice when it is no failure.
     let (mut failure, deletions_spent) = match refs {
         // A per-ref failure never makes this an `Err` — see
         // [`SyncReport`] — so the report is where "the sweep ran but
         // nothing moved" has to be read off.
-        Ok(report) => (report.failure_summary(), report.deletions_spent()),
+        Ok(report) => (report.outcome(), report.deletions_spent()),
         Err(e) => {
             let error = redacted(&e, mirror);
             warn!(repo = %resolved.uid, mirror = %mirror.id, label = ?mirror.label, %error, "mirror sync failed");
-            (Some(error), u32::MAX)
+            (Some((error, None)), u32::MAX)
         }
     };
     // Track B, opt-in: MR discovery assumes Track A's own ref sync
@@ -300,33 +302,40 @@ async fn sync_phases(
     if mirror.sync_merge_requests
         && let Err(e) = crate::mr_sync::sync_merge_requests_once(ctx, resolved, mirror, trigger).await
     {
-        rate_limited = limited_until(&e).is_some();
+        let limit = limited_until(&e);
+        rate_limited = limit.is_some();
         let error = redacted(&e, mirror);
         warn!(repo = %resolved.uid, mirror = %mirror.id, label = ?mirror.label, %error, "MR sync failed");
         // Only if the ref sync above didn't already fail: that one is
         // the more fundamental failure, and it's usually the cause of
         // this one rather than a second, separate problem.
-        failure.get_or_insert(error);
+        failure.get_or_insert((error, limit.map(SyncNotice::rate_limited)));
     }
     if mirror.sync_releases && trigger.may_change_history_or_delete() && !rate_limited {
         match crate::releases::sync_releases_once(ctx, resolved, mirror, trigger, deletions_spent).await {
             Ok(report) => {
-                if let Some(error) = report.failure_summary() {
-                    failure.get_or_insert(error);
+                if let Some(outcome) = report.outcome() {
+                    failure.get_or_insert(outcome);
                 }
             }
             Err(e) => {
                 let error = redacted(&e, mirror);
                 warn!(repo = %resolved.uid, mirror = %mirror.id, label = ?mirror.label, %error, "release sync failed");
-                failure.get_or_insert(error);
+                failure.get_or_insert((error, None));
             }
         }
     }
     if refs_synced {
         allow_deletions_from_now_on(ctx, &resolved.uid, mirror, trigger).await;
     }
-    let failure = failure.map(|e| crate::git_remote::redact_secrets(&e, &[mirror.token.expose()]));
-    record_sync_outcome(ctx, &resolved.uid, &mirror.id, failure.clone()).await;
+    let (failure, notice) = match failure {
+        Some((error, notice)) => (
+            Some(crate::git_remote::redact_secrets(&error, &[mirror.token.expose()])),
+            notice,
+        ),
+        None => (None, None),
+    };
+    record_sync_outcome(ctx, &resolved.uid, &mirror.id, failure.clone(), notice).await;
     failure
 }
 
@@ -347,8 +356,15 @@ pub fn sort_by_sync_priority(mirrors: &mut [access::ExternalMirror]) {
 /// call sites: it runs on the error path of a sync that is itself
 /// best-effort, so failing to *record* a failure must not escalate into
 /// aborting the sweep over the remaining mirrors.
-async fn record_sync_outcome(ctx: &AppContext, uid: &Uid, mirror_id: &str, failure: Option<String>) {
-    if let Err(e) = access::set_mirror_error(ctx.backend().as_ref(), &ctx.cipher, uid, mirror_id, failure).await {
+async fn record_sync_outcome(
+    ctx: &AppContext,
+    uid: &Uid,
+    mirror_id: &str,
+    failure: Option<String>,
+    notice: Option<SyncNotice>,
+) {
+    let backend = ctx.backend();
+    if let Err(e) = access::set_mirror_outcome(backend.as_ref(), &ctx.cipher, uid, mirror_id, failure, notice).await {
         warn!(repo = %uid, mirror = %mirror_id, error = %format!("{e:#}"), "couldn't record sync status");
     }
 }
@@ -447,6 +463,9 @@ pub struct SyncReport {
     /// phase couldn't read what it needs. A failure, so the mirror's
     /// `last_error` says it.
     pub deletions_blocked: Option<String>,
+    /// Which breaker [`Self::deletions_blocked`] is about; `None` when the
+    /// deletion phase failed.
+    pub deletions_notice: Option<SyncNotice>,
     /// Diverged refs the mirror's conflict level settled this run (#298),
     /// each with a restorable `force::ForcedOverwrite` record.
     pub resolved: Vec<String>,
@@ -470,30 +489,39 @@ impl SyncReport {
     /// force cap held back, after any ref that failed; deletions waiting for
     /// approval don't.
     pub fn failure_summary(&self) -> Option<String> {
+        self.outcome().map(|(text, _)| text)
+    }
+
+    /// [`Self::failure_summary`] with the notice of one that is no failure.
+    pub(crate) fn outcome(&self) -> Option<(String, Option<SyncNotice>)> {
         if let Some((ref_name, error)) = self.errors.first() {
             let more = match self.errors.len() {
                 1 => String::new(),
                 n => format!(" (and {} more ref(s) failed)", n - 1),
             };
-            return Some(format!("{ref_name}: {error}{more}"));
+            return Some((format!("{ref_name}: {error}{more}"), None));
         }
         if let Some(blocked) = &self.deletions_blocked {
-            return Some(blocked.clone());
+            return Some((blocked.clone(), self.deletions_notice.clone()));
         }
         if !self.resolutions_capped.is_empty() {
-            return Some(format!(
+            let text = format!(
                 "automatic conflict resolution held back: this mirror already forced {} refs in the last 24 hours; still diverged: {}",
                 crate::force::MAX_FORCES_PER_WINDOW,
                 self.resolutions_capped.join(", ")
-            ));
+            );
+            let refs = self.resolutions_capped.iter().cloned().collect();
+            return Some((text, Some(SyncNotice::ResolutionsCapped { refs })));
         }
         if self.diverged.is_empty() {
             return None;
         }
-        Some(format!(
+        let text = format!(
             "diverged, not synced (neither side is an ancestor of the other, or a tag points elsewhere): {}",
             self.diverged.join(", ")
-        ))
+        );
+        let refs = self.diverged.iter().cloned().collect();
+        Some((text, Some(SyncNotice::Diverged { refs })))
     }
 }
 
@@ -903,6 +931,7 @@ pub async fn sync_mirror_once(
                 report.deletions_applied = run.applied;
                 report.deletions_pending = run.pending;
                 report.deletions_blocked = run.blocked;
+                report.deletions_notice = run.notice;
                 deletion_reasons = run.reasons;
             }
             Err(e) => {

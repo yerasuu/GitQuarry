@@ -14,6 +14,7 @@ use gitquarry_mirror_external::access::{ExternalMirror, RefSyncStatus, SyncPrior
 use gitquarry_mirror_external::divergence::{MirrorRefName, Side};
 use gitquarry_mirror_external::domain::{self, DeleteConfirmation, RestorableRecords};
 use gitquarry_mirror_external::force::{self, ForceRestoreRequest, ForcedStatus};
+use gitquarry_mirror_external::notice::SyncNotice;
 use gitquarry_mirror_external::publish::MirrorToken;
 use gitquarry_mirror_external::{deletion, engine};
 use std::collections::BTreeSet;
@@ -314,11 +315,11 @@ async fn delete(ctx: &AppContext, repo: &ResolvedRepo, name: &str, id: &str, pur
 }
 
 async fn list(ctx: &AppContext, repo: &ResolvedRepo) -> Result<()> {
-    println!("ID\tNAME\tURL\tPROVIDER\tDIRECTION\tENABLED\tLAST ERROR"); // stdout, not tracing, because the list is the CLI's answer
+    println!("ID\tNAME\tURL\tPROVIDER\tDIRECTION\tENABLED\tLAST ERROR\tNOTICE"); // stdout, not tracing, because the list is the CLI's answer
     for mirror in domain::list(ctx, &repo.uid).await? {
         // stdout, not tracing, because the list is the CLI's answer
         println!(
-            "{}\t{}\t{}\t{}\t{}\t{}\t{}",
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
             mirror.id,
             mirror.display_name(),
             mirror.remote_url,
@@ -326,6 +327,7 @@ async fn list(ctx: &AppContext, repo: &ResolvedRepo) -> Result<()> {
             mirror.direction.as_str(),
             shown_on_off(mirror.enabled),
             one_line(mirror.last_error.as_deref()),
+            notice_kind(mirror.last_notice.as_ref()),
         );
     }
     for id in domain::unfinished_deletions(ctx, &repo.uid).await? {
@@ -390,6 +392,11 @@ pub(crate) fn one_line(error: Option<&str>) -> String {
         .collect()
 }
 
+/// `-` when `last_error` is empty or a real failure.
+fn notice_kind(notice: Option<&SyncNotice>) -> &'static str {
+    notice.map_or("-", SyncNotice::kind)
+}
+
 /// The settings as `edit` takes them, then where each ref stands.
 fn shown(mirror: &ExternalMirror) -> String {
     let joined = |set: &BTreeSet<String>| set.iter().map(String::as_str).collect::<Vec<_>>().join(",");
@@ -418,6 +425,7 @@ fn shown(mirror: &ExternalMirror) -> String {
         ("on-diverge-assets", mirror.on_diverge.assets.as_str().to_string()),
         ("priority", mirror.sync_priority.0.to_string()),
         ("last-error", one_line(mirror.last_error.as_deref())),
+        ("last-notice", notice_kind(mirror.last_notice.as_ref()).to_string()),
     ];
     let refs = mirror
         .ref_status
