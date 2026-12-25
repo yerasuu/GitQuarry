@@ -8,6 +8,7 @@ use axum::http::{Request, StatusCode};
 use gitquarry_federation::access;
 use gitquarry_federation::domain::peer;
 use gitquarry_federation::entities::Peer;
+use gitquarry_federation::instance_client;
 use gitquarry_federation::sister::{self, BanAction, BanEventWire, SisterBanEntry};
 use gitquarry_federation::validate::PeerTransport::AllowInsecure;
 use gitquarry_federation::web::router;
@@ -114,6 +115,33 @@ async fn a_sister_brings_a_bounded_number_of_bans_per_round_and_in_total() {
             .unwrap();
     }
     assert_eq!(banned_by_sis(backend, &cipher).await, 500);
+}
+
+#[tokio::test]
+async fn a_ban_list_too_long_is_refused_rather_than_cut() {
+    let dir = tempfile::tempdir().unwrap();
+    let backend = backend(dir.path());
+    let backend = backend.as_ref();
+    let cipher = cipher();
+    let list = |count| vec![entry("stub", "https://stub.example"); count];
+    let sis = spawn_sister(backend, &cipher, list(20_000)).await;
+    let listed = instance_client::fetch_sister_bans(&sis.web_base_url, "shared", AllowInsecure)
+        .await
+        .unwrap();
+    assert_eq!(listed.len(), 20_000);
+
+    let dir = tempfile::tempdir().unwrap();
+    let backend = gitquarry_test_support::backend(dir.path());
+    let backend = backend.as_ref();
+    let sis = spawn_sister(backend, &cipher, list(20_001)).await;
+    let refused = sister::reconcile_with_sister(backend, &cipher, &sis, "shared", AllowInsecure)
+        .await
+        .unwrap_err();
+    assert!(
+        refused.to_string().ends_with("listed more than 20000 bans"),
+        "{refused:#}"
+    );
+    assert_eq!(banned_by_sis(backend, &cipher).await, 0);
 }
 
 #[tokio::test]

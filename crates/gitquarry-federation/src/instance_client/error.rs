@@ -52,6 +52,10 @@ pub enum PeerCallError {
         url: String,
         max: usize,
     },
+    TooManyBans {
+        url: String,
+        max: usize,
+    },
     Interrupted {
         url: String,
     },
@@ -76,6 +80,7 @@ impl PeerCallError {
             Self::Status { url, status } => t::call_status(locale, url, status.as_u16()),
             Self::TooLarge { url, max } => t::call_too_large(locale, url, *max),
             Self::TooManyRepos { url, max } => t::call_too_many_repos(locale, url, *max),
+            Self::TooManyBans { url, max } => t::call_too_many_bans(locale, url, *max),
             Self::Interrupted { url } => t::call_interrupted(locale, url),
             Self::Malformed { url } => t::call_malformed(locale, url),
         }

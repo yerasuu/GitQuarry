@@ -308,6 +308,10 @@ msg!(call_too_many_repos(url: &str, max: usize) {
     Locale::Es => "{url} ha listado más de {max} repositorios",
     Locale::En => "{url} listed more than {max} repos",
 });
+msg!(call_too_many_bans(url: &str, max: usize) {
+    Locale::Es => "{url} ha listado más de {max} baneos",
+    Locale::En => "{url} listed more than {max} bans",
+});
 msg!(call_interrupted(url: &str) {
     Locale::Es => "no se ha podido leer la respuesta de {url}",
     Locale::En => "reading the answer from {url} failed",

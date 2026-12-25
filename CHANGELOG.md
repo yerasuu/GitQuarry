@@ -679,6 +679,7 @@ serves for the running version.
 
 ### Security
 
+- A sister's ban list is refused past 20000 entries, and nothing of it is applied or lifted. An answer of tiny entries within the 8 MiB limit took several times that in memory. An instance with more bans of its own than that stops syncing by reconciliation with its sisters.
 - Only the first 64 candidates of a peer's gossip answer are read. An answer of tiny entries within the 8 MiB limit was built whole before the list was cut, at several times that in memory.
 - Only the first 20 topics of a repo entry are kept while a linked peer's repo list is read. One entry with millions of short topics within the 8 MiB limit took several times that in memory. This instance's own `/_api/repos` lists at most 20 per repo too.
 - A linked peer's repo list is refused past 20000 entries. An answer of tiny entries within the 8 MiB limit took several times that in memory. A peer with more public repos than that is shown without repos, and can't be forked from.

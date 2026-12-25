@@ -41,6 +41,11 @@ pub const MAX_PEER_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
 /// several times their size in memory.
 pub const MAX_PEER_REPOS: usize = 20_000;
 
+/// Most entries read from a sister's `/_federation/sister/bans`, which isn't
+/// paginated. Far past [`crate::sister::MAX_BANS_PER_SISTER`], so that a list
+/// only partly applied here is still read whole.
+pub const MAX_SISTER_BANS_LISTED: usize = 20_000;
+
 /// `ssh://` has no port in the `url` crate's table of defaults.
 const SSH_DEFAULT_PORT: u16 = 22;
 
@@ -406,6 +411,7 @@ pub fn may_be_done(error: &anyhow::Error) -> bool {
             PeerCallError::Status { .. }
             | PeerCallError::TooLarge { .. }
             | PeerCallError::TooManyRepos { .. }
+            | PeerCallError::TooManyBans { .. }
             | PeerCallError::Interrupted { .. }
             | PeerCallError::Malformed { .. },
         ) => true,
@@ -576,6 +582,11 @@ pub async fn send_sister_end(web_base_url: &str, secret: &str, transport: PeerTr
 /// `GET <web_base_url>/_federation/sister/bans` — the periodic
 /// reconciliation pull (`sister::reconcile_with_sister`), full current ban
 /// list, not just what changed since last time.
+///
+/// # Errors
+///
+/// A list of more than [`MAX_SISTER_BANS_LISTED`] is refused whole: the bans
+/// left out of a shorter one would read as lifted.
 pub async fn fetch_sister_bans(
     web_base_url: &str,
     secret: &str,
@@ -591,5 +602,12 @@ pub async fn fetch_sister_bans(
     if !resp.status().is_success() {
         bail!(url.refused(resp.status()));
     }
-    read_json(resp, &url).await
+    let listed: Capped<SisterBanEntry, MAX_SISTER_BANS_LISTED> = read_json(resp, &url).await?;
+    if listed.over {
+        bail!(PeerCallError::TooManyBans {
+            url: url.to_string(),
+            max: MAX_SISTER_BANS_LISTED,
+        });
+    }
+    Ok(listed.items)
 }
