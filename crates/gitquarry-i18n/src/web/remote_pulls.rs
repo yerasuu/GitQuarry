@@ -59,6 +59,42 @@ msg!(link_credential_prompt_prefix() {
 msg!(link_credential_prompt_link() { Locale::Es => "tus tokens", Locale::En => "your tokens page" });
 msg!(link_credential_prompt_suffix() { Locale::Es => " para comentar aqui.", Locale::En => " to comment here." });
 
+msg!(link_credential_to_open_suffix() {
+    Locale::Es => " para abrir merge requests aquí.",
+    Locale::En => " to open merge requests here.",
+});
+
+msg!(new_merge_branches_hint() {
+    Locale::Es => "Las dos ramas tienen que estar ya en la instancia remota: súbelas antes, a este repo o a tu fork en ella.",
+    Locale::En => "Both branches must already be on the peer: push them there first, to this repo or to your fork of it there.",
+});
+msg!(
+    /// The same for a repo that doesn't exist and one the token can't see.
+    create_no_access() {
+        Locale::Es => "la instancia remota no ha aceptado el merge request: tu credencial no permite abrirlos en ese repo o en el de origen, o no existen",
+        Locale::En => "the peer didn't take the merge request: your credential can't open them on that repo or from the source repo, or there are no such repos",
+    }
+);
+msg!(create_invalid() {
+    Locale::Es => "la instancia remota ha rechazado el merge request: comprueba que las dos ramas existen allí y son distintas, que el repo origen es un fork de este, y el título; si acabas de subir una rama, vuelve a intentarlo en unos segundos",
+    Locale::En => "the peer refused the merge request: check that both branches exist there and are different, that the source repo is a fork of this one, and the title; if you have just pushed a branch, try again in a few seconds",
+});
+msg!(create_refused(status: u16) {
+    Locale::Es => "la instancia remota ha rechazado el merge request ({status})",
+    Locale::En => "the peer refused the merge request ({status})",
+});
+msg!(
+    /// For a request that may have been done without the answer getting here.
+    create_unconfirmed() {
+        Locale::Es => "la instancia remota no ha confirmado el merge request: mira en la lista si se ha abierto antes de volver a intentarlo",
+        Locale::En => "the peer didn't confirm the merge request: check the list for it before trying again",
+    }
+);
+msg!(create_peer_not_allowed() {
+    Locale::Es => "la instancia remota no tiene permiso para recibir merge requests desde aquí",
+    Locale::En => "peer isn't allowed to receive merge requests from here",
+});
+
 msg!(log_in_to_comment_hint() {
     Locale::Es => "Inicia sesion y vincula una credencial hacia esta instancia para comentar aqui.",
     Locale::En => "Log in, then link a credential toward this peer, to comment here.",

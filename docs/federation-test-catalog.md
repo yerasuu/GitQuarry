@@ -54,7 +54,7 @@ Federation owns `.conf/peers`, `.conf/tokens`, `.conf/peer-tokens/<uid>` in the 
 | 9 | Public API: `/_api/instance`, `/_api/repos[/name]`, `/_api/banned-peers` | `web/api.rs` |
 | 10 | Fine-grained tokens: issue, list, revoke, expiry, resolve | `domain/token.rs`, `access/tokens.rs`, `web/tokens.rs` |
 | 11 | Peer credentials (user to peer secrets) | `access/peer_tokens.rs`, `domain/peer_credential.rs` |
-| 12 | PR proxy: `/_api/pulls*` (inbound), `/_remote_pulls/comment` (outbound), remote PR tab | `web/api_pulls.rs`, `web/remote_pulls.rs`, core `remote_pulls` |
+| 12 | PR proxy: `/_api/pulls*` (inbound), `/_remote_pulls/comment`, `/_remote_pulls/create` (outbound), remote PR tab | `web/api_pulls.rs`, `web/remote_pulls.rs`, core `remote_pulls` |
 | 13 | Token as git credential (git smart HTTP) and token cleanup on user delete | `web/internal_out.rs` (`tokens/resolve`, `tokens/revoke-owner`), core `git/http.rs`, `auth/federation_token.rs` |
 | 14 | Remote browse (tree, blob, log, blame, commit, refs, summary) | core `webui/remote_repo.rs`, `git::fetch_remote_url` |
 | 15 | Cross-instance fork | `domain/fork.rs`, `web/internal_out.rs::handler_fork_post`, core `domain/remote_fork.rs` |
@@ -660,7 +660,7 @@ Legend: Y allowed, N refused (expected status), L limited to own data, T needs t
 | `POST /_federation/sister/ban-event`, `GET /_federation/sister/bans`, `POST /_federation/sister/end` | N 401 | N | N | N | Y | Y |
 | `/_peers` GET/POST | N login | N 403 | Y | N | N | Y (X-Gitquarry-User trusted) |
 | `/_account/tokens` | N login | L own | L own | N | N | Y (any uid) |
-| `POST /_remote_pulls/comment` | N login | Y (needs credential, peer full) | Y | N | N | Y |
+| `POST /_remote_pulls/comment`, `/_remote_pulls/create` | N login | Y (needs credential, peer full) | Y | N | N | Y |
 | `/_remote/{peer}/{repo}` (core) | L listed public repos already mirrored; otherwise login | Y listed public repos; merge requests of others with a credential the peer accepts | Y | - | - | - |
 | `/_fork/{repo}` peer branch (core) | N login | Y own namespaces | Y | - | - | - |
 | `/_internal-out/*` (federation loopback) | unreachable via core's public router | same | same | - | - | Y |

@@ -474,13 +474,14 @@ pub(super) async fn render_merges_list(
 /// ...) — all `""`/`None` for the plain GET landing, same
 /// [`render_new_merge_form`] either way so a failure just shows the reason
 /// next to the still-filled-in form instead of losing it.
-pub(super) struct NewMergeFormValues<'a> {
-    pub(super) source_repo: &'a str,
-    pub(super) source_branch: &'a str,
-    pub(super) target_branch: &'a str,
-    pub(super) title: &'a str,
-    pub(super) description: &'a str,
-    pub(super) error: Option<&'a str>,
+#[derive(Default)]
+pub(crate) struct NewMergeFormValues<'a> {
+    pub(crate) source_repo: &'a str,
+    pub(crate) source_branch: &'a str,
+    pub(crate) target_branch: &'a str,
+    pub(crate) title: &'a str,
+    pub(crate) description: &'a str,
+    pub(crate) error: Option<&'a str>,
 }
 
 /// The POST target for one merge-request mutation on one repo.
@@ -510,15 +511,37 @@ pub(super) fn render_new_merge_form(
     } else {
         values.description
     };
+    let hidden = html! { input type="hidden" name="repo_uid" value=(repo_uid); };
+    new_merge_form(
+        &mutation_url("create", repo_name),
+        &hidden,
+        ref_names,
+        &NewMergeFormValues { description, ..values },
+        headers,
+        locale,
+    )
+}
+
+/// The form for a merge request on this instance or, from
+/// [`crate::webui::remote_new_merge`], on a peer. `hidden` is what tells `action`
+/// which repo it is for.
+pub(crate) fn new_merge_form(
+    action: &str,
+    hidden: &Markup,
+    ref_names: &[&str],
+    values: &NewMergeFormValues<'_>,
+    headers: &HeaderMap,
+    locale: Locale,
+) -> Markup {
     html! {
         h3 { (t::new_merge_heading(locale)) }
         @if let Some(msg) = values.error {
             p class="alert alert-err" { (msg) }
         }
         div class="card card-pad" {
-        form method="post" action=(mutation_url("create", repo_name)) class="form-grid" {
+        form method="post" action=(action) class="form-grid" {
             (PreEscaped(csrf_field(headers)))
-            input type="hidden" name="repo_uid" value=(repo_uid);
+            (hidden)
             div class="field wide" {
                 label { (t::source_repo_label(locale)) }
                 input name="source_repo" size="30" placeholder=(t::source_repo_placeholder(locale)) value=(values.source_repo);
@@ -537,7 +560,7 @@ pub(super) fn render_new_merge_form(
             }
             div class="field wide" {
                 label { (t::description_label(locale)) }
-                textarea name="description" rows="6" cols="60" { "\n" (description) }
+                textarea name="description" rows="6" cols="60" { "\n" (values.description) }
             }
             datalist id="merge-refs" {
                 @for name in ref_names {

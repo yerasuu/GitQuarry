@@ -655,6 +655,153 @@ async fn a_remote_comment_over_the_limit_is_refused_before_reaching_federation()
     assert_nothing_forwarded(&mut rx, "an oversize comment");
 }
 
+/// A core whose federation answers everything with `status` and `answer`.
+async fn answering(
+    root: &std::path::Path,
+    status: StatusCode,
+    answer: &'static str,
+) -> (Arc<AppContext>, axum::Router, UnboundedReceiver<Received>) {
+    let (tx, rx) = unbounded_channel();
+    let federation = axum::Router::new()
+        .fallback(
+            move |state: State<UnboundedSender<Received>>, request: axum::extract::Request| async move {
+                record(state, request).await;
+                (status, answer)
+            },
+        )
+        .with_state(tx);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, federation).await.unwrap() });
+    let ctx = Arc::new(federated(root, url));
+    let app = gitquarry_webui::webui::router(Arc::clone(&ctx));
+    (ctx, app, rx)
+}
+
+const NEW_MERGE: &str = "peer=instance-b&repo=acme%2Fdemo&source_repo=bob%2Fdemo&source_branch=+topic+\
+                         &target_branch=main&title=A+title&description=Why%3F";
+
+#[tokio::test]
+async fn a_new_remote_merge_request_is_checked_forwarded_and_audited() {
+    let dir = tempfile::tempdir().unwrap();
+    let (ctx, app, mut rx) = answering(dir.path(), StatusCode::OK, r#"{"number":12}"#).await;
+    user(&ctx, "bob", false).await;
+    let post = async |cookie: Option<&str>, form: &str| post_form(&app, "/_remote_pulls/create", cookie, form).await;
+
+    let page = post(None, NEW_MERGE).await;
+    assert_eq!(page.status, StatusCode::SEE_OTHER);
+    assert!(page.location().starts_with("/_login?"), "{}", page.location());
+    let Session { cookie, csrf } = Session::login(&app, "bob").await;
+    for form in [NEW_MERGE.to_string(), format!("{NEW_MERGE}&csrf=wrong")] {
+        assert_eq!(post(Some(&cookie), &form).await.status, StatusCode::BAD_REQUEST);
+    }
+    assert_nothing_forwarded(&mut rx, "a forged merge request");
+    assert_eq!(audited(&ctx).await, [] as [String; 0]);
+
+    let page = post(
+        Some(&format!("{cookie}; locale=es")),
+        &format!("{NEW_MERGE}&csrf={csrf}"),
+    )
+    .await;
+    assert_eq!(page.status, StatusCode::SEE_OTHER, "{}", page.body);
+    assert_eq!(page.location(), "/_remote/instance-b/acme/demo?view=merge&number=12");
+    let got = received(&mut rx);
+    assert_eq!(
+        (got.method.as_str(), got.uri.as_str()),
+        ("POST", "/_remote_pulls/create")
+    );
+    assert_signed(&got);
+    assert_eq!(got.header("content-type"), Some("application/json"));
+    assert_eq!(got.header("x-gitquarry-locale"), Some("es"));
+    assert!(got.header("x-gitquarry-user-uid").is_some());
+    let json: serde_json::Value = serde_json::from_slice(&got.body).unwrap();
+    assert_eq!(
+        json,
+        serde_json::json!({
+            "peer": "instance-b", "repo": "acme/demo", "source_repo": "bob/demo", "source_branch": "topic",
+            "target_branch": "main", "title": "A title", "description": "Why?",
+        })
+    );
+    let trail = audited(&ctx).await;
+    assert_eq!(trail.len(), 1, "{trail:?}");
+    assert!(
+        trail[0].starts_with("bob merge_request.create _remote/instance-b/acme/demo#12"),
+        "{trail:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_new_remote_merge_request_the_peer_would_refuse_for_its_form_is_not_sent() {
+    let dir = tempfile::tempdir().unwrap();
+    let (ctx, app, mut rx) = answering(dir.path(), StatusCode::OK, r#"{"number":12}"#).await;
+    user(&ctx, "bob", false).await;
+    let Session { cookie, csrf } = Session::login(&app, "bob").await;
+    let long = "x".repeat(64 * 1024 + 1);
+    let with = |key: &str, value: &str| {
+        let fields = NEW_MERGE.split('&').map(|field| match field.split_once('=') {
+            Some((name, _)) if name == key => format!("{name}={}", url_encode(value)),
+            _ => field.to_string(),
+        });
+        fields.chain([format!("csrf={csrf}")]).collect::<Vec<_>>().join("&")
+    };
+    for (key, value) in [
+        ("description", long.as_str()),
+        ("description", "a\0b"),
+        ("source_branch", ""),
+        ("source_branch", "--upload-pack=x"),
+        ("target_branch", "a..b"),
+        ("source_repo", "../secret"),
+        ("title", "a\nb"),
+        ("repo", "../secret"),
+    ] {
+        let page = post_form(&app, "/_remote_pulls/create", Some(&cookie), &with(key, value)).await;
+        assert_eq!(page.status, StatusCode::BAD_REQUEST, "{key}={value:.40}");
+        // What was typed isn't lost, unless there is no repo to show it for.
+        assert_eq!(
+            page.body.contains(r#"value="main""#),
+            key != "repo" && key != "target_branch",
+            "{key}"
+        );
+        assert_nothing_forwarded(&mut rx, key);
+    }
+    let blank = with("title", " ");
+    let page = post_form(&app, "/_remote_pulls/create", Some(&cookie), &blank).await;
+    assert_eq!(page.status, StatusCode::SEE_OTHER, "the peer names it after its commit");
+}
+
+#[tokio::test]
+async fn a_refused_remote_merge_request_keeps_what_was_typed() {
+    for (status, answer, shown) in [
+        (
+            StatusCode::BAD_GATEWAY,
+            r#"{"error":"<b>because</b>"}"#,
+            "&lt;b&gt;because&lt;/b&gt;",
+        ),
+        (StatusCode::NOT_FOUND, "", "check the list for it before trying again"),
+        (StatusCode::OK, "{}", "check the list for it before trying again"),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let (ctx, app, _rx) = answering(dir.path(), status, answer).await;
+        user(&ctx, "bob", false).await;
+        let Session { cookie, csrf } = Session::login(&app, "bob").await;
+
+        let form = format!("{NEW_MERGE}&csrf={csrf}");
+        let page = post_form(&app, "/_remote_pulls/create", Some(&cookie), &form).await;
+
+        assert_eq!(page.status, StatusCode::BAD_REQUEST, "{}", page.body);
+        for text in [
+            shown,
+            "Why?",
+            r#"value="bob/demo""#,
+            r#"value="A title""#,
+            r#"name="peer" value="instance-b""#,
+        ] {
+            assert!(page.body.contains(text), "{text}: {}", page.body);
+        }
+        assert_eq!(audited(&ctx).await, [] as [String; 0]);
+    }
+}
+
 /// Each comment costs the peer a request whatever repo or number it names, so
 /// they count with the visits to its merge requests, and the refusal is the
 /// same for all.
@@ -700,8 +847,15 @@ async fn one_account_can_only_send_so_many_remote_comments() {
         assert_eq!(page.status, StatusCode::TOO_MANY_REQUESTS);
         assert_eq!(page.body, refused.body);
     }
-    let view = get(&app, "/_remote/instance-b/acme/demo?view=merges", Some(&alice.cookie)).await;
-    assert_eq!(view.status, StatusCode::TOO_MANY_REQUESTS);
+    for view in ["merges", "new_merge"] {
+        let path = format!("/_remote/instance-b/acme/demo?view={view}");
+        let page = get(&app, &path, Some(&alice.cookie)).await;
+        assert_eq!(page.status, StatusCode::TOO_MANY_REQUESTS, "{view}");
+    }
+    let new = format!("{NEW_MERGE}&csrf={}", alice.csrf);
+    let page = post_form(&app, "/_remote_pulls/create", Some(&alice.cookie), &new).await;
+    assert_eq!(page.status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(page.body, refused.body);
     assert_nothing_forwarded(&mut rx, "a request over the limit");
 
     let bob = Session::login(&app, "bob").await;

@@ -13,6 +13,7 @@
 //! unavailable, same "federation is an optional component" framing every
 //! other federation-backed core route already follows.
 
+use super::remote_new_merge::render_new_remote_merge;
 use super::remote_pulls::{render_remote_pull_detail, render_remote_pulls_list};
 use crate::auth::web::login;
 use crate::webui;
@@ -21,6 +22,7 @@ use crate::webui::repo::blame::render_blame;
 use crate::webui::repo::blob::render_blob;
 use crate::webui::repo::commit::render_commit;
 use crate::webui::repo::log::render_log;
+use crate::webui::repo::merges::NewMergeFormValues;
 use crate::webui::repo::tree::render_tree;
 use crate::webui::repo::{
     MAX_DIFF_BYTES, RECENT_LOG_LIMIT, SUMMARY_REFS_LIMIT, components, require_number, require_sha,
@@ -76,7 +78,7 @@ pub(crate) async fn handler_remote_repo(
     let viewer = login::current_user(&ctx, &headers).await;
     // Counted before the peer or the repo is looked up, whatever they turn out
     // to be, so that being refused tells nothing about either.
-    if matches!(view, "merges" | "merge")
+    if MERGE_VIEWS.contains(&view)
         && let Some(viewer) = &viewer
         && !ctx.remote_merges_rate_limiter.check_authenticated(&viewer.username)
     {
@@ -164,7 +166,7 @@ pub(crate) async fn handler_remote_repo(
     let active_tab = match view {
         "log" | "commit" => "log",
         "summary" => "summary",
-        "merges" | "merge" => "merges",
+        "merges" | "merge" | "new_merge" => "merges",
         _ => "tree", // tree, blob, blame
     };
     let theme = effective_theme(&ctx, &headers).await;
@@ -208,7 +210,7 @@ pub(crate) async fn handler_remote_repo(
         // (`open_remote_mirror_at`'s synced git objects are). Resolved here
         // (not inside the render fns) so they take an explicit
         // `viewer`/`credential` like `render_remote_summary` already does.
-        "merges" | "merge" => {
+        "merges" | "merge" | "new_merge" => {
             // These views call the peer's API on every visit, outbound
             // traffic a visitor must not be able to trigger.
             let Some(viewer) = &viewer else {
@@ -219,19 +221,28 @@ pub(crate) async fn handler_remote_repo(
             // against a refresh, and every read queued behind that one.
             drop(mirror);
             let credential = federation_client::lookup_credential(federation, &peer_name, &viewer.uid).await;
-            render_merges(
-                federation,
-                &peer.web_base_url,
-                credential.as_ref(),
-                &peer_name,
-                &repo_name,
-                view,
-                &params,
-                viewer,
-                &headers,
-                locale,
-            )
-            .await?
+            if view == "new_merge" {
+                let values = NewMergeFormValues {
+                    target_branch: default_rev,
+                    ..Default::default()
+                };
+                let can_open = credential.is_some();
+                render_new_remote_merge(&peer_name, &repo_name, can_open, &values, &headers, locale).into_string()
+            } else {
+                render_merges(
+                    federation,
+                    &peer.web_base_url,
+                    credential.as_ref(),
+                    &peer_name,
+                    &repo_name,
+                    view,
+                    &params,
+                    viewer,
+                    &headers,
+                    locale,
+                )
+                .await?
+            }
         }
         "blame" => {
             if path.is_empty() {
@@ -272,24 +283,32 @@ async fn unlisted_merges(
     headers: &HeaderMap,
     locale: Locale,
 ) -> Option<String> {
-    if !matches!(view, "merges" | "merge") {
+    if !MERGE_VIEWS.contains(&view) {
         return None;
     }
     let credential = federation_client::lookup_credential(federation, peer_name, &viewer.uid).await?;
-    render_merges(
+    // The form alone asks nothing of the peer, so its place is taken by the list,
+    // which the peer only gives to a credential that can see the repo.
+    let asked = if view == "new_merge" { "merges" } else { view };
+    let body = render_merges(
         federation,
         &credential.web_base_url,
         Some(&credential),
         peer_name,
         repo_name,
-        view,
+        asked,
         params,
         viewer,
         headers,
         locale,
     )
     .await
-    .ok()
+    .ok()?;
+    if view == "new_merge" {
+        let values = NewMergeFormValues::default();
+        return Some(render_new_remote_merge(peer_name, repo_name, true, &values, headers, locale).into_string());
+    }
+    Some(body)
 }
 
 /// The merge request list, or one merge request when `view` is `merge`, read
@@ -365,6 +384,10 @@ fn remote_fetch_error(error: anyhow::Error, peer: &str, repo: &str, locale: Loca
     AppError::bad_request(anyhow::anyhow!("{}", remote_pulls_t::peer_unavailable(locale)))
 }
 
+/// The views about a peer's merge requests, which count against an account's
+/// rate of them.
+const MERGE_VIEWS: [&str; 3] = ["merges", "merge", "new_merge"];
+
 /// The views in the header of a repo the peer lists; an unlisted one has only
 /// the last.
 const TABS: [&str; 4] = ["summary", "log", "tree", "merges"];
@@ -372,7 +395,7 @@ const TABS: [&str; 4] = ["summary", "log", "tree", "merges"];
 /// Minimal chrome for a remote repo page — deliberately not
 /// `page_chrome::header_bar` (its 8-tab bar assumes local-only views like
 /// `settings`/`releases`/`pulls`/`stats` that have no meaning here).
-fn render_remote_header(
+pub(super) fn render_remote_header(
     peer_name: &str,
     repo_name: &str,
     link_name: &str,

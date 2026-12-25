@@ -17,6 +17,8 @@ use anyhow::{Context, Result, bail};
 use gitquarry_i18n::web::remote_pulls;
 use gitquarry_wire::address::{classify, shown_url};
 use gitquarry_wire::{InstanceInfo, RepoSummary};
+use reqwest::StatusCode;
+use serde::Serialize;
 use serde::de::DeserializeOwned;
 use std::fmt;
 use std::net::{IpAddr, SocketAddr};
@@ -364,6 +366,61 @@ pub async fn post_comment(
         return Err(anyhow::Error::new(url.refused(status)).context(shown));
     }
     Ok(())
+}
+
+/// The body of a peer's `POST /_api/pulls`.
+#[derive(Serialize)]
+pub struct NewPeerMerge<'a> {
+    pub repo: &'a str,
+    /// A fork of `repo` on the same peer; empty for `repo` itself.
+    pub source_repo: &'a str,
+    pub source_branch: &'a str,
+    pub target_branch: &'a str,
+    pub title: &'a str,
+    pub description: &'a str,
+}
+
+/// `POST <web_base_url>/_api/pulls` — opens a merge request on the peer as the
+/// owner of `credential_secret`, and returns its number there. The peer decides
+/// what the token covers, as in [`post_comment`].
+///
+/// # Errors
+///
+/// A refusal is a [`UserError`] without the peer's own words. One for the repo
+/// or the token reads the same whichever it was: a peer that tells them apart
+/// would otherwise tell a repo the token can't see from one that isn't there.
+///
+/// Any other error may come after the peer opened it.
+pub async fn open_merge_request(
+    web_base_url: &str,
+    new: &NewPeerMerge<'_>,
+    credential_secret: &str,
+    transport: PeerTransport,
+) -> Result<u64> {
+    #[derive(serde::Deserialize)]
+    struct Opened {
+        number: u64,
+    }
+    let (url, client) = peer_request(web_base_url, "/_api/pulls", transport).await?;
+    let resp = client
+        .post(&*url)
+        .bearer_auth(credential_secret)
+        .json(new)
+        .send()
+        .await
+        .with_context(|| url.unreachable())?;
+    let status = resp.status();
+    let shown = match status {
+        _ if status.is_success() => return Ok(read_json::<Opened>(resp, &url).await?.number),
+        StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN | StatusCode::NOT_FOUND => {
+            UserError::translated(remote_pulls::create_no_access)
+        }
+        StatusCode::UNPROCESSABLE_ENTITY => UserError::translated(remote_pulls::create_invalid),
+        // After which it may have been opened.
+        _ if status.is_server_error() => bail!(url.refused(status)),
+        _ => UserError::translated(move |l| remote_pulls::create_refused(l, status.as_u16())),
+    };
+    Err(anyhow::Error::new(url.refused(status)).context(shown))
 }
 
 /// `POST <web_base_url>/_federation/sister/handshake` — the initiator's

@@ -1,13 +1,15 @@
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
+use axum::response::{IntoResponse, Response};
 use gitquarry_federation::access;
 use gitquarry_federation::domain::peer_credential;
 use gitquarry_federation::entities::{Peer, PeerAccessLevel};
 use gitquarry_federation::state::FederationState;
+use gitquarry_federation::validate::PeerTransport;
 use gitquarry_federation::web::router;
 use gitquarry_test_support::{federation_state, send};
 use gitquarry_wire::Uid;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 /// The comment form as core proxies it, with the session uid core forwards
 /// when there is one.
@@ -237,4 +239,188 @@ async fn a_comment_that_cannot_be_sent_says_why_in_the_viewers_language() {
         "the linked peer can't be read, try again later",
     )
     .await;
+}
+
+type Seen = Arc<Mutex<Vec<(String, Option<String>, serde_json::Value)>>>;
+
+/// A peer answering every request with `answer`, and the path, `Authorization`
+/// and body of each.
+async fn peer_answering(answer: impl Fn() -> Response + Clone + Send + Sync + 'static) -> (String, Seen) {
+    let seen = Seen::default();
+    let log = Arc::clone(&seen);
+    let app = axum::Router::new().fallback(move |request: Request<Body>| {
+        let (log, answer) = (Arc::clone(&log), answer.clone());
+        async move {
+            let (parts, body) = request.into_parts();
+            let auth = parts.headers.get("authorization");
+            let auth = auth.map(|value| value.to_str().unwrap().to_string());
+            let body = axum::body::to_bytes(body, usize::MAX).await.unwrap();
+            let body = serde_json::from_slice(&body).unwrap_or_default();
+            log.lock().unwrap().push((parts.uri.path().to_string(), auth, body));
+            answer()
+        }
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    (url, seen)
+}
+
+/// `acme` at `url`, with a credential for `uid`.
+async fn link_acme(state: &FederationState, url: &str, uid: &Uid) {
+    let peer = Peer {
+        name: "acme".to_string(),
+        web_base_url: url.to_string(),
+        git_base_url: url.to_string(),
+        access_level: PeerAccessLevel::Full,
+        ..Default::default()
+    };
+    let (backend, cipher) = (state.backend.as_ref(), &state.cipher);
+    let (_, etag) = Peer::get(backend, cipher, "acme").await.unwrap();
+    access::put_peer(backend, cipher, &peer, etag.as_deref()).await.unwrap();
+    peer_credential::set(backend, cipher, uid, "acme", "token_secret", "")
+        .await
+        .unwrap();
+}
+
+/// The form for a new merge request as core proxies it.
+async fn create(state: &Arc<FederationState>, uid: Option<&Uid>, locale: &str) -> (StatusCode, serde_json::Value) {
+    let body = serde_json::json!({
+        "peer": "acme", "repo": "acme/demo", "source_repo": "bob/demo", "source_branch": "topic",
+        "target_branch": "main", "title": "A title", "description": "Why",
+    });
+    let mut req = Request::post("/_remote_pulls/create")
+        .header("content-type", "application/json")
+        .header("x-gitquarry-locale", locale);
+    if let Some(uid) = uid {
+        req = req.header("x-gitquarry-user-uid", uid.to_string());
+    }
+    let page = send(
+        &router(Arc::clone(state)),
+        req.body(Body::from(body.to_string())).unwrap(),
+    )
+    .await;
+    (page.status, serde_json::from_str(&page.body).unwrap())
+}
+
+#[tokio::test]
+async fn a_merge_request_is_opened_on_the_peer_with_the_viewers_credential() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = federation_state(dir.path(), "http://127.0.0.1:1");
+    let (url, seen) =
+        peer_answering(|| axum::Json(serde_json::json!({ "number": 12, "title": "A title" })).into_response()).await;
+    let uid = Uid::new();
+    link_acme(&state, &url, &uid).await;
+
+    let (status, answer) = create(&state, Some(&uid), "en").await;
+
+    assert_eq!((status, answer), (StatusCode::OK, serde_json::json!({ "number": 12 })));
+    let sent = serde_json::json!({
+        "repo": "acme/demo", "source_repo": "bob/demo", "source_branch": "topic",
+        "target_branch": "main", "title": "A title", "description": "Why",
+    });
+    let auth = Some("Bearer token_secret".to_string());
+    assert_eq!(*seen.lock().unwrap(), [("/_api/pulls".to_string(), auth, sent)]);
+}
+
+/// The same gates as a comment, all before the peer hears of it.
+#[tokio::test]
+async fn a_merge_request_for_a_peer_that_may_not_take_it_is_not_sent() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = federation_state(dir.path(), "http://127.0.0.1:1");
+    let (url, seen) = peer_answering(|| StatusCode::OK.into_response()).await;
+    let uid = Uid::new();
+    assert_eq!(create(&state, Some(&uid), "en").await.0, StatusCode::NOT_FOUND);
+    link_acme(&state, &url, &uid).await;
+    assert_eq!(create(&state, None, "en").await.0, StatusCode::UNAUTHORIZED);
+    assert_eq!(create(&state, Some(&Uid::new()), "en").await.0, StatusCode::FORBIDDEN);
+
+    let (backend, cipher) = (state.backend.as_ref(), &state.cipher);
+    for (level, banned, shown) in [
+        (
+            PeerAccessLevel::BrowseAndFork,
+            false,
+            "la instancia remota no tiene permiso para recibir merge requests",
+        ),
+        (PeerAccessLevel::Full, true, "la instancia remota está bloqueada"),
+    ] {
+        let (peer, etag) = Peer::get(backend, cipher, "acme").await.unwrap();
+        let peer = Peer {
+            access_level: level,
+            banned,
+            ..peer.unwrap()
+        };
+        access::put_peer(backend, cipher, &peer, etag.as_deref()).await.unwrap();
+        let (status, answer) = create(&state, Some(&uid), "es").await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert!(answer["error"].as_str().unwrap().contains(shown), "{answer}");
+    }
+    assert!(seen.lock().unwrap().is_empty());
+}
+
+/// What the peer says of a repo the token can't see, one that isn't there and
+/// a token it doesn't know may differ; what the user is told does not. Its own
+/// words are never shown.
+#[tokio::test]
+async fn why_a_merge_request_was_not_opened_tells_nothing_of_hidden_repos() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = federation_state(dir.path(), "http://127.0.0.1:1");
+    let uid = Uid::new();
+    let hidden = "your credential can't open them";
+    let unconfirmed = "check the list for it before trying again";
+    for (status, expected) in [
+        (StatusCode::UNAUTHORIZED, hidden),
+        (StatusCode::FORBIDDEN, hidden),
+        (StatusCode::NOT_FOUND, hidden),
+        (StatusCode::UNPROCESSABLE_ENTITY, "check that both branches exist"),
+        (StatusCode::TOO_MANY_REQUESTS, "(429)"),
+        (StatusCode::BAD_GATEWAY, unconfirmed),
+        // Accepted, but with no number to go to.
+        (StatusCode::OK, unconfirmed),
+    ] {
+        let (url, _) = peer_answering(move || (status, r#"{"error":"acme/hidden"}"#).into_response()).await;
+        link_acme(&state, &url, &uid).await;
+        let (answered, answer) = create(&state, Some(&uid), "en").await;
+        let error = answer["error"].as_str().unwrap();
+        assert_eq!(answered, StatusCode::BAD_GATEWAY);
+        assert!(error.contains(expected), "{status}: {error}");
+        assert!(
+            !error.contains("acme/hidden") && !error.contains(&url),
+            "{status}: {error}"
+        );
+        if expected == hidden {
+            assert!(!error.contains(status.as_str()), "{error}");
+        }
+    }
+    link_acme(&state, "http://127.0.0.1:1", &uid).await;
+    let (_, answer) = create(&state, Some(&uid), "es").await;
+    let error = answer["error"].as_str().unwrap();
+    assert!(error.contains("no ha confirmado el merge request"), "{error}");
+}
+
+#[tokio::test]
+async fn the_credential_of_a_merge_request_follows_no_redirect_and_no_internal_address() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = federation_state(dir.path(), "http://127.0.0.1:1");
+    let uid = Uid::new();
+    let (target, reached) = peer_answering(|| axum::Json(serde_json::json!({ "number": 1 })).into_response()).await;
+    for status in [StatusCode::TEMPORARY_REDIRECT, StatusCode::PERMANENT_REDIRECT] {
+        let to = target.clone();
+        let (url, _) =
+            peer_answering(move || (status, [("location", format!("{to}/_api/pulls"))]).into_response()).await;
+        link_acme(&state, &url, &uid).await;
+        assert_eq!(create(&state, Some(&uid), "en").await.0, StatusCode::BAD_GATEWAY);
+    }
+
+    for url in [target.clone(), target.replace("http://", "https://")] {
+        link_acme(&state, &url, &uid).await;
+        let other = tempfile::tempdir().unwrap();
+        let mut strict = Arc::into_inner(federation_state(other.path(), "http://127.0.0.1:1")).unwrap();
+        strict.backend = Arc::clone(&state.backend);
+        strict.peer_transport = PeerTransport::SecureOnly;
+        let strict = Arc::new(strict);
+        let (status, answer) = create(&strict, Some(&uid), "en").await;
+        assert_eq!(status, StatusCode::BAD_GATEWAY, "{answer}");
+    }
+    assert!(reached.lock().unwrap().is_empty());
 }

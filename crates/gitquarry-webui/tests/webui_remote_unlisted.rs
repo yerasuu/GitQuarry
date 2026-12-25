@@ -152,7 +152,10 @@ impl Here {
     }
 }
 
-const MERGE_VIEWS: [&str; 2] = ["?view=merges", "?view=merge&number=7"];
+const MERGE_VIEWS: [&str; 3] = ["?view=merges", "?view=merge&number=7", "?view=new_merge"];
+/// How often opening [`MERGE_VIEWS`] in that order calls the peer: the form
+/// goes by the answer to the list.
+const PEER_CALLS: usize = 2;
 
 #[tokio::test]
 async fn an_unlisted_repo_opens_its_merge_requests_to_a_credential_the_peer_accepts() {
@@ -258,7 +261,7 @@ async fn a_credential_the_peer_rejects_shows_a_repo_that_does_not_exist() {
         for query in MERGE_VIEWS {
             here.assert_hidden(query, &format!("{status} {query}")).await;
         }
-        assert_eq!(calls.lock().unwrap().len(), MERGE_VIEWS.len(), "the peer decides");
+        assert_eq!(calls.lock().unwrap().len(), PEER_CALLS, "the peer decides");
         here.assert_nothing_mirrored();
     }
 }
@@ -317,7 +320,7 @@ async fn a_redirect_takes_the_credential_nowhere() {
         for query in MERGE_VIEWS {
             here.assert_hidden(query, &format!("{status} {query}")).await;
         }
-        assert_eq!(calls.lock().unwrap().len(), MERGE_VIEWS.len());
+        assert_eq!(calls.lock().unwrap().len(), PEER_CALLS);
     }
     assert_eq!(*target_calls.lock().unwrap(), [], "a redirect was followed");
 }
@@ -336,7 +339,7 @@ async fn the_credential_of_an_unlisted_repo_only_goes_to_the_address_it_is_bound
     for query in MERGE_VIEWS {
         assert_eq!(here.get(HIDDEN, query).await.status, StatusCode::OK);
     }
-    assert_eq!(bound_calls.lock().unwrap().len(), MERGE_VIEWS.len());
+    assert_eq!(bound_calls.lock().unwrap().len(), PEER_CALLS);
     assert_eq!(*relinked_calls.lock().unwrap(), []);
 }
 
@@ -431,4 +434,33 @@ async fn one_account_can_only_make_so_many_requests_to_a_peer_and_the_refusal_sa
         .await;
     assert_eq!(page.status, StatusCode::OK, "{}", page.body);
     assert_eq!(here.get(MISSING, "").await.status, StatusCode::NOT_FOUND);
+}
+
+/// The form asks the peer for nothing by itself, so without a check it would
+/// open for any name, or tell which ones it doesn't open for.
+#[tokio::test]
+async fn the_form_for_a_new_merge_request_opens_for_a_repo_the_credential_can_see() {
+    let (peer, _calls) = recording(honest).await;
+    let dir = tempfile::tempdir().unwrap();
+    let here = Here::new(dir.path(), Link::new(&peer, Some("good"))).await;
+
+    let form = here.get(HIDDEN, "?view=new_merge").await;
+    assert_eq!(form.status, StatusCode::OK, "{}", form.body);
+    for text in [
+        r#"action="/_remote_pulls/create""#,
+        r#"name="peer" value="instance-b""#,
+        r#"name="repo" value="acme/hidden""#,
+        r#"name="csrf""#,
+        "already be on the peer",
+    ] {
+        assert!(form.body.contains(text), "{text}: {}", form.body);
+    }
+    assert!(!form.body.contains("good"), "the credential is on the page");
+    let list = here.get(HIDDEN, "?view=merges").await;
+    assert!(list.body.contains("view=new_merge"), "{}", list.body);
+
+    let missing = here.get(MISSING, "").await;
+    let refused = here.get(MISSING, "?view=new_merge").await;
+    assert_eq!(refused.status, StatusCode::NOT_FOUND);
+    assert_eq!(refused.body, missing.body);
 }

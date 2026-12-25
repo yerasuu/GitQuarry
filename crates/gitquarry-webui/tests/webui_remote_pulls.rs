@@ -523,3 +523,25 @@ async fn no_next_page_is_offered_where_there_is_none() {
         assert!(page.body.contains("9 pull requests"), "{view}: {}", page.body);
     }
 }
+
+/// Of a repo the peer lists, whoever can't open one is told what is missing.
+#[tokio::test]
+async fn a_new_merge_request_takes_an_account_and_a_credential() {
+    let dir_b = tempfile::tempdir().unwrap();
+    let git_base_url = git_peer(dir_b.path()).await;
+    let (addr, hits) = counting_listener().await;
+    let federation = federation_knowing(format!("http://{addr}"), git_base_url).await;
+    let dir_a = tempfile::tempdir().unwrap();
+    let (app, alice) = instance(dir_a.path(), federation, PeerTransport::AllowInsecure).await;
+    let path = "/_remote/instance-b/acme/demo?view=new_merge";
+
+    let page = alice.get(&app, path).await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    assert!(page.body.contains("to open merge requests here"), "{}", page.body);
+    assert!(!page.body.contains("/_remote_pulls/create"), "{}", page.body);
+
+    let page = Session::get_as(&app, path, None).await;
+    assert_eq!(page.status, StatusCode::SEE_OTHER);
+    assert!(page.location().starts_with("/_login?"), "{}", page.location());
+    assert_eq!(hits.load(Ordering::SeqCst), 0, "the peer's API was called");
+}

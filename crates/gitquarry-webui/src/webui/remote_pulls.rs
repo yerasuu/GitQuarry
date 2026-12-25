@@ -2,7 +2,7 @@
 //! view (`docs/federation-concept.md`'s "Capa 4") — list/detail only,
 //! always a live call straight to the peer's own public `/_api/pulls*`
 //! JSON API, never cached (MR access is per-viewer, caching it would mix
-//! viewers' results). The *write* side (`/_remote_pulls/comment`) is
+//! viewers' results). The *write* side (`/_remote_pulls/*`) is
 //! `gitquarry-federation`'s job now, proxied from core — see
 //! `gitquarry-federation::web::remote_pulls`'s own doc comment on why the
 //! read/write split falls exactly there: this half needs no peer-link
@@ -398,6 +398,9 @@ pub(super) async fn render_remote_pulls_list(
         .await?;
 
     Ok(html! {
+        @if credential.is_some() {
+            p { a class="btn" href=(repo_link(link_name, "new_merge", "").to_string()) { (pulls_t::new_merge_button(locale)) } }
+        }
         (unreadable_notice(prs.unreadable, remote_pulls_t::unreadable_pulls_warning, locale))
         @if prs.next_before.is_none() {
             (unreadable_notice(prs.omitted, remote_pulls_t::omitted_pulls_notice, locale))

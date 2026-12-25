@@ -113,6 +113,10 @@ fn other_routes(state: Arc<FederationState>) -> Router {
             axum::routing::post(remote_pulls::handler_comment_post),
         )
         .route(
+            "/_remote_pulls/create",
+            axum::routing::post(remote_pulls::handler_create_post),
+        )
+        .route(
             "/_account/tokens",
             get(tokens::handler_tokens_get).post(tokens::handler_tokens_post),
         )

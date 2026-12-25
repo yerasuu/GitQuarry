@@ -1,19 +1,21 @@
-//! `POST /_remote_pulls/comment` — federation layer 4's live PR-proxy
-//! comment form, proxied from core (which already validated
+//! `POST /_remote_pulls/comment` and `/create` — federation layer 4's live
+//! PR-proxy forms, proxied from core (which already validated
 //! session+CSRF; see `web::session`'s own doc comment). The read side of
 //! this tab (list/detail) stays entirely core-side, calling a peer
 //! directly with no federation involvement — only the *write* needs
 //! federation, since [`crate::access::PeerCredential`] storage lives here
 //! now, not in core.
 //!
-//! JSON, not a form: core's own `RemoteCommentForm` (the browser-facing
-//! one) has a `csrf` field this one deliberately doesn't — core checks
+//! JSON, not a form: core's own forms (the browser-facing
+//! ones) have a `csrf` field these deliberately don't — core checks
 //! that itself before ever proxying, and re-encodes as JSON rather than
 //! forwarding the original `x-www-form-urlencoded` body verbatim (see
 //! `webui::federation_proxy::proxy_remote_comment`'s own doc comment).
 
-use crate::entities::PeerAccessLevel;
-use crate::state::State_;
+use crate::access::PeerCredential;
+use crate::entities::{Peer, PeerAccessLevel};
+use crate::instance_client::NewPeerMerge;
+use crate::state::{FederationState, State_};
 use crate::user_error::explain_in;
 use crate::web::session::{forwarded_locale, forwarded_user_uid};
 use crate::{access, domain, instance_client};
@@ -42,36 +44,52 @@ pub(crate) struct RemoteCommentForm {
     body: String,
 }
 
-/// `Full`-tier only (section 6: PR-proxy is the highest capability a
+/// The peer called `peer_name` and the viewer's credential for it, for a write
+/// there. `Full`-tier only (section 6: PR-proxy is the highest capability a
 /// linked peer can grant) and requires the viewer to already have a
 /// [`crate::access::PeerCredential`] linked for this peer — same "no
 /// credential, no write" rule the single-binary predecessor enforced.
+///
+/// `Err` is the answer to give, with `not_allowed` for a peer below that tier.
+async fn writable_peer(
+    state: &FederationState,
+    headers: &HeaderMap,
+    peer_name: &str,
+    not_allowed: fn(Locale) -> String,
+) -> Result<(Peer, PeerCredential), Box<Response>> {
+    let refused = |status, message: &str| Err(Box::new(json_error(status, message)));
+    let Some(user_uid) = forwarded_user_uid(headers) else {
+        return refused(StatusCode::UNAUTHORIZED, "missing X-Gitquarry-User-Uid");
+    };
+    let locale = forwarded_locale(headers);
+    let peer = match access::get_peer(state.backend.as_ref(), &state.cipher, peer_name).await {
+        Ok(Some(peer)) => peer,
+        Ok(None) => return refused(StatusCode::NOT_FOUND, &t::comment_peer_not_linked(locale)),
+        Err(e) => return Err(Box::new(storage_unavailable(locale, &e))),
+    };
+    match access::ban_on(state.backend.as_ref(), &state.cipher, &peer).await {
+        Ok(None) => {}
+        Ok(Some(_)) => return refused(StatusCode::FORBIDDEN, &t::comment_peer_banned(locale)),
+        Err(e) => return Err(Box::new(storage_unavailable(locale, &e))),
+    }
+    if peer.access_level != PeerAccessLevel::Full {
+        return refused(StatusCode::FORBIDDEN, &not_allowed(locale));
+    }
+    match domain::peer_credential::get(state.backend.as_ref(), &state.cipher, &user_uid, &peer).await {
+        Ok(Some(credential)) => Ok((peer, credential)),
+        Ok(None) => refused(StatusCode::FORBIDDEN, &t::comment_no_credential(locale)),
+        Err(e) => Err(Box::new(storage_unavailable(locale, &e))),
+    }
+}
+
 pub(crate) async fn handler_comment_post(
     State(state): State_,
     headers: HeaderMap,
     Json(form): Json<RemoteCommentForm>,
 ) -> Response {
-    let Some(user_uid) = forwarded_user_uid(&headers) else {
-        return json_error(StatusCode::UNAUTHORIZED, "missing X-Gitquarry-User-Uid");
-    };
-    let locale = forwarded_locale(&headers);
-    let peer = match access::get_peer(state.backend.as_ref(), &state.cipher, &form.peer).await {
-        Ok(Some(peer)) => peer,
-        Ok(None) => return json_error(StatusCode::NOT_FOUND, &t::comment_peer_not_linked(locale)),
-        Err(e) => return storage_unavailable(locale, &e),
-    };
-    match access::ban_on(state.backend.as_ref(), &state.cipher, &peer).await {
-        Ok(None) => {}
-        Ok(Some(_)) => return json_error(StatusCode::FORBIDDEN, &t::comment_peer_banned(locale)),
-        Err(e) => return storage_unavailable(locale, &e),
-    }
-    if peer.access_level != PeerAccessLevel::Full {
-        return json_error(StatusCode::FORBIDDEN, &t::comment_peer_not_allowed(locale));
-    }
-    let credential = match domain::peer_credential::get(state.backend.as_ref(), &state.cipher, &user_uid, &peer).await {
-        Ok(Some(credential)) => credential,
-        Ok(None) => return json_error(StatusCode::FORBIDDEN, &t::comment_no_credential(locale)),
-        Err(e) => return storage_unavailable(locale, &e),
+    let (peer, credential) = match writable_peer(&state, &headers, &form.peer, t::comment_peer_not_allowed).await {
+        Ok(found) => found,
+        Err(resp) => return *resp,
     };
     match instance_client::post_comment(
         &peer.web_base_url,
@@ -84,6 +102,52 @@ pub(crate) async fn handler_comment_post(
     .await
     {
         Ok(()) => json_response(StatusCode::OK, &serde_json::json!({ "ok": true })),
-        Err(e) => json_error(StatusCode::BAD_GATEWAY, &explain_in(locale, t::comment_failed, &e)),
+        Err(e) => json_error(
+            StatusCode::BAD_GATEWAY,
+            &explain_in(forwarded_locale(&headers), t::comment_failed, &e),
+        ),
+    }
+}
+
+#[derive(Deserialize)]
+pub(crate) struct RemoteCreateForm {
+    peer: String,
+    repo: String,
+    #[serde(default)]
+    source_repo: String,
+    source_branch: String,
+    target_branch: String,
+    #[serde(default)]
+    title: String,
+    #[serde(default)]
+    description: String,
+}
+
+/// Opens a merge request on the peer with the viewer's credential, and answers
+/// its number there as `{"number": N}`.
+pub(crate) async fn handler_create_post(
+    State(state): State_,
+    headers: HeaderMap,
+    Json(form): Json<RemoteCreateForm>,
+) -> Response {
+    let (peer, credential) = match writable_peer(&state, &headers, &form.peer, t::create_peer_not_allowed).await {
+        Ok(found) => found,
+        Err(resp) => return *resp,
+    };
+    let new = NewPeerMerge {
+        repo: &form.repo,
+        source_repo: &form.source_repo,
+        source_branch: &form.source_branch,
+        target_branch: &form.target_branch,
+        title: &form.title,
+        description: &form.description,
+    };
+    match instance_client::open_merge_request(&peer.web_base_url, &new, &credential.secret, state.peer_transport).await
+    {
+        Ok(number) => json_response(StatusCode::OK, &serde_json::json!({ "number": number })),
+        Err(e) => json_error(
+            StatusCode::BAD_GATEWAY,
+            &explain_in(forwarded_locale(&headers), t::create_unconfirmed, &e),
+        ),
     }
 }

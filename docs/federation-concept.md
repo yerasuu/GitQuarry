@@ -159,7 +159,7 @@ finds the module's own config, warns about whatever in it would stop
 |---|---|
 | `/_peers` (list, link, unlink, access level, ban, unban, rate limit, sister request) | session, CSRF, and `is_admin` or `is_federation_moderator` |
 | `/_account/tokens` (own tokens, own peer credentials) | any logged-in user, CSRF; answered with `Cache-Control: no-store` |
-| `POST /_remote_pulls/comment` | any logged-in user, CSRF |
+| `POST /_remote_pulls/comment`, `POST /_remote_pulls/create` | any logged-in user, CSRF |
 | `/_api/*`, `/_federation/*` | none at core; federation applies its own rules (sections 6 to 8, 10) |
 | `/_remote/<peer>/<repo>` | core, see section 5 |
 
@@ -175,7 +175,7 @@ its passphrase may run it, as with every other server command.
 | Route | Notes |
 |---|---|
 | `GET /_remote/{peer}/{*repo}` | Browse a peer's repo from a local mirror. Views: summary, tree, blob, log, blame, commit, merge-requests tab. Details below. |
-| `/_peers` GET/POST, `/_account/tokens` GET/POST, `POST /_remote_pulls/comment` | Proxied to federation after the gates above, with `X-Gitquarry-User`, `-User-Uid`, `-Csrf`. For an action on the first two that changed something federation answers with `X-Gitquarry-Audit` (form-encoded `action`, `target`, `detail`; never a secret); core writes it to the audit trail under the session's user and takes it off the answer. Core waits up to 2 minutes for an action; one that gets no answer is recorded as `peer.unconfirmed`, `federation_token.unconfirmed` or `peer_credential.unconfirmed`. |
+| `/_peers` GET/POST, `/_account/tokens` GET/POST, `POST /_remote_pulls/comment`, `POST /_remote_pulls/create` | Proxied to federation after the gates above, with `X-Gitquarry-User`, `-User-Uid`, `-Csrf`. For an action on the first two that changed something federation answers with `X-Gitquarry-Audit` (form-encoded `action`, `target`, `detail`; never a secret); core writes it to the audit trail under the session's user and takes it off the answer. Core waits up to 2 minutes for an action; one that gets no answer is recorded as `peer.unconfirmed`, `federation_token.unconfirmed` or `peer_credential.unconfirmed`. |
 | `/_api/instance`, `/_api/repos`, `/_api/repos/{*name}`, `/_api/pulls` (GET, POST), `/_api/pulls/detail`, `/_api/pulls/comment`, `/_api/pulls/merge`, `/_api/banned-peers` | Public passthrough to federation; `Authorization` rides through unchanged. |
 | `/_federation/gossip/announce`, `/_federation/gossip/peers`, `/_federation/sister/handshake`, `/_federation/sister/verify`, `/_federation/sister/ban-event`, `/_federation/sister/bans`, `/_federation/sister/end` | Public passthrough. Instance to instance, over the internet, not loopback-only. |
 | `/_internal/*` on `internal_bind` | Federation to core: `authorize`, `repos/authorize-and-summarize`, `repos/visible`, `repos/public[/{*name}]`, `repos/uid-for-name`, `token-lifetime`, `merge-requests[/list|/comment|/merge]`, `repos/fork-from-remote`. |
@@ -187,7 +187,7 @@ There is no `/_profile/<user>/tokens` and no `/_peers/{name}/ban`: tokens live a
 
 An instance with `[web] enabled = false` still serves every route its peers
 call: `/_api/*`, `/_federation/*` and git. Its own pages (`/_remote`,
-`/_peers`, `/_account/tokens`, `/_remote_pulls/comment`) answer 404, and
+`/_peers`, `/_account/tokens`, `/_remote_pulls/*`) answer 404, and
 `gitquarry federation peer|sister|token` on the server does what `/_peers` and
 the token half of `/_account/tokens` do. The commands change the bucket, not
 the running `gitquarry-federation`, which can take up to a minute to use a new
@@ -198,7 +198,8 @@ have no command, since only this instance's own pages use them.
 
 - Public group, rate limited (section 8): the `/_api/*` and `/_federation/*`
   routes above.
-- Session group: `/_peers`, `/_account/tokens`, `/_remote_pulls/comment`.
+- Session group: `/_peers`, `/_account/tokens`, `/_remote_pulls/comment`,
+  `/_remote_pulls/create`.
 - `GET /_internal/health` (core's readiness probe).
 - Core-only lookups `/_internal-out/*`: `peer/{name}` (web and git URL, access
   level, banned), `peers`, `peer-repos`, `credential/{peer}`, `POST fork`,
@@ -210,7 +211,7 @@ have no command, since only this instance's own pages use them.
   any access level.
 - Only repos the peer itself lists as public can be browsed, mirrored and
   forked. Any other name is a 404, except its merge requests (`?view=merges`,
-  `?view=merge`) for a logged-in user with a credential for the peer (section
+  `?view=merge`, `?view=new_merge`) for a logged-in user with a credential for the peer (section
   10) that the peer accepts for that repo, whatever its visibility there. The
   peer decides, its answer is reused for as long as any other (below), and no
   mirror of the repo is made. Without a credential the peer is not asked. When
@@ -239,11 +240,12 @@ have no command, since only this instance's own pages use them.
   through the normal mirror sweep.
 - Error pages of a peer's repo do not show the git command line or the peer's
   address; the detail goes to the log.
-- The merge-requests tab (`?view=merges`, `?view=merge`) of a listed repo sends
+- The merge-requests tab (`?view=merges`, `?view=merge`, and `?view=new_merge`,
+  the form to open one) of a listed repo sends
   an anonymous visitor to the login page. A logged-in view reuses the peer's
   answer for 15 s (3 s for a single merge request), failures included. One
-  account gets 120 visits to these views and comments (`/_remote_pulls/comment`)
-  a minute, counted together over all peers and repos; past that it gets the same
+  account gets 120 visits to these views, comments (`/_remote_pulls/comment`) and
+  new merge requests (`/_remote_pulls/create`) a minute, counted together over all peers and repos; past that it gets the same
   429 for any peer, repo or number, existing or not, and neither federation nor
   the peer is asked. The list links to its next page (`&before=`) when the peer
   sends `X-Gitquarry-Next-Before`; an earlier version doesn't and ignores
@@ -632,6 +634,18 @@ tab opens without a credential too; for an unlisted, limited or private one the
 credential is the only way in (section 5). The tab is a live proxy, never cached
 across viewers (beyond the per-view 15 s / 3 s reuse above), because it depends on the
 viewer's permission on B.
+
+The tab also opens merge requests (`POST /_remote_pulls/create`, which federation
+sends to the peer's `POST /_api/pulls` with the viewer's credential, under the same
+conditions as a comment). The author is the owner of the token on B. It pushes
+nothing: both branches must already be on B, in the repo or in a fork of it there
+(`source_repo`), pushed over git with the same token or any other way. Core checks
+the form as it does a local one (64 KiB for the description) and shows it again,
+with what was typed, when it is refused. The peer's own words are not shown, and
+its 401, 403 and 404 read the same: the credential can't open merge requests there,
+or there is no such repo. One the peer never confirmed may still have been opened,
+and the message says to look for it first. One that was is in core's audit trail as
+`merge_request.create`, with `_remote/<peer>/<repo>#<number>`.
 
 ## 11. Known gaps and what is NOT implemented
 

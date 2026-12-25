@@ -52,7 +52,7 @@
 //!   [`gitquarry_core::auth::domain`] CRUD and `gitquarry_i18n::web::auth::*`
 //!   copy) live under [`crate::auth`], not here, but are routed from this
 //!   same table.
-//! - `/_peers`, `/_account/tokens`, `/_remote_pulls/comment`, `/_api/*`,
+//! - `/_peers`, `/_account/tokens`, `/_remote_pulls/*`, `/_api/*`,
 //!   `/_federation/gossip/*`: federation layers 1/4 (linked-instance
 //!   management, fine-grained tokens, PR-proxy, discovery) — all proxied to
 //!   the separate `gitquarry-federation` process via [`federation_proxy`]
@@ -115,6 +115,7 @@ pub(crate) mod identicon;
 pub(crate) mod language_tag;
 pub(crate) mod license;
 pub(crate) mod markdown;
+mod remote_new_merge;
 pub(crate) mod remote_pulls;
 pub(crate) mod remote_repo;
 pub(crate) mod repo;
@@ -703,6 +704,10 @@ fn page_routes(ctx: &Arc<AppContext>) -> Router<Arc<AppContext>> {
     .route(
         "/_remote_pulls/comment",
         axum::routing::post(federation_proxy::proxy_remote_comment),
+    )
+    .route(
+        "/_remote_pulls/create",
+        axum::routing::post(remote_new_merge::handler_create_post),
     )
 }
 

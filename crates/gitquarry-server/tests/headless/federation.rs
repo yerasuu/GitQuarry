@@ -257,6 +257,45 @@ async fn a_node_without_a_ui_is_linked_browsed_forked_and_proposed_to() {
         "{detail}"
     );
 
+    // Opened from A's own form, by the account the token is for.
+    let form = alice.get(&a, &format!("/_remote/node-b/{REPO}?view=new_merge")).await;
+    assert!(form.body.contains("/_remote_pulls/create"), "{}", form.body);
+    let create = |repo: &'static str, branch: &'static str| {
+        let form = [
+            ("peer", "node-b"),
+            ("repo", repo),
+            ("source_branch", branch),
+            ("target_branch", "main"),
+            ("title", "Opened on A"),
+        ];
+        let (a, alice) = (&a, &alice);
+        async move { alice.post(a, "/_remote_pulls/create", &form).await }
+    };
+    let page = create(REPO, "topic").await;
+    assert_eq!(page.status, StatusCode::SEE_OTHER, "{}", page.body);
+    assert_eq!(page.location(), format!("/_remote/node-b/{REPO}?view=merge&number=2"));
+    let page = alice.get(&a, page.location()).await;
+    assert!(
+        page.body.contains("Opened on A") && page.body.contains("bob"),
+        "{}",
+        page.body
+    );
+    let trail = alice.get(&a, "/_audit").await.body;
+    assert!(trail.contains(&format!("_remote/node-b/{REPO}#2")), "{trail}");
+
+    let page = create(REPO, "nowhere").await;
+    assert_eq!(page.status, StatusCode::BAD_REQUEST);
+    assert!(page.body.contains("check that both branches exist"), "{}", page.body);
+    let owner = repo::resolve_owner_ref(&b.ctx().await, "root").await.unwrap();
+    repo::create(&b.ctx().await, "root/secret", None, owner, None, Visibility::Private)
+        .await
+        .unwrap()
+        .unwrap();
+    let (secret, absent) = (create("root/secret", "main").await, create("root/absent", "main").await);
+    assert_eq!(secret.status, StatusCode::BAD_REQUEST);
+    assert!(secret.body.contains("there are no such repos"), "{}", secret.body);
+    assert_eq!(secret.body.replace("root/secret", "root/absent"), absent.body);
+
     // Revoked, the token opens nothing any more.
     let list = b.ok(&["federation", "token", "list", "--user", "bob"], "");
     let row = list.lines().find(|line| line.contains("read,write")).unwrap();

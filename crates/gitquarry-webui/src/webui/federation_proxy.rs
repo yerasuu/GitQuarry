@@ -5,7 +5,8 @@
 //!   `Bearer` token in `Authorization`, if any, rides straight through
 //!   unchanged; federation resolves it itself.
 //! - **Session-gated** (`/_peers`, `/_account/tokens`,
-//!   `/_remote_pulls/comment`): core validates session + CSRF + whatever
+//!   `/_remote_pulls/comment`, and `/_remote_pulls/create` in
+//!   [`super::remote_new_merge`]): core validates session + CSRF + whatever
 //!   page-specific gate applies *before* ever forwarding anything, then
 //!   asserts the result to federation via `X-Gitquarry-User`/
 //!   `X-Gitquarry-User-Uid`/`X-Gitquarry-Csrf` — federation trusts these
@@ -43,11 +44,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 const USER_HEADER: &str = "x-gitquarry-user";
-const USER_UID_HEADER: &str = "x-gitquarry-user-uid";
+pub(super) const USER_UID_HEADER: &str = "x-gitquarry-user-uid";
 const CSRF_HEADER: &str = "x-gitquarry-csrf";
 /// The language federation words its page in: it has no session of its own to
 /// resolve it from.
-const LOCALE_HEADER: &str = "x-gitquarry-locale";
+pub(super) const LOCALE_HEADER: &str = "x-gitquarry-locale";
 /// The client federation's `PeerRateLimiter` counts a public request
 /// against — federation's own loopback bind never sees anything but *this*
 /// process's address, since it's never reachable except through this proxy
@@ -65,7 +66,7 @@ const PUBLIC_PREFIXES: [&str; 2] = ["_api", "_federation"];
 /// to ten seconds each, besides what it reads and writes in the bucket.
 const ACTION_TIMEOUT: Duration = Duration::from_secs(2 * 60);
 
-fn federation_unavailable() -> Response {
+pub(super) fn federation_unavailable() -> Response {
     (
         StatusCode::SERVICE_UNAVAILABLE,
         "federation is not configured on this instance",
@@ -193,6 +194,26 @@ async fn send_for_user(ctx: &Arc<AppContext>, request: UserRequest) -> anyhow::R
             response
         })
         .await
+}
+
+/// The body federation answers a `POST` with, whatever its status. Waits for it
+/// as long as for any other action that calls a peer.
+pub(super) async fn act(
+    federation: &FederationLink,
+    url: reqwest::Url,
+    extra_headers: &[(&str, String)],
+    body: Bytes,
+) -> reqwest::Result<Bytes> {
+    let mut req = federation
+        .http
+        .post(url)
+        .signed(&federation.internal_token)
+        .timeout(ACTION_TIMEOUT)
+        .body(body);
+    for (name, value) in extra_headers {
+        req = req.header(*name, value);
+    }
+    req.send().await?.bytes().await
 }
 
 /// `timeout` replaces the one of the link's client.
