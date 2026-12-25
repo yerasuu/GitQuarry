@@ -152,8 +152,8 @@ const FIRST_RELEASE_COMMIT_CAP: usize = 200;
 ///
 /// This walks raw commits rather than merged MRs: a `Merge`/`Squash`
 /// [`crate::domain::merge_request::merge()`] leaves the MR number right in the
-/// merge commit's own subject line (`"Merge merge request #{number} from
-/// ..."` / `"{title} (#{number})"`), so it shows up here for free without
+/// merge commit's own subject line (`"Merge merge request !{number} from
+/// ..."` / `"{title} (!{number})"`), so it shows up here for free without
 /// this needing to cross-reference MR metadata at all — a `Rebase` merge
 /// doesn't leave that marker, same asymmetry the git history itself has.
 pub async fn generate_notes(

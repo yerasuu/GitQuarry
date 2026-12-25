@@ -1050,6 +1050,9 @@ async fn diff_shows_what_a_merge_landed_when_the_branch_outlives_it() {
     // pointing at a commit the target now contains.
     let git_dir = ctx.mirrors_root.join(target.uid.as_str());
     let mr = get(&ctx, &target, 1).await.unwrap().unwrap();
+    let merge_sha = mr.merge_commit_sha.as_deref().expect("merged");
+    let subject = git(&git_dir, &["log", "-1", "--format=%s", merge_sha]).await;
+    assert_eq!(subject, "Merge merge request !1 from feature");
     // What a sync does, and what makes this the production case: the local
     // mirror's target branch catches up to the merge. Until it does, the
     // merge base is still the pre-merge tip and the stale comparison looks
@@ -2497,7 +2500,7 @@ async fn merge_with_squash_strategy_makes_a_single_parent_commit_with_a_combined
     assert_eq!(parents, main_sha);
 
     let message = git(&git_dir, &["log", "-1", "--format=%B", &squash_sha]).await;
-    assert!(message.contains("Add widget (#1)"), "{message}");
+    assert!(message.starts_with("Add widget (!1)\n"), "{message}");
     assert!(message.contains("alice's commit"), "{message}");
     assert!(message.contains("bob's commit"), "{message}");
 

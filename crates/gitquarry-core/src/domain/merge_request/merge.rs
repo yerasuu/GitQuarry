@@ -112,7 +112,7 @@ async fn merge_commit(
                 git::MergeTreeOutcome::Clean(tree) => tree,
             };
             let message = format!(
-                "Merge merge request #{} from {}\n\n{}",
+                "Merge merge request !{} from {}\n\n{}",
                 mr.number, mr.source_branch, mr.title
             );
             let sha = git::commit_tree(
@@ -135,7 +135,7 @@ async fn merge_commit(
             let range = format!("{target_sha}..{head_sha}");
             let mut commits = git::browse::log(git_dir, &range, usize::MAX, None).await?;
             commits.reverse(); // browse::log is newest-first; a squash body reads oldest-first
-            let mut message = format!("{} (#{})\n", mr.title, mr.number);
+            let mut message = format!("{} (!{})\n", mr.title, mr.number);
             for commit in &commits {
                 message.push_str(&format!("\n* {}", commit.subject));
             }
