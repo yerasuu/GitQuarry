@@ -28,7 +28,7 @@ const MAX_PATHS_PER_REPO: usize = 64;
 
 /// What [`Lifetime::Default`] gives a new or renewed token, unless the
 /// operator maximum is lower.
-pub const DEFAULT_LIFETIME_DAYS: u32 = 90;
+pub use gitquarry_wire::token_limits::DEFAULT_LIFETIME_DAYS;
 
 /// The operator maximum when `[api] max_token_lifetime_days` is absent; an
 /// explicit `0` lifts it. A token can only be minted without an expiry by
@@ -278,7 +278,7 @@ async fn insert(
 
 /// The most repos [`add_created_repos`] lets one token name. Tokens made in
 /// the web UI aren't held to it; one already past it just can't add more.
-pub const MAX_REPOS_PER_TOKEN: usize = 256;
+pub use gitquarry_wire::token_limits::MAX_REPOS_PER_TOKEN;
 
 /// How [`add_created_repos`] ended. Nothing is written unless it is
 /// [`ScopeAddition::Added`].

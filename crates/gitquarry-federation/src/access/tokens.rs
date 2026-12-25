@@ -19,10 +19,10 @@ use anyhow::{Result, bail};
 use gitquarry_wire::Uid;
 use gitquarry_wire::hex;
 use gitquarry_wire::time::{format_unix_secs, unix_secs};
+use gitquarry_wire::token_limits::MAX_TOKEN_LABEL_LEN;
 use s3db::{Backend, Cipher, Collection};
 use sha2::{Digest, Sha256};
 
-pub(crate) const MAX_TOKEN_LABEL_LEN: usize = 128;
 pub(super) const INDEX_PREFIX: &str = ".conf/index";
 
 /// Validates a token's display label — operator/owner-chosen free text

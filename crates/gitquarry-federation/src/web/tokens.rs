@@ -21,6 +21,7 @@ use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{Html, IntoResponse, Response};
 use gitquarry_i18n::Locale;
 use gitquarry_i18n::web::federation_tokens as t;
+use gitquarry_wire::token_limits::{DEFAULT_LIFETIME_DAYS, MAX_REPOS_PER_TOKEN, MAX_TOKEN_LABEL_LEN};
 use gitquarry_wire::without_contents;
 use gitquarry_wire::{AuditNote, with_audit};
 use serde::Deserialize;
@@ -288,14 +289,6 @@ fn core_unavailable(error: &anyhow::Error, locale: Locale) -> String {
     t::core_unavailable(locale)
 }
 
-/// Bounds what one form costs core, which no rate limit does for a single
-/// request. The same number a personal API token may name.
-const MAX_REPOS_PER_TOKEN: usize = 256;
-
-/// Days a token lives when the form leaves the field empty, unless the
-/// operator's maximum is lower.
-const DEFAULT_LIFETIME_DAYS: u32 = 90;
-
 /// A blank field means the default; anything else must be a whole number of
 /// days in `1..=max_days`. A value that fails to parse must not fall
 /// back to "no expiry", which would mint an immortal credential from a typo.
@@ -331,6 +324,8 @@ async fn create_token(
     if names.is_empty() {
         return Err(t::needs_a_repo(locale));
     }
+    // Also bounds what one form costs core, which no rate limit does for a
+    // single request.
     if names.len() > MAX_REPOS_PER_TOKEN {
         return Err(t::too_many_repos(locale, MAX_REPOS_PER_TOKEN));
     }
@@ -370,7 +365,7 @@ async fn create_token(
     }
     let label = form.label.trim();
     if access::validate_token_label(label).is_err() {
-        return Err(t::invalid_label(locale, access::MAX_TOKEN_LABEL_LEN));
+        return Err(t::invalid_label(locale, MAX_TOKEN_LABEL_LEN));
     }
     let ceiling = domain::token::Ceiling {
         write: form.write == "on",

@@ -21,7 +21,7 @@ use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 use subtle::ConstantTimeEq;
 
-pub const MAX_PAT_LABEL_LEN: usize = 128;
+pub use gitquarry_wire::token_limits::MAX_TOKEN_LABEL_LEN as MAX_PAT_LABEL_LEN;
 
 /// Validates a token's display label — operator-chosen free text ending up
 /// in an HTML page, never an S3 key segment (the key is a fresh [`Uid`]),
