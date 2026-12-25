@@ -285,6 +285,26 @@ async fn a_node_without_a_ui_is_linked_browsed_forked_and_proposed_to() {
         assert!(trail.contains(&format!("_remote/node-b/{REPO}#{number}")), "{trail}");
     }
 
+    // B's own trail names the account there, and nothing A was refused.
+    let ctx = b.ctx().await;
+    let trail = gitquarry_core::storage::audit::list_recent(&ctx.backend(), &ctx.cipher)
+        .await
+        .unwrap();
+    let mut federated: Vec<_> = trail
+        .iter()
+        .filter(|e| e.detail.as_deref() == Some("via=federation"))
+        .map(|e| format!("{} {} {}", e.actor, e.action, e.target))
+        .collect();
+    federated.sort();
+    assert_eq!(
+        federated,
+        [
+            format!("bob merge_request.comment {REPO}#1"),
+            format!("bob merge_request.create {REPO}#1"),
+            format!("bob merge_request.create {REPO}#2"),
+        ]
+    );
+
     let page = create(REPO, "nowhere").await;
     assert_eq!(page.status, StatusCode::BAD_REQUEST);
     assert!(page.body.contains("check that both branches exist"), "{}", page.body);

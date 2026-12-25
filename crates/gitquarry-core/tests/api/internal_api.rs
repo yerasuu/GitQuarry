@@ -1108,3 +1108,47 @@ async fn a_peer_s_comment_or_description_over_64_kib_is_refused() {
     let (status, json) = body_status(handler_mr_create(State(ctx), create).await).await;
     assert_eq!(status, StatusCode::OK, "{}", json["error"]);
 }
+
+/// The peer's own trail names its user, not the account here whose token it
+/// used (#1093).
+#[tokio::test]
+async fn what_a_peer_s_token_writes_is_audited_under_its_account() {
+    let dir = tempfile::tempdir().unwrap();
+    let (ctx, _target) = repo_with_a_merge_request(dir.path()).await;
+    let bytes = |json: serde_json::Value| Bytes::from(serde_json::to_vec(&json).unwrap());
+    let comment = async |number: u64| {
+        let form = serde_json::json!({ "repo": "acme/demo", "number": number, "author": "bob", "body": "hi" });
+        body_status(handler_mr_comment(State(Arc::clone(&ctx)), bytes(form)).await).await
+    };
+    let create = async |source_branch: &str| {
+        let form = serde_json::json!({
+            "repo": "acme/demo", "source_repo": "acme/demo", "source_branch": source_branch,
+            "target_branch": "main", "title": "t", "description": "", "author": "bob"
+        });
+        body_status(handler_mr_create(State(Arc::clone(&ctx)), bytes(form)).await).await
+    };
+
+    assert_eq!(comment(9).await.0, StatusCode::NOT_FOUND);
+    assert_eq!(create("nope").await.0, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(comment(1).await.0, StatusCode::OK);
+    let (status, opened) = create("feature").await;
+    assert_eq!(status, StatusCode::OK, "{opened}");
+
+    let mut trail: Vec<_> = storage::audit::list_recent(&ctx.backend(), &ctx.cipher)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|e| {
+            let detail = e.detail.unwrap_or_default();
+            format!("{} {} {} {detail}", e.actor, e.action, e.target)
+        })
+        .collect();
+    trail.sort();
+    assert_eq!(
+        trail,
+        [
+            "bob merge_request.comment acme/demo#1 via=federation".to_string(),
+            format!("bob merge_request.create acme/demo#{} via=federation", opened["number"]),
+        ]
+    );
+}

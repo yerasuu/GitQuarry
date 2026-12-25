@@ -1118,6 +1118,7 @@ serves for the running version.
 - The merge request tab of a remote repository stops reading a peer's list at 8 MiB and shows its first 500 merge requests, instead of keeping whatever the peer sent, which let a hostile one use up the server's memory. `/_api/pulls` now sends the newest 500 merge requests at most, up to 2 MiB, and says how many it leaves out in the `X-Gitquarry-Omitted` header, which that tab shows.
 - Showing a merge request with a very long thread, or the merge requests of a repository with many, no longer starts every read from the bucket at once: 32 at a time. In `/_api/v1`, a page of comments or reviews, and the comments of a merge request's view, no longer hold the whole thread in memory; what they answer doesn't change.
 - The words after the language of a fenced code block no longer end up as CSS classes of the page, which let the author of a README, issue or comment give the block the look of another part of the site.
+- A merge request opened or a comment sent through `POST /_api/pulls` and `/_api/pulls/comment`, as other instances do, is in the audit trail of the instance that receives it: `merge_request.create` and `merge_request.comment`, under the account the token belongs to and with `via=federation` as detail. It left no entry before.
 
 ### Upgrade notes
 

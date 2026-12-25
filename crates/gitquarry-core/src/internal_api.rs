@@ -503,6 +503,21 @@ pub async fn handler_mr_detail(
     )
 }
 
+/// Puts in the trail what the federation token of `account` did to merge
+/// request `number` of `repo`. Here and not in federation, which may stop
+/// waiting for the answer: a write that is done always has its entry.
+async fn audit_federated(ctx: &AppContext, account: &str, action: &str, repo: &str, number: u64) {
+    storage::audit::record(
+        ctx.backend().as_ref(),
+        &ctx.cipher,
+        account,
+        action,
+        &format!("{repo}#{number}"),
+        Some("via=federation".to_string()),
+    )
+    .await;
+}
+
 #[derive(Deserialize)]
 struct CreateMergeRequestBody {
     repo: String,
@@ -552,7 +567,10 @@ pub async fn handler_mr_create(State(ctx): State<Arc<AppContext>>, body: Bytes) 
         author: &req.author,
     };
     match merge_request::create(&ctx, &target, new, Locale::DEFAULT).await {
-        Ok(mr) => json_response(StatusCode::OK, &mr),
+        Ok(mr) => {
+            audit_federated(&ctx, &req.author, "merge_request.create", &req.repo, mr.number).await;
+            json_response(StatusCode::OK, &mr)
+        }
         Err(e) => merge_request_error("create", &e),
     }
 }
@@ -581,7 +599,10 @@ pub async fn handler_mr_comment(State(ctx): State<Arc<AppContext>>, body: Bytes)
         Err(resp) => return *resp,
     };
     match merge_request::add_comment(&ctx, &target, req.number, &req.author, text, Locale::DEFAULT).await {
-        Ok(()) => json_response(StatusCode::OK, &serde_json::json!({ "ok": true })),
+        Ok(()) => {
+            audit_federated(&ctx, &req.author, "merge_request.comment", &req.repo, req.number).await;
+            json_response(StatusCode::OK, &serde_json::json!({ "ok": true }))
+        }
         Err(e) => merge_request_error("comment", &e),
     }
 }
