@@ -714,7 +714,7 @@ fn page_routes(ctx: &Arc<AppContext>) -> Router<Arc<AppContext>> {
 /// The whole route table, layers included, with nothing bound yet: the pages
 /// only if `ctx.web_enabled`, else just the licence.
 ///
-/// Split out of [`run_server`] so `tests/webui_routes.rs` can assert
+/// Split out of [`run_server`] so `tests/pages/webui_routes.rs` can assert
 /// properties of the table itself (every mutation target answering a stray
 /// GET rather than axum's bare 405) without a listener, a bucket or a
 /// storage backend.
@@ -930,7 +930,7 @@ async fn secure_cookies_middleware(
 /// `<script>` tag smuggled past every [`esc`]/`maud` auto-escape still
 /// couldn't execute — the browser refuses on policy, not on hope the markup
 /// stayed clean. Same for an `onclick=` an injection might set, which no
-/// nonce could ever have covered anyway. `tests/webui_csp.rs` walks `src/`
+/// nonce could ever have covered anyway. `tests/pages/webui_csp.rs` walks `src/`
 /// and fails if any view goes back to an inline script, handler or
 /// `javascript:` URL. `style-src` is `'self'` alone, with
 /// no `'unsafe-inline'`, so no view may set a `style="..."` attribute —
@@ -941,7 +941,7 @@ async fn secure_cookies_middleware(
 /// paint through the CSSOM (`components::label_pill`). That directive can't be relaxed by a
 /// nonce either way, since CSP nonces cover `<style>` elements and never
 /// style attributes, so the class file is what keeps it tight —
-/// `tests/webui_csp.rs` fails if a view goes back to an attribute.
+/// `tests/pages/webui_csp.rs` fails if a view goes back to an attribute.
 const CSP: &str = "default-src 'self'; script-src 'self'; style-src 'self'; \
      img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
 

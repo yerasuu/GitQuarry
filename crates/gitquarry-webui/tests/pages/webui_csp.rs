@@ -166,8 +166,8 @@ async fn the_policy_allows_no_inline_style_or_script() {
     );
 }
 
-const UTILITIES_CSS: &str = include_str!("../src/webui/style/utilities.css");
-const SUMMARY_SOURCE: &str = include_str!("../src/webui/repo/summary.rs");
+const UTILITIES_CSS: &str = include_str!("../../src/webui/style/utilities.css");
+const SUMMARY_SOURCE: &str = include_str!("../../src/webui/repo/summary.rs");
 
 /// The names live in Rust and the colours in CSS, so a language added to
 /// one and not the other renders with no colour at all.

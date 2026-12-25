@@ -1,0 +1,36 @@
+//! Page chrome, security headers, proxies and the rest of the UI.
+
+mod search_web;
+mod webui_api;
+mod webui_artifacts_proxy;
+mod webui_audit;
+mod webui_changelog;
+mod webui_compound_path;
+mod webui_cookies;
+mod webui_csp;
+mod webui_csrf;
+mod webui_deleted_repo;
+mod webui_density_pref;
+mod webui_disabled;
+mod webui_error;
+mod webui_escaping;
+mod webui_export;
+mod webui_favicon;
+mod webui_federation_proxy;
+mod webui_flash;
+mod webui_footer;
+mod webui_health;
+mod webui_icons;
+mod webui_identicon;
+mod webui_index_cache;
+mod webui_language_tag;
+mod webui_locale_pref;
+mod webui_markdown;
+mod webui_markdown_mentions;
+mod webui_merge_abandoned;
+mod webui_page_chrome;
+mod webui_private_source_name;
+mod webui_routes;
+mod webui_saved_notices;
+mod webui_text_size;
+mod webui_theme_pref;

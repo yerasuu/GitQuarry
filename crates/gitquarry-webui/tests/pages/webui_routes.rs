@@ -15,7 +15,7 @@ use axum::http::{Request, StatusCode};
 use gitquarry_test_support::{ctx, send};
 use std::sync::Arc;
 
-const ROUTES_SOURCE: &str = include_str!("../src/webui/mod.rs");
+const ROUTES_SOURCE: &str = include_str!("../../src/webui/mod.rs");
 
 /// Every `.route("<path>", ...)` in `webui/mod.rs`, with the methods that
 /// registration names. Deliberately a source scan and not a list kept by

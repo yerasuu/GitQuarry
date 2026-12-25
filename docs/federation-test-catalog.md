@@ -826,7 +826,7 @@ Paths are under `crates/`. `fed` = `gitquarry-federation/tests`.
 | PR proxy | `fed/web_api_pulls.rs` (4), `fed/web_remote_pulls.rs` (3), `fed/peer_transport.rs` (1) | merge ceilings, scope across repos, replay |
 | Remote browse | `gitquarry-webui/tests/webui_remote_repo.rs`, `gitquarry-core/tests/peer_fetch.rs`, `webui_federation_proxy.rs` (peer segment) | banned peer, traversal in repo, hostile repo content |
 | Fork | `fed/domain_fork.rs` (3), `gitquarry-core/tests/api/internal_api.rs::fork_from_remote_rejects_a_namespace_the_acting_user_doesnt_control` | happy path through core, race, mid-failure cleanup, quota, group namespace |
-| Index, search, cache | `fed/peer_repos_cache.rs`, `fed/peer_listing.rs`, `fed/peer_outbound.rs::peer_repos_are_fetched_once_for_repeated_views`, `gitquarry-webui/tests/search_web.rs` (peer cases) | hostile metadata rendering |
+| Index, search, cache | `fed/peer_repos_cache.rs`, `fed/peer_listing.rs`, `fed/peer_outbound.rs::peer_repos_are_fetched_once_for_repeated_views`, `gitquarry-webui/tests/pages/search_web.rs` (peer cases) | hostile metadata rendering |
 | Rate limit, bodies | `fed/rate_limit.rs` (6), `fed/web.rs` (3), `fed/web_rate_limit_middleware.rs` (4), `webui_federation_proxy.rs` (2 body caps), `fed/peer_outbound.rs::an_oversized_peer_answer_is_refused` | endless body, slow body timeout, `unknown` key |
 | Shutdown | `fed/graceful_shutdown.rs` (3), `gitquarry-wire/tests/shutdown.rs` | sister reconcile pass in flight during drain |
 | Secrets | `fsck_archived_credentials.rs`, `domain_token.rs`, `domain_peer_credential.rs`, `config_check.rs` | log scan with trace, argv scan |
@@ -841,7 +841,7 @@ Tests live only in a crate's `tests/` and use the public API (real sockets and t
 |---|---|---|---|---|
 | 1 | Hostile seed: answer with thousands of candidates must not stall bootstrap or the tick (cap and total budget) and startup must bind before seeding finishes | `crates/gitquarry-federation/tests/gossip_bounds.rs` | F-012, F-013 | done (`gossip_bounds.rs`) |
 | 2 | Deleting a peer purges its user credentials and its sister secret; re-adding the same name starts with none | `crates/gitquarry-federation/tests/domain_peer_credential.rs` (extend) or `peer_delete.rs` | D-007, D-008, K-005 | done (`peer_identity.rs`) |
-| 3 | A synced mirror of a banned or deleted peer never appears in `/_search` | `crates/gitquarry-webui/tests/search_web.rs` (extend) | E-009, O-009, O-010 | done (`search_web.rs`) |
+| 3 | A synced mirror of a banned or deleted peer never appears in `/_search` | `crates/gitquarry-webui/tests/pages/search_web.rs` (extend) | E-009, O-009, O-010 | done (`search_web.rs`) |
 | 4 | Invalid or negative `expires_days` on token create is rejected, not "never"; plus an expiry cap | `crates/gitquarry-federation/tests/web_tokens.rs` (extend) | J-005 | done (`web_tokens.rs`) |
 | 5 | Anonymous `/_remote/<peer>/<repo>` trigger: bounded (rate limit or only peer-listed repos), no unbounded mirror dirs, fetch has a timeout | `crates/gitquarry-webui/tests/webui_remote_repo.rs` | M-002, M-003, M-008 | done (`webui_remote_repo.rs`, `gitquarry-core/tests/peer_fetch.rs`) |
 | 6 | PR-proxy handlers never return core's internal error text (`list`, `detail`, `create`, `comment`, `merge`) | `crates/gitquarry-federation/tests/web_api_pulls.rs` (extend) | L-009 | done (`web_api_pulls.rs`) |

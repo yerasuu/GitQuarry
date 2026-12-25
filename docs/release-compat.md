@@ -92,7 +92,7 @@ compat: stop-the-world
 - It is the first non-blank line that isn't a Markdown heading: right under
   `# vX.Y.Z`. The reason goes in the paragraph after it.
 - No other line of the file starts with `compat:`, not even an equal one.
-- Checked by `crates/gitquarry-webui/tests/webui_changelog.rs` for every
+- Checked by `crates/gitquarry-webui/tests/pages/webui_changelog.rs` for every
   release from v0.7.0 on, through `gitquarry_core::migrations::compat::declared`.
 
 A release is **stop-the-world** when any of these holds against the

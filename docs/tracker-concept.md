@@ -236,7 +236,7 @@ Still to come (names are the plan's):
 ## Verification
 
 - `cargo test` at each phase boundary — Phase 0's fallback (an issue stored with only `status` reading as the default pair's state) is covered in `crates/gitquarry-tracker/tests/storage_issues.rs`.
-- Phase 1: integration test asserting a bound-column move actually flips the issue's state, and that an unbound column move doesn't (`crates/gitquarry-tracker/tests/domain_board_workflow.rs`, `crates/gitquarry-webui/tests/webui_repo_board_workflow.rs`).
+- Phase 1: integration test asserting a bound-column move actually flips the issue's state, and that an unbound column move doesn't (`crates/gitquarry-tracker/tests/domain_board_workflow.rs`, `crates/gitquarry-webui/tests/tracker/webui_repo_board_workflow.rs`).
 - Phase 2: dependency validation tests (self-reference rejected, cross-repo reference rejected, symmetric `blocks`/`blocked_by` write).
 - Issue index: `crates/gitquarry-tracker/tests/domain_issue_index.rs` (a view's reads don't grow with the repo, stale entries fall back and heal, a pending marker forces the scan, indexed answers equal the scan on a generated repo).
 - Phase 3: burndown/cumulative-flow computed from a scripted transition history, checked against hand-computed expected output.

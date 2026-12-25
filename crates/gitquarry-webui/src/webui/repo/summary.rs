@@ -486,7 +486,7 @@ async fn render_sidebar(
 /// colours themselves are Linguist's (`languages.yml`) and live in
 /// `style/utilities.css` as `.lang-c-<slug>`: a class, not a `style`
 /// attribute, because the CSP allows no inline styles and no nonce can
-/// cover an attribute. `tests/webui_csp.rs` fails if a slug here has no
+/// cover an attribute. `tests/pages/webui_csp.rs` fails if a slug here has no
 /// rule there.
 ///
 /// `JSX` has no colour of its own in Linguist (`.jsx` is just JavaScript

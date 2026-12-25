@@ -133,7 +133,7 @@
 
 /* Language colours, keyed by `summary::language_class`'s slug. The names
    live in Rust (`summary::known_language_slug`) and the colours here, one
-   source each; `tests/webui_csp.rs` fails if a slug has no rule. Values are
+   source each; `tests/pages/webui_csp.rs` fails if a slug has no rule. Values are
    linguist's own. */
 .lang-c-c { background: #555555; }
 .lang-c-cpp { background: #f34b7d; }

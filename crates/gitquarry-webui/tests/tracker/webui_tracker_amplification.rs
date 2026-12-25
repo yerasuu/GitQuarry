@@ -64,7 +64,7 @@ async fn the_new_issue_form_reads_its_templates_from_git_once_per_commit() {
             "--exact",
             "--ignored",
             "--nocapture",
-            "new_issue_form_under_a_logging_git",
+            "webui_tracker_amplification::new_issue_form_under_a_logging_git",
         ])
         .env("PATH", path.unwrap())
         .env("GIT_CALL_LOG", &log)

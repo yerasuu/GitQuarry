@@ -18,8 +18,8 @@ use std::net::SocketAddr;
 use std::path::Path;
 use std::sync::Arc;
 
-const ROUTES_SOURCE: &str = include_str!("../src/webui/mod.rs");
-const ASSET_ROUTES_SOURCE: &str = include_str!("../src/webui/assets.rs");
+const ROUTES_SOURCE: &str = include_str!("../../src/webui/mod.rs");
+const ASSET_ROUTES_SOURCE: &str = include_str!("../../src/webui/assets.rs");
 
 /// The licence and what its page links: the pages that stay.
 const LICENSE: [&str; 3] = ["/_license", "/_assets/style.css", "/_assets/favicon.svg"];
