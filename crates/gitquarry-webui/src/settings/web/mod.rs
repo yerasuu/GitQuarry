@@ -28,7 +28,7 @@ use gitquarry_core::storage;
 use gitquarry_core::storage::Cas;
 use gitquarry_core::storage::entities::ServerSettings;
 use gitquarry_i18n::web::chrome;
-use maud::{Markup, html};
+use maud::{Html, html};
 pub(crate) use mirrors_cache::{handler_settings_mirrors_cache_get, handler_settings_mirrors_cache_post};
 pub(crate) use network::{handler_settings_network_get, handler_settings_network_post};
 pub(crate) use oidc::{handler_settings_oidc_get, handler_settings_oidc_post};
@@ -141,7 +141,7 @@ fn settings_sections(locale: gitquarry_i18n::Locale) -> [(&'static str, &'static
 /// Same sidebar-plus-content shell [`crate::webui::account_settings_page`]
 /// gives `/_account/*` — `content` is one section's own body, this wraps it
 /// with the sidebar naming every section and highlighting `active`.
-fn settings_page(active: &str, content: Markup, locale: gitquarry_i18n::Locale) -> Markup {
+fn settings_page(active: &str, content: Html, locale: gitquarry_i18n::Locale) -> Html {
     let sections = settings_sections(locale);
     let title = sections
         .iter()
@@ -182,7 +182,7 @@ enum Applies {
 
 /// `p.muted` above every section's own form, same "where does this go"
 /// prose the old single-page layout showed once.
-fn saved_in_bucket_prose(applies: Applies, locale: gitquarry_i18n::Locale) -> Markup {
+fn saved_in_bucket_prose(applies: Applies, locale: gitquarry_i18n::Locale) -> Html {
     use gitquarry_i18n::web::settings as t;
     let suffix = match applies {
         Applies::AtStartup => t::settings_saved_in_bucket_suffix(locale),
@@ -199,7 +199,7 @@ async fn render_page(
     ctx: &AppContext,
     headers: &HeaderMap,
     active: &'static str,
-    content: Markup,
+    content: Html,
     locale: gitquarry_i18n::Locale,
 ) -> Response {
     let topnav = login::topnav(ctx, headers).await;

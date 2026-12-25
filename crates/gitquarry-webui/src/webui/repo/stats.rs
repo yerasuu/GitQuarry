@@ -6,7 +6,7 @@ use anyhow::Result;
 use gitquarry_core::git;
 use gitquarry_i18n::Locale;
 use gitquarry_i18n::web::repo::stats as t;
-use maud::{Markup, html};
+use maud::{Html, html};
 use std::collections::BTreeMap;
 use std::path::Path as FsPath;
 
@@ -31,7 +31,7 @@ pub async fn render_stats(bare_repo: &FsPath, rev: &str, locale: Locale) -> Resu
     .into_string())
 }
 
-fn bar_table(rows: impl Iterator<Item = (u64, String)>, locale: Locale) -> Markup {
+fn bar_table(rows: impl Iterator<Item = (u64, String)>, locale: Locale) -> Html {
     let rows: Vec<(u64, String)> = rows.collect();
     let max = rows.iter().map(|(n, _)| *n).max().unwrap_or(1).max(1);
     html! {

@@ -20,7 +20,7 @@ use axum::response::{Html, IntoResponse, Redirect, Response};
 use gitquarry_core::auth::entities::{Group, User};
 use gitquarry_core::storage;
 use gitquarry_core::storage::entities::{OwnerRef, RepoConfig};
-use maud::{Markup, html};
+use maud::{Html as Markup, html};
 
 pub(crate) async fn handler_repos_get(
     State(ctx): State_,

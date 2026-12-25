@@ -9,7 +9,7 @@
 //! it exists alongside this as an opt-in override; this stays the fallback
 //! for every account that never uploads one, see [`account_avatar`].
 
-use maud::{Markup, html};
+use maud::{Html, html};
 use sha2::{Digest, Sha256};
 
 /// `seed` is typically a username — same seed always produces the same
@@ -21,7 +21,7 @@ use sha2::{Digest, Sha256};
 /// under both densities and all three text sizes. The one call site that
 /// needs a fixed pixel size asks for it explicitly, via
 /// [`account_avatar_sized`].
-pub(crate) fn identicon(seed: &str) -> Markup {
+pub(crate) fn identicon(seed: &str) -> Html {
     identicon_impl(seed, None)
 }
 
@@ -33,7 +33,7 @@ pub(crate) fn identicon(seed: &str) -> Markup {
 /// calling [`identicon`] directly rather than paying for a lookup just for
 /// this — the identicon fallback is deliberately cheap enough that skipping
 /// an avatar in those spots isn't a correctness issue, only a cosmetic one.
-pub(crate) fn account_avatar(username: &str, avatar_content_type: Option<&str>) -> Markup {
+pub(crate) fn account_avatar(username: &str, avatar_content_type: Option<&str>) -> Html {
     account_avatar_impl(username, avatar_content_type, None)
 }
 
@@ -42,11 +42,11 @@ pub(crate) fn account_avatar(username: &str, avatar_content_type: Option<&str>) 
 /// is the subject of the page rather than an ornament on a row. Everywhere
 /// else takes the `em`-relative default, so the avatar keeps its proportion
 /// to the name it belongs to under both densities and all three text sizes.
-pub(crate) fn account_avatar_sized(username: &str, avatar_content_type: Option<&str>, size_px: u32) -> Markup {
+pub(crate) fn account_avatar_sized(username: &str, avatar_content_type: Option<&str>, size_px: u32) -> Html {
     account_avatar_impl(username, avatar_content_type, Some(size_px))
 }
 
-fn account_avatar_impl(username: &str, avatar_content_type: Option<&str>, size_px: Option<u32>) -> Markup {
+fn account_avatar_impl(username: &str, avatar_content_type: Option<&str>, size_px: Option<u32>) -> Html {
     let class = if size_px.is_some() {
         "avatar avatar-fixed"
     } else {
@@ -61,7 +61,7 @@ fn account_avatar_impl(username: &str, avatar_content_type: Option<&str>, size_p
     }
 }
 
-fn identicon_impl(seed: &str, size_px: Option<u32>) -> Markup {
+fn identicon_impl(seed: &str, size_px: Option<u32>) -> Html {
     let digest = Sha256::digest(seed.as_bytes());
     let hue = u32::from(digest[0]) * 360 / 256;
     // Only the left 3 columns are hashed; columns 3-4 mirror columns 1-0,

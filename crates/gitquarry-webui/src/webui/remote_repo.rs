@@ -466,12 +466,12 @@ fn render_remote_fork_form(
     viewer: &User,
     headers: &HeaderMap,
     locale: Locale,
-) -> maud::Markup {
+) -> maud::Html {
     use gitquarry_i18n::web::repo::summary as t;
     let default_name = repo_name.rsplit('/').next().unwrap_or(repo_name);
     maud::html! {
         form method="post" action=(format!("/_fork/{}", webui::url_encode(repo_name))) class="fork-form" {
-            (maud::PreEscaped(webui::csrf_field(headers)))
+            (crate::webui::PreEscaped(webui::csrf_field(headers)))
             input type="hidden" name="peer" value=(peer_name);
             input type="hidden" name="source" value=(repo_name);
             input type="hidden" name="namespace" value=(viewer.username);

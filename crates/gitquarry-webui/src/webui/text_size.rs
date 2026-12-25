@@ -147,7 +147,7 @@ pub(crate) fn render_text_size_buttons(return_to: &str, current: TextSize, csrf_
                 form method="post" action="/_prefs/text_size" class="inline-form" data-async
                     data-async-target="#text-size-buttons"
                     data-class-target="#about-body" data-class-value=(size.div_class()) {
-                    (maud::PreEscaped(csrf_field))
+                    (crate::webui::PreEscaped(csrf_field))
                     input type="hidden" name="size" value=(size.as_cookie());
                     input type="hidden" name="return_to" value=(return_to);
                     button type="submit" class={"size-btn" @if size == current { " active" }} title=(title) aria-label=(title) { (glyph) }

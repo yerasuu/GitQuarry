@@ -2,8 +2,9 @@
 //! window (`domain::repo::DELETE_GRACE_SECS`), restoring it.
 
 use super::RepoConfForm;
+use crate::webui::PreEscaped;
 use crate::webui::repo_link;
-use maud::{Markup, PreEscaped, html};
+use maud::{Html, html};
 
 /// `deleted_at` set means `domain::repo::delete` already ran and the repo
 /// is sitting in its grace window — show the restore action instead of the
@@ -22,7 +23,7 @@ pub fn render_delete_repo_form(
     retry_delete: Option<&RepoConfForm>,
     retry_purge: Option<&RepoConfForm>,
     locale: gitquarry_i18n::Locale,
-) -> Markup {
+) -> Html {
     match deleted_at {
         Some(deleted_at) => render_restore_repo_form(repo_name, deleted_at, csrf, retry_purge, locale),
         None => render_delete_form(repo_name, csrf, retry_delete, locale),
@@ -48,7 +49,7 @@ fn render_delete_form(
     csrf: &str,
     retry: Option<&RepoConfForm>,
     locale: gitquarry_i18n::Locale,
-) -> Markup {
+) -> Html {
     use gitquarry_i18n::web::repo_settings as t;
     let confirm_name = retry.map_or("", |f| f.confirm_name.as_str());
     html! {
@@ -100,7 +101,7 @@ fn render_restore_repo_form(
     csrf: &str,
     retry: Option<&RepoConfForm>,
     locale: gitquarry_i18n::Locale,
-) -> Markup {
+) -> Html {
     use gitquarry_i18n::web::repo_settings as t;
     let days_left = gitquarry_core::domain::repo::grace_seconds_remaining(deleted_at).div_ceil(86_400);
     let confirm_name = retry.map_or("", |f| f.confirm_name.as_str());

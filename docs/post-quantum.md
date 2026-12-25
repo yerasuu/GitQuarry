@@ -62,7 +62,7 @@ provider decides whether to accept it.
 
 ### ssh
 
-The ssh server (russh 0.65.4, default algorithm preferences) offers `mlkem768x25519-sha256`
+The ssh server (russh 0.67.1, default algorithm preferences) offers `mlkem768x25519-sha256`
 first ([RFC 10042](https://www.rfc-editor.org/rfc/rfc10042)). OpenSSH 10.0 and
 later prefer it ([OpenSSH release notes](https://www.openssh.org/releasenotes.html)).
 9.9 offers it too, behind sntrup761, which this server does not have, so it also
@@ -108,9 +108,9 @@ In Rust, russh ships it from 0.66.0, on by default
 ([russh 0.66.0](https://github.com/warp-tech/russh/releases/tag/v0.66.0)), and
 ssh-key from 0.7.0, behind the `mldsa44-ed25519` feature
 ([ssh-key changelog](https://github.com/RustCrypto/SSH/blob/master/ssh-key/CHANGELOG.md)).
-`Cargo.lock` pins russh 0.65.4 and ssh-key 0.7.0-rc.12, which have neither, so
-this server cannot accept an ML-DSA user key: keep an Ed25519 key registered.
-Upstream support is no longer what blocks this (kb #283).
+`crates/gitquarry-core/Cargo.toml` builds russh 0.67.1 without its `key-mldsa`
+feature, so this server does not accept an ML-DSA user key: keep an Ed25519 key
+registered. Upstream support is no longer what blocks this (kb #283).
 
 ### Commit and tag signatures
 

@@ -2,6 +2,7 @@
 
 use super::fields::{self, FieldChoices, IssueField};
 use super::{can_moderate_comments, state_label, status_badge_class, tracker_unavailable};
+use crate::webui::PreEscaped;
 use crate::webui::repo::components::{label_pill, unreadable_notice};
 use crate::webui::{AppError, csrf_field, repo_link, tracker_client, url_encode};
 use axum::http::HeaderMap;
@@ -16,7 +17,7 @@ use gitquarry_wire::tracker::{
     MAX_QUERY_TERMS, MilestoneFilter as QueryMilestone, MilestoneStatus, MilestoneSummaryDto, QueryError,
     QueryErrorKind, QuerySort, StateFilter,
 };
-use maud::{Markup, PreEscaped, html};
+use maud::{Html, html};
 use std::collections::HashMap;
 
 /// Issues on one page of the list.
@@ -375,7 +376,7 @@ fn describe_error(error: &QueryError, locale: Locale) -> String {
 /// `status` is one of `"open"`/`"closed"`/`"all"`; an unrecognized value
 /// behaves like `"all"` (see [`render_issues_list`]'s own filter). Each tab
 /// carries how many issues it would list under the other filters.
-fn status_tabs(repo_name: &str, query: &IssueListQuery, counts: [usize; 3], locale: Locale) -> Markup {
+fn status_tabs(repo_name: &str, query: &IssueListQuery, counts: [usize; 3], locale: Locale) -> Html {
     let status = query.status;
     let tabs: Vec<(&str, String, String)> = [
         ("open", t::open_status(locale), counts[0]),

@@ -8,6 +8,7 @@
 
 use super::mirror_deletions::{render_deletions, render_ref_status};
 use super::{FlashOutcome, RepoConfForm};
+use crate::webui::PreEscaped;
 use crate::webui::{AppError, non_empty, repo_link, settings_section};
 use anyhow::Result;
 use gitquarry_core::app::AppContext;
@@ -21,7 +22,7 @@ use gitquarry_mirror_external::deletion::PendingDeletion;
 use gitquarry_mirror_external::domain::{self, DeleteConfirmation, MirrorRecords, RestorableRecords};
 use gitquarry_mirror_external::force::ForcedOverwrite;
 use gitquarry_mirror_external::release_link::ExternalReleaseLink;
-use maud::{Markup, PreEscaped, html};
+use maud::{Html, html};
 use std::collections::{BTreeSet, HashMap};
 
 /// Every linked MR for every mirror in `mirrors` that has `sync_merge_requests`
@@ -350,7 +351,7 @@ fn render_delete_confirmation(
     shown: &ShownMirrorDelete,
     csrf: &str,
     locale: gitquarry_i18n::Locale,
-) -> Markup {
+) -> Html {
     use gitquarry_i18n::web::repo_settings as t;
     let records = &shown.records;
     html! {
@@ -379,7 +380,7 @@ pub(crate) struct MirrorRows<'a> {
     pub release_links: &'a HashMap<String, Vec<ExternalReleaseLink>>,
 }
 
-pub(super) fn ref_status_pill(ref_name: &str, status: &RefSyncStatus, locale: gitquarry_i18n::Locale) -> Markup {
+pub(super) fn ref_status_pill(ref_name: &str, status: &RefSyncStatus, locale: gitquarry_i18n::Locale) -> Html {
     use gitquarry_i18n::web::repo_settings as t;
     let (text, title, class) = match status {
         RefSyncStatus::InSync => (t::ref_status_in_sync(locale), None, "badge ok"),
@@ -402,7 +403,7 @@ fn render_mirror_form(
     existing: Option<(&ExternalMirror, &str)>,
     csrf: &str,
     locale: gitquarry_i18n::Locale,
-) -> Markup {
+) -> Html {
     use gitquarry_i18n::web::repo_settings as t;
     let action_url = repo_link(repo_name, "settings", "").to_string();
     let blank = ExternalMirror {
@@ -580,7 +581,7 @@ fn render_mr_links_table(
     links: &[ExternalPrLink],
     provider: ExternalMirrorProvider,
     locale: gitquarry_i18n::Locale,
-) -> Markup {
+) -> Html {
     use gitquarry_i18n::web::repo_settings as t;
     // Each forge's own way of writing the number, as its pages show it.
     let external_sigil = match provider {
@@ -621,7 +622,7 @@ pub(crate) fn render_mirrors_section(
     delete_confirm: Option<&ShownMirrorDelete>,
     csrf: &str,
     locale: gitquarry_i18n::Locale,
-) -> Markup {
+) -> Html {
     use gitquarry_i18n::web::repo_settings as t;
     let MirrorRows {
         mr_links,

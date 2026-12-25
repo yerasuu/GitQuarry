@@ -226,7 +226,7 @@ pub(crate) async fn handler_index(
                         @if repo.archived {
                             " " span class="badge" { "archived" }
                         }
-                        (maud::PreEscaped(crate::webui::topic_badges(&repo.topics)))
+                        (crate::webui::PreEscaped(crate::webui::topic_badges(&repo.topics)))
                         code class="clone-url" { "ssh://" (ssh_host) ":" (ssh_port) "/" (repo.name) }
                     }
                     @if let Some(desc) = &repo.description {
@@ -277,7 +277,7 @@ pub(crate) async fn handler_index(
                             }
                         }
                     }
-                    div class="rl-topics" { (maud::PreEscaped(crate::webui::topic_badges(&repo.topics))) }
+                    div class="rl-topics" { (crate::webui::PreEscaped(crate::webui::topic_badges(&repo.topics))) }
                     div class="rl-meta" {
                         @if let Some(lang) = &repo.primary_language {
                             span {
@@ -302,7 +302,7 @@ pub(crate) async fn handler_index(
                             a href=(format!("/_remote/{}/{}", url_encode(peer_name), url_encode(&repo.name))) {
                                 (repo.name)
                             }
-                            (maud::PreEscaped(crate::webui::topic_badges(&repo.topics)))
+                            (crate::webui::PreEscaped(crate::webui::topic_badges(&repo.topics)))
                         }
                         @if let Some(desc) = &repo.description {
                             @if !desc.is_empty() {
@@ -426,7 +426,7 @@ pub(crate) async fn handler_index(
                 @if !all_topics.is_empty() {
                     div class="card card-pad sidebar-box" {
                         h4 class="sidebar-box-title" { "browse by topic" }
-                        div class="index-topics" { (maud::PreEscaped(crate::webui::topic_badges(&all_topics))) }
+                        div class="index-topics" { (crate::webui::PreEscaped(crate::webui::topic_badges(&all_topics))) }
                     }
                 }
             }

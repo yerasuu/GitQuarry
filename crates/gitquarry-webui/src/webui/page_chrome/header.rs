@@ -32,7 +32,7 @@ pub(crate) fn admin_header(active: &str, federation: bool, locale: gitquarry_i18
     let tabs = &tabs[..];
     maud::html! {
         (title_bar(active_tab_label(tabs, active), None, None, None, None, maud::html! {}))
-        (tabs_bar(tabs, active, &maud::html! {}, &chrome::page_tabs_nav_label(locale), &chrome::page_tabs_toggle_label(locale)))
+        (tabs_bar(tabs, active, "", &chrome::page_tabs_nav_label(locale), &chrome::page_tabs_toggle_label(locale)))
     }
     .into_string()
 }
@@ -183,13 +183,12 @@ pub(crate) fn header_bar(repo_name: &str, rev: &str, active: &str, extras: Heade
             )
         })
         .collect();
-    let menu_extra = maud::PreEscaped(menu_extra.to_string());
-    let below_header = maud::PreEscaped(below_header.to_string());
-    let sub_tabs = maud::PreEscaped(sub_tabs.to_string());
+    let below_header = crate::webui::PreEscaped(below_header);
+    let sub_tabs = crate::webui::PreEscaped(sub_tabs);
     maud::html! {
         (title)
         (below_header)
-        (tabs_bar(&tabs, active, &menu_extra, &chrome::page_tabs_nav_label(locale), &chrome::page_tabs_toggle_label(locale)))
+        (tabs_bar(&tabs, active, menu_extra, &chrome::page_tabs_nav_label(locale), &chrome::page_tabs_toggle_label(locale)))
         (sub_tabs)
     }
     .into_string()
@@ -198,7 +197,7 @@ pub(crate) fn header_bar(repo_name: &str, rev: &str, active: &str, extras: Heade
 /// The part of [`header_bar`] that shows the repo's own config (name,
 /// visibility, archived, description), apart so that an async save of it can
 /// replace the `#title-bar` of the page it was sent from.
-pub(crate) fn repo_title_bar(repo_name: &str, rev: &str, active: &str, extras: &HeaderExtras<'_>) -> maud::Markup {
+pub(crate) fn repo_title_bar(repo_name: &str, rev: &str, active: &str, extras: &HeaderExtras<'_>) -> maud::Html {
     let &HeaderExtras {
         display_name,
         description,

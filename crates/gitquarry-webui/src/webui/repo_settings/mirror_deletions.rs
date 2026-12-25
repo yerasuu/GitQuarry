@@ -14,6 +14,7 @@
 
 use super::mirrors::ref_status_pill;
 use super::{FlashOutcome, RepoConfForm};
+use crate::webui::PreEscaped;
 use crate::webui::{AppError, repo_link};
 use anyhow::Result;
 use gitquarry_core::app::{AppContext, ResolvedRepo};
@@ -27,7 +28,7 @@ use gitquarry_mirror_external::deletion::{
 use gitquarry_mirror_external::divergence::MirrorRefName;
 use gitquarry_mirror_external::domain;
 use gitquarry_mirror_external::releases::{ReleaseDeletionBlock, ReleaseDeletionPreview};
-use maud::{Markup, PreEscaped, html};
+use maud::{Html, html};
 use std::collections::HashMap;
 
 /// Longest ref name a form entry may carry; git's own limit is far higher
@@ -413,7 +414,7 @@ pub(super) fn render_ref_status(
     mirror: &ExternalMirror,
     csrf: &str,
     locale: gitquarry_i18n::Locale,
-) -> Markup {
+) -> Html {
     use gitquarry_i18n::web::repo_settings as t;
     let (tags, branches): (Vec<_>, Vec<_>) = mirror
         .ref_status
@@ -514,7 +515,7 @@ fn decision_form(
     action: &str,
     label: String,
     entries: &[&PendingDeletion],
-) -> Markup {
+) -> Html {
     let encoded = entries.iter().map(|r| Entry::encode(r)).collect::<Vec<_>>().join("\n");
     html! {
         form method="post" action=(action_url) class="inline-form" {
@@ -537,7 +538,7 @@ pub(super) fn render_deletions(
     records: &[PendingDeletion],
     csrf: &str,
     locale: gitquarry_i18n::Locale,
-) -> Markup {
+) -> Html {
     use gitquarry_i18n::web::repo_settings as t;
     let action_url = repo_link(repo_name, "settings", "").to_string();
     let queue: Vec<&PendingDeletion> = records.iter().filter(|r| !r.status.is_record()).collect();

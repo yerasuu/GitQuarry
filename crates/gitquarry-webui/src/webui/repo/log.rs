@@ -3,13 +3,14 @@
 
 use super::LOG_PAGE_SIZE;
 use super::components::{commit_avatars, commit_table_with_stats};
+use crate::webui::PreEscaped;
 use crate::webui::{breadcrumbs, repo_link, url_encode};
 use anyhow::Result;
 use gitquarry_core::app::AppContext;
 use gitquarry_core::git;
 use gitquarry_i18n::Locale;
 use gitquarry_i18n::web::repo::log as t;
-use maud::{PreEscaped, html};
+use maud::html;
 use std::path::Path as FsPath;
 
 #[allow(clippy::too_many_arguments)]

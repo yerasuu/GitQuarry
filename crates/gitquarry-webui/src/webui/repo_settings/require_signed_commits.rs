@@ -4,12 +4,13 @@
 //! own doc comment); this only edits which branches count.
 
 use super::{FlashOutcome, RepoConfForm};
+use crate::webui::PreEscaped;
 use crate::webui::{AppError, non_empty, repo_link, settings_section};
 use gitquarry_core::domain;
 use gitquarry_core::storage::Cas;
 use gitquarry_core::storage::entities::RepoConfig;
 use gitquarry_core::storage::remote::Manifest;
-use maud::{Markup, PreEscaped, html};
+use maud::{Html, html};
 
 /// `form.signed_required` is comma-separated (same convention as
 /// `protected_branches::save_protected_branches`), each name checked
@@ -51,7 +52,7 @@ pub fn render_require_signed_commits_form(
     csrf: &str,
     retry: Option<&RepoConfForm>,
     locale: gitquarry_i18n::Locale,
-) -> Markup {
+) -> Html {
     let branches: Vec<&str> = manifest
         .refs
         .keys()

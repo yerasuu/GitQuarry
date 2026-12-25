@@ -1,6 +1,7 @@
 //! The add/edit form of a publish mirror: what it shows and how a submission
 //! becomes a [`PublishMirror`].
 
+use crate::webui::PreEscaped;
 use crate::webui::repo_link;
 use crate::webui::repo_settings::RepoConfForm;
 use crate::webui::repo_settings::checkbox;
@@ -10,7 +11,7 @@ use gitquarry_mirror_external::publish::{
     FilterConfig, FilterMode, IdentityMapping, MirrorToken, PublishMirror, PublishMode, Publisher, SecretAllow,
     UnmappedPolicy,
 };
-use maud::{Markup, PreEscaped, html};
+use maud::{Html, html};
 
 /// Applies the form's fields over `mirror` (a stored one on edit, so its id
 /// survives). `Err` carries a message for the flash; everything that reaches
@@ -160,7 +161,7 @@ pub(super) fn render_form(
     retry: Option<&RepoConfForm>,
     csrf: &str,
     locale: Locale,
-) -> Markup {
+) -> Html {
     let action_url = repo_link(repo_name, "settings", "").to_string();
     // One form per mirror on the page, plus the empty one.
     let id_prefix = existing.map_or("new", |(mirror, _)| mirror.id.as_str());

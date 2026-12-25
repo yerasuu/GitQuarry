@@ -2,12 +2,13 @@
 //! last touched each line.
 
 use super::MAX_BLOB_BYTES;
+use crate::webui::PreEscaped;
 use crate::webui::{breadcrumbs, repo_link};
 use anyhow::Result;
 use gitquarry_core::git;
 use gitquarry_core::validate;
 use gitquarry_i18n::Locale;
-use maud::{PreEscaped, html};
+use maud::html;
 use std::path::Path as FsPath;
 
 pub async fn render_blame(

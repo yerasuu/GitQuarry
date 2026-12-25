@@ -16,6 +16,7 @@
 //! `crate::webui::account_settings_page`'s own doc comment).
 
 use super::{login, reauth};
+use crate::webui::PreEscaped;
 use crate::webui::{
     AppError, Flash, State_, account_settings_page, csrf_field, effective_locale, federation_ui_active, field,
     layout_for_viewer, render_flash, require_csrf, require_login, settings_section,
@@ -28,7 +29,7 @@ use gitquarry_core::auth::domain;
 use gitquarry_core::auth::entities::User;
 use gitquarry_core::storage::Cas;
 use gitquarry_core::validate::normalize_newlines;
-use maud::{Markup, PreEscaped, html};
+use maud::{Html, html};
 
 const ACTION_URL: &str = "/_account/keys";
 
@@ -231,7 +232,7 @@ pub(crate) async fn handler_keys_post(
 
 /// The SSH key table alone, wrapped in a stable `id` so a removal can swap
 /// just this fragment instead of the whole page.
-fn render_ssh_keys_table(user: &User, csrf: &str, locale: gitquarry_i18n::Locale) -> Markup {
+fn render_ssh_keys_table(user: &User, csrf: &str, locale: gitquarry_i18n::Locale) -> Html {
     use gitquarry_i18n::web::auth::security as t;
     html! {
         div id="ssh-keys-table" {
@@ -263,7 +264,7 @@ fn render_ssh_keys_table(user: &User, csrf: &str, locale: gitquarry_i18n::Locale
 /// [`render_ssh_keys_table`] uses. Unlike that one, the fingerprint shown
 /// is already stored on `GpgKeyEntry` (see its own doc comment): nothing
 /// here calls into `crate::gpg` at all, this is a plain sync render.
-fn render_gpg_keys_table(user: &User, csrf: &str, locale: gitquarry_i18n::Locale) -> Markup {
+fn render_gpg_keys_table(user: &User, csrf: &str, locale: gitquarry_i18n::Locale) -> Html {
     use gitquarry_i18n::web::auth::security as t;
     html! {
         div id="gpg-keys-table" {
@@ -290,7 +291,7 @@ fn render_gpg_keys_table(user: &User, csrf: &str, locale: gitquarry_i18n::Locale
     }
 }
 
-fn render_keys_page(user: &User, csrf: &str, message: Option<Flash>, locale: gitquarry_i18n::Locale) -> Markup {
+fn render_keys_page(user: &User, csrf: &str, message: Option<Flash>, locale: gitquarry_i18n::Locale) -> Html {
     use gitquarry_i18n::web::auth::security as t;
     // Only asked for where there is something to re-prove: an account with
     // neither a password nor a TOTP secret has no second factor, and

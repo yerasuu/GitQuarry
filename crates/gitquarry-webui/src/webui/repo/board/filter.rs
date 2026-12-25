@@ -10,7 +10,7 @@ use crate::webui::{AppError, url_encode};
 use gitquarry_i18n::Locale;
 use gitquarry_i18n::web::repo::board as t;
 use gitquarry_wire::tracker::{CardRefDto, MilestoneSummaryDto};
-use maud::{Markup, html};
+use maud::{Html, html};
 use std::collections::{BTreeSet, HashMap};
 
 /// A search is matched against every card on the board and echoed into the
@@ -108,7 +108,7 @@ impl<'a> BoardFilter<'a> {
         milestones: &[MilestoneSummaryDto],
         assignees: &BTreeSet<&str>,
         locale: Locale,
-    ) -> Markup {
+    ) -> Html {
         html! {
             form method="get" action=(action) class="board-toolbar" role="search" {
                 input type="hidden" name="view" value="board";

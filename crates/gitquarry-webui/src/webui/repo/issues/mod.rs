@@ -11,6 +11,7 @@
 //! this crate (`docs/tracker-binary-split-concept.md`).
 
 use crate::auth::web::login;
+use crate::webui::PreEscaped;
 use crate::webui::{AppError, csrf_field, url_encode};
 use axum::http::HeaderMap;
 use detail::render_issue_actions;
@@ -21,7 +22,7 @@ use gitquarry_core::storage::entities::RepoConfig;
 use gitquarry_i18n::Locale;
 use gitquarry_i18n::web::repo::issues as t;
 use gitquarry_wire::tracker::{IssueStatus, IssueSummary};
-use maud::{Markup, PreEscaped, html};
+use maud::{Html, html};
 use templates::NewIssueTemplates;
 
 mod detail;
@@ -96,7 +97,7 @@ pub fn render_new_issue_form(
     error: Option<&str>,
     headers: &HeaderMap,
     locale: Locale,
-) -> Markup {
+) -> Html {
     let NewIssueDraft {
         title,
         body,

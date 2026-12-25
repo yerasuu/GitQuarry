@@ -171,7 +171,7 @@ pub(crate) async fn sync_account_pref(
 /// active state has to live in that one replaced element, not a sibling
 /// left untouched. [`super::page_chrome::layout`] renders this directly in
 /// the topbar.
-pub fn render_theme_toggle(theme: &str, csrf_field: &str) -> maud::Markup {
+pub fn render_theme_toggle(theme: &str, csrf_field: &str) -> maud::Html {
     maud::html! {
         // `data-html-attr="data-theme"`: `style/app.js`'s submit handler
         // applies the clicked button's own value to `<html data-theme>`
@@ -180,7 +180,7 @@ pub fn render_theme_toggle(theme: &str, csrf_field: &str) -> maud::Markup {
         // never touched `<html>` itself, so the toggle *looked* like it did
         // nothing until a reload happened to pick the new cookie back up.
         form method="post" action="/_prefs/theme" class="inline-form" data-async data-html-attr="data-theme" {
-            (maud::PreEscaped(csrf_field))
+            (crate::webui::PreEscaped(csrf_field))
             button type="submit" name="theme" value="light"
                 class={"theme-btn" @if theme == "light" { " active" }} title="light mode" aria-label="light mode" aria-pressed=(if theme == "light" { "true" } else { "false" }) { "☀" }
             button type="submit" name="theme" value="dark"

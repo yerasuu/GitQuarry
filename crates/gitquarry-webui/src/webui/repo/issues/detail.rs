@@ -3,6 +3,7 @@ use super::{
     can_manage, can_moderate_comments, composer, sidebar, state_label, status_label, timeline, tracker_unavailable,
 };
 use crate::auth::web::login;
+use crate::webui::PreEscaped;
 use crate::webui::markdown::{self, TaskBoxes, ThreadMarkdown};
 use crate::webui::repo::components::{resolve_number_mentions, unreadable_notice};
 use crate::webui::{AppError, csrf_field, repo_link, tracker_client};
@@ -15,7 +16,7 @@ use gitquarry_wire::tracker::{
     IssueRefDto, IssueRefsDto, IssueRelationsDto, IssueStatus, IssueSummary, MilestoneStatus,
 };
 use gitquarry_wire::without_contents;
-use maud::{Markup, PreEscaped, html};
+use maud::{Html, html};
 
 /// State line, state selector and close/reopen button, wrapped in
 /// `#issue-actions` — same `data-async`/`data-async-target` fragment shape
@@ -30,7 +31,7 @@ pub(super) fn render_issue_actions(
     repo_name: &str,
     csrf_html: &str,
     locale: Locale,
-) -> Markup {
+) -> Html {
     html! {
         div id="issue-actions" {
             p class="muted" { (state_label(issue, config, locale)) }
@@ -73,7 +74,7 @@ pub(super) fn render_issue_actions(
 
 /// Lock and pin toggles, each a form naming the state it asks for, for
 /// `Developer`+ on the repo: tracker refuses anyone else.
-fn render_moderation(issue: &IssueSummary, repo_name: &str, csrf_html: &str, locale: Locale) -> Markup {
+fn render_moderation(issue: &IssueSummary, repo_name: &str, csrf_html: &str, locale: Locale) -> Html {
     let toggle = |id: &str, action: &str, enabled: bool, label: String| {
         html! {
             form method="post" action=(action) class="inline-form" id=(id) {
@@ -110,7 +111,7 @@ fn render_moderation(issue: &IssueSummary, repo_name: &str, csrf_html: &str, loc
 }
 
 /// `#N title (status)` links, comma-separated.
-fn issue_ref_links<'a>(refs: impl IntoIterator<Item = &'a IssueRefDto>, repo_name: &str, locale: Locale) -> Markup {
+fn issue_ref_links<'a>(refs: impl IntoIterator<Item = &'a IssueRefDto>, repo_name: &str, locale: Locale) -> Html {
     html! {
         @for (i, issue) in refs.into_iter().enumerate() {
             @if i > 0 { ", " }
@@ -125,7 +126,7 @@ fn issue_ref_links<'a>(refs: impl IntoIterator<Item = &'a IssueRefDto>, repo_nam
 const MENTION_SCAN_CAP: usize = 500;
 
 /// The issues mentioning an issue or merge request, for both detail pages.
-pub(in crate::webui::repo) fn render_mentioned_in(refs: &IssueRefsDto, repo_name: &str, locale: Locale) -> Markup {
+pub(in crate::webui::repo) fn render_mentioned_in(refs: &IssueRefsDto, repo_name: &str, locale: Locale) -> Html {
     html! {
         @if !refs.issues.is_empty() || refs.partial {
             p class="muted" id="mentioned-in" {
@@ -136,7 +137,7 @@ pub(in crate::webui::repo) fn render_mentioned_in(refs: &IssueRefsDto, repo_name
     }
 }
 
-fn render_ancestors(issue: &IssueSummary, relations: &IssueRelationsDto, repo_name: &str, locale: Locale) -> Markup {
+fn render_ancestors(issue: &IssueSummary, relations: &IssueRelationsDto, repo_name: &str, locale: Locale) -> Html {
     html! {
         @if !relations.ancestors.is_empty() {
             nav aria-label=(t::hierarchy_nav_label(locale)) {
@@ -158,7 +159,7 @@ fn render_ancestors(issue: &IssueSummary, relations: &IssueRelationsDto, repo_na
 /// dependency and child lists. The banner follows each blocker's state at
 /// render time, so closing a blocker clears it with no write to the
 /// blocked issue.
-fn render_relations(issue: &IssueSummary, relations: &IssueRelationsDto, repo_name: &str, locale: Locale) -> Markup {
+fn render_relations(issue: &IssueSummary, relations: &IssueRelationsDto, repo_name: &str, locale: Locale) -> Html {
     let open_blockers: Vec<&IssueRefDto> = relations
         .blocked_by
         .iter()
@@ -216,7 +217,7 @@ fn render_relations_form(
     repo_name: &str,
     csrf_html: &str,
     locale: Locale,
-) -> Markup {
+) -> Html {
     html! {
         h3 class="subhead" id="issue-relations" { (t::relations_heading(locale)) }
         form method="post" action="/_issues/relations" {

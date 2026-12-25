@@ -3,16 +3,17 @@
 use super::card::{BoardPage, Place, render_card};
 use super::filter::BoardFilter;
 use super::state_name;
+use crate::webui::PreEscaped;
 use gitquarry_i18n::web::repo::board as t;
 use gitquarry_wire::tracker::{BoardColumnDto, WorkflowState};
-use maud::{Markup, PreEscaped, html};
+use maud::{Html, html};
 
 pub(super) fn render_column(
     page: &BoardPage<'_>,
     column_index: usize,
     column: &BoardColumnDto,
     filter: &BoardFilter<'_>,
-) -> Markup {
+) -> Html {
     let BoardPage {
         config,
         states,
@@ -70,7 +71,7 @@ pub(super) fn render_column(
     }
 }
 
-fn column_fields(page: &BoardPage<'_>, column_index: usize) -> Markup {
+fn column_fields(page: &BoardPage<'_>, column_index: usize) -> Html {
     html! {
         (PreEscaped(&page.csrf_html))
         input type="hidden" name="repo" value=(page.repo_name);
@@ -85,7 +86,7 @@ fn column_menu(
     column_index: usize,
     column: &BoardColumnDto,
     bound: Option<&WorkflowState>,
-) -> Markup {
+) -> Html {
     let BoardPage {
         config, states, locale, ..
     } = *page;
@@ -148,7 +149,7 @@ fn column_menu(
     }
 }
 
-fn add_card(page: &BoardPage<'_>, column_index: usize) -> Markup {
+fn add_card(page: &BoardPage<'_>, column_index: usize) -> Html {
     let locale = page.locale;
     html! {
         details class="board-add" {
@@ -174,7 +175,7 @@ fn add_card(page: &BoardPage<'_>, column_index: usize) -> Markup {
 }
 
 /// Sits at the end of the row, where the column it creates will appear.
-pub(super) fn new_column(page: &BoardPage<'_>) -> Markup {
+pub(super) fn new_column(page: &BoardPage<'_>) -> Html {
     let locale = page.locale;
     html! {
         details class="board-newcol" {

@@ -41,7 +41,7 @@ use axum::http::{Extensions, HeaderMap};
 use axum::response::{Html, IntoResponse, Response};
 use gitquarry_core::app::{AppContext, Mirror, PeerMirror};
 use gitquarry_wire::RepoSummary;
-use maud::{Markup, html};
+use maud::{Html as Markup, html};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 

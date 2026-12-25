@@ -4,6 +4,7 @@
 use super::components::{commit_avatars, commit_table_with_stats, ref_avatars, ref_table, split_refs, width_class};
 use super::{MAX_BLOB_BYTES, RECENT_LOG_LIMIT, SUMMARY_REFS_LIMIT};
 use crate::auth::web::login;
+use crate::webui::PreEscaped;
 use crate::webui::{
     effective_locale, effective_text_size, esc, github_blob_link, icons, markdown, raw_link, repo_link, topic_badges,
     url_encode,
@@ -15,7 +16,7 @@ use gitquarry_core::auth::entities::{Group, User};
 use gitquarry_core::git;
 use gitquarry_core::storage::entities::RepoConfig;
 use gitquarry_i18n::web::repo::summary as t;
-use maud::{Markup, PreEscaped, html};
+use maud::{Html, html};
 use std::path::Path as FsPath;
 
 /// The `<h3>clone</h3>` URL table — always both http (this same web server,
@@ -25,7 +26,7 @@ use std::path::Path as FsPath;
 /// address actually bound at startup either way). Shared with
 /// [`empty_repo_body`](super::page::empty_repo_body): an empty repo needs the exact same URLs to
 /// push to, not just an existing one to clone from.
-pub(super) async fn render_clone_urls(ctx: &AppContext, repo_name: &str, headers: &HeaderMap) -> Result<Markup> {
+pub(super) async fn render_clone_urls(ctx: &AppContext, repo_name: &str, headers: &HeaderMap) -> Result<Html> {
     let locale = effective_locale(ctx, headers).await;
     // The `Host` header of this very request already carries the host:port
     // the browser used to reach the web server — the same port git
@@ -346,7 +347,7 @@ pub(crate) fn community_stats_html(
     config: &RepoConfig,
     repo_uid: &gitquarry_core::storage::uid::Uid,
     locale: gitquarry_i18n::Locale,
-) -> Markup {
+) -> Html {
     html! {
         div id=(format!("community-stats-{repo_uid}")) class="community-stats" {
             // `id="star-count-value-{repo_uid}"`/`"watcher-count-value-{repo_uid}"`
@@ -391,7 +392,7 @@ async fn render_sidebar(
     config: &RepoConfig,
     languages: &[(String, u64)],
     root_entries: &[git::browse::TreeEntry],
-) -> Result<Markup> {
+) -> Result<Html> {
     let locale = effective_locale(ctx, headers).await;
     let readme_exists = find_root_entry(root_entries, README_NAMES).is_some();
     let contributing_name = find_root_entry(root_entries, CONTRIBUTING_NAMES);
@@ -561,7 +562,7 @@ pub(super) fn language_class(name: &str) -> String {
 /// entry's dot+name+percentage sits inside its own `.lang-key-item` (also
 /// `style/*.css`) so wrapping at a narrow width breaks between languages, not
 /// between a dot and the label it belongs to.
-pub(super) fn render_language_bar(languages: &[(String, u64)], locale: gitquarry_i18n::Locale) -> Markup {
+pub(super) fn render_language_bar(languages: &[(String, u64)], locale: gitquarry_i18n::Locale) -> Html {
     let total: u64 = languages.iter().map(|(_, n)| n).sum();
     html! {
         @if total == 0 {
@@ -611,7 +612,7 @@ fn render_fork_form(
     name_value: &str,
     error: Option<&str>,
     locale: gitquarry_i18n::Locale,
-) -> Markup {
+) -> Html {
     let default_name = repo_name.rsplit('/').next().unwrap_or(repo_name);
     let name_value = if name_value.is_empty() {
         default_name

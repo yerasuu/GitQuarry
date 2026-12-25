@@ -10,6 +10,7 @@
 //! refuses.
 
 use super::{FlashOutcome, RepoConfForm};
+use crate::webui::PreEscaped;
 use crate::webui::{AppError, repo_link};
 use anyhow::Result;
 use gitquarry_core::app::{AppContext, ResolvedRepo};
@@ -26,7 +27,7 @@ use gitquarry_mirror_external::force::{
     remote_recovery_command, restorable, restore_overwritten,
 };
 use gitquarry_wire::without_contents;
-use maud::{Markup, PreEscaped, html};
+use maud::{Html, html};
 use std::collections::HashMap;
 
 /// A preview just computed, rendered in the response to the click that asked
@@ -228,7 +229,7 @@ pub(super) fn force_buttons(
     direction: SyncDirection,
     (ref_name, local, remote): (&str, &str, &str),
     locale: Locale,
-) -> Markup {
+) -> Html {
     let offered = [
         (
             ForceDirection::LocalWins,
@@ -264,7 +265,7 @@ pub(super) fn force_buttons(
 
 /// The preview with its confirmation, above the mirrors list. Commit
 /// subjects and names come from either side and are escaped by maud.
-pub(super) fn render_panel(repo_name: &str, shown: &ShownForce, csrf: &str, locale: Locale) -> Markup {
+pub(super) fn render_panel(repo_name: &str, shown: &ShownForce, csrf: &str, locale: Locale) -> Html {
     let action_url = repo_link(repo_name, "settings", "").to_string();
     let preview = &shown.preview;
     let d = &preview.divergence;
@@ -351,7 +352,7 @@ pub(super) fn render_records(
     records: &[ForcedOverwrite],
     csrf: &str,
     locale: Locale,
-) -> Markup {
+) -> Html {
     let action_url = repo_link(repo_name, "settings", "").to_string();
     html! {
         div class="mirror-deletions" {

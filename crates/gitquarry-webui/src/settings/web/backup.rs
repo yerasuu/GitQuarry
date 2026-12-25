@@ -1,6 +1,7 @@
 //! `/_settings/backup`: the schedule and destination form, the run reports and the button that starts one.
 
 use super::{Applies, field, is_async, render_page, require_admin, save, saved_in_bucket_prose};
+use crate::webui::PreEscaped;
 use crate::webui::repo::relative_time_ago;
 use crate::webui::{
     AppError, Flash, State_, csrf_field, effective_locale, non_empty, render_flash, require_csrf, settings_section,
@@ -17,7 +18,7 @@ use gitquarry_core::domain::server_settings;
 use gitquarry_core::storage;
 use gitquarry_core::storage::entities::ServerSettings;
 use gitquarry_wire::time::unix_secs;
-use maud::{Markup, PreEscaped, html};
+use maud::{Html, html};
 use std::sync::Arc;
 use tracing::warn;
 
@@ -135,7 +136,7 @@ fn render_backup_page(
     csrf: &str,
     message: Option<Flash>,
     locale: gitquarry_i18n::Locale,
-) -> Markup {
+) -> Html {
     use gitquarry_i18n::web::settings as t;
     let selection = Selection::from_settings(settings);
     let now = unix_secs();

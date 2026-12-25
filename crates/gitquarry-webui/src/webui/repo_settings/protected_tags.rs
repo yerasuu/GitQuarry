@@ -3,12 +3,13 @@
 //! `mirror::hook::check_protected`'s `allow_fast_forward`).
 
 use super::{FlashOutcome, RepoConfForm};
+use crate::webui::PreEscaped;
 use crate::webui::{AppError, non_empty, repo_link, settings_section};
 use gitquarry_core::domain;
 use gitquarry_core::storage::Cas;
 use gitquarry_core::storage::entities::RepoConfig;
 use gitquarry_core::storage::remote::Manifest;
-use maud::{Markup, PreEscaped, html};
+use maud::{Html, html};
 
 pub(super) async fn save_protected_tags(
     ctx: &gitquarry_core::app::AppContext,
@@ -46,7 +47,7 @@ pub(super) fn render_protected_tags_form(
     csrf: &str,
     retry: Option<&RepoConfForm>,
     locale: gitquarry_i18n::Locale,
-) -> Markup {
+) -> Html {
     let tags: Vec<&str> = manifest
         .refs
         .keys()

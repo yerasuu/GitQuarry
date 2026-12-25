@@ -8,6 +8,7 @@
 
 use super::login;
 use crate::settings::web::require_admin;
+use crate::webui::PreEscaped;
 use crate::webui::repo::components::unreadable_notice;
 use crate::webui::{
     AppError, Flash, State_, admin_header, csrf_field, effective_locale, federation_ui_active, layout_for_viewer,
@@ -24,7 +25,7 @@ use gitquarry_core::auth::entities::{Permission, User};
 use gitquarry_core::storage::Cas;
 use gitquarry_core::storage::settings;
 use gitquarry_core::storage::uid::Uid;
-use maud::{Markup, PreEscaped, html};
+use maud::{Html, html};
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 use tokio::task::JoinSet;
@@ -452,7 +453,7 @@ pub(crate) fn render_users_page(
     message: Option<Flash>,
     q: &str,
     locale: gitquarry_i18n::Locale,
-) -> Markup {
+) -> Html {
     use gitquarry_i18n::web::auth::users as t;
     html! {
         p class="muted" {
@@ -523,7 +524,7 @@ fn render_users_list(
     repo_names: &HashMap<Uid, (String, String)>,
     csrf: &str,
     locale: gitquarry_i18n::Locale,
-) -> Markup {
+) -> Html {
     use gitquarry_i18n::web::auth::users as t;
     html! {
         div id="users-list" {
@@ -542,7 +543,7 @@ pub fn render_user(
     repo_names: &HashMap<Uid, (String, String)>,
     csrf: &str,
     locale: gitquarry_i18n::Locale,
-) -> Markup {
+) -> Html {
     use gitquarry_i18n::web::auth::users as t;
     html! {
         @let card_target = format!("#user-card-{}", user.username);
@@ -723,7 +724,7 @@ fn repo_perm_row(
     csrf: &str,
     card_target: &str,
     locale: gitquarry_i18n::Locale,
-) -> Markup {
+) -> Html {
     use gitquarry_i18n::web::auth::users as t;
     let perm_label = permission_label(perm, locale);
     html! {

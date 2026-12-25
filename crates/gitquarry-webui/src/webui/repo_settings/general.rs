@@ -3,11 +3,12 @@
 //! [`save_conf`]'s doc comment).
 
 use super::{FlashOutcome, RepoConfForm};
+use crate::webui::PreEscaped;
 use crate::webui::{AppError, Flash, render_flash, repo_link};
 use gitquarry_core::domain;
 use gitquarry_core::storage::Cas;
 use gitquarry_core::storage::entities::{RepoConfig, Visibility};
-use maud::{Markup, PreEscaped, html};
+use maud::{Html, html};
 
 /// `owner` is always re-derived from `name`'s own namespace segment, never
 /// taken from the form — a repo living at `<namespace>/<local>` belongs to
@@ -78,7 +79,7 @@ pub fn render_repo_conf_form(
     message: Option<Flash>,
     retry: Option<&RepoConfForm>,
     locale: gitquarry_i18n::Locale,
-) -> Markup {
+) -> Html {
     use gitquarry_i18n::web::repo_settings as t;
     // `retry` only ever shows up on a CAS conflict here (there's no other
     // way this specific form gets rejected) — falls back to `config` on a

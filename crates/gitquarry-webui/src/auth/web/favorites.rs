@@ -22,6 +22,7 @@
 //! own call).
 
 use super::login;
+use crate::webui::PreEscaped;
 use crate::webui::repo::{can_list_repo, require_writable_repo};
 use crate::webui::{
     AppError, Flash, State_, account_settings_page, csrf_field, effective_locale, federation_ui_active,
@@ -35,7 +36,7 @@ use gitquarry_core::auth::access;
 use gitquarry_core::auth::entities::User;
 use gitquarry_core::domain;
 use gitquarry_core::storage::{self, Cas};
-use maud::{Markup, PreEscaped, html};
+use maud::{Html as Markup, html};
 use std::sync::Arc;
 use tokio::task::JoinSet;
 

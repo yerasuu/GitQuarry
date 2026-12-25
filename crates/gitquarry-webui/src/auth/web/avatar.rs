@@ -7,6 +7,7 @@
 //! on the site, not just here.
 
 use super::login;
+use crate::webui::PreEscaped;
 use crate::webui::{
     AppError, State_, account_settings_page, csrf_field, effective_locale, federation_ui_active, field,
     layout_for_viewer, require_csrf, require_login, settings_section,
@@ -19,7 +20,7 @@ use gitquarry_core::auth::entities::User;
 use gitquarry_core::auth::{access, domain};
 use gitquarry_core::validate;
 use gitquarry_wire::without_contents;
-use maud::{Markup, PreEscaped, html};
+use maud::{Html as Markup, html};
 
 /// Disk-fill guard on the scratch buffer the multipart body streams into
 /// before it's uploaded — an avatar is a small, fixed-purpose image, not an

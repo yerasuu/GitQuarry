@@ -24,7 +24,7 @@ use gitquarry_core::auth::access;
 use gitquarry_core::auth::entities::{Group, Permission, User};
 use gitquarry_core::storage::entities::{OwnerRef, RepoConfig};
 use gitquarry_core::storage::uid::Uid;
-use maud::{Markup, html};
+use maud::{Html as Markup, html};
 use std::collections::HashMap;
 
 /// The ancestor chain of the group `path`, itself last, if `viewer` may see

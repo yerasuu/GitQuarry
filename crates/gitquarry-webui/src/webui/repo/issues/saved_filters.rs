@@ -2,6 +2,7 @@
 //! and the form that adds the current query to them.
 
 use crate::auth::web::login;
+use crate::webui::PreEscaped;
 use crate::webui::url_encode;
 use axum::http::HeaderMap;
 use gitquarry_core::app::AppContext;
@@ -9,7 +10,7 @@ use gitquarry_core::auth::entities::SavedFilter;
 use gitquarry_i18n::Locale;
 use gitquarry_i18n::web::repo::issues as t;
 use gitquarry_wire::Uid;
-use maud::{Markup, PreEscaped, html};
+use maud::{Html, html};
 
 /// Read from the session's own record, so another user's filters can never
 /// reach this page.
@@ -29,7 +30,7 @@ pub(super) fn panel(
     saved: &[SavedFilter],
     csrf_html: &str,
     locale: Locale,
-) -> Markup {
+) -> Html {
     html! {
         @if !saved.is_empty() {
             ul id="saved-filters" class="saved-filters" aria-label=(t::saved_filters_label(locale)) {

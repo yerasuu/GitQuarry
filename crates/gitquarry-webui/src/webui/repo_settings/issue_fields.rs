@@ -1,11 +1,12 @@
 //! Priorities and kinds — the two lists an issue's own fields pick from.
 
 use super::{FlashOutcome, RepoConfForm};
+use crate::webui::PreEscaped;
 use crate::webui::{AppError, repo_link, settings_section};
 use gitquarry_core::domain::issue_fields::{self, IssueField};
 use gitquarry_core::storage::Cas;
 use gitquarry_core::storage::entities::RepoConfig;
-use maud::{Markup, PreEscaped, html};
+use maud::{Html, html};
 
 pub(super) async fn save_issue_field(
     ctx: &gitquarry_core::app::AppContext,
@@ -56,7 +57,7 @@ pub(super) fn render_issue_fields_form(
     csrf: &str,
     retry: Option<&RepoConfForm>,
     locale: gitquarry_i18n::Locale,
-) -> Markup {
+) -> Html {
     use gitquarry_i18n::web::repo_settings as t;
     let priorities = config.effective_issue_priorities();
     let kinds = config.effective_issue_kinds();

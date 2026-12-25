@@ -3,6 +3,7 @@
 
 use super::progress::{render_dates, render_progress};
 use super::{render_description, tracker_unavailable};
+use crate::webui::PreEscaped;
 use crate::webui::repo::components::unreadable_notice;
 use crate::webui::{AppError, repo_link, tracker_client};
 use gitquarry_core::app::{AppContext, ResolvedRepo};
@@ -10,7 +11,7 @@ use gitquarry_i18n::Locale;
 use gitquarry_i18n::web::repo::issues as issues_t;
 use gitquarry_i18n::web::repo::milestones as t;
 use gitquarry_wire::tracker::{IssueStatus, MilestoneStatus};
-use maud::{PreEscaped, html};
+use maud::html;
 
 pub async fn render_milestone_detail(
     ctx: &AppContext,

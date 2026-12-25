@@ -4,13 +4,14 @@
 //! five [`Permission`] tiers per user.
 
 use super::{FlashOutcome, RepoConfForm};
+use crate::webui::PreEscaped;
 use crate::webui::{AppError, repo_link};
 use gitquarry_core::auth::access;
 use gitquarry_core::auth::domain::user::check_named_user;
 use gitquarry_core::auth::entities::{Permission, User};
 use gitquarry_core::domain;
 use gitquarry_core::storage::Cas;
-use maud::{Markup, PreEscaped, html};
+use maud::{Html, html};
 
 /// Sets (or clears) one user's explicit `Permission` for `name`, leaving
 /// every other repo in their `repos` map and every other user untouched —
@@ -118,7 +119,7 @@ pub fn render_perm_grid(
     granted: &[(User, Permission)],
     csrf: &str,
     locale: gitquarry_i18n::Locale,
-) -> Markup {
+) -> Html {
     use gitquarry_i18n::web::repo_settings as t;
     html! {
         section class="card card-pad settings-section" {
@@ -142,7 +143,7 @@ pub(super) fn render_perm_grid_fragment(
     granted: &[(User, Permission)],
     csrf: &str,
     locale: gitquarry_i18n::Locale,
-) -> Markup {
+) -> Html {
     use gitquarry_i18n::web::repo_settings as t;
     html! {
         div id="perm-grid" {

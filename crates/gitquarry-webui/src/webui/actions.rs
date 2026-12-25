@@ -45,7 +45,7 @@ pub(crate) fn star_button_html(
         form method="post" action=(favorites_url) class="inline-form" data-async
             data-async-extra-target=(stats_target)
             data-toggle-label=(toggle_label) data-optimistic-target=(count_target) data-optimistic-delta=(delta) {
-            (maud::PreEscaped(csrf_html))
+            (crate::webui::PreEscaped(csrf_html))
             // NOT `name="action"`: `HTMLFormElement` is `[OverrideBuiltins]`,
             // so a control literally named `action` shadows the form's own
             // `.action` IDL property -- `form.action` in `style/app.js`'s
@@ -116,7 +116,7 @@ pub(crate) fn watch_button_html(
         form method="post" action=(format!("/_watch/{}", crate::webui::url_encode(repo_name))) class="inline-form" data-async
             data-async-extra-target=(stats_target)
             data-toggle-label=(toggle_label) data-optimistic-target=(count_target) data-optimistic-delta=(delta) {
-            (maud::PreEscaped(csrf_html))
+            (crate::webui::PreEscaped(csrf_html))
             button type="submit" class="action-btn" {
                 (crate::webui::icons::eye()) " " span class="btn-label" { (label) }
             }

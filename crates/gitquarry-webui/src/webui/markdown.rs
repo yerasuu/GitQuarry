@@ -120,11 +120,11 @@ impl PeerMarkdown {
 
     /// The HTML of `markdown`, or its escaped source once the page's allowance
     /// is spent or if it is longer than an instance of this version takes.
-    pub(crate) fn render(&mut self, markdown: &str) -> maud::PreEscaped<String> {
+    pub(crate) fn render(&mut self, markdown: &str) -> crate::webui::PreEscaped<String> {
         if gitquarry_core::validate::validate_text_body(markdown).is_err() {
-            return maud::PreEscaped(source(markdown));
+            return crate::webui::PreEscaped(source(markdown));
         }
-        maud::PreEscaped(self.budget.render(markdown, |text| {
+        crate::webui::PreEscaped(self.budget.render(markdown, |text| {
             let parser = Parser::new_ext(text, options() - Options::ENABLE_FOOTNOTES);
             to_html(keep_absolute_links(highlight_code_blocks(parser)))
         }))

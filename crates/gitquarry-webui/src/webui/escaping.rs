@@ -57,3 +57,19 @@ pub fn non_empty(s: String) -> Option<String> {
     let trimmed = s.trim();
     (!trimmed.is_empty()).then(|| trimmed.to_string())
 }
+
+/// HTML that is already escaped, spliced into a [`maud::html!`] template as it
+/// is. Unlike `maud::Html`, which owns its text, it takes a borrowed one without
+/// copying it.
+///
+/// The caller vouches for the text: whatever a user wrote in it must have gone
+/// through [`esc`] or a renderer that escapes.
+#[derive(Debug, Clone)]
+pub(crate) struct PreEscaped<T>(pub T);
+
+impl<T: AsRef<str>> maud::ToHtml for PreEscaped<T> {
+    fn append_html_to(&self, output: &mut maud::Output) {
+        // XSS-SAFETY: escaping it is what the type asks of its creator.
+        output.push_already_escaped(self.0.as_ref());
+    }
+}

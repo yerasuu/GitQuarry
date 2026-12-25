@@ -9,6 +9,7 @@
 //! operator command is what settles one that died halfway.
 
 use super::{FlashOutcome, RepoConfForm};
+use crate::webui::PreEscaped;
 use crate::webui::{AppError, repo_link};
 use anyhow::Result;
 use gitquarry_core::app::{AppContext, ResolvedRepo};
@@ -18,7 +19,7 @@ use gitquarry_i18n::Locale;
 use gitquarry_i18n::web::release_trash as t;
 use gitquarry_mirror_external::deletion::AUDIT_RELEASE_TRASH_PURGED;
 use gitquarry_wire::time::format_unix_secs;
-use maud::{Markup, PreEscaped, html};
+use maud::{Html, html};
 
 const AUDIT_RESTORED: &str = "release.trash.restore";
 
@@ -128,7 +129,7 @@ fn cause_text(entry: &TrashEntry) -> String {
 
 /// The trash of the whole repo: a restored record is only history, kept
 /// until it is purged, so it gets no button either.
-pub(super) fn render_release_trash(repo_name: &str, entries: &[TrashEntry], csrf: &str, locale: Locale) -> Markup {
+pub(super) fn render_release_trash(repo_name: &str, entries: &[TrashEntry], csrf: &str, locale: Locale) -> Html {
     let action_url = repo_link(repo_name, "settings", "").to_string();
     crate::webui::settings_section(
         &t::heading(locale),
@@ -173,7 +174,7 @@ pub(super) fn render_release_trash(repo_name: &str, entries: &[TrashEntry], csrf
     )
 }
 
-fn restore_form(action_url: &str, csrf: &str, id: &TrashId, locale: Locale) -> Markup {
+fn restore_form(action_url: &str, csrf: &str, id: &TrashId, locale: Locale) -> Html {
     html! {
         form method="post" action=(action_url) class="inline-form" data-confirm=(t::restore_confirm(locale)) {
             (PreEscaped(csrf))
@@ -185,7 +186,7 @@ fn restore_form(action_url: &str, csrf: &str, id: &TrashId, locale: Locale) -> M
     }
 }
 
-fn purge_form(action_url: &str, csrf: &str, id: &TrashId, locale: Locale) -> Markup {
+fn purge_form(action_url: &str, csrf: &str, id: &TrashId, locale: Locale) -> Html {
     html! {
         form method="post" action=(action_url) class="inline-form" {
             (PreEscaped(csrf))

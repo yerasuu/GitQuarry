@@ -1,6 +1,7 @@
 //! Relocating a repo to a new namespace/name.
 
 use super::RepoConfForm;
+use crate::webui::PreEscaped;
 use crate::webui::{AppError, repo_link};
 use gitquarry_core::auth::entities::User;
 use gitquarry_core::domain;
@@ -9,7 +10,7 @@ use gitquarry_core::domain::repo_select::Selector;
 use gitquarry_core::storage::audit;
 use gitquarry_core::validate;
 use gitquarry_wire::without_contents;
-use maud::{Markup, PreEscaped, html};
+use maud::{Html, html};
 
 /// Relocates the repo — since physical storage is keyed by `resolved.uid`,
 /// not by its display name, this is a pure metadata update: claim
@@ -238,7 +239,7 @@ impl MoveTargets {
 /// field in `general::render_repo_conf_form` uses, minus the "(none)"
 /// option — the move destination always has to be a real namespace, never
 /// unset.
-fn namespace_options(targets: &MoveTargets, selected: Option<&str>) -> Markup {
+fn namespace_options(targets: &MoveTargets, selected: Option<&str>) -> Html {
     html! {
         @for name in targets.users.iter().chain(&targets.groups) {
             option value=(name) selected[selected == Some(name.as_str())] { (name) }
@@ -255,7 +256,7 @@ pub fn render_move_repo_form(
     csrf: &str,
     retry: Option<&RepoConfForm>,
     locale: gitquarry_i18n::Locale,
-) -> Markup {
+) -> Html {
     use gitquarry_i18n::web::repo_settings as t;
     let new_namespace = retry.map(|f| f.new_namespace.as_str());
     let new_local_name = retry.map_or("", |f| f.new_local_name.as_str());

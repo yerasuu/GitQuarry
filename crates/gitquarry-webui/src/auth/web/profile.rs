@@ -16,6 +16,7 @@
 //! private repo's page (an unlisted one opens for anyone with the link).
 
 use super::login;
+use crate::webui::PreEscaped;
 use crate::webui::{State_, effective_locale, identicon, layout_for_viewer, url_encode};
 use anyhow::Result;
 use axum::extract::{Path, State};
@@ -27,7 +28,7 @@ use gitquarry_core::domain;
 use gitquarry_core::storage;
 use gitquarry_core::storage::entities::{OwnerRef, RepoConfig, Visibility};
 use gitquarry_core::storage::uid::Uid;
-use maud::{Markup, PreEscaped, html};
+use maud::{Html as Markup, html};
 use std::sync::Arc;
 use tokio::task::JoinSet;
 

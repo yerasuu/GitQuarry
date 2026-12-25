@@ -3,8 +3,8 @@
 //! Nothing in `Config` names a KEX: `mlkem768x25519-sha256`
 //! ([RFC 10042](https://datatracker.ietf.org/doc/draft-ietf-sshm-mlkem-hybrid-kex/))
 //! is offered only because russh's `Preferred::DEFAULT` lists it and
-//! `run_server` takes `..Default::default()` (see
-//! [russh::kex](https://docs.rs/russh/0.65.4/russh/kex/index.html)). A russh
+//! `run_server` leaves that default as it is (see
+//! [russh::kex](https://docs.rs/russh/0.67.1/russh/kex/index.html)). A russh
 //! upgrade or an explicit `Preferred` would drop it silently, so a client that
 //! offers nothing else must still complete the handshake and authenticate.
 //! Skipped (not failed) without `ssh-keygen` on `PATH`.
@@ -12,8 +12,8 @@
 use gitquarry_core::auth::domain::user::{self, NewUser};
 use gitquarry_i18n::Locale;
 use russh::client::{self, Handler};
+use russh::kex;
 use russh::keys::{PrivateKeyWithHashAlg, load_secret_key};
-use russh::{Preferred, kex};
 use std::borrow::Cow;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
@@ -88,13 +88,9 @@ async fn start() -> Option<Fixture> {
 }
 
 fn client_config(only: kex::Name) -> Arc<client::Config> {
-    Arc::new(client::Config {
-        preferred: Preferred {
-            kex: Cow::Owned(vec![only]),
-            ..Preferred::default()
-        },
-        ..Default::default()
-    })
+    let mut config = client::Config::default();
+    config.preferred.kex = Cow::Owned(vec![only]);
+    Arc::new(config)
 }
 
 #[tokio::test(flavor = "multi_thread")]

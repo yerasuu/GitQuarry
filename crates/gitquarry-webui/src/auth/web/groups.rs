@@ -17,6 +17,7 @@
 //! one under it.
 
 use super::login;
+use crate::webui::PreEscaped;
 use crate::webui::repo::components::unreadable_notice;
 use crate::webui::{
     AppError, Flash, State_, admin_header, csrf_field, effective_locale, federation_ui_active, layout_for_viewer,
@@ -31,7 +32,7 @@ use gitquarry_core::auth::entities::{Group, Permission, User};
 use gitquarry_core::storage::Cas;
 use gitquarry_core::storage::uid::Uid;
 use gitquarry_core::validate::validate_repo_description;
-use maud::{Markup, PreEscaped, html};
+use maud::{Html, html};
 use std::collections::HashMap;
 
 fn login_redirect() -> Response {
@@ -459,7 +460,7 @@ pub fn render_groups_page(
     names: &HashMap<Uid, String>,
     q: &str,
     chrome: PageChrome<'_>,
-) -> Markup {
+) -> Html {
     let PageChrome {
         csrf,
         message,
@@ -587,7 +588,7 @@ fn render_groups_list(
     names: &HashMap<Uid, String>,
     csrf: &str,
     locale: gitquarry_i18n::Locale,
-) -> Markup {
+) -> Html {
     // No membership filter here: `domain::group::visible_groups` already decided what this
     // viewer may see, and a subgroup they reach through a parent's
     // membership has no member entry of its own to test.
@@ -611,7 +612,7 @@ pub fn render_group(
     names: &HashMap<Uid, String>,
     csrf: &str,
     locale: gitquarry_i18n::Locale,
-) -> Markup {
+) -> Html {
     // Same rule `access::can_manage_group` applies, re-derived here from the
     // group already in hand rather than refetched: rendering has no reason
     // to disagree with what the POST handler will accept.
@@ -716,7 +717,7 @@ fn permission_value(perm: Permission) -> &'static str {
     }
 }
 
-fn permission_select(selected: Permission, locale: gitquarry_i18n::Locale) -> Markup {
+fn permission_select(selected: Permission, locale: gitquarry_i18n::Locale) -> Html {
     html! {
         select name="perm" {
             @for tier in PERMISSION_TIERS {
@@ -738,7 +739,7 @@ fn member_row(
     can_manage: bool,
     csrf: &str,
     locale: gitquarry_i18n::Locale,
-) -> Markup {
+) -> Html {
     html! {
         tr {
             td { (username) }

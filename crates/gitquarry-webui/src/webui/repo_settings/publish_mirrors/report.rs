@@ -8,9 +8,9 @@ use gitquarry_mirror_external::publish::log::{GateRecord, PublishRun, RunOutcome
 use gitquarry_mirror_external::publish::preview::{Preview, RefPreview};
 use gitquarry_mirror_external::publish::report::{finding_text, gate_label, rule_label};
 use gitquarry_mirror_external::publish::{self, PublishMode};
-use maud::{Markup, html};
+use maud::{Html, html};
 
-fn render_gate(report: &GateReport, locale: Locale) -> Markup {
+fn render_gate(report: &GateReport, locale: Locale) -> Html {
     html! {
         tr {
             td { (gate_label(report.gate, locale)) }
@@ -30,7 +30,7 @@ fn render_gate(report: &GateReport, locale: Locale) -> Markup {
     }
 }
 
-fn render_ref(r: &RefPreview, history: bool, locale: Locale) -> Markup {
+fn render_ref(r: &RefPreview, history: bool, locale: Locale) -> Html {
     html! {
         h5 { code { (r.ref_name) } }
         @if let Some(error) = &r.error {
@@ -104,7 +104,7 @@ fn only_truncated(preview: &Preview) -> bool {
 
 /// `history` is whether the mirror publishes its history, the only mode
 /// with epochs, force pushes and rewrite counts to show.
-pub(super) fn render_preview(label: &str, preview: &Preview, history: bool, locale: Locale) -> Markup {
+pub(super) fn render_preview(label: &str, preview: &Preview, history: bool, locale: Locale) -> Html {
     html! {
         div class="publish-preview" {
             h4 { (t::preview_heading(locale, label)) }
@@ -135,7 +135,7 @@ pub(super) fn render_preview(label: &str, preview: &Preview, history: bool, loca
     }
 }
 
-fn outcome_badge(outcome: RunOutcome, locale: Locale) -> Markup {
+fn outcome_badge(outcome: RunOutcome, locale: Locale) -> Html {
     let (text, class) = match outcome {
         RunOutcome::Published => (t::outcome_published(locale), "badge ok"),
         RunOutcome::Unchanged => (t::outcome_unchanged(locale), "badge"),
@@ -150,7 +150,7 @@ fn short(sha: &str) -> &str {
     sha.get(..12).unwrap_or(sha)
 }
 
-fn render_gate_record(record: &GateRecord, locale: Locale) -> Markup {
+fn render_gate_record(record: &GateRecord, locale: Locale) -> Html {
     html! {
         li {
             (gate_label(record.gate, locale)) ": "
@@ -167,7 +167,7 @@ fn render_gate_record(record: &GateRecord, locale: Locale) -> Markup {
     }
 }
 
-pub(super) fn render_runs(runs: &[PublishRun], locale: Locale) -> Markup {
+pub(super) fn render_runs(runs: &[PublishRun], locale: Locale) -> Html {
     html! {
         details {
             summary { (t::runs_heading(locale, runs.len())) }

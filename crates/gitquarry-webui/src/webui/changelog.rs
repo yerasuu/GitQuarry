@@ -29,7 +29,7 @@ pub(crate) async fn handler_changelog_get(State(ctx): State_, headers: HeaderMap
         }
         // `readme`, not a class of its own: every markdown style in the
         // sheet is scoped under it, and this is the same kind of content.
-        div class="readme" { (maud::PreEscaped(super::markdown::render(RELEASE_NOTES))) }
+        div class="readme" { (crate::webui::PreEscaped(super::markdown::render(RELEASE_NOTES))) }
     }
     .into_string();
     Ok(Html(layout_for_viewer(&ctx, &headers, "changelog", "", &body, &topnav, locale).await).into_response())

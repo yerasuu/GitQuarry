@@ -3,6 +3,7 @@
 
 use super::RECENT_LOG_LIMIT;
 use super::components::{commit_avatars, commit_table};
+use crate::webui::PreEscaped;
 use crate::webui::{breadcrumbs, github_blob_link, icons, repo_link};
 use anyhow::Result;
 use gitquarry_core::app::AppContext;
@@ -12,7 +13,7 @@ use gitquarry_core::validate;
 use gitquarry_i18n::Locale;
 use gitquarry_i18n::web::repo::components as tc;
 use gitquarry_i18n::web::repo::tree as t;
-use maud::{Markup, PreEscaped, html};
+use maud::{Html, html};
 use std::collections::HashMap;
 use std::path::Path as FsPath;
 
@@ -84,7 +85,7 @@ fn render_entry(
     gitmodules: &HashMap<String, String>,
     last: Option<&CommitInfo>,
     locale: Locale,
-) -> Markup {
+) -> Html {
     let full = if path.is_empty() {
         e.name.clone()
     } else {

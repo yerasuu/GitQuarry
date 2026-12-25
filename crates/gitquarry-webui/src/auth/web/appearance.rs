@@ -12,6 +12,7 @@
 //! `crate::webui::account_settings_page`'s own doc comment.
 
 use super::login;
+use crate::webui::PreEscaped;
 use crate::webui::{
     AppError, Flash, State_, TextSize, account_settings_page, csrf_field, effective_locale, federation_ui_active,
     layout_for_viewer, render_flash, require_csrf, require_login, settings_section,
@@ -24,7 +25,7 @@ use gitquarry_core::auth::domain;
 use gitquarry_core::auth::domain::user::Preference;
 use gitquarry_core::auth::entities::User;
 use gitquarry_core::storage::Cas;
-use maud::{Markup, PreEscaped, html};
+use maud::{Html, html};
 
 pub(crate) async fn handler_appearance_get(State(ctx): State_, headers: HeaderMap) -> Result<Response, AppError> {
     let user = match require_login(&ctx, &headers, "/_account/appearance").await {
@@ -137,7 +138,7 @@ pub(crate) fn render_appearance_page(
     csrf: &str,
     message: Option<Flash>,
     locale: gitquarry_i18n::Locale,
-) -> Markup {
+) -> Html {
     let current = TextSize::parse(&user.text_size_default);
     let action_url = "/_account/appearance";
     html! {

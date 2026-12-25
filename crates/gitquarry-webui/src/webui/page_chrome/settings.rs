@@ -44,10 +44,10 @@ fn account_sections(federation: bool, locale: gitquarry_i18n::Locale) -> Vec<(&'
 /// between them.
 pub(crate) fn account_settings_page(
     active: &str,
-    content: maud::Markup,
+    content: maud::Html,
     federation: bool,
     locale: gitquarry_i18n::Locale,
-) -> maud::Markup {
+) -> maud::Html {
     use gitquarry_i18n::web::chrome;
     let sections = account_sections(federation, locale);
     // The page's own `h2` comes from the same tuple the sidebar entry does,
@@ -89,7 +89,7 @@ pub(crate) fn account_settings_page(
 /// `heading` is an `h3` because [`account_settings_page`] already owns the
 /// page's `h2`: the old pages started at `h4` with nothing above them,
 /// skipping two levels for anyone navigating by headings.
-pub(crate) fn settings_section(heading: &str, prose: Option<&str>, body: maud::Markup) -> maud::Markup {
+pub(crate) fn settings_section(heading: &str, prose: Option<&str>, body: maud::Html) -> maud::Html {
     maud::html! {
         section class="card card-pad settings-section" {
             h3 { (heading) }
@@ -106,7 +106,7 @@ pub(crate) fn settings_section(heading: &str, prose: Option<&str>, body: maud::M
 /// had no CSS rule at all, so it rendered as a bare block and every account
 /// page skipped labels entirely in favour of placeholders — which vanish on
 /// first keystroke, aren't announced as labels, and give no click target.
-pub(crate) fn field(label: &str, hint: Option<&str>, control: maud::Markup) -> maud::Markup {
+pub(crate) fn field(label: &str, hint: Option<&str>, control: maud::Html) -> maud::Html {
     maud::html! {
         div class="field" {
             label { (label) }

@@ -15,6 +15,7 @@
 //! mirror, a separate concern this tab doesn't take on); this is metadata
 //! and comments only.
 
+use crate::webui::PreEscaped;
 use crate::webui::markdown::PeerMarkdown;
 use crate::webui::repo::components::unreadable_notice;
 use crate::webui::{AppError, csrf_field, repo_link};
@@ -30,7 +31,7 @@ use gitquarry_i18n::web::repo::merges as pulls_t;
 use gitquarry_wire::{
     MrComment, MrDetail, MrList, MrReview, MrStatus, ReviewVerdict, next_before_in, omitted_in, unreadable_in,
 };
-use maud::{PreEscaped, html};
+use maud::html;
 use serde::Deserialize;
 use serde::de::{Deserializer, IgnoredAny, SeqAccess, Visitor};
 use std::collections::{HashMap, VecDeque};

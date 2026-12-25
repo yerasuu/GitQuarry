@@ -1,11 +1,12 @@
 //! Labels — a repo's name+color issue-label vocabulary.
 
 use super::{FlashOutcome, RepoConfForm};
+use crate::webui::PreEscaped;
 use crate::webui::{AppError, repo_link, settings_section};
 use gitquarry_core::domain;
 use gitquarry_core::storage::Cas;
 use gitquarry_core::storage::entities::RepoConfig;
-use maud::{Markup, PreEscaped, html};
+use maud::{Html, html};
 
 /// Unlike [`super::topics::save_topics`], a malformed entry here is a hard
 /// error, not a silent drop — see `domain::repo::set_labels`'s own doc
@@ -45,7 +46,7 @@ pub(super) fn render_labels_form(
     csrf: &str,
     retry: Option<&RepoConfForm>,
     locale: gitquarry_i18n::Locale,
-) -> Markup {
+) -> Html {
     let stored = config
         .labels
         .iter()

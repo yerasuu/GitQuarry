@@ -8,12 +8,13 @@
 //! correspond to one anchorable line — the split view keeps rendering as it
 //! did, and its anchored comments fall back to the flat thread.
 
+use crate::webui::PreEscaped;
 use crate::webui::{csrf_field, repo_link, url_encode};
 use axum::http::HeaderMap;
 use gitquarry_core::storage::merge_requests::{CommentAnchor, DiffSide, MrComment};
 use gitquarry_i18n::Locale;
 use gitquarry_i18n::web::repo::merges as t;
-use maud::{Markup, PreEscaped, html};
+use maud::{Html, html};
 use std::collections::HashSet;
 
 enum Row<'a> {
@@ -35,7 +36,7 @@ enum Row<'a> {
 /// no longer appears in the current diff, or a plain thread comment) is the
 /// caller's to render in the flat thread instead.
 pub(super) struct Annotated {
-    pub(super) markup: Markup,
+    pub(super) markup: Html,
     pub(super) placed: HashSet<usize>,
 }
 
@@ -177,13 +178,13 @@ fn comment_row(
     can_moderate: bool,
     headers: &HeaderMap,
     locale: Locale,
-) -> Markup {
+) -> Html {
     let is_author = viewer == Some(comment.author.as_str());
     html! {
         tr class="diff-comment" {
             td colspan="3" {
                 p class="muted" { strong { (comment.author) } " — " (comment.created_at) }
-                div class="readme plain" { (maud::PreEscaped(body_html)) }
+                div class="readme plain" { (crate::webui::PreEscaped(body_html)) }
                 (super::super::components::comment_edit_delete_controls(
                     "/_merges",
                     repo_name,
@@ -208,7 +209,7 @@ fn form_row(
     anchor: &CommentAnchor,
     headers: &HeaderMap,
     locale: Locale,
-) -> Markup {
+) -> Html {
     html! {
         tr class="diff-comment" {
             td colspan="3" {

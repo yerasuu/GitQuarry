@@ -18,7 +18,7 @@ use gitquarry_core::storage::audit;
 use gitquarry_core::validate;
 use gitquarry_i18n::Locale;
 use gitquarry_i18n::web::remote_pulls as t;
-use maud::{Markup, html};
+use maud::{Html as Markup, html};
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 

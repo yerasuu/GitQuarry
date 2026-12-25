@@ -166,8 +166,8 @@ pub(crate) use error::{AppError, Page};
 // `esc`/`non_empty` are `pub`, not `pub(crate)`: `gitquarry-server`'s
 // first-run setup wizard (`config::setup`, a different crate) renders its
 // own tiny form page with these too.
+pub(crate) use escaping::{PreEscaped, is_local_redirect, url_encode};
 pub use escaping::{esc, non_empty};
-pub(crate) use escaping::{is_local_redirect, url_encode};
 pub(crate) use flash::{Flash, render_flash};
 pub(crate) use guards::require_login;
 pub(crate) use locale_pref::effective_locale;

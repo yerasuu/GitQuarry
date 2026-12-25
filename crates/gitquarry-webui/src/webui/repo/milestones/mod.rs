@@ -6,6 +6,7 @@
 //! top-level-route shape every other repo mutation set uses.
 
 use crate::auth::web::login;
+use crate::webui::PreEscaped;
 use crate::webui::markdown::ThreadMarkdown;
 use crate::webui::repo::components::unreadable_notice;
 use crate::webui::{AppError, csrf_field, repo_link, tracker_client};
@@ -15,7 +16,7 @@ use gitquarry_core::auth::entities::Permission;
 use gitquarry_i18n::Locale;
 use gitquarry_i18n::web::repo::milestones as t;
 use gitquarry_wire::tracker::{MilestoneStatus, MilestoneSummaryDto};
-use maud::{Markup, PreEscaped, html};
+use maud::{Html, html};
 
 mod detail;
 mod handlers;
@@ -56,7 +57,7 @@ fn render_milestone_row(
     repo_name: &str,
     csrf_html: &str,
     locale: Locale,
-) -> Markup {
+) -> Html {
     html! {
         div class="commit-meta" {
             p {
@@ -142,7 +143,7 @@ fn render_bulk_milestones_form(
     repo_name: &str,
     csrf_html: &str,
     locale: Locale,
-) -> Markup {
+) -> Html {
     html! {
         details {
             summary { (t::bulk_select_heading(locale)) }
@@ -249,7 +250,7 @@ pub fn render_milestone_select(
     unreadable: usize,
     selected: Option<u64>,
     locale: Locale,
-) -> Markup {
+) -> Html {
     let unlisted = selected.filter(|number| unreadable > 0 && !milestones.iter().any(|m| m.number == *number));
     html! {
         select name="milestone" aria-label=(t::milestone_select_label(locale)) {

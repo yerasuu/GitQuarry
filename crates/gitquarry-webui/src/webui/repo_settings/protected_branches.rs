@@ -3,12 +3,13 @@
 //! this only edits which branches count).
 
 use super::{FlashOutcome, RepoConfForm};
+use crate::webui::PreEscaped;
 use crate::webui::{AppError, non_empty, repo_link, settings_section};
 use gitquarry_core::domain;
 use gitquarry_core::storage::Cas;
 use gitquarry_core::storage::entities::RepoConfig;
 use gitquarry_core::storage::remote::Manifest;
-use maud::{Markup, PreEscaped, html};
+use maud::{Html, html};
 
 /// `form.protected` is comma-separated (same convention as
 /// `groups::parse_team_repos`), each name checked against the repo's
@@ -56,7 +57,7 @@ pub fn render_protected_branches_form(
     csrf: &str,
     retry: Option<&RepoConfForm>,
     locale: gitquarry_i18n::Locale,
-) -> Markup {
+) -> Html {
     let branches: Vec<&str> = manifest
         .refs
         .keys()

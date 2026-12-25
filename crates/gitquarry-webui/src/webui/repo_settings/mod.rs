@@ -65,7 +65,7 @@ use super::{AppError, Flash};
 pub(crate) use authority::{hidden_by_deletion, require_repo_authority};
 use gitquarry_core::auth::entities::{Permission, User};
 use gitquarry_core::storage::remote::Manifest;
-use maud::{Markup, html};
+use maud::{Html, html};
 /// Re-exported so `webui::repo`'s own GET handler (a sibling module, not a
 /// descendant of this one) can fetch the same data
 /// [`handler_repo_conf_post`] does without `mirrors` itself needing to be
@@ -86,7 +86,7 @@ pub(crate) use webhooks::{DeliveryLog, fetch_delivery_log};
 
 /// The control sits inside its `label`, so `.field`'s full-width rule for
 /// direct children doesn't stretch the box.
-fn checkbox(name: &str, checked: bool, text: &str) -> Markup {
+fn checkbox(name: &str, checked: bool, text: &str) -> Html {
     html! {
         div class="field" {
             label {

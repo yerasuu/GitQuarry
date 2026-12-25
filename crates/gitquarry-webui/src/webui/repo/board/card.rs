@@ -1,6 +1,7 @@
 //! One card: its title, labels, footer facts and the forms that act on it.
 
 use super::state_name;
+use crate::webui::PreEscaped;
 use crate::webui::repo::components::label_pill;
 use crate::webui::repo::issues::{FieldChoices, IssueField};
 use crate::webui::{identicon, repo_link};
@@ -10,7 +11,7 @@ use gitquarry_i18n::Locale;
 use gitquarry_i18n::web::repo::board as t;
 use gitquarry_wire::MrStatus;
 use gitquarry_wire::tracker::{BoardCardDto, CardRefDto, IssueStatus, IssueSummary, WorkflowState};
-use maud::{Markup, PreEscaped, html};
+use maud::{Html, html};
 use std::collections::HashMap;
 
 /// Past this many, the rest are counted instead of drawn: a card is 17rem wide.
@@ -93,20 +94,20 @@ pub(super) struct BoardPage<'a> {
 
 /// The parts of a card that depend on what it points at.
 struct Face<'a> {
-    title: Markup,
+    title: Html,
     /// What the card's menu is called, so that two of them sound different.
     name: String,
     /// Symbol, kind, and the number as the project writes it (`#N`, `!N`).
     key: Option<(&'static str, String, String)>,
     labels: &'a [String],
-    badges: Markup,
+    badges: Html,
     estimate: Option<u32>,
     /// `None` for a card that cannot be assigned at all.
     assignees: Option<&'a [String]>,
 }
 
 impl<'a> Face<'a> {
-    fn bare(name: String, title: Markup) -> Self {
+    fn bare(name: String, title: Html) -> Self {
         Self {
             title,
             name,
@@ -198,7 +199,7 @@ impl BoardPage<'_> {
     }
 }
 
-fn assignees(page: &BoardPage<'_>, names: &[String]) -> Markup {
+fn assignees(page: &BoardPage<'_>, names: &[String]) -> Html {
     let locale = page.locale;
     html! {
         @if names.is_empty() {
@@ -228,7 +229,7 @@ pub(super) struct Place<'a> {
     pub(super) bound: Option<&'a WorkflowState>,
 }
 
-pub(super) fn render_card(page: &BoardPage<'_>, card: &BoardCardDto, place: Place<'_>) -> Markup {
+pub(super) fn render_card(page: &BoardPage<'_>, card: &BoardCardDto, place: Place<'_>) -> Html {
     let face = match &card.card {
         CardRefDto::Issue(number) => page.issue_face(*number, place.bound),
         CardRefDto::MergeRequest(number) => page.merge_request_face(*number),
@@ -281,7 +282,7 @@ fn label_color<'a>(config: &'a RepoConfig, name: &str) -> &'a str {
         .map_or("#999999", |label| label.color.as_str())
 }
 
-fn card_menu(page: &BoardPage<'_>, card_id: u64, name: &str, place: Place<'_>) -> Markup {
+fn card_menu(page: &BoardPage<'_>, card_id: u64, name: &str, place: Place<'_>) -> Html {
     let BoardPage {
         repo_name,
         csrf_html,

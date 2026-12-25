@@ -21,7 +21,7 @@ use gitquarry_mirror_external::releases::{
     AssetReason, AssetSkip, MAX_ASSET_STATUS_PER_RELEASE, OMITTED_KEY, ReleaseReason, ReleaseSide, ReleaseSkip,
 };
 use gitquarry_wire::time::{format_unix_secs, unix_secs};
-use maud::{Markup, html};
+use maud::{Html, html};
 use std::collections::{BTreeMap, HashMap};
 
 /// Longest error text shown per release; a forge error body can be a page.
@@ -171,7 +171,7 @@ pub(crate) async fn render_linked_mirrors(
     tag: &str,
     user: Option<&User>,
     locale: Locale,
-) -> Result<Markup> {
+) -> Result<Html> {
     let Some(user) = user else {
         return Ok(html! {});
     };
@@ -208,7 +208,7 @@ pub(crate) async fn render_linked_mirrors(
     })
 }
 
-fn render_asset_status(mirror: &ExternalMirror, tag: &str, locale: Locale) -> Markup {
+fn render_asset_status(mirror: &ExternalMirror, tag: &str, locale: Locale) -> Html {
     let Some(assets) = mirror.release_asset_status.get(tag).filter(|a| !a.is_empty()) else {
         return html! {};
     };
@@ -277,7 +277,7 @@ fn rows<'a>(
 
 /// A mirror's release status table, with stable `id`s and `data-*` attributes
 /// so a script or an agent can read it without parsing prose.
-pub(super) fn render_release_status(mirror: &ExternalMirror, links: &[ExternalReleaseLink], locale: Locale) -> Markup {
+pub(super) fn render_release_status(mirror: &ExternalMirror, links: &[ExternalReleaseLink], locale: Locale) -> Html {
     let rows = rows(mirror, links, locale);
     let now = unix_secs();
     let id = &mirror.id;
@@ -327,7 +327,7 @@ pub(super) fn render_release_status(mirror: &ExternalMirror, links: &[ExternalRe
 /// The sync-releases checkbox, offered only where the provider has a release
 /// API. The form is never trusted for this: `validate_external_mirror`
 /// refuses the combination on save.
-pub(super) fn render_sync_releases_field(mirror: &ExternalMirror, supported: bool, locale: Locale) -> Markup {
+pub(super) fn render_sync_releases_field(mirror: &ExternalMirror, supported: bool, locale: Locale) -> Html {
     html! {
         @if supported {
             (super::checkbox("sync_releases", mirror.sync_releases, &gitquarry_i18n::web::repo_settings::mirror_field_label_sync_releases(locale)))

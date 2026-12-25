@@ -10,6 +10,7 @@
 //! panel showed, so they describe those commits or refuse.
 
 use super::{FlashOutcome, RepoConfForm};
+use crate::webui::PreEscaped;
 use crate::webui::{AppError, repo_link};
 use gitquarry_core::app::{AppContext, ResolvedRepo};
 use gitquarry_core::validate::short_sha;
@@ -22,7 +23,7 @@ use gitquarry_mirror_external::divergence::{
 };
 use gitquarry_mirror_external::domain;
 use gitquarry_wire::without_contents;
-use maud::{Markup, PreEscaped, html};
+use maud::{Html, html};
 
 /// A difference just computed, rendered in the response to the click that
 /// asked for it and never stored.
@@ -163,7 +164,7 @@ struct Target<'a> {
     file: Option<(Side, &'a str)>,
 }
 
-fn diff_form(target: &Target<'_>, label: String) -> Markup {
+fn diff_form(target: &Target<'_>, label: String) -> Html {
     html! {
         form method="post" action=(target.action_url) class="inline-form" {
             (PreEscaped(target.csrf))
@@ -188,7 +189,7 @@ fn diff_form(target: &Target<'_>, label: String) -> Markup {
 
 /// The button next to a diverged ref in the mirror's status, which opens the
 /// panel for it.
-pub(super) fn view_button(repo_name: &str, mirror_id: &str, ref_name: &str, csrf: &str, locale: Locale) -> Markup {
+pub(super) fn view_button(repo_name: &str, mirror_id: &str, ref_name: &str, csrf: &str, locale: Locale) -> Html {
     let action_url = repo_link(repo_name, "settings", "").to_string();
     diff_form(
         &Target {
@@ -221,7 +222,7 @@ fn change_letter(kind: ChangeKind) -> &'static str {
     }
 }
 
-fn render_ref_side(side: Side, ref_side: &RefSide, locale: Locale) -> Markup {
+fn render_ref_side(side: Side, ref_side: &RefSide, locale: Locale) -> Html {
     html! {
         tr {
             th { (side_label(side, locale)) }
@@ -242,7 +243,7 @@ fn render_ref_side(side: Side, ref_side: &RefSide, locale: Locale) -> Markup {
 
 /// One side's commits. Only the local ones link to their page: a remote
 /// commit isn't in this repo, so its id and subject are plain text.
-fn render_commits(repo_name: &str, side: Side, page: &CommitPage, paging: &Target<'_>, locale: Locale) -> Markup {
+fn render_commits(repo_name: &str, side: Side, page: &CommitPage, paging: &Target<'_>, locale: Locale) -> Html {
     let offset_for = |offset: usize| match side {
         Side::Local => Offsets {
             local: offset,
@@ -287,7 +288,7 @@ fn render_commits(repo_name: &str, side: Side, page: &CommitPage, paging: &Targe
     }
 }
 
-fn render_files(side: Side, files: &FileSummary, max: usize, paging: &Target<'_>, locale: Locale) -> Markup {
+fn render_files(side: Side, files: &FileSummary, max: usize, paging: &Target<'_>, locale: Locale) -> Html {
     html! {
         h6 { (t::files_heading(locale)) }
         @if files.files.is_empty() {
@@ -308,7 +309,7 @@ fn render_files(side: Side, files: &FileSummary, max: usize, paging: &Target<'_>
     }
 }
 
-fn render_file(file: &ShownFile, locale: Locale) -> Markup {
+fn render_file(file: &ShownFile, locale: Locale) -> Html {
     html! {
         h5 { (t::file_heading(locale, &side_label(file.side, locale))) ": " code { (file.path) } }
         @match &file.diff {
@@ -326,7 +327,7 @@ fn render_file(file: &ShownFile, locale: Locale) -> Markup {
 /// The panel, above the mirrors list. Commit subjects, author names, paths
 /// and tag messages are whatever the forge's side holds: maud escapes each,
 /// and none becomes a link.
-pub(super) fn render_panel(repo_name: &str, shown: &ShownDiff, csrf: &str, locale: Locale) -> Markup {
+pub(super) fn render_panel(repo_name: &str, shown: &ShownDiff, csrf: &str, locale: Locale) -> Html {
     let action_url = repo_link(repo_name, "settings", "").to_string();
     let d = &shown.divergence;
     let paging = Target {

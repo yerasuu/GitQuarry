@@ -85,13 +85,13 @@ pub async fn handler_toggle_density(
 /// the actual rendered state (see [`effective_density`]'s doc comment), so
 /// the dense button is active whenever `density != "airy"`, not only when
 /// it's the literal string `"dense"`.
-pub fn render_density_toggle(density: &str, csrf_field: &str) -> maud::Markup {
+pub fn render_density_toggle(density: &str, csrf_field: &str) -> maud::Html {
     maud::html! {
         // See `theme_pref::render_theme_toggle`'s matching comment on
         // `data-html-attr` — same gap, same fix, same reason `<html>`
         // itself never got the pick until a reload.
         form method="post" action="/_prefs/density" class="inline-form" data-async data-html-attr="data-density" {
-            (maud::PreEscaped(csrf_field))
+            (crate::webui::PreEscaped(csrf_field))
             button type="submit" name="density" value="dense"
                 class={"density-btn" @if density != "airy" { " active" }} title="dense layout" aria-label="dense layout" aria-pressed=(if density != "airy" { "true" } else { "false" }) { "▤" }
             button type="submit" name="density" value="airy"

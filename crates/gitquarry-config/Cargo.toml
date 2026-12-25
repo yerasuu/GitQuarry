@@ -21,7 +21,7 @@ tracing = { workspace = true }
 gitquarry-test-support = { workspace = true }
 tempfile = { workspace = true }
 tokio = { workspace = true, features = ["io-util", "macros", "net", "rt-multi-thread", "sync", "test-util"] }
-tracing-subscriber = { version = "0.3.23", default-features = false, features = ["fmt"] }
+tracing-subscriber = { version = "0.3.24", default-features = false, features = ["fmt"] }
 
 [lints.rust]
 unsafe_code = "forbid"

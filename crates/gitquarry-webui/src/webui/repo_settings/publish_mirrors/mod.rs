@@ -8,6 +8,7 @@ mod form;
 mod report;
 
 use super::{FlashOutcome, RepoConfForm};
+use crate::webui::PreEscaped;
 use crate::webui::{AppError, non_empty, repo_link, settings_section};
 use form::{mirror_from_form, render_form};
 use gitquarry_core::app::AppContext;
@@ -20,7 +21,7 @@ use gitquarry_mirror_external::publish::epoch::EpochBumpRequired;
 use gitquarry_mirror_external::publish::log::{PublishLog, RunOutcome};
 use gitquarry_mirror_external::publish::preview::Preview;
 use gitquarry_mirror_external::publish::{self, PublishMirror, PublishMode};
-use maud::{Markup, PreEscaped, html};
+use maud::{Html, html};
 use report::{render_preview, render_runs};
 use std::collections::BTreeSet;
 
@@ -204,7 +205,7 @@ pub(super) fn render_publish_mirrors_section(
     retry: Option<&RepoConfForm>,
     csrf: &str,
     locale: Locale,
-) -> Markup {
+) -> Html {
     let action_url = repo_link(repo_name, "settings", "").to_string();
     settings_section(
         &t::heading(locale),

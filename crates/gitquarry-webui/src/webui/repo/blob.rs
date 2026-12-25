@@ -14,11 +14,12 @@
 //! are for) survive that.
 
 use super::MAX_BLOB_BYTES;
+use crate::webui::PreEscaped;
 use crate::webui::{breadcrumbs, export, github_raw_link, language_tag::language_tag, repo_link};
 use anyhow::Result;
 use gitquarry_core::git;
 use gitquarry_i18n::Locale;
-use maud::{PreEscaped, html};
+use maud::html;
 use std::path::Path as FsPath;
 
 pub async fn render_blob(

@@ -4,7 +4,7 @@
 use gitquarry_i18n::Locale;
 use gitquarry_i18n::web::repo::milestones as t;
 use gitquarry_wire::tracker::MilestoneSummaryDto;
-use maud::{Markup, html};
+use maud::{Html, html};
 
 /// Share of closed issues, rounded down so a bar never reads 100% while an
 /// issue is still open; a milestone with no issues is 0%, not undefined.
@@ -19,7 +19,7 @@ pub(super) fn percent_complete(milestone: &MilestoneSummaryDto) -> u32 {
 /// `<progress>` is a native meter that assistive technology already
 /// announces; the label spells the value out for the ones that only read
 /// attributes. `max` is at least 1 because a zero maximum is invalid.
-pub(super) fn render_progress(milestone: &MilestoneSummaryDto, locale: Locale) -> Markup {
+pub(super) fn render_progress(milestone: &MilestoneSummaryDto, locale: Locale) -> Html {
     let percent = percent_complete(milestone);
     let total = milestone.open_issues + milestone.closed_issues;
     html! {
@@ -36,7 +36,7 @@ pub(super) fn render_progress(milestone: &MilestoneSummaryDto, locale: Locale) -
 
 /// Start and due dates, each only when set, with the overdue badge after the
 /// due date.
-pub(super) fn render_dates(milestone: &MilestoneSummaryDto, locale: Locale) -> Markup {
+pub(super) fn render_dates(milestone: &MilestoneSummaryDto, locale: Locale) -> Html {
     html! {
         @if !milestone.start_date.is_empty() {
             p class="muted milestone-start" { (t::start_date_prefix(locale)) (milestone.start_date) }

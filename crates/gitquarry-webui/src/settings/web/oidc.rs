@@ -1,6 +1,7 @@
 //! `/_settings/oidc`.
 
 use super::{Applies, field, is_async, render_page, require_admin, save, saved_in_bucket_prose};
+use crate::webui::PreEscaped;
 use crate::webui::{
     AppError, Flash, State_, csrf_field, effective_locale, non_empty, render_flash, require_csrf, settings_section,
 };
@@ -10,7 +11,7 @@ use axum::response::{IntoResponse, Response};
 use gitquarry_core::domain::server_settings;
 use gitquarry_core::storage;
 use gitquarry_core::storage::entities::ServerSettings;
-use maud::{Markup, PreEscaped, html};
+use maud::{Html, html};
 
 #[derive(serde::Deserialize)]
 pub(crate) struct OidcForm {
@@ -31,7 +32,7 @@ fn render_oidc_page(
     csrf: &str,
     message: Option<Flash>,
     locale: gitquarry_i18n::Locale,
-) -> Markup {
+) -> Html {
     use gitquarry_i18n::web::settings as t;
     html! {
         div id="oidc-body" {

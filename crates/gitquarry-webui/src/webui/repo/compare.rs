@@ -5,6 +5,7 @@
 
 use super::MAX_DIFF_BYTES;
 use super::components::{color_diff, commit_avatars, commit_table, side_by_side_diff};
+use crate::webui::PreEscaped;
 use crate::webui::{DiffView, effective_diff_view, render_diff_view_buttons, url_encode};
 use anyhow::Result;
 use axum::http::HeaderMap;
@@ -13,7 +14,7 @@ use gitquarry_core::git;
 use gitquarry_i18n::Locale;
 use gitquarry_i18n::web::repo::compare as t;
 use gitquarry_i18n::web::repo::components as components_t;
-use maud::{Markup, PreEscaped, html};
+use maud::{Html, html};
 use std::path::Path as FsPath;
 
 #[allow(clippy::too_many_arguments)]
@@ -69,7 +70,7 @@ pub(super) async fn render_compare(
 /// not free text: there's no reason to let someone type a ref that isn't
 /// one of these, and a dropdown can't typo into an invalid one.
 /// `validate_rev` at the handler still gates it either way.
-pub(super) fn render_compare_form(repo_name: &str, ref_names: &[&str], locale: Locale) -> Markup {
+pub(super) fn render_compare_form(repo_name: &str, ref_names: &[&str], locale: Locale) -> Html {
     let action = format!("/{}", crate::webui::url_encode(repo_name));
     html! {
         h3 { (t::compare_refs_heading(locale)) }

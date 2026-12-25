@@ -1,11 +1,12 @@
 //! Default branch — `Manifest::head`, not `RepoConfig` (see [`save_default_branch`]).
 
 use super::{FlashOutcome, RepoConfForm};
+use crate::webui::PreEscaped;
 use crate::webui::{AppError, repo_link, settings_section};
 use gitquarry_core::domain;
 use gitquarry_core::storage::Cas;
 use gitquarry_core::storage::remote::Manifest;
-use maud::{Markup, PreEscaped, html};
+use maud::{Html, html};
 
 /// `manifest.head` is the actual source of truth `sync_bare_repo_from_s3`
 /// sets a mirror's actual `HEAD` symref from, so `git clone`/`ls-remote`
@@ -52,7 +53,7 @@ pub fn render_default_branch_form(
     csrf: &str,
     retry: Option<&RepoConfForm>,
     locale: gitquarry_i18n::Locale,
-) -> Markup {
+) -> Html {
     let branches: Vec<&str> = manifest
         .refs
         .keys()

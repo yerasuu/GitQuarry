@@ -1,11 +1,12 @@
 //! The settings tab: its sidebar and the section `?view=` picks.
 
 use super::{Namespaces, PageChrome, RepoState};
+use crate::webui::PreEscaped;
 use crate::webui::render_flash;
 use crate::webui::repo_link;
 use gitquarry_core::backup::replica_mark;
 use gitquarry_core::storage::entities::RepoConfig;
-use maud::{Markup, PreEscaped, html};
+use maud::{Html, html};
 
 /// Whether `section` is one of the two that list mirrors and the bucket is a
 /// backup's replica, where none of them syncs on its own
@@ -174,7 +175,7 @@ pub(crate) fn render_settings_section(
     namespaces: Namespaces<'_>,
     state: RepoState<'_>,
     chrome: PageChrome<'_>,
-) -> Markup {
+) -> Html {
     let Namespaces { move_targets } = namespaces;
     let RepoState {
         manifest,

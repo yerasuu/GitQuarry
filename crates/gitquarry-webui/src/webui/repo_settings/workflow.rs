@@ -1,11 +1,12 @@
 //! Workflow — the states a repo's issues move through.
 
 use super::{FlashOutcome, RepoConfForm};
+use crate::webui::PreEscaped;
 use crate::webui::{AppError, repo_link, settings_section};
 use gitquarry_core::domain::workflow;
 use gitquarry_core::storage::Cas;
 use gitquarry_core::storage::entities::RepoConfig;
-use maud::{Markup, PreEscaped, html};
+use maud::{Html, html};
 
 pub(super) async fn save_workflow(
     ctx: &gitquarry_core::app::AppContext,
@@ -46,7 +47,7 @@ pub(super) fn render_workflow_form(
     csrf: &str,
     retry: Option<&RepoConfForm>,
     locale: gitquarry_i18n::Locale,
-) -> Markup {
+) -> Html {
     use gitquarry_i18n::web::repo_settings as t;
     let stored = workflow::format_states(&config.effective_workflow_states());
     let current = retry.map_or(stored.as_str(), |f| f.workflow_states.as_str());

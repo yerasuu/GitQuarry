@@ -85,7 +85,7 @@ async fn fork_error_page(
     let body = html! {
         p class="alert alert-err" { (message) }
         form method="post" action=(format!("/_fork/{}", crate::webui::url_encode(source))) class="fork-form" {
-            (maud::PreEscaped(crate::webui::csrf_field(headers)))
+            (crate::webui::PreEscaped(crate::webui::csrf_field(headers)))
             select name="namespace" {
                 option value=(me.username) selected[namespace == me.username] { (me.username) }
                 @for name in crate::auth::web::groups::manageable_group_names(&groups, &me.uid, me.is_admin) {

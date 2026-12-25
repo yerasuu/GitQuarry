@@ -14,6 +14,7 @@
 //! grant, same as always.
 
 use super::{login, passkey, reauth};
+use crate::webui::PreEscaped;
 use crate::webui::{
     AppError, Flash, State_, account_settings_page, csrf_field, effective_locale, federation_ui_active, field,
     layout_for_viewer, non_empty, render_flash, require_csrf, require_login, settings_section,
@@ -26,7 +27,7 @@ use gitquarry_core::auth::access;
 use gitquarry_core::auth::domain;
 use gitquarry_core::auth::entities::User;
 use gitquarry_core::storage::Cas;
-use maud::{Markup, PreEscaped, html};
+use maud::{Html, html};
 
 pub(crate) async fn handler_security_get(State(ctx): State_, headers: HeaderMap) -> Result<Response, AppError> {
     let user = match require_login(&ctx, &headers, "/_account/security").await {
@@ -243,9 +244,9 @@ pub(crate) fn render_security_page(
     message: Option<Flash>,
     pending_totp_secret: Option<&str>,
     revealed_recovery_codes: Option<&[String]>,
-    passkeys: &Markup,
+    passkeys: &Html,
     locale: gitquarry_i18n::Locale,
-) -> Markup {
+) -> Html {
     use gitquarry_i18n::web::auth::security as t;
     let action_url = "/_account/security";
     // Only asked for where there is something to re-prove: an account with

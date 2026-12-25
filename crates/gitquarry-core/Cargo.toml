@@ -28,11 +28,24 @@ axum = { workspace = true, features = ["multipart"] }
 reqwest = { workspace = true }
 
 # git/ssh
-russh = "0.65.4"
+# The default features but `key-mldsa`, which would accept post-quantum user and
+# host keys, and the ones that nothing here offers or reads: CBC ciphers,
+# encrypted private keys and the NIST-curve key exchanges.
+russh = { version = "0.67.1", default-features = false, features = [
+    "aws-lc-rs",
+    "cipher-aes-ctr",
+    "cipher-aes-gcm",
+    "flate2",
+    "hash-sha1",
+    "kex-dh",
+    "kex-mlkem",
+    "key-ecdsa",
+    "key-rsa",
+] }
 
 # A safe `killpg` for git runs against a remote (src/git/kill_group.rs);
 # already in the graph through tempfile.
-rustix = { version = "1.1.6", default-features = false, features = ["std", "process"] }
+rustix = { version = "1.1.7", default-features = false, features = ["std", "process"] }
 
 # Crypto (encryption-at-rest lives in s3db; password/TOTP/OIDC live in
 # gitquarry-auth-crypto)
@@ -57,7 +70,7 @@ toml = { workspace = true }
 anyhow = { workspace = true }
 base64 = { workspace = true }
 form_urlencoded = { workspace = true }
-bytes = "1.12.1"
+bytes = "1.12.2"
 # Tells a request body over its size cap (413) apart from other read failures.
 http-body-util = "0.1.5"
 dirs = { workspace = true }
@@ -70,8 +83,8 @@ gitquarry-auth-crypto = { workspace = true }
 # Release source-archive generation: one `git archive --format=tar` decode,
 # re-emitted as both .tar.gz and .zip in-process (see git::browse::archive_pair)
 # instead of decoding the tree from git twice.
-flate2 = "1.1.10"
-tar = { version = "0.4.46", default-features = false }
+flate2 = "1.1.11"
+tar = { version = "0.4.47", default-features = false }
 zip = { version = "9", default-features = false, features = ["deflate"] }
 tracing = { workspace = true }
 
@@ -95,7 +108,7 @@ gitquarry-federation = { path = "../gitquarry-federation" }
 gitquarry-artifacts = { path = "../gitquarry-artifacts" }
 # tests/webhooks_delivery.rs captures every log line to check none carries a
 # webhook secret; same version and features gitquarry-webui's tests use.
-tracing-subscriber = { version = "0.3.23", default-features = false, features = ["fmt"] }
+tracing-subscriber = { version = "0.3.24", default-features = false, features = ["fmt"] }
 # tests/storage/stored_formats.rs seals streams the way releases up to 0.7.0 did.
 chacha20poly1305 = "0.11.0"
 # tests/webhooks_https.rs issues its own CA and leaves and serves them over

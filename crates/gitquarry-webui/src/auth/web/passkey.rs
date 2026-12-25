@@ -12,6 +12,7 @@
 //! name the server answers to mint credentials for itself.
 
 use super::{login, reauth};
+use crate::webui::PreEscaped;
 use crate::webui::{
     AppError, State_, effective_locale, field, get_cookie, require_csrf, require_login, set_cookie, settings_section,
 };
@@ -28,7 +29,7 @@ use gitquarry_core::auth::entities::User;
 use gitquarry_core::auth::{access, domain};
 use gitquarry_core::storage;
 use gitquarry_i18n::Locale;
-use maud::{Markup, PreEscaped, html};
+use maud::{Html as Markup, html};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::num::NonZeroUsize;

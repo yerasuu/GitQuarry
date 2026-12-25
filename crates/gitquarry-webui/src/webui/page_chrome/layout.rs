@@ -206,7 +206,7 @@ pub(crate) fn layout_without_ui(title: &str, body: &str, locale: gitquarry_i18n:
                 link rel="stylesheet" href=(crate::webui::style_css_url());
             }
             body {
-                main id="content" { (maud::PreEscaped(body)) }
+                main id="content" { (crate::webui::PreEscaped(body)) }
                 footer class="site-footer" {
                     span { (gitquarry_i18n::web::chrome::footer_copyright(locale, COPYRIGHT_YEAR, COPYRIGHT_HOLDER)) }
                     @if let Some(link) = SOURCE_LINK.get().and_then(|v| v.as_deref()) {
@@ -297,7 +297,7 @@ pub fn layout(
                             a href="/" { (chrome::repos_nav(locale)) }
                             a href="/_new" { (chrome::new_repo_nav(locale)) }
                             a href="/_groups" { (chrome::groups_tab(locale)) }
-                            (maud::PreEscaped(topnav_auth))
+                            (crate::webui::PreEscaped(topnav_auth))
                             span class="nav-prefs" {
                                 (crate::webui::theme_pref::render_theme_toggle(theme, &csrf))
                                 (crate::webui::density_pref::render_density_toggle(density, &csrf))
@@ -310,9 +310,9 @@ pub fn layout(
                     // before this one. Rendered here rather than by each
                     // handler so a mutation only has to redirect somewhere
                     // sensible to have its outcome shown.
-                    (maud::PreEscaped(crate::webui::flash::render_current(locale)))
-                    (maud::PreEscaped(header))
-                    (maud::PreEscaped(body))
+                    (crate::webui::PreEscaped(crate::webui::flash::render_current(locale)))
+                    (crate::webui::PreEscaped(header))
+                    (crate::webui::PreEscaped(body))
                 }
                 // Outside `main`, so "skip to content" lands on the page's
                 // own content and a screen reader reaching the end of it

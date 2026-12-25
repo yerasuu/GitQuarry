@@ -587,7 +587,8 @@ pub(crate) async fn proxy_tokens(State(ctx): State_, req: Request) -> Result<Res
     let answer = send_for_user(&ctx, request).await?;
     Ok(framed(answer, async |content| {
         let locale = effective_locale(&ctx, &headers).await;
-        let content = maud::PreEscaped(content.to_owned());
+        // XSS-SAFETY: the federation module escapes the fragments it answers.
+        let content = maud::Html::from_already_escaped(content.to_owned());
         layout_for_viewer(
             &ctx,
             &headers,

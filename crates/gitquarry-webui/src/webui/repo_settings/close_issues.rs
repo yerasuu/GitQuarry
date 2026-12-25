@@ -2,11 +2,12 @@
 //! applied by `domain::merge_request::merge`, this only edits it.
 
 use super::{FlashOutcome, RepoConfForm};
+use crate::webui::PreEscaped;
 use crate::webui::{AppError, repo_link, settings_section};
 use gitquarry_core::domain;
 use gitquarry_core::storage::Cas;
 use gitquarry_core::storage::entities::{CloseIssuesOn, RepoConfig};
-use maud::{Markup, PreEscaped, html};
+use maud::{Html, html};
 
 const DEFAULT_BRANCH: &str = "default_branch";
 const ANY_BRANCH: &str = "any_branch";
@@ -49,7 +50,7 @@ pub fn render_close_issues_form(
     csrf: &str,
     retry: Option<&RepoConfForm>,
     locale: gitquarry_i18n::Locale,
-) -> Markup {
+) -> Html {
     use gitquarry_i18n::web::repo_settings as t;
     let stored = match config.close_issues_on {
         CloseIssuesOn::DefaultBranch => DEFAULT_BRANCH,

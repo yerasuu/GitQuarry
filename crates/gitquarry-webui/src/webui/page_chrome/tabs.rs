@@ -24,7 +24,7 @@ use crate::webui::repo_link::repo_link;
 /// bar and its own status filter at once), and `:checked ~` needs each row's own
 /// checkbox/list pair matched unambiguously — not shared with a sibling
 /// row's.
-pub(crate) fn tab_links(toggle: Option<(&str, &str)>, tabs: &[(&str, String, String)], active: &str) -> maud::Markup {
+pub(crate) fn tab_links(toggle: Option<(&str, &str)>, tabs: &[(&str, String, String)], active: &str) -> maud::Html {
     maud::html! {
         @if let Some((id, label)) = toggle {
             input type="checkbox" id=(id) class="tabs-toggle-input";
@@ -55,16 +55,16 @@ pub(crate) fn tab_links(toggle: Option<(&str, &str)>, tabs: &[(&str, String, Str
 pub(super) fn tabs_bar(
     tabs: &[(&str, String, String)],
     active: &str,
-    right: &maud::Markup,
+    right: &str,
     nav_label: &str,
     toggle_label: &str,
-) -> maud::Markup {
+) -> maud::Html {
     maud::html! {
         table class="tabs" role="navigation" aria-label=(nav_label) {
             tr {
                 td { (tab_links(Some(("tabs-toggle", toggle_label)), tabs, active)) }
-                @if !right.0.is_empty() {
-                    td class="tabs-right" { (right) }
+                @if !right.is_empty() {
+                    td class="tabs-right" { (crate::webui::PreEscaped(right)) }
                 }
             }
         }
@@ -84,7 +84,7 @@ pub(super) fn tabs_bar(
 /// called when `tracker` is on (`docs/tracker-binary-split-concept.md`) — its
 /// sole caller in `repo/mod.rs` is gated the same way.
 #[cfg(feature = "tracker")]
-pub(crate) fn project_subnav(repo_name: &str, active_sub: &str, locale: gitquarry_i18n::Locale) -> maud::Markup {
+pub(crate) fn project_subnav(repo_name: &str, active_sub: &str, locale: gitquarry_i18n::Locale) -> maud::Html {
     use gitquarry_i18n::web::chrome;
     let tabs: Vec<(&str, String, String)> = [
         ("issues", chrome::issues_tab(locale)),
@@ -141,11 +141,11 @@ pub(super) struct TitleOwner<'a> {
 pub(super) fn title_bar(
     title: &str,
     owner: Option<TitleOwner<'_>>,
-    badge: Option<maud::Markup>,
+    badge: Option<maud::Html>,
     atom_link: Option<&str>,
-    ref_switcher: Option<maud::Markup>,
-    sub_rows: maud::Markup,
-) -> maud::Markup {
+    ref_switcher: Option<maud::Html>,
+    sub_rows: maud::Html,
+) -> maud::Html {
     maud::html! {
         // `role="presentation"`: `h1` above already carries the real
         // heading semantics, so this table is pure visual layout — without

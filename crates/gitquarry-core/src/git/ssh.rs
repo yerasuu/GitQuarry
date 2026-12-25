@@ -52,7 +52,7 @@ const DISCONNECT_FLUSH: Duration = Duration::from_secs(5);
 /// `RunningServerHandle::shutdown` disconnects every session at once, while a
 /// drain has to stop accepting and still let running clones and pushes
 /// finish, which needs one
-/// [`run_stream`](https://docs.rs/russh/0.65.4/russh/server/fn.run_stream.html)
+/// [`run_stream`](https://docs.rs/russh/0.67.1/russh/server/fn.run_stream.html)
 /// per connection.
 ///
 /// # Errors
@@ -61,13 +61,12 @@ const DISCONNECT_FLUSH: Duration = Duration::from_secs(5);
 /// error on the listener.
 pub async fn run_server(bind_addr: &str, ctx: Arc<AppContext>) -> Result<()> {
     let host_key = load_or_create_host_key(ctx.backend.as_ref(), &ctx.cipher).await?;
-    let config = Arc::new(Config {
-        keys: vec![host_key],
-        // Pubkey only: no password or keyboard-interactive, so the client
-        // doesn't even offer them.
-        methods: MethodSet::from(&[MethodKind::PublicKey][..]),
-        ..Default::default()
-    });
+    let mut config = Config::default();
+    config.keys = vec![host_key];
+    // Pubkey only: no password or keyboard-interactive, so the client
+    // doesn't even offer them.
+    config.methods = MethodSet::from(&[MethodKind::PublicKey][..]);
+    let config = Arc::new(config);
 
     let socket = TcpListener::bind(bind_addr)
         .await

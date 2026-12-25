@@ -6,7 +6,7 @@
 use crate::webui::url_encode;
 use gitquarry_i18n::Locale;
 use gitquarry_i18n::web::repo::issues as t;
-use maud::{Markup, html};
+use maud::{Html, html};
 
 /// Which optional rows the page can honour; a row for a target the page
 /// lacks would promise a key that does nothing.
@@ -17,7 +17,7 @@ pub(super) struct Shortcuts {
     pub edit: bool,
 }
 
-pub(super) fn help_panel(repo_name: &str, shortcuts: Shortcuts, locale: Locale) -> Markup {
+pub(super) fn help_panel(repo_name: &str, shortcuts: Shortcuts, locale: Locale) -> Html {
     let repo = url_encode(repo_name);
     html! {
         div id="issue-shortcuts" data-shortcuts-help="" hidden role="dialog" aria-modal="true"

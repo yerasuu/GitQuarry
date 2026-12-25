@@ -5,13 +5,14 @@
 //! filter on top.
 
 use super::fields::{FieldChoices, IssueField};
+use crate::webui::PreEscaped;
 use crate::webui::repo::components::label_pill;
 use crate::webui::repo_link;
 use gitquarry_core::storage::entities::RepoConfig;
 use gitquarry_i18n::Locale;
 use gitquarry_i18n::web::repo::issues as t;
 use gitquarry_wire::tracker::{IssueRelationsDto, IssueSummary, MilestoneSummaryDto};
-use maud::{Markup, PreEscaped, html};
+use maud::{Html, html};
 
 /// The colour a label shows in when the repo no longer defines it.
 const UNKNOWN_LABEL_COLOR: &str = "#999999";
@@ -35,7 +36,7 @@ pub(super) struct Sidebar<'a> {
 }
 
 impl Sidebar<'_> {
-    pub(super) fn render(&self) -> Markup {
+    pub(super) fn render(&self) -> Html {
         let locale = self.locale;
         let issue = self.issue;
         html! {
@@ -51,7 +52,7 @@ impl Sidebar<'_> {
         }
     }
 
-    fn section(&self, id: &str, heading: &str, value: Markup, picker: Option<Markup>) -> Markup {
+    fn section(&self, id: &str, heading: &str, value: Html, picker: Option<Html>) -> Html {
         html! {
             section class="sidebar-field" id=(id) {
                 @if id == "sidebar-relations" {
@@ -72,7 +73,7 @@ impl Sidebar<'_> {
     }
 
     /// The picker's form, carrying the issue and the field it saves.
-    fn form(&self, field: &str, inner: Markup) -> Markup {
+    fn form(&self, field: &str, inner: Html) -> Html {
         html! {
             form method="post" action="/_issues/field" class="picker-form" {
                 (PreEscaped(self.csrf_html))
@@ -85,18 +86,18 @@ impl Sidebar<'_> {
         }
     }
 
-    fn none(&self) -> Markup {
+    fn none(&self) -> Html {
         html! { span class="muted" { (t::no_choice_option(self.locale)) } }
     }
 
-    fn plain_value(&self, value: Option<&str>) -> Markup {
+    fn plain_value(&self, value: Option<&str>) -> Html {
         match value {
             Some(text) => html! { (text) },
             None => self.none(),
         }
     }
 
-    fn milestone_value(&self) -> Markup {
+    fn milestone_value(&self) -> Html {
         match self.milestone {
             Some((number, title)) => html! {
                 a href=(repo_link(self.repo_name, "milestone", "").number(*number).to_string()) { (title) }
@@ -113,7 +114,7 @@ impl Sidebar<'_> {
             .map_or(UNKNOWN_LABEL_COLOR, |l| l.color.as_str())
     }
 
-    fn labels_value(&self) -> Markup {
+    fn labels_value(&self) -> Html {
         if self.issue.labels.is_empty() {
             return self.none();
         }
@@ -127,7 +128,7 @@ impl Sidebar<'_> {
     /// Every repo label, plus any the issue holds that the repo has since
     /// dropped: they stay ticked so saving the picker doesn't silently
     /// take them off.
-    fn labels_picker(&self) -> Option<Markup> {
+    fn labels_picker(&self) -> Option<Html> {
         if !self.can_manage {
             return None;
         }
@@ -168,7 +169,7 @@ impl Sidebar<'_> {
         ))
     }
 
-    fn assignees_value(&self) -> Markup {
+    fn assignees_value(&self) -> Html {
         if self.issue.assignees.is_empty() {
             return self.none();
         }
@@ -179,7 +180,7 @@ impl Sidebar<'_> {
         }
     }
 
-    fn text_picker(&self, field: &str, name: &str, value: &str, hint: &str) -> Option<Markup> {
+    fn text_picker(&self, field: &str, name: &str, value: &str, hint: &str) -> Option<Html> {
         self.can_manage.then(|| {
             self.form(
                 field,
@@ -190,7 +191,7 @@ impl Sidebar<'_> {
         })
     }
 
-    fn milestone_picker(&self) -> Option<Markup> {
+    fn milestone_picker(&self) -> Option<Html> {
         self.can_manage.then(|| {
             self.form(
                 "milestone",
@@ -204,14 +205,14 @@ impl Sidebar<'_> {
         })
     }
 
-    fn choice_value(&self, field: IssueField, id: Option<&str>) -> Markup {
+    fn choice_value(&self, field: IssueField, id: Option<&str>) -> Html {
         match id {
             Some(id) => self.choices.badge(field, id, self.locale),
             None => self.none(),
         }
     }
 
-    fn choice_picker(&self, field: IssueField) -> Option<Markup> {
+    fn choice_picker(&self, field: IssueField) -> Option<Html> {
         let (name, selected) = match field {
             IssueField::Priority => ("priority", self.issue.priority.as_deref()),
             IssueField::Kind => ("kind", self.issue.kind.as_deref()),
@@ -220,7 +221,7 @@ impl Sidebar<'_> {
             .then(|| self.form(name, self.choices.select(field, "picker", selected, self.locale)))
     }
 
-    fn estimate_picker(&self) -> Option<Markup> {
+    fn estimate_picker(&self) -> Option<Html> {
         let current = self.issue.estimate.map(|p| p.to_string()).unwrap_or_default();
         self.can_manage.then(|| {
             self.form(
@@ -234,7 +235,7 @@ impl Sidebar<'_> {
 
     /// Counts and the parent, each reading as a link to the full lists the
     /// page already shows; editing stays on the relations form below.
-    fn relations_value(&self) -> Markup {
+    fn relations_value(&self) -> Html {
         let relations = self.relations;
         let locale = self.locale;
         let parent = self.issue.parent;

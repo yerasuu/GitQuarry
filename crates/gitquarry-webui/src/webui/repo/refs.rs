@@ -4,6 +4,7 @@
 use super::compare::render_compare_form;
 use super::components::split_refs;
 use crate::auth::web::login;
+use crate::webui::PreEscaped;
 use crate::webui::{AppError, csrf_field, icons, repo_link, url_encode};
 use anyhow::Result;
 use axum::http::HeaderMap;
@@ -14,7 +15,7 @@ use gitquarry_core::validate;
 use gitquarry_i18n::Locale;
 use gitquarry_i18n::web::repo::components as ct;
 use gitquarry_i18n::web::repo::refs as t;
-use maud::{Markup, PreEscaped, html};
+use maud::{Html, html};
 use std::path::Path as FsPath;
 
 /// `true` if the current session has at least `Write` on `repo_name` — same
@@ -48,7 +49,7 @@ pub(super) fn tag_table(
     can_write: bool,
     headers: &HeaderMap,
     locale: Locale,
-) -> Markup {
+) -> Html {
     html! {
         div id="tag-table" {
         div class="table-scroll" {
@@ -99,7 +100,7 @@ pub(super) fn branch_table(
     can_write: bool,
     headers: &HeaderMap,
     locale: Locale,
-) -> Markup {
+) -> Html {
     html! {
         div id="branch-table" {
         div class="table-scroll" {

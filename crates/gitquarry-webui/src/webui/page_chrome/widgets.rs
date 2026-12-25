@@ -5,7 +5,7 @@
 /// `data-copied-label`, no other glue needed. Only worth reaching for where
 /// the value is otherwise awkward to select by hand in full (a PAT secret,
 /// not a short SHA already sitting right there as visible text).
-pub(crate) fn copy_button(value: &str, locale: gitquarry_i18n::Locale) -> maud::Markup {
+pub(crate) fn copy_button(value: &str, locale: gitquarry_i18n::Locale) -> maud::Html {
     maud::html! {
         // `.secondary`, not styler's default solid-accent `.btn`: the copy
         // action is a minor utility, not the primary thing on the page —

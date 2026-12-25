@@ -4,11 +4,12 @@
 //! paths an MR touches (see that function's own doc comment).
 
 use super::{FlashOutcome, RepoConfForm};
+use crate::webui::PreEscaped;
 use crate::webui::{AppError, non_empty, repo_link, settings_section};
 use gitquarry_core::domain;
 use gitquarry_core::storage::Cas;
 use gitquarry_core::storage::entities::RepoConfig;
-use maud::{Markup, PreEscaped, html};
+use maud::{Html, html};
 use std::collections::BTreeSet;
 
 /// `form.required_reviewers` is comma-separated, each name checked against
@@ -65,7 +66,7 @@ pub fn render_required_reviewers_form(
     csrf: &str,
     retry: Option<&RepoConfForm>,
     locale: gitquarry_i18n::Locale,
-) -> Markup {
+) -> Html {
     use gitquarry_i18n::web::repo_settings as t;
     let stored = config.required_reviewers.iter().cloned().collect::<Vec<_>>().join(", ");
     let current = retry.map_or(stored.as_str(), |f| f.required_reviewers.as_str());

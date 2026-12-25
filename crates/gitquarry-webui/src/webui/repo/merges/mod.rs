@@ -10,6 +10,7 @@
 
 use super::components::{commit_table, side_by_side_diff};
 use crate::auth::web::login;
+use crate::webui::PreEscaped;
 use crate::webui::{
     AppError, DiffView, csrf_field, effective_diff_view, render_diff_view_buttons, repo_link, url_encode,
 };
@@ -21,7 +22,7 @@ use gitquarry_i18n::Locale;
 use gitquarry_i18n::web::repo::merges as t;
 #[cfg(feature = "tracker")]
 use gitquarry_wire::without_contents;
-use maud::{Markup, PreEscaped, html};
+use maud::{Html, html};
 
 fn status_label(status: MrStatus, locale: Locale) -> String {
     match status {
@@ -61,7 +62,7 @@ fn render_conflict_notice(
     mr: &gitquarry_core::storage::merge_requests::MergeRequestMeta,
     paths: &[String],
     locale: Locale,
-) -> Markup {
+) -> Html {
     html! {
         div class="alert alert-warn" {
             span class="alert-body" {
@@ -120,7 +121,7 @@ fn render_mr_actions(
     csrf_html: &str,
     notice: Option<&str>,
     locale: Locale,
-) -> Markup {
+) -> Html {
     html! {
         div id="mr-actions" {
             @if let Some(notice) = notice {
@@ -243,7 +244,7 @@ fn render_reviews(
     mr_author: &str,
     headers: &HeaderMap,
     locale: Locale,
-) -> Markup {
+) -> Html {
     let summary = &split.counted;
     let is_discounted = |review: &MrReview| match review.verdict {
         ReviewVerdict::Approved => split.discounted.approved_by.contains(&review.author),
@@ -315,7 +316,7 @@ fn render_reviews(
 /// includes `Merged` too (matches GitHub's own MR list: the "closed" tab
 /// shows merged MRs with a purple badge rather than splitting into a third
 /// tab), so it maps to "not open" here, not `MrStatus::Closed` alone.
-fn status_tabs(repo_name: &str, status: &str, q: Option<&str>, locale: Locale) -> Markup {
+fn status_tabs(repo_name: &str, status: &str, q: Option<&str>, locale: Locale) -> Html {
     let q_suffix = q.map(|q| format!("&q={}", url_encode(q))).unwrap_or_default();
     let tabs: Vec<(&str, String, String)> = [
         ("open", t::open_status(locale)),
@@ -505,7 +506,7 @@ pub(super) fn render_new_merge_form(
     values: NewMergeFormValues<'_>,
     headers: &HeaderMap,
     locale: Locale,
-) -> Markup {
+) -> Html {
     let description = if values.description.is_empty() {
         template.unwrap_or("")
     } else {
@@ -527,12 +528,12 @@ pub(super) fn render_new_merge_form(
 /// which repo it is for.
 pub(crate) fn new_merge_form(
     action: &str,
-    hidden: &Markup,
+    hidden: &Html,
     ref_names: &[&str],
     values: &NewMergeFormValues<'_>,
     headers: &HeaderMap,
     locale: Locale,
-) -> Markup {
+) -> Html {
     html! {
         h3 { (t::new_merge_heading(locale)) }
         @if let Some(msg) = values.error {
@@ -753,7 +754,7 @@ pub(super) async fn render_merge_detail(
     #[cfg(not(feature = "tracker"))]
     let tracker_down = false;
     #[cfg(feature = "tracker")]
-    let (milestone_title, milestone_field): (Option<String>, Markup) = match &ctx.tracker {
+    let (milestone_title, milestone_field): (Option<String>, Html) = match &ctx.tracker {
         Some(tracker) => match crate::webui::tracker_client::list_milestones(tracker, &target.uid).await {
             Ok(listed) => {
                 let unreadable = listed.unreadable;
@@ -801,7 +802,7 @@ pub(super) async fn render_merge_detail(
         None => (None, html! {}),
     };
     #[cfg(not(feature = "tracker"))]
-    let (milestone_title, milestone_field): (Option<String>, Markup) = (None, html! {});
+    let (milestone_title, milestone_field): (Option<String>, Html) = (None, html! {});
     #[cfg(feature = "tracker")]
     let mentioned_in = match &ctx.tracker {
         Some(tracker) => {

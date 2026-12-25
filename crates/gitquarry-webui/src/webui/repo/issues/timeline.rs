@@ -4,7 +4,7 @@ use crate::webui::{repo_link, url_encode};
 use gitquarry_i18n::Locale;
 use gitquarry_i18n::web::repo::issues as t;
 use gitquarry_wire::tracker::{IssueCommentDto, IssueEventDto, IssueEventKindDto};
-use maud::{Markup, html};
+use maud::{Html, html};
 
 pub(super) enum Entry<'a> {
     Comment(usize, &'a IssueCommentDto),
@@ -36,33 +36,33 @@ pub(super) fn merge<'a>(comments: &'a [IssueCommentDto], events: &'a [IssueEvent
     entries
 }
 
-fn issue_link(repo_name: &str, number: u64) -> Markup {
+fn issue_link(repo_name: &str, number: u64) -> Html {
     html! { a href=(repo_link(repo_name, "issue", "").number(number).to_string()) { "#" (number) } }
 }
 
-fn merge_request_link(repo_name: &str, number: u64) -> Markup {
+fn merge_request_link(repo_name: &str, number: u64) -> Html {
     html! { a href=(repo_link(repo_name, "merge", "").number(number).to_string()) { "!" (number) } }
 }
 
-fn optional_issue(repo_name: &str, number: Option<u64>, locale: Locale) -> Markup {
+fn optional_issue(repo_name: &str, number: Option<u64>, locale: Locale) -> Html {
     match number {
         Some(number) => issue_link(repo_name, number),
         None => html! { (t::event_none_value(locale)) },
     }
 }
 
-fn change(from: Markup, to: Markup) -> Markup {
+fn change(from: Html, to: Html) -> Html {
     html! { (from) " → " (to) }
 }
 
-fn optional_text(value: Option<&str>, locale: Locale) -> Markup {
+fn optional_text(value: Option<&str>, locale: Locale) -> Html {
     match value {
         Some(value) => html! { code { (value) } },
         None => html! { (t::event_none_value(locale)) },
     }
 }
 
-fn describe(kind: &IssueEventKindDto, repo_name: &str, locale: Locale) -> Markup {
+fn describe(kind: &IssueEventKindDto, repo_name: &str, locale: Locale) -> Html {
     use IssueEventKindDto as K;
     html! {
         @match kind {
@@ -125,11 +125,11 @@ fn describe(kind: &IssueEventKindDto, repo_name: &str, locale: Locale) -> Markup
     }
 }
 
-fn user_link(user: &str) -> Markup {
+fn user_link(user: &str) -> Html {
     html! { a href=(format!("/_profile/{}", url_encode(user))) { (user) } }
 }
 
-pub(super) fn render_event(event: &IssueEventDto, repo_name: &str, locale: Locale) -> Markup {
+pub(super) fn render_event(event: &IssueEventDto, repo_name: &str, locale: Locale) -> Html {
     html! {
         div class="commit-meta issue-event" id=(format!("issue-event-{}", event.id)) {
             p class="muted" {

@@ -325,7 +325,7 @@ fn login_form(
     username: &str,
     error: Option<&str>,
     csrf: &str,
-) -> maud::Markup {
+) -> maud::Html {
     let field_class = if error.is_some() { "field invalid" } else { "field" };
     html! {
         form method="post" action="/_login" {

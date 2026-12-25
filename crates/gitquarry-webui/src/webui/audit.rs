@@ -12,7 +12,7 @@ use axum::response::{IntoResponse, Response};
 use gitquarry_core::storage::audit::{self, AuditEntry};
 use gitquarry_i18n::Locale;
 use gitquarry_i18n::web::audit as t;
-use maud::{Markup, html};
+use maud::{Html, html};
 
 pub(crate) async fn handler_audit_get(State(ctx): State_, headers: HeaderMap) -> Result<Response, super::AppError> {
     if let Some(resp) = require_admin(&ctx, &headers, "/_audit").await {
@@ -37,7 +37,7 @@ pub(crate) async fn handler_audit_get(State(ctx): State_, headers: HeaderMap) ->
     .into_response())
 }
 
-pub fn render_audit_page(entries: &[AuditEntry], locale: Locale) -> Markup {
+pub fn render_audit_page(entries: &[AuditEntry], locale: Locale) -> Html {
     html! {
         p class="muted" {
             (t::audit_intro_prefix(locale, audit::LIST_LIMIT))

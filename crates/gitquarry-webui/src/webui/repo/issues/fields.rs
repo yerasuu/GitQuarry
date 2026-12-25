@@ -5,7 +5,7 @@ use gitquarry_core::storage::entities::{IssueChoice, RepoConfig};
 use gitquarry_i18n::Locale;
 use gitquarry_i18n::web::repo::issues as t;
 use gitquarry_wire::tracker::IssueSummary;
-use maud::{Markup, html};
+use maud::{Html, html};
 use std::borrow::Cow;
 
 #[derive(Clone, Copy)]
@@ -77,7 +77,7 @@ impl<'a> FieldChoices<'a> {
     /// option so saving the form unchanged keeps it (tracker accepts an id
     /// the issue already holds). `scope` prefixes the control's id, so the
     /// edit form and the sidebar picker on one page never share an id.
-    pub(super) fn select(&self, field: IssueField, scope: &str, selected: Option<&str>, locale: Locale) -> Markup {
+    pub(super) fn select(&self, field: IssueField, scope: &str, selected: Option<&str>, locale: Locale) -> Html {
         let (name, label) = match field {
             IssueField::Priority => ("priority", t::priority_label(locale)),
             IssueField::Kind => ("kind", t::kind_label(locale)),
@@ -104,7 +104,7 @@ impl<'a> FieldChoices<'a> {
     /// The list filter's `<select>`: any, none, then each entry. A
     /// `selected` id not in the list (a stale link) is kept as an option so
     /// the form shows what is being filtered on.
-    pub(super) fn filter_select(&self, field: IssueField, selected: Option<&str>, locale: Locale) -> Markup {
+    pub(super) fn filter_select(&self, field: IssueField, selected: Option<&str>, locale: Locale) -> Html {
         let (name, label, any) = match field {
             IssueField::Priority => ("priority", t::priority_label(locale), t::any_priority_option(locale)),
             IssueField::Kind => ("kind", t::kind_label(locale), t::any_kind_option(locale)),
@@ -126,7 +126,7 @@ impl<'a> FieldChoices<'a> {
     }
 
     /// One entry as the badge the issue views show it in.
-    pub(in crate::webui::repo) fn badge(&self, field: IssueField, id: &str, locale: Locale) -> Markup {
+    pub(in crate::webui::repo) fn badge(&self, field: IssueField, id: &str, locale: Locale) -> Html {
         let (class, title) = match field {
             IssueField::Priority => ("badge warn issue-priority", t::priority_label(locale)),
             IssueField::Kind => ("badge info issue-kind", t::kind_label(locale)),
@@ -136,7 +136,7 @@ impl<'a> FieldChoices<'a> {
 
     /// Priority and kind badges, each preceded by a space, or nothing for
     /// an issue with neither.
-    pub(super) fn badges(&self, issue: &IssueSummary, locale: Locale) -> Markup {
+    pub(super) fn badges(&self, issue: &IssueSummary, locale: Locale) -> Html {
         html! {
             @if let Some(id) = &issue.priority {
                 " " (self.badge(IssueField::Priority, id, locale))

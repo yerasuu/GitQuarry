@@ -9,6 +9,7 @@
 //! repo's full name as a hidden form field instead of a path segment).
 
 use crate::auth::web::login;
+use crate::webui::PreEscaped;
 use crate::webui::page_chrome::{HeaderExtras, header_bar};
 use crate::webui::{
     AppError, State_, csrf_field, effective_density, effective_locale, effective_theme, layout, markdown, non_empty,
@@ -24,7 +25,7 @@ use gitquarry_core::git;
 use gitquarry_core::storage::Cas;
 use gitquarry_core::validate;
 use gitquarry_i18n::web::repo::releases as t;
-use maud::{Markup, PreEscaped, html};
+use maud::{Html, html};
 
 /// `true` if the current session has at least `Write` on `repo_name` — what
 /// gates showing the create/edit/delete/upload forms at all. The actual
@@ -207,7 +208,7 @@ fn render_asset_table(
     can_write: bool,
     headers: &HeaderMap,
     locale: gitquarry_i18n::Locale,
-) -> Markup {
+) -> Html {
     html! {
         div id="asset-table" {
         div class="table-scroll" {

@@ -218,6 +218,7 @@ serves for the running version.
 
 ### Changed
 
+- The ssh server no longer offers the key exchanges `diffie-hellman-group15` to `group18` by default, as its library dropped them for what they cost it. The post-quantum hybrid, curve25519, `group-exchange-sha256` and `group14-sha256` stay; only a client that has none of those is refused.
 - The in-memory read cache of a bucket holds 256 MiB at most unless `resilience.cache.max_bytes` says otherwise.
 - `gitquarry fsck` and every other command fail, instead of going on, when the bucket doesn't confirm a delete.
 - The board is laid out as lanes with cards: each card shows its labels, number, kind, estimate, assignees and state warnings, and the filters sit in one toolbar, with the assignee picked from those on the board. The actions of a column or of a card are in its "⋯" menu, "create card" sits at the foot of each column and "add column" at the end of the row; deleting a column now asks to confirm.

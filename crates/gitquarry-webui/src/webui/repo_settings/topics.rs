@@ -1,11 +1,12 @@
 //! Topics — cosmetic discovery/categorization labels.
 
 use super::{FlashOutcome, RepoConfForm};
+use crate::webui::PreEscaped;
 use crate::webui::{AppError, non_empty, repo_link, settings_section};
 use gitquarry_core::domain;
 use gitquarry_core::storage::Cas;
 use gitquarry_core::storage::entities::RepoConfig;
-use maud::{Markup, PreEscaped, html};
+use maud::{Html, html};
 
 /// Topics are cosmetic, so unlike `protected_branches`/`protected_tags`
 /// there's nothing to validate against — instead each one gets normalized
@@ -49,7 +50,7 @@ pub fn render_topics_form(
     csrf: &str,
     retry: Option<&RepoConfForm>,
     locale: gitquarry_i18n::Locale,
-) -> Markup {
+) -> Html {
     let stored = config.topics.iter().cloned().collect::<Vec<_>>().join(", ");
     let current = retry.map_or(stored.as_str(), |f| f.topics.as_str());
     html! {

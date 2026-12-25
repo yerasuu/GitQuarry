@@ -30,9 +30,9 @@ axum = { workspace = true, features = ["multipart"] }
 # Response compression only (`CompressionLayer`) -- the rest of tower-http
 # (tracing, CORS, ...) isn't needed, so no `full`/default features.
 tower-http = { version = "0.7.1", default-features = false, features = ["compression-gzip", "compression-br", "compression-zstd"] }
-maud = { version = "0.27.0", features = ["axum"] }
+maud = { version = "0.28.0", features = ["axum"] }
 openidconnect = { workspace = true }
-pulldown-cmark = "0.13.4"
+pulldown-cmark = "0.13.6"
 # Outbound HTTP to gitquarry-federation's loopback API (peer browse
 # lookups, MR-proxy); `stream` for `/_packages/*`, whose bodies the artifacts
 # proxy streams both ways instead of buffering.
@@ -54,7 +54,7 @@ percent-encoding = "2.3.2"
 anyhow = { workspace = true }
 async-trait = { workspace = true }
 base64 = { workspace = true }
-lru = "0.18.5"
+lru = "0.19.2"
 sha2 = { workspace = true }
 tempfile = { workspace = true }
 tracing = { workspace = true }
@@ -72,15 +72,15 @@ tracker = ["gitquarry-core/tracker"]
 gitquarry-test-support = { workspace = true }
 # Captures `webui::bootstrap::print_hint`'s log line, the only public way to
 # learn the bootstrap token -- same version `gitquarry-server` installs.
-tracing-subscriber = { version = "0.3.23", default-features = false, features = ["fmt"] }
+tracing-subscriber = { version = "0.3.24", default-features = false, features = ["fmt"] }
 # Seeds tracker data straight through `gitquarry_tracker::domain::*` in the
 # issues/board/milestones tests; never a production dependency (see
 # [dependencies] above).
 gitquarry-tracker = { path = "../gitquarry-tracker" }
 # Decode the gzip/br bodies `CompressionLayer` sends back through the
 # `/_packages/*` proxy; both are already in the tree via tower-http.
-flate2 = "1.1.10"
-brotli = "9.0.0"
+flate2 = "1.1.11"
+brotli = "9.1.6"
 # tests/repo/webui_fork_namespace.rs waits out the copy queue on the paused clock.
 tokio = { workspace = true, features = ["test-util"] }
 

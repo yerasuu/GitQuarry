@@ -15,13 +15,14 @@ use super::{
 };
 use crate::auth::web::login;
 use crate::settings::web::require_admin;
+use crate::webui::PreEscaped;
 use axum::extract::{Form, State};
 use axum::http::HeaderMap;
 use axum::response::{IntoResponse, Redirect, Response};
 use gitquarry_core::auth::access;
 use gitquarry_core::domain;
 use gitquarry_core::storage::entities::Visibility;
-use maud::{Markup, PreEscaped, html};
+use maud::{Html, html};
 use std::sync::Arc;
 
 pub(crate) async fn handler_new_get(State(ctx): State_, headers: HeaderMap) -> Result<Response, AppError> {
@@ -213,7 +214,7 @@ fn render_new_form(
     csrf: &str,
     message: Option<Flash>,
     locale: gitquarry_i18n::Locale,
-) -> Markup {
+) -> Html {
     use gitquarry_i18n::web::repo_new::*;
     html! {
       div id="new-repo-body" {

@@ -3,6 +3,7 @@
 //! commit/compare. Anything used by exactly one view lives in that view's
 //! own file instead.
 
+use crate::webui::PreEscaped;
 use crate::webui::{csrf_field, esc, repo_link, url_encode};
 use axum::http::HeaderMap;
 use futures::stream::{self, StreamExt};
@@ -15,7 +16,7 @@ use gitquarry_core::validate;
 use gitquarry_i18n::Locale;
 use gitquarry_i18n::web::repo::components as t;
 use gitquarry_wire::mentions::{MentionKind, scan_number_mentions};
-use maud::{Markup, PreEscaped, html};
+use maud::{Html, html};
 
 /// The `.w-*` class for a percentage, clamped to the whole-percent rules
 /// `style/utilities.css` defines.
@@ -49,7 +50,7 @@ const WIDTH_CLASSES: [&str; 101] = [
 
 /// The notice of a page whose listing left `count` damaged records out;
 /// nothing when it is whole.
-pub(crate) fn unreadable_notice(count: usize, message: fn(Locale, usize) -> String, locale: Locale) -> Markup {
+pub(crate) fn unreadable_notice(count: usize, message: fn(Locale, usize) -> String, locale: Locale) -> Html {
     html! {
         @if count > 0 {
             p class="alert alert-warn" role="status" { (message(locale, count)) }
@@ -246,7 +247,7 @@ async fn avatars_for(
 /// [`signature_indicator`] next to it — same signal `webui::repo::commit`'s
 /// own badge shows on the single-commit page, just compact enough for a
 /// table row.
-fn author_cell(sha: &str, author_name: &str, signature_status: char, avatars: &AvatarMatches) -> Markup {
+fn author_cell(sha: &str, author_name: &str, signature_status: char, avatars: &AvatarMatches) -> Html {
     html! {
         @match avatars.get(sha) {
             Some((user, _)) => (crate::webui::identicon::account_avatar(&user.username, user.avatar_content_type.as_deref())),
@@ -274,7 +275,7 @@ fn author_cell(sha: &str, author_name: &str, signature_status: char, avatars: &A
 /// `warm_signer` is filling it in) — indistinguishable here from one that
 /// was checked and matched nobody, and deliberately so: both mean this
 /// server is not vouching for the signature right now.
-fn signature_indicator(signature_status: char, verified_by: Option<&str>, instance_signed: bool) -> Markup {
+fn signature_indicator(signature_status: char, verified_by: Option<&str>, instance_signed: bool) -> Html {
     html! {
         @if let Some(username) = verified_by {
             " " span class="badge ok" title=(format!("verified signature ({username})")) { "verified" }
@@ -303,7 +304,7 @@ fn signature_indicator(signature_status: char, verified_by: Option<&str>, instan
 /// `data-label-color` and `style/app.js` paints it through the CSSOM.
 /// Shared by issue and MR label rendering — `RepoConfig.labels` is one
 /// core-owned vocabulary, not owned by either view.
-pub(crate) fn label_pill(name: &str, color: &str) -> Markup {
+pub(crate) fn label_pill(name: &str, color: &str) -> Html {
     html! {
         span class="decoration" data-label-color=(color) { (name) }
     }
@@ -327,7 +328,7 @@ pub(crate) fn ref_table(
     show_author: bool,
     avatars: &AvatarMatches,
     locale: Locale,
-) -> Markup {
+) -> Html {
     html! {
         div class="table-scroll" {
         table class="list" {
@@ -364,7 +365,7 @@ pub(crate) fn ref_table(
     }
 }
 
-pub(crate) fn commit_table(repo_name: &str, commits: &[CommitInfo], avatars: &AvatarMatches, locale: Locale) -> Markup {
+pub(crate) fn commit_table(repo_name: &str, commits: &[CommitInfo], avatars: &AvatarMatches, locale: Locale) -> Html {
     html! {
         div class="table-scroll" {
         table class="list" {
@@ -399,7 +400,7 @@ pub(crate) fn commit_table_with_stats(
     commits: &[(CommitInfo, Option<gitquarry_core::git::browse::CommitStats>)],
     avatars: &AvatarMatches,
     locale: Locale,
-) -> Markup {
+) -> Html {
     html! {
         div class="table-scroll" {
         table class="list" {
@@ -434,7 +435,7 @@ pub(crate) fn commit_table_with_stats(
 
 /// Renders `git log`'s `%D` decoration (`"HEAD -> main, tag: v1.0, origin/main"`)
 /// as small badges next to the commit subject.
-fn decoration_badges(decoration: &str) -> Markup {
+fn decoration_badges(decoration: &str) -> Html {
     html! {
         @if !decoration.is_empty() {
             @for d in decoration.split(", ") {
@@ -518,7 +519,7 @@ enum SplitRow {
 /// line-to-line correspondence within a hunk), not a real similarity match,
 /// so an unrelated removal and addition can end up side by side on the same
 /// row.
-pub(super) fn side_by_side_diff(diff: &str) -> Markup {
+pub(super) fn side_by_side_diff(diff: &str) -> Html {
     let mut rows: Vec<SplitRow> = Vec::new();
     let mut dels: Vec<(u32, String)> = Vec::new();
     let mut adds: Vec<(u32, String)> = Vec::new();
@@ -733,7 +734,7 @@ pub(crate) fn comment_edit_delete_controls(
     can_delete: bool,
     headers: &HeaderMap,
     locale: Locale,
-) -> Markup {
+) -> Html {
     if !can_edit && !can_delete {
         return html! {};
     }

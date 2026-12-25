@@ -6,6 +6,7 @@
 //! receiver or a resolver wrote.
 
 use super::{FlashOutcome, RepoConfForm, event_label, status_cell};
+use crate::webui::PreEscaped;
 use crate::webui::{AppError, repo_link, settings_section};
 use gitquarry_core::app::{AppContext, ResolvedRepo};
 use gitquarry_core::domain::webhook::WebhookError;
@@ -18,7 +19,7 @@ use gitquarry_i18n::Locale;
 use gitquarry_i18n::web::webhooks as t;
 use gitquarry_wire::time::format_unix_secs;
 use gitquarry_wire::without_contents;
-use maud::{Markup, PreEscaped, html};
+use maud::{Html, html};
 
 /// One webhook's newest deliveries, for the page that shows them.
 pub(crate) struct DeliveryLog {
@@ -137,12 +138,12 @@ fn short_id(id: &DeliveryId) -> &str {
     &id[id.len().saturating_sub(8)..]
 }
 
-fn time_cell(secs: u64) -> Markup {
+fn time_cell(secs: u64) -> Html {
     let stamp = format_unix_secs(secs);
     html! { time datetime=(stamp) { (stamp) } }
 }
 
-pub(super) fn render(repo_name: &str, hook: &Webhook, log: &DeliveryLog, csrf: &str, locale: Locale) -> Markup {
+pub(super) fn render(repo_name: &str, hook: &Webhook, log: &DeliveryLog, csrf: &str, locale: Locale) -> Html {
     let action = repo_link(repo_name, "settings", "").to_string();
     let prose = t::deliveries_prose(locale, KEEP_DELIVERIES);
     html! {

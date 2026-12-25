@@ -212,7 +212,7 @@ impl IntoResponse for AppError {
                 p class="error-code" { (self.status.as_u16()) }
                 h1 { (title) }
                 p class="error-hint" { (hint) }
-                (maud::PreEscaped(super::flash::render_flash(Some(super::flash::Flash::Err(&msg)), locale)))
+                (crate::webui::PreEscaped(super::flash::render_flash(Some(super::flash::Flash::Err(&msg)), locale)))
                 p class="error-actions" {
                     a class="btn" href="/" { (c::error_go_home(locale)) }
                     @if offer_sign_in {

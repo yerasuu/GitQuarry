@@ -3,21 +3,10 @@
 # when the reason stops holding (kb decision on #11).
 [advisories]
 ignore = [
-    # Marvin (RSA timing side channel) needs a private-key operation. Both
-    # rsa crates only ever verify: russh/ssh-key check client RSA public
-    # keys (host and signing keys are Ed25519, `git::ssh`, `git::signing`),
-    # and openidconnect checks IdP JWT signatures. No fixed release exists;
-    # dropping russh's `rsa` feature would refuse every RSA user key.
+    # Marvin (RSA timing side channel) needs a private-key operation. Fixed in
+    # the rsa 0.10 that russh and ssh-key use; openidconnect still brings 0.9,
+    # and only verifies the signature of an IdP's JWT with it.
     "RUSTSEC-2023-0071",
-    # AVX-512 backend of curve25519-dalek: only used when the build enables
-    # that target feature, and the ssh/Ed25519 operations here (verify a
-    # client key, sign with the host key) don't run on a build that does.
-    "RUSTSEC-2026-0620",
-    # crypto-bigint 0.5.5 timing variability: reached through the same `rsa`
-    # crate as RUSTSEC-2023-0071, which only verifies public-key signatures.
-    "RUSTSEC-2026-0387",
-    # Unmaintained, no vulnerability: chrono and pin-utils are pulled in by
-    # dependencies that haven't moved off them.
+    # Unmaintained, no vulnerability: openidconnect depends on chrono.
     "RUSTSEC-2026-0543",
-    "RUSTSEC-2026-0441",
 ]

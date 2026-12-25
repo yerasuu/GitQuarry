@@ -1,6 +1,7 @@
 //! The `commit` tab: one commit's message, metadata, diffstat, and
 //! color-highlighted diff.
 
+use crate::webui::PreEscaped;
 use crate::webui::{DiffView, effective_diff_view, raw_link, render_diff_view_buttons, repo_link};
 use anyhow::Result;
 use axum::http::HeaderMap;
@@ -9,7 +10,7 @@ use gitquarry_core::domain;
 use gitquarry_core::git;
 use gitquarry_core::git::browse::CommitInfo;
 use gitquarry_core::validate;
-use maud::{Markup, PreEscaped, html};
+use maud::{Html, html};
 use std::path::Path as FsPath;
 
 /// `truncated` is `git::browse::show_commit_capped`'s verdict: the patch
@@ -108,7 +109,7 @@ pub async fn render_commit(
 /// a `gpg` fork per commit (see `git::browse::CommitInfo::signature_status`),
 /// so the letter is now just signed/unsigned and the only real verdict is
 /// the one above it.
-fn signature_badge(status: char) -> Markup {
+fn signature_badge(status: char) -> Html {
     html! {
         @match status {
             'N' => {} // unsigned, no badge

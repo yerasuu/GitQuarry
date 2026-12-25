@@ -10,6 +10,7 @@
 //! `crate::webui::account_settings_page`'s own doc comment.
 
 use super::login;
+use crate::webui::PreEscaped;
 use crate::webui::repo::{can_list_repo, can_view_repo};
 use crate::webui::{
     AppError, Flash, State_, account_settings_page, copy_button, csrf_field, effective_locale, federation_ui_active,
@@ -30,7 +31,7 @@ use gitquarry_core::validate::validate_tree_path;
 use gitquarry_i18n::Locale;
 use gitquarry_i18n::web::auth::pat as t;
 use gitquarry_wire::without_contents;
-use maud::{Markup, PreEscaped, html};
+use maud::{Html, html};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 pub(crate) async fn handler_pat_get(State(ctx): State_, headers: HeaderMap) -> Result<Response, AppError> {
@@ -445,7 +446,7 @@ fn requested_lifetime(form: &PatForm, max: Option<u32>, locale: Locale) -> Resul
 /// The create form's lifetime choice: 30 and 90 days where the maximum
 /// allows them, then the maximum itself or, with none, no expiry, then a
 /// custom number of days. The default lifetime is preselected.
-fn lifetime_field(max: Option<u32>, locale: Locale) -> Markup {
+fn lifetime_field(max: Option<u32>, locale: Locale) -> Html {
     let default = max.map_or(DEFAULT_LIFETIME_DAYS, |max| max.min(DEFAULT_LIFETIME_DAYS));
     let presets = [30, DEFAULT_LIFETIME_DAYS];
     let hint = match max {
@@ -488,7 +489,7 @@ fn render_pat_page(
     pending_secret: Option<&str>,
     max_lifetime_days: Option<u32>,
     locale: Locale,
-) -> Markup {
+) -> Html {
     let action_url = "/_account/pat";
     html! {
       div id="pat-body" {
