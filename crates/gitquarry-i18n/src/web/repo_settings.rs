@@ -217,6 +217,17 @@ msg!(new_name_hint() {
     Locale::Es => "cualquier texto vale; la url se genera a partir de este nombre.",
     Locale::En => "any text works; the url is generated from this name."
 });
+msg!(move_drop_grants_label() {
+    Locale::Es => "retirar también todos los permisos dados a usuarios en este repo, incluido el tuyo; no se puede deshacer. Lo que conceda el namespace de destino se mantiene.",
+    Locale::En => "also remove every permission given to users on this repo, yours included; this can't be undone. What the destination namespace grants stays.",
+});
+msg!(
+    /// The repo is at `new_name`, with grants that were to go still on it.
+    move_grants_left(new_name: &str) {
+        Locale::Es => "el repo se movió a {new_name}, pero no se pudieron retirar todos sus permisos; quítalos en su sección de permisos",
+        Locale::En => "the repo moved to {new_name}, but not every permission on it could be removed; remove them in its permissions section",
+    }
+);
 msg!(confirm_label() { Locale::Es => "confirmar", Locale::En => "confirm" });
 msg!(move_button() { Locale::Es => "mover", Locale::En => "move" });
 

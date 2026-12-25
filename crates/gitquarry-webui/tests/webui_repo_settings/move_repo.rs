@@ -1,5 +1,7 @@
 use crate::support::*;
 use axum::http::StatusCode;
+use gitquarry_core::auth::entities::Permission;
+use gitquarry_core::storage::uid::Uid;
 
 #[tokio::test]
 async fn move_repo_form_lists_users_and_groups_as_namespace_options() {
@@ -501,4 +503,115 @@ async fn the_move_form_offers_a_group_repos_owner_only_its_group() {
     assert_eq!(page.status, StatusCode::OK, "{}", page.body);
     assert!(page.body.contains(r#"<option value="org""#), "{}", page.body);
     assert!(!page.body.contains(r#"<option value="mallory""#), "{}", page.body);
+}
+
+async fn move_dropping_grants(gq: &Instance, session: &Session, drop_grants: bool) -> Page {
+    let mut fields = vec![
+        ("conf_action", "move_repo"),
+        ("new_namespace", "root"),
+        ("new_local_name", "proj"),
+        ("confirm_name", REPO),
+    ];
+    if drop_grants {
+        fields.push(("drop_grants", "1"));
+    }
+    gq.save(session, &fields).await
+}
+
+/// What `username` was given on the repo `uid` itself.
+async fn held(gq: &Instance, username: &str, uid: &Uid) -> Option<Permission> {
+    let (user, _) = gitquarry_core::auth::access::get_user(gq.ctx.backend().as_ref(), &gq.ctx.cipher, username)
+        .await
+        .unwrap();
+    user.unwrap().repos.get(uid).copied()
+}
+
+async fn audited(gq: &Instance, action: &str) -> Vec<String> {
+    gitquarry_core::storage::audit::list_recent(&gq.ctx.backend(), &gq.ctx.cipher)
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|e| e.action == action)
+        .map(|e| format!("{} {} {}", e.actor, e.target, e.detail.unwrap_or_default()))
+        .collect()
+}
+
+#[tokio::test]
+async fn the_move_form_offers_to_drop_the_grants() {
+    let gq = Instance::new().await;
+    let root = gq.login("root").await;
+
+    let html = gq.get(&settings_url("settings_move"), Some(&root)).await.body;
+
+    assert!(
+        html.contains(r#"<input type="checkbox" name="drop_grants" value="1">"#),
+        "{html}"
+    );
+}
+
+#[tokio::test]
+async fn a_move_drops_the_grants_only_when_asked_to() {
+    for drop_grants in [false, true] {
+        let gq = Instance::new().await;
+        gq.user_with_perm("carol", Permission::Developer).await;
+        let uid = gq.resolved().await.uid;
+        let root = gq.login("root").await;
+
+        let page = move_dropping_grants(&gq, &root, drop_grants).await;
+
+        assert_eq!(page.status, StatusCode::SEE_OTHER, "{}", page.body);
+        assert!(gq.ctx.resolve_repo("root/proj").await.unwrap().is_some());
+        let kept = (!drop_grants).then_some(Permission::Developer);
+        assert_eq!(held(&gq, "carol", &uid).await, kept, "drop_grants={drop_grants}");
+        let entries = audited(&gq, "repo.batch.move").await;
+        if drop_grants {
+            assert_eq!(entries.len(), 1, "{entries:?}");
+            assert!(entries[0].starts_with("root root/proj plan="), "{entries:?}");
+            assert!(entries[0].ends_with(" grants=dropped"), "{entries:?}");
+        } else {
+            assert_eq!(entries, Vec::<String>::new());
+        }
+    }
+}
+
+#[tokio::test]
+async fn grants_that_stay_after_a_move_are_reported() {
+    let mut gq = Instance::new().await;
+    gq.user_with_perm("carol", Permission::Developer).await;
+    let uid = gq.resolved().await.uid;
+    let root = gq.login("root").await;
+    gq.contest_writes(".conf/users/carol");
+
+    let page = move_dropping_grants(&gq, &root, true).await;
+
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    assert!(
+        page.body.contains("not every permission on it could be removed"),
+        "{}",
+        page.body
+    );
+    assert!(gq.ctx.resolve_repo("root/proj").await.unwrap().is_some());
+    assert_eq!(held(&gq, "carol", &uid).await, Some(Permission::Developer));
+    let entries = audited(&gq, "repo.batch.move").await;
+    assert_eq!(entries.len(), 1, "{entries:?}");
+    assert!(entries[0].ends_with(" grants=left"), "{entries:?}");
+}
+
+/// A record that can't be read may hold a grant, which the move would leave
+/// behind without saying so.
+#[tokio::test]
+async fn a_move_dropping_grants_is_refused_while_a_user_record_cannot_be_read() {
+    let gq = Instance::new().await;
+    let root = gq.login("root").await;
+    let created = s3db::Collection::new_owned(".conf/users".to_string())
+        .put(gq.ctx.backend().as_ref(), &gq.ctx.cipher, "ghost", &"not a user", None)
+        .await
+        .unwrap();
+    assert_eq!(created, s3db::Cas::Ok);
+
+    let page = move_dropping_grants(&gq, &root, true).await;
+
+    assert_eq!(page.status, StatusCode::INTERNAL_SERVER_ERROR, "{}", page.body);
+    assert!(gq.ctx.resolve_repo(REPO).await.unwrap().is_some());
+    assert!(gq.ctx.resolve_repo("root/proj").await.unwrap().is_none());
 }

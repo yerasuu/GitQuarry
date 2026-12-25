@@ -4,6 +4,8 @@ use super::RepoConfForm;
 use crate::webui::{AppError, repo_link};
 use gitquarry_core::auth::entities::User;
 use gitquarry_core::domain;
+use gitquarry_core::domain::repo_batch::{self, BatchAction, ItemOutcome};
+use gitquarry_core::domain::repo_select::Selector;
 use gitquarry_core::storage::audit;
 use gitquarry_core::validate;
 use maud::{Markup, PreEscaped, html};
@@ -36,6 +38,10 @@ use maud::{Markup, PreEscaped, html};
 ///
 /// Audits the move itself, because one whose names couldn't be settled is a
 /// move too and is answered with a message like a rejected one.
+///
+/// With `drop_grants`, the permissions users were given on the repo are then
+/// removed as `gitquarry repos move --drop-grants` removes them, and only
+/// from a repo whose move succeeded.
 pub(super) async fn move_repo(
     ctx: &gitquarry_core::app::AppContext,
     me: Option<&User>,
@@ -84,6 +90,27 @@ pub(super) async fn move_repo(
         return Ok(Err(gitquarry_i18n::shared::repo::destination_is_same_repo(locale)));
     }
 
+    // A repo already under the namespace is in such a plan only for its
+    // grants, so planning it after the rename yields exactly the removal.
+    let drop = (form.drop_grants == "1").then(|| {
+        let selector = Selector {
+            uids: vec![resolved.uid.clone()],
+            ..Selector::default()
+        };
+        let action = BatchAction::Move {
+            namespace: new_namespace.to_string(),
+            drop_grants: true,
+        };
+        (selector, action)
+    });
+    // Planning reads every user's record. One that can't be read would keep its
+    // grant, so it refuses the move before anything is written.
+    if let Some((selector, action)) = &drop {
+        repo_batch::plan(ctx, selector, action)
+            .await
+            .map_err(anyhow::Error::new)?;
+    }
+
     let renamed = domain::repo::rename(
         ctx,
         resolved,
@@ -98,8 +125,8 @@ pub(super) async fn move_repo(
         Ok(renamed) => renamed.clone(),
         Err(e) => domain::repo::MoveUnsettled::of(e).map(|moved| format!("{new_name}{}", moved.audit_note())),
     };
+    let actor = me.map_or("", |me| me.username.as_str());
     if let Some(detail) = audited {
-        let actor = me.map_or("", |me| me.username.as_str());
         audit::record(
             ctx.backend().as_ref(),
             &ctx.cipher,
@@ -110,10 +137,38 @@ pub(super) async fn move_repo(
         )
         .await;
     }
-    Ok(match renamed {
-        Ok(renamed) => renamed.ok_or_else(|| gitquarry_i18n::shared::repo::repo_already_exists_at(locale, &new_name)),
-        Err(e) => Err(e.to_string()),
-    })
+    let moved = match renamed {
+        Ok(Some(moved)) => moved,
+        Ok(None) => {
+            return Ok(Err(gitquarry_i18n::shared::repo::repo_already_exists_at(
+                locale, &new_name,
+            )));
+        }
+        Err(e) => return Ok(Err(e.to_string())),
+    };
+    if let Some((selector, action)) = &drop
+        && let Err(e) = drop_grants(ctx, selector, action, actor).await
+    {
+        tracing::warn!(target: "gitquarry::webui", repo = %new_name, error = %format!("{e:#}"), "grants left after a move");
+        return Ok(Err(gitquarry_i18n::web::repo_settings::move_grants_left(
+            locale, &new_name,
+        )));
+    }
+    Ok(Ok(moved))
+}
+
+async fn drop_grants(
+    ctx: &gitquarry_core::app::AppContext,
+    selector: &Selector,
+    action: &BatchAction,
+    actor: &str,
+) -> anyhow::Result<()> {
+    let plan = repo_batch::plan(ctx, selector, action).await?;
+    let report = repo_batch::apply(ctx, selector, action, &plan.digest, actor).await?;
+    if let Some(left) = report.results.iter().find(|r| r.outcome != ItemOutcome::Applied) {
+        anyhow::bail!("{:?}", left.outcome);
+    }
+    Ok(())
 }
 
 /// The usernames and group names the move form offers, already cut down to
@@ -204,6 +259,7 @@ pub fn render_move_repo_form(
     let new_namespace = retry.map(|f| f.new_namespace.as_str());
     let new_local_name = retry.map_or("", |f| f.new_local_name.as_str());
     let confirm_name = retry.map_or("", |f| f.confirm_name.as_str());
+    let drop_grants = retry.is_some_and(|f| f.drop_grants == "1");
     html! {
         section class="card card-pad settings-section" {
         h3 { (t::move_repo_heading(locale)) }
@@ -222,6 +278,12 @@ pub fn render_move_repo_form(
                 label { (t::new_name_label(locale)) }
                 input name="new_local_name" value=(new_local_name) required size="30" placeholder=(t::new_name_placeholder(locale));
                 span class="hint" { (t::new_name_hint(locale)) }
+            }
+            div class="field" {
+                label {
+                    input type="checkbox" name="drop_grants" value="1" checked[drop_grants];
+                    " " (t::move_drop_grants_label(locale))
+                }
             }
             div class="field" {
                 label { (t::confirm_label(locale)) }

@@ -46,6 +46,7 @@ serves for the running version.
 
 ### Added
 
+- The form that moves a repository can also remove every permission given to users on it, as `repos move --drop-grants` does; it is audited as `repo.batch.move`.
 - The web UI can be turned off: `[web] enabled = false` (default `true`).
   Pages, web login, settings and their assets answer 404, while git over ssh
   and HTTP, LFS, the API, `gq mcp`, raw and release downloads, packages,

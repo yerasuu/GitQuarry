@@ -696,6 +696,9 @@ pub(crate) struct RepoConfForm {
     new_namespace: String,
     #[serde(default)]
     new_local_name: String,
+    /// Only read by `move_repo`: checkbox, present ("1") only if checked.
+    #[serde(default)]
+    drop_grants: String,
     /// Only read by `edit_mirror`/`delete_mirror`/`sync_mirror_now` and the
     /// deletion actions (`approve_deletions`, `discard_deletions`,
     /// `restore_deletion`, `preview_deletions`).
