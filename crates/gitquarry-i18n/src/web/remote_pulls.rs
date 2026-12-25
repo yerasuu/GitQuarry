@@ -90,6 +90,10 @@ msg!(
         Locale::En => "the peer didn't confirm the merge request: check the list for it before trying again",
     }
 );
+msg!(create_failed() {
+    Locale::Es => "no se ha podido abrir el merge request en la instancia remota, inténtalo más tarde",
+    Locale::En => "opening the merge request on the peer failed, try again later",
+});
 msg!(create_peer_not_allowed() {
     Locale::Es => "la instancia remota no tiene permiso para recibir merge requests desde aquí",
     Locale::En => "peer isn't allowed to receive merge requests from here",

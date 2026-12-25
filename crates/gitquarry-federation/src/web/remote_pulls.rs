@@ -82,19 +82,26 @@ async fn writable_peer(
     }
 }
 
-/// The answer to a write the peer didn't confirm: why, in `failed`'s words
-/// unless `error` has its own, and in `unconfirmed` whether it may have been
-/// done all the same, for core's audit trail.
-fn not_done(locale: Locale, failed: fn(Locale) -> String, error: &anyhow::Error) -> Response {
+/// The answer to a write the peer didn't confirm: why, unless `error` has its
+/// own words in those of `unconfirmed` if it may have been done all the same
+/// and of `failed` if not. The answer's own `unconfirmed` says which, for
+/// core's audit trail.
+fn not_done(
+    locale: Locale,
+    failed: fn(Locale) -> String,
+    unconfirmed: fn(Locale) -> String,
+    error: &anyhow::Error,
+) -> Response {
     #[derive(Serialize)]
     struct NotDone {
         error: String,
         #[serde(skip_serializing_if = "std::ops::Not::not")]
         unconfirmed: bool,
     }
+    let may_be_done = instance_client::may_be_done(error);
     let answer = NotDone {
-        error: explain_in(locale, failed, error),
-        unconfirmed: instance_client::may_be_done(error),
+        error: explain_in(locale, if may_be_done { unconfirmed } else { failed }, error),
+        unconfirmed: may_be_done,
     };
     json_response(StatusCode::BAD_GATEWAY, &answer)
 }
@@ -119,14 +126,12 @@ pub(crate) async fn handler_comment_post(
     .await
     {
         Ok(()) => json_response(StatusCode::OK, &serde_json::json!({ "ok": true })),
-        Err(e) => {
-            let failed = if instance_client::may_be_done(&e) {
-                t::comment_unconfirmed
-            } else {
-                t::comment_failed
-            };
-            not_done(forwarded_locale(&headers), failed, &e)
-        }
+        Err(e) => not_done(
+            forwarded_locale(&headers),
+            t::comment_failed,
+            t::comment_unconfirmed,
+            &e,
+        ),
     }
 }
 
@@ -166,6 +171,6 @@ pub(crate) async fn handler_create_post(
     match instance_client::open_merge_request(&peer.web_base_url, &new, &credential.secret, state.peer_transport).await
     {
         Ok(number) => json_response(StatusCode::OK, &serde_json::json!({ "number": number })),
-        Err(e) => not_done(forwarded_locale(&headers), t::create_unconfirmed, &e),
+        Err(e) => not_done(forwarded_locale(&headers), t::create_failed, t::create_unconfirmed, &e),
     }
 }

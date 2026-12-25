@@ -395,7 +395,11 @@ async fn why_a_merge_request_was_not_opened_tells_nothing_of_hidden_repos() {
     link_acme(&state, "http://127.0.0.1:1", &uid).await;
     let (_, answer) = create(&state, Some(&uid), "es").await;
     let error = answer["error"].as_str().unwrap();
-    assert!(error.contains("no ha confirmado el merge request"), "{error}");
+    // It never got there, so there is nothing to look for in the list.
+    assert_eq!(
+        error,
+        "no se ha podido abrir el merge request en la instancia remota, inténtalo más tarde"
+    );
 }
 
 #[tokio::test]
@@ -469,7 +473,10 @@ async fn a_write_the_peer_neither_took_nor_refused_is_told_apart() {
     });
     for (url, open) in [(hangs_up.as_str(), true), ("http://127.0.0.1:1", false)] {
         link_acme(&state, url, &uid).await;
-        assert_eq!(unconfirmed(&comment().await), open, "{url}");
-        assert_eq!(unconfirmed(&create(&state, Some(&uid), "en").await.1), open, "{url}");
+        for answer in [comment().await, create(&state, Some(&uid), "en").await.1] {
+            assert_eq!(unconfirmed(&answer), open, "{url}");
+            let warned = answer["error"].as_str().unwrap().contains("before trying again");
+            assert_eq!(warned, open, "{url}: {answer}");
+        }
     }
 }
