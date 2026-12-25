@@ -40,42 +40,71 @@ rust-version = "1.98"
 license = "AGPL-3.0-or-later"
 
 [workspace.dependencies]
-# Every dependency two or more members share, declared once so the
-# members can't drift apart on a version, a pin or a feature baseline.
-# A member adds only the features it needs on top (`{ workspace = true,
-# features = [..] }`). A dependency one member uses stays in that member.
+# Every dependency of every member, dev and build ones included, also when only
+# one uses it: versions, sources and pins are read and raised in one place, and
+# members can't drift apart. A member writes `workspace = true` and the features
+# it needs, which add up with the ones here. `default-features = false` only
+# works here, so a member that wants the defaults of such an entry asks for the
+# feature `default`. `scripts/check-practices.sh` refuses anything else.
+gitquarry-artifacts = { path = "crates/gitquarry-artifacts" }
 gitquarry-auth-crypto = { path = "crates/gitquarry-auth-crypto" }
 gitquarry-config = { path = "crates/gitquarry-config" }
-gitquarry-core = { path = "crates/gitquarry-core" }
+# `tracker` is the default feature of the server and of these two crates, and
+# the server's turns theirs on.
+gitquarry-core = { path = "crates/gitquarry-core", default-features = false }
 gitquarry-domain = { path = "crates/gitquarry-domain" }
+gitquarry-federation = { path = "crates/gitquarry-federation" }
 gitquarry-forge-clients = { path = "crates/gitquarry-forge-clients" }
 gitquarry-gpg = { path = "crates/gitquarry-gpg" }
 gitquarry-i18n = { path = "crates/gitquarry-i18n" }
 gitquarry-mirror-external = { path = "crates/gitquarry-mirror-external" }
 gitquarry-test-support = { path = "crates/gitquarry-test-support" }
+gitquarry-tracker = { path = "crates/gitquarry-tracker" }
+gitquarry-webui = { path = "crates/gitquarry-webui", default-features = false }
 gitquarry-wire = { path = "crates/gitquarry-wire" }
 
 anyhow = "1.0.105"
+argon2 = "0.6.0"
 async-trait = "0.1.92"
 axum = "0.8.9"
 base64 = "0.23.1"
+brotli = "9.1.6"
+bytes = "1.12.2"
+chacha20poly1305 = "0.11.0"
 ciborium = "0.2.2"
+clap = "4.6.10"
+clap_complete = "4.6"
 data-encoding = "2.11.1"
 dirs = "7.0.0"
 # p256/ed25519-dalek at the versions russh already resolves, so no second
 # copy of either is built.
 ed25519-dalek = { version = "3.0.0", default-features = false, features = ["alloc"] }
+flate2 = "1.1.11"
 form_urlencoded = "1.2.3"
 futures = "0.3.34"
 hmac = "0.13.0"
+http-body-util = "0.1.5"
 icu_normalizer = { version = "2.4.0", default-features = false, features = ["compiled_data"] }
+lru = "0.19.2"
+maud = "0.28.0"
 openidconnect = { version = "4.1.0", features = ["reqwest"] }
 p256 = { version = "0.14.0", default-features = false, features = ["ecdsa", "std"] }
+percent-encoding = "2.3.2"
+pulldown-cmark = "0.13.6"
+qrcode = { version = "0.15.0", default-features = false }
 rand = "0.10.5"
+rcgen = { version = "0.14.12", default-features = false }
+regex-lite = "0.1.9"
 # rustls-only so this never pulls in openssl. Features a member needs past
 # `json` (`query`, `form`) are its own to add: nothing else in the graph
 # enables them for us since s3db dropped its Azure/GCS drivers.
 reqwest = { version = "0.13.5", default-features = false, features = ["json", "rustls"] }
+# The official MCP SDK, for `gq mcp`. Pinned exactly: a new release can change
+# which protocol revisions the server answers, so each one is tested first.
+rmcp = { version = "=3.17.0", default-features = false }
+rmp-serde = "1.3"
+russh = { version = "0.67.1", default-features = false }
+rustix = { version = "1.1.7", default-features = false }
 # Only for `gitquarry_wire::tls`, which installs aws-lc-rs as the process
 # default provider. aws-lc-rs is already the SDK's and reqwest 0.13's backend,
 # so this adds no second TLS stack; `prefer-post-quantum` is named here so
@@ -87,14 +116,21 @@ s3db = { git = "https://git.yerasuu.com/yerasuu/s3db", branch = "develop" }
 s3db-crypto = { git = "https://git.yerasuu.com/yerasuu/s3db", branch = "develop" }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
-rmp-serde = "1.3"
 sha1 = "0.11.0"
 sha2 = "0.11.3"
 subtle = "2.6.1"
+tar = { version = "0.4.47", default-features = false }
 tempfile = "3.27.0"
 tokio = "1.55.0"
+tokio-rustls = { version = "0.26.6", default-features = false }
+tokio-util = "0.7.20"
 toml = "1.2.3"
+tower = "0.5"
+tower-http = { version = "0.7.1", default-features = false }
 tracing = "0.1.45"
+tracing-subscriber = { version = "0.3.24", default-features = false }
+url = "2.5.9"
+zip = { version = "9", default-features = false }
 
 [profile.release]
 debug = false

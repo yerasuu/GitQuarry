@@ -7,11 +7,9 @@ description = "Read-only web UI (plus settings/search/auth pages) for gitquarry-
 license.workspace = true
 
 [dependencies]
-# Path, not `workspace = true`: edition 2024 rejects `default-features =
-# false` on an inherited dependency whose workspace entry keeps defaults, and
-# this crate's own `tracker` feature is what turns `gitquarry-core/tracker`
-# back on (see [features] below).
-gitquarry-core = { path = "../gitquarry-core", default-features = false }
+# Without its `default` feature: this crate's own `tracker` is what turns
+# `gitquarry-core/tracker` on (see [features] below).
+gitquarry-core = { workspace = true }
 gitquarry-i18n = { workspace = true }
 gitquarry-auth-crypto = { workspace = true }
 gitquarry-domain = { workspace = true }
@@ -29,10 +27,10 @@ futures = { workspace = true }
 axum = { workspace = true, features = ["multipart"] }
 # Response compression only (`CompressionLayer`) -- the rest of tower-http
 # (tracing, CORS, ...) isn't needed, so no `full`/default features.
-tower-http = { version = "0.7.1", default-features = false, features = ["compression-gzip", "compression-br", "compression-zstd"] }
-maud = { version = "0.28.0", features = ["axum"] }
+tower-http = { workspace = true, features = ["compression-gzip", "compression-br", "compression-zstd"] }
+maud = { workspace = true, features = ["axum"] }
 openidconnect = { workspace = true }
-pulldown-cmark = "0.13.6"
+pulldown-cmark = { workspace = true }
 # Outbound HTTP to gitquarry-federation's loopback API (peer browse
 # lookups, MR-proxy); `stream` for `/_packages/*`, whose bodies the artifacts
 # proxy streams both ways instead of buffering.
@@ -48,13 +46,13 @@ form_urlencoded = { workspace = true }
 # Decodes the `<namespace>` segment of `/_packages/<namespace>/...` alone,
 # leaving the rest of the path encoded as artifacts needs it -- see
 # `webui::artifacts_proxy`. Already in the tree via `url`.
-percent-encoding = "2.3.2"
+percent-encoding = { workspace = true }
 
 # General utilities
 anyhow = { workspace = true }
 async-trait = { workspace = true }
 base64 = { workspace = true }
-lru = "0.19.2"
+lru = { workspace = true }
 sha2 = { workspace = true }
 tempfile = { workspace = true }
 tracing = { workspace = true }
@@ -71,16 +69,16 @@ tracker = ["gitquarry-core/tracker"]
 [dev-dependencies]
 gitquarry-test-support = { workspace = true }
 # Captures `webui::bootstrap::print_hint`'s log line, the only public way to
-# learn the bootstrap token -- same version `gitquarry-server` installs.
-tracing-subscriber = { version = "0.3.24", default-features = false, features = ["fmt"] }
+# learn the bootstrap token.
+tracing-subscriber = { workspace = true, features = ["fmt"] }
 # Seeds tracker data straight through `gitquarry_tracker::domain::*` in the
 # issues/board/milestones tests; never a production dependency (see
 # [dependencies] above).
-gitquarry-tracker = { path = "../gitquarry-tracker" }
+gitquarry-tracker = { workspace = true }
 # Decode the gzip/br bodies `CompressionLayer` sends back through the
 # `/_packages/*` proxy; both are already in the tree via tower-http.
-flate2 = "1.1.11"
-brotli = "9.1.6"
+flate2 = { workspace = true }
+brotli = { workspace = true }
 # tests/repo/webui_fork_namespace.rs waits out the copy queue on the paused clock.
 tokio = { workspace = true, features = ["test-util"] }
 

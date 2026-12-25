@@ -20,7 +20,7 @@ anyhow = { workspace = true }
 # Only to recognise the decode error of a stored record (record_error.rs).
 rmp-serde = { workspace = true }
 tokio = { workspace = true, features = ["rt", "net", "time", "signal"] }
-tokio-util = { version = "0.7.20", features = ["rt"] }
+tokio-util = { workspace = true, features = ["rt"] }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "io-util"] }

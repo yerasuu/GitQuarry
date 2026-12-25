@@ -27,7 +27,7 @@ rand = { workspace = true }
 sha2 = { workspace = true }
 subtle = { workspace = true }
 tracing = { workspace = true }
-tracing-subscriber = { version = "0.3.24", features = ["env-filter"] }
+tracing-subscriber = { workspace = true, features = ["default", "env-filter"] }
 
 [dev-dependencies]
 async-trait = { workspace = true }

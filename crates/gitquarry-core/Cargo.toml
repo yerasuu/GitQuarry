@@ -12,7 +12,7 @@ futures = { workspace = true }
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "io-std", "io-util", "process", "fs", "net", "signal", "sync", "time"] }
 # CancellationToken and TaskTracker for the graceful shutdown (src/shutdown.rs);
 # already in the graph through aws-smithy-types and gitquarry-artifacts.
-tokio-util = { version = "0.7.20", features = ["rt"] }
+tokio-util = { workspace = true, features = ["rt"] }
 
 # Database over S3-compatible storage (backends, encryption at rest, CAS).
 s3db = { workspace = true, features = ["streaming"] }
@@ -31,7 +31,7 @@ reqwest = { workspace = true }
 # The default features but `key-mldsa`, which would accept post-quantum user and
 # host keys, and the ones that nothing here offers or reads: CBC ciphers,
 # encrypted private keys and the NIST-curve key exchanges.
-russh = { version = "0.67.1", default-features = false, features = [
+russh = { workspace = true, features = [
     "aws-lc-rs",
     "cipher-aes-ctr",
     "cipher-aes-gcm",
@@ -45,7 +45,7 @@ russh = { version = "0.67.1", default-features = false, features = [
 
 # A safe `killpg` for git runs against a remote (src/git/kill_group.rs);
 # already in the graph through tempfile.
-rustix = { version = "1.1.7", default-features = false, features = ["std", "process"] }
+rustix = { workspace = true, features = ["std", "process"] }
 
 # Crypto (encryption-at-rest lives in s3db; password/TOTP/OIDC live in
 # gitquarry-auth-crypto)
@@ -70,9 +70,9 @@ toml = { workspace = true }
 anyhow = { workspace = true }
 base64 = { workspace = true }
 form_urlencoded = { workspace = true }
-bytes = "1.12.2"
+bytes = { workspace = true }
 # Tells a request body over its size cap (413) apart from other read failures.
-http-body-util = "0.1.5"
+http-body-util = { workspace = true }
 dirs = { workspace = true }
 tempfile = { workspace = true }
 gitquarry-gpg = { workspace = true }
@@ -83,9 +83,9 @@ gitquarry-auth-crypto = { workspace = true }
 # Release source-archive generation: one `git archive --format=tar` decode,
 # re-emitted as both .tar.gz and .zip in-process (see git::browse::archive_pair)
 # instead of decoding the tree from git twice.
-flate2 = "1.1.11"
-tar = { version = "0.4.47", default-features = false }
-zip = { version = "9", default-features = false, features = ["deflate"] }
+flate2 = { workspace = true }
+tar = { workspace = true }
+zip = { workspace = true, features = ["deflate"] }
 tracing = { workspace = true }
 
 [features]
@@ -102,20 +102,20 @@ tracker = []
 [dev-dependencies]
 gitquarry-test-support = { workspace = true }
 # tests/service/readiness.rs probes a real federation router's `/_internal/health`.
-gitquarry-federation = { path = "../gitquarry-federation" }
+gitquarry-federation = { workspace = true }
 # tests/backup/backup_restore_blobs.rs publishes and downloads real packages, so a
 # change to that crate's keys or records breaks the test, not a restore.
-gitquarry-artifacts = { path = "../gitquarry-artifacts" }
+gitquarry-artifacts = { workspace = true }
 # tests/webhooks_delivery.rs captures every log line to check none carries a
-# webhook secret; same version and features gitquarry-webui's tests use.
-tracing-subscriber = { version = "0.3.24", default-features = false, features = ["fmt"] }
+# webhook secret.
+tracing-subscriber = { workspace = true, features = ["fmt"] }
 # tests/storage/stored_formats.rs seals streams the way releases up to 0.7.0 did.
-chacha20poly1305 = "0.11.0"
+chacha20poly1305 = { workspace = true }
 # tests/webhooks_https.rs issues its own CA and leaves and serves them over
 # rustls on 127.0.0.1. aws-lc-rs is the backend the graph already builds.
-rcgen = { version = "0.14.12", default-features = false, features = ["aws_lc_rs", "pem"] }
+rcgen = { workspace = true, features = ["aws_lc_rs", "pem"] }
 rustls = { workspace = true }
-tokio-rustls = { version = "0.26.6", default-features = false }
+tokio-rustls = { workspace = true }
 # tests/peer_fetch.rs runs the minutes a stalled peer takes on tokio's paused
 # clock.
 tokio = { workspace = true, features = ["test-util"] }

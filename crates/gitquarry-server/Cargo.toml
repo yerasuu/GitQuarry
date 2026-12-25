@@ -7,16 +7,14 @@ description = "Git remote backed by S3: ssh:// and git-smart-HTTP servers plus a
 license.workspace = true
 
 [dependencies]
-# Path, not `workspace = true`, on these two: edition 2024 rejects
-# `default-features = false` on an inherited dependency whose workspace entry
-# keeps defaults, and this crate's own `tracker` feature is what turns their
-# `tracker` features back on (see [features] below).
-gitquarry-core = { path = "../gitquarry-core", default-features = false }
+# Without the `default` feature here or on `gitquarry-webui`: this crate's own
+# `tracker` is what turns theirs on (see [features] below).
+gitquarry-core = { workspace = true }
 gitquarry-i18n = { workspace = true }
 gitquarry-auth-crypto = { workspace = true }
 gitquarry-domain = { workspace = true }
 gitquarry-mirror-external = { workspace = true }
-gitquarry-webui = { path = "../gitquarry-webui", default-features = false }
+gitquarry-webui = { workspace = true }
 
 # dyn-dispatch for gitquarry_core::mirror::MirrorSyncHook (mirror_sync.rs)
 async-trait = { workspace = true }
@@ -44,7 +42,7 @@ gitquarry-config = { workspace = true }
 # For `config check`, which holds gitquarry-federation.toml to that binary's
 # own rules, and for the `federation` commands; the server process runs
 # nothing of it.
-gitquarry-federation = { path = "../gitquarry-federation" }
+gitquarry-federation = { workspace = true }
 # Compares the setup wizard's one-time token (setup.rs) in constant time.
 subtle = { workspace = true }
 # `rotate internal-token` (rotate.rs): the OS random source and the token's encoding.
@@ -54,7 +52,7 @@ anyhow = { workspace = true }
 # The throwaway local mirrors of `mirror sync` and `publish-mirror`.
 tempfile = { workspace = true }
 tracing = { workspace = true }
-tracing-subscriber = { version = "0.3.24", features = ["env-filter"] }
+tracing-subscriber = { workspace = true, features = ["default", "env-filter"] }
 
 [features]
 default = ["tracker"]
@@ -70,7 +68,7 @@ tracker = ["gitquarry-webui/tracker", "gitquarry-core/tracker"]
 gitquarry-test-support = { workspace = true }
 # Seeds tracker data through its own storage code (tests/maintenance/fsck_inherited_data.rs);
 # never a production dependency (see [features] above).
-gitquarry-tracker = { path = "../gitquarry-tracker" }
+gitquarry-tracker = { workspace = true }
 reqwest = { workspace = true, features = ["form"] }
 # A local TLS server that records the key-exchange group clients negotiate.
 rustls = { workspace = true }

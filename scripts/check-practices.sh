@@ -6,7 +6,7 @@
 # findings are printed for a human to look at and never fail the run.
 #
 #   scripts/check-practices.sh          what is staged (pre-commit)
-#   scripts/check-practices.sh --all    every tracked .rs file
+#   scripts/check-practices.sh --all    every tracked .rs file and manifest
 #   GITHUB_BASE_REF=… (CI)              the PR's diff against its base
 set -euo pipefail
 
@@ -95,9 +95,31 @@ restating_comments() {
     ' "$1"
 }
 
+# Prints `line: text` for each dependency of the member manifest $1 that isn't
+# inherited from the root's [workspace.dependencies]: an entry without
+# `workspace = true`, or a [dependencies.NAME] table that says where it comes
+# from. Any kind of dependency table counts, target-specific ones too.
+own_dependencies() {
+    awk '
+        /^[[:space:]]*\[/ {
+            header = $0
+            gsub(/[[:space:]]/, "", header)
+            entries = header ~ /^\[(.*\.)?(dev-|build-)?dependencies\]/
+            single = header ~ /^\[(.*\.)?(dev-|build-)?dependencies\.[^.]+\]/
+            next
+        }
+        entries && /^[[:space:]]*["A-Za-z0-9_-]+[[:space:]]*(\.[[:space:]]*[a-z-]+[[:space:]]*)?=/ {
+            if ($0 ~ /\.[[:space:]]*(features|optional)[[:space:]]*=/) next
+            if ($0 !~ /workspace[[:space:]]*=[[:space:]]*true/) print FNR ": " $0
+        }
+        single && /^[[:space:]]*(version|path|git|branch|tag|rev|registry)[[:space:]]*=/ { print FNR ": " header " " $0 }
+    ' "$1"
+}
+
 if [ "${1:-}" = "--all" ]; then
     range="origin/master..HEAD"
     files=$(git ls-files -- '*.rs')
+    manifests=$(git ls-files -- 'crates/*/Cargo.toml')
 elif [ -n "${GITHUB_BASE_REF:-}" ]; then
     # CI checks out shallow, so a one-commit fetch is enough there. In a full
     # clone `--depth` would write a boundary into the shared `.git/shallow`
@@ -109,10 +131,20 @@ elif [ -n "${GITHUB_BASE_REF:-}" ]; then
     fi
     range="origin/${GITHUB_BASE_REF}...HEAD"
     files=$(git diff --name-only --diff-filter=ACM "$range" -- '*.rs')
+    manifests=$(git diff --name-only --diff-filter=ACM "$range" -- 'crates/*/Cargo.toml')
 else
     range="origin/master..HEAD"
     files=$(git diff --cached --name-only --diff-filter=ACM -- '*.rs')
+    manifests=$(git diff --cached --name-only --diff-filter=ACM -- 'crates/*/Cargo.toml')
 fi
+
+for f in $manifests; do
+    # A version, path or git source belongs in the root manifest, where every
+    # dependency is raised and pinned once.
+    while IFS= read -r hit; do
+        [ -n "$hit" ] && fail "dependency-outside-workspace" "$f:$hit"
+    done < <(own_dependencies "$f")
+done
 
 for f in $files; do
     # Comments must tell a technical reader something the code doesn't.
