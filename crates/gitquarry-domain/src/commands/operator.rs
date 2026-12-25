@@ -75,6 +75,7 @@ pub async fn instance(bucket: Option<String>) -> Result<AppContext> {
         oidc: None,
         search_rate_limiter: Default::default(),
         tracker_write_rate_limiter: Default::default(),
+        remote_merges_rate_limiter: Default::default(),
         login_attempts: Default::default(),
         username_lookups: Default::default(),
         git_rate_limiter: Default::default(),

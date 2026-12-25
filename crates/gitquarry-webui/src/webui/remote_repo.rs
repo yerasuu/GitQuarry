@@ -57,6 +57,8 @@ fn federation_unavailable(locale: Locale) -> AppError {
 ///
 /// A repo the peer doesn't list as public opens for its merge requests only,
 /// and only when the peer accepts the viewer's credential ([`unlisted_merges`]).
+///
+/// An account over its rate of merge request views gets a 429.
 pub(crate) async fn handler_remote_repo(
     State(ctx): State_,
     Path((peer_name, raw_repo)): Path<(String, String)>,
@@ -69,6 +71,16 @@ pub(crate) async fn handler_remote_repo(
     let Some(federation) = &ctx.federation else {
         return Err(federation_unavailable(locale));
     };
+    let view = params.get("view").map_or("summary", String::as_str);
+    let viewer = login::current_user(&ctx, &headers).await;
+    // Counted before the peer or the repo is looked up, whatever they turn out
+    // to be, so that being refused tells nothing about either.
+    if matches!(view, "merges" | "merge")
+        && let Some(viewer) = &viewer
+        && !ctx.remote_merges_rate_limiter.check_authenticated(&viewer.username)
+    {
+        return Ok(AppError::over_rate_limit(locale));
+    }
     let Some(peer) = federation_client::lookup_peer(federation, &peer_name).await else {
         return Err(AppError::not_found(anyhow::anyhow!(
             "{}",
@@ -82,8 +94,6 @@ pub(crate) async fn handler_remote_repo(
         )));
     }
 
-    let view = params.get("view").map_or("summary", String::as_str);
-    let viewer = login::current_user(&ctx, &headers).await;
     // Combined so every link `render_tree`/`render_blob`/`render_log`/
     // `render_blame`/their own internal breadcrumbs build (they only ever
     // take a plain `repo_name: &str`) stays under `/_remote/<peer>/<repo>`

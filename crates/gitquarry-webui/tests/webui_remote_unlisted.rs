@@ -375,3 +375,60 @@ async fn a_banned_peer_is_not_asked_and_its_credential_is_not_even_read() {
     let asked = here.federation_calls.lock().unwrap();
     assert!(!asked.iter().any(|(path, _)| path.contains("credential")), "{asked:?}");
 }
+
+/// Each name or number tried costs the peer a request, so one account only
+/// gets so many, and the refusal is the same whatever it asked for.
+#[tokio::test]
+async fn one_account_can_only_make_so_many_requests_to_a_peer_and_the_refusal_says_nothing() {
+    let (peer, calls) = recording(honest).await;
+    let dir = tempfile::tempdir().unwrap();
+    let here = Here::new(dir.path(), Link::new(&peer, Some("good"))).await;
+    user(&here.ctx, "bob", false).await;
+    let bob = Session::login(&here.app, "bob").await;
+
+    let mut tried = 0;
+    let refused = loop {
+        let page = if tried % 2 == 0 {
+            here.get(&format!("acme/guess{tried}"), "?view=merges").await
+        } else {
+            here.get(HIDDEN, &format!("?view=merge&number={}", 1000 + tried)).await
+        };
+        if page.status != StatusCode::NOT_FOUND {
+            break page;
+        }
+        tried += 1;
+        assert!(tried <= 200, "{tried} guesses in a row and no limit");
+    };
+    assert_eq!(refused.status, StatusCode::TOO_MANY_REQUESTS, "{}", refused.body);
+    assert_eq!(refused.headers[header::RETRY_AFTER], "60");
+    assert!(
+        tried >= 60,
+        "{tried} pages a minute is less than reading merge requests needs"
+    );
+    let asked = calls.lock().unwrap().len();
+    assert_eq!(asked, tried);
+
+    let federation_asked = here.federation_calls.lock().unwrap().len();
+    for path in [
+        format!("instance-b/{HIDDEN}?view=merges"),
+        format!("instance-b/{HIDDEN}?view=merge&number=7"),
+        format!("instance-b/{HIDDEN}?view=merge&number=x"),
+        format!("instance-b/{MISSING}?view=merges"),
+        "instance-b/acme/demo?view=merges".to_string(),
+        "nobody/acme/demo?view=merges".to_string(),
+    ] {
+        let page = here.alice.get(&here.app, &format!("/_remote/{path}")).await;
+        assert_eq!(page.status, StatusCode::TOO_MANY_REQUESTS, "{path}");
+        assert_eq!(page.body, refused.body, "{path}");
+        assert_eq!(page.headers, refused.headers, "{path}");
+    }
+    assert_eq!(calls.lock().unwrap().len(), asked, "a refused visit reached the peer");
+    assert_eq!(here.federation_calls.lock().unwrap().len(), federation_asked);
+
+    // Neither another account's visits nor alice's own reading of code count.
+    let page = bob
+        .get(&here.app, &format!("/_remote/instance-b/{HIDDEN}?view=merges"))
+        .await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    assert_eq!(here.get(MISSING, "").await.status, StatusCode::NOT_FOUND);
+}

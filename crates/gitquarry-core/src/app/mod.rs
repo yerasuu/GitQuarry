@@ -99,6 +99,10 @@ pub struct AppContext {
     /// Issue, milestone and board writes sent through the web, by account;
     /// the API's own are counted by [`Self::api_limits`].
     pub tracker_write_rate_limiter: GitRateLimiter,
+    /// Visits to the merge requests of a peer's repos (`/_remote`), by
+    /// account: each may cost the peer a request, and any name or number can
+    /// be tried.
+    pub remote_merges_rate_limiter: GitRateLimiter,
     /// Failed-password-login tracker for `auth::web::login`'s local password
     /// form — see [`LoginAttempts`].
     pub login_attempts: LoginAttempts,

@@ -241,7 +241,10 @@ have no command, since only this instance's own pages use them.
   address; the detail goes to the log.
 - The merge-requests tab (`?view=merges`, `?view=merge`) of a listed repo sends
   an anonymous visitor to the login page. A logged-in view reuses the peer's
-  answer for 15 s (3 s for a single merge request), failures included.
+  answer for 15 s (3 s for a single merge request), failures included. One
+  account gets 120 visits a minute to these views, over all peers and repos;
+  past that it gets the same 429 for any peer, repo or number, existing or not,
+  and neither federation nor the peer is asked.
 
 ## 6. Peers, access levels, bans, sisters
 
