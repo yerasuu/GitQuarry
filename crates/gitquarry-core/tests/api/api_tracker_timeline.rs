@@ -584,6 +584,13 @@ async fn a_token_that_cannot_read_merge_requests_gets_no_number_of_the_one_that_
         let edited = json(&fx.patch(&one, bearer, json!({ "title": "two" }), None).await);
         let operations = json!({ "operations": [{ "op": "edit", "number": issue, "title": "three" }] });
         let batch = json(&fx.post("/issues/batch", bearer, operations).await)["results"][0]["body"].clone();
+        let reopen = format!("{one}/reopen?dry_run=true");
+        let preview = json(&fx.post(&reopen, bearer, json!({})).await);
+        assert_eq!(preview["status"], "open", "{preview}");
+        assert!(
+            preview["closed_by"].is_null() && preview["close_reason"].is_null(),
+            "{preview}"
+        );
         for answer in [listed, viewed, edited, batch] {
             assert_eq!(answer["number"], issue, "{answer}");
             assert_eq!(answer["status"], "closed", "{answer}");

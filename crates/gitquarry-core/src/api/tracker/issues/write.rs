@@ -12,7 +12,7 @@ use axum::Json;
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use gitquarry_wire::tracker::{CreateIssueRequest, EditIssueRequest, IssueStatus, IssueSummary};
+use gitquarry_wire::tracker::{CloseReasonDto, CreateIssueRequest, EditIssueRequest, IssueStatus, IssueSummary};
 use serde::Deserialize;
 use std::sync::Arc;
 
@@ -313,9 +313,13 @@ pub(super) async fn change_status(
         let mut issue = gate.existing(number).await?;
         issue.version = None;
         issue.status = status;
-        (issue.closed_by, issue.closed_at) = match status {
-            IssueStatus::Closed => (Some(actor.to_string()), Some(gitquarry_wire::time::now_stamp())),
-            IssueStatus::Open => (None, None),
+        (issue.closed_by, issue.closed_at, issue.close_reason) = match status {
+            IssueStatus::Closed => (
+                Some(actor.to_string()),
+                Some(gitquarry_wire::time::now_stamp()),
+                Some(CloseReasonDto::Manual),
+            ),
+            IssueStatus::Open => (None, None, None),
         };
         return Ok(Json(gate.issue(headers, issue)).into_response());
     }

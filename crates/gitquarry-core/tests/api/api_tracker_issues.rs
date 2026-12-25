@@ -352,6 +352,7 @@ async fn close_and_reopen_record_the_tokens_owner() {
         .await;
     assert_eq!(dry.status, StatusCode::OK, "{}", dry.body);
     assert_eq!(json(&dry)["status"], "closed");
+    assert_eq!(json(&dry)["close_reason"], json!({ "type": "manual" }));
     assert_eq!(
         json(&fx.get(&format!("/issues/{number}"), &dave).await)["status"],
         "open"
@@ -367,7 +368,12 @@ async fn close_and_reopen_record_the_tokens_owner() {
     assert!(numbers(&fx.get("/issues", &dave).await).is_empty());
     assert_eq!(numbers(&fx.get("/issues?status=all", &dave).await), [number]);
 
-    let page = fx.post(&format!("/issues/{number}/reopen"), &dave, json!({})).await;
+    let reopen = format!("/issues/{number}/reopen");
+    let dry = json(&fx.post(&format!("{reopen}?dry_run=true"), &dave, json!({})).await);
+    assert_eq!(dry["status"], "open", "{dry}");
+    assert!(dry["close_reason"].is_null() && dry["closed_by"].is_null(), "{dry}");
+
+    let page = fx.post(&reopen, &dave, json!({})).await;
     assert_eq!(page.status, StatusCode::OK, "{}", page.body);
     assert_eq!(json(&page)["status"], "open");
 

@@ -252,6 +252,7 @@ serves for the running version.
 - The retention of a scheduled backup (`backup_delete_grace_days`, "snapshots to keep") no longer deletes the only copy of something that a command or another server had made needed again up to 30 seconds before: a branch or tag whose restore period was just extended, a branch just pushed, a file just added to a release or package version. The server judged by its read cache.
 - Deleting an external mirror asks for the confirmation, and a sync keeps the records of deleted and overwritten refs and the release trash, when the mirror's retention was extended a moment before from a command or another server, or while that sync was running.
 - Purging a trashed release keeps the files that a restore made by a command or another server has just put back.
+- A dry run of closing or reopening an issue through the API previews the close reason the write would leave: `manual` for a close, none for a reopen. It showed the stored one.
 - A server that opened a repository while `gitquarry repack` was running on it no longer keeps the deleted packs in its local copy until the next push.
 - Dragging a card between board columns updates both columns' counters and the over-limit mark, without reloading.
 - Failed badges and code inside error messages are readable in the dark theme.
