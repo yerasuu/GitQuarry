@@ -136,8 +136,14 @@ async fn a_ban_learned_from_a_sisters_list_counts_at_once() {
         Arc::clone(&state),
         3600,
     ));
-    // The first one comes at once, and a drain lets it finish.
-    tokio::time::sleep(Duration::from_millis(500)).await;
+    // The first one comes at once. A drain drops a call still under way, so it
+    // waits for the ban to show: a fixed pause is too short on a loaded machine.
+    for _ in 0..600 {
+        if vouched(&state).await == ["sis"] {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
     shutdown.begin_drain();
     tick.await.unwrap();
 
