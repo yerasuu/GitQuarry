@@ -1974,6 +1974,7 @@ version = "0.7.0"
 dependencies = [
  "anyhow",
  "dirs",
+ "s3db",
  "serde",
  "tempfile",
  "toml",

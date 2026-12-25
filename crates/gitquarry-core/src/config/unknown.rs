@@ -5,22 +5,15 @@
 //! `[webhooks]` and `[mirrors]` refuse theirs instead
 //! (`deny_unknown_fields`), so they aren't looked into here.
 
-use super::{
-    ArtifactsSection, FederationSection, HooksSection, LocalParams, R2Params, RawConfig, ResilienceConfig, S3Params,
-    TrackerSection,
-};
-use serde::de::value::Error;
-use serde::de::{DeserializeOwned, Error as _, Visitor};
-use serde::{Deserializer, forward_to_deserialize_any};
+use super::{ArtifactsSection, FederationSection, HooksSection, RawConfig, ResilienceConfig, TrackerSection};
+use gitquarry_config::{driver_fields, fields, unclaimed, warn_unknown_keys};
 use std::path::Path;
 use toml::{Table, Value};
 
 /// Logs one warning per key of `table` that the config loaded from it doesn't
-/// have. Never a value, which may be a secret under a misspelt name.
+/// have.
 pub(super) fn warn(table: &Table, path: &Path) {
-    for key in find(table) {
-        tracing::warn!(path = %path.display(), key, "unknown config key, ignored: check its spelling and its section");
-    }
+    warn_unknown_keys(path, &find(table));
 }
 
 /// The dotted paths of the unknown keys. A value of the wrong type is passed
@@ -50,13 +43,10 @@ fn find(table: &Table) -> Vec<String> {
 /// [`super::BucketConfig`] flattens its driver's parameters, so serde has no
 /// one list of its fields.
 fn in_bucket(bucket: &Table, prefix: &str, unknown: &mut Vec<String>) {
-    let of_driver = match bucket.get("driver").and_then(Value::as_str) {
-        Some("s3") => fields::<S3Params>(),
-        Some("r2") => fields::<R2Params>(),
-        Some("local") => fields::<LocalParams>(),
-        // Without a valid driver nothing says which keys are right, and the
-        // load fails over it.
-        _ => return,
+    // Without a valid driver nothing says which keys are right, and the load
+    // fails over it.
+    let Some(of_driver) = driver_fields(bucket) else {
+        return;
     };
     let known: Vec<&str> = ["driver", "passphrase", "resilience"]
         .into_iter()
@@ -77,15 +67,6 @@ fn in_bucket(bucket: &Table, prefix: &str, unknown: &mut Vec<String>) {
     }
 }
 
-fn unclaimed(table: &Table, prefix: &str, known: &[&str], unknown: &mut Vec<String>) {
-    unknown.extend(
-        table
-            .keys()
-            .filter(|key| !known.contains(&key.as_str()))
-            .map(|key| format!("{prefix}{key}")),
-    );
-}
-
 fn not_read_back(
     table: &Table,
     read: &serde_json::Map<String, serde_json::Value>,
@@ -100,41 +81,5 @@ fn not_read_back(
             }
             _ => {}
         }
-    }
-}
-
-/// The keys `T`, a struct with a derived `Deserialize`, reads. Asked of serde
-/// rather than listed here, so a key added to the config can't be missed. A
-/// struct with a flattened field has no such list and gives none.
-fn fields<T: DeserializeOwned>() -> &'static [&'static str] {
-    let mut names: &'static [&'static str] = &[];
-    // Always the error `FieldNames` ends on, `names` being what is wanted.
-    drop(T::deserialize(FieldNames(&mut names)));
-    names
-}
-
-/// Holds no value: it notes the fields a struct asks for and stops there.
-struct FieldNames<'a>(&'a mut &'static [&'static str]);
-
-impl<'de> Deserializer<'de> for FieldNames<'_> {
-    type Error = Error;
-
-    fn deserialize_struct<V: Visitor<'de>>(
-        self,
-        _name: &'static str,
-        fields: &'static [&'static str],
-        _visitor: V,
-    ) -> Result<V::Value, Error> {
-        *self.0 = fields;
-        Err(Error::custom("only the field names are wanted"))
-    }
-
-    fn deserialize_any<V: Visitor<'de>>(self, _visitor: V) -> Result<V::Value, Error> {
-        Err(Error::custom("not a struct"))
-    }
-
-    forward_to_deserialize_any! {
-        bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string bytes byte_buf option unit
-        unit_struct newtype_struct seq tuple tuple_struct map enum identifier ignored_any
     }
 }

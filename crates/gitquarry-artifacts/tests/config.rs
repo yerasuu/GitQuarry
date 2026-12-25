@@ -193,3 +193,32 @@ fn a_core_internal_url_that_sends_the_internal_secret_in_clear_warns() {
         assert_eq!(logs(url), "", "{url}");
     }
 }
+
+#[test]
+fn an_unknown_key_is_warned_about_and_the_config_still_loads() {
+    let logs = warnings(|| {
+        load(&format!("{VALID}quota_byte = 5\n[tls]\ncert = \"not-for-the-log\"\n")).unwrap();
+    });
+    assert!(logs.contains("quota_byte") && logs.contains("tls"), "{logs}");
+    assert!(!logs.contains("not-for-the-log"), "{logs}");
+}
+
+#[test]
+fn every_key_artifacts_reads_loads_without_a_warning() {
+    let every = "internal_token_previous = \"old\"\n\
+        max_blob_bytes = 1048576\n\
+        quota_bytes = 1048576\n\
+        max_versions_per_package = 1\n\
+        max_packument_bytes = 1048576\n\
+        max_concurrent_downloads = 1\n\
+        max_concurrent_publishes = 1\n\
+        download_idle_timeout_secs = 1\n\
+        core_timeout_secs = 1\n\
+        core_connect_timeout_secs = 1\n\
+        shutdown_grace_secs = 1\n\
+        engine = \"redb\"\n";
+    let logs = warnings(|| {
+        load(&format!("{VALID}{every}")).unwrap();
+    });
+    assert!(!logs.contains("unknown config key"), "{logs}");
+}

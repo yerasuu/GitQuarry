@@ -59,6 +59,8 @@ ignored with a warning that names it, in the log at startup and in `gitquarry
 config check`, also when it comes from `--set` or a `GITQUARRY__*` variable. In
 `[api]`, `[lfs]`, `[web]`, `[webhooks]` and `[mirrors]` it stops startup
 instead.
+`gitquarry-tracker` and `gitquarry-artifacts` warn in their logs in the same way
+about theirs; `gitquarry-federation` refuses to start.
 
 An ssh push to a repo that doesn't exist is refused, as a fetch of it is, unless
 `allow_push_create = true`. Then it creates the repo, when the pusher may write

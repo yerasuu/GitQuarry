@@ -9,6 +9,7 @@ mod cli;
 mod overrides;
 mod perms;
 mod secret;
+mod unknown;
 
 use anyhow::{Context, Result, anyhow, bail};
 use serde::de::DeserializeOwned;
@@ -21,6 +22,7 @@ pub use child_env::{NETWORK_ENV, child_command, inherit, inherit_env_sources};
 pub use cli::{Parsed, module_args, parse_args};
 pub use overrides::set_cli;
 pub use secret::{Secret, literal_source};
+pub use unknown::{driver_fields, fields, unclaimed, warn_unknown_beside_backend, warn_unknown_keys};
 
 /// The names one binary's config file goes by.
 #[derive(Debug)]

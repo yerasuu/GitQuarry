@@ -107,3 +107,23 @@ fn a_core_internal_url_that_sends_the_internal_secret_in_clear_warns() {
         assert_eq!(logs(url), "", "{url}");
     }
 }
+
+#[test]
+fn an_unknown_key_is_warned_about_and_the_config_still_loads() {
+    let logs = warnings(|| {
+        load("shutdown_grace_sec = 5\n[tls]\ncert = \"not-for-the-log\"").unwrap();
+    });
+    assert!(logs.contains("shutdown_grace_sec") && logs.contains("tls"), "{logs}");
+    assert!(!logs.contains("not-for-the-log"), "{logs}");
+}
+
+#[test]
+fn every_key_the_tracker_reads_loads_without_a_warning() {
+    let logs = warnings(|| {
+        load(
+            "allow_non_loopback = false\ninternal_token_previous = \"old\"\nshutdown_grace_secs = 5\nengine = \"redb\"",
+        )
+        .unwrap();
+    });
+    assert!(!logs.contains("unknown config key"), "{logs}");
+}

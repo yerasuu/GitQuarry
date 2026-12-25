@@ -159,6 +159,46 @@ impl Limits {
     }
 }
 
+/// The keys [`Config`] reads besides its storage driver's: serde has no list
+/// of them for a struct with a flattened field.
+const KEYS: &[&str] = &[
+    "passphrase",
+    "listen",
+    "core_internal_url",
+    "internal_token",
+    "internal_token_previous",
+    "max_blob_bytes",
+    "quota_bytes",
+    "max_versions_per_package",
+    "max_packument_bytes",
+    "max_concurrent_downloads",
+    "max_concurrent_publishes",
+    "download_idle_timeout_secs",
+    "core_timeout_secs",
+    "core_connect_timeout_secs",
+    "shutdown_grace_secs",
+];
+
+/// Stops compiling when [`Config`] gains a field, which [`KEYS`] then needs.
+const _: fn(Config) = |Config {
+                           backend: _,
+                           passphrase: _,
+                           listen: _,
+                           core_internal_url: _,
+                           internal_token: _,
+                           internal_token_previous: _,
+                           max_blob_bytes: _,
+                           quota_bytes: _,
+                           max_versions_per_package: _,
+                           max_packument_bytes: _,
+                           max_concurrent_downloads: _,
+                           max_concurrent_publishes: _,
+                           download_idle_timeout_secs: _,
+                           core_timeout_secs: _,
+                           core_connect_timeout_secs: _,
+                           shutdown_grace: _,
+                       }| {};
+
 impl Config {
     /// What this module's listener accepts.
     pub fn accepted_tokens(&self) -> AcceptedTokens {
@@ -182,8 +222,16 @@ impl Config {
         }
     }
 
+    /// Reads and validates the config in `path`. A key nothing reads doesn't
+    /// stop it but is logged as a warning.
+    ///
+    /// # Errors
+    ///
+    /// An unreadable or invalid file, or a value out of its rules.
     pub fn load_from(path: &Path) -> Result<Self> {
-        let config: Config = CONFIG_FILE.load(path, "see gitquarry-artifacts.toml.example")?;
+        let config: Config = CONFIG_FILE.load_inspected(path, "see gitquarry-artifacts.toml.example", |table| {
+            gitquarry_config::warn_unknown_beside_backend(table, path, KEYS);
+        })?;
         if config.passphrase.expose().trim().is_empty() {
             bail!(
                 "{} has no `passphrase` (mandatory: must match gitquarry-core's own bucket passphrase)",

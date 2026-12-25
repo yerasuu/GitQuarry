@@ -9,6 +9,8 @@ license.workspace = true
 [dependencies]
 anyhow = { workspace = true }
 dirs = { workspace = true }
+# Only for the driver parameter types, whose keys unknown.rs asks serde for.
+s3db = { workspace = true }
 serde = { workspace = true }
 toml = { workspace = true }
 tracing = { workspace = true }

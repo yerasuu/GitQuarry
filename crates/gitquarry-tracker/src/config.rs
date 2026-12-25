@@ -52,6 +52,30 @@ pub struct Config {
     pub shutdown_grace: Grace,
 }
 
+/// The keys [`Config`] reads besides its storage driver's: serde has no list
+/// of them for a struct with a flattened field.
+const KEYS: &[&str] = &[
+    "passphrase",
+    "listen",
+    "allow_non_loopback",
+    "core_internal_url",
+    "internal_token",
+    "internal_token_previous",
+    "shutdown_grace_secs",
+];
+
+/// Stops compiling when [`Config`] gains a field, which [`KEYS`] then needs.
+const _: fn(Config) = |Config {
+                           backend: _,
+                           passphrase: _,
+                           listen: _,
+                           allow_non_loopback: _,
+                           core_internal_url: _,
+                           internal_token: _,
+                           internal_token_previous: _,
+                           shutdown_grace: _,
+                       }| {};
+
 impl Config {
     /// What this module's listener accepts.
     pub fn accepted_tokens(&self) -> AcceptedTokens {
@@ -63,8 +87,16 @@ impl Config {
         )
     }
 
+    /// Reads and validates the config in `path`. A key nothing reads doesn't
+    /// stop it but is logged as a warning.
+    ///
+    /// # Errors
+    ///
+    /// An unreadable or invalid file, or a value out of its rules.
     pub fn load_from(path: &Path) -> Result<Self> {
-        let config: Config = CONFIG_FILE.load(path, "see gitquarry-tracker.toml.example")?;
+        let config: Config = CONFIG_FILE.load_inspected(path, "see gitquarry-tracker.toml.example", |table| {
+            gitquarry_config::warn_unknown_beside_backend(table, path, KEYS);
+        })?;
         if config.passphrase.expose().trim().is_empty() {
             bail!(
                 "{} has no `passphrase` (mandatory: must match gitquarry-core's own bucket passphrase)",

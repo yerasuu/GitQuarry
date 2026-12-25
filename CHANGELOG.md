@@ -208,6 +208,7 @@ serves for the running version.
 ### Changed
 
 - A key that `gitquarry.toml` doesn't have, such as a misspelt `push_create_visiblity`, is warned about by name in the log at startup and in `gitquarry config check`, wherever the file is found and for `--set` and `GITQUARRY__*` too. It was ignored without a word and its default stayed in force. The server still starts; `[api]`, `[lfs]`, `[web]`, `[webhooks]` and `[mirrors]` go on refusing theirs.
+- `gitquarry-tracker` and `gitquarry-artifacts` likewise warn by name, at startup, about a key their `gitquarry-tracker.toml` or `gitquarry-artifacts.toml` doesn't have, and start. It was ignored without a word.
 - `POST /_api/pulls` and `POST /_api/pulls/comment` refuse a description or comment over 64 KiB, or holding a NUL character, with a 422 naming the field: the limit `/_api/v1` already had. Peers and token clients that send longer text are now rejected.
 - The external mirrors tab tells what a sync held back on purpose (diverged refs, deletions a breaker stopped, release conflicts, the forge's rate limit) apart from a failed sync, and words it in the page's language. `gitquarry mirror list` adds a `NOTICE` column and `mirror show` a `last-notice` line with its kind; `-` means the last error is a real failure, or there is none.
 - The mirror provider "Codeberg" is now shown as "Gitea/Forgejo (Codeberg)", since it works with any Gitea or Forgejo host. Existing mirrors are unchanged.
