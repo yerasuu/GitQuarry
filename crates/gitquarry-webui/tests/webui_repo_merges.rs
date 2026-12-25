@@ -830,3 +830,50 @@ async fn saving_metadata_without_a_tracker_keeps_the_milestone() {
     let mr = merge_request::get(&f.ctx, &f.repo, 1).await.unwrap().unwrap();
     assert_eq!((mr.title.as_str(), mr.milestone), ("Renamed", Some(3)));
 }
+
+/// The page asks the tracker for milestones and mentions; with it down, the
+/// merge request and its edit form must still load, and saving it must keep
+/// the milestone.
+#[cfg(feature = "tracker")]
+#[tokio::test]
+async fn a_merge_request_page_loads_with_the_tracker_down() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = gitquarry_test_support::ctx(dir.path());
+    // Bound and dropped, so nothing answers on it.
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let ctx = AppContext {
+        tracker: Some(gitquarry_core::app::TrackerLink {
+            base_url: format!("http://127.0.0.1:{port}"),
+            internal_token: "unused".to_string(),
+            http: reqwest::Client::new(),
+        }),
+        ..base
+    };
+    let f = fixture_on(dir, ctx).await;
+    open_mr(&f).await;
+    add_user(&f.ctx, "alice", Some(Permission::Developer)).await;
+    let edit = merge_request::MrMetadataEdit {
+        title: "Add widget",
+        description: "d",
+        labels_csv: "",
+        assignees_csv: "",
+        reviewers_csv: "",
+        milestone: Some(3),
+    };
+    merge_request::edit_metadata(&f.ctx, &f.repo, 1, edit, "alice", Locale::En)
+        .await
+        .unwrap();
+
+    let session = login(&f.app, "alice").await;
+    let html = detail(&f, Some(&format!("{}; locale=en", session.cookie))).await;
+    assert!(html.contains("tracker data is unavailable"), "{html}");
+    assert!(html.contains("/_merges/edit_metadata/team/proj"), "{html}");
+    assert!(
+        html.contains(r#"<input type="hidden" name="milestone" value="3">"#),
+        "{html}"
+    );
+}

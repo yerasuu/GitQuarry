@@ -724,38 +724,55 @@ pub(super) async fn render_merge_detail(
     // fragment), empty/no-op when tracker is off. This also means a
     // tracker-off build skips an otherwise-unconditional `list` round-trip
     // on every MR render.
+    // A tracker that is down costs the page only what comes from it, so the
+    // rest, the edit form included, stays usable.
+    #[cfg(feature = "tracker")]
+    let mut tracker_down = false;
+    #[cfg(not(feature = "tracker"))]
+    let tracker_down = false;
     #[cfg(feature = "tracker")]
     let (milestone_title, milestone_field): (Option<String>, Markup) = match &ctx.tracker {
-        Some(tracker) => {
-            let listed = crate::webui::tracker_client::list_milestones(tracker, &target.uid).await?;
-            let unreadable = listed.unreadable;
-            let milestones = listed.items;
-            let title = mr
-                .milestone
-                .and_then(|number| super::milestones::milestone_name(&milestones, unreadable, number));
-            // The one it already holds stays selectable even when closed;
-            // otherwise saving this form would silently clear it.
-            let selectable: Vec<_> = milestones
-                .into_iter()
-                .filter(|m| {
-                    m.status == gitquarry_wire::tracker::MilestoneStatus::Open || mr.milestone == Some(m.number)
-                })
-                .collect();
-            (
-                title,
-                html! {
-                    div class="field" {
-                        label { (t::milestone_label(locale)) }
-                        (super::milestones::render_milestone_select(&selectable, unreadable, mr.milestone, locale))
-                        (super::components::unreadable_notice(
-                            unreadable,
-                            gitquarry_i18n::web::repo::milestones::unreadable_milestones_warning,
-                            locale,
-                        ))
-                    }
-                },
-            )
-        }
+        Some(tracker) => match crate::webui::tracker_client::list_milestones(tracker, &target.uid).await {
+            Ok(listed) => {
+                let unreadable = listed.unreadable;
+                let milestones = listed.items;
+                let title = mr
+                    .milestone
+                    .and_then(|number| super::milestones::milestone_name(&milestones, unreadable, number));
+                // The one it already holds stays selectable even when closed;
+                // otherwise saving this form would silently clear it.
+                let selectable: Vec<_> = milestones
+                    .into_iter()
+                    .filter(|m| {
+                        m.status == gitquarry_wire::tracker::MilestoneStatus::Open || mr.milestone == Some(m.number)
+                    })
+                    .collect();
+                (
+                    title,
+                    html! {
+                        div class="field" {
+                            label { (t::milestone_label(locale)) }
+                            (super::milestones::render_milestone_select(&selectable, unreadable, mr.milestone, locale))
+                            (super::components::unreadable_notice(
+                                unreadable,
+                                gitquarry_i18n::web::repo::milestones::unreadable_milestones_warning,
+                                locale,
+                            ))
+                        }
+                    },
+                )
+            }
+            Err(e) => {
+                tracing::warn!(target: "gitquarry_webui::merges", repo = %target.uid, error = %format!("{e:#}"), "couldn't list the milestones of a merge request page");
+                tracker_down = true;
+                (
+                    mr.milestone.map(|number| format!("#{number}")),
+                    // The form posts back what the merge request holds, which
+                    // the handler accepts without asking the tracker.
+                    html! { @if let Some(number) = mr.milestone { input type="hidden" name="milestone" value=(number); } },
+                )
+            }
+        },
         // `[tracker]` compiled in but not configured for this deploy —
         // same "skip the cross-read entirely" tolerance the compiled-out
         // branch below already has.
@@ -766,15 +783,20 @@ pub(super) async fn render_merge_detail(
     #[cfg(feature = "tracker")]
     let mentioned_in = match &ctx.tracker {
         Some(tracker) => {
-            let mentions =
-                crate::webui::tracker_client::merge_request_mentions(tracker, &target.uid, mr.number).await?;
-            html! {
-                (super::components::unreadable_notice(
-                    mentions.unreadable,
-                    gitquarry_i18n::web::repo::issues::unreadable_links_warning,
-                    locale,
-                ))
-                (super::issues::render_mentioned_in(&mentions.mentioned_in, repo_name, locale))
+            match crate::webui::tracker_client::merge_request_mentions(tracker, &target.uid, mr.number).await {
+                Ok(mentions) => html! {
+                    (super::components::unreadable_notice(
+                        mentions.unreadable,
+                        gitquarry_i18n::web::repo::issues::unreadable_links_warning,
+                        locale,
+                    ))
+                    (super::issues::render_mentioned_in(&mentions.mentioned_in, repo_name, locale))
+                },
+                Err(e) => {
+                    tracing::warn!(target: "gitquarry_webui::merges", repo = %target.uid, error = %format!("{e:#}"), "couldn't read the issues mentioning a merge request");
+                    tracker_down = true;
+                    html! {}
+                }
             }
         }
         None => html! {},
@@ -802,6 +824,9 @@ pub(super) async fn render_merge_detail(
         p class="muted" { (t::opened_by_prefix(locale)) (mr.author) (t::opened_by_middle(locale)) (mr.created_at) }
         div class=(if has_meta { "mr-top" } else { "mr-top no-side" }) {
             div class="mr-top-main" {
+            @if tracker_down {
+                p class="alert alert-warn" role="status" { (t::tracker_unavailable_notice(locale)) }
+            }
             @if !mr.description.is_empty() {
                 div class="readme plain" { (PreEscaped(&description_html)) }
             }

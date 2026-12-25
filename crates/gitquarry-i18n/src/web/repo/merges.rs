@@ -138,6 +138,10 @@ msg!(
         Locale::En => "some comments or reviews of this merge request are missing: {count} can't be read because the stored record is damaged; the server log says which",
     }
 );
+msg!(tracker_unavailable_notice() {
+    Locale::Es => "los datos del tracker no estan disponibles: faltan el nombre del milestone y los issues que mencionan este merge request",
+    Locale::En => "tracker data is unavailable: the milestone's name and the issues that mention this merge request are missing",
+});
 msg!(
     /// `count` stored records are damaged and missing from the page.
     unreadable_merges_warning(count: usize) {
