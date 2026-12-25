@@ -21,13 +21,9 @@ use crate::webui::{
 };
 use axum::http::HeaderMap;
 use axum::response::{IntoResponse, Redirect, Response};
-pub(crate) use backup::handler_settings_backup_get;
-pub(crate) use backup::handler_settings_backup_post;
-pub(crate) use backup::handler_settings_backup_run_post;
-pub(crate) use external_mirrors::handler_settings_external_mirrors_get;
-pub(crate) use external_mirrors::handler_settings_external_mirrors_post;
-pub(crate) use footer::handler_settings_footer_get;
-pub(crate) use footer::handler_settings_footer_post;
+pub(crate) use backup::{handler_settings_backup_get, handler_settings_backup_post, handler_settings_backup_run_post};
+pub(crate) use external_mirrors::{handler_settings_external_mirrors_get, handler_settings_external_mirrors_post};
+pub(crate) use footer::{handler_settings_footer_get, handler_settings_footer_post};
 use gitquarry_core::app::AppContext;
 use gitquarry_core::domain::server_settings;
 use gitquarry_core::storage;
@@ -35,12 +31,9 @@ use gitquarry_core::storage::Cas;
 use gitquarry_core::storage::entities::ServerSettings;
 use gitquarry_i18n::web::chrome;
 use maud::{Markup, html};
-pub(crate) use mirrors_cache::handler_settings_mirrors_cache_get;
-pub(crate) use mirrors_cache::handler_settings_mirrors_cache_post;
-pub(crate) use network::handler_settings_network_get;
-pub(crate) use network::handler_settings_network_post;
-pub(crate) use oidc::handler_settings_oidc_get;
-pub(crate) use oidc::handler_settings_oidc_post;
+pub(crate) use mirrors_cache::{handler_settings_mirrors_cache_get, handler_settings_mirrors_cache_post};
+pub(crate) use network::{handler_settings_network_get, handler_settings_network_post};
+pub(crate) use oidc::{handler_settings_oidc_get, handler_settings_oidc_post};
 
 /// `None` if this request may proceed to render an admin page
 /// (`/_settings/*`, `/_users`, a repo's "settings" tab); `Some(response)` is

@@ -1,11 +1,6 @@
 //! `/_settings/external-mirrors`.
 
-use super::Applies;
-use super::is_async;
-use super::render_page;
-use super::require_admin;
-use super::save;
-use super::saved_in_bucket_prose;
+use super::{Applies, is_async, render_page, require_admin, save, saved_in_bucket_prose};
 use crate::webui::{
     AppError, Flash, State_, csrf_field, effective_locale, render_flash, require_csrf, settings_section,
 };
