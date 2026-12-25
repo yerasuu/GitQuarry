@@ -441,12 +441,13 @@ async fn a_post_whose_answer_is_lost_is_not_repeated() {
     assert_eq!(accepted.load(Ordering::SeqCst), 1);
 }
 
-#[tokio::test]
-async fn reads_of_one_client_go_out_one_at_a_time() {
+/// A repository URL whose forge takes 100 ms per answer, and the most
+/// requests it was ever answering at once.
+async fn slow_forge() -> (String, Arc<AtomicU32>) {
     let in_flight = Arc::new(AtomicU32::new(0));
     let most = Arc::new(AtomicU32::new(0));
     let app = {
-        let (in_flight, most) = (in_flight.clone(), most.clone());
+        let most = most.clone();
         axum::Router::new().fallback(move || async move {
             most.fetch_max(in_flight.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
             tokio::time::sleep(Duration::from_millis(100)).await;
@@ -454,7 +455,12 @@ async fn reads_of_one_client_go_out_one_at_a_time() {
             axum::Json(pr_json())
         })
     };
-    let url = serve(app).await;
+    (serve(app).await, most)
+}
+
+#[tokio::test]
+async fn reads_of_one_client_go_out_one_at_a_time() {
+    let (url, most) = slow_forge().await;
     let forge = GitHubForge::with_pacing(&url, "tok", quick_pacing()).unwrap();
 
     let answers = futures::join!(
@@ -465,6 +471,30 @@ async fn reads_of_one_client_go_out_one_at_a_time() {
 
     assert!(answers.0.is_ok() && answers.1.is_ok() && answers.2.is_ok());
     assert_eq!(most.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn clients_that_share_a_token_ask_one_at_a_time() {
+    let (url, most) = slow_forge().await;
+    let one = GitHubForge::with_pacing(&url, "tok", quick_pacing()).unwrap();
+    let other = GitHubForge::with_pacing(&url.replace("demo", "other"), "tok", quick_pacing()).unwrap();
+
+    let answers = futures::join!(one.get_merge_request(7), other.get_merge_request(7));
+
+    assert!(answers.0.is_ok() && answers.1.is_ok());
+    assert_eq!(most.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn clients_with_their_own_tokens_do_not_wait_for_each_other() {
+    let (url, most) = slow_forge().await;
+    let one = GitHubForge::with_pacing(&url, "tok", quick_pacing()).unwrap();
+    let other = GitHubForge::with_pacing(&url, "another", quick_pacing()).unwrap();
+
+    let answers = futures::join!(one.get_merge_request(7), other.get_merge_request(7));
+
+    assert!(answers.0.is_ok() && answers.1.is_ok());
+    assert_eq!(most.load(Ordering::SeqCst), 2);
 }
 
 fn unavailable_for(retry_after: &'static str) -> axum::response::Response {

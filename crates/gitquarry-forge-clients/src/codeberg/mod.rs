@@ -60,7 +60,7 @@ impl CodebergForge {
         let (api_base, owner, repo) = parse_api_base_and_repo(remote_url)?;
         super::check_path_segment("repository owner", &owner)?;
         super::check_path_segment("repository name", &repo)?;
-        let http = ForgeHttp::new(token, pacing).context("building the Codeberg HTTP client")?;
+        let http = ForgeHttp::new(&api_base, token, pacing).context("building the Codeberg HTTP client")?;
         Ok(CodebergForge {
             api_base,
             owner,

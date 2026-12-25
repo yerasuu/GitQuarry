@@ -17,6 +17,7 @@ pub mod codeberg;
 pub mod github;
 pub mod gitlab;
 mod http;
+mod lane;
 mod redirect;
 mod release;
 pub mod stamp;

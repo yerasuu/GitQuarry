@@ -9,7 +9,7 @@
 
 use gitquarry_forge_clients::github::GitHubForge;
 use gitquarry_forge_clients::{
-    AssetError, Cidr, DeleteOutcome, Pacing, RedirectPolicy, ReleaseApi, ReleaseFields, RemoteAsset, Resolver,
+    AssetError, Cidr, DeleteOutcome, ForgeApi, Pacing, RedirectPolicy, ReleaseApi, ReleaseFields, RemoteAsset, Resolver,
 };
 use gitquarry_test_support::fake_github::FakeGitHub;
 use gitquarry_test_support::git;
@@ -601,4 +601,21 @@ async fn an_operator_listed_range_admits_the_private_cdn_the_default_refuses() {
     let default = GitHubForge::with_pacing(&fake.repo_url("acme", "demo"), &fake.token, quick_pacing()).unwrap();
     let err = default.download_asset(&uploaded, scratch.path()).await.unwrap_err();
     assert!(err.to_string().contains("not https"), "{err:#}");
+}
+
+#[tokio::test]
+async fn an_upload_in_progress_does_not_hold_up_another_client_of_the_token() {
+    let (fake, forge, release) = forge_with_release().await;
+    let other = GitHubForge::new(&fake.repo_url("acme", "demo"), &fake.token).unwrap();
+    // Never fed, so the upload stays in the middle of its body.
+    let (_feed, source) = tokio::io::duplex(8);
+    let upload = forge.upload_asset(release, "slow.bin", Box::new(source), 5);
+
+    tokio::select! {
+        _ = upload => panic!("the upload has no body to finish with"),
+        answer = async {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            tokio::time::timeout(Duration::from_secs(10), other.get_merge_request(7)).await
+        } => assert!(answer.expect("the read waited for the upload").is_ok()),
+    }
 }

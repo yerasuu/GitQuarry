@@ -59,7 +59,7 @@ impl GitLabForge {
         for segment in project_path.split("%2F") {
             super::check_path_segment("project path segment", segment)?;
         }
-        let http = ForgeHttp::new(token, pacing).context("building the GitLab HTTP client")?;
+        let http = ForgeHttp::new(&api_base, token, pacing).context("building the GitLab HTTP client")?;
         Ok(GitLabForge {
             api_base,
             project_path,

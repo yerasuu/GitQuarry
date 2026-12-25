@@ -1170,7 +1170,8 @@ A common layer in `gitquarry-forge-clients`, per the
 and [best practices](https://docs.github.com/en/rest/using-the-rest-api/best-practices-for-using-the-rest-api):
 honour `retry-after`; if `x-ratelimit-remaining` is 0 wait for
 `x-ratelimit-reset`, otherwise at least a minute; exponential backoff with an
-attempt cap; requests in series and at least 1 s between ones that modify;
+attempt cap; requests in series per forge and token, across mirrors, and at least
+1 s between ones that modify (an asset upload gives up its turn once it starts);
 conditional GETs with `if-none-match` (an authenticated 304 does not count
 against the primary limit). A wait never holds up other repos' sweeps beyond a
 bound: if it would be longer, the work is postponed to the first tick after it

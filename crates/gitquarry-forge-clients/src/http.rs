@@ -4,10 +4,11 @@
 //! (auth header, media type) and hand them to [`ForgeHttp::send`]; nothing
 //! here knows a provider's URL layout.
 
+use crate::lane::{Lane, lane};
 use reqwest::header::HeaderMap;
 use reqwest::{Method, StatusCode};
+use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use tokio::sync::Mutex;
 use tokio::time::Instant;
 use tracing::warn;
 
@@ -158,6 +159,15 @@ pub(crate) enum Expect {
     SuccessOrRedirect,
 }
 
+/// How long a modifying request keeps its token's turn.
+#[derive(Clone, Copy)]
+enum Turn {
+    UntilAnswered,
+    /// Only until it starts: an asset's body may take hours to upload, and
+    /// every mirror with the same token would wait for it.
+    UntilSent,
+}
+
 /// The whole-request timeout of a transfer of `bytes`: one stall window
 /// plus the time [`MIN_TRANSFER_RATE`] needs, so a peer trickling a few
 /// bytes per minute cannot hold the sweep forever.
@@ -177,10 +187,10 @@ pub(crate) struct ForgeHttp {
     /// bodies; each request sets [`transfer_timeout`] for its size.
     transfer: reqwest::Client,
     token: String,
-    /// End of the last modifying request. Held by every request, reads too,
-    /// until the head of its answer is in, so one client's go out one at a
-    /// time, as GitHub's secondary limits require.
-    last_write: Mutex<Option<Instant>>,
+    /// Held by every request, reads too, until the head of its answer is
+    /// in, so the ones that share a token go out one at a time, as GitHub's
+    /// secondary limits require. Asset uploads let go of it earlier.
+    lane: Arc<Lane>,
     pacing: Pacing,
 }
 
@@ -195,7 +205,7 @@ enum Step {
 }
 
 impl ForgeHttp {
-    pub(crate) fn new(token: &str, pacing: Pacing) -> anyhow::Result<Self> {
+    pub(crate) fn new(api_base: &str, token: &str, pacing: Pacing) -> anyhow::Result<Self> {
         let client = reqwest::Client::builder()
             .timeout(REQUEST_TIMEOUT)
             // No redirect following. The instance's host allowlist is what
@@ -214,7 +224,7 @@ impl ForgeHttp {
             client,
             transfer,
             token: token.to_string(),
-            last_write: Mutex::new(None),
+            lane: lane(api_base, token)?,
             pacing,
         })
     }
@@ -237,7 +247,8 @@ impl ForgeHttp {
     /// this tick. Rate-limit answers are retried for every method,
     /// since the forge refused them before acting.
     pub(crate) async fn send(&self, req: reqwest::RequestBuilder) -> Result<reqwest::Response, ForgeError> {
-        self.send_on(&self.client, req, Expect::Success).await
+        self.send_on(&self.client, req, Expect::Success, Turn::UntilAnswered)
+            .await
     }
 
     /// [`Self::send`] on the transfer client, for a request whose body or
@@ -248,7 +259,7 @@ impl ForgeHttp {
         req: reqwest::RequestBuilder,
         expect: Expect,
     ) -> Result<reqwest::Response, ForgeError> {
-        self.send_on(&self.transfer, req, expect).await
+        self.send_on(&self.transfer, req, expect, Turn::UntilSent).await
     }
 
     /// One GET of a URL a forge redirected to, built here so no caller can
@@ -301,6 +312,7 @@ impl ForgeHttp {
         client: &reqwest::Client,
         req: reqwest::RequestBuilder,
         expect: Expect,
+        turn: Turn,
     ) -> Result<reqwest::Response, ForgeError> {
         let mut next = req.build().map_err(|e| ForgeError::Transport(e.to_string()))?;
         let method = next.method().clone();
@@ -313,7 +325,7 @@ impl ForgeHttp {
         loop {
             attempt = attempt.saturating_add(1);
             let replay = next.try_clone();
-            let outcome = self.execute_paced(client, next, &method).await;
+            let outcome = self.execute_paced(client, next, &method, turn).await;
             let step = match outcome {
                 Ok(resp) if resp.status() == StatusCode::NOT_MODIFIED && !conditional => {
                     Step::Done(Err(ForgeError::Status {
@@ -370,13 +382,21 @@ impl ForgeHttp {
         client: &reqwest::Client,
         req: reqwest::Request,
         method: &Method,
+        turn: Turn,
     ) -> reqwest::Result<reqwest::Response> {
-        let mut last = self.last_write.lock().await;
+        let mut last = self.lane.lock().await;
         if matches!(*method, Method::GET | Method::HEAD) {
             return client.execute(req).await;
         }
         if let Some(prev) = *last {
             tokio::time::sleep_until(prev + self.pacing.min_write_gap).await;
+        }
+        if matches!(turn, Turn::UntilSent) {
+            *last = Some(Instant::now());
+            drop(last);
+            let result = client.execute(req).await;
+            *self.lane.lock().await = Some(Instant::now());
+            return result;
         }
         let result = client.execute(req).await;
         *last = Some(Instant::now());

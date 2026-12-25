@@ -62,8 +62,8 @@ impl GitHubForge {
         let (owner, repo) = parse_owner_repo(remote_url)?;
         super::check_path_segment("repository owner", &owner)?;
         super::check_path_segment("repository name", &repo)?;
-        let http = ForgeHttp::new(token, pacing).context("building the GitHub HTTP client")?;
         let api_base = api_base_for(remote_url);
+        let http = ForgeHttp::new(&api_base, token, pacing).context("building the GitHub HTTP client")?;
         Ok(GitHubForge {
             uploads_base: uploads_base_for(&api_base),
             api_base,
