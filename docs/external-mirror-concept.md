@@ -834,7 +834,7 @@ them in the bucket with nothing listing, purging or restoring them. Now the
 deletion purges every object under that prefix (`s3db::payload::delete_prefix`,
 s3db's archived copies and tombstones included), whatever collection it
 belongs to, so a collection added there later goes too
-(`tests/mirror_delete.rs`). The records go first and the mirror object after,
+(`tests/records/mirror_delete.rs`). The records go first and the mirror object after,
 then the prefix is purged once more for a record a sync running meanwhile
 wrote; a purge the bucket doesn't finish fails the deletion with the mirror
 still listed, so it can be retried. While an `Applied` deletion record or an
@@ -871,7 +871,7 @@ afterwards, since s3db's forget doesn't report a refused delete, and a copy
 still there fails the deletion with the mirror already gone. The tombstone
 under `.deleted/` keeps only dates and an etag, no token. Editing a mirror,
 its token included, writes with plain `put`, which archives nothing, so a
-replaced token leaves no copy (`tests/mirror_token_history.rs`).
+replaced token leaves no copy (`tests/records/mirror_token_history.rs`).
 
 **Restore** (`deletion::restore_deleted_ref`, `preview_restore`; module
 `deletion/restore.rs`). The request names side and exact ref, and optionally
@@ -922,7 +922,7 @@ then restored here is pushed back to the forge by a bidirectional mirror and
 stays here only with a pull-only one; a branch restored on the forge is
 pulled back here by a bidirectional mirror and stays on the forge only with a
 push-only one. Either way no later run deletes it again
-(`tests/deletion_restore.rs`).
+(`tests/engine/deletion_restore.rs`).
 
 **Commands.** `gitquarry mirror deletions --repo OWNER/NAME [--mirror ID]`
 lists each mirror's queue and records with their state (`pending`,
@@ -972,8 +972,8 @@ A user overwrites one side of a diverged ref from the mirrors tab (§10); the
 module is `gitquarry_mirror_external::force`. A sync calls it only for a
 conflict level other than `Manual` (§6.2, `force::apply_policy`), never under
 the pre-serve trigger and never on the branch `HEAD` points at
-(`tests/force.rs`, `no_sync_trigger_forces_the_head_branch`;
-`tests/conflict_policy.rs`).
+(`tests/engine/force.rs`, `no_sync_trigger_forces_the_head_branch`;
+`tests/engine/conflict_policy.rs`).
 
 **Public API** (for the web, the CLI #297 and the conflict levels #298):
 `preview_force(ctx, repo, mirror, &ForceRequest)` returns a `ForcePreview`
@@ -1372,12 +1372,12 @@ dependency), then assets, then the other providers.
 ## 13. Testing
 
 - Refs and tags: local bare repos with `remote_url` rewritten to a path
-  (`tests/engine.rs`, helper `tick`), as today; tags lightweight, annotated and
+  (`tests/engine/engine.rs`, helper `tick`), as today; tags lightweight, annotated and
   signed, created, moved, deleted on each side, in the three directions, with
   patterns, protected tags and the breaker (#262). The annotated tag object
   must arrive with the same sha, so a signature is preserved.
 - REST: a stateful axum fake forge in the style of `FakeGitLab`
-  (`tests/mr_sync.rs`): releases (paginated with `Link`, ETag and 304, by tag,
+  (`tests/engine/mr_sync.rs`): releases (paginated with `Link`, ETag and 304, by tag,
   create, PATCH, DELETE), assets (upload route, 422 on duplicate name, download
   with a 302 to another host, `digest`), 403/429 with `retry-after` and
   `x-ratelimit-*`, and an "immutable release" mode that returns 422 (#267). Git

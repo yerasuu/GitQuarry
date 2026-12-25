@@ -1633,7 +1633,12 @@ async fn the_servers_git_config_does_not_reach_the_syncs_own_calls() {
     .unwrap();
 
     let out = tokio::process::Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", "--ignored", "--nocapture", "a_pull_with_a_config_that_logs"])
+        .args([
+            "--exact",
+            "--ignored",
+            "--nocapture",
+            "engine_pull_batch::a_pull_with_a_config_that_logs",
+        ])
         .env("HOME", home.path())
         .env_remove("XDG_CONFIG_HOME")
         .output()

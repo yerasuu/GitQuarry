@@ -708,7 +708,7 @@ pattern as `map/` does, with its own shard format and a union store `[V]`.
 | 3 | Old-epoch bases via retained inverse tables, optional reverse identity list for trusted logins, symlink and `.gitattributes` allowances, squash mode, webhooks, rename hints in the report. | Each relaxation is opt-in and does not weaken the defaults. | Per relaxation, a test shows the default refusal still fires when the option is off. |
 
 Phase 0 is built (kb #118, #119, #122, #123, #125; tests in
-`crates/gitquarry-mirror-external/tests/publish_inbound.rs`). Phases 1-3 are
+`crates/gitquarry-mirror-external/tests/publish/publish_inbound.rs`). Phases 1-3 are
 `[P]`. Phase 0 was deliberately the smallest: it is read-only on the private side,
 exercises the hardest part (inverse + overlay + round trip) and decides
 whether the rest is feasible.

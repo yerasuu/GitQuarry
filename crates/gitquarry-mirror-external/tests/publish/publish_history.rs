@@ -743,7 +743,7 @@ async fn the_preview_shows_the_epoch_the_counts_and_the_head_a_publish_pushes() 
 /// The measurement behind the subprocess-`git` versus `gix` choice
 /// (`docs/publish-mirror-concept.md` §8): a full first publish of a
 /// synthetic 10,000-commit history. Ignored by default; run with
-/// `cargo test -p gitquarry-mirror-external --release --test publish_history -- --ignored --nocapture`.
+/// `cargo test -p gitquarry-mirror-external --release --test publish publish_history:: -- --ignored --nocapture`.
 #[tokio::test]
 #[ignore]
 async fn measure_a_full_rewrite_of_ten_thousand_commits() {

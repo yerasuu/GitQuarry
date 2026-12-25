@@ -307,7 +307,7 @@ async fn the_servers_git_config_does_not_reach_the_forge() {
                 "--exact",
                 "--ignored",
                 "--nocapture",
-                "forge_calls_with_a_poisoned_config",
+                "git_remote::forge_calls_with_a_poisoned_config",
             ])
             .current_dir(root.join("checkout"))
             .env(POISONED_DIR, root)

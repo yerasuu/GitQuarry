@@ -662,7 +662,7 @@ async fn the_untrusted_fetch_ignores_the_servers_environment_and_git_config() {
             "--exact",
             "--ignored",
             "--nocapture",
-            "untrusted_fetch_in_a_poisoned_environment",
+            "publish_inbound::untrusted_fetch_in_a_poisoned_environment",
         ])
         .env(POISONED_SOURCE, &source)
         .env(POISONED_QUARANTINE, &quarantine)
@@ -716,7 +716,7 @@ async fn the_dry_run_ignores_the_servers_environment_and_git_config() {
             "--exact",
             "--ignored",
             "--nocapture",
-            "dry_run_in_a_poisoned_environment",
+            "publish_inbound::dry_run_in_a_poisoned_environment",
         ])
         .env("GIT_CONFIG_COUNT", "1")
         .env("GIT_CONFIG_KEY_0", "extensions.objectformat")
@@ -776,7 +776,12 @@ async fn request_seen_by_proxy(var: &str) -> Option<String> {
     let (addr, seen) = fake_proxy();
     let mut child = tokio::process::Command::new(std::env::current_exe().unwrap());
     child
-        .args(["--exact", "--ignored", "--nocapture", "proxied_fetch_in_a_child"])
+        .args([
+            "--exact",
+            "--ignored",
+            "--nocapture",
+            "publish_inbound::proxied_fetch_in_a_child",
+        ])
         .env(PROXY_QUARANTINE, dir.path());
     for ambient in [
         "HTTP_PROXY",
