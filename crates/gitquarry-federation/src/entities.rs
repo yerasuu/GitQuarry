@@ -144,6 +144,12 @@ pub struct Peer {
     /// version doesn't send it, which covers the name alone.
     #[serde(default)]
     pub banned_web_url: String,
+    /// [`crate::access::hash_token`] of the secret shared with a confirmed
+    /// sister, so that its calls are checked against this record alone. Empty
+    /// for a sister confirmed before this field existed, whose stored
+    /// [`crate::access::PeerCredential`] is read instead.
+    #[serde(default)]
+    pub sister_secret_hash: String,
 }
 
 /// By hand for the URLs: an old link may hold credentials in one, and a `{:?}`
@@ -189,6 +195,13 @@ impl Peer {
         } else {
             &self.web_base_url
         }
+    }
+
+    /// Whether a sister can't ban this peer, nor so its instance under another
+    /// name: it is, or is being made, a sister here, or a sister's ban of it was
+    /// lifted here.
+    pub(crate) fn is_beyond_sisters(&self) -> bool {
+        !self.is_stub() && (self.sister_confirmed || self.sister_requested || self.sister_ban_overridden)
     }
 
     /// Whether the ban standing here is `sister_name`'s, to lift or refresh.

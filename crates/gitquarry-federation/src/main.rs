@@ -119,7 +119,7 @@ async fn run() -> Result<()> {
         peer_transport,
         peer_repos: Default::default(),
     });
-    warn_about_stored_peers(&state).await;
+    check_stored_peers(&state).await;
 
     // Seeds are other instances: the listener must not wait on them, and the
     // first tick still comes after the bootstrap it builds on.
@@ -178,16 +178,20 @@ async fn run() -> Result<()> {
 /// a URL were refused are kept as they are and refused at call time
 /// (`validate::require_usable_peer`); this names them once at startup so
 /// the operator sees what stopped working. Links to an instance that has
-/// another are named too, since each has an access level of its own. Never
-/// fatal.
-async fn warn_about_stored_peers(state: &FederationState) {
+/// another are named too, since each has an access level of its own.
+///
+/// Also puts right which instances are noted as not banned before the first
+/// request asks, as the bucket may have been restored, or written by an earlier
+/// version, since the last run. Never fatal.
+async fn check_stored_peers(state: &FederationState) {
     let peers = match gitquarry_federation::access::list_all_peers(state.backend.as_ref(), &state.cipher).await {
         Ok(peers) => peers,
         Err(e) => {
-            tracing::warn!(target: "gitquarry_federation", error = %without_contents(&e), "couldn't list peers to check their URLs");
+            tracing::warn!(target: "gitquarry_federation", error = %without_contents(&e), "couldn't list peers to check them");
             return;
         }
     };
+    gitquarry_federation::access::align_instance_bans(state.backend.as_ref(), &state.cipher, &peers).await;
     for peer in peers.iter().filter(|p| !p.banned) {
         if let Err(e) = require_usable_peer(&peer.web_base_url, &peer.git_base_url, state.peer_transport) {
             tracing::warn!(target: "gitquarry_federation", peer = %peer.name, error = %without_contents(&e), "stored peer is refused: no call or credential goes to that URL");

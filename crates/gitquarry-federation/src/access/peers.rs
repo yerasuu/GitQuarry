@@ -1,7 +1,8 @@
-//! [`Peer`] CRUD and listing — federation layer 1. Deliberately thinner
-//! than [`super::tokens`]: no secondary index, since nothing ever needs to
-//! resolve a `Peer` by anything other than its own `name`.
+//! [`Peer`] CRUD and listing — federation layer 1. A `Peer` is only ever
+//! resolved by its own `name`; whether its instance is banned under any name is
+//! what [`super::instance_bans`] keeps at hand.
 
+use super::instance_bans::{ban_of_instance, before_ban};
 use crate::entities::Peer;
 use crate::user_error::UserError;
 use crate::validate::instance_key;
@@ -81,7 +82,7 @@ pub async fn get_peer(backend: &dyn Backend, cipher: &Cipher, name: &str) -> Res
 pub(crate) fn instance_bans(peers: &[Peer]) -> impl Iterator<Item = (String, &Peer)> {
     let beyond_sisters: HashSet<String> = peers
         .iter()
-        .filter(|p| !p.is_stub() && (p.sister_confirmed || p.sister_requested || p.sister_ban_overridden))
+        .filter(|p| p.is_beyond_sisters())
         .filter_map(Peer::instance)
         .collect();
     peers
@@ -116,21 +117,19 @@ pub(crate) struct StandingBan {
 }
 
 /// [`ban_covering`] for a `peer` just read, with the other records as they are
-/// now. Reads them all, as a ban may be on any of them.
+/// now, through [`ban_of_instance`].
 ///
 /// # Errors
 ///
-/// A record that can't be read, which might be the ban: the peer must not be
-/// taken for one that isn't banned.
+/// As [`ban_of_instance`]: the peer must not be taken for one that isn't banned.
 pub(crate) async fn ban_on(backend: &dyn Backend, cipher: &Cipher, peer: &Peer) -> Result<Option<StandingBan>> {
-    let of = |ban: &Peer| StandingBan {
-        reason: ban.ban_reason.clone(),
-    };
     if peer.banned {
-        return Ok(Some(of(peer)));
+        return Ok(Some(StandingBan {
+            reason: peer.ban_reason.clone(),
+        }));
     }
-    let known = peers_at(backend, cipher, &peer.web_base_url).await?;
-    Ok(ban_covering(&known, peer).map(of))
+    let ban = ban_of_instance(backend, cipher, &peer.web_base_url).await?;
+    Ok(ban.map(|ban| StandingBan { reason: ban.ban_reason }))
 }
 
 /// The links in `peers` to the instance `peer` links, under other names: made
@@ -158,12 +157,17 @@ pub(crate) async fn peers_at(backend: &dyn Backend, cipher: &Cipher, web_base_ur
 
 /// The name under which the instance at `web_base_url` is banned, if it is.
 pub(crate) async fn ban_at(backend: &dyn Backend, cipher: &Cipher, web_base_url: &str) -> Result<Option<String>> {
-    let known = peers_at(backend, cipher, web_base_url).await?;
-    Ok(instance_bans(&known).next().map(|(_, ban)| ban.name.clone()))
+    let ban = ban_of_instance(backend, cipher, web_base_url).await?;
+    Ok(ban.map(|ban| ban.name))
 }
 
-/// CAS-writes one peer's full record to its own key.
+/// CAS-writes one peer's full record to its own key. The way to store a ban,
+/// never `Peer::put`: its instance is no longer noted as open by then
+/// ([`before_ban`]).
 pub async fn put_peer(backend: &dyn Backend, cipher: &Cipher, peer: &Peer, expected_etag: Option<&str>) -> Result<Cas> {
+    if peer.banned {
+        before_ban(backend, cipher, peer).await?;
+    }
     peer.put(backend, cipher, expected_etag).await
 }
 
@@ -174,7 +178,7 @@ pub async fn put_peer(backend: &dyn Backend, cipher: &Cipher, peer: &Peer, expec
 /// A bucket error, or the peer having changed since it was read: the change
 /// isn't stored, and the caller must not act as if it were.
 pub async fn update_peer(backend: &dyn Backend, cipher: &Cipher, peer: &Peer, etag: Option<&str>) -> Result<()> {
-    if peer.put(backend, cipher, etag).await? == Cas::Conflict {
+    if put_peer(backend, cipher, peer, etag).await? == Cas::Conflict {
         return Err(changed_meanwhile(&peer.name).into());
     }
     Ok(())

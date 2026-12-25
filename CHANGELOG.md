@@ -880,7 +880,7 @@ serves for the running version.
   behind that nothing would lift.
 - Bans left here by a sister deleted under an earlier version are lifted at
   the first reconciliation after the upgrade, as deleting it does now.
-- Checking a sister's secret takes at most three reads of the bucket, and one
+- Checking a sister's secret takes at most five reads of the bucket, and one
   for a secret nobody holds, instead of reading every linked peer on a call
   anyone can make. It goes through a new lookup, `.conf/index/sister-secret/`,
   written when a handshake is confirmed and, for sisters confirmed before, at

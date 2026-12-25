@@ -108,6 +108,13 @@ fn webhook_deliveries_and_their_queues_are_never_copied() {
     }
 }
 
+/// A copy could call an instance open next to the peer record that bans it.
+#[test]
+fn which_instances_are_banned_is_worked_out_again_and_never_copied() {
+    assert_eq!(classify(".conf/index/instance-bans/0123abcd.json"), Class::Never);
+    assert_eq!(classify(".conf/peers/acme.json"), Class::Entities);
+}
+
 #[test]
 fn a_publish_mirrors_own_packs_classify_as_git() {
     assert_eq!(

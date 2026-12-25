@@ -322,6 +322,12 @@ fn classify_index(rest: &str) -> Class {
     if rest.starts_with("webhook-queues/") {
         return Class::Never;
     }
+    // Which instances no ban covers, as federation last worked it out from its
+    // peers. A copy could disagree with the peers copied at another moment;
+    // without one, federation reads them again.
+    if rest.starts_with("instance-bans/") {
+        return Class::Never;
+    }
     if rest.starts_with("pat-audit/") {
         return Class::Audit;
     }

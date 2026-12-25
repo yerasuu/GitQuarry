@@ -115,6 +115,7 @@ impl CheckedPeer {
             if now.banned || now.link_id != self.peer.link_id {
                 return Ok(());
             }
+            access::before_losing_protection(backend, cipher, &now).await?;
             let undone = match &self.replaces {
                 Some((stub, _)) => access::put_peer(backend, cipher, stub, Some(&etag)).await?,
                 None => access::delete_peer_object(backend, &self.peer.name, &etag).await?,
@@ -287,6 +288,7 @@ pub async fn delete(backend: &dyn Backend, cipher: &Cipher, name: &str) -> Resul
         return Ok(false);
     };
     refuse_banned(&peer)?;
+    access::before_losing_protection(backend, cipher, &peer).await?;
     let deleted = access::delete_peer_object(backend, name, &etag)
         .await
         .with_context(|| {

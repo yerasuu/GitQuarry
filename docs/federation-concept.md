@@ -348,6 +348,12 @@ a banned peer is cut off whatever its level.
   browsing, forks, merge requests, credentials, rate limit override, sister sync.
   The exception is a sister's ban of one link, which doesn't reach another that
   is a sister here, is being made one, or had its sister ban lifted.
+- Whether a ban covers an instance is noted in `.conf/index/instance-bans/`, one
+  object per instance, so that a request doesn't read every peer. The peers'
+  records decide: the entry is unsettled before a ban is stored, worked out again
+  from them at least ten minutes later, and checked against them at startup and
+  at each sister reconciliation. Without an entry, or with an unsettled one, the
+  records are read; one that can't be read refuses the peer. Backups leave them out.
 - Unban clears the ban and resets the level to `browse_only` (never restores the
   old level). From any of the links it lifts every ban of the instance and resets
   every link. Links are reset before a ban is lifted, so one that changed at the

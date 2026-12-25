@@ -11,6 +11,7 @@ use gitquarry_federation::state::FederationState;
 use gitquarry_federation::validate::PeerTransport::AllowInsecure;
 use gitquarry_federation::{access, domain};
 use gitquarry_test_support::{backend, cipher, federation_state};
+use gitquarry_wire::Uid;
 use gitquarry_wire::shutdown::ModuleShutdown;
 use s3db::{Backend, Cipher, list_all_keys};
 use std::sync::Arc;
@@ -145,6 +146,27 @@ async fn a_sister_confirmed_before_the_lookup_existed_is_found_after_the_first_t
     one_reconcile_tick(&bucket, &cipher).await;
 
     assert!(found(bucket.as_ref(), &cipher, "secret-sis").await.is_some());
+}
+
+/// Its record has no hash of the secret, only the stored credential does.
+#[tokio::test]
+async fn a_sister_confirmed_before_its_record_had_the_secrets_hash_is_still_found() {
+    let dir = tempfile::tempdir().unwrap();
+    let (bucket, cipher) = (backend(dir.path()), cipher());
+    make_sister(bucket.as_ref(), &cipher, "sis").await;
+    let (peer, etag) = Peer::get(bucket.as_ref(), &cipher, "sis").await.unwrap();
+    let older = Peer {
+        sister_secret_hash: String::new(),
+        ..peer.unwrap()
+    };
+    older.put(bucket.as_ref(), &cipher, etag.as_deref()).await.unwrap();
+
+    assert!(found(bucket.as_ref(), &cipher, "secret-sis").await.is_some());
+
+    access::delete_peer_credential(bucket.as_ref(), &cipher, &Uid::default(), "sis")
+        .await
+        .unwrap();
+    assert!(found(bucket.as_ref(), &cipher, "secret-sis").await.is_none());
 }
 
 /// A linked peer banned on `sis`'s word.

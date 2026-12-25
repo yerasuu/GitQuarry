@@ -301,6 +301,7 @@ These must be run in the strict pass unless noted. In the lab pass the guard is 
 | FED-E-020 | AE | Ban of an instance linked twice | Two links to one address, ban one | Both cut off from browse, fork, comments, credentials, index, rate limit override and sister sync; `/_peers` and `peer list` show the ban on both | `ban_all_links.rs::a_ban_of_one_link_cuts_the_other_off_everywhere`, `ban_all_links.rs::a_sisters_ban_and_its_lifting_reach_every_link` |
 | FED-E-021 | AE | Unban of an instance linked twice | Unban from either link, with one or two bans standing | All lifted, both links at `browse_only` | `ban_all_links.rs::lifting_the_ban_from_either_link_opens_both_at_the_lowest_level`, `ban_all_links.rs::one_unban_lifts_the_bans_of_both_links` |
 | FED-E-022 | AE | Unban overtaken by another change | Change one of the links during the unban | Error naming what was lifted and what wasn't; the instance stays banned; a retry lifts the rest | `ban_all_links.rs::an_unban_that_lifts_only_some_bans_says_so_and_can_be_repeated`, `ban_all_links.rs::a_link_changed_during_an_unban_keeps_the_ban_and_its_change` |
+| FED-E-023 | AE | Cost of a ban check | Many peers linked; ask about one that is open and one that another link's ban covers; ban during a check; damage the entry | At most two reads tell whether the instance is banned (`.conf/index/instance-bans/`), whatever the number of peers; no ban is missed; a damaged entry refuses the peer | `ban_reads.rs` |
 
 ### F. Gossip (beacon announce, discovery, join)
 
@@ -377,7 +378,7 @@ These must be run in the strict pass unless noted. In the lab pass the guard is 
 | FED-H-021 | AM | Sister request when `own_*` unset | Request in UI | "sister requested locally ... set both" message; no half state shown as confirmed | none |
 | FED-H-022 | AE | Sister ended or deleted | On `/_peers` end the sister status (or withdraw a pending request); separately, delete a confirmed sister and re-add it | Secret deleted and the bans it brought lifted, without deleting the peer in the first case; a re-added peer starts with no secret. A banned sister can be cut loose without being unbanned | `sister_end.rs::a_banned_sister_can_be_cut_loose_and_deleted_without_the_sync_resuming`, `a_pending_sister_request_can_be_withdrawn`, `bans_of_a_sister_that_is_gone_are_lifted`; the other side ends it too, told with the shared secret: `sister_end_notice.rs` |
 | FED-H-023 | AM | Replays | Replay a captured ban-event | Idempotent: an identical replay changes nothing; a replay with older content from the same sister overwrites its own ban's reason and time | none |
-| FED-H-024 | AE | `sister_by_secret` cost | Unauthenticated requests with random bearer | At most three bucket reads per call, one for a secret nobody holds (`.conf/index/sister-secret/`) | `sister_index.rs` |
+| FED-H-024 | AE | `sister_by_secret` cost | Unauthenticated requests with random bearer | At most three bucket reads per call, plus one for a sister confirmed by an earlier version and one if another link's ban covers it; one for a secret nobody holds (`.conf/index/sister-secret/`) | `sister_index.rs` |
 
 ### I. Public API (`/_api/instance`, `/_api/repos`, `/_api/banned-peers`)
 

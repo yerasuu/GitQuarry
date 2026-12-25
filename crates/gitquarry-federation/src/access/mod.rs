@@ -6,12 +6,15 @@
 //! `access::xxx` uniformly.
 
 pub(crate) mod history;
+mod instance_bans;
 pub mod peer_tokens;
 mod peers;
 pub(crate) mod removal;
 pub(crate) mod sister_index;
 mod tokens;
 
+pub use instance_bans::align_instance_bans;
+pub(crate) use instance_bans::before_losing_protection;
 pub use peer_tokens::*;
 pub use peers::*;
 pub use tokens::*;

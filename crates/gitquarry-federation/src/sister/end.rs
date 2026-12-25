@@ -125,8 +125,10 @@ pub async fn deactivate(backend: &dyn Backend, cipher: &Cipher, name: &str) -> R
     let Some(mut peer) = peer.filter(|p| p.sister_confirmed || p.sister_requested) else {
         return Ok(());
     };
+    access::before_losing_protection(backend, cipher, &peer).await?;
     peer.sister_confirmed = false;
     peer.sister_requested = false;
+    peer.sister_secret_hash = String::new();
     access::update_peer(backend, cipher, &peer, etag.as_deref()).await?;
     // Only tidiness: the lookup grants nothing for a peer that is no sister.
     if let Ok(Some(stored)) = access::get_peer_credential(backend, cipher, &instance_uid(), &peer).await {

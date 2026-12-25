@@ -166,7 +166,7 @@ pub async fn verify_staged_secret(
         return Ok(false);
     }
     let stored = access::get_peer_credential(backend, cipher, &instance_uid(), &peer).await?;
-    // The secret first: anyone can call this, and looking for a ban reads every peer.
+    // The secret first: anyone can call this, and looking for a ban may read every peer.
     Ok(stored.is_some_and(|c| secrets_match(&c.secret, secret))
         && access::ban_at(backend, cipher, &peer.web_base_url).await?.is_none())
 }
@@ -238,6 +238,7 @@ pub async fn receive_handshake(
     // Secret first: a peer marked confirmed while still holding this side's
     // own staged secret would fail every sister call until re-handshaken.
     store_shared_secret(backend, cipher, &peer, secret).await?;
+    peer.sister_secret_hash = access::hash_token(secret);
     peer.sister_confirmed = true;
     peer.sister_requested = false;
     access::update_peer(backend, cipher, &peer, etag.as_deref()).await?;
@@ -261,6 +262,7 @@ pub async fn confirm_after_handshake(backend: &dyn Backend, cipher: &Cipher, nam
         });
     }
     refuse_banned_address(backend, cipher, &peer).await?;
+    peer.sister_secret_hash = access::hash_token(secret);
     peer.sister_confirmed = true;
     access::update_peer(backend, cipher, &peer, etag.as_deref()).await?;
     store_shared_secret(backend, cipher, &peer, secret).await
@@ -285,8 +287,9 @@ pub async fn credential_for(backend: &dyn Backend, cipher: &Cipher, sister_name:
 /// to. What authenticates an inbound `/_federation/sister/ban-event` or
 /// `/_federation/sister/bans` call: the caller never states its own name, only
 /// proves it holds the shared secret. Anyone can send one, so an unknown
-/// secret costs a single read; for a known one the peer and its stored secret
-/// are read each time, so a ban or an unlink counts from the next call on.
+/// secret costs a single read; for a known one the peer is read each time, and
+/// whether its instance is banned, so a ban or an unlink counts from the next
+/// call on.
 pub async fn sister_by_secret(backend: &dyn Backend, cipher: &Cipher, secret: &str) -> Result<Option<Peer>> {
     let Some(name) = sister_index::sister_name_by_secret(backend, cipher, secret).await? else {
         return Ok(None);
@@ -294,9 +297,13 @@ pub async fn sister_by_secret(backend: &dyn Backend, cipher: &Cipher, secret: &s
     let Some(peer) = access::get_peer(backend, cipher, &name).await? else {
         return Ok(None);
     };
-    let stored = access::get_peer_credential(backend, cipher, &instance_uid(), &peer).await?;
     // The secret first, as in [`verify_staged_secret`].
-    let proven = stored.is_some_and(|c| secrets_match(&c.secret, secret));
+    let proven = if peer.sister_secret_hash.is_empty() {
+        let stored = access::get_peer_credential(backend, cipher, &instance_uid(), &peer).await?;
+        stored.is_some_and(|c| secrets_match(&c.secret, secret))
+    } else {
+        secrets_match(&peer.sister_secret_hash, &access::hash_token(secret))
+    };
     Ok((proven && is_active_sister(backend, cipher, &peer).await?).then_some(peer))
 }
 
@@ -514,7 +521,7 @@ async fn apply_one(
     // Best-effort CAS: a lost race here just means the next reconciliation
     // tick catches it too, same tolerance every other periodic sync in
     // this codebase already has.
-    let _ = peer.put(backend, cipher, etag.as_deref()).await?;
+    let _ = access::put_peer(backend, cipher, &peer, etag.as_deref()).await?;
     Ok(Applied::BanStored)
 }
 
@@ -788,6 +795,7 @@ pub async fn run_periodic_reconcile_tick(
                 continue;
             }
         };
+        access::align_instance_bans(backend, cipher, &peers).await;
         if let Err(e) = end::lift_orphaned_bans(backend, cipher, &peers).await {
             tracing::warn!(target: "gitquarry_federation::sister", error = %format!("{e:#}"), "couldn't lift the bans of sisters that are gone");
         }
