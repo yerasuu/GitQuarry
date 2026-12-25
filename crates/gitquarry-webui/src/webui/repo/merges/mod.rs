@@ -688,8 +688,10 @@ pub(super) async fn render_merge_detail(
         .chain(reviews.iter().map(|r| r.body.as_str()))
         .collect();
     let mentions = super::components::resolve_number_mentions(ctx, target, repo_name, &bodies).await;
-    let render = |body| crate::webui::markdown::render_with_mentions(body, &mentions);
-    let comment_bodies: Vec<String> = comments.iter().map(|(_, c)| render(&c.body)).collect();
+    let mut markdown = crate::webui::markdown::ThreadMarkdown::new(&mentions);
+    let description_html = markdown.render(&mr.description);
+    let comment_bodies: Vec<String> = comments.iter().map(|(_, c)| markdown.render(&c.body)).collect();
+    let review_htmls: Vec<String> = reviews.iter().map(|r| markdown.render(&r.body)).collect();
 
     let active_anchor = annotated_diff::active_anchor(params);
     let annotated = match diff_view {
@@ -738,7 +740,6 @@ pub(super) async fn render_merge_detail(
         };
         format!("{repo_label}:{}", mr.source_branch)
     };
-    let description_html = render(&mr.description);
     // Milestones are owned by the optional `gitquarry-tracker` crate
     // (`docs/tracker-binary-split-concept.md`) — computed as a cfg'd binding
     // before the `html!` macro below (maud can't take `#[cfg]` inside a
@@ -828,7 +829,6 @@ pub(super) async fn render_merge_detail(
         .iter()
         .map(|&index| comment_bodies[index].clone())
         .collect();
-    let review_htmls: Vec<String> = reviews.iter().map(|r| render(&r.body)).collect();
 
     let has_meta = !mr.labels.is_empty()
         || !mr.assignees.is_empty()

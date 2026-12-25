@@ -33,6 +33,71 @@ pub fn render(markdown: &str) -> String {
     render_with_mentions(markdown, &HashMap::new())
 }
 
+/// How much HTML the Markdown of one page may still make. A short text can
+/// render to hundreds of times its size, and whoever may comment can send as
+/// many as they like.
+struct HtmlBudget {
+    left: usize,
+}
+
+impl HtmlBudget {
+    /// Several times what the longest thread another instance sends takes, a
+    /// [`gitquarry_wire::MrDetail::MAX_THREAD_BYTES`] of comments and another of
+    /// reviews.
+    const MAX_BYTES: usize = 8 * 1024 * 1024;
+
+    fn new() -> Self {
+        Self { left: Self::MAX_BYTES }
+    }
+
+    /// What `render` makes of `markdown`, or its escaped source once the
+    /// allowance is spent. The text that spends it is still rendered whole.
+    fn render(&mut self, markdown: &str, render: impl FnOnce(&str) -> String) -> String {
+        if self.left == 0 {
+            return source(markdown);
+        }
+        let html = render(markdown);
+        self.left = self.left.saturating_sub(html.len());
+        html
+    }
+}
+
+fn source(markdown: &str) -> String {
+    maud::html! { pre { (markdown) } }.into_string()
+}
+
+/// The texts of one page's thread on this instance, rendered as
+/// [`render_with_mentions`] does until they have made as much HTML as a page
+/// may hold; from there on they are shown as their source. The caller renders
+/// first what must not lose its format to the comments of others.
+pub(crate) struct ThreadMarkdown<'a> {
+    mentions: &'a HashMap<(MentionKind, u64), String>,
+    budget: HtmlBudget,
+}
+
+impl<'a> ThreadMarkdown<'a> {
+    pub(crate) fn new(mentions: &'a HashMap<(MentionKind, u64), String>) -> Self {
+        Self {
+            mentions,
+            budget: HtmlBudget::new(),
+        }
+    }
+
+    pub(crate) fn render(&mut self, markdown: &str) -> String {
+        self.budget
+            .render(markdown, |text| render_with_mentions(text, self.mentions))
+    }
+
+    /// [`Self::render`] with each task-list marker drawn as an issue's task
+    /// box: a toggle form for an editor, a disabled checkbox otherwise.
+    #[cfg(feature = "tracker")]
+    pub(crate) fn render_with_tasks(&mut self, markdown: &str, tasks: &TaskBoxes<'_>) -> String {
+        self.budget.render(markdown, |text| {
+            to_html(draw_task_boxes(events(text, self.mentions), tasks))
+        })
+    }
+}
+
 /// Markdown another instance sent, for one page. That instance is another
 /// party's and may be hostile, so on top of what [`render`] strips:
 /// - only an absolute `http(s)` or `mailto` link stays one. A relative link
@@ -40,34 +105,28 @@ pub fn render(markdown: &str) -> String {
 /// - an image becomes a link to it, for the viewer's browser to fetch nothing
 ///   by itself.
 /// - there are no footnotes, whose `id`s the author chooses.
-/// - the HTML of all its texts is bounded, because a short text can render to
-///   hundreds of times its size.
+/// - the HTML of all its texts is bounded, as that of a [`ThreadMarkdown`].
 pub(crate) struct PeerMarkdown {
-    html_left: usize,
+    budget: HtmlBudget,
 }
 
 impl PeerMarkdown {
-    /// Several times what the longest thread an instance sends takes, a
-    /// [`gitquarry_wire::MrDetail::MAX_THREAD_BYTES`] of comments and another of
-    /// reviews.
-    const MAX_HTML_BYTES: usize = 8 * 1024 * 1024;
-
     pub(crate) fn new() -> Self {
         Self {
-            html_left: Self::MAX_HTML_BYTES,
+            budget: HtmlBudget::new(),
         }
     }
 
     /// The HTML of `markdown`, or its escaped source once the page's allowance
     /// is spent or if it is longer than an instance of this version takes.
     pub(crate) fn render(&mut self, markdown: &str) -> maud::PreEscaped<String> {
-        if self.html_left == 0 || gitquarry_core::validate::validate_text_body(markdown).is_err() {
-            return maud::html! { pre { (markdown) } };
+        if gitquarry_core::validate::validate_text_body(markdown).is_err() {
+            return maud::PreEscaped(source(markdown));
         }
-        let parser = Parser::new_ext(markdown, options() - Options::ENABLE_FOOTNOTES);
-        let html = to_html(keep_absolute_links(highlight_code_blocks(parser)));
-        self.html_left = self.html_left.saturating_sub(html.len());
-        maud::PreEscaped(html)
+        maud::PreEscaped(self.budget.render(markdown, |text| {
+            let parser = Parser::new_ext(text, options() - Options::ENABLE_FOOTNOTES);
+            to_html(keep_absolute_links(highlight_code_blocks(parser)))
+        }))
     }
 }
 
@@ -151,17 +210,6 @@ pub(crate) enum MentionKind {
 /// one inside an existing link would nest an `<a>` in an `<a>`.
 pub(crate) fn render_with_mentions(markdown: &str, mentions: &HashMap<(MentionKind, u64), String>) -> String {
     to_html(events(markdown, mentions))
-}
-
-/// [`render_with_mentions`] with each task-list marker drawn as an issue's
-/// task box: a toggle form for an editor, a disabled checkbox otherwise.
-#[cfg(feature = "tracker")]
-pub(crate) fn render_with_tasks(
-    markdown: &str,
-    mentions: &HashMap<(MentionKind, u64), String>,
-    tasks: &TaskBoxes<'_>,
-) -> String {
-    to_html(draw_task_boxes(events(markdown, mentions), tasks))
 }
 
 /// What a task box needs to post its own toggle back to `/_issues/task`.

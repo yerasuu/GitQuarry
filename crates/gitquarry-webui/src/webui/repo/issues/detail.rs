@@ -3,7 +3,7 @@ use super::{
     can_manage, can_moderate_comments, composer, sidebar, state_label, status_label, timeline, tracker_unavailable,
 };
 use crate::auth::web::login;
-use crate::webui::markdown::{self, TaskBoxes};
+use crate::webui::markdown::{self, TaskBoxes, ThreadMarkdown};
 use crate::webui::repo::components::{resolve_number_mentions, unreadable_notice};
 use crate::webui::{AppError, csrf_field, repo_link, tracker_client};
 use axum::http::HeaderMap;
@@ -313,12 +313,10 @@ pub async fn render_issue_detail(
         .chain(comments.iter().map(|c| c.body.as_str()))
         .collect();
     let mentions = resolve_number_mentions(ctx, target, repo_name, &bodies).await;
-    let body_html = markdown::render_with_tasks(&issue.body, &mentions, &tasks);
+    let mut thread = ThreadMarkdown::new(&mentions);
+    let body_html = thread.render_with_tasks(&issue.body, &tasks);
     let (tasks_done, tasks_total) = markdown::task_counts(&issue.body);
-    let comment_htmls: Vec<String> = comments
-        .iter()
-        .map(|c| markdown::render_with_mentions(&c.body, &mentions))
-        .collect();
+    let comment_htmls: Vec<String> = comments.iter().map(|c| thread.render(&c.body)).collect();
 
     Ok(html! {
         div class="issue-layout" {

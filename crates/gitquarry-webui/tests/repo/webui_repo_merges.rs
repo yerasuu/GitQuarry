@@ -1259,3 +1259,49 @@ async fn an_empty_comment_is_refused_but_not_a_review_without_text() {
     assert_eq!(post("review", &review).await.status, StatusCode::SEE_OTHER);
     assert_eq!(merge_request::list_reviews(&f.ctx, &f.repo, 1).await.unwrap().len(), 1);
 }
+
+/// A row of a table is completed to the width of its header, so a few KiB of
+/// Markdown make megabytes of HTML, and anyone who can read the repo may
+/// comment as often as they like.
+#[tokio::test]
+async fn a_thread_of_wide_tables_cannot_grow_the_page_without_bound() {
+    let f = fixture().await;
+    let bomb = format!("{}\n{}\n{}", "|a".repeat(500), "|-".repeat(500), "|b\n".repeat(500));
+    let new = NewMergeRequest {
+        source_repo: &f.repo.uid,
+        source_branch: "feature",
+        target_branch: "main",
+        title: "Add widget",
+        description: "the **description**",
+        author: "alice",
+    };
+    merge_request::create(&f.ctx, &f.repo, new, Locale::En).await.unwrap();
+    let comment = async |body: &str| {
+        merge_request::add_comment(&f.ctx, &f.repo, 1, "bob", body, Locale::En)
+            .await
+            .unwrap();
+    };
+    comment("the **first** comment").await;
+    for _ in 0..12 {
+        comment(&bomb).await;
+    }
+    let head = feature_head(&f).await;
+    let review = NewReview {
+        author: "bob",
+        verdict: ReviewVerdict::Commented,
+        body: "the **review**\n<b>",
+        seen_head: Some(&head),
+    };
+    merge_request::add_review(&f.ctx, &f.repo, 1, review, Locale::En)
+        .await
+        .unwrap();
+
+    let html = detail(&f, None).await;
+    assert!(html.len() < 16 * 1024 * 1024, "{} bytes", html.len());
+    assert!(html.contains("<td>b</td>"), "no table at all");
+    assert!(html.contains("the <strong>description</strong>"));
+    assert!(html.contains("the <strong>first</strong> comment"));
+    // What isn't rendered keeps its lines, escaped.
+    assert!(html.contains("<pre>|a|a"));
+    assert!(html.contains("<pre>the **review**\n&lt;b&gt;</pre>"));
+}

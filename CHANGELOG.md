@@ -1121,6 +1121,7 @@ serves for the running version.
 - The words after the language of a fenced code block no longer end up as CSS classes of the page, which let the author of a README, issue or comment give the block the look of another part of the site.
 - A merge request opened or a comment sent through `POST /_api/pulls` and `/_api/pulls/comment`, as other instances do, is in the audit trail of the instance that receives it: `merge_request.create` and `merge_request.comment`, under the account the token belongs to and with `via=federation` as detail. It left no entry before.
 - A merge made through `POST /_api/pulls/merge`, with a federation token, is in the audit trail too, as `merge_request.merge` with `via=federation` as detail, and in the recent activity of the home page. It left no entry before.
+- The page of an issue or merge request whose texts make more than 8 MiB of HTML shows the rest of them as their source: a few comments of a few KiB, with very wide tables, made a page of tens of MB, which anyone who could comment could use to exhaust the server and the browsers that opened it.
 
 ### Upgrade notes
 

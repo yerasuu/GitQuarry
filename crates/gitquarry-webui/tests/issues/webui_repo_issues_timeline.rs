@@ -248,3 +248,33 @@ async fn a_partial_thread_says_older_events_were_omitted() {
         "{html}"
     );
 }
+
+/// A row of a table is completed to the width of its header, so a few KiB of
+/// Markdown make megabytes of HTML.
+#[tokio::test]
+async fn a_thread_of_wide_tables_cannot_grow_the_page_without_bound() {
+    let f = tracker_fixture(&[]).await;
+    let bomb = format!("{}\n{}\n{}", "|a".repeat(500), "|-".repeat(500), "|b\n".repeat(500));
+    let n = issue::create(&f.tracker, &f.target, "Bug", "the **body**\n\n- [ ] a task", "alice")
+        .await
+        .unwrap()
+        .number;
+    let mut comments = vec!["the **first** comment"];
+    comments.extend([bomb.as_str(); 12]);
+    comments.push("the **last** comment\n<b>");
+    for body in comments {
+        issue::add_comment(&f.tracker, &f.target, n, "bob", body, Locale::En)
+            .await
+            .unwrap();
+    }
+
+    let html = page(&f.ctx, n).await;
+    assert!(html.len() < 16 * 1024 * 1024, "{} bytes", html.len());
+    assert!(html.contains("<td>b</td>"), "no table at all");
+    assert!(html.contains("the <strong>body</strong>"));
+    assert!(html.contains(r#"id="issue-task-0""#));
+    assert!(html.contains("the <strong>first</strong> comment"));
+    // What isn't rendered keeps its lines, escaped.
+    assert!(html.contains("<pre>|a|a"));
+    assert!(html.contains("<pre>the **last** comment\n&lt;b&gt;</pre>"));
+}
