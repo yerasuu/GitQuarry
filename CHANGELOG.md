@@ -242,6 +242,7 @@ serves for the running version.
 
 ### Fixed
 
+- Dragging a card between board columns updates both columns' counters and the over-limit mark, without reloading.
 - Failed badges and code inside error messages are readable in the dark theme.
 - Adding an issue comment through the API (`POST /_api/v1/repos/{uid}/issues/{number}/comments`, or a `comment` of the batch) answers its `id` and `etag`, also as the `ETag` header, and adding a merge request comment answers its `id`. They were `null`, so editing a comment just added took listing them. In a dry run they still are. Core and `gitquarry-tracker` must be of the same version, as they already must for this release.
 - The preview of a snapshot publish mirror counts the one commit it would publish (none when unchanged or for a tag), not the whole history, and no longer reports commits that collapse.

@@ -55,7 +55,7 @@
   });
 
   function refreshCount(column) {
-    const badge = column.querySelector("h4 .badge");
+    const badge = column.querySelector(".board-column-name .badge");
     if (!badge) return;
     const limit = column.dataset.wipLimit;
     const count = column.dataset.cardTotal ? Number(column.dataset.cardTotal) : 0;

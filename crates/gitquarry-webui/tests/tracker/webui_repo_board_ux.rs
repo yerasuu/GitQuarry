@@ -222,3 +222,23 @@ async fn a_column_over_its_wip_limit_is_marked() {
     assert!(html.contains(r#"class="board-column wip-over""#), "{html}");
     assert!(html.contains("3 / 2"));
 }
+
+/// The script rewrites the counter after a drop; a selector that matches
+/// nothing leaves the old numbers on the page without an error.
+#[tokio::test]
+async fn the_drag_script_finds_the_column_counter_the_page_renders() {
+    let f = tracker_fixture(&[]).await;
+    board_with_notes(&f).await;
+    let (app, dev) = session_as(&f, "dev", Permission::Developer).await;
+
+    let script = dev.get(&app, "/_assets/board.js").await.body;
+    assert!(
+        script.contains(r#"querySelector(".board-column-name .badge")"#),
+        "{script}"
+    );
+    let html = dev.get(&app, "/team/proj?view=board").await.body;
+    assert!(
+        html.contains(r#"<h3 class="board-column-name">A <span class="badge">3</span>"#),
+        "{html}"
+    );
+}
