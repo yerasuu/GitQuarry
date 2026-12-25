@@ -62,6 +62,11 @@ fn router(ctx: Arc<AppContext>) -> Router {
         .route("/_internal/users/exists", get(handler_user_exists))
         .route("/_internal/tracker/merge-request", get(handler_tracker_merge_request))
         .route("/_internal/tracker/event", post(handler_tracker_event))
+        // Tracker sends an event only once: a drain waits for the one it is sending.
+        .layer(axum::middleware::from_fn_with_state(
+            Arc::clone(&ctx),
+            crate::finish_writes::middleware,
+        ))
         .with_state(ctx)
 }
 

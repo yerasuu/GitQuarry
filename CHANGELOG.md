@@ -667,6 +667,7 @@ serves for the running version.
 - Commenting on a peer's merge request goes back to that merge request, and shows there why if the comment wasn't taken. The browser was left on a page with `{"ok":true}` or the error as JSON. `POST /_remote_pulls/comment` now answers a redirect, never JSON.
 - Saving a repository's general settings updates its title bar at once: the visibility badge, the archived notice and the description there stayed as they were until the page was loaded again.
 - The description, reviews and comments of a merge request on another instance (`/_remote/<peer>/<repo>?view=merge`) are shown as Markdown, as those of a local one, instead of as text with its line breaks lost. The peer isn't trusted for it: raw HTML goes, only absolute `http`, `https` and `mailto` links stay links, images are shown as links to them, there are no footnotes, and a text over 64 KiB or past 8 MiB of HTML for the page is shown as its source.
+- A server that is stopping waits for the issue event that `gitquarry-tracker` is sending it, as it does for the other modules' writes, so its webhook isn't lost.
 - The new merge request form, for a repository here or on another instance, says which branch is missing or isn't a valid name, in the language of the page, instead of `empty or too-long rev`. The browser asks for both branches before sending it.
 
 ### Security

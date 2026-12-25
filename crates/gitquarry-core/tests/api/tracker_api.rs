@@ -11,6 +11,7 @@ use gitquarry_core::storage::uid::Uid;
 use gitquarry_wire::ipc::{AcceptedTokens, INTERNAL_TOKEN_HEADER, SignedRequestBuilderExt};
 use reqwest::StatusCode;
 use std::sync::Arc;
+use std::time::Duration;
 
 const TOKEN: &str = "tracker-test-token";
 
@@ -294,6 +295,44 @@ async fn a_tracker_event_reaches_the_bus_with_its_action() {
             (3, IssueAction::Reopened)
         ]
     ));
+}
+
+/// Tracker sends an event once, so one a stopping server doesn't wait for is
+/// a webhook that never fires.
+#[tokio::test]
+async fn a_drain_waits_for_an_event_still_arriving() {
+    use tokio::io::AsyncWriteExt;
+
+    let server = Server::start().await;
+    let (seen, mut events) = tokio::sync::mpsc::unbounded_channel();
+    server.ctx.events.register(Arc::new(move |event| {
+        let _ = seen.send(event);
+    }));
+    let body = r#"{"repo_uid":"0123456789abcdef0123456789abcdef","kind":{"IssueOpened":{"number":4}}}"#;
+    let (start, rest) = body.split_at(20);
+    let address = server.base.trim_start_matches("http://").trim_end_matches("/_internal");
+    let head = format!(
+        "POST /_internal/tracker/event HTTP/1.1\r\nhost: {address}\r\n{INTERNAL_TOKEN_HEADER}: {TOKEN}\r\n\
+         {}: {}\r\ncontent-length: {}\r\n\r\n{start}",
+        gitquarry_wire::WIRE_VERSION_HEADER,
+        gitquarry_wire::WIRE_PROTOCOL_VERSION,
+        body.len()
+    );
+    let mut client = tokio::net::TcpStream::connect(address).await.unwrap();
+    client.write_all(head.as_bytes()).await.unwrap();
+    let arrived = async {
+        while server.ctx.shutdown.in_flight().tasks == 0 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(10), arrived)
+        .await
+        .expect("the request isn't counted as in flight");
+
+    server.ctx.shutdown.begin_drain();
+    client.write_all(rest.as_bytes()).await.unwrap();
+    server.ctx.shutdown.wait_idle().await;
+    assert!(events.try_recv().is_ok(), "the drain ended before the event");
 }
 
 #[tokio::test]
