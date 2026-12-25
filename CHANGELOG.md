@@ -661,6 +661,7 @@ serves for the running version.
 - An issue or merge request comment, or a review, typed on the web keeps the indentation of its first line, so one that starts with an indented code block is shown as such. A comment on a peer's merge request does too when both instances run this version. Blank lines around the text are still dropped.
 - An issue or merge request comment, or a review, sent through `/_api/v1` keeps the indentation of its first line too. Blank lines around the text are still dropped.
 - The web UI refuses an empty issue or merge request comment, new or edited, and on a peer's merge request, as `/_api/v1` already did. It was stored. A review may still be a verdict with no text.
+- An empty comment sent to a merge request through `/_api/pulls/comment`, by a peer or a token client, is refused with a 422. It was stored.
 - `gitquarry federation peer remove` fails, with nothing added to the audit trail, when another admin unlinks the peer first. It printed that it had unlinked it and recorded a `peer.remove`.
 - Commenting on a peer's merge request goes back to that merge request, and shows there why if the comment wasn't taken. The browser was left on a page with `{"ok":true}` or the error as JSON. `POST /_remote_pulls/comment` now answers a redirect, never JSON.
 

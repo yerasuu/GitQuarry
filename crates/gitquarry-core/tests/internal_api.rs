@@ -1054,6 +1054,21 @@ async fn damaged_merge_requests_do_not_hide_the_ones_before_them() {
     assert_eq!(every_page(&ctx).await, [vec![], vec![2, 1]]);
 }
 
+#[tokio::test]
+async fn a_peer_s_empty_comment_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let (ctx, _target) = repo_with_a_merge_request(dir.path()).await;
+
+    for text in ["", " \n\t\n"] {
+        let comment = serde_json::json!({ "repo": "acme/demo", "number": 1, "author": "alice", "body": text });
+        let comment = Bytes::from(serde_json::to_vec(&comment).unwrap());
+        let (status, json) = body_status(handler_mr_comment(State(Arc::clone(&ctx)), comment).await).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{text:?}");
+        assert_eq!(json["error"], "`body` must not be empty");
+    }
+    assert!(detail(&ctx).await.comments.is_empty());
+}
+
 /// What `/_api/pulls` forwards is held to the size `/_api/v1` takes. 422,
 /// because federation passes only that and 404 on to the peer.
 #[tokio::test]

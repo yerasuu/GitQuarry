@@ -570,6 +570,9 @@ pub async fn handler_mr_comment(State(ctx): State<Arc<AppContext>>, body: Bytes)
         return json_error(StatusCode::BAD_REQUEST, "invalid JSON body");
     };
     let text = validate::trim_blank_lines(&req.body);
+    if text.is_empty() {
+        return json_error(StatusCode::UNPROCESSABLE_ENTITY, "`body` must not be empty");
+    }
     if let Some(refused) = refused_text("body", text) {
         return refused;
     }
