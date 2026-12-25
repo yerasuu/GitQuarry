@@ -162,6 +162,9 @@ pub(super) fn render_form(
     locale: Locale,
 ) -> Markup {
     let action_url = repo_link(repo_name, "settings", "").to_string();
+    // One form per mirror on the page, plus the empty one.
+    let id_prefix = existing.map_or("new", |(mirror, _)| mirror.id.as_str());
+    let id = |name: &str| format!("publish-mirror-{id_prefix}-{name}");
     let default = PublishMirror::default();
     let (mirror, stored_etag) = existing.unwrap_or((&default, ""));
     let etag = retry.map_or(stored_etag, |f| f.publish_mirror_etag.as_str());
@@ -177,80 +180,80 @@ pub(super) fn render_form(
                 input type="hidden" name="conf_action" value="add_publish_mirror";
             }
             div class="field" {
-                label { (t::field_label(locale)) }
-                input name="label" value=(v.label);
+                label for=(id("label")) { (t::field_label(locale)) }
+                input name="label" value=(v.label) id=(id("label"));
             }
             div class="field" {
-                label { (t::field_remote_url(locale)) }
-                input type="url" name="remote_url" value=(v.remote_url) required size="40";
+                label for=(id("remote_url")) { (t::field_remote_url(locale)) }
+                input type="url" name="remote_url" value=(v.remote_url) required size="40" id=(id("remote_url"));
             }
             div class="field" {
-                label { (t::field_token(locale)) }
+                label for=(id("token")) { (t::field_token(locale)) }
                 input type="password" name="token" size="24" autocomplete="off"
-                    placeholder=(if existing.is_some() && !mirror.token.is_empty() { t::token_placeholder_keep(locale) } else { t::token_placeholder_new(locale) });
+                    placeholder=(if existing.is_some() && !mirror.token.is_empty() { t::token_placeholder_keep(locale) } else { t::token_placeholder_new(locale) }) id=(id("token"));
                 @if existing.is_some() && !mirror.token.is_empty() {
                     span class="hint" { (gitquarry_i18n::shared::settings::mirror_token_host_change_hint(locale)) }
                 }
             }
             (checkbox("mirror_enabled", v.enabled, &t::field_enabled(locale)))
             div class="field" {
-                label { (t::field_run_mode(locale)) }
-                select name="publish_run_mode" {
+                label for=(id("publish_run_mode")) { (t::field_run_mode(locale)) }
+                select name="publish_run_mode" id=(id("publish_run_mode")) {
                     option value="snapshot" selected[!v.history_mode] { (t::run_mode_snapshot(locale)) }
                     option value="history" selected[v.history_mode] { (t::run_mode_history(locale)) }
                 }
             }
             div class="field" {
-                label { (t::field_publisher_name(locale)) }
-                input name="publish_publisher_name" value=(v.publisher_name) size="24";
+                label for=(id("publish_publisher_name")) { (t::field_publisher_name(locale)) }
+                input name="publish_publisher_name" value=(v.publisher_name) size="24" id=(id("publish_publisher_name"));
             }
             div class="field" {
-                label { (t::field_publisher_email(locale)) }
-                input type="email" name="publish_publisher_email" value=(v.publisher_email) size="30";
+                label for=(id("publish_publisher_email")) { (t::field_publisher_email(locale)) }
+                input type="email" name="publish_publisher_email" value=(v.publisher_email) size="30" id=(id("publish_publisher_email"));
             }
             div class="field" {
-                label { (t::field_mode(locale)) }
-                select name="publish_mode" {
+                label for=(id("publish_mode")) { (t::field_mode(locale)) }
+                select name="publish_mode" id=(id("publish_mode")) {
                     option value="allowlist" selected[!v.exclude_mode] { (t::mode_allowlist(locale)) }
                     option value="exclude" selected[v.exclude_mode] { (t::mode_exclude(locale)) }
                 }
             }
             div class="field" {
-                label { (t::field_include(locale)) }
-                textarea name="publish_include" rows="4" cols="40" { (v.include) }
+                label for=(id("publish_include")) { (t::field_include(locale)) }
+                textarea name="publish_include" rows="4" cols="40" id=(id("publish_include")) { (v.include) }
             }
             div class="field" {
-                label { (t::field_exclude(locale)) }
-                textarea name="publish_exclude" rows="4" cols="40" { (v.exclude) }
+                label for=(id("publish_exclude")) { (t::field_exclude(locale)) }
+                textarea name="publish_exclude" rows="4" cols="40" id=(id("publish_exclude")) { (v.exclude) }
             }
             (checkbox("publish_exclude_submodules", v.exclude_submodules, &t::field_exclude_submodules(locale)))
             (checkbox("publish_strip_empty_dirs", v.strip_empty_dirs, &t::field_strip_empty_dirs(locale)))
             div class="field" {
-                label { (t::field_branches(locale)) }
-                input name="publish_branches" value=(v.branches) size="30";
+                label for=(id("publish_branches")) { (t::field_branches(locale)) }
+                input name="publish_branches" value=(v.branches) size="30" id=(id("publish_branches"));
             }
             div class="field" {
-                label { (t::field_tags(locale)) }
-                input name="publish_tags" value=(v.tags) size="30";
+                label for=(id("publish_tags")) { (t::field_tags(locale)) }
+                input name="publish_tags" value=(v.tags) size="30" id=(id("publish_tags"));
             }
             div class="field" {
-                label { (t::field_identities(locale)) }
-                textarea name="publish_identities" rows="3" cols="60" { (v.identities) }
+                label for=(id("publish_identities")) { (t::field_identities(locale)) }
+                textarea name="publish_identities" rows="3" cols="60" id=(id("publish_identities")) { (v.identities) }
             }
             div class="field" {
-                label { (t::field_unmapped(locale)) }
-                select name="publish_unmapped" {
+                label for=(id("publish_unmapped")) { (t::field_unmapped(locale)) }
+                select name="publish_unmapped" id=(id("publish_unmapped")) {
                     option value="block" selected[!v.passthrough] { (t::unmapped_block(locale)) }
                     option value="passthrough" selected[v.passthrough] { (t::unmapped_passthrough(locale)) }
                 }
             }
             div class="field" {
-                label { (t::field_spdx(locale)) }
-                input name="publish_spdx" value=(v.spdx) size="20";
+                label for=(id("publish_spdx")) { (t::field_spdx(locale)) }
+                input name="publish_spdx" value=(v.spdx) size="20" id=(id("publish_spdx"));
             }
             div class="field" {
-                label { (t::field_secret_allowlist(locale)) }
-                textarea name="publish_secret_allowlist" rows="3" cols="60" { (v.allowlist) }
+                label for=(id("publish_secret_allowlist")) { (t::field_secret_allowlist(locale)) }
+                textarea name="publish_secret_allowlist" rows="3" cols="60" id=(id("publish_secret_allowlist")) { (v.allowlist) }
             }
             @if existing.is_some() {
                 fieldset {

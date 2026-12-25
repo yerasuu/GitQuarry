@@ -792,3 +792,43 @@ async fn a_snapshot_preview_says_a_tag_is_not_published() {
     assert!(html.contains("refs/tags/v1"), "{html}");
     assert!(html.contains("a snapshot publishes no tags"), "{html}");
 }
+
+#[tokio::test]
+async fn each_publish_mirror_form_ties_its_labels_to_its_own_controls() {
+    let gq = Instance::new().await;
+    let mirror = seed(&gq).await;
+    let root = gq.login("root").await;
+
+    let html = gq.get(&settings_url("settings_publish"), Some(&root)).await.body;
+
+    for form in ["new", mirror.id.as_str()] {
+        for name in [
+            "label",
+            "remote_url",
+            "token",
+            "publish_run_mode",
+            "publish_publisher_name",
+            "publish_publisher_email",
+            "publish_mode",
+            "publish_include",
+            "publish_exclude",
+            "publish_branches",
+            "publish_tags",
+            "publish_identities",
+            "publish_unmapped",
+            "publish_spdx",
+            "publish_secret_allowlist",
+        ] {
+            let id = format!("publish-mirror-{form}-{name}");
+            assert!(
+                html.contains(&format!(r#"<label for="{id}">"#)),
+                "no label for {id}: {html}"
+            );
+            assert_eq!(
+                html.matches(&format!(r#"id="{id}""#)).count(),
+                1,
+                "one control is {id}: {html}"
+            );
+        }
+    }
+}
