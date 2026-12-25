@@ -450,6 +450,8 @@ async fn a_refused_token_is_no_failed_login_and_guessing_one_is_capped_per_addre
         ("127.0.0.25", "alice", Some(unknown[1].as_str())),
         // Were it told apart, a stolen token would find its owner by trying names.
         ("127.0.0.26", "bob", Some(GOOD)),
+        ("127.0.0.27", "x-access-token", Some(unknown[0].as_str())),
+        ("127.0.0.28", "x-access-token", Some(unknown[1].as_str())),
     ];
     for (ip, user, password) in guesses {
         let client = client_from(ip);
@@ -467,6 +469,7 @@ async fn a_refused_token_is_no_failed_login_and_guessing_one_is_capped_per_addre
         assert_eq!(fetch(user, password).await, StatusCode::TOO_MANY_REQUESTS);
         assert_eq!(fetch(GOOD, None).await, StatusCode::TOO_MANY_REQUESTS);
         assert_eq!(fetch("alice", Some(GOOD)).await, StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(fetch("x-access-token", Some(GOOD)).await, StatusCode::TOO_MANY_REQUESTS);
     }
     let elsewhere = upload_pack_refs(&client_from("127.0.0.23"), &base, "alice/proj").basic_auth(GOOD, None::<&str>);
     assert_eq!(elsewhere.send().await.unwrap().status(), StatusCode::OK);
@@ -646,10 +649,10 @@ async fn a_personal_token_is_taken_as_its_owners_password() {
     let fetch = |user: &str, password: &str| {
         answer(upload_pack_refs(&client, &base, "alice/proj").basic_auth(user, Some(password)))
     };
-    let push = async |password: &str| {
+    let push = async |user: &str, password: &str| {
         let request = client
             .post(format!("{base}/alice/proj/git-receive-pack"))
-            .basic_auth("alice", Some(password))
+            .basic_auth(user, Some(password))
             .body("0000");
         request.send().await.unwrap().status()
     };
@@ -667,10 +670,14 @@ async fn a_personal_token_is_taken_as_its_owners_password() {
         assert_eq!(fetch("alice", &writer).await.0, StatusCode::OK);
     }
     assert_eq!(batch("alice", &writer).await.0, StatusCode::OK);
-    assert_eq!(push(&writer).await, StatusCode::OK);
+    assert_eq!(push("alice", &writer).await, StatusCode::OK);
     assert_eq!(fetch("alice", &reader).await.0, StatusCode::OK);
-    assert_eq!(push(&reader).await, StatusCode::FORBIDDEN);
+    assert_eq!(push("alice", &reader).await, StatusCode::FORBIDDEN);
     assert_eq!(fetch(&writer, "").await.0, StatusCode::OK);
+    assert_eq!(fetch("x-access-token", &writer).await.0, StatusCode::OK);
+    assert_eq!(batch("x-access-token", &writer).await.0, StatusCode::OK);
+    assert_eq!(push("x-access-token", &writer).await, StatusCode::OK);
+    assert_eq!(push("x-access-token", &reader).await, StatusCode::FORBIDDEN);
 
     let unknown = format!("gqpat_{}", "0".repeat(40));
     let refused = fetch("alice", &unknown).await;
@@ -684,13 +691,47 @@ async fn a_personal_token_is_taken_as_its_owners_password() {
         ("", &writer),
         ("alice", &api),
         ("nobody", &unknown),
+        ("X-Access-Token", &writer),
+        ("x-access-token ", &writer),
+        ("x-access-token", &api),
+        ("x-access-token", &unknown),
     ] {
         assert_eq!(fetch(user, password).await, refused, "{user}");
         assert_eq!(batch(user, password).await, lfs_refused, "{user}");
     }
-    for user in ["alice", "bob"] {
+    for user in ["alice", "bob", "x-access-token"] {
         assert_eq!(ctx.login_attempts.penalty(user), Duration::ZERO, "{user}");
     }
+}
+
+#[tokio::test]
+async fn an_account_called_like_the_wildcard_username_gains_and_loses_nothing() {
+    const NAME: &str = "x-access-token";
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = Arc::new(gitquarry_test_support::ctx(dir.path()));
+    let mut tokens = Vec::new();
+    for (user, repo) in [("alice", "alice/proj"), (NAME, "x-access-token/own")] {
+        create_user(&ctx, user, Some(PASSWORD)).await;
+        let uid = create_repo(&ctx, repo, Visibility::Private).await;
+        let backend = ctx.backend();
+        let (owner, _) = access::get_user(backend.as_ref(), &ctx.cipher, user).await.unwrap();
+        let scopes = BTreeMap::from([(uid, Permission::Owner)]);
+        let created = pat::create(&ctx, &owner.unwrap().uid, "git", scopes, Lifetime::Default).await;
+        tokens.push(created.unwrap().unwrap().1);
+    }
+    let base = serve(Arc::clone(&ctx)).await;
+    let client = reqwest::Client::new();
+    let fetch = async |repo: &str, password: &str| {
+        let request = upload_pack_refs(&client, &base, repo).basic_auth(NAME, Some(password));
+        request.send().await.unwrap().status()
+    };
+
+    assert_eq!(fetch("x-access-token/own", PASSWORD).await, StatusCode::OK);
+    assert_eq!(fetch("x-access-token/own", &tokens[1]).await, StatusCode::OK);
+    assert_eq!(fetch("alice/proj", &tokens[0]).await, StatusCode::OK);
+    assert_eq!(fetch("alice/proj", PASSWORD).await, StatusCode::NOT_FOUND);
+    assert_eq!(fetch("alice/proj", &tokens[1]).await, StatusCode::UNAUTHORIZED);
+    assert_eq!(fetch("x-access-token/own", &tokens[0]).await, StatusCode::UNAUTHORIZED);
 }
 
 #[tokio::test]
@@ -704,6 +745,7 @@ async fn a_federation_token_is_taken_as_its_owners_password() {
     };
 
     assert_eq!(fetch("alice", GOOD).await.0, StatusCode::OK);
+    assert_eq!(fetch("x-access-token", GOOD).await.0, StatusCode::OK);
     let refused = fetch("alice", &format!("token_{}", "0".repeat(40))).await;
     assert_eq!(refused.0, StatusCode::UNAUTHORIZED);
     assert_eq!(fetch("bob", GOOD).await, refused);

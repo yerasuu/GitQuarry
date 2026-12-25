@@ -5,6 +5,7 @@
 
 mod abandoned_push;
 mod abandoned_ssh_push;
+mod mirror_push;
 mod refused_refs;
 
 use gitquarry_core::app::AppContext;

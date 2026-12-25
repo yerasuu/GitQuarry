@@ -191,13 +191,19 @@ pub(super) fn basic_credentials(headers: &HeaderMap) -> Option<(String, String)>
     Some((user.to_string(), pass.to_string()))
 }
 
+/// The username GitHub's convention puts next to a token, which GitQuarry's own
+/// mirrors send too. It names nobody. An account can still be called this: whose
+/// a token is comes from the token, and the account's password isn't
+/// [shaped like one](is_token), so neither passes for the other.
+const ANY_OWNER: &str = "x-access-token";
+
 /// A secret sent where a token may be, and whose it has to be.
 #[derive(Clone, Copy)]
 struct Presented<'a> {
     secret: &'a str,
     /// The username typed next to a token sent as the password, compared as
     /// it is: usernames are case-sensitive. `None` for a token sent as the
-    /// username, which names nobody.
+    /// username or next to [`ANY_OWNER`], which name nobody.
     owner: Option<&'a str>,
 }
 
@@ -219,8 +225,8 @@ fn is_token(ctx: &AppContext, secret: &str) -> bool {
 /// A token is taken as the username (GitHub's own `https://<token>@host/...`
 /// convention, where the password is unused, often empty or a placeholder) or
 /// as the password next to its owner's username, what git's credential prompt
-/// and most forges ask for. Whose the token is comes from the token alone: with
-/// anyone else's username it is refused as an unknown one is. A password that
+/// and most forges ask for, or next to [`ANY_OWNER`]. Whose the token is comes
+/// from the token alone: with anyone else's username it is refused as an unknown one is. A password that
 /// isn't [shaped like a token](is_token) is never looked up as one, nor
 /// sent to federation.
 ///
@@ -251,7 +257,7 @@ pub(super) async fn authenticate(
     let presented = if !is_token(ctx, &username) && is_token(ctx, &password) {
         Presented {
             secret: &password,
-            owner: Some(&username),
+            owner: Some(username.as_str()).filter(|&name| name != ANY_OWNER),
         }
     } else {
         Presented {
