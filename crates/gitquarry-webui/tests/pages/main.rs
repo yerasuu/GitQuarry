@@ -6,6 +6,7 @@ mod webui_artifacts_proxy;
 mod webui_audit;
 mod webui_changelog;
 mod webui_compound_path;
+mod webui_contrast;
 mod webui_cookies;
 mod webui_csp;
 mod webui_csrf;

@@ -31,5 +31,7 @@
      danger to it made a form-validation error and the active nav tab look
      like the same color. Leaving `--danger` unset falls through to
      `vendor/styler.css`'s own `--danger: var(--danger-500)`. */
+  /* styler's --danger-600 is 4.45:1 on the soft error tint, under AA. */
+  --danger-600: #b8343a;
   --ok: var(--sig-good); --info: var(--link);
   --warn: #7d5200;
