@@ -7,9 +7,11 @@
 //! `cdn.fake.invalid` is the fake's download host on 127.0.0.1, which the
 //! test forge's policy vouches for as an operator's own network would be.
 
+use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use gitquarry_forge_clients::github::GitHubForge;
 use gitquarry_forge_clients::{
-    AssetError, Cidr, DeleteOutcome, ForgeApi, Pacing, RedirectPolicy, ReleaseApi, ReleaseFields, RemoteAsset, Resolver,
+    AssetError, Cidr, DeleteOutcome, ForgeApi, ForgeError, Pacing, RedirectPolicy, ReleaseApi, ReleaseFields,
+    RemoteAsset, Resolver,
 };
 use gitquarry_test_support::fake_github::FakeGitHub;
 use gitquarry_test_support::git;
@@ -21,7 +23,7 @@ use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, RwLock};
 use std::task::{Context, Poll};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 use tokio::io::{AsyncRead, ReadBuf};
 
 const CDN: &str = "cdn.fake.invalid";
@@ -268,6 +270,62 @@ async fn a_cdn_refusal_names_no_signed_query() {
     assert!(!format!("{err:#}").contains("forged-secret"));
     assert_no_secrets(&fake, &err);
     assert_empty(scratch.path());
+}
+
+/// A CDN's rate limit, or its long wait, holds the mirror as the API's does
+/// (#1069).
+#[tokio::test]
+async fn a_cdn_that_names_a_wait_holds_the_mirror_off() {
+    let (fake, forge, release) = forge_with_release().await;
+    let uploaded = upload(&forge, release, "a.bin", b"hello").await.unwrap();
+    let scratch = tempfile::tempdir().unwrap();
+
+    for (status, retry_after, at_least, at_most) in [
+        (429, Some("1"), 0, 1),
+        (429, Some("3600"), 3500, 3600),
+        (429, None, 30, 3600),
+        (503, Some("3600"), 3500, 3600),
+        (503, Some("999999"), 3600, 24 * 3600),
+    ] {
+        let location = refusing_cdn(status, retry_after).await;
+        fake.redirect_override(Some(&location));
+
+        let err = forge.download_asset(&uploaded, scratch.path()).await.unwrap_err();
+
+        let Some(ForgeError::RateLimited { until }) = err.downcast_ref::<ForgeError>() else {
+            panic!("{status} {retry_after:?}: {err:#}");
+        };
+        let wait = until.duration_since(SystemTime::now()).unwrap_or_default().as_secs();
+        assert!((at_least..=at_most).contains(&wait), "{status} {retry_after:?}: {wait}");
+    }
+
+    // Within the budget, a server error holds nothing, as on the API.
+    fake.redirect_override(Some(&refusing_cdn(503, Some("2")).await));
+    let err = forge.download_asset(&uploaded, scratch.path()).await.unwrap_err();
+    assert!(
+        matches!(
+            err.downcast_ref::<ForgeError>(),
+            Some(ForgeError::Status { status: 503, .. })
+        ),
+        "{err:#}"
+    );
+    assert_empty(scratch.path());
+}
+
+/// The URL, on [`CDN`], of a server that answers every request with
+/// `status` and `retry_after`.
+async fn refusing_cdn(status: u16, retry_after: Option<&'static str>) -> String {
+    let app = axum::Router::new().fallback(move || async move {
+        let mut headers = HeaderMap::new();
+        if let Some(value) = retry_after {
+            headers.insert("retry-after", HeaderValue::from_static(value));
+        }
+        (StatusCode::from_u16(status).unwrap(), headers)
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    format!("http://{CDN}:{port}/asset")
 }
 
 #[tokio::test]

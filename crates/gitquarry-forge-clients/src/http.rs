@@ -303,6 +303,16 @@ impl ForgeHttp {
         if status.is_success() || status.is_redirection() {
             return Ok(resp);
         }
+        // There is one attempt per hop, so a rate limit is already out of
+        // them however short its wait.
+        let held =
+            rate_limit_wait(status, resp.headers(), "", 1).or_else(|| self.unavailable_wait(status, resp.headers()));
+        if let Some(wait) = held {
+            warn!(url = %shown, status = status.as_u16(), wait_secs = wait.as_secs(), "forge download held off");
+            return Err(ForgeError::RateLimited {
+                until: SystemTime::now() + wait,
+            });
+        }
         Err(ForgeError::Status {
             status: status.as_u16(),
             body: format!("{shown} returned {status}"),
@@ -439,22 +449,27 @@ impl ForgeHttp {
             body: crate::redact(&format!("{url} returned {status}: {body}"), &self.token),
         };
         if status.is_server_error() {
-            let named = retry_after(&headers).unwrap_or_default();
-            // Past the inline budget a plain status error would let the next
-            // sync ask again before the forge said it could answer. Nothing is
-            // sent here, so this holds for a POST too.
-            if named > self.pacing.max_inline_wait {
-                let wait = named.min(LONGEST_WAIT);
+            // Nothing is sent here, so this holds for a POST too.
+            if let Some(wait) = self.unavailable_wait(status, &headers) {
                 warn!(%url, status = status.as_u16(), wait_secs = wait.as_secs(), "forge unavailable");
                 return Step::Done(Err(ForgeError::RateLimited {
                     until: SystemTime::now() + wait,
                 }));
             }
             if repeatable {
+                let named = retry_after(&headers).unwrap_or_default();
                 return self.retry(err, named.clamp(backoff_wait(attempt), LONGEST_WAIT));
             }
         }
         Step::Done(Err(err))
+    }
+
+    /// The wait of a server error whose `Retry-After` is over the inline
+    /// budget: a plain status error would let the next sync ask again before
+    /// the forge said it could answer.
+    fn unavailable_wait(&self, status: StatusCode, headers: &HeaderMap) -> Option<Duration> {
+        let named = retry_after(headers).filter(|_| status.is_server_error())?;
+        (named > self.pacing.max_inline_wait).then(|| named.min(LONGEST_WAIT))
     }
 
     fn classify_transport(&self, e: &reqwest::Error, repeatable: bool, attempt: u32) -> Step {
