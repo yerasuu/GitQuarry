@@ -301,3 +301,34 @@ async fn a_repo_purged_while_it_is_repacked_keeps_no_pack() {
     let error = outcome.unwrap_err().to_string();
     assert!(error.contains("purged"), "{error}");
 }
+
+/// `gitquarry repack` has locks of its own, so a server may sync its mirror when the refs were read
+/// but the old packs are still there.
+#[tokio::test]
+async fn a_mirror_synced_during_the_repack_drops_the_old_packs_afterwards() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = ctx(dir.path());
+    let (repo, _work, head, _orphan) = two_packs(&ctx).await;
+    let synced_midway = async |_: &dyn Backend, _: &Cipher, _: &Uid| {
+        let mirror = ctx.open_mirror_read(&repo).await?;
+        assert_eq!(git::local_pack_names(&mirror.path).await?.len(), 2);
+        Ok(Vec::new())
+    };
+
+    repack_repo(
+        &ctx.backend,
+        &ctx.cipher,
+        &repo.uid,
+        git::DEFAULT_MAX_PACK_SIZE_BYTES,
+        &Locks::default(),
+        synced_midway,
+    )
+    .await
+    .unwrap();
+
+    let mirror = ctx.open_mirror_read(&repo).await.unwrap();
+    let mut local: Vec<_> = git::local_pack_names(&mirror.path).await.unwrap().into_iter().collect();
+    local.sort();
+    assert_eq!(local, repo.remote.list_pack_names().await.unwrap());
+    assert!(git::objects_complete(&mirror.path, &head).await.unwrap());
+}

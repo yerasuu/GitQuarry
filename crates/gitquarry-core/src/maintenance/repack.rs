@@ -25,6 +25,7 @@ use crate::storage::{Backend, Cas};
 use crate::{git, storage, validate};
 use anyhow::{Context, Result, bail};
 use futures::future::BoxFuture;
+use gitquarry_wire::without_contents;
 use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::Arc;
@@ -142,6 +143,11 @@ pub async fn repack_repo(
     for base_name in &old_packs {
         store.delete_pack(base_name).await?;
         deleted += 1;
+    }
+    // Another process may have synced its mirror since the first fence, with the
+    // old packs still listed. Its next sync drops them only if the etag moved.
+    if let Err(e) = store.fence_writers().await {
+        warn!(repo = %repo_uid, error = %without_contents(&e), "a local mirror may keep the packs just deleted until the next push");
     }
 
     let after = record_pack_bytes(backend.as_ref(), cipher, repo_uid).await?;
