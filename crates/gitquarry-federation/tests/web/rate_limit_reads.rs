@@ -2,7 +2,7 @@
 //! reads (FED-P-007): the rate limit runs before every public route, so
 //! whatever it reads per request is the price of a flood, blocked or not.
 
-mod common;
+use crate::common;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};

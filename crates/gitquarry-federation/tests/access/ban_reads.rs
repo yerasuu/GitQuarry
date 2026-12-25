@@ -1,7 +1,7 @@
 //! What asking whether a peer is banned costs, and that the entry which makes
 //! it cheap never hides a ban of another link to the same instance.
 
-mod common;
+use crate::common;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};

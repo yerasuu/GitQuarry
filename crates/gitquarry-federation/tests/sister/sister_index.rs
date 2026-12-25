@@ -2,7 +2,7 @@
 //! linked, even for a secret nobody holds, and sisters confirmed and bans
 //! stored before the lookups existed count all the same.
 
-mod common;
+use crate::common;
 
 use common::CountingBackend;
 use gitquarry_federation::entities::Peer;

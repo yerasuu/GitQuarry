@@ -4,8 +4,7 @@
 //! by this instance, not by how many peers are linked or how slow their
 //! candidates are.
 
-#[path = "common/frozen_clock.rs"]
-mod frozen_clock;
+use crate::frozen_clock;
 
 use axum::http::header;
 use axum::routing::get;

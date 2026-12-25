@@ -4,8 +4,7 @@
 //! under the same cap an inbound announce gets, at once rather than one
 //! dial after another.
 
-#[path = "common/frozen_clock.rs"]
-mod frozen_clock;
+use crate::frozen_clock;
 
 use axum::http::header;
 use axum::routing::{get, post};
