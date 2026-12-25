@@ -873,3 +873,207 @@ fn an_unknown_web_key_is_refused() {
     let error = load(&format!("{MIRRORS_BASE}\n[web]\nenable = false\n")).unwrap_err();
     assert!(format!("{error:#}").contains("unknown field `enable`"), "{error:#}");
 }
+
+/// The quoted keys of the unknown key warnings that loading `toml` logs,
+/// whether the load then succeeds or not.
+fn unknown_keys(toml: &str) -> Vec<String> {
+    let logs = warnings(|| drop(load(toml)));
+    logs.lines()
+        .filter(|line| line.contains("unknown config key"))
+        .map(|line| line.rsplit_once("key=").unwrap().1.trim_matches('"').to_string())
+        .collect()
+}
+
+/// A misspelt key leaves its default in force, which nothing else tells.
+#[test]
+fn an_unknown_key_is_warned_about_at_every_level_and_does_not_stop_the_load() {
+    let toml = r#"
+        allow_push_create = true
+        push_create_visiblity = "unlisted"
+        [buckets.main]
+        driver = "s3"
+        bucket = "my-bucket"
+        regoin = "us-east-1"
+        access_key_id = "AKIA"
+        secret_access_key = "secret"
+        passphrase = "hunter2"
+        [buckets.main.resilience]
+        max_retrys = 1
+        [buckets.main.resilience.circuit_breaker]
+        threshold = 1
+        [buckets.main.resilience.cache]
+        max_entrys = 1
+        [buckets.main.resilience.cache.backing]
+        kind = "disk"
+        dir = "c"
+        path = "c"
+        [federation]
+        internal_bind = "127.0.0.1:1"
+        internal_token = "t"
+        federation_url = "http://127.0.0.1:2"
+        allow_insecure_peer = true
+        [tracker]
+        internal_bind = "127.0.0.1:3"
+        internal_token = "t"
+        tracker_url = "http://127.0.0.1:4"
+        internal_token_prev = "leaked-secret"
+        [artifacts]
+        internal_bind = "127.0.0.1:5"
+        internal_token = "t"
+        artifacts_url = "http://127.0.0.1:6"
+        quota_bytes = 1
+        [hooks]
+        log_max_mb = 1
+        [webhook]
+        allow_http = true
+    "#;
+    let config = load(toml).unwrap();
+    assert_eq!(config.push_create(), Some(Visibility::Private));
+
+    let mut keys = unknown_keys(toml);
+    keys.sort();
+    assert_eq!(
+        keys,
+        [
+            "artifacts.quota_bytes",
+            "buckets.main.regoin",
+            "buckets.main.resilience.cache.backing.path",
+            "buckets.main.resilience.cache.max_entrys",
+            "buckets.main.resilience.circuit_breaker.threshold",
+            "buckets.main.resilience.max_retrys",
+            "federation.allow_insecure_peer",
+            "hooks.log_max_mb",
+            "push_create_visiblity",
+            "tracker.internal_token_prev",
+            "webhook",
+        ]
+    );
+    let logs = warnings(|| drop(load(toml)));
+    assert!(!logs.contains("leaked-secret"), "{logs}");
+}
+
+/// The misspelt key is what explains the error that follows.
+#[test]
+fn an_unknown_key_is_warned_about_even_if_the_load_fails_for_want_of_the_right_one() {
+    let toml = "[buckets.main]\ndriver = \"local\"\nbucket = \"/tmp/gq\"\npasphrase = \"hunter2\"\n";
+    assert!(load(toml).is_err());
+    assert_eq!(unknown_keys(toml), ["buckets.main.pasphrase"]);
+}
+
+#[test]
+fn a_quiet_load_does_not_warn_about_an_unknown_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("gitquarry.toml");
+    gitquarry_test_support::private_file::write_private(&path, format!("nonsense = 1\n{ONE_BUCKET}")).unwrap();
+    let logs = warnings(|| {
+        Config::load_from_quiet(&path).unwrap();
+    });
+    assert_eq!(logs, "");
+}
+
+/// `text` with its commented-out keys and sections turned on.
+fn uncommented(text: &str) -> String {
+    let is_toml = |line: &str| {
+        let key = line.split(" = ").next().unwrap_or_default();
+        line.starts_with('[') && line.split('#').next().unwrap_or_default().trim_end().ends_with(']')
+            || line.contains(" = ")
+                && key
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+    };
+    text.lines()
+        .map(|line| line.strip_prefix("# ").filter(|rest| is_toml(rest)).unwrap_or(line))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+#[test]
+fn no_example_or_documented_key_is_taken_for_an_unknown_one() {
+    let docs = [
+        include_str!("../../../README.md"),
+        include_str!("../../../docs/configuration.md"),
+        include_str!("../../../docs/docker.md"),
+        include_str!("../../../docs/mirror-releases.md"),
+        include_str!("../../../docs/federation-binary-split-concept.md"),
+        include_str!("../../../docs/federation-test-catalog.md"),
+    ];
+    let of_core = |block: &&str| {
+        ["[buckets.", "[federation]", "[artifacts]", "[mirrors."]
+            .iter()
+            .any(|s| block.contains(s))
+    };
+    let blocks = docs
+        .iter()
+        .flat_map(|doc| doc.split("```toml\n").skip(1))
+        .filter_map(|block| block.split("```").next())
+        .filter(of_core);
+    let example = include_str!("../../../deploy/gitquarry.minio-test.toml.example");
+    let mut seen = String::new();
+    for block in blocks.chain([example]) {
+        let mut toml = uncommented(block).replace("<name>", "myrepo");
+        if !toml.contains("[buckets.") {
+            toml = format!("{toml}\n{ONE_BUCKET}");
+        }
+        toml.parse::<toml::Table>().unwrap_or_else(|e| panic!("{e}\n{toml}"));
+        assert_eq!(unknown_keys(&toml), [""; 0], "{toml}");
+        seen.push_str(&toml);
+    }
+    for key in [
+        "[api]",
+        "[hooks]",
+        "[webhooks]",
+        "[mirrors]",
+        "local_dir",
+        "internal_token_previous",
+        "artifacts_url",
+    ] {
+        assert!(seen.contains(key), "no block with {key} was checked");
+    }
+}
+
+/// The keys the examples leave out.
+#[test]
+fn a_key_that_is_only_read_in_some_setups_is_known() {
+    let toml = r#"
+        default_bucket = "main"
+        trust_forwarded_for = true
+        shutdown_grace_secs = 5
+        shutdown_unready_secs = 0
+        [buckets.main]
+        driver = "local"
+        engine = "redb"
+        bucket = "/tmp/gq"
+        passphrase = "hunter2"
+        [buckets.main.resilience]
+        local_dir = "spool"
+        max_concurrent_get = 1
+        max_concurrent_put = 1
+        max_concurrent_list = 1
+        max_retries = 1
+        base_backoff = 5
+        circuit_breaker = { failure_threshold = 1, open_duration = 5 }
+        cache = { max_entries = 1, max_bytes = 1, ttl = 5, backing = { kind = "redb", dir = "c" } }
+        [buckets.replica]
+        driver = "r2"
+        bucket = "b"
+        account_id = "a"
+        access_key_id = "AKIA"
+        secret_access_key = "secret"
+        passphrase = "hunter2"
+        [buckets.other]
+        driver = "s3"
+        bucket = "b"
+        access_key_id = "AKIA"
+        secret_access_key = "secret"
+        allow_insecure_http = true
+        passphrase = "hunter2"
+        [tracker]
+        internal_bind = "127.0.0.1:3"
+        allow_non_loopback = false
+        internal_token = "t"
+        internal_token_previous = "u"
+        tracker_url = "http://127.0.0.1:4"
+    "#;
+    load(toml).unwrap();
+    assert_eq!(unknown_keys(toml), [""; 0]);
+}

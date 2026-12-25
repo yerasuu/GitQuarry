@@ -54,6 +54,12 @@ passphrase = "..."         # mandatory: encrypts everything uploaded
 # log_max_mib = 16                 # size at which gitquarry-hook.log rotates (default 16)
 ```
 
+A key that `gitquarry.toml` doesn't have, nearly always a misspelt one, is
+ignored with a warning that names it, in the log at startup and in `gitquarry
+config check`, also when it comes from `--set` or a `GITQUARRY__*` variable. In
+`[api]`, `[lfs]`, `[web]`, `[webhooks]` and `[mirrors]` it stops startup
+instead.
+
 An ssh push to a repo that doesn't exist is refused, as a fetch of it is, unless
 `allow_push_create = true`. Then it creates the repo, when the pusher may write
 in that namespace, with `push_create_visibility`: `private` unless set, whatever

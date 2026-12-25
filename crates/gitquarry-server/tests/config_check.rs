@@ -546,3 +546,95 @@ fn a_broken_config_never_echoes_its_secrets() {
         assert!(!text(&out).contains(NUMERIC), "{}", text(&out));
     }
 }
+
+fn unknown_key_lines(out: &Output) -> Vec<String> {
+    stdout_lines(out)
+        .into_iter()
+        .filter(|l| l.contains("unknown config key"))
+        .collect()
+}
+
+/// Wherever the resolution order finds the file, and for an override too.
+#[test]
+fn an_unknown_key_warns_in_every_place_the_config_is_looked_for() {
+    let s = Setup::new();
+    s.initialise();
+    let written = s.config(PASSPHRASE, "\n[hooks]\nlog_max_mb = 1\n");
+    let repo = s.path("repo");
+    std::fs::create_dir_all(repo.join("sub")).unwrap();
+    std::fs::create_dir_all(s.path("xdg-config/gitquarry")).unwrap();
+    let init = Command::new("git").arg("init").arg("-q").arg(&repo).status().unwrap();
+    assert!(init.success());
+
+    for (place, cwd, by_variable) in [
+        ("elsewhere.toml", s.path("bucket"), true),
+        ("repo/sub/gitquarry.toml", repo.join("sub"), false),
+        ("repo/gitquarry.toml", repo.join("sub"), false),
+        ("xdg-config/gitquarry/config.toml", repo.join("sub"), false),
+    ] {
+        let path = s.path(place);
+        std::fs::copy(&written, &path).unwrap();
+        let mut cmd = s.command("config");
+        cmd.arg("check").current_dir(cwd);
+        if by_variable {
+            cmd.env("GITQUARRY_CONFIG", &path);
+        }
+        let out = cmd.output().unwrap();
+        assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+        assert_clean(&out);
+        assert_has(&out, &format!("ok config: {}", path.display()));
+        let warned = unknown_key_lines(&out);
+        assert!(
+            warned.len() == 1 && warned[0].starts_with("warn load: ") && warned[0].contains("hooks.log_max_mb"),
+            "{place}: {}",
+            text(&out)
+        );
+        std::fs::remove_file(path).unwrap();
+    }
+
+    let config = s.config(PASSPHRASE, "");
+    let out = s.check(&config, |cmd| {
+        cmd.args(["--set", "push_create_visiblity=public"])
+            .env("GITQUARRY__HOOKS__LOG_MAX_MB", "1");
+    });
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+    let warned = unknown_key_lines(&out).join("\n");
+    assert!(
+        warned.contains("push_create_visiblity") && warned.contains("hooks.log_max_mb"),
+        "{}",
+        text(&out)
+    );
+}
+
+/// Their keys belong to other binaries, whose files this command also reads.
+#[test]
+fn the_example_configs_of_the_modules_hold_no_unknown_key() {
+    let s = Setup::new();
+    s.initialise();
+    let config = s.config(PASSPHRASE, "");
+    for (name, example) in [
+        (
+            "gitquarry-federation.toml",
+            include_str!("../../../deploy/gitquarry-federation.minio-test.toml.example"),
+        ),
+        (
+            "gitquarry-tracker.toml",
+            include_str!("../../../gitquarry-tracker.toml.example"),
+        ),
+        (
+            "gitquarry-artifacts.toml",
+            include_str!("../../../gitquarry-artifacts.toml.example"),
+        ),
+    ] {
+        write_private(s.path(name), example).unwrap();
+    }
+
+    let out = s.check(&config, |_| {});
+
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+    for module in ["federation", "tracker", "artifacts"] {
+        let file = s.path(&format!("gitquarry-{module}.toml"));
+        assert_has(&out, &format!("ok {module}-config: {}: loads", file.display()));
+    }
+    assert!(!text(&out).contains("unknown"), "{}", text(&out));
+}

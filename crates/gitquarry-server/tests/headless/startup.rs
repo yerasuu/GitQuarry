@@ -238,3 +238,17 @@ async fn a_new_instance_reaches_its_first_repo_without_a_page() {
         .unwrap();
     assert_eq!(second.status(), 201, "{}", second.text().await.unwrap());
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_misspelt_config_key_is_logged_and_the_server_starts() {
+    let dir = tempfile::tempdir().unwrap();
+    let instance = Instance::new(dir.path(), &format!("{NO_UI}[hooks]\nlog_max_mb = 1\n"));
+    instance.ok(&["init"], "");
+    instance.ok(&["admin", "create", "root"], "pw");
+
+    let _server = Server::start(&instance, free_port());
+
+    let log = std::fs::read_to_string(instance.root.join("server.log")).unwrap();
+    let warned = |line: &str| line.contains("WARN") && line.contains("hooks.log_max_mb");
+    assert!(log.lines().any(warned), "{log}");
+}

@@ -13,6 +13,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 mod mirrors;
+mod unknown;
 
 pub use mirrors::{AssetTrust, MirrorsSection};
 
@@ -530,8 +531,16 @@ pub struct Config {
 }
 
 impl Config {
+    /// Reads and validates the config in `path`. A key nothing reads doesn't
+    /// stop it but is logged as a warning, whichever file of the resolution
+    /// order or override it comes from, and also when the load then fails.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`ConfigFile::load`], and any value out of its rules.
     pub fn load_from(path: &Path) -> Result<Self> {
-        let config = Self::from_raw(CONFIG_FILE.load(path, READ_HINT)?, path)?;
+        let raw = CONFIG_FILE.load_inspected(path, READ_HINT, |table| unknown::warn(table, path))?;
+        let config = Self::from_raw(raw, path)?;
         config.warn_exposed_module_links();
         Ok(config)
     }
@@ -572,10 +581,10 @@ impl Config {
 
     /// [`Config::load_from`] without the warnings about a config or `file:`
     /// secret group or others can read (see
-    /// [`gitquarry_config::load_toml_quiet`]), or about a module URL or a
-    /// non-loopback `internal_bind` that sends the internal secret in clear;
-    /// refusals and validation are the same. Meant for the pre-receive hook, which would otherwise log them
-    /// once per push.
+    /// [`gitquarry_config::load_toml_quiet`]), about a key nothing reads, or
+    /// about a module URL or a non-loopback `internal_bind` that sends the
+    /// internal secret in clear; refusals and validation are the same. Meant
+    /// for the pre-receive hook, which would otherwise log them once per push.
     ///
     /// # Errors
     ///
