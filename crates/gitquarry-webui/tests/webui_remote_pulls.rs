@@ -348,6 +348,105 @@ async fn peer_page(route: &str, answer: axum::routing::MethodRouter, view: &str)
         .await
 }
 
+/// The page of a merge request with `text` as its description, as a review and
+/// as a comment, each of them alone in its `.readme`.
+async fn texts_shown(text: &'static str) -> Vec<String> {
+    let page = pull_request_page(axum::routing::get(move || async move {
+        axum::Json(serde_json::json!({
+            "mr": { "number": 1, "description": text },
+            "comments": [{ "author": "bob", "body": text }],
+            "reviews": [{ "author": "bob", "body": text }],
+        }))
+    }))
+    .await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    let shown: Vec<_> = page
+        .body
+        .split(r#"<div class="readme plain">"#)
+        .skip(1)
+        .map(|rest| rest.split("</div>").next().unwrap().to_string())
+        .collect();
+    assert_eq!(shown.len(), 3, "{}", page.body);
+    shown
+}
+
+#[tokio::test]
+async fn a_peer_s_texts_are_shown_as_markdown() {
+    let text =
+        "First\n\n- **one**\n- [two](https://example.com/x)\n\n```rust\nlet a;\n\nlet b;\n```\n\n<me@example.com>";
+    for html in texts_shown(text).await {
+        for expected in [
+            "<p>First</p>",
+            "<li><strong>one</strong></li>",
+            r#"<a href="https://example.com/x">two</a>"#,
+            "let a;\n\nlet b;",
+            r#"<a href="mailto:me@example.com">"#,
+        ] {
+            assert!(html.contains(expected), "{expected}: {html}");
+        }
+    }
+}
+
+/// The peer is another party's: nothing it writes may run here, load anything
+/// or point at this server's own pages.
+#[tokio::test]
+async fn a_peer_s_texts_hold_nothing_that_acts_on_this_server() {
+    let text = "<script>alert(1)</script><img src=x onerror=alert(1)>\n\n\
+        [js](javascript:alert(1)) [entity](java&#115;cript:alert(1)) [data](data:text/html,x)\n\n\
+        [relative](/_account/tokens) [dots](../../_peers) [fragment](#title-bar) [host](//evil.example/x)\n\n\
+        ![pixel](/_logout) ![](https://evil.example/pixel.png) [![inner](https://evil.example/i.png)](/_peers)\n\n\
+        [ref][r] note[^title-bar]\n\n[r]: /_search\n\n[^title-bar]: a footnote\n\n\
+        ```rust alert modal\nfn main() {}\n```\n";
+    for html in texts_shown(text).await {
+        for forbidden in [
+            "<script",
+            "<img",
+            "onerror=",
+            "javascript:",
+            "data:text",
+            "href=\"/",
+            "href=\"#",
+            "href=\".",
+            "id=",
+            "alert modal",
+        ] {
+            assert!(!html.contains(forbidden), "{forbidden}: {html}");
+        }
+        for kept in ["js", "relative", "pixel", "ref"] {
+            assert!(html.contains(kept), "{kept}: {html}");
+        }
+        let image = r#"<a href="https://evil.example/pixel.png">https://evil.example/pixel.png</a>"#;
+        assert!(html.contains(image), "{html}");
+        assert!(
+            html.contains(r#"<a href="https://evil.example/i.png">inner</a>"#),
+            "{html}"
+        );
+        assert!(html.contains(r#"class="language-rust""#), "{html}");
+    }
+}
+
+/// A row of a table is completed to the width of its header, so a few KiB of
+/// Markdown make megabytes of HTML.
+#[tokio::test]
+async fn a_peer_s_texts_cannot_grow_without_bound_when_rendered() {
+    let page = pull_request_page(axum::routing::get(|| async {
+        let bomb = format!("{}\n{}\n{}", "|a".repeat(500), "|-".repeat(500), "|b\n".repeat(500));
+        let bomb = serde_json::json!({ "body": bomb });
+        axum::Json(serde_json::json!({
+            "mr": { "number": 1, "description": format!("{}\n<b>", "long\n".repeat(20_000)) },
+            "comments": vec![bomb; gitquarry_wire::MrDetail::MAX_THREAD_ENTRIES],
+        }))
+    }))
+    .await;
+
+    assert_eq!(page.status, StatusCode::OK);
+    assert!(page.body.contains("<td>b</td>"), "no table at all");
+    assert!(page.body.len() < 16 * 1024 * 1024, "{} bytes", page.body.len());
+    // What isn't rendered keeps its lines, escaped.
+    assert!(page.body.contains("<pre>long\nlong\n"));
+    assert!(page.body.contains("&lt;b&gt;</pre>"));
+}
+
 #[tokio::test]
 async fn a_pull_request_page_says_how_much_of_the_thread_the_peer_left_out() {
     let page = pull_request_page(axum::routing::get(|| async {

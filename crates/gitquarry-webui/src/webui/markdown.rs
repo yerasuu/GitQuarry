@@ -33,6 +33,104 @@ pub fn render(markdown: &str) -> String {
     render_with_mentions(markdown, &HashMap::new())
 }
 
+/// Markdown another instance sent, for one page. That instance is another
+/// party's and may be hostile, so on top of what [`render`] strips:
+/// - only an absolute `http(s)` or `mailto` link stays one. A relative link
+///   would point at this server's own pages, with the viewer's session.
+/// - an image becomes a link to it, for the viewer's browser to fetch nothing
+///   by itself.
+/// - there are no footnotes, whose `id`s the author chooses.
+/// - the HTML of all its texts is bounded, because a short text can render to
+///   hundreds of times its size.
+pub(crate) struct PeerMarkdown {
+    html_left: usize,
+}
+
+impl PeerMarkdown {
+    /// Several times what the longest thread an instance sends takes, a
+    /// [`gitquarry_wire::MrDetail::MAX_THREAD_BYTES`] of comments and another of
+    /// reviews.
+    const MAX_HTML_BYTES: usize = 8 * 1024 * 1024;
+
+    pub(crate) fn new() -> Self {
+        Self {
+            html_left: Self::MAX_HTML_BYTES,
+        }
+    }
+
+    /// The HTML of `markdown`, or its escaped source once the page's allowance
+    /// is spent or if it is longer than an instance of this version takes.
+    pub(crate) fn render(&mut self, markdown: &str) -> maud::PreEscaped<String> {
+        if self.html_left == 0 || gitquarry_core::validate::validate_text_body(markdown).is_err() {
+            return maud::html! { pre { (markdown) } };
+        }
+        let parser = Parser::new_ext(markdown, options() - Options::ENABLE_FOOTNOTES);
+        let html = to_html(keep_absolute_links(highlight_code_blocks(parser)));
+        self.html_left = self.html_left.saturating_sub(html.len());
+        maud::PreEscaped(html)
+    }
+}
+
+/// `events` with every link and image that isn't absolute reduced to its text,
+/// and every other image turned into a link.
+fn keep_absolute_links(events: Vec<Event<'_>>) -> Vec<Event<'_>> {
+    let mut out = Vec::with_capacity(events.len());
+    let mut depth = 0usize;
+    // The depth of the open link that was kept: HTML has no link in a link.
+    let mut kept = None;
+    for event in events {
+        match event {
+            Event::Start(
+                Tag::Link {
+                    link_type,
+                    dest_url,
+                    title,
+                    id,
+                }
+                | Tag::Image {
+                    link_type,
+                    dest_url,
+                    title,
+                    id,
+                },
+            ) => {
+                depth += 1;
+                // The writer puts the `mailto:` of an `<a@b.c>` itself.
+                if kept.is_none() && (link_type == LinkType::Email || is_absolute(&dest_url)) {
+                    kept = Some(depth);
+                    out.push(Event::Start(Tag::Link {
+                        link_type,
+                        dest_url,
+                        title,
+                        id,
+                    }));
+                }
+            }
+            Event::End(TagEnd::Link | TagEnd::Image) => {
+                if kept == Some(depth) {
+                    kept = None;
+                    // An image without a description would leave nothing to click.
+                    if let Some(Event::Start(Tag::Link { dest_url, .. })) = out.last() {
+                        let shown = dest_url.clone();
+                        out.push(Event::Text(shown));
+                    }
+                    out.push(Event::End(TagEnd::Link));
+                }
+                depth = depth.saturating_sub(1);
+            }
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+fn is_absolute(url: &str) -> bool {
+    ["http://", "https://", "mailto:"].iter().any(|scheme| {
+        url.get(..scheme.len())
+            .is_some_and(|start| start.eq_ignore_ascii_case(scheme))
+    })
+}
+
 /// What a mention's sigil names: `#123` is an issue, `!123` a merge request
 /// (the GitLab convention, kb #169). The two number sequences are
 /// independent, so the sigil is the only thing that tells them apart.
@@ -288,8 +386,12 @@ fn highlight_code_blocks<'a>(parser: impl Iterator<Item = Event<'a>>) -> Vec<Eve
     let mut current: Option<(String, String)> = None; // (language token, accumulated text)
     for event in parser {
         match event {
-            Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(lang))) if !lang.trim().is_empty() => {
-                current = Some((lang.trim().to_string(), String::new()));
+            // Only the first word is the language: the rest would be class
+            // names of the author's choice.
+            Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(ref info)))
+                if let Some(lang) = info.split_whitespace().next() =>
+            {
+                current = Some((lang.to_string(), String::new()));
             }
             Event::Text(text) if current.is_some() => {
                 current.as_mut().expect("just checked is_some").1.push_str(&text);

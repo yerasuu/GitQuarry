@@ -15,6 +15,7 @@
 //! mirror, a separate concern this tab doesn't take on); this is metadata
 //! and comments only.
 
+use crate::webui::markdown::PeerMarkdown;
 use crate::webui::repo::components::unreadable_notice;
 use crate::webui::{AppError, csrf_field, repo_link};
 use anyhow::{Context, Result, bail};
@@ -469,6 +470,7 @@ pub(super) async fn render_remote_pull_detail(
             fetch_remote_pull_request_detail(peer, repo_name, number, credential),
         )
         .await?;
+    let mut markdown = PeerMarkdown::new();
 
     Ok(html! {
         h3 { "#" (pr.number) " " (pr.title) }
@@ -477,7 +479,7 @@ pub(super) async fn render_remote_pull_detail(
         }
         p class="muted" { (pulls_t::opened_by_prefix(locale)) (pr.author) (pulls_t::opened_by_middle(locale)) (pr.created_at) }
         @if !pr.description.is_empty() {
-            p { (pr.description) }
+            div class="readme plain" { (markdown.render(&pr.description)) }
         }
 
         // Read-only: only commenting is proxied cross-instance
@@ -511,7 +513,7 @@ pub(super) async fn render_remote_pull_detail(
                     }
                 }
                 @if !review.body.is_empty() {
-                    p { (review.body) }
+                    div class="readme plain" { (markdown.render(&review.body)) }
                 }
             }
         }
@@ -532,7 +534,7 @@ pub(super) async fn render_remote_pull_detail(
                         " — " (pulls_t::line_comment_prefix(locale)) code { (anchor.path) ":" (anchor.line) }
                     }
                 }
-                p { (comment.body) }
+                div class="readme plain" { (markdown.render(&comment.body)) }
             }
         }
         @if credential.is_some() {

@@ -666,6 +666,7 @@ serves for the running version.
 - `gitquarry federation peer access` and `peer rate-limit` fail in the same way when another admin unlinks the peer first. They reported the change and recorded it.
 - Commenting on a peer's merge request goes back to that merge request, and shows there why if the comment wasn't taken. The browser was left on a page with `{"ok":true}` or the error as JSON. `POST /_remote_pulls/comment` now answers a redirect, never JSON.
 - Saving a repository's general settings updates its title bar at once: the visibility badge, the archived notice and the description there stayed as they were until the page was loaded again.
+- The description, reviews and comments of a merge request on another instance (`/_remote/<peer>/<repo>?view=merge`) are shown as Markdown, as those of a local one, instead of as text with its line breaks lost. The peer isn't trusted for it: raw HTML goes, only absolute `http`, `https` and `mailto` links stay links, images are shown as links to them, there are no footnotes, and a text over 64 KiB or past 8 MiB of HTML for the page is shown as its source.
 
 ### Security
 
@@ -1116,6 +1117,7 @@ serves for the running version.
 - A merge request with a very long thread can still be opened from another instance: `/_api/pulls/detail` sends the newest 500 comments and 500 reviews at most, 1 MiB of each, and says how many it leaves out in `comments_omitted` and `reviews_omitted`, which the page of a remote merge request shows. It read and sent all of them, so whoever could comment could make the merge request impossible to open from other instances and use up the server's memory. That page also stops reading a peer's answer at 8 MiB, instead of keeping whatever the peer sent.
 - The merge request tab of a remote repository stops reading a peer's list at 8 MiB and shows its first 500 merge requests, instead of keeping whatever the peer sent, which let a hostile one use up the server's memory. `/_api/pulls` now sends the newest 500 merge requests at most, up to 2 MiB, and says how many it leaves out in the `X-Gitquarry-Omitted` header, which that tab shows.
 - Showing a merge request with a very long thread, or the merge requests of a repository with many, no longer starts every read from the bucket at once: 32 at a time. In `/_api/v1`, a page of comments or reviews, and the comments of a merge request's view, no longer hold the whole thread in memory; what they answer doesn't change.
+- The words after the language of a fenced code block no longer end up as CSS classes of the page, which let the author of a README, issue or comment give the block the look of another part of the site.
 
 ### Upgrade notes
 
