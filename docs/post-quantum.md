@@ -78,9 +78,10 @@ Expect `kex: algorithm: mlkem768x25519-sha256`.
 
 ### Not covered yet
 
-- Federation peers: `http://` is still accepted for a peer's URL in this
-  branch (`crates/gitquarry-federation/src/validate.rs`); peer tokens then
-  travel in clear. Use `https://` peers only. Enforcing it is kb #288.
+- Federation peers: `https://` (or `ssh://` for a git URL) is required, so peer
+  tokens do not travel in clear; `allow_insecure_peers` in
+  `gitquarry-federation.toml` also admits `http://`, for a lab or test setup.
+  What the TLS in front of a peer negotiates is that peer's reverse proxy.
 - Outbound git for mirrors and forks uses the system `git` and its libcurl, so
   what it negotiates depends on that machine's TLS library. In the Debian
   trixie image it is classical (GnuTLS 3.8.9 has no X25519MLKEM768); see
@@ -165,7 +166,7 @@ unknown code.
 | Outbound TLS (S3, OIDC, forges) | Hybrid preferred, classical fallback | Startup log `rustls crypto provider installed` |
 | S3 provider | AWS: supported | CloudTrail `tlsDetails.keyExchange`; others: provider docs |
 | ssh key exchange | `mlkem768x25519-sha256` first | `ssh -vv -p PORT git@host`, `kex: algorithm:` (OpenSSH 9.9+) |
-| Federation peers | `http://` still accepted | Use `https://` URLs (kb #288) |
+| Federation peers | `https://` required | Leave `allow_insecure_peers` off |
 | Outbound git (mirrors, forks) | Classical in the image ([details](outbound-git-tls.md)) | `GIT_CURL_VERBOSE=1 git ls-remote` against `openssl s_server -groups X25519MLKEM768` fails |
 | ssh and commit signatures | Classical in GitQuarry; ssh has upstream support | Rotate when GitQuarry accepts the new keys (kb #283, #285) |
 | Passkeys, OIDC ID tokens | Classical (ES256, EdDSA for passkeys) | Rotate when support lands (kb #284) |
