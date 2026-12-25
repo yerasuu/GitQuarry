@@ -12,7 +12,7 @@ use std::process::Output;
 use std::sync::Arc;
 
 /// `refs.json` as another process reads it, past the server's cache.
-async fn manifest(root: &Path, ctx: &AppContext) -> Manifest {
+pub(super) async fn manifest(root: &Path, ctx: &AppContext) -> Manifest {
     let resolved = ctx.resolve_repo("alice/proj").await.unwrap().unwrap();
     let backend = gitquarry_test_support::files_backend(&root.join("bucket"));
     Remote::new(backend, format!("repos/{}", resolved.uid), Arc::clone(&ctx.cipher))

@@ -496,55 +496,11 @@ async fn handle(
                     // uploader holds up nobody else's push, fetch or page
                     // view of this repo while its pack trickles in.
                     let pack = spool_body(ctx, PackBody::from_request(req, MAX_PACK_BODY_BYTES)?).await?;
-                    let mirror = ctx.open_mirror(&resolved).await?;
-                    // Snapshot before the push so the post-push block can
-                    // diff against it — see `events::diff_refs`'s own doc
-                    // comment for why this process has no other way to
-                    // learn which refs a push touched.
-                    let before_refs = crate::events::mirror_refs(&mirror.path).await;
-                    let resp = receive_pack_response(ctx, name, &resolved.uid, &mirror, pack, actor.as_deref()).await?;
-                    // Taken before the re-sync below, which reads the same
-                    // possibly-stale manifest and could only blur the diff.
-                    let after_refs = crate::events::mirror_refs(&mirror.path).await;
-                    // The pre-receive hook already pushed to the bucket; this just
-                    // refreshes the local mirror for the next reader, same as
-                    // `ssh.rs` does after a push.
-                    if let Err(e) = mirror::resync_after_push(&mirror.remote, &mirror.path).await {
-                        warn!(error = %e, "http: couldn't re-sync after push");
-                    }
-                    // Detached, same reasoning as `ssh.rs`'s own call to
-                    // this: `domain::repo::update_primary_language` takes
-                    // its own fresh lock rather than reusing `mirror`'s,
-                    // which is about to be dropped at the end of this
-                    // request. `update_search_index` shares the same
-                    // reasoning and the same detached task.
-                    let language_ctx = Arc::clone(ctx);
-                    let language_uid = resolved.uid.clone();
-                    let language_path = mirror.path.clone();
-                    // Tracked, so a push that landed during a drain still
-                    // gets its language and index updated before exit.
-                    ctx.shutdown.spawn(async move {
-                        crate::domain::repo::update_primary_language(&language_ctx, &language_uid, &language_path)
-                            .await;
-                        crate::domain::repo::update_search_index(&language_ctx, &language_uid, &language_path).await;
-                    });
-                    // Detached, same reasoning as the language/search-index
-                    // updates above: webhook/CI delivery must never make
-                    // the pusher wait.
-                    if let (Some(before_refs), Some(after_refs)) = (before_refs, after_refs) {
-                        let refs = crate::events::diff_refs(&before_refs, &after_refs);
-                        if !refs.is_empty() {
-                            let event_ctx = Arc::clone(ctx);
-                            let event = crate::events::RepoEvent::Push {
-                                repo_uid: resolved.uid.clone(),
-                                refs,
-                                pusher: actor.clone(),
-                            };
-                            ctx.shutdown
-                                .spawn(async move { crate::events::emit(&event_ctx, event) });
-                        }
-                    }
-                    Ok(resp)
+                    let shutdown = ctx.shutdown.clone();
+                    let (ctx, name) = (Arc::clone(ctx), name.to_string());
+                    shutdown
+                        .run_to_end(async move { receive_push(&ctx, &name, &resolved, pack, actor).await })
+                        .await?
                 }
                 Kind::LfsBatch | Kind::LfsObject | Kind::LfsLocks | Kind::LfsLocksVerify | Kind::LfsLockUnlock => {
                     unreachable!("handled in the other match arm")
@@ -711,6 +667,63 @@ async fn handle(
             crate::git::lfs::unlock_response(&backend, &ctx.cipher, &resolved.uid, id, &requester, body).await
         }
     }
+}
+
+/// Lands a push whose `pack` has arrived whole, then starts what follows from
+/// it. Meant to run to its end even if the client leaves, as over ssh: the
+/// `pre-receive` hook outlives `receive-pack`, so a push cut there could still
+/// land, with no push event and nothing updated.
+async fn receive_push(
+    ctx: &Arc<AppContext>,
+    name: &str,
+    resolved: &ResolvedRepo,
+    pack: tokio::fs::File,
+    actor: Option<String>,
+) -> Result<Response> {
+    let mirror = ctx.open_mirror(resolved).await?;
+    // Snapshot before the push so the post-push block can diff against it —
+    // see `events::diff_refs`'s own doc comment for why this process has no
+    // other way to learn which refs a push touched.
+    let before_refs = crate::events::mirror_refs(&mirror.path).await;
+    let resp = receive_pack_response(ctx, name, &resolved.uid, &mirror, pack, actor.as_deref()).await?;
+    // Taken before the re-sync below, which reads the same possibly-stale
+    // manifest and could only blur the diff.
+    let after_refs = crate::events::mirror_refs(&mirror.path).await;
+    // The pre-receive hook already pushed to the bucket; this just refreshes
+    // the local mirror for the next reader, same as `ssh.rs` does after a push.
+    if let Err(e) = mirror::resync_after_push(&mirror.remote, &mirror.path).await {
+        warn!(error = %e, "http: couldn't re-sync after push");
+    }
+    // Detached, same reasoning as `ssh.rs`'s own call to this:
+    // `domain::repo::update_primary_language` takes its own fresh lock rather
+    // than reusing `mirror`'s, which is about to be dropped at the end of this
+    // function. `update_search_index` shares the same reasoning and the same
+    // detached task.
+    let language_ctx = Arc::clone(ctx);
+    let language_uid = resolved.uid.clone();
+    let language_path = mirror.path.clone();
+    // Tracked, so a push that landed during a drain still gets its language
+    // and index updated before exit.
+    ctx.shutdown.spawn(async move {
+        crate::domain::repo::update_primary_language(&language_ctx, &language_uid, &language_path).await;
+        crate::domain::repo::update_search_index(&language_ctx, &language_uid, &language_path).await;
+    });
+    // Detached, same reasoning as the language/search-index updates above:
+    // webhook/CI delivery must never make the pusher wait.
+    if let (Some(before_refs), Some(after_refs)) = (before_refs, after_refs) {
+        let refs = crate::events::diff_refs(&before_refs, &after_refs);
+        if !refs.is_empty() {
+            let event_ctx = Arc::clone(ctx);
+            let event = crate::events::RepoEvent::Push {
+                repo_uid: resolved.uid.clone(),
+                refs,
+                pusher: actor,
+            };
+            ctx.shutdown
+                .spawn(async move { crate::events::emit(&event_ctx, event) });
+        }
+    }
+    Ok(resp)
 }
 
 #[derive(Debug)]

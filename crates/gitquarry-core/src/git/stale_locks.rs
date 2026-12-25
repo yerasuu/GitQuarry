@@ -21,7 +21,7 @@ const POLL: Duration = Duration::from_millis(50);
 
 /// File in a mirror that a git which only checks refs keeps locked (`flock(2)`),
 /// so that other processes know of it: the `pre-receive` hook runs one, and
-/// outlives a push whose client left.
+/// outlives a server that was killed.
 const CHECKING: &str = ".gitquarry-checking-refs";
 
 /// By mirror, held for reading by each git that [`writing`] announced.
