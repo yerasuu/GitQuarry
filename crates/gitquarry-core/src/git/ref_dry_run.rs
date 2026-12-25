@@ -1,5 +1,6 @@
 //! Asks git whether it would take a set of ref changes, without making them.
 
+use super::stale_locks;
 use anyhow::{Context, Result};
 use std::path::Path;
 use std::process::Stdio;
@@ -27,6 +28,9 @@ fn is_zero(oid: &str) -> bool {
 ///
 /// `objects` is where the new objects are when that isn't `git_dir`; inside
 /// a hook git's quarantine variables already say so.
+///
+/// If the future is dropped, git still ends on its own, since killing it would
+/// leave its locks behind, and [`stale_locks::clear`] waits for it.
 ///
 /// # Errors
 ///
@@ -65,15 +69,21 @@ pub(crate) async fn refusal(
     if let Some(objects) = objects {
         cmd.env("GIT_OBJECT_DIRECTORY", objects);
     }
+    let writing = stale_locks::writing(git_dir).await;
     let mut child = cmd.spawn().context("couldn't run git update-ref --stdin")?;
     let mut stdin = child.stdin.take().context("update-ref --stdin stdin")?;
-    // Ignored, because git stops reading at the first change it refuses and
-    // its exit status below says so.
-    let _ = stdin.write_all(&script).await;
-    drop(stdin);
-    let out = child
-        .wait_with_output()
+    let ended = tokio::spawn(async move {
+        // Ignored, because git stops reading at the first change it refuses and
+        // its exit status below says so.
+        let _ = stdin.write_all(&script).await;
+        drop(stdin);
+        let out = child.wait_with_output().await;
+        drop(writing);
+        out
+    });
+    let out = ended
         .await
+        .unwrap_or_else(|e| Err(std::io::Error::other(e)))
         .context("waiting for git update-ref --stdin")?;
     if out.status.success() {
         return Ok(None);

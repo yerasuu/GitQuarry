@@ -553,7 +553,7 @@ serves for the running version.
 - A branch pushed here in the last 30 seconds and deleted on the forge is deleted here by the same sync, instead of being reported once as a conflict.
 - A peer's branch whose name isn't UTF-8 no longer stops its mirror from being refreshed, nor shows up under a made-up name: it is left out, with a warning in the log.
 - A fetch of a peer's repo goes on when the visitor who opened it leaves, so a large one is ready for the next visit instead of starting again. At most 4 run at once and one per repo, each with its own time limit, and a shutdown doesn't wait for one nobody is waiting for. Meanwhile a search skips that repo after 5 seconds, and a visitor without an account is sent to log in. The peer is left alone for a while only if the fetch itself fails.
-- A mirror opened while a git that outlived its request still writes its refs waits for it, instead of removing its lock files after 10 seconds.
+- A mirror opened while a git that outlived its request still writes its refs, or checks those of a commit made through the API, waits for it, instead of removing its lock files after 10 seconds.
 - A sync cut short while it writes refs no longer leaves a mirror with part of them, and a peer's mirror is not shown until a fetch completes.
 - A failed fetch of a peer's repo no longer removes its mirror while a git left by an earlier visitor is still writing in it.
 - Trimming the local mirror cache no longer removes a mirror while a git left by a request that ended is still writing in it.

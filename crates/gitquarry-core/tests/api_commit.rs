@@ -29,7 +29,7 @@ struct Fixture {
     ctx: Arc<AppContext>,
     repo: Uid,
     resolved: ResolvedRepo,
-    _work: Work,
+    work: Work,
 }
 
 /// `alice/proj` with `main` (the default branch), `feature` and the
@@ -70,7 +70,7 @@ async fn fixture(dir: &Path) -> Fixture {
         repo: resolved.uid.clone(),
         ctx,
         resolved,
-        _work: work,
+        work,
     }
 }
 
@@ -653,4 +653,56 @@ async fn a_dry_run_or_a_refused_commit_leaves_no_object_in_the_mirror() {
         "never seen before"
     );
     objects().await;
+}
+
+/// The client left while git was still checking the branch it was to move, with
+/// its lock files taken. They can't be told from a killed git's by their age.
+#[tokio::test]
+async fn the_locks_of_a_check_that_outlived_its_request_are_not_removed() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let fx = fixture(dir.path()).await;
+    let bob = fx.token("bob").await;
+    let base = fx.branch("feature").await.unwrap();
+    let mirror = fx.ctx.open_mirror(&fx.resolved).await.unwrap().path.clone();
+    let (checking, go_on) = (dir.path().join("checking"), dir.path().join("go-on"));
+    let hook = mirror.join("hooks/reference-transaction");
+    let script = format!(
+        "#!/bin/sh\n[ \"$1\" = prepared ] || exit 0\n: > '{}'\n\
+         while [ -d '{}' ] && [ ! -e '{}' ]; do sleep 0.05; done\n",
+        checking.display(),
+        dir.path().display(),
+        go_on.display()
+    );
+    std::fs::write(&hook, script).unwrap();
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let taken = async {
+        while !checking.exists() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    tokio::select! {
+        page = fx.commit(&bob, body("feature", &base, json!([put("a.txt", "a\n")]))) => {
+            panic!("answered while git was checking: {}", page.body)
+        }
+        taken = tokio::time::timeout(Duration::from_secs(60), taken) => taken.unwrap(),
+    }
+    let lock = mirror.join("refs/heads/feature.lock");
+    std::fs::File::open(&lock)
+        .and_then(|lock| lock.set_modified(std::time::SystemTime::now() - Duration::from_secs(60)))
+        .unwrap();
+
+    fx.work.commit(&[("README.md", "# more\n")], "more").await;
+    fx.work.push(&fx.resolved, "refs/heads/main").await;
+    let open = fx.ctx.open_mirror(&fx.resolved);
+    tokio::pin!(open);
+    let early = tokio::time::timeout(Duration::from_secs(3), &mut open).await.is_ok();
+    let kept = lock.exists();
+    std::fs::write(&go_on, "").unwrap();
+
+    assert!(kept, "a lock was taken from a git still at work");
+    assert!(!early, "the mirror was opened while a git was at work in it");
+    open.await.unwrap();
 }
