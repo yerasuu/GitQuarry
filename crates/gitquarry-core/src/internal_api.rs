@@ -39,11 +39,12 @@ use axum::Router;
 use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
-use axum::response::{IntoResponse, Response};
+use axum::response::Response;
 use axum::routing::{get, post};
 use futures::stream::{self, StreamExt, TryStreamExt};
 use gitquarry_i18n::Locale;
 use gitquarry_wire::ipc::AcceptedTokens;
+use gitquarry_wire::ipc::{json_error, json_response};
 use gitquarry_wire::{MrDetail, MrReview, RepoSummary};
 use s3db::RequestCache;
 use serde::{Deserialize, Serialize};
@@ -90,15 +91,6 @@ fn router(ctx: Arc<AppContext>) -> Router {
             crate::finish_writes::middleware,
         ))
         .with_state(ctx)
-}
-
-fn json_response<T: Serialize>(status: StatusCode, body: &T) -> Response {
-    let bytes = serde_json::to_vec(body).unwrap_or_else(|_| b"{}".to_vec());
-    (status, [(axum::http::header::CONTENT_TYPE, "application/json")], bytes).into_response()
-}
-
-fn json_error(status: StatusCode, message: &str) -> Response {
-    gitquarry_wire::ipc::json_error(status, message)
 }
 
 /// A failed merge request operation. 404 and 422 mean the request itself was

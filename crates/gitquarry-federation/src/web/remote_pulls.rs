@@ -18,25 +18,12 @@ use crate::user_error::explain_in;
 use crate::web::session::{forwarded_locale, forwarded_user_uid};
 use crate::{access, domain, instance_client};
 use axum::extract::{Json, State};
-use axum::http::{HeaderMap, StatusCode, header};
-use axum::response::{IntoResponse, Response};
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::Response;
 use gitquarry_i18n::Locale;
 use gitquarry_i18n::web::remote_pulls as t;
-use serde::{Deserialize, Serialize};
-
-fn json_response<T: Serialize>(status: StatusCode, body: &T) -> Response {
-    let bytes = serde_json::to_vec(body).unwrap_or_else(|_| b"{}".to_vec());
-    (status, [(header::CONTENT_TYPE, "application/json")], bytes).into_response()
-}
-
-#[derive(Serialize)]
-struct ApiError<'a> {
-    error: &'a str,
-}
-
-fn json_error(status: StatusCode, message: &str) -> Response {
-    json_response(status, &ApiError { error: message })
-}
+use gitquarry_wire::ipc::{json_error, json_response};
+use serde::Deserialize;
 
 /// A bucket that can't be read must not pass for a peer or a credential that
 /// isn't there: the user would link again what already is.

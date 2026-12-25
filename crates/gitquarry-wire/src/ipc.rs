@@ -201,13 +201,19 @@ struct ApiError<'a> {
     error: &'a str,
 }
 
+/// `body` as JSON at `status`. A body that fails to serialize goes out as
+/// `{}` under the same status.
+pub fn json_response<T: Serialize>(status: StatusCode, body: &T) -> Response {
+    let bytes = serde_json::to_vec(body).unwrap_or_else(|_| b"{}".to_vec());
+    (status, [(axum::http::header::CONTENT_TYPE, "application/json")], bytes).into_response()
+}
+
 /// A JSON `{"error": "..."}` body at `status` — the shape every existing
 /// `/_internal/*`-style error response already used, standardized here so
 /// a client's JSON-error-body parse works uniformly regardless of which
 /// layer rejected the request.
 pub fn json_error(status: StatusCode, message: &str) -> Response {
-    let bytes = serde_json::to_vec(&ApiError { error: message }).unwrap_or_else(|_| b"{}".to_vec());
-    (status, [(axum::http::header::CONTENT_TYPE, "application/json")], bytes).into_response()
+    json_response(status, &ApiError { error: message })
 }
 
 /// The middleware every loopback listener in this codebase layers onto its

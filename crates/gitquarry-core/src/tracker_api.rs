@@ -24,10 +24,11 @@ use anyhow::{Context, Result};
 use axum::Router;
 use axum::body::Bytes;
 use axum::extract::{Query, State};
-use axum::http::{StatusCode, header};
+use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use gitquarry_wire::ipc::AcceptedTokens;
+use gitquarry_wire::ipc::{json_error, json_response};
 use serde::Serialize;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -61,15 +62,6 @@ fn router(ctx: Arc<AppContext>) -> Router {
         .route("/_internal/tracker/merge-request", get(handler_tracker_merge_request))
         .route("/_internal/tracker/event", post(handler_tracker_event))
         .with_state(ctx)
-}
-
-fn json_response<T: Serialize>(status: StatusCode, body: &T) -> Response {
-    let bytes = serde_json::to_vec(body).unwrap_or_else(|_| b"{}".to_vec());
-    (status, [(header::CONTENT_TYPE, "application/json")], bytes).into_response()
-}
-
-fn json_error(status: StatusCode, message: &str) -> Response {
-    gitquarry_wire::ipc::json_error(status, message)
 }
 
 /// A read that failed (decrypt, corruption, the backend) is a 500, never the

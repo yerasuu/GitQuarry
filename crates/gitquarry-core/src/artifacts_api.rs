@@ -33,6 +33,7 @@ use gitquarry_wire::artifacts::{
     NamespaceOwner, NamespacePermissionRequest, NamespacePermissionResponse, PackageRemovalReport, PermissionLevel,
 };
 use gitquarry_wire::ipc::AcceptedTokens;
+use gitquarry_wire::ipc::json_error;
 use std::sync::Arc;
 
 /// Serves the artifacts routes on `bind` until the listener fails.
@@ -67,10 +68,6 @@ fn router(ctx: Arc<AppContext>) -> Router {
             crate::finish_writes::middleware,
         ))
         .with_state(ctx)
-}
-
-fn json_error(status: StatusCode, message: &str) -> Response {
-    gitquarry_wire::ipc::json_error(status, message)
 }
 
 /// A read that failed is a 500, never `ok: false`: a denial would hide the

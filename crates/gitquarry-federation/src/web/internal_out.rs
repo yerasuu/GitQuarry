@@ -19,12 +19,8 @@ use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use gitquarry_wire::Uid;
 use gitquarry_wire::address::shown_url;
+use gitquarry_wire::ipc::json_response;
 use serde::{Deserialize, Serialize};
-
-fn json_response<T: Serialize>(status: StatusCode, body: &T) -> Response {
-    let bytes = serde_json::to_vec(body).unwrap_or_else(|_| b"{}".to_vec());
-    (status, [(header::CONTENT_TYPE, "application/json")], bytes).into_response()
-}
 
 /// For peers that can't be read from the bucket: core treats any failure as
 /// "nothing to show", but must not be told there are no peers.

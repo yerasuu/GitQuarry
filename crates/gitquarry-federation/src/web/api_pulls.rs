@@ -19,8 +19,9 @@ use crate::state::State_;
 use axum::body::Bytes;
 use axum::extract::{Query, State};
 use axum::http::{HeaderMap, StatusCode, header};
-use axum::response::{IntoResponse, Response};
-use serde::{Deserialize, Serialize};
+use axum::response::Response;
+use gitquarry_wire::ipc::{json_error, json_response};
+use serde::Deserialize;
 use std::collections::HashMap;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -137,20 +138,6 @@ async fn authorize_read(
         Err(e) => return Err(Box::new(upstream_error(StatusCode::BAD_GATEWAY, "repo lookup", &e))),
     }
     authorize(state, headers, repo, Action::Read).await.map(|_| ())
-}
-
-fn json_response<T: Serialize>(status: StatusCode, body: &T) -> Response {
-    let bytes = serde_json::to_vec(body).unwrap_or_else(|_| b"{}".to_vec());
-    (status, [(header::CONTENT_TYPE, "application/json")], bytes).into_response()
-}
-
-#[derive(Serialize)]
-struct ApiError<'a> {
-    error: &'a str,
-}
-
-fn json_error(status: StatusCode, message: &str) -> Response {
-    json_response(status, &ApiError { error: message })
 }
 
 /// A storage or core failure must never read as a credential or access

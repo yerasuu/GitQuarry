@@ -12,18 +12,10 @@ use crate::{access, sister};
 use axum::body::Bytes;
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode, header};
-use axum::response::{IntoResponse, Response};
+use axum::response::Response;
 use gitquarry_wire::address::shown_url;
-use serde::{Deserialize, Serialize};
-
-fn json_response<T: Serialize>(status: StatusCode, body: &T) -> Response {
-    let bytes = serde_json::to_vec(body).unwrap_or_else(|_| b"{}".to_vec());
-    (status, [(header::CONTENT_TYPE, "application/json")], bytes).into_response()
-}
-
-fn json_error(status: StatusCode, message: &str) -> Response {
-    json_response(status, &serde_json::json!({ "error": message }))
-}
+use gitquarry_wire::ipc::{json_error, json_response};
+use serde::Deserialize;
 
 /// For a bucket that can't be read, where a 401 or an empty list would tell
 /// the sister something else: it lifts every ban a list leaves out.

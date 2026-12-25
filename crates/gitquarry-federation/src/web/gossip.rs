@@ -16,14 +16,10 @@ use crate::validate::instance_key;
 use crate::web::rate_limit_middleware::client_ip;
 use axum::body::Bytes;
 use axum::extract::{Query, State};
-use axum::http::{HeaderMap, StatusCode, header};
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
-use serde::{Deserialize, Serialize};
-
-fn json_response<T: Serialize>(status: StatusCode, body: &T) -> Response {
-    let bytes = serde_json::to_vec(body).unwrap_or_else(|_| b"{}".to_vec());
-    (status, [(header::CONTENT_TYPE, "application/json")], bytes).into_response()
-}
+use gitquarry_wire::ipc::json_response;
+use serde::Deserialize;
 
 fn unavailable(error: &anyhow::Error) -> Response {
     tracing::warn!(target: "gitquarry_federation::gossip", error = %format!("{error:#}"), "couldn't list the linked peers");

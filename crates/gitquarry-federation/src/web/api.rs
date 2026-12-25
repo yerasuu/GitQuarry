@@ -16,24 +16,11 @@ use crate::state::{FederationState, State_};
 use anyhow::Context;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode, header};
-use axum::response::{IntoResponse, Response};
+use axum::response::Response;
 use gitquarry_wire::address::shown_url;
+use gitquarry_wire::ipc::{json_error, json_response};
 use gitquarry_wire::{InstanceInfo, RepoSummary};
 use serde::Serialize;
-
-fn json_response<T: Serialize>(status: StatusCode, body: &T) -> Response {
-    let bytes = serde_json::to_vec(body).unwrap_or_else(|_| b"{}".to_vec());
-    (status, [(header::CONTENT_TYPE, "application/json")], bytes).into_response()
-}
-
-#[derive(Serialize)]
-struct ApiError<'a> {
-    error: &'a str,
-}
-
-fn json_error(status: StatusCode, message: &str) -> Response {
-    json_response(status, &ApiError { error: message })
-}
 
 fn bearer_token(headers: &HeaderMap) -> Option<String> {
     let value = headers.get(header::AUTHORIZATION)?.to_str().ok()?;
