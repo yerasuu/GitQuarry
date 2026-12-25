@@ -127,7 +127,7 @@ async fn leave(client: Client) {
     let mr = merge_request::get(&ctx, &proj, 1).await.unwrap().unwrap();
     assert_eq!(mr.status, MrStatus::Merged);
     assert_eq!(mr.merge_commit_sha, Some(merged));
-    let audited = audit::list_recent_for(&ctx.backend(), &ctx.cipher, "team/proj#1")
+    let audited = audit::list_recent_for(&ctx.backend(), &ctx.cipher, "team/proj!1")
         .await
         .unwrap();
     assert!(
