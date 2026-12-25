@@ -92,6 +92,27 @@ pub async fn avatar_content_types(
     Ok(found.items.into_iter().collect())
 }
 
+/// The accounts of `usernames`, by name. One that isn't an account, or whose
+/// record decrypts but doesn't parse (which is logged), is absent.
+///
+/// # Errors
+///
+/// A record can't be fetched or decrypted.
+pub async fn users_by_name(
+    backend: &Arc<dyn Backend>,
+    cipher: &Arc<Cipher>,
+    usernames: impl IntoIterator<Item = String>,
+) -> Result<HashMap<String, User>> {
+    let distinct: BTreeSet<String> = usernames.into_iter().collect();
+    let names = distinct.into_iter().collect();
+    let found = super::read_records("user", names, Undecodable::Skip, |username| async move {
+        let (user, _etag) = get_user(backend.as_ref(), cipher, &username).await?;
+        Ok(user.map(|user| (username, user)))
+    })
+    .await?;
+    Ok(found.items.into_iter().collect())
+}
+
 /// Batched email → `User` lookup for a set of raw git commit-author emails
 /// (`CommitInfo::author_email`, straight from `%ae`) — what `webui`'s commit
 /// tables need to credit a commit to an actual account (and its avatar)

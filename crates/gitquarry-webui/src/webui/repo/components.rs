@@ -57,7 +57,7 @@ pub(crate) fn unreadable_notice(count: usize, message: fn(Locale, usize) -> Stri
     }
 }
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
 use tokio::task::JoinSet;
@@ -108,7 +108,8 @@ impl AvatarMatches {
 
 /// # Errors
 ///
-/// The account behind a commit's author email can't be fetched or decrypted.
+/// The cached verdict on a commit's signature, or the account behind it or
+/// behind its author email, can't be fetched or decrypted.
 pub(crate) async fn commit_avatars(
     ctx: &AppContext,
     git_dir: &Path,
@@ -164,10 +165,7 @@ async fn avatars_for(
             // into a bucket write plus a `gpg` spawn inside the request.
             // A miss falls back to the neutral "signed" badge and is
             // computed out of band, so the next view has the exact verdict.
-            let cached = domain::commit_signature::cached_signer(&backend, &cipher, &sha, signature_status)
-                .await
-                .ok()
-                .flatten();
+            let cached = domain::commit_signature::cached_signer(&backend, &cipher, &sha, signature_status).await?;
             let signer = match cached {
                 Some(signer) => signer,
                 // Miss: compute it out of band so the next view is a hit,
@@ -184,16 +182,14 @@ async fn avatars_for(
                     None
                 }
             };
-            (sha, author_email, signer)
+            anyhow::Ok((sha, author_email, signer))
         });
     }
     let mut gpg_username_by_sha: HashMap<String, String> = HashMap::new();
     let mut instance_signed: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut fallback_email_by_sha: HashMap<String, String> = HashMap::new();
     while let Some(result) = set.join_next().await {
-        let Ok((sha, author_email, signer)) = result else {
-            continue;
-        };
+        let (sha, author_email, signer) = result??;
         match signer {
             Some(CommitSigner::User(username)) => {
                 gpg_username_by_sha.insert(sha, username);
@@ -219,20 +215,8 @@ async fn avatars_for(
     }
 
     // Distinct usernames only: the same author's commits collapse to one
-    // `get_user` instead of one per sha.
-    let distinct_usernames: BTreeSet<String> = gpg_username_by_sha.values().cloned().collect();
-    let mut user_set = JoinSet::new();
-    for username in distinct_usernames {
-        let backend = Arc::clone(&backend);
-        let cipher = Arc::clone(&cipher);
-        user_set.spawn(async move { access::get_user(backend.as_ref(), &cipher, &username).await.ok()?.0 });
-    }
-    let mut users_by_username: HashMap<String, User> = HashMap::new();
-    while let Some(result) = user_set.join_next().await {
-        if let Ok(Some(user)) = result {
-            users_by_username.insert(user.username.clone(), user);
-        }
-    }
+    // read instead of one per sha.
+    let users_by_username = access::users_by_name(&backend, &cipher, gpg_username_by_sha.values().cloned()).await?;
 
     let email_matches =
         access::avatar_by_commit_email(&backend, &cipher, fallback_email_by_sha.values().cloned()).await?;

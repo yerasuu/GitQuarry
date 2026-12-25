@@ -16,7 +16,9 @@ use crate::crypto::Cipher;
 use crate::git;
 use crate::storage::Backend;
 use crate::storage::commit_sig::{CommitSigCache, signing_epoch};
+use crate::storage::undecodable::is_undecodable;
 use anyhow::Result;
+use gitquarry_wire::without_contents;
 use russh::keys::ssh_key::SshSig;
 use std::path::Path;
 use std::sync::Arc;
@@ -92,6 +94,12 @@ pub async fn verified_signer(
 /// before it could answer. [`warm_signer`] is how a miss eventually becomes
 /// a hit; until it does the row renders with the neutral "signed" badge
 /// rather than the exact verdict.
+///
+/// A record that decrypts but doesn't parse reads as a miss.
+///
+/// # Errors
+///
+/// A record can't be fetched or decrypted.
 pub async fn cached_signer(
     backend: &Arc<dyn Backend>,
     cipher: &Arc<Cipher>,
@@ -101,9 +109,19 @@ pub async fn cached_signer(
     if signature_status == 'N' {
         return Ok(Some(None));
     }
-    let epoch = signing_epoch(backend.as_ref(), cipher).await?;
-    let (cached, _etag) = CommitSigCache::get(backend.as_ref(), cipher, sha).await?;
-    Ok(cached.filter(|c| c.epoch == epoch).map(|c| c.signer()))
+    let read = async {
+        let epoch = signing_epoch(backend.as_ref(), cipher).await?;
+        let (cached, _etag) = CommitSigCache::get(backend.as_ref(), cipher, sha).await?;
+        anyhow::Ok(cached.filter(|c| c.epoch == epoch).map(|c| c.signer()))
+    };
+    match read.await {
+        // The epoch is stored as JSON, the entries as MessagePack.
+        Err(e) if is_undecodable(&e) || e.is::<serde_json::Error>() => {
+            tracing::warn!(sha, error = %without_contents(&e), "a damaged signature record is read as a miss");
+            Ok(None)
+        }
+        read => read,
+    }
 }
 
 /// Shas a [`warm_signer`] task is already working on, so a page that shows

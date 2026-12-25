@@ -6,14 +6,17 @@ use axum::http::StatusCode;
 use gitquarry_core::auth::domain::user;
 use gitquarry_core::auth::entities::Permission;
 use gitquarry_core::domain::merge_request::{self, NewMergeRequest, NewReview};
+use gitquarry_core::storage::commit_sig::{bump_signing_epoch, signing_epoch};
 use gitquarry_core::storage::merge_requests::ReviewVerdict;
 use gitquarry_i18n::Locale;
 use gitquarry_test_support::{Page, Session, TrackerFixture, git, tracker_fixture};
 use gitquarry_tracker::domain::{board, issue, milestone};
 use gitquarry_tracker::storage::board::CardRef;
-use s3db::Collection;
+use s3db::{Collection, Singleton};
 use serde_json::{Value, json};
 use std::sync::Arc;
+
+const EPOCH_KEY: &str = ".conf/index/signing-epoch.json";
 
 async fn view(f: &TrackerFixture, query: &str, cookie: Option<&str>) -> String {
     let app = gitquarry_webui::webui::router(Arc::clone(&f.ctx));
@@ -439,4 +442,85 @@ async fn pages_with_avatars_fail_on_an_author_that_cannot_be_decrypted() {
         }
     }
     assert!(shown.is_empty(), "{shown:?}");
+}
+
+/// Makes the tip of `main` a commit that carries a signature, which is all a
+/// listing looks at before asking who signed it, and returns its sha.
+async fn sign_tip(f: &TrackerFixture) -> String {
+    let dir = f.work.path();
+    let raw = git(dir, &["cat-file", "commit", "main"]).await;
+    let (headers, message) = raw.split_once("\n\n").unwrap();
+    let signed = format!(
+        "{headers}\ngpgsig -----BEGIN PGP SIGNATURE-----\n \n AAAA\n -----END PGP SIGNATURE-----\n\n{message}\n"
+    );
+    std::fs::write(dir.join(".git/signed"), signed).unwrap();
+    let sha = git(dir, &["hash-object", "-t", "commit", "-w", ".git/signed"]).await;
+    git(dir, &["update-ref", "refs/heads/main", &sha]).await;
+    f.work.push(&f.repo, "refs/heads/main").await;
+    sha
+}
+
+const SIGNED_PAGES: [&str; 3] = ["view=summary", "view=log", "view=tree"];
+
+async fn statuses(f: &TrackerFixture) -> Vec<StatusCode> {
+    let app = gitquarry_webui::webui::router(Arc::clone(&f.ctx));
+    let mut statuses = Vec::new();
+    for query in SIGNED_PAGES {
+        statuses.push(Session::get_as(&app, &format!("/team/proj?{query}"), None).await.status);
+    }
+    statuses
+}
+
+/// A signature verdict, or the account it names, that couldn't be decrypted
+/// passed for a commit nobody had signed (#1072).
+#[tokio::test]
+async fn pages_with_avatars_fail_on_a_signature_verdict_or_signer_that_cannot_be_decrypted() {
+    for damaged in ["signer", "verdict", "epoch"] {
+        let f = tracker_fixture(&[("a.txt", "a\n")]).await;
+        // No address of the commit's, so only the verdict leads to it.
+        gitquarry_test_support::account(&f.ctx, "alice", None).await;
+        let sha = sign_tip(&f).await;
+        let backend = f.ctx.backend();
+        let epoch = signing_epoch(backend.as_ref(), &f.ctx.cipher).await.unwrap();
+        let verdicts = Collection::new(".conf/commit-sig");
+        let verdict = json!({"sha": sha, "verified_username": "alice", "epoch": epoch, "instance": false});
+        verdicts
+            .put(backend.as_ref(), &f.ctx.cipher, &sha, &verdict, None)
+            .await
+            .unwrap();
+        let ok = [StatusCode::OK; SIGNED_PAGES.len()];
+        assert_eq!(statuses(&f).await, ok, "{damaged}");
+
+        // Decrypts and doesn't parse: the page goes on without it.
+        match damaged {
+            "signer" => rewrite(&f, &Collection::new(".conf/users"), "alice", "pubkeys", json!("x")).await,
+            "verdict" => rewrite(&f, &verdicts, &sha, "epoch", json!("x")).await,
+            _ => {
+                bump_signing_epoch(backend.as_ref(), &f.ctx.cipher).await;
+                let (_sealed, etag) = backend.get(EPOCH_KEY).await.unwrap();
+                Singleton::new(EPOCH_KEY)
+                    .put(backend.as_ref(), &f.ctx.cipher, &json!({"epoch": "x"}), etag.as_deref())
+                    .await
+                    .map(drop)
+                    .unwrap();
+            }
+        }
+        assert_eq!(statuses(&f).await, ok, "{damaged}");
+
+        let key = match damaged {
+            "signer" => ".conf/users/alice.json".to_string(),
+            "verdict" => verdicts.key(&sha).unwrap(),
+            _ => EPOCH_KEY.to_string(),
+        };
+        let (_sealed, etag) = backend.get(&key).await.unwrap();
+        backend
+            .put_cas(&key, b"not sealed".to_vec(), etag.as_deref())
+            .await
+            .unwrap();
+        assert_eq!(
+            statuses(&f).await,
+            [StatusCode::INTERNAL_SERVER_ERROR; SIGNED_PAGES.len()],
+            "{damaged}"
+        );
+    }
 }
