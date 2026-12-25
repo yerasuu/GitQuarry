@@ -79,8 +79,65 @@ fn json_len<T: Serialize>(value: &T) -> Result<usize, ApiError> {
         .map_err(|e| ApiError::internal(&anyhow::Error::new(e)))
 }
 
-/// One page of `entries`, keyed and oldest first, after the key the cursor
-/// holds. A page ends before `limit` rather than go over the response cap.
+/// The entries of a thread that [`page_of`] needs for one page: those after the
+/// cursor's key, and one more than `limit`, which tells that there is a next
+/// page. The thread is read to its end all the same, since every page counts
+/// what is damaged in all of it.
+struct Window<T> {
+    /// The last entry's key: they sort by the time they were made, and one
+    /// deleted between two pages moves no other.
+    after: Option<String>,
+    limit: usize,
+    entries: Vec<(String, T)>,
+}
+
+impl<T> Window<T> {
+    fn new(ctx: &AppContext, page: &PageRequest, scope: &str) -> Result<Self, ApiError> {
+        Ok(Window {
+            after: page.position(&ctx.cipher, scope)?,
+            limit: page.limit(),
+            entries: Vec::new(),
+        })
+    }
+
+    fn offer(&mut self, key: String, entry: T) {
+        if self.entries.len() <= self.limit && self.after.as_ref().is_none_or(|after| key > *after) {
+            self.entries.push((key, entry));
+        }
+    }
+}
+
+/// The start of a thread that is enough to fill a view, and how long the
+/// thread is. What is over is told from the text alone, which takes no less
+/// room in the answer than here.
+pub(super) struct Head<T> {
+    pub(super) entries: Vec<(String, T)>,
+    pub(super) total: usize,
+    room: usize,
+}
+
+impl<T> Head<T> {
+    pub(super) fn new(ctx: &AppContext) -> Self {
+        Head {
+            entries: Vec::new(),
+            total: 0,
+            room: ctx.api_limits.max_response_bytes(),
+        }
+    }
+
+    /// `text` is the length of what `entry` says, its key aside. The one that
+    /// goes over the room is kept, for [`Room`] to stop at.
+    pub(super) fn offer(&mut self, key: String, entry: T, text: usize) {
+        self.total += 1;
+        if self.room > 0 {
+            self.room = self.room.saturating_sub(key.len() + text);
+            self.entries.push((key, entry));
+        }
+    }
+}
+
+/// One page of `entries`, keyed, oldest first and what a [`Window`] kept. A
+/// page ends before `limit` rather than go over the response cap.
 fn page_of<T: Serialize>(
     ctx: &AppContext,
     page: &PageRequest,
@@ -88,12 +145,7 @@ fn page_of<T: Serialize>(
     entries: impl Iterator<Item = (String, T)>,
     unreadable: usize,
 ) -> Result<Response, ApiError> {
-    // The last entry's key: they sort by the time they were made, and one
-    // deleted between two pages moves no other.
-    let after = page.position(&ctx.cipher, scope)?;
-    let mut entries = entries
-        .filter(|(key, _)| after.as_ref().is_none_or(|after| key > after))
-        .peekable();
+    let mut entries = entries.peekable();
     let mut room = Room::beside(ctx, &())?;
     let mut items = Vec::with_capacity(page.limit());
     let mut last = None;
@@ -141,14 +193,15 @@ pub(in crate::api) async fn comments(
         .await
         .map_err(internal)?
         .ok_or_else(no_such_mr)?;
-    let listed = mrs::list_readable_comments(&ctx, target, number)
+    let mut window = Window::new(&ctx, &page, &scope)?;
+    let unreadable = mrs::visit_readable_comments(&ctx, target, number, |key, comment| window.offer(key, comment))
         .await
         .map_err(internal)?;
-    let entries = listed
-        .items
+    let entries = window
+        .entries
         .into_iter()
         .map(|(key, comment)| (key.clone(), CommentBody::from((key, comment))));
-    page_of(&ctx, &page, &scope, entries, listed.unreadable)
+    page_of(&ctx, &page, &scope, entries, unreadable)
 }
 
 /// `GET /_api/v1/repos/{uid}/merges/{number}/reviews`: one page of the merge
@@ -170,12 +223,13 @@ pub(in crate::api) async fn reviews(
         .map_err(internal)?
         .ok_or_else(no_such_mr)?;
     let head_sha = mrs::source_head(&ctx, target, &mr).await.map_err(internal)?;
-    let listed = mrs::list_readable_reviews(&ctx, target, number)
+    let mut window = Window::new(&ctx, &page, &scope)?;
+    let unreadable = mrs::visit_readable_reviews(&ctx, target, number, |key, review| window.offer(key, review))
         .await
         .map_err(internal)?;
-    let entries = listed
-        .items
+    let entries = window
+        .entries
         .into_iter()
         .map(|(key, review)| (key, ReviewBody::new(review, head_sha.as_deref())));
-    page_of(&ctx, &page, &scope, entries, listed.unreadable)
+    page_of(&ctx, &page, &scope, entries, unreadable)
 }

@@ -1,7 +1,10 @@
-use gitquarry_core::storage::Cas;
 use gitquarry_core::storage::merge_requests::*;
 use gitquarry_core::storage::uid::Uid;
+use gitquarry_core::storage::{Backend, Cas};
 use gitquarry_test_support::{backend, cipher};
+use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn sample(number: u64) -> MergeRequestMeta {
     MergeRequestMeta {
@@ -481,4 +484,93 @@ async fn a_review_that_does_not_decrypt_is_an_error_not_a_shorter_list() {
         .unwrap();
 
     assert!(list_mr_reviews(&backend, &cipher, &uid, 1).await.is_err());
+}
+
+/// A bucket whose reads take a moment, counting how many are under way.
+#[derive(Debug)]
+struct Crowded {
+    inner: Arc<dyn Backend>,
+    now: AtomicUsize,
+    most: AtomicUsize,
+}
+
+#[async_trait::async_trait]
+impl Backend for Crowded {
+    async fn get(&self, key: &str) -> anyhow::Result<(Vec<u8>, Option<String>)> {
+        let now = self.now.fetch_add(1, Ordering::SeqCst) + 1;
+        self.most.fetch_max(now, Ordering::SeqCst);
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        let read = self.inner.get(key).await;
+        self.now.fetch_sub(1, Ordering::SeqCst);
+        read
+    }
+    async fn put_cas(&self, key: &str, body: Vec<u8>, expected_etag: Option<&str>) -> anyhow::Result<Cas> {
+        self.inner.put_cas(key, body, expected_etag).await
+    }
+    async fn delete(&self, key: &str) -> anyhow::Result<s3db::DeleteOutcome> {
+        self.inner.delete(key).await
+    }
+    async fn delete_cas(&self, key: &str, expected_etag: &str) -> anyhow::Result<Cas> {
+        self.inner.delete_cas(key, expected_etag).await
+    }
+    async fn delete_many(&self, keys: &[String]) -> anyhow::Result<s3db::DeleteOutcome> {
+        self.inner.delete_many(keys).await
+    }
+    async fn list_prefix(&self, prefix: &str) -> anyhow::Result<Vec<(String, u64)>> {
+        self.inner.list_prefix(prefix).await
+    }
+    async fn put_stream(&self, key: &str, source: &Path) -> anyhow::Result<()> {
+        self.inner.put_stream(key, source).await
+    }
+    async fn get_stream(&self, key: &str, dest: &Path) -> anyhow::Result<()> {
+        self.inner.get_stream(key, dest).await
+    }
+    async fn get_range(&self, key: &str, offset: u64, len: u64) -> anyhow::Result<Vec<u8>> {
+        self.inner.get_range(key, offset, len).await
+    }
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+}
+
+/// Anyone who may comment decides how long a thread is, and every read under
+/// way holds a connection and its whole object.
+#[tokio::test]
+async fn a_long_listing_is_read_a_few_objects_at_a_time_and_in_order() {
+    const COUNT: u64 = 150;
+    const AT_ONCE: usize = 32;
+    let dir = tempfile::tempdir().unwrap();
+    let plain = backend(dir.path());
+    let cipher = cipher();
+    let uid = Uid::from("team/proj".to_string());
+    for number in 1..=COUNT {
+        put_merge_request(plain.as_ref(), &cipher, &uid, &sample(number), None)
+            .await
+            .unwrap();
+        let comment = MrComment {
+            body: number.to_string(),
+            ..Default::default()
+        };
+        add_mr_comment(plain.as_ref(), &cipher, &uid, 1, &comment)
+            .await
+            .unwrap();
+    }
+    let crowded = Arc::new(Crowded {
+        inner: plain,
+        now: AtomicUsize::new(0),
+        most: AtomicUsize::new(0),
+    });
+    let backend = Arc::clone(&crowded) as Arc<dyn Backend>;
+
+    let comments = list_mr_comments(&backend, &cipher, &uid, 1).await.unwrap();
+    let bodies: Vec<u64> = comments.iter().map(|c| c.body.parse().unwrap()).collect();
+    assert_eq!(bodies, (1..=COUNT).collect::<Vec<_>>());
+    let most = crowded.most.swap(0, Ordering::SeqCst);
+    assert!((2..=AT_ONCE).contains(&most), "{most} comments read at once");
+
+    let mrs = list_merge_requests(&backend, &cipher, &uid).await.unwrap();
+    let numbers: Vec<u64> = mrs.iter().map(|mr| mr.number).collect();
+    assert_eq!(numbers, (1..=COUNT).rev().collect::<Vec<_>>());
+    let most = crowded.most.load(Ordering::SeqCst);
+    assert!((2..=AT_ONCE).contains(&most), "{most} merge requests read at once");
 }

@@ -34,7 +34,7 @@ pub use push::source_push_consumer;
 pub use rejection::{Rejection, RejectionKind};
 pub use review::{
     CountedReviews, NewReview, ReviewSummary, add_review, counted_reviews, list_readable_reviews, list_reviews,
-    preview_review, review_is_current, review_summary,
+    preview_review, review_is_current, review_summary, visit_readable_reviews,
 };
 pub use state::{StateChange, StatusFilter, matches_query, may_manage, may_merge};
 
@@ -574,6 +574,21 @@ pub async fn list_readable_comments(
     number: u64,
 ) -> Result<PartialListing<(String, MrComment)>> {
     merge_requests::list_readable_mr_comments_with_keys(&ctx.backend(), &ctx.cipher, &target.uid, number).await
+}
+
+/// [`list_readable_comments`] for a caller that keeps few of them, see
+/// [`merge_requests::visit_readable_mr_comments`].
+///
+/// # Errors
+///
+/// As [`list_readable_comments`].
+pub async fn visit_readable_comments(
+    ctx: &AppContext,
+    target: &ResolvedRepo,
+    number: u64,
+    visit: impl FnMut(String, MrComment),
+) -> Result<usize> {
+    merge_requests::visit_readable_mr_comments(ctx.backend().as_ref(), &ctx.cipher, &target.uid, number, visit).await
 }
 
 /// `Err` if `comment_id` doesn't exist or `actor` isn't the comment's own

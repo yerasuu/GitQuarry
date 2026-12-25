@@ -1,4 +1,4 @@
-use super::thread::Room;
+use super::thread::{Head, Room};
 use super::{Access, Gate, MrBody, MrNumber, Verdict, domain_error, no_such_mr};
 use crate::api::auth::{ApiPrincipal, Area};
 use crate::api::cursor::{self, Page, PageRequest, PartialPage};
@@ -323,31 +323,42 @@ pub(super) async fn view_resource(
 
     // Showing what can be read is safe: a merge reads the reviews again and
     // refuses on a damaged one.
-    let listed_reviews = mrs::list_readable_reviews(ctx, target, number)
-        .await
-        .map_err(internal)?;
-    let mut unreadable = listed_reviews.unreadable;
-    let reviews: Vec<_> = listed_reviews.items.into_iter().map(|(_key, review)| review).collect();
+    let mut reviews = Vec::new();
+    let mut room = ctx.api_limits.max_response_bytes();
+    let mut unreadable = mrs::visit_readable_reviews(ctx, target, number, |_key, mut review| {
+        // The summary goes by every review, but the answer has no room for one
+        // that comes after this many bytes of others.
+        if room == 0 {
+            review.body = String::new();
+        }
+        room = room.saturating_sub(review.body.len());
+        reviews.push(review);
+    })
+    .await
+    .map_err(internal)?;
     let summary = mrs::counted_reviews(ctx, target, &gate.target.full_name, &reviews, head_sha.as_deref())
         .await
         .map_err(internal)?
         .counted;
-    let listed_comments = mrs::list_readable_comments(ctx, target, number)
-        .await
-        .map_err(internal)?;
-    unreadable += listed_comments.unreadable;
+    let mut head = Head::new(ctx);
+    unreadable += mrs::visit_readable_comments(ctx, target, number, |key, comment| {
+        let text = comment.body.len();
+        head.offer(key, comment, text);
+    })
+    .await
+    .map_err(internal)?;
 
     let can_write = principal.ceiling(Area::Repo, &target.uid) >= Some(Permission::Developer);
     let can_manage = can_write && mrs::may_manage(&mr.author, &principal.user().username, Some(gate.permission));
     let can_merge = gate.can_merge(ctx, principal).await?;
     let (id, stamps) = gate.identity(&mr);
     let reviews_total = reviews.len();
-    let comments_total = listed_comments.items.len();
+    let comments_total = head.total;
     let reviews: Vec<_> = reviews
         .into_iter()
         .map(|review| ReviewBody::new(review, head_sha.as_deref()))
         .collect();
-    let comments: Vec<_> = listed_comments.items.into_iter().map(CommentBody::from).collect();
+    let comments: Vec<_> = head.entries.into_iter().map(CommentBody::from).collect();
     let mut body = ViewBody {
         mr: MrBody::from(mr),
         source_repo,

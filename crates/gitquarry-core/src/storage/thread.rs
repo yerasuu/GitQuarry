@@ -15,7 +15,6 @@ use futures::stream::{self, StreamExt};
 use gitquarry_wire::PartialListing;
 use s3db::Collection;
 use serde::Serialize;
-use std::sync::Arc;
 
 /// Same timestamp+random key scheme as `storage::audit::entry_key`, but
 /// nanosecond- rather than millisecond-precision: two comments posted back
@@ -55,19 +54,22 @@ pub async fn append_to_thread<T: Serialize + Sync>(
     }
 }
 
-/// Every object in an append-only thread collection, oldest first, fetched
-/// concurrently but re-sorted by the original (already-chronological)
-/// listing order rather than by completion order — same reasoning as
-/// `storage::audit::list_recent`. Each entry keeps its own storage key:
+/// Every object in an append-only thread collection, oldest first: names sort
+/// by the time they were made. Each entry keeps its own storage key:
 /// `mirror::external`'s Track B MR sync needs a stable per-comment identity
 /// (`ExternalPrLink::synced_local_comment_keys`), and neither `MrComment` nor
 /// `MrReview` carries an id of its own on the wire.
-pub async fn list_thread<T: serde::de::DeserializeOwned + Default + Send + 'static>(
+pub async fn list_thread<T: serde::de::DeserializeOwned + Default>(
     collection: Collection,
-    backend: &Arc<dyn Backend>,
-    cipher: &Arc<Cipher>,
+    backend: &dyn Backend,
+    cipher: &Cipher,
 ) -> Result<Vec<(String, T)>> {
-    Ok(scan_thread(collection, backend, cipher, Undecodable::Fail).await?.items)
+    let names = collection.list_names(backend).await?;
+    Ok(
+        scan(&collection, names, "thread entry", backend, cipher, Undecodable::Fail)
+            .await?
+            .items,
+    )
 }
 
 /// [`list_thread`] for a page that shows the thread: an entry that was
@@ -78,53 +80,95 @@ pub async fn list_thread<T: serde::de::DeserializeOwned + Default + Send + 'stat
 /// # Errors
 ///
 /// As [`list_thread`] for anything else, a failed decrypt included.
-pub async fn list_readable_thread<T: serde::de::DeserializeOwned + Default + Send + 'static>(
+pub async fn list_readable_thread<T: serde::de::DeserializeOwned + Default>(
     collection: Collection,
-    backend: &Arc<dyn Backend>,
-    cipher: &Arc<Cipher>,
+    backend: &dyn Backend,
+    cipher: &Cipher,
 ) -> Result<PartialListing<(String, T)>> {
-    scan_thread(collection, backend, cipher, Undecodable::Skip).await
+    let names = collection.list_names(backend).await?;
+    scan(&collection, names, "thread entry", backend, cipher, Undecodable::Skip).await
 }
 
-async fn scan_thread<T: serde::de::DeserializeOwned + Default + Send + 'static>(
+/// [`list_readable_thread`] for a caller that has to go through the whole
+/// thread but keeps little of it: hands each entry to `visit`, oldest first,
+/// and gives the count of those that can't be parsed. A thread is as long as
+/// whoever may comment makes it, so holding all of it is worth avoiding.
+///
+/// # Errors
+///
+/// As [`list_readable_thread`], with the entries before the one that failed
+/// already visited.
+pub async fn visit_readable_thread<T: serde::de::DeserializeOwned + Default>(
     collection: Collection,
-    backend: &Arc<dyn Backend>,
-    cipher: &Arc<Cipher>,
+    backend: &dyn Backend,
+    cipher: &Cipher,
+    visit: impl FnMut(String, T),
+) -> Result<usize> {
+    let names = collection.list_names(backend).await?;
+    visit_records(
+        &collection,
+        names,
+        "thread entry",
+        backend,
+        cipher,
+        Undecodable::Skip,
+        visit,
+    )
+    .await
+}
+
+/// The records `names` of `collection`, in that order; `what` names one in an
+/// error.
+pub(super) async fn scan<T: serde::de::DeserializeOwned + Default>(
+    collection: &Collection,
+    names: Vec<String>,
+    what: &str,
+    backend: &dyn Backend,
+    cipher: &Cipher,
     undecodable: Undecodable,
 ) -> Result<PartialListing<(String, T)>> {
-    let names = collection.list_names(backend.as_ref()).await?;
+    let mut items = Vec::with_capacity(names.len());
+    let keep = |key, value| items.push((key, value));
+    let unreadable = visit_records(collection, names, what, backend, cipher, undecodable, keep).await?;
+    Ok(PartialListing { items, unreadable })
+}
 
-    let mut set = tokio::task::JoinSet::new();
-    for (index, name) in names.into_iter().enumerate() {
-        let collection = collection.clone();
-        let backend = Arc::clone(backend);
-        let cipher = Arc::clone(cipher);
-        set.spawn(async move {
-            let result = collection.get::<T>(backend.as_ref(), &cipher, &name).await;
-            (index, name, result)
-        });
-    }
-    let mut found = Vec::new();
+async fn visit_records<T: serde::de::DeserializeOwned + Default>(
+    collection: &Collection,
+    names: Vec<String>,
+    what: &str,
+    backend: &dyn Backend,
+    cipher: &Cipher,
+    undecodable: Undecodable,
+    mut visit: impl FnMut(String, T),
+) -> Result<usize> {
     let mut unreadable = 0;
-    while let Some(result) = set.join_next().await {
-        let (index, key, read) = result.context("a thread read task failed")?;
+    let mut reads = stream::iter(names)
+        .map(|key| async move {
+            let read = collection.get::<T>(backend, cipher, &key).await;
+            (key, read)
+        })
+        .buffered(READS_AT_ONCE);
+    while let Some((key, read)) = reads.next().await {
         match read {
+            Ok((Some(value), _etag)) => visit(key, value),
             // An entry deleted between the listing and the read is a
             // legitimate race; one that fails to open is not, and must not
             // shorten the thread unannounced.
-            Ok((value, _etag)) => found.extend(value.map(|value| (index, key, value))),
+            Ok((None, _etag)) => {}
             Err(e) if undecodable == Undecodable::Skip && is_undecodable(&e) => {
-                tracing::warn!(target: "gitquarry_core::storage::thread", entry = %key, error = %format!("{e:#}"), "a thread entry can't be parsed; left out of a listing");
+                warn_undecodable(collection, &key, &e);
                 unreadable += 1;
             }
-            Err(e) => return Err(e.context(format!("reading thread entry {key}"))),
+            Err(e) => return Err(e.context(format!("reading {what} {key}"))),
         }
     }
-    found.sort_unstable_by_key(|(index, _, _)| *index);
-    Ok(PartialListing {
-        items: found.into_iter().map(|(_, key, value)| (key, value)).collect(),
-        unreadable,
-    })
+    Ok(unreadable)
+}
+
+fn warn_undecodable(collection: &Collection, name: &str, error: &anyhow::Error) {
+    let record = collection.key(name).unwrap_or_else(|_| name.to_string());
+    tracing::warn!(target: "gitquarry_core::storage::thread", %record, error = %format!("{error:#}"), "a record can't be parsed; left out of a listing");
 }
 
 /// How much of a listing [`list_newest_readable`] gives.
@@ -144,9 +188,10 @@ pub struct ThreadTail<T> {
     pub omitted: usize,
 }
 
-/// Entries [`read_within`] reads at once, and so holds beyond the
-/// ones it keeps.
-const TAIL_READS: usize = 32;
+/// Records a listing reads at once. Each read under way holds a connection to
+/// the bucket and its whole object, and how many there are to read is up to
+/// whoever may write them.
+const READS_AT_ONCE: usize = 32;
 
 /// The newest entries of a thread that fit in `limit`, for an answer that has
 /// no second page. Unlike [`list_readable_thread`] it doesn't read the rest,
@@ -190,7 +235,7 @@ pub(super) async fn read_within<T: Serialize + serde::de::DeserializeOwned + Def
             let read = collection.get::<T>(backend, cipher, &key).await;
             (key, read)
         })
-        .buffered(TAIL_READS);
+        .buffered(READS_AT_ONCE);
     let mut items = Vec::new();
     let mut unreadable = 0;
     let mut room = limit.bytes;
@@ -204,11 +249,10 @@ pub(super) async fn read_within<T: Serialize + serde::de::DeserializeOwned + Def
                 room = left;
                 items.push(value);
             }
-            // Deleted since the listing, as in `scan_thread`.
+            // Deleted since the listing, as in `visit_records`.
             Ok((None, _etag)) => {}
             Err(e) if is_undecodable(&e) => {
-                let record = collection.key(&key).unwrap_or(key);
-                tracing::warn!(target: "gitquarry_core::storage::thread", %record, error = %format!("{e:#}"), "a record can't be parsed; left out of a listing");
+                warn_undecodable(collection, &key, &e);
                 unreadable += 1;
             }
             Err(e) => return Err(e.context(format!("reading listed record {key}"))),

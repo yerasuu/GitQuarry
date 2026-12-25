@@ -1414,6 +1414,18 @@ async fn merge_request_comments_are_paged_like_every_other_list() {
     let page = body(&fx.call(Method::GET, &at(number, ""), &bob, None, None).await);
     assert_eq!(page["unreadable"], 1);
     assert_eq!(page["items"].as_array().unwrap().len(), 2);
+    // Counted on every page, not only on the one it would be in.
+    let mut uri = at(number, "?limit=1");
+    for last in [false, true] {
+        let page = body(&fx.call(Method::GET, &uri, &bob, None, None).await);
+        assert_eq!(page["unreadable"], 1, "{page}");
+        assert_eq!(page["items"].as_array().unwrap().len(), 1, "{page}");
+        assert_eq!(page["next_cursor"].is_null(), last, "{page}");
+        uri = at(
+            number,
+            &format!("?limit=1&cursor={}", page["next_cursor"].as_str().unwrap_or_default()),
+        );
+    }
 }
 
 /// Every page of `uri`, none of which may count a damaged record.

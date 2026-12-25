@@ -103,6 +103,21 @@ pub async fn list_readable_reviews(
     merge_requests::list_readable_mr_reviews(&ctx.backend(), &ctx.cipher, &target.uid, number).await
 }
 
+/// [`list_readable_reviews`] for a caller that keeps few of them, see
+/// [`merge_requests::visit_readable_mr_reviews`].
+///
+/// # Errors
+///
+/// As [`list_readable_reviews`].
+pub async fn visit_readable_reviews(
+    ctx: &AppContext,
+    target: &ResolvedRepo,
+    number: u64,
+    visit: impl FnMut(String, MrReview),
+) -> Result<usize> {
+    merge_requests::visit_readable_mr_reviews(ctx.backend().as_ref(), &ctx.cipher, &target.uid, number, visit).await
+}
+
 /// Who currently approves and who currently requests changes, both sorted
 /// by username for a stable render.
 #[derive(Debug, Default, PartialEq, Eq)]

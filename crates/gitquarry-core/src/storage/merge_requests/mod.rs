@@ -17,10 +17,10 @@
 use super::removal::delete_confirmed;
 use super::thread::{TailLimit, ThreadTail};
 use super::uid::Uid;
-use super::undecodable::{Undecodable, is_undecodable};
+use super::undecodable::Undecodable;
 use super::{Backend, Cas, REPOS_PREFIX};
 use crate::crypto::Cipher;
-use anyhow::{Context, Result, bail};
+use anyhow::{Result, bail};
 use gitquarry_wire::{MrList, PartialListing};
 use s3db::Collection;
 use serde::{Deserialize, Serialize};
@@ -187,33 +187,21 @@ async fn scan_merge_requests(
     let collection = merges_collection(uid);
     let names = merge_request_names(&collection, backend.as_ref()).await?;
 
-    let mut set = tokio::task::JoinSet::new();
-    for name in names {
-        let collection = collection.clone();
-        let backend = Arc::clone(backend);
-        let cipher = Arc::clone(cipher);
-        set.spawn(async move {
-            let read = collection
-                .get::<MergeRequestMeta>(backend.as_ref(), &cipher, &name)
-                .await;
-            (name, read)
-        });
-    }
-    let mut items = Vec::new();
-    let mut unreadable = 0;
-    while let Some(result) = set.join_next().await {
-        let (name, read) = result.context("a merge request read task failed")?;
-        match read {
-            Ok((mr, _etag)) => items.extend(mr),
-            Err(e) if undecodable == Undecodable::Skip && is_undecodable(&e) => {
-                tracing::warn!(target: "gitquarry_core::storage::merge_requests", repo = %uid, merge_request = %name, error = %format!("{e:#}"), "a merge request can't be parsed; left out of a listing");
-                unreadable += 1;
-            }
-            Err(e) => return Err(e.context(format!("reading merge request {name}"))),
-        }
-    }
+    let found = super::thread::scan(
+        &collection,
+        names,
+        "merge request",
+        backend.as_ref(),
+        cipher,
+        undecodable,
+    )
+    .await?;
+    let mut items: Vec<MergeRequestMeta> = found.items.into_iter().map(|(_name, mr)| mr).collect();
     items.sort_unstable_by_key(|mr| std::cmp::Reverse(mr.number));
-    Ok(PartialListing { items, unreadable })
+    Ok(PartialListing {
+        items,
+        unreadable: found.unreadable,
+    })
 }
 
 fn mr_comments_collection(uid: &Uid, number: u64) -> Collection {
@@ -246,7 +234,7 @@ pub async fn list_mr_reviews(
     number: u64,
 ) -> Result<Vec<MrReview>> {
     Ok(
-        super::thread::list_thread(mr_reviews_collection(uid, number), backend, cipher)
+        super::thread::list_thread(mr_reviews_collection(uid, number), backend.as_ref(), cipher)
             .await?
             .into_iter()
             .map(|(_key, review)| review)
@@ -265,7 +253,23 @@ pub async fn list_readable_mr_reviews(
     uid: &Uid,
     number: u64,
 ) -> Result<PartialListing<(String, MrReview)>> {
-    super::thread::list_readable_thread(mr_reviews_collection(uid, number), backend, cipher).await
+    super::thread::list_readable_thread(mr_reviews_collection(uid, number), backend.as_ref(), cipher).await
+}
+
+/// Goes through the reviews on `number` without holding them, see
+/// [`super::thread::visit_readable_thread`].
+///
+/// # Errors
+///
+/// As [`super::thread::visit_readable_thread`].
+pub async fn visit_readable_mr_reviews(
+    backend: &dyn Backend,
+    cipher: &Cipher,
+    uid: &Uid,
+    number: u64,
+    visit: impl FnMut(String, MrReview),
+) -> Result<usize> {
+    super::thread::visit_readable_thread(mr_reviews_collection(uid, number), backend, cipher, visit).await
 }
 
 /// The newest reviews on `number` that fit in `limit`, see
@@ -324,7 +328,7 @@ pub async fn list_mr_comments_with_keys(
     uid: &Uid,
     number: u64,
 ) -> Result<Vec<(String, MrComment)>> {
-    super::thread::list_thread(mr_comments_collection(uid, number), backend, cipher).await
+    super::thread::list_thread(mr_comments_collection(uid, number), backend.as_ref(), cipher).await
 }
 
 /// [`list_mr_comments_with_keys`] to show them, see
@@ -339,7 +343,22 @@ pub async fn list_readable_mr_comments_with_keys(
     uid: &Uid,
     number: u64,
 ) -> Result<PartialListing<(String, MrComment)>> {
-    super::thread::list_readable_thread(mr_comments_collection(uid, number), backend, cipher).await
+    super::thread::list_readable_thread(mr_comments_collection(uid, number), backend.as_ref(), cipher).await
+}
+
+/// [`visit_readable_mr_reviews`] for the comments.
+///
+/// # Errors
+///
+/// As [`super::thread::visit_readable_thread`].
+pub async fn visit_readable_mr_comments(
+    backend: &dyn Backend,
+    cipher: &Cipher,
+    uid: &Uid,
+    number: u64,
+    visit: impl FnMut(String, MrComment),
+) -> Result<usize> {
+    super::thread::visit_readable_thread(mr_comments_collection(uid, number), backend, cipher, visit).await
 }
 
 /// [`list_newest_mr_reviews`] for the comments.
