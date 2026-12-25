@@ -182,7 +182,6 @@ async fn execute(
         run.snapshot_id = Some(manifest.id);
     }
 
-    // Before retention, which may take the replica's copy of a file named here.
     if selection.includes(Class::Entities) {
         let replica = resolved.replica.then_some(&resolved.backend);
         source_gaps::note_versions_without_blobs(backend, replica, source.cipher, concurrency, run).await?;
@@ -225,9 +224,12 @@ async fn execute(
                 "backup retention applied"
             );
         }
+        run.note_kept(outcome.kept, outcome.kept_total);
     }
     if let Some(keep) = settings.backup_keep {
-        prune::prune_snapshots(&resolved.backend, &resolved.cipher, keep).await?;
+        // After the replica's own retention: a copy it still holds spares a snapshot.
+        let outcome = prune::prune_snapshots(backend, source.cipher, &resolved.backend, &resolved.cipher, keep).await?;
+        run.note_kept(outcome.kept, outcome.kept_total);
     }
     if let Some(months) = settings.backup_audit_keep_months.filter(|_| resolved.replica) {
         prune::prune_audit_months(&resolved.backend, months).await?;

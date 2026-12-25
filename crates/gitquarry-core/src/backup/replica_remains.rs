@@ -36,7 +36,7 @@ pub(super) async fn note_versions_without_blobs(
     run: &mut BackupRun,
 ) -> Result<()> {
     let mut checks = std::pin::pin!(
-        only_at_replica(src, dest, PACKAGES_PREFIX)
+        only_at_backup(src, dest, "", PACKAGES_PREFIX)
             .try_filter(|key| std::future::ready(inventory::is_package_version(key)))
             .map_ok(|key| async move {
                 let lacking = lacking_blobs(dest.as_ref(), cipher, &key).await;
@@ -77,18 +77,22 @@ pub(super) async fn lacking_blobs(backend: &dyn Backend, cipher: &Cipher, key: &
     Ok(lacking)
 }
 
-/// The keys under `prefix` that `dest` holds and `src` doesn't.
-fn only_at_replica(
+/// The keys under `prefix` that `src` doesn't hold and `dest` does, behind `base`:
+/// nothing for the replica, a snapshot's own directory with its trailing `/`.
+pub(super) fn only_at_backup(
     src: &Arc<dyn Backend>,
     dest: &Arc<dyn Backend>,
+    base: &str,
     prefix: &str,
 ) -> impl Stream<Item = Result<String>> + use<> {
     let src_keys = KeyPages::new(Arc::clone(src), prefix);
-    let dest_keys = KeyPages::new(Arc::clone(dest), prefix);
+    let dest_keys = KeyPages::new(Arc::clone(dest), &format!("{base}{prefix}"));
+    let base_len = base.len();
     stream::try_unfold(
         (src_keys, dest_keys, None::<String>),
-        |(mut src_keys, mut dest_keys, mut src_next)| async move {
-            while let Some((key, _size)) = dest_keys.next().await? {
+        move |(mut src_keys, mut dest_keys, mut src_next)| async move {
+            while let Some((mut key, _size)) = dest_keys.next().await? {
+                key.drain(..base_len);
                 while src_next.as_ref().is_none_or(|src_key| *src_key < key) {
                     let Some((src_key, _size)) = src_keys.next().await? else {
                         src_next = None;

@@ -191,6 +191,17 @@ fn print_report(run: &BackupRun) {
             warn!("    - {version}");
         }
     }
+    if !run.kept.is_empty() {
+        warn!(
+            "  kept by retention, as the last copy of something this server lost and still needs, or that can't be told \
+             ({} total, first {}); copy it back from the backup:",
+            run.kept_total,
+            run.kept.len()
+        );
+        for kept in &run.kept {
+            warn!("    - {kept}");
+        }
+    }
     if !run.incomplete_versions.is_empty() {
         warn!(
             "  package versions deleted here that the replica keeps without some of their files ({} total, first {}); \

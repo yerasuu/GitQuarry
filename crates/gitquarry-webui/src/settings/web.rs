@@ -998,6 +998,12 @@ fn render_backup_page(
                                 ul { @for version in &run.broken_versions { li { code { (version) } } } }
                             }
                         }
+                        @if !run.kept.is_empty() {
+                            details {
+                                summary { (t::settings_backup_kept_heading(locale)) " (" (run.kept_total) ")" }
+                                ul { @for kept in &run.kept { li { code { (kept) } } } }
+                            }
+                        }
                         @if !run.incomplete_versions.is_empty() {
                             details {
                                 summary {

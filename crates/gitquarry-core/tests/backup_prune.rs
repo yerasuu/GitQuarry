@@ -190,7 +190,10 @@ async fn snapshot_retention_keeps_the_newest_and_deletes_the_rest() {
             .unwrap();
     }
 
-    assert_eq!(prune::prune_snapshots(&dest, &c, 2).await.unwrap(), 2);
+    assert_eq!(
+        prune::prune_snapshots(&dest, &c, &dest, &c, 2).await.unwrap().deleted,
+        2
+    );
     let left: Vec<String> = snapshot::list(&dest, &c)
         .await
         .unwrap()
@@ -217,7 +220,10 @@ async fn snapshot_retention_never_leaves_nothing_behind() {
 
     // A configured `0` is treated as 1: a retention setting shouldn't be
     // able to wipe every snapshot in one pass.
-    assert_eq!(prune::prune_snapshots(&dest, &c, 0).await.unwrap(), 1);
+    assert_eq!(
+        prune::prune_snapshots(&dest, &c, &dest, &c, 0).await.unwrap().deleted,
+        1
+    );
     assert_eq!(snapshot::list(&dest, &c).await.unwrap().len(), 1);
 }
 
@@ -232,7 +238,10 @@ async fn snapshot_retention_does_nothing_when_under_the_limit() {
         .await
         .unwrap();
 
-    assert_eq!(prune::prune_snapshots(&dest, &c, 5).await.unwrap(), 0);
+    assert_eq!(
+        prune::prune_snapshots(&dest, &c, &dest, &c, 5).await.unwrap().deleted,
+        0
+    );
     assert_eq!(snapshot::list(&dest, &c).await.unwrap().len(), 1);
 }
 
@@ -328,7 +337,10 @@ async fn pruning_a_blob_snapshot_keeps_the_newer_snapshots_copies_and_the_live_b
         assert!(manifest.complete, "{:?}", run.failures);
     }
 
-    assert_eq!(prune::prune_snapshots(&live, &c, 1).await.unwrap(), 1);
+    assert_eq!(
+        prune::prune_snapshots(&live, &c, &live, &c, 1).await.unwrap().deleted,
+        1
+    );
     for (key, len) in BLOBS {
         assert!(!exists(&live, &format!(".conf/backups/snap1/{key}")).await, "{key}");
         // Each snapshot holds its own copy, so snap1's deletion can't reach
@@ -396,7 +408,10 @@ async fn pruning_keeps_the_newest_complete_snapshot_behind_incomplete_ones() {
         assert!(!manifest.complete);
     }
 
-    assert_eq!(prune::prune_snapshots(&live, &c, 1).await.unwrap(), 2);
+    assert_eq!(
+        prune::prune_snapshots(&live, &c, &live, &c, 1).await.unwrap().deleted,
+        2
+    );
 
     let kept: Vec<_> = snapshot::list(&live, &c)
         .await
@@ -422,7 +437,7 @@ async fn a_snapshot_only_partly_deleted_is_listed_as_incomplete() {
     }
 
     let refusing = Undeletable::over(Arc::clone(&live), ".conf/backups/snap1/.conf/users/");
-    prune::prune_snapshots(&refusing, &c, 1)
+    prune::prune_snapshots(&live, &c, &refusing, &c, 1)
         .await
         .expect_err("a delete the bucket refused is not a pruned snapshot");
 
@@ -430,6 +445,9 @@ async fn a_snapshot_only_partly_deleted_is_listed_as_incomplete() {
     assert_eq!(half.id, "snap1");
     assert!(!half.complete);
 
-    assert_eq!(prune::prune_snapshots(&live, &c, 1).await.unwrap(), 1);
+    assert_eq!(
+        prune::prune_snapshots(&live, &c, &live, &c, 1).await.unwrap().deleted,
+        1
+    );
     assert_eq!(snapshot::list(&live, &c).await.unwrap().len(), 1);
 }

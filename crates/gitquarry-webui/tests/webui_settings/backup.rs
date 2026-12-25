@@ -269,6 +269,18 @@ async fn package_versions_published_without_a_file_are_listed_on_a_run_that_is_o
 }
 
 #[tokio::test]
+async fn what_retention_kept_is_listed_on_a_run_that_is_ok() {
+    let mut run = BackupRun::starting("bucket:offsite", Trigger::Scheduled);
+    run.note_kept(vec!["artifacts/blobs/aa: tool still names it".to_string()], 1);
+    run.finish();
+
+    let html = backup_page(&ServerSettings::default(), &[run]).await;
+    assert!(html.contains(">ok<"), "{html}");
+    assert!(html.contains("kept by retention"), "{html}");
+    assert!(html.contains("artifacts/blobs/aa: tool still names it"), "{html}");
+}
+
+#[tokio::test]
 async fn a_still_running_run_shows_no_duration_rather_than_zero() {
     let run = BackupRun::starting("self", Trigger::Manual);
     let html = backup_page(&ServerSettings::default(), &[run]).await;

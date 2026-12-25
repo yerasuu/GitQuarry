@@ -8,6 +8,7 @@ use gitquarry_core::backup::report::{BackupRun, Outcome, Trigger};
 use gitquarry_core::backup::{replica, schedule, snapshot};
 use gitquarry_core::crypto::{Cipher, CompressionStrategy};
 use gitquarry_core::storage::entities::ServerSettings;
+use gitquarry_core::storage::remote::Manifest;
 use gitquarry_core::storage::settings::put_settings;
 use gitquarry_core::storage::{Backend, Cas};
 use gitquarry_test_support::{backend, cipher};
@@ -542,11 +543,14 @@ async fn retention_never_deletes_a_pack_while_its_replacement_fails_to_copy() {
         );
     }
 
+    // Only refs that can be read tell retention that nothing needs the old pack.
+    let refs = rmp_serde::to_vec_named(&Manifest::default()).unwrap();
+    put(live.as_ref(), &cipher(), REFS, &refs).await;
     for _ in 0..2 {
         let run = back_up(&live).await;
         assert_eq!(run.outcome, Outcome::Ok, "{:?}", run.failures);
+        assert!(run.kept.is_empty(), "{:?}", run.kept);
     }
     let backup = backend(replica.path());
-    assert_eq!(read(backup.as_ref(), &cipher(), REFS).await.unwrap(), "names bb");
     assert_eq!(read(backup.as_ref(), &cipher(), OLD_PACK).await, None);
 }

@@ -213,10 +213,9 @@ their files, or that can't be read, and says how many of the missing files the
 replica holds. Those files can't be downloaded and no backup brings them back by
 itself. If the replica holds one, copy the object `artifacts/blobs/<sha256>` from
 it to the same key of the live bucket with the provider's tools; otherwise
-publish the same bytes again, under any version. Do it before the retention below
-is due: to it, a file missing here is one deleted here, and it removes the
-replica's copy. This doesn't count as a failure, so it doesn't hold retention
-back.
+publish the same bytes again, under any version. The retention below keeps the
+replica's copy for as long as a published version names it. This doesn't count as
+a failure, so it doesn't hold retention back.
 
 A repo that was deleted when the snapshot was taken stays live if it is live
 when restoring; otherwise it comes back deleted, with its 30-day window starting
@@ -250,6 +249,28 @@ keep, audit months) runs only after a backup with no failures, so a run that
 keeps ending as partial also keeps everything it should have pruned: fix what
 its report names. It never deletes objects of a class that isn't ticked, nor
 packs, LFS objects and package files unless both git and configuration are.
+
+Nor does it delete what this server lost but still needs, since the backup then
+holds the last good copy:
+
+- a package file that a published version names;
+- a release file that a release, or one in the release trash, lists;
+- LFS objects, `refs.json` and the configuration of a repo that still exists;
+- packs, when the ones left here lack objects that the repo's refs reach. To
+  tell, a run rebuilds in the temporary directory (`TMPDIR`) each repo with packs
+  past their days, once after a repack and at every run while the repo is
+  damaged, so it needs room for the largest one;
+- the packs of a publish mirror's epoch that wasn't deleted;
+- the avatar of a user who still has one;
+- the newest snapshot with any of these, when neither the replica nor a snapshot
+  that stays has it.
+
+If a record can't be read, or a listing fails, everything that depends on it is
+kept too: one unreadable package version stops the deletion of every package
+file. Each run lists what it kept and why, in its output and in
+`/_settings/backup`. Copy the object back to the same key of the live bucket from
+the replica, or restore it (`restore --repo`, or `restore <snapshot-id>` for a
+snapshot). Except for packs, the days start again once nothing needs the object.
 
 A default snapshot holds package records but not the files they name, so
 `restore <snapshot-id>` copies from the replica at the same destination each

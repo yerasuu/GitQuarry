@@ -142,6 +142,15 @@ pub struct BackupRun {
     /// How many there were in total, past [`Self::broken_versions`]' cap.
     #[serde(default)]
     pub broken_versions_total: u64,
+    /// Sample of the replica objects and snapshots that retention kept past their
+    /// time, because the source lost what they hold and still needs it, or that
+    /// couldn't be told. Not failures: they are the last good copy. Capped at
+    /// [`MAX_SAMPLES`].
+    #[serde(default)]
+    pub kept: Vec<String>,
+    /// How many there were in total, past [`Self::kept`]'s cap.
+    #[serde(default)]
+    pub kept_total: u64,
     /// The `backup_id` of the snapshot half of the run, when one ran.
     #[serde(default)]
     pub snapshot_id: Option<String>,
@@ -217,6 +226,13 @@ impl BackupRun {
         if self.broken_versions.len() < MAX_SAMPLES {
             self.broken_versions.push(format!("{key}: {problem}"));
         }
+    }
+
+    /// Adds what a retention pass kept: `total` in all, `lines` a sample of them.
+    pub fn note_kept(&mut self, lines: Vec<String>, total: u64) {
+        self.kept_total += total;
+        self.kept.extend(lines);
+        self.kept.truncate(MAX_SAMPLES);
     }
 
     /// Stamps the end of the run. `Partial` rather than `Ok` whenever

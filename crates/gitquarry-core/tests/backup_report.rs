@@ -88,6 +88,10 @@ fn failure_and_unknown_samples_are_capped_but_totals_are_not() {
         );
         run.note_broken_version(&format!("artifacts/pkg/raw/b/versions/{i}.json"), "lacks a file");
     }
+    for _ in 0..2 {
+        run.note_kept(vec!["artifacts/blobs/a: needed".to_string(); MAX_SAMPLES], 30);
+    }
+    assert_eq!((run.kept.len(), run.kept_total), (MAX_SAMPLES, 60));
     assert_eq!(run.broken_versions.len(), MAX_SAMPLES);
     assert_eq!(run.broken_versions_total, (MAX_SAMPLES * 3) as u64);
     assert_eq!(run.failures.len(), MAX_SAMPLES);

@@ -209,8 +209,8 @@ msg!(settings_backup_delete_grace_placeholder() {
     Locale::En => "empty = never delete at the destination",
 });
 msg!(settings_backup_delete_grace_hint() {
-    Locale::Es => "Un objeto borrado en origen sobrevive estos dias en el destino. Vacio (por defecto) es lo que hace recuperable un borrado accidental.",
-    Locale::En => "An object deleted at the source survives this many days at the destination. Empty (the default) is what makes an accidental deletion recoverable.",
+    Locale::Es => "Un objeto borrado en origen sobrevive estos dias en el destino; uno que el origen perdio y aun necesita no se borra. Vacio (por defecto) es lo que hace recuperable un borrado accidental.",
+    Locale::En => "An object deleted at the source survives this many days at the destination; one the source lost and still needs is never deleted. Empty (the default) is what makes an accidental deletion recoverable.",
 });
 msg!(settings_backup_concurrency_label() { Locale::Es => "concurrencia", Locale::En => "concurrency" });
 msg!(settings_backup_concurrency_placeholder() { Locale::Es => "8", Locale::En => "8" });
@@ -238,6 +238,10 @@ msg!(settings_backup_unknown_warning() {
 msg!(settings_backup_broken_versions_heading() {
     Locale::Es => "versiones de paquetes publicadas aqui a las que les falta algun fichero o que no se pueden leer",
     Locale::En => "package versions published here that lack some file or can't be read",
+});
+msg!(settings_backup_kept_heading() {
+    Locale::Es => "conservado por la retencion: ultima copia de algo que aqui se perdio y aun hace falta, o que no se puede comprobar",
+    Locale::En => "kept by retention: the last copy of something lost here and still needed, or that can't be told",
 });
 msg!(settings_backup_incomplete_versions_heading() {
     Locale::Es => "versiones de paquetes borradas aqui que la replica conserva sin algun fichero",

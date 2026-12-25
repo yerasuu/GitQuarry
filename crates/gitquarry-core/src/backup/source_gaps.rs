@@ -125,7 +125,8 @@ async fn naming_unlisted(src: &Arc<dyn Backend>, mut named: Vec<(String, String)
     Ok(versions)
 }
 
-fn package_versions(src: &Arc<dyn Backend>) -> impl Stream<Item = Result<String>> + use<> {
+/// The keys of the version records at `src`, in listing order.
+pub(super) fn package_versions(src: &Arc<dyn Backend>) -> impl Stream<Item = Result<String>> + use<> {
     stream::try_unfold(KeyPages::new(Arc::clone(src), PACKAGES_PREFIX), |mut keys| async move {
         while let Some((key, _size)) = keys.next().await? {
             if inventory::is_package_version(&key) {

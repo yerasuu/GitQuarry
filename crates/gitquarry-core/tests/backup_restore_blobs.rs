@@ -15,6 +15,8 @@ use gitquarry_core::backup::restore_repo::Mode;
 use gitquarry_core::backup::schedule;
 use gitquarry_core::backup::snapshot::{self, DEFAULT_CLASSES, RestoreReport};
 use gitquarry_core::storage::Backend;
+use gitquarry_core::storage::entities::ServerSettings;
+use gitquarry_core::storage::settings::put_settings;
 use gitquarry_test_support::{backend, cipher};
 use gitquarry_wire::Uid;
 use gitquarry_wire::artifacts::NamespaceOwner;
@@ -500,6 +502,31 @@ async fn a_published_version_whose_file_the_source_lost_is_reported_by_every_run
         assert_eq!(raw(live, RECORD).await, record);
         assert!(raw(live, &key(&files[1].0)).await.is_some());
     }
+}
+
+#[tokio::test]
+async fn retention_keeps_the_replicas_copy_of_a_published_file_the_source_lost_and_says_so() {
+    let Instance { live, files, dirs, .. } = &Instance::backed_up().await;
+    let settings = ServerSettings {
+        backup_snapshot: Some(false),
+        backup_delete_grace_days: Some(0),
+        ..Default::default()
+    };
+    put_settings(live.as_ref(), &settings, None, &cipher()).await.unwrap();
+    let replica = dirs[2].path().join("replica");
+    std::fs::create_dir(&replica).unwrap();
+    let dest = format!("path:{}", replica.display());
+    back_up(live, &dest).await;
+    let lost = key(&files[0].0);
+    live.delete(&lost).await.unwrap();
+
+    for _ in 0..3 {
+        let run = back_up(live, &dest).await;
+        assert_eq!(run.outcome, Outcome::Ok, "{:?} {:?}", run.error, run.failures);
+        assert_eq!(run.kept, [format!("{lost}: {RECORD} still names it")]);
+        assert_eq!(run.kept_total, 1);
+    }
+    assert!(raw(&backend(&replica), &lost).await.is_some());
 }
 
 #[tokio::test]

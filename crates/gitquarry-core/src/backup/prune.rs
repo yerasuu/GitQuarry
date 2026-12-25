@@ -18,15 +18,28 @@
 //! a repo restored) has its note dropped instead, so the grace period always
 //! measures continuous absence rather than "we saw this once".
 //!
+//! ## What is never deleted
+//!
+//! An object the source lost, rather than deleted, looks just as absent, and the
+//! copy here is then the last good one. So nothing goes that something at the
+//! source still needs ([`super::still_needed`]), be it at the replica or in the
+//! only snapshot that holds it; [`PruneOutcome::kept`] says what stayed and why.
+//!
 //! Orphans are rare by nature (a repack, a purge), so the ledger stays small
 //! and cleans itself up.
 
 use crate::backup::inventory::{self, Class, Selection};
 use crate::backup::pager::{KeyPages, PAGE_SIZE};
-use crate::backup::snapshot;
+use crate::backup::replica::DEFAULT_CONCURRENCY;
+use crate::backup::replica_remains::only_at_backup;
+use crate::backup::report::MAX_SAMPLES;
+use crate::backup::restore_blobs::stored;
+use crate::backup::snapshot::{self, SNAPSHOT_ROOT, SnapshotManifest};
+use crate::backup::still_needed::{is_costly, still_needed};
 use crate::crypto::Cipher;
 use crate::storage::Backend;
 use anyhow::{Context, Result};
+use futures::stream::{StreamExt, TryStreamExt};
 use s3db::Entity;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -66,12 +79,27 @@ fn key_hash(key: &str) -> String {
 
 #[derive(Debug, Default)]
 pub struct PruneOutcome {
-    /// Keys deleted at the destination.
+    /// Keys, or snapshots, deleted at the destination.
     pub deleted: u64,
     /// Keys newly noted as orphaned (nothing deleted for these yet).
     pub noted: u64,
     /// Notes dropped because the key came back at the source.
     pub cleared: u64,
+    /// Sample of `key: reason` lines, one per key or snapshot that would have
+    /// been noted or deleted if the source didn't still need it. Capped at
+    /// [`MAX_SAMPLES`].
+    pub kept: Vec<String>,
+    /// How many there were in total, past [`Self::kept`]'s cap.
+    pub kept_total: u64,
+}
+
+impl PruneOutcome {
+    fn keep(&mut self, key: &str, why: &str) {
+        self.kept_total += 1;
+        if self.kept.len() < MAX_SAMPLES {
+            self.kept.push(format!("{key}: {why}"));
+        }
+    }
 }
 
 /// Notes destination keys the source no longer has, and deletes the ones
@@ -86,10 +114,15 @@ pub struct PruneOutcome {
 /// of ([`Selection::may_prune`]) is no orphan. Call this only after a run with
 /// no failures: otherwise the destination may still need a key the source has
 /// already replaced.
+///
+/// A key the source still needs is no orphan either, and loses its note: the
+/// grace period starts once nothing needs it. Packs are the exception, since
+/// telling takes a download of their repo ([`is_costly`]): they are looked at
+/// only when they are due, and keep their note.
 pub async fn prune_replica(
     src: &Arc<dyn Backend>,
     dest: &Arc<dyn Backend>,
-    dest_cipher: &Cipher,
+    dest_cipher: &Arc<Cipher>,
     selection: Selection,
     grace_secs: u64,
     now: u64,
@@ -126,13 +159,28 @@ pub async fn prune_replica(
         }
     }
 
+    // The replica shares the source's data key, so its cipher opens both.
+    let (packs, others): (Vec<_>, Vec<_>) = orphans.into_iter().partition(|key| is_costly(key));
+    let needed = still_needed(src, dest_cipher, &others).await;
+
     let mut to_delete: Vec<String> = Vec::new();
-    for key in &orphans {
+    let mut due_packs: Vec<String> = Vec::new();
+    for key in others.iter().chain(&packs) {
         let name = key_hash(key);
         let (existing, _etag) = Orphan::COLLECTION
             .get::<Orphan>(dest.as_ref(), dest_cipher, &name)
             .await?;
+        if let Some(why) = needed.get(key) {
+            if existing.is_some() {
+                forget(dest, dest_cipher, &name).await?;
+            }
+            outcome.keep(key, why);
+            continue;
+        }
         match existing {
+            Some(note) if is_costly(key) && now.saturating_sub(note.first_seen) >= grace_secs => {
+                due_packs.push(key.clone());
+            }
             Some(note) if now.saturating_sub(note.first_seen) >= grace_secs => {
                 to_delete.push(key.clone());
                 if to_delete.len() >= PAGE_SIZE {
@@ -152,6 +200,13 @@ pub async fn prune_replica(
                     .await?;
                 outcome.noted += 1;
             }
+        }
+    }
+    let needed = still_needed(src, dest_cipher, &due_packs).await;
+    for key in due_packs {
+        match needed.get(&key) {
+            Some(why) => outcome.keep(&key, why),
+            None => to_delete.push(key),
         }
     }
     outcome.deleted += flush_deletes(dest, dest_cipher, &mut to_delete).await?;
@@ -217,25 +272,87 @@ async fn forget(dest: &Arc<dyn Backend>, dest_cipher: &Cipher, name: &str) -> Re
 /// Snapshots share no objects (each copy is sealed under its own snapshot
 /// key, blobs included), so deleting one never takes an object a newer
 /// snapshot or the live bucket still needs; the price is that space is
-/// never shared either.
-pub async fn prune_snapshots(dest: &Arc<dyn Backend>, dest_cipher: &Cipher, keep: u32) -> Result<u64> {
+/// never shared either. One that holds the last copy of an object `src` lost and
+/// still needs is kept until that object is back, or nothing needs it.
+pub async fn prune_snapshots(
+    src: &Arc<dyn Backend>,
+    src_cipher: &Arc<Cipher>,
+    dest: &Arc<dyn Backend>,
+    dest_cipher: &Cipher,
+    keep: u32,
+) -> Result<PruneOutcome> {
+    let mut outcome = PruneOutcome::default();
     let keep = keep.max(1) as usize;
     let manifests = snapshot::list(dest, dest_cipher).await?;
     if manifests.len() <= keep {
-        return Ok(0);
+        return Ok(outcome);
     }
     let newest_complete = manifests.iter().position(|manifest| manifest.complete);
-    let mut deleted = 0;
-    for (position, manifest) in manifests.iter().enumerate().skip(keep) {
-        if Some(position) == newest_complete {
+    let stays = |position: usize| position < keep || Some(position) == newest_complete;
+    let mut staying: Vec<&str> = manifests
+        .iter()
+        .enumerate()
+        .filter(|(position, _)| stays(*position))
+        .map(|(_, manifest)| manifest.id.as_str())
+        .collect();
+    // Newest first, so of the snapshots that hold a lost object only one is kept.
+    for (position, manifest) in manifests.iter().enumerate() {
+        if stays(position) {
             continue;
+        }
+        if holds_blobs(manifest) {
+            let only_here = only_copies(src, dest, &manifest.id, &staying).await?;
+            let needed = still_needed(src, src_cipher, &only_here).await;
+            if let Some((key, why)) = needed.first_key_value() {
+                let why = format!("the last copy of {} object(s), the first {key}: {why}", needed.len());
+                outcome.keep(&format!("{SNAPSHOT_ROOT}/{}", manifest.id), &why);
+                staying.push(&manifest.id);
+                continue;
+            }
         }
         snapshot::delete(dest, dest_cipher, &manifest.id)
             .await
             .with_context(|| format!("deleting snapshot {}", manifest.id))?;
-        deleted += 1;
+        outcome.deleted += 1;
     }
-    Ok(deleted)
+    Ok(outcome)
+}
+
+/// The classes only a snapshot taken with [`snapshot::Blobs::Capture`] has.
+const BLOB_CLASSES: [Class; 3] = [Class::Git, Class::Lfs, Class::Releases];
+
+fn holds_blobs(manifest: &SnapshotManifest) -> bool {
+    BLOB_CLASSES
+        .iter()
+        .any(|class| manifest.classes.iter().any(|label| label == class.label()))
+}
+
+/// The objects of the [`BLOB_CLASSES`] in snapshot `id` that neither `src`, the
+/// replica at `dest` nor the snapshots `staying` hold.
+async fn only_copies(
+    src: &Arc<dyn Backend>,
+    dest: &Arc<dyn Backend>,
+    id: &str,
+    staying: &[&str],
+) -> Result<Vec<String>> {
+    let base = format!("{SNAPSHOT_ROOT}/{id}/");
+    let lost = only_at_backup(src, dest, &base, "artifacts/blobs/").chain(only_at_backup(src, dest, &base, "repos/"));
+    lost.try_filter(|key| std::future::ready(BLOB_CLASSES.contains(&inventory::classify(key))))
+        .map_ok(|key| async move {
+            if stored(dest.as_ref(), &key).await? {
+                return Ok(None);
+            }
+            for other in staying {
+                if stored(dest.as_ref(), &format!("{SNAPSHOT_ROOT}/{other}/{key}")).await? {
+                    return Ok(None);
+                }
+            }
+            Ok(Some(key))
+        })
+        .try_buffered(DEFAULT_CONCURRENCY)
+        .try_filter_map(|key| std::future::ready(Ok(key)))
+        .try_collect()
+        .await
 }
 
 /// Deletes whole `.conf/audit/<YYYY-MM>/` months past the newest
