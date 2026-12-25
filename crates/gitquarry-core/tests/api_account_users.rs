@@ -12,7 +12,9 @@ use gitquarry_core::auth::domain;
 use gitquarry_core::auth::domain::pat::Lifetime;
 use gitquarry_core::auth::entities::{ApiGrant, ApiScope, User};
 use gitquarry_core::auth::username_lookups::MISSES_PER_MINUTE;
+use gitquarry_core::crypto::CompressionStrategy;
 use gitquarry_core::domain::repo;
+use gitquarry_core::storage::Cas;
 use gitquarry_core::storage::audit;
 use gitquarry_core::storage::entities::Visibility;
 use gitquarry_core::storage::uid::Uid;
@@ -50,6 +52,14 @@ impl Env {
         access::put_user(self.ctx.backend().as_ref(), &self.ctx.cipher, user, etag.as_deref())
             .await
             .unwrap();
+    }
+
+    /// Replaces the stored object at `key` with `bytes`, as they are.
+    async fn overwrite(&self, key: &str, bytes: Vec<u8>) {
+        let backend = self.ctx.backend();
+        let (_, etag) = backend.get(key).await.unwrap();
+        let written = backend.put_cas(key, bytes, etag.as_deref()).await.unwrap();
+        assert_eq!(written, Cas::Ok);
     }
 
     async fn stored(&self, username: &str) -> Option<User> {
@@ -199,6 +209,7 @@ async fn only_an_admin_with_admin_read_lists_every_account() {
         .collect();
     assert_eq!(names, ["alice", "bob"]);
     assert_eq!(first["items"][1]["account"]["email"], "bob@example.com");
+    assert_eq!(first["unreadable"], 0);
     let cursor = first["next_cursor"].as_str().unwrap();
     let rest = ok(&env
         .call(
@@ -553,4 +564,45 @@ async fn a_dry_run_refuses_a_primary_email_or_a_key_already_in_use() {
         }
     }
     assert!(env.stored("carol").await.is_none());
+}
+
+#[tokio::test]
+async fn an_admin_is_told_how_many_users_cannot_be_parsed() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = Env::new(dir.path());
+    env.user("alice", false).await;
+    env.user("bob", false).await;
+    let root = env.user("root", true).await;
+    let admin = env.token(&root, &[ApiScope::AdminRead]).await;
+    let key = ".conf/users/alice.json";
+    let sealed = env
+        .ctx
+        .cipher
+        .seal(key, b"not a user", CompressionStrategy::None)
+        .unwrap();
+    env.overwrite(key, sealed).await;
+
+    let first = ok(&env.call(Method::GET, "/_api/v1/users?limit=1", &admin, None).await);
+    assert_eq!(first["items"][0]["username"], "bob", "{first}");
+    assert_eq!(first["unreadable"], 1, "{first}");
+    let cursor = first["next_cursor"].as_str().unwrap();
+    let uri = format!("/_api/v1/users?limit=1&cursor={cursor}");
+    let last = ok(&env.call(Method::GET, &uri, &admin, None).await);
+    assert_eq!(last["items"][0]["username"], "root", "{last}");
+    assert_eq!(last["unreadable"], 1, "{last}");
+    assert_eq!(last["next_cursor"], Value::Null, "{last}");
+}
+
+#[tokio::test]
+async fn a_user_that_cannot_be_decrypted_fails_the_whole_list() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = Env::new(dir.path());
+    env.user("alice", false).await;
+    let root = env.user("root", true).await;
+    let admin = env.token(&root, &[ApiScope::AdminRead]).await;
+    env.overwrite(".conf/users/alice.json", b"garbage".to_vec()).await;
+
+    let page = env.call(Method::GET, "/_api/v1/users", &admin, None).await;
+
+    assert_eq!(page.status, StatusCode::INTERNAL_SERVER_ERROR, "{}", page.body);
 }

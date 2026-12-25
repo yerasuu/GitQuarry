@@ -6,7 +6,7 @@
 use super::{PathUids, edit_conflict, forbidden, invalid, nullable, require_any};
 use crate::api::audit;
 use crate::api::auth::{ApiPrincipal, Level};
-use crate::api::cursor::{self, Page, PageRequest};
+use crate::api::cursor::{self, Page, PageRequest, PartialPage};
 use crate::api::error::{ApiError, ErrorCode};
 use crate::api::limits;
 use crate::api::resource::{Id, IfMatch, Resource, Stamps};
@@ -25,6 +25,7 @@ use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
 use gitquarry_i18n::Locale;
+use gitquarry_wire::PartialListing;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
@@ -166,9 +167,12 @@ pub(in crate::api) async fn list_users(
             .iter()
             .map(|user| user_resource(&headers, &principal, user, Some(&user.uid)))
             .collect();
-        return Ok(Json(Page {
-            items,
-            next_cursor: None,
+        return Ok(Json(PartialPage {
+            page: Page {
+                items,
+                next_cursor: None,
+            },
+            unreadable: 0,
         })
         .into_response());
     }
@@ -180,31 +184,31 @@ pub(in crate::api) async fn list_users(
     }
     let scope = format!("users.list:{}", principal.token().uid);
     let after = page.position(&ctx.cipher, &scope)?;
-    let mut names = access::list_usernames(backend.as_ref())
+    // All of them for each page, since every page says how many are damaged.
+    let PartialListing {
+        items: users,
+        unreadable,
+    } = access::list_decodable_users(backend.as_ref(), &ctx.cipher)
         .await
         .map_err(|e| ApiError::internal(&e))?;
-    names.sort();
-    let mut remaining = names
+    let mut remaining = users
         .iter()
-        .filter(|name| after.as_deref().is_none_or(|after| name.as_str() > after));
-    let mut items = Vec::with_capacity(page.limit().min(names.len()));
+        .filter(|user| after.as_deref().is_none_or(|after| user.username.as_str() > after));
+    let mut items = Vec::with_capacity(page.limit().min(users.len()));
     let mut last = None;
-    for name in remaining.by_ref().take(page.limit()) {
-        last = Some(name);
-        // A user deleted between the listing and this read is left out.
-        if let Some(user) = access::get_user(backend.as_ref(), &ctx.cipher, name)
-            .await
-            .map_err(|e| ApiError::internal(&e))?
-            .0
-        {
-            items.push(user_resource(&headers, &principal, &user, Some(&user.uid)));
-        }
+    for user in remaining.by_ref().take(page.limit()) {
+        last = Some(user.username.as_str());
+        items.push(user_resource(&headers, &principal, user, Some(&user.uid)));
     }
     let next_cursor = match (remaining.next(), last) {
         (Some(_), Some(last)) => Some(cursor::seal(&ctx.cipher, &scope, last)?),
         _ => None,
     };
-    Ok(Json(Page { items, next_cursor }).into_response())
+    Ok(Json(PartialPage {
+        page: Page { items, next_cursor },
+        unreadable,
+    })
+    .into_response())
 }
 
 /// `GET /_api/v1/users/{user_uid}`: the user, with an `ETag`; `account` is

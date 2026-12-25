@@ -572,7 +572,7 @@ Lists answer `{items, next_cursor}` and take `limit` (default 50, at most
 `invalid_parameter` and its hint names the maximum). No list gives a `total`:
 counting would mean walking the whole history, tree or bucket listing.
 
-The lists of merge requests, issues, milestones and an issue's comments also answer `unreadable`:
+The lists of users, merge requests, issues, milestones and an issue's comments also answer `unreadable`:
 how many stored records are missing from the list because they are damaged and
 can't be parsed. Above 0 the list is incomplete, on every page and whatever the
 filters, since nothing is known about what is missing; the server's log names

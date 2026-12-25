@@ -13,7 +13,7 @@ pub mod settings;
 pub mod thread;
 pub mod token_audit;
 pub mod uid;
-mod undecodable;
+pub(crate) mod undecodable;
 
 use crate::config::BucketConfig;
 use std::sync::Arc;

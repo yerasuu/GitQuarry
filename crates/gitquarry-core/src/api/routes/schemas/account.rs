@@ -41,7 +41,7 @@ pub(super) fn account() -> Vec<(&'static str, Value)> {
                 }))),
             })),
         ),
-        ("UserPage", page(reference("User"))),
+        ("UserPage", partial_page(reference("User"))),
         (
             "UserCreate",
             input(

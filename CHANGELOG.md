@@ -247,6 +247,7 @@ serves for the running version.
 - A tracker that answers 404 to a listing (milestones, comments, the board, ...) is reported as an error instead of read as empty.
 - `/_groups`, `/_users` and the permissions of a repository's settings say how many accounts or groups can't be read, and the log says which. They left them out in silence. `GET /_api/v1/groups` counts them in a new `unreadable` field, and `gitquarry repo permission list` exits 1.
 - A commit made through the API (`POST /_api/v1/repos/{uid}/commits`) whose client leaves before the answer is still finished, with its `code.commit` audit entry and its push event (webhooks). If the branch had already moved, both were lost.
+- `GET /_api/v1/users` no longer answers 500 because one damaged user record can't be parsed: it lists the rest and counts it in a new `unreadable` field, on every page. A record that can't be decrypted still fails the list, now on every page and not only on its own.
 - `gitquarry backfill-repo-index` exits 1 when a user's record can't be read, after indexing the rest. It said the indexes were complete.
 - A damaged merge request comment or review no longer fails the API's merge request view or a peer's copy of the page: both show the rest and count what is missing in a new `unreadable` field.
 - A merge request's page still loads, edit form included, while the tracker is down; it says that the tracker's data is unavailable.

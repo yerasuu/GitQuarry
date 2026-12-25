@@ -5,6 +5,7 @@ use crate::crypto::Cipher;
 use crate::storage::Backend;
 use crate::storage::Cas;
 use crate::storage::uid::Uid;
+use crate::storage::undecodable::{Undecodable, is_undecodable};
 use anyhow::{Context, Result, bail};
 use futures::stream::{self, StreamExt};
 use gitquarry_wire::PartialListing;
@@ -195,6 +196,22 @@ pub async fn list_all_users(backend: &Arc<dyn Backend>, cipher: &Arc<Cipher>) ->
 ///
 /// The listing or any one record couldn't be read; the error names the user.
 pub(crate) async fn read_every_user(backend: &dyn Backend, cipher: &Cipher) -> Result<Vec<User>> {
+    Ok(read_users(backend, cipher, Undecodable::Fail).await?.items)
+}
+
+/// Every `User`, by username, for a listing whose reader is told how many
+/// damaged records it leaves out. Unlike [`list_all_users`], it never takes a
+/// bucket or a key that fails for a damaged record.
+///
+/// # Errors
+///
+/// The listing or any one record couldn't be read or decrypted; the error names
+/// the user.
+pub(crate) async fn list_decodable_users(backend: &dyn Backend, cipher: &Cipher) -> Result<PartialListing<User>> {
+    read_users(backend, cipher, Undecodable::Skip).await
+}
+
+async fn read_users(backend: &dyn Backend, cipher: &Cipher, undecodable: Undecodable) -> Result<PartialListing<User>> {
     const READS_AT_ONCE: usize = 16;
     let mut reads = stream::iter(list_usernames(backend).await?)
         .map(|username| async move {
@@ -202,11 +219,20 @@ pub(crate) async fn read_every_user(backend: &dyn Backend, cipher: &Cipher) -> R
             read.with_context(|| format!("couldn't read the record of user {username}"))
         })
         .buffer_unordered(READS_AT_ONCE);
-    let mut users = Vec::new();
+    let mut users = PartialListing {
+        items: Vec::new(),
+        unreadable: 0,
+    };
     while let Some(read) = reads.next().await {
-        let (user, _etag) = read?;
-        users.extend(user);
+        match read {
+            Ok((user, _etag)) => users.items.extend(user),
+            Err(e) if undecodable == Undecodable::Skip && is_undecodable(&e) => {
+                tracing::warn!(error = %format!("{e:#}"), "a damaged user is left out of a listing");
+                users.unreadable += 1;
+            }
+            Err(e) => return Err(e),
+        }
     }
-    users.sort_by(|a, b| a.username.cmp(&b.username));
+    users.items.sort_by(|a, b| a.username.cmp(&b.username));
     Ok(users)
 }

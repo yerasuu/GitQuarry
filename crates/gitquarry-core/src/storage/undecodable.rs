@@ -2,7 +2,7 @@
 
 /// What a scan does with a record [`is_undecodable`] is about.
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Undecodable {
+pub(crate) enum Undecodable {
     /// For anything that decides a write on what the scan returns.
     Fail,
     /// Count it and go on, for a listing shown to someone.
@@ -13,6 +13,6 @@ pub(super) enum Undecodable {
 /// decrypted, doesn't hold the record expected there. False for a storage
 /// error and for a failed decrypt, which `s3db` reports before it ever
 /// parses.
-pub(super) fn is_undecodable(error: &anyhow::Error) -> bool {
+pub(crate) fn is_undecodable(error: &anyhow::Error) -> bool {
     error.is::<rmp_serde::decode::Error>()
 }
