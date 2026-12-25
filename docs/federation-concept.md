@@ -360,6 +360,8 @@ a banned peer is cut off whatever its level.
   every link. Links are reset before a ban is lifted, so one that changed at the
   same time leaves the instance banned; if only some bans could be lifted, the
   error says which, the instance stays banned, and unbanning again lifts the rest.
+  One that fails after changing anything, links that were only reset included, is in
+  the audit trail as `peer.unban` with `incomplete: ...`.
 - A banned peer cannot be deleted (the ban would be lost); unban first. A banned
   peer is never auto-linked and is not asked for gossip.
 - A ban also holds for whatever name comes with that host and port later: a manual

@@ -2,7 +2,7 @@
 
 use super::{credential_for, instance_uid, is_active_sister};
 use crate::access::{self, sister_index};
-use crate::domain::peer::reset_covered_link;
+use crate::domain::peer::{LinkReset, reset_covered_link};
 use crate::entities::{Peer, PeerAccessLevel};
 use crate::user_error::UserError;
 use crate::validate::PeerTransport;
@@ -228,7 +228,7 @@ pub(super) async fn lift(
         !p.banned && instance.is_some() && p.instance() == instance && access::ban_covering(peers, p).is_some()
     });
     for link in covered {
-        if reset_covered_link(backend, cipher, &link.name, false).await? == Cas::Conflict {
+        if reset_covered_link(backend, cipher, &link.name, false).await? == LinkReset::Conflict {
             return Ok(Cas::Conflict);
         }
     }

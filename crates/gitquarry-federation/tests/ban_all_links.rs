@@ -441,22 +441,59 @@ async fn an_unban_that_lifts_only_some_bans_is_reported_for_the_audit_trail() {
     assert_eq!((note.action.as_str(), note.detail), ("peer.unban", None));
 }
 
-/// Nothing changed, so there is nothing to record.
-#[tokio::test]
-async fn an_unban_that_lifts_nothing_is_not_reported_for_the_audit_trail() {
-    let dir = tempfile::tempdir().unwrap();
-    let state = linked_twice(dir.path()).await;
-    ban(&state, "old").await;
-    let mut busy = Arc::into_inner(state).unwrap();
-    busy.backend = Arc::new(contended(&busy, "old"));
-
+/// `POST /_peers` lifting the ban of `old` while the record of `changing` is
+/// being changed, and what it left for the audit trail.
+async fn unban_old_while(state: FederationState, changing: &'static str) -> (Page, Option<gitquarry_wire::AuditNote>) {
+    let mut busy = state;
+    busy.backend = Arc::new(contended(&busy, changing));
     let req = Request::post("/_peers")
         .header("x-gitquarry-user", "alice")
         .header("content-type", "application/x-www-form-urlencoded")
         .body(Body::from("action=unban_peer&name=old"))
         .unwrap();
     let mut page = send(&router(Arc::new(busy)), req).await;
+    let note = gitquarry_wire::take_audit(&mut page.headers);
+    (page, note)
+}
+
+/// Nothing changed, so there is nothing to record.
+#[tokio::test]
+async fn an_unban_that_changes_nothing_is_not_reported_for_the_audit_trail() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = linked_twice(dir.path()).await;
+    ban(&state, "old").await;
+
+    let (page, note) = unban_old_while(Arc::into_inner(state).unwrap(), "new").await;
 
     assert!(page.body.contains("try again"), "{}", page.body);
-    assert_eq!(gitquarry_wire::take_audit(&mut page.headers), None);
+    assert_eq!(note, None);
+}
+
+/// It leaves the instance banned, but its links at another level than an admin
+/// gave them, whichever step it failed at.
+#[tokio::test]
+async fn an_unban_that_only_lowers_links_is_reported_for_the_audit_trail() {
+    for (changing, lowered, kept) in [("old", "'a', 'new'", None), ("new", "'a'", Some("new"))] {
+        let dir = tempfile::tempdir().unwrap();
+        let state = linked_twice(dir.path()).await;
+        store(&state, &peer("a", URL)).await;
+        ban(&state, "old").await;
+
+        let (page, note) = unban_old_while(Arc::into_inner(state).unwrap(), changing).await;
+
+        assert!(page.body.contains("try again"), "{}", page.body);
+        let note = note.expect("nothing for the audit trail");
+        assert_eq!((note.action.as_str(), note.target.as_str()), ("peer.unban", "old"));
+        let detail = note.detail.unwrap();
+        let expected = format!("incomplete: reset to browse_only {lowered}, still banned as 'old': ");
+        assert!(detail.starts_with(&expected), "{detail}");
+        assert!(detail.contains("try again"), "{detail}");
+
+        let state = federation_state(dir.path(), "http://127.0.0.1:1");
+        assert_eq!(stored(&state, "a").await.access_level, PeerAccessLevel::BrowseOnly);
+        if let Some(kept) = kept {
+            assert_eq!(stored(&state, kept).await.access_level, PeerAccessLevel::Full);
+        }
+        assert!(stored(&state, "old").await.banned);
+    }
 }

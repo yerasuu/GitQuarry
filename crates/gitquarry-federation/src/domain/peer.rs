@@ -390,9 +390,9 @@ pub async fn ban(
 /// # Errors
 ///
 /// A bucket error, or a record changed at the same time. The instance is still
-/// banned then, by the bans not reached yet; if others were already lifted it is a
-/// [`PartlyUnbanned`], for the audit trail, and calling this again with any of its
-/// links lifts the rest.
+/// banned then, by the bans not reached yet; if others were already lifted, or
+/// links already reset, it carries a [`PartlyUnbanned`], for the audit trail, and
+/// calling this again with any of its links does the rest.
 pub async fn unban(backend: &dyn Backend, cipher: &Cipher, name: &str, transport: PeerTransport) -> Result<bool> {
     let records = access::list_peer_records(backend, cipher).await?;
     let Some(target) = records.iter().find(|p| p.name == name) else {
@@ -420,10 +420,19 @@ pub async fn unban(backend: &dyn Backend, cipher: &Cipher, name: &str, transport
         .iter()
         .any(|(p, _)| p.synced_from_sister.is_some() || p.sister_ban_overridden);
     // Before any ban goes, so that no failure leaves a link open at its old level.
-    for link in &links {
-        if reset_covered_link(backend, cipher, link, overridden).await? == Cas::Conflict {
-            return Err(access::changed_meanwhile(link).into());
-        }
+    let mut reset = Vec::new();
+    for link in links {
+        let failure = match reset_covered_link(backend, cipher, &link, overridden).await {
+            Ok(LinkReset::Done) => {
+                reset.push(link);
+                continue;
+            }
+            Ok(LinkReset::NotNeeded) => continue,
+            Ok(LinkReset::Conflict) => access::changed_meanwhile(&link).into(),
+            Err(e) => e,
+        };
+        let still_banned = bans.into_iter().map(|(peer, _etag)| peer.name).collect();
+        return Err(partly_unbanned(failure, Vec::new(), reset, still_banned));
     }
 
     let mut lifted = Vec::with_capacity(bans.len());
@@ -450,20 +459,36 @@ pub async fn unban(backend: &dyn Backend, cipher: &Cipher, name: &str, transport
     let Some((left, e)) = failure else {
         return Ok(true);
     };
-    if lifted.is_empty() {
-        return Err(e);
+    let lifted: Vec<String> = lifted.into_iter().map(|ban| ban.event.peer_name).collect();
+    let still_banned = std::iter::once(left.clone())
+        .chain(bans.map(|(peer, _etag)| peer.name))
+        .collect();
+    let gone = (!lifted.is_empty()).then(|| quoted(&lifted));
+    let e = partly_unbanned(e, lifted, reset, still_banned);
+    Err(match gone {
+        Some(gone) => e.context(UserError::translated(move |l| t::partly_unbanned(l, &gone, &left))),
+        None => e,
+    })
+}
+
+/// `error` with the [`PartlyUnbanned`] that says what was done before it, or as
+/// it is if nothing was.
+fn partly_unbanned(
+    error: anyhow::Error,
+    lifted: Vec<String>,
+    reset: Vec<String>,
+    still_banned: Vec<String>,
+) -> anyhow::Error {
+    if lifted.is_empty() && reset.is_empty() {
+        return error;
     }
-    let partly = PartlyUnbanned {
-        lifted: lifted.into_iter().map(|ban| ban.event.peer_name).collect(),
-        still_banned: std::iter::once(left.clone())
-            .chain(bans.map(|(peer, _etag)| peer.name))
-            .collect(),
-        reason: e.downcast_ref::<UserError>().map(UserError::to_string),
-    };
-    let gone = quoted(&partly.lifted);
-    Err(e
-        .context(partly)
-        .context(UserError::translated(move |l| t::partly_unbanned(l, &gone, &left))))
+    let reason = error.downcast_ref::<UserError>().map(UserError::to_string);
+    error.context(PartlyUnbanned {
+        lifted,
+        reset,
+        still_banned,
+        reason,
+    })
 }
 
 fn quoted(names: &[String]) -> String {
@@ -474,19 +499,22 @@ fn quoted(names: &[String]) -> String {
         .join(", ")
 }
 
-/// An [`unban`] that failed after lifting some of the instance's bans.
+/// An [`unban`] that failed after changing some of the instance's records.
 #[derive(Debug)]
 pub struct PartlyUnbanned {
     /// The names whose ban is gone.
     pub lifted: Vec<String>,
-    /// Those that keep theirs, the one it failed on first.
+    /// The links without a ban of their own that were taken down to
+    /// `BrowseOnly`, which they stay at.
+    pub reset: Vec<String>,
+    /// The names that keep their ban. If one couldn't be lifted, it is the first.
     pub still_banned: Vec<String>,
     /// Why it failed, if that may be shown. The rest is in the log.
     reason: Option<String>,
 }
 
 impl PartlyUnbanned {
-    /// The [`PartlyUnbanned`] `error` carries, if some bans were lifted.
+    /// The [`PartlyUnbanned`] `error` carries, if anything was changed.
     pub fn of(error: &anyhow::Error) -> Option<&Self> {
         error.downcast_ref()
     }
@@ -494,9 +522,13 @@ impl PartlyUnbanned {
     /// The detail of the unban's audit entry. Holds nothing the user who
     /// unbanned may not see.
     pub fn audit_note(&self) -> String {
+        let done = [("lifted from", &self.lifted), ("reset to browse_only", &self.reset)]
+            .into_iter()
+            .filter(|(_, names)| !names.is_empty())
+            .map(|(what, names)| format!("{what} {}, ", quoted(names)))
+            .collect::<String>();
         format!(
-            "incomplete: lifted from {}, still banned as {}: {}",
-            quoted(&self.lifted),
+            "incomplete: {done}still banned as {}: {}",
             quoted(&self.still_banned),
             self.reason.as_deref().unwrap_or("the bucket failed, see the log")
         )
@@ -511,26 +543,38 @@ impl std::fmt::Display for PartlyUnbanned {
 
 impl std::error::Error for PartlyUnbanned {}
 
+/// What [`reset_covered_link`] did.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum LinkReset {
+    Done,
+    /// The link is as it was: already reset, gone, or with a ban of its own.
+    NotNeeded,
+    /// It changed at the same time, with nothing stored.
+    Conflict,
+}
+
 /// Takes a link that another record's ban covers down to `BrowseOnly`, for that
 /// ban to be lifted next, and marks it [`Peer::sister_ban_overridden`] if
-/// `overridden`. Leaves one that has a ban of its own by now as it is.
-/// `Conflict` if it changed at the same time, with nothing stored.
+/// `overridden`.
 pub(crate) async fn reset_covered_link(
     backend: &dyn Backend,
     cipher: &Cipher,
     name: &str,
     overridden: bool,
-) -> Result<Cas> {
+) -> Result<LinkReset> {
     let (Some(mut link), etag) = Peer::get(backend, cipher, name).await? else {
-        return Ok(Cas::Ok);
+        return Ok(LinkReset::NotNeeded);
     };
     let settled = link.access_level == PeerAccessLevel::BrowseOnly && (link.sister_ban_overridden || !overridden);
     if link.banned || settled {
-        return Ok(Cas::Ok);
+        return Ok(LinkReset::NotNeeded);
     }
     link.access_level = PeerAccessLevel::BrowseOnly;
     link.sister_ban_overridden |= overridden;
-    access::put_peer(backend, cipher, &link, etag.as_deref()).await
+    Ok(match access::put_peer(backend, cipher, &link, etag.as_deref()).await? {
+        Cas::Ok => LinkReset::Done,
+        Cas::Conflict => LinkReset::Conflict,
+    })
 }
 
 struct LiftedBan {
