@@ -182,7 +182,7 @@ pub(in crate::api) async fn comment(
     let response = write
         .run(ctx, principal, |mode, body| async move {
             let input: CommentInput = parse(&body)?;
-            let body = input.body.trim();
+            let body = validate::trim_blank_lines(&input.body);
             if body.is_empty() {
                 return Err(ApiError::new(ErrorCode::InvalidParameter, "`body` must not be empty"));
             }
@@ -266,7 +266,7 @@ pub(in crate::api) async fn review(
     let response = write
         .run(ctx, principal, |mode, body| async move {
             let input: ReviewInput = parse(&body)?;
-            let body = input.body.trim();
+            let body = validate::trim_blank_lines(&input.body);
             text("body", body)?;
             if let Some(sha) = input.head_sha.as_deref() {
                 validate::validate_sha(sha).map_err(|e| invalid("head_sha", &e))?;

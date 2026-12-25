@@ -578,6 +578,33 @@ async fn a_reviewer_without_a_grant_is_not_listed_as_approving_or_blocking() {
     assert_eq!(view["reviews"]["items"].as_array().unwrap().len(), 2);
 }
 
+/// The indentation of the first line makes a Markdown code block.
+#[tokio::test]
+async fn comments_and_reviews_keep_the_indentation_they_start_with() {
+    let dir = tempfile::tempdir().unwrap();
+    let fx = fixture(dir.path()).await;
+    let carol = fx.token("carol", WRITE).await;
+    let bob = fx.token("bob", MERGE).await;
+    let number = fx.open(&bob, "topic-squash").await;
+    let at = |op: &str| format!("/_api/v1/repos/:uid/merges/{number}/{op}");
+    let typed = "\n \n    let a;\n    let b;\n\n";
+    let kept = "    let a;\n    let b;";
+
+    let page = fx.post(&at("comments"), &carol, json!({ "body": typed })).await;
+    assert_eq!(page.status, StatusCode::CREATED, "{}", page.body);
+    assert_eq!(body(&page)["body"], kept);
+    let head = fx.view(number, &carol).await["head_sha"].clone();
+    let review = json!({ "verdict": "commented", "body": typed, "head_sha": head });
+    let page = fx.post(&at("reviews"), &carol, review).await;
+    assert_eq!(page.status, StatusCode::CREATED, "{}", page.body);
+    assert_eq!(body(&page)["body"], kept);
+
+    let view = fx.view(number, &carol).await;
+    assert_eq!(view["comments"][0]["body"], kept);
+    let reviews = body(&fx.get(&at("reviews"), &carol).await);
+    assert_eq!(reviews["items"][0]["body"], kept);
+}
+
 #[tokio::test]
 async fn comment_edit_and_state_changes_follow_the_web_ui_rules() {
     let dir = tempfile::tempdir().unwrap();

@@ -387,6 +387,28 @@ async fn close_and_reopen_record_the_tokens_owner() {
     }
 }
 
+/// The indentation of the first line makes a Markdown code block.
+#[tokio::test]
+async fn a_comment_keeps_the_indentation_it_starts_with() {
+    let fx = fixture(true).await;
+    let alice = fx.token("alice", &[ApiScope::TrackerWrite]).await;
+    let number = fx.file(&alice, "bug", "").await;
+    let comments = format!("/issues/{number}/comments");
+
+    let page = fx
+        .post(&comments, &alice, json!({ "body": "\n \n    let a;\n    let b;\n\n" }))
+        .await;
+    assert_eq!(page.status, StatusCode::CREATED, "{}", page.body);
+    assert_eq!(json(&page)["body"], "    let a;\n    let b;");
+    let listed = json(&fx.get(&comments, &alice).await);
+    let id = listed["items"][0]["id"].as_str().unwrap();
+
+    let one = format!("{comments}/{id}");
+    let page = fx.patch(&one, &alice, json!({ "body": "\tcode\n" }), None).await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    assert_eq!(json(&page)["body"], "\tcode");
+}
+
 #[tokio::test]
 async fn comments_are_added_edited_by_their_author_only_and_deleted() {
     let fx = fixture(true).await;

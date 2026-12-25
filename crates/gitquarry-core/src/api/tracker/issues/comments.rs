@@ -75,9 +75,9 @@ pub(super) struct CommentInput {
     body: String,
 }
 
-/// The body of a comment, trimmed: not empty, at most 64 KiB.
+/// The body of a comment without its blank edges: not empty, at most 64 KiB.
 fn comment_text(input: &CommentInput) -> Result<&str, ApiError> {
-    let body = input.body.trim();
+    let body = validate::trim_blank_lines(&input.body);
     if body.is_empty() {
         return Err(ApiError::new(ErrorCode::InvalidParameter, "`body` must not be empty"));
     }
