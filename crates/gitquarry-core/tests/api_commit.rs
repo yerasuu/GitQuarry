@@ -274,6 +274,62 @@ async fn a_developer_commits_put_delete_and_move_to_a_feature_branch() {
 }
 
 #[tokio::test]
+async fn a_commit_whose_client_left_after_it_landed_is_still_audited_and_announced() {
+    let dir = tempfile::tempdir().unwrap();
+    let fx = Arc::new(fixture(dir.path()).await);
+    let bob = fx.token("bob").await;
+    let base = fx.branch("feature").await.unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let tx = std::sync::Mutex::new(tx);
+    fx.ctx.events.register(Arc::new(move |event| {
+        let _ = tx.lock().unwrap().send(event);
+    }));
+    // The re-sync that follows the landing waits for a lock file this young,
+    // which leaves the time to hang up between the two.
+    let mirror = fx.ctx.open_mirror(&fx.resolved).await.unwrap().path.clone();
+    let lock = mirror.join("refs/heads/held.lock");
+    std::fs::write(&lock, "").unwrap();
+
+    let request = tokio::spawn({
+        let (fx, bob, base) = (Arc::clone(&fx), bob.clone(), base.clone());
+        async move {
+            fx.commit(&bob, body("feature", &base, json!([put("a.txt", "a\n")])))
+                .await
+        }
+    });
+    let landed = tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            match fx.branch("feature").await {
+                Some(head) if head != base => break head,
+                _ => tokio::time::sleep(Duration::from_millis(10)).await,
+            }
+        }
+    });
+    let sha = landed.await.expect("the commit never landed");
+    request.abort();
+    assert!(
+        request.await.is_err_and(|e| e.is_cancelled()),
+        "the request ended before its client left"
+    );
+    std::fs::remove_file(&lock).unwrap();
+
+    let event = tokio::task::spawn_blocking(move || rx.recv_timeout(Duration::from_secs(10)))
+        .await
+        .unwrap()
+        .expect("no push event");
+    let RepoEvent::Push { refs, .. } = event else {
+        panic!("not a push event: {event:?}");
+    };
+    assert_eq!(refs[0].new.as_deref(), Some(sha.as_str()));
+    let audited = tokio::time::timeout(Duration::from_secs(10), async {
+        while fx.get("/_api/v1/tokens/self/audit", &bob).await["items"][0]["action"] != "code.commit" {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    });
+    audited.await.expect("the commit has no audit entry");
+}
+
+#[tokio::test]
 async fn the_default_and_protected_branches_take_a_merge_request_instead() {
     let dir = tempfile::tempdir().unwrap();
     let fx = fixture(dir.path()).await;

@@ -22,6 +22,7 @@ use crate::api::repos::{RepoUid, Target, repo};
 use crate::api::resource::{Id, Operation, Resource, Stamps};
 use crate::api::write::{Mode, WriteRequest};
 use crate::app::AppContext;
+use crate::auth::entities::Permission;
 use crate::domain::merge_request::{git_date_now, merger_identity};
 use crate::events::{self, RepoEvent};
 use crate::git::{self, browse, tree_edit};
@@ -140,8 +141,24 @@ pub(in crate::api) async fn commit(
     write: WriteRequest,
 ) -> Result<Response, ApiError> {
     let (target, permission) = repo(&ctx, &principal, Area::Repo, uid, Operation::Write).await?;
-    let (ctx, principal, target, headers) = (&ctx, &principal, &target, &headers);
-    let response = write
+    // To its end even if the client leaves: cut after the ref has landed, it
+    // would skip the audit entry and the push event.
+    let shutdown = ctx.shutdown.clone();
+    shutdown
+        .run_to_end(async move { run_commit(&ctx, &principal, &target, permission, &headers, write).await })
+        .await
+        .map_err(|e| ApiError::internal(&e))
+}
+
+async fn run_commit(
+    ctx: &Arc<AppContext>,
+    principal: &ApiPrincipal,
+    target: &Target,
+    permission: Permission,
+    headers: &HeaderMap,
+    write: WriteRequest,
+) -> Response {
+    write
         .run(ctx, principal, |mode, body| async move {
             let request = changes::parse_request(&body)?;
             for path in request.paths() {
@@ -292,6 +309,5 @@ pub(in crate::api) async fn commit(
             let answer = Resource::new(headers, Some((Id::Sha(sha), path)), stamps, Some(permission), body);
             Ok((StatusCode::CREATED, [(header::LOCATION, location)], Json(answer)).into_response())
         })
-        .await;
-    Ok(response)
+        .await
 }
