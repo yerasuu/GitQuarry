@@ -8,6 +8,7 @@
 use crate::instance_lock::InstanceLock;
 use crate::local_dirs::require_writable;
 use crate::setup;
+use crate::shutdown::{ExitOnSignal, exit_before_serving};
 use anyhow::{Context, Result, bail};
 use gitquarry_auth_crypto::oidc;
 use gitquarry_core::app::{AppContext, Locks};
@@ -20,6 +21,7 @@ use gitquarry_core::mirror::{deleted_repo_sweep, gc};
 use gitquarry_core::shutdown::{Grace, Unready};
 use gitquarry_core::{config, storage};
 use gitquarry_webui::webui;
+use gitquarry_wire::shutdown::Signals;
 use gitquarry_wire::without_contents;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -224,6 +226,7 @@ pub async fn run(rest: &[String]) -> Result<()> {
         return Ok(());
     };
     args.fill_from_env()?;
+    let exit_on_signal = ExitOnSignal::watch(Signals::register()?);
 
     let config_path = config::Config::resolve_path()?;
     let _cache_lock;
@@ -252,6 +255,7 @@ pub async fn run(rest: &[String]) -> Result<()> {
         api_cfg,
         lfs_cfg,
         config_shutdown,
+        exit_on_signal,
     ) = if config_path.is_file() {
         let conf = config::Config::load_from(&config_path)?;
         let config_shutdown = (conf.shutdown_grace(), conf.shutdown_unready());
@@ -335,16 +339,23 @@ pub async fn run(rest: &[String]) -> Result<()> {
             drop(backend);
             drop(spool);
             let web_bind = args.web_bind.clone().unwrap_or_else(|| DEFAULT_WEB_BIND.to_string());
-            let outcome = setup::run(
+            let mut signals = exit_on_signal.release().await?;
+            let prefill = setup::Prefill {
+                name: bucket,
+                bucket_cfg,
+            };
+            let Some(outcome) = setup::run(
                 &config_path,
                 &web_bind,
-                Some(setup::Prefill {
-                    name: bucket,
-                    bucket_cfg,
-                }),
+                Some(prefill),
                 gitquarry_auth_crypto::random_token(),
+                &mut signals,
+                args.shutdown_grace.or(config_shutdown.0).unwrap_or(Grace::DEFAULT),
             )
-            .await?;
+            .await?
+            else {
+                exit_before_serving()
+            };
             (
                 outcome.bucket,
                 outcome.bucket_cfg,
@@ -363,6 +374,7 @@ pub async fn run(rest: &[String]) -> Result<()> {
                 api_cfg,
                 lfs_cfg,
                 config_shutdown,
+                ExitOnSignal::watch(signals),
             )
         } else {
             (
@@ -383,6 +395,7 @@ pub async fn run(rest: &[String]) -> Result<()> {
                 api_cfg,
                 lfs_cfg,
                 config_shutdown,
+                exit_on_signal,
             )
         }
     } else {
@@ -400,7 +413,19 @@ pub async fn run(rest: &[String]) -> Result<()> {
         // Read before the wizard, so that a bad override stops the start.
         let push_create = config::Config::push_create_without_file()?;
         let web_bind = args.web_bind.clone().unwrap_or_else(|| DEFAULT_WEB_BIND.to_string());
-        let outcome = setup::run(&config_path, &web_bind, None, gitquarry_auth_crypto::random_token()).await?;
+        let mut signals = exit_on_signal.release().await?;
+        let Some(outcome) = setup::run(
+            &config_path,
+            &web_bind,
+            None,
+            gitquarry_auth_crypto::random_token(),
+            &mut signals,
+            args.shutdown_grace.unwrap_or(Grace::DEFAULT),
+        )
+        .await?
+        else {
+            exit_before_serving()
+        };
         (
             outcome.bucket,
             outcome.bucket_cfg,
@@ -419,6 +444,7 @@ pub async fn run(rest: &[String]) -> Result<()> {
             config::ApiSection::default(),
             config::LfsSection::default(),
             (None, None),
+            ExitOnSignal::watch(signals),
         )
     };
     let cipher = Arc::new(cipher);
@@ -736,9 +762,8 @@ pub async fn run(rest: &[String]) -> Result<()> {
         gitquarry_webui::webui::bootstrap::print_hint(&ctx, &web_bind).await;
     }
 
-    // From here on a signal drains instead of killing the process; before
-    // this point there's nothing to drain, so the default exit is right.
-    let mut signals = gitquarry_wire::shutdown::Signals::register()?;
+    // From here on a signal drains instead of ending the process at once.
+    let mut signals = exit_on_signal.release().await?;
 
     // Detached too: it reads every mirror on disk, and a push that comes first
     // keeps those of its own repo.

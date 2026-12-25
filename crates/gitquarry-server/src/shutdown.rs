@@ -2,7 +2,11 @@
 //! waits and what it logs. The state it drives lives in
 //! [`gitquarry_core::shutdown`].
 //!
-//! The sequence after the first signal:
+//! Until the server is up there is nothing to drain and [`ExitOnSignal`] ends
+//! the process, except while the setup wizard serves, which
+//! [`crate::setup::run`] stops itself.
+//!
+//! The sequence after the first signal once it is up:
 //! 1. [`withdraw`]: `/_readyz` answers 503 `draining` at once, both ports
 //!    keep accepting and serving for the unready phase, so a proxy probing
 //!    on new connections sees the 503 and stops routing here instead of
@@ -12,10 +16,12 @@
 //!
 //! A second signal at any step exits at once with status 1.
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use gitquarry_core::shutdown::{Grace, Shutdown, Unready};
 use gitquarry_wire::shutdown::Signals;
 use std::time::Duration;
+use tokio::sync::oneshot;
+use tokio::task::JoinHandle;
 use tokio::time::Instant;
 use tracing::{info, warn};
 
@@ -24,6 +30,49 @@ const PROGRESS_EVERY: Duration = Duration::from_secs(10);
 /// How long the forced ssh disconnects get to reach their clients once the
 /// grace is over.
 const DISCONNECT_FLUSH: Duration = Duration::from_secs(5);
+
+/// Ends the process at the first signal, until [`Self::release`]. The default
+/// action of a signal would do the same, except for the first process of a
+/// container (PID 1): the kernel drops the signals it doesn't handle, and
+/// `docker stop` waits its whole timeout to kill it.
+pub(crate) struct ExitOnSignal {
+    release: oneshot::Sender<()>,
+    watching: JoinHandle<Signals>,
+}
+
+impl ExitOnSignal {
+    pub(crate) fn watch(mut signals: Signals) -> Self {
+        let (release, released) = oneshot::channel();
+        let watching = tokio::spawn(async move {
+            tokio::select! {
+                // A signal that came before the release must not be lost.
+                biased;
+                () = signals.recv() => exit_before_serving(),
+                _ = released => signals,
+            }
+        });
+        ExitOnSignal { release, watching }
+    }
+
+    /// Hands the signals over to whoever answers them from now on.
+    ///
+    /// # Errors
+    ///
+    /// The task that watched them died.
+    pub(crate) async fn release(self) -> Result<Signals> {
+        // It only fails when that task is gone, which the join reports.
+        let _ = self.release.send(());
+        self.watching.await.context("watching for shutdown signals")
+    }
+}
+
+/// Ends the process, which has served nothing yet. Not by returning from
+/// `main`: the runtime would then wait for blocking work under way, such as
+/// resolving the name of a storage that doesn't answer.
+pub(crate) fn exit_before_serving() -> ! {
+    info!("shutdown signal received: stopped before the server was up");
+    std::process::exit(0)
+}
 
 /// Runs after the first signal, before [`drain`]: marks the process
 /// unready and keeps serving for `unready`. `Err` when a second signal

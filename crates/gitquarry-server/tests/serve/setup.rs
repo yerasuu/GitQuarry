@@ -5,6 +5,8 @@
 use gitquarry::setup::{self, Prefill, WizardOutcome};
 use gitquarry_core::auth::access;
 use gitquarry_core::config::{BackendConfig, BucketConfig, LocalEngine, LocalParams, S3Params};
+use gitquarry_core::shutdown::Grace;
+use gitquarry_wire::shutdown::Signals;
 use std::path::Path;
 use std::time::Duration;
 use tokio::task::JoinHandle;
@@ -44,7 +46,12 @@ async fn start(config_path: &Path, prefill: Option<Prefill>) -> Wizard {
                 bucket_cfg: p.bucket_cfg.clone(),
             });
             let token = token.clone();
-            async move { setup::run(&config_path, &format!("127.0.0.1:{port}"), prefill, token).await }
+            async move {
+                let mut signals = Signals::register()?;
+                let bind = format!("127.0.0.1:{port}");
+                let outcome = setup::run(&config_path, &bind, prefill, token, &mut signals, Grace::DEFAULT).await?;
+                Ok(outcome.expect("no signal was sent"))
+            }
         });
         if serves(&http, &format!("{url}?token={token}"), &handle).await {
             return Wizard {

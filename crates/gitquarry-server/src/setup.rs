@@ -37,11 +37,14 @@ use gitquarry_core::auth::access;
 use gitquarry_core::auth::entities::User;
 use gitquarry_core::config::{self, BackendConfig, BucketConfig, LocalEngine, LocalParams, R2Params, S3Params};
 use gitquarry_core::crypto::Cipher;
+use gitquarry_core::shutdown::Grace;
 use gitquarry_core::storage::{self, Backend, settings};
 use gitquarry_webui::webui::{esc, layout, non_empty};
+use gitquarry_wire::shutdown::Signals;
 use gitquarry_wire::without_contents;
 use s3db::SpooledBackend;
 use serde::Deserialize;
+use std::future::IntoFuture;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use subtle::ConstantTimeEq;
@@ -87,12 +90,27 @@ type State_ = axum::extract::State<Arc<WizardState>>;
 /// so the page it serves reads as setup and not as some repository.
 const SETUP_PATH: &str = "/_setup";
 
-/// Serves the wizard until one submit succeeds.
+/// Serves the wizard until one submit succeeds, or until a signal: `None`
+/// then, and the caller ends the process. A submit under way at that moment has
+/// `grace` to finish, since one that is cut can leave the bucket with an admin
+/// and no config written.
 ///
 /// `token` gates every request (see the module doc) and is logged with the
 /// setup URL, so it must be unguessable — `gitquarry_auth_crypto::random_token`,
 /// minted per process and never stored — and never empty.
-pub async fn run(config_path: &Path, web_bind: &str, prefill: Option<Prefill>, token: String) -> Result<WizardOutcome> {
+///
+/// # Errors
+///
+/// The wizard couldn't listen or serve, or a second signal asked to exit
+/// without waiting for a submit.
+pub async fn run(
+    config_path: &Path,
+    web_bind: &str,
+    prefill: Option<Prefill>,
+    token: String,
+    signals: &mut Signals,
+    grace: Grace,
+) -> Result<Option<WizardOutcome>> {
     ensure!(!token.is_empty(), "setup token can't be empty");
     let is_prefilled = prefill.is_some();
     let (result_tx, result_rx) = oneshot::channel();
@@ -130,15 +148,39 @@ pub async fn run(config_path: &Path, web_bind: &str, prefill: Option<Prefill>, t
         }
     );
 
-    axum::serve(listener, app)
+    let (stop_tx, stop_rx) = oneshot::channel::<()>();
+    let server = axum::serve(listener, app)
         .with_graceful_shutdown(async {
-            let _ = shutdown_rx.await;
+            tokio::select! {
+                _ = shutdown_rx => {}
+                _ = stop_rx => {}
+            }
         })
-        .await
-        .context("setup wizard failed")?;
+        .into_future();
+    tokio::pin!(server);
+    tokio::select! {
+        served = &mut server => served.context("setup wizard failed")?,
+        () = signals.recv() => {
+            info!(
+                grace_secs = grace.duration().as_secs(),
+                "shutdown signal received: closing the setup wizard"
+            );
+            // It only fails when the wizard is closing already.
+            let _ = stop_tx.send(());
+            tokio::select! {
+                served = tokio::time::timeout(grace.duration(), &mut server) => match served {
+                    Ok(served) => served.context("setup wizard failed while closing")?,
+                    Err(tokio::time::error::Elapsed { .. }) => warn!("grace expired: cutting a setup request still running"),
+                },
+                () = signals.recv() => bail!("second shutdown signal received, exited without waiting"),
+            }
+            return Ok(None);
+        }
+    }
 
     result_rx
         .await
+        .map(Some)
         .context("setup wizard closed without finishing configuration")
 }
 

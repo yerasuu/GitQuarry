@@ -246,6 +246,7 @@ serves for the running version.
 
 ### Fixed
 
+- The server stops on SIGTERM and SIGINT while the setup wizard runs, and at any point of its startup. In a container it ignored them until it was up, so `docker stop` or `podman stop` waited the whole timeout and killed it (exit 137). A setup form being submitted gets `shutdown_grace_secs` to finish, and a second signal doesn't wait.
 - A server that opened a repository while `gitquarry repack` was running on it no longer keeps the deleted packs in its local copy until the next push.
 - Dragging a card between board columns updates both columns' counters and the over-limit mark, without reloading.
 - Failed badges and code inside error messages are readable in the dark theme.

@@ -1,10 +1,13 @@
 //! The first-run wizard as the real `gitquarry` binary reaches it: a config
-//! that already exists and connects, over a bucket with no admin yet.
+//! that already exists and connects, over a bucket with no admin yet. And what
+//! SIGTERM and SIGINT do before the server is up: as the first process of a
+//! container it only stops on a signal it handles, which outside of one shows
+//! as an exit status instead of a death by that signal.
 
-use gitquarry_test_support::module_process::{free_port, listens};
+use gitquarry_test_support::module_process::{HeldRequest, free_port, listens};
 use std::io::{BufRead, BufReader};
 use std::path::Path;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
 /// The server derives its key before it serves or fails: seconds of CPU in a
@@ -12,6 +15,27 @@ use std::time::{Duration, Instant};
 const STARTUP: Duration = Duration::from_secs(300);
 
 struct Server(Child);
+
+impl Server {
+    fn signal(&self, name: &str) {
+        let status = Command::new("kill")
+            .args([&format!("-{name}"), &self.0.id().to_string()])
+            .status()
+            .unwrap();
+        assert!(status.success());
+    }
+
+    fn wait_exit(&mut self, within: Duration) -> ExitStatus {
+        let deadline = Instant::now() + within;
+        loop {
+            if let Some(status) = self.0.try_wait().unwrap() {
+                return status;
+            }
+            assert!(Instant::now() < deadline, "still running after {within:?}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+}
 
 impl Drop for Server {
     fn drop(&mut self) {
@@ -138,4 +162,103 @@ async fn a_prefilled_wizard_over_a_local_redb_bucket_completes_and_hands_off() {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     panic!("the server never took over from the wizard");
+}
+
+#[test]
+fn the_wizard_stops_on_a_signal() {
+    for signal in ["TERM", "INT"] {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("gitquarry.toml");
+        let (mut server, web, _token) = start_wizard(&config, &dir.path().join("mirrors"));
+        // Browsers open connections ahead of use; one must not hold the stop.
+        let _unused = std::net::TcpStream::connect(("127.0.0.1", web)).unwrap();
+
+        server.signal(signal);
+
+        let status = server.wait_exit(Duration::from_secs(10));
+        assert_eq!(status.code(), Some(0), "SIG{signal}: {status}");
+    }
+}
+
+/// A submit of `body` with only its start sent when SIGTERM comes, once the
+/// wizard takes no more connections.
+fn submit_cut_by_sigterm(server: &Server, web: u16, body: &str) -> HeldRequest {
+    let form = "Content-Type: application/x-www-form-urlencoded\r\n";
+    let submit = HeldRequest::open(web, "POST", "/_setup", form, body.as_bytes(), 5);
+    submit.wait_served(server.0.id());
+    server.signal("TERM");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while listens(server.0.id(), web) {
+        assert!(Instant::now() < deadline, "still accepting after SIGTERM");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    submit
+}
+
+/// Cut half-way, a submit can leave a bucket with an admin and no config.
+#[test]
+fn a_submit_under_way_finishes_before_the_wizard_stops() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("gitquarry.toml");
+    let bucket = dir.path().join("bucket");
+    let (mut server, web, token) = start_wizard(&config, &dir.path().join("mirrors"));
+    let body = format!(
+        "token={token}&name=main&driver=local&local_bucket={}&passphrase=hunter2\
+         &admin_username=admin&admin_password=pw&admin_password_confirm=pw",
+        bucket.to_string_lossy()
+    );
+    let submit = submit_cut_by_sigterm(&server, web, &body);
+    let response = submit.finish();
+
+    assert!(response.starts_with("HTTP/1.1 200"), "{response:?}");
+    let status = server.wait_exit(Duration::from_secs(10));
+    assert_eq!(status.code(), Some(0), "{status}");
+    assert!(config.is_file());
+}
+
+#[test]
+fn a_second_signal_does_not_wait_for_a_submit() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("gitquarry.toml");
+    let (mut server, web, _token) = start_wizard(&config, &dir.path().join("mirrors"));
+    let _submit = submit_cut_by_sigterm(&server, web, "token=x");
+    assert!(server.0.try_wait().unwrap().is_none(), "didn't wait for the submit");
+    server.signal("TERM");
+
+    let status = server.wait_exit(Duration::from_secs(10));
+    assert_eq!(status.code(), Some(1), "{status}");
+}
+
+/// The storage takes the connection and never answers.
+#[test]
+fn a_start_that_waits_for_the_storage_stops_on_a_signal() {
+    let dir = tempfile::tempdir().unwrap();
+    let storage = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let config = dir.path().join("gitquarry.toml");
+    gitquarry_test_support::private_file::write_private(
+        &config,
+        format!(
+            "[buckets.main]\ndriver = \"s3\"\nbucket = \"b\"\nregion = \"us-east-1\"\nendpoint_url = \"http://{}\"\n\
+             access_key_id = \"k\"\nsecret_access_key = \"s\"\npath_style = true\nallow_insecure_http = true\n\
+             passphrase = \"hunter2\"\n",
+            storage.local_addr().unwrap()
+        ),
+    )
+    .unwrap();
+    let mut server = Server(
+        Command::new(env!("CARGO_BIN_EXE_gitquarry"))
+            .env("GITQUARRY_CONFIG", &config)
+            .env("XDG_DATA_HOME", dir.path().join("data"))
+            .env("XDG_CACHE_HOME", dir.path().join("cache"))
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    let _held = storage.accept().unwrap();
+
+    server.signal("TERM");
+
+    let status = server.wait_exit(Duration::from_secs(10));
+    assert_eq!(status.code(), Some(0), "{status}");
 }
