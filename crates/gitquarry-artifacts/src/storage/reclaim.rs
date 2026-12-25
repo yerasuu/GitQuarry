@@ -51,11 +51,11 @@ use tokio::time::Instant;
 
 /// Under `artifacts/quota/`, which backups already copy: a mark restored
 /// from one is stale and cleared like any other.
-const MARKS: Collection = Collection::new("artifacts/quota/reclaiming");
+const MARKS: Collection = Collection::new("artifacts/quota/reclaiming").without_history();
 
 /// One record, [`CLAIM_NAME`], also under the backed-up prefix: a restored
 /// claim is one no running process made, so none trusts its memory over it.
-const CLAIMS: Collection = Collection::new("artifacts/quota/claim");
+const CLAIMS: Collection = Collection::new("artifacts/quota/claim").without_history();
 const CLAIM_NAME: &str = "current";
 
 /// How long a reclaim may act on its marks.
@@ -168,7 +168,8 @@ async fn drop_mark(backend: &dyn Backend, cipher: &Cipher, sha256: &str, mark: &
     if let (Some(stored), Some(etag)) = MARKS.get::<Mark>(backend, cipher, sha256).await?
         && stored.holder == mark.holder
     {
-        backend.delete_cas(&MARKS.key(sha256)?, &etag).await?;
+        // `Conflict`: the mark expired and another holder has it.
+        let _ = backend.delete_cas(&MARKS.key(sha256)?, &etag).await?;
     }
     Ok(())
 }

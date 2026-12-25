@@ -56,7 +56,7 @@ async fn create_repo(ctx: &AppContext, full_name: &str, visibility: Visibility) 
             .await
             .unwrap();
     config.visibility = visibility;
-    gitquarry_core::storage::settings::put_repo_config(
+    let _ = gitquarry_core::storage::settings::put_repo_config(
         backend.as_ref(),
         resolved.uid.as_str(),
         &config,
@@ -596,7 +596,7 @@ async fn an_account_with_two_factor_on_is_refused_its_password_and_told_to_use_a
         .unwrap();
     let mut user = user.unwrap();
     user.totp_enabled = true;
-    gitquarry_core::auth::access::put_user(ctx.backend().as_ref(), &ctx.cipher, &user, etag.as_deref())
+    let _ = gitquarry_core::auth::access::put_user(ctx.backend().as_ref(), &ctx.cipher, &user, etag.as_deref())
         .await
         .unwrap();
     create_repo(&ctx, "alice/proj", Visibility::Private).await;
@@ -627,7 +627,7 @@ async fn a_personal_token_is_taken_as_its_owners_password() {
     let (user, etag) = access::get_user(backend.as_ref(), &ctx.cipher, "alice").await.unwrap();
     let mut alice = user.unwrap();
     alice.totp_enabled = true;
-    access::put_user(backend.as_ref(), &ctx.cipher, &alice, etag.as_deref())
+    let _ = access::put_user(backend.as_ref(), &ctx.cipher, &alice, etag.as_deref())
         .await
         .unwrap();
     let git_token = async |ceiling: Permission| {

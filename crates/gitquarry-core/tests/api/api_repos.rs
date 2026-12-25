@@ -136,7 +136,7 @@ impl Env {
     }
 
     async fn grant(&self, repo: &Uid, username: &str, permission: Permission) {
-        gitquarry_core::domain::repo::set_permission(&self.ctx, repo, username, Some(permission), Locale::En)
+        let _ = gitquarry_core::domain::repo::set_permission(&self.ctx, repo, username, Some(permission), Locale::En)
             .await
             .unwrap();
     }
@@ -839,7 +839,7 @@ async fn set_stamps(env: &Env, full_name: &str, created_at: Option<u64>, updated
         ..current
     };
     let key = format!("repos/{}/.conf/config.json", resolved.uid.as_str());
-    s3db::payload::put_json(
+    let _ = s3db::payload::put_json(
         env.ctx.backend().as_ref(),
         &key,
         &config,
@@ -970,7 +970,7 @@ async fn a_fork_over_the_owners_quota_is_forbidden_in_a_dry_run_too() {
     let proj = env.repo("alice/proj", Visibility::Private).await;
     let resolved = env.ctx.resolve_repo("alice/proj").await.unwrap().unwrap();
     let (config, etag) = resolved.remote.get_repo_config().await.unwrap();
-    gitquarry_core::storage::settings::put_repo_config(
+    let _ = gitquarry_core::storage::settings::put_repo_config(
         env.ctx.backend().as_ref(),
         proj.as_str(),
         &RepoConfig {
@@ -982,7 +982,7 @@ async fn a_fork_over_the_owners_quota_is_forbidden_in_a_dry_run_too() {
     )
     .await
     .unwrap();
-    domain::user::set_storage_quota(&env.ctx, "alice", Some(499), Locale::En)
+    let _ = domain::user::set_storage_quota(&env.ctx, "alice", Some(499), Locale::En)
         .await
         .unwrap();
     let bearer = env
@@ -1026,7 +1026,7 @@ async fn whoami_names_only_the_repos_the_owner_can_read() {
         items.iter().find(|item| item["repo_uid"] == uid.as_str()).unwrap()["repo"].clone()
     };
     let grant = async |perm| {
-        gitquarry_core::domain::repo::set_permission(&env.ctx, &secret, "alice", perm, Locale::En)
+        let _ = gitquarry_core::domain::repo::set_permission(&env.ctx, &secret, "alice", perm, Locale::En)
             .await
             .unwrap();
     };

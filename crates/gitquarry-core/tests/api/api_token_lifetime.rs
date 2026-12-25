@@ -16,6 +16,7 @@ use gitquarry_core::storage::audit::{self, format_unix_secs};
 use gitquarry_core::storage::entities::Visibility;
 use gitquarry_core::storage::uid::Uid;
 use gitquarry_test_support::{Page, account, send};
+use s3db::Entity;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -365,7 +366,7 @@ async fn an_expired_token_gets_the_answer_an_unknown_one_gets_and_can_not_renew(
         .unwrap();
     let mut stored = stored.unwrap();
     stored.expires_at = Some(format_unix_secs(now() - 1));
-    stored
+    let _ = stored
         .put(env.ctx.backend().as_ref(), &env.ctx.cipher, etag.as_deref())
         .await
         .unwrap();
@@ -427,7 +428,7 @@ async fn created_at(env: &Env, token: &Token, secs: u64) {
         .unwrap();
     let mut stored = stored.unwrap();
     stored.created_at = format_unix_secs(secs);
-    stored
+    let _ = stored
         .put(env.ctx.backend().as_ref(), &env.ctx.cipher, etag.as_deref())
         .await
         .unwrap();
@@ -514,7 +515,7 @@ async fn under_a_maximum_a_token_without_a_creation_time_is_never_renewed() {
         .unwrap();
     let mut stored = stored.unwrap();
     stored.created_at = String::new();
-    stored
+    let _ = stored
         .put(env.ctx.backend().as_ref(), &env.ctx.cipher, etag.as_deref())
         .await
         .unwrap();

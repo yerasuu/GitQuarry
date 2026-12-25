@@ -17,7 +17,7 @@ use gitquarry_i18n::web::federation_tokens::no_such_peer;
 use gitquarry_wire::Uid;
 use gitquarry_wire::address::shown_url;
 use gitquarry_wire::time::{format_unix_secs, unix_secs};
-use s3db::{Backend, Cas, Cipher};
+use s3db::{Backend, Cas, Cipher, Entity};
 
 /// Create-only: `Ok(None)` if a peer with this `name` already exists.
 /// Validated before any write, including a live round-trip against

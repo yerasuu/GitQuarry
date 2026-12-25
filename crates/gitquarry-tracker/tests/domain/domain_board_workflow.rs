@@ -42,7 +42,7 @@ async fn a_column_binds_to_a_workflow_state_and_unbinds_again() {
     let (state, fake) = test_state(dir.path()).await;
     set_workflow(&fake, WORKFLOW);
     let target = test_target();
-    add_column(&state, &target, "In progress").await.unwrap();
+    let _ = add_column(&state, &target, "In progress").await.unwrap();
 
     let cas = set_column_settings(&state, &target, 0, Some("doing"), None, Locale::En)
         .await
@@ -50,7 +50,7 @@ async fn a_column_binds_to_a_workflow_state_and_unbinds_again() {
     assert_eq!(cas, Cas::Ok);
     assert_eq!(bound_state_of(&state, &target, 0).await.as_deref(), Some("doing"));
 
-    set_column_settings(&state, &target, 0, None, None, Locale::En)
+    let _ = set_column_settings(&state, &target, 0, None, None, Locale::En)
         .await
         .unwrap();
     assert_eq!(bound_state_of(&state, &target, 0).await, None);
@@ -62,7 +62,7 @@ async fn binding_to_a_state_the_repo_does_not_have_is_rejected() {
     let (state, fake) = test_state(dir.path()).await;
     set_workflow(&fake, WORKFLOW);
     let target = test_target();
-    add_column(&state, &target, "Closed").await.unwrap();
+    let _ = add_column(&state, &target, "Closed").await.unwrap();
 
     let err = set_column_settings(&state, &target, 0, Some("closed"), None, Locale::En)
         .await
@@ -101,7 +101,7 @@ async fn a_board_stored_before_column_settings_still_loads_and_moves_cards() {
         ],
         "next_card_id": 1
     });
-    board_collection(&target)
+    let _ = board_collection(&target)
         .put(state.backend.as_ref(), &state.cipher, "board", &old, None)
         .await
         .unwrap();
@@ -125,9 +125,9 @@ async fn an_unbound_column_is_stored_without_the_bound_state_key() {
     let (state, fake) = test_state(dir.path()).await;
     set_workflow(&fake, WORKFLOW);
     let target = test_target();
-    add_column(&state, &target, "todo").await.unwrap();
-    add_column(&state, &target, "doing").await.unwrap();
-    set_column_settings(&state, &target, 1, Some("doing"), None, Locale::En)
+    let _ = add_column(&state, &target, "todo").await.unwrap();
+    let _ = add_column(&state, &target, "doing").await.unwrap();
+    let _ = set_column_settings(&state, &target, 1, Some("doing"), None, Locale::En)
         .await
         .unwrap();
 
@@ -162,12 +162,12 @@ async fn column_of(state: &TrackerState, target: &TrackerTarget, card_id: u64) -
 /// states of the same name, and one issue card in `todo`.
 async fn bound_board(state: &TrackerState, target: &TrackerTarget) -> u64 {
     for name in ["todo", "doing", "done"] {
-        add_column(state, target, name).await.unwrap();
+        let _ = add_column(state, target, name).await.unwrap();
     }
-    set_column_settings(state, target, 1, Some("doing"), None, Locale::En)
+    let _ = set_column_settings(state, target, 1, Some("doing"), None, Locale::En)
         .await
         .unwrap();
-    set_column_settings(state, target, 2, Some("done"), None, Locale::En)
+    let _ = set_column_settings(state, target, 2, Some("done"), None, Locale::En)
         .await
         .unwrap();
     let number = issue::create(state, target, "Bug", "b", "alice").await.unwrap().number;
@@ -198,7 +198,7 @@ async fn moving_an_issue_card_into_a_bound_column_transitions_the_issue() {
         milestone: Some(m),
         fields: Default::default(),
     };
-    issue::edit(&state, &target, number, edit, Locale::En).await.unwrap();
+    let _ = issue::edit(&state, &target, number, edit, Locale::En).await.unwrap();
     assert_eq!(state_of(&state, &target, number).await, "todo");
 
     assert_eq!(
@@ -246,7 +246,7 @@ async fn an_issue_already_in_the_bound_state_just_moves() {
     set_workflow(&fake, WORKFLOW);
     let target = test_target();
     let number = bound_board(&state, &target).await;
-    issue::transition(&state, &target, number, "doing", "alice", Locale::En)
+    let _ = issue::transition(&state, &target, number, "doing", "alice", Locale::En)
         .await
         .unwrap();
 
@@ -308,9 +308,9 @@ async fn a_refused_transition_leaves_the_card_where_it_was() {
     let (state, fake) = test_state(dir.path()).await;
     set_workflow(&fake, WORKFLOW);
     let target = test_target();
-    add_column(&state, &target, "todo").await.unwrap();
-    add_column(&state, &target, "doing").await.unwrap();
-    set_column_settings(&state, &target, 1, Some("doing"), None, Locale::En)
+    let _ = add_column(&state, &target, "todo").await.unwrap();
+    let _ = add_column(&state, &target, "doing").await.unwrap();
+    let _ = set_column_settings(&state, &target, 1, Some("doing"), None, Locale::En)
         .await
         .unwrap();
     let (mut board, etag) = get(&state, &target).await.unwrap();
@@ -319,7 +319,7 @@ async fn a_refused_transition_leaves_the_card_where_it_was() {
         card: CardRef::Issue(999),
     });
     board.next_card_id = 1;
-    gitquarry_tracker::storage::board::put_board(
+    let _ = gitquarry_tracker::storage::board::put_board(
         state.backend.as_ref(),
         &state.cipher,
         &target.uid,
@@ -361,7 +361,7 @@ async fn a_wip_limit_outside_one_to_999_is_rejected() {
     let dir = tempfile::tempdir().unwrap();
     let (state, _fake) = test_state(dir.path()).await;
     let target = test_target();
-    add_column(&state, &target, "doing").await.unwrap();
+    let _ = add_column(&state, &target, "doing").await.unwrap();
     for bad in [0, 1000] {
         let err = set_column_settings(&state, &target, 0, None, Some(bad), Locale::En)
             .await
@@ -371,11 +371,11 @@ async fn a_wip_limit_outside_one_to_999_is_rejected() {
             "{bad}: {err:#}"
         );
     }
-    set_column_settings(&state, &target, 0, None, Some(999), Locale::En)
+    let _ = set_column_settings(&state, &target, 0, None, Some(999), Locale::En)
         .await
         .unwrap();
     assert_eq!(get(&state, &target).await.unwrap().0.columns[0].wip_limit, Some(999));
-    set_column_settings(&state, &target, 0, None, None, Locale::En)
+    let _ = set_column_settings(&state, &target, 0, None, None, Locale::En)
         .await
         .unwrap();
     assert_eq!(get(&state, &target).await.unwrap().0.columns[0].wip_limit, None);
@@ -386,9 +386,9 @@ async fn a_wip_limit_never_refuses_a_card() {
     let dir = tempfile::tempdir().unwrap();
     let (state, _fake) = test_state(dir.path()).await;
     let target = test_target();
-    add_column(&state, &target, "todo").await.unwrap();
-    add_column(&state, &target, "doing").await.unwrap();
-    set_column_settings(&state, &target, 1, None, Some(1), Locale::En)
+    let _ = add_column(&state, &target, "todo").await.unwrap();
+    let _ = add_column(&state, &target, "doing").await.unwrap();
+    let _ = set_column_settings(&state, &target, 1, None, Some(1), Locale::En)
         .await
         .unwrap();
     for text in ["a", "b"] {
@@ -519,7 +519,7 @@ async fn adding_an_issue_already_in_the_bound_state_reports_no_transition() {
         .await
         .unwrap()
         .number;
-    issue::transition(&state, &target, other, "doing", "alice", Locale::En)
+    let _ = issue::transition(&state, &target, other, "doing", "alice", Locale::En)
         .await
         .unwrap();
 

@@ -93,7 +93,7 @@ async fn store_applied(gq: &Instance, mirror: &ExternalMirror, ref_name: &str, s
         decided_at: Some(at),
         ..Default::default()
     };
-    collection
+    let _ = collection
         .put(gq.ctx.backend().as_ref(), &gq.ctx.cipher, "applied-one", &record, None)
         .await
         .unwrap();
@@ -131,7 +131,7 @@ async fn store_release_entry(gq: &Instance, mirror: &ExternalMirror, asset: Opti
         precondition: precondition.to_string(),
         ..Default::default()
     };
-    collection
+    let _ = collection
         .put(gq.ctx.backend().as_ref(), &gq.ctx.cipher, &name, &entry, None)
         .await
         .unwrap();
@@ -729,7 +729,7 @@ async fn the_preview_names_the_releases_a_run_would_queue() {
     let backend = gq.ctx.backend();
     let (mut allowed, etag) = settings::get_settings(backend.as_ref(), &gq.ctx.cipher).await.unwrap();
     allowed.mirror_extra_hosts.push("http://127.0.0.1".to_string());
-    settings::put_settings(backend.as_ref(), &allowed, etag.as_deref(), &gq.ctx.cipher)
+    let _ = settings::put_settings(backend.as_ref(), &allowed, etag.as_deref(), &gq.ctx.cipher)
         .await
         .unwrap();
     let fake = FakeGitHub::start("acme", "demo").await;
@@ -749,7 +749,7 @@ async fn the_preview_names_the_releases_a_run_would_queue() {
     )
     .await
     .unwrap();
-    release::create(&gq.ctx, &repo, "v1", "One", "", false, false, "alice", Locale::En)
+    let _ = release::create(&gq.ctx, &repo, "v1", "One", "", false, false, "alice", Locale::En)
         .await
         .unwrap();
     for _ in 0..2 {
@@ -798,7 +798,7 @@ async fn deleted_on_the_forge(
     let backend = gq.ctx.backend();
     let (mut allowed, etag) = settings::get_settings(backend.as_ref(), &gq.ctx.cipher).await.unwrap();
     allowed.mirror_extra_hosts.push("http://127.0.0.1".to_string());
-    settings::put_settings(backend.as_ref(), &allowed, etag.as_deref(), &gq.ctx.cipher)
+    let _ = settings::put_settings(backend.as_ref(), &allowed, etag.as_deref(), &gq.ctx.cipher)
         .await
         .unwrap();
     let fake = FakeGitHub::start("acme", "demo").await;
@@ -831,7 +831,7 @@ async fn deleted_on_the_forge(
     }
     settle(&mut mirror);
     // Straight into the collection: saving keeps what the sync last wrote.
-    s3db::Collection::new_owned(format!(
+    let _ = s3db::Collection::new_owned(format!(
         "{}/{}/mirrors",
         gitquarry_core::storage::REPOS_PREFIX,
         repo.uid

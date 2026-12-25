@@ -56,8 +56,8 @@ impl InstanceLock {
     }
 
     /// Claims an on-disk s3db cache directory through a sibling `<dir>.lock`
-    /// file: s3db deletes and recreates the directory itself on every start
-    /// (`CacheBacking::Disk`), which would take a lock file inside with it.
+    /// file. s3db gives every process its own subdirectory, each up to the whole
+    /// `max_bytes`, so sharing one would multiply the space it takes.
     ///
     /// # Errors
     ///

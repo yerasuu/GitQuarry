@@ -119,7 +119,7 @@ pub fn validate_peer_credential(secret: &str, label: &str) -> Result<()> {
 }
 
 fn peer_tokens_collection(user_uid: &Uid) -> Collection {
-    Collection::new_owned(format!(".conf/peer-tokens/{user_uid}"))
+    Collection::new_owned(format!(".conf/peer-tokens/{user_uid}")).without_history()
 }
 
 /// Upsert, not create-only: unlike [`crate::entities::AccessToken`] (minted
@@ -270,7 +270,8 @@ pub async fn delete_peer_credential(
     peer_name: &str,
 ) -> Result<()> {
     let collection = peer_tokens_collection(user_uid);
-    super::removal::delete_confirmed(backend, cipher, &collection, peer_name)
+    collection
+        .delete(backend, cipher, peer_name)
         .await
         .context(UserError::translated(
             gitquarry_i18n::web::federation_tokens::credential_still_linked,

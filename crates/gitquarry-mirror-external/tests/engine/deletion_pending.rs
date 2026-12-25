@@ -289,7 +289,7 @@ async fn store_applied(ctx: &AppContext, name: &str, ref_name: &str, created_at:
         decided_at: Some(created_at.to_string()),
         ..Default::default()
     };
-    collection
+    let _ = collection
         .put(ctx.backend().as_ref(), &ctx.cipher, name, &record, None)
         .await
         .unwrap();

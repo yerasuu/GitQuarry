@@ -11,7 +11,7 @@ async fn stored_user(ctx: &gitquarry_core::app::AppContext, username: &str) -> U
         username: username.to_string(),
         ..Default::default()
     };
-    gitquarry_core::auth::access::put_user(ctx.backend().as_ref(), &ctx.cipher, &user, None)
+    let _ = gitquarry_core::auth::access::put_user(ctx.backend().as_ref(), &ctx.cipher, &user, None)
         .await
         .unwrap();
     user
@@ -27,7 +27,7 @@ async fn create_makes_the_creator_the_sole_owner_member() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = gitquarry_test_support::ctx(dir.path());
     let creator = Uid::new();
-    create(&ctx, "acme", None, creator.clone(), None, gitquarry_i18n::Locale::En)
+    let _ = create(&ctx, "acme", None, creator.clone(), None, gitquarry_i18n::Locale::En)
         .await
         .unwrap()
         .unwrap();
@@ -111,7 +111,7 @@ async fn create_nests_a_subgroup_under_its_parent_path() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = gitquarry_test_support::ctx(dir.path());
     let creator = Uid::new();
-    create(&ctx, "acme", None, creator.clone(), None, gitquarry_i18n::Locale::En)
+    let _ = create(&ctx, "acme", None, creator.clone(), None, gitquarry_i18n::Locale::En)
         .await
         .unwrap()
         .unwrap();
@@ -120,7 +120,7 @@ async fn create_nests_a_subgroup_under_its_parent_path() {
         .unwrap()
         .0
         .unwrap();
-    create(&ctx, "team", None, creator, Some(&parent), gitquarry_i18n::Locale::En)
+    let _ = create(&ctx, "team", None, creator, Some(&parent), gitquarry_i18n::Locale::En)
         .await
         .unwrap()
         .unwrap();
@@ -158,7 +158,7 @@ async fn create_refuses_a_path_an_existing_repo_already_holds() {
     .unwrap()
     .unwrap();
     let creator = Uid::new();
-    create(&ctx, "acme", None, creator.clone(), None, gitquarry_i18n::Locale::En)
+    let _ = create(&ctx, "acme", None, creator.clone(), None, gitquarry_i18n::Locale::En)
         .await
         .unwrap()
         .unwrap();
@@ -183,7 +183,7 @@ async fn delete_refuses_while_subgroups_remain() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = gitquarry_test_support::ctx(dir.path());
     let creator = Uid::new();
-    create(&ctx, "acme", None, creator.clone(), None, gitquarry_i18n::Locale::En)
+    let _ = create(&ctx, "acme", None, creator.clone(), None, gitquarry_i18n::Locale::En)
         .await
         .unwrap()
         .unwrap();
@@ -192,7 +192,7 @@ async fn delete_refuses_while_subgroups_remain() {
         .unwrap()
         .0
         .unwrap();
-    create(&ctx, "team", None, creator, Some(&parent), gitquarry_i18n::Locale::En)
+    let _ = create(&ctx, "team", None, creator, Some(&parent), gitquarry_i18n::Locale::En)
         .await
         .unwrap()
         .unwrap();
@@ -214,7 +214,7 @@ async fn create_repo_refuses_a_path_a_subgroup_already_holds() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = gitquarry_test_support::ctx(dir.path());
     let creator = Uid::new();
-    create(&ctx, "acme", None, creator.clone(), None, gitquarry_i18n::Locale::En)
+    let _ = create(&ctx, "acme", None, creator.clone(), None, gitquarry_i18n::Locale::En)
         .await
         .unwrap()
         .unwrap();
@@ -223,7 +223,7 @@ async fn create_repo_refuses_a_path_a_subgroup_already_holds() {
         .unwrap()
         .0
         .unwrap();
-    create(&ctx, "team", None, creator, Some(&parent), gitquarry_i18n::Locale::En)
+    let _ = create(&ctx, "team", None, creator, Some(&parent), gitquarry_i18n::Locale::En)
         .await
         .unwrap()
         .unwrap();
@@ -241,7 +241,7 @@ async fn list_groups_for_user_reads_the_index_and_drops_stale_pointers() {
     let ctx = gitquarry_test_support::ctx(dir.path());
     let alice = stored_user(&ctx, "alice").await;
     let creator = Uid::new();
-    create(&ctx, "acme", None, creator.clone(), None, gitquarry_i18n::Locale::En)
+    let _ = create(&ctx, "acme", None, creator.clone(), None, gitquarry_i18n::Locale::En)
         .await
         .unwrap()
         .unwrap();
@@ -252,7 +252,7 @@ async fn list_groups_for_user_reads_the_index_and_drops_stale_pointers() {
     set_member(&ctx, &mut group, "alice", "developer", gitquarry_i18n::Locale::En)
         .await
         .unwrap();
-    gitquarry_core::auth::access::put_group(ctx.backend().as_ref(), &ctx.cipher, &group, etag.as_deref())
+    let _ = gitquarry_core::auth::access::put_group(ctx.backend().as_ref(), &ctx.cipher, &group, etag.as_deref())
         .await
         .unwrap();
     let mine = gitquarry_core::auth::access::list_groups_for_user(ctx.backend().as_ref(), &ctx.cipher, &alice.uid)
@@ -275,7 +275,7 @@ async fn list_groups_for_user_reads_the_index_and_drops_stale_pointers() {
         .unwrap();
     let mut group = group.unwrap();
     group.members.remove(&alice.uid);
-    gitquarry_core::auth::access::put_group(ctx.backend().as_ref(), &ctx.cipher, &group, etag.as_deref())
+    let _ = gitquarry_core::auth::access::put_group(ctx.backend().as_ref(), &ctx.cipher, &group, etag.as_deref())
         .await
         .unwrap();
     assert!(

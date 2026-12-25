@@ -287,7 +287,7 @@ async fn a_view_from_a_kept_listing_leaves_the_stored_counters_alone() {
     served.issue_on_milestone(&target, 1).await;
     assert_eq!(served.milestone_counts(&target, true).await, (1, 0));
 
-    issue::close(&served.state, &target, 1, "alice", Locale::En)
+    let _ = issue::close(&served.state, &target, 1, "alice", Locale::En)
         .await
         .unwrap();
     served.milestone_counts(&target, true).await;
@@ -357,7 +357,7 @@ async fn damage_issue(state: &TrackerState, target: &TrackerTarget, number: u64)
         .unwrap();
     let mut record = record.unwrap();
     record["status"] = "Archived".into();
-    collection
+    let _ = collection
         .put(state.backend.as_ref(), &state.cipher, &name, &record, etag.as_deref())
         .await
         .unwrap();

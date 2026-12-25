@@ -38,7 +38,7 @@ use gitquarry_wire::artifacts::NamespaceOwner;
 use s3db::{Backend, Cas, Cipher, Collection, Update};
 use serde::{Deserialize, Serialize};
 
-const USAGE: Collection = Collection::new("artifacts/quota/usage");
+const USAGE: Collection = Collection::new("artifacts/quota/usage").without_history();
 
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
 struct Usage {
@@ -65,7 +65,7 @@ fn owner_name(owner: &NamespaceOwner) -> Result<String> {
 
 fn charges_collection(sha256_hex: &str) -> Result<Collection> {
     validate_sha256(sha256_hex)?;
-    Ok(Collection::new_owned(format!("artifacts/quota/charges/{sha256_hex}")))
+    Ok(Collection::new_owned(format!("artifacts/quota/charges/{sha256_hex}")).without_history())
 }
 
 /// Bytes charged to `owner`, reservations of publishes still running

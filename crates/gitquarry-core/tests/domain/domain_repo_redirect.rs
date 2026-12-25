@@ -30,7 +30,7 @@ impl Lab {
         let dir = tempfile::tempdir().unwrap();
         let ctx = ctx(dir.path());
         let bob = account(&ctx, "bob", None).await.uid;
-        group::create(&ctx, "acme", None, bob.clone(), None, Locale::En)
+        let _ = group::create(&ctx, "acme", None, bob.clone(), None, Locale::En)
             .await
             .unwrap()
             .unwrap();
@@ -181,7 +181,7 @@ async fn a_group_under_the_former_name_ends_the_redirect_for_good() {
     let OwnerRef::User(bob) = &lab.bob else { unreachable!() };
 
     let parent = acme(&lab.ctx).await;
-    group::create(&lab.ctx, "proj", None, bob.clone(), Some(&parent), Locale::En)
+    let _ = group::create(&lab.ctx, "proj", None, bob.clone(), Some(&parent), Locale::En)
         .await
         .unwrap()
         .expect("the path is free");
@@ -246,7 +246,7 @@ async fn a_redirect_that_outlived_its_name_being_taken_ends_with_the_group_that_
     let OwnerRef::User(bob) = &lab.bob else { unreachable!() };
     let stuck = lab.refusing_deletes(".conf/index/repo-redirect/");
     let parent = acme(&lab.ctx).await;
-    group::create(&stuck, "proj", None, bob.clone(), Some(&parent), Locale::En)
+    let _ = group::create(&stuck, "proj", None, bob.clone(), Some(&parent), Locale::En)
         .await
         .unwrap()
         .expect("the path is free");

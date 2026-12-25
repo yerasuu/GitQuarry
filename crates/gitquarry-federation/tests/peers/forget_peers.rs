@@ -41,7 +41,7 @@ async fn link(state: &FederationState, name: &str, url: &str, rate_limit_overrid
         rate_limit_override,
         ..Default::default()
     };
-    access::put_peer(state.backend.as_ref(), &state.cipher, &peer, None)
+    let _ = access::put_peer(state.backend.as_ref(), &state.cipher, &peer, None)
         .await
         .unwrap();
 }

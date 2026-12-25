@@ -567,7 +567,7 @@ async fn the_page_stops_naming_a_repo_once_its_owner_revokes_the_grant() {
     let (app, session, ctx) = app_with_bobs_repos(dir.path()).await;
     let secret = ctx.resolve_repo("bob/secret").await.unwrap().unwrap().uid;
     let grant = async |perm| {
-        gitquarry_core::domain::repo::set_permission(&ctx, &secret, "alice", perm, gitquarry_i18n::Locale::En)
+        let _ = gitquarry_core::domain::repo::set_permission(&ctx, &secret, "alice", perm, gitquarry_i18n::Locale::En)
             .await
             .unwrap();
     };

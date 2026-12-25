@@ -245,7 +245,7 @@ async fn a_merge_request_closed_on_another_instance_does_not_merge() {
     let main = w.stored(HEAD).await;
     let seen = merge_request::get(&w.server, &w.target, mr.number).await.unwrap();
     assert!(seen.is_some());
-    merge_request::change_state(
+    let _ = merge_request::change_state(
         &w.hook,
         &w.pushed,
         mr.number,

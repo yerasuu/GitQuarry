@@ -61,7 +61,7 @@ async fn start() -> Option<Fixture> {
 
     let bucket = tempfile::tempdir().unwrap();
     let ctx = Arc::new(gitquarry_test_support::ctx(bucket.path()));
-    user::create(
+    let _ = user::create(
         &ctx,
         NewUser {
             username: USER,
@@ -76,7 +76,7 @@ async fn start() -> Option<Fixture> {
     .await
     .unwrap()
     .unwrap();
-    user::add_pubkey(&ctx, USER, pubkey.trim(), Locale::En).await.unwrap();
+    let _ = user::add_pubkey(&ctx, USER, pubkey.trim(), Locale::En).await.unwrap();
 
     let port = gitquarry_test_support::ssh_server(ctx).await;
 

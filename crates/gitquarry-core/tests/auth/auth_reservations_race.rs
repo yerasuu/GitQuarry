@@ -3,7 +3,7 @@
 use gitquarry_core::app::AppContext;
 use gitquarry_core::auth::access::{self, Holder, Reservation, Reserved, Restored};
 use gitquarry_core::auth::domain::user;
-use gitquarry_core::auth::entities::User;
+use gitquarry_core::auth::entities::{User, UserIndexes};
 use gitquarry_core::storage::settings;
 use gitquarry_core::storage::uid::Uid;
 use gitquarry_i18n::Locale;
@@ -21,7 +21,7 @@ async fn restore_during(
     key: &str,
     meanwhile: impl Future<Output = ()> + Send + 'static,
 ) -> (Restored, bool) {
-    ctx.backend.delete(key).await.unwrap();
+    let _ = ctx.backend.delete(key).await.unwrap();
     let raced = Interrupted::new(Arc::clone(&ctx.backend), Before::Put, key, meanwhile);
     let lost = Reservation {
         holder: Holder::User("alice".to_string()),
@@ -60,7 +60,7 @@ async fn an_address_another_account_adds_meanwhile_stays_theirs() {
     let key = User::EMAIL_INDEX.key(EMAIL).unwrap();
     let server = Arc::clone(&ctx);
     let bob = async move {
-        user::add_secondary_email(&server, "bob", EMAIL, Locale::En)
+        let _ = user::add_secondary_email(&server, "bob", EMAIL, Locale::En)
             .await
             .unwrap();
     };
@@ -80,7 +80,7 @@ async fn an_address_its_owner_drops_meanwhile_is_left_free() {
     let key = User::EMAIL_INDEX.key(EMAIL).unwrap();
     let server = Arc::clone(&ctx);
     let alice = async move {
-        user::set_email(&server, "alice", None, Locale::En).await.unwrap();
+        let _ = user::set_email(&server, "alice", None, Locale::En).await.unwrap();
     };
     let (_, kept) = restore_during(&ctx, Reserved::Email(EMAIL.to_string()), &key, alice).await;
     assert!(!kept);

@@ -49,7 +49,7 @@ impl Instance {
             .await
             .unwrap();
         settings.public_url = Some(PUBLIC_URL.to_string());
-        storage::settings::put_settings(gq.ctx.backend().as_ref(), &settings, etag.as_deref(), &gq.ctx.cipher)
+        let _ = storage::settings::put_settings(gq.ctx.backend().as_ref(), &settings, etag.as_deref(), &gq.ctx.cipher)
             .await
             .unwrap();
         gq
@@ -223,7 +223,7 @@ async fn enable_totp(ctx: &AppContext, username: &str) {
     let mut user = user.unwrap();
     user.totp_secret = Some(gitquarry_auth_crypto::totp::generate_secret());
     user.totp_enabled = true;
-    access::put_user(ctx.backend().as_ref(), &ctx.cipher, &user, etag.as_deref())
+    let _ = access::put_user(ctx.backend().as_ref(), &ctx.cipher, &user, etag.as_deref())
         .await
         .unwrap();
 }
@@ -589,7 +589,7 @@ async fn a_passkey_alone_signs_its_owner_in_past_2fa_and_back_to_a_local_page() 
     // like any other.
     let before = passkey_login(&gq, &key, UP | UV, 3, "/").await;
     assert!(session_is_live(&gq, &before).await);
-    domain::user::set_password(
+    let _ = domain::user::set_password(
         &gq.ctx,
         "alice",
         Some("a brand new passphrase"),
@@ -763,7 +763,7 @@ async fn a_passkey_can_not_sign_in_while_no_login_is_enforced() {
         .await
         .unwrap();
     settings.public_url = Some(PUBLIC_URL.to_string());
-    storage::settings::put_settings(ctx.backend().as_ref(), &settings, etag.as_deref(), &ctx.cipher)
+    let _ = storage::settings::put_settings(ctx.backend().as_ref(), &settings, etag.as_deref(), &ctx.cipher)
         .await
         .unwrap();
     // Registered straight through the domain: no password user exists, so

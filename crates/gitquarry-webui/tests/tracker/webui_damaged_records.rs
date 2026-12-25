@@ -39,7 +39,7 @@ async fn rewrite(f: &TrackerFixture, collection: &Collection, name: &str, field:
         .unwrap();
     let mut record = record.unwrap();
     record[field] = value;
-    collection
+    let _ = collection
         .put(backend.as_ref(), &f.ctx.cipher, name, &record, etag.as_deref())
         .await
         .unwrap();
@@ -86,7 +86,7 @@ async fn an_issue_page_warns_of_a_damaged_comment() {
 
 async fn login_developer(f: &TrackerFixture) -> Session {
     gitquarry_test_support::user(&f.ctx, "carol", false).await;
-    user::set_repo_perm(&f.ctx, "carol", "team/proj", Some(Permission::Developer), Locale::En)
+    let _ = user::set_repo_perm(&f.ctx, "carol", "team/proj", Some(Permission::Developer), Locale::En)
         .await
         .unwrap();
     let app = gitquarry_webui::webui::router(Arc::clone(&f.ctx));
@@ -171,7 +171,7 @@ async fn the_relations_form_keeps_the_link_to_a_damaged_issue() {
         blocked_by: &[two, three],
         estimate: None,
     };
-    issue::edit_relations(&f.tracker, &f.target, one, edit, Locale::En)
+    let _ = issue::edit_relations(&f.tracker, &f.target, one, edit, Locale::En)
         .await
         .unwrap();
     rewrite(
@@ -195,7 +195,7 @@ async fn the_relations_form_keeps_the_link_to_a_damaged_issue() {
 async fn the_board_shows_the_other_cards_beside_a_damaged_issue() {
     let f = tracker_fixture(&[]).await;
     let (whole, damaged) = (file(&f, "Whole", "").await, file(&f, "Damaged", "").await);
-    board::add_column(&f.tracker, &f.target, "Doing").await.unwrap();
+    let _ = board::add_column(&f.tracker, &f.target, "Doing").await.unwrap();
     for number in [whole, damaged] {
         let card = CardRef::Issue(number);
         board::add_card(&f.tracker, &f.target, 0, card, "alice", Locale::En)
@@ -229,7 +229,7 @@ async fn the_board_shows_the_other_cards_beside_a_damaged_issue() {
     let backend = f.ctx.backend();
     let key = issues.key(&name).unwrap();
     let (_sealed, etag) = backend.get(&key).await.unwrap();
-    backend
+    let _ = backend
         .put_cas(&key, b"not sealed".to_vec(), etag.as_deref())
         .await
         .unwrap();
@@ -244,7 +244,7 @@ async fn the_board_shows_the_other_cards_beside_a_damaged_issue() {
 async fn the_board_tells_a_damaged_merge_request_from_a_missing_one() {
     let f = tracker_fixture(&[("a.txt", "a\n")]).await;
     let mr = open_mr(&f).await;
-    board::add_column(&f.tracker, &f.target, "Doing").await.unwrap();
+    let _ = board::add_column(&f.tracker, &f.target, "Doing").await.unwrap();
     board::add_card(&f.tracker, &f.target, 0, CardRef::MergeRequest(mr), "alice", Locale::En)
         .await
         .unwrap();
@@ -324,7 +324,7 @@ async fn put_on_milestone(f: &TrackerFixture, mr: u64, number: Option<u64>) {
         reviewers_csv: "",
         milestone: number,
     };
-    merge_request::edit_metadata(&f.ctx, &f.repo, mr, edit, "alice", Locale::En)
+    let _ = merge_request::edit_metadata(&f.ctx, &f.repo, mr, edit, "alice", Locale::En)
         .await
         .unwrap();
 }
@@ -384,7 +384,7 @@ async fn a_merge_request_cannot_be_moved_onto_a_closed_milestone() {
     let f = tracker_fixture(&[("a.txt", "a\n")]).await;
     let mr = open_mr(&f).await;
     let closed = new_milestone(&f, "Shipped").await;
-    milestone::close(&f.tracker, &f.target, closed, Locale::En)
+    let _ = milestone::close(&f.tracker, &f.target, closed, Locale::En)
         .await
         .unwrap();
     let session = login_developer(&f).await;
@@ -429,7 +429,7 @@ async fn pages_with_avatars_fail_on_an_author_that_cannot_be_decrypted() {
     let backend = f.ctx.backend();
     let key = ".conf/users/alice.json";
     let (_sealed, etag) = backend.get(key).await.unwrap();
-    backend
+    let _ = backend
         .put_cas(key, b"not sealed".to_vec(), etag.as_deref())
         .await
         .unwrap();
@@ -484,7 +484,7 @@ async fn pages_with_avatars_fail_on_a_signature_verdict_or_signer_that_cannot_be
         let epoch = signing_epoch(backend.as_ref(), &f.ctx.cipher).await.unwrap();
         let verdicts = Collection::new(".conf/commit-sig");
         let verdict = json!({"sha": sha, "verified_username": "alice", "epoch": epoch, "instance": false});
-        verdicts
+        let _ = verdicts
             .put(backend.as_ref(), &f.ctx.cipher, &sha, &verdict, None)
             .await
             .unwrap();
@@ -513,7 +513,7 @@ async fn pages_with_avatars_fail_on_a_signature_verdict_or_signer_that_cannot_be
             _ => EPOCH_KEY.to_string(),
         };
         let (_sealed, etag) = backend.get(&key).await.unwrap();
-        backend
+        let _ = backend
             .put_cas(&key, b"not sealed".to_vec(), etag.as_deref())
             .await
             .unwrap();

@@ -64,15 +64,16 @@ async fn a_run_log_the_bucket_keeps_is_reported_and_the_repo_leaves_the_sweep() 
     };
     let mirror = publish::create(&ctx, &uid, mirror).await.unwrap();
     let log = s3db::Collection::new_owned(format!("repos/{uid}/publish-log"));
-    log.put(
-        ctx.backend().as_ref(),
-        &ctx.cipher,
-        &mirror.id,
-        &PublishLog::default(),
-        None,
-    )
-    .await
-    .unwrap();
+    let _ = log
+        .put(
+            ctx.backend().as_ref(),
+            &ctx.cipher,
+            &mirror.id,
+            &PublishLog::default(),
+            None,
+        )
+        .await
+        .unwrap();
 
     let err = publish::delete(&ctx, &uid, &mirror.id).await.unwrap_err();
 

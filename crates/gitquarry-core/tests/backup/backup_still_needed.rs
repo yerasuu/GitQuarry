@@ -42,7 +42,8 @@ impl Lab {
         let dir = tempfile::tempdir().unwrap();
         let ctx = ctx(&dir.path().join("live"));
         let live = ctx.backend();
-        live.put_cas(".conf/encryption.json", b"{\"salt\":\"abc\"}".to_vec(), None)
+        let _ = live
+            .put_cas(".conf/encryption.json", b"{\"salt\":\"abc\"}".to_vec(), None)
             .await
             .unwrap();
         Lab {
@@ -56,7 +57,7 @@ impl Lab {
     async fn put(&self, key: &str, body: &[u8]) {
         let sealed = self.ctx.cipher.seal(key, body, CompressionStrategy::None).unwrap();
         let (_, etag) = self.live.get(key).await.unwrap();
-        self.live.put_cas(key, sealed, etag.as_deref()).await.unwrap();
+        let _ = self.live.put_cas(key, sealed, etag.as_deref()).await.unwrap();
     }
 
     async fn publish(&self, blobs: &[&str]) {
@@ -71,10 +72,8 @@ impl Lab {
     /// The live bucket as a server sees it that has just read `keys`: its cache goes
     /// on answering with what they held, whatever another process writes.
     async fn server_that_read(&self, keys: &[&str]) -> Arc<dyn Backend> {
-        let config = CacheConfig {
-            ttl: Duration::from_secs(60 * 60),
-            ..Default::default()
-        };
+        let mut config = CacheConfig::default();
+        config.ttl = Duration::from_secs(60 * 60);
         let server = Arc::new(CachedBackend::new(Arc::clone(&self.live), config));
         for key in keys {
             server.get(key).await.unwrap();
@@ -85,7 +84,7 @@ impl Lab {
     async fn lose(&self, keys: &[&str]) {
         for key in keys {
             assert!(held(&self.live, key).await, "{key}");
-            self.live.delete(key).await.unwrap();
+            let _ = self.live.delete(key).await.unwrap();
         }
     }
 
@@ -369,7 +368,7 @@ async fn a_release_file_is_kept_while_a_release_or_the_trash_lists_it() {
             assets: vec![asset(object)],
             ..Default::default()
         };
-        repo.remote.put_release(&release, None).await.unwrap();
+        let _ = repo.remote.put_release(&release, None).await.unwrap();
     }
     let cause = TrashCause {
         deleted_by: "alice",
@@ -424,7 +423,7 @@ async fn an_avatar_is_kept_while_its_user_has_one() {
     gitquarry_test_support::user(&lab.ctx, "alice", false).await;
     let picture = tempfile::NamedTempFile::new().unwrap();
     std::fs::write(picture.path(), b"png").unwrap();
-    user::set_avatar(&lab.ctx, "alice", "image/png", picture.path(), locale)
+    let _ = user::set_avatar(&lab.ctx, "alice", "image/png", picture.path(), locale)
         .await
         .unwrap();
     lab.copy().await;
@@ -434,7 +433,7 @@ async fn an_avatar_is_kept_while_its_user_has_one() {
     assert_kept(&outcome, AVATAR, "user alice still has an avatar");
     assert!(lab.at_replica(AVATAR).await);
 
-    user::remove_avatar(&lab.ctx, "alice", locale).await.unwrap();
+    let _ = user::remove_avatar(&lab.ctx, "alice", locale).await.unwrap();
     lab.back_up_past_grace().await;
     assert!(!lab.at_replica(AVATAR).await);
 }
@@ -505,7 +504,7 @@ async fn a_pack_with_old_history_is_kept_when_the_rest_still_syncs() {
         .await
         .unwrap();
     uploaded.refs.insert("refs/heads/main".to_string(), head);
-    repo.remote.put_manifest(&uploaded, etag.as_deref()).await.unwrap();
+    let _ = repo.remote.put_manifest(&uploaded, etag.as_deref()).await.unwrap();
     lab.copy().await;
     repo.remote.delete_pack(&first).await.unwrap();
 
@@ -634,7 +633,7 @@ async fn repo_with_its_branch_deleted(lab: &Lab) -> (ResolvedRepo, String) {
     let (mut manifest, etag) = repo.remote.get_manifest().await.unwrap();
     let sha = manifest.refs.remove("refs/heads/main").unwrap();
     lab.put(&restorable_key(&repo.uid), sha.as_bytes()).await;
-    repo.remote.put_manifest(&manifest, etag.as_deref()).await.unwrap();
+    let _ = repo.remote.put_manifest(&manifest, etag.as_deref()).await.unwrap();
     let name = repo.remote.list_pack_names().await.unwrap().remove(0);
     let pack = format!("repos/{}/objects/pack/{name}.pack", repo.uid);
     (repo, pack)
@@ -689,7 +688,7 @@ async fn a_restorable_ref_another_process_has_just_recorded_keeps_its_pack() {
     lab.lose(&[&record, &pack]).await;
     capture(&lab, "snap2").await;
     let server = lab.server_that_read(&[&record]).await;
-    lab.live.put_cas(&record, sealed, None).await.unwrap();
+    let _ = lab.live.put_cas(&record, sealed, None).await.unwrap();
 
     lab.prune_keeping(&server, START, restorable).await;
     let outcome = lab.prune_keeping(&server, START + GRACE, restorable).await;
@@ -713,13 +712,14 @@ async fn a_branch_another_process_has_just_written_keeps_its_pack() {
     let pack = format!("repos/{}/objects/pack/{name}.pack", repo.uid);
     lab.copy().await;
     let (with_branch, etag) = repo.remote.get_manifest().await.unwrap();
-    repo.remote
+    let _ = repo
+        .remote
         .put_manifest(&Default::default(), etag.as_deref())
         .await
         .unwrap();
     let server = lab.server_that_read(&[&refs]).await;
     let (_, etag) = repo.remote.get_manifest().await.unwrap();
-    repo.remote.put_manifest(&with_branch, etag.as_deref()).await.unwrap();
+    let _ = repo.remote.put_manifest(&with_branch, etag.as_deref()).await.unwrap();
     lab.lose(&[&pack]).await;
 
     lab.prune(&server, START).await;
@@ -740,7 +740,7 @@ async fn a_file_another_process_has_just_listed_in_a_record_is_kept() {
         tag: "v1".to_string(),
         ..Default::default()
     };
-    repo.remote.put_release(&release, None).await.unwrap();
+    let _ = repo.remote.put_release(&release, None).await.unwrap();
     let dir = format!("repos/{}/releases/v1", repo.uid);
     let file = format!("{dir}/assets/tool");
     for key in [NAMED, &file] {
@@ -753,11 +753,11 @@ async fn a_file_another_process_has_just_listed_in_a_record_is_kept() {
     lab.publish(&[NAMED]).await;
     release.assets.push(asset("tool"));
     let (_, etag) = repo.remote.get_release("v1").await.unwrap();
-    repo.remote.put_release(&release, etag.as_deref()).await.unwrap();
+    let _ = repo.remote.put_release(&release, etag.as_deref()).await.unwrap();
     let picture = tempfile::NamedTempFile::new().unwrap();
     std::fs::write(picture.path(), b"png").unwrap();
     let locale = gitquarry_i18n::Locale::En;
-    user::set_avatar(&lab.ctx, "alice", "image/png", picture.path(), locale)
+    let _ = user::set_avatar(&lab.ctx, "alice", "image/png", picture.path(), locale)
         .await
         .unwrap();
     lab.copy().await;

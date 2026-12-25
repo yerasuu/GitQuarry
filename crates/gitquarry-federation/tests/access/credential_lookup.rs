@@ -25,7 +25,7 @@ async fn linked_with_credential(state: &FederationState, level: PeerAccessLevel,
         link_id: "link-1".to_string(),
         ..Default::default()
     };
-    access::put_peer(state.backend.as_ref(), &state.cipher, &peer, None)
+    let _ = access::put_peer(state.backend.as_ref(), &state.cipher, &peer, None)
         .await
         .unwrap();
     access::set_peer_credential(state.backend.as_ref(), &state.cipher, uid, &peer, SECRET, "test")

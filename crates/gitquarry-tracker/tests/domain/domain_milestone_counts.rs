@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 async fn issue_in(state: &TrackerState, target: &TrackerTarget, milestone: u64) -> u64 {
     let created = issue::create(state, target, "Bug", "b", "alice").await.unwrap();
-    issue::edit(
+    let _ = issue::edit(
         state,
         target,
         created.number,
@@ -45,7 +45,7 @@ async fn corrupt_counts(state: &TrackerState, target: &TrackerTarget, number: u6
     let mut stored = stored.unwrap();
     stored.open_issues = open;
     stored.closed_issues = closed;
-    milestones::put_milestone(
+    let _ = milestones::put_milestone(
         state.backend.as_ref(),
         &state.cipher,
         &target.uid,
@@ -91,7 +91,7 @@ async fn recount_heals_counters_that_drifted() {
     let created = milestone::create(&state, &target, "v1.0", "", "", "").await.unwrap();
     issue_in(&state, &target, created.number).await;
     let second = issue_in(&state, &target, created.number).await;
-    issue::close(&state, &target, second, "tester", Locale::En)
+    let _ = issue::close(&state, &target, second, "tester", Locale::En)
         .await
         .unwrap();
     assert_eq!(counts(&state, &target, created.number).await, (1, 1));

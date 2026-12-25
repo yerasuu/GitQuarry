@@ -34,7 +34,7 @@ use axum::response::{Html, IntoResponse, Redirect, Response};
 use axum::routing::get;
 use gitquarry_auth_crypto::password as pw;
 use gitquarry_core::auth::access;
-use gitquarry_core::auth::entities::User;
+use gitquarry_core::auth::entities::{User, UserIndexes};
 use gitquarry_core::config::{self, BackendConfig, BucketConfig, LocalEngine, LocalParams, R2Params, S3Params};
 use gitquarry_core::crypto::Cipher;
 use gitquarry_core::shutdown::Grace;
@@ -442,7 +442,7 @@ async fn try_setup(state: &WizardState, form: &WizardForm) -> Result<WizardOutco
 fn build_backend_config(form: &WizardForm, existing: Option<&BackendConfig>) -> Result<BackendConfig> {
     let mut cfg = backend_config_from_form(form, existing)?;
     if let Some(existing) = existing.filter(|existing| same_destination(&cfg, existing)) {
-        keep_blank_secrets(&mut cfg, existing);
+        keep_unshown(&mut cfg, existing);
     }
     match &cfg {
         BackendConfig::S3(s) => ensure!(
@@ -453,12 +453,13 @@ fn build_backend_config(form: &WizardForm, existing: Option<&BackendConfig>) -> 
             !r.secret_access_key.to_string().is_empty(),
             "r2: secret access key is empty"
         ),
-        BackendConfig::Local(_) => {}
+        _ => {}
     }
     Ok(cfg)
 }
 
-/// Whether `new` points at exactly what `stored` does, secrets aside — the
+/// Whether `new` points at exactly what `stored` does, secrets and settings the
+/// form doesn't show aside — the
 /// condition for letting a blank secret field mean "keep the stored one".
 /// The wizard answers anyone who reaches the port before an admin exists,
 /// so a stored secret must never follow a changed endpoint, bucket or key
@@ -481,15 +482,21 @@ fn same_destination(new: &BackendConfig, stored: &BackendConfig) -> bool {
     }
 }
 
-/// Fills each secret the form left blank from `stored`; only called once
-/// [`same_destination`] holds.
-fn keep_blank_secrets(cfg: &mut BackendConfig, stored: &BackendConfig) {
+/// Fills each secret the form left blank, and what it has no field for, from
+/// `stored`; only called once [`same_destination`] holds.
+fn keep_unshown(cfg: &mut BackendConfig, stored: &BackendConfig) {
     match (cfg, stored) {
-        (BackendConfig::S3(n), BackendConfig::S3(s)) if n.secret_access_key.to_string().is_empty() => {
-            n.secret_access_key = s.secret_access_key.clone();
+        (BackendConfig::S3(n), BackendConfig::S3(s)) => {
+            n.allow_unconditional_delete = s.allow_unconditional_delete;
+            if n.secret_access_key.to_string().is_empty() {
+                n.secret_access_key = s.secret_access_key.clone();
+            }
         }
-        (BackendConfig::R2(n), BackendConfig::R2(s)) if n.secret_access_key.to_string().is_empty() => {
-            n.secret_access_key = s.secret_access_key.clone();
+        (BackendConfig::R2(n), BackendConfig::R2(s)) => {
+            n.allow_unconditional_delete = s.allow_unconditional_delete;
+            if n.secret_access_key.to_string().is_empty() {
+                n.secret_access_key = s.secret_access_key.clone();
+            }
         }
         _ => {}
     }
@@ -503,19 +510,16 @@ fn backend_config_from_form(form: &WizardForm, existing: Option<&BackendConfig>)
             let access_key_id = form.s3_access_key_id.trim().to_string();
             let secret_access_key = form.s3_secret_access_key.trim().to_string();
             ensure!(!access_key_id.is_empty(), "s3: access key id is empty");
-            Ok(BackendConfig::S3(S3Params {
-                bucket,
-                region: non_empty(form.s3_region.clone()),
-                endpoint_url: non_empty(form.s3_endpoint_url.clone()),
-                access_key_id,
-                secret_access_key: secret_access_key.into(),
-                path_style: form.s3_path_style == "1",
-                // Off, deliberately: an `http://` endpoint would put these
-                // credentials and every object body on the wire in the
-                // clear. An operator pointing at a local MinIO opts in by
-                // editing the config by hand.
-                allow_insecure_http: false,
-            }))
+            // `allow_insecure_http` stays off, deliberately: an `http://`
+            // endpoint would put these credentials and every object body on
+            // the wire in the clear. An operator pointing at a local MinIO opts
+            // in by editing the config by hand, as with
+            // `allow_unconditional_delete`, which can lose a write.
+            let mut params = S3Params::new(bucket, access_key_id, secret_access_key.into());
+            params.region = non_empty(form.s3_region.clone());
+            params.endpoint_url = non_empty(form.s3_endpoint_url.clone());
+            params.path_style = form.s3_path_style == "1";
+            Ok(BackendConfig::S3(params))
         }
         "r2" => {
             let bucket = form.r2_bucket.trim().to_string();
@@ -525,12 +529,12 @@ fn backend_config_from_form(form: &WizardForm, existing: Option<&BackendConfig>)
             let access_key_id = form.r2_access_key_id.trim().to_string();
             let secret_access_key = form.r2_secret_access_key.trim().to_string();
             ensure!(!access_key_id.is_empty(), "r2: access key id is empty");
-            Ok(BackendConfig::R2(R2Params {
+            Ok(BackendConfig::R2(R2Params::new(
                 bucket,
                 account_id,
                 access_key_id,
-                secret_access_key: secret_access_key.into(),
-            }))
+                secret_access_key.into(),
+            )))
         }
         "local" => {
             let bucket = form.local_bucket.trim().to_string();
@@ -547,7 +551,7 @@ fn backend_config_from_form(form: &WizardForm, existing: Option<&BackendConfig>)
                 Some(BackendConfig::Local(existing)) => existing.engine,
                 _ => LocalEngine::Redb,
             };
-            Ok(BackendConfig::Local(LocalParams { bucket, engine }))
+            Ok(BackendConfig::Local(LocalParams::new(bucket, engine)))
         }
         other => bail!("unknown driver: {other}"),
     }
@@ -697,6 +701,7 @@ impl From<&Prefill> for FieldValues {
                 v.driver = "local";
                 v.local_bucket = l.bucket.clone();
             }
+            _ => {}
         }
         v
     }

@@ -115,7 +115,7 @@ async fn release_and_asset_roundtrip_and_delete_cleanly() {
         tag: "v1.0.1".to_string(),
         ..release
     };
-    remote.put_release(&other, None).await.unwrap();
+    let _ = remote.put_release(&other, None).await.unwrap();
 
     assert!(etag.is_some());
 
@@ -376,14 +376,14 @@ async fn copy_contents_to_reencrypts_both_formats_and_leaves_the_identity_behind
     let backend = backend(bucket_dir.path());
     let src_remote = test_remote(&backend, "repos/alice/proj");
     let dest_remote = test_remote(&backend, "repos/bob/proj");
-    src_remote.put_manifest(&Manifest::default(), None).await.unwrap();
+    let _ = src_remote.put_manifest(&Manifest::default(), None).await.unwrap();
     let small = |remote: &str, name: &str| format!("repos/{remote}/proj/{name}");
     for name in [".conf/config.json", "issues/1/meta.json", "mirrors/m1.json"] {
         let key = small("alice", name);
         let sealed = cipher()
             .seal(&key, b"{}", gitquarry_core::crypto::CompressionStrategy::None)
             .unwrap();
-        backend.put_cas(&key, sealed, None).await.unwrap();
+        let _ = backend.put_cas(&key, sealed, None).await.unwrap();
     }
 
     let src_dir = tempfile::tempdir().unwrap();
@@ -449,7 +449,7 @@ async fn list_release_tags_does_not_mistake_a_legacy_meta_json_asset_for_a_relea
         }],
         ..ReleaseMeta::default()
     };
-    remote.put_release(&release, None).await.unwrap();
+    let _ = remote.put_release(&release, None).await.unwrap();
     release_with_asset(&remote, "v1/rc1", dir.path()).await;
 
     assert_eq!(

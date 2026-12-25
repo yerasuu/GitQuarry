@@ -72,7 +72,7 @@ async fn open_mr(f: &Fixture) {
 async fn add_user(ctx: &AppContext, username: &str, perm: Option<Permission>) {
     gitquarry_test_support::user(ctx, username, false).await;
     if perm.is_some() {
-        user::set_repo_perm(ctx, username, "team/proj", perm, Locale::En)
+        let _ = user::set_repo_perm(ctx, username, "team/proj", perm, Locale::En)
             .await
             .unwrap();
     }

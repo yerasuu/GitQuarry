@@ -57,7 +57,7 @@ async fn fixture(tracker: bool) -> Fixture {
         .unwrap()
         .unwrap();
     for (user, permission) in [("bob", Permission::Reporter), ("dave", Permission::Developer)] {
-        gitquarry_core::domain::repo::set_permission(&ctx, &repo.uid, user, Some(permission), Locale::En)
+        let _ = gitquarry_core::domain::repo::set_permission(&ctx, &repo.uid, user, Some(permission), Locale::En)
             .await
             .unwrap();
     }
@@ -674,7 +674,7 @@ async fn damage(fx: &Fixture, kind: &str, number: u64) {
         .unwrap();
     let mut record = record.unwrap();
     record["status"] = json!("Archived");
-    collection
+    let _ = collection
         .put(backend.as_ref(), &fx.ctx.cipher, &name, &record, etag.as_deref())
         .await
         .unwrap();
@@ -729,7 +729,7 @@ async fn an_issue_or_milestone_that_does_not_decrypt_still_fails_its_list() {
         let (backend, key) = (fx.ctx.backend(), format!("repos/{}/{kind}/1.json", fx.repo));
         let (_sealed, etag) = backend.get(&key).await.unwrap();
         assert!(etag.is_some(), "nothing at {key}");
-        backend
+        let _ = backend
             .put_cas(&key, b"not sealed".to_vec(), etag.as_deref())
             .await
             .unwrap();

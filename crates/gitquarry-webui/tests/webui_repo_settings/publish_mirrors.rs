@@ -173,9 +173,14 @@ async fn set_extra_hosts(ctx: &AppContext, hosts: &[&str]) {
         .await
         .unwrap();
     settings.mirror_extra_hosts = hosts.iter().map(|h| h.to_string()).collect();
-    gitquarry_core::storage::settings::put_settings(ctx.backend().as_ref(), &settings, etag.as_deref(), &ctx.cipher)
-        .await
-        .unwrap();
+    let _ = gitquarry_core::storage::settings::put_settings(
+        ctx.backend().as_ref(),
+        &settings,
+        etag.as_deref(),
+        &ctx.cipher,
+    )
+    .await
+    .unwrap();
 }
 
 /// A mirror saved while its host was allowed, whose host the instance admin
@@ -656,7 +661,7 @@ async fn a_run_log_the_bucket_kept_is_listed_and_can_be_deleted_again() {
     let mirror = seed(&gq).await;
     let uid = gq.resolved().await.uid;
     let prefix = format!("repos/{uid}/publish-log/");
-    s3db::Collection::new_owned(format!("repos/{uid}/publish-log"))
+    let _ = s3db::Collection::new_owned(format!("repos/{uid}/publish-log"))
         .put(
             gq.ctx.backend().as_ref(),
             &gq.ctx.cipher,

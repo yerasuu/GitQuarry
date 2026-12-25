@@ -41,10 +41,10 @@ async fn banned_peers_lists_only_banned_ones_with_reason_and_actor() {
         banned_by: "alice".to_string(),
         ..Default::default()
     };
-    access::put_peer(state.backend.as_ref(), &state.cipher, &linked, None)
+    let _ = access::put_peer(state.backend.as_ref(), &state.cipher, &linked, None)
         .await
         .unwrap();
-    access::put_peer(state.backend.as_ref(), &state.cipher, &banned, None)
+    let _ = access::put_peer(state.backend.as_ref(), &state.cipher, &banned, None)
         .await
         .unwrap();
 
@@ -80,7 +80,7 @@ async fn instance_get_reports_a_live_count_of_currently_banned_peers() {
             banned_by: "alice".to_string(),
             ..Default::default()
         };
-        access::put_peer(state.backend.as_ref(), &state.cipher, &peer, None)
+        let _ = access::put_peer(state.backend.as_ref(), &state.cipher, &peer, None)
             .await
             .unwrap();
     }
@@ -222,7 +222,7 @@ async fn a_token_s_listing_is_an_error_when_its_repos_cannot_be_read() {
         .find(|key| key.ends_with(&format!("{}.json", token.uid)) && !key.contains("/index/"))
         .expect("the token's record");
     let (_, etag) = state.backend.get(&key).await.unwrap();
-    state
+    let _ = state
         .backend
         .put_cas(&key, b"not a sealed record".to_vec(), etag.as_deref())
         .await

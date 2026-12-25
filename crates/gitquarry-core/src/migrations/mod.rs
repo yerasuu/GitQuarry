@@ -59,6 +59,9 @@
 //! - [`DataVersion::version`] keeps its meaning (every migration up to it is
 //!   applied), so it stops below the first migration that waits.
 //!   `applied` is still only an audit trail.
+//! - A contract migration that only rewrites what earlier releases stored
+//!   (`stored-formats`) runs at startup on a bucket none of them ever wrote to,
+//!   for the same reason: a new instance has nobody to wait for.
 //! - A contract migration that shuts out older readers raises the floor
 //!   through [`raise_reader_floor`] before writing the new shape, like any
 //!   other writer; a floor above `PREVIOUS_RELEASE_REVISION` is a contract
@@ -98,7 +101,9 @@
 //!   before it was raised. It is raised lazily, by the write that first
 //!   stores a shape older readers can't decode
 //!   (`storage::settings::put_repo_config` for an `Unlisted` repo, before
-//!   the config itself is written), and by migration 3 for such data that
+//!   the config itself is written; `storage::remote` before the first pack,
+//!   LFS object or release file; the server at startup if it serves
+//!   `[artifacts]`, whose uploads are written by another process), and by migration 3 for such data that
 //!   a build of the 0.7.0 cycle wrote before the floor existed. Raising it
 //!   for any other reason ends the overlap window with the previous release,
 //!   so it belongs to an explicit contract step run once no older process is
@@ -125,11 +130,13 @@
 //! | 1 | 0.5.0 | migration `group-members` |
 //! | 2 | 0.6.0, 0.6.1 | migration `repo-permission-index` |
 //! | 3 | 0.7.0, the first release with the reader floor | migration `reader-floor`; enforces `min_reader`; an `Unlisted` write records floor 3 |
+//! | 4 | 0.8.0 | migration `stored-formats`; the first sealed stream (pack, LFS object, release file, package) records floor 4 |
 
 pub mod compat;
 pub mod group_members;
 pub mod reader_floor;
 pub mod repo_permission_index;
+pub mod stored_formats;
 
 use crate::crypto::Cipher;
 use crate::storage::{Backend, Cas};
@@ -146,25 +153,32 @@ use tracing::{info, warn};
 /// can open. Bump it in the same commit that adds a migration to
 /// [`MIGRATIONS`], never on its own, and add the release to the table in
 /// the module docs.
-pub const CURRENT_DATA_VERSION: u32 = 3;
+pub const CURRENT_DATA_VERSION: u32 = 4;
 
-/// The floor recorded by this binary's writes of data that older readers
-/// can't decode (today only `Visibility::Unlisted`). Always at most
-/// [`CURRENT_DATA_VERSION`], so a binary never locks itself out. When a
-/// later revision raises it, the older new-format writes record the higher
-/// value too: conservative, since it can only refuse a binary that would
-/// have coped, never admit one that wouldn't.
+/// The floor recorded when an `Unlisted` repo is stored, which 0.6.1 can't
+/// decode. A floor belongs to the shape that needs it and not to the release
+/// that writes it, or any write would end the way back to a release that copes
+/// with it.
 pub const READER_FLOOR: u32 = 3;
 const _: () = assert!(READER_FLOOR <= CURRENT_DATA_VERSION);
 
-/// The data revision of the release before this one (0.6.1), the only one
+/// The floor recorded before a sealed stream is stored: s3db 0.7 on binds its
+/// chunks to the stream, and the s3db of 0.7.0 refuses one.
+pub const STREAM_READER_FLOOR: u32 = 4;
+const _: () = assert!(STREAM_READER_FLOOR <= CURRENT_DATA_VERSION);
+
+/// Migrations up to this one have nothing to do on a bucket that
+/// [`stored_formats::born_current`] says no release before 0.8.0 wrote to.
+const BORN_CURRENT_REVISION: u32 = 4;
+
+/// The data revision of the release before this one (0.7.0), the only one
 /// a rolling update runs this binary alongside. Raise it to the previous
 /// release's revision when cutting a release. Left behind it is only
 /// conservative: an older contract migration waits for the contract step
 /// although the startup could have run it. Never set it above that
 /// revision, which would apply this release's own contract migrations while
 /// the previous one still serves.
-pub const PREVIOUS_RELEASE_REVISION: u32 = 2;
+pub const PREVIOUS_RELEASE_REVISION: u32 = 3;
 const _: () = assert!(PREVIOUS_RELEASE_REVISION <= CURRENT_DATA_VERSION);
 
 /// Bound on [`raise_reader_floor`]'s CAS retries. Every conflict means
@@ -405,6 +419,10 @@ pub enum Step {
 ///   wrote without one. 0.6.1 ignores the field and every binary that
 ///   enforces it is at revision 3 or later, so it shuts out no running
 ///   process (see [`reader_floor`]).
+/// - `4` `stored-formats` (0.8.0), [`Phase::Contract`]: seals again the streams
+///   earlier releases stored and gives each tombstone its own key (see
+///   [`stored_formats`]). Contract because 0.7.0 can't read a stream sealed
+///   again, and would go on writing the older form after the stamp.
 pub const MIGRATIONS: &[Migration] = &[
     Migration {
         version: 1,
@@ -420,6 +438,11 @@ pub const MIGRATIONS: &[Migration] = &[
         version: 3,
         name: "reader-floor",
         phase: Phase::Expand,
+    },
+    Migration {
+        version: 4,
+        name: "stored-formats",
+        phase: Phase::Contract,
     },
 ];
 
@@ -472,9 +495,25 @@ pub async fn pending(backend: &dyn Backend, cipher: &Cipher) -> Result<Vec<&'sta
 async fn pending_for(backend: &dyn Backend, cipher: &Cipher, step: Step) -> Result<Vec<&'static Migration>> {
     let mut pending = pending(backend, cipher).await?;
     if step == Step::Rolling {
-        pending.truncate(rolling_len(&pending));
+        pending.truncate(rolling_len_in(backend, &pending).await?);
     }
     Ok(pending)
+}
+
+/// [`rolling_len`] for this bucket: one no earlier release wrote to doesn't
+/// wait for a contract step that is only about what those left.
+async fn rolling_len_in(backend: &dyn Backend, pending: &[&Migration]) -> Result<usize> {
+    let len = rolling_len(pending);
+    match pending.get(len) {
+        Some(waiting) if waiting.version <= BORN_CURRENT_REVISION && stored_formats::born_current(backend).await? => {
+            let older = pending
+                .iter()
+                .take_while(|m| m.version <= BORN_CURRENT_REVISION)
+                .count();
+            Ok(older + rolling_len(&pending[older..]))
+        }
+        _ => Ok(len),
+    }
 }
 
 /// The pending migrations [`Step::Rolling`] leaves for the contract step,
@@ -485,7 +524,8 @@ async fn pending_for(backend: &dyn Backend, cipher: &Cipher, step: Step) -> Resu
 /// As [`pending`].
 pub async fn awaiting_contract(backend: &dyn Backend, cipher: &Cipher) -> Result<Vec<&'static Migration>> {
     let mut pending = pending(backend, cipher).await?;
-    Ok(pending.split_off(rolling_len(&pending)))
+    let rolling = rolling_len_in(backend, &pending).await?;
+    Ok(pending.split_off(rolling))
 }
 
 /// What [`run_pending`] would do for `step`, without writing anything —
@@ -545,6 +585,7 @@ async fn run_one(
         1 => group_members::run(backend, cipher, mode).await,
         2 => repo_permission_index::run(backend, cipher, mode).await,
         3 => reader_floor::run(backend, cipher, mode).await,
+        4 => stored_formats::run(backend, cipher, mode).await,
         // Unreachable through `MIGRATIONS`, which is the only source of the
         // versions passed here — but a new entry added without a matching
         // arm would otherwise silently stamp itself as applied.

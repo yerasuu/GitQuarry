@@ -107,7 +107,7 @@ async fn peer_repos_are_fetched_once_for_repeated_views() {
         git_base_url: url,
         ..Default::default()
     };
-    access::put_peer(state.backend.as_ref(), &state.cipher, &peer, None)
+    let _ = access::put_peer(state.backend.as_ref(), &state.cipher, &peer, None)
         .await
         .unwrap();
 

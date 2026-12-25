@@ -7,7 +7,7 @@
 
 use gitquarry_core::app::Locks;
 use gitquarry_core::auth::access;
-use gitquarry_core::auth::entities::{Group, Permission, User};
+use gitquarry_core::auth::entities::{Group, GroupIndexes, Permission, User};
 use gitquarry_core::crypto::{Cipher, bootstrap};
 use gitquarry_core::maintenance::repack::{RepackOutcome, repack_repo};
 use gitquarry_core::storage::entities::{OwnerRef, RepoConfig};
@@ -74,7 +74,7 @@ async fn put_user(backend: &dyn Backend, cipher: &Cipher, name: &str, is_admin: 
         is_admin,
         ..Default::default()
     };
-    access::put_user(backend, cipher, &user, None).await.unwrap();
+    let _ = access::put_user(backend, cipher, &user, None).await.unwrap();
     user
 }
 
@@ -151,7 +151,7 @@ impl Fixture {
                 members: BTreeMap::from([(alice.uid.clone(), Permission::Owner), (bob.uid, Permission::Developer)]),
                 ..Default::default()
             };
-            access::put_group(backend.as_ref(), &cipher, &acme, None).await.unwrap();
+            let _ = access::put_group(backend.as_ref(), &cipher, &acme, None).await.unwrap();
             // The hook finds the owning group by uid, the index
             // `domain::group::create` claims right after the group itself.
             assert!(acme.claim_uid(backend.as_ref(), &cipher).await.unwrap());
@@ -168,7 +168,7 @@ impl Fixture {
                 protected_tags: BTreeSet::from(["v1".to_string(), "v2".to_string()]),
                 ..Default::default()
             };
-            settings::put_repo_config(backend.as_ref(), repo_uid.as_str(), &config, None, &cipher)
+            let _ = settings::put_repo_config(backend.as_ref(), repo_uid.as_str(), &config, None, &cipher)
                 .await
                 .unwrap();
             let manifest = Manifest {
@@ -181,7 +181,7 @@ impl Fixture {
             for (name, sha) in &manifest.refs {
                 git(&git_dir, &["update-ref", name, sha], "");
             }
-            Remote::new(backend, format!("repos/{repo_uid}"), cipher)
+            let _ = Remote::new(backend, format!("repos/{repo_uid}"), cipher)
                 .put_manifest(&manifest, None)
                 .await
                 .unwrap();
@@ -495,7 +495,7 @@ async fn a_tag_pushed_first_into_an_empty_repo_never_becomes_head() {
     {
         let remote = remote().await;
         let (_seeded, etag) = remote.get_manifest().await.unwrap();
-        remote
+        let _ = remote
             .put_manifest(&Manifest::default(), etag.as_deref())
             .await
             .unwrap();
@@ -540,7 +540,7 @@ async fn a_tag_with_a_release_cant_be_deleted_until_its_release_is() {
             title: "rel".to_string(),
             ..Default::default()
         };
-        remote().await.put_release(&release, None).await.unwrap();
+        let _ = remote().await.put_release(&release, None).await.unwrap();
     }
 
     let deletion = format!("{} {} refs/tags/rel\n", f.base, f.zero());
@@ -789,7 +789,7 @@ async fn a_push_of_several_refs_uploads_a_single_pack() {
         let remote = Remote::new(backend, format!("repos/{}", f.repo_uid), cipher);
         let (mut manifest, etag) = remote.get_manifest().await.unwrap();
         manifest.refs.insert("refs/tags/v1-old".to_string(), f.base.clone());
-        remote.put_manifest(&manifest, etag.as_deref()).await.unwrap();
+        let _ = remote.put_manifest(&manifest, etag.as_deref()).await.unwrap();
         git(&f.git_dir, &["update-ref", "refs/tags/v1-old", &f.base], "");
     }
 
@@ -848,7 +848,7 @@ async fn a_push_over_two_thousand_existing_refs_lands() {
             manifest.refs.insert(name.to_string(), sha.to_string());
         }
         assert_eq!(manifest.refs.len(), 3 + 2000);
-        remote.put_manifest(&manifest, etag.as_deref()).await.unwrap();
+        let _ = remote.put_manifest(&manifest, etag.as_deref()).await.unwrap();
     }
 
     f.push(Some("alice"), &format!("{} {} refs/heads/dev\n", f.base, f.child))
@@ -866,7 +866,7 @@ async fn a_push_over_two_thousand_existing_refs_lands() {
 async fn a_push_to_a_repo_that_lost_its_config_is_refused() {
     let f = Fixture::new("sha1", Owner::Alice).await;
     let config = format!("repos/{}/.conf/config.json", f.repo_uid);
-    f.reader_backend().delete(&config).await.unwrap();
+    let _ = f.reader_backend().delete(&config).await.unwrap();
     for (new, name) in [(&f.unrelated, "refs/heads/main"), (&f.child, "refs/heads/dev")] {
         let input = format!("{} {new} {name}\n", f.base);
         f.assert_rejected(Some("alice"), &input, "the repo has no config").await;
@@ -910,7 +910,7 @@ async fn push_while(
     let remote = Remote::new(backend, format!("repos/{}", f.repo_uid), cipher);
     let (mut manifest, etag) = remote.get_manifest().await.unwrap();
     meanwhile(&mut manifest);
-    remote.put_manifest(&manifest, etag.as_deref()).await.unwrap();
+    let _ = remote.put_manifest(&manifest, etag.as_deref()).await.unwrap();
     std::fs::write(&go, "").unwrap();
     let out = child.wait_with_output().unwrap();
     (out, remote.get_manifest().await.unwrap().0)

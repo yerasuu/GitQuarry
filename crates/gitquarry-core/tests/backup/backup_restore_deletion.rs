@@ -48,7 +48,7 @@ async fn long_deleted(ctx: &AppContext, name: &str) -> ResolvedRepo {
         purge_started_at: Some(now_secs() - 50),
         ..current
     };
-    settings::put_repo_config(
+    let _ = settings::put_repo_config(
         ctx.backend().as_ref(),
         repo.uid.as_str(),
         &backdated,
@@ -99,7 +99,7 @@ async fn replicated_to(live: &AppContext, root: &Path) -> PathBuf {
         .unwrap();
     let replica = root.join("replica");
     std::fs::create_dir(&replica).unwrap();
-    settings::put_settings(
+    let _ = settings::put_settings(
         live.backend().as_ref(),
         &ServerSettings {
             backup_dest: Some(format!("path:{}", replica.display())),
@@ -148,7 +148,7 @@ async fn a_live_repo_survives_a_snapshot_taken_while_it_was_deleted() {
         purge_started_at: None,
         ..deleted
     };
-    settings::put_repo_config(
+    let _ = settings::put_repo_config(
         ctx.backend().as_ref(),
         repo.uid.as_str(),
         &undeleted,
@@ -244,7 +244,7 @@ async fn a_replica_put_in_service_late_keeps_the_repos_the_original_had_not_purg
     );
 
     // The mark is all that kept it: without it the same pass purges the repo.
-    served.backend().delete(replica_mark::KEY).await.unwrap();
+    let _ = served.backend().delete(replica_mark::KEY).await.unwrap();
     let running = tokio::spawn(deleted_repo_sweep::run_periodic_sweep(Arc::clone(&served)));
     tokio::time::timeout(Duration::from_secs(10), async {
         while has_config(&served, &expired).await {
@@ -282,7 +282,7 @@ async fn a_replica_put_in_service_keeps_the_repos_purged_from_the_original() {
         std::slice::from_ref(&deleted.uid)
     );
     // With the mark on, the sweep wouldn't reach anything at all.
-    promoted.backend().delete(replica_mark::KEY).await.unwrap();
+    let _ = promoted.backend().delete(replica_mark::KEY).await.unwrap();
     let promoted = sweep(promoted).await;
     assert!(
         has_config(&promoted, &purged).await,

@@ -217,7 +217,7 @@ impl From<Delivery> for DeliverySummary {
 
 /// Every delivery of one webhook, named by [`DeliveryId`].
 pub(crate) fn deliveries(repo_uid: &Uid, webhook_id: &WebhookId) -> Collection {
-    Collection::new_owned(format!("{REPOS_PREFIX}/{repo_uid}/webhook-deliveries/{webhook_id}"))
+    Collection::new_owned(format!("{REPOS_PREFIX}/{repo_uid}/webhook-deliveries/{webhook_id}")).without_history()
 }
 
 pub(crate) fn deliveries_root(repo_uid: &Uid) -> String {
@@ -230,7 +230,7 @@ pub(crate) fn deliveries_root(repo_uid: &Uid) -> String {
 /// attempt (a crash between the two writes); the worker drops any whose
 /// record is no longer pending.
 pub(crate) fn queue(repo_uid: &Uid) -> Collection {
-    Collection::new_owned(format!("{REPOS_PREFIX}/{repo_uid}/webhook-queue"))
+    Collection::new_owned(format!("{REPOS_PREFIX}/{repo_uid}/webhook-queue")).without_history()
 }
 
 pub(crate) fn queue_name(webhook_id: &WebhookId, id: &DeliveryId) -> String {
@@ -247,5 +247,5 @@ pub(crate) fn parse_queue_name(name: &str) -> Option<(WebhookId, DeliveryId)> {
 /// repo. A hint, not a fact: an entry for an empty queue costs the worker one
 /// listing, after which it removes the entry.
 pub(crate) fn queued_repos() -> Collection {
-    Collection::new_owned(format!("{INDEX_PREFIX}/webhook-queues"))
+    Collection::new_owned(format!("{INDEX_PREFIX}/webhook-queues")).without_history()
 }

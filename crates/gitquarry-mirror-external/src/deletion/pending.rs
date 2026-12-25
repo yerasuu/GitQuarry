@@ -14,7 +14,6 @@ use crate::access::{self, ExternalMirror};
 use anyhow::{Result, bail};
 use gitquarry_core::app::AppContext;
 use gitquarry_core::crypto::Cipher;
-use gitquarry_core::storage::removal::delete_confirmed;
 use gitquarry_core::storage::uid::Uid;
 use gitquarry_core::storage::{Backend, Cas, REPOS_PREFIX};
 use gitquarry_wire::time::unix_secs;
@@ -219,7 +218,7 @@ pub struct QueueUpdate {
 }
 
 pub(super) fn pending_collection(uid: &Uid, mirror_id: &str) -> Collection {
-    Collection::new_owned(format!("{REPOS_PREFIX}/{uid}/mirrors/{mirror_id}/pending-deletions"))
+    Collection::new_owned(format!("{REPOS_PREFIX}/{uid}/mirrors/{mirror_id}/pending-deletions")).without_history()
 }
 
 /// The ref name is hex-encoded: it carries `/` and characters an object key
@@ -381,7 +380,7 @@ pub async fn record_pending(ctx: &AppContext, uid: &Uid, mirror_id: &str, plan: 
                 }
             }
             _ => {
-                delete_confirmed(backend.as_ref(), &ctx.cipher, &collection, &name).await?;
+                collection.delete(backend.as_ref(), &ctx.cipher, &name).await?;
                 update.dropped.push(entry);
             }
         }
@@ -648,7 +647,8 @@ pub(crate) async fn remove_queued(
 ) -> Result<()> {
     let collection = pending_collection(uid, mirror_id);
     let name = entry_name(side, ref_name);
-    delete_confirmed(ctx.backend().as_ref(), &ctx.cipher, &collection, &name).await
+    collection.delete(ctx.backend().as_ref(), &ctx.cipher, &name).await?;
+    Ok(())
 }
 
 /// Deletes every record of an applied deletion of `mirror`, restored or
@@ -676,7 +676,7 @@ pub(crate) async fn purge_expired_applied(ctx: &AppContext, uid: &Uid, mirror: &
             continue;
         };
         if record.status.is_record() && expired(&record, &cutoff) {
-            delete_confirmed(backend.as_ref(), &ctx.cipher, &collection, &name).await?;
+            collection.delete(backend.as_ref(), &ctx.cipher, &name).await?;
             purged += 1;
         }
     }

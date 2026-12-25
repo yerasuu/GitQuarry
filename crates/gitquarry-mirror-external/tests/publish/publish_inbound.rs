@@ -51,7 +51,7 @@ impl Fixture {
             .await
             .unwrap();
         settings.mirror_extra_hosts.push("example.invalid".to_string());
-        gitquarry_core::storage::settings::put_settings(
+        let _ = gitquarry_core::storage::settings::put_settings(
             ctx.backend().as_ref(),
             &settings,
             etag.as_deref(),
@@ -103,7 +103,7 @@ impl Fixture {
             .unwrap();
         stored.filter.exclude.push(exclude.to_string());
         stored.filter_epoch += 1;
-        publish::update(&self.ctx, &self.repo.uid, &stored, &etag)
+        let _ = publish::update(&self.ctx, &self.repo.uid, &stored, &etag)
             .await
             .unwrap();
         stored.remote_url = self.mirror.remote_url.clone();

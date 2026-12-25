@@ -39,7 +39,7 @@ use gitquarry_wire::Uid;
 use gitquarry_wire::address::shown_url;
 use gitquarry_wire::time::{format_unix_secs, unix_secs};
 use gitquarry_wire::without_contents;
-use s3db::{Backend, Cipher};
+use s3db::{Backend, Cipher, Entity};
 use serde::{Deserialize, Serialize};
 use subtle::ConstantTimeEq;
 

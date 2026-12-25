@@ -140,15 +140,15 @@ async fn keeping_refs_leaves_the_git_data_of_the_repos_that_differ_and_restores_
     put(live, &refs_key("r1"), &main_at(NEW)).await;
     put(live, CATALOG, &"the live one").await;
     for key in PACK {
-        live.delete(key).await.unwrap();
+        let _ = live.delete(key).await.unwrap();
     }
     put(live, "repos/r1/objects/pack/pack-2.pack", &"the live one").await;
     // Lost, so there is nothing to keep.
-    live.delete(&refs_key("r2")).await.unwrap();
+    let _ = live.delete(&refs_key("r2")).await.unwrap();
     for uid in ["r1", "r2", "r3"] {
         let (mut config, etag) = settings::find_repo_config(live, uid, &cipher()).await.unwrap().unwrap();
         config.description = Some("changed since".to_string());
-        settings::put_repo_config(live, uid, &config, Some(&etag), &cipher())
+        let _ = settings::put_repo_config(live, uid, &config, Some(&etag), &cipher())
             .await
             .unwrap();
     }
@@ -179,9 +179,10 @@ async fn keeping_refs_leaves_the_git_data_of_the_repos_that_differ_and_restores_
 async fn refs_that_are_gone_damaged_or_the_same_do_not_stop_the_restore() {
     let instance = Instance::backed_up().await;
     let live = instance.live.as_ref();
-    live.delete(&refs_key("r2")).await.unwrap();
+    let _ = live.delete(&refs_key("r2")).await.unwrap();
     let (_, etag) = live.get(&refs_key("r3")).await.unwrap();
-    live.put_cas(&refs_key("r3"), b"damaged".to_vec(), etag.as_deref())
+    let _ = live
+        .put_cas(&refs_key("r3"), b"damaged".to_vec(), etag.as_deref())
         .await
         .unwrap();
     // Created after the snapshot, which has nothing to take it back to.

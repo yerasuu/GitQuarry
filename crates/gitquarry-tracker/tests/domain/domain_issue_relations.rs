@@ -65,7 +65,7 @@ async fn parent_and_estimate_are_stored_and_cleared() {
     assert_eq!(issue.parent, Some(n[0]));
     assert_eq!(issue.estimate, Some(5));
 
-    set(&state, &target, n[1], None, &[], &[], None).await.unwrap();
+    let _ = set(&state, &target, n[1], None, &[], &[], None).await.unwrap();
     let issue = stored(&state, &target, n[1]).await;
     assert_eq!(issue.parent, None);
     assert_eq!(issue.estimate, None);
@@ -118,8 +118,8 @@ async fn a_parent_below_the_issue_is_refused_as_a_loop() {
     let target = test_target();
     let n = issues(&state, &target, 3).await;
     // n[2] -> n[1] -> n[0]
-    set(&state, &target, n[1], Some(n[0]), &[], &[], None).await.unwrap();
-    set(&state, &target, n[2], Some(n[1]), &[], &[], None).await.unwrap();
+    let _ = set(&state, &target, n[1], Some(n[0]), &[], &[], None).await.unwrap();
+    let _ = set(&state, &target, n[2], Some(n[1]), &[], &[], None).await.unwrap();
 
     let message = invalid(set(&state, &target, n[0], Some(n[2]), &[], &[], None).await);
     assert!(message.contains("loop"), "{message}");
@@ -133,7 +133,7 @@ async fn a_parent_chain_deeper_than_the_bound_is_refused() {
     let target = test_target();
     let n = issues(&state, &target, 34).await;
     for pair in n.windows(2).take(32) {
-        set(&state, &target, pair[1], Some(pair[0]), &[], &[], None)
+        let _ = set(&state, &target, pair[1], Some(pair[0]), &[], &[], None)
             .await
             .unwrap();
     }
@@ -169,8 +169,8 @@ async fn an_estimate_past_1000_is_refused() {
     let target = test_target();
     let n = issues(&state, &target, 1).await;
     invalid(set(&state, &target, n[0], None, &[], &[], Some(1001)).await);
-    set(&state, &target, n[0], None, &[], &[], Some(1000)).await.unwrap();
-    set(&state, &target, n[0], None, &[], &[], Some(0)).await.unwrap();
+    let _ = set(&state, &target, n[0], None, &[], &[], Some(1000)).await.unwrap();
+    let _ = set(&state, &target, n[0], None, &[], &[], Some(0)).await.unwrap();
     assert_eq!(stored(&state, &target, n[0]).await.estimate, Some(0));
 }
 
@@ -191,7 +191,7 @@ async fn an_issue_stored_before_these_fields_loads_with_none_of_them() {
         "created_at": "2025-01-01T00:00:00Z",
         "updated_at": "2025-01-01T00:00:00Z",
     });
-    issues::issues_collection(&target.uid)
+    let _ = issues::issues_collection(&target.uid)
         .put(state.backend.as_ref(), &state.cipher, "1", &old, None)
         .await
         .unwrap();
@@ -218,12 +218,12 @@ async fn blocks_writes_the_other_side_and_removing_it_clears_both() {
     let target = test_target();
     let n = issues(&state, &target, 3).await;
 
-    set(&state, &target, n[0], None, &[n[1]], &[n[2]], None).await.unwrap();
+    let _ = set(&state, &target, n[0], None, &[n[1]], &[n[2]], None).await.unwrap();
     assert_eq!(stored(&state, &target, n[0]).await.blocks, vec![n[1]]);
     assert_eq!(stored(&state, &target, n[1]).await.blocked_by, vec![n[0]]);
     assert_eq!(stored(&state, &target, n[2]).await.blocks, vec![n[0]]);
 
-    set(&state, &target, n[0], None, &[], &[], None).await.unwrap();
+    let _ = set(&state, &target, n[0], None, &[], &[], None).await.unwrap();
     for number in &n {
         let issue = stored(&state, &target, *number).await;
         assert!(
@@ -240,10 +240,10 @@ async fn editing_the_other_side_keeps_the_pair_symmetric() {
     let target = test_target();
     let n = issues(&state, &target, 2).await;
 
-    set(&state, &target, n[1], None, &[], &[n[0]], None).await.unwrap();
+    let _ = set(&state, &target, n[1], None, &[], &[n[0]], None).await.unwrap();
     assert_eq!(stored(&state, &target, n[0]).await.blocks, vec![n[1]]);
     // Removed from the side that didn't add it.
-    set(&state, &target, n[0], None, &[], &[], None).await.unwrap();
+    let _ = set(&state, &target, n[0], None, &[], &[], None).await.unwrap();
     assert!(stored(&state, &target, n[1]).await.blocked_by.is_empty());
 }
 
@@ -278,14 +278,14 @@ async fn saving_either_side_again_finishes_a_one_sided_pair() {
     // A link whose mirror write never landed, finished from the other side by
     // re-saving what it now shows (the union: it is blocked by n[0]).
     one_sided(&state, &target, n[0], vec![n[1]]).await;
-    set(&state, &target, n[1], None, &[], &[n[0]], None).await.unwrap();
+    let _ = set(&state, &target, n[1], None, &[], &[n[0]], None).await.unwrap();
     assert_eq!(stored(&state, &target, n[1]).await.blocked_by, vec![n[0]]);
     assert_eq!(stored(&state, &target, n[0]).await.blocks, vec![n[1]]);
 
     // An unlink whose mirror write never landed: n[1] still says blocked by
     // n[0]. Saving n[0] with nothing clears the leftover half.
     one_sided(&state, &target, n[0], Vec::new()).await;
-    set(&state, &target, n[0], None, &[], &[], None).await.unwrap();
+    let _ = set(&state, &target, n[0], None, &[], &[], None).await.unwrap();
     assert!(stored(&state, &target, n[1]).await.blocked_by.is_empty());
 }
 
@@ -295,7 +295,7 @@ async fn linking_an_issue_whose_other_side_is_full_is_refused() {
     let (state, _fake) = test_state(dir.path()).await;
     let target = test_target();
     let n = issues(&state, &target, 52).await;
-    set(&state, &target, n[0], None, &[], &n[2..52], None).await.unwrap();
+    let _ = set(&state, &target, n[0], None, &[], &n[2..52], None).await.unwrap();
     assert_eq!(stored(&state, &target, n[0]).await.blocked_by.len(), 50);
 
     let message = invalid(set(&state, &target, n[1], None, &[n[0]], &[], None).await);
@@ -313,9 +313,9 @@ async fn relations_list_ancestors_root_first_and_children_lowest_first() {
     let (state, _fake) = test_state(dir.path()).await;
     let target = test_target();
     let n = issues(&state, &target, 4).await;
-    set(&state, &target, n[1], Some(n[0]), &[], &[], None).await.unwrap();
-    set(&state, &target, n[3], Some(n[1]), &[], &[], None).await.unwrap();
-    set(&state, &target, n[2], Some(n[1]), &[], &[], None).await.unwrap();
+    let _ = set(&state, &target, n[1], Some(n[0]), &[], &[], None).await.unwrap();
+    let _ = set(&state, &target, n[3], Some(n[1]), &[], &[], None).await.unwrap();
+    let _ = set(&state, &target, n[2], Some(n[1]), &[], &[], None).await.unwrap();
 
     let leaf = relations(&state, &target, n[3]).await.unwrap().unwrap();
     assert_eq!(numbers(&leaf.ancestors), vec![n[0], n[1]]);
@@ -339,7 +339,7 @@ async fn more_than_a_hundred_children_are_cut_and_marked_partial() {
             parent: Some(epic),
             ..IssueMeta::default()
         };
-        issues::put_issue(state.backend.as_ref(), &state.cipher, &target.uid, &child, None)
+        let _ = issues::put_issue(state.backend.as_ref(), &state.cipher, &target.uid, &child, None)
             .await
             .unwrap();
     }
@@ -369,11 +369,11 @@ async fn a_blockers_status_follows_its_current_state() {
     let (state, _fake) = test_state(dir.path()).await;
     let target = test_target();
     let n = issues(&state, &target, 2).await;
-    set(&state, &target, n[1], None, &[], &[n[0]], None).await.unwrap();
+    let _ = set(&state, &target, n[1], None, &[], &[n[0]], None).await.unwrap();
 
     let blocked = relations(&state, &target, n[1]).await.unwrap().unwrap();
     assert_eq!(blocked.blocked_by[0].status, IssueStatus::Open);
-    close(&state, &target, n[0], "tester", Locale::En).await.unwrap();
+    let _ = close(&state, &target, n[0], "tester", Locale::En).await.unwrap();
     let blocked = relations(&state, &target, n[1]).await.unwrap().unwrap();
     assert_eq!(blocked.blocked_by[0].status, IssueStatus::Closed);
 }
@@ -385,7 +385,7 @@ async fn seeded(state: &TrackerState, target: &TrackerTarget, number: u64, body:
         body: body.to_string(),
         ..IssueMeta::default()
     };
-    issues::put_issue(state.backend.as_ref(), &state.cipher, &target.uid, &issue, None)
+    let _ = issues::put_issue(state.backend.as_ref(), &state.cipher, &target.uid, &issue, None)
         .await
         .unwrap();
 }

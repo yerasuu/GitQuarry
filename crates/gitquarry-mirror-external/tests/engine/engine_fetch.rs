@@ -18,9 +18,14 @@ async fn mirror_to(
         .await
         .unwrap();
     settings.mirror_extra_hosts.push("example.invalid".to_string());
-    gitquarry_core::storage::settings::put_settings(ctx.backend().as_ref(), &settings, etag.as_deref(), &ctx.cipher)
-        .await
-        .unwrap();
+    let _ = gitquarry_core::storage::settings::put_settings(
+        ctx.backend().as_ref(),
+        &settings,
+        etag.as_deref(),
+        &ctx.cipher,
+    )
+    .await
+    .unwrap();
     let mut mirror = domain::create(
         ctx,
         &repo.uid,
@@ -165,9 +170,14 @@ async fn a_pull_over_the_configured_memory_fails_and_says_which_key_limits_it() 
         .await
         .unwrap();
     settings.mirror_extra_hosts.push("http://127.0.0.1".to_string());
-    gitquarry_core::storage::settings::put_settings(ctx.backend().as_ref(), &settings, etag.as_deref(), &ctx.cipher)
-        .await
-        .unwrap();
+    let _ = gitquarry_core::storage::settings::put_settings(
+        ctx.backend().as_ref(),
+        &settings,
+        etag.as_deref(),
+        &ctx.cipher,
+    )
+    .await
+    .unwrap();
 
     ctx.mirror_pack_memory = Some(64 << 20);
     let limited = sync_mirror_once(&ctx, &repo, &mirror, SyncTrigger::Sweep)

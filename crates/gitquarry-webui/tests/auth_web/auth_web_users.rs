@@ -96,10 +96,10 @@ async fn a_user_card_lists_each_repo_grant_with_a_remove_button() {
     .unwrap()
     .unwrap();
     let en = gitquarry_i18n::Locale::En;
-    domain::user::set_repo_perm(&ctx, "alice", "acme/project-a", Some(Permission::Developer), en)
+    let _ = domain::user::set_repo_perm(&ctx, "alice", "acme/project-a", Some(Permission::Developer), en)
         .await
         .unwrap();
-    domain::user::set_repo_perm(&ctx, "alice", "*", Some(Permission::Reporter), en)
+    let _ = domain::user::set_repo_perm(&ctx, "alice", "*", Some(Permission::Reporter), en)
         .await
         .unwrap();
 
@@ -187,7 +187,7 @@ async fn a_user_card_offers_totp_disable_only_when_enabled() {
     let mut alice = alice.unwrap();
     alice.totp_enabled = true;
     alice.totp_secret = Some("JBSWY3DPEHPK3PXP".to_string());
-    access::put_user(ctx.backend().as_ref(), &ctx.cipher, &alice, etag.as_deref())
+    let _ = access::put_user(ctx.backend().as_ref(), &ctx.cipher, &alice, etag.as_deref())
         .await
         .unwrap();
     let html = users_page(&app, &carol, "/_users?q=alice").await;
@@ -356,7 +356,7 @@ async fn the_users_page_says_how_many_accounts_cannot_be_parsed() {
     let key = ".conf/users/alice.json";
     let sealed = ctx.cipher.seal(key, b"not a user", CompressionStrategy::None).unwrap();
     let (_, etag) = ctx.backend.get(key).await.unwrap();
-    ctx.backend.put_cas(key, sealed, etag.as_deref()).await.unwrap();
+    let _ = ctx.backend.put_cas(key, sealed, etag.as_deref()).await.unwrap();
     let html = users_page(&app, &carol, "/_users").await;
     assert!(html.contains(r#"id="user-card-carol""#), "{html}");
     assert!(html.contains("1 can't be read"), "{html}");
@@ -368,7 +368,8 @@ async fn a_user_that_cannot_be_decrypted_fails_the_users_page() {
     let (ctx, app, carol) = setup(dir.path()).await;
     let key = ".conf/users/alice.json";
     let (_, etag) = ctx.backend.get(key).await.unwrap();
-    ctx.backend
+    let _ = ctx
+        .backend
         .put_cas(key, b"garbage".to_vec(), etag.as_deref())
         .await
         .unwrap();

@@ -92,7 +92,7 @@ impl Busy {
                     put(self.inner.as_ref(), &cipher(), key, body.as_bytes()).await;
                 }
                 for key in deleted {
-                    self.inner.delete(key).await?;
+                    let _ = self.inner.delete(key).await?;
                 }
             }
             Event::Changed { .. } => {}
@@ -178,7 +178,8 @@ struct Buckets {
 async fn buckets() -> Buckets {
     let dirs = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
     let live = backend(dirs[0].path());
-    live.put_cas(".conf/encryption.json", b"{\"salt\":\"abc\"}".to_vec(), None)
+    let _ = live
+        .put_cas(".conf/encryption.json", b"{\"salt\":\"abc\"}".to_vec(), None)
         .await
         .unwrap();
     for (key, body) in [
@@ -238,7 +239,7 @@ async fn buckets_backed_up_before() -> Buckets {
     for key in [CATALOG, REFS, RELEASE] {
         put(buckets.backup.as_ref(), &cipher(), key, b"previous run").await;
     }
-    buckets
+    let _ = buckets
         .backup
         .put_cas(".conf/encryption.json", b"{\"salt\":\"abc\"}".to_vec(), None)
         .await
@@ -508,7 +509,7 @@ async fn retention_never_deletes_a_pack_while_its_replacement_fails_to_copy() {
         backup_delete_grace_days: Some(0),
         ..Default::default()
     };
-    put_settings(live.as_ref(), &settings, None, &cipher()).await.unwrap();
+    let _ = put_settings(live.as_ref(), &settings, None, &cipher()).await.unwrap();
     let replica = tempfile::tempdir().unwrap();
     let dest = format!("path:{}", replica.path().display());
     let back_up = async |live: &Arc<dyn Backend>| {
@@ -528,7 +529,7 @@ async fn retention_never_deletes_a_pack_while_its_replacement_fails_to_copy() {
     for (key, body) in [(NEW_PACK, "repacked"), (CATALOG, "names bb"), (REFS, "names bb")] {
         put(live.as_ref(), &cipher(), key, body.as_bytes()).await;
     }
-    live.delete(OLD_PACK).await.unwrap();
+    let _ = live.delete(OLD_PACK).await.unwrap();
     // The first pass over an orphan only notes it; the second would delete it.
     for _ in 0..2 {
         let run = back_up(&Busy::over(&live, When::Reading(NEW_PACK), Event::Unreadable)).await;

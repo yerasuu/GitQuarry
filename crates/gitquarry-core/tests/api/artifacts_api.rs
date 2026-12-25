@@ -10,6 +10,7 @@ use gitquarry_i18n::Locale;
 use gitquarry_test_support::module_process::free_port;
 use gitquarry_wire::ipc::{AcceptedTokens, SignedRequestBuilderExt};
 use reqwest::StatusCode;
+use s3db::Entity;
 use serde_json::{Value, json};
 use std::sync::Arc;
 use std::time::Duration;
@@ -112,7 +113,7 @@ async fn a_group_member_holds_their_tier_in_the_group_and_its_subgroups() {
     let alice = gitquarry_test_support::account(&server.ctx, "alice", None).await;
     gitquarry_test_support::account(&server.ctx, "bob", None).await;
     gitquarry_test_support::account(&server.ctx, "carol", None).await;
-    group::create(&server.ctx, "acme", None, alice.uid.clone(), None, Locale::En)
+    let _ = group::create(&server.ctx, "acme", None, alice.uid.clone(), None, Locale::En)
         .await
         .unwrap()
         .unwrap();
@@ -123,7 +124,7 @@ async fn a_group_member_holds_their_tier_in_the_group_and_its_subgroups() {
     group::set_member(&server.ctx, &mut acme, "bob", "developer", Locale::En)
         .await
         .unwrap();
-    access::put_group(
+    let _ = access::put_group(
         server.ctx.backend().as_ref(),
         &server.ctx.cipher,
         &acme,
@@ -131,7 +132,7 @@ async fn a_group_member_holds_their_tier_in_the_group_and_its_subgroups() {
     )
     .await
     .unwrap();
-    group::create(&server.ctx, "team", None, alice.uid.clone(), Some(&acme), Locale::En)
+    let _ = group::create(&server.ctx, "team", None, alice.uid.clone(), Some(&acme), Locale::En)
         .await
         .unwrap()
         .unwrap();
@@ -201,7 +202,7 @@ async fn a_user_or_group_that_does_not_decrypt_is_a_500() {
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
     assert!(json.is_none_or(|j| j.get("ok").is_none()));
 
-    group::create(&server.ctx, "acme", None, alice.uid.clone(), None, Locale::En)
+    let _ = group::create(&server.ctx, "acme", None, alice.uid.clone(), None, Locale::En)
         .await
         .unwrap()
         .unwrap();

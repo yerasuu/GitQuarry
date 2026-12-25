@@ -40,7 +40,7 @@ async fn a_repo_without_a_catalog_reads_as_none() {
     let dir = tempfile::tempdir().unwrap();
     let backend = backend(dir.path());
     let remote = Remote::new(backend.clone(), PREFIX.to_string(), cipher());
-    remote.put_manifest(&Manifest::default(), None).await.unwrap();
+    let _ = remote.put_manifest(&Manifest::default(), None).await.unwrap();
 
     assert!(remote.get_pack_catalog().await.unwrap().is_none());
 }
@@ -121,7 +121,7 @@ async fn copy_contents_to_reseals_the_catalog_under_the_new_prefix() {
     let backend = backend(dir.path());
     let src = Remote::new(backend.clone(), PREFIX.to_string(), cipher());
     let dest = Remote::new(backend.clone(), "repos/bob/proj".to_string(), cipher());
-    src.put_manifest(&Manifest::default(), None).await.unwrap();
+    let _ = src.put_manifest(&Manifest::default(), None).await.unwrap();
     put_sealed(&backend, &catalog_key(PREFIX), &catalog()).await;
 
     src.copy_contents_to(&dest, |_| true).await.unwrap();
@@ -136,7 +136,7 @@ async fn copy_contents_to_writes_no_catalog_when_a_pack_fails() {
     let backend = backend(dir.path());
     let src = Remote::new(backend.clone(), PREFIX.to_string(), cipher());
     let dest = Remote::new(backend.clone(), "repos/bob/proj".to_string(), cipher());
-    src.put_manifest(&Manifest::default(), None).await.unwrap();
+    let _ = src.put_manifest(&Manifest::default(), None).await.unwrap();
     put_sealed(&backend, &catalog_key(PREFIX), &catalog()).await;
     let corrupt = format!("{PREFIX}/objects/pack/pack-abc.pack");
     assert!(matches!(

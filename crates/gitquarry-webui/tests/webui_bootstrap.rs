@@ -207,7 +207,8 @@ async fn an_unreadable_user_record_keeps_a_high_counter() {
     gitquarry_test_support::user(&ctx, "alice", true).await;
     let key = ".conf/users/alice.json";
     let (_, etag) = ctx.backend.get(key).await.unwrap();
-    ctx.backend
+    let _ = ctx
+        .backend
         .put_cas(key, b"garbage".to_vec(), etag.as_deref())
         .await
         .unwrap();
@@ -231,7 +232,8 @@ async fn an_unreadable_user_record_closes_the_window() {
 
     let key = ".conf/users/alice.json";
     let (_, etag) = ctx.backend.get(key).await.unwrap();
-    ctx.backend
+    let _ = ctx
+        .backend
         .put_cas(key, b"garbage".to_vec(), etag.as_deref())
         .await
         .unwrap();

@@ -104,7 +104,7 @@ pub(in crate::api) async fn create_group(
                 let answer = group_resource(ctx, headers, principal, &preview, &chain, None, &mut names).await?;
                 return Ok(Json(answer).into_response());
             }
-            domain::create(ctx, &body.name, description, me, parent_group, Locale::DEFAULT)
+            let _ = domain::create(ctx, &body.name, description, me, parent_group, Locale::DEFAULT)
                 .await
                 .map_err(|e| ApiError::internal(&e))?
                 .ok_or_else(|| taken(&name))?;

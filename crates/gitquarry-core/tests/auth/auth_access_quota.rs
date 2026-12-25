@@ -15,7 +15,7 @@ use gitquarry_test_support::{Work, account};
 
 async fn seed_owned_repo(ctx: &AppContext, owner: &OwnerRef, pack_bytes: u64, lfs_bytes: u64) -> Uid {
     let uid = Uid::new();
-    put_repo_config(
+    let _ = put_repo_config(
         ctx.backend().as_ref(),
         uid.as_str(),
         &RepoConfig {
@@ -36,14 +36,14 @@ async fn seed_owned_repo(ctx: &AppContext, owner: &OwnerRef, pack_bytes: u64, lf
 
 async fn make_user(ctx: &AppContext, username: &str, quota_bytes: Option<u64>) -> OwnerRef {
     let uid = account(ctx, username, None).await.uid;
-    domain::user::set_storage_quota(ctx, username, quota_bytes, gitquarry_i18n::Locale::En)
+    let _ = domain::user::set_storage_quota(ctx, username, quota_bytes, gitquarry_i18n::Locale::En)
         .await
         .unwrap();
     OwnerRef::User(uid)
 }
 
 async fn make_group(ctx: &AppContext, name: &str, quota_bytes: Option<u64>) -> OwnerRef {
-    domain::group::create(ctx, name, None, Uid::new(), None, gitquarry_i18n::Locale::En)
+    let _ = domain::group::create(ctx, name, None, Uid::new(), None, gitquarry_i18n::Locale::En)
         .await
         .unwrap()
         .unwrap();
@@ -52,7 +52,7 @@ async fn make_group(ctx: &AppContext, name: &str, quota_bytes: Option<u64>) -> O
         .unwrap();
     let mut group = group.unwrap();
     domain::group::set_storage_quota(&mut group, quota_bytes);
-    put_group(ctx.backend().as_ref(), &ctx.cipher, &group, etag.as_deref())
+    let _ = put_group(ctx.backend().as_ref(), &ctx.cipher, &group, etag.as_deref())
         .await
         .unwrap();
     OwnerRef::Group(group.uid)
@@ -269,7 +269,7 @@ async fn a_repo_that_lost_its_config_stays_billed_for_what_the_bucket_holds() {
 
     let backend = ctx.backend();
     let config = format!("repos/{}/.conf/config.json", repo.uid);
-    backend.delete(&config).await.unwrap();
+    let _ = backend.delete(&config).await.unwrap();
 
     let packs = pack_stats(backend.as_ref(), &repo.uid).await.unwrap().bytes;
     assert!(packs > 0);

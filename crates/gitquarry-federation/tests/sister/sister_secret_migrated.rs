@@ -19,7 +19,7 @@ async fn make_sister(state: &FederationState) {
         link_id: "link-sis".to_string(),
         ..Default::default()
     };
-    access::put_peer(backend, cipher, &peer, None).await.unwrap();
+    let _ = access::put_peer(backend, cipher, &peer, None).await.unwrap();
     sister::request(backend, cipher, "sis").await.unwrap();
     sister::confirm_after_handshake(backend, cipher, "sis", "shared")
         .await
@@ -31,7 +31,7 @@ async fn holds(state: &FederationState, key: &str) -> bool {
 }
 
 async fn put(state: &FederationState, key: &str, body: Vec<u8>) {
-    state.backend.put_cas(key, body, None).await.unwrap();
+    let _ = state.backend.put_cas(key, body, None).await.unwrap();
 }
 
 #[tokio::test]
@@ -41,7 +41,7 @@ async fn a_sister_goes_on_after_the_bucket_left_the_files_engine() {
     make_sister(&state).await;
     let (sealed, _) = state.backend.get(SEALED_FOR).await.unwrap();
     put(&state, LISTED, sealed).await;
-    state.backend.delete(SEALED_FOR).await.unwrap();
+    let _ = state.backend.delete(SEALED_FOR).await.unwrap();
 
     let (backend, cipher) = (state.backend.as_ref(), &state.cipher);
     let ours = sister::credential_for(backend, cipher, "sis").await.unwrap();
@@ -71,7 +71,7 @@ async fn one_that_does_not_open_is_an_error_and_stays() {
     let dir = tempfile::tempdir().unwrap();
     let state = federation_state(dir.path(), "http://127.0.0.1:1");
     make_sister(&state).await;
-    state.backend.delete(SEALED_FOR).await.unwrap();
+    let _ = state.backend.delete(SEALED_FOR).await.unwrap();
     // Sealed for the key it is under, not for the one a secret is stored at.
     let sealed = state
         .cipher

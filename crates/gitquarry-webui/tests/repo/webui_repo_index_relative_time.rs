@@ -64,7 +64,7 @@ async fn repo_list_pushed_at(index: &Index, last_push: u64) -> String {
             .await
             .unwrap();
     config.last_push = Some(last_push);
-    gitquarry_core::storage::settings::put_repo_config(
+    let _ = gitquarry_core::storage::settings::put_repo_config(
         backend.as_ref(),
         uid,
         &config,

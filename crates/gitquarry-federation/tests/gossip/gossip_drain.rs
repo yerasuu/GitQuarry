@@ -79,7 +79,7 @@ async fn link_source(state: &FederationState, candidate: &str) {
         git_base_url: url,
         ..Default::default()
     };
-    access::put_peer(state.backend.as_ref(), &state.cipher, &peer, None)
+    let _ = access::put_peer(state.backend.as_ref(), &state.cipher, &peer, None)
         .await
         .unwrap();
 }

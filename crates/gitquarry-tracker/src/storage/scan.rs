@@ -23,7 +23,7 @@ pub(super) enum Undecodable {
 /// error and for a failed decrypt, which `s3db` reports before it ever
 /// parses.
 pub(crate) fn is_undecodable(error: &anyhow::Error) -> bool {
-    error.is::<rmp_serde::decode::Error>()
+    error.chain().any(|cause| cause.is::<rmp_serde::decode::Error>())
 }
 
 /// What [`read_entries`] found, in the order of the names it was given.

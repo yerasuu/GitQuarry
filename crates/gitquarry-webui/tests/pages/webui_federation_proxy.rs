@@ -461,7 +461,7 @@ async fn a_federation_moderator_reaches_peers_without_being_admin() {
     let dir = tempfile::tempdir().unwrap();
     let (ctx, app, mut rx) = wired(dir.path()).await;
     user(&ctx, "carol", false).await;
-    gitquarry_core::auth::domain::user::toggle_federation_moderator(&ctx, "carol", gitquarry_i18n::Locale::En)
+    let _ = gitquarry_core::auth::domain::user::toggle_federation_moderator(&ctx, "carol", gitquarry_i18n::Locale::En)
         .await
         .unwrap();
     let session = Session::login(&app, "carol").await.cookie;

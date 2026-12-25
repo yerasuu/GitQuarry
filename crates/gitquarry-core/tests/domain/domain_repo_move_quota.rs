@@ -13,7 +13,7 @@ use gitquarry_i18n::Locale;
 
 async fn make_user(ctx: &AppContext, username: &str, quota_bytes: Option<u64>) -> OwnerRef {
     let uid = gitquarry_test_support::account(ctx, username, None).await.uid;
-    domain::user::set_storage_quota(ctx, username, quota_bytes, Locale::En)
+    let _ = domain::user::set_storage_quota(ctx, username, quota_bytes, Locale::En)
         .await
         .unwrap();
     OwnerRef::User(uid)
@@ -25,7 +25,7 @@ async fn repo_of(ctx: &AppContext, name: &str, owner: &OwnerRef, pack_bytes: u64
         .unwrap()
         .unwrap();
     let (config, etag) = resolved.remote.get_repo_config().await.unwrap();
-    put_repo_config(
+    let _ = put_repo_config(
         ctx.backend().as_ref(),
         resolved.uid.as_str(),
         &RepoConfig { pack_bytes, ..config },
@@ -46,7 +46,7 @@ async fn seed_usage(ctx: &AppContext, owner: &OwnerRef, pack_bytes: u64) {
         pack_bytes,
         ..Default::default()
     };
-    put_repo_config(ctx.backend().as_ref(), uid.as_str(), &config, None, &ctx.cipher)
+    let _ = put_repo_config(ctx.backend().as_ref(), uid.as_str(), &config, None, &ctx.cipher)
         .await
         .unwrap();
     add_owner_index(ctx.backend().as_ref(), &ctx.cipher, owner, &uid).await;

@@ -18,7 +18,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use tracing::warn;
 
 fn events(token_uid: &Uid) -> Collection {
-    Collection::new_owned(format!("{INDEX_PREFIX}/pat-audit/{token_uid}"))
+    Collection::new_owned(format!("{INDEX_PREFIX}/pat-audit/{token_uid}")).without_history()
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]

@@ -41,7 +41,7 @@ async fn create_repo(ctx: &AppContext, full_name: &str, visibility: Visibility) 
         visibility,
         ..Default::default()
     };
-    settings::put_repo_config(
+    let _ = settings::put_repo_config(
         ctx.backend().as_ref(),
         resolved.uid.as_str(),
         &config,
@@ -55,7 +55,7 @@ async fn create_repo(ctx: &AppContext, full_name: &str, visibility: Visibility) 
 async fn create_user(ctx: &AppContext, username: &str, perm: Permission) {
     gitquarry_test_support::user(ctx, username, false).await;
     for repo in [PRIVATE, PUBLIC] {
-        user::set_repo_perm(ctx, username, repo, Some(perm), gitquarry_i18n::Locale::En)
+        let _ = user::set_repo_perm(ctx, username, repo, Some(perm), gitquarry_i18n::Locale::En)
             .await
             .unwrap();
     }
@@ -838,7 +838,7 @@ async fn a_lock_that_fails_to_decrypt_fails_the_listing_instead_of_vanishing() {
         .unwrap();
     let backend = server.ctx.backend();
     let (_bytes, etag) = backend.get(&key).await.unwrap();
-    backend
+    let _ = backend
         .put_cas(&key, b"not a sealed object".to_vec(), etag.as_deref())
         .await
         .unwrap();

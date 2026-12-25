@@ -52,7 +52,8 @@ impl Instance {
         let dirs = [(); 3].map(|()| tempfile::tempdir().unwrap());
         let live = backend(dirs[0].path());
         let backup = backend(dirs[1].path());
-        live.put_cas(".conf/encryption.json", b"{\"salt\":\"abc\"}".to_vec(), None)
+        let _ = live
+            .put_cas(".conf/encryption.json", b"{\"salt\":\"abc\"}".to_vec(), None)
             .await
             .unwrap();
 
@@ -128,9 +129,9 @@ impl Instance {
     async fn lost() -> Self {
         let instance = Self::backed_up().await;
         for (sha, _) in &instance.files {
-            instance.live.delete(&key(sha)).await.unwrap();
+            let _ = instance.live.delete(&key(sha)).await.unwrap();
         }
-        instance.live.delete(RECORD).await.unwrap();
+        let _ = instance.live.delete(RECORD).await.unwrap();
         instance
     }
 
@@ -182,14 +183,14 @@ impl Backend for Deleting {
             let taken_at = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
             for sha in &self.blobs {
                 let mark = Mark { holder: 7, taken_at };
-                MARKS.put(self.inner.as_ref(), &cipher(), sha, &mark, None).await?;
+                let _ = MARKS.put(self.inner.as_ref(), &cipher(), sha, &mark, None).await?;
             }
             let (inner, blobs) = (Arc::clone(&self.inner), self.blobs.clone());
             tokio::spawn(async move {
                 tokio::time::sleep(Duration::from_millis(300)).await;
                 for sha in &blobs {
-                    inner.delete(&key(sha)).await.unwrap();
-                    inner.delete(&MARKS.key(sha).unwrap()).await.unwrap();
+                    let _ = inner.delete(&key(sha)).await.unwrap();
+                    let _ = inner.delete(&MARKS.key(sha).unwrap()).await.unwrap();
                 }
             });
         }
@@ -299,7 +300,7 @@ async fn a_blob_that_is_already_live_is_never_overwritten() {
 #[tokio::test]
 async fn a_restore_puts_back_what_a_delete_under_way_removes() {
     let instance = Instance::backed_up().await;
-    instance.live.delete(RECORD).await.unwrap();
+    let _ = instance.live.delete(RECORD).await.unwrap();
     let live = Deleting {
         inner: Arc::clone(&instance.live),
         blobs: instance.files.iter().map(|(sha, _)| sha.clone()).collect(),
@@ -318,7 +319,7 @@ async fn a_restore_puts_back_what_a_delete_under_way_removes() {
 async fn a_blob_nobody_holds_is_reported_and_the_rest_is_restored() {
     let instance = Instance::lost().await;
     let [(gone, _), (kept, body)] = &instance.files;
-    instance.backup.delete(&key(gone)).await.unwrap();
+    let _ = instance.backup.delete(&key(gone)).await.unwrap();
 
     for dry_run in [true, false] {
         let report = instance.restore(dry_run).await;
@@ -382,11 +383,11 @@ async fn a_version_whose_blob_could_not_be_replicated_is_withheld() {
 
         if deleted_next {
             for key in [RECORD, &damaged, &key(&files[1].0)] {
-                live.delete(key).await.unwrap();
+                let _ = live.delete(key).await.unwrap();
             }
         } else {
             let (_, etag) = live.get(&damaged).await.unwrap();
-            live.put_cas(&damaged, good, etag.as_deref()).await.unwrap();
+            let _ = live.put_cas(&damaged, good, etag.as_deref()).await.unwrap();
         }
         let run = replicate(live, &replica).await;
 
@@ -407,7 +408,7 @@ async fn a_version_only_the_replica_holds_without_its_file_is_reported() {
     let run = replicate(live, backup).await;
     assert!(run.incomplete_versions.is_empty(), "{:?}", run.incomplete_versions);
     let lacking = key(&files[0].0);
-    backup.delete(&lacking).await.unwrap();
+    let _ = backup.delete(&lacking).await.unwrap();
     let record = raw(backup, RECORD).await;
 
     for _ in 0..2 {
@@ -442,7 +443,7 @@ async fn a_version_only_the_replica_holds_without_its_file_is_reported() {
 async fn a_version_only_the_replica_holds_that_does_not_decrypt_is_a_failure_and_stays() {
     let Instance { live, backup, .. } = &Instance::lost().await;
     let (_, etag) = backup.get(RECORD).await.unwrap();
-    backup
+    let _ = backup
         .put_cas(RECORD, b"damaged".to_vec(), etag.as_deref())
         .await
         .unwrap();
@@ -483,7 +484,7 @@ async fn a_published_version_whose_file_the_source_lost_is_reported_by_every_run
         assert_eq!(run.outcome, Outcome::Ok, "{:?} {:?}", run.error, run.failures);
         assert!(run.broken_versions.is_empty(), "{:?}", run.broken_versions);
     }
-    live.delete(&lacking).await.unwrap();
+    let _ = live.delete(&lacking).await.unwrap();
     let record = raw(live, RECORD).await;
 
     let line = format!("{RECORD}: lacks 1 file(s), the first {lacking}");
@@ -512,13 +513,13 @@ async fn retention_keeps_the_replicas_copy_of_a_published_file_the_source_lost_a
         backup_delete_grace_days: Some(0),
         ..Default::default()
     };
-    put_settings(live.as_ref(), &settings, None, &cipher()).await.unwrap();
+    let _ = put_settings(live.as_ref(), &settings, None, &cipher()).await.unwrap();
     let replica = dirs[2].path().join("replica");
     std::fs::create_dir(&replica).unwrap();
     let dest = format!("path:{}", replica.display());
     back_up(live, &dest).await;
     let lost = key(&files[0].0);
-    live.delete(&lost).await.unwrap();
+    let _ = live.delete(&lost).await.unwrap();
 
     for _ in 0..3 {
         let run = back_up(live, &dest).await;
@@ -533,7 +534,8 @@ async fn retention_keeps_the_replicas_copy_of_a_published_file_the_source_lost_a
 async fn a_published_version_that_does_not_decrypt_is_listed_fails_the_copy_and_stays() {
     let Instance { live, .. } = &Instance::backed_up().await;
     let (_, etag) = live.get(RECORD).await.unwrap();
-    live.put_cas(RECORD, b"damaged".to_vec(), etag.as_deref())
+    let _ = live
+        .put_cas(RECORD, b"damaged".to_vec(), etag.as_deref())
         .await
         .unwrap();
 

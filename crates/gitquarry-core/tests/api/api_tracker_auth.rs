@@ -52,9 +52,10 @@ async fn fixture(tracker: Tracker) -> Fixture {
         .await
         .unwrap()
         .unwrap();
-    gitquarry_core::domain::repo::set_permission(&ctx, &repo.uid, "bob", Some(Permission::Reporter), Locale::En)
-        .await
-        .unwrap();
+    let _ =
+        gitquarry_core::domain::repo::set_permission(&ctx, &repo.uid, "bob", Some(Permission::Reporter), Locale::En)
+            .await
+            .unwrap();
     Fixture {
         _dir: dir,
         ctx,

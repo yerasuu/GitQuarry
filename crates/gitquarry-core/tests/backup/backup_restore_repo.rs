@@ -40,7 +40,8 @@ async fn a_purged_repo_comes_back_from_the_replica_and_a_snapshot() {
     let live = ctx.backend();
     // The test cipher is derived directly, so the bucket has no real
     // encryption config; a replica only needs one to exist and match.
-    live.put_cas(".conf/encryption.json", b"{\"salt\":\"test\"}".to_vec(), None)
+    let _ = live
+        .put_cas(".conf/encryption.json", b"{\"salt\":\"test\"}".to_vec(), None)
         .await
         .unwrap();
 
@@ -121,10 +122,11 @@ async fn a_backup_of_another_bucket_is_refused_before_writing() {
     let backup_dir = tempfile::tempdir().unwrap();
     let live = backend(live_dir.path());
     let backup = backend(backup_dir.path());
-    live.put_cas(".conf/encryption.json", b"{\"salt\":\"live\"}".to_vec(), None)
+    let _ = live
+        .put_cas(".conf/encryption.json", b"{\"salt\":\"live\"}".to_vec(), None)
         .await
         .unwrap();
-    backup
+    let _ = backup
         .put_cas(".conf/encryption.json", b"{\"salt\":\"other\"}".to_vec(), None)
         .await
         .unwrap();
@@ -185,7 +187,8 @@ async fn purged_repo_with(content: &str) -> Purged {
     let backup_dir = tempfile::tempdir().unwrap();
     let ctx = gitquarry_test_support::ctx(dir.path());
     let live = ctx.backend();
-    live.put_cas(".conf/encryption.json", b"{\"salt\":\"test\"}".to_vec(), None)
+    let _ = live
+        .put_cas(".conf/encryption.json", b"{\"salt\":\"test\"}".to_vec(), None)
         .await
         .unwrap();
     let resolved = repo::create(&ctx, "team/proj", None, None, None, Visibility::Public)
@@ -244,7 +247,7 @@ async fn a_corrupt_replica_pack_is_refused(content: &str, min_pack_bytes: usize,
     assert!(sealed.len() >= min_pack_bytes, "pack is {} bytes", sealed.len());
     let last = sealed.len() - 1;
     sealed[last] ^= 0x01;
-    backup.put_cas(&pack, sealed, etag.as_deref()).await.unwrap();
+    let _ = backup.put_cas(&pack, sealed, etag.as_deref()).await.unwrap();
 
     let report = restore_repo(backup, live, &ctx.cipher, uid, None, mode(dry_run))
         .await
@@ -296,7 +299,7 @@ async fn a_replica_pack_whose_idx_is_corrupt_is_not_restored() {
     let idx = stored.iter().find(|key| key.ends_with(".idx")).unwrap();
     let (mut sealed, etag) = backup.get(idx).await.unwrap();
     *sealed.last_mut().unwrap() ^= 0x01;
-    backup.put_cas(idx, sealed, etag.as_deref()).await.unwrap();
+    let _ = backup.put_cas(idx, sealed, etag.as_deref()).await.unwrap();
 
     for mode in [Mode::DryRun, Mode::Apply] {
         let report = restore_repo(backup, live, &ctx.cipher, uid, None, mode).await.unwrap();
@@ -455,11 +458,12 @@ async fn what_the_repo_names_and_nobody_holds_is_reported_and_does_not_stop_the_
         assets: vec![asset("only-live"), asset("gone")],
         ..Default::default()
     };
-    live.put_cas(&format!("{assets}/only-live"), b"unused".to_vec(), None)
+    let _ = live
+        .put_cas(&format!("{assets}/only-live"), b"unused".to_vec(), None)
         .await
         .unwrap();
     let key = format!("repos/{uid}/releases/v1/meta.json");
-    put_json(backup.as_ref(), &key, &release, None, &ctx.cipher)
+    let _ = put_json(backup.as_ref(), &key, &release, None, &ctx.cipher)
         .await
         .unwrap();
 
@@ -502,7 +506,7 @@ async fn a_replica_without_the_packs_its_refs_need_says_it_could_not_be_checked(
     let packs = list_all_keys(backup.as_ref(), &format!("repos/{uid}/objects/pack/"))
         .await
         .unwrap();
-    backup.delete_many(&packs).await.unwrap();
+    let _ = backup.delete_many(&packs).await.unwrap();
 
     let report = restore_repo(backup, live, &ctx.cipher, uid, None, Mode::DryRun)
         .await
@@ -521,13 +525,13 @@ async fn add_incomplete_snapshot(purged: &Purged, id: &str) -> String {
     let sealed = read(backup, &key(&first.id)).await.unwrap();
     let plain = ctx.cipher.open(&key(&first.id), &sealed).unwrap();
     let resealed = ctx.cipher.seal(&key(id), &plain, CompressionStrategy::None).unwrap();
-    backup.put_cas(&key(id), resealed, None).await.unwrap();
+    let _ = backup.put_cas(&key(id), resealed, None).await.unwrap();
     let manifest = SnapshotManifest {
         id: id.to_string(),
         complete: false,
         ..Default::default()
     };
-    put_json(
+    let _ = put_json(
         backup.as_ref(),
         &format!(".conf/backups/.manifests/{id}.json"),
         &manifest,
@@ -574,7 +578,7 @@ async fn a_restore_says_when_its_snapshot_is_incomplete() {
         .unwrap();
     assert!(asked.snapshot_incomplete);
 
-    backup
+    let _ = backup
         .delete(&format!(".conf/backups/.manifests/{complete}.json"))
         .await
         .unwrap();
@@ -738,7 +742,7 @@ async fn unreadable_live_refs_do_not_stop_the_restore() {
         ctx, live, backup, uid, ..
     } = &purged_repo_with("hello\n").await;
     let key = format!("repos/{uid}/refs.json");
-    live.put_cas(&key, b"damaged".to_vec(), None).await.unwrap();
+    let _ = live.put_cas(&key, b"damaged".to_vec(), None).await.unwrap();
 
     let report = restore_repo(backup, live, &ctx.cipher, uid, None, Mode::Apply)
         .await
@@ -755,7 +759,8 @@ async fn purged_after_moves() -> Purged {
     let backup_dir = tempfile::tempdir().unwrap();
     let ctx = gitquarry_test_support::ctx(dir.path());
     let live = ctx.backend();
-    live.put_cas(".conf/encryption.json", b"{\"salt\":\"test\"}".to_vec(), None)
+    let _ = live
+        .put_cas(".conf/encryption.json", b"{\"salt\":\"test\"}".to_vec(), None)
         .await
         .unwrap();
     let owner = OwnerRef::User(account(&ctx, "team", None).await.uid);
@@ -826,7 +831,7 @@ impl Purged {
     /// Leaves the replica as the only source of the repo's entities.
     async fn drop_snapshots(&self) {
         let keys = list_all_keys(self.backup.as_ref(), ".conf/backups/").await.unwrap();
-        self.backup.delete_many(&keys).await.unwrap();
+        let _ = self.backup.delete_many(&keys).await.unwrap();
     }
 }
 
@@ -880,7 +885,8 @@ async fn a_redirect_that_ended_before_a_backup_does_not_come_back_from_the_repli
     let backup_dir = tempfile::tempdir().unwrap();
     let ctx = gitquarry_test_support::ctx(dir.path());
     let live = ctx.backend();
-    live.put_cas(".conf/encryption.json", b"{\"salt\":\"test\"}".to_vec(), None)
+    let _ = live
+        .put_cas(".conf/encryption.json", b"{\"salt\":\"test\"}".to_vec(), None)
         .await
         .unwrap();
     let owner = OwnerRef::User(account(&ctx, "team", None).await.uid);
@@ -934,7 +940,7 @@ async fn a_replica_redirect_that_does_not_decrypt_fails_the_run_and_stays() {
     let key = ".conf/index/repo-redirect/dGVhbS90YWtlbg.json";
     let (_, etag) = purged.backup.get(key).await.unwrap();
     assert!(etag.is_some());
-    purged
+    let _ = purged
         .backup
         .put_cas(key, b"damaged".to_vec(), etag.as_deref())
         .await
@@ -958,7 +964,7 @@ async fn a_redirect_that_does_not_decrypt_is_reported_and_never_written_over() {
     let [first, other] = ["dGVhbS9maXJzdA", "dGVhbS9vdGhlcg"].map(|n| format!(".conf/index/repo-redirect/{n}.json"));
     for (bucket, key) in [(&purged.live, &first), (&purged.backup, &other)] {
         let (_, etag) = bucket.get(key).await.unwrap();
-        bucket.put_cas(key, b"damaged".to_vec(), etag.as_deref()).await.unwrap();
+        let _ = bucket.put_cas(key, b"damaged".to_vec(), etag.as_deref()).await.unwrap();
     }
 
     let report = purged.restore(Mode::Apply).await;

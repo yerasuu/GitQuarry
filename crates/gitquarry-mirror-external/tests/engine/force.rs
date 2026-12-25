@@ -77,7 +77,7 @@ impl Fixture {
             .await
             .unwrap();
         settings.mirror_extra_hosts.push("example.invalid".to_string());
-        gitquarry_core::storage::settings::put_settings(
+        let _ = gitquarry_core::storage::settings::put_settings(
             ctx.backend().as_ref(),
             &settings,
             etag.as_deref(),
@@ -237,7 +237,7 @@ impl Fixture {
     async fn protect_main(&self) {
         let (mut config, etag) = self.repo.remote.get_repo_config().await.unwrap();
         config.protected_branches.insert("main".to_string());
-        gitquarry_core::storage::settings::put_repo_config(
+        let _ = gitquarry_core::storage::settings::put_repo_config(
             self.ctx.backend().as_ref(),
             self.repo.uid.as_str(),
             &config,

@@ -45,7 +45,7 @@ const PEOPLES_DATA: [&str; 5] = ["release-trash/", "issues/", "issue-index/", "b
 
 /// What a prefix held when a sweep noted it, and since when.
 #[derive(Debug, Default, Serialize, Deserialize, Entity)]
-#[entity(collection = ".conf/unfinished-creations")]
+#[entity(collection = ".conf/unfinished-creations", without_history)]
 pub struct Sighting {
     #[serde(default)]
     #[entity(key)]
@@ -283,7 +283,7 @@ async fn settle(
         since: now,
     };
     // A `Conflict` is another sweep that noted it just now.
-    Sighting::COLLECTION
+    let _ = Sighting::COLLECTION
         .put(backend.as_ref(), cipher, uid, &sighting, etag.as_deref())
         .await
         .context("noting it")?;

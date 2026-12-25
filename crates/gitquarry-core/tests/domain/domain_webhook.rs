@@ -341,7 +341,7 @@ async fn rotation_replaces_the_secret_and_leaves_no_archived_copy() {
     // A copy archived by a delete made before deletes purged, the case
     // `fsck --archived-credentials` sweeps: the rotation sweeps it too.
     let collection = s3db::Collection::new_owned(format!("repos/{}/webhooks", repo.uid));
-    collection
+    let _ = collection
         .put(
             ctx.backend().as_ref(),
             &ctx.cipher,

@@ -35,7 +35,7 @@ async fn seed_label(ctx: &AppContext, target: &ResolvedRepo, name: &str, color: 
         name: name.to_string(),
         color: color.to_string(),
     });
-    gitquarry_core::storage::settings::put_repo_config(
+    let _ = gitquarry_core::storage::settings::put_repo_config(
         ctx.backend().as_ref(),
         target.uid.as_str(),
         &config,
@@ -53,7 +53,7 @@ async fn put_branch(target: &ResolvedRepo, branch: &str, sha: &str) {
         .await
         .unwrap_or((Manifest::default(), None));
     manifest.refs.insert(format!("refs/heads/{branch}"), sha.to_string());
-    target.remote.put_manifest(&manifest, etag.as_deref()).await.unwrap();
+    let _ = target.remote.put_manifest(&manifest, etag.as_deref()).await.unwrap();
 }
 
 #[tokio::test]
@@ -194,7 +194,7 @@ async fn list_returns_newest_first_and_filters_by_status() {
     create(&ctx, &target, new("Second"), gitquarry_i18n::Locale::Es)
         .await
         .unwrap();
-    close(&ctx, &target, 1, None, gitquarry_i18n::Locale::Es).await.unwrap();
+    let _ = close(&ctx, &target, 1, None, gitquarry_i18n::Locale::Es).await.unwrap();
 
     let all = list(&ctx, &target, None).await.unwrap();
     assert_eq!(all.items.iter().map(|mr| mr.number).collect::<Vec<_>>(), vec![2, 1]);
@@ -786,7 +786,8 @@ async fn a_merge_is_refused_as_not_a_branch_once_the_fork_deleted_it() {
     init_target_mirror(&ctx, &target, false).await;
     let fork_uid = Uid::from("team/fork".to_string());
     gitquarry_test_support::repo_config(ctx.backend().as_ref(), &ctx.cipher, &fork_uid, "team/fork").await;
-    ctx.remote_for_uid(&fork_uid)
+    let _ = ctx
+        .remote_for_uid(&fork_uid)
         .put_manifest(&Manifest::default(), None)
         .await
         .unwrap();
@@ -798,7 +799,7 @@ async fn a_merge_is_refused_as_not_a_branch_once_the_fork_deleted_it() {
         status: MrStatus::Open,
         ..Default::default()
     };
-    merge_requests::put_merge_request(ctx.backend().as_ref(), &ctx.cipher, &target.uid, &mr, None)
+    let _ = merge_requests::put_merge_request(ctx.backend().as_ref(), &ctx.cipher, &target.uid, &mr, None)
         .await
         .unwrap();
 
@@ -893,7 +894,7 @@ async fn diff_supports_a_cross_fork_mr() {
     let fork_remote = ctx.remote_for_uid(&fork_uid);
     let mut fork_manifest = Manifest::default();
     fork_manifest.refs.insert("refs/heads/feature".to_string(), fork_sha);
-    fork_remote.put_manifest(&fork_manifest, None).await.unwrap();
+    let _ = fork_remote.put_manifest(&fork_manifest, None).await.unwrap();
 
     let mr = MergeRequestMeta {
         number: 1,
@@ -924,8 +925,8 @@ async fn create_rejects_a_cross_repo_mr_when_source_isnt_a_fork_of_the_target() 
     other_manifest
         .refs
         .insert("refs/heads/feature".to_string(), "b".repeat(40));
-    other_remote.put_manifest(&other_manifest, None).await.unwrap();
-    gitquarry_core::storage::settings::put_repo_config(
+    let _ = other_remote.put_manifest(&other_manifest, None).await.unwrap();
+    let _ = gitquarry_core::storage::settings::put_repo_config(
         ctx.backend().as_ref(),
         other_uid.as_str(),
         &gitquarry_core::storage::entities::RepoConfig::default(),
@@ -964,7 +965,7 @@ async fn init_target_mirror(ctx: &AppContext, target: &ResolvedRepo, conflicting
     manifest
         .refs
         .insert("refs/heads/feature".to_string(), feature_sha.clone());
-    target.remote.put_manifest(&manifest, None).await.unwrap();
+    let _ = target.remote.put_manifest(&manifest, None).await.unwrap();
     (main_sha, feature_sha)
 }
 
@@ -1004,7 +1005,7 @@ async fn diff_survives_a_source_branch_deleted_after_the_merge() {
     git(&git_dir, &["branch", "-D", "feature"]).await;
     let (mut manifest, etag) = target.remote.get_manifest().await.unwrap();
     manifest.refs.remove("refs/heads/feature");
-    target.remote.put_manifest(&manifest, etag.as_deref()).await.unwrap();
+    let _ = target.remote.put_manifest(&manifest, etag.as_deref()).await.unwrap();
 
     let mr = get(&ctx, &target, 1).await.unwrap().unwrap();
     let d = diff(&ctx, &target, &git_dir, &mr, NO_CAP)
@@ -1087,7 +1088,7 @@ async fn diff_is_empty_rather_than_an_error_when_nothing_survives() {
         author: "alice",
     };
     create(&ctx, &target, new, gitquarry_i18n::Locale::Es).await.unwrap();
-    close(&ctx, &target, 1, None, gitquarry_i18n::Locale::Es).await.unwrap();
+    let _ = close(&ctx, &target, 1, None, gitquarry_i18n::Locale::Es).await.unwrap();
 
     let git_dir = ctx.mirrors_root.join(target.uid.as_str());
     git(&git_dir, &["branch", "-D", "feature"]).await;
@@ -1345,7 +1346,7 @@ async fn merge_rejects_a_mr_thats_not_open() {
         author: "alice",
     };
     create(&ctx, &target, new, gitquarry_i18n::Locale::Es).await.unwrap();
-    close(&ctx, &target, 1, None, gitquarry_i18n::Locale::Es).await.unwrap();
+    let _ = close(&ctx, &target, 1, None, gitquarry_i18n::Locale::Es).await.unwrap();
 
     assert!(
         merge(
@@ -1667,8 +1668,8 @@ async fn merged_notification(
     put_branch(&target, default_branch, &main_sha).await;
     let (mut manifest, etag) = target.remote.get_manifest().await.unwrap();
     manifest.head = Some(format!("refs/heads/{default_branch}"));
-    target.remote.put_manifest(&manifest, etag.as_deref()).await.unwrap();
-    gitquarry_core::domain::repo::set_close_issues_on(&ctx, &target, close_issues_on)
+    let _ = target.remote.put_manifest(&manifest, etag.as_deref()).await.unwrap();
+    let _ = gitquarry_core::domain::repo::set_close_issues_on(&ctx, &target, close_issues_on)
         .await
         .unwrap();
     let new = NewMergeRequest {
@@ -1810,7 +1811,7 @@ async fn merging_into_the_default_branch_stamps_last_push() {
         .refs
         .insert("refs/heads/feature".to_string(), _feature_sha.clone());
     manifest.head = Some("refs/heads/main".to_string());
-    target.remote.put_manifest(&manifest, None).await.unwrap();
+    let _ = target.remote.put_manifest(&manifest, None).await.unwrap();
 
     let new = NewMergeRequest {
         source_repo: &target.uid,
@@ -1862,7 +1863,7 @@ async fn merging_into_a_non_default_branch_stamps_last_push_too() {
     // Default branch is `main`; this MR merges into a different one.
     manifest.head = Some("refs/heads/main".to_string());
     manifest.refs.insert("refs/heads/release".to_string(), main_sha.clone());
-    target.remote.put_manifest(&manifest, None).await.unwrap();
+    let _ = target.remote.put_manifest(&manifest, None).await.unwrap();
 
     let new = NewMergeRequest {
         source_repo: &target.uid,
@@ -1900,7 +1901,7 @@ async fn merge_rejects_until_a_required_reviewer_approves() {
 
     let (mut config, etag) = target.remote.get_repo_config().await.unwrap();
     config.required_reviewers.insert("carol".to_string());
-    gitquarry_core::storage::settings::put_repo_config(
+    let _ = gitquarry_core::storage::settings::put_repo_config(
         ctx.backend().as_ref(),
         target.uid.as_str(),
         &config,
@@ -1966,7 +1967,7 @@ async fn an_approval_stops_counting_once_the_source_is_force_pushed() {
 
     let (mut config, etag) = target.remote.get_repo_config().await.unwrap();
     config.required_reviewers.insert("carol".to_string());
-    gitquarry_core::storage::settings::put_repo_config(
+    let _ = gitquarry_core::storage::settings::put_repo_config(
         ctx.backend().as_ref(),
         target.uid.as_str(),
         &config,
@@ -2052,7 +2053,7 @@ async fn merge_never_requires_the_prs_own_author_to_approve_themselves() {
     // The MR's own author -- structurally can never self-approve
     // (`add_review` blocks it), so this must never block the merge.
     config.required_reviewers.insert("alice".to_string());
-    gitquarry_core::storage::settings::put_repo_config(
+    let _ = gitquarry_core::storage::settings::put_repo_config(
         ctx.backend().as_ref(),
         target.uid.as_str(),
         &config,
@@ -2098,7 +2099,7 @@ async fn merge_rejects_until_the_codeowner_of_a_touched_path_approves() {
     let mut manifest = Manifest::default();
     manifest.refs.insert("refs/heads/main".to_string(), main_sha);
     manifest.refs.insert("refs/heads/feature".to_string(), feature_sha);
-    target.remote.put_manifest(&manifest, None).await.unwrap();
+    let _ = target.remote.put_manifest(&manifest, None).await.unwrap();
 
     let new = NewMergeRequest {
         source_repo: &target.uid,
@@ -2212,7 +2213,7 @@ async fn a_guests_approval_satisfies_no_required_review() {
     let ctx = ctx(dir.path());
     let target = test_target(&ctx).await;
     reviewer(&ctx, &target, "carol").await;
-    repo::set_required_reviewers(&ctx, &target, "carol", gitquarry_i18n::Locale::En)
+    let _ = repo::set_required_reviewers(&ctx, &target, "carol", gitquarry_i18n::Locale::En)
         .await
         .unwrap();
     set_grant(&ctx, &target, "carol", Some(Permission::Guest)).await;
@@ -2255,7 +2256,7 @@ async fn a_configured_reviewer_who_lost_the_grant_no_longer_satisfies_the_requir
     let target = test_target(&ctx).await;
     init_target_mirror(&ctx, &target, false).await;
     reviewer(&ctx, &target, "carol").await;
-    repo::set_required_reviewers(&ctx, &target, "carol", gitquarry_i18n::Locale::En)
+    let _ = repo::set_required_reviewers(&ctx, &target, "carol", gitquarry_i18n::Locale::En)
         .await
         .unwrap();
     let new = NewMergeRequest {
@@ -2467,7 +2468,7 @@ async fn merge_with_squash_strategy_makes_a_single_parent_commit_with_a_combined
     let mut manifest = Manifest::default();
     manifest.refs.insert("refs/heads/main".to_string(), main_sha.clone());
     manifest.refs.insert("refs/heads/feature".to_string(), f2_sha.clone());
-    target.remote.put_manifest(&manifest, None).await.unwrap();
+    let _ = target.remote.put_manifest(&manifest, None).await.unwrap();
 
     let new = NewMergeRequest {
         source_repo: &target.uid,
@@ -2519,7 +2520,7 @@ async fn merge_with_rebase_strategy_replays_each_commit_linearly_and_keeps_its_a
     let mut manifest = Manifest::default();
     manifest.refs.insert("refs/heads/main".to_string(), main_sha.clone());
     manifest.refs.insert("refs/heads/feature".to_string(), f2_sha.clone());
-    target.remote.put_manifest(&manifest, None).await.unwrap();
+    let _ = target.remote.put_manifest(&manifest, None).await.unwrap();
 
     let new = NewMergeRequest {
         source_repo: &target.uid,
@@ -2732,7 +2733,7 @@ async fn edit_metadata_updates_labels_assignees_and_reviewers() {
     gitquarry_test_support::account(&ctx, "bob", None).await;
     gitquarry_test_support::account(&ctx, "carol", None).await;
     for user in ["bob", "carol"] {
-        gitquarry_core::domain::repo::set_permission(
+        let _ = gitquarry_core::domain::repo::set_permission(
             &ctx,
             &target.uid,
             user,
@@ -2819,7 +2820,7 @@ async fn merge_rejects_a_draft_mr() {
     let target = test_target(&ctx).await;
     init_target_mirror(&ctx, &target, false).await;
     let mr = create_test_mr(&ctx, &target).await;
-    mark_draft(&ctx, &target, mr.number, gitquarry_i18n::Locale::En)
+    let _ = mark_draft(&ctx, &target, mr.number, gitquarry_i18n::Locale::En)
         .await
         .unwrap();
 
@@ -2919,7 +2920,7 @@ async fn a_change_request_blocks_only_while_its_author_has_access() {
 
     set_grant(&ctx, &target, "carol", None).await;
     let default = async |permission| {
-        user::set_repo_perm(&ctx, "carol", "*", permission, gitquarry_i18n::Locale::En)
+        let _ = user::set_repo_perm(&ctx, "carol", "*", permission, gitquarry_i18n::Locale::En)
             .await
             .unwrap();
     };
@@ -3091,7 +3092,7 @@ async fn target_with_message(ctx: &AppContext, target: &ResolvedRepo, subject: &
     let main_sha = git(&git_dir, &["rev-parse", "refs/heads/main"]).await;
     manifest.refs.insert("refs/heads/main".to_string(), main_sha);
     manifest.refs.insert("refs/heads/feature".to_string(), tip);
-    target.remote.put_manifest(&manifest, None).await.unwrap();
+    let _ = target.remote.put_manifest(&manifest, None).await.unwrap();
 }
 
 #[tokio::test]
@@ -3198,12 +3199,12 @@ async fn closing_and_reopening_emit_their_events_and_draft_toggles_emit_none() {
     create_mr_authored_by_alice(&ctx, &target).await;
     let seen = record_events(&ctx);
 
-    close(&ctx, &target, 1, None, gitquarry_i18n::Locale::En).await.unwrap();
-    reopen(&ctx, &target, 1, None, gitquarry_i18n::Locale::En)
+    let _ = close(&ctx, &target, 1, None, gitquarry_i18n::Locale::En).await.unwrap();
+    let _ = reopen(&ctx, &target, 1, None, gitquarry_i18n::Locale::En)
         .await
         .unwrap();
-    mark_draft(&ctx, &target, 1, gitquarry_i18n::Locale::En).await.unwrap();
-    mark_ready(&ctx, &target, 1, gitquarry_i18n::Locale::En).await.unwrap();
+    let _ = mark_draft(&ctx, &target, 1, gitquarry_i18n::Locale::En).await.unwrap();
+    let _ = mark_ready(&ctx, &target, 1, gitquarry_i18n::Locale::En).await.unwrap();
 
     let actions: Vec<MergeRequestAction> = seen
         .lock()
@@ -3323,10 +3324,10 @@ async fn closing_reopening_and_editing_name_who_acted_not_the_author() {
     create_mr_authored_by_alice(&ctx, &target).await;
     let seen = record_events(&ctx);
 
-    close(&ctx, &target, 1, Some("bob"), gitquarry_i18n::Locale::En)
+    let _ = close(&ctx, &target, 1, Some("bob"), gitquarry_i18n::Locale::En)
         .await
         .unwrap();
-    reopen(&ctx, &target, 1, Some("carol"), gitquarry_i18n::Locale::En)
+    let _ = reopen(&ctx, &target, 1, Some("carol"), gitquarry_i18n::Locale::En)
         .await
         .unwrap();
     let edit = MrMetadataEdit {
@@ -3337,7 +3338,7 @@ async fn closing_reopening_and_editing_name_who_acted_not_the_author() {
         reviewers_csv: "",
         milestone: None,
     };
-    edit_metadata(&ctx, &target, 1, edit, "dave", gitquarry_i18n::Locale::En)
+    let _ = edit_metadata(&ctx, &target, 1, edit, "dave", gitquarry_i18n::Locale::En)
         .await
         .unwrap();
 
@@ -3458,7 +3459,7 @@ async fn is_synced_compares_the_manifest_etag_alone() {
         refs: [("refs/heads/main".to_string(), "aaa".to_string())].into(),
         head: None,
     };
-    remote.put_manifest(&manifest, None).await.unwrap();
+    let _ = remote.put_manifest(&manifest, None).await.unwrap();
     assert!(!mirror::is_synced(&remote, &mirror_dir).await.unwrap(), "no marker yet");
 
     let (_, etag) = remote.get_manifest().await.unwrap();
@@ -3468,7 +3469,7 @@ async fn is_synced_compares_the_manifest_etag_alone() {
     // A push moves the manifest (new etag); the stale marker says nothing.
     let (mut newer, etag) = remote.get_manifest().await.unwrap();
     newer.refs.insert("refs/heads/feature".to_string(), "bbb".to_string());
-    remote.put_manifest(&newer, etag.as_deref()).await.unwrap();
+    let _ = remote.put_manifest(&newer, etag.as_deref()).await.unwrap();
     assert!(!mirror::is_synced(&remote, &mirror_dir).await.unwrap(), "stale marker");
 }
 
@@ -3476,9 +3477,15 @@ async fn is_synced_compares_the_manifest_etag_alone() {
 async fn edit_metadata_keeps_stored_people_who_lost_their_grant() {
     let (_dir, ctx, target) = mr_with_ungranted_dave().await;
     let grant = async |permission| {
-        gitquarry_core::domain::repo::set_permission(&ctx, &target.uid, "dave", permission, gitquarry_i18n::Locale::En)
-            .await
-            .unwrap();
+        let _ = gitquarry_core::domain::repo::set_permission(
+            &ctx,
+            &target.uid,
+            "dave",
+            permission,
+            gitquarry_i18n::Locale::En,
+        )
+        .await
+        .unwrap();
     };
     let edit = |title, assignees_csv, reviewers_csv| {
         edit_metadata(
@@ -3498,14 +3505,14 @@ async fn edit_metadata_keeps_stored_people_who_lost_their_grant() {
         )
     };
     grant(Some(gitquarry_core::auth::entities::Permission::Reporter)).await;
-    edit("t", "dave", "dave").await.unwrap();
+    let _ = edit("t", "dave", "dave").await.unwrap();
     grant(None).await;
 
     assert_eq!(edit("renamed", "dave", "dave").await.unwrap(), Cas::Ok);
     assert!(edit("renamed", "dave, nobody", "dave").await.is_err());
 
     // Holding one role is not holding the other: adding it is a new name.
-    edit("renamed", "dave", "").await.unwrap();
+    let _ = edit("renamed", "dave", "").await.unwrap();
     assert!(edit("renamed", "dave", "dave").await.is_err());
 }
 

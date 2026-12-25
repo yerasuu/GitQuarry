@@ -4,7 +4,7 @@
 use gitquarry_core::app::AppContext;
 use gitquarry_core::auth::access;
 use gitquarry_core::auth::domain::user;
-use gitquarry_core::auth::entities::User;
+use gitquarry_core::auth::entities::{User, UserIndexes};
 use gitquarry_core::domain::repo;
 use gitquarry_core::storage::Cas;
 use gitquarry_core::storage::entities::Visibility;
@@ -152,7 +152,7 @@ async fn an_account_created_with_a_key_taken_meanwhile_is_not_created() {
 #[tokio::test]
 async fn removing_a_key_leaves_the_claim_of_whoever_added_it_since() {
     let lab = Lab::new(&["alice", "bob"]).await;
-    add_key(&lab.calm, "alice").await.unwrap();
+    let _ = add_key(&lab.calm, "alice").await.unwrap();
     let claim = lab.only_key_claim().await;
     let bobs = Arc::clone(&lab.calm);
     let (busy, bucket) = lab.interrupted(Before::Delete, claim, async move {
@@ -257,7 +257,7 @@ impl Lab {
 #[tokio::test]
 async fn an_email_two_accounts_set_at_once_stays_with_one() {
     let lab = Lab::new(&["alice", "bob"]).await;
-    set_email(&lab.calm, "alice", "old@example.com").await.unwrap();
+    let _ = set_email(&lab.calm, "alice", "old@example.com").await.unwrap();
     let bobs = Arc::clone(&lab.calm);
     let (busy, bucket) = lab.interrupted(Before::Put, ALICE, async move {
         assert_eq!(set_email(&bobs, "bob", EMAIL).await.unwrap(), Cas::Ok);
@@ -286,7 +286,7 @@ async fn an_email_claimed_by_an_edit_that_never_finished_can_be_set() {
 #[tokio::test]
 async fn changing_an_email_leaves_the_claim_of_whoever_set_it_since() {
     let lab = Lab::new(&["alice", "bob"]).await;
-    set_email(&lab.calm, "alice", EMAIL).await.unwrap();
+    let _ = set_email(&lab.calm, "alice", EMAIL).await.unwrap();
     let bobs = Arc::clone(&lab.calm);
     let (busy, bucket) = lab.interrupted(Before::Delete, EMAIL_CLAIM, async move {
         assert_eq!(set_email(&bobs, "bob", EMAIL).await.unwrap(), Cas::Ok);
@@ -356,7 +356,7 @@ async fn an_address_added_while_another_account_sets_it_as_its_email_is_refused(
 #[tokio::test]
 async fn an_email_set_while_another_account_adds_the_address_is_refused() {
     let lab = Lab::new(&["alice", "bob"]).await;
-    set_email(&lab.calm, "alice", "old@example.com").await.unwrap();
+    let _ = set_email(&lab.calm, "alice", "old@example.com").await.unwrap();
     let bobs = Arc::clone(&lab.calm);
     let (busy, bucket) = lab.interrupted(Before::Put, ALICE, async move {
         assert_eq!(add_email(&bobs, "bob").await.unwrap(), Cas::Ok);

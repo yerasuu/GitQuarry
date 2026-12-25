@@ -23,7 +23,7 @@ const OF_USERS: [&str; 2] = [".conf/peer-tokens/0a/acme.json", ".conf/peer-token
 async fn put(b: &Arc<dyn Backend>, key: &str, body: &[u8]) {
     let sealed = cipher().seal(key, body, CompressionStrategy::None).unwrap();
     let (_, etag) = b.get(key).await.unwrap();
-    b.put_cas(key, sealed, etag.as_deref()).await.unwrap();
+    let _ = b.put_cas(key, sealed, etag.as_deref()).await.unwrap();
 }
 
 /// What `key` holds, opened as whoever reads it does.
@@ -33,7 +33,8 @@ async fn open(b: &Arc<dyn Backend>, key: &str) -> Option<Vec<u8>> {
 }
 
 async fn seed(b: &Arc<dyn Backend>) {
-    b.put_cas(".conf/encryption.json", b"{\"salt\":\"abc\"}".to_vec(), None)
+    let _ = b
+        .put_cas(".conf/encryption.json", b"{\"salt\":\"abc\"}".to_vec(), None)
         .await
         .unwrap();
     for key in [SECRET, ARCHIVED].iter().chain(&OF_USERS) {
@@ -131,8 +132,8 @@ async fn a_secret_only_under_the_listed_key_is_reported_not_skipped() {
     let (src, dest) = (backend(&dir.path().join("a")), backend(&dir.path().join("b")));
     seed(&src).await;
     let (sealed, _) = src.get(SECRET).await.unwrap();
-    src.put_cas(".conf/peer-tokens/zeta.json", sealed, None).await.unwrap();
-    src.delete(SECRET).await.unwrap();
+    let _ = src.put_cas(".conf/peer-tokens/zeta.json", sealed, None).await.unwrap();
+    let _ = src.delete(SECRET).await.unwrap();
     let mut run = BackupRun::starting("path:/tmp/replica", Trigger::Cli);
 
     replica::sync(&src, &cipher(), &dest, Selection::default(), 2, &mut run)

@@ -108,10 +108,7 @@ pub async fn fake_core() -> (CoreClient, FakeCore) {
 }
 
 pub fn test_backend_and_cipher(root: &std::path::Path) -> (Arc<dyn s3db::Backend>, Arc<s3db_crypto::Cipher>) {
-    let backend = s3db::LocalBackend::new(&s3db::LocalParams {
-        bucket: root.to_string_lossy().to_string(),
-        engine: s3db::LocalEngine::Redb,
-    });
+    let backend = s3db::LocalBackend::new(&s3db::LocalParams::new(root.to_string_lossy(), s3db::LocalEngine::Redb));
     let cipher = s3db_crypto::Cipher::derive("test passphrase", &[13u8; s3db_crypto::SALT_LEN]).unwrap();
     (Arc::new(backend), Arc::new(cipher))
 }

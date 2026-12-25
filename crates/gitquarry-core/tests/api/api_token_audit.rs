@@ -16,6 +16,7 @@ use gitquarry_core::storage::token_audit;
 use gitquarry_core::storage::uid::Uid;
 use gitquarry_i18n::Locale;
 use gitquarry_test_support::{Page, account, send};
+use s3db::Entity;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -206,9 +207,15 @@ async fn a_deleted_repo_drops_out_of_the_trail() {
     account(&env.ctx, "bob", None).await;
     let source = env.repo("bob/lib").await;
     let fork_uri = format!("/_api/v1/repos/{source}/forks");
-    gitquarry_core::domain::repo::set_permission(&env.ctx, &source, "alice", Some(Permission::Reporter), Locale::En)
-        .await
-        .unwrap();
+    let _ = gitquarry_core::domain::repo::set_permission(
+        &env.ctx,
+        &source,
+        "alice",
+        Some(Permission::Reporter),
+        Locale::En,
+    )
+    .await
+    .unwrap();
     let token = env
         .token(
             &alice.uid,
@@ -241,9 +248,15 @@ async fn a_path_confined_token_sees_only_the_repos_it_names() {
     let alice = env.admin("alice").await;
     account(&env.ctx, "bob", None).await;
     let source = env.repo("bob/lib").await;
-    gitquarry_core::domain::repo::set_permission(&env.ctx, &source, "alice", Some(Permission::Reporter), Locale::En)
-        .await
-        .unwrap();
+    let _ = gitquarry_core::domain::repo::set_permission(
+        &env.ctx,
+        &source,
+        "alice",
+        Some(Permission::Reporter),
+        Locale::En,
+    )
+    .await
+    .unwrap();
     let docs = BTreeSet::from(["docs".to_string()]);
     let token = env
         .token(
@@ -273,7 +286,7 @@ async fn a_path_confined_token_sees_only_the_repos_it_names() {
         .unwrap();
     let mut stored = stored.unwrap();
     stored.scopes.remove(&made);
-    stored
+    let _ = stored
         .put(backend.as_ref(), &env.ctx.cipher, etag.as_deref())
         .await
         .unwrap();

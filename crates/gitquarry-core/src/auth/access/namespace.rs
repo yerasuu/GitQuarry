@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 /// namespace. Subgroup *paths* go to [`SUBGROUP_PATH_INDEX`] instead — see
 /// its doc comment for why that's a second index rather than this one
 /// switched to [`Segment::Base64`].
-const NAMESPACE_INDEX: SecondaryIndex = SecondaryIndex::new(INDEX_PREFIX, "namespace", Segment::Raw);
+static NAMESPACE_INDEX: SecondaryIndex = SecondaryIndex::new(INDEX_PREFIX, "namespace", Segment::Raw);
 
 /// The same CAS domain as [`NAMESPACE_INDEX`], for the nested group paths it
 /// can't hold: a subgroup's name is its full path (`acme/team`), and
@@ -33,7 +33,7 @@ const NAMESPACE_INDEX: SecondaryIndex = SecondaryIndex::new(INDEX_PREFIX, "names
 /// new group. Splitting by shape has no such window — a path containing a
 /// `/` can never collide with a single-segment name, so the two indexes
 /// partition the domain instead of overlapping it.
-const SUBGROUP_PATH_INDEX: SecondaryIndex = SecondaryIndex::new(INDEX_PREFIX, "group-path", Segment::Base64);
+static SUBGROUP_PATH_INDEX: SecondaryIndex = SecondaryIndex::new(INDEX_PREFIX, "group-path", Segment::Base64);
 
 /// Which of the two indexes owns `name`'s reservation — by shape, so the
 /// answer never depends on lookup order or on what already exists.

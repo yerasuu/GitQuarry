@@ -10,7 +10,7 @@ use gitquarry_core::storage::entities::ServerSettings;
 async fn backup_page(settings: &ServerSettings, runs: &[BackupRun]) -> String {
     let gq = Instance::new().await;
     let backend = gq.ctx.backend();
-    gitquarry_core::storage::settings::put_settings(backend.as_ref(), settings, None, &gq.ctx.cipher)
+    let _ = gitquarry_core::storage::settings::put_settings(backend.as_ref(), settings, None, &gq.ctx.cipher)
         .await
         .unwrap();
     for run in runs {
@@ -303,7 +303,8 @@ async fn a_replica_says_that_its_schedule_does_not_run() {
     };
     assert!(!shown().await.contains(NOTICE));
 
-    gq.ctx
+    let _ = gq
+        .ctx
         .backend()
         .put_cas(replica_mark::KEY, b"mark".to_vec(), None)
         .await

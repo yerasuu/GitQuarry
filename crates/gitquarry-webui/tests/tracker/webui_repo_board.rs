@@ -31,7 +31,7 @@ async fn board_shows_columns_and_cards() {
     let issue = gitquarry_tracker::domain::issue::create(&f.tracker, &f.target, "fix crash", "body", "alice")
         .await
         .unwrap();
-    gitquarry_tracker::domain::board::add_column(&f.tracker, &f.target, "todo")
+    let _ = gitquarry_tracker::domain::board::add_column(&f.tracker, &f.target, "todo")
         .await
         .unwrap();
     gitquarry_tracker::domain::board::add_card(
@@ -71,7 +71,7 @@ async fn board_shows_columns_and_cards() {
 /// Tracker requests one board render makes with `cards` issue cards on it.
 async fn tracker_calls_for_a_board_of(cards: usize) -> usize {
     let f = tracker_fixture(&[]).await;
-    gitquarry_tracker::domain::board::add_column(&f.tracker, &f.target, "todo")
+    let _ = gitquarry_tracker::domain::board::add_column(&f.tracker, &f.target, "todo")
         .await
         .unwrap();
     for i in 0..cards {
@@ -124,7 +124,7 @@ async fn board_shows_a_broken_reference_hint_for_a_dangling_card() {
         }],
         next_card_id: 1,
     };
-    gitquarry_tracker::storage::board::put_board(
+    let _ = gitquarry_tracker::storage::board::put_board(
         f.tracker.backend.as_ref(),
         &f.tracker.cipher,
         &f.repo.uid,
@@ -145,7 +145,7 @@ async fn assert_hidden_from_an_outsider(route: &str, fields: &[(&str, &str)]) {
     let f = tracker_fixture(&[]).await;
     let (mut config, etag) = f.repo.remote.get_repo_config().await.unwrap();
     config.visibility = Visibility::Private;
-    gitquarry_core::storage::settings::put_repo_config(
+    let _ = gitquarry_core::storage::settings::put_repo_config(
         f.ctx.backend().as_ref(),
         f.repo.uid.as_str(),
         &config,

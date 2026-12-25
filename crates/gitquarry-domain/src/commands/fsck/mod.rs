@@ -367,7 +367,8 @@ pub async fn run(rest: &[String]) -> Result<()> {
     }
 
     if !markers.is_empty() {
-        backend.delete_many(&markers).await.context("deleting placeholders")?;
+        let deleted = backend.delete_many(&markers).await.and_then(storage::all_deleted);
+        deleted.context("deleting placeholders")?;
         info!("gitquarry: {} placeholder(s) deleted.", markers.len());
     }
     let stranded = former_names.put_back(backend.as_ref()).await?;

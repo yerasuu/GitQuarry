@@ -302,7 +302,7 @@ fn source_kind(raw: &str) -> &str {
 /// Opens the bucket's encryption config as startup does, but with
 /// [`bootstrap::open_cipher`], which never creates one, and over a
 /// memory-cached backend: the configured disk cache belongs to a running
-/// server, and building a backend over it empties it.
+/// server.
 async fn check_bucket(config: &Config, name: &str, report: &mut Report) {
     let check = format!("bucket {name}");
     let outcome = async {

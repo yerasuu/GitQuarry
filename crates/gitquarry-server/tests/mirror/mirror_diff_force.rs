@@ -110,7 +110,7 @@ impl Fixture {
             .await
             .unwrap();
         settings.mirror_extra_hosts.push("example.invalid".to_string());
-        gitquarry_core::storage::settings::put_settings(
+        let _ = gitquarry_core::storage::settings::put_settings(
             ctx.backend().as_ref(),
             &settings,
             etag.as_deref(),
@@ -134,7 +134,7 @@ impl Fixture {
         // The stored URL must be https; the bare repo is swapped in under the
         // same record so the binary reads it from the bucket.
         let (stored, etag) = domain::get(&ctx, &repo.uid, &created.id).await.unwrap().unwrap();
-        s3db::Collection::new_owned(format!(
+        let _ = s3db::Collection::new_owned(format!(
             "{}/{}/mirrors",
             gitquarry_core::storage::REPOS_PREFIX,
             repo.uid
@@ -360,7 +360,7 @@ async fn a_protected_branch_is_never_forced() {
         let repo = resolve(&ctx).await;
         let (mut config, etag) = repo.remote.get_repo_config().await.unwrap();
         config.protected_branches.insert("dev".to_string());
-        gitquarry_core::storage::settings::put_repo_config(
+        let _ = gitquarry_core::storage::settings::put_repo_config(
             ctx.backend().as_ref(),
             repo.uid.as_str(),
             &config,

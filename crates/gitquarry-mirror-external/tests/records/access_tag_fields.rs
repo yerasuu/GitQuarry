@@ -156,7 +156,7 @@ async fn the_new_fields_round_trip_through_storage() {
     let backend = backend(dir.path());
     let (backend, cipher, uid) = (backend.as_ref(), cipher(), uid());
     let mirror = configured_mirror("m1");
-    set_external_mirror(backend, &cipher, &uid, &mirror, None)
+    let _ = set_external_mirror(backend, &cipher, &uid, &mirror, None)
         .await
         .unwrap();
 
@@ -208,7 +208,7 @@ async fn a_mirror_saved_by_0_7_0_reads_with_every_new_field_off() {
         last_synced: BTreeMap::from([("refs/tags/v1".to_string(), "a".repeat(40))]),
         ..Default::default()
     };
-    mirrors(&uid).put(backend, &cipher, "m1", &old, None).await.unwrap();
+    let _ = mirrors(&uid).put(backend, &cipher, "m1", &old, None).await.unwrap();
 
     let mirror = read(backend, &cipher, &uid, "m1").await;
     assert_eq!(mirror.remote_url, old.remote_url);
@@ -232,14 +232,14 @@ async fn a_0_7_0_rewrite_drops_the_new_fields_back_to_off() {
     let dir = tempfile::tempdir().unwrap();
     let backend = backend(dir.path());
     let (backend, cipher, uid) = (backend.as_ref(), cipher(), uid());
-    set_external_mirror(backend, &cipher, &uid, &configured_mirror("m1"), None)
+    let _ = set_external_mirror(backend, &cipher, &uid, &configured_mirror("m1"), None)
         .await
         .unwrap();
 
     let (old, etag) = mirrors(&uid).get::<MirrorV070>(backend, &cipher, "m1").await.unwrap();
     let old = old.expect("0.7.0 reads a mirror with fields it doesn't know");
     assert_eq!(old.remote_url, "https://github.com/acme/demo.git");
-    mirrors(&uid)
+    let _ = mirrors(&uid)
         .put(backend, &cipher, "m1", &old, etag.as_deref())
         .await
         .unwrap();
@@ -270,7 +270,7 @@ async fn values_from_a_later_binary_read_as_off_and_unknown() {
         ref_status: BTreeMap::from([("refs/tags/v1".to_string(), RefSyncStatus::Diverged)]),
         ref_status_reasons: BTreeMap::from([("refs/tags/v1".to_string(), "signed_by_a_stranger".to_string())]),
     };
-    mirrors(&uid).put(backend, &cipher, "m1", &later, None).await.unwrap();
+    let _ = mirrors(&uid).put(backend, &cipher, "m1", &later, None).await.unwrap();
 
     let mirror = read(backend, &cipher, &uid, "m1").await;
     assert_eq!(mirror.deletions, RefDeletionMode::Off);
@@ -295,7 +295,7 @@ async fn replacing_a_refs_status_drops_its_reason() {
             .ref_status_reasons
             .insert(tag.to_string(), RefStatusReason::DeletedOneSide);
     }
-    set_external_mirror(backend, &cipher, &uid, &mirror, None)
+    let _ = set_external_mirror(backend, &cipher, &uid, &mirror, None)
         .await
         .unwrap();
 
@@ -319,7 +319,7 @@ async fn a_status_written_with_its_reason_keeps_both_until_the_next_write() {
     let dir = tempfile::tempdir().unwrap();
     let backend = backend(dir.path());
     let (backend, cipher, uid) = (backend.as_ref(), cipher(), uid());
-    set_external_mirror(backend, &cipher, &uid, &sample_mirror("m1"), None)
+    let _ = set_external_mirror(backend, &cipher, &uid, &sample_mirror("m1"), None)
         .await
         .unwrap();
     let tag = "refs/tags/v2";

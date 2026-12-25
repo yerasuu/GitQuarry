@@ -44,7 +44,7 @@ async fn set_required_reviewers_stores_every_real_username() {
     .unwrap();
     for username in ["alice", "bob"] {
         gitquarry_test_support::account(&ctx, username, None).await;
-        repo::set_permission(
+        let _ = repo::set_permission(
             &ctx,
             &resolved.uid,
             username,
@@ -111,7 +111,7 @@ async fn set_required_reviewers_keeps_a_stored_reviewer_who_lost_the_grant() {
     .unwrap()
     .unwrap();
     let grant = async |name: &str, permission| {
-        repo::set_permission(&ctx, &resolved.uid, name, permission, gitquarry_i18n::Locale::En)
+        let _ = repo::set_permission(&ctx, &resolved.uid, name, permission, gitquarry_i18n::Locale::En)
             .await
             .unwrap();
     };
@@ -121,7 +121,7 @@ async fn set_required_reviewers_keeps_a_stored_reviewer_who_lost_the_grant() {
     let reporter = Some(gitquarry_core::auth::entities::Permission::Reporter);
     grant("alice", reporter).await;
     grant("bob", reporter).await;
-    repo::set_required_reviewers(&ctx, &resolved, "alice", gitquarry_i18n::Locale::En)
+    let _ = repo::set_required_reviewers(&ctx, &resolved, "alice", gitquarry_i18n::Locale::En)
         .await
         .unwrap();
     grant("alice", None).await;
@@ -145,7 +145,7 @@ async fn set_required_reviewers_refuses_a_guest() {
     let resolved = gitquarry_test_support::repo(&ctx, "team/proj").await;
     gitquarry_test_support::account(&ctx, "gina", None).await;
     let guest = Some(gitquarry_core::auth::entities::Permission::Guest);
-    repo::set_permission(&ctx, &resolved.uid, "gina", guest, gitquarry_i18n::Locale::En)
+    let _ = repo::set_permission(&ctx, &resolved.uid, "gina", guest, gitquarry_i18n::Locale::En)
         .await
         .unwrap();
 

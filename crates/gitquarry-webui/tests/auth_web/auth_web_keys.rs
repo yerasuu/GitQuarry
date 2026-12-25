@@ -74,7 +74,7 @@ async fn gpg_keys_section_lists_each_stored_key_by_fingerprint() {
         armored: "totally-fake-armored-key-body-xyz".to_string(),
         fingerprint: "ABCD1234ABCD1234ABCD1234ABCD1234ABCD1234".to_string(),
     }];
-    gitquarry_core::auth::access::put_user(ctx.backend().as_ref(), &ctx.cipher, &user, etag.as_deref())
+    let _ = gitquarry_core::auth::access::put_user(ctx.backend().as_ref(), &ctx.cipher, &user, etag.as_deref())
         .await
         .unwrap();
 
@@ -155,7 +155,7 @@ async fn a_key_in_use_is_refused_without_saying_it_is_another_users() {
     let dir = tempfile::tempdir().unwrap();
     let (ctx, app, session) = app_with_alice(dir.path()).await;
     gitquarry_test_support::account(&ctx, "bob", None).await;
-    gitquarry_core::auth::domain::user::add_pubkey(&ctx, "bob", PUBKEY, gitquarry_i18n::Locale::En)
+    let _ = gitquarry_core::auth::domain::user::add_pubkey(&ctx, "bob", PUBKEY, gitquarry_i18n::Locale::En)
         .await
         .unwrap();
 
@@ -228,7 +228,7 @@ async fn changing_the_own_keys_is_audited() {
         armored: "a key".to_string(),
         fingerprint: gpg_fingerprint.to_string(),
     }];
-    gitquarry_core::auth::access::put_user(ctx.backend().as_ref(), &ctx.cipher, &user, etag.as_deref())
+    let _ = gitquarry_core::auth::access::put_user(ctx.backend().as_ref(), &ctx.cipher, &user, etag.as_deref())
         .await
         .unwrap();
     let fingerprint = gitquarry_core::auth::access::key_fingerprint(PUBKEY).unwrap();

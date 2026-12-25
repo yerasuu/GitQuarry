@@ -33,7 +33,7 @@ async fn put_bare(state: &TrackerState, target: &TrackerTarget, issue: &IssueMet
     let (_, etag) = issue_storage::get_issue(state.backend.as_ref(), &state.cipher, &target.uid, issue.number)
         .await
         .unwrap();
-    issue_storage::put_issue(
+    let _ = issue_storage::put_issue(
         state.backend.as_ref(),
         &state.cipher,
         &target.uid,
@@ -297,7 +297,7 @@ async fn indexed_answers_match_the_scan_on_a_generated_repo() {
             milestone: None,
             fields: issue::IssueFields::default(),
         };
-        issue::edit(&state, &target, number, edit, Locale::En).await.unwrap();
+        let _ = issue::edit(&state, &target, number, edit, Locale::En).await.unwrap();
     }
     assert!(index_state(&state, &target).await.trusted());
 
@@ -339,7 +339,7 @@ fn index_key(target: &TrackerTarget, collection: &str, name: &str) -> String {
 
 async fn overwrite(state: &TrackerState, key: &str, body: Vec<u8>) {
     let (_, etag) = state.backend.get(key).await.unwrap();
-    state.backend.put_cas(key, body, etag.as_deref()).await.unwrap();
+    let _ = state.backend.put_cas(key, body, etag.as_deref()).await.unwrap();
 }
 
 /// The views of [`seeded_repo`]'s #1 and !7 are right; whether both came from
@@ -368,7 +368,7 @@ async fn an_entry_that_does_not_parse_falls_back_and_heals() {
         let key = index_key(&target, collection, name);
         let junk = state
             .cipher
-            .seal(&key, b"\xc1", s3db_crypto::CompressionStrategy::None)
+            .seal(&key, b"\xff", s3db_crypto::CompressionStrategy::None)
             .unwrap();
         overwrite(&state, &key, junk).await;
 

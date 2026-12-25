@@ -14,7 +14,7 @@ use std::sync::Arc;
 
 async fn session_as(f: &TrackerFixture, name: &str, perm: Permission) -> (axum::Router, Session) {
     gitquarry_test_support::user(&f.ctx, name, false).await;
-    user::set_repo_perm(&f.ctx, name, "team/proj", Some(perm), Locale::En)
+    let _ = user::set_repo_perm(&f.ctx, name, "team/proj", Some(perm), Locale::En)
         .await
         .unwrap();
     let app = gitquarry_webui::webui::router(Arc::clone(&f.ctx));
@@ -24,8 +24,8 @@ async fn session_as(f: &TrackerFixture, name: &str, perm: Permission) -> (axum::
 
 /// Columns `A` and `B`; `A` holds notes with card ids 0, 1, 2.
 async fn board_with_notes(f: &TrackerFixture) {
-    board::add_column(&f.tracker, &f.target, "A").await.unwrap();
-    board::add_column(&f.tracker, &f.target, "B").await.unwrap();
+    let _ = board::add_column(&f.tracker, &f.target, "A").await.unwrap();
+    let _ = board::add_column(&f.tracker, &f.target, "B").await.unwrap();
     for text in ["n0", "n1", "n2"] {
         board::add_card(
             &f.tracker,
@@ -166,7 +166,7 @@ async fn the_board_page_carries_the_drag_hooks_for_a_developer_only() {
 async fn the_filter_keeps_only_matching_issue_cards() {
     let f = tracker_fixture(&[]).await;
     let (app, dev) = session_as(&f, "dev", Permission::Developer).await;
-    board::add_column(&f.tracker, &f.target, "A").await.unwrap();
+    let _ = board::add_column(&f.tracker, &f.target, "A").await.unwrap();
     for title in ["mine", "theirs"] {
         let n = issue::create(&f.tracker, &f.target, title, "", "alice")
             .await
@@ -186,7 +186,7 @@ async fn the_filter_keeps_only_matching_issue_cards() {
     )
     .await
     .unwrap();
-    issue::change(
+    let _ = issue::change(
         &f.tracker,
         &f.target,
         1,
@@ -214,7 +214,7 @@ async fn the_filter_keeps_only_matching_issue_cards() {
 async fn a_column_over_its_wip_limit_is_marked() {
     let f = tracker_fixture(&[]).await;
     board_with_notes(&f).await;
-    board::set_column_settings(&f.tracker, &f.target, 0, None, Some(2), Locale::En)
+    let _ = board::set_column_settings(&f.tracker, &f.target, 0, None, Some(2), Locale::En)
         .await
         .unwrap();
     let (app, dev) = session_as(&f, "dev", Permission::Developer).await;

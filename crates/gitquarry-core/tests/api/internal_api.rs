@@ -60,7 +60,7 @@ async fn authorize_and_summarize_returns_a_private_repos_summary_only_to_someone
     let (mut config, etag) = resolved.remote.get_repo_config().await.unwrap();
     config.full_name = "alice/proj".to_string();
     config.visibility = Visibility::Private;
-    storage::settings::put_repo_config(
+    let _ = storage::settings::put_repo_config(
         ctx.backend().as_ref(),
         resolved.uid.as_str(),
         &config,
@@ -97,7 +97,7 @@ async fn uid_for_name_finds_a_private_repo_by_exact_name() {
     let (mut config, etag) = resolved.remote.get_repo_config().await.unwrap();
     config.full_name = "alice/secret".to_string();
     config.visibility = Visibility::Private;
-    storage::settings::put_repo_config(
+    let _ = storage::settings::put_repo_config(
         ctx.backend().as_ref(),
         resolved.uid.as_str(),
         &config,
@@ -140,7 +140,7 @@ async fn public_repos_lists_only_visible_public_repos() {
         visibility: Visibility::Public,
         ..Default::default()
     };
-    storage::settings::put_repo_config(
+    let _ = storage::settings::put_repo_config(
         ctx.backend().as_ref(),
         resolved.uid.as_str(),
         &config,
@@ -172,7 +172,7 @@ async fn public_repos_fails_when_a_listed_repo_cannot_be_read() {
         visibility: Visibility::Public,
         ..Default::default()
     };
-    storage::settings::put_repo_config(backend.as_ref(), resolved.uid.as_str(), &config, None, &ctx.cipher)
+    let _ = storage::settings::put_repo_config(backend.as_ref(), resolved.uid.as_str(), &config, None, &ctx.cipher)
         .await
         .unwrap();
     storage::settings::set_visible_index(backend.as_ref(), &ctx.cipher, &resolved.uid, true).await;
@@ -183,7 +183,7 @@ async fn public_repos_fails_when_a_listed_repo_cannot_be_read() {
         .find(|k| k.contains(resolved.uid.as_str()) && k.ends_with("config.json"))
         .expect("the repo's config object");
     let (_, etag) = backend.get(&key).await.unwrap();
-    backend
+    let _ = backend
         .put_cas(&key, b"not a sealed record".to_vec(), etag.as_deref())
         .await
         .unwrap();
@@ -373,12 +373,12 @@ async fn a_peer_is_not_told_whose_approval_a_merge_is_missing() {
             .await
             .unwrap()
     };
-    grant("carol", Some(Permission::Reporter)).await;
-    grant("erin", Some(Permission::Reporter)).await;
-    repo::set_required_reviewers(&ctx, &target, "carol, erin", Locale::En)
+    let _ = grant("carol", Some(Permission::Reporter)).await;
+    let _ = grant("erin", Some(Permission::Reporter)).await;
+    let _ = repo::set_required_reviewers(&ctx, &target, "carol, erin", Locale::En)
         .await
         .unwrap();
-    grant("carol", None).await;
+    let _ = grant("carol", None).await;
 
     let work = gitquarry_test_support::Work::new().await;
     work.commit(&[("CODEOWNERS", "key.txt @dave\n")], "first").await;
@@ -484,7 +484,7 @@ async fn corrupt(ctx: &gitquarry_core::app::AppContext, pick: impl Fn(&str) -> b
     assert!(!picked.is_empty(), "nothing to corrupt");
     for key in picked {
         let (_, etag) = backend.get(&key).await.unwrap();
-        backend
+        let _ = backend
             .put_cas(&key, b"not a sealed record".to_vec(), etag.as_deref())
             .await
             .unwrap();
@@ -509,7 +509,7 @@ async fn an_unreadable_repo_is_a_server_error_without_the_storage_text() {
         visibility: Visibility::Public,
         ..Default::default()
     };
-    storage::settings::put_repo_config(
+    let _ = storage::settings::put_repo_config(
         ctx.backend().as_ref(),
         resolved.uid.as_str(),
         &config,
@@ -595,7 +595,7 @@ async fn the_merge_request_list_counts_a_damaged_one_in_a_header() {
     };
     let merges = storage::merge_requests::merges_collection(&repo.uid);
     let put = async |name: &str, record: serde_json::Value| {
-        merges
+        let _ = merges
             .put(ctx.backend().as_ref(), &ctx.cipher, name, &record, None)
             .await
             .unwrap();
@@ -642,7 +642,7 @@ async fn visible_repos_lists_the_public_ones_and_those_of_the_token_its_owner_ma
             ..Default::default()
         };
         let (backend, uid) = (ctx.backend(), resolved.uid.as_str());
-        storage::settings::put_repo_config(backend.as_ref(), uid, &config, None, &ctx.cipher)
+        let _ = storage::settings::put_repo_config(backend.as_ref(), uid, &config, None, &ctx.cipher)
             .await
             .unwrap();
         let listed = matches!(visibility, Visibility::Public | Visibility::Limited);
@@ -696,10 +696,11 @@ async fn a_token_s_listing_reads_the_owner_once_and_two_objects_for_each_repo() 
     let dir = tempfile::tempdir().unwrap();
     let mut ctx = gitquarry_test_support::ctx(dir.path());
     let alice = gitquarry_test_support::account(&ctx, "alice", None).await;
-    gitquarry_core::auth::domain::group::create(&ctx, "acme", None, alice.uid, None, gitquarry_i18n::Locale::En)
-        .await
-        .unwrap()
-        .expect("the group's name is free");
+    let _ =
+        gitquarry_core::auth::domain::group::create(&ctx, "acme", None, alice.uid, None, gitquarry_i18n::Locale::En)
+            .await
+            .unwrap()
+            .expect("the group's name is free");
     let mut uids = Vec::with_capacity(MAX_REPOS_PER_TOKEN);
     for n in 0..MAX_REPOS_PER_TOKEN {
         let repo = gitquarry_test_support::repo(&ctx, &format!("acme/demo{n}")).await;
@@ -794,7 +795,7 @@ async fn a_peer_reads_a_merge_request_past_a_damaged_comment() {
         .unwrap();
     let mut record = record.unwrap();
     record["created_at"] = serde_json::json!(5);
-    comments
+    let _ = comments
         .put(backend.as_ref(), &ctx.cipher, &name, &record, etag.as_deref())
         .await
         .unwrap();
@@ -958,7 +959,7 @@ async fn a_peer_is_listed_the_newest_of_too_many_merge_requests() {
         number: 1000,
         ..Default::default()
     };
-    gitquarry_core::storage::merge_requests::put_merge_request(
+    let _ = gitquarry_core::storage::merge_requests::put_merge_request(
         ctx.backend().as_ref(),
         &ctx.cipher,
         &target.uid,

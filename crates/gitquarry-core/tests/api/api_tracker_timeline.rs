@@ -57,7 +57,7 @@ async fn fixture(tracker: bool) -> Fixture {
         .unwrap()
         .unwrap();
     for (user, permission) in [("bob", Permission::Reporter), ("dave", Permission::Developer)] {
-        gitquarry_core::domain::repo::set_permission(&ctx, &repo.uid, user, Some(permission), Locale::En)
+        let _ = gitquarry_core::domain::repo::set_permission(&ctx, &repo.uid, user, Some(permission), Locale::En)
             .await
             .unwrap();
     }
@@ -309,7 +309,7 @@ impl Fixture {
             .await
             .unwrap();
         let record = json!({ "created_at": 5 });
-        collection
+        let _ = collection
             .put(backend.as_ref(), &self.ctx.cipher, &name, &record, etag.as_deref())
             .await
             .unwrap();
@@ -321,7 +321,7 @@ impl Fixture {
         let (collection, names) = self.thread(number, thread).await;
         let (backend, key) = (self.ctx.backend(), collection.key(&names[0]).unwrap());
         let (_sealed, etag) = backend.get(&key).await.unwrap();
-        backend
+        let _ = backend
             .put_cas(&key, b"not sealed".to_vec(), etag.as_deref())
             .await
             .unwrap();
@@ -609,7 +609,7 @@ async fn a_token_that_cannot_read_merge_requests_gets_no_number_of_the_one_that_
         .unwrap();
     let mut record = record.unwrap();
     record.as_object_mut().unwrap().remove("close_reason").unwrap();
-    issues
+    let _ = issues
         .put(backend.as_ref(), &fx.ctx.cipher, &name, &record, etag.as_deref())
         .await
         .unwrap();

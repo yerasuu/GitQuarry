@@ -19,7 +19,7 @@ async fn save_settings(ctx: &AppContext, settings: &ServerSettings) {
     let (_, etag) = gitquarry_core::storage::settings::get_settings(backend.as_ref(), &ctx.cipher)
         .await
         .unwrap();
-    put_settings(backend.as_ref(), settings, etag.as_deref(), &ctx.cipher)
+    let _ = put_settings(backend.as_ref(), settings, etag.as_deref(), &ctx.cipher)
         .await
         .unwrap();
 }
@@ -358,7 +358,7 @@ async fn with_the_setting_on_a_snapshot_holds_git_lfs_and_releases_and_restores_
     let refs_key = "repos/r1/refs.json";
     for key in [meta_key, refs_key] {
         let sealed = ctx.cipher.seal(key, b"{}", CompressionStrategy::None).unwrap();
-        ctx.backend().put_cas(key, sealed, None).await.unwrap();
+        let _ = ctx.backend().put_cas(key, sealed, None).await.unwrap();
     }
 
     let run = schedule::run_once(&ctx, Trigger::Manual, no_kept_objects)
@@ -444,7 +444,7 @@ async fn a_corrupted_blob_at_the_source_fails_the_run_and_is_never_captured() {
     let bad = blobs()[1].0;
     let (mut sealed, etag) = ctx.backend().get(bad).await.unwrap();
     *sealed.last_mut().unwrap() ^= 0x01;
-    ctx.backend().put_cas(bad, sealed, etag.as_deref()).await.unwrap();
+    let _ = ctx.backend().put_cas(bad, sealed, etag.as_deref()).await.unwrap();
 
     let run = schedule::run_once(&ctx, Trigger::Manual, no_kept_objects)
         .await
@@ -461,7 +461,7 @@ async fn a_corrupted_blob_at_the_source_fails_the_run_and_is_never_captured() {
 async fn put_sealed(ctx: &AppContext, key: &str, body: &[u8]) {
     let sealed = ctx.cipher.seal(key, body, CompressionStrategy::None).unwrap();
     let (_, etag) = ctx.backend().get(key).await.unwrap();
-    ctx.backend().put_cas(key, sealed, etag.as_deref()).await.unwrap();
+    let _ = ctx.backend().put_cas(key, sealed, etag.as_deref()).await.unwrap();
 }
 
 /// A live bucket that replicates to the returned directory, `settings` applied.
@@ -524,7 +524,7 @@ async fn replica_retention_keeps_what_an_unselected_class_still_names() {
     // name what is deleted here.
     put_sealed(&ctx, REFS, b"names bb").await;
     for key in [SMALL_PACK, LFS, BLOB, AVATAR] {
-        ctx.backend().delete(key).await.unwrap();
+        let _ = ctx.backend().delete(key).await.unwrap();
     }
     save_settings(
         &ctx,
@@ -548,10 +548,8 @@ async fn replica_retention_keeps_what_an_unselected_class_still_names() {
 /// `ctx`'s bucket as a server sees it that has just read the settings: its cache goes on
 /// answering with them, whatever another process stores.
 async fn server_that_read_the_settings(ctx: &AppContext, root: &std::path::Path) -> AppContext {
-    let config = CacheConfig {
-        ttl: Duration::from_secs(60 * 60),
-        ..Default::default()
-    };
+    let mut config = CacheConfig::default();
+    config.ttl = Duration::from_secs(60 * 60);
     let server = AppContext {
         backend: Arc::new(CachedBackend::new(ctx.backend(), config)),
         ..gitquarry_test_support::ctx(&root.join("server"))
@@ -574,7 +572,7 @@ async fn a_grace_period_another_process_has_just_raised_applies_to_the_run() {
     let (ctx, replica) = replicated(dir.path(), settings.clone()).await;
     put_stream_sealed(&ctx.backend(), &ctx.cipher, LFS, &patterned(200)).await;
     schedule::run_once(&ctx, Trigger::Cli, no_kept_objects).await.unwrap();
-    ctx.backend().delete(LFS).await.unwrap();
+    let _ = ctx.backend().delete(LFS).await.unwrap();
     // Notes it as gone, so the next run may delete it.
     schedule::run_once(&ctx, Trigger::Cli, no_kept_objects).await.unwrap();
     let server = server_that_read_the_settings(&ctx, dir.path()).await;
@@ -633,7 +631,8 @@ async fn a_run_with_failures_keeps_the_last_complete_snapshot() {
     assert_eq!(complete.outcome, Outcome::Ok, "{:?}", complete.failures);
 
     let (_, etag) = ctx.backend().get(USER).await.unwrap();
-    ctx.backend()
+    let _ = ctx
+        .backend()
         .put_cas(USER, b"damaged".to_vec(), etag.as_deref())
         .await
         .unwrap();
@@ -672,7 +671,7 @@ async fn a_damaged_live_object_never_replaces_the_good_copy_at_the_replica() {
     for (key, kept) in [(SMALL_PACK, 50), (BIG_PACK, 2 << 20), (REFS, 10), (USER, 10)] {
         let (mut sealed, etag) = ctx.backend().get(key).await.unwrap();
         sealed.truncate(kept);
-        ctx.backend().put_cas(key, sealed, etag.as_deref()).await.unwrap();
+        let _ = ctx.backend().put_cas(key, sealed, etag.as_deref()).await.unwrap();
     }
 
     let run = schedule::run_once(&ctx, Trigger::Cli, no_kept_objects).await.unwrap();
@@ -699,7 +698,8 @@ async fn a_big_object_truncated_to_nothing_keeps_the_good_copy_at_the_replica() 
     let good = stored_at(&replica, &[BIG_PACK]).await;
 
     let (_, etag) = ctx.backend().get(BIG_PACK).await.unwrap();
-    ctx.backend()
+    let _ = ctx
+        .backend()
         .put_cas(BIG_PACK, Vec::new(), etag.as_deref())
         .await
         .unwrap();
@@ -719,7 +719,7 @@ async fn a_replica_copy_cut_short_is_replaced_by_the_good_live_object() {
     {
         let replica = gitquarry_test_support::backend(&replica);
         let (_, etag) = replica.get(SMALL_PACK).await.unwrap();
-        replica
+        let _ = replica
             .put_cas(SMALL_PACK, b"cut".to_vec(), etag.as_deref())
             .await
             .unwrap();
@@ -752,7 +752,7 @@ async fn a_damaged_pack_never_becomes_the_first_copy_and_is_copied_once_repaired
         for key in packs {
             let (mut sealed, etag) = ctx.backend().get(key).await.unwrap();
             *sealed.last_mut().unwrap() ^= 0x01;
-            ctx.backend().put_cas(key, sealed, etag.as_deref()).await.unwrap();
+            let _ = ctx.backend().put_cas(key, sealed, etag.as_deref()).await.unwrap();
         }
     };
     flip_last_byte().await;
@@ -793,7 +793,7 @@ async fn refs_truncated_to_nothing_are_not_taken_for_backed_up() {
         },
     )
     .await;
-    ctx.backend().put_cas(REFS, Vec::new(), None).await.unwrap();
+    let _ = ctx.backend().put_cas(REFS, Vec::new(), None).await.unwrap();
 
     let run = schedule::run_once(&ctx, Trigger::Cli, no_kept_objects).await.unwrap();
 

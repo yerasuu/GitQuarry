@@ -42,7 +42,7 @@ async fn template(ctx: &AppContext) -> ResolvedRepo {
         ..config
     };
     let backend = ctx.backend();
-    put_repo_config(
+    let _ = put_repo_config(
         backend.as_ref(),
         source.uid.as_str(),
         &config,
@@ -102,7 +102,7 @@ async fn a_copy_takes_only_what_is_listed_as_inherited() {
     ] {
         let key = format!("repos/{}/{suffix}", source.uid);
         let sealed = ctx.cipher.seal(&key, b"{}", CompressionStrategy::None).unwrap();
-        ctx.backend.put_cas(&key, sealed, None).await.unwrap();
+        let _ = ctx.backend.put_cas(&key, sealed, None).await.unwrap();
     }
 
     for copy in copies(&ctx, &source).await {
@@ -209,7 +209,7 @@ async fn a_copy_never_lists_an_asset_it_did_not_get() {
         let source = ctx.resolve_repo("team/proj").await.unwrap().unwrap();
         let late = tempfile::tempdir().unwrap();
         async move {
-            release::remove_asset(&source, "v1", "20.bin", Locale::En)
+            let _ = release::remove_asset(&source, "v1", "20.bin", Locale::En)
                 .await
                 .unwrap();
             add_asset(&source, "v1", 30, false, late.path()).await;
@@ -254,13 +254,13 @@ async fn a_copy_is_weighed_without_the_drafts_and_trash_it_does_not_get() {
     add_asset(&source, "v2", 3000, true, files.path()).await;
     let quota = async |bytes| set_storage_quota(&ctx, "bob", Some(bytes), Locale::En).await.unwrap();
 
-    quota(9).await;
+    let _ = quota(9).await;
     let Err(refused) = repo::fork(&ctx, &source, "bob/fork", None, bob.clone(), "bob", Locale::En).await else {
         panic!("a published release went over the quota");
     };
     assert_eq!(refused.downcast_ref::<OverQuota>().unwrap().incoming, 10);
 
-    quota(10).await;
+    let _ = quota(10).await;
     let forked = repo::fork(&ctx, &source, "bob/fork", None, bob, "bob", Locale::En).await;
     assert!(forked.unwrap().is_some());
 }

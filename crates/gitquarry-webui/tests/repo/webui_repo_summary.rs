@@ -120,7 +120,7 @@ async fn a_language_linguist_does_not_know_still_gets_a_stable_palette_class() {
             .await
             .unwrap();
         config.primary_language = Some(language.to_string());
-        gitquarry_core::storage::settings::put_repo_config(
+        let _ = gitquarry_core::storage::settings::put_repo_config(
             backend.as_ref(),
             uid,
             &config,

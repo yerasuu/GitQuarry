@@ -65,7 +65,7 @@ impl Backend for Twisted {
                 Twist::ReadTogether { .. } => {}
                 Twist::Refuse => anyhow::bail!("write of {key} refused"),
                 Twist::LandThenFail => {
-                    self.inner.put_cas(key, body, expected_etag).await?;
+                    let _ = self.inner.put_cas(key, body, expected_etag).await?;
                     anyhow::bail!("no answer to the write of {key}");
                 }
                 Twist::RefuseSecond { stored } => {

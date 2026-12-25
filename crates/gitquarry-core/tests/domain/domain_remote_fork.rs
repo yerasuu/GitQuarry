@@ -22,7 +22,7 @@ async fn seed_from_remote_copies_a_real_repo_from_a_real_remote() {
         visibility: Visibility::Public,
         ..Default::default()
     };
-    storage::settings::put_repo_config(
+    let _ = storage::settings::put_repo_config(
         ctx_b.backend().as_ref(),
         source.uid.as_str(),
         &config,

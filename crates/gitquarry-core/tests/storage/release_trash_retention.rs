@@ -81,7 +81,7 @@ impl Fixture {
         assert_eq!(remote.put_release(&release, None).await.unwrap(), Cas::Ok);
         let now = remote.trash_release(TAG, CAUSE).await.unwrap();
         let (mut record, _): (Value, _) = get_json(self.store.as_ref(), &key(&now), &cipher()).await.unwrap();
-        self.store.delete(&key(&now)).await.unwrap();
+        let _ = self.store.delete(&key(&now)).await.unwrap();
         record["deleted_at"] = json!(DELETED_AT);
         edit(&mut record);
         let id: TrashId = format!("7631-{DELETED_AT}").parse().unwrap();

@@ -154,17 +154,16 @@ async fn release_one(src: &dyn Backend, dest: &dyn Backend, cipher: &Cipher, key
     if let Err(e) = restart_grace(dest, cipher, uid).await {
         warn!(repo = %uid, error = %without_contents(&e), "couldn't reset the deletion of a purged repo at the replica");
     }
-    dest.delete(key)
-        .await
-        .context("taking the repo off the replica's deleted-repo index")?;
-    Ok(())
+    let deleted = dest.delete(key).await.and_then(crate::storage::all_deleted);
+    deleted.context("taking the repo off the replica's deleted-repo index")
 }
 
 async fn restart_grace(dest: &dyn Backend, cipher: &Cipher, uid: &str) -> Result<()> {
     if let Some((config, etag)) = settings::find_repo_config(dest, uid, cipher).await?
         && config.deleted_at.is_some()
     {
-        settings::put_repo_config(dest, uid, &deleted_now(config), Some(&etag), cipher).await?;
+        // `Conflict`: another backup is resetting it too.
+        let _ = settings::put_repo_config(dest, uid, &deleted_now(config), Some(&etag), cipher).await?;
     }
     Ok(())
 }

@@ -12,11 +12,12 @@
 use super::claims::mark_attempt;
 use crate::app::AppContext;
 use crate::auth::access;
-use crate::auth::entities::{Group, Permission, User};
+use crate::auth::entities::{Group, GroupIndexes, Permission, User};
 use crate::storage::uid::Uid;
 use crate::storage::{Cas, cas_retry_backoff, is_stored, settings};
 use anyhow::{Context, Result, bail};
 use gitquarry_wire::PartialListing;
+use s3db::Entity;
 use s3db::txn::{self, TxnOp};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -225,7 +226,7 @@ pub async fn delete(ctx: &AppContext, name: &str, locale: gitquarry_i18n::Locale
     for member_uid in group.effective_members().keys() {
         access::remove_user_group_index(backend, &ctx.cipher, member_uid, &group.uid).await;
     }
-    let _ = group.release_uid(backend).await;
+    let _ = group.release_uid(backend, &ctx.cipher).await;
     // Before the path is free, for a redirect that `create` couldn't remove.
     settings::try_drop_repo_redirect(backend, name).await;
     access::release_namespace(backend, name).await;

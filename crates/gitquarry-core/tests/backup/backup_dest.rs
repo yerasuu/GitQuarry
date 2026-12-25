@@ -167,7 +167,7 @@ async fn resolving_a_directory_gives_a_writable_replica_target() {
 
     // Really writable, and readable back under the source's own cipher --
     // which is the point: a replica shares the source's data key.
-    resolved
+    let _ = resolved
         .backend
         .put_cas("probe.json", b"hello".to_vec(), None)
         .await
@@ -235,7 +235,7 @@ async fn a_destination_bucket_with_a_different_passphrase_is_reported() {
         .get(gitquarry_core::crypto::bootstrap::ENCRYPTION_META_KEY)
         .await
         .unwrap();
-    resolved
+    let _ = resolved
         .backend
         .put_cas(gitquarry_core::crypto::bootstrap::ENCRYPTION_META_KEY, meta, None)
         .await
@@ -287,7 +287,7 @@ async fn a_destination_bucket_with_the_same_passphrase_verifies() {
         .get(gitquarry_core::crypto::bootstrap::ENCRYPTION_META_KEY)
         .await
         .unwrap();
-    resolved
+    let _ = resolved
         .backend
         .put_cas(gitquarry_core::crypto::bootstrap::ENCRYPTION_META_KEY, meta, None)
         .await

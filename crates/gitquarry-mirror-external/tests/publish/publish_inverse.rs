@@ -43,7 +43,7 @@ impl Fixture {
             .await
             .unwrap();
         settings.mirror_extra_hosts.push("example.invalid".to_string());
-        gitquarry_core::storage::settings::put_settings(
+        let _ = gitquarry_core::storage::settings::put_settings(
             ctx.backend().as_ref(),
             &settings,
             etag.as_deref(),
@@ -233,7 +233,7 @@ async fn storing_the_same_history_again_leaves_the_inverse_untouched() {
     // Without the forward map and the public ref, the next run rewrites the
     // whole history from the root and stores every inverse entry again.
     for (key, _) in fx.raw("map").await {
-        fx.ctx.backend().delete(&key).await.unwrap();
+        let _ = fx.ctx.backend().delete(&key).await.unwrap();
     }
     git(&fx.public, &["update-ref", "-d", "refs/heads/main"]).await;
     let again = fx.publish().await.unwrap();
@@ -343,7 +343,7 @@ async fn a_backfill_rebuilds_a_missing_inverse_from_the_mapping() {
     assert_eq!((written.mapped(), written.missing()), (3, 0));
 
     for (key, _) in fx.raw("inverse").await {
-        fx.ctx.backend().delete(&key).await.unwrap();
+        let _ = fx.ctx.backend().delete(&key).await.unwrap();
     }
     assert!(fx.inverse(&public_start).await.unwrap().is_empty());
     let planned = fx.plan_backfill().await.unwrap();

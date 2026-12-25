@@ -92,7 +92,7 @@ async fn a_version_without_unlisted_fails_to_read_it_instead_of_defaulting_to_pu
 
     let old = s3db::payload::get_json::<PreUnlistedConfig>(ctx.backend().as_ref(), &key, &ctx.cipher).await;
     let err = old.err().expect("an unknown visibility must not decode");
-    assert!(format!("{err:#}").contains("unlisted"), "{err:#}");
+    assert!(format!("{err:#}").contains("unknown variant"), "{err:#}");
 
     set_visibility(&ctx, &resolved, Visibility::Private).await;
     let old = s3db::payload::get_json::<PreUnlistedConfig>(ctx.backend().as_ref(), &key, &ctx.cipher).await;
@@ -195,7 +195,7 @@ async fn a_config_written_directly_round_trips_unlisted() {
         visibility: Visibility::Unlisted,
         ..Default::default()
     };
-    settings::put_repo_config(
+    let _ = settings::put_repo_config(
         ctx.backend().as_ref(),
         resolved.uid.as_str(),
         &config,

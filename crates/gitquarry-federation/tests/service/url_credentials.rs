@@ -35,7 +35,7 @@ async fn state_with(root: &std::path::Path, transport: PeerTransport, peer: &Pee
         peer_transport: transport,
         ..Arc::unwrap_or_clone(federation_state(root, "http://127.0.0.1:1"))
     });
-    access::put_peer(state.backend.as_ref(), &state.cipher, peer, None)
+    let _ = access::put_peer(state.backend.as_ref(), &state.cipher, peer, None)
         .await
         .unwrap();
     state

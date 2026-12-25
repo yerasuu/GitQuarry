@@ -11,7 +11,7 @@ use gitquarry_core::app::AppContext;
 use gitquarry_core::auth::entities::Permission;
 use gitquarry_core::config::Config;
 use gitquarry_core::crypto::bootstrap;
-use gitquarry_core::migrations::CURRENT_DATA_VERSION;
+use gitquarry_core::migrations::{CURRENT_DATA_VERSION, STREAM_READER_FLOOR};
 use gitquarry_core::storage::entities::Visibility;
 use gitquarry_test_support::module_process::free_port;
 use gitquarry_test_support::{PASSWORD, Work};
@@ -685,7 +685,7 @@ async fn seed(root: &Path, key_pub: &str, instance: Instance) {
     gitquarry_test_support::user(&ctx, "alice", true).await;
     gitquarry_test_support::user(&ctx, "canary", false).await;
     let locale = gitquarry_i18n::Locale::En;
-    gitquarry_core::auth::domain::user::add_pubkey(&ctx, "canary", key_pub.trim(), locale)
+    let _ = gitquarry_core::auth::domain::user::add_pubkey(&ctx, "canary", key_pub.trim(), locale)
         .await
         .unwrap();
     let owner = gitquarry_core::domain::repo::resolve_owner_ref(&ctx, "alice")
@@ -698,9 +698,10 @@ async fn seed(root: &Path, key_pub: &str, instance: Instance) {
     let work = Work::new().await;
     work.commit(&[("README", "canary\n")], "seed").await;
     work.push(&repo, "refs/heads/main").await;
-    gitquarry_core::auth::domain::user::set_repo_perm(&ctx, "canary", REPO, Some(Permission::Developer), locale)
-        .await
-        .unwrap();
+    let _ =
+        gitquarry_core::auth::domain::user::set_repo_perm(&ctx, "canary", REPO, Some(Permission::Developer), locale)
+            .await
+            .unwrap();
     if instance == Instance::Unlisted {
         gitquarry_core::domain::repo::create(&ctx, "alice/hidden", None, owner, None, Visibility::Unlisted)
             .await
@@ -989,7 +990,7 @@ async fn a_rollback_below_the_reader_floor_stops_for_a_human() {
     let f = Fixture::new(Instance::Unlisted).await;
     f.bootstrap();
     // As if blue ran a release from before the floor (0.6.1, revision 2)
-    // on a bucket that already holds an unlisted repo.
+    // on a bucket this one already pushed to.
     std::fs::create_dir(f.root().join("state/revisions")).unwrap();
     std::fs::write(f.root().join("state/revisions/v1.0.0"), "2\n").unwrap();
 
@@ -1003,13 +1004,10 @@ async fn a_rollback_below_the_reader_floor_stops_for_a_human() {
     let run = finish(deploy.wait_with_output().unwrap());
 
     assert_eq!(run.code, Some(4), "{}", run.text);
-    assert!(run.text.contains("bucket reader floor 3"), "{}", run.text);
-    assert!(
-        run.text
-            .contains("the bucket's reader floor is 3, above v1.0.0's data revision 2"),
-        "{}",
-        run.text
-    );
+    let floor = format!("bucket reader floor {STREAM_READER_FLOOR}");
+    assert!(run.text.contains(&floor), "{}", run.text);
+    let why = format!("the bucket's reader floor is {STREAM_READER_FLOOR}, above v1.0.0's data revision 2");
+    assert!(run.text.contains(&why), "{}", run.text);
     assert!(run.text.contains("result=needs-human exit=4"), "{}", run.text);
     assert_eq!(f.state("active"), "green");
     let calls = f.calls();

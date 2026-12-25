@@ -2,7 +2,7 @@
 // module's doc comment); its public items are re-exported at
 // `auth::access::*`, which is the path visible from outside the crate.
 use gitquarry_core::auth::access::*;
-use gitquarry_core::auth::entities::{Permission, User};
+use gitquarry_core::auth::entities::{Permission, User, UserIndexes};
 use gitquarry_core::crypto::CompressionStrategy;
 use gitquarry_core::storage::uid::Uid;
 
@@ -46,12 +46,12 @@ async fn repo_permission_index_lists_only_the_granted_user() {
 
     let mut alice = user_with_repos("alice", &[]);
     alice.repos.insert(repo_uid.clone(), Permission::Developer);
-    put_user(backend.as_ref(), &cipher, &alice, None).await.unwrap();
+    let _ = put_user(backend.as_ref(), &cipher, &alice, None).await.unwrap();
     let _ = alice.claim_uid(backend.as_ref(), &cipher).await;
     add_repo_permission_index(backend.as_ref(), &cipher, &repo_uid, &alice.uid).await;
 
     let bob = user_with_repos("bob", &[]); // no permission on repo_uid at all
-    put_user(backend.as_ref(), &cipher, &bob, None).await.unwrap();
+    let _ = put_user(backend.as_ref(), &cipher, &bob, None).await.unwrap();
     let _ = bob.claim_uid(backend.as_ref(), &cipher).await;
 
     let granted = list_repo_permissions(&backend, &cipher, &repo_uid).await.unwrap().items;
@@ -111,14 +111,14 @@ async fn a_granted_user_that_cannot_be_decrypted_fails_the_list() {
     for name in ["alice", "bob"] {
         let mut user = user_with_repos(name, &[]);
         user.repos.insert(repo_uid.clone(), Permission::Developer);
-        put_user(backend.as_ref(), &cipher, &user, None).await.unwrap();
+        let _ = put_user(backend.as_ref(), &cipher, &user, None).await.unwrap();
         assert!(user.claim_uid(backend.as_ref(), &cipher).await.unwrap());
         add_repo_permission_index(backend.as_ref(), &cipher, &repo_uid, &user.uid).await;
     }
     let key = ".conf/users/bob.json";
     let overwrite = async |bytes: Vec<u8>| {
         let (_, etag) = backend.get(key).await.unwrap();
-        backend.put_cas(key, bytes, etag.as_deref()).await.unwrap();
+        let _ = backend.put_cas(key, bytes, etag.as_deref()).await.unwrap();
     };
 
     let not_a_user = cipher.seal(key, b"not a record", CompressionStrategy::None).unwrap();

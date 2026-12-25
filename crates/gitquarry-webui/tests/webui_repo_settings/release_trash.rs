@@ -21,7 +21,7 @@ async fn put_release(gq: &Instance, tag: &str) {
         title: format!("Release {tag}"),
         ..Default::default()
     };
-    remote.put_release(&release, None).await.unwrap();
+    let _ = remote.put_release(&release, None).await.unwrap();
 }
 
 async fn trash(gq: &Instance, tag: &str) -> TrashId {

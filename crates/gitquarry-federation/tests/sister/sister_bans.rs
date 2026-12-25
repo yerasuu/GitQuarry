@@ -23,7 +23,7 @@ async fn link(backend: &dyn Backend, cipher: &Cipher, name: &str, git_base_url: 
         git_base_url: git_base_url.to_string(),
         ..Default::default()
     };
-    access::put_peer(backend, cipher, &peer, None).await.unwrap();
+    let _ = access::put_peer(backend, cipher, &peer, None).await.unwrap();
 }
 
 fn ban(peer_name: &str, git_base_url: &str) -> BanEventWire {
@@ -65,7 +65,7 @@ async fn spawn_sister(backend: &dyn Backend, cipher: &Cipher, bans: Vec<SisterBa
         git_base_url: url,
         ..Default::default()
     };
-    access::put_peer(backend, cipher, &peer, None).await.unwrap();
+    let _ = access::put_peer(backend, cipher, &peer, None).await.unwrap();
     sister::request(backend, cipher, "sis").await.unwrap();
     sister::confirm_after_handshake(backend, cipher, "sis", "shared")
         .await

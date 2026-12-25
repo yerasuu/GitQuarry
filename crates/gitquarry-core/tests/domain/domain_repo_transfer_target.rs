@@ -19,7 +19,7 @@ async fn user(ctx: &AppContext, name: &str, is_admin: bool) -> User {
 }
 
 async fn group_owned_by(ctx: &AppContext, name: &str, owner: &User) -> OwnerRef {
-    group::create(ctx, name, None, owner.uid.clone(), None, Locale::En)
+    let _ = group::create(ctx, name, None, owner.uid.clone(), None, Locale::En)
         .await
         .unwrap()
         .unwrap();
@@ -86,7 +86,7 @@ async fn only_the_namespace_owner_or_an_admin_may_move_a_repo_out_of_it() {
     let dave = user(&ctx, "dave", false).await;
     group_owned_by(&ctx, "org", &bob).await;
     let org = group_named(&ctx, "org").await;
-    group::create(&ctx, "team", None, dave.uid.clone(), Some(&org), Locale::En)
+    let _ = group::create(&ctx, "team", None, dave.uid.clone(), Some(&org), Locale::En)
         .await
         .unwrap()
         .unwrap();

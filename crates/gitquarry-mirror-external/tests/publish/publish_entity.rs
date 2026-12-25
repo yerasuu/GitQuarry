@@ -243,7 +243,7 @@ async fn the_sweep_runs_enabled_mirrors_of_live_repos_only_and_rechecks_the_host
 
     let (mut config, etag) = resolved.remote.get_repo_config().await.unwrap();
     config.deleted_at = Some(1);
-    gitquarry_core::storage::settings::put_repo_config(
+    let _ = gitquarry_core::storage::settings::put_repo_config(
         ctx.backend().as_ref(),
         resolved.uid.as_str(),
         &config,
@@ -262,9 +262,14 @@ async fn set_extra_hosts(ctx: &AppContext, hosts: &[&str]) {
         .await
         .unwrap();
     settings.mirror_extra_hosts = hosts.iter().map(|h| h.to_string()).collect();
-    gitquarry_core::storage::settings::put_settings(ctx.backend().as_ref(), &settings, etag.as_deref(), &ctx.cipher)
-        .await
-        .unwrap();
+    let _ = gitquarry_core::storage::settings::put_settings(
+        ctx.backend().as_ref(),
+        &settings,
+        etag.as_deref(),
+        &ctx.cipher,
+    )
+    .await
+    .unwrap();
 }
 
 /// The push token and the inbound one both go to the remote's host, so

@@ -14,7 +14,7 @@ use gitquarry_core::auth::entities::{PersonalAccessToken, User};
 use gitquarry_core::storage::history::{count_deleted_history, forget_deleted_history};
 use gitquarry_core::storage::{Backend, REPOS_PREFIX, list_all_keys};
 use gitquarry_wire::without_contents;
-use s3db::Collection;
+use s3db::{Collection, Entity};
 use std::collections::BTreeSet;
 use tracing::{info, warn};
 
@@ -76,7 +76,10 @@ async fn scan(backend: &dyn Backend) -> Result<Vec<Swept>> {
     for (label, collection) in [
         ("users", User::COLLECTION),
         ("personal access tokens", PersonalAccessToken::COLLECTION),
-        ("federation access tokens", Collection::new(FEDERATION_TOKENS)),
+        (
+            "federation access tokens",
+            Collection::new(FEDERATION_TOKENS).without_history(),
+        ),
     ] {
         let swept = count(backend, label, collection).await?;
         report(&swept);
@@ -97,7 +100,7 @@ async fn scan(backend: &dyn Backend) -> Result<Vec<Swept>> {
     ] {
         let mut any = false;
         for prefix in scopes_with_history(keys, root, sub) {
-            let swept = count(backend, label, Collection::new_owned(prefix)).await?;
+            let swept = count(backend, label, Collection::new_owned(prefix).without_history()).await?;
             if swept.copies > 0 {
                 report(&swept);
                 any = true;

@@ -9,7 +9,7 @@ async fn move_repo_form_lists_users_and_groups_as_namespace_options() {
     let (root_user, _) = gitquarry_core::auth::access::get_user(gq.ctx.backend().as_ref(), &gq.ctx.cipher, "root")
         .await
         .unwrap();
-    gitquarry_core::auth::domain::group::create(
+    let _ = gitquarry_core::auth::domain::group::create(
         &gq.ctx,
         "acme",
         None,
@@ -54,7 +54,7 @@ async fn group_owned_by(gq: &Instance, name: &str, owner: &str) {
     let (owner, _) = gitquarry_core::auth::access::get_user(gq.ctx.backend().as_ref(), &gq.ctx.cipher, owner)
         .await
         .unwrap();
-    gitquarry_core::auth::domain::group::create(
+    let _ = gitquarry_core::auth::domain::group::create(
         &gq.ctx,
         name,
         None,
@@ -279,7 +279,7 @@ async fn a_deleted_repo_cannot_be_moved() {
 }
 
 async fn set_quota_and_size(gq: &Instance, username: &str, quota_bytes: u64, repo_bytes: u64) {
-    gitquarry_core::auth::domain::user::set_storage_quota(
+    let _ = gitquarry_core::auth::domain::user::set_storage_quota(
         &gq.ctx,
         username,
         Some(quota_bytes),
@@ -289,7 +289,7 @@ async fn set_quota_and_size(gq: &Instance, username: &str, quota_bytes: u64, rep
     .unwrap();
     let resolved = gq.resolved().await;
     let (config, etag) = resolved.remote.get_repo_config().await.unwrap();
-    gitquarry_core::storage::settings::put_repo_config(
+    let _ = gitquarry_core::storage::settings::put_repo_config(
         gq.ctx.backend().as_ref(),
         resolved.uid.as_str(),
         &gitquarry_core::storage::entities::RepoConfig {
@@ -371,7 +371,7 @@ async fn group_repo(gq: &Instance) {
     .unwrap()
     .unwrap();
     let uid = gq.ctx.resolve_repo(GROUP_REPO).await.unwrap().unwrap().uid;
-    gitquarry_core::domain::repo::set_permission(
+    let _ = gitquarry_core::domain::repo::set_permission(
         &gq.ctx,
         &uid,
         "mallory",

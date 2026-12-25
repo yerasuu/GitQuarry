@@ -323,7 +323,7 @@ async fn a_refused_write_says_which_tool_to_use_next() {
     let repo = server.ctx.resolve_repo(REPO).await.unwrap().unwrap();
     let (mut config, etag) = repo.remote.get_repo_config().await.unwrap();
     config.protected_branches.insert("feature".to_string());
-    gitquarry_core::storage::settings::put_repo_config(
+    let _ = gitquarry_core::storage::settings::put_repo_config(
         server.ctx.backend().as_ref(),
         repo.uid.as_str(),
         &config,

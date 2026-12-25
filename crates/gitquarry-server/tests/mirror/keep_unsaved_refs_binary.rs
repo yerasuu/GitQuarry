@@ -75,7 +75,7 @@ impl Lab {
             .await
             .unwrap();
         stored.mirror_extra_hosts.push("example.invalid".to_string());
-        settings::put_settings(ctx.backend().as_ref(), &stored, etag.as_deref(), &ctx.cipher)
+        let _ = settings::put_settings(ctx.backend().as_ref(), &stored, etag.as_deref(), &ctx.cipher)
             .await
             .unwrap();
         let mirror = domain::create(
@@ -151,7 +151,7 @@ impl Lab {
         let ctx = self.ctx().await;
         let uid = gitquarry_core::storage::uid::Uid::from(self.uid().await);
         let (stored, etag) = domain::get(&ctx, &uid, &self.mirror_id).await.unwrap().unwrap();
-        s3db::Collection::new_owned(format!("repos/{uid}/mirrors"))
+        let _ = s3db::Collection::new_owned(format!("repos/{uid}/mirrors"))
             .put(
                 ctx.backend().as_ref(),
                 &ctx.cipher,
@@ -225,7 +225,7 @@ async fn a_command_finds_the_mirrors_directory_of_the_settings() {
             .await
             .unwrap();
         stored.mirrors_dir = Some(lab.served().to_string_lossy().into_owned());
-        settings::put_settings(ctx.backend().as_ref(), &stored, etag.as_deref(), &ctx.cipher)
+        let _ = settings::put_settings(ctx.backend().as_ref(), &stored, etag.as_deref(), &ctx.cipher)
             .await
             .unwrap();
     }

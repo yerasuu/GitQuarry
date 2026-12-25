@@ -254,9 +254,14 @@ async fn world(direction: SyncDirection, gitlab: FakeGitLab) -> World {
         .await
         .unwrap();
     settings.mirror_extra_hosts.push("http://127.0.0.1".to_string());
-    gitquarry_core::storage::settings::put_settings(ctx.backend().as_ref(), &settings, etag.as_deref(), &ctx.cipher)
-        .await
-        .unwrap();
+    let _ = gitquarry_core::storage::settings::put_settings(
+        ctx.backend().as_ref(),
+        &settings,
+        etag.as_deref(),
+        &ctx.cipher,
+    )
+    .await
+    .unwrap();
 
     let (base, gitlab) = fake_gitlab(gitlab).await;
     let mirror = domain::create(
@@ -297,7 +302,7 @@ impl World {
             .unwrap()
             .unwrap();
         mirror.token = gitquarry_mirror_external::publish::MirrorToken::new("glpat-other".to_string());
-        domain::update(&self.ctx, &self.repo.uid, &mirror, &etag).await.unwrap();
+        let _ = domain::update(&self.ctx, &self.repo.uid, &mirror, &etag).await.unwrap();
     }
 
     fn requests(&self) -> u32 {
@@ -330,7 +335,7 @@ impl World {
             remote_updated_cursor: T0.to_string(),
             ..Default::default()
         };
-        access::put_mr_link(
+        let _ = access::put_mr_link(
             self.ctx.backend().as_ref(),
             &self.ctx.cipher,
             &self.repo.uid,
@@ -452,7 +457,7 @@ async fn a_host_taken_off_the_allowlist_gets_no_mr_sync_either() {
         .await
         .unwrap();
     settings.mirror_extra_hosts.clear();
-    gitquarry_core::storage::settings::put_settings(
+    let _ = gitquarry_core::storage::settings::put_settings(
         w.ctx.backend().as_ref(),
         &settings,
         etag.as_deref(),
@@ -687,7 +692,7 @@ async fn a_concurrent_link_write_doesnt_cost_the_comment_dedup_state() {
         .unwrap();
     let mut stored = stored.unwrap();
     stored.remote_updated_cursor = "2024-01-02T00:00:00Z".to_string();
-    access::put_mr_link(
+    let _ = access::put_mr_link(
         w.ctx.backend().as_ref(),
         &w.ctx.cipher,
         &w.repo.uid,
@@ -710,7 +715,7 @@ async fn a_concurrent_link_write_doesnt_cost_the_comment_dedup_state() {
 async fn only_open_same_repo_mrs_are_exported() {
     let w = world(SyncDirection::Bidirectional, FakeGitLab::default()).await;
     let closed = w.local_mr("closed one", "bob").await;
-    merge_request::close(&w.ctx, &w.repo, closed, None, gitquarry_i18n::Locale::En)
+    let _ = merge_request::close(&w.ctx, &w.repo, closed, None, gitquarry_i18n::Locale::En)
         .await
         .unwrap();
     let fork = w.local_mr("from a fork", "bob").await;
@@ -719,7 +724,7 @@ async fn only_open_same_repo_mrs_are_exported() {
         .unwrap();
     let mut mr = mr.unwrap();
     mr.source_repo = gitquarry_core::storage::uid::Uid::from("bob/proj".to_string());
-    merge_requests::put_merge_request(
+    let _ = merge_requests::put_merge_request(
         w.ctx.backend().as_ref(),
         &w.ctx.cipher,
         &w.repo.uid,
@@ -848,7 +853,7 @@ async fn an_external_mr_whose_branches_arent_mirrored_is_skipped_not_retried() {
 async fn sync_now_with_releases(w: &World) -> String {
     let (mut mirror, etag) = domain::get(&w.ctx, &w.repo.uid, &w.mirror.id).await.unwrap().unwrap();
     mirror.sync_releases = true;
-    domain::update(&w.ctx, &w.repo.uid, &mirror, &etag).await.unwrap();
+    let _ = domain::update(&w.ctx, &w.repo.uid, &mirror, &etag).await.unwrap();
     let error = engine::sync_one_mirror_now(&w.ctx, &w.repo, &mirror).await.unwrap_err();
     let (stored, _etag) = domain::get(&w.ctx, &w.repo.uid, &w.mirror.id).await.unwrap().unwrap();
     assert_eq!(stored.last_error, Some(error.to_string()));

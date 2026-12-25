@@ -78,7 +78,7 @@ async fn link_acme(state: &FederationState, url: &str) {
         link_id: "link-1".to_string(),
         ..Default::default()
     };
-    access::put_peer(state.backend.as_ref(), &state.cipher, &peer, None)
+    let _ = access::put_peer(state.backend.as_ref(), &state.cipher, &peer, None)
         .await
         .unwrap();
     let uid = Uid::from("alice-uid".to_string());
@@ -325,7 +325,7 @@ async fn unlinking_a_peer_the_bucket_keeps_is_not_reported_done() {
         git_base_url: DEAD_PEER.to_string(),
         ..Default::default()
     };
-    access::put_peer(state.backend.as_ref(), &state.cipher, &peer, None)
+    let _ = access::put_peer(state.backend.as_ref(), &state.cipher, &peer, None)
         .await
         .unwrap();
     let state = Arc::new(FederationState {

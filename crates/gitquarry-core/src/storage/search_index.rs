@@ -75,7 +75,7 @@ pub const MAX_INDEXED_COMMITS: usize = 2000;
 const INDEX_KEY: &str = "index";
 
 fn search_index_collection(uid: &Uid) -> Collection {
-    Collection::new_owned(format!("{REPOS_PREFIX}/{uid}/search-index"))
+    Collection::new_owned(format!("{REPOS_PREFIX}/{uid}/search-index")).without_history()
 }
 
 pub async fn get_search_index(

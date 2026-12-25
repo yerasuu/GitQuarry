@@ -4,7 +4,7 @@
 use gitquarry_core::app::AppContext;
 use gitquarry_core::auth::access;
 use gitquarry_core::auth::domain::{group, user};
-use gitquarry_core::auth::entities::User;
+use gitquarry_core::auth::entities::{User, UserIndexes};
 use gitquarry_core::storage::Cas;
 use gitquarry_core::storage::uid::Uid;
 use gitquarry_i18n::Locale;

@@ -54,9 +54,14 @@ async fn world(cap: Option<u32>) -> World {
         .await
         .unwrap();
     settings.mirror_extra_hosts.push("http://127.0.0.1".to_string());
-    gitquarry_core::storage::settings::put_settings(ctx.backend().as_ref(), &settings, etag.as_deref(), &ctx.cipher)
-        .await
-        .unwrap();
+    let _ = gitquarry_core::storage::settings::put_settings(
+        ctx.backend().as_ref(),
+        &settings,
+        etag.as_deref(),
+        &ctx.cipher,
+    )
+    .await
+    .unwrap();
 
     let fake = FakeGitHub::start("acme", "demo").await;
     let mirror = domain::create(
@@ -103,7 +108,7 @@ impl World {
     /// Local releases on `tags`, published by one sweep.
     async fn synced(&self, tags: &[&str]) {
         for tag in tags {
-            release::create(
+            let _ = release::create(
                 &self.ctx,
                 &self.repo,
                 tag,
@@ -334,7 +339,7 @@ async fn an_approval_never_applies_to_a_release_that_moved_on() {
 
     let (mut meta, etag) = w.repo.remote.get_release("v1").await.unwrap();
     meta.title = "Edited here".to_string();
-    w.repo.remote.put_release(&meta, etag.as_deref()).await.unwrap();
+    let _ = w.repo.remote.put_release(&meta, etag.as_deref()).await.unwrap();
     let report = w.pass().await;
     assert!(report.deleted.is_empty(), "{report:?}");
     assert_eq!(report.conflicts, vec!["v1".to_string()]);
@@ -470,7 +475,7 @@ async fn an_entry_stored_before_release_deletions_loads_as_a_ref() {
         "created_at": "2026-01-01T00:00:00Z",
         "status": "pending",
     });
-    collection
+    let _ = collection
         .put(
             w.ctx.backend().as_ref(),
             &w.ctx.cipher,
@@ -550,7 +555,7 @@ async fn a_discarded_asset_deletion_outlives_passes_that_do_not_reach_the_assets
     git(&w.fake.git_dir, &["update-ref", tag, synced_sha.trim()]).await;
     w.fake
         .set_release_field(w.forge_id("v1"), "name", serde_json::json!("Edited there"));
-    release::edit(&w.repo, "v1", "Edited here", "notes", false, false, Locale::En)
+    let _ = release::edit(&w.repo, "v1", "Edited here", "notes", false, false, Locale::En)
         .await
         .unwrap();
     w.sweep().await;
@@ -593,7 +598,7 @@ async fn the_preview_names_the_releases_and_assets_a_run_would_queue_and_changes
     assert_eq!(w.preview().await, ReleaseDeletionPreview::default());
 
     w.delete_on_forge("v1").await;
-    release::remove_asset(&w.repo, "v2", "app.bin", Locale::En)
+    let _ = release::remove_asset(&w.repo, "v2", "app.bin", Locale::En)
         .await
         .unwrap();
     // Off the API, `ls-remote` posts to `git-upload-pack` and writes nothing.

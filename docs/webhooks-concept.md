@@ -67,7 +67,7 @@ Secrets:
   no-store`.
 - A delivery record never holds the secret: the signature is computed at send
   time from the webhook's current secret.
-- No history: `StoredWebhook` is never written with `put_versioned`. `delete` and
+- No history: the collection of `StoredWebhook` is `without_history`. `delete` and
   `rotate_secret` end with `forget_history` (every archived version of that id,
   then `forget_deleted_history` for the collection), so no older secret stays
   in the bucket. A failing purge is reported as `WebhookError::Storage` even

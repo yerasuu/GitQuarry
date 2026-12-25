@@ -44,7 +44,7 @@ async fn seed_boosted_peer(state: &Arc<FederationState>) {
         rate_limit_override: Some(100),
         ..Default::default()
     };
-    access::put_peer(state.backend.as_ref(), &state.cipher, &peer, None)
+    let _ = access::put_peer(state.backend.as_ref(), &state.cipher, &peer, None)
         .await
         .unwrap();
 }
@@ -79,7 +79,7 @@ async fn seed_peer_at(state: &Arc<FederationState>, web_base_url: &str, git_base
         rate_limit_override: Some(100),
         ..Default::default()
     };
-    access::put_peer(state.backend.as_ref(), &state.cipher, &peer, None)
+    let _ = access::put_peer(state.backend.as_ref(), &state.cipher, &peer, None)
         .await
         .unwrap();
 }
@@ -110,7 +110,7 @@ async fn a_banned_peer_loses_its_override() {
         banned: true,
         ..Default::default()
     };
-    access::put_peer(state.backend.as_ref(), &state.cipher, &peer, None)
+    let _ = access::put_peer(state.backend.as_ref(), &state.cipher, &peer, None)
         .await
         .unwrap();
     assert!(allowed(&state, "1.2.3.4", None).await);

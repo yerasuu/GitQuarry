@@ -40,7 +40,7 @@ const AUDIT_PREFIX: &str = ".conf/audit/";
 /// collection): cheap (two small owned fields), and the month it should
 /// point at is only known at the call site.
 fn audit_collection(month: &str) -> Collection {
-    Collection::new_owned(format!("{AUDIT_ROOT}/{month}"))
+    Collection::new_owned(format!("{AUDIT_ROOT}/{month}")).without_history()
 }
 
 /// How many entries `/_audit` shows — a recent-activity feed, not a

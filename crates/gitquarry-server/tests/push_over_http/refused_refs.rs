@@ -341,7 +341,7 @@ async fn an_atomic_push_over_ssh_is_told_apart_too() {
         return;
     }
     let public = std::fs::read_to_string(key.with_extension("pub")).unwrap();
-    user::add_pubkey(&ctx, "alice", public.trim(), gitquarry_i18n::Locale::En)
+    let _ = user::add_pubkey(&ctx, "alice", public.trim(), gitquarry_i18n::Locale::En)
         .await
         .unwrap();
     let port = free_port();

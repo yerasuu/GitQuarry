@@ -268,7 +268,7 @@ pub enum OwnerRef {
 #[derive(Debug, Default, Serialize, Deserialize, Clone, PartialEq, Entity)]
 // Literal duplicates `super::REPOS_PREFIX` -- `#[entity(collection = ...)]`
 // needs a string literal, can't reference a const.
-#[entity(collection = "repos", suffix = "/.conf/config.json")]
+#[entity(collection = "repos", suffix = "/.conf/config.json", without_history)]
 pub struct RepoConfig {
     /// Stable id, minted once at repo creation (`AppContext::create_repo`)
     /// — the S3 storage prefix itself is `repos/<uid>/...`. See

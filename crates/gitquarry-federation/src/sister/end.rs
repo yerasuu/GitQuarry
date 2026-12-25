@@ -10,7 +10,7 @@ use anyhow::Result;
 use gitquarry_i18n::web::federation_peers as t;
 use gitquarry_i18n::web::federation_tokens::no_such_peer;
 use gitquarry_wire::without_contents;
-use s3db::{Backend, Cas, Cipher};
+use s3db::{Backend, Cas, Cipher, Entity};
 use std::collections::HashSet;
 
 /// What the steps of an ending have changed so far, which stays changed if a

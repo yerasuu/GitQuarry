@@ -606,14 +606,14 @@ async fn a_nested_group_namespace_resolves_to_its_group() {
     let alice = alice(&ctx).await;
     let en = gitquarry_i18n::Locale::En;
     let create = gitquarry_core::auth::domain::group::create;
-    create(&ctx, "team", None, alice.uid.clone(), None, en)
+    let _ = create(&ctx, "team", None, alice.uid.clone(), None, en)
         .await
         .unwrap()
         .unwrap();
     let backend = ctx.backend();
     let get = |name| gitquarry_core::auth::access::get_group(backend.as_ref(), &ctx.cipher, name);
     let team = get("team").await.unwrap().0.unwrap();
-    create(&ctx, "sub", None, alice.uid.clone(), Some(&team), en)
+    let _ = create(&ctx, "sub", None, alice.uid.clone(), Some(&team), en)
         .await
         .unwrap()
         .unwrap();
@@ -643,7 +643,7 @@ async fn a_group_the_caller_is_not_in_answers_like_an_unknown_namespace() {
     let dir = tempfile::tempdir().unwrap();
     let (ctx, app, mut rx) = wired(dir.path(), 1 << 20).await;
     let bob = gitquarry_test_support::account(&ctx, "bob", None).await;
-    gitquarry_core::auth::domain::group::create(&ctx, "team", None, bob.uid, None, gitquarry_i18n::Locale::En)
+    let _ = gitquarry_core::auth::domain::group::create(&ctx, "team", None, bob.uid, None, gitquarry_i18n::Locale::En)
         .await
         .unwrap()
         .unwrap();

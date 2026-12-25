@@ -48,7 +48,7 @@ async fn seeded() -> (tempfile::TempDir, Work, Router, String) {
         is_draft: false,
         updated_at: None,
     };
-    resolved.remote.put_release(&release, None).await.unwrap();
+    let _ = resolved.remote.put_release(&release, None).await.unwrap();
 
     (root, work, gitquarry_webui::webui::router(ctx), sha)
 }

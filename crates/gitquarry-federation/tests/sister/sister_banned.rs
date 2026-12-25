@@ -12,6 +12,7 @@ use gitquarry_federation::web::router;
 use gitquarry_federation::{access, instance_client};
 use gitquarry_test_support::{federation_state, send};
 use gitquarry_wire::shutdown::ModuleShutdown;
+use s3db::Entity;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
@@ -25,7 +26,7 @@ async fn link(state: &FederationState, name: &str, url: &str) {
         git_base_url: url.to_string(),
         ..Default::default()
     };
-    access::put_peer(state.backend.as_ref(), &state.cipher, &peer, None)
+    let _ = access::put_peer(state.backend.as_ref(), &state.cipher, &peer, None)
         .await
         .unwrap();
 }
@@ -173,7 +174,7 @@ async fn a_sister_banned_while_its_list_is_on_the_way_does_not_get_it_applied() 
     let (stored, etag) = Peer::get(state.backend.as_ref(), &state.cipher, "sis").await.unwrap();
     let mut stored = stored.unwrap();
     stored.banned = true;
-    stored
+    let _ = stored
         .put(state.backend.as_ref(), &state.cipher, etag.as_deref())
         .await
         .unwrap();

@@ -71,11 +71,11 @@ impl Peer {
             visibility: Visibility::Public,
             ..Default::default()
         };
-        settings::put_repo_config(peer.backend().as_ref(), repo.uid.as_str(), &config, None, &peer.cipher)
+        let _ = settings::put_repo_config(peer.backend().as_ref(), repo.uid.as_str(), &config, None, &peer.cipher)
             .await
             .unwrap();
         settings::set_visible_index(peer.backend().as_ref(), &peer.cipher, &repo.uid, true).await;
-        repo.remote.put_manifest(&Manifest::default(), None).await.unwrap();
+        let _ = repo.remote.put_manifest(&Manifest::default(), None).await.unwrap();
 
         let verdict = watch::Sender::new(Verdict::Serve);
         let asked = Arc::new(Notify::new());
@@ -363,7 +363,7 @@ async fn a_fork_larger_than_what_is_left_of_the_quota_is_refused() {
     peer.commit("hello\n").await;
     let ctx = Arc::new(lab_peers(&dir.path().join("a")));
     let alice = account(&ctx, "alice", None).await;
-    set_storage_quota(&ctx, "alice", Some(1), Locale::En).await.unwrap();
+    let _ = set_storage_quota(&ctx, "alice", Some(1), Locale::En).await.unwrap();
 
     let refused = ask_core(&ctx, &peer.url, &alice.uid).await;
 
@@ -372,7 +372,7 @@ async fn a_fork_larger_than_what_is_left_of_the_quota_is_refused() {
     assert!(ctx.resolve_repo("alice/demo").await.unwrap().is_none());
     assert_eq!(ctx.backend.list_prefix("repos/").await.unwrap(), Vec::new());
 
-    set_storage_quota(&ctx, "alice", Some(1 << 20), Locale::En)
+    let _ = set_storage_quota(&ctx, "alice", Some(1 << 20), Locale::En)
         .await
         .unwrap();
     let made = ask_core(&ctx, &peer.url, &alice.uid).await;
@@ -386,7 +386,7 @@ async fn an_owner_with_no_quota_left_is_refused_before_the_peer_is_asked() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = Arc::new(lab_peers(dir.path()));
     let alice = account(&ctx, "alice", None).await;
-    set_storage_quota(&ctx, "alice", Some(0), Locale::En).await.unwrap();
+    let _ = set_storage_quota(&ctx, "alice", Some(0), Locale::En).await.unwrap();
 
     let refused = ask_core(&ctx, "http://127.0.0.1:1", &alice.uid).await;
 

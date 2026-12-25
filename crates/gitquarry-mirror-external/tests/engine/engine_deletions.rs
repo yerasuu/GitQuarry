@@ -112,13 +112,13 @@ impl Fixture {
             .iter()
             .map(|(name, sha)| (name.to_string(), sha.to_string()))
             .collect();
-        repo.remote.put_manifest(&manifest, etag.as_deref()).await.unwrap();
+        let _ = repo.remote.put_manifest(&manifest, etag.as_deref()).await.unwrap();
         let (mut config, etag) = repo.remote.get_repo_config().await.unwrap();
         config.protected_branches = case.protected_branches.iter().map(ToString::to_string).collect();
         config.protected_tags = case.protected_tags.iter().map(ToString::to_string).collect();
         config.archived = case.archived;
         config.full_name = REPO.to_string();
-        gitquarry_core::storage::settings::put_repo_config(
+        let _ = gitquarry_core::storage::settings::put_repo_config(
             ctx.backend().as_ref(),
             repo.uid.as_str(),
             &config,
@@ -151,7 +151,7 @@ impl Fixture {
             .await
             .unwrap();
         settings.mirror_extra_hosts.push("example.invalid".to_string());
-        gitquarry_core::storage::settings::put_settings(
+        let _ = gitquarry_core::storage::settings::put_settings(
             ctx.backend().as_ref(),
             &settings,
             etag.as_deref(),
@@ -249,7 +249,7 @@ impl Fixture {
             .unwrap()
             .unwrap();
         mirror.applied_retention_days = Some(days);
-        domain::update(&self.ctx, &self.repo.uid, &mirror, &etag).await.unwrap();
+        let _ = domain::update(&self.ctx, &self.repo.uid, &mirror, &etag).await.unwrap();
     }
 
     /// The records of applied deletions.
@@ -292,7 +292,7 @@ impl Fixture {
             decided_at: Some(created_at.to_string()),
             ..Default::default()
         };
-        collection
+        let _ = collection
             .put(self.ctx.backend().as_ref(), &self.ctx.cipher, name, &record, None)
             .await
             .unwrap();
@@ -330,7 +330,7 @@ async fn applied_records_follow_the_mirrors_own_retention() {
     let f = Fixture::new(&h, Case::new(&h, RefDeletionMode::Off)).await;
     let (mut mirror, etag) = domain::get(&f.ctx, &f.repo.uid, &f.mirror_id).await.unwrap().unwrap();
     mirror.applied_retention_days = Some(7);
-    domain::update(&f.ctx, &f.repo.uid, &mirror, &etag).await.unwrap();
+    let _ = domain::update(&f.ctx, &f.repo.uid, &mirror, &etag).await.unwrap();
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
@@ -361,7 +361,7 @@ async fn a_retention_raised_during_a_sync_keeps_the_records() {
         created_at,
         ..Default::default()
     };
-    Collection::new_owned(format!(
+    let _ = Collection::new_owned(format!(
         "repos/{}/mirrors/{}/forced-overwrites",
         f.repo.uid, f.mirror_id
     ))
@@ -836,7 +836,7 @@ async fn a_tag_with_a_release_is_not_deleted_here() {
         title: "v2".to_string(),
         ..Default::default()
     };
-    f.repo.remote.put_release(&release, None).await.unwrap();
+    let _ = f.repo.remote.put_release(&release, None).await.unwrap();
 
     for _ in 0..2 {
         let report = f.sync().await;
@@ -877,7 +877,7 @@ async fn a_cancelled_deletion_stays_cancelled_under_auto() {
         .unwrap();
     let (mut mirror, etag) = domain::get(&f.ctx, &f.repo.uid, &f.mirror_id).await.unwrap().unwrap();
     mirror.deletions = RefDeletionMode::Auto;
-    domain::update(&f.ctx, &f.repo.uid, &mirror, &etag).await.unwrap();
+    let _ = domain::update(&f.ctx, &f.repo.uid, &mirror, &etag).await.unwrap();
 
     let report = f.sync().await;
 
@@ -930,7 +930,7 @@ async fn a_synced_branch_that_became_a_blob_here_fails_alone() {
     let f = Fixture::new(&h, case).await;
     let (mut manifest, etag) = f.repo.remote.get_manifest().await.unwrap();
     manifest.refs.insert(turned.to_string(), blob.clone());
-    f.repo.remote.put_manifest(&manifest, etag.as_deref()).await.unwrap();
+    let _ = f.repo.remote.put_manifest(&manifest, etag.as_deref()).await.unwrap();
 
     for run in 0..2 {
         let report = f.sync().await;
@@ -955,7 +955,7 @@ async fn the_first_deleting_run_remembers_a_ref_git_refuses_here() {
     let f = Fixture::new(&h, case).await;
     let (mut mirror, etag) = domain::get(&f.ctx, &f.repo.uid, &f.mirror_id).await.unwrap().unwrap();
     mirror.deletions_ready = false;
-    domain::update(&f.ctx, &f.repo.uid, &mirror, &etag).await.unwrap();
+    let _ = domain::update(&f.ctx, &f.repo.uid, &mirror, &etag).await.unwrap();
 
     f.sync().await;
 
@@ -978,7 +978,7 @@ async fn a_branch_just_pushed_here_is_deleted_when_the_forge_deleted_it() {
     let served = cached.open_mirror(&repo).await.unwrap().path.clone();
     let (mut manifest, etag) = f.repo.remote.get_manifest().await.unwrap();
     manifest.refs.insert(DELETED_THERE.to_string(), h.b.clone());
-    f.repo.remote.put_manifest(&manifest, etag.as_deref()).await.unwrap();
+    let _ = f.repo.remote.put_manifest(&manifest, etag.as_deref()).await.unwrap();
     git(&served, &["update-ref", DELETED_THERE, &h.b]).await;
     assert_eq!(repo.remote.get_manifest().await.unwrap().0.refs[DELETED_THERE], h.a);
     assert_eq!(f.local(DELETED_THERE).await.as_ref(), Some(&h.b));

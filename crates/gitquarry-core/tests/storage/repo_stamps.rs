@@ -36,7 +36,7 @@ async fn backdate(ctx: &AppContext, resolved: &ResolvedRepo) {
         updated_at: Some(LONG_AGO),
         ..current
     };
-    s3db::payload::put_json(
+    let _ = s3db::payload::put_json(
         ctx.backend().as_ref(),
         &config_key(&resolved.uid),
         &old,
@@ -62,7 +62,7 @@ async fn a_config_stored_without_stamps_loads_and_gets_no_created_at_on_write() 
         "visibility": "private",
         "archived": true,
     });
-    s3db::payload::put_json(ctx.backend().as_ref(), &config_key(&uid), &legacy, None, &ctx.cipher)
+    let _ = s3db::payload::put_json(ctx.backend().as_ref(), &config_key(&uid), &legacy, None, &ctx.cipher)
         .await
         .unwrap();
 
@@ -75,7 +75,7 @@ async fn a_config_stored_without_stamps_loads_and_gets_no_created_at_on_write() 
     assert_eq!((config.created_at, config.updated_at), (None, None));
 
     let before = now_secs();
-    settings::put_repo_config(
+    let _ = settings::put_repo_config(
         ctx.backend().as_ref(),
         uid.as_str(),
         &config,
@@ -124,7 +124,7 @@ async fn a_settings_write_moves_updated_at_and_keeps_created_at() {
         archived: false,
         is_template: false,
     };
-    repo::set_conf(&ctx, &resolved, patch).await.unwrap();
+    let _ = repo::set_conf(&ctx, &resolved, patch).await.unwrap();
 
     let config = stored(&resolved).await;
     assert_eq!(config.created_at, Some(LONG_AGO));

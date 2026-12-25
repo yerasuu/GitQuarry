@@ -37,7 +37,7 @@ async fn list_filters_by_status() {
 
     let first = create(&state, &target, "Open one", "b", "alice").await.unwrap();
     create(&state, &target, "Also open", "b", "alice").await.unwrap();
-    close(&state, &target, first.number, "tester", gitquarry_i18n::Locale::En)
+    let _ = close(&state, &target, first.number, "tester", gitquarry_i18n::Locale::En)
         .await
         .unwrap();
 
@@ -55,7 +55,7 @@ async fn close_then_reopen_roundtrips_status() {
     let target = test_target();
     let issue = create(&state, &target, "Bug", "b", "alice").await.unwrap();
 
-    close(&state, &target, issue.number, "tester", gitquarry_i18n::Locale::En)
+    let _ = close(&state, &target, issue.number, "tester", gitquarry_i18n::Locale::En)
         .await
         .unwrap();
     assert_eq!(
@@ -63,7 +63,7 @@ async fn close_then_reopen_roundtrips_status() {
         IssueStatus::Closed
     );
 
-    reopen(&state, &target, issue.number, "alice", gitquarry_i18n::Locale::En)
+    let _ = reopen(&state, &target, issue.number, "alice", gitquarry_i18n::Locale::En)
         .await
         .unwrap();
     assert_eq!(
@@ -79,7 +79,7 @@ async fn closing_an_already_closed_issue_fails() {
     let target = test_target();
     let issue = create(&state, &target, "Bug", "b", "alice").await.unwrap();
 
-    close(&state, &target, issue.number, "tester", gitquarry_i18n::Locale::En)
+    let _ = close(&state, &target, issue.number, "tester", gitquarry_i18n::Locale::En)
         .await
         .unwrap();
     assert!(
@@ -293,7 +293,7 @@ async fn edit_assigns_and_clears_a_milestone() {
         .unwrap();
     let issue = create(&state, &target, "Bug", "b", "alice").await.unwrap();
 
-    edit(
+    let _ = edit(
         &state,
         &target,
         issue.number,
@@ -316,7 +316,7 @@ async fn edit_assigns_and_clears_a_milestone() {
         Some(milestone.number)
     );
 
-    edit(
+    let _ = edit(
         &state,
         &target,
         issue.number,
@@ -364,7 +364,7 @@ async fn milestone_counts_track_assignment_status_and_reassignment() {
             .unwrap()
     }
 
-    edit(
+    let _ = edit(
         &state,
         &target,
         issue.number,
@@ -385,13 +385,13 @@ async fn milestone_counts_track_assignment_status_and_reassignment() {
     let m1_after = get_milestone(&state, &target, m1.number).await;
     assert_eq!((m1_after.open_issues, m1_after.closed_issues), (1, 0));
 
-    close(&state, &target, issue.number, "tester", gitquarry_i18n::Locale::En)
+    let _ = close(&state, &target, issue.number, "tester", gitquarry_i18n::Locale::En)
         .await
         .unwrap();
     let m1_after = get_milestone(&state, &target, m1.number).await;
     assert_eq!((m1_after.open_issues, m1_after.closed_issues), (0, 1));
 
-    reopen(&state, &target, issue.number, "alice", gitquarry_i18n::Locale::En)
+    let _ = reopen(&state, &target, issue.number, "alice", gitquarry_i18n::Locale::En)
         .await
         .unwrap();
     let m1_after = get_milestone(&state, &target, m1.number).await;
@@ -399,7 +399,7 @@ async fn milestone_counts_track_assignment_status_and_reassignment() {
 
     // Reassign to a different milestone: old one drops to zero, new one
     // picks up the same open/closed bucket the issue was actually in.
-    edit(
+    let _ = edit(
         &state,
         &target,
         issue.number,
@@ -423,7 +423,7 @@ async fn milestone_counts_track_assignment_status_and_reassignment() {
     assert_eq!((m2_after.open_issues, m2_after.closed_issues), (1, 0));
 
     // Clearing the milestone entirely drops it back to zero too.
-    edit(
+    let _ = edit(
         &state,
         &target,
         issue.number,
@@ -618,7 +618,7 @@ async fn close_referenced_by_merge_request_retries_past_a_conflicting_edit() {
             .await
             .unwrap();
     stale.as_mut().unwrap().title = "Renamed mid-merge".to_string();
-    gitquarry_tracker::storage::issues::put_issue(
+    let _ = gitquarry_tracker::storage::issues::put_issue(
         state.backend.as_ref(),
         &state.cipher,
         &target.uid,
@@ -836,13 +836,13 @@ async fn crossing_the_terminal_boundary_pushes_closed_or_reopened_and_staying_pu
     let en = gitquarry_i18n::Locale::En;
     let n = issue.number;
 
-    transition(&state, &target, n, "doing", "alice", en).await.unwrap();
+    let _ = transition(&state, &target, n, "doing", "alice", en).await.unwrap();
     assert_eq!(fake.events.lock().unwrap().len(), 1, "only the IssueOpened from create");
-    transition(&state, &target, n, "done", "alice", en).await.unwrap();
-    transition(&state, &target, n, "wontfix", "alice", en).await.unwrap();
-    transition(&state, &target, n, "doing", "alice", en).await.unwrap();
-    close(&state, &target, n, "tester", en).await.unwrap();
-    reopen(&state, &target, n, "alice", en).await.unwrap();
+    let _ = transition(&state, &target, n, "done", "alice", en).await.unwrap();
+    let _ = transition(&state, &target, n, "wontfix", "alice", en).await.unwrap();
+    let _ = transition(&state, &target, n, "doing", "alice", en).await.unwrap();
+    let _ = close(&state, &target, n, "tester", en).await.unwrap();
+    let _ = reopen(&state, &target, n, "alice", en).await.unwrap();
 
     assert_eq!(
         *fake.events.lock().unwrap(),
@@ -878,7 +878,7 @@ async fn edit_refuses_a_closed_milestone_and_leaves_the_issue_alone() {
     let milestone = gitquarry_tracker::domain::milestone::create(&state, &target, "v1.0", "", "", "")
         .await
         .unwrap();
-    gitquarry_tracker::domain::milestone::close(&state, &target, milestone.number, locale)
+    let _ = gitquarry_tracker::domain::milestone::close(&state, &target, milestone.number, locale)
         .await
         .unwrap();
     let issue = create(&state, &target, "Bug", "b", "alice").await.unwrap();
@@ -911,7 +911,7 @@ async fn an_issue_keeps_its_closed_milestone_through_an_edit_that_does_not_move_
         .await
         .unwrap();
     let issue = create(&state, &target, "Bug", "b", "alice").await.unwrap();
-    edit(
+    let _ = edit(
         &state,
         &target,
         issue.number,
@@ -920,11 +920,11 @@ async fn an_issue_keeps_its_closed_milestone_through_an_edit_that_does_not_move_
     )
     .await
     .unwrap();
-    gitquarry_tracker::domain::milestone::close(&state, &target, milestone.number, locale)
+    let _ = gitquarry_tracker::domain::milestone::close(&state, &target, milestone.number, locale)
         .await
         .unwrap();
 
-    edit(
+    let _ = edit(
         &state,
         &target,
         issue.number,
@@ -940,7 +940,7 @@ async fn an_issue_keeps_its_closed_milestone_through_an_edit_that_does_not_move_
     );
 
     // Moving off the closed milestone is still allowed.
-    edit(
+    let _ = edit(
         &state,
         &target,
         issue.number,
@@ -980,7 +980,7 @@ async fn edit_keeps_a_stored_assignee_who_lost_the_grant() {
         )
     };
     fake.users.lock().unwrap().insert("dave".to_string());
-    save("Bug", "dave").await.unwrap();
+    let _ = save("Bug", "dave").await.unwrap();
     fake.users.lock().unwrap().clear();
 
     assert_eq!(save("Renamed", "dave").await.unwrap(), Cas::Ok);

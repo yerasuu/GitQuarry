@@ -21,10 +21,10 @@ const LIMITS: Limits = Limits {
 };
 
 fn test_backend_and_cipher(root: &std::path::Path) -> (Arc<dyn s3db::Backend>, Arc<s3db_crypto::Cipher>) {
-    let backend: Arc<dyn s3db::Backend> = Arc::new(LocalBackend::new(&LocalParams {
-        bucket: root.to_string_lossy().to_string(),
-        engine: LocalEngine::Redb,
-    }));
+    let backend: Arc<dyn s3db::Backend> = Arc::new(LocalBackend::new(&LocalParams::new(
+        root.to_string_lossy(),
+        LocalEngine::Redb,
+    )));
     let cipher = Arc::new(s3db_crypto::Cipher::derive("test passphrase", &[59u8; s3db_crypto::SALT_LEN]).unwrap());
     (backend, cipher)
 }

@@ -14,7 +14,7 @@ use gitquarry_federation::web::router;
 use gitquarry_federation::{access, domain};
 use gitquarry_test_support::interrupted::{Before, Interrupted};
 use gitquarry_test_support::{Page, federation_state, send};
-use s3db::{Backend, Collection};
+use s3db::{Backend, Collection, Entity};
 use serde_json::{Value, json};
 use std::path::Path;
 use std::sync::Arc;
@@ -198,7 +198,7 @@ async fn an_entry_that_cannot_be_read_opens_nothing_and_no_ban_is_stored_past_it
     let dir = tempfile::tempdir().unwrap();
     let state = linked_twice(dir.path()).await;
     let key = ENTRIES.key(&entry_of_url()).unwrap();
-    state.backend.put_cas(&key, b"garbage".to_vec(), None).await.unwrap();
+    let _ = state.backend.put_cas(&key, b"garbage".to_vec(), None).await.unwrap();
 
     assert_eq!(look_up(&state, "new").await.status, StatusCode::SERVICE_UNAVAILABLE);
     assert!(ban(&state, "old").await.is_err());

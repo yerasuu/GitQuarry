@@ -88,17 +88,17 @@ pub struct PackageTags(pub BTreeMap<String, String>);
 
 fn package_meta_collection(format: &str) -> Result<Collection> {
     validate_format(format)?;
-    Ok(Collection::new_owned(format!("artifacts/pkg/{format}/meta")))
+    Ok(Collection::new_owned(format!("artifacts/pkg/{format}/meta")).without_history())
 }
 
 fn package_tags_collection(format: &str) -> Result<Collection> {
     validate_format(format)?;
-    Ok(Collection::new_owned(format!("artifacts/pkg/{format}/tags")))
+    Ok(Collection::new_owned(format!("artifacts/pkg/{format}/tags")).without_history())
 }
 
 fn package_versions_collection(format: &str, name: &str) -> Result<Collection> {
     validate_package_name(format, name)?;
-    Ok(Collection::new_owned(format!("artifacts/pkg/{format}/{name}/versions")))
+    Ok(Collection::new_owned(format!("artifacts/pkg/{format}/{name}/versions")).without_history())
 }
 
 /// Every record of every package is under it.
@@ -298,7 +298,7 @@ pub(crate) async fn remove_version_at(
 /// The versions of `name` stored, by listing their keys a page at a time.
 pub(crate) async fn count_package_versions(backend: &dyn Backend, format: &str, name: &str) -> Result<u64> {
     let prefix = format!("{}/", package_versions_collection(format, name)?.prefix);
-    Ok(count_prefix(backend, &prefix).await?.0)
+    Ok(count_prefix(backend, &prefix).await?.objects)
 }
 
 /// One page of [`list_packages`]/[`list_package_versions`]. `next_after` is

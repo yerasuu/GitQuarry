@@ -14,7 +14,7 @@ use std::sync::Arc;
 async fn session_for(f: &TrackerFixture, name: &str, perm: Option<Permission>) -> (axum::Router, Session) {
     gitquarry_test_support::user(&f.ctx, name, false).await;
     if perm.is_some() {
-        user::set_repo_perm(&f.ctx, name, "team/proj", perm, Locale::En)
+        let _ = user::set_repo_perm(&f.ctx, name, "team/proj", perm, Locale::En)
             .await
             .unwrap();
     }
@@ -31,7 +31,7 @@ async fn with_labels(f: &TrackerFixture, labels: &[&str]) {
             name: (*name).to_string(),
             color: "#d73a4a".to_string(),
         }));
-    gitquarry_core::storage::settings::put_repo_config(
+    let _ = gitquarry_core::storage::settings::put_repo_config(
         f.ctx.backend().as_ref(),
         f.repo.uid.as_str(),
         &config,
@@ -117,7 +117,7 @@ async fn priority_kind_estimate_assignees_and_milestone_each_save_alone() {
     let f = tracker_fixture(&[]).await;
     let (app, carol) = session_for(&f, "carol", Some(Permission::Developer)).await;
     gitquarry_test_support::user(&f.ctx, "bob", false).await;
-    user::set_repo_perm(&f.ctx, "bob", "team/proj", Some(Permission::Reporter), Locale::En)
+    let _ = user::set_repo_perm(&f.ctx, "bob", "team/proj", Some(Permission::Reporter), Locale::En)
         .await
         .unwrap();
     let milestone = gitquarry_tracker::domain::milestone::create(&f.tracker, &f.target, "v1", "", "", "")
@@ -218,7 +218,7 @@ async fn the_sidebar_shows_colored_labels_and_offers_pickers_only_to_who_can_man
     with_labels(&f, &["bug", "docs"]).await;
     let (app, carol) = session_for(&f, "carol", Some(Permission::Developer)).await;
     let number = new_issue(&f).await;
-    issue::change(
+    let _ = issue::change(
         &f.tracker,
         &f.target,
         number,

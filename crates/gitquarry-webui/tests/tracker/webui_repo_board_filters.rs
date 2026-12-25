@@ -16,7 +16,7 @@ use std::sync::Arc;
 /// One column: issue #1 "Fix Crash" assigned to `dev`, issue #2 "Write docs"
 /// with nobody, and the note "buy milk".
 async fn mixed_board(f: &TrackerFixture) -> (axum::Router, Session) {
-    board::add_column(&f.tracker, &f.target, "A").await.unwrap();
+    let _ = board::add_column(&f.tracker, &f.target, "A").await.unwrap();
     for title in ["Fix Crash", "Write docs"] {
         let number = issue::create(&f.tracker, &f.target, title, "", "alice")
             .await
@@ -31,11 +31,11 @@ async fn mixed_board(f: &TrackerFixture) -> (axum::Router, Session) {
         .await
         .unwrap();
     gitquarry_test_support::user(&f.ctx, "dev", false).await;
-    user::set_repo_perm(&f.ctx, "dev", "team/proj", Some(Permission::Developer), Locale::En)
+    let _ = user::set_repo_perm(&f.ctx, "dev", "team/proj", Some(Permission::Developer), Locale::En)
         .await
         .unwrap();
     let assign = IssueChange::SetAssignee(Some("dev"));
-    issue::change(&f.tracker, &f.target, 1, "alice", assign, Locale::En)
+    let _ = issue::change(&f.tracker, &f.target, 1, "alice", assign, Locale::En)
         .await
         .unwrap();
     let app = gitquarry_webui::webui::router(Arc::clone(&f.ctx));
@@ -161,7 +161,7 @@ async fn a_merge_request_card_is_found_by_its_title_and_its_assignee() {
         reviewers_csv: "",
         milestone: None,
     };
-    merge_request::edit_metadata(&f.ctx, &f.repo, number, edit, "alice", Locale::En)
+    let _ = merge_request::edit_metadata(&f.ctx, &f.repo, number, edit, "alice", Locale::En)
         .await
         .unwrap();
     board::add_card(

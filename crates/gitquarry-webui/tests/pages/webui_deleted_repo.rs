@@ -67,7 +67,7 @@ impl Instance {
     /// Logs in a new user `name` holding `permission` on the repo.
     async fn member(&self, name: &str, permission: Permission) -> Session {
         gitquarry_test_support::user(&self.ctx, name, false).await;
-        repo::set_permission(&self.ctx, &self.repo.uid, name, Some(permission), Locale::En)
+        let _ = repo::set_permission(&self.ctx, &self.repo.uid, name, Some(permission), Locale::En)
             .await
             .unwrap();
         Session::login(&self.app, name).await
@@ -165,7 +165,7 @@ async fn no_listing_names_a_deleted_repo() {
         .map(|(user, etag)| (user.unwrap(), etag))
         .unwrap();
     user.favorites_public = true;
-    access::put_user(gq.ctx.backend().as_ref(), &gq.ctx.cipher, &user, etag.as_deref())
+    let _ = access::put_user(gq.ctx.backend().as_ref(), &gq.ctx.cipher, &user, etag.as_deref())
         .await
         .unwrap();
 
@@ -337,7 +337,7 @@ async fn an_admin_cannot_write_to_a_deleted_repo_either() {
     let gq = Instance::new().await;
     // Being an admin gives no write permission, and without it every write
     // would be refused for that instead.
-    repo::set_permission(&gq.ctx, &gq.repo.uid, "root", Some(Permission::Owner), Locale::En)
+    let _ = repo::set_permission(&gq.ctx, &gq.repo.uid, "root", Some(Permission::Owner), Locale::En)
         .await
         .unwrap();
     let root = Session::login(&gq.app, "root").await;
@@ -395,7 +395,7 @@ async fn a_deleted_template_cannot_be_copied() {
     let gq = Instance::new().await;
     let (mut config, etag) = gq.repo.remote.get_repo_config().await.unwrap();
     config.is_template = true;
-    gitquarry_core::storage::settings::put_repo_config(
+    let _ = gitquarry_core::storage::settings::put_repo_config(
         gq.ctx.backend().as_ref(),
         gq.repo.uid.as_str(),
         &config,

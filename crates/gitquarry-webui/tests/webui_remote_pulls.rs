@@ -52,7 +52,7 @@ async fn git_peer(root: &Path) -> String {
         visibility: Visibility::Public,
         ..Default::default()
     };
-    gitquarry_core::storage::settings::put_repo_config(
+    let _ = gitquarry_core::storage::settings::put_repo_config(
         peer.backend().as_ref(),
         resolved.uid.as_str(),
         &config,

@@ -16,17 +16,15 @@ pub fn warn_unknown_keys(path: &Path, keys: &[String]) {
     }
 }
 
-/// [`warn_unknown_keys`] for a file that writes its `s3db` backend at the top
-/// level, beside the keys in `own`. Says nothing without a valid `driver`,
-/// which the load fails over.
-pub fn warn_unknown_beside_backend(table: &Table, path: &Path, own: &[&str]) {
+/// [`take_unclaimed`] for a table that writes its `s3db` backend beside the
+/// keys in `own`. Takes nothing without a valid `driver`, which the load fails
+/// over.
+pub fn take_unclaimed_beside_backend(table: &mut Table, prefix: &str, own: &[&str], unknown: &mut Vec<String>) {
     let Some(of_driver) = driver_fields(table) else {
         return;
     };
     let known: Vec<&str> = ["driver"].iter().chain(of_driver).chain(own).copied().collect();
-    let mut unknown = Vec::new();
-    unclaimed(table, "", &known, &mut unknown);
-    warn_unknown_keys(path, &unknown);
+    take_unclaimed(table, prefix, &known, unknown);
 }
 
 /// The keys the `s3db` backend named by `table`'s `driver` reads, `driver`
@@ -40,15 +38,17 @@ pub fn driver_fields(table: &Table) -> Option<&'static [&'static str]> {
     }
 }
 
-/// Adds to `unknown` the keys of `table` that aren't in `known`, each with
-/// `prefix` before it.
-pub fn unclaimed(table: &Table, prefix: &str, known: &[&str], unknown: &mut Vec<String>) {
-    unknown.extend(
-        table
-            .keys()
-            .filter(|key| !known.contains(&key.as_str()))
-            .map(|key| format!("{prefix}{key}")),
-    );
+/// Moves out of `table` the keys that aren't in `known`, adding each to
+/// `unknown` with `prefix` before it. Out, because the config types of `s3db`
+/// fail over a key they don't know.
+pub fn take_unclaimed(table: &mut Table, prefix: &str, known: &[&str], unknown: &mut Vec<String>) {
+    table.retain(|key, _| {
+        let claimed = known.contains(&key);
+        if !claimed {
+            unknown.push(format!("{prefix}{key}"));
+        }
+        claimed
+    });
 }
 
 /// The keys `T`, a struct with a derived `Deserialize`, reads. Asked of serde

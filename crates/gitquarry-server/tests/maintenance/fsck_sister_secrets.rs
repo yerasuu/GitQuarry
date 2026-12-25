@@ -3,7 +3,7 @@
 //! only with `--apply`, and never one it can't open.
 
 use gitquarry_core::backup::replica_mark;
-use gitquarry_core::config::{LocalEngine, LocalParams};
+use gitquarry_core::config::{BackendConfig, LocalEngine, LocalParams};
 use gitquarry_core::crypto::{Cipher, bootstrap};
 use gitquarry_core::storage::{Backend, list_all_keys};
 use s3db::{Collection, CompressionStrategy};
@@ -19,15 +19,12 @@ const SECRET: &str = "secret-marker-722-never-printed";
 const FILES: LocalEngine = LocalEngine::Files;
 
 fn open(dir: &Path, engine: LocalEngine) -> Arc<dyn Backend> {
-    #[allow(deprecated)]
-    Arc::new(s3db::LocalBackend::new(&LocalParams {
-        bucket: dir.join("bucket").to_string_lossy().to_string(),
-        engine,
-    }))
+    let params = LocalParams::new(dir.join("bucket").to_string_lossy(), engine);
+    gitquarry_config::open_bucket(&BackendConfig::Local(params)).unwrap()
 }
 
 async fn store(b: &dyn Backend, cipher: &Cipher, prefix: &str, name: &str, value: serde_json::Value) {
-    Collection::new_owned(prefix.to_string())
+    let _ = Collection::new_owned(prefix.to_string())
         .put(b, cipher, name, &value, None)
         .await
         .unwrap();
@@ -66,7 +63,7 @@ async fn seed(b: &dyn Backend) -> Cipher {
         (".conf/peer-tokens//moved.json", of_other),
         (".conf/peers/broken.json", b"not sealed".to_vec()),
     ] {
-        b.put_cas(key, body, None).await.unwrap();
+        let _ = b.put_cas(key, body, None).await.unwrap();
     }
     store(b, &cipher, ".conf/peer-tokens/", "broken", json!({"secret": SECRET})).await;
     cipher
@@ -163,10 +160,11 @@ async fn a_secret_moved_off_the_files_engine_is_found_under_the_listed_key() {
         for name in ["gone", "sis"] {
             let sealed_for = format!(".conf/peer-tokens//{name}.json");
             let (sealed, _) = b.get(&sealed_for).await.unwrap();
-            b.put_cas(&format!(".conf/peer-tokens/{name}.json"), sealed, None)
+            let _ = b
+                .put_cas(&format!(".conf/peer-tokens/{name}.json"), sealed, None)
                 .await
                 .unwrap();
-            b.delete(&sealed_for).await.unwrap();
+            let _ = b.delete(&sealed_for).await.unwrap();
         }
     }
 
@@ -184,7 +182,7 @@ async fn none_is_deleted_from_a_replica() {
     let before = {
         let b = open(dir.path(), FILES);
         seed(b.as_ref()).await;
-        b.put_cas(replica_mark::KEY, b"{}".to_vec(), None).await.unwrap();
+        let _ = b.put_cas(replica_mark::KEY, b"{}".to_vec(), None).await.unwrap();
         keys(b.as_ref()).await
     };
 

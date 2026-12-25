@@ -152,7 +152,7 @@ async fn open_remote_mirror_fetches_a_real_peers_repo_over_git_smart_http() {
         visibility: Visibility::Public,
         ..Default::default()
     };
-    settings::put_repo_config(
+    let _ = settings::put_repo_config(
         ctx_b.backend().as_ref(),
         resolved.uid.as_str(),
         &config,

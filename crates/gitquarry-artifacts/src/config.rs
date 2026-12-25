@@ -229,8 +229,11 @@ impl Config {
     ///
     /// An unreadable or invalid file, or a value out of its rules.
     pub fn load_from(path: &Path) -> Result<Self> {
-        let config: Config = CONFIG_FILE.load_inspected(path, "see gitquarry-artifacts.toml.example", |table| {
-            gitquarry_config::warn_unknown_beside_backend(table, path, KEYS);
+        let config: Config = CONFIG_FILE.load_prepared(path, "see gitquarry-artifacts.toml.example", |table| {
+            let mut unknown = Vec::new();
+            gitquarry_config::take_unclaimed_beside_backend(table, "", KEYS, &mut unknown);
+            gitquarry_config::warn_unknown_keys(path, &unknown);
+            Ok(())
         })?;
         if config.passphrase.expose().trim().is_empty() {
             bail!(

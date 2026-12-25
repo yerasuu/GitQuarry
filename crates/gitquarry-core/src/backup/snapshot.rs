@@ -41,6 +41,7 @@ use crate::backup::restore_blobs::{BlobReport, BlobRestore, stored};
 use crate::backup::restore_refs::{ChangedRepo, LiveRefs, ReposDiffer, repo_key};
 use crate::backup::restore_repo::{Mode, PACK_WITHOUT_IDX, REFS_CHANGED, idx_of_pack};
 use crate::crypto::{Cipher, CompressionStrategy};
+use crate::migrations;
 use crate::storage::remote::{MANIFEST_SUFFIX, PACK_CATALOG_SUFFIX};
 use crate::storage::uid::Uid;
 use crate::storage::{Backend, Cas, get_json, put_json, settings};
@@ -305,7 +306,8 @@ pub async fn capture(
 
     manifest.complete = run.failures_total == failures_before;
     manifest.finished_at = unix_secs();
-    put_json(dest.as_ref(), &manifest_key(id)?, &manifest, None, dest_cipher)
+    // Capturing an id again keeps the manifest of the first time.
+    let _ = put_json(dest.as_ref(), &manifest_key(id)?, &manifest, None, dest_cipher)
         .await
         .context("writing the snapshot manifest")?;
     Ok(manifest)
@@ -796,6 +798,10 @@ pub(crate) async fn verify_one(
 /// Re-seals one snapshot copy of `size` bytes back under `live_key`, in the
 /// envelope the copy is in (see [`reseal_body`]). A copy that doesn't open is
 /// a failure for this key; nothing is written for it.
+///
+/// A stream raises the live bucket's reader floor first, as an upload does. The
+/// one a snapshot carries may be lower, and is restored before any stream: a
+/// listing has `.conf/` first.
 pub(crate) async fn restore_one(
     snapshot: &dyn Backend,
     snapshot_cipher: &Cipher,
@@ -811,6 +817,9 @@ pub(crate) async fn restore_one(
     else {
         bail!("vanished from the snapshot mid-restore");
     };
+    if is_stream_sealed(&sealed).await? {
+        migrations::raise_reader_floor(dest, dest_cipher, migrations::STREAM_READER_FLOOR).await?;
+    }
     let resealed = reseal_body(sealed, snapshot_cipher, snapshot_key, dest_cipher, live_key)
         .await
         .context("re-sealing the snapshot object for the live key")?;
@@ -869,7 +878,7 @@ pub async fn delete(backend: &Arc<dyn Backend>, cipher: &Cipher, id: &str) -> Re
             ..manifest
         };
         // A conflict is another sweep deleting the same snapshot.
-        put_json(backend.as_ref(), &manifest_key, &doomed, Some(&etag), cipher)
+        let _ = put_json(backend.as_ref(), &manifest_key, &doomed, Some(&etag), cipher)
             .await
             .context("marking the snapshot incomplete before deleting it")?;
     }
@@ -906,6 +915,7 @@ pub async fn delete(backend: &Arc<dyn Backend>, cipher: &Cipher, id: &str) -> Re
     backend
         .delete_many(&[manifest_key])
         .await
+        .and_then(crate::storage::all_deleted)
         .context("deleting the snapshot manifest")?;
     Ok(deleted + 1)
 }

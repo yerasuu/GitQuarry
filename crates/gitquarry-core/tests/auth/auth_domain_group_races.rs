@@ -239,7 +239,7 @@ async fn a_recreated_config_leaves_its_new_name_to_a_group_that_took_it_since() 
     let lab = Lab::new().await;
     let (backend, cipher) = (&lab.calm.backend, &lab.calm.cipher);
     let uid = create_repo(&lab.calm, "acme/web").await.unwrap().uid;
-    backend.delete(&format!("repos/{uid}/.conf/config.json")).await.unwrap();
+    let _ = backend.delete(&format!("repos/{uid}/.conf/config.json")).await.unwrap();
     settings::release_repo_name(backend.as_ref(), cipher, "acme/web", &uid)
         .await
         .unwrap();

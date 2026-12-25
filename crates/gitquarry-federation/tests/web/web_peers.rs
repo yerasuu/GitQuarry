@@ -28,7 +28,7 @@ async fn put_peer(state: &FederationState, name: &str) {
         linked_at: "2026-08-05T00:00:00Z".to_string(),
         ..Default::default()
     };
-    access::put_peer(state.backend.as_ref(), &state.cipher, &peer, None)
+    let _ = access::put_peer(state.backend.as_ref(), &state.cipher, &peer, None)
         .await
         .unwrap();
 }
@@ -105,7 +105,7 @@ async fn a_moderator_sets_and_clears_a_peers_rate_limit() {
         git_base_url: "https://203.0.113.9".to_string(),
         ..Default::default()
     };
-    access::put_peer(state.backend.as_ref(), &state.cipher, &peer, None)
+    let _ = access::put_peer(state.backend.as_ref(), &state.cipher, &peer, None)
         .await
         .unwrap();
     let from_acme = || async {

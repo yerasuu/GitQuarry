@@ -54,7 +54,7 @@ impl Lab {
     }
 
     async fn give(&self, repo_uid: &Uid, username: &str, permission: Permission) {
-        repo::set_permission(&self.ctx, repo_uid, username, Some(permission), Locale::En)
+        let _ = repo::set_permission(&self.ctx, repo_uid, username, Some(permission), Locale::En)
             .await
             .unwrap();
     }

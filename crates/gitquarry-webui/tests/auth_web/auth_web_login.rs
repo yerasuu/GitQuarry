@@ -316,7 +316,7 @@ async fn a_session_cookie_without_the_account_uid_is_refused() {
     assert!(!session_is_live(&app, &expired).await);
 
     // A password change bumps the stored epoch, revoking the old cookie.
-    domain::user::set_password(
+    let _ = domain::user::set_password(
         &ctx,
         "alice",
         Some("a brand new passphrase"),
@@ -351,7 +351,7 @@ async fn enable_totp_with_recovery_code(ctx: &AppContext, username: &str, code: 
     user.totp_secret = Some(gitquarry_auth_crypto::totp::generate_secret());
     user.totp_enabled = true;
     user.totp_recovery_codes = vec![gitquarry_auth_crypto::password::hash_password(code).unwrap()];
-    access::put_user(ctx.backend().as_ref(), &ctx.cipher, &user, etag.as_deref())
+    let _ = access::put_user(ctx.backend().as_ref(), &ctx.cipher, &user, etag.as_deref())
         .await
         .unwrap();
 }

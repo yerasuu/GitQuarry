@@ -5,7 +5,7 @@ use anyhow::{Context, Result};
 use futures::stream::{self, StreamExt};
 use gitquarry_wire::time::unix_secs;
 use gitquarry_wire::without_contents;
-use s3db::{Collection, SecondaryIndex, Segment, Singleton};
+use s3db::{Collection, Entity, SecondaryIndex, Segment, Singleton};
 use serde::{Deserialize, Serialize};
 
 use super::entities::{OwnerRef, RepoConfig, ServerSettings, Visibility};
@@ -391,7 +391,7 @@ pub async fn release_repo_name(backend: &dyn Backend, cipher: &Cipher, full_name
         && pointer.is_some_and(|p| p.uid == *uid)
     {
         // `Conflict`: someone else holds the name by now.
-        backend.delete_cas(&REPO_NAME_INDEX.key(full_name)?, &etag).await?;
+        let _ = backend.delete_cas(&REPO_NAME_INDEX.key(full_name)?, &etag).await?;
     }
     Ok(())
 }
@@ -426,7 +426,7 @@ pub(crate) async fn release_unused_repo_name(
     }
     let (config, _) = get_repo_config(backend, uid.as_str(), cipher).await?;
     if config.full_name != full_name {
-        backend.delete_cas(&REPO_NAME_INDEX.key(full_name)?, &etag).await?;
+        let _ = backend.delete_cas(&REPO_NAME_INDEX.key(full_name)?, &etag).await?;
     }
     Ok(())
 }
@@ -456,7 +456,7 @@ pub(crate) async fn retire_repo_name(backend: &dyn Backend, cipher: &Cipher, ful
     let (config, _) = get_repo_config(backend, uid.as_str(), cipher).await?;
     if config.full_name != full_name {
         put_repo_redirect(backend, cipher, full_name, uid).await?;
-        backend.delete_cas(&REPO_NAME_INDEX.key(full_name)?, &etag).await?;
+        let _ = backend.delete_cas(&REPO_NAME_INDEX.key(full_name)?, &etag).await?;
     }
     Ok(())
 }
@@ -723,7 +723,7 @@ fn owner_index(owner: &OwnerRef) -> Collection {
         OwnerRef::User(uid) => ("user", uid),
         OwnerRef::Group(uid) => ("group", uid),
     };
-    Collection::new_owned(format!("{}/repo-owner/{kind}/{uid}", super::INDEX_PREFIX))
+    Collection::new_owned(format!("{}/repo-owner/{kind}/{uid}", super::INDEX_PREFIX)).without_history()
 }
 
 /// Marks `repo_uid` as owned by `owner` — lets `auth::web::profile` list a
@@ -756,7 +756,7 @@ pub async fn index_owner(backend: &dyn Backend, cipher: &Cipher, owner: &OwnerRe
     if owner_uid(owner).is_empty() {
         return Ok(());
     }
-    owner_index(owner)
+    let _ = owner_index(owner)
         .put(backend, cipher, repo_uid.as_str(), &(), None)
         .await?;
     Ok(())
@@ -921,7 +921,7 @@ pub(crate) async fn repo_bytes(backend: &dyn Backend, cipher: &Cipher, uid: &Uid
 }
 
 fn visible_index() -> Collection {
-    Collection::new_owned(format!("{}/repo-visible", super::INDEX_PREFIX))
+    Collection::new_owned(format!("{}/repo-visible", super::INDEX_PREFIX)).without_history()
 }
 
 /// Keeps `.conf/index/repo-visible/<repo-uid>.json` in sync with whether a
@@ -950,7 +950,7 @@ pub async fn set_visible_index(backend: &dyn Backend, cipher: &Cipher, repo_uid:
 ///
 /// The entry couldn't be written; one already there is no error.
 pub async fn index_visible(backend: &dyn Backend, cipher: &Cipher, repo_uid: &Uid) -> Result<()> {
-    visible_index()
+    let _ = visible_index()
         .put(backend, cipher, repo_uid.as_str(), &(), None)
         .await?;
     Ok(())
@@ -977,7 +977,7 @@ fn deleted_index_root() -> String {
 }
 
 fn deleted_index() -> Collection {
-    Collection::new_owned(deleted_index_root())
+    Collection::new_owned(deleted_index_root()).without_history()
 }
 
 /// Keeps `.conf/index/repo-deleted/<repo-uid>.json` in sync with whether a
@@ -1004,7 +1004,7 @@ pub async fn set_deleted_index(backend: &dyn Backend, cipher: &Cipher, repo_uid:
 ///
 /// The entry couldn't be written; one already there is no error.
 pub async fn index_deleted(backend: &dyn Backend, cipher: &Cipher, repo_uid: &Uid) -> Result<()> {
-    deleted_index()
+    let _ = deleted_index()
         .put(backend, cipher, repo_uid.as_str(), &(), None)
         .await?;
     Ok(())
@@ -1022,7 +1022,7 @@ pub async fn list_deleted_repo_uids(backend: &dyn Backend) -> Result<Vec<Uid>> {
 }
 
 fn mirrors_enabled_index() -> Collection {
-    Collection::new_owned(format!("{}/mirrors-enabled", super::INDEX_PREFIX))
+    Collection::new_owned(format!("{}/mirrors-enabled", super::INDEX_PREFIX)).without_history()
 }
 
 /// Keeps `.conf/index/mirrors-enabled/<repo-uid>.json` in sync with whether
@@ -1051,7 +1051,7 @@ pub async fn set_mirrors_enabled_index(
     if enabled {
         // `Cas::Conflict` means an entry is already there, which is exactly
         // the state being asked for — not a failure.
-        mirrors_enabled_index()
+        let _ = mirrors_enabled_index()
             .put(backend, cipher, repo_uid.as_str(), &(), None)
             .await?;
     } else {

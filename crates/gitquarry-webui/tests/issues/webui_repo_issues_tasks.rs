@@ -17,7 +17,7 @@ const BODY: &str = "- [ ] first\n- [x] second\n- [ ] third\n";
 async fn sessions(f: &TrackerFixture) -> (axum::Router, Session, Session) {
     gitquarry_test_support::user(&f.ctx, "alice", false).await;
     gitquarry_test_support::user(&f.ctx, "carol", false).await;
-    user::set_repo_perm(&f.ctx, "alice", "team/proj", Some(Permission::Developer), Locale::En)
+    let _ = user::set_repo_perm(&f.ctx, "alice", "team/proj", Some(Permission::Developer), Locale::En)
         .await
         .unwrap();
     let app = gitquarry_webui::webui::router(Arc::clone(&f.ctx));
@@ -127,7 +127,7 @@ async fn a_toggle_against_a_stale_version_is_refused() {
         fields: Default::default(),
         expected_version: None,
     };
-    issue::edit(&f.tracker, &f.target, created.number, edit, Locale::En)
+    let _ = issue::edit(&f.tracker, &f.target, created.number, edit, Locale::En)
         .await
         .unwrap();
 

@@ -50,7 +50,7 @@ async fn close_then_reopen_roundtrips_status() {
     let target = test_target();
     let milestone = create(&state, &target, "v1.0", "", "", "").await.unwrap();
 
-    close(&state, &target, milestone.number, gitquarry_i18n::Locale::En)
+    let _ = close(&state, &target, milestone.number, gitquarry_i18n::Locale::En)
         .await
         .unwrap();
     assert_eq!(
@@ -58,7 +58,7 @@ async fn close_then_reopen_roundtrips_status() {
         MilestoneStatus::Closed
     );
 
-    reopen(&state, &target, milestone.number, gitquarry_i18n::Locale::En)
+    let _ = reopen(&state, &target, milestone.number, gitquarry_i18n::Locale::En)
         .await
         .unwrap();
     assert_eq!(
@@ -74,7 +74,7 @@ async fn closing_an_already_closed_milestone_fails() {
     let target = test_target();
     let milestone = create(&state, &target, "v1.0", "", "", "").await.unwrap();
 
-    close(&state, &target, milestone.number, gitquarry_i18n::Locale::En)
+    let _ = close(&state, &target, milestone.number, gitquarry_i18n::Locale::En)
         .await
         .unwrap();
     assert!(
@@ -101,7 +101,7 @@ async fn edit_updates_title_description_and_due_date() {
         .await
         .unwrap();
 
-    edit(
+    let _ = edit(
         &state,
         &target,
         milestone.number,
@@ -309,7 +309,7 @@ async fn a_free_text_due_date_stored_earlier_still_loads_and_survives_an_unrelat
         due_date: "Q3 2026".to_string(),
         ..MilestoneMeta::default()
     };
-    gitquarry_tracker::storage::milestones::put_milestone(
+    let _ = gitquarry_tracker::storage::milestones::put_milestone(
         state.backend.as_ref(),
         &state.cipher,
         &target.uid,
@@ -322,7 +322,7 @@ async fn a_free_text_due_date_stored_earlier_still_loads_and_survives_an_unrelat
     assert_eq!(get(&state, &target, 1).await.unwrap().unwrap().due_date, "Q3 2026");
     assert_eq!(list(&state, &target).await.unwrap().items[0].due_date, "Q3 2026");
 
-    edit(
+    let _ = edit(
         &state,
         &target,
         1,
@@ -369,7 +369,7 @@ async fn list_orders_by_due_date_with_undated_and_free_text_last() {
     create(&state, &target, "late", "", "2027-06-01", "").await.unwrap();
     create(&state, &target, "undated", "", "", "").await.unwrap();
     create(&state, &target, "soon", "", "2026-01-15", "").await.unwrap();
-    gitquarry_tracker::storage::milestones::put_milestone(
+    let _ = gitquarry_tracker::storage::milestones::put_milestone(
         state.backend.as_ref(),
         &state.cipher,
         &target.uid,
@@ -416,7 +416,7 @@ async fn only_an_open_milestone_past_its_due_date_is_overdue() {
     assert!(!is_overdue(&undated, &today));
     assert!(!is_overdue(&free_text, &today));
 
-    close(&state, &target, past.number, gitquarry_i18n::Locale::En)
+    let _ = close(&state, &target, past.number, gitquarry_i18n::Locale::En)
         .await
         .unwrap();
     let closed = get(&state, &target, past.number).await.unwrap().unwrap();
@@ -453,7 +453,7 @@ async fn start_date_is_validated_ordered_against_the_due_date_and_editable() {
     .await
     .unwrap_err();
     assert!(is_invalid(&err), "{err:#}");
-    edit(
+    let _ = edit(
         &state,
         &target,
         milestone.number,

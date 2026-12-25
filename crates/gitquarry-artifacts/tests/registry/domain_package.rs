@@ -22,10 +22,10 @@ const LIMITS: Limits = Limits {
 };
 
 fn test_backend_and_cipher(root: &std::path::Path) -> (Arc<dyn s3db::Backend>, s3db_crypto::Cipher) {
-    let backend: Arc<dyn s3db::Backend> = Arc::new(LocalBackend::new(&LocalParams {
-        bucket: root.to_string_lossy().to_string(),
-        engine: LocalEngine::Redb,
-    }));
+    let backend: Arc<dyn s3db::Backend> = Arc::new(LocalBackend::new(&LocalParams::new(
+        root.to_string_lossy(),
+        LocalEngine::Redb,
+    )));
     let cipher = s3db_crypto::Cipher::derive("test passphrase", &[97u8; s3db_crypto::SALT_LEN]).unwrap();
     (backend, cipher)
 }
@@ -194,7 +194,7 @@ async fn publishing_into_an_existing_package_keeps_its_entry() {
         version_count: None,
         deleting: false,
     };
-    storage_package::put_package(backend.as_ref(), &cipher, "npm", "pkg", &existing, None)
+    let _ = storage_package::put_package(backend.as_ref(), &cipher, "npm", "pkg", &existing, None)
         .await
         .unwrap();
     let tarball = dir.path().join("pkg.tgz");
@@ -588,7 +588,7 @@ async fn a_package_stored_before_versions_were_counted_is_counted_by_listing() {
         version_count: None,
         deleting: false,
     };
-    storage_package::put_package(backend.as_ref(), &cipher, "npm", "pkg", &legacy, None)
+    let _ = storage_package::put_package(backend.as_ref(), &cipher, "npm", "pkg", &legacy, None)
         .await
         .unwrap();
     for version in ["1.0.0", "1.0.1"] {
@@ -596,7 +596,7 @@ async fn a_package_stored_before_versions_were_counted_is_counted_by_listing() {
             version: version.to_string(),
             ..Default::default()
         };
-        storage_package::put_package_version(backend.as_ref(), &cipher, "npm", "pkg", &stored, None)
+        let _ = storage_package::put_package_version(backend.as_ref(), &cipher, "npm", "pkg", &stored, None)
             .await
             .unwrap();
     }

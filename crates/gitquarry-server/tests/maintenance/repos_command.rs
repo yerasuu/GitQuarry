@@ -225,7 +225,7 @@ async fn a_failed_purge_is_audited_with_its_plan_and_error() {
         .unwrap()
         .unwrap();
     let stuck = format!("repos/{}/objects/pack/stuck.pack", resolved.uid.as_str());
-    ctx.backend().put_cas(&stuck, b"pack".to_vec(), None).await.unwrap();
+    let _ = ctx.backend().put_cas(&stuck, b"pack".to_vec(), None).await.unwrap();
     let lock = bucket.join(format!("{stuck}.s3dblock"));
     std::fs::set_permissions(&lock, std::fs::Permissions::from_mode(0o400)).unwrap();
     soft_delete_past_grace(&ctx, &resolved).await;
@@ -283,7 +283,7 @@ async fn soft_delete_past_grace(ctx: &AppContext, resolved: &gitquarry_core::app
         deleted_at: Some(now - repo::DELETE_GRACE_SECS - 100),
         ..current
     };
-    storage::settings::put_repo_config(
+    let _ = storage::settings::put_repo_config(
         ctx.backend().as_ref(),
         resolved.uid.as_str(),
         &backdated,
@@ -406,9 +406,10 @@ async fn usage_reports_owner_totals_against_their_quota_and_the_largest_repos() 
     let config = config(dir.path());
     let ctx = instance(dir.path()).await;
     let alice = gitquarry_test_support::account(&ctx, "alice", None).await;
-    gitquarry_core::auth::domain::user::set_storage_quota(&ctx, "alice", Some(1000), gitquarry_i18n::Locale::En)
-        .await
-        .unwrap();
+    let _ =
+        gitquarry_core::auth::domain::user::set_storage_quota(&ctx, "alice", Some(1000), gitquarry_i18n::Locale::En)
+            .await
+            .unwrap();
     let owner = gitquarry_core::storage::entities::OwnerRef::User(alice.uid.clone());
     for (name, owner, bytes) in [
         ("alice/big", Some(owner.clone()), 600),
@@ -484,7 +485,7 @@ async fn reconcile_usage_reports_drift_and_corrects_it_only_with_apply() {
             .unwrap();
     purging.deleted_at = Some(1);
     purging.purge_started_at = Some(2);
-    gitquarry_core::storage::settings::put_repo_config(
+    let _ = gitquarry_core::storage::settings::put_repo_config(
         backend.as_ref(),
         uids[3].as_str(),
         &purging,

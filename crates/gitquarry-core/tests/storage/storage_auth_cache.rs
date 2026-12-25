@@ -10,7 +10,7 @@ use gitquarry_core::config::Config;
 use gitquarry_core::storage::entities::{RepoConfig, Visibility};
 use gitquarry_core::storage::{Backend, Cas, build_backend, build_server_backend, settings};
 use gitquarry_i18n::Locale;
-use s3db::{BatchOp, BatchOutcome};
+use s3db::{BatchOp, BatchOutcome, Entity};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -101,7 +101,7 @@ async fn a_grant_revoked_and_a_repo_made_private_by_the_cli_reach_the_server() {
     };
     gitquarry_test_support::account(&cli, "rita", None).await;
     let repo = gitquarry_test_support::repo(&cli, REPO).await;
-    user::set_repo_perm(&cli, "rita", REPO, Some(Permission::Developer), Locale::En)
+    let _ = user::set_repo_perm(&cli, "rita", REPO, Some(Permission::Developer), Locale::En)
         .await
         .unwrap();
     let as_seen_by_the_server = || async {
@@ -118,7 +118,7 @@ async fn a_grant_revoked_and_a_repo_made_private_by_the_cli_reach_the_server() {
         (Some(Permission::Developer), Visibility::Public)
     );
 
-    user::set_repo_perm(&cli, "rita", REPO, None, Locale::En).await.unwrap();
+    let _ = user::set_repo_perm(&cli, "rita", REPO, None, Locale::En).await.unwrap();
     let (config, etag) = repo.remote.get_repo_config().await.unwrap();
     let private = RepoConfig {
         visibility: Visibility::Private,
@@ -149,7 +149,7 @@ async fn a_batch_or_a_bulk_delete_is_seen_at_once_by_its_own_process() {
     let backend = build_server_backend(config.bucket("main").unwrap()).unwrap().backend;
     let mut ops = Vec::new();
     for key in KEYS {
-        backend.put_cas(key, b"old".to_vec(), None).await.unwrap();
+        let _ = backend.put_cas(key, b"old".to_vec(), None).await.unwrap();
         let (_, expected_etag) = backend.get(key).await.unwrap();
         ops.push(BatchOp::Put {
             key: key.to_string(),
@@ -164,7 +164,7 @@ async fn a_batch_or_a_bulk_delete_is_seen_at_once_by_its_own_process() {
         assert_eq!(body(backend.as_ref(), key).await, b"new", "{key}");
     }
 
-    backend.delete_many(&KEYS.map(str::to_string)).await.unwrap();
+    let _ = backend.delete_many(&KEYS.map(str::to_string)).await.unwrap();
     for key in KEYS {
         assert_eq!(backend.get(key).await.unwrap().1, None, "{key}");
     }

@@ -105,7 +105,7 @@ async fn link_peer(observer: &FederationState, name: &str, web_base_url: &str) {
         git_base_url: web_base_url.to_string(),
         ..Default::default()
     };
-    access::put_peer(observer.backend.as_ref(), &observer.cipher, &peer, None)
+    let _ = access::put_peer(observer.backend.as_ref(), &observer.cipher, &peer, None)
         .await
         .unwrap();
 }
@@ -204,7 +204,7 @@ async fn auto_link_tick_ignores_banned_peers_as_sources() {
         banned: true,
         ..Default::default()
     };
-    access::put_peer(observer.backend.as_ref(), &observer.cipher, &banned, None)
+    let _ = access::put_peer(observer.backend.as_ref(), &observer.cipher, &banned, None)
         .await
         .unwrap();
 

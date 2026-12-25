@@ -41,7 +41,7 @@ async fn edit_repo(
     let resolved = ctx.resolve_repo(repo).await.unwrap().unwrap();
     let (mut config, etag) = resolved.remote.get_repo_config().await.unwrap();
     edit(&mut config);
-    gitquarry_core::storage::settings::put_repo_config(
+    let _ = gitquarry_core::storage::settings::put_repo_config(
         ctx.backend().as_ref(),
         resolved.uid.as_str(),
         &config,

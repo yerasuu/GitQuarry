@@ -134,10 +134,10 @@ async fn an_edit_replaces_and_clears_both_fields() {
     let (state, _fake) = test_state(dir.path()).await;
     let target = test_target();
     let issue = create(&state, &target, "Bug", "b", "alice").await.unwrap();
-    edit_fields(&state, &target, issue.number, fields(Some("high"), Some("feature")))
+    let _ = edit_fields(&state, &target, issue.number, fields(Some("high"), Some("feature")))
         .await
         .unwrap();
-    edit_fields(&state, &target, issue.number, fields(None, None))
+    let _ = edit_fields(&state, &target, issue.number, fields(None, None))
         .await
         .unwrap();
     let read = get(&state, &target, issue.number).await.unwrap().unwrap();

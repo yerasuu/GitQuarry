@@ -53,7 +53,7 @@ async fn fixture(dir: &Path) -> Fixture {
         .unwrap()
         .unwrap();
     for (user, permission) in [("bob", Permission::Developer), ("carol", Permission::Reporter)] {
-        gitquarry_core::domain::repo::set_permission(&ctx, &resolved.uid, user, Some(permission), Locale::En)
+        let _ = gitquarry_core::domain::repo::set_permission(&ctx, &resolved.uid, user, Some(permission), Locale::En)
             .await
             .unwrap();
     }
@@ -569,7 +569,7 @@ async fn a_reviewer_without_a_grant_is_not_listed_as_approving_or_blocking() {
     assert_eq!(view["reviews"]["changes_requested_by"], json!(["carol"]));
 
     for name in ["bob", "carol"] {
-        gitquarry_core::domain::repo::set_permission(&fx.ctx, &fx.repo, name, None, Locale::En)
+        let _ = gitquarry_core::domain::repo::set_permission(&fx.ctx, &fx.repo, name, None, Locale::En)
             .await
             .unwrap();
     }
@@ -749,14 +749,14 @@ async fn a_required_reviewer_without_a_grant_blocks_and_the_refusal_says_so() {
             .await
             .unwrap()
     };
-    require("alice, carol").await;
+    let _ = require("alice, carol").await;
 
     let page = fx.post(&merge, &bob, json!({})).await;
     assert_eq!(code(&page), "merge_blocked", "{}", page.body);
     assert!(page.body.contains("alice, carol"), "{}", page.body);
     assert!(!page.body.contains("without access"), "{}", page.body);
 
-    gitquarry_core::domain::repo::set_permission(&fx.ctx, &fx.repo, "carol", None, Locale::En)
+    let _ = gitquarry_core::domain::repo::set_permission(&fx.ctx, &fx.repo, "carol", None, Locale::En)
         .await
         .unwrap();
     let review = fx
@@ -779,7 +779,7 @@ async fn a_required_reviewer_without_a_grant_blocks_and_the_refusal_says_so() {
         assert!(page.body.contains("required reviewers"), "{uri}: {}", page.body);
     }
 
-    require("").await;
+    let _ = require("").await;
     let page = fx.post(&merge, &bob, json!({})).await;
     assert_eq!(page.status, StatusCode::OK, "{}", page.body);
 }
@@ -1184,7 +1184,7 @@ async fn a_source_fork_is_named_only_to_a_token_that_may_see_it() {
             archived: false,
             is_template: false,
         };
-        repo::set_conf(&fx.ctx, &fork, patch).await.unwrap();
+        let _ = repo::set_conf(&fx.ctx, &fork, patch).await.unwrap();
     };
     set_visibility(Visibility::Private).await;
     let naming_both = async |owner: &Uid| {
@@ -1220,7 +1220,7 @@ async fn a_source_fork_is_named_only_to_a_token_that_may_see_it() {
         assert_eq!(named(bearer).await, Value::Null);
     }
     let config = format!("repos/{}/.conf/config.json", fork.uid);
-    fx.ctx.backend().delete(&config).await.unwrap();
+    let _ = fx.ctx.backend().delete(&config).await.unwrap();
     assert_eq!(named(&bob_both).await, Value::Null);
 }
 
@@ -1384,7 +1384,7 @@ async fn damage(fx: &Fixture, prefix: &str) {
         .unwrap();
     let mut record = record.unwrap();
     record["created_at"] = json!(5);
-    records
+    let _ = records
         .put(backend.as_ref(), &fx.ctx.cipher, &name, &record, etag.as_deref())
         .await
         .unwrap();

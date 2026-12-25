@@ -100,7 +100,7 @@ impl Fixture {
             .unwrap()
             .unwrap();
         edit(&mut stored);
-        publish::update(&self.ctx, &self.repo.uid, &stored, &etag).await?;
+        let _ = publish::update(&self.ctx, &self.repo.uid, &stored, &etag).await?;
         stored.remote_url = self.mirror.remote_url.clone();
         self.mirror = stored;
         Ok(())
@@ -119,9 +119,14 @@ async fn allow_host(ctx: &AppContext, host: &str) {
         .await
         .unwrap();
     settings.mirror_extra_hosts.push(host.to_string());
-    gitquarry_core::storage::settings::put_settings(ctx.backend().as_ref(), &settings, etag.as_deref(), &ctx.cipher)
-        .await
-        .unwrap();
+    let _ = gitquarry_core::storage::settings::put_settings(
+        ctx.backend().as_ref(),
+        &settings,
+        etag.as_deref(),
+        &ctx.cipher,
+    )
+    .await
+    .unwrap();
 }
 
 async fn public_ref(public: &Path, name: &str) -> Option<String> {

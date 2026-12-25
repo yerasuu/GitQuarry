@@ -65,7 +65,7 @@ impl Instance {
             .unwrap();
         let mut user = user.unwrap();
         user.favorites_public = true;
-        access::put_user(self.ctx.backend().as_ref(), &self.ctx.cipher, &user, etag.as_deref())
+        let _ = access::put_user(self.ctx.backend().as_ref(), &self.ctx.cipher, &user, etag.as_deref())
             .await
             .unwrap();
     }
@@ -209,7 +209,7 @@ async fn profile_shows_star_count_only_for_starred_repos() {
     let alice = gq.user("alice", false).await;
     let starred = gq.repo("alice/starred", &alice, None, Visibility::Public).await;
     gq.repo("alice/unstarred", &alice, None, Visibility::Public).await;
-    gitquarry_core::domain::repo::toggle_star(&gq.ctx, "alice", &starred)
+    let _ = gitquarry_core::domain::repo::toggle_star(&gq.ctx, "alice", &starred)
         .await
         .unwrap()
         .unwrap();

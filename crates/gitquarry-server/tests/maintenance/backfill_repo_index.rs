@@ -46,18 +46,18 @@ async fn unindexed_repo(backend: &Arc<dyn Backend>, cipher: &Cipher) -> (Uid, Us
         repos: [(repo.clone(), Permission::Owner)].into(),
         ..Default::default()
     };
-    access::put_user(backend.as_ref(), cipher, &alice, None).await.unwrap();
+    let _ = access::put_user(backend.as_ref(), cipher, &alice, None).await.unwrap();
     let config = RepoConfig {
         full_name: "alice/proj".to_string(),
         visibility: Visibility::Public,
         owner: Some(OwnerRef::User(alice.uid.clone())),
         ..Default::default()
     };
-    settings::put_repo_config(backend.as_ref(), repo.as_str(), &config, None, cipher)
+    let _ = settings::put_repo_config(backend.as_ref(), repo.as_str(), &config, None, cipher)
         .await
         .unwrap();
     let refs = format!("repos/{repo}/refs.json");
-    backend.put_cas(&refs, b"data".to_vec(), None).await.unwrap();
+    let _ = backend.put_cas(&refs, b"data".to_vec(), None).await.unwrap();
     (repo, alice)
 }
 
@@ -94,7 +94,7 @@ async fn an_entry_that_cannot_be_written_fails_the_command() {
         let key = format!(".conf/index/{entry}");
         let path = bucket.join(&key);
         assert!(path.is_file(), "{entry} not written");
-        backend.delete(&key).await.unwrap();
+        let _ = backend.delete(&key).await.unwrap();
         std::fs::create_dir(&path).unwrap();
 
         let out = backfill(&config);
@@ -122,7 +122,7 @@ async fn a_user_that_cannot_be_parsed_fails_the_command() {
     let (repo, alice) = unindexed_repo(&backend, &cipher).await;
     let key = ".conf/users/mallory.json";
     let sealed = cipher.seal(key, b"not a user", CompressionStrategy::None).unwrap();
-    backend.put_cas(key, sealed, None).await.unwrap();
+    let _ = backend.put_cas(key, sealed, None).await.unwrap();
 
     // Once with entries to write, once with none left.
     for _ in 0..2 {
@@ -148,7 +148,7 @@ async fn a_user_that_cannot_be_decrypted_stops_the_command_before_it_writes() {
         .await
         .unwrap();
     let (repo, alice) = unindexed_repo(&backend, &cipher).await;
-    backend
+    let _ = backend
         .put_cas(".conf/users/mallory.json", b"garbage".to_vec(), None)
         .await
         .unwrap();

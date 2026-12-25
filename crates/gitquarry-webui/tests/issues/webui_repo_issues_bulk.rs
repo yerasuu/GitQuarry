@@ -13,7 +13,7 @@ use std::sync::Arc;
 
 async fn developer_session(f: &TrackerFixture) -> (axum::Router, Session) {
     gitquarry_test_support::user(&f.ctx, "carol", false).await;
-    user::set_repo_perm(&f.ctx, "carol", "team/proj", Some(Permission::Developer), Locale::En)
+    let _ = user::set_repo_perm(&f.ctx, "carol", "team/proj", Some(Permission::Developer), Locale::En)
         .await
         .unwrap();
     let app = gitquarry_webui::webui::router(Arc::clone(&f.ctx));
@@ -29,7 +29,7 @@ async fn with_labels(f: &TrackerFixture, labels: &[&str]) {
             name: (*name).to_string(),
             color: "#d73a4a".to_string(),
         }));
-    gitquarry_core::storage::settings::put_repo_config(
+    let _ = gitquarry_core::storage::settings::put_repo_config(
         f.ctx.backend().as_ref(),
         f.repo.uid.as_str(),
         &config,
@@ -105,7 +105,7 @@ async fn bulk_sets_and_clears_the_assignee() {
     let f = tracker_fixture(&[]).await;
     issues(&f, 2).await;
     gitquarry_test_support::user(&f.ctx, "bob", false).await;
-    user::set_repo_perm(&f.ctx, "bob", "team/proj", Some(Permission::Reporter), Locale::En)
+    let _ = user::set_repo_perm(&f.ctx, "bob", "team/proj", Some(Permission::Reporter), Locale::En)
         .await
         .unwrap();
     let (app, carol) = developer_session(&f).await;
@@ -137,7 +137,7 @@ async fn bulk_reports_each_issue_it_could_not_change_and_changes_the_rest() {
         .await
         .unwrap()
         .number;
-    milestone::close(&f.tracker, &f.target, closed, Locale::En)
+    let _ = milestone::close(&f.tracker, &f.target, closed, Locale::En)
         .await
         .unwrap();
     let (app, carol) = developer_session(&f).await;

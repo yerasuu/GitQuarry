@@ -14,7 +14,7 @@ use std::sync::Arc;
 
 async fn developer_session(f: &TrackerFixture) -> (axum::Router, Session) {
     gitquarry_test_support::user(&f.ctx, "alice", false).await;
-    user::set_repo_perm(&f.ctx, "alice", "team/proj", Some(Permission::Developer), Locale::En)
+    let _ = user::set_repo_perm(&f.ctx, "alice", "team/proj", Some(Permission::Developer), Locale::En)
         .await
         .unwrap();
     let app = gitquarry_webui::webui::router(Arc::clone(&f.ctx));
@@ -94,7 +94,7 @@ async fn someone_else_retitles(f: &TrackerFixture, number: u64, title: &str) {
         fields: Default::default(),
         expected_version: None,
     };
-    issue::edit(&f.tracker, &f.target, number, edit, Locale::En)
+    let _ = issue::edit(&f.tracker, &f.target, number, edit, Locale::En)
         .await
         .unwrap();
 }
@@ -179,7 +179,7 @@ async fn a_comment_save_after_another_edit_of_it_goes_back_with_a_notice() {
         expected_version: None,
         is_moderator: false,
     };
-    issue::edit_comment(
+    let _ = issue::edit_comment(
         &f.tracker,
         &f.target,
         created.number,
@@ -225,7 +225,7 @@ async fn a_milestone_save_after_someone_elses_goes_back_with_a_notice() {
         start_date: "",
         expected_version: None,
     };
-    milestone::edit(&f.tracker, &f.target, created.number, edit, Locale::En)
+    let _ = milestone::edit(&f.tracker, &f.target, created.number, edit, Locale::En)
         .await
         .unwrap();
 

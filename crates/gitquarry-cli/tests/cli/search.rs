@@ -26,7 +26,7 @@ async fn search_repos_and_merge_requests_across_the_token() {
         title: "Fix the login form".to_string(),
         ..MergeRequestMeta::default()
     };
-    merge_requests::put_merge_request(server.ctx.backend().as_ref(), &server.ctx.cipher, &uid, &mr, None)
+    let _ = merge_requests::put_merge_request(server.ctx.backend().as_ref(), &server.ctx.cipher, &uid, &mr, None)
         .await
         .unwrap();
 

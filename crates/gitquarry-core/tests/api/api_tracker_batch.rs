@@ -57,7 +57,7 @@ async fn fixture(tracker: bool) -> Fixture {
         .unwrap()
         .unwrap();
     for (user, permission) in [("bob", Permission::Reporter), ("dave", Permission::Developer)] {
-        gitquarry_core::domain::repo::set_permission(&ctx, &repo.uid, user, Some(permission), Locale::En)
+        let _ = gitquarry_core::domain::repo::set_permission(&ctx, &repo.uid, user, Some(permission), Locale::En)
             .await
             .unwrap();
     }

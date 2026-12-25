@@ -122,7 +122,7 @@ pub struct IssueEvent {
 pub const MAX_EVENTS_READ: usize = 500;
 
 fn issue_events_collection(uid: &Uid, number: u64) -> Collection {
-    Collection::new_owned(format!("{REPOS_PREFIX}/{uid}/issues/{number}/events"))
+    Collection::new_owned(format!("{REPOS_PREFIX}/{uid}/issues/{number}/events")).without_history()
 }
 
 pub async fn add_issue_event(

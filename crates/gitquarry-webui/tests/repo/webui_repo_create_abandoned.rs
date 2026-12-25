@@ -32,7 +32,7 @@ async fn leave(path: &str, fields: &[(&str, &str)], suffix: &'static str, copied
     let (mut config, etag) = source.remote.get_repo_config().await.unwrap();
     config.is_template = true;
     let backend = ctx.backend();
-    settings::put_repo_config(
+    let _ = settings::put_repo_config(
         backend.as_ref(),
         source.uid.as_str(),
         &config,

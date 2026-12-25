@@ -79,7 +79,7 @@ async fn link(state: &FederationState, name: &str, url: &str) {
         git_base_url: url.to_string(),
         ..Default::default()
     };
-    access::put_peer(state.backend.as_ref(), &state.cipher, &peer, None)
+    let _ = access::put_peer(state.backend.as_ref(), &state.cipher, &peer, None)
         .await
         .unwrap();
 }
@@ -151,7 +151,7 @@ async fn an_action_that_worked_says_so_when_the_list_after_it_fails() {
 async fn a_peer_whose_record_cannot_be_read_is_not_reported_missing() {
     let dir = tempfile::tempdir().unwrap();
     let state = federation_state(dir.path(), "http://127.0.0.1:1");
-    state
+    let _ = state
         .backend
         .put_cas(".conf/peers/broken.json", b"not a sealed record".to_vec(), None)
         .await
@@ -188,7 +188,7 @@ async fn a_failed_read_of_the_ban_list_never_makes_a_sister_lift_the_bans() {
         git_base_url: b_url,
         ..Default::default()
     };
-    access::put_peer(a.backend.as_ref(), &a.cipher, &sister_of_a, None)
+    let _ = access::put_peer(a.backend.as_ref(), &a.cipher, &sister_of_a, None)
         .await
         .unwrap();
     link(&b, "a", "http://127.0.0.1:1").await;

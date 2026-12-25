@@ -76,7 +76,7 @@ async fn add_gpg_key_then_remove_by_fingerprint_roundtrips() {
     account(&ctx, "alice", None).await;
     let key = generate_key();
 
-    user::add_gpg_key(&ctx, "alice", &key, Locale::En).await.unwrap();
+    let _ = user::add_gpg_key(&ctx, "alice", &key, Locale::En).await.unwrap();
     let (user, _etag) = access::get_user(ctx.backend().as_ref(), &ctx.cipher, "alice")
         .await
         .unwrap();
@@ -85,7 +85,7 @@ async fn add_gpg_key_then_remove_by_fingerprint_roundtrips() {
     assert_eq!(user.gpg_keys[0].fingerprint.len(), 40);
     let fingerprint = user.gpg_keys[0].fingerprint.clone();
 
-    user::remove_gpg_key(&ctx, "alice", &fingerprint, Locale::En)
+    let _ = user::remove_gpg_key(&ctx, "alice", &fingerprint, Locale::En)
         .await
         .unwrap();
     let (user, _etag) = access::get_user(ctx.backend().as_ref(), &ctx.cipher, "alice")
@@ -103,7 +103,7 @@ async fn a_gpg_key_is_stored_once_and_an_unknown_one_is_not_removed() {
     let ctx = gitquarry_test_support::ctx(dir.path());
     account(&ctx, "alice", None).await;
     let key = generate_key();
-    user::add_gpg_key(&ctx, "alice", &key, Locale::En).await.unwrap();
+    let _ = user::add_gpg_key(&ctx, "alice", &key, Locale::En).await.unwrap();
 
     let error = user::add_gpg_key(&ctx, "alice", &key, Locale::En).await.unwrap_err();
     assert!(error.to_string().contains("already has"), "{error:#}");

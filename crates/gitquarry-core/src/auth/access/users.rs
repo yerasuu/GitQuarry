@@ -1,6 +1,6 @@
 //! [`User`] CRUD and listing.
 
-use crate::auth::entities::User;
+use crate::auth::entities::{User, UserIndexes};
 use crate::crypto::Cipher;
 use crate::storage::Backend;
 use crate::storage::Cas;
@@ -9,6 +9,7 @@ use crate::storage::undecodable::Undecodable;
 use crate::validate::MAX_EMAIL_LEN;
 use anyhow::{Context, Result, bail};
 use gitquarry_wire::PartialListing;
+use s3db::Entity;
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 

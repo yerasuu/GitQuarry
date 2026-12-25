@@ -368,7 +368,7 @@ pub(crate) async fn handler_avatar_upload_post(
         .into_temp_path();
     tokio::fs::write(&tmp, &buf).await?;
 
-    domain::user::set_avatar(&ctx, &me.username, content_type, &tmp, locale)
+    let _ = domain::user::set_avatar(&ctx, &me.username, content_type, &tmp, locale)
         .await
         .map_err(AppError::bad_request)?;
 
@@ -402,7 +402,7 @@ pub(crate) async fn handler_avatar_delete_post(
     require_csrf(&headers, &form.csrf)?;
     let locale = effective_locale(&ctx, &headers).await;
 
-    domain::user::remove_avatar(&ctx, &me.username, locale).await?;
+    let _ = domain::user::remove_avatar(&ctx, &me.username, locale).await?;
 
     gitquarry_core::storage::audit::record(
         ctx.backend().as_ref(),

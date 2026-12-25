@@ -229,7 +229,7 @@ async fn registering_a_key_after_a_miss_makes_the_commit_verify() {
     .unwrap();
     assert_eq!(before, None);
 
-    user::add_gpg_key(&ctx, "alice", &repo.armored_public, Locale::En)
+    let _ = user::add_gpg_key(&ctx, "alice", &repo.armored_public, Locale::En)
         .await
         .unwrap();
 
@@ -259,7 +259,7 @@ async fn removing_a_key_stops_it_vouching_for_an_already_verified_commit() {
     let ctx = ctx(dir.path());
     let backend = ctx.backend();
     account(&ctx, "alice", Some("test@example.com")).await;
-    user::add_gpg_key(&ctx, "alice", &repo.armored_public, Locale::En)
+    let _ = user::add_gpg_key(&ctx, "alice", &repo.armored_public, Locale::En)
         .await
         .unwrap();
 
@@ -276,7 +276,7 @@ async fn removing_a_key_stops_it_vouching_for_an_already_verified_commit() {
     assert_eq!(verified, Some(CommitSigner::User("alice".to_string())));
 
     let fingerprint = gitquarry_gpg::fingerprint(&repo.armored_public).await.unwrap();
-    user::remove_gpg_key(&ctx, "alice", &fingerprint, Locale::En)
+    let _ = user::remove_gpg_key(&ctx, "alice", &fingerprint, Locale::En)
         .await
         .unwrap();
 

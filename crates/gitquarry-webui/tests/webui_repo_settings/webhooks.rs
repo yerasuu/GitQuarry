@@ -319,7 +319,7 @@ async fn a_private_repos_webhooks_are_not_found_by_those_who_cant_see_it() {
         .unwrap();
     gq.user("stranger", false).await;
     gq.user("maint", false).await;
-    gitquarry_core::domain::repo::set_permission(
+    let _ = gitquarry_core::domain::repo::set_permission(
         &gq.ctx,
         &private.uid,
         "maint",

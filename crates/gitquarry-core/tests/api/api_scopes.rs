@@ -31,7 +31,7 @@ async fn edit_user(ctx: &AppContext, username: &str, edit: impl FnOnce(&mut User
         .unwrap();
     let mut user = user.unwrap();
     edit(&mut user);
-    access::put_user(ctx.backend().as_ref(), &ctx.cipher, &user, etag.as_deref())
+    let _ = access::put_user(ctx.backend().as_ref(), &ctx.cipher, &user, etag.as_deref())
         .await
         .unwrap();
 }

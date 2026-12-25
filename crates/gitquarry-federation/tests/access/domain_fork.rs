@@ -55,7 +55,7 @@ async fn request_fork_rejects_a_browse_only_peer() {
         banned_by: String::new(),
         ..Default::default()
     };
-    access::put_peer(backend, &cipher, &peer, None).await.unwrap();
+    let _ = access::put_peer(backend, &cipher, &peer, None).await.unwrap();
 
     let core = CoreClient::new("http://127.0.0.1:1/_internal".to_string(), "secret".to_string()).unwrap();
     let dest_uid = Uid::new();
@@ -97,7 +97,7 @@ async fn request_fork_rejects_a_banned_peer_even_at_full_access_level() {
         banned_by: "alice".to_string(),
         ..Default::default()
     };
-    access::put_peer(backend, &cipher, &peer, None).await.unwrap();
+    let _ = access::put_peer(backend, &cipher, &peer, None).await.unwrap();
 
     let core = CoreClient::new("http://127.0.0.1:1/_internal".to_string(), "secret".to_string()).unwrap();
     let dest_uid = Uid::new();
@@ -158,7 +158,7 @@ async fn fork_from_a_peer_listing_demo(source: &str) -> (anyhow::Result<bool>, u
         access_level: PeerAccessLevel::BrowseAndFork,
         ..Default::default()
     };
-    access::put_peer(backend.as_ref(), &cipher, &peer, None).await.unwrap();
+    let _ = access::put_peer(backend.as_ref(), &cipher, &peer, None).await.unwrap();
     let core = CoreClient::new(format!("{core_url}/_internal"), "secret".to_string()).unwrap();
     let dest_uid = Uid::new();
     let outcome = request_fork(

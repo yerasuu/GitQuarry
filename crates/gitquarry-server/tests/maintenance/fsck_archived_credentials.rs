@@ -3,7 +3,7 @@
 //! deleted before deletes purged them (#355): what a dry run reports, what
 //! `--apply` forgets, and what it must leave alone.
 
-use gitquarry_core::config::{LocalEngine, LocalParams};
+use gitquarry_core::config::{BackendConfig, LocalEngine, LocalParams};
 use gitquarry_core::storage::{Backend, list_all_keys};
 use gitquarry_test_support::{backend, cipher};
 use s3db::Collection;
@@ -31,7 +31,7 @@ const DELETED: [(&str, &str); 7] = [
 
 async fn put(b: &dyn Backend, prefix: &str, name: &str) {
     let value = BTreeMap::from([("token", SECRET)]);
-    Collection::new_owned(prefix.to_string())
+    let _ = Collection::new_owned(prefix.to_string())
         .put(b, &cipher(), name, &value, None)
         .await
         .unwrap();
@@ -212,21 +212,17 @@ async fn copies_of_a_sisters_secret_are_swept_on_either_engine() {
     for (engine, name) in [(FILES, "files"), (LocalEngine::Redb, "redb")] {
         let dir = tempfile::tempdir().unwrap();
         let bucket = bucket(dir.path());
-        let open = || {
-            s3db::LocalBackend::new(&LocalParams {
-                bucket: bucket.to_string_lossy().to_string(),
-                engine,
-            })
-        };
-        put_and_delete(&open(), ".conf/peer-tokens/", "sis-gone").await;
-        put(&open(), ".conf/peer-tokens/", "sis-live").await;
+        let params = BackendConfig::Local(LocalParams::new(bucket.to_string_lossy(), engine));
+        let open = || gitquarry_config::open_bucket(&params).unwrap();
+        put_and_delete(open().as_ref(), ".conf/peer-tokens/", "sis-gone").await;
+        put(open().as_ref(), ".conf/peer-tokens/", "sis-live").await;
         let config = config(dir.path(), &bucket, name);
 
         let (out, text) = fsck(&config, &["--apply"]);
 
         assert!(out.status.success(), "{text}");
         assert!(text.contains("verified: 1 archived copies forgotten"), "{name}: {text}");
-        let left = list_all_keys(&open(), ".conf/peer-tokens/").await.unwrap();
+        let left = list_all_keys(open().as_ref(), ".conf/peer-tokens/").await.unwrap();
         assert!(!left.iter().any(|key| key.contains(".history/")), "{name}: {left:?}");
         assert!(
             left.iter().any(|key| key.ends_with("/sis-live.json")),
@@ -241,10 +237,7 @@ async fn apply_fails_when_a_copy_survives_the_purge() {
     let bucket = bucket(dir.path());
     // The Files engine stores one file per key, so a read-only directory
     // makes the bucket refuse exactly the deletes under it.
-    let files = s3db::LocalBackend::new(&LocalParams {
-        bucket: bucket.to_string_lossy().to_string(),
-        engine: FILES,
-    });
+    let files = s3db::LocalBackend::new(&LocalParams::new(bucket.to_string_lossy(), FILES));
     put_and_delete(&files, ".conf/users", "ghost").await;
     let config = config(dir.path(), &bucket, "files");
     let locked = bucket.join(".conf/users/.history/ghost");

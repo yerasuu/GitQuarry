@@ -161,7 +161,7 @@ async fn a_fork_over_the_quota_is_a_form_error() {
     let source = gq.ctx.resolve_repo("alice/web").await.unwrap().unwrap();
     let (mut config, etag) = source.remote.get_repo_config().await.unwrap();
     config.pack_bytes = 500;
-    gitquarry_core::storage::settings::put_repo_config(
+    let _ = gitquarry_core::storage::settings::put_repo_config(
         gq.ctx.backend().as_ref(),
         source.uid.as_str(),
         &config,
@@ -170,9 +170,10 @@ async fn a_fork_over_the_quota_is_a_form_error() {
     )
     .await
     .unwrap();
-    gitquarry_core::auth::domain::user::set_storage_quota(&gq.ctx, "alice", Some(499), gitquarry_i18n::Locale::En)
-        .await
-        .unwrap();
+    let _ =
+        gitquarry_core::auth::domain::user::set_storage_quota(&gq.ctx, "alice", Some(499), gitquarry_i18n::Locale::En)
+            .await
+            .unwrap();
 
     let page = gq.fork_into("alice", false).await;
 

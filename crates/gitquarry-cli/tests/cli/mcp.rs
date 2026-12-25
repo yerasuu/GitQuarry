@@ -984,7 +984,7 @@ async fn a_long_list_inside_an_item_is_cut_and_marked() {
         labels: (0..150).map(|n| format!("label-{n}")).collect(),
         ..MergeRequestMeta::default()
     };
-    merge_requests::put_merge_request(server.ctx.backend().as_ref(), &server.ctx.cipher, &uid, &mr, None)
+    let _ = merge_requests::put_merge_request(server.ctx.backend().as_ref(), &server.ctx.cipher, &uid, &mr, None)
         .await
         .unwrap();
     let mut session = Session::read_only(&server).await;

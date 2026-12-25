@@ -82,7 +82,7 @@ async fn seed(root: &Path, key_pub: &str) {
     gitquarry_test_support::user(&ctx, "alice", true).await;
     gitquarry_test_support::user(&ctx, "canary", false).await;
     let locale = gitquarry_i18n::Locale::En;
-    gitquarry_core::auth::domain::user::add_pubkey(&ctx, "canary", key_pub.trim(), locale)
+    let _ = gitquarry_core::auth::domain::user::add_pubkey(&ctx, "canary", key_pub.trim(), locale)
         .await
         .unwrap();
     let owner = gitquarry_core::domain::repo::resolve_owner_ref(&ctx, "alice")
@@ -95,9 +95,10 @@ async fn seed(root: &Path, key_pub: &str) {
     let work = Work::new().await;
     work.commit(&[("README", "canary\n")], "seed").await;
     work.push(&repo, "refs/heads/main").await;
-    gitquarry_core::auth::domain::user::set_repo_perm(&ctx, "canary", REPO, Some(Permission::Developer), locale)
-        .await
-        .unwrap();
+    let _ =
+        gitquarry_core::auth::domain::user::set_repo_perm(&ctx, "canary", REPO, Some(Permission::Developer), locale)
+            .await
+            .unwrap();
 }
 
 /// The binary, killed on drop if a failed assertion leaves it running.

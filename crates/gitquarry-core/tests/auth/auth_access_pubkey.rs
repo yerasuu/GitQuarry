@@ -68,7 +68,7 @@ async fn a_claimed_fingerprint_resolves_only_while_the_user_still_holds_that_key
         secondary_emails: Default::default(),
         saved_filters: Default::default(),
     };
-    access::put_user(&*backend, &cipher, &user, None).await.unwrap();
+    let _ = access::put_user(&*backend, &cipher, &user, None).await.unwrap();
 
     let held = key_fingerprint(OTHER_KEY).unwrap();
     assert!(access::claim_pubkey(&*backend, &cipher, &held, "alice").await.unwrap());

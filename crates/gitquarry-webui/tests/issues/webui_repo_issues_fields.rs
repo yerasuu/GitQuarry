@@ -189,7 +189,7 @@ async fn the_issues_list_shows_priority_and_kind_badges() {
 async fn a_custom_name_shows_and_a_removed_id_shows_bare() {
     let f = tracker_fixture(&[]).await;
     let number = issue_with(&f, "Bug", Some("low"), Some("bug")).await;
-    gitquarry_core::domain::issue_fields::set_choices(
+    let _ = gitquarry_core::domain::issue_fields::set_choices(
         &f.ctx,
         &f.repo,
         IssueField::Priority,
@@ -199,7 +199,7 @@ async fn a_custom_name_shows_and_a_removed_id_shows_bare() {
     )
     .await
     .unwrap();
-    gitquarry_core::domain::issue_fields::set_choices(
+    let _ = gitquarry_core::domain::issue_fields::set_choices(
         &f.ctx,
         &f.repo,
         IssueField::Kind,
@@ -272,7 +272,7 @@ async fn sorting_by_priority_follows_the_configured_order_with_unset_last() {
 
     // Reordering the repo's list reorders the sort; an id no longer in the
     // list sorts with the unset ones.
-    gitquarry_core::domain::issue_fields::set_choices(
+    let _ = gitquarry_core::domain::issue_fields::set_choices(
         &f.ctx,
         &f.repo,
         IssueField::Priority,

@@ -24,7 +24,7 @@ async fn set_get_list_and_delete_round_trip() {
     let uid = Uid::from("team/proj".to_string());
 
     let mirror = sample_mirror("m1");
-    set_external_mirror(backend, &cipher, &uid, &mirror, None)
+    let _ = set_external_mirror(backend, &cipher, &uid, &mirror, None)
         .await
         .unwrap();
 
@@ -50,7 +50,7 @@ async fn listing_skips_what_is_stored_under_each_mirror() {
     let backend = backend.as_ref();
     let cipher = cipher();
     let uid = Uid::from("team/proj".to_string());
-    set_external_mirror(backend, &cipher, &uid, &sample_mirror("m1"), None)
+    let _ = set_external_mirror(backend, &cipher, &uid, &sample_mirror("m1"), None)
         .await
         .unwrap();
     let link = ExternalPrLink {
@@ -58,14 +58,14 @@ async fn listing_skips_what_is_stored_under_each_mirror() {
         external_number: 42,
         ..Default::default()
     };
-    put_mr_link(backend, &cipher, &uid, "m1", &link, None).await.unwrap();
+    let _ = put_mr_link(backend, &cipher, &uid, "m1", &link, None).await.unwrap();
     let records = s3db::Collection::new_owned(format!(
         "{}/{uid}/mirrors/m1/pending-deletions",
         gitquarry_core::storage::REPOS_PREFIX
     ));
     let record = gitquarry_mirror_external::deletion::PendingDeletion::default();
     for name in ["kept", "deleted"] {
-        records.put(backend, &cipher, name, &record, None).await.unwrap();
+        let _ = records.put(backend, &cipher, name, &record, None).await.unwrap();
     }
     records.delete(backend, &cipher, "deleted").await.unwrap();
 
@@ -100,7 +100,7 @@ async fn update_last_synced_records_sha_and_marks_in_sync() {
     let cipher = cipher();
     let uid = Uid::from("team/proj".to_string());
     let mirror = sample_mirror("m1");
-    set_external_mirror(backend, &cipher, &uid, &mirror, None)
+    let _ = set_external_mirror(backend, &cipher, &uid, &mirror, None)
         .await
         .unwrap();
 
@@ -122,7 +122,7 @@ async fn set_ref_status_leaves_last_synced_untouched() {
     let cipher = cipher();
     let uid = Uid::from("team/proj".to_string());
     let mirror = sample_mirror("m1");
-    set_external_mirror(backend, &cipher, &uid, &mirror, None)
+    let _ = set_external_mirror(backend, &cipher, &uid, &mirror, None)
         .await
         .unwrap();
     update_last_synced(backend, &cipher, &uid, "m1", "refs/heads/main", "abc123")
@@ -156,7 +156,7 @@ async fn mr_link_round_trips_and_lists_scoped_to_its_own_mirror() {
         remote_updated_cursor: "2024-01-01T00:00:00Z".to_string(),
         ..Default::default()
     };
-    put_mr_link(backend, &cipher, &uid, "m1", &link, None).await.unwrap();
+    let _ = put_mr_link(backend, &cipher, &uid, "m1", &link, None).await.unwrap();
 
     let (fetched, etag) = get_mr_link(backend, &cipher, &uid, "m1", 1).await.unwrap();
     assert_eq!(fetched.unwrap().external_number, 42);
@@ -177,7 +177,7 @@ async fn a_whole_mirror_failure_is_recorded_and_cleared_on_recovery() {
     let backend = backend.as_ref();
     let cipher = cipher();
     let uid = Uid::from("team/proj".to_string());
-    set_external_mirror(backend, &cipher, &uid, &sample_mirror("m1"), None)
+    let _ = set_external_mirror(backend, &cipher, &uid, &sample_mirror("m1"), None)
         .await
         .unwrap();
     assert!(
@@ -231,7 +231,7 @@ async fn a_recorded_failure_never_carries_an_embedded_token() {
     let backend = backend.as_ref();
     let cipher = cipher();
     let uid = Uid::from("team/proj".to_string());
-    set_external_mirror(backend, &cipher, &uid, &sample_mirror("m1"), None)
+    let _ = set_external_mirror(backend, &cipher, &uid, &sample_mirror("m1"), None)
         .await
         .unwrap();
 

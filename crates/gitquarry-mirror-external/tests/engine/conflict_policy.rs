@@ -100,7 +100,7 @@ impl World {
             .await
             .unwrap();
         settings.mirror_extra_hosts.push("example.invalid".to_string());
-        gitquarry_core::storage::settings::put_settings(
+        let _ = gitquarry_core::storage::settings::put_settings(
             ctx.backend().as_ref(),
             &settings,
             etag.as_deref(),
@@ -271,10 +271,8 @@ impl World {
     /// refs and the forced overwrites: its cache goes on answering with them, whatever
     /// another process writes.
     async fn server(&self) -> (AppContext, ResolvedRepo) {
-        let config = CacheConfig {
-            ttl: Duration::from_secs(60 * 60),
-            ..Default::default()
-        };
+        let mut config = CacheConfig::default();
+        config.ttl = Duration::from_secs(60 * 60);
         let server = AppContext {
             backend: Arc::new(CachedBackend::new(self.ctx.backend(), config)),
             ..ctx(&self._root.path().join("server"))
@@ -290,7 +288,7 @@ impl World {
         let (mut config, etag) = self.repo.remote.get_repo_config().await.unwrap();
         config.protected_branches.extend(branch.map(ToString::to_string));
         config.protected_tags.extend(tag.map(ToString::to_string));
-        gitquarry_core::storage::settings::put_repo_config(
+        let _ = gitquarry_core::storage::settings::put_repo_config(
             self.ctx.backend().as_ref(),
             self.repo.uid.as_str(),
             &config,
@@ -583,7 +581,7 @@ async fn a_branch_another_process_has_just_protected_or_made_default_is_not_reso
     w.protect(Some("stable"), None).await;
     let (mut manifest, etag) = w.repo.remote.get_manifest().await.unwrap();
     manifest.head = Some(branch("trunk"));
-    w.repo.remote.put_manifest(&manifest, etag.as_deref()).await.unwrap();
+    let _ = w.repo.remote.put_manifest(&manifest, etag.as_deref()).await.unwrap();
 
     let report = sync_mirror_once(&server, &repo, &w.mirror().await, SyncTrigger::Sweep)
         .await

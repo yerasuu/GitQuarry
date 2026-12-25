@@ -85,7 +85,7 @@ async fn diverged() -> Diverged {
             .await
             .unwrap();
     settings.mirror_extra_hosts = vec!["http://127.0.0.1".to_string()];
-    gitquarry_core::storage::settings::put_settings(
+    let _ = gitquarry_core::storage::settings::put_settings(
         gq.ctx.backend().as_ref(),
         &settings,
         etag.as_deref(),
@@ -255,7 +255,7 @@ async fn a_failing_remote_reports_an_error_without_the_token() {
     // Same host and port, so the stored token stays: a repo the forge
     // doesn't have.
     stored.remote_url = stored.remote_url.replace("target.git", "missing.git");
-    gitquarry_mirror_external::domain::update(&d.gq.ctx, &resolved.uid, &stored, &etag)
+    let _ = gitquarry_mirror_external::domain::update(&d.gq.ctx, &resolved.uid, &stored, &etag)
         .await
         .unwrap();
     d.mirror = stored;

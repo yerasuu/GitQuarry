@@ -109,10 +109,7 @@ struct Env {
 
 async fn env_with(limits: Limits, core_url: String) -> Env {
     let dir = tempfile::tempdir().unwrap();
-    let backend = LocalBackend::new(&LocalParams {
-        bucket: dir.path().to_string_lossy().to_string(),
-        engine: LocalEngine::Redb,
-    });
+    let backend = LocalBackend::new(&LocalParams::new(dir.path().to_string_lossy(), LocalEngine::Redb));
     let cipher = s3db_crypto::Cipher::derive("test passphrase", &[101u8; s3db_crypto::SALT_LEN]).unwrap();
     let state = Arc::new(ArtifactsState::new(
         Arc::new(backend),
@@ -405,7 +402,7 @@ async fn a_file_whose_blob_is_gone_is_a_404_that_says_so_until_it_is_published_a
     let env = env().await;
     put_raw(&env, TOOL, "alice", &alice_ns(), b"tool bytes").await;
     let blob_key = format!("artifacts/blobs/{}", sha256_hex(b"tool bytes"));
-    env.state.backend.delete(&blob_key).await.unwrap();
+    let _ = env.state.backend.delete(&blob_key).await.unwrap();
 
     let answer = get_as(&env, Method::GET, TOOL, Some("alice"), &alice_ns()).await;
     assert_eq!(answer.status, StatusCode::NOT_FOUND);
@@ -1614,7 +1611,7 @@ fn a_damaged_package_record_is_logged_by_name_and_without_what_it_holds() {
             let (record, etag) = records.get::<serde_json::Value>(backend, cipher, "site").await.unwrap();
             let mut record = record.unwrap();
             record["owner"]["kind"] = "a-stored-secret".into();
-            records
+            let _ = records
                 .put(backend, cipher, "site", &record, etag.as_deref())
                 .await
                 .unwrap();

@@ -246,7 +246,7 @@ async fn issue_detail_shows_its_assigned_milestone() {
     let issue = gitquarry_tracker::domain::issue::create(&f.tracker, &f.target, "Bug", "b", "alice")
         .await
         .unwrap();
-    gitquarry_tracker::domain::issue::edit(
+    let _ = gitquarry_tracker::domain::issue::edit(
         &f.tracker,
         &f.target,
         issue.number,
@@ -364,7 +364,7 @@ async fn issue_edit_hides_a_tracker_failure_behind_the_generic_message() {
         .unwrap();
     let backend = f.ctx.backend();
     let (_, etag) = backend.get(&key).await.unwrap();
-    backend
+    let _ = backend
         .put_cas(&key, b"not a sealed object".to_vec(), etag.as_deref())
         .await
         .unwrap();
@@ -409,7 +409,7 @@ async fn issue_detail_links_only_the_first_50_distinct_hash_mentions() {
 
 async fn developer_session(f: &TrackerFixture) -> (axum::Router, Session) {
     gitquarry_test_support::user(&f.ctx, "carol", false).await;
-    user::set_repo_perm(&f.ctx, "carol", "team/proj", Some(Permission::Developer), Locale::En)
+    let _ = user::set_repo_perm(&f.ctx, "carol", "team/proj", Some(Permission::Developer), Locale::En)
         .await
         .unwrap();
     let app = gitquarry_webui::webui::router(Arc::clone(&f.ctx));

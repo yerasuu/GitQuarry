@@ -49,7 +49,7 @@ impl Server {
             .await
             .unwrap()
             .unwrap();
-        repo::set_permission(&ctx, &created.uid, "rita", Some(Permission::Reporter), Locale::En)
+        let _ = repo::set_permission(&ctx, &created.uid, "rita", Some(Permission::Reporter), Locale::En)
             .await
             .unwrap();
         repo::rename(&ctx, &created, OLD, NEW, bob, None, Locale::En)

@@ -170,7 +170,7 @@ async fn store_peer(state: &FederationState, name: &str, url: &str, banned: bool
         banned,
         ..Default::default()
     };
-    access::put_peer(state.backend.as_ref(), &state.cipher, &peer, None)
+    let _ = access::put_peer(state.backend.as_ref(), &state.cipher, &peer, None)
         .await
         .unwrap();
 }

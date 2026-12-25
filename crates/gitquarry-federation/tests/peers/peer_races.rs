@@ -10,7 +10,7 @@ use gitquarry_federation::user_error::UserError;
 use gitquarry_federation::validate::PeerTransport::AllowInsecure;
 use gitquarry_test_support::interrupted::{Before, Interrupted};
 use gitquarry_test_support::{backend, cipher};
-use s3db::{Backend, Cas, Cipher};
+use s3db::{Backend, Cas, Cipher, Entity};
 use std::sync::Arc;
 
 /// `acme` linked in a bucket where its rate limit changes right before the
@@ -23,7 +23,7 @@ async fn contended(bucket: &Arc<dyn Backend>, cipher: &Arc<Cipher>, acme: Peer) 
         ..acme
     };
     let (_, etag) = Peer::get(bucket.as_ref(), cipher, "acme").await.unwrap();
-    access::put_peer(bucket.as_ref(), cipher, &acme, etag.as_deref())
+    let _ = access::put_peer(bucket.as_ref(), cipher, &acme, etag.as_deref())
         .await
         .unwrap();
     let (other, cipher) = (Arc::clone(bucket), Arc::clone(cipher));
@@ -91,7 +91,7 @@ async fn spawn_sister(bucket: &dyn Backend, cipher: &Cipher) -> Peer {
         git_base_url: url,
         ..Default::default()
     };
-    access::put_peer(bucket, cipher, &peer, None).await.unwrap();
+    let _ = access::put_peer(bucket, cipher, &peer, None).await.unwrap();
     sister::request(bucket, cipher, "sis").await.unwrap();
     sister::confirm_after_handshake(bucket, cipher, "sis", "shared")
         .await

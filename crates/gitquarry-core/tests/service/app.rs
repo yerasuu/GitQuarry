@@ -220,7 +220,7 @@ fn test_ctx(root: &std::path::Path) -> (AppContext, Arc<CountingBackend>) {
 async fn backend_falls_back_to_the_shared_one_outside_any_request_scope() {
     let dir = tempfile::tempdir().unwrap();
     let (ctx, counting) = test_ctx(dir.path());
-    counting.put_cas("k", b"v".to_vec(), None).await.unwrap();
+    let _ = counting.put_cas("k", b"v".to_vec(), None).await.unwrap();
 
     ctx.backend().get("k").await.unwrap();
     ctx.backend().get("k").await.unwrap();
@@ -235,7 +235,7 @@ async fn backend_falls_back_to_the_shared_one_outside_any_request_scope() {
 async fn backend_dedupes_repeat_reads_inside_a_request_scope() {
     let dir = tempfile::tempdir().unwrap();
     let (ctx, counting) = test_ctx(dir.path());
-    counting.put_cas("k", b"v".to_vec(), None).await.unwrap();
+    let _ = counting.put_cas("k", b"v".to_vec(), None).await.unwrap();
 
     let cached: Arc<dyn Backend> = Arc::new(s3db::RequestCache::new(Arc::clone(&ctx.backend)));
     REQUEST_BACKEND
@@ -256,13 +256,14 @@ async fn backend_dedupes_repeat_reads_inside_a_request_scope() {
 async fn a_write_inside_the_scope_still_invalidates_the_cache() {
     let dir = tempfile::tempdir().unwrap();
     let (ctx, counting) = test_ctx(dir.path());
-    counting.put_cas("k", b"v1".to_vec(), None).await.unwrap();
+    let _ = counting.put_cas("k", b"v1".to_vec(), None).await.unwrap();
 
     let cached: Arc<dyn Backend> = Arc::new(s3db::RequestCache::new(Arc::clone(&ctx.backend)));
     REQUEST_BACKEND
         .scope(cached, async {
             let (_, etag) = ctx.backend().get("k").await.unwrap();
-            ctx.backend()
+            let _ = ctx
+                .backend()
                 .put_cas("k", b"v2".to_vec(), etag.as_deref())
                 .await
                 .unwrap();

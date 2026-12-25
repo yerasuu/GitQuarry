@@ -62,7 +62,7 @@ async fn link_round_trips_and_keys_are_hex_of_the_tag() {
     // A slash-bearing tag is one key, not a nested prefix.
     assert!(!link_key("v1/rc1").contains('/'));
 
-    put_release_link(backend, cipher, &uid, "m1", &sample("v1/rc1"), None)
+    let _ = put_release_link(backend, cipher, &uid, "m1", &sample("v1/rc1"), None)
         .await
         .unwrap();
     let (link, etag) = get_release_link(backend, cipher, &uid, "m1", "v1/rc1").await.unwrap();
@@ -117,7 +117,7 @@ async fn merge_creates_and_accumulates_under_conflicts() {
 async fn two_writers_at_once_both_keep_their_change() {
     let dir = tempfile::tempdir().unwrap();
     let b = backend(dir.path());
-    put_release_link(b.as_ref(), &cipher(), &uid(), "m1", &sample("v1"), None)
+    let _ = put_release_link(b.as_ref(), &cipher(), &uid(), "m1", &sample("v1"), None)
         .await
         .unwrap();
     let read = Arc::new(Barrier::new(2));
@@ -161,7 +161,7 @@ async fn delete_removes_the_tombstone_only() {
     let c = cipher();
     let (cipher, uid) = (&c, uid());
 
-    put_release_link(backend, cipher, &uid, "m1", &sample("v3"), None)
+    let _ = put_release_link(backend, cipher, &uid, "m1", &sample("v3"), None)
         .await
         .unwrap();
     delete_release_link(backend, cipher, &uid, "m1", "v3").await.unwrap();
@@ -184,7 +184,7 @@ async fn a_link_the_bucket_keeps_is_not_reported_deleted() {
     let backend = b.as_ref();
     let c = cipher();
     let (cipher, uid) = (&c, uid());
-    put_release_link(backend, cipher, &uid, "m1", &sample("v3"), None)
+    let _ = put_release_link(backend, cipher, &uid, "m1", &sample("v3"), None)
         .await
         .unwrap();
 

@@ -26,7 +26,7 @@ async fn set_email_gives_an_account_created_without_one_an_address() {
     account(&ctx, "alice", None).await;
     assert_eq!(email_of(&ctx, "alice").await, None);
 
-    user::set_email(&ctx, "alice", Some("alice@example.com"), Locale::En)
+    let _ = user::set_email(&ctx, "alice", Some("alice@example.com"), Locale::En)
         .await
         .unwrap();
     assert_eq!(email_of(&ctx, "alice").await.as_deref(), Some("alice@example.com"));
@@ -40,7 +40,7 @@ async fn a_newly_set_email_resolves_back_to_its_account() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = gitquarry_test_support::ctx(dir.path());
     account(&ctx, "alice", None).await;
-    user::set_email(&ctx, "alice", Some("alice@example.com"), Locale::En)
+    let _ = user::set_email(&ctx, "alice", Some("alice@example.com"), Locale::En)
         .await
         .unwrap();
 
@@ -56,7 +56,7 @@ async fn set_email_refuses_an_address_another_account_already_holds() {
     let ctx = gitquarry_test_support::ctx(dir.path());
     account(&ctx, "alice", None).await;
     account(&ctx, "bob", None).await;
-    user::set_email(&ctx, "alice", Some("shared@example.com"), Locale::En)
+    let _ = user::set_email(&ctx, "alice", Some("shared@example.com"), Locale::En)
         .await
         .unwrap();
 
@@ -78,10 +78,10 @@ async fn changing_an_email_frees_the_previous_one_for_reuse() {
     let ctx = gitquarry_test_support::ctx(dir.path());
     account(&ctx, "alice", None).await;
     account(&ctx, "bob", None).await;
-    user::set_email(&ctx, "alice", Some("first@example.com"), Locale::En)
+    let _ = user::set_email(&ctx, "alice", Some("first@example.com"), Locale::En)
         .await
         .unwrap();
-    user::set_email(&ctx, "alice", Some("second@example.com"), Locale::En)
+    let _ = user::set_email(&ctx, "alice", Some("second@example.com"), Locale::En)
         .await
         .unwrap();
 
@@ -91,7 +91,7 @@ async fn changing_an_email_frees_the_previous_one_for_reuse() {
         .unwrap();
     assert!(stale.is_none(), "the old address still resolves");
     // ...and someone else can now take it.
-    user::set_email(&ctx, "bob", Some("first@example.com"), Locale::En)
+    let _ = user::set_email(&ctx, "bob", Some("first@example.com"), Locale::En)
         .await
         .unwrap();
     assert_eq!(email_of(&ctx, "bob").await.as_deref(), Some("first@example.com"));
@@ -103,14 +103,14 @@ async fn set_email_none_clears_the_address_and_releases_the_claim() {
     let ctx = gitquarry_test_support::ctx(dir.path());
     account(&ctx, "alice", None).await;
     account(&ctx, "bob", None).await;
-    user::set_email(&ctx, "alice", Some("alice@example.com"), Locale::En)
+    let _ = user::set_email(&ctx, "alice", Some("alice@example.com"), Locale::En)
         .await
         .unwrap();
 
-    user::set_email(&ctx, "alice", None, Locale::En).await.unwrap();
+    let _ = user::set_email(&ctx, "alice", None, Locale::En).await.unwrap();
     assert_eq!(email_of(&ctx, "alice").await, None);
     // Released, not merely detached.
-    user::set_email(&ctx, "bob", Some("alice@example.com"), Locale::En)
+    let _ = user::set_email(&ctx, "bob", Some("alice@example.com"), Locale::En)
         .await
         .unwrap();
     assert_eq!(email_of(&ctx, "bob").await.as_deref(), Some("alice@example.com"));
@@ -142,11 +142,11 @@ async fn set_email_to_the_current_value_is_a_noop() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = gitquarry_test_support::ctx(dir.path());
     account(&ctx, "alice", None).await;
-    user::set_email(&ctx, "alice", Some("alice@example.com"), Locale::En)
+    let _ = user::set_email(&ctx, "alice", Some("alice@example.com"), Locale::En)
         .await
         .unwrap();
 
-    user::set_email(&ctx, "alice", Some("alice@example.com"), Locale::En)
+    let _ = user::set_email(&ctx, "alice", Some("alice@example.com"), Locale::En)
         .await
         .unwrap();
     assert_eq!(email_of(&ctx, "alice").await.as_deref(), Some("alice@example.com"));
@@ -187,12 +187,12 @@ async fn a_grant_from_the_user_side_shows_up_on_the_repo_and_its_revocation_too(
     let repo_uid = private_repo(&ctx, "team/proj").await;
     account(&ctx, "alice", None).await;
 
-    user::set_repo_perm(&ctx, "alice", "team/proj", Some(Permission::Developer), Locale::En)
+    let _ = user::set_repo_perm(&ctx, "alice", "team/proj", Some(Permission::Developer), Locale::En)
         .await
         .unwrap();
     assert_eq!(granted_on(&ctx, &repo_uid).await, ["alice"]);
 
-    user::set_repo_perm(&ctx, "alice", "team/proj", None, Locale::En)
+    let _ = user::set_repo_perm(&ctx, "alice", "team/proj", None, Locale::En)
         .await
         .unwrap();
     assert!(granted_on(&ctx, &repo_uid).await.is_empty());
@@ -204,7 +204,7 @@ async fn repos_granted_at_account_creation_show_up_on_the_repo() {
     let ctx = gitquarry_test_support::ctx(dir.path());
     let repo_uid = private_repo(&ctx, "team/proj").await;
 
-    user::create(
+    let _ = user::create(
         &ctx,
         user::NewUser {
             username: "bob",

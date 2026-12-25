@@ -37,7 +37,7 @@ async fn archive(ctx: &AppContext, resolved: &ResolvedRepo) {
         archived: true,
         is_template: false,
     };
-    repo::set_conf(ctx, resolved, patch).await.unwrap();
+    let _ = repo::set_conf(ctx, resolved, patch).await.unwrap();
 }
 
 #[tokio::test]
@@ -136,7 +136,7 @@ async fn apply_refuses_a_wrong_digest_or_a_bucket_that_moved_without_writing() {
         archived: false,
         is_template: false,
     };
-    repo::set_conf(&ctx, &edited, patch).await.unwrap();
+    let _ = repo::set_conf(&ctx, &edited, patch).await.unwrap();
     let stale = apply(
         &ctx,
         &in_namespace("t"),

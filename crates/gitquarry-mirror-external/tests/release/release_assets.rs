@@ -49,9 +49,14 @@ async fn world(deletions: RefDeletionMode) -> World {
         .await
         .unwrap();
     settings.mirror_extra_hosts.push("http://127.0.0.1".to_string());
-    gitquarry_core::storage::settings::put_settings(ctx.backend().as_ref(), &settings, etag.as_deref(), &ctx.cipher)
-        .await
-        .unwrap();
+    let _ = gitquarry_core::storage::settings::put_settings(
+        ctx.backend().as_ref(),
+        &settings,
+        etag.as_deref(),
+        &ctx.cipher,
+    )
+    .await
+    .unwrap();
 
     let fake = FakeGitHub::start("acme", "demo").await;
     let mirror = domain::create(
@@ -125,7 +130,7 @@ impl World {
     }
 
     async fn local_release(&self) {
-        release::create(
+        let _ = release::create(
             &self.ctx,
             &self.repo,
             "v1",
@@ -168,7 +173,7 @@ impl World {
         let owner = OwnerRef::User(account(&self.ctx, "alice", None).await.uid);
         let (mut config, etag) = self.repo.remote.get_repo_config().await.unwrap();
         config.owner = Some(owner.clone());
-        settings::put_repo_config(
+        let _ = settings::put_repo_config(
             backend.as_ref(),
             self.repo.uid.as_str(),
             &config,
@@ -182,9 +187,10 @@ impl World {
         let used = settings::sum_owner_repo_bytes(backend.as_ref(), cipher, &owner)
             .await
             .unwrap();
-        gitquarry_core::auth::domain::user::set_storage_quota(&self.ctx, "alice", Some(used + bytes), Locale::En)
-            .await
-            .unwrap();
+        let _ =
+            gitquarry_core::auth::domain::user::set_storage_quota(&self.ctx, "alice", Some(used + bytes), Locale::En)
+                .await
+                .unwrap();
     }
 
     /// The local asset's bytes, decrypted, or `None` when there is none.
@@ -289,7 +295,7 @@ async fn generated_source_archives_are_not_uploaded() {
     let w = world(RefDeletionMode::Off).await;
     let (mut config, etag) = w.repo.remote.get_repo_config().await.unwrap();
     config.full_name = "team/proj".to_string();
-    gitquarry_core::storage::settings::put_repo_config(
+    let _ = gitquarry_core::storage::settings::put_repo_config(
         w.ctx.backend().as_ref(),
         w.repo.uid.as_str(),
         &config,
@@ -336,7 +342,7 @@ async fn a_local_change_replaces_the_forge_asset() {
     w.sweep().await;
     let old_id = w.forge_assets("app.bin")[0].1;
 
-    release::remove_asset(&w.repo, "v1", "app.bin", Locale::En)
+    let _ = release::remove_asset(&w.repo, "v1", "app.bin", Locale::En)
         .await
         .unwrap();
     w.add_local_asset("app.bin", b"v2 bytes").await;
@@ -561,7 +567,7 @@ async fn an_import_over_the_owner_quota_is_refused_until_there_is_room() {
     );
     assert!(matches!(w.asset_state("zbig.bin").await, Some(ReleaseSyncState::Skipped(t)) if t.contains("quota")));
 
-    gitquarry_core::auth::domain::user::set_storage_quota(&w.ctx, "alice", None, Locale::En)
+    let _ = gitquarry_core::auth::domain::user::set_storage_quota(&w.ctx, "alice", None, Locale::En)
         .await
         .unwrap();
     w.sweep().await;
@@ -674,7 +680,7 @@ async fn a_local_signature_is_pushed_as_asc_and_never_pulled_back() {
     w.add_local_asset("app.bin", b"local bytes").await;
     let (mut meta, etag) = w.repo.remote.get_release("v1").await.unwrap();
     meta.assets[0].signature = Some("-----BEGIN PGP SIGNATURE-----\nabc\n-----END PGP SIGNATURE-----\n".to_string());
-    w.repo.remote.put_release(&meta, etag.as_deref()).await.unwrap();
+    let _ = w.repo.remote.put_release(&meta, etag.as_deref()).await.unwrap();
     w.sweep().await;
 
     assert_eq!(w.forge_assets("app.bin").len(), 1);
@@ -725,7 +731,7 @@ impl World {
     async fn edit_asset_record(&self, edit: impl Fn(&mut gitquarry_core::storage::remote::AssetMeta)) {
         let (mut meta, etag) = self.repo.remote.get_release("v1").await.unwrap();
         edit(&mut meta.assets[0]);
-        self.repo.remote.put_release(&meta, etag.as_deref()).await.unwrap();
+        let _ = self.repo.remote.put_release(&meta, etag.as_deref()).await.unwrap();
     }
 }
 
@@ -736,7 +742,7 @@ async fn an_asset_an_immutable_release_keeps_is_not_asked_again_until_a_manual_s
     w.add_local_asset("app.bin", b"v1 bytes").await;
     w.sweep().await;
     w.fake.immutable(true);
-    release::remove_asset(&w.repo, "v1", "app.bin", Locale::En)
+    let _ = release::remove_asset(&w.repo, "v1", "app.bin", Locale::En)
         .await
         .unwrap();
     w.add_local_asset("app.bin", b"v2 bytes").await;

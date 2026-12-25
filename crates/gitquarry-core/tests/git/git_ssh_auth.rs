@@ -70,7 +70,7 @@ async fn start() -> Fixture {
     let registered = new_key();
     let bucket = tempfile::tempdir().unwrap();
     let ctx = Arc::new(gitquarry_test_support::ctx(bucket.path()));
-    user::create(
+    let _ = user::create(
         &ctx,
         NewUser {
             username: USER,
@@ -86,7 +86,7 @@ async fn start() -> Fixture {
     .unwrap()
     .unwrap();
     let pubkey = registered.public_key().to_openssh().unwrap();
-    user::add_pubkey(&ctx, USER, &pubkey, Locale::En).await.unwrap();
+    let _ = user::add_pubkey(&ctx, USER, &pubkey, Locale::En).await.unwrap();
 
     let port = gitquarry_test_support::ssh_server(Arc::clone(&ctx)).await;
 
@@ -180,7 +180,7 @@ async fn a_revoked_grant_or_key_stops_the_next_command_on_an_open_connection() {
     let fx = start().await;
     gitquarry_test_support::repo(&fx.ctx, REPO).await;
     let grant = |permission| user::set_repo_perm(&fx.ctx, USER, REPO, permission, Locale::En);
-    grant(Some(Permission::Reporter)).await.unwrap();
+    let _ = grant(Some(Permission::Reporter)).await.unwrap();
     let pubkey = fx.registered.public_key().to_openssh().unwrap();
     let mut session = connect(fx.port).await;
     let auth = session
@@ -190,13 +190,13 @@ async fn a_revoked_grant_or_key_stops_the_next_command_on_an_open_connection() {
     assert!(auth.success());
     assert!(fetch_starts(&session).await);
 
-    grant(None).await.unwrap();
+    let _ = grant(None).await.unwrap();
     assert!(!fetch_starts(&session).await, "the grant is gone");
-    grant(Some(Permission::Reporter)).await.unwrap();
+    let _ = grant(Some(Permission::Reporter)).await.unwrap();
     assert!(fetch_starts(&session).await, "the grant is back");
 
     let fingerprint = access::key_fingerprint(&pubkey).unwrap();
-    user::remove_pubkey(&fx.ctx, USER, &fingerprint, Locale::En)
+    let _ = user::remove_pubkey(&fx.ctx, USER, &fingerprint, Locale::En)
         .await
         .unwrap();
     assert!(!fetch_starts(&session).await, "the key is gone");

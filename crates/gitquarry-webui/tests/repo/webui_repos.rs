@@ -46,7 +46,7 @@ impl Instance {
     }
 
     async fn group(&self, segment: &str, creator: &Uid, parent: Option<&Group>) -> Group {
-        group::create(&self.ctx, segment, None, creator.clone(), parent, Locale::En)
+        let _ = group::create(&self.ctx, segment, None, creator.clone(), parent, Locale::En)
             .await
             .unwrap()
             .unwrap();
@@ -180,7 +180,7 @@ async fn shared_tab_lists_individually_granted_repos() {
     gq.user("alice").await;
     let bob = gq.user("bob").await;
     gq.repo("bob/tool", OwnerRef::User(bob), Visibility::Private).await;
-    user::set_repo_perm(&gq.ctx, "alice", "bob/tool", Some(Permission::Reporter), Locale::En)
+    let _ = user::set_repo_perm(&gq.ctx, "alice", "bob/tool", Some(Permission::Reporter), Locale::En)
         .await
         .unwrap();
 

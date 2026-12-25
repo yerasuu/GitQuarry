@@ -25,7 +25,7 @@ async fn pages() -> Vec<String> {
             .await
             .unwrap();
     config.archived = true;
-    gitquarry_core::storage::settings::put_repo_config(
+    let _ = gitquarry_core::storage::settings::put_repo_config(
         ctx.backend().as_ref(),
         repo.uid.as_str(),
         &config,

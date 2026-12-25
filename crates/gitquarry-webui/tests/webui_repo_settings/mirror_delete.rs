@@ -63,7 +63,7 @@ async fn restorable_records(gq: &Instance, mirror: &ExternalMirror) {
         decided_at: Some(now()),
         ..Default::default()
     };
-    collection("pending-deletions")
+    let _ = collection("pending-deletions")
         .put(
             gq.ctx.backend().as_ref(),
             &gq.ctx.cipher,
@@ -85,7 +85,7 @@ async fn restorable_records(gq: &Instance, mirror: &ExternalMirror) {
         restored_by: None,
         restored_at: None,
     };
-    collection("forced-overwrites")
+    let _ = collection("forced-overwrites")
         .put(gq.ctx.backend().as_ref(), &gq.ctx.cipher, "local-forced", &forced, None)
         .await
         .unwrap();

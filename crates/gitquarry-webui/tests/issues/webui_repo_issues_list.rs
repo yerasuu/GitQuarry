@@ -11,7 +11,7 @@ use std::sync::Arc;
 /// Stored straight to tracker storage: the list shows what issues hold, so
 /// these needn't pass the edit-time checks on labels, users or milestones.
 async fn seed(f: &TrackerFixture, issue: IssueMeta) {
-    put_issue(f.tracker.backend.as_ref(), &f.tracker.cipher, &f.repo.uid, &issue, None)
+    let _ = put_issue(f.tracker.backend.as_ref(), &f.tracker.cipher, &f.repo.uid, &issue, None)
         .await
         .unwrap();
 }
@@ -226,7 +226,7 @@ async fn status_tabs_count_issues_and_rows_carry_colored_label_pills() {
         name: "bug".to_string(),
         color: "#d73a4a".to_string(),
     });
-    gitquarry_core::storage::settings::put_repo_config(
+    let _ = gitquarry_core::storage::settings::put_repo_config(
         f.ctx.backend().as_ref(),
         f.repo.uid.as_str(),
         &config,
@@ -240,7 +240,7 @@ async fn status_tabs_count_issues_and_rows_carry_colored_label_pills() {
             .await
             .unwrap();
     }
-    gitquarry_tracker::domain::issue::change(
+    let _ = gitquarry_tracker::domain::issue::change(
         &f.tracker,
         &f.target,
         1,
@@ -250,7 +250,7 @@ async fn status_tabs_count_issues_and_rows_carry_colored_label_pills() {
     )
     .await
     .unwrap();
-    gitquarry_tracker::domain::issue::close(&f.tracker, &f.target, 3, "tester", gitquarry_i18n::Locale::En)
+    let _ = gitquarry_tracker::domain::issue::close(&f.tracker, &f.target, 3, "tester", gitquarry_i18n::Locale::En)
         .await
         .unwrap();
 

@@ -77,13 +77,13 @@ async fn put_release(r: &Repo, tag: &str, title: &str, is_draft: bool, assets: V
         is_draft,
         updated_at: None,
     };
-    r.resolved.remote.put_release(&release, None).await.unwrap();
+    let _ = r.resolved.remote.put_release(&release, None).await.unwrap();
 }
 
 /// A logged-in `username` holding `perm` on `team/proj`.
 async fn session_with(r: &Repo, username: &str, perm: Permission) -> String {
     gitquarry_test_support::user(&r.ctx, username, false).await;
-    user::set_repo_perm(&r.ctx, username, "team/proj", Some(perm), Locale::En)
+    let _ = user::set_repo_perm(&r.ctx, username, "team/proj", Some(perm), Locale::En)
         .await
         .unwrap();
     Session::login(&r.app, username).await.cookie
@@ -347,7 +347,7 @@ async fn an_asset_larger_than_axums_default_body_limit_uploads() {
     let r = repo(&["v1.0"]).await;
     put_release(&r, "v1.0", "First release", false, Vec::new()).await;
     gitquarry_test_support::user(&r.ctx, "alice", false).await;
-    user::set_repo_perm(&r.ctx, "alice", "team/proj", Some(Permission::Developer), Locale::En)
+    let _ = user::set_repo_perm(&r.ctx, "alice", "team/proj", Some(Permission::Developer), Locale::En)
         .await
         .unwrap();
     let alice = gitquarry_test_support::Session::login(&r.app, "alice").await;
@@ -364,7 +364,7 @@ async fn an_asset_does_not_take_the_quota_another_upload_holds() {
     let r = repo(&["v1.0"]).await;
     put_release(&r, "v1.0", "First release", false, Vec::new()).await;
     gitquarry_test_support::user(&r.ctx, "alice", false).await;
-    user::set_repo_perm(&r.ctx, "alice", "team/proj", Some(Permission::Developer), Locale::En)
+    let _ = user::set_repo_perm(&r.ctx, "alice", "team/proj", Some(Permission::Developer), Locale::En)
         .await
         .unwrap();
     let backend = r.ctx.backend();
@@ -372,7 +372,7 @@ async fn an_asset_does_not_take_the_quota_another_upload_holds() {
     let alice = OwnerRef::User(alice.unwrap().uid);
     let (mut config, etag) = r.resolved.remote.get_repo_config().await.unwrap();
     config.owner = Some(alice.clone());
-    settings::put_repo_config(
+    let _ = settings::put_repo_config(
         backend.as_ref(),
         r.resolved.uid.as_str(),
         &config,
@@ -385,7 +385,7 @@ async fn an_asset_does_not_take_the_quota_another_upload_holds() {
     let used = settings::sum_owner_repo_bytes(backend.as_ref(), &r.ctx.cipher, &alice)
         .await
         .unwrap();
-    user::set_storage_quota(&r.ctx, "alice", Some(used + 7), Locale::En)
+    let _ = user::set_storage_quota(&r.ctx, "alice", Some(used + 7), Locale::En)
         .await
         .unwrap();
     let session = Session::login(&r.app, "alice").await;
@@ -410,7 +410,7 @@ async fn a_tag_with_a_release_is_deleted_only_after_its_release() {
     let r = repo(&["v1.0"]).await;
     put_release(&r, "v1.0", "First release", false, Vec::new()).await;
     gitquarry_test_support::user(&r.ctx, "alice", false).await;
-    user::set_repo_perm(&r.ctx, "alice", "team/proj", Some(Permission::Developer), Locale::En)
+    let _ = user::set_repo_perm(&r.ctx, "alice", "team/proj", Some(Permission::Developer), Locale::En)
         .await
         .unwrap();
     let alice = Session::login(&r.app, "alice").await;
@@ -465,7 +465,7 @@ async fn ref_and_release_writes_404_for_an_outsider_on_a_private_repo() {
     let r = repo(&["v1.0"]).await;
     let (mut config, etag) = r.resolved.remote.get_repo_config().await.unwrap();
     config.visibility = Visibility::Private;
-    gitquarry_core::storage::settings::put_repo_config(
+    let _ = gitquarry_core::storage::settings::put_repo_config(
         r.ctx.backend().as_ref(),
         r.resolved.uid.as_str(),
         &config,
@@ -539,7 +539,7 @@ async fn a_draft_asset_downloads_only_for_a_writer() {
 
     let (mut release, etag) = r.resolved.remote.get_release("v1.0").await.unwrap();
     release.is_draft = false;
-    r.resolved.remote.put_release(&release, etag.as_deref()).await.unwrap();
+    let _ = r.resolved.remote.put_release(&release, etag.as_deref()).await.unwrap();
     let published = get(&r.app, uri, "").await;
     assert_eq!(published.status, StatusCode::OK);
     assert_eq!(published.body, "unpublished bytes");
@@ -548,7 +548,7 @@ async fn a_draft_asset_downloads_only_for_a_writer() {
 /// A logged-in developer of `team/proj`.
 async fn developer(r: &Repo) -> gitquarry_test_support::Session {
     gitquarry_test_support::user(&r.ctx, "alice", false).await;
-    user::set_repo_perm(&r.ctx, "alice", "team/proj", Some(Permission::Developer), Locale::En)
+    let _ = user::set_repo_perm(&r.ctx, "alice", "team/proj", Some(Permission::Developer), Locale::En)
         .await
         .unwrap();
     gitquarry_test_support::Session::login(&r.app, "alice").await

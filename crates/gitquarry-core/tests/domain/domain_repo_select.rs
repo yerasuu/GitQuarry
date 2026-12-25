@@ -93,7 +93,7 @@ async fn deleted_archived_and_owner_filters() {
         archived: true,
         is_template: false,
     };
-    repo::set_conf(&ctx, &live, patch).await.unwrap();
+    let _ = repo::set_conf(&ctx, &live, patch).await.unwrap();
 
     let only_deleted = Selector {
         deleted: Some(true),

@@ -159,7 +159,7 @@ async fn create_tag_rejects_a_name_that_already_names_a_ref() {
     let resolved = test_resolved(dir.path()).await;
     let mut manifest = Manifest::default();
     manifest.refs.insert("refs/tags/v1.0".to_string(), "a".repeat(40));
-    resolved.remote.put_manifest(&manifest, None).await.unwrap();
+    let _ = resolved.remote.put_manifest(&manifest, None).await.unwrap();
 
     assert!(
         create_tag(&resolved, &work.git_dir(), "v1.0", &tagged, gitquarry_i18n::Locale::Es)
@@ -180,7 +180,7 @@ async fn create_tag_rejects_a_name_nested_in_another_tags_or_around_it() {
     for tag in ["v1", "v2/rc1"] {
         manifest.refs.insert(format!("refs/tags/{tag}"), "a".repeat(40));
     }
-    resolved.remote.put_manifest(&manifest, None).await.unwrap();
+    let _ = resolved.remote.put_manifest(&manifest, None).await.unwrap();
 
     for (tag, other) in [("v1/rc1", "v1"), ("v2", "v2/rc1")] {
         let err = create_tag(&resolved, &work.git_dir(), tag, &tagged, gitquarry_i18n::Locale::En)
@@ -190,7 +190,7 @@ async fn create_tag_rejects_a_name_nested_in_another_tags_or_around_it() {
     }
     assert_eq!(resolved.remote.get_manifest().await.unwrap().0.refs, manifest.refs);
     for tag in ["v1.1", "v2/rc2"] {
-        create_tag(&resolved, &work.git_dir(), tag, &tagged, gitquarry_i18n::Locale::En)
+        let _ = create_tag(&resolved, &work.git_dir(), tag, &tagged, gitquarry_i18n::Locale::En)
             .await
             .unwrap();
     }
@@ -202,7 +202,7 @@ async fn delete_tag_removes_the_ref_from_the_manifest() {
     let resolved = test_resolved(dir.path()).await;
     let mut manifest = Manifest::default();
     manifest.refs.insert("refs/tags/v1.0".to_string(), "a".repeat(40));
-    resolved.remote.put_manifest(&manifest, None).await.unwrap();
+    let _ = resolved.remote.put_manifest(&manifest, None).await.unwrap();
 
     assert_eq!(
         delete_tag(&resolved, "v1.0", gitquarry_i18n::Locale::Es).await.unwrap(),
@@ -232,11 +232,11 @@ async fn delete_tag_rejects_a_protected_tag_even_though_it_exists() {
 
     let mut manifest = Manifest::default();
     manifest.refs.insert("refs/tags/v1.0".to_string(), "a".repeat(40));
-    resolved.remote.put_manifest(&manifest, None).await.unwrap();
+    let _ = resolved.remote.put_manifest(&manifest, None).await.unwrap();
 
     let mut config = gitquarry_core::storage::entities::RepoConfig::default();
     config.protected_tags.insert("v1.0".to_string());
-    storage::settings::put_repo_config(backend.as_ref(), "team/proj", &config, None, &cipher)
+    let _ = storage::settings::put_repo_config(backend.as_ref(), "team/proj", &config, None, &cipher)
         .await
         .unwrap();
 
@@ -252,13 +252,13 @@ async fn delete_tag_refuses_a_tag_with_a_release_until_the_release_is_deleted() 
     let resolved = test_resolved(dir.path()).await;
     let mut manifest = Manifest::default();
     manifest.refs.insert("refs/tags/v1.0".to_string(), "a".repeat(40));
-    resolved.remote.put_manifest(&manifest, None).await.unwrap();
+    let _ = resolved.remote.put_manifest(&manifest, None).await.unwrap();
     let release = gitquarry_core::storage::remote::ReleaseMeta {
         tag: "v1.0".to_string(),
         title: "v1.0".to_string(),
         ..Default::default()
     };
-    resolved.remote.put_release(&release, None).await.unwrap();
+    let _ = resolved.remote.put_release(&release, None).await.unwrap();
 
     let err = delete_tag(&resolved, "v1.0", gitquarry_i18n::Locale::En)
         .await
@@ -285,7 +285,7 @@ async fn delete_branch_removes_the_ref_from_the_manifest() {
     let mut manifest = Manifest::default();
     manifest.refs.insert("refs/heads/feature".to_string(), "a".repeat(40));
     manifest.head = Some("refs/heads/main".to_string());
-    resolved.remote.put_manifest(&manifest, None).await.unwrap();
+    let _ = resolved.remote.put_manifest(&manifest, None).await.unwrap();
 
     assert_eq!(
         delete_branch(&resolved, "feature", gitquarry_i18n::Locale::Es)
@@ -315,7 +315,7 @@ async fn delete_branch_rejects_the_default_branch() {
     let mut manifest = Manifest::default();
     manifest.refs.insert("refs/heads/main".to_string(), "a".repeat(40));
     manifest.head = Some("refs/heads/main".to_string());
-    resolved.remote.put_manifest(&manifest, None).await.unwrap();
+    let _ = resolved.remote.put_manifest(&manifest, None).await.unwrap();
 
     assert!(
         delete_branch(&resolved, "main", gitquarry_i18n::Locale::Es)
@@ -340,11 +340,11 @@ async fn delete_branch_rejects_a_protected_branch_even_though_it_exists() {
     let mut manifest = Manifest::default();
     manifest.refs.insert("refs/heads/release".to_string(), "a".repeat(40));
     manifest.head = Some("refs/heads/main".to_string());
-    resolved.remote.put_manifest(&manifest, None).await.unwrap();
+    let _ = resolved.remote.put_manifest(&manifest, None).await.unwrap();
 
     let mut config = gitquarry_core::storage::entities::RepoConfig::default();
     config.protected_branches.insert("release".to_string());
-    storage::settings::put_repo_config(backend.as_ref(), "team/proj", &config, None, &cipher)
+    let _ = storage::settings::put_repo_config(backend.as_ref(), "team/proj", &config, None, &cipher)
         .await
         .unwrap();
 
@@ -444,7 +444,7 @@ async fn set_labels_rejects_a_malformed_entry_and_keeps_the_stored_labels() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = gitquarry_test_support::ctx(dir.path());
     let repo = gitquarry_test_support::repo(&ctx, "team/proj").await;
-    set_labels(&ctx, &repo, "bug:#d73a4a").await.unwrap();
+    let _ = set_labels(&ctx, &repo, "bug:#d73a4a").await.unwrap();
 
     for bad in ["bug:red", "bug:#zzzzzz", ":#d73a4a", "no-color"] {
         assert!(set_labels(&ctx, &repo, bad).await.is_err(), "{bad} was accepted");

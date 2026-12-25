@@ -37,7 +37,7 @@ async fn leave(client: Client) {
         .await
         .unwrap()
         .unwrap();
-    repo::set_permission(&ctx, &proj.uid, "alice", Some(Permission::Owner), Locale::En)
+    let _ = repo::set_permission(&ctx, &proj.uid, "alice", Some(Permission::Owner), Locale::En)
         .await
         .unwrap();
     let work = Work::new().await;

@@ -43,7 +43,8 @@ pub(crate) async fn set(dest: &dyn Backend, cipher: &Cipher) -> Result<()> {
     }
     let mark = ReplicaMark { marked_at: unix_secs() };
     // A `Conflict` is another backup that marked it first.
-    MARK.put(dest, cipher, &mark, None)
+    let _ = MARK
+        .put(dest, cipher, &mark, None)
         .await
         .context("marking the destination as a replica")?;
     Ok(())

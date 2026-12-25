@@ -13,6 +13,7 @@ use crate::storage::remote::Remote;
 use crate::storage::uid::Uid;
 use crate::storage::{self, Backend, Cas, settings};
 use anyhow::{Result, bail};
+use s3db::Entity;
 use std::sync::Arc;
 
 /// What [`recreate`] would write, from [`plan`].
@@ -155,7 +156,8 @@ pub async fn recreate(backend: &dyn Backend, cipher: &Cipher, plan: &Plan) -> Re
 
 async fn discard(backend: &dyn Backend, cipher: &Cipher, uid: &Uid) -> Result<()> {
     if let Some((_config, etag)) = settings::find_repo_config(backend, uid.as_str(), cipher).await? {
-        backend
+        // `Conflict`: it changed since, so it is no longer the one written here.
+        let _ = backend
             .delete_cas(&RepoConfig::COLLECTION.key(uid.as_str())?, &etag)
             .await?;
     }

@@ -11,7 +11,7 @@ use std::sync::Arc;
 const WORKFLOW: &str = "todo | To do\ndoing | In progress\ndone | Done | terminal";
 
 async fn customize(f: &TrackerFixture) {
-    gitquarry_core::domain::workflow::set_states(&f.ctx, &f.repo, WORKFLOW, &BTreeSet::new(), Locale::En)
+    let _ = gitquarry_core::domain::workflow::set_states(&f.ctx, &f.repo, WORKFLOW, &BTreeSet::new(), Locale::En)
         .await
         .unwrap();
 }
@@ -146,7 +146,7 @@ async fn the_issues_list_shows_each_issue_under_its_state_name() {
     let f = tracker_fixture(&[]).await;
     customize(&f).await;
     let number = issue(&f).await;
-    gitquarry_tracker::domain::issue::transition(&f.tracker, &f.target, number, "doing", "alice", Locale::En)
+    let _ = gitquarry_tracker::domain::issue::transition(&f.tracker, &f.target, number, "doing", "alice", Locale::En)
         .await
         .unwrap();
     let app = gitquarry_webui::webui::router(Arc::clone(&f.ctx));

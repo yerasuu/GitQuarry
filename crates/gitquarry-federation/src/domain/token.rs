@@ -3,12 +3,12 @@
 //! doc comment describes.
 
 use crate::access;
-use crate::entities::AccessToken;
+use crate::entities::{AccessToken, AccessTokenIndexes};
 use crate::user_error::UserError;
 use anyhow::{Context, Result};
 use gitquarry_wire::Uid;
 use gitquarry_wire::time::{format_unix_secs, unix_secs};
-use s3db::{Backend, Cas, Cipher, txn};
+use s3db::{Backend, Cas, Cipher, Entity, txn};
 use std::collections::BTreeSet;
 
 /// What a new token may do besides reading; see [`AccessToken::write`] and
@@ -106,14 +106,18 @@ pub async fn revoke(backend: &dyn Backend, cipher: &Cipher, owner: &str, uid: &s
     if token.owner != owner {
         return Ok(false);
     }
-    access::removal::delete_confirmed(backend, cipher, &AccessToken::COLLECTION, uid)
+    AccessToken::COLLECTION
+        .delete(backend, cipher, uid)
         .await
         .context(UserError::translated(
             gitquarry_i18n::web::federation_tokens::token_still_active,
         ))?;
-    token.release_token_hash(backend).await.context(UserError::translated(
-        gitquarry_i18n::web::federation_tokens::token_hash_left,
-    ))?;
+    token
+        .release_token_hash(backend, cipher)
+        .await
+        .context(UserError::translated(
+            gitquarry_i18n::web::federation_tokens::token_hash_left,
+        ))?;
     access::remove_owner_index(backend, cipher, owner, &token.uid).await;
     access::history::forget_deleted_history(backend, &AccessToken::COLLECTION)
         .await

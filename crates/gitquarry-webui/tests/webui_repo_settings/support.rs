@@ -79,7 +79,7 @@ impl Instance {
     /// itself saves through, so the repo's permission index sees the grant.
     pub async fn grant(&self, username: &str, perm: Permission) {
         let uid = self.resolved().await.uid;
-        gitquarry_core::domain::repo::set_permission(&self.ctx, &uid, username, Some(perm), Locale::En)
+        let _ = gitquarry_core::domain::repo::set_permission(&self.ctx, &uid, username, Some(perm), Locale::En)
             .await
             .unwrap();
     }

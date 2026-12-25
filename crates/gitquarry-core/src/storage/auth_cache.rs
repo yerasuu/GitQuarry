@@ -12,6 +12,7 @@ use s3db::{AtomicBackend, Backend, CacheBacking, CacheConfig, CachedBackend, Cas
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
+use tokio::io::AsyncWrite;
 
 /// How long another process's change to who may do what can go unnoticed. Not
 /// zero, because one page or push reads the same few objects many times over.
@@ -49,13 +50,11 @@ fn is_auth(key: &str) -> bool {
 
 /// `driver` behind both caches.
 pub(super) fn cached(driver: Arc<dyn Backend>, config: CacheConfig) -> Arc<dyn Backend> {
-    let auth_config = CacheConfig {
-        ttl: config.ttl.min(AUTH_TTL),
-        // `config`'s directory belongs to the other cache, and s3db empties a
-        // directory it builds a cache over.
-        backing: CacheBacking::Memory,
-        ..config.clone()
-    };
+    let auth_config = config
+        .clone()
+        .with_ttl(config.ttl.min(AUTH_TTL))
+        // `config`'s directory belongs to the other cache, which holds it alone.
+        .with_backing(CacheBacking::Memory);
     let auth: Arc<dyn Backend> = Arc::new(CachedBackend::new(Arc::clone(&driver), auth_config));
     // The long cache wraps the short one so that an operation on several keys
     // at once, which enters through `whole`, passes and invalidates both.
@@ -106,6 +105,18 @@ impl Backend for ByKey {
         self.whole.as_range()
     }
 
+    fn as_spool(&self) -> Option<&s3db::SpooledBackend> {
+        self.whole.as_spool()
+    }
+
+    fn evict(&self, key: &str) {
+        self.of(key).evict(key);
+    }
+
+    async fn get_uncached(&self, key: &str) -> anyhow::Result<(Vec<u8>, Option<String>)> {
+        self.of(key).get_uncached(key).await
+    }
+
     async fn get(&self, key: &str) -> anyhow::Result<(Vec<u8>, Option<String>)> {
         self.of(key).get(key).await
     }
@@ -140,6 +151,10 @@ impl Backend for ByKey {
 
     async fn put_stream(&self, key: &str, source: &Path) -> anyhow::Result<()> {
         self.of(key).put_stream(key, source).await
+    }
+
+    async fn get_stream_to(&self, key: &str, dest: &mut (dyn AsyncWrite + Send + Unpin)) -> anyhow::Result<()> {
+        self.of(key).get_stream_to(key, dest).await
     }
 
     async fn get_stream(&self, key: &str, dest: &Path) -> anyhow::Result<()> {

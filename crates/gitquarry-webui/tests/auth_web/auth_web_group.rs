@@ -46,7 +46,7 @@ impl Instance {
     }
 
     async fn group(&self, segment: &str, creator: &Uid, parent: Option<&Group>) -> Group {
-        group::create(&self.ctx, segment, None, creator.clone(), parent, Locale::En)
+        let _ = group::create(&self.ctx, segment, None, creator.clone(), parent, Locale::En)
             .await
             .unwrap()
             .unwrap();
@@ -66,7 +66,7 @@ impl Instance {
         group::set_member(&self.ctx, group, username, permission, Locale::En)
             .await
             .unwrap();
-        access::put_group(self.ctx.backend().as_ref(), &self.ctx.cipher, group, etag.as_deref())
+        let _ = access::put_group(self.ctx.backend().as_ref(), &self.ctx.cipher, group, etag.as_deref())
             .await
             .unwrap();
     }

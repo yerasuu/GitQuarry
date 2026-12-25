@@ -78,7 +78,7 @@ const COUNTER_KEY: &str = "_counter";
 const COUNTER_MAX_RETRIES: u32 = 8;
 
 pub fn milestones_collection(uid: &Uid) -> Collection {
-    Collection::new_owned(format!("{REPOS_PREFIX}/{uid}/milestones"))
+    Collection::new_owned(format!("{REPOS_PREFIX}/{uid}/milestones")).without_history()
 }
 
 /// Mints the next sequential milestone number for this repo — same CAS

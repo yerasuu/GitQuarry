@@ -138,7 +138,7 @@ async fn an_uploaded_avatar_is_served_and_shown_to_anyone() {
     let app = gitquarry_webui::webui::router(Arc::clone(&ctx));
     let source = dir.path().join("upload");
     std::fs::write(&source, b"avatar bytes").unwrap();
-    gitquarry_core::auth::domain::user::set_avatar(
+    let _ = gitquarry_core::auth::domain::user::set_avatar(
         &ctx,
         "alice",
         "image/png",
@@ -170,7 +170,7 @@ async fn an_unreadable_avatar_answers_exactly_like_an_unknown_user() {
     let app = gitquarry_webui::webui::router(Arc::clone(&ctx));
     let source = dir.path().join("upload");
     std::fs::write(&source, b"avatar bytes").unwrap();
-    gitquarry_core::auth::domain::user::set_avatar(
+    let _ = gitquarry_core::auth::domain::user::set_avatar(
         &ctx,
         "alice",
         "image/png",

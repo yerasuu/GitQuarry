@@ -13,7 +13,7 @@ use std::sync::Arc;
 
 async fn session_as(f: &TrackerFixture, name: &str, perm: Permission) -> (axum::Router, Session) {
     gitquarry_test_support::user(&f.ctx, name, false).await;
-    user::set_repo_perm(&f.ctx, name, "team/proj", Some(perm), Locale::En)
+    let _ = user::set_repo_perm(&f.ctx, name, "team/proj", Some(perm), Locale::En)
         .await
         .unwrap();
     let app = gitquarry_webui::webui::router(Arc::clone(&f.ctx));
@@ -36,7 +36,7 @@ async fn set(f: &TrackerFixture, number: u64, flag: IssueFlag, enabled: bool) {
         enabled,
         expected_version: None,
     };
-    issue::set_flag(&f.tracker, &f.target, number, change, Locale::En)
+    let _ = issue::set_flag(&f.tracker, &f.target, number, change, Locale::En)
         .await
         .unwrap();
 }
@@ -195,7 +195,7 @@ async fn the_list_heads_with_open_pinned_issues_only() {
     let plain = new_issue(&f, "not pinned").await;
     set(&f, open, IssueFlag::Pinned, true).await;
     set(&f, closed, IssueFlag::Pinned, true).await;
-    issue::close(&f.tracker, &f.target, closed, "dev", Locale::En)
+    let _ = issue::close(&f.tracker, &f.target, closed, "dev", Locale::En)
         .await
         .unwrap();
 

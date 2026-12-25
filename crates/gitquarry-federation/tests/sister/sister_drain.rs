@@ -40,7 +40,7 @@ async fn a_reconcile_pass_ends_with_the_drain() {
             git_base_url: url.clone(),
             ..Default::default()
         };
-        access::put_peer(backend, cipher, &peer, None).await.unwrap();
+        let _ = access::put_peer(backend, cipher, &peer, None).await.unwrap();
         sister::request(backend, cipher, name).await.unwrap();
         sister::confirm_after_handshake(backend, cipher, name, "secret")
             .await

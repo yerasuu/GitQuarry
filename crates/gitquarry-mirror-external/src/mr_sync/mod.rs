@@ -302,7 +302,8 @@ async fn create_local_mr_from_remote(
     )
     .await?;
     if remote_mr.state == RemoteMrState::Closed {
-        merge_request::close(ctx, resolved, mr.number, None, gitquarry_i18n::Locale::DEFAULT).await?;
+        // `Conflict`: someone changed it already; it stays open here as they left it.
+        let _ = merge_request::close(ctx, resolved, mr.number, None, gitquarry_i18n::Locale::DEFAULT).await?;
     }
     let link = ExternalPrLink {
         local_number: mr.number,

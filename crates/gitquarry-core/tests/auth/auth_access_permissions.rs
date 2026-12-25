@@ -1,5 +1,5 @@
 use gitquarry_core::auth::access::*;
-use gitquarry_core::auth::entities::{Group, Permission, Team, User};
+use gitquarry_core::auth::entities::{Group, GroupIndexes, Permission, Team, User};
 use gitquarry_core::crypto::Cipher;
 use gitquarry_core::storage::Backend;
 use gitquarry_core::storage::settings::claim_repo_name_self_healing;
@@ -103,7 +103,7 @@ impl Bucket {
         let backend = gitquarry_test_support::backend(dir.path());
         let cipher = gitquarry_test_support::cipher();
         for group in groups {
-            put_group(&*backend, &cipher, group, None).await.unwrap();
+            let _ = put_group(&*backend, &cipher, group, None).await.unwrap();
             let _ = group.claim_uid(&*backend, &cipher).await;
         }
         Self {

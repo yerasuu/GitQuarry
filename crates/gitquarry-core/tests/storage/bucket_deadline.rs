@@ -31,21 +31,16 @@ async fn silent_endpoint() -> (u16, mpsc::UnboundedReceiver<()>) {
 }
 
 fn bucket(port: u16, local_dir: &std::path::Path) -> BucketConfig {
+    let mut params = S3Params::new("silent", "id", "secret".to_string().into());
+    params.endpoint_url = Some(format!("http://127.0.0.1:{port}"));
+    params.path_style = true;
+    params.allow_insecure_http = true;
+    let mut resilience = s3db::ResilienceConfig::default();
+    resilience.local_dir = local_dir.to_path_buf();
     BucketConfig {
-        backend: BackendConfig::S3(S3Params {
-            bucket: "silent".to_string(),
-            region: None,
-            endpoint_url: Some(format!("http://127.0.0.1:{port}")),
-            access_key_id: "id".to_string(),
-            secret_access_key: "secret".to_string().into(),
-            path_style: true,
-            allow_insecure_http: true,
-        }),
+        backend: BackendConfig::S3(params),
         passphrase: "passphrase".to_string().into(),
-        resilience: s3db::ResilienceConfig {
-            local_dir: local_dir.to_path_buf(),
-            ..Default::default()
-        },
+        resilience,
     }
 }
 

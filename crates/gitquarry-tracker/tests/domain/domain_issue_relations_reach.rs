@@ -64,7 +64,7 @@ async fn lock(state: &TrackerState, target: &TrackerTarget, number: u64) {
         enabled: true,
         expected_version: None,
     };
-    issue::set_flag(state, target, number, change, Locale::En)
+    let _ = issue::set_flag(state, target, number, change, Locale::En)
         .await
         .unwrap();
 }
@@ -96,7 +96,7 @@ async fn a_developer_links_onto_someone_elses_issue_and_both_timelines_name_them
     let mine = opened_by(&state, &target, "reporter").await;
     let theirs = opened_by(&state, &target, "alice").await;
 
-    link(&state, &target, mine, "dev", true, &[theirs]).await.unwrap();
+    let _ = link(&state, &target, mine, "dev", true, &[theirs]).await.unwrap();
     assert_eq!(stored(&state, &target, theirs).await.blocked_by, [mine]);
     assert_eq!(
         timeline(&state, &target, mine).await,
@@ -107,7 +107,7 @@ async fn a_developer_links_onto_someone_elses_issue_and_both_timelines_name_them
         [(Some("dev".to_string()), IssueEventKind::BlockedByAdded { issue: mine })]
     );
 
-    link(&state, &target, mine, "dev", true, &[]).await.unwrap();
+    let _ = link(&state, &target, mine, "dev", true, &[]).await.unwrap();
     assert!(stored(&state, &target, theirs).await.blocked_by.is_empty());
     assert_eq!(
         timeline(&state, &target, theirs).await.last(),
@@ -126,7 +126,7 @@ async fn below_developer_two_issues_of_ones_own_are_linked() {
     let first = opened_by(&state, &target, "reporter").await;
     let second = opened_by(&state, &target, "reporter").await;
 
-    link(&state, &target, first, "reporter", false, &[second])
+    let _ = link(&state, &target, first, "reporter", false, &[second])
         .await
         .unwrap();
     assert_eq!(stored(&state, &target, second).await.blocked_by, [first]);
@@ -151,7 +151,7 @@ async fn a_locked_issue_is_linked_only_by_a_developer_even_for_its_author() {
     assert_forbidden(link(&state, &target, first, "reporter", false, &[locked]).await);
     assert!(stored(&state, &target, locked).await.blocked_by.is_empty());
 
-    link(&state, &target, first, "dev", true, &[locked]).await.unwrap();
+    let _ = link(&state, &target, first, "dev", true, &[locked]).await.unwrap();
     assert_eq!(stored(&state, &target, locked).await.blocked_by, [first]);
 }
 
@@ -162,7 +162,7 @@ async fn below_developer_a_link_onto_someone_elses_issue_is_kept_but_not_removed
     let target = test_target();
     let mine = opened_by(&state, &target, "reporter").await;
     let theirs = opened_by(&state, &target, "alice").await;
-    link(&state, &target, mine, "dev", true, &[theirs]).await.unwrap();
+    let _ = link(&state, &target, mine, "dev", true, &[theirs]).await.unwrap();
 
     // Re-saving what is already there rewrites nothing on the other side.
     assert_eq!(

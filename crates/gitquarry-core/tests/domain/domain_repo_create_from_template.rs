@@ -53,7 +53,7 @@ async fn copies_config_and_content_from_a_template_source() {
     .unwrap();
     let (mut config, etag) = source.remote.get_repo_config().await.unwrap();
     config.is_template = true;
-    storage::settings::put_repo_config(
+    let _ = storage::settings::put_repo_config(
         ctx.backend().as_ref(),
         source.uid.as_str(),
         &config,
@@ -96,7 +96,7 @@ async fn returns_none_when_the_destination_name_is_already_taken() {
         .unwrap();
     let (mut config, etag) = source.remote.get_repo_config().await.unwrap();
     config.is_template = true;
-    storage::settings::put_repo_config(
+    let _ = storage::settings::put_repo_config(
         ctx.backend().as_ref(),
         source.uid.as_str(),
         &config,

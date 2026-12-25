@@ -46,7 +46,7 @@ fn config_key(resolved: &ResolvedRepo) -> String {
 }
 
 async fn lose_config(ctx: &AppContext, resolved: &ResolvedRepo) {
-    ctx.backend().delete(&config_key(resolved)).await.unwrap();
+    let _ = ctx.backend().delete(&config_key(resolved)).await.unwrap();
     assert!(!has_config(ctx, resolved).await);
 }
 

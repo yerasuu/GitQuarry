@@ -54,6 +54,7 @@ use anyhow::{Context, Result, bail};
 use futures::future;
 use futures::stream::{self, Stream, StreamExt, TryStreamExt};
 use gitquarry_wire::without_contents;
+use s3db::Entity;
 use std::collections::{BTreeSet, HashSet};
 use std::sync::Arc;
 use tempfile::TempPath;

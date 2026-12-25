@@ -71,10 +71,7 @@ fn reset_peak() -> bool {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_large_publish_never_holds_its_tarball_in_memory() {
     let dir = tempfile::tempdir().unwrap();
-    let backend = LocalBackend::new(&LocalParams {
-        bucket: dir.path().to_string_lossy().to_string(),
-        engine: LocalEngine::Redb,
-    });
+    let backend = LocalBackend::new(&LocalParams::new(dir.path().to_string_lossy(), LocalEngine::Redb));
     let cipher = s3db_crypto::Cipher::derive("test passphrase", &[7u8; s3db_crypto::SALT_LEN]).unwrap();
     let limits = Limits {
         max_blob_bytes: 32 << 20,

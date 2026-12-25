@@ -40,7 +40,7 @@ async fn enable_totp(ctx: &AppContext) {
     let (mut user, etag) = alice(ctx).await;
     user.totp_secret = Some(TOTP_SECRET.to_string());
     user.totp_enabled = true;
-    gitquarry_core::auth::access::put_user(ctx.backend().as_ref(), &ctx.cipher, &user, etag.as_deref())
+    let _ = gitquarry_core::auth::access::put_user(ctx.backend().as_ref(), &ctx.cipher, &user, etag.as_deref())
         .await
         .unwrap();
 }
@@ -55,7 +55,7 @@ async fn submit(app: &axum::Router, session: &Session, fields: &[(&str, &str)]) 
 async fn security_page_never_exposes_admin_or_delete_actions() {
     let dir = tempfile::tempdir().unwrap();
     let (ctx, app, session) = app_with(dir.path(), true).await;
-    domain::user::set_email(&ctx, "alice", Some("alice@example.com"), gitquarry_i18n::Locale::En)
+    let _ = domain::user::set_email(&ctx, "alice", Some("alice@example.com"), gitquarry_i18n::Locale::En)
         .await
         .unwrap();
 
@@ -312,11 +312,11 @@ async fn removing_an_ssh_key_ends_open_web_sessions() {
     let dir = tempfile::tempdir().unwrap();
     let (ctx, app, session) = app_with(dir.path(), false).await;
     let locale = gitquarry_i18n::Locale::En;
-    domain::user::add_pubkey(&ctx, "alice", PUBKEY, locale).await.unwrap();
+    let _ = domain::user::add_pubkey(&ctx, "alice", PUBKEY, locale).await.unwrap();
     assert!(still_signed_in(&app, &session).await);
 
     let fingerprint = gitquarry_core::auth::access::key_fingerprint(PUBKEY).unwrap();
-    domain::user::remove_pubkey(&ctx, "alice", &fingerprint, locale)
+    let _ = domain::user::remove_pubkey(&ctx, "alice", &fingerprint, locale)
         .await
         .unwrap();
     assert!(!still_signed_in(&app, &session).await);
@@ -345,7 +345,7 @@ async fn changing_how_the_account_signs_in_is_audited() {
         &[("security_action", "confirm_totp"), ("totp_code", &code)],
     )
     .await;
-    domain::user::disable_totp(&ctx, "alice", gitquarry_i18n::Locale::En)
+    let _ = domain::user::disable_totp(&ctx, "alice", gitquarry_i18n::Locale::En)
         .await
         .unwrap();
     let session = Session::login(&app, "alice").await;

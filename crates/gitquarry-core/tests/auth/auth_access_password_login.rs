@@ -171,9 +171,9 @@ async fn a_zero_counter_is_checked_against_the_users() {
     assert_eq!(count(&ctx).await, Some(0));
     assert!(any_password_login(&ctx).await.unwrap());
 
-    user::set_password(&ctx, "alice", None, Locale::En).await.unwrap();
+    let _ = user::set_password(&ctx, "alice", None, Locale::En).await.unwrap();
     assert!(!any_password_login(&ctx).await.unwrap());
-    user::set_password(&ctx, "alice", Some(PASSWORD), Locale::En)
+    let _ = user::set_password(&ctx, "alice", Some(PASSWORD), Locale::En)
         .await
         .unwrap();
     assert!(any_password_login(&ctx).await.unwrap());

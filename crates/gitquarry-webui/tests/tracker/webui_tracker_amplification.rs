@@ -14,7 +14,7 @@ const BUG: &str = "---\nname: Bug report\n---\n## Steps\n";
 async fn set_visibility(f: &TrackerFixture, visibility: Visibility) {
     let (mut config, etag) = f.repo.remote.get_repo_config().await.unwrap();
     config.visibility = visibility;
-    gitquarry_core::storage::settings::put_repo_config(
+    let _ = gitquarry_core::storage::settings::put_repo_config(
         f.ctx.backend().as_ref(),
         f.repo.uid.as_str(),
         &config,

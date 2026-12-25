@@ -14,7 +14,7 @@ use gitquarry_federation::web::router;
 use gitquarry_federation::{access, domain, sister};
 use gitquarry_test_support::{federation_state, send};
 use gitquarry_wire::Uid;
-use s3db::{Backend, Cas, Cipher, Collection, list_all_keys};
+use s3db::{Backend, Cas, Cipher, Collection, Entity, list_all_keys};
 use std::sync::{Arc, Mutex};
 
 const SECRET: &str = "token_issued_by_the_first_acme";
@@ -64,7 +64,7 @@ async fn spawn_fake_peer() -> FakePeer {
 }
 
 async fn link(state: &FederationState, url: &str) {
-    domain::peer::add(
+    let _ = domain::peer::add(
         state.backend.as_ref(),
         &state.cipher,
         "acme",
@@ -186,7 +186,7 @@ async fn a_peer_record_repointed_at_another_host_never_receives_the_credential()
         .unwrap();
     let mut peer = peer.unwrap();
     peer.web_base_url = attacker.url.clone();
-    access::put_peer(state.backend.as_ref(), &state.cipher, &peer, etag.as_deref())
+    let _ = access::put_peer(state.backend.as_ref(), &state.cipher, &peer, etag.as_deref())
         .await
         .unwrap();
 
@@ -212,12 +212,12 @@ async fn an_unbound_credential_works_for_an_unbound_peer_and_for_no_newer_link()
         "name": "acme", "web_base_url": first.url, "git_base_url": first.url, "access_level": "full",
     });
     let legacy_credential = serde_json::json!({"secret": SECRET, "label": "a", "linked_at": ""});
-    Collection::new_owned(".conf/peers".to_string())
+    let _ = Collection::new_owned(".conf/peers".to_string())
         .put(state.backend.as_ref(), &state.cipher, "acme", &legacy_peer, None)
         .await
         .unwrap();
     let uid = Uid::new();
-    Collection::new_owned(format!(".conf/peer-tokens/{uid}"))
+    let _ = Collection::new_owned(format!(".conf/peer-tokens/{uid}"))
         .put(state.backend.as_ref(), &state.cipher, "acme", &legacy_credential, None)
         .await
         .unwrap();

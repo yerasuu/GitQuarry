@@ -44,8 +44,8 @@ async fn an_unreadable_bucket_config_fails_startup_instead_of_using_defaults() {
             is_admin: true,
             ..Default::default()
         };
-        access::put_user(backend.as_ref(), &cipher, &root, None).await.unwrap();
-        backend
+        let _ = access::put_user(backend.as_ref(), &cipher, &root, None).await.unwrap();
+        let _ = backend
             .put_cas(".conf/global.json", b"not a sealed object".to_vec(), None)
             .await
             .unwrap();
@@ -109,7 +109,7 @@ async fn an_unwritable_mirrors_dir_fails_startup_naming_the_fix() {
             is_admin: true,
             ..Default::default()
         };
-        access::put_user(backend.as_ref(), &cipher, &root, None).await.unwrap();
+        let _ = access::put_user(backend.as_ref(), &cipher, &root, None).await.unwrap();
     }
     let mirrors = dir.path().join("mirrors");
     std::fs::create_dir(&mirrors).unwrap();

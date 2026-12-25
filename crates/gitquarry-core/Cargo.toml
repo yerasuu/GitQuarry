@@ -96,6 +96,8 @@ gitquarry-artifacts = { path = "../gitquarry-artifacts" }
 # tests/webhooks_delivery.rs captures every log line to check none carries a
 # webhook secret; same version and features gitquarry-webui's tests use.
 tracing-subscriber = { version = "0.3.23", default-features = false, features = ["fmt"] }
+# tests/storage/stored_formats.rs seals streams the way releases up to 0.7.0 did.
+chacha20poly1305 = "0.11.0"
 # tests/webhooks_https.rs issues its own CA and leaves and serves them over
 # rustls on 127.0.0.1. aws-lc-rs is the backend the graph already builds.
 rcgen = { version = "0.14.12", default-features = false, features = ["aws_lc_rs", "pem"] }

@@ -26,7 +26,7 @@ async fn two_instances(root: &Path) -> (AppContext, AppContext) {
         backup_dest: Some("self".to_string()),
         ..Default::default()
     };
-    put_settings(blue.backend.as_ref(), &settings, etag.as_deref(), &blue.cipher)
+    let _ = put_settings(blue.backend.as_ref(), &settings, etag.as_deref(), &blue.cipher)
         .await
         .unwrap();
     (blue, green)
@@ -117,11 +117,11 @@ async fn a_backups_replica_starts_no_scheduled_backup() {
     let root = tempfile::tempdir().unwrap();
     let (served, _) = two_instances(root.path()).await;
     let mark = served.backend.put_cas(replica_mark::KEY, b"mark".to_vec(), None);
-    mark.await.unwrap();
+    let _ = mark.await.unwrap();
 
     assert!(schedule::run_if_due(&served, no_kept_objects).await.unwrap().is_none());
     assert_eq!(runs_recorded(&served).await, 0);
 
-    served.backend.delete(replica_mark::KEY).await.unwrap();
+    let _ = served.backend.delete(replica_mark::KEY).await.unwrap();
     assert!(schedule::run_if_due(&served, no_kept_objects).await.unwrap().is_some());
 }

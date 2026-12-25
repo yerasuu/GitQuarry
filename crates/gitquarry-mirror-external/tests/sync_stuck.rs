@@ -19,9 +19,14 @@ async fn mirrored_repo(ctx: &AppContext, remote_url: String) -> Uid {
         .await
         .unwrap();
     settings.mirror_extra_hosts.push("http://127.0.0.1".to_string());
-    gitquarry_core::storage::settings::put_settings(ctx.backend().as_ref(), &settings, etag.as_deref(), &ctx.cipher)
-        .await
-        .unwrap();
+    let _ = gitquarry_core::storage::settings::put_settings(
+        ctx.backend().as_ref(),
+        &settings,
+        etag.as_deref(),
+        &ctx.cipher,
+    )
+    .await
+    .unwrap();
     let repo = gitquarry_test_support::repo(ctx, "alice/source").await;
     domain::create(
         ctx,

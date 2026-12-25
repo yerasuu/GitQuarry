@@ -6,7 +6,7 @@ use gitquarry_core::storage::uid::Uid;
 use gitquarry_core::storage::{Backend, Cas};
 use gitquarry_test_support::interrupted::{Before, Interrupted};
 use gitquarry_test_support::undeletable::Undeletable;
-use gitquarry_test_support::{backend, cipher};
+use gitquarry_test_support::{backend, cipher, files_backend};
 use s3db::{Cipher, DeleteOutcome};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::Path;
@@ -15,8 +15,6 @@ use std::sync::Arc;
 const PATH: &str = "art/a.psd";
 
 /// The bucket it wraps with the etags S3 gives, which follow from the content.
-/// A local bucket counts a key's writes and starts over once it is deleted, so
-/// there the claim of the next lock has the etag of the one before.
 #[derive(Debug)]
 struct ContentEtags(Arc<dyn Backend>);
 
@@ -113,10 +111,18 @@ async fn claim_key(bucket: &dyn Backend, uid: &Uid) -> String {
     claims[0].0.clone()
 }
 
+/// On a local bucket the claim of the next lock must not get the etag of the one
+/// deleted before it.
 #[tokio::test]
 async fn an_unlock_overtaken_by_another_leaves_the_next_lock_alone() {
     let dir = tempfile::tempdir().unwrap();
-    let bucket: Arc<dyn Backend> = Arc::new(ContentEtags(backend(dir.path())));
+    let at = |name: &str| dir.path().join(name);
+    overtaken_unlock(Arc::new(ContentEtags(backend(&at("s3"))))).await;
+    overtaken_unlock(backend(&at("redb"))).await;
+    overtaken_unlock(files_backend(&at("files"))).await;
+}
+
+async fn overtaken_unlock(bucket: Arc<dyn Backend>) {
     let (cipher, uid) = (cipher(), Uid::new());
     let alices = granted(bucket.as_ref(), &cipher, &uid, "alice").await;
     let key = claim_key(bucket.as_ref(), &uid).await;

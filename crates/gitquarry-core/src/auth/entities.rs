@@ -55,7 +55,7 @@ pub struct GpgKeyEntry {
 /// permissions that apply regardless of which of its keys authenticated the
 /// connection.
 #[derive(Debug, Default, Clone, Serialize, Deserialize, Entity)]
-#[entity(collection = ".conf/users")]
+#[entity(collection = ".conf/users", without_history)]
 pub struct User {
     /// Stable id, minted once at `add_user` time and never changed — what
     /// other entities (`RepoConfig::owner`, `Group::members`, ...) will
@@ -295,7 +295,7 @@ impl User {
 /// `api::auth::ApiPrincipal::permission_on`, which re-derive that on every
 /// request and take the lower of the two.
 #[derive(Debug, Default, Serialize, Deserialize, Entity)]
-#[entity(collection = ".conf/pat")]
+#[entity(collection = ".conf/pat", without_history)]
 pub struct PersonalAccessToken {
     #[serde(default)]
     #[entity(key)]
@@ -456,7 +456,7 @@ impl ApiScope {
 /// see `access::passkey_key`) rather than the id itself: an id may run to
 /// 1023 bytes, which base64-encoded no longer fits an S3 key.
 #[derive(Debug, Default, Serialize, Deserialize, Entity)]
-#[entity(collection = ".conf/passkeys")]
+#[entity(collection = ".conf/passkeys", without_history)]
 pub struct Passkey {
     #[serde(default)]
     #[entity(key)]
@@ -508,7 +508,7 @@ pub struct Passkey {
 /// (`access::child_group_index_op`), which is the only way to enumerate a
 /// group's subgroups without scanning every group in the bucket.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize, Entity)]
-#[entity(collection = ".conf/groups")]
+#[entity(collection = ".conf/groups", without_history)]
 pub struct Group {
     /// Same idea as [`User::uid`] — minted once at `add_group` time,
     /// resolved back to the current `name` via [`Self::UID_INDEX`]

@@ -195,10 +195,10 @@ pub async fn resolve(dest: &Dest, source: &Source<'_>) -> Result<Resolved> {
                 );
             }
             let backend = crate::storage::build_backend(&crate::config::BucketConfig {
-                backend: crate::config::BackendConfig::Local(LocalParams {
-                    bucket: path.to_string_lossy().to_string(),
-                    engine: LocalEngine::Redb,
-                }),
+                backend: crate::config::BackendConfig::Local(LocalParams::new(
+                    path.to_string_lossy(),
+                    LocalEngine::Redb,
+                )),
                 // A directory destination has no config section, so there's
                 // no separate passphrase to honour: it holds the source's own
                 // wrapped data key, copied verbatim, and opens with the

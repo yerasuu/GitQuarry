@@ -402,7 +402,7 @@ async fn the_schemas_hold_the_fields_the_answers_send() {
     let tokens = fixture.get("/_api/v1/tokens").await;
     same_fields(&spec, "TokenPage", &tokens);
     same_fields(&spec, "Token", &tokens["items"][0]);
-    domain::group::create(&fixture.ctx, "team", None, fixture.alice.clone(), None, Locale::DEFAULT)
+    let _ = domain::group::create(&fixture.ctx, "team", None, fixture.alice.clone(), None, Locale::DEFAULT)
         .await
         .unwrap()
         .unwrap();
@@ -419,7 +419,7 @@ async fn the_schemas_hold_the_fields_the_answers_send() {
         title: "proj fix".to_string(),
         ..MergeRequestMeta::default()
     };
-    merge_requests::put_merge_request(backend.as_ref(), &fixture.ctx.cipher, &fixture.repo, &mr, None)
+    let _ = merge_requests::put_merge_request(backend.as_ref(), &fixture.ctx.cipher, &fixture.repo, &mr, None)
         .await
         .unwrap();
     let merges = fixture.get("/_api/v1/search?type=merges&q=proj").await;
@@ -433,7 +433,7 @@ async fn the_schemas_hold_the_fields_the_answers_send() {
             subject: "proj start".to_string(),
         }],
     };
-    search_index::put_search_index(backend.as_ref(), &fixture.ctx.cipher, &fixture.repo, &index, None)
+    let _ = search_index::put_search_index(backend.as_ref(), &fixture.ctx.cipher, &fixture.repo, &index, None)
         .await
         .unwrap();
     let commits = fixture.get("/_api/v1/search?type=commits&q=proj").await;

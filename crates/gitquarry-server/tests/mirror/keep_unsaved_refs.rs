@@ -45,7 +45,7 @@ impl Lab {
             .await
             .unwrap()
             .unwrap();
-        gitquarry_core::domain::repo::set_permission(
+        let _ = gitquarry_core::domain::repo::set_permission(
             &ctx,
             &repo.uid,
             "root",

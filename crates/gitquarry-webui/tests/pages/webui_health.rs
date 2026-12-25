@@ -115,9 +115,10 @@ async fn readyz_keeps_a_storage_failure_detail_out_of_the_body() {
     let dir = tempfile::tempdir().unwrap();
     let other_dir = tempfile::tempdir().unwrap();
     let base = ctx(dir.path());
-    gitquarry_core::storage::settings::put_settings(base.backend.as_ref(), &Default::default(), None, &base.cipher)
-        .await
-        .unwrap();
+    let _ =
+        gitquarry_core::storage::settings::put_settings(base.backend.as_ref(), &Default::default(), None, &base.cipher)
+            .await
+            .unwrap();
     let other_backend = gitquarry_test_support::backend(other_dir.path());
     let other = gitquarry_core::crypto::bootstrap::get_or_create_cipher(other_backend.as_ref(), "another passphrase")
         .await

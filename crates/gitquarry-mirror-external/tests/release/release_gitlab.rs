@@ -46,9 +46,14 @@ async fn world() -> World {
         .await
         .unwrap();
     settings.mirror_extra_hosts.push("http://127.0.0.1".to_string());
-    gitquarry_core::storage::settings::put_settings(ctx.backend().as_ref(), &settings, etag.as_deref(), &ctx.cipher)
-        .await
-        .unwrap();
+    let _ = gitquarry_core::storage::settings::put_settings(
+        ctx.backend().as_ref(),
+        &settings,
+        etag.as_deref(),
+        &ctx.cipher,
+    )
+    .await
+    .unwrap();
 
     let fake = FakeGitLab::start("acme/demo").await;
     let mirror = domain::create(
@@ -124,7 +129,7 @@ impl World {
     }
 
     async fn local_release(&self, title: &str, prerelease: bool, draft: bool) {
-        release::create(
+        let _ = release::create(
             &self.ctx,
             &self.repo,
             "v1",
@@ -140,7 +145,7 @@ impl World {
     }
 
     async fn edit_local(&self, title: &str, prerelease: bool, draft: bool) {
-        release::edit(
+        let _ = release::edit(
             &self.repo,
             "v1",
             title,
@@ -160,7 +165,7 @@ impl World {
     async fn add_local_asset(&self, name: &str, bytes: &[u8]) {
         let file = tempfile::NamedTempFile::new().unwrap();
         std::fs::write(file.path(), bytes).unwrap();
-        release::add_asset(
+        let _ = release::add_asset(
             &self.ctx,
             &self.repo,
             release::NewAsset {

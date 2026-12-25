@@ -13,7 +13,7 @@ use std::sync::Arc;
 
 async fn session_as(f: &TrackerFixture, name: &str, perm: Permission) -> (axum::Router, Session) {
     gitquarry_test_support::user(&f.ctx, name, false).await;
-    user::set_repo_perm(&f.ctx, name, "team/proj", Some(perm), Locale::En)
+    let _ = user::set_repo_perm(&f.ctx, name, "team/proj", Some(perm), Locale::En)
         .await
         .unwrap();
     let app = gitquarry_webui::webui::router(Arc::clone(&f.ctx));
@@ -28,7 +28,7 @@ async fn column_names(f: &TrackerFixture) -> Vec<String> {
 
 async fn columns(f: &TrackerFixture, names: &[&str]) {
     for name in names {
-        board::add_column(&f.tracker, &f.target, name).await.unwrap();
+        let _ = board::add_column(&f.tracker, &f.target, name).await.unwrap();
     }
 }
 

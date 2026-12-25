@@ -2,7 +2,7 @@
 
 use super::username_claim::{self, Claim};
 use super::users::get_user;
-use crate::auth::entities::User;
+use crate::auth::entities::{User, UserIndexes};
 use crate::crypto::Cipher;
 use crate::storage::{Backend, INDEX_PREFIX};
 use anyhow::{Context, Result};

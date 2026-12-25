@@ -58,7 +58,7 @@ impl Fixture {
                 title: format!("Release {tag}"),
                 ..Default::default()
             };
-            repo.remote.put_release(&release, None).await.unwrap();
+            let _ = repo.remote.put_release(&release, None).await.unwrap();
             ids.push(repo.remote.trash_release(tag, CAUSE).await.unwrap());
         }
         drop(repo);
@@ -153,7 +153,8 @@ async fn restoring_over_a_live_release_is_refused() {
     let ctx = instance(gq.dir.path()).await;
     let repo = ctx.resolve_repo(REPO).await.unwrap().unwrap();
     let again = repo.remote.trash_release("v1", CAUSE).await.unwrap();
-    repo.remote
+    let _ = repo
+        .remote
         .put_release(
             &ReleaseMeta {
                 tag: "v1".into(),
@@ -183,7 +184,8 @@ async fn a_release_with_several_records_asks_for_an_id() {
     let (gq, _) = Fixture::new(&["v1"]).await;
     let ctx = instance(gq.dir.path()).await;
     let repo = ctx.resolve_repo(REPO).await.unwrap().unwrap();
-    repo.remote
+    let _ = repo
+        .remote
         .put_release(
             &ReleaseMeta {
                 tag: "v1".into(),

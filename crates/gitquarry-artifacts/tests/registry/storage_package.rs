@@ -3,10 +3,10 @@ use s3db::{Cas, LocalBackend, LocalEngine, LocalParams};
 use std::sync::Arc;
 
 fn test_backend_and_cipher(root: &std::path::Path) -> (Arc<dyn s3db::Backend>, Arc<s3db_crypto::Cipher>) {
-    let backend: Arc<dyn s3db::Backend> = Arc::new(LocalBackend::new(&LocalParams {
-        bucket: root.to_string_lossy().to_string(),
-        engine: LocalEngine::Redb,
-    }));
+    let backend: Arc<dyn s3db::Backend> = Arc::new(LocalBackend::new(&LocalParams::new(
+        root.to_string_lossy(),
+        LocalEngine::Redb,
+    )));
     let cipher = Arc::new(s3db_crypto::Cipher::derive("test passphrase", &[83u8; s3db_crypto::SALT_LEN]).unwrap());
     (backend, cipher)
 }
@@ -55,13 +55,13 @@ async fn list_packages_only_lists_the_given_format() {
         created_at: "123".to_string(),
         ..Default::default()
     };
-    package::put_package(backend.as_ref(), &cipher, "npm", "a", &meta("a"), None)
+    let _ = package::put_package(backend.as_ref(), &cipher, "npm", "a", &meta("a"), None)
         .await
         .unwrap();
-    package::put_package(backend.as_ref(), &cipher, "npm", "b", &meta("b"), None)
+    let _ = package::put_package(backend.as_ref(), &cipher, "npm", "b", &meta("b"), None)
         .await
         .unwrap();
-    package::put_package(backend.as_ref(), &cipher, "raw", "c", &meta("c"), None)
+    let _ = package::put_package(backend.as_ref(), &cipher, "raw", "c", &meta("c"), None)
         .await
         .unwrap();
 
@@ -85,13 +85,13 @@ async fn put_then_get_package_version_roundtrips_and_lists_only_that_package() {
         uploaded_by: "alice".to_string(),
         uploaded_at: "123".to_string(),
     };
-    package::put_package_version(backend.as_ref(), &cipher, "npm", "left-pad", &version("1.0.0"), None)
+    let _ = package::put_package_version(backend.as_ref(), &cipher, "npm", "left-pad", &version("1.0.0"), None)
         .await
         .unwrap();
-    package::put_package_version(backend.as_ref(), &cipher, "npm", "left-pad", &version("1.0.1"), None)
+    let _ = package::put_package_version(backend.as_ref(), &cipher, "npm", "left-pad", &version("1.0.1"), None)
         .await
         .unwrap();
-    package::put_package_version(backend.as_ref(), &cipher, "npm", "other-pkg", &version("1.0.0"), None)
+    let _ = package::put_package_version(backend.as_ref(), &cipher, "npm", "other-pkg", &version("1.0.0"), None)
         .await
         .unwrap();
 
@@ -129,7 +129,7 @@ async fn tags_default_to_empty_and_roundtrip_once_set() {
 
     let mut updated = package::PackageTags::default();
     updated.0.insert("latest".to_string(), "1.0.1".to_string());
-    package::put_tags(backend.as_ref(), &cipher, "npm", "left-pad", &updated, etag.as_deref())
+    let _ = package::put_tags(backend.as_ref(), &cipher, "npm", "left-pad", &updated, etag.as_deref())
         .await
         .unwrap();
 
@@ -150,7 +150,7 @@ async fn list_packages_pages_by_cursor_in_name_order() {
             created_at: "123".to_string(),
             ..Default::default()
         };
-        package::put_package(backend.as_ref(), &cipher, "npm", name, &meta, None)
+        let _ = package::put_package(backend.as_ref(), &cipher, "npm", name, &meta, None)
             .await
             .unwrap();
     }
@@ -182,7 +182,7 @@ async fn list_packages_clamps_the_page_length() {
             created_at: "123".to_string(),
             ..Default::default()
         };
-        package::put_package(backend.as_ref(), &cipher, "raw", &name, &meta, None)
+        let _ = package::put_package(backend.as_ref(), &cipher, "raw", &name, &meta, None)
             .await
             .unwrap();
     }
@@ -219,7 +219,7 @@ async fn list_package_versions_pages_by_cursor() {
             version: v.to_string(),
             ..PackageVersionMeta::default()
         };
-        package::put_package_version(backend.as_ref(), &cipher, "npm", "left-pad", &version, None)
+        let _ = package::put_package_version(backend.as_ref(), &cipher, "npm", "left-pad", &version, None)
             .await
             .unwrap();
     }
@@ -274,12 +274,12 @@ async fn delete_package_takes_the_tags_and_the_entry_only_while_the_entry_is_unc
         ..Default::default()
     };
     for name in ["left", "left-pad"] {
-        package::put_package(backend.as_ref(), &cipher, "npm", name, &meta(name, "123"), None)
+        let _ = package::put_package(backend.as_ref(), &cipher, "npm", name, &meta(name, "123"), None)
             .await
             .unwrap();
         let mut tags = package::PackageTags::default();
         tags.0.insert("latest".to_string(), "1.0.1".to_string());
-        package::put_tags(backend.as_ref(), &cipher, "npm", name, &tags, None)
+        let _ = package::put_tags(backend.as_ref(), &cipher, "npm", name, &tags, None)
             .await
             .unwrap();
     }
@@ -298,7 +298,7 @@ async fn delete_package_takes_the_tags_and_the_entry_only_while_the_entry_is_unc
 
     let old = etag().await;
     let retaken = meta("left", "456");
-    package::put_package(backend.as_ref(), &cipher, "npm", "left", &retaken, Some(&old))
+    let _ = package::put_package(backend.as_ref(), &cipher, "npm", "left", &retaken, Some(&old))
         .await
         .unwrap();
     let before = keys().await;

@@ -1,6 +1,7 @@
 use super::{Backend, Cas, get_json, list_all_keys, put_json};
 use crate::crypto::Cipher;
 use crate::maintenance::lfs::plaintext_len;
+use crate::migrations;
 use anyhow::{Context, Result};
 use futures::stream::{self, StreamExt};
 use gitquarry_wire::time::unix_secs;
@@ -248,7 +249,7 @@ impl Remote {
         }
         // Only a read through the cache gives the etag. The bucket has moved past
         // this one, so the write conflicts, which is what makes the cache forget it.
-        self.put_manifest(&stored, read.1.as_deref()).await?;
+        let _ = self.put_manifest(&stored, read.1.as_deref()).await?;
         self.get_manifest().await
     }
 
@@ -482,7 +483,8 @@ impl Remote {
             let resealed = dest
                 .cipher
                 .seal(dest_key, &plaintext, crate::crypto::CompressionStrategy::None)?;
-            dest.backend.put_cas(dest_key, resealed, None).await?;
+            // `Conflict`: an earlier attempt at this copy already left it there.
+            let _ = dest.backend.put_cas(dest_key, resealed, None).await?;
         }
         Ok(())
     }
@@ -645,17 +647,17 @@ impl Remote {
         Ok(self.backend.list_prefix(&key).await?.into_iter().any(|(k, _)| k == key))
     }
 
-    /// Whether this LFS object is stored with all of its `size` bytes, from the
-    /// same listing as [`Self::lfs_object_exists`]. An upload the bucket cut
-    /// short can stay at the object's key, and only its length tells.
+    /// Whether this LFS object is stored with all of its `size` bytes, by the
+    /// same listing as [`Self::lfs_object_exists`] and the start of the object. An
+    /// upload the bucket cut short can stay at the object's key, and only its
+    /// length tells.
     pub(crate) async fn holds_lfs_object(&self, oid: &str, size: u64) -> Result<bool> {
         let key = self.key(&format!("{LFS_PREFIX}/{oid}"));
-        Ok(self
-            .backend
-            .list_prefix(&key)
-            .await?
-            .into_iter()
-            .any(|(k, sealed)| k == key && plaintext_len(sealed) == Some(size)))
+        let listed = self.backend.list_prefix(&key).await?;
+        match listed.into_iter().find(|(k, _)| *k == key) {
+            Some((_, sealed)) => Ok(plaintext_len(self.backend.as_ref(), &key, sealed).await? == Some(size)),
+            None => Ok(false),
+        }
     }
 
     /// Uploads an LFS object (content-addressed by `oid`, already verified by
@@ -998,7 +1000,11 @@ async fn fetch_decrypted(backend: &dyn Backend, key: &str, cipher: &Cipher, plai
 /// Encrypts `plaintext_path` (streaming) and uploads it to `key` on
 /// `backend` — the other half of [`fetch_decrypted`]. Same scratch-tempfile
 /// reasoning: the ciphertext is pure intermediate, never renamed anywhere.
+///
+/// A release before the current stream format can't read what this stores, so
+/// the bucket's reader floor is raised first (see [`crate::migrations`]).
 async fn seal_and_upload(backend: &dyn Backend, key: &str, cipher: &Cipher, plaintext_path: &Path) -> Result<()> {
+    migrations::raise_reader_floor(backend, cipher, migrations::STREAM_READER_FLOOR).await?;
     let mut attempt = 0;
     loop {
         attempt += 1;

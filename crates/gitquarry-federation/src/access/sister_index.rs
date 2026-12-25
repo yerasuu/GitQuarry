@@ -8,7 +8,7 @@ use super::tokens::{INDEX_PREFIX, hash_token};
 use crate::entities::Peer;
 use anyhow::Result;
 use gitquarry_wire::without_contents;
-use s3db::{Backend, Cipher, Collection, SecondaryIndex, Segment};
+use s3db::{Backend, Cipher, Collection, Entity, SecondaryIndex, Segment};
 use std::collections::HashSet;
 
 /// Hash of a sister's handshake secret to that sister's name.
@@ -50,7 +50,7 @@ pub(crate) async fn forget_sister_secret(backend: &dyn Backend, secret: &str) ->
 /// that counting them is one listing. A crash between an entry and its ban
 /// leaves the count off until [`align_sister_bans`] next runs.
 fn sister_bans(sister_name: &str) -> Collection {
-    Collection::new_owned(format!("{INDEX_PREFIX}/sister-bans/{sister_name}"))
+    Collection::new_owned(format!("{INDEX_PREFIX}/sister-bans/{sister_name}")).without_history()
 }
 
 pub(crate) async fn count_sister_bans(backend: &dyn Backend, sister_name: &str) -> Result<usize> {
@@ -81,7 +81,8 @@ pub(crate) async fn remove_sister_ban(backend: &dyn Backend, sister_name: &str, 
 
 /// Straight on the bucket: `Collection::delete` would archive the empty entry.
 async fn delete_entry(backend: &dyn Backend, sister_name: &str, peer_name: &str) -> Result<()> {
-    backend.delete(&sister_bans(sister_name).key(peer_name)?).await?;
+    let deleted = backend.delete(&sister_bans(sister_name).key(peer_name)?).await?;
+    anyhow::ensure!(deleted.confirmed == deleted.attempted, "the bucket kept the entry");
     Ok(())
 }
 

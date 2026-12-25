@@ -16,7 +16,6 @@ use crate::git_remote::redact_url;
 use anyhow::Result;
 use gitquarry_core::app::AppContext;
 use gitquarry_core::crypto::Cipher;
-use gitquarry_core::storage::removal::delete_confirmed;
 use gitquarry_core::storage::uid::Uid;
 use gitquarry_core::storage::{Backend, REPOS_PREFIX};
 use s3db::{Collection, Update};
@@ -190,7 +189,7 @@ pub(crate) fn stored_error(text: &str) -> String {
 }
 
 pub(super) fn log_collection(uid: &Uid) -> Collection {
-    Collection::new_owned(format!("{REPOS_PREFIX}/{uid}/publish-log"))
+    Collection::new_owned(format!("{REPOS_PREFIX}/{uid}/publish-log")).without_history()
 }
 
 /// The mirror's log, empty for one that has never run.
@@ -228,7 +227,10 @@ pub(crate) async fn update(
 ///
 /// The bucket can't be reached, or keeps the log.
 pub(crate) async fn delete(ctx: &AppContext, uid: &Uid, mirror_id: &str) -> Result<()> {
-    delete_confirmed(ctx.backend().as_ref(), &ctx.cipher, &log_collection(uid), mirror_id).await
+    log_collection(uid)
+        .delete(ctx.backend().as_ref(), &ctx.cipher, mirror_id)
+        .await?;
+    Ok(())
 }
 
 impl PublishLog {

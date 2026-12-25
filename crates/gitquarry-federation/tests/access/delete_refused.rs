@@ -14,7 +14,7 @@ async fn link(bucket: &dyn Backend, cipher: &Cipher, peer: Peer) -> Peer {
         name: "acme".to_string(),
         ..peer
     };
-    access::put_peer(bucket, cipher, &peer, None).await.unwrap();
+    let _ = access::put_peer(bucket, cipher, &peer, None).await.unwrap();
     peer
 }
 

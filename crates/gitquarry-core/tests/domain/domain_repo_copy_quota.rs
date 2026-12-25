@@ -36,7 +36,7 @@ async fn source(ctx: &AppContext) -> ResolvedRepo {
         ..config
     };
     let backend = ctx.backend();
-    put_repo_config(
+    let _ = put_repo_config(
         backend.as_ref(),
         source.uid.as_str(),
         &config,
@@ -69,7 +69,7 @@ async fn a_copy_that_does_not_fit_in_the_quota_is_refused_and_leaves_nothing_beh
         let alice = OwnerRef::User(gitquarry_test_support::account(&ctx, "alice", None).await.uid);
         let source = source(&ctx).await;
         let size = PACK_BYTES + LFS_BYTES;
-        set_storage_quota(&ctx, "alice", Some(size * 2 - 1), Locale::En)
+        let _ = set_storage_quota(&ctx, "alice", Some(size * 2 - 1), Locale::En)
             .await
             .unwrap();
 
@@ -85,7 +85,7 @@ async fn a_copy_that_does_not_fit_in_the_quota_is_refused_and_leaves_nothing_beh
         assert!(ctx.resolve_repo("alice/two").await.unwrap().is_none(), "{how:?}");
         assert_eq!(ctx.backend.list_prefix("repos/").await.unwrap(), before, "{how:?}");
 
-        set_storage_quota(&ctx, "alice", Some(size * 2), Locale::En)
+        let _ = set_storage_quota(&ctx, "alice", Some(size * 2), Locale::En)
             .await
             .unwrap();
         assert!(copy(&ctx, how, &source, "alice/two", &alice).await.unwrap().is_some());
@@ -108,7 +108,7 @@ async fn what_is_under_way_counts_against_the_quota() {
         let alice = OwnerRef::User(gitquarry_test_support::account(&ctx, "alice", None).await.uid);
         let source = source(&ctx).await;
         let size = PACK_BYTES + LFS_BYTES;
-        set_storage_quota(&ctx, "alice", Some(size * 2 - 1), Locale::En)
+        let _ = set_storage_quota(&ctx, "alice", Some(size * 2 - 1), Locale::En)
             .await
             .unwrap();
 
@@ -142,7 +142,7 @@ async fn what_is_under_way_counts_against_the_quota() {
         assert_eq!(moved.unwrap_err().to_string(), expected, "{how:?}");
 
         // Counted once now, as stored, and no longer as under way.
-        set_storage_quota(&ctx, "alice", Some(size * 2), Locale::En)
+        let _ = set_storage_quota(&ctx, "alice", Some(size * 2), Locale::En)
             .await
             .unwrap();
         assert!(copy(&ctx, how, &source, "alice/two", &alice).await.unwrap().is_some());
@@ -157,7 +157,7 @@ async fn a_copy_that_does_not_happen_gives_its_room_back() {
     let alice = OwnerRef::User(gitquarry_test_support::account(&ctx, "alice", None).await.uid);
     let source = source(&ctx).await;
     let size = PACK_BYTES + LFS_BYTES;
-    set_storage_quota(&ctx, "alice", Some(size), Locale::En).await.unwrap();
+    let _ = set_storage_quota(&ctx, "alice", Some(size), Locale::En).await.unwrap();
 
     for how in [How::Fork, How::Template] {
         let taken = copy(&ctx, how, &source, "team/proj", &alice).await.unwrap();

@@ -66,7 +66,7 @@ async fn put_bare(state: &TrackerState, target: &TrackerTarget, issue: IssueMeta
         .get::<Value>(backend, cipher, &issue.number.to_string())
         .await
         .unwrap();
-    put_issue(backend, cipher, &target.uid, &issue, etag.as_deref())
+    let _ = put_issue(backend, cipher, &target.uid, &issue, etag.as_deref())
         .await
         .unwrap();
 }
@@ -107,7 +107,7 @@ async fn damage(state: &TrackerState, target: &TrackerTarget, number: u64) {
     let (record, etag) = collection.get::<Value>(backend, cipher, &name).await.unwrap();
     let mut record = record.unwrap();
     record["status"] = "Archived".into();
-    collection
+    let _ = collection
         .put(backend, cipher, &name, &record, etag.as_deref())
         .await
         .unwrap();
@@ -205,7 +205,7 @@ async fn an_issue_that_does_not_decrypt_still_fails_the_views() {
         }
         let key = issues_collection(&target.uid).key("4").unwrap();
         let (_sealed, etag) = state.backend.get(&key).await.unwrap();
-        state
+        let _ = state
             .backend
             .put_cas(&key, b"not sealed".to_vec(), etag.as_deref())
             .await
@@ -268,7 +268,7 @@ async fn with_marker(
         .unwrap();
     let (_, etag) = state.backend.get(&marker).await.unwrap();
     let junk = junk(&marker);
-    state
+    let _ = state
         .backend
         .put_cas(&marker, junk.clone(), etag.as_deref())
         .await
@@ -285,7 +285,7 @@ async fn a_partly_built_marker_that_does_not_parse_is_replaced() {
     let target = test_target();
     let sealed = |key: &str| {
         let how = s3db_crypto::CompressionStrategy::None;
-        state.cipher.seal(key, b"\xc1", how).unwrap()
+        state.cipher.seal(key, b"\xff", how).unwrap()
     };
     let (marker, junk) = with_marker(&state, &target, sealed).await;
 

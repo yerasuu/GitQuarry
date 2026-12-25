@@ -25,7 +25,7 @@ async fn flooded_state(root: &std::path::Path) -> (Arc<FederationState>, Arc<Cou
             git_base_url: format!("https://peer{i}.example"),
             ..Default::default()
         };
-        access::put_peer(base.backend.as_ref(), &base.cipher, &peer, None)
+        let _ = access::put_peer(base.backend.as_ref(), &base.cipher, &peer, None)
             .await
             .unwrap();
     }

@@ -26,7 +26,7 @@ async fn link(state: &FederationState, name: &str) {
         link_id: format!("link-{name}"),
         ..Default::default()
     };
-    access::put_peer(state.backend.as_ref(), &state.cipher, &peer, None)
+    let _ = access::put_peer(state.backend.as_ref(), &state.cipher, &peer, None)
         .await
         .unwrap();
 }
@@ -108,7 +108,7 @@ async fn unlinking_a_peer_purges_the_secret_under_both_keys() {
     link(&state, "acme").await;
     let staged = request(&state, "acme").await;
     let (sealed, _) = state.backend.get(".conf/peer-tokens//acme.json").await.unwrap();
-    state
+    let _ = state
         .backend
         .put_cas(".conf/peer-tokens/acme.json", sealed, None)
         .await

@@ -70,7 +70,7 @@ async fn grant(ctx: &AppContext, username: &str, repo: &Uid, tier: Permission) {
     let (user, etag) = access::get_user(backend, &ctx.cipher, username).await.unwrap();
     let mut user = user.unwrap();
     user.repos.insert(repo.clone(), tier);
-    access::put_user(backend, &ctx.cipher, &user, etag.as_deref())
+    let _ = access::put_user(backend, &ctx.cipher, &user, etag.as_deref())
         .await
         .unwrap();
 }
@@ -151,7 +151,7 @@ async fn a_grant_on_a_repo_without_a_config_is_listed_and_one_on_a_purged_repo_i
         account(&ctx, "alice", None).await;
         let lost = create(&ctx, "acme/web").await;
         let config = format!("repos/{lost}/.conf/config.json");
-        ctx.backend.delete(&config).await.unwrap();
+        let _ = ctx.backend.delete(&config).await.unwrap();
         grant(&ctx, "alice", &lost, Permission::Developer).await;
         grant(&ctx, "alice", &Uid::new(), Permission::Developer).await;
         migrate(&ctx).await;

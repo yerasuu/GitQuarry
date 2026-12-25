@@ -13,7 +13,7 @@ const ENCRYPTION_KEY: &str = ".conf/encryption.json";
 /// needs [`put_sealed`].
 async fn put(b: &Arc<dyn Backend>, key: &str, body: &[u8]) {
     let (_, etag) = b.get(key).await.unwrap();
-    b.put_cas(key, body.to_vec(), etag.as_deref()).await.unwrap();
+    let _ = b.put_cas(key, body.to_vec(), etag.as_deref()).await.unwrap();
 }
 
 async fn put_sealed(b: &Arc<dyn Backend>, key: &str, body: &[u8]) {

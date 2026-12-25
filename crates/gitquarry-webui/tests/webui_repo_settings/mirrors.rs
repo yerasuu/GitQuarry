@@ -403,7 +403,7 @@ async fn linked_prs_show_only_for_a_mirror_with_mr_sync_on() {
         remote_updated_cursor: "2024-01-01T00:00:00Z".to_string(),
         ..Default::default()
     };
-    access::put_mr_link(gq.ctx.backend().as_ref(), &gq.ctx.cipher, &uid, &synced.id, &link, None)
+    let _ = access::put_mr_link(gq.ctx.backend().as_ref(), &gq.ctx.cipher, &uid, &synced.id, &link, None)
         .await
         .unwrap();
     let html = mirrors_page(&gq).await;
@@ -421,7 +421,7 @@ async fn linked_prs_show_only_for_a_mirror_with_mr_sync_on() {
     )
     .await;
     let uid = gq.resolved().await.uid;
-    access::put_mr_link(gq.ctx.backend().as_ref(), &gq.ctx.cipher, &uid, &gitlab.id, &link, None)
+    let _ = access::put_mr_link(gq.ctx.backend().as_ref(), &gq.ctx.cipher, &uid, &gitlab.id, &link, None)
         .await
         .unwrap();
     let html = mirrors_page(&gq).await;

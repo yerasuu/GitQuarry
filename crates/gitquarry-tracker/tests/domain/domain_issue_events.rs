@@ -97,8 +97,8 @@ async fn edit_and_change_record_what_they_changed_and_a_no_op_records_nothing() 
         fields: Default::default(),
         expected_version: None,
     };
-    issue::edit(&state, &target, number, edit, Locale::En).await.unwrap();
-    issue::change(
+    let _ = issue::edit(&state, &target, number, edit, Locale::En).await.unwrap();
+    let _ = issue::change(
         &state,
         &target,
         number,
@@ -108,7 +108,7 @@ async fn edit_and_change_record_what_they_changed_and_a_no_op_records_nothing() 
     )
     .await
     .unwrap();
-    issue::change(
+    let _ = issue::change(
         &state,
         &target,
         number,
@@ -168,7 +168,7 @@ async fn a_relations_edit_records_each_link_it_changed_on_both_issues() {
         estimate: None,
         is_moderator: true,
     };
-    issue::edit_relations(&state, &target, edited, linked, Locale::En)
+    let _ = issue::edit_relations(&state, &target, edited, linked, Locale::En)
         .await
         .unwrap();
     let unlinked = issue::RelationsEdit {
@@ -179,7 +179,7 @@ async fn a_relations_edit_records_each_link_it_changed_on_both_issues() {
         estimate: None,
         is_moderator: true,
     };
-    issue::edit_relations(&state, &target, edited, unlinked, Locale::En)
+    let _ = issue::edit_relations(&state, &target, edited, unlinked, Locale::En)
         .await
         .unwrap();
 
@@ -248,7 +248,7 @@ async fn an_event_of_an_unknown_type_reads_as_unknown() {
         "created_at": "2026-01-01T00:00:00Z",
         "kind": { "type": "pinned_by_a_newer_tracker", "extra": 1 },
     });
-    s3db::Collection::new_owned(format!("repos/{}/issues/1/events", target.uid))
+    let _ = s3db::Collection::new_owned(format!("repos/{}/issues/1/events", target.uid))
         .put(
             state.backend.as_ref(),
             &state.cipher,
@@ -322,7 +322,7 @@ async fn the_events_route_answers_the_thread_and_refuses_a_bad_uid() {
         .await
         .unwrap()
         .number;
-    issue::change(
+    let _ = issue::change(
         &state,
         &target,
         number,

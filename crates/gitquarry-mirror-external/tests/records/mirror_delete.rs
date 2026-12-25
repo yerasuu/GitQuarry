@@ -128,7 +128,7 @@ impl Fixture {
             external_number: 42,
             ..Default::default()
         };
-        access::put_mr_link(
+        let _ = access::put_mr_link(
             self.ctx.backend().as_ref(),
             &self.ctx.cipher,
             &self.repo.uid,
@@ -141,7 +141,8 @@ impl Fixture {
     }
 
     async fn put<T: serde::Serialize>(&self, collection: &str, name: &str, value: &T) {
-        self.collection(collection)
+        let _ = self
+            .collection(collection)
             .put(self.ctx.backend().as_ref(), &self.ctx.cipher, name, value, None)
             .await
             .unwrap();

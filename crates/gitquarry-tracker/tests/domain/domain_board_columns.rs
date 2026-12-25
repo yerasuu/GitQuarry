@@ -23,7 +23,7 @@ async fn names(state: &TrackerState, target: &TrackerTarget) -> Vec<String> {
 
 async fn three(state: &TrackerState, target: &TrackerTarget) {
     for name in ["a", "b", "c"] {
-        add_column(state, target, name).await.unwrap();
+        let _ = add_column(state, target, name).await.unwrap();
     }
 }
 
@@ -34,9 +34,9 @@ async fn a_column_swaps_with_its_neighbor_up_and_down() {
     let target = test_target();
     three(&state, &target).await;
 
-    move_column_down(&state, &target, 0, Locale::En).await.unwrap();
+    let _ = move_column_down(&state, &target, 0, Locale::En).await.unwrap();
     assert_eq!(names(&state, &target).await, ["b", "a", "c"]);
-    move_column_up(&state, &target, 2, Locale::En).await.unwrap();
+    let _ = move_column_up(&state, &target, 2, Locale::En).await.unwrap();
     assert_eq!(names(&state, &target).await, ["b", "c", "a"]);
 }
 
@@ -47,8 +47,8 @@ async fn moving_past_either_end_changes_nothing_and_is_not_an_error() {
     let target = test_target();
     three(&state, &target).await;
 
-    move_column_up(&state, &target, 0, Locale::En).await.unwrap();
-    move_column_down(&state, &target, 2, Locale::En).await.unwrap();
+    let _ = move_column_up(&state, &target, 0, Locale::En).await.unwrap();
+    let _ = move_column_down(&state, &target, 2, Locale::En).await.unwrap();
     assert_eq!(names(&state, &target).await, ["a", "b", "c"]);
 }
 
@@ -80,11 +80,11 @@ async fn cards_and_settings_travel_with_their_column() {
     add_card(&state, &target, 0, CardRef::Note("n".to_string()), "alice", Locale::En)
         .await
         .unwrap();
-    set_column_settings(&state, &target, 0, None, Some(3), Locale::En)
+    let _ = set_column_settings(&state, &target, 0, None, Some(3), Locale::En)
         .await
         .unwrap();
 
-    move_column_down(&state, &target, 0, Locale::En).await.unwrap();
+    let _ = move_column_down(&state, &target, 0, Locale::En).await.unwrap();
     let (board, _etag) = get(&state, &target).await.unwrap();
     assert_eq!(board.columns[1].name, "a");
     assert_eq!(board.columns[1].wip_limit, Some(3));
@@ -102,7 +102,7 @@ async fn a_column_renames_and_keeps_its_cards() {
         .await
         .unwrap();
 
-    rename_column(&state, &target, 1, " renamed ", Locale::En)
+    let _ = rename_column(&state, &target, 1, " renamed ", Locale::En)
         .await
         .unwrap();
     let (board, _etag) = get(&state, &target).await.unwrap();

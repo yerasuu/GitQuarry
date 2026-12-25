@@ -16,7 +16,9 @@ use gitquarry_core::auth::access;
 use gitquarry_core::backup;
 use gitquarry_core::events::RepoEvent;
 use gitquarry_core::git::ssh;
-use gitquarry_core::migrations::{CONTRACT_COMMAND, Step, awaiting_contract, run_pending};
+use gitquarry_core::migrations::{
+    CONTRACT_COMMAND, STREAM_READER_FLOOR, Step, awaiting_contract, raise_reader_floor, run_pending,
+};
 use gitquarry_core::mirror::{deleted_repo_sweep, gc};
 use gitquarry_core::shutdown::{Grace, Unready};
 use gitquarry_core::{config, storage};
@@ -283,12 +285,13 @@ pub async fn run(rest: &[String]) -> Result<()> {
         };
         // Validates early, with a good error message, before binding ports.
         let bucket_cfg = conf.bucket(&bucket)?.clone();
-        // Before the backend: building it empties an on-disk cache dir.
+        // Before the backend, which starts a cache in there.
         _cache_lock = match &bucket_cfg.resilience.cache.backing {
             s3db::CacheBacking::Memory => None,
             s3db::CacheBacking::Disk { dir } | s3db::CacheBacking::Redb { dir } => Some(InstanceLock::cache(dir)?),
+            other => bail!("cache backing {other:?} isn't supported"),
         };
-        let s3db::ResilientBackend { backend, spool } = storage::build_server_backend(&bucket_cfg)?;
+        let storage::BucketBackend { backend, spool } = storage::build_server_backend(&bucket_cfg)?;
         // `local_dir/spool` is the root s3db's `build_resilient_backend` gives
         // the spool. Checked before the cipher bootstrap, whose first write
         // to a new bucket already goes through it.
@@ -537,6 +540,12 @@ pub async fn run(rest: &[String]) -> Result<()> {
         .canonicalize()
         .with_context(|| format!("resolving {}", mirrors_root.display()))?;
 
+    // Its packages are streams that `gitquarry-artifacts` writes on its own, so
+    // the floor they need can't wait for a write of this process.
+    if artifacts_cfg.is_some() {
+        raise_reader_floor(backend.as_ref(), &cipher, STREAM_READER_FLOOR).await?;
+    }
+
     // Rolls back any `s3db::txn::run` transaction left `Preparing` by a
     // previous instance that crashed mid-way (a create-only namespace/
     // pubkey/email/user-object batch, see `auth::domain::user::create`) — a
@@ -602,6 +611,8 @@ pub async fn run(rest: &[String]) -> Result<()> {
             waiting.len()
         );
     }
+
+    warn_if_deletes_are_refused(backend.as_ref()).await;
 
     // Built before `ctx` (its `federation` field isn't behind interior
     // mutability) but from the same
@@ -892,6 +903,17 @@ pub async fn run(rest: &[String]) -> Result<()> {
 
 const INIT_THEN_ADMIN: &str = "run `gitquarry init` and `gitquarry admin create NAME`";
 
+/// Says at startup what would otherwise only show when someone revokes a token:
+/// an endpoint without conditional deletes refuses it. Asks with a delete of a
+/// key that never exists, which any other endpoint answers without effect.
+async fn warn_if_deletes_are_refused(backend: &dyn storage::Backend) {
+    if let Err(e) = backend.delete_cas(".conf/no-such-object", "0").await
+        && s3db::backend::is_permanent(&e)
+    {
+        warn!(error = %without_contents(&e), "the bucket refuses to delete tokens, users, groups and more");
+    }
+}
+
 /// The end of a first start that would otherwise open the setup wizard, a page
 /// of the web UI like the rest.
 fn needs_setup_commands(missing: &str, todo: &str) -> anyhow::Error {
@@ -946,10 +968,12 @@ const SPOOL_RECOVERY_INTERVAL: std::time::Duration = std::time::Duration::from_s
 
 async fn recover_spool(spool: &s3db::SpooledBackend) {
     match spool.recover_pending().await {
-        Ok(report) if report == s3db::RecoveryReport::default() => {}
+        // The spool files of a live process are its own to replay.
+        Ok(report) if report.resolved + report.still_pending + report.set_aside == 0 => {}
         Ok(report) => info!(
             resolved = report.resolved,
             still_pending = report.still_pending,
+            set_aside = report.set_aside,
             "replayed spooled writes"
         ),
         Err(e) => warn!("spool recovery sweep failed, continuing: {}", without_contents(&e)),

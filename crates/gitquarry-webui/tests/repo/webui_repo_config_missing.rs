@@ -60,7 +60,7 @@ async fn a_repo_that_lost_its_config_is_not_found_and_not_listed() {
     }
 
     let config = format!("repos/{}/.conf/config.json", resolved.uid);
-    ctx.backend().delete(&config).await.unwrap();
+    let _ = ctx.backend().delete(&config).await.unwrap();
     for cookie in [None, Some(alice.cookie.as_str()), Some(root.cookie.as_str())] {
         for path in PATHS.into_iter().chain(["/alice/proj?view=settings"]) {
             let page = Session::get_as(&app, path, cookie).await;

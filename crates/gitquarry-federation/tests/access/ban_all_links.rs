@@ -35,7 +35,7 @@ fn peer(name: &str, url: &str) -> Peer {
 }
 
 async fn store(state: &FederationState, peer: &Peer) {
-    access::put_peer(state.backend.as_ref(), &state.cipher, peer, None)
+    let _ = access::put_peer(state.backend.as_ref(), &state.cipher, peer, None)
         .await
         .unwrap();
 }

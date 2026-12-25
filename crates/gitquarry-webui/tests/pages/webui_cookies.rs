@@ -143,7 +143,7 @@ async fn an_https_public_url_keeps_cookies_secure_without_the_proxy_header() {
             .await
             .unwrap();
         stored.public_url = Some(url.to_string());
-        settings::put_settings(ctx.backend().as_ref(), &stored, etag.as_deref(), &ctx.cipher)
+        let _ = settings::put_settings(ctx.backend().as_ref(), &stored, etag.as_deref(), &ctx.cipher)
             .await
             .unwrap();
         let app = gitquarry_webui::webui::router(ctx);

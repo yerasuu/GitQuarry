@@ -38,7 +38,7 @@ fn a_damaged_account_is_logged_by_name_and_without_what_it_holds() {
                 .unwrap();
             let mut record = record.unwrap();
             record["totp_recovery_codes"] = "a-recovery-code".into();
-            users
+            let _ = users
                 .put(ctx.backend.as_ref(), &ctx.cipher, "bob", &record, etag.as_deref())
                 .await
                 .unwrap();

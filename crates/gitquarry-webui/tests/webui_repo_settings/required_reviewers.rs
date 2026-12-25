@@ -39,7 +39,7 @@ async fn a_required_reviewer_who_lost_the_grant_is_pointed_out_until_removed() {
     assert!(!page.body.contains(NOTICE), "{}", page.body);
 
     let uid = gq.resolved().await.uid;
-    gitquarry_core::domain::repo::set_permission(&gq.ctx, &uid, "carol", None, Locale::En)
+    let _ = gitquarry_core::domain::repo::set_permission(&gq.ctx, &uid, "carol", None, Locale::En)
         .await
         .unwrap();
 

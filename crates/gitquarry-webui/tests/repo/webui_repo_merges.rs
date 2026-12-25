@@ -76,7 +76,7 @@ async fn open_mr(f: &Fixture) {
 async fn add_user(ctx: &AppContext, username: &str, perm: Option<Permission>) {
     gitquarry_test_support::user(ctx, username, false).await;
     if perm.is_some() {
-        user::set_repo_perm(ctx, username, "team/proj", perm, Locale::En)
+        let _ = user::set_repo_perm(ctx, username, "team/proj", perm, Locale::En)
             .await
             .unwrap();
     }
@@ -440,7 +440,7 @@ async fn merge_detail_shows_reviews_and_their_collapsed_state() {
     assert!(!html.contains("approved by: bob"), "{html}");
     assert!(html.contains("or only as guest"), "{html}");
 
-    user::set_repo_perm(&f.ctx, "bob", "team/proj", Some(Permission::Reporter), Locale::En)
+    let _ = user::set_repo_perm(&f.ctx, "bob", "team/proj", Some(Permission::Reporter), Locale::En)
         .await
         .unwrap();
     let html = detail(&f, None).await;
@@ -626,7 +626,7 @@ async fn merge_detail_shows_labels_assignees_and_requested_reviewers() {
         name: "bug".to_string(),
         color: "#d73a4a".to_string(),
     });
-    gitquarry_core::storage::settings::put_repo_config(
+    let _ = gitquarry_core::storage::settings::put_repo_config(
         f.ctx.backend().as_ref(),
         f.repo.uid.as_str(),
         &config,
@@ -638,7 +638,7 @@ async fn merge_detail_shows_labels_assignees_and_requested_reviewers() {
     add_user(&f.ctx, "bob", Some(Permission::Reporter)).await;
     add_user(&f.ctx, "carol", Some(Permission::Reporter)).await;
     open_mr(&f).await;
-    merge_request::edit_metadata(
+    let _ = merge_request::edit_metadata(
         &f.ctx,
         &f.repo,
         1,
@@ -671,11 +671,11 @@ async fn merge_detail_shows_draft_badge_and_hides_it_once_ready() {
     let f = fixture().await;
     open_mr(&f).await;
     let badge = r#"<span class="badge warn">draft</span>"#;
-    merge_request::mark_draft(&f.ctx, &f.repo, 1, Locale::En).await.unwrap();
+    let _ = merge_request::mark_draft(&f.ctx, &f.repo, 1, Locale::En).await.unwrap();
     let html = detail(&f, None).await;
     assert!(html.contains(badge), "{html}");
 
-    merge_request::mark_ready(&f.ctx, &f.repo, 1, Locale::En).await.unwrap();
+    let _ = merge_request::mark_ready(&f.ctx, &f.repo, 1, Locale::En).await.unwrap();
     let html = detail(&f, None).await;
     assert!(!html.contains(badge), "{html}");
 }
@@ -995,7 +995,7 @@ async fn an_open_merge_request_whose_fork_branch_is_gone_still_renders() {
         .unwrap();
     let (mut config, etag) = fork.remote.get_repo_config().await.unwrap();
     config.forked_from = Some(f.repo.uid.clone());
-    gitquarry_core::storage::settings::put_repo_config(
+    let _ = gitquarry_core::storage::settings::put_repo_config(
         f.ctx.backend().as_ref(),
         fork.uid.as_str(),
         &config,
@@ -1014,7 +1014,7 @@ async fn an_open_merge_request_whose_fork_branch_is_gone_still_renders() {
         author: "alice",
     };
     merge_request::create(&f.ctx, &f.repo, new, Locale::En).await.unwrap();
-    repo::delete_branch(&fork, "feature", Locale::En).await.unwrap();
+    let _ = repo::delete_branch(&fork, "feature", Locale::En).await.unwrap();
 
     let html = detail(&f, None).await;
 
@@ -1031,7 +1031,7 @@ async fn merging_says_when_the_source_branch_it_was_asked_to_delete_was_kept() {
         add_user(&f.ctx, "carol", Some(Permission::Developer)).await;
         let carol = login(&f.app, "carol").await;
         // Protected after the page offering the checkbox was rendered.
-        repo::set_protected_branches(&f.ctx, &f.repo, "feature", Locale::En)
+        let _ = repo::set_protected_branches(&f.ctx, &f.repo, "feature", Locale::En)
             .await
             .unwrap();
 
@@ -1071,7 +1071,7 @@ async fn the_list_warns_of_a_damaged_merge_request_in_the_viewers_language() {
     open_mr(&f).await;
     let html = Session::get_as(&f.app, "/team/proj?view=merges", None).await.body;
     assert!(!html.contains("merge requests are missing"), "{html}");
-    gitquarry_core::storage::merge_requests::merges_collection(&f.repo.uid)
+    let _ = gitquarry_core::storage::merge_requests::merges_collection(&f.repo.uid)
         .put(
             f.ctx.backend().as_ref(),
             &f.ctx.cipher,
@@ -1112,7 +1112,7 @@ async fn saving_metadata_without_a_tracker_keeps_the_milestone() {
         reviewers_csv: "",
         milestone: Some(3),
     };
-    merge_request::edit_metadata(&f.ctx, &f.repo, 1, edit, "alice", Locale::En)
+    let _ = merge_request::edit_metadata(&f.ctx, &f.repo, 1, edit, "alice", Locale::En)
         .await
         .unwrap();
 
@@ -1159,7 +1159,7 @@ async fn a_merge_request_page_loads_with_the_tracker_down() {
         reviewers_csv: "",
         milestone: Some(3),
     };
-    merge_request::edit_metadata(&f.ctx, &f.repo, 1, edit, "alice", Locale::En)
+    let _ = merge_request::edit_metadata(&f.ctx, &f.repo, 1, edit, "alice", Locale::En)
         .await
         .unwrap();
 

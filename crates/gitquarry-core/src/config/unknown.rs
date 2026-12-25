@@ -6,32 +6,27 @@
 //! (`deny_unknown_fields`), so they aren't looked into here.
 
 use super::{ArtifactsSection, FederationSection, HooksSection, RawConfig, ResilienceConfig, TrackerSection};
-use gitquarry_config::{driver_fields, fields, unclaimed, warn_unknown_keys};
-use std::path::Path;
+use gitquarry_config::{fields, take_unclaimed, take_unclaimed_beside_backend};
+use s3db::{CacheConfig, CircuitBreakerConfig};
 use toml::{Table, Value};
 
-/// Logs one warning per key of `table` that the config loaded from it doesn't
-/// have.
-pub(super) fn warn(table: &Table, path: &Path) {
-    warn_unknown_keys(path, &find(table));
-}
-
-/// The dotted paths of the unknown keys. A value of the wrong type is passed
-/// over: that one stops the load.
-fn find(table: &Table) -> Vec<String> {
+/// Moves the unknown keys out of `table`, which s3db's part of it would fail
+/// to load with, and returns their dotted paths. A value of the wrong type is
+/// passed over: that one stops the load.
+pub(super) fn take(table: &mut Table) -> Vec<String> {
     let mut unknown = Vec::new();
-    unclaimed(table, "", fields::<RawConfig>(), &mut unknown);
+    take_unclaimed(table, "", fields::<RawConfig>(), &mut unknown);
     for (section, known) in [
         ("federation", fields::<FederationSection>()),
         ("tracker", fields::<TrackerSection>()),
         ("artifacts", fields::<ArtifactsSection>()),
         ("hooks", fields::<HooksSection>()),
     ] {
-        if let Some(Value::Table(keys)) = table.get(section) {
-            unclaimed(keys, &format!("{section}."), known, &mut unknown);
+        if let Some(Value::Table(keys)) = table.get_mut(section) {
+            take_unclaimed(keys, &format!("{section}."), known, &mut unknown);
         }
     }
-    let buckets = table.get("buckets").and_then(Value::as_table);
+    let buckets = table.get_mut("buckets").and_then(Value::as_table_mut);
     for (name, bucket) in buckets.into_iter().flatten() {
         if let Value::Table(bucket) = bucket {
             in_bucket(bucket, &format!("buckets.{name}."), &mut unknown);
@@ -40,46 +35,29 @@ fn find(table: &Table) -> Vec<String> {
     unknown
 }
 
-/// [`super::BucketConfig`] flattens its driver's parameters, so serde has no
-/// one list of its fields.
-fn in_bucket(bucket: &Table, prefix: &str, unknown: &mut Vec<String>) {
-    // Without a valid driver nothing says which keys are right, and the load
-    // fails over it.
-    let Some(of_driver) = driver_fields(bucket) else {
+fn in_bucket(bucket: &mut Table, prefix: &str, unknown: &mut Vec<String>) {
+    take_unclaimed_beside_backend(bucket, prefix, &["passphrase", "resilience"], unknown);
+    let Some(Value::Table(resilience)) = bucket.get_mut("resilience") else {
         return;
     };
-    let known: Vec<&str> = ["driver", "passphrase", "resilience"]
-        .into_iter()
-        .chain(of_driver.iter().copied())
-        .collect();
-    unclaimed(bucket, prefix, &known, unknown);
-
-    // `resilience` nests types of s3db, some of them not exported. What it
-    // read of the section says which keys it knows: every one that is in the
-    // file comes back when it is written again.
-    let Some(Value::Table(section)) = bucket.get("resilience") else {
-        return;
-    };
-    let read = section.clone().try_into::<ResilienceConfig>().ok();
-    let read = read.and_then(|read| serde_json::to_value(read).ok());
-    if let Some(serde_json::Value::Object(read)) = read {
-        not_read_back(section, &read, &format!("{prefix}resilience."), unknown);
+    let prefix = format!("{prefix}resilience.");
+    take_unclaimed(resilience, &prefix, fields::<ResilienceConfig>(), unknown);
+    if let Some(Value::Table(breaker)) = resilience.get_mut("circuit_breaker") {
+        let prefix = format!("{prefix}circuit_breaker.");
+        take_unclaimed(breaker, &prefix, fields::<CircuitBreakerConfig>(), unknown);
     }
-}
-
-fn not_read_back(
-    table: &Table,
-    read: &serde_json::Map<String, serde_json::Value>,
-    prefix: &str,
-    unknown: &mut Vec<String>,
-) {
-    for (key, value) in table {
-        match (value, read.get(key)) {
-            (_, None) => unknown.push(format!("{prefix}{key}")),
-            (Value::Table(table), Some(serde_json::Value::Object(read))) => {
-                not_read_back(table, read, &format!("{prefix}{key}."), unknown);
-            }
-            _ => {}
-        }
+    let Some(Value::Table(cache)) = resilience.get_mut("cache") else {
+        return;
+    };
+    let prefix = format!("{prefix}cache.");
+    take_unclaimed(cache, &prefix, fields::<CacheConfig>(), unknown);
+    if let Some(Value::Table(backing)) = cache.get_mut("backing") {
+        // An enum, whose fields serde lists for no one variant.
+        let known: &[&str] = match backing.get("kind").and_then(Value::as_str) {
+            Some("memory") => &["kind"],
+            Some("disk" | "redb") => &["kind", "dir"],
+            _ => return,
+        };
+        take_unclaimed(backing, &format!("{prefix}backing."), known, unknown);
     }
 }

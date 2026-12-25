@@ -55,7 +55,7 @@ pub const ORPHAN_ROOT: &str = ".conf/backup-orphans";
 /// One destination key the source no longer has, and when that was first
 /// noticed.
 #[derive(Debug, Default, Serialize, Deserialize, Entity)]
-#[entity(collection = ".conf/backup-orphans")]
+#[entity(collection = ".conf/backup-orphans", without_history)]
 pub struct Orphan {
     /// Hex sha256 of [`Self::key`]. The key itself can't be a key segment —
     /// it contains `/`, which would scatter one entity across a directory
@@ -201,7 +201,8 @@ pub async fn prune_replica(
                     key: key.clone(),
                     first_seen: now,
                 };
-                Orphan::COLLECTION
+                // `Conflict`: another prune noted it just now.
+                let _ = Orphan::COLLECTION
                     .put(dest.as_ref(), dest_cipher, &name, &note, None)
                     .await?;
                 outcome.noted += 1;
@@ -246,7 +247,8 @@ async fn flush_deletes(dest: &Arc<dyn Backend>, dest_cipher: &Cipher, batch: &mu
         return Ok(0);
     }
     let count = batch.len() as u64;
-    dest.delete_many(batch).await.context("deleting orphaned objects")?;
+    let deleted = dest.delete_many(batch).await.and_then(crate::storage::all_deleted);
+    deleted.context("deleting orphaned objects")?;
     for key in batch.iter() {
         // The note has done its job; a leftover note for a key that's gone
         // would just make the next pass re-derive the same answer.
@@ -408,6 +410,7 @@ pub async fn prune_audit_months(dest: &Arc<dyn Backend>, keep_months: u32) -> Re
             }
             dest.delete_many(&std::mem::take(&mut batch))
                 .await
+                .and_then(crate::storage::all_deleted)
                 .with_context(|| format!("deleting audit month {month}"))?;
         }
         deleted += 1;

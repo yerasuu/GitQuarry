@@ -14,13 +14,13 @@
 //! `POST /_internal/authorize` call to core for the real, live permission —
 //! see `docs/federation-binary-split-concept.md` section 3B.
 
-use crate::entities::AccessToken;
+use crate::entities::{AccessToken, AccessTokenIndexes};
 use anyhow::{Result, bail};
 use gitquarry_wire::Uid;
 use gitquarry_wire::hex;
 use gitquarry_wire::time::{format_unix_secs, unix_secs};
 use gitquarry_wire::token_limits::MAX_TOKEN_LABEL_LEN;
-use s3db::{Backend, Cipher, Collection};
+use s3db::{Backend, Cipher, Collection, Entity};
 use sha2::{Digest, Sha256};
 
 pub(super) const INDEX_PREFIX: &str = ".conf/index";
@@ -55,7 +55,7 @@ pub fn hash_token(secret: &str) -> String {
 }
 
 fn owner_index(owner: &str) -> Collection {
-    Collection::new_owned(format!("{INDEX_PREFIX}/token-owner/{owner}"))
+    Collection::new_owned(format!("{INDEX_PREFIX}/token-owner/{owner}")).without_history()
 }
 
 /// Best-effort: a missed write just hides a token from its owner's

@@ -143,9 +143,13 @@ pub async fn ensure_same_data_key(src: &dyn Backend, dest: &dyn Backend) -> Resu
              or at one already replicated from this same source."
         );
     }
-    dest.put_cas(key, src_bytes, None)
+    let written = dest
+        .put_cas(key, src_bytes, None)
         .await
         .with_context(|| format!("writing {key} to the destination"))?;
+    if written == s3db::Cas::Conflict {
+        bail!("another process wrote {key} to the destination meanwhile, nothing was copied; run the backup again");
+    }
     Ok(())
 }
 

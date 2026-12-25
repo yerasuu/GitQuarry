@@ -21,7 +21,7 @@ async fn put_on_milestone(f: &TrackerFixture, title: &str, number: u64, close: b
     let created = issue::create(&f.tracker, &f.target, title, "body", "alice")
         .await
         .unwrap();
-    issue::edit(
+    let _ = issue::edit(
         &f.tracker,
         &f.target,
         created.number,
@@ -40,7 +40,7 @@ async fn put_on_milestone(f: &TrackerFixture, title: &str, number: u64, close: b
     .await
     .unwrap();
     if close {
-        issue::close(&f.tracker, &f.target, created.number, "tester", Locale::En)
+        let _ = issue::close(&f.tracker, &f.target, created.number, "tester", Locale::En)
             .await
             .unwrap();
     }
@@ -121,7 +121,7 @@ async fn an_issue_page_links_to_its_milestone() {
 async fn the_forms_take_a_start_date_and_refuse_one_after_the_due_date() {
     let f = tracker_fixture(&[]).await;
     gitquarry_test_support::user(&f.ctx, "carol", false).await;
-    user::set_repo_perm(&f.ctx, "carol", "team/proj", Some(Permission::Developer), Locale::En)
+    let _ = user::set_repo_perm(&f.ctx, "carol", "team/proj", Some(Permission::Developer), Locale::En)
         .await
         .unwrap();
     let app = gitquarry_webui::webui::router(Arc::clone(&f.ctx));

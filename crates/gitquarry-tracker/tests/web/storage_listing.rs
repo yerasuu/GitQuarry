@@ -20,10 +20,7 @@ const MANY: u64 = 90;
 const READ_CONCURRENCY: usize = 32;
 
 fn counted(root: &std::path::Path) -> (Arc<CountingBackend>, Arc<dyn Backend>, Arc<s3db_crypto::Cipher>) {
-    let backend = s3db::LocalBackend::new(&s3db::LocalParams {
-        bucket: root.to_string_lossy().to_string(),
-        engine: s3db::LocalEngine::Redb,
-    });
+    let backend = s3db::LocalBackend::new(&s3db::LocalParams::new(root.to_string_lossy(), s3db::LocalEngine::Redb));
     let cipher = Arc::new(s3db_crypto::Cipher::derive("test passphrase", &[13u8; s3db_crypto::SALT_LEN]).unwrap());
     let counting = CountingBackend::wrap(Arc::new(backend));
     let backend: Arc<dyn Backend> = Arc::clone(&counting) as Arc<dyn Backend>;
@@ -41,7 +38,7 @@ async fn list_issues_bounds_reads_in_flight_and_sorts_newest_first() {
             title: format!("issue {number}"),
             ..IssueMeta::default()
         };
-        put_issue(backend.as_ref(), &cipher, &uid, &issue, None).await.unwrap();
+        let _ = put_issue(backend.as_ref(), &cipher, &uid, &issue, None).await.unwrap();
     }
 
     let issues = list_issues(&backend, &cipher, &uid).await.unwrap();
@@ -97,7 +94,7 @@ async fn get_issues_reads_only_the_numbers_asked_for_in_their_order() {
             number,
             ..IssueMeta::default()
         };
-        put_issue(backend.as_ref(), &cipher, &uid, &issue, None).await.unwrap();
+        let _ = put_issue(backend.as_ref(), &cipher, &uid, &issue, None).await.unwrap();
     }
     let before = counting.counts().gets;
 
@@ -116,7 +113,7 @@ async fn get_issues_reads_only_the_numbers_asked_for_in_their_order() {
 async fn damage(backend: &dyn Backend, key: &str) {
     let (_sealed, etag) = backend.get(key).await.unwrap();
     assert!(etag.is_some(), "nothing at {key}");
-    backend
+    let _ = backend
         .put_cas(key, b"not sealed".to_vec(), etag.as_deref())
         .await
         .unwrap();
@@ -134,12 +131,12 @@ async fn an_unreadable_record_fails_its_listing() {
             number,
             ..IssueMeta::default()
         };
-        put_issue(backend.as_ref(), &cipher, &uid, &issue, None).await.unwrap();
+        let _ = put_issue(backend.as_ref(), &cipher, &uid, &issue, None).await.unwrap();
         let milestone = MilestoneMeta {
             number,
             ..MilestoneMeta::default()
         };
-        put_milestone(backend.as_ref(), &cipher, &uid, &milestone, None)
+        let _ = put_milestone(backend.as_ref(), &cipher, &uid, &milestone, None)
             .await
             .unwrap();
     }

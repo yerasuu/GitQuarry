@@ -20,7 +20,7 @@ async fn seed_peer(backend: &dyn Backend, cipher: &Cipher, name: &str) {
         banned_by: String::new(),
         ..Default::default()
     };
-    access::put_peer(backend, cipher, &peer, None).await.unwrap();
+    let _ = access::put_peer(backend, cipher, &peer, None).await.unwrap();
 }
 
 /// The credential `user_uid` holds for the peer currently linked as `name`.

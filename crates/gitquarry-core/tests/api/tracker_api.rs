@@ -10,6 +10,7 @@ use gitquarry_core::storage::remote::Manifest;
 use gitquarry_core::storage::uid::Uid;
 use gitquarry_wire::ipc::{AcceptedTokens, INTERNAL_TOKEN_HEADER, SignedRequestBuilderExt};
 use reqwest::StatusCode;
+use s3db::Entity;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -49,7 +50,8 @@ impl Server {
     }
 
     async fn corrupt(&self, key: &str) {
-        self.ctx
+        let _ = self
+            .ctx
             .backend()
             .put_cas(key, b"not a sealed object".to_vec(), None)
             .await
@@ -67,7 +69,7 @@ async fn labels_of_an_existing_repo_are_listed() {
         name: "bug".to_string(),
         color: "#d73a4a".to_string(),
     }];
-    storage::settings::put_repo_config(
+    let _ = storage::settings::put_repo_config(
         server.ctx.backend().as_ref(),
         repo.uid.as_str(),
         &config,
@@ -126,7 +128,7 @@ async fn with_a_repo_only_people_holding_a_grant_on_it_exist() {
     let repo = gitquarry_test_support::repo(&server.ctx, "alice/proj").await;
     let (mut config, etag) = repo.remote.get_repo_config().await.unwrap();
     config.full_name = "alice/proj".to_string();
-    storage::settings::put_repo_config(
+    let _ = storage::settings::put_repo_config(
         server.ctx.backend().as_ref(),
         repo.uid.as_str(),
         &config,
@@ -135,7 +137,7 @@ async fn with_a_repo_only_people_holding_a_grant_on_it_exist() {
     )
     .await
     .unwrap();
-    gitquarry_core::auth::domain::user::set_repo_perm(
+    let _ = gitquarry_core::auth::domain::user::set_repo_perm(
         &server.ctx,
         "bob",
         "alice/proj",
@@ -202,7 +204,7 @@ async fn seed_merge_request(server: &Server) -> Uid {
     let mut manifest = Manifest::default();
     manifest.refs.insert("refs/heads/main".to_string(), "a".repeat(40));
     manifest.refs.insert("refs/heads/feature".to_string(), "b".repeat(40));
-    remote.put_manifest(&manifest, None).await.unwrap();
+    let _ = remote.put_manifest(&manifest, None).await.unwrap();
     let target = gitquarry_core::app::ResolvedRepo {
         uid: uid.clone(),
         remote,
@@ -340,7 +342,7 @@ async fn workflow_states_of_a_repo_that_never_edited_them_are_the_default_pair()
     let server = Server::start().await;
     let repo = gitquarry_test_support::repo(&server.ctx, "alice/proj").await;
     let (config, etag) = repo.remote.get_repo_config().await.unwrap();
-    storage::settings::put_repo_config(
+    let _ = storage::settings::put_repo_config(
         server.ctx.backend().as_ref(),
         repo.uid.as_str(),
         &config,
@@ -379,7 +381,7 @@ async fn workflow_states_answer_the_saved_list_in_order() {
             terminal: true,
         },
     ];
-    storage::settings::put_repo_config(
+    let _ = storage::settings::put_repo_config(
         server.ctx.backend().as_ref(),
         repo.uid.as_str(),
         &config,
@@ -409,7 +411,7 @@ async fn issue_fields_of_a_repo_that_never_edited_them_are_the_defaults() {
     let server = Server::start().await;
     let repo = gitquarry_test_support::repo(&server.ctx, "alice/proj").await;
     let (config, etag) = repo.remote.get_repo_config().await.unwrap();
-    storage::settings::put_repo_config(
+    let _ = storage::settings::put_repo_config(
         server.ctx.backend().as_ref(),
         repo.uid.as_str(),
         &config,
@@ -439,7 +441,7 @@ async fn issue_fields_answer_the_saved_lists_in_order() {
     };
     config.issue_priorities = vec![choice("p0", "P0"), choice("p1", "P1")];
     config.issue_kinds = vec![choice("chore", "Chore")];
-    storage::settings::put_repo_config(
+    let _ = storage::settings::put_repo_config(
         server.ctx.backend().as_ref(),
         repo.uid.as_str(),
         &config,

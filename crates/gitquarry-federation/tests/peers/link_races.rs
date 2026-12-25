@@ -9,7 +9,7 @@ use gitquarry_federation::user_error::UserError;
 use gitquarry_federation::validate::PeerTransport::AllowInsecure;
 use gitquarry_test_support::interrupted::{Before, Interrupted};
 use gitquarry_test_support::{backend, cipher};
-use s3db::{Backend, Cas, Cipher};
+use s3db::{Backend, Cas, Cipher, Entity};
 use std::sync::Arc;
 
 async fn spawn_instance() -> String {

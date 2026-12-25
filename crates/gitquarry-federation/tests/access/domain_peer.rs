@@ -56,7 +56,7 @@ async fn seed_peer(backend: &dyn Backend, cipher: &Cipher, name: &str) {
         access_level: PeerAccessLevel::Full,
         ..Default::default()
     };
-    access::put_peer(backend, cipher, &peer, None).await.unwrap();
+    let _ = access::put_peer(backend, cipher, &peer, None).await.unwrap();
 }
 
 #[tokio::test]

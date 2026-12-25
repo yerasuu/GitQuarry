@@ -52,7 +52,7 @@ async fn index_with_topics(topics: &[&str]) -> String {
         topics: topics.iter().map(|t| t.to_string()).collect(),
         ..Default::default()
     };
-    gitquarry_core::storage::settings::put_repo_config(
+    let _ = gitquarry_core::storage::settings::put_repo_config(
         ctx.backend().as_ref(),
         resolved.uid.as_str(),
         &config,

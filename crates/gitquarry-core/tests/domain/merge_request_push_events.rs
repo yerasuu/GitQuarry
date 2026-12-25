@@ -29,7 +29,7 @@ async fn put_branches(repo: &ResolvedRepo, branches: &[(&str, &str)]) {
     for (branch, sha) in branches {
         manifest.refs.insert(format!("refs/heads/{branch}"), sha.to_string());
     }
-    repo.remote.put_manifest(&manifest, None).await.unwrap();
+    let _ = repo.remote.put_manifest(&manifest, None).await.unwrap();
 }
 
 async fn open_mr(ctx: &AppContext, target: &ResolvedRepo, source: &ResolvedRepo, branch: &str) -> u64 {
@@ -105,7 +105,7 @@ async fn a_push_to_an_open_merge_requests_source_raises_one_update_and_skips_clo
     put_branches(&target, &[("main", MAIN), ("feature", OLD), ("stale", OLD)]).await;
     let open = open_mr(&ctx, &target, &target, "feature").await;
     let closed = open_mr(&ctx, &target, &target, "stale").await;
-    close(&ctx, &target, closed, None, gitquarry_i18n::Locale::En)
+    let _ = close(&ctx, &target, closed, None, gitquarry_i18n::Locale::En)
         .await
         .unwrap();
     let seen = record_merge_request_events(&ctx);
@@ -147,7 +147,7 @@ async fn a_push_to_a_forks_branch_updates_the_merge_request_on_its_parent() {
     gitquarry_test_support::repo_config(ctx.backend().as_ref(), &ctx.cipher, &fork.uid, "bob/proj").await;
     let (mut config, etag) = fork.remote.get_repo_config().await.unwrap();
     config.forked_from = Some(target.uid.clone());
-    settings::put_repo_config(
+    let _ = settings::put_repo_config(
         ctx.backend().as_ref(),
         fork.uid.as_str(),
         &config,
@@ -198,7 +198,7 @@ async fn merging_into_a_branch_updates_the_open_merge_requests_from_it() {
     let topic = work.commit(&[("c.txt", "c\n")], "topic").await;
     work.push(&target, "refs/heads/main").await;
     let closed = open_mr(&ctx, &target, &target, "feature").await;
-    close(&ctx, &target, closed, None, gitquarry_i18n::Locale::En)
+    let _ = close(&ctx, &target, closed, None, gitquarry_i18n::Locale::En)
         .await
         .unwrap();
     let stacked = open_mr(&ctx, &target, &target, "feature").await;
@@ -281,7 +281,7 @@ async fn a_damaged_merge_request_costs_only_its_own_event() {
         .await
         .unwrap();
     let record = serde_json::json!({ "number": damaged, "status": "Archived" });
-    merges
+    let _ = merges
         .put(backend.as_ref(), &ctx.cipher, &name, &record, etag.as_deref())
         .await
         .unwrap();

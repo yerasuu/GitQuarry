@@ -59,13 +59,13 @@ impl Fixture {
             .await
             .unwrap()
             .unwrap();
-        user::set_repo_perm(&ctx, "rita", REPO, Some(Permission::Reporter), Locale::En)
+        let _ = user::set_repo_perm(&ctx, "rita", REPO, Some(Permission::Reporter), Locale::En)
             .await
             .unwrap();
         let (_, etag) = resolved.remote.get_manifest().await.unwrap();
         let mut manifest = Manifest::default();
         manifest.refs.insert("refs/heads/main".to_string(), "a".repeat(40));
-        resolved.remote.put_manifest(&manifest, etag.as_deref()).await.unwrap();
+        let _ = resolved.remote.put_manifest(&manifest, etag.as_deref()).await.unwrap();
         Fixture {
             uid: resolved.uid,
             dir,
@@ -76,7 +76,7 @@ impl Fixture {
     async fn without_config() -> Self {
         let fixture = Self::new().await;
         let ctx = instance(fixture.dir.path()).await;
-        ctx.backend.delete(&fixture.key(".conf/config.json")).await.unwrap();
+        let _ = ctx.backend.delete(&fixture.key(".conf/config.json")).await.unwrap();
         fixture
     }
 
@@ -208,7 +208,8 @@ async fn nothing_is_recreated_while_a_user_record_cant_be_read() {
     {
         let ctx = instance(fixture.dir.path()).await;
         let (_, etag) = ctx.backend.get(key).await.unwrap();
-        ctx.backend
+        let _ = ctx
+            .backend
             .put_cas(key, b"garbage".to_vec(), etag.as_deref())
             .await
             .unwrap();

@@ -74,14 +74,14 @@ async fn the_default_workflow_keeps_open_and_closed_as_they_were() {
     let issue = create(&state, &target, "Bug", "b", "alice").await.unwrap();
     assert_eq!(issue.state_id(), "open");
 
-    close(&state, &target, issue.number, "alice", Locale::En).await.unwrap();
+    let _ = close(&state, &target, issue.number, "alice", Locale::En).await.unwrap();
     let closed = get(&state, &target, issue.number).await.unwrap().unwrap();
     assert_eq!(closed.state_id(), "closed");
     assert_eq!(closed.status, IssueStatus::Closed);
     assert_eq!(closed.closed_by.as_deref(), Some("alice"));
     assert!(closed.closed_at.is_some());
 
-    reopen(&state, &target, issue.number, "alice", Locale::En)
+    let _ = reopen(&state, &target, issue.number, "alice", Locale::En)
         .await
         .unwrap();
     let reopened = get(&state, &target, issue.number).await.unwrap().unwrap();
@@ -152,12 +152,12 @@ async fn a_transition_into_a_terminal_state_closes_the_issue_and_moves_its_miles
     assert_eq!(list(&state, &target, Some(IssueStatus::Closed)).await.unwrap().len(), 1);
 
     // Terminal to terminal: still closed, nothing to count.
-    transition(&state, &target, number, "done", "alice", Locale::En)
+    let _ = transition(&state, &target, number, "done", "alice", Locale::En)
         .await
         .unwrap();
     assert_eq!(counts(&state, &target, m).await, (0, 1));
 
-    transition(&state, &target, number, "doing", "alice", Locale::En)
+    let _ = transition(&state, &target, number, "doing", "alice", Locale::En)
         .await
         .unwrap();
     assert_eq!(counts(&state, &target, m).await, (1, 0));
@@ -172,7 +172,7 @@ async fn moving_between_two_open_states_leaves_milestone_counts_alone() {
     let target = test_target();
     let (number, m) = issue_on_a_milestone(&state, &target).await;
 
-    transition(&state, &target, number, "doing", "alice", Locale::En)
+    let _ = transition(&state, &target, number, "doing", "alice", Locale::En)
         .await
         .unwrap();
     assert_eq!(counts(&state, &target, m).await, (1, 0));
@@ -185,15 +185,15 @@ async fn close_and_reopen_use_the_first_terminal_and_first_open_state() {
     set_workflow(&fake, WORKFLOW);
     let target = test_target();
     let issue = create(&state, &target, "Bug", "b", "alice").await.unwrap();
-    transition(&state, &target, issue.number, "doing", "alice", Locale::En)
+    let _ = transition(&state, &target, issue.number, "doing", "alice", Locale::En)
         .await
         .unwrap();
 
-    close(&state, &target, issue.number, "alice", Locale::En).await.unwrap();
+    let _ = close(&state, &target, issue.number, "alice", Locale::En).await.unwrap();
     assert_eq!(state_of(&state, &target, issue.number).await, "done");
     assert!(close(&state, &target, issue.number, "alice", Locale::En).await.is_err());
 
-    reopen(&state, &target, issue.number, "alice", Locale::En)
+    let _ = reopen(&state, &target, issue.number, "alice", Locale::En)
         .await
         .unwrap();
     assert_eq!(state_of(&state, &target, issue.number).await, "todo");
@@ -206,7 +206,7 @@ async fn a_closing_keyword_closes_an_issue_in_a_custom_open_state() {
     set_workflow(&fake, WORKFLOW);
     let target = test_target();
     let issue = create(&state, &target, "Bug", "b", "alice").await.unwrap();
-    transition(&state, &target, issue.number, "doing", "alice", Locale::En)
+    let _ = transition(&state, &target, issue.number, "doing", "alice", Locale::En)
         .await
         .unwrap();
 
@@ -251,16 +251,16 @@ async fn each_move_records_one_event_and_a_close_by_hand_is_manual() {
     let target = test_target();
     let number = create(&state, &target, "Bug", "b", "alice").await.unwrap().number;
 
-    transition(&state, &target, number, "doing", "alice", Locale::En)
+    let _ = transition(&state, &target, number, "doing", "alice", Locale::En)
         .await
         .unwrap();
-    close(&state, &target, number, "alice", Locale::En).await.unwrap();
+    let _ = close(&state, &target, number, "alice", Locale::En).await.unwrap();
     let closed = get(&state, &target, number).await.unwrap().unwrap();
     assert_eq!(closed.close_reason, Some(CloseReason::Manual));
-    transition(&state, &target, number, "wont-fix", "alice", Locale::En)
+    let _ = transition(&state, &target, number, "wont-fix", "alice", Locale::En)
         .await
         .unwrap();
-    reopen(&state, &target, number, "alice", Locale::En).await.unwrap();
+    let _ = reopen(&state, &target, number, "alice", Locale::En).await.unwrap();
     assert_eq!(get(&state, &target, number).await.unwrap().unwrap().close_reason, None);
 
     let listed = events::list(&state, &target, number).await.unwrap().events;
@@ -306,7 +306,7 @@ async fn an_issue_in_a_deleted_state_is_listed_as_open() {
     set_workflow(&fake, WORKFLOW);
     let target = test_target();
     let issue = create(&state, &target, "Bug", "b", "alice").await.unwrap();
-    transition(&state, &target, issue.number, "wont-fix", "alice", Locale::En)
+    let _ = transition(&state, &target, issue.number, "wont-fix", "alice", Locale::En)
         .await
         .unwrap();
     set_workflow(&fake, &[("todo", false), ("done", true)]);
@@ -314,7 +314,7 @@ async fn an_issue_in_a_deleted_state_is_listed_as_open() {
     let open = list(&state, &target, Some(IssueStatus::Open)).await.unwrap();
     assert_eq!(open.len(), 1);
     assert_eq!(open[0].state_id(), "wont-fix");
-    transition(&state, &target, issue.number, "done", "alice", Locale::En)
+    let _ = transition(&state, &target, issue.number, "done", "alice", Locale::En)
         .await
         .unwrap();
 }

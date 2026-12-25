@@ -320,7 +320,7 @@ async fn removing_an_asset_keeps_the_object_its_trash_record_lists() {
     assert_eq!(removed, Cas::Ok);
     assert_eq!(download(&remote, "v1", &object, dir.path()).await.unwrap(), b"bytes");
     remote.delete_release("v1").await.unwrap();
-    remote.restore_release(&id).await.unwrap();
+    let _ = remote.restore_release(&id).await.unwrap();
     assert_eq!(download(&remote, "v1", &object, dir.path()).await.unwrap(), b"bytes");
 }
 

@@ -19,7 +19,7 @@ async fn seed(f: &TrackerFixture, number: u64, author: &str, assignees: &[&str],
         updated_at: format!("2026-01-01T00:00:{number:02}Z"),
         ..IssueMeta::default()
     };
-    put_issue(f.tracker.backend.as_ref(), &f.tracker.cipher, &f.repo.uid, &issue, None)
+    let _ = put_issue(f.tracker.backend.as_ref(), &f.tracker.cipher, &f.repo.uid, &issue, None)
         .await
         .unwrap();
 }
@@ -174,7 +174,7 @@ async fn q_names_a_milestone_by_its_title_or_number() {
         milestone: Some(milestone.number),
         ..IssueMeta::default()
     };
-    put_issue(f.tracker.backend.as_ref(), &f.tracker.cipher, &f.repo.uid, &issue, None)
+    let _ = put_issue(f.tracker.backend.as_ref(), &f.tracker.cipher, &f.repo.uid, &issue, None)
         .await
         .unwrap();
     three(&f).await;

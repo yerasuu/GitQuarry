@@ -15,6 +15,11 @@ serves for the running version.
 
 ### Breaking
 
+- Not a rolling update: stop every 0.7.0 process, modules and hooks included, before starting this version. Packs, LFS objects, release files and package files are stored in a format that 0.7.0 can't read, so from the first push, upload or release (or from the first start, with `[artifacts]` on) 0.7.0 refuses to open the bucket, and only a backup taken before goes back. Take one right before the upgrade. A snapshot made by this version can't be restored by 0.7.0 either.
+- What earlier versions stored stays readable and is never rewritten on its own. `gitquarry migrate --contract --apply --previous-release-retired` seals it again in the new format, which also stops whoever can write to the bucket from splicing two versions of one object. It is optional, a run without `--apply` counts what it would rewrite, and objects over 64 MiB are left as they are.
+- On a store that can't delete on condition (MinIO and Cloudflare R2 among them), deleting anything that another process could have changed meanwhile fails with an error naming `allow_unconditional_delete`, and the server warns of it at startup. Set `allow_unconditional_delete = true` next to the bucket's other keys, in the files of the modules too, to go back to deleting without the condition. See [docs/configuration.md](docs/configuration.md).
+- The keys `base_backoff`, `circuit_breaker.open_duration` and `cache.ttl` under `resilience` are now `base_backoff_ms`, `circuit_breaker.open_duration_ms` and `cache.ttl_ms`. The former names work with a warning at startup; a file that has both names is refused.
+- An on-disk read cache (`resilience.cache.backing`) lives in a directory of its own for each process and is deleted with it. Delete by hand, once, the files that earlier versions left in `cache.dir`.
 - With `allow_push_create = true`, an ssh push to a repo that doesn't exist creates it private, no longer public. The new `push_create_visibility` (`private`, `limited`, `unlisted` or `public`; `private` by default) chooses it: set `push_create_visibility = "public"`, or `GITQUARRY__PUSH_CREATE_VISIBILITY=public`, to go back. Instances that don't set `allow_push_create` still refuse such a push. Repos that exist keep their visibility: review those that pushes created as public.
 - Merging through the API needs the new `repo:merge` scope (or `repo:admin`); `repo:write` no longer merges. Existing `repo:write` tokens keep everything else but get a 403 on merge: create a new token with `repo:merge` where merging is wanted. An older server can't read a token that has the new scope, so revoke those before downgrading.
 - The loopback contract between core and the tracker changed: every issue
@@ -213,6 +218,8 @@ serves for the running version.
 
 ### Changed
 
+- The in-memory read cache of a bucket holds 256 MiB at most unless `resilience.cache.max_bytes` says otherwise.
+- `gitquarry fsck` and every other command fail, instead of going on, when the bucket doesn't confirm a delete.
 - The board is laid out as lanes with cards: each card shows its labels, number, kind, estimate, assignees and state warnings, and the filters sit in one toolbar, with the assignee picked from those on the board. The actions of a column or of a card are in its "⋯" menu, "create card" sits at the foot of each column and "add column" at the end of the row; deleting a column now asks to confirm.
 - The board can be searched by text and narrowed to your own or to unassigned cards. The label and assignee filters now keep the merge request cards that match, instead of hiding them all.
 - A key that `gitquarry.toml` doesn't have, such as a misspelt `push_create_visiblity`, is warned about by name in the log at startup and in `gitquarry config check`, wherever the file is found and for `--set` and `GITQUARRY__*` too. It was ignored without a word and its default stayed in force. The server still starts; `[api]`, `[lfs]`, `[web]`, `[webhooks]` and `[mirrors]` go on refusing theirs.
@@ -246,6 +253,9 @@ serves for the running version.
 
 ### Fixed
 
+- A release whose metadata the bucket held truncated to nothing was read as an empty release, and the next edit stored it like that. Any object left empty is now an error that names it.
+- A release, or any other change, that the bucket stored but whose answer was lost was reported as a conflict with somebody else, and the files uploaded for it could be dropped.
+- On a local bucket, unlocking an LFS file at the same moment as someone else could free the lock a third person had just taken on it.
 - The server stops on SIGTERM and SIGINT while the setup wizard runs, and at any point of its startup. In a container it ignored them until it was up, so `docker stop` or `podman stop` waited the whole timeout and killed it (exit 137). A setup form being submitted gets `shutdown_grace_secs` to finish, and a second signal doesn't wait.
 - `gitquarry-tracker`, `gitquarry-artifacts` and `gitquarry-federation` stop on SIGTERM and SIGINT while they wait at startup for a bucket that doesn't answer. They only logged the signal and kept waiting.
 - A merge request can be opened for a branch right after pushing it. For up to `resilience.cache.ttl` (30 seconds by default) the form and the API answered that it wasn't a branch of the repository and to retry.

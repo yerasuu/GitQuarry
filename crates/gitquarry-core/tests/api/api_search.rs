@@ -60,7 +60,7 @@ impl Env {
             author: "alice".to_string(),
             ..MergeRequestMeta::default()
         };
-        merge_requests::put_merge_request(self.ctx.backend().as_ref(), &self.ctx.cipher, repo, &mr, None)
+        let _ = merge_requests::put_merge_request(self.ctx.backend().as_ref(), &self.ctx.cipher, repo, &mr, None)
             .await
             .unwrap();
     }
@@ -78,7 +78,7 @@ impl Env {
                 })
                 .collect(),
         };
-        search_index::put_search_index(self.ctx.backend().as_ref(), &self.ctx.cipher, repo, &index, None)
+        let _ = search_index::put_search_index(self.ctx.backend().as_ref(), &self.ctx.cipher, repo, &index, None)
             .await
             .unwrap();
     }
@@ -374,7 +374,7 @@ async fn namespace_and_repo_narrow_the_search() {
     let env = Env::new(dir.path()).await;
     let a = env.repo("alice/needle-a", "x").await.uid;
     let b = env.repo("team/needle-b", "x").await.uid;
-    gitquarry_core::domain::repo::set_permission(&env.ctx, &b, "alice", Some(Permission::Reporter), Locale::En)
+    let _ = gitquarry_core::domain::repo::set_permission(&env.ctx, &b, "alice", Some(Permission::Reporter), Locale::En)
         .await
         .unwrap();
     env.index(&a, &["needle in a"]).await;
@@ -467,7 +467,7 @@ async fn damage(ctx: &AppContext, collection: &s3db::Collection, name: &str) {
         .unwrap();
     let mut record = record.unwrap();
     record["status"] = "Archived".into();
-    collection
+    let _ = collection
         .put(backend.as_ref(), &ctx.cipher, name, &record, etag.as_deref())
         .await
         .unwrap();
@@ -478,7 +478,7 @@ async fn garble(ctx: &AppContext, key: &str) {
     let backend = ctx.backend();
     let (_sealed, etag) = backend.get(key).await.unwrap();
     assert!(etag.is_some(), "nothing at {key}");
-    backend
+    let _ = backend
         .put_cas(key, b"not sealed".to_vec(), etag.as_deref())
         .await
         .unwrap();

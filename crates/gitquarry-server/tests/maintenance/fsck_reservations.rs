@@ -4,7 +4,7 @@
 use gitquarry_core::app::AppContext;
 use gitquarry_core::auth::access;
 use gitquarry_core::auth::domain::{group, user};
-use gitquarry_core::auth::entities::User;
+use gitquarry_core::auth::entities::{User, UserIndexes};
 use gitquarry_core::backup::replica_mark;
 use gitquarry_core::crypto::bootstrap;
 use gitquarry_core::storage::{Backend, list_all_keys, put_json, settings};
@@ -39,12 +39,12 @@ async fn instance(dir: &Path) -> AppContext {
 /// User alice with one of everything that is reserved, and `acme/team`.
 async fn seed(ctx: &AppContext) {
     let alice = account(ctx, "alice", Some("alice@example.com")).await;
-    user::add_pubkey(ctx, "alice", KEY, Locale::En).await.unwrap();
-    user::add_secondary_email(ctx, "alice", "alice@work.example", Locale::En)
+    let _ = user::add_pubkey(ctx, "alice", KEY, Locale::En).await.unwrap();
+    let _ = user::add_secondary_email(ctx, "alice", "alice@work.example", Locale::En)
         .await
         .unwrap();
     let create = async |segment: &str, parent: Option<&_>| {
-        group::create(ctx, segment, None, alice.uid.clone(), parent, Locale::En)
+        let _ = group::create(ctx, segment, None, alice.uid.clone(), parent, Locale::En)
             .await
             .unwrap()
             .unwrap();
@@ -71,13 +71,13 @@ async fn keys_under(backend: &dyn Backend, prefixes: &[&str]) -> Vec<String> {
 
 async fn lose(ctx: &AppContext, prefixes: &[&str]) {
     for key in keys_under(ctx.backend.as_ref(), prefixes).await {
-        ctx.backend.delete(&key).await.unwrap();
+        let _ = ctx.backend.delete(&key).await.unwrap();
     }
 }
 
 async fn overwrite(ctx: &AppContext, key: &str, body: &[u8]) {
     let (_, etag) = ctx.backend.get(key).await.unwrap();
-    ctx.backend.put_cas(key, body.to_vec(), etag.as_deref()).await.unwrap();
+    let _ = ctx.backend.put_cas(key, body.to_vec(), etag.as_deref()).await.unwrap();
 }
 
 /// Adds `email` to `name`'s record and nowhere else.
@@ -85,7 +85,7 @@ async fn record_email(ctx: &AppContext, name: &str, email: &str) {
     let (record, etag) = access::get_user(ctx.backend.as_ref(), &ctx.cipher, name).await.unwrap();
     let mut record = record.unwrap();
     record.secondary_emails.insert(email.to_string());
-    access::put_user(ctx.backend.as_ref(), &ctx.cipher, &record, etag.as_deref())
+    let _ = access::put_user(ctx.backend.as_ref(), &ctx.cipher, &record, etag.as_deref())
         .await
         .unwrap();
 }
@@ -171,7 +171,7 @@ async fn a_claim_left_by_an_account_without_the_value_is_taken_back() {
         let claim = &keys_under(ctx.backend.as_ref(), &[KEYS]).await[0];
         let (_, etag) = ctx.backend.get(claim).await.unwrap();
         let bobs = serde_json::json!({ "username": "bob" });
-        put_json(ctx.backend.as_ref(), claim, &bobs, etag.as_deref(), &ctx.cipher)
+        let _ = put_json(ctx.backend.as_ref(), claim, &bobs, etag.as_deref(), &ctx.cipher)
             .await
             .unwrap();
     }
@@ -197,7 +197,7 @@ async fn what_somebody_else_has_too_is_reported_and_left_alone() {
             .await
             .unwrap()
             .0;
-        group::create(&ctx, "bob", None, alice.unwrap().uid, None, Locale::En)
+        let _ = group::create(&ctx, "bob", None, alice.unwrap().uid, None, Locale::En)
             .await
             .unwrap()
             .unwrap();
@@ -270,7 +270,8 @@ async fn no_reservation_is_restored_in_a_replica() {
         let ctx = instance(dir.path()).await;
         seed(&ctx).await;
         lose(&ctx, &[NAMES]).await;
-        ctx.backend
+        let _ = ctx
+            .backend
             .put_cas(replica_mark::KEY, b"{}".to_vec(), None)
             .await
             .unwrap();

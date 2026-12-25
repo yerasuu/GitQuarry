@@ -33,7 +33,7 @@ async fn a_gzip_bomb_never_inflates_whole_into_memory() {
             .await
             .unwrap();
     config.visibility = Visibility::Public;
-    gitquarry_core::storage::settings::put_repo_config(
+    let _ = gitquarry_core::storage::settings::put_repo_config(
         ctx.backend().as_ref(),
         resolved.uid.as_str(),
         &config,

@@ -58,7 +58,7 @@ async fn fixture(tracker: bool) -> Fixture {
         .unwrap()
         .unwrap();
     for (user, permission) in [("bob", Permission::Reporter), ("dave", Permission::Developer)] {
-        gitquarry_core::domain::repo::set_permission(&ctx, &repo.uid, user, Some(permission), Locale::En)
+        let _ = gitquarry_core::domain::repo::set_permission(&ctx, &repo.uid, user, Some(permission), Locale::En)
             .await
             .unwrap();
     }
@@ -399,7 +399,7 @@ async fn a_dry_run_of_close_or_reopen_answers_as_the_write_does() {
     let alice = fx.token("alice", &[ApiScope::TrackerWrite]).await;
     let resolved = fx.ctx.resolve_repo("alice/proj").await.unwrap().unwrap();
     let states = "todo | To do\nshipped | Shipped | terminal\nwontfix | Won't fix | terminal";
-    gitquarry_core::domain::workflow::set_states(&fx.ctx, &resolved, states, &BTreeSet::new(), Locale::En)
+    let _ = gitquarry_core::domain::workflow::set_states(&fx.ctx, &resolved, states, &BTreeSet::new(), Locale::En)
         .await
         .unwrap();
     let number = fx.file(&alice, "bug", "").await;

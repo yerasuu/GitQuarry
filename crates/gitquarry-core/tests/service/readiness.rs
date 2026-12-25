@@ -199,9 +199,10 @@ async fn a_bucket_that_never_answers_is_not_ready_within_the_timeout() {
 async fn a_key_that_does_not_open_the_bucket_is_not_ready() {
     let dir = tempfile::tempdir().unwrap();
     let base = ctx(dir.path());
-    gitquarry_core::storage::settings::put_settings(base.backend.as_ref(), &Default::default(), None, &cipher())
-        .await
-        .unwrap();
+    let _ =
+        gitquarry_core::storage::settings::put_settings(base.backend.as_ref(), &Default::default(), None, &cipher())
+            .await
+            .unwrap();
     let other = Cipher::derive("another passphrase", &[7u8; s3db_crypto::SALT_LEN]).unwrap();
     let ctx = serving(AppContext {
         cipher: Arc::new(other),
@@ -218,7 +219,7 @@ async fn a_reader_floor_above_this_binary_is_not_ready() {
     let floor = Singleton::new(".conf/data-version.json");
     let (mut state, etag) = floor.get::<DataVersion>(ctx.backend.as_ref(), &cipher()).await.unwrap();
     state.min_reader = CURRENT_DATA_VERSION + 1;
-    floor
+    let _ = floor
         .put(ctx.backend.as_ref(), &cipher(), &state, etag.as_deref())
         .await
         .unwrap();

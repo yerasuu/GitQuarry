@@ -37,7 +37,7 @@ async fn milestones_list_shows_each_milestone_split_by_status() {
     let closed = gitquarry_tracker::domain::milestone::create(&f.tracker, &f.target, "v0.9", "beta", "", "")
         .await
         .unwrap();
-    gitquarry_tracker::domain::milestone::close(&f.tracker, &f.target, closed.number, Locale::En)
+    let _ = gitquarry_tracker::domain::milestone::close(&f.tracker, &f.target, closed.number, Locale::En)
         .await
         .unwrap();
 
@@ -62,7 +62,7 @@ async fn issue_edit_form_marks_the_current_milestone_selected() {
     let issue = gitquarry_tracker::domain::issue::create(&f.tracker, &f.target, "Bug", "b", "alice")
         .await
         .unwrap();
-    gitquarry_tracker::domain::issue::edit(
+    let _ = gitquarry_tracker::domain::issue::edit(
         &f.tracker,
         &f.target,
         issue.number,
@@ -81,7 +81,7 @@ async fn issue_edit_form_marks_the_current_milestone_selected() {
     .await
     .unwrap();
     gitquarry_test_support::user(&f.ctx, "carol", false).await;
-    user::set_repo_perm(&f.ctx, "carol", "team/proj", Some(Permission::Developer), Locale::En)
+    let _ = user::set_repo_perm(&f.ctx, "carol", "team/proj", Some(Permission::Developer), Locale::En)
         .await
         .unwrap();
     let app = gitquarry_webui::webui::router(Arc::clone(&f.ctx));
@@ -107,7 +107,7 @@ async fn assert_hidden_from_an_outsider(route: &str, fields: &[(&str, &str)]) {
     let f = tracker_fixture(&[]).await;
     let (mut config, etag) = f.repo.remote.get_repo_config().await.unwrap();
     config.visibility = Visibility::Private;
-    gitquarry_core::storage::settings::put_repo_config(
+    let _ = gitquarry_core::storage::settings::put_repo_config(
         f.ctx.backend().as_ref(),
         f.repo.uid.as_str(),
         &config,
@@ -155,7 +155,7 @@ async fn milestones_bulk_404s_for_an_outsider_on_a_private_repo() {
 
 async fn developer_session(f: &TrackerFixture) -> (axum::Router, Session) {
     gitquarry_test_support::user(&f.ctx, "carol", false).await;
-    user::set_repo_perm(&f.ctx, "carol", "team/proj", Some(Permission::Developer), Locale::En)
+    let _ = user::set_repo_perm(&f.ctx, "carol", "team/proj", Some(Permission::Developer), Locale::En)
         .await
         .unwrap();
     let app = gitquarry_webui::webui::router(Arc::clone(&f.ctx));
@@ -214,7 +214,7 @@ async fn an_open_milestone_past_its_due_date_is_marked_overdue() {
     create("stale", "2020-01-01").await.unwrap();
     create("distant", "2999-01-01").await.unwrap();
     let closed = create("shipped", "2020-02-02").await.unwrap();
-    gitquarry_tracker::domain::milestone::close(&f.tracker, &f.target, closed.number, Locale::En)
+    let _ = gitquarry_tracker::domain::milestone::close(&f.tracker, &f.target, closed.number, Locale::En)
         .await
         .unwrap();
 
@@ -325,7 +325,7 @@ async fn the_milestones_page_shows_counts_derived_from_the_issues() {
     let issue = gitquarry_tracker::domain::issue::create(&f.tracker, &f.target, "Bug", "b", "alice")
         .await
         .unwrap();
-    gitquarry_tracker::domain::issue::edit(
+    let _ = gitquarry_tracker::domain::issue::edit(
         &f.tracker,
         &f.target,
         issue.number,
@@ -353,7 +353,7 @@ async fn the_milestones_page_shows_counts_derived_from_the_issues() {
     .unwrap();
     let mut stored = stored.unwrap();
     stored.open_issues = 9;
-    gitquarry_tracker::storage::milestones::put_milestone(
+    let _ = gitquarry_tracker::storage::milestones::put_milestone(
         f.tracker.backend.as_ref(),
         &f.tracker.cipher,
         &f.target.uid,
@@ -384,7 +384,7 @@ async fn issue_edit_form_still_offers_the_closed_milestone_the_issue_holds() {
     let issue = gitquarry_tracker::domain::issue::create(&f.tracker, &f.target, "Bug", "b", "alice")
         .await
         .unwrap();
-    gitquarry_tracker::domain::issue::edit(
+    let _ = gitquarry_tracker::domain::issue::edit(
         &f.tracker,
         &f.target,
         issue.number,
@@ -403,12 +403,12 @@ async fn issue_edit_form_still_offers_the_closed_milestone_the_issue_holds() {
     .await
     .unwrap();
     for number in [held.number, other.number] {
-        gitquarry_tracker::domain::milestone::close(&f.tracker, &f.target, number, Locale::En)
+        let _ = gitquarry_tracker::domain::milestone::close(&f.tracker, &f.target, number, Locale::En)
             .await
             .unwrap();
     }
     gitquarry_test_support::user(&f.ctx, "carol", false).await;
-    user::set_repo_perm(&f.ctx, "carol", "team/proj", Some(Permission::Developer), Locale::En)
+    let _ = user::set_repo_perm(&f.ctx, "carol", "team/proj", Some(Permission::Developer), Locale::En)
         .await
         .unwrap();
     let app = gitquarry_webui::webui::router(Arc::clone(&f.ctx));
@@ -438,7 +438,7 @@ async fn damage(f: &TrackerFixture, kind: &str, number: u64) {
         .unwrap();
     let mut record = record.unwrap();
     record["status"] = "Archived".into();
-    collection
+    let _ = collection
         .put(backend.as_ref(), &f.ctx.cipher, &name, &record, etag.as_deref())
         .await
         .unwrap();
@@ -464,7 +464,7 @@ async fn two_milestones_with_an_issue_each(f: &TrackerFixture) {
             milestone: Some(milestone.number),
             fields: Default::default(),
         };
-        gitquarry_tracker::domain::issue::edit(&f.tracker, &f.target, issue.number, edit, Locale::En)
+        let _ = gitquarry_tracker::domain::issue::edit(&f.tracker, &f.target, issue.number, edit, Locale::En)
             .await
             .unwrap();
     }
@@ -540,7 +540,7 @@ async fn editing_an_issue_on_a_damaged_milestone_does_not_take_it_off() {
     two_milestones_with_an_issue_each(&f).await;
     damage(&f, "milestones", 2).await;
     gitquarry_test_support::user(&f.ctx, "carol", false).await;
-    user::set_repo_perm(&f.ctx, "carol", "team/proj", Some(Permission::Developer), Locale::En)
+    let _ = user::set_repo_perm(&f.ctx, "carol", "team/proj", Some(Permission::Developer), Locale::En)
         .await
         .unwrap();
     let app = gitquarry_webui::webui::router(Arc::clone(&f.ctx));
@@ -602,12 +602,12 @@ async fn editing_a_merge_request_on_a_closed_milestone_does_not_take_it_off() {
         reviewers_csv: "",
         milestone: Some(1),
     };
-    merge_request::edit_metadata(&f.ctx, &f.repo, held, edit, "alice", Locale::En)
+    let _ = merge_request::edit_metadata(&f.ctx, &f.repo, held, edit, "alice", Locale::En)
         .await
         .unwrap();
-    milestone::close(&f.tracker, &f.target, 1, Locale::En).await.unwrap();
+    let _ = milestone::close(&f.tracker, &f.target, 1, Locale::En).await.unwrap();
     gitquarry_test_support::user(&f.ctx, "carol", false).await;
-    user::set_repo_perm(&f.ctx, "carol", "team/proj", Some(Permission::Developer), Locale::En)
+    let _ = user::set_repo_perm(&f.ctx, "carol", "team/proj", Some(Permission::Developer), Locale::En)
         .await
         .unwrap();
     let app = gitquarry_webui::webui::router(Arc::clone(&f.ctx));

@@ -28,8 +28,6 @@ use gitquarry_wire::ipc::{AcceptedTokens, is_loopback_url, warn_cleartext_url};
 use gitquarry_wire::shutdown::Grace;
 use s3db::BackendConfig;
 use serde::Deserialize;
-use serde::de::IgnoredAny;
-use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 
@@ -166,11 +164,59 @@ pub struct Config {
     /// process exits (`shutdown_grace_secs`, 1 to 3600, default 120).
     #[serde(rename = "shutdown_grace_secs", default)]
     pub shutdown_grace: Grace,
-    /// Every key no field above claimed, `backend`'s own included: serde has
-    /// no `deny_unknown_fields` next to a `flatten`.
-    #[serde(flatten)]
-    unclaimed: BTreeMap<String, IgnoredAny>,
 }
+
+/// The keys [`Config`] reads besides its storage driver's: serde has no list
+/// of them, and no `deny_unknown_fields`, for a struct with a flattened field.
+const KEYS: &[&str] = &[
+    "passphrase",
+    "instance_name",
+    "listen",
+    "allow_non_loopback",
+    "core_internal_url",
+    "internal_token",
+    "internal_token_previous",
+    "own_web_base_url",
+    "own_git_base_url",
+    "seed_peers",
+    "gossip_interval_secs",
+    "auto_link_min_sources",
+    "auto_link_min_age_secs",
+    "rate_limit_public_max",
+    "rate_limit_public_window_secs",
+    "rate_limit_token_max",
+    "rate_limit_token_window_secs",
+    "rate_limit_peer_override_by_ip",
+    "sister_reconcile_interval_secs",
+    "allow_insecure_peers",
+    "shutdown_grace_secs",
+];
+
+/// Stops compiling when [`Config`] gains a field, which [`KEYS`] then needs.
+const _: fn(Config) = |Config {
+                           backend: _,
+                           passphrase: _,
+                           instance_name: _,
+                           listen: _,
+                           allow_non_loopback: _,
+                           core_internal_url: _,
+                           internal_token: _,
+                           internal_token_previous: _,
+                           own_web_base_url: _,
+                           own_git_base_url: _,
+                           seed_peers: _,
+                           gossip_interval_secs: _,
+                           auto_link_min_sources: _,
+                           auto_link_min_age_secs: _,
+                           rate_limit_public_max: _,
+                           rate_limit_public_window_secs: _,
+                           rate_limit_token_max: _,
+                           rate_limit_token_window_secs: _,
+                           rate_limit_peer_override_by_ip: _,
+                           sister_reconcile_interval_secs: _,
+                           allow_insecure_peers: _,
+                           shutdown_grace: _,
+                       }| {};
 
 impl Config {
     /// What this module's listener accepts.
@@ -184,7 +230,14 @@ impl Config {
     }
 
     pub fn load_from(path: &Path) -> Result<Self> {
-        let config: Config = CONFIG_FILE.load(path, "see gitquarry-federation.toml.example")?;
+        let config: Config = CONFIG_FILE.load_prepared(path, "see gitquarry-federation.toml.example", |table| {
+            let mut unknown = Vec::new();
+            gitquarry_config::take_unclaimed_beside_backend(table, "", KEYS, &mut unknown);
+            if unknown.is_empty() {
+                return Ok(());
+            }
+            bail!("unknown key in {}: {}", path.display(), unknown.join(", "));
+        })?;
         if config.passphrase.expose().trim().is_empty() {
             bail!(
                 "{} has no `passphrase` (mandatory: must match gitquarry-core's own bucket passphrase)",
@@ -207,7 +260,6 @@ impl Config {
                 path.display()
             );
         }
-        config.reject_unknown_keys(path)?;
         validate_new_peer_name(&config.instance_name)
             .with_context(|| format!("invalid `instance_name` in {}", path.display()))?;
         config.require_loopback_listen(path)?;
@@ -236,21 +288,6 @@ impl Config {
                 .with_context(|| format!("invalid `seed_peers` entry in {}", path.display()))?;
         }
         Ok(config)
-    }
-
-    /// A misspelt key would otherwise leave its default in force unnoticed.
-    fn reject_unknown_keys(&self, path: &Path) -> Result<()> {
-        let backend = serde_json::to_value(&self.backend).context("listing the storage keys")?;
-        let unknown: Vec<&str> = self
-            .unclaimed
-            .keys()
-            .filter(|key| backend.get(key.as_str()).is_none())
-            .map(String::as_str)
-            .collect();
-        if unknown.is_empty() {
-            return Ok(());
-        }
-        bail!("unknown key in {}: {}", path.display(), unknown.join(", "));
     }
 
     fn require_loopback_listen(&self, path: &Path) -> Result<()> {

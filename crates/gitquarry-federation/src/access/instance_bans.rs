@@ -22,13 +22,13 @@ use crate::validate::instance_key;
 use anyhow::{Context, Result};
 use gitquarry_wire::time::unix_secs;
 use gitquarry_wire::without_contents;
-use s3db::{Backend, Cas, Cipher, Collection};
+use s3db::{Backend, Cas, Cipher, Collection, Entity};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 
 /// By the hash of the instance's [`instance_key`], which may be longer than a
 /// file name on the `files` engine.
-const INSTANCE_BANS: Collection = Collection::new(".conf/index/instance-bans");
+const INSTANCE_BANS: Collection = Collection::new(".conf/index/instance-bans").without_history();
 
 /// Longer than any write takes to land and than a CLI command, whose reads are
 /// cached, lives.

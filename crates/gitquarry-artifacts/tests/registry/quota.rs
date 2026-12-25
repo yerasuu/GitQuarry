@@ -10,10 +10,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 fn test_backend_and_cipher(root: &Path) -> (Arc<dyn Backend>, Arc<s3db_crypto::Cipher>) {
-    let backend: Arc<dyn Backend> = Arc::new(LocalBackend::new(&LocalParams {
-        bucket: root.to_string_lossy().to_string(),
-        engine: LocalEngine::Redb,
-    }));
+    let backend: Arc<dyn Backend> = Arc::new(LocalBackend::new(&LocalParams::new(
+        root.to_string_lossy(),
+        LocalEngine::Redb,
+    )));
     let cipher = s3db_crypto::Cipher::derive("test passphrase", &[23u8; s3db_crypto::SALT_LEN]).unwrap();
     (backend, Arc::new(cipher))
 }

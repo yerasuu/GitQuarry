@@ -56,13 +56,13 @@ async fn bucket_with_floor(dir: &Path, min_reader: u32) -> (PathBuf, Vec<(String
         is_admin: true,
         ..Default::default()
     };
-    access::put_user(backend.as_ref(), &cipher, &root, None).await.unwrap();
+    let _ = access::put_user(backend.as_ref(), &cipher, &root, None).await.unwrap();
     let state = DataVersion {
         version: CURRENT_DATA_VERSION,
         min_reader,
         ..Default::default()
     };
-    Singleton::new(".conf/data-version.json")
+    let _ = Singleton::new(".conf/data-version.json")
         .put(backend.as_ref(), &cipher, &state, None)
         .await
         .unwrap();

@@ -10,6 +10,7 @@ pub mod fake_gitea;
 pub mod fake_github;
 pub mod fake_gitlab;
 mod fake_proxy;
+pub mod fake_s3;
 mod git;
 mod git_flood;
 mod gpg;
@@ -52,10 +53,10 @@ use std::time::Duration;
 pub const PASSWORD: &str = "correct horse battery staple";
 
 pub fn backend(root: &Path) -> Arc<dyn Backend> {
-    Arc::new(s3db::LocalBackend::new(&LocalParams {
-        bucket: root.to_string_lossy().to_string(),
-        engine: LocalEngine::Redb,
-    }))
+    Arc::new(s3db::LocalBackend::new(&LocalParams::new(
+        root.to_string_lossy(),
+        LocalEngine::Redb,
+    )))
 }
 
 /// The Files driver, whose revision counter is a sidecar on disk: two
@@ -67,10 +68,8 @@ pub fn files_backend(root: &Path) -> Arc<dyn Backend> {
     // own view, which is what a stale-etag race test needs (Redb takes a
     // process-wide file lock).
     #[allow(deprecated)]
-    Arc::new(s3db::LocalBackend::new(&LocalParams {
-        bucket: root.to_string_lossy().to_string(),
-        engine: LocalEngine::Files,
-    }))
+    let params = LocalParams::new(root.to_string_lossy(), LocalEngine::Files);
+    gitquarry_config::open_bucket(&s3db::BackendConfig::Local(params)).expect("opening the files engine")
 }
 
 /// Argon2id is deliberately slow, so this is derived once per process.
@@ -192,7 +191,7 @@ pub async fn user(ctx: &AppContext, username: &str, is_admin: bool) {
         repos_field: "",
         locale: gitquarry_i18n::Locale::En,
     };
-    user::create(ctx, new_user)
+    let _ = user::create(ctx, new_user)
         .await
         .expect("creating the test user")
         .expect("test username already taken");
@@ -211,7 +210,7 @@ pub async fn account(ctx: &AppContext, username: &str, email: Option<&str>) -> g
         repos_field: "",
         locale: gitquarry_i18n::Locale::En,
     };
-    user::create(ctx, new_user)
+    let _ = user::create(ctx, new_user)
         .await
         .expect("creating the test account")
         .expect("test username already taken");

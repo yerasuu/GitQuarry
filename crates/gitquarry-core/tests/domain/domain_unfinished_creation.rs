@@ -48,7 +48,7 @@ impl Lab {
             let key = format!("repos/{}/{tail}", dead.uid);
             let (body, etag) = ctx.backend.get(&key).await.unwrap();
             assert!(etag.is_some(), "{key}");
-            ctx.backend.delete(&key).await.unwrap();
+            let _ = ctx.backend.delete(&key).await.unwrap();
             missing.push((key, body));
         }
         let lab = Lab {
@@ -161,7 +161,7 @@ async fn a_slow_fork_that_ends_is_a_repo_like_any_other() {
     let lab = Lab::new().await;
     lab.state(Action::Apply, T0).await;
     for (key, body) in &lab.missing {
-        lab.ctx.backend.put_cas(key, body.clone(), None).await.unwrap();
+        let _ = lab.ctx.backend.put_cas(key, body.clone(), None).await.unwrap();
     }
     let whole = lab.left().await;
 
@@ -242,7 +242,7 @@ async fn a_prefix_not_named_like_a_uid_is_not_looked_at() {
         "repos/alice/proj/objects/pack/pack-1.pack",
     ];
     for key in foreign {
-        lab.ctx.backend.put_cas(key, b"data".to_vec(), None).await.unwrap();
+        let _ = lab.ctx.backend.put_cas(key, b"data".to_vec(), None).await.unwrap();
     }
     lab.state(Action::Apply, T0).await;
     assert_eq!(lab.state(Action::Apply, LATER).await, State::Removed);
@@ -263,7 +263,7 @@ async fn nothing_is_deleted_from_a_replica() {
     let lab = Lab::new().await;
     lab.state(Action::Apply, T0).await;
     let mark = lab.ctx.backend.put_cas(replica_mark::KEY, b"mark".to_vec(), None);
-    mark.await.unwrap();
+    let _ = mark.await.unwrap();
     let left = lab.left().await;
 
     assert_eq!(lab.state(Action::Report, LATER).await, State::Removable);
@@ -311,7 +311,7 @@ impl Backend for Late {
         let page = self.inner.list_page(prefix, after, limit).await?;
         if prefix == self.prefix {
             // After the listing, which then can't show it.
-            self.inner.put_cas(&self.late, b"late".to_vec(), None).await?;
+            let _ = self.inner.put_cas(&self.late, b"late".to_vec(), None).await?;
         }
         Ok(page)
     }

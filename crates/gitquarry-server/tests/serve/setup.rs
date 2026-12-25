@@ -152,18 +152,15 @@ fn with_admin<'a>(driver_fields: &[(&'a str, &'a str)]) -> Vec<(&'a str, &'a str
 const CLOSED_ENDPOINT: &str = "https://127.0.0.1:1";
 
 fn s3_prefill() -> Prefill {
+    let mut params = S3Params::new("my-bucket", "AKIA", "s3cret".to_string().into());
+    params.region = Some("us-east-1".to_string());
+    params.endpoint_url = Some(CLOSED_ENDPOINT.to_string());
+    params.path_style = true;
+    params.allow_unconditional_delete = true;
     Prefill {
         name: "main".to_string(),
         bucket_cfg: BucketConfig {
-            backend: BackendConfig::S3(S3Params {
-                bucket: "my-bucket".to_string(),
-                region: Some("us-east-1".to_string()),
-                endpoint_url: Some(CLOSED_ENDPOINT.to_string()),
-                access_key_id: "AKIA".to_string(),
-                secret_access_key: "s3cret".to_string().into(),
-                path_style: true,
-                allow_insecure_http: false,
-            }),
+            backend: BackendConfig::S3(params),
             passphrase: "hunter2".to_string().into(),
             resilience: Default::default(),
         },
@@ -311,10 +308,7 @@ async fn a_prefilled_local_resubmit_with_a_blank_passphrase_keeps_the_stored_one
     let prefill = Prefill {
         name: "main".to_string(),
         bucket_cfg: BucketConfig {
-            backend: BackendConfig::Local(LocalParams {
-                bucket: bucket_str.clone(),
-                engine: LocalEngine::Redb,
-            }),
+            backend: BackendConfig::Local(LocalParams::new(bucket_str.clone(), LocalEngine::Redb)),
             passphrase: "stored passphrase".to_string().into(),
             resilience: Default::default(),
         },
@@ -474,10 +468,7 @@ async fn a_prefilled_local_resubmit_keeps_the_engine_already_on_disk() {
     let prefill = Prefill {
         name: "main".to_string(),
         bucket_cfg: BucketConfig {
-            backend: BackendConfig::Local(LocalParams {
-                bucket: bucket_str.clone(),
-                engine: files,
-            }),
+            backend: BackendConfig::Local(LocalParams::new(bucket_str.clone(), files)),
             passphrase: "hunter2".to_string().into(),
             resilience: Default::default(),
         },
@@ -513,10 +504,7 @@ async fn an_admin_name_taken_by_a_repo_or_a_group_is_refused_until_another_is_ty
     std::fs::create_dir(&bucket).unwrap();
     let bucket_str = bucket.to_string_lossy().to_string();
     let bucket_cfg = BucketConfig {
-        backend: BackendConfig::Local(LocalParams {
-            bucket: bucket_str.clone(),
-            engine: LocalEngine::Redb,
-        }),
+        backend: BackendConfig::Local(LocalParams::new(bucket_str.clone(), LocalEngine::Redb)),
         passphrase: "hunter2".to_string().into(),
         resilience: Default::default(),
     };

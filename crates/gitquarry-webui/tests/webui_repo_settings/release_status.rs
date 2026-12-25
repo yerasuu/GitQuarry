@@ -57,7 +57,7 @@ async fn set_status(gq: &Instance, mirror: &ExternalMirror, status: &[(&str, Rel
         .unwrap();
     let current = current.as_mut().unwrap();
     current.release_status = status.iter().map(|(t, s)| (t.to_string(), s.clone())).collect();
-    access::set_external_mirror(
+    let _ = access::set_external_mirror(
         gq.ctx.backend().as_ref(),
         &gq.ctx.cipher,
         &uid,
@@ -100,7 +100,7 @@ async fn the_checkbox_is_offered_only_for_providers_with_a_release_api() {
         .unwrap();
     let other = other.as_mut().unwrap();
     other.provider = ExternalMirrorProvider::Other;
-    access::set_external_mirror(gq.ctx.backend().as_ref(), &gq.ctx.cipher, &uid, other, etag.as_deref())
+    let _ = access::set_external_mirror(gq.ctx.backend().as_ref(), &gq.ctx.cipher, &uid, other, etag.as_deref())
         .await
         .unwrap();
     let html = page(&gq).await;
@@ -274,7 +274,7 @@ async fn assets_not_in_sync_list_under_their_release_with_escaped_names_and_a_lo
         ]
         .into(),
     );
-    access::set_external_mirror(
+    let _ = access::set_external_mirror(
         gq.ctx.backend().as_ref(),
         &gq.ctx.cipher,
         &uid,
@@ -353,7 +353,7 @@ async fn a_skipped_release_says_which_kind_and_why_in_the_page_language() {
         ]
         .into(),
     );
-    access::set_external_mirror(
+    let _ = access::set_external_mirror(
         gq.ctx.backend().as_ref(),
         &gq.ctx.cipher,
         &uid,
@@ -417,7 +417,7 @@ async fn a_release_page_names_its_mirrors_only_to_who_may_manage_them() {
             title: format!("Release {tag}"),
             ..Default::default()
         };
-        resolved.remote.put_release(&release, None).await.unwrap();
+        let _ = resolved.remote.put_release(&release, None).await.unwrap();
     }
     // Synced on both sides; `v2` only ever failed.
     link(&gq, &mirror, "v2", Some("boom"), 0).await;
@@ -472,7 +472,7 @@ async fn the_gitea_provider_is_not_labelled_as_codeberg_alone() {
         .unwrap();
     let mut current = current.unwrap();
     current.provider = ExternalMirrorProvider::Codeberg;
-    access::set_external_mirror(
+    let _ = access::set_external_mirror(
         gq.ctx.backend().as_ref(),
         &gq.ctx.cipher,
         &uid,

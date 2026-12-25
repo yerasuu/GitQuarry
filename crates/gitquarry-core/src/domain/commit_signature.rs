@@ -20,6 +20,7 @@ use crate::storage::undecodable::is_undecodable;
 use anyhow::Result;
 use gitquarry_wire::without_contents;
 use russh::keys::ssh_key::SshSig;
+use s3db::Entity;
 use std::path::Path;
 use std::sync::Arc;
 

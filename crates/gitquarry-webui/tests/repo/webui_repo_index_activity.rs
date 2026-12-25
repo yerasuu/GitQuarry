@@ -34,9 +34,15 @@ async fn pushed_repo(
     config.last_push = Some(now - hours_ago * HOUR);
     config.last_push_commits = Some(commits);
     config.last_push_branch = branch.map(str::to_string);
-    gitquarry_core::storage::settings::put_repo_config(backend.as_ref(), uid, &config, etag.as_deref(), &ctx.cipher)
-        .await
-        .unwrap();
+    let _ = gitquarry_core::storage::settings::put_repo_config(
+        backend.as_ref(),
+        uid,
+        &config,
+        etag.as_deref(),
+        &ctx.cipher,
+    )
+    .await
+    .unwrap();
 }
 
 /// Each sidebar entry, in order, as "<repo> <description>".

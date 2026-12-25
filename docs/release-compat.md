@@ -65,12 +65,19 @@ floor, data revisions per release), `gitquarry_core::migrations::compat`,
 
 | Revision | Name | Phase | Why |
 |---|---|---|---|
-| 1 | `group-members` (0.5.0) | Contract | Clears `Group` `owners`/`teams` after folding them into `members`; a 0.4.x process reads access only from those fields and keeps writing them after the stamp. At or below `PREVIOUS_RELEASE_REVISION` (2), so the startup still runs it: 0.5.0 and every later release apply it at their own startup, and on a fresh bucket it has nothing to fold. |
+| 1 | `group-members` (0.5.0) | Contract | Clears `Group` `owners`/`teams` after folding them into `members`; a 0.4.x process reads access only from those fields and keeps writing them after the stamp. At or below `PREVIOUS_RELEASE_REVISION` (3), so the startup still runs it: 0.5.0 and every later release apply it at their own startup, and on a fresh bucket it has nothing to fold. |
 | 2 | `repo-permission-index` (0.6.0) | Expand | Only adds index entries for grants in `User::repos`. A grant 0.5.x writes after the stamp lands without its entry, but access is decided from `User::repos`; it is only hidden from the grid, as before. |
 | 3 | `reader-floor` (0.7.0, the first release with the floor) | Expand | Raises `min_reader` to 3 only on a bucket that already holds an `Unlisted` repo (lazy). 0.6.1 ignores the field and every binary that enforces it is at revision 3 or later, so no running process is shut out. It does mark rollback to 0.6.1 as unsafe for the deploy script, which is the honest answer: 0.6.1 can't decode an `Unlisted` repo. |
+| 4 | `stored-formats` (0.8.0) | Contract | Seals again the packs, LFS objects, release files and packages that 0.7.0 and earlier stored, in the format that binds each chunk to its stream, and gives each tombstone a key of its own (`s3db::compat`). 0.7.0 can't read the new format and keeps writing the old one. Optional in effect: 0.8.0 reads both, so a bucket works the same before and without it. An object of more than 64 MiB is left as it is and named in the log. At startup only on a bucket created by 0.8.0 or later, which has nothing to rewrite. |
 
-This release therefore has no contract migration pending on any bucket a
-0.6.1 has run on, nor on a fresh one.
+A bucket that 0.7.0 has run on therefore has one contract migration pending
+after the update to 0.8.0, and a fresh one has none.
+
+The floor of 0.8.0 is raised without that migration too: storing a pack, an LFS
+object or a release file in the new format records floor 4 first, and so does a
+server that starts with `[artifacts]`, whose module writes on its own. Until the
+first of those, 0.7.0 can be started again on the bucket; from then on it refuses
+to, and the way back is a backup taken before.
 
 ## The `compat:` declaration
 
@@ -118,6 +125,10 @@ as a git token; it drops the tracker, board and mirror fields 0.7.0 adds
 when it rewrites those objects and misreads the records under
 `repos/<uid>/mirrors/<id>/`; core, `gitquarry-tracker` and
 `gitquarry-artifacts` must also run the same release.
+
+v0.8.0 declares `stop-the-world` against v0.7.0: it stores packs, LFS objects,
+release files and packages in a format 0.7.0 can't read, so a fetch served by
+0.7.0 after a push to 0.8.0 would fail.
 
 ## `gitquarry release-compat`
 

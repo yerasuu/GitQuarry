@@ -80,7 +80,7 @@ async fn seed(root: &Path) -> PathBuf {
 
     let ctx = open_ctx(root).await;
     gitquarry_test_support::user(&ctx, "alice", false).await;
-    gitquarry_core::auth::domain::user::add_pubkey(&ctx, "alice", pubkey.trim(), Locale::En)
+    let _ = gitquarry_core::auth::domain::user::add_pubkey(&ctx, "alice", pubkey.trim(), Locale::En)
         .await
         .unwrap();
     let owner = gitquarry_core::domain::repo::resolve_owner_ref(&ctx, "alice")

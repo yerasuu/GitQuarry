@@ -61,7 +61,7 @@ async fn link(state: &FederationState, name: &str, url: &str) {
         git_base_url: url.to_string(),
         ..Default::default()
     };
-    access::put_peer(state.backend.as_ref(), &state.cipher, &peer, None)
+    let _ = access::put_peer(state.backend.as_ref(), &state.cipher, &peer, None)
         .await
         .unwrap();
 }
@@ -226,7 +226,7 @@ async fn ban_event_applies_and_bans_get_reflects_it() {
         git_base_url: "https://acme.example".to_string(),
         ..Default::default()
     };
-    access::put_peer(state.backend.as_ref(), &state.cipher, &peer, None)
+    let _ = access::put_peer(state.backend.as_ref(), &state.cipher, &peer, None)
         .await
         .unwrap();
     sister::request(state.backend.as_ref(), &state.cipher, "acme")
@@ -260,7 +260,7 @@ async fn ban_event_applies_and_bans_get_reflects_it() {
         git_base_url: "https://spammer.example".to_string(),
         ..Default::default()
     };
-    access::put_peer(state.backend.as_ref(), &state.cipher, &local, None)
+    let _ = access::put_peer(state.backend.as_ref(), &state.cipher, &local, None)
         .await
         .unwrap();
     gitquarry_federation::domain::peer::ban(

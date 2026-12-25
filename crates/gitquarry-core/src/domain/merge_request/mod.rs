@@ -86,7 +86,8 @@ pub(crate) async fn refresh(ctx: &AppContext, target: &ResolvedRepo, number: u64
     let mr = stored.unwrap_or_else(|| read.clone());
     if mr != read {
         // It conflicts, which is what makes the cache forget the outdated one.
-        merge_requests::put_merge_request(backend.as_ref(), &ctx.cipher, &target.uid, &mr, etag.as_deref()).await?;
+        let _ =
+            merge_requests::put_merge_request(backend.as_ref(), &ctx.cipher, &target.uid, &mr, etag.as_deref()).await?;
     }
     target.remote.get_latest_manifest().await?;
     if mr.source_repo != target.uid

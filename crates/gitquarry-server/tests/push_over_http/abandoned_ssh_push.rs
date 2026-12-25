@@ -35,7 +35,7 @@ async fn serve_ssh(root: &Path, ctx: &Arc<AppContext>) -> (PathBuf, u16) {
         .unwrap();
     assert!(made.success());
     let public = std::fs::read_to_string(key.with_extension("pub")).unwrap();
-    user::add_pubkey(ctx, "alice", public.trim(), Locale::En).await.unwrap();
+    let _ = user::add_pubkey(ctx, "alice", public.trim(), Locale::En).await.unwrap();
 
     let port = free_port();
     let served = Arc::clone(ctx);

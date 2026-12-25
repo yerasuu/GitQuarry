@@ -199,7 +199,7 @@ async fn keeping_refs_restores_a_snapshot_around_a_repo_that_still_clones() {
         let (mut stored, etag) = repo.remote.get_repo_config().await.unwrap();
         stored.description = Some("changed since".to_string());
         let (backend, etag) = (ctx.backend(), etag.as_deref());
-        settings::put_repo_config(backend.as_ref(), &uid, &stored, etag, &ctx.cipher)
+        let _ = settings::put_repo_config(backend.as_ref(), &uid, &stored, etag, &ctx.cipher)
             .await
             .unwrap();
         snapshot::list(&backend, &ctx.cipher).await.unwrap()[0].id.clone()
@@ -311,7 +311,7 @@ async fn former_name_after_restore(snapshots: bool) {
         let backup = gitquarry_test_support::backend(&replica);
         let keys = list_all_keys(backup.as_ref(), ".conf/backups/").await.unwrap();
         assert!(!keys.is_empty());
-        backup.delete_many(&keys).await.unwrap();
+        let _ = backup.delete_many(&keys).await.unwrap();
     }
 
     let restore = ["restore", "--repo", uid.as_str(), "--from", &dest, "--apply"];

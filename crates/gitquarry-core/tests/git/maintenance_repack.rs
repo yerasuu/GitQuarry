@@ -345,7 +345,7 @@ async fn the_kept_objects_are_not_read_from_the_cache() {
         Arc::clone(&ctx.backend),
         s3db::CacheConfig::default(),
     ));
-    ctx.backend.put_cas(RECORD, b"old".to_vec(), None).await.unwrap();
+    let _ = ctx.backend.put_cas(RECORD, b"old".to_vec(), None).await.unwrap();
     let (_, etag) = cached.get(RECORD).await.unwrap();
     let written = ctx.backend.put_cas(RECORD, b"new".to_vec(), etag.as_deref()).await;
     assert_eq!(written.unwrap(), storage::Cas::Ok);

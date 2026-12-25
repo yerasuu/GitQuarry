@@ -10,7 +10,6 @@ use crate::divergence::Side;
 use anyhow::{Result, bail};
 use gitquarry_core::app::AppContext;
 use gitquarry_core::crypto::Cipher;
-use gitquarry_core::storage::removal::delete_confirmed;
 use gitquarry_core::storage::uid::Uid;
 use gitquarry_core::storage::{Backend, Cas, REPOS_PREFIX};
 use gitquarry_wire::time::unix_secs;
@@ -79,7 +78,7 @@ impl Default for ForcedOverwrite {
 }
 
 pub(super) fn forced_collection(uid: &Uid, mirror_id: &str) -> Collection {
-    Collection::new_owned(format!("{REPOS_PREFIX}/{uid}/mirrors/{mirror_id}/forced-overwrites"))
+    Collection::new_owned(format!("{REPOS_PREFIX}/{uid}/mirrors/{mirror_id}/forced-overwrites")).without_history()
 }
 
 pub(super) fn now() -> String {
@@ -216,7 +215,7 @@ pub(crate) async fn purge_expired(ctx: &AppContext, uid: &Uid, mirror: &External
     let mut purged = 0;
     for (name, record) in list_named(backend.as_ref(), &ctx.cipher, uid, &mirror.id).await? {
         if expired(&record, &cutoff) {
-            delete_confirmed(backend.as_ref(), &ctx.cipher, &collection, &name).await?;
+            collection.delete(backend.as_ref(), &ctx.cipher, &name).await?;
             purged += 1;
         }
     }

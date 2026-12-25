@@ -27,7 +27,7 @@ fn json(body: &str) -> serde_json::Value {
 async fn make_private(f: &TrackerFixture) {
     let (mut config, etag) = f.repo.remote.get_repo_config().await.unwrap();
     config.visibility = Visibility::Private;
-    gitquarry_core::storage::settings::put_repo_config(
+    let _ = gitquarry_core::storage::settings::put_repo_config(
         f.ctx.backend().as_ref(),
         f.repo.uid.as_str(),
         &config,
@@ -133,7 +133,7 @@ async fn users_are_limited_to_people_with_a_grant_on_the_repo() {
         gitquarry_test_support::user(&f.ctx, name, false).await;
     }
     for name in ["bob", "alice"] {
-        user::set_repo_perm(&f.ctx, name, "team/proj", Some(Permission::Reporter), Locale::En)
+        let _ = user::set_repo_perm(&f.ctx, name, "team/proj", Some(Permission::Reporter), Locale::En)
             .await
             .unwrap();
     }
@@ -199,7 +199,7 @@ async fn team_group(f: &TrackerFixture) {
         .unwrap()
         .0
         .unwrap();
-    group::create(ctx, "team", None, olga.uid, None, Locale::En)
+    let _ = group::create(ctx, "team", None, olga.uid, None, Locale::En)
         .await
         .unwrap()
         .expect("the team group already exists");
@@ -208,7 +208,7 @@ async fn team_group(f: &TrackerFixture) {
         .unwrap();
     let team = team.as_mut().unwrap();
     group::set_member(ctx, team, "gina", "guest", Locale::En).await.unwrap();
-    access::put_group(ctx.backend().as_ref(), &ctx.cipher, team, etag.as_deref())
+    let _ = access::put_group(ctx.backend().as_ref(), &ctx.cipher, team, etag.as_deref())
         .await
         .unwrap();
 }
@@ -234,7 +234,7 @@ async fn a_logged_in_outsider_gets_no_names_on_a_public_group_repo() {
 async fn group_members_and_admins_get_the_whole_chain_and_a_reporter_only_the_grants() {
     let (f, app, _alice) = logged_in().await;
     team_group(&f).await;
-    user::set_repo_perm(&f.ctx, "alice", "team/proj", Some(Permission::Reporter), Locale::En)
+    let _ = user::set_repo_perm(&f.ctx, "alice", "team/proj", Some(Permission::Reporter), Locale::En)
         .await
         .unwrap();
     gitquarry_test_support::user(&f.ctx, "root", true).await;
@@ -252,7 +252,7 @@ async fn group_members_and_admins_get_the_whole_chain_and_a_reporter_only_the_gr
 async fn a_repo_reporter_outside_the_group_cannot_enumerate_its_members() {
     let (f, app, alice) = logged_in().await;
     team_group(&f).await;
-    user::set_repo_perm(&f.ctx, "alice", "team/proj", Some(Permission::Reporter), Locale::En)
+    let _ = user::set_repo_perm(&f.ctx, "alice", "team/proj", Some(Permission::Reporter), Locale::En)
         .await
         .unwrap();
     for q in ["", "g", "o", "gina", "olga"] {
@@ -275,7 +275,7 @@ async fn a_repo_reporter_outside_the_group_cannot_enumerate_its_members() {
 async fn a_guest_grant_on_the_repo_is_not_enough() {
     let (f, app, alice) = logged_in().await;
     team_group(&f).await;
-    user::set_repo_perm(&f.ctx, "alice", "team/proj", Some(Permission::Guest), Locale::En)
+    let _ = user::set_repo_perm(&f.ctx, "alice", "team/proj", Some(Permission::Guest), Locale::En)
         .await
         .unwrap();
     let page = alice.get(&app, "/_users/suggest?repo=team/proj&q=").await;

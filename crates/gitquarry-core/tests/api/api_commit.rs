@@ -46,7 +46,7 @@ async fn fixture(dir: &Path) -> Fixture {
         .unwrap()
         .unwrap();
     for (user, permission) in [("bob", Permission::Developer), ("carol", Permission::Reporter)] {
-        gitquarry_core::domain::repo::set_permission(&ctx, &resolved.uid, user, Some(permission), Locale::En)
+        let _ = gitquarry_core::domain::repo::set_permission(&ctx, &resolved.uid, user, Some(permission), Locale::En)
             .await
             .unwrap();
     }
@@ -63,7 +63,7 @@ async fn fixture(dir: &Path) -> Fixture {
     git(work.path(), &["branch", "feature"]).await;
     git(work.path(), &["branch", "release"]).await;
     work.push(&resolved, "refs/heads/main").await;
-    gitquarry_core::domain::repo::set_protected_branches(&ctx, &resolved, "release", Locale::En)
+    let _ = gitquarry_core::domain::repo::set_protected_branches(&ctx, &resolved, "release", Locale::En)
         .await
         .unwrap();
     Fixture {
@@ -633,7 +633,7 @@ async fn the_push_rules_of_the_branch_apply_to_the_commit() {
     let fx = fixture(dir.path()).await;
     let bob = fx.token("bob").await;
     let base = fx.branch("feature").await.unwrap();
-    gitquarry_core::domain::repo::set_require_signed_commits(&fx.ctx, &fx.resolved, "feature", Locale::En)
+    let _ = gitquarry_core::domain::repo::set_require_signed_commits(&fx.ctx, &fx.resolved, "feature", Locale::En)
         .await
         .unwrap();
 
@@ -689,13 +689,13 @@ async fn a_dry_run_or_a_refused_commit_leaves_no_object_in_the_mirror() {
     assert_eq!(page.status, StatusCode::BAD_REQUEST, "{}", page.body);
     assert_eq!(objects().await, before, "refused by the tree");
 
-    gitquarry_core::domain::repo::set_require_signed_commits(&fx.ctx, &fx.resolved, "feature", Locale::En)
+    let _ = gitquarry_core::domain::repo::set_require_signed_commits(&fx.ctx, &fx.resolved, "feature", Locale::En)
         .await
         .unwrap();
     let page = fx.commit(&bob, body("feature", &base, fresh.clone())).await;
     assert_eq!(page.status, StatusCode::FORBIDDEN, "{}", page.body);
     assert_eq!(objects().await, before, "refused when landing");
-    gitquarry_core::domain::repo::set_require_signed_commits(&fx.ctx, &fx.resolved, "", Locale::En)
+    let _ = gitquarry_core::domain::repo::set_require_signed_commits(&fx.ctx, &fx.resolved, "", Locale::En)
         .await
         .unwrap();
 

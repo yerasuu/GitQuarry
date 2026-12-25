@@ -183,7 +183,7 @@ async fn control_sequences_in_a_title_never_reach_the_terminal() {
         title: title.to_string(),
         ..MergeRequestMeta::default()
     };
-    merge_requests::put_merge_request(server.ctx.backend().as_ref(), &server.ctx.cipher, &uid, &mr, None)
+    let _ = merge_requests::put_merge_request(server.ctx.backend().as_ref(), &server.ctx.cipher, &uid, &mr, None)
         .await
         .unwrap();
 
@@ -209,7 +209,7 @@ async fn a_list_says_when_the_server_left_a_damaged_merge_request_out() {
     let merges = gitquarry_core::storage::merge_requests::merges_collection(&resolved.uid);
     for (name, status) in [("1", "Open"), ("2", "Archived"), ("3", "Open")] {
         let record = serde_json::json!({ "number": name.parse::<u64>().unwrap(), "title": "t", "status": status });
-        merges
+        let _ = merges
             .put(server.ctx.backend().as_ref(), &server.ctx.cipher, name, &record, None)
             .await
             .unwrap();
@@ -248,7 +248,7 @@ async fn a_view_says_when_the_server_left_a_damaged_comment_out() {
         .unwrap();
     let mut record = record.unwrap();
     record["created_at"] = serde_json::json!(5);
-    comments
+    let _ = comments
         .put(backend.as_ref(), &server.ctx.cipher, &name, &record, etag.as_deref())
         .await
         .unwrap();

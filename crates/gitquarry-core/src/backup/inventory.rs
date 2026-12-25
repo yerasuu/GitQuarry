@@ -295,6 +295,9 @@ fn classify_conf(rest: &str) -> Class {
         || rest.starts_with("snapshots/")
         || rest.starts_with("txn/")
         || rest.starts_with("wal/")
+        // Written and deleted by s3db to see whether the endpoint honours a
+        // conditional delete; one is left if the process died in between.
+        || rest.starts_with("s3-delete-probe/")
         // `/_api/v1` idempotency keys (`crate::api::idempotency`) expire in
         // a day; a restore that brought them back would only revive copies
         // of old answers, and losing them costs at most a day of retries

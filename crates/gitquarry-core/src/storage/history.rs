@@ -12,9 +12,8 @@ use std::collections::BTreeSet;
 /// Forgets the archived versions of every name that is no longer a live
 /// entry of `collection`.
 ///
-/// The caller must only use this on a collection written with plain `put`
-/// and removed with `delete`, never `put_versioned`: then everything under
-/// `.history/` is a copy of a deleted entry, and nothing relies on it
+/// The caller must only use this on a collection built `without_history`, as
+/// all of gitquarry's are: then everything under `.history/` is a copy of a deleted entry, and nothing relies on it
 /// (`Collection::restore` can't bring the entry back afterwards).
 ///
 /// Sweeps every deleted name rather than only the one just deleted, so a
@@ -26,9 +25,8 @@ use std::collections::BTreeSet;
 ///
 /// # Errors
 ///
-/// A bucket error, or archived copies still listed after the purge:
-/// `forget_history_version` doesn't report a delete the bucket refused, so
-/// the listing is checked again rather than trusted.
+/// A bucket error, a delete the bucket refused, or archived copies still
+/// listed after the purge, such as one a concurrent deletion added.
 pub async fn forget_deleted_history(backend: &dyn Backend, collection: &Collection) -> Result<()> {
     let live: BTreeSet<String> = collection.list_names(backend).await?.into_iter().collect();
     for name in &deleted_with_history(backend, collection, &live).await? {

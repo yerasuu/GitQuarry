@@ -85,7 +85,7 @@ async fn a_view_of_the_list_transfers_only_the_rows_it_shows() {
             author: "alice".to_string(),
             ..IssueMeta::default()
         };
-        put_issue(tracker.backend.as_ref(), &tracker.cipher, &repo.uid, &issue, None)
+        let _ = put_issue(tracker.backend.as_ref(), &tracker.cipher, &repo.uid, &issue, None)
             .await
             .unwrap();
     }

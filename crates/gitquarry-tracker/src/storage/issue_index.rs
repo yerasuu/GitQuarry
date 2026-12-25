@@ -95,15 +95,15 @@ struct PartlyBuilt {
 }
 
 fn state_collection(uid: &Uid) -> Collection {
-    Collection::new_owned(format!("{REPOS_PREFIX}/{uid}/issue-index/state"))
+    Collection::new_owned(format!("{REPOS_PREFIX}/{uid}/issue-index/state")).without_history()
 }
 
 fn issues_collection(uid: &Uid) -> Collection {
-    Collection::new_owned(format!("{REPOS_PREFIX}/{uid}/issue-index/issues"))
+    Collection::new_owned(format!("{REPOS_PREFIX}/{uid}/issue-index/issues")).without_history()
 }
 
 fn merge_requests_collection(uid: &Uid) -> Collection {
-    Collection::new_owned(format!("{REPOS_PREFIX}/{uid}/issue-index/merge-requests"))
+    Collection::new_owned(format!("{REPOS_PREFIX}/{uid}/issue-index/merge-requests")).without_history()
 }
 
 /// A write that may have changed an issue without finishing its index
@@ -167,17 +167,17 @@ pub async fn read_state(backend: &dyn Backend, uid: &Uid) -> Result<IndexState> 
 /// reading it.
 pub async fn mark_pending(backend: &dyn Backend, cipher: &Cipher, uid: &Uid) -> Result<String> {
     let name = format!("{PENDING_PREFIX}{:020}-{:08x}", now_millis(), rand::random::<u32>());
-    state_collection(uid)
+    let written = state_collection(uid)
         .put(backend, cipher, &name, &Marker {}, None)
         .await?;
+    ensure!(written == Cas::Ok, "index marker {name} is already taken");
     Ok(name)
 }
 
 /// A hard delete: a marker is bookkeeping with nothing worth restoring, so
 /// `Collection::delete`'s archive-and-tombstone would only leave litter.
 pub async fn clear_pending(backend: &dyn Backend, uid: &Uid, name: &str) -> Result<()> {
-    backend.delete(&state_collection(uid).key(name)?).await?;
-    Ok(())
+    hard_delete(backend, &state_collection(uid).key(name)?).await
 }
 
 /// # Errors
@@ -204,7 +204,7 @@ pub async fn set_built(backend: &dyn Backend, cipher: &Cipher, uid: &Uid, built:
     if etag.is_none() {
         // A conflict means another rebuild marked it first, which is the
         // same outcome.
-        collection.put(backend, cipher, BUILT_NAME, &Marker {}, None).await?;
+        let _ = collection.put(backend, cipher, BUILT_NAME, &Marker {}, None).await?;
     }
     Ok(())
 }
@@ -264,14 +264,21 @@ impl IndexObject {
 pub async fn decrypts(backend: &dyn Backend, cipher: &Cipher, uid: &Uid, object: IndexObject) -> Result<bool> {
     let key = object.key(uid)?;
     let (sealed, _etag) = backend.get(&key).await?;
-    // An empty object reads as a missing one everywhere else.
+    // An empty object holds nothing that another key could have sealed.
     Ok(sealed.is_empty() || cipher.open(&key, &sealed).is_ok())
 }
 
 /// Hard delete, as for markers: the index is rebuilt from the issues, never
 /// restored. Only for an object that [`decrypts`].
 pub async fn delete(backend: &dyn Backend, uid: &Uid, object: IndexObject) -> Result<()> {
-    backend.delete(&object.key(uid)?).await?;
+    hard_delete(backend, &object.key(uid)?).await
+}
+
+async fn hard_delete(backend: &dyn Backend, key: &str) -> Result<()> {
+    ensure!(
+        backend.delete(key).await?.confirmed == 1,
+        "the bucket still has {key} after a delete it accepted"
+    );
     Ok(())
 }
 

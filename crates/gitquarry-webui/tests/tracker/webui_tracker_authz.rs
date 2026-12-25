@@ -21,7 +21,7 @@ use std::sync::Arc;
 async fn session_as(f: &TrackerFixture, name: &str, perm: Option<Permission>) -> (axum::Router, Session) {
     gitquarry_test_support::user(&f.ctx, name, false).await;
     if perm.is_some() {
-        user::set_repo_perm(&f.ctx, name, "team/proj", perm, Locale::En)
+        let _ = user::set_repo_perm(&f.ctx, name, "team/proj", perm, Locale::En)
             .await
             .unwrap();
     }
@@ -45,7 +45,7 @@ async fn assert_forbidden(session: &Session, app: &axum::Router, route: &str, fi
 #[tokio::test]
 async fn board_posts_are_forbidden_below_developer() {
     let f = tracker_fixture(&[]).await;
-    board::add_column(&f.tracker, &f.target, "todo").await.unwrap();
+    let _ = board::add_column(&f.tracker, &f.target, "todo").await.unwrap();
     let (app, dave) = session_as(&f, "dave", Some(Permission::Reporter)).await;
     let (_, mallory) = session_as(&f, "mallory", None).await;
 
@@ -167,7 +167,7 @@ async fn closing_an_issue_you_did_not_open_is_forbidden_below_developer() {
 async fn reopening_an_issue_you_did_not_open_is_forbidden_below_developer() {
     let f = tracker_fixture(&[]).await;
     issue::create(&f.tracker, &f.target, "Bug", "b", "alice").await.unwrap();
-    issue::close(&f.tracker, &f.target, 1, "tester", Locale::En)
+    let _ = issue::close(&f.tracker, &f.target, 1, "tester", Locale::En)
         .await
         .unwrap();
     let (app, dave) = session_as(&f, "dave", None).await;

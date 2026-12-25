@@ -16,14 +16,14 @@ use std::sync::Arc;
 const WORKFLOW: &str = "todo | To do\ndoing | In progress\ndone | Done | terminal";
 
 async fn customize(f: &TrackerFixture, workflow: &str) {
-    gitquarry_core::domain::workflow::set_states(&f.ctx, &f.repo, workflow, &BTreeSet::new(), Locale::En)
+    let _ = gitquarry_core::domain::workflow::set_states(&f.ctx, &f.repo, workflow, &BTreeSet::new(), Locale::En)
         .await
         .unwrap();
 }
 
 async fn session_as(f: &TrackerFixture, name: &str, perm: Permission) -> (axum::Router, Session) {
     gitquarry_test_support::user(&f.ctx, name, false).await;
-    user::set_repo_perm(&f.ctx, name, "team/proj", Some(perm), Locale::En)
+    let _ = user::set_repo_perm(&f.ctx, name, "team/proj", Some(perm), Locale::En)
         .await
         .unwrap();
     let app = gitquarry_webui::webui::router(Arc::clone(&f.ctx));
@@ -58,8 +58,8 @@ async fn column_of(f: &TrackerFixture, card_id: u64) -> usize {
 /// `Backlog`; `Doing` is left unbound for the test to bind.
 async fn board_with_an_issue(f: &TrackerFixture) -> u64 {
     customize(f, WORKFLOW).await;
-    board::add_column(&f.tracker, &f.target, "Backlog").await.unwrap();
-    board::add_column(&f.tracker, &f.target, "Doing").await.unwrap();
+    let _ = board::add_column(&f.tracker, &f.target, "Backlog").await.unwrap();
+    let _ = board::add_column(&f.tracker, &f.target, "Doing").await.unwrap();
     let number = issue::create(&f.tracker, &f.target, "Bug", "b", "alice")
         .await
         .unwrap()
@@ -71,7 +71,7 @@ async fn board_with_an_issue(f: &TrackerFixture) -> u64 {
 }
 
 async fn bind(f: &TrackerFixture, column: usize, state: &str) {
-    board::set_column_settings(&f.tracker, &f.target, column, Some(state), None, Locale::En)
+    let _ = board::set_column_settings(&f.tracker, &f.target, column, Some(state), None, Locale::En)
         .await
         .unwrap();
 }
@@ -321,7 +321,7 @@ async fn a_card_whose_issue_moved_elsewhere_is_marked() {
     let (app, dev) = session_as(&f, "dev", Permission::Developer).await;
     assert!(!page(&app, &dev).await.contains("issue is in:"));
 
-    issue::transition(&f.tracker, &f.target, number, "done", "alice", Locale::En)
+    let _ = issue::transition(&f.tracker, &f.target, number, "done", "alice", Locale::En)
         .await
         .unwrap();
     let html = page(&app, &dev).await;
@@ -352,7 +352,7 @@ async fn a_card_whose_issue_moved_elsewhere_is_marked() {
 async fn a_card_in_an_unbound_column_is_never_marked() {
     let f = tracker_fixture(&[]).await;
     let number = board_with_an_issue(&f).await;
-    issue::transition(&f.tracker, &f.target, number, "done", "alice", Locale::En)
+    let _ = issue::transition(&f.tracker, &f.target, number, "done", "alice", Locale::En)
         .await
         .unwrap();
     let (app, dev) = session_as(&f, "dev", Permission::Developer).await;
@@ -374,7 +374,7 @@ async fn a_column_bound_to_a_deleted_state_says_so_and_still_renders() {
 }
 
 async fn set_wip(f: &TrackerFixture, column: usize, limit: Option<u32>) {
-    board::set_column_settings(&f.tracker, &f.target, column, None, limit, Locale::En)
+    let _ = board::set_column_settings(&f.tracker, &f.target, column, None, limit, Locale::En)
         .await
         .unwrap();
 }

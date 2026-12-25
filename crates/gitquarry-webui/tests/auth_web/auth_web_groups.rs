@@ -55,7 +55,7 @@ async fn new_group(ctx: &AppContext, segment: &str, parent: Option<&str>, creato
         None => None,
     };
     let creator = uid_of(ctx, creator).await;
-    domain::group::create(ctx, segment, None, creator, parent.as_ref(), gitquarry_i18n::Locale::En)
+    let _ = domain::group::create(ctx, segment, None, creator, parent.as_ref(), gitquarry_i18n::Locale::En)
         .await
         .unwrap()
         .unwrap();
@@ -69,7 +69,7 @@ async fn add_member(ctx: &AppContext, group: &str, username: &str, perm: &str) {
     domain::group::set_member(ctx, &mut group, username, perm, gitquarry_i18n::Locale::En)
         .await
         .unwrap();
-    access::put_group(ctx.backend().as_ref(), &ctx.cipher, &group, etag.as_deref())
+    let _ = access::put_group(ctx.backend().as_ref(), &ctx.cipher, &group, etag.as_deref())
         .await
         .unwrap();
 }
@@ -190,7 +190,7 @@ async fn groups_page_warns_while_legacy_teams_remain() {
             "acme/web".to_string(),
         )])),
     }];
-    access::put_group(ctx.backend().as_ref(), &ctx.cipher, &group, etag.as_deref())
+    let _ = access::put_group(ctx.backend().as_ref(), &ctx.cipher, &group, etag.as_deref())
         .await
         .unwrap();
     let html = page(&app, "/_groups", &alice).await;
@@ -423,7 +423,7 @@ async fn a_description_the_api_refuses_is_refused_here_too() {
 async fn overwrite(ctx: &AppContext, key: &str, bytes: Vec<u8>) {
     let (_, etag) = ctx.backend.get(key).await.unwrap();
     assert!(etag.is_some(), "no {key}");
-    ctx.backend.put_cas(key, bytes, etag.as_deref()).await.unwrap();
+    let _ = ctx.backend.put_cas(key, bytes, etag.as_deref()).await.unwrap();
 }
 
 /// Overwrites a stored record with something that decrypts but isn't one.

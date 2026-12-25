@@ -36,7 +36,6 @@ use crate::validate::{
 use anyhow::{Context, Result, bail};
 use gitquarry_core::app::AppContext;
 use gitquarry_core::storage::history::{forget_deleted_history, names_with_deleted_history};
-use gitquarry_core::storage::removal::delete_confirmed;
 use gitquarry_core::storage::uid::Uid;
 use gitquarry_core::storage::{Cas, REPOS_PREFIX};
 use s3db::Collection;
@@ -294,7 +293,7 @@ pub fn validate_publish_mirror(mirror: &PublishMirror) -> Result<()> {
 }
 
 fn publish_mirrors_collection(uid: &Uid) -> Collection {
-    Collection::new_owned(format!("{REPOS_PREFIX}/{uid}/publish-mirrors"))
+    Collection::new_owned(format!("{REPOS_PREFIX}/{uid}/publish-mirrors")).without_history()
 }
 
 /// Whether [`delete`] on `mirror_id` has anything to do: the mirror, or what
@@ -444,7 +443,8 @@ pub async fn unforgotten_copies(ctx: &AppContext, uid: &Uid) -> Result<BTreeSet<
 pub async fn delete(ctx: &AppContext, uid: &Uid, mirror_id: &str) -> Result<()> {
     let backend = ctx.backend();
     let collection = publish_mirrors_collection(uid);
-    delete_confirmed(backend.as_ref(), &ctx.cipher, &collection, mirror_id)
+    collection
+        .delete(backend.as_ref(), &ctx.cipher, mirror_id)
         .await
         .context("couldn't delete the publish mirror, it is still configured")?;
     // Before what may fail below: the mirror is gone whatever happens there,

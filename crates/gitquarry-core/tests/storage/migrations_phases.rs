@@ -2,6 +2,7 @@
 //! while the previous release may still be serving, and which wait for
 //! `gitquarry migrate --contract`.
 
+use gitquarry_core::crypto::bootstrap;
 use gitquarry_core::migrations::{self, CURRENT_DATA_VERSION, Migration, PREVIOUS_RELEASE_REVISION, Phase, Step};
 use gitquarry_test_support::{backend, cipher};
 
@@ -17,6 +18,7 @@ fn every_registered_migration_is_classified_as_documented() {
             ("group-members", Phase::Contract),
             ("repo-permission-index", Phase::Expand),
             ("reader-floor", Phase::Expand),
+            ("stored-formats", Phase::Contract),
         ]
     );
 }
@@ -58,16 +60,17 @@ fn a_contract_migration_the_previous_release_already_runs_is_applied_at_startup(
     assert_eq!(migrations::rolling_len(&[&old_contract, &expand]), 2);
 }
 
-/// What this release ships: no registered migration waits for the contract
-/// step, so a server on a fresh (or 0.7.0) bucket reaches the current
-/// revision by itself and reports nothing pending.
+/// A new instance has no previous release to wait for, so its server reaches the
+/// current revision by itself.
 #[tokio::test]
-async fn the_startup_step_brings_a_fresh_bucket_to_the_current_revision() {
+async fn the_startup_step_brings_a_bucket_this_release_created_to_the_current_revision() {
     let dir = tempfile::tempdir().unwrap();
     let backend = backend(dir.path());
-    let cipher = cipher();
+    let cipher: std::sync::Arc<_> = bootstrap::get_or_create_cipher(backend.as_ref(), "hunter2")
+        .await
+        .unwrap()
+        .into();
 
-    assert!(migrations::MIGRATIONS.iter().all(Migration::runs_at_startup));
     assert!(
         migrations::awaiting_contract(backend.as_ref(), &cipher)
             .await

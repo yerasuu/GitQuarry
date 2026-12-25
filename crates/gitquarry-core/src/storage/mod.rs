@@ -6,7 +6,6 @@ pub mod history;
 pub mod lfs_locks;
 pub mod merge_requests;
 pub mod remote;
-pub mod removal;
 pub mod search_index;
 pub mod settings;
 pub mod thread;
@@ -37,6 +36,27 @@ pub const INDEX_PREFIX: &str = ".conf/index";
 // unchanged.
 pub use s3db::{Backend, Cas, get_json, list_all_keys, put_json};
 
+/// Turns a delete the bucket answered but didn't carry out into an error; the
+/// drivers only report it in the outcome.
+///
+/// # Errors
+///
+/// Some of the keys are still there.
+pub fn all_deleted(outcome: s3db::DeleteOutcome) -> anyhow::Result<()> {
+    let left = outcome.attempted.saturating_sub(outcome.confirmed);
+    anyhow::ensure!(left == 0, "the bucket kept {left} of {} objects", outcome.attempted);
+    Ok(())
+}
+
+/// A bucket's backend as [`build_backend`] puts it together.
+pub struct BucketBackend {
+    /// What everything reads and writes through.
+    pub backend: Arc<dyn Backend>,
+    /// `Some` for a remote driver: the spool inside `backend`, for the server's
+    /// `recover_pending`.
+    pub spool: Option<Arc<s3db::SpooledBackend>>,
+}
+
 /// Builds the right [`Backend`] for `cfg` — the single place that turns
 /// local `gitquarry.toml` config into a live storage connection. `Err` for
 /// a driver section the engine can't construct (a malformed endpoint, an
@@ -50,7 +70,7 @@ pub use s3db::{Backend, Cas, get_json, list_all_keys, put_json};
 /// driver: this is the only place that stack gets attached, so a caller
 /// can't accidentally bypass it by calling `s3db::build_backend` directly.
 /// Reads of authentication and permission objects are cached for about two
-/// seconds whatever `resilience.cache.ttl` says (less if it is lower), see
+/// seconds whatever `resilience.cache.ttl_ms` says (less if it is lower), see
 /// [`auth_cache`].
 /// Metrics are a [`s3db::NoopMetrics`] sink for now — nothing in gitquarry
 /// reads `MeteredBackend`'s counters yet.
@@ -61,12 +81,11 @@ pub use s3db::{Backend, Cas, get_json, list_all_keys, put_json};
 /// whatever such a process left behind.
 ///
 /// The cache is always in memory here, whatever `resilience.cache.backing`
-/// says: s3db wipes an on-disk cache dir when it builds over it and then
-/// writes its own entries there, so a hook or a CLI command run beside the
-/// server would empty the server's cache and leave it files it never wrote.
-/// The server alone uses the configured backing, through
+/// says: each process has a cache of its own in an on-disk cache dir, deleted
+/// when it ends, so a hook or a CLI command would write files that nothing
+/// reads again. The server alone uses the configured backing, through
 /// [`build_server_backend`].
-pub fn build_backend(cfg: &BucketConfig) -> anyhow::Result<s3db::ResilientBackend> {
+pub fn build_backend(cfg: &BucketConfig) -> anyhow::Result<BucketBackend> {
     let mut resilience = cfg.resilience.clone();
     resilience.cache.backing = s3db::CacheBacking::Memory;
     build_with(cfg, resilience)
@@ -75,13 +94,14 @@ pub fn build_backend(cfg: &BucketConfig) -> anyhow::Result<s3db::ResilientBacken
 /// [`build_backend`] with the configured cache backing, for the one
 /// long-running server process.
 ///
-/// The caller must own an on-disk cache dir alone for as long as the
-/// backend lives (the server holds a lock on it): s3db empties it here.
-pub fn build_server_backend(cfg: &BucketConfig) -> anyhow::Result<s3db::ResilientBackend> {
+/// An on-disk cache dir is this process's for as long as the backend lives
+/// (the server holds a lock on it), or `max_bytes` would hold for each of those
+/// sharing it and not for the directory.
+pub fn build_server_backend(cfg: &BucketConfig) -> anyhow::Result<BucketBackend> {
     build_with(cfg, cfg.resilience.clone())
 }
 
-fn build_with(cfg: &BucketConfig, resilience: s3db::ResilienceConfig) -> anyhow::Result<s3db::ResilientBackend> {
+fn build_with(cfg: &BucketConfig, resilience: s3db::ResilienceConfig) -> anyhow::Result<BucketBackend> {
     let raw = gitquarry_config::open_bucket(&cfg.backend)?;
     // `s3db::build_resilient_backend`'s layers in its order, put together here
     // because it takes one cache with one TTL and `auth_cache` needs two.
@@ -104,7 +124,7 @@ fn build_with(cfg: &BucketConfig, resilience: s3db::ResilienceConfig) -> anyhow:
         Some(spool) => Arc::clone(spool) as Arc<dyn Backend>,
         None => cached,
     };
-    Ok(s3db::ResilientBackend {
+    Ok(BucketBackend {
         backend: Arc::new(s3db::MeteredBackend::new(spooled, Arc::new(s3db::NoopMetrics))),
         spool,
     })

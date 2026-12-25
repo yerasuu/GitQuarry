@@ -8,7 +8,6 @@
 //! boundary in this version — no `gitquarry-wire` detour, the types just
 //! live here.
 
-use crate::storage::removal::delete_confirmed;
 use crate::storage::scan::{Entries, Undecodable, read_entries};
 use crate::storage::thread::{Thread, append_to_thread, list_thread};
 use crate::storage::{READ_CONCURRENCY, REPOS_PREFIX};
@@ -228,7 +227,7 @@ const COUNTER_KEY: &str = "_counter";
 const COUNTER_MAX_RETRIES: u32 = 8;
 
 pub fn issues_collection(uid: &Uid) -> Collection {
-    Collection::new_owned(format!("{REPOS_PREFIX}/{uid}/issues"))
+    Collection::new_owned(format!("{REPOS_PREFIX}/{uid}/issues")).without_history()
 }
 
 /// Mints the next sequential issue number for this repo — same CAS get/
@@ -417,7 +416,7 @@ pub async fn get_readable_issues(
 }
 
 fn issue_comments_collection(uid: &Uid, number: u64) -> Collection {
-    Collection::new_owned(format!("{REPOS_PREFIX}/{uid}/issues/{number}/comments"))
+    Collection::new_owned(format!("{REPOS_PREFIX}/{uid}/issues/{number}/comments")).without_history()
 }
 
 /// Appends one comment to `number`'s thread — built on the shared
@@ -522,5 +521,8 @@ pub async fn delete_issue_comment(
     number: u64,
     comment_id: &str,
 ) -> Result<()> {
-    delete_confirmed(backend, cipher, &issue_comments_collection(uid, number), comment_id).await
+    issue_comments_collection(uid, number)
+        .delete(backend, cipher, comment_id)
+        .await?;
+    Ok(())
 }

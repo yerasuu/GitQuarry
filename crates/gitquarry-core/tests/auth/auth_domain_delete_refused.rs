@@ -34,7 +34,7 @@ async fn a_group_the_bucket_keeps_keeps_its_name_and_members() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = refusing_deletes(ctx(dir.path()), ".conf/groups/acme.json");
     let owner = Uid::new();
-    group::create(&ctx, "acme", None, owner.clone(), None, Locale::En)
+    let _ = group::create(&ctx, "acme", None, owner.clone(), None, Locale::En)
         .await
         .unwrap()
         .unwrap();

@@ -47,9 +47,14 @@ async fn world(level: OnDiverge) -> World {
         .await
         .unwrap();
     settings.mirror_extra_hosts.push("http://127.0.0.1".to_string());
-    gitquarry_core::storage::settings::put_settings(ctx.backend().as_ref(), &settings, etag.as_deref(), &ctx.cipher)
-        .await
-        .unwrap();
+    let _ = gitquarry_core::storage::settings::put_settings(
+        ctx.backend().as_ref(),
+        &settings,
+        etag.as_deref(),
+        &ctx.cipher,
+    )
+    .await
+    .unwrap();
 
     let fake = FakeGitHub::start("acme", "demo").await;
     let mirror = domain::create(
@@ -118,7 +123,7 @@ impl World {
     }
 
     async fn local_release(&self, title: &str) {
-        gitquarry_core::domain::release::create(
+        let _ = gitquarry_core::domain::release::create(
             &self.ctx,
             &self.repo,
             "v1",
@@ -134,7 +139,7 @@ impl World {
     }
 
     async fn edit_local(&self, title: &str) {
-        gitquarry_core::domain::release::edit(
+        let _ = gitquarry_core::domain::release::edit(
             &self.repo,
             "v1",
             title,

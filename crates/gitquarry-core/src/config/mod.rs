@@ -5,7 +5,7 @@
 
 use crate::storage::entities::Visibility;
 use anyhow::{Context, Result, bail};
-use gitquarry_config::{ConfigFile, Secret};
+use gitquarry_config::{ConfigFile, Secret, warn_unknown_keys};
 use gitquarry_wire::ipc::AcceptedTokens;
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
@@ -13,6 +13,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 mod mirrors;
+mod renamed;
 mod unknown;
 
 pub use mirrors::{AssetTrust, MirrorsSection};
@@ -572,7 +573,13 @@ impl Config {
     ///
     /// Those of [`ConfigFile::load`], and any value out of its rules.
     pub fn load_from(path: &Path) -> Result<Self> {
-        let raw = CONFIG_FILE.load_inspected(path, READ_HINT, |table| unknown::warn(table, path))?;
+        let raw = CONFIG_FILE.load_prepared(path, READ_HINT, |table| {
+            for key in renamed::rename(table, path)? {
+                tracing::warn!(path = %path.display(), key = key.old, new = key.new, "deprecated config key: rename it");
+            }
+            warn_unknown_keys(path, &unknown::take(table));
+            Ok(())
+        })?;
         let config = Self::from_raw(raw, path)?;
         config.warn_exposed_module_links();
         Ok(config)
@@ -614,8 +621,8 @@ impl Config {
 
     /// [`Config::load_from`] without the warnings about a config or `file:`
     /// secret group or others can read (see
-    /// [`gitquarry_config::load_toml_quiet`]), about a key nothing reads, or
-    /// about a module URL or a non-loopback `internal_bind` that sends the
+    /// [`gitquarry_config::load_toml_quiet`]), about a key nothing reads or
+    /// one with a new name, or about a module URL or a non-loopback `internal_bind` that sends the
     /// internal secret in clear; refusals and validation are the same. Meant
     /// for the pre-receive hook, which would otherwise log them once per push.
     ///
@@ -623,7 +630,12 @@ impl Config {
     ///
     /// Those of [`Config::load_from`].
     pub fn load_from_quiet(path: &Path) -> Result<Self> {
-        Self::from_raw(CONFIG_FILE.load_quiet(path, READ_HINT)?, path)
+        let raw = CONFIG_FILE.load_quiet(path, READ_HINT, |table| {
+            renamed::rename(table, path)?;
+            unknown::take(table);
+            Ok(())
+        })?;
+        Self::from_raw(raw, path)
     }
 
     fn from_raw(mut raw: RawConfig, path: &Path) -> Result<Self> {
@@ -927,9 +939,9 @@ pub fn resolve_local_dir(name: &str, local_dir: &Path, config_path: &Path) -> Pa
 }
 
 /// Puts a relative `resilience.cache.backing` dir under the user's cache dir
-/// (`$XDG_CACHE_HOME/gitquarry/s3db-cache/<bucket>/`) instead of the cwd. s3db
-/// wipes that directory whenever a backend is built over it, so it must
-/// belong to one server process: the cache dir is what a deployment already
+/// (`$XDG_CACHE_HOME/gitquarry/s3db-cache/<bucket>/`) instead of the cwd. Each
+/// process keeps a cache of its own in there, up to the whole `max_bytes`, so
+/// it is meant for one server process: the cache dir is what a deployment already
 /// gives each instance (each blue/green colour has its own), the cwd is not
 /// (a git hook runs inside the mirror), and the server refuses to start on
 /// one another instance holds. An absolute dir is kept as written.
@@ -937,6 +949,7 @@ fn resolve_cache_dir(name: &str, backing: &mut s3db::CacheBacking) {
     let dir = match backing {
         s3db::CacheBacking::Memory => return,
         s3db::CacheBacking::Disk { dir } | s3db::CacheBacking::Redb { dir } => dir,
+        _ => return,
     };
     if dir.is_relative() {
         *dir = dirs::cache_dir()

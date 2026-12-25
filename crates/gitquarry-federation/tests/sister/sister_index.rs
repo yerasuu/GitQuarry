@@ -13,7 +13,7 @@ use gitquarry_federation::{access, domain};
 use gitquarry_test_support::{backend, cipher, federation_state};
 use gitquarry_wire::Uid;
 use gitquarry_wire::shutdown::ModuleShutdown;
-use s3db::{Backend, Cipher, list_all_keys};
+use s3db::{Backend, Cipher, Entity, list_all_keys};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -23,7 +23,7 @@ async fn link(bucket: &dyn Backend, cipher: &Cipher, peer: Peer) {
         git_base_url: "http://127.0.0.1:1".to_string(),
         ..peer
     };
-    access::put_peer(bucket, cipher, &peer, None).await.unwrap();
+    let _ = access::put_peer(bucket, cipher, &peer, None).await.unwrap();
 }
 
 fn named(name: &str) -> Peer {
@@ -63,7 +63,7 @@ async fn found(bucket: &dyn Backend, cipher: &Cipher, secret: &str) -> Option<St
 /// Forgets every lookup, as in a bucket no version with them has written to.
 async fn drop_lookups(bucket: &dyn Backend) {
     for key in list_all_keys(bucket, ".conf/index/sister-").await.unwrap() {
-        bucket.delete(&key).await.unwrap();
+        let _ = bucket.delete(&key).await.unwrap();
     }
 }
 
@@ -159,7 +159,7 @@ async fn a_sister_confirmed_before_its_record_had_the_secrets_hash_is_still_foun
         sister_secret_hash: String::new(),
         ..peer.unwrap()
     };
-    older.put(bucket.as_ref(), &cipher, etag.as_deref()).await.unwrap();
+    let _ = older.put(bucket.as_ref(), &cipher, etag.as_deref()).await.unwrap();
 
     assert!(found(bucket.as_ref(), &cipher, "secret-sis").await.is_some());
 

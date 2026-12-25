@@ -14,10 +14,10 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 fn local(root: &Path) -> Arc<dyn Backend> {
-    Arc::new(LocalBackend::new(&LocalParams {
-        bucket: root.to_string_lossy().to_string(),
-        engine: LocalEngine::Redb,
-    }))
+    Arc::new(LocalBackend::new(&LocalParams::new(
+        root.to_string_lossy(),
+        LocalEngine::Redb,
+    )))
 }
 
 fn spool_files(spool: &Path) -> Vec<std::path::PathBuf> {
@@ -58,7 +58,8 @@ async fn a_live_instance_keeps_its_queued_writes_and_the_next_one_adopts_them_on
 
     let bucket = local(&dir.path().join("bucket"));
     let green = SpooledBackend::new(Arc::clone(&bucket), &spool);
-    assert_eq!(green.recover_pending().await.unwrap(), RecoveryReport::default());
+    let report = green.recover_pending().await.unwrap();
+    assert_eq!((report.still_pending, report.skipped_files), (0, 1));
     // s3db reads a missing key as empty with no etag.
     assert_eq!(
         bucket.get("k").await.unwrap().1,

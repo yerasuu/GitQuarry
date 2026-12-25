@@ -8,7 +8,6 @@
 use crate::app::{AppContext, FederationLink};
 use crate::storage::INDEX_PREFIX;
 use crate::storage::history::forget_deleted_history;
-use crate::storage::removal::delete_confirmed;
 use anyhow::Context;
 use gitquarry_wire::Uid;
 use gitquarry_wire::ipc::SignedRequestBuilderExt;
@@ -110,7 +109,7 @@ pub async fn revoke_tokens_of(federation: &FederationLink, owner: &str) -> anyho
 /// `gitquarry_federation::entities::AccessToken`, which this crate can't
 /// depend on. Read and deleted here, never written.
 #[derive(Default, Serialize, Deserialize, Entity)]
-#[entity(collection = ".conf/tokens")]
+#[entity(collection = ".conf/tokens", without_history)]
 struct StoredToken {
     #[entity(key)]
     uid: Uid,
@@ -133,7 +132,7 @@ struct StoredToken {
 pub async fn revoke_stored_tokens_of(ctx: &AppContext, owner: &str) -> anyhow::Result<()> {
     let backend = ctx.backend();
     let backend = backend.as_ref();
-    let by_owner = Collection::new_owned(format!("{INDEX_PREFIX}/token-owner/{owner}"));
+    let by_owner = Collection::new_owned(format!("{INDEX_PREFIX}/token-owner/{owner}")).without_history();
     for uid in StoredToken::list_keys(backend).await? {
         let (Some(token), _etag) = StoredToken::get(backend, &ctx.cipher, &uid).await? else {
             continue;
@@ -141,8 +140,8 @@ pub async fn revoke_stored_tokens_of(ctx: &AppContext, owner: &str) -> anyhow::R
         if token.owner != owner {
             continue;
         }
-        delete_confirmed(backend, &ctx.cipher, &StoredToken::COLLECTION, &uid).await?;
-        token.release_token_hash(backend).await?;
+        StoredToken::COLLECTION.delete(backend, &ctx.cipher, &uid).await?;
+        token.release_token_hash(backend, &ctx.cipher).await?;
         // Only a listing hint, as in federation itself.
         let _ = by_owner.delete(backend, &ctx.cipher, &uid).await;
     }

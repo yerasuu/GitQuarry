@@ -41,9 +41,14 @@ async fn world(tag_patterns: &[&str]) -> World {
         .await
         .unwrap();
     settings.mirror_extra_hosts.push("http://127.0.0.1".to_string());
-    gitquarry_core::storage::settings::put_settings(ctx.backend().as_ref(), &settings, etag.as_deref(), &ctx.cipher)
-        .await
-        .unwrap();
+    let _ = gitquarry_core::storage::settings::put_settings(
+        ctx.backend().as_ref(),
+        &settings,
+        etag.as_deref(),
+        &ctx.cipher,
+    )
+    .await
+    .unwrap();
 
     let fake = FakeGitHub::start("acme", "demo").await;
     let mirror = domain::create(
@@ -104,7 +109,7 @@ impl World {
     }
 
     async fn local_release(&self, tag: &str, title: &str, prerelease: bool) {
-        gitquarry_core::domain::release::create(
+        let _ = gitquarry_core::domain::release::create(
             &self.ctx,
             &self.repo,
             tag,
@@ -125,7 +130,7 @@ impl World {
     }
 
     async fn edit_local(&self, tag: &str, title: &str) {
-        gitquarry_core::domain::release::edit(
+        let _ = gitquarry_core::domain::release::edit(
             &self.repo,
             tag,
             title,
@@ -553,7 +558,7 @@ impl World {
         let file = tempfile::NamedTempFile::new().unwrap();
         std::fs::write(file.path(), bytes).unwrap();
         let sha256: String = Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect();
-        gitquarry_core::domain::release::add_asset(
+        let _ = gitquarry_core::domain::release::add_asset(
             &self.ctx,
             &self.repo,
             gitquarry_core::domain::release::NewAsset {
@@ -612,7 +617,7 @@ async fn a_linked_release_waits_while_its_tag_points_elsewhere_on_the_forge() {
 #[tokio::test]
 async fn a_draft_is_pushed_and_imported_as_a_draft() {
     let w = world(&[]).await;
-    gitquarry_core::domain::release::create(
+    let _ = gitquarry_core::domain::release::create(
         &w.ctx,
         &w.repo,
         "v1",

@@ -23,7 +23,7 @@ async fn confirm_totp_rejects_a_wrong_code_and_changes_nothing() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = gitquarry_test_support::ctx(dir.path());
     account(&ctx, "alice", None).await;
-    user::enable_totp(&ctx, "alice", Locale::En).await.unwrap();
+    let _ = user::enable_totp(&ctx, "alice", Locale::En).await.unwrap();
 
     assert!(user::confirm_totp(&ctx, "alice", "000000", Locale::En).await.is_err());
     let (u, _) = access::get_user(ctx.backend().as_ref(), &ctx.cipher, "alice")
@@ -39,7 +39,7 @@ async fn confirm_totp_mints_recovery_codes_only_on_success() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = gitquarry_test_support::ctx(dir.path());
     account(&ctx, "alice", None).await;
-    user::enable_totp(&ctx, "alice", Locale::En).await.unwrap();
+    let _ = user::enable_totp(&ctx, "alice", Locale::En).await.unwrap();
     let secret = current_secret(&ctx, "alice").await;
     let good_code = live_code(&secret);
     let (_cas, plaintext) = user::confirm_totp(&ctx, "alice", &good_code, Locale::En).await.unwrap();
@@ -62,7 +62,7 @@ async fn consume_recovery_code_is_one_time_use() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = gitquarry_test_support::ctx(dir.path());
     account(&ctx, "alice", None).await;
-    user::enable_totp(&ctx, "alice", Locale::En).await.unwrap();
+    let _ = user::enable_totp(&ctx, "alice", Locale::En).await.unwrap();
     let secret = current_secret(&ctx, "alice").await;
     let (_cas, codes) = user::confirm_totp(&ctx, "alice", &live_code(&secret), Locale::En)
         .await
@@ -88,9 +88,9 @@ async fn consume_recovery_code_rejects_garbage_and_disabled_2fa() {
     // 2FA never even enabled.
     assert!(!user::consume_recovery_code(&ctx, "alice", "whatever").await.unwrap());
 
-    user::enable_totp(&ctx, "alice", Locale::En).await.unwrap();
+    let _ = user::enable_totp(&ctx, "alice", Locale::En).await.unwrap();
     let secret = current_secret(&ctx, "alice").await;
-    user::confirm_totp(&ctx, "alice", &live_code(&secret), Locale::En)
+    let _ = user::confirm_totp(&ctx, "alice", &live_code(&secret), Locale::En)
         .await
         .unwrap();
     assert!(
@@ -105,7 +105,7 @@ async fn regenerate_recovery_codes_invalidates_the_old_batch() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = gitquarry_test_support::ctx(dir.path());
     account(&ctx, "alice", None).await;
-    user::enable_totp(&ctx, "alice", Locale::En).await.unwrap();
+    let _ = user::enable_totp(&ctx, "alice", Locale::En).await.unwrap();
     let secret = current_secret(&ctx, "alice").await;
     let (_cas, old_codes) = user::confirm_totp(&ctx, "alice", &live_code(&secret), Locale::En)
         .await
@@ -140,13 +140,13 @@ async fn disable_totp_clears_secret_and_every_recovery_code() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = gitquarry_test_support::ctx(dir.path());
     account(&ctx, "alice", None).await;
-    user::enable_totp(&ctx, "alice", Locale::En).await.unwrap();
+    let _ = user::enable_totp(&ctx, "alice", Locale::En).await.unwrap();
     let secret = current_secret(&ctx, "alice").await;
-    user::confirm_totp(&ctx, "alice", &live_code(&secret), Locale::En)
+    let _ = user::confirm_totp(&ctx, "alice", &live_code(&secret), Locale::En)
         .await
         .unwrap();
 
-    user::disable_totp(&ctx, "alice", Locale::En).await.unwrap();
+    let _ = user::disable_totp(&ctx, "alice", Locale::En).await.unwrap();
     let (u, _) = access::get_user(ctx.backend().as_ref(), &ctx.cipher, "alice")
         .await
         .unwrap();
@@ -195,10 +195,10 @@ async fn enabling_and_disabling_2fa_both_revoke_existing_sessions() {
         .unwrap()
         .session_epoch;
 
-    user::enable_totp(&ctx, "alice", Locale::En).await.unwrap();
+    let _ = user::enable_totp(&ctx, "alice", Locale::En).await.unwrap();
     let secret = current_secret(&ctx, "alice").await;
     let code = live_code(&secret);
-    user::confirm_totp(&ctx, "alice", &code, Locale::En).await.unwrap();
+    let _ = user::confirm_totp(&ctx, "alice", &code, Locale::En).await.unwrap();
 
     let after_confirm = access::get_user(ctx.backend().as_ref(), &ctx.cipher, "alice")
         .await
@@ -211,7 +211,7 @@ async fn enabling_and_disabling_2fa_both_revoke_existing_sessions() {
         "confirming 2FA left sessions issued before it still valid"
     );
 
-    user::disable_totp(&ctx, "alice", Locale::En).await.unwrap();
+    let _ = user::disable_totp(&ctx, "alice", Locale::En).await.unwrap();
     let after_disable = access::get_user(ctx.backend().as_ref(), &ctx.cipher, "alice")
         .await
         .unwrap()

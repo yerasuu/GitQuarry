@@ -7,6 +7,7 @@
 //! that takes the request and never replies holds the caller forever, and
 //! with it the caller's locks and every later pass of a periodic sweep.
 
+use crate::driver::build_driver;
 use anyhow::{Context, Result, bail};
 use s3db::{AtomicBackend, Backend, BackendConfig, Cas, DeleteOutcome, ListPage, RangeBackend};
 use std::path::Path;
@@ -36,20 +37,21 @@ struct DeadlineBackend {
 /// The driver of `cfg`, where a call that a remote bucket doesn't answer fails
 /// instead of waiting for good. An upload is given the time its size needs, and
 /// a download goes on for as long as it keeps moving. Every binary opens its
-/// bucket here: s3db's own `build_backend` only bounds connecting.
+/// bucket here: s3db's own `build_backend` only bounds connecting, and applies
+/// `allow_unconditional_delete` to entries but not to [`Backend::delete_cas`].
 ///
-/// A local driver comes bare, to be told apart by its type, and a local disk
-/// has no peer that can go silent.
+/// A local driver answers `as_any` as the `s3db` type it is, to be told apart
+/// by it, and has no deadline: a local disk has no peer that can go silent.
 ///
 /// # Errors
 ///
 /// What `cfg` says can't be a bucket, such as a malformed endpoint. Nothing is
 /// asked of the bucket yet.
 pub fn open_bucket(cfg: &BackendConfig) -> Result<Arc<dyn Backend>> {
-    let driver = s3db::build_backend(cfg)?;
+    let driver = build_driver(cfg)?;
     Ok(match cfg {
         BackendConfig::Local(_) => driver,
-        BackendConfig::S3(_) | BackendConfig::R2(_) => Arc::new(DeadlineBackend { inner: driver }),
+        _ => Arc::new(DeadlineBackend { inner: driver }),
     })
 }
 
@@ -85,6 +87,18 @@ impl Backend for DeadlineBackend {
 
     fn as_range(&self) -> Option<&dyn RangeBackend> {
         self.inner.as_range()
+    }
+
+    fn as_spool(&self) -> Option<&s3db::SpooledBackend> {
+        self.inner.as_spool()
+    }
+
+    fn evict(&self, key: &str) {
+        self.inner.evict(key);
+    }
+
+    async fn get_uncached(&self, key: &str) -> Result<(Vec<u8>, Option<String>)> {
+        within(CALL_LIMIT, "reading", key, self.inner.get_uncached(key)).await
     }
 
     async fn get(&self, key: &str) -> Result<(Vec<u8>, Option<String>)> {

@@ -102,7 +102,7 @@ impl Fixture {
             .await
             .unwrap();
         settings.mirror_extra_hosts.push("example.invalid".to_string());
-        gitquarry_core::storage::settings::put_settings(
+        let _ = gitquarry_core::storage::settings::put_settings(
             ctx.backend().as_ref(),
             &settings,
             etag.as_deref(),
@@ -216,7 +216,8 @@ impl Fixture {
         let repo = resolve(&ctx).await;
         record.ref_name = "refs/tags/gone".to_string();
         record.expected_sha = sha.to_string();
-        self.records(&repo)
+        let _ = self
+            .records(&repo)
             .put(ctx.backend().as_ref(), &ctx.cipher, "applied-by-hand", &record, None)
             .await
             .unwrap();
@@ -236,7 +237,8 @@ impl Fixture {
                 .unwrap()
                 .as_secs(),
         );
-        self.records(&repo)
+        let _ = self
+            .records(&repo)
             .put(ctx.backend().as_ref(), &ctx.cipher, "applied-newer", &record, None)
             .await
             .unwrap();
@@ -256,7 +258,8 @@ impl Fixture {
             precondition: "etag-of-v1".to_string(),
             ..Default::default()
         };
-        self.records(&repo)
+        let _ = self
+            .records(&repo)
             .put(ctx.backend().as_ref(), &ctx.cipher, "release-local-7631", &entry, None)
             .await
             .unwrap();
@@ -307,7 +310,7 @@ impl Fixture {
             .unwrap()
             .as_secs();
         record.created_at = gitquarry_core::storage::audit::format_unix_secs(now - days * 24 * 60 * 60);
-        collection
+        let _ = collection
             .put(ctx.backend().as_ref(), &ctx.cipher, &names[0], &record, etag.as_deref())
             .await
             .unwrap();
@@ -416,7 +419,7 @@ async fn mirror_restore_takes_another_name_when_the_tag_exists_again() {
         let (mut manifest, etag) = remote.get_manifest().await.unwrap();
         let base = manifest.refs[MAIN].clone();
         manifest.refs.insert(TAG.to_string(), base.clone());
-        remote.put_manifest(&manifest, etag.as_deref()).await.unwrap();
+        let _ = remote.put_manifest(&manifest, etag.as_deref()).await.unwrap();
         base
     };
     let restore = |more: &[&str]| {
@@ -576,7 +579,7 @@ async fn lost_after_a_backup(f: &Fixture) -> (PathBuf, Vec<String>) {
             .unwrap();
         settings.backup_delete_grace_days = Some(0);
         settings.backup_snapshot = Some(false);
-        gitquarry_core::storage::settings::put_settings(
+        let _ = gitquarry_core::storage::settings::put_settings(
             ctx.backend().as_ref(),
             &settings,
             etag.as_deref(),
@@ -632,7 +635,7 @@ async fn a_backup_keeps_the_lost_packs_a_deleted_tag_is_restored_from() {
         let replica = gitquarry_test_support::backend(&replica);
         for key in &lost {
             let (body, _etag) = replica.get(key).await.unwrap();
-            live.put_cas(key, body, None).await.unwrap();
+            let _ = live.put_cas(key, body, None).await.unwrap();
         }
     }
     let restored = f.restore("local", true);
@@ -666,7 +669,8 @@ async fn a_backup_keeps_the_lost_packs_while_a_deletion_record_is_not_readable()
         let ctx = instance(f.dir.path(), "mirrors-damage").await;
         let repo = resolve(&ctx).await;
         // It decrypts, so the copy has nothing against it.
-        f.records(&repo)
+        let _ = f
+            .records(&repo)
             .put(ctx.backend().as_ref(), &ctx.cipher, "damaged", &"not a record", None)
             .await
             .unwrap();

@@ -14,7 +14,7 @@ use s3db::Collection;
 use std::sync::Arc;
 
 fn repo_permission_index(repo_uid: &Uid) -> Collection {
-    Collection::new_owned(format!("{INDEX_PREFIX}/repo-permission/{repo_uid}"))
+    Collection::new_owned(format!("{INDEX_PREFIX}/repo-permission/{repo_uid}")).without_history()
 }
 
 /// Marks `user_uid` as having *some* explicit `Permission` on `repo_uid` —
@@ -45,7 +45,7 @@ pub async fn index_repo_permission(
     repo_uid: &Uid,
     user_uid: &Uid,
 ) -> Result<()> {
-    repo_permission_index(repo_uid)
+    let _ = repo_permission_index(repo_uid)
         .put(backend, cipher, user_uid.as_str(), &(), None)
         .await?;
     Ok(())

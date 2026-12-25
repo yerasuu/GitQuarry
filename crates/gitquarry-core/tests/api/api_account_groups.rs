@@ -42,7 +42,7 @@ impl Env {
             let (_, etag) = access::get_user(self.ctx.backend().as_ref(), &self.ctx.cipher, username)
                 .await
                 .unwrap();
-            access::put_user(self.ctx.backend().as_ref(), &self.ctx.cipher, &user, etag.as_deref())
+            let _ = access::put_user(self.ctx.backend().as_ref(), &self.ctx.cipher, &user, etag.as_deref())
                 .await
                 .unwrap();
         }
@@ -70,7 +70,7 @@ impl Env {
 
     /// `segment` under `parent`, owned by `owner`.
     async fn group(&self, segment: &str, owner: &User, parent: Option<&Group>) -> Group {
-        domain::group::create(&self.ctx, segment, None, owner.uid.clone(), parent, Locale::DEFAULT)
+        let _ = domain::group::create(&self.ctx, segment, None, owner.uid.clone(), parent, Locale::DEFAULT)
             .await
             .unwrap()
             .unwrap();
@@ -95,7 +95,7 @@ impl Env {
         domain::group::set_member(&self.ctx, &mut group, &member.username, role, Locale::DEFAULT)
             .await
             .unwrap();
-        access::put_group(self.ctx.backend().as_ref(), &self.ctx.cipher, &group, etag.as_deref())
+        let _ = access::put_group(self.ctx.backend().as_ref(), &self.ctx.cipher, &group, etag.as_deref())
             .await
             .unwrap();
     }
@@ -587,7 +587,7 @@ async fn an_admin_is_told_how_many_groups_cannot_be_parsed() {
         .unwrap();
     let backend = env.ctx.backend();
     let (_, etag) = backend.get(key).await.unwrap();
-    backend.put_cas(key, sealed, etag.as_deref()).await.unwrap();
+    let _ = backend.put_cas(key, sealed, etag.as_deref()).await.unwrap();
     let listed = ok(&env.call(Method::GET, "/_api/v1/groups", &admin, None).await);
     let names: Vec<&Value> = listed["items"].as_array().unwrap().iter().map(|g| &g["name"]).collect();
     assert_eq!(names, ["team"], "{listed}");
@@ -605,7 +605,7 @@ async fn a_group_that_cannot_be_decrypted_fails_the_whole_list() {
     let key = ".conf/groups/other.json";
     let backend = env.ctx.backend();
     let (_, etag) = backend.get(key).await.unwrap();
-    backend
+    let _ = backend
         .put_cas(key, b"garbage".to_vec(), etag.as_deref())
         .await
         .unwrap();

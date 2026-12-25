@@ -67,7 +67,7 @@ const MAX_STORED_BODY: usize = super::limits::MAX_RESPONSE_BYTES_CEILING as usiz
 const SWEEP_INTERVAL: Duration = Duration::from_secs(60 * 60);
 
 #[derive(Debug, Default, Serialize, Deserialize, Entity)]
-#[entity(collection = ".conf/api-idempotency")]
+#[entity(collection = ".conf/api-idempotency", without_history)]
 struct IdempotencyRecord {
     /// [`record_name`] of the token and the key.
     #[serde(default)]
@@ -174,8 +174,7 @@ fn abandoned(record: &IdempotencyRecord, now: u64) -> bool {
 /// Removes the record outright. Not `Collection::delete`, which keeps an
 /// archived copy and a tombstone: an expired answer has to be gone.
 async fn purge(backend: &dyn Backend, name: &str) -> Result<()> {
-    backend.delete(&IdempotencyRecord::COLLECTION.key(name)?).await?;
-    Ok(())
+    crate::storage::all_deleted(backend.delete(&IdempotencyRecord::COLLECTION.key(name)?).await?)
 }
 
 enum Begin {

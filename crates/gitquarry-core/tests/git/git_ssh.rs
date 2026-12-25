@@ -73,7 +73,7 @@ impl Server {
         assert!(status.success());
         let pubkey = std::fs::read_to_string(key.with_extension("pub")).unwrap();
 
-        user::create(
+        let _ = user::create(
             &self.ctx,
             NewUser {
                 username,
@@ -88,11 +88,11 @@ impl Server {
         .await
         .unwrap()
         .unwrap();
-        user::add_pubkey(&self.ctx, username, pubkey.trim(), Locale::En)
+        let _ = user::add_pubkey(&self.ctx, username, pubkey.trim(), Locale::En)
             .await
             .unwrap();
         if perm.is_some() {
-            user::set_repo_perm(&self.ctx, username, REPO, perm, Locale::En)
+            let _ = user::set_repo_perm(&self.ctx, username, REPO, perm, Locale::En)
                 .await
                 .unwrap();
         }
@@ -347,7 +347,7 @@ async fn a_repo_that_lost_its_config_can_neither_be_fetched_nor_pushed_to() {
 
     let uid = server.ctx.resolve_repo(REPO).await.unwrap().unwrap().uid;
     let config = format!("repos/{uid}/.conf/config.json");
-    server.ctx.backend().delete(&config).await.unwrap();
+    let _ = server.ctx.backend().delete(&config).await.unwrap();
     for service in ["git-upload-pack", "git-receive-pack"] {
         assert_refused(&server.exec(&key, &format!("{service} '{REPO}'")).await);
     }
@@ -396,7 +396,7 @@ async fn a_group_with_a_moved_repo(server: &Server) -> (PathBuf, PathBuf) {
     let (user, _etag) = access::get_user(backend.as_ref(), &server.ctx.cipher, "boss")
         .await
         .unwrap();
-    group::create(&server.ctx, "crew", None, user.unwrap().uid, None, Locale::En)
+    let _ = group::create(&server.ctx, "crew", None, user.unwrap().uid, None, Locale::En)
         .await
         .unwrap()
         .unwrap();
@@ -407,13 +407,13 @@ async fn a_group_with_a_moved_repo(server: &Server) -> (PathBuf, PathBuf) {
     group::set_member(&server.ctx, &mut crew, "dev", "developer", Locale::En)
         .await
         .unwrap();
-    access::put_group(backend.as_ref(), &server.ctx.cipher, &crew, etag.as_deref())
+    let _ = access::put_group(backend.as_ref(), &server.ctx.cipher, &crew, etag.as_deref())
         .await
         .unwrap();
 
     let moved = gitquarry_test_support::repo(&server.ctx, "crew/proj").await;
     for username in ["boss", "dev"] {
-        repo::set_permission(
+        let _ = repo::set_permission(
             &server.ctx,
             &moved.uid,
             username,
@@ -466,7 +466,7 @@ async fn a_push_under_a_former_name_creates_a_repo_in_the_pusher_s_own_namespace
         .unwrap()
         .unwrap()
         .uid;
-    repo::set_permission(&server.ctx, &moved, "dora", Some(Permission::Reporter), Locale::En)
+    let _ = repo::set_permission(&server.ctx, &moved, "dora", Some(Permission::Reporter), Locale::En)
         .await
         .unwrap();
     server.move_from("dora/proj").await;
@@ -524,7 +524,7 @@ async fn a_repo_created_under_a_former_name_is_no_more_open_than_the_config_or_t
             .unwrap()
             .uid;
         if grant.is_some() {
-            repo::set_permission(&server.ctx, &moved, "dora", grant, Locale::En)
+            let _ = repo::set_permission(&server.ctx, &moved, "dora", grant, Locale::En)
                 .await
                 .unwrap();
         }
@@ -567,7 +567,7 @@ async fn a_repo_created_under_the_former_name_of_a_deleted_one_is_no_more_open_t
             .unwrap()
             .uid;
         if grant.is_some() {
-            repo::set_permission(&server.ctx, &moved, "dora", grant, Locale::En)
+            let _ = repo::set_permission(&server.ctx, &moved, "dora", grant, Locale::En)
                 .await
                 .unwrap();
         }

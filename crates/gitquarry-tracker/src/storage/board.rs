@@ -72,7 +72,7 @@ pub struct Board {
 const BOARD_KEY: &str = "board";
 
 fn board_collection(uid: &Uid) -> Collection {
-    Collection::new_owned(format!("{REPOS_PREFIX}/{uid}/board"))
+    Collection::new_owned(format!("{REPOS_PREFIX}/{uid}/board")).without_history()
 }
 
 pub async fn get_board(backend: &dyn Backend, cipher: &Cipher, uid: &Uid) -> Result<(Board, Option<String>)> {

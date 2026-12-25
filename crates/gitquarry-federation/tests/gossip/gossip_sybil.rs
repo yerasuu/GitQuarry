@@ -11,6 +11,7 @@ use gitquarry_federation::state::FederationState;
 use gitquarry_federation::web;
 use gitquarry_test_support::federation_state;
 use gitquarry_wire::shutdown::ModuleShutdown;
+use s3db::Entity;
 use std::sync::{Arc, OnceLock};
 
 /// An instance going by any name, scripted to vouch for whatever `lists` holds
@@ -76,7 +77,7 @@ async fn store(state: &FederationState, name: &str, url: &str, banned: bool) {
         banned,
         ..Default::default()
     };
-    access::put_peer(state.backend.as_ref(), &state.cipher, &peer, None)
+    let _ = access::put_peer(state.backend.as_ref(), &state.cipher, &peer, None)
         .await
         .unwrap();
 }
@@ -87,7 +88,7 @@ async fn set_auto_linked(state: &FederationState, name: &str, auto_linked: bool)
         auto_linked,
         ..peer.unwrap()
     };
-    access::put_peer(state.backend.as_ref(), &state.cipher, &peer, etag.as_deref())
+    let _ = access::put_peer(state.backend.as_ref(), &state.cipher, &peer, etag.as_deref())
         .await
         .unwrap();
 }

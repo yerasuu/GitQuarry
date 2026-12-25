@@ -57,7 +57,8 @@ async fn hold_keys(ctx: &AppContext, name: &str, keys: Vec<GpgKeyEntry>) {
 async fn damage(ctx: &AppContext, name: &str) {
     let key = format!(".conf/users/{name}.json");
     let (_, etag) = ctx.backend.get(&key).await.unwrap();
-    ctx.backend
+    let _ = ctx
+        .backend
         .put_cas(&key, b"damaged".to_vec(), etag.as_deref())
         .await
         .unwrap();
@@ -207,7 +208,8 @@ async fn no_key_is_removed_in_a_replica() {
     {
         let ctx = instance(dir.path()).await;
         hold_keys(&ctx, "alice", vec![key("PRIVATE KEY", "AAAA1111")]).await;
-        ctx.backend
+        let _ = ctx
+            .backend
             .put_cas(replica_mark::KEY, b"{}".to_vec(), None)
             .await
             .unwrap();
@@ -234,7 +236,7 @@ async fn an_account_whose_record_has_a_key_out_of_place_is_reported_without_it()
             .unwrap();
         let mut record = record.unwrap();
         record["gpg_keys"] = record["gpg_keys"][0]["armored"].take();
-        users
+        let _ = users
             .put(ctx.backend.as_ref(), &ctx.cipher, "bob", &record, etag.as_deref())
             .await
             .unwrap();

@@ -36,7 +36,7 @@ pub enum PeerAccessLevel {
 /// core), so no `#[entity(index)]` field is needed: `name` is both the
 /// display label and the S3 key segment.
 #[derive(Default, Serialize, Deserialize, Entity)]
-#[entity(collection = ".conf/peers")]
+#[entity(collection = ".conf/peers", without_history)]
 pub struct Peer {
     #[entity(key)]
     pub name: String,
@@ -219,7 +219,7 @@ impl Peer {
 /// at the moment it's used, and federation never even receives that
 /// permission value, only a yes/no.
 #[derive(Debug, Default, Serialize, Deserialize, Entity)]
-#[entity(collection = ".conf/tokens")]
+#[entity(collection = ".conf/tokens", without_history)]
 pub struct AccessToken {
     #[serde(default)]
     #[entity(key)]

@@ -107,7 +107,7 @@ async fn list_merge_requests_excludes_the_counter_and_sorts_newest_first() {
     for number in [1, 2, 3] {
         let n = next_mr_number(backend.as_ref(), &cipher, &uid).await.unwrap();
         assert_eq!(n, number);
-        put_merge_request(backend.as_ref(), &cipher, &uid, &sample(number), None)
+        let _ = put_merge_request(backend.as_ref(), &cipher, &uid, &sample(number), None)
             .await
             .unwrap();
     }
@@ -124,13 +124,13 @@ async fn an_unreadable_merge_request_fails_the_listing() {
     let cipher = cipher();
     let uid = Uid::from("team/proj".to_string());
     for number in [1, 2] {
-        put_merge_request(backend.as_ref(), &cipher, &uid, &sample(number), None)
+        let _ = put_merge_request(backend.as_ref(), &cipher, &uid, &sample(number), None)
             .await
             .unwrap();
     }
     let key = "repos/team/proj/merges/2.json";
     let (_sealed, etag) = backend.get(key).await.unwrap();
-    backend
+    let _ = backend
         .put_cas(key, b"not sealed".to_vec(), etag.as_deref())
         .await
         .unwrap();
@@ -148,10 +148,10 @@ async fn the_listing_writes_rely_on_fails_on_an_mr_that_cannot_be_parsed() {
     let backend = backend(dir.path());
     let cipher = cipher();
     let uid = Uid::from("team/proj".to_string());
-    put_merge_request(backend.as_ref(), &cipher, &uid, &sample(1), None)
+    let _ = put_merge_request(backend.as_ref(), &cipher, &uid, &sample(1), None)
         .await
         .unwrap();
-    merges_collection(&uid)
+    let _ = merges_collection(&uid)
         .put(
             backend.as_ref(),
             &cipher,
@@ -177,7 +177,7 @@ async fn an_mrs_comments_and_reviews_are_never_listed_as_mrs() {
     let uid = Uid::from("team/proj".to_string());
 
     let n = next_mr_number(backend.as_ref(), &cipher, &uid).await.unwrap();
-    put_merge_request(backend.as_ref(), &cipher, &uid, &sample(n), None)
+    let _ = put_merge_request(backend.as_ref(), &cipher, &uid, &sample(n), None)
         .await
         .unwrap();
     let comment = MrComment {
@@ -478,7 +478,7 @@ async fn a_review_that_does_not_decrypt_is_an_error_not_a_shorter_list() {
 
     let reviews = s3db::Collection::new_owned(format!("repos/{uid}/merges/1/reviews"));
     let key = reviews.key("zzz-corrupt").unwrap();
-    backend
+    let _ = backend
         .put_cas(&key, b"not a sealed object".to_vec(), None)
         .await
         .unwrap();
@@ -544,7 +544,7 @@ async fn a_long_listing_is_read_a_few_objects_at_a_time_and_in_order() {
     let cipher = cipher();
     let uid = Uid::from("team/proj".to_string());
     for number in 1..=COUNT {
-        put_merge_request(plain.as_ref(), &cipher, &uid, &sample(number), None)
+        let _ = put_merge_request(plain.as_ref(), &cipher, &uid, &sample(number), None)
             .await
             .unwrap();
         let comment = MrComment {

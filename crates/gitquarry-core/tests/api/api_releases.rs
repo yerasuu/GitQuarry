@@ -63,7 +63,7 @@ async fn fixture_over(dir: &Path, wrap: impl FnOnce(Arc<dyn Backend>) -> Arc<dyn
         .unwrap()
         .unwrap();
     for (user, permission) in [("bob", Permission::Developer), ("carol", Permission::Reporter)] {
-        gitquarry_core::domain::repo::set_permission(&ctx, &resolved.uid, user, Some(permission), Locale::En)
+        let _ = gitquarry_core::domain::repo::set_permission(&ctx, &resolved.uid, user, Some(permission), Locale::En)
             .await
             .unwrap();
     }
@@ -754,7 +754,7 @@ async fn an_upload_that_fits_only_without_the_release_assets_is_refused() {
     let used = fx.used_by_alice().await;
     let (config, _) = remote.get_repo_config().await.unwrap();
     assert!(used >= config.pack_bytes + config.lfs_bytes + 10_000, "{used}");
-    domain::user::set_storage_quota(&fx.ctx, "alice", Some(used + 3), Locale::En)
+    let _ = domain::user::set_storage_quota(&fx.ctx, "alice", Some(used + 3), Locale::En)
         .await
         .unwrap();
     let before = fx.asset_objects().await;
@@ -793,7 +793,7 @@ async fn uploads_at_the_same_time_do_not_go_over_the_quota_together() {
     let bob = fx.token("bob", WRITE).await;
     fx.release_v1(&bob).await;
     let used = fx.used_by_alice().await;
-    domain::user::set_storage_quota(&fx.ctx, "alice", Some(used + 7), Locale::En)
+    let _ = domain::user::set_storage_quota(&fx.ctx, "alice", Some(used + 7), Locale::En)
         .await
         .unwrap();
     let upload = |name: &str, bytes: &[u8]| {

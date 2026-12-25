@@ -33,7 +33,7 @@ impl Instance {
             .await
             .unwrap()
             .unwrap();
-        repo::set_permission(&ctx, &created.uid, "rita", Some(Permission::Reporter), Locale::En)
+        let _ = repo::set_permission(&ctx, &created.uid, "rita", Some(Permission::Reporter), Locale::En)
             .await
             .unwrap();
         repo::rename(&ctx, &created, OLD, NEW, owner(&ctx, "bob").await, None, Locale::En)

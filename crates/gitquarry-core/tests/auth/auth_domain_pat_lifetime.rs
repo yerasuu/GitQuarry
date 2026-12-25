@@ -15,6 +15,7 @@ use gitquarry_core::storage::audit::format_unix_secs;
 use gitquarry_core::storage::entities::Visibility;
 use gitquarry_core::storage::uid::Uid;
 use gitquarry_test_support::account;
+use s3db::Entity;
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -230,7 +231,7 @@ async fn an_expired_token_no_longer_resolves() {
         .unwrap();
     let mut stored = stored.unwrap();
     stored.expires_at = Some(format_unix_secs(now() - 1));
-    stored
+    let _ = stored
         .put(ctx.backend().as_ref(), &ctx.cipher, etag.as_deref())
         .await
         .unwrap();

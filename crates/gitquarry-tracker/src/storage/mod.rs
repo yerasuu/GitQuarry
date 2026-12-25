@@ -8,7 +8,6 @@ pub mod issue_events;
 pub mod issue_index;
 pub mod issues;
 pub mod milestones;
-mod removal;
 pub(crate) mod scan;
 pub mod thread;
 

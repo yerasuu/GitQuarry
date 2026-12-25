@@ -30,16 +30,11 @@ where
             });
         }
     });
-    let backend = open_bucket(&BackendConfig::S3(S3Params {
-        bucket: "b".to_string(),
-        region: None,
-        endpoint_url: Some(format!("http://127.0.0.1:{port}")),
-        access_key_id: "id".to_string(),
-        secret_access_key: "secret".to_string().into(),
-        path_style: true,
-        allow_insecure_http: true,
-    }))
-    .unwrap();
+    let mut params = S3Params::new("b", "id", "secret".to_string().into());
+    params.endpoint_url = Some(format!("http://127.0.0.1:{port}"));
+    params.path_style = true;
+    params.allow_insecure_http = true;
+    let backend = open_bucket(&BackendConfig::S3(params)).unwrap();
     (backend, asks)
 }
 

@@ -8,14 +8,14 @@
 //! Mirrors `gitquarry-federation`'s `access::tokens` module as closely as
 //! the two entities' shapes allow.
 
-use crate::auth::entities::PersonalAccessToken;
+use crate::auth::entities::{PersonalAccessToken, PersonalAccessTokenIndexes};
 use crate::storage::INDEX_PREFIX;
 use crate::storage::audit::format_unix_secs;
 use crate::storage::uid::Uid;
 use anyhow::{Result, bail};
 use gitquarry_wire::hex;
 use gitquarry_wire::time::unix_secs;
-use s3db::{Backend, Cipher, Collection};
+use s3db::{Backend, Cipher, Collection, Entity};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
@@ -53,7 +53,7 @@ pub fn hash_token(secret: &str) -> String {
 }
 
 fn owner_index(owner_uid: &Uid) -> Collection {
-    Collection::new_owned(format!("{INDEX_PREFIX}/pat-owner/{owner_uid}"))
+    Collection::new_owned(format!("{INDEX_PREFIX}/pat-owner/{owner_uid}")).without_history()
 }
 
 /// Best-effort: a missed write just hides a token from its owner's "my
@@ -74,7 +74,7 @@ pub(crate) async fn remove_owner_index(backend: &dyn Backend, cipher: &Cipher, o
 /// lets a token add to its own scope. A token uid is never reused, so an
 /// entry a failed cleanup leaves behind can never vouch for another token.
 fn created_index(token_uid: &Uid) -> Collection {
-    Collection::new_owned(format!("{INDEX_PREFIX}/pat-created/{token_uid}"))
+    Collection::new_owned(format!("{INDEX_PREFIX}/pat-created/{token_uid}")).without_history()
 }
 
 /// What a token's provenance entry carries besides the fact itself.
@@ -103,7 +103,7 @@ pub(crate) async fn record_created_repo(
     repo_uid: &Uid,
     entry: &CreatedRepo,
 ) -> Result<()> {
-    created_index(token_uid)
+    let _ = created_index(token_uid)
         .put(backend, cipher, repo_uid.as_str(), entry, None)
         .await?;
     Ok(())

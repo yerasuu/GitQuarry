@@ -35,7 +35,7 @@ async fn leave(path: impl FnOnce(&Uid) -> String, suffix: &'static str) {
         .await
         .unwrap()
         .unwrap();
-    repo::set_permission(&ctx, &source.uid, "alice", Some(Permission::Owner), Locale::En)
+    let _ = repo::set_permission(&ctx, &source.uid, "alice", Some(Permission::Owner), Locale::En)
         .await
         .unwrap();
     let work = Work::new().await;

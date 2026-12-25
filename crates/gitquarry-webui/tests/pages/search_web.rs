@@ -33,7 +33,7 @@ async fn repo(ctx: &AppContext, name: &str, visibility: Visibility, display_name
         display_name: display_name.map(str::to_string),
         ..Default::default()
     };
-    gitquarry_core::storage::settings::put_repo_config(
+    let _ = gitquarry_core::storage::settings::put_repo_config(
         ctx.backend().as_ref(),
         resolved.uid.as_str(),
         &config,
@@ -58,7 +58,7 @@ async fn plant_index(ctx: &AppContext, resolved: &ResolvedRepo, files: Vec<Strin
         files,
         commits,
     };
-    put_search_index(ctx.backend().as_ref(), &ctx.cipher, &resolved.uid, &index, None)
+    let _ = put_search_index(ctx.backend().as_ref(), &ctx.cipher, &resolved.uid, &index, None)
         .await
         .unwrap();
 }

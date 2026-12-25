@@ -132,7 +132,7 @@ async fn bump_pack_bytes_and_lfs_bytes_accumulate_independently() {
     let backend = backend(dir.path());
     let cipher = cipher();
     let repo_uid = Uid::new();
-    put_repo_config(
+    let _ = put_repo_config(
         backend.as_ref(),
         repo_uid.as_str(),
         &gitquarry_core::storage::entities::RepoConfig {
@@ -163,7 +163,7 @@ async fn bump_lfs_bytes_counts_through_a_cache_another_process_made_stale() {
     let cached = s3db::CachedBackend::new(std::sync::Arc::clone(&raw), s3db::CacheConfig::default());
     let cipher = cipher();
     let repo_uid = Uid::new();
-    put_repo_config(
+    let _ = put_repo_config(
         &cached,
         repo_uid.as_str(),
         &gitquarry_core::storage::entities::RepoConfig {
@@ -195,7 +195,7 @@ async fn bump_pack_bytes_counts_over_an_edit_saved_meanwhile() {
         uid: repo_uid.clone(),
         ..Default::default()
     };
-    put_repo_config(raw.as_ref(), repo_uid.as_str(), &config, None, &cipher())
+    let _ = put_repo_config(raw.as_ref(), repo_uid.as_str(), &config, None, &cipher())
         .await
         .unwrap();
     let (other, uid) = (std::sync::Arc::clone(&raw), repo_uid.clone());
@@ -237,7 +237,7 @@ async fn sum_owner_repo_bytes_adds_pack_and_lfs_across_every_owned_repo() {
         (Uid::new(), 30, 5, &owner),
         (Uid::new(), 1_000, 1_000, &other_owner),
     ] {
-        put_repo_config(
+        let _ = put_repo_config(
             backend.as_ref(),
             uid.as_str(),
             &gitquarry_core::storage::entities::RepoConfig {

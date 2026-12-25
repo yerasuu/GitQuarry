@@ -131,6 +131,14 @@ read what the new one wrote, and the reader floor only records some of
 that. Contract migrations stay the operator's step
 (`gitquarry migrate --contract --apply --previous-release-retired`).
 
+v0.8.0 is such a release, and v0.7.0 enforces the floor. It goes above v0.7.0's
+revision with the first push, LFS upload or release file (the smoke test's own
+push is one), or already when the new colour starts if the instance has
+`[artifacts]`; from then on a failed gate
+exits 4, and only a backup goes back. Take one right before the deploy. Its
+`gitquarry migrate --contract` seals old objects again, which is optional and can
+wait for as long as you like.
+
 ## Configuration
 
 `deploy.conf`: one `KEY=value` per line, `#` comments, the value literal to

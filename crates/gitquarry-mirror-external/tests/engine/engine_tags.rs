@@ -104,11 +104,11 @@ impl Fixture {
             .iter()
             .map(|(name, sha)| (name.to_string(), sha.to_string()))
             .collect();
-        repo.remote.put_manifest(&manifest, etag.as_deref()).await.unwrap();
+        let _ = repo.remote.put_manifest(&manifest, etag.as_deref()).await.unwrap();
         if !case.protected_tags.is_empty() {
             let (mut config, etag) = repo.remote.get_repo_config().await.unwrap();
             config.protected_tags = case.protected_tags.iter().map(ToString::to_string).collect();
-            gitquarry_core::storage::settings::put_repo_config(
+            let _ = gitquarry_core::storage::settings::put_repo_config(
                 ctx.backend().as_ref(),
                 repo.uid.as_str(),
                 &config,
@@ -142,7 +142,7 @@ impl Fixture {
             .await
             .unwrap();
         settings.mirror_extra_hosts.push("example.invalid".to_string());
-        gitquarry_core::storage::settings::put_settings(
+        let _ = gitquarry_core::storage::settings::put_settings(
             ctx.backend().as_ref(),
             &settings,
             etag.as_deref(),

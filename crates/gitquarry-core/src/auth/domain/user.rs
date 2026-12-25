@@ -8,7 +8,7 @@
 use super::claims::mark_attempt;
 use crate::app::AppContext;
 use crate::auth::access;
-use crate::auth::entities::{Permission, SavedFilter, User};
+use crate::auth::entities::{Permission, SavedFilter, User, UserIndexes};
 use crate::auth::federation_token;
 use crate::auth::username_lookups::Lookup;
 use crate::crypto::Cipher;
@@ -18,6 +18,7 @@ use crate::storage::uid::Uid;
 use crate::storage::{Backend, Cas};
 use anyhow::{Context, Result, bail};
 use gitquarry_auth_crypto::{password, totp};
+use s3db::Entity;
 use s3db::txn::{self, TxnOp};
 use std::collections::BTreeMap;
 
@@ -231,7 +232,7 @@ pub async fn delete(ctx: &AppContext, username: &str) -> Result<()> {
             _ => return Ok(()),
         }
     }
-    let _ = user.release_uid(ctx.backend().as_ref()).await;
+    let _ = user.release_uid(ctx.backend().as_ref(), &ctx.cipher).await;
     for pubkey in &user.pubkeys {
         if let Ok(fp) = access::key_fingerprint(pubkey) {
             access::release_pubkey(ctx.backend().as_ref(), &ctx.cipher, &fp, username).await;

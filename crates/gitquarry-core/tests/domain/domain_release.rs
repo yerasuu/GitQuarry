@@ -21,7 +21,7 @@ async fn test_resolved(ctx: &AppContext) -> ResolvedRepo {
 async fn put_tag(resolved: &ResolvedRepo, tag: &str) {
     let mut manifest = Manifest::default();
     manifest.refs.insert(format!("refs/tags/{tag}"), "a".repeat(40));
-    resolved.remote.put_manifest(&manifest, None).await.unwrap();
+    let _ = resolved.remote.put_manifest(&manifest, None).await.unwrap();
 }
 
 #[tokio::test]
@@ -111,7 +111,7 @@ async fn edit_requires_an_existing_release() {
     );
 
     put_tag(&resolved, "v1.0").await;
-    create(
+    let _ = create(
         &ctx,
         &resolved,
         "v1.0",
@@ -148,7 +148,7 @@ async fn create_and_edit_roundtrip_the_prerelease_flag() {
     let ctx = ctx(dir.path());
     let resolved = test_resolved(&ctx).await;
     put_tag(&resolved, "v1.0").await;
-    create(
+    let _ = create(
         &ctx,
         &resolved,
         "v1.0",
@@ -164,7 +164,7 @@ async fn create_and_edit_roundtrip_the_prerelease_flag() {
     let (release, _etag) = resolved.remote.get_release("v1.0").await.unwrap();
     assert!(release.is_prerelease);
 
-    edit(
+    let _ = edit(
         &resolved,
         "v1.0",
         "First",
@@ -186,7 +186,7 @@ async fn updated_at_moves_on_a_change_and_not_on_a_save_that_changes_nothing() {
     let resolved = test_resolved(&ctx).await;
     put_tag(&resolved, "v1.0").await;
     let locale = gitquarry_i18n::Locale::Es;
-    create(&ctx, &resolved, "v1.0", "First", "notes", false, false, "alice", locale)
+    let _ = create(&ctx, &resolved, "v1.0", "First", "notes", false, false, "alice", locale)
         .await
         .unwrap();
     let (mut release, etag) = resolved.remote.get_release("v1.0").await.unwrap();
@@ -195,12 +195,12 @@ async fn updated_at_moves_on_a_change_and_not_on_a_save_that_changes_nothing() {
     release.updated_at = Some(1);
     let written = resolved.remote.put_release(&release, etag.as_deref()).await.unwrap();
     assert_eq!(written, Cas::Ok);
-    edit(&resolved, "v1.0", "First", "notes", false, false, locale)
+    let _ = edit(&resolved, "v1.0", "First", "notes", false, false, locale)
         .await
         .unwrap();
     assert_eq!(resolved.remote.get_release("v1.0").await.unwrap().0.updated_at, Some(1));
 
-    edit(&resolved, "v1.0", "Second", "notes", false, false, locale)
+    let _ = edit(&resolved, "v1.0", "Second", "notes", false, false, locale)
         .await
         .unwrap();
     let release = resolved.remote.get_release("v1.0").await.unwrap().0;
@@ -213,7 +213,7 @@ async fn add_asset_then_remove_asset_roundtrips() {
     let ctx = ctx(dir.path());
     let resolved = test_resolved(&ctx).await;
     put_tag(&resolved, "v1.0").await;
-    create(
+    let _ = create(
         &ctx,
         &resolved,
         "v1.0",
@@ -305,11 +305,11 @@ async fn concurrent_uploads_of_one_filename_never_pair_bytes_with_the_other_meta
     for round in 0..8 {
         manifest.refs.insert(format!("refs/tags/v{round}"), "a".repeat(40));
     }
-    resolved.remote.put_manifest(&manifest, None).await.unwrap();
+    let _ = resolved.remote.put_manifest(&manifest, None).await.unwrap();
 
     for round in 0..8 {
         let tag = format!("v{round}");
-        create(
+        let _ = create(
             &ctx,
             &resolved,
             &tag,
@@ -369,7 +369,7 @@ async fn delete_removes_the_release_and_its_assets() {
     let ctx = ctx(dir.path());
     let resolved = test_resolved(&ctx).await;
     put_tag(&resolved, "v1.0").await;
-    create(
+    let _ = create(
         &ctx,
         &resolved,
         "v1.0",
@@ -455,8 +455,8 @@ async fn generate_source_archives_uploads_both_as_real_release_assets() {
 
     let mut manifest = Manifest::default();
     manifest.refs.insert("refs/tags/v1.0".to_string(), commit_sha);
-    resolved.remote.put_manifest(&manifest, None).await.unwrap();
-    create(
+    let _ = resolved.remote.put_manifest(&manifest, None).await.unwrap();
+    let _ = create(
         &ctx,
         &resolved,
         "v1.0",
@@ -553,7 +553,7 @@ async fn setup_two_tags(root: &std::path::Path) -> (ResolvedRepo, AppContext) {
     manifest.refs.insert("refs/tags/v2.0".to_string(), c3.clone());
     manifest.head = Some("refs/heads/main".to_string());
     manifest.refs.insert("refs/heads/main".to_string(), c3);
-    resolved.remote.put_manifest(&manifest, None).await.unwrap();
+    let _ = resolved.remote.put_manifest(&manifest, None).await.unwrap();
     (resolved, ctx)
 }
 
@@ -689,7 +689,7 @@ async fn a_tag_is_not_deleted_on_a_cached_lack_of_release() {
         ..ReleaseMeta::default()
     };
     assert_eq!(has_tag_and_release(&stale).await, (true, false));
-    resolved.remote.put_release(&release, None).await.unwrap();
+    let _ = resolved.remote.put_release(&release, None).await.unwrap();
 
     let deleted = delete_tag(&stale, "v1.0", gitquarry_i18n::Locale::En).await;
 
@@ -740,7 +740,7 @@ async fn a_release_reads_the_mirror_under_its_lock() {
     use gitquarry_i18n::Locale;
     let dir = tempfile::tempdir().unwrap();
     let (resolved, ctx) = setup_two_tags(dir.path()).await;
-    create(
+    let _ = create(
         &ctx,
         &resolved,
         "v2.0",

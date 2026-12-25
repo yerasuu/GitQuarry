@@ -76,10 +76,7 @@ impl Backend for Undeletable {
 
     async fn delete(&self, key: &str) -> anyhow::Result<DeleteOutcome> {
         if self.refuses(key) {
-            return Ok(DeleteOutcome {
-                attempted: 1,
-                confirmed: 0,
-            });
+            return Ok(DeleteOutcome::new(1, 0));
         }
         self.inner.delete(key).await
     }
@@ -94,10 +91,7 @@ impl Backend for Undeletable {
     async fn delete_many(&self, keys: &[String]) -> anyhow::Result<DeleteOutcome> {
         let allowed: Vec<String> = keys.iter().filter(|key| !self.refuses(key)).cloned().collect();
         let outcome = self.inner.delete_many(&allowed).await?;
-        Ok(DeleteOutcome {
-            attempted: keys.len(),
-            ..outcome
-        })
+        Ok(DeleteOutcome::new(keys.len(), outcome.confirmed))
     }
 
     async fn list_prefix(&self, prefix: &str) -> anyhow::Result<Vec<(String, u64)>> {

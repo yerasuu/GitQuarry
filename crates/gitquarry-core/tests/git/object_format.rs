@@ -77,7 +77,7 @@ async fn a_stored_sha256_repo_is_materialised_as_sha256() {
         refs: [("refs/heads/main".to_string(), sha.clone())].into(),
         head: Some("refs/heads/main".to_string()),
     };
-    resolved.remote.put_manifest(&manifest, etag.as_deref()).await.unwrap();
+    let _ = resolved.remote.put_manifest(&manifest, etag.as_deref()).await.unwrap();
 
     assert_eq!(
         gitquarry_core::mirror::stored_object_format(&resolved.remote)

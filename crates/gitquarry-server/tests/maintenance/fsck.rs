@@ -13,7 +13,6 @@ use gitquarry_core::storage::{list_all_keys, put_json, settings};
 use gitquarry_i18n::Locale;
 use gitquarry_test_support::undeletable::Undeletable;
 use gitquarry_test_support::{account, backend, ctx};
-use s3db::lsm::LeaseRecord;
 use std::path::Path;
 use std::process::Command;
 use std::sync::Arc;
@@ -83,7 +82,7 @@ async fn a_repo_with_only_known_objects_is_reported_clean() {
     {
         let b = backend(&bucket);
         for key in KNOWN {
-            b.put_cas(key, b"data".to_vec(), None).await.unwrap();
+            let _ = b.put_cas(key, b"data".to_vec(), None).await.unwrap();
         }
     }
     let config = write_config(dir.path(), &bucket);
@@ -129,11 +128,11 @@ async fn a_repo_in_full_use_is_reported_clean_and_a_stray_object_is_not() {
     {
         let b = backend(&bucket);
         for key in KNOWN {
-            b.put_cas(key, b"data".to_vec(), None).await.unwrap();
+            let _ = b.put_cas(key, b"data".to_vec(), None).await.unwrap();
         }
         for suffix in in_use {
             let key = format!("repos/a/{suffix}");
-            b.put_cas(&key, b"data".to_vec(), None).await.unwrap();
+            let _ = b.put_cas(&key, b"data".to_vec(), None).await.unwrap();
         }
     }
     let config = write_config(dir.path(), &bucket);
@@ -144,7 +143,7 @@ async fn a_repo_in_full_use_is_reported_clean_and_a_stray_object_is_not() {
     {
         let b = backend(&bucket);
         for key in stray {
-            b.put_cas(key, b"data".to_vec(), None).await.unwrap();
+            let _ = b.put_cas(key, b"data".to_vec(), None).await.unwrap();
         }
     }
     let out = fsck(&config, &[]);
@@ -163,10 +162,10 @@ async fn apply_deletes_only_folder_placeholders_and_never_unexpected_data() {
         // Dropped before the binary runs: redb holds an exclusive lock.
         let b = backend(&bucket);
         for key in KNOWN.iter().chain(&UNEXPECTED) {
-            b.put_cas(key, b"data".to_vec(), None).await.unwrap();
+            let _ = b.put_cas(key, b"data".to_vec(), None).await.unwrap();
         }
         for key in MARKERS {
-            b.put_cas(key, Vec::new(), None).await.unwrap();
+            let _ = b.put_cas(key, Vec::new(), None).await.unwrap();
         }
     }
     let config = write_config(dir.path(), &bucket);
@@ -197,7 +196,7 @@ async fn a_repo_without_its_config_is_reported_and_left_alone() {
     {
         let b = backend(&bucket);
         for key in kept {
-            b.put_cas(key, b"data".to_vec(), None).await.unwrap();
+            let _ = b.put_cas(key, b"data".to_vec(), None).await.unwrap();
         }
     }
     let config = write_config(dir.path(), &bucket);
@@ -230,7 +229,7 @@ async fn a_repo_that_lost_its_refs_is_reported_and_left_alone() {
     {
         let b = backend(&bucket);
         for key in &kept {
-            b.put_cas(key, b"data".to_vec(), None).await.unwrap();
+            let _ = b.put_cas(key, b"data".to_vec(), None).await.unwrap();
         }
     }
     let config = write_config(dir.path(), &bucket);
@@ -256,7 +255,7 @@ async fn half_a_pack_is_reported_and_left_alone() {
     {
         let b = backend(&bucket);
         for key in KNOWN.iter().chain(&halves) {
-            b.put_cas(key, b"data".to_vec(), None).await.unwrap();
+            let _ = b.put_cas(key, b"data".to_vec(), None).await.unwrap();
         }
     }
     let config = write_config(dir.path(), &bucket);
@@ -398,7 +397,7 @@ async fn redirects_that_ended_stay_in_a_replica() {
     let dir = tempfile::tempdir().unwrap();
     let config = write_config(dir.path(), &dir.path().join("bucket"));
     with_stale_redirects(dir.path()).await;
-    backend(&dir.path().join("bucket"))
+    let _ = backend(&dir.path().join("bucket"))
         .put_cas(replica_mark::KEY, b"mark".to_vec(), None)
         .await
         .unwrap();
@@ -439,7 +438,7 @@ async fn with_a_stranded_repo(ctx: &AppContext, former: &str) -> [Uid; 2] {
         .unwrap();
     config.full_name = "bob/proj".to_string();
     config.display_name = Some("Proj of Bob".to_string());
-    settings::put_repo_config(backend, stranded.as_str(), &config, etag.as_deref(), &ctx.cipher)
+    let _ = settings::put_repo_config(backend, stranded.as_str(), &config, etag.as_deref(), &ctx.cipher)
         .await
         .unwrap();
     [stranded, other]
@@ -503,13 +502,13 @@ async fn with_mirror_leases(ctx: &AppContext) -> [Uid; 3] {
     let live = repo::create(ctx, "alice/live", None, None, None, Visibility::Private).await;
     let uids = [Uid::new(), live.unwrap().unwrap().uid, Uid::new()];
     for uid in &uids {
-        let record = LeaseRecord {
-            holder_id: "a server".to_string(),
-            acquired_at_ms: 0,
-            renewed_at_ms: if *uid == uids[2] { u64::MAX } else { 0 },
-            ttl_ms: 1,
-        };
-        put_json(ctx.backend.as_ref(), &lease_key(uid), &record, None, &ctx.cipher)
+        let record = serde_json::json!({
+            "holder_id": "a server",
+            "acquired_at_ms": 0,
+            "renewed_at_ms": if *uid == uids[2] { u64::MAX } else { 0 },
+            "ttl_ms": 1,
+        });
+        let _ = put_json(ctx.backend.as_ref(), &lease_key(uid), &record, None, &ctx.cipher)
             .await
             .unwrap();
     }
@@ -548,7 +547,8 @@ async fn a_replica_keeps_its_leases_and_its_stranded_repos() {
         account(&ctx, "alice", None).await;
         with_mirror_leases(&ctx).await;
         with_a_stranded_repo(&ctx, "alice/proj").await;
-        ctx.backend
+        let _ = ctx
+            .backend
             .put_cas(replica_mark::KEY, b"mark".to_vec(), None)
             .await
             .unwrap();

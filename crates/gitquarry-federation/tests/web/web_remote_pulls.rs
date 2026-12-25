@@ -9,6 +9,7 @@ use gitquarry_federation::validate::PeerTransport;
 use gitquarry_federation::web::router;
 use gitquarry_test_support::{federation_state, send};
 use gitquarry_wire::Uid;
+use s3db::Entity;
 use std::sync::{Arc, Mutex};
 
 /// The comment form as core proxies it, with the session uid core forwards
@@ -46,7 +47,7 @@ async fn rejects_a_peer_thats_not_full_access_level() {
         banned_by: String::new(),
         ..Default::default()
     };
-    access::put_peer(state.backend.as_ref(), &state.cipher, &peer, None)
+    let _ = access::put_peer(state.backend.as_ref(), &state.cipher, &peer, None)
         .await
         .unwrap();
 
@@ -70,7 +71,7 @@ async fn rejects_without_a_linked_credential() {
         banned_by: String::new(),
         ..Default::default()
     };
-    access::put_peer(state.backend.as_ref(), &state.cipher, &peer, None)
+    let _ = access::put_peer(state.backend.as_ref(), &state.cipher, &peer, None)
         .await
         .unwrap();
 
@@ -91,7 +92,7 @@ async fn a_peer_or_credential_that_cannot_be_read_is_an_outage() {
         access_level: PeerAccessLevel::Full,
         ..Default::default()
     };
-    access::put_peer(state.backend.as_ref(), &state.cipher, &peer, None)
+    let _ = access::put_peer(state.backend.as_ref(), &state.cipher, &peer, None)
         .await
         .unwrap();
     let uid = Uid::new();
@@ -100,7 +101,7 @@ async fn a_peer_or_credential_that_cannot_be_read_is_an_outage() {
         ".conf/peers/acme.json".to_string(),
     ] {
         let (_, etag) = state.backend.get(&key).await.unwrap();
-        state
+        let _ = state
             .backend
             .put_cas(&key, b"not a sealed record".to_vec(), etag.as_deref())
             .await
@@ -124,7 +125,7 @@ async fn comment_notice(state: &Arc<FederationState>, url: &str, locale: &str) -
         ..Default::default()
     };
     let (_, etag) = Peer::get(state.backend.as_ref(), &state.cipher, "acme").await.unwrap();
-    access::put_peer(state.backend.as_ref(), &state.cipher, &peer, etag.as_deref())
+    let _ = access::put_peer(state.backend.as_ref(), &state.cipher, &peer, etag.as_deref())
         .await
         .unwrap();
     let uid = Uid::new();
@@ -194,7 +195,7 @@ async fn store_acme(state: &FederationState, access_level: PeerAccessLevel, bann
         ..Default::default()
     };
     let (_, etag) = Peer::get(state.backend.as_ref(), &state.cipher, "acme").await.unwrap();
-    access::put_peer(state.backend.as_ref(), &state.cipher, &peer, etag.as_deref())
+    let _ = access::put_peer(state.backend.as_ref(), &state.cipher, &peer, etag.as_deref())
         .await
         .unwrap();
 }
@@ -225,7 +226,7 @@ async fn a_comment_that_cannot_be_sent_says_why_in_the_viewers_language() {
     )
     .await;
     let (_, etag) = state.backend.get(".conf/peers/acme.json").await.unwrap();
-    state
+    let _ = state
         .backend
         .put_cas(
             ".conf/peers/acme.json",
@@ -277,7 +278,7 @@ async fn link_acme(state: &FederationState, url: &str, uid: &Uid) {
     };
     let (backend, cipher) = (state.backend.as_ref(), &state.cipher);
     let (_, etag) = Peer::get(backend, cipher, "acme").await.unwrap();
-    access::put_peer(backend, cipher, &peer, etag.as_deref()).await.unwrap();
+    let _ = access::put_peer(backend, cipher, &peer, etag.as_deref()).await.unwrap();
     peer_credential::set(backend, cipher, uid, "acme", "token_secret", "")
         .await
         .unwrap();
@@ -350,7 +351,7 @@ async fn a_merge_request_for_a_peer_that_may_not_take_it_is_not_sent() {
             banned,
             ..peer.unwrap()
         };
-        access::put_peer(backend, cipher, &peer, etag.as_deref()).await.unwrap();
+        let _ = access::put_peer(backend, cipher, &peer, etag.as_deref()).await.unwrap();
         let (status, answer) = create(&state, Some(&uid), "es").await;
         assert_eq!(status, StatusCode::FORBIDDEN);
         assert!(answer["error"].as_str().unwrap().contains(shown), "{answer}");

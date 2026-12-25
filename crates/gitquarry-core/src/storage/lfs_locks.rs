@@ -8,7 +8,6 @@
 //! methods on purpose: a lock is small JSON metadata about a path, never a
 //! content-addressed blob.
 
-use super::removal::delete_confirmed;
 use super::uid::Uid;
 use super::{Backend, Cas, REPOS_PREFIX};
 use crate::crypto::Cipher;
@@ -48,7 +47,7 @@ const COUNTER_KEY: &str = "_counter";
 const COUNTER_MAX_RETRIES: u32 = 8;
 
 pub fn lfs_locks_collection(uid: &Uid) -> Collection {
-    Collection::new_owned(format!("{REPOS_PREFIX}/{uid}/lfs-locks"))
+    Collection::new_owned(format!("{REPOS_PREFIX}/{uid}/lfs-locks")).without_history()
 }
 
 /// Mints the next sequential lock id for this repo — same CAS get/
@@ -96,7 +95,7 @@ struct PathClaim {
 }
 
 fn lock_paths_collection(uid: &Uid) -> Collection {
-    Collection::new_owned(format!("{REPOS_PREFIX}/{uid}/lfs-lock-paths"))
+    Collection::new_owned(format!("{REPOS_PREFIX}/{uid}/lfs-lock-paths")).without_history()
 }
 
 /// Base64 because a repo path carries `/`, which would split one claim
@@ -182,13 +181,16 @@ pub async fn delete_lock(backend: &dyn Backend, cipher: &Cipher, uid: &Uid, lock
     {
         // `Conflict`: another unlock of this lock freed the path first, and
         // whoever holds it by now keeps it.
-        backend.delete_cas(&claims.key(&claim_name)?, &etag).await?;
+        let _ = backend.delete_cas(&claims.key(&claim_name)?, &etag).await?;
     }
     delete_lock_record(backend, cipher, uid, lock.id).await
 }
 
 async fn delete_lock_record(backend: &dyn Backend, cipher: &Cipher, uid: &Uid, id: u64) -> Result<()> {
-    delete_confirmed(backend, cipher, &lfs_locks_collection(uid), &id.to_string()).await
+    lfs_locks_collection(uid)
+        .delete(backend, cipher, &id.to_string())
+        .await?;
+    Ok(())
 }
 
 /// Every lock currently held on this repo. Skips [`COUNTER_KEY`], same

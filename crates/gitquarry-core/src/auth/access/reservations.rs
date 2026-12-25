@@ -9,12 +9,13 @@ use super::namespace::{NamespaceReservation, namespace_index, namespace_reservat
 use super::pubkey::{PUBKEY_INDEX, UsernamePointer, resolve_by_email};
 use super::username_claim;
 use super::users::{get_user, list_usernames};
-use crate::auth::entities::{Group, User};
+use crate::auth::entities::{Group, User, UserIndexes};
 use crate::crypto::Cipher;
 use crate::storage::{Backend, is_stored, settings};
 use anyhow::Result;
 use futures::stream::{self, StreamExt};
 use gitquarry_wire::without_contents;
+use s3db::Entity;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
@@ -382,7 +383,8 @@ async fn restore_namespace(backend: &dyn Backend, cipher: &Cipher, holder: &Hold
         .resolve::<NamespaceReservation>(backend, cipher, name)
         .await?;
     if let Some(etag) = etag {
-        backend.delete_cas(&namespace_reservation_key(name)?, &etag).await?;
+        // `Conflict`: it already belongs to someone else.
+        let _ = backend.delete_cas(&namespace_reservation_key(name)?, &etag).await?;
     }
     Ok(undone)
 }

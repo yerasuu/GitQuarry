@@ -138,7 +138,7 @@ async fn an_issue_edit_without_a_version_still_writes_over_a_newer_one() {
     let (state, _fake) = test_state(dir.path()).await;
     let target = test_target();
     let created = issue::create(&state, &target, "Bug", "b", "alice").await.unwrap();
-    issue::edit(&state, &target, created.number, issue_edit("Theirs", None), Locale::En)
+    let _ = issue::edit(&state, &target, created.number, issue_edit("Theirs", None), Locale::En)
         .await
         .unwrap();
 
@@ -196,7 +196,7 @@ async fn a_milestone_edit_against_a_stale_version_is_refused() {
     let created = milestone::create(&state, &target, "v1", "", "", "").await.unwrap();
     let seen = milestone::version(&created);
 
-    milestone::edit(
+    let _ = milestone::edit(
         &state,
         &target,
         created.number,
@@ -232,7 +232,7 @@ async fn a_milestone_version_survives_its_issue_counts_moving() {
         milestone: Some(created.number),
         ..issue_edit("Bug", None)
     };
-    issue::edit(&state, &target, bug.number, assign, Locale::En)
+    let _ = issue::edit(&state, &target, bug.number, assign, Locale::En)
         .await
         .unwrap();
     assert_eq!(
@@ -292,10 +292,10 @@ async fn the_routes_hand_out_versions_and_answer_a_stale_edit_with_a_typed_409()
         .version
         .unwrap();
 
-    issue::edit(&state, &target, n, issue_edit("Theirs", None), Locale::En)
+    let _ = issue::edit(&state, &target, n, issue_edit("Theirs", None), Locale::En)
         .await
         .unwrap();
-    issue::edit_comment(
+    let _ = issue::edit_comment(
         &state,
         &target,
         n,
@@ -310,7 +310,7 @@ async fn the_routes_hand_out_versions_and_answer_a_stale_edit_with_a_typed_409()
     )
     .await
     .unwrap();
-    milestone::edit(&state, &target, 1, milestone_edit("v1.0", None), Locale::En)
+    let _ = milestone::edit(&state, &target, 1, milestone_edit("v1.0", None), Locale::En)
         .await
         .unwrap();
 

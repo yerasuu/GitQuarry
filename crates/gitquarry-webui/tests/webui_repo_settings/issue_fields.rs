@@ -195,7 +195,7 @@ async fn an_entry_an_issue_holds_cannot_be_removed_until_the_issue_drops_it() {
     let page = save("bug | Bug\nchore | Chore").await;
     assert!(page.body.contains("issue kinds updated."), "{}", page.body);
 
-    issue::edit(
+    let _ = issue::edit(
         &f.tracker,
         &f.target,
         created.number,

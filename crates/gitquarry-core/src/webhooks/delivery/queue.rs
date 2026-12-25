@@ -161,7 +161,7 @@ pub(super) async fn enqueue_pointer(
     webhook_id: &WebhookId,
     id: &DeliveryId,
 ) -> anyhow::Result<()> {
-    record::queue(repo_uid)
+    let _ = record::queue(repo_uid)
         .put(
             ctx.backend().as_ref(),
             &ctx.cipher,
@@ -192,7 +192,7 @@ pub(super) async fn drop_pointer(ctx: &AppContext, repo_uid: &Uid, webhook_id: &
 /// covers, and [`housekeep`] re-lists the queue after removing it, so a
 /// pointer written concurrently is never left without its entry.
 pub(super) async fn mark_repo(ctx: &AppContext, repo_uid: &Uid) -> anyhow::Result<()> {
-    record::queued_repos()
+    let _ = record::queued_repos()
         .put(ctx.backend().as_ref(), &ctx.cipher, repo_uid.as_str(), &(), None)
         .await
         .context("listing the repo as having queued webhook deliveries")?;
@@ -203,17 +203,25 @@ pub(super) async fn mark_repo(ctx: &AppContext, repo_uid: &Uid) -> anyhow::Resul
 /// lives outside the repo's prefix.
 pub(crate) async fn unmark_repo(ctx: &AppContext, repo_uid: &Uid) -> anyhow::Result<()> {
     let key = record::queued_repos().key(repo_uid.as_str())?;
-    ctx.backend().delete(&key).await?;
-    Ok(())
+    crate::storage::all_deleted(ctx.backend().delete(&key).await?)
 }
 
 /// Deletes every delivery and queue pointer of a webhook being deleted.
 pub(crate) async fn purge_webhook(ctx: &AppContext, repo_uid: &Uid, webhook_id: &WebhookId) -> anyhow::Result<()> {
     let backend = ctx.backend();
     let deliveries = record::deliveries(repo_uid, webhook_id);
-    s3db::payload::delete_prefix(backend.as_ref(), &format!("{}/", deliveries.prefix)).await?;
+    purge_prefix(backend.as_ref(), &format!("{}/", deliveries.prefix)).await?;
     let pointers = format!("{}/{webhook_id}/", record::queue(repo_uid).prefix);
-    s3db::payload::delete_prefix(backend.as_ref(), &pointers).await?;
+    purge_prefix(backend.as_ref(), &pointers).await
+}
+
+async fn purge_prefix(backend: &dyn s3db::Backend, prefix: &str) -> anyhow::Result<()> {
+    let swept = s3db::payload::delete_prefix(backend, prefix).await?;
+    anyhow::ensure!(
+        swept.is_complete(),
+        "{} objects are still under {prefix}",
+        swept.remaining
+    );
     Ok(())
 }
 
@@ -313,6 +321,7 @@ async fn trim(ctx: &AppContext, repo_uid: &Uid) -> anyhow::Result<()> {
         backend
             .delete_many(&keys)
             .await
+            .and_then(crate::storage::all_deleted)
             .context("deleting old webhook deliveries")?;
         forget_deleted_history(backend.as_ref(), &collection).await?;
     }

@@ -22,7 +22,7 @@ async fn issues(f: &TrackerFixture, titles: &[&str]) -> Vec<u64> {
 }
 
 async fn relate(f: &TrackerFixture, number: u64, edit: RelationsEdit<'_>) {
-    issue::edit_relations(&f.tracker, &f.target, number, edit, Locale::En)
+    let _ = issue::edit_relations(&f.tracker, &f.target, number, edit, Locale::En)
         .await
         .unwrap();
 }
@@ -106,7 +106,7 @@ async fn the_blocked_banner_follows_the_blockers_state() {
     let blocker = detail(&f, n[0]).await;
     assert!(blocker.contains("blocks: <a"), "{blocker}");
 
-    issue::close(&f.tracker, &f.target, n[0], "tester", Locale::En)
+    let _ = issue::close(&f.tracker, &f.target, n[0], "tester", Locale::En)
         .await
         .unwrap();
     let html = detail(&f, n[1]).await;
@@ -278,7 +278,7 @@ async fn a_merge_request_page_lists_the_issues_that_mention_its_number() {
         body: format!("lands with !{}", mr.number),
         ..Default::default()
     };
-    gitquarry_tracker::storage::issues::put_issue(
+    let _ = gitquarry_tracker::storage::issues::put_issue(
         f.tracker.backend.as_ref(),
         &f.tracker.cipher,
         &f.target.uid,

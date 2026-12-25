@@ -5,7 +5,7 @@ use crate::auth::entities::Passkey;
 use crate::storage::INDEX_PREFIX;
 use crate::storage::uid::Uid;
 use anyhow::{Result, bail};
-use s3db::{Backend, Cipher, Collection};
+use s3db::{Backend, Cipher, Collection, Entity};
 use sha2::{Digest, Sha256};
 
 const MAX_PASSKEY_LABEL_LEN: usize = 64;
@@ -38,7 +38,7 @@ pub fn passkey_key(credential_id: &str) -> String {
 }
 
 fn owner_index(owner_uid: &Uid) -> Collection {
-    Collection::new_owned(format!("{INDEX_PREFIX}/passkey-owner/{owner_uid}"))
+    Collection::new_owned(format!("{INDEX_PREFIX}/passkey-owner/{owner_uid}")).without_history()
 }
 
 /// Best-effort: a missed write only hides a passkey from its owner's

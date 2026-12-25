@@ -73,10 +73,10 @@ impl Fixture {
         let synced = [(MAIN, &h.a), (BRANCH, &h.b), (TAG, &h.c)];
         let (mut manifest, etag) = repo.remote.get_manifest().await.unwrap();
         manifest.refs = synced.iter().map(|(n, s)| (n.to_string(), s.to_string())).collect();
-        repo.remote.put_manifest(&manifest, etag.as_deref()).await.unwrap();
+        let _ = repo.remote.put_manifest(&manifest, etag.as_deref()).await.unwrap();
         let (mut config, etag) = repo.remote.get_repo_config().await.unwrap();
         config.full_name = REPO.to_string();
-        gitquarry_core::storage::settings::put_repo_config(
+        let _ = gitquarry_core::storage::settings::put_repo_config(
             ctx.backend().as_ref(),
             repo.uid.as_str(),
             &config,
@@ -106,7 +106,7 @@ impl Fixture {
 
         let (mut settings, etag) = get_settings(ctx.backend().as_ref(), &ctx.cipher).await.unwrap();
         settings.mirror_extra_hosts.push("example.invalid".to_string());
-        put_settings(ctx.backend().as_ref(), &settings, etag.as_deref(), &ctx.cipher)
+        let _ = put_settings(ctx.backend().as_ref(), &settings, etag.as_deref(), &ctx.cipher)
             .await
             .unwrap();
         let mirror = domain::create(
@@ -175,7 +175,7 @@ impl Fixture {
         for name in names {
             manifest.refs.remove(*name);
         }
-        self.repo.remote.put_manifest(&manifest, etag.as_deref()).await.unwrap();
+        let _ = self.repo.remote.put_manifest(&manifest, etag.as_deref()).await.unwrap();
         let report = self.sync().await;
         assert_eq!(report.deletions_applied, names, "{report:?}");
     }
@@ -214,7 +214,7 @@ impl Fixture {
     async fn branch_is_back_at(&self, sha: &str) {
         let (mut manifest, etag) = self.repo.remote.get_manifest().await.unwrap();
         manifest.refs.insert(BRANCH.to_string(), sha.to_string());
-        self.repo.remote.put_manifest(&manifest, etag.as_deref()).await.unwrap();
+        let _ = self.repo.remote.put_manifest(&manifest, etag.as_deref()).await.unwrap();
         git(&self.target, &["update-ref", BRANCH, sha]).await;
         self.sync().await;
         assert_eq!(self.last_synced(BRANCH).await.as_deref(), Some(sha));
@@ -246,7 +246,7 @@ impl Fixture {
             .unwrap()
             .unwrap();
         mirror.applied_retention_days = Some(days);
-        domain::update(&self.ctx, &self.repo.uid, &mirror, &etag).await.unwrap();
+        let _ = domain::update(&self.ctx, &self.repo.uid, &mirror, &etag).await.unwrap();
     }
 
     /// Backdates the only record there is.
@@ -263,7 +263,7 @@ impl Fixture {
             created_at: format_unix_secs(at),
             ..record.unwrap()
         };
-        records
+        let _ = records
             .put(backend, cipher, &name, &record, etag.as_deref())
             .await
             .unwrap();
@@ -272,7 +272,7 @@ impl Fixture {
     /// Turns on backups to `replica`, which forget what is gone here by the next run.
     async fn back_up_to(&self, replica: &Path) {
         let (backend, cipher) = (self.ctx.backend.as_ref(), &self.ctx.cipher);
-        backend
+        let _ = backend
             .put_cas(".conf/encryption.json", b"{\"salt\":\"abc\"}".to_vec(), None)
             .await
             .unwrap();
@@ -280,7 +280,7 @@ impl Fixture {
         settings.backup_dest = Some(format!("path:{}", replica.display()));
         settings.backup_snapshot = Some(false);
         settings.backup_delete_grace_days = Some(0);
-        put_settings(backend, &settings, etag.as_deref(), cipher).await.unwrap();
+        let _ = put_settings(backend, &settings, etag.as_deref(), cipher).await.unwrap();
     }
 
     async fn audited(&self, action: &str) -> Vec<AuditEntry> {
@@ -352,7 +352,7 @@ async fn a_tag_restored_into_a_repo_without_head_does_not_become_it() {
     f.deleted_on_the_forge(&[TAG]).await;
     let (mut manifest, etag) = f.repo.remote.get_manifest().await.unwrap();
     manifest.head = None;
-    f.repo.remote.put_manifest(&manifest, etag.as_deref()).await.unwrap();
+    let _ = f.repo.remote.put_manifest(&manifest, etag.as_deref()).await.unwrap();
 
     f.restore(DeletionSide::Local, TAG).await.unwrap();
 
@@ -410,7 +410,7 @@ async fn a_local_restore_refuses_a_ref_that_exists_again_at_another_sha() {
     f.deleted_on_the_forge(&[TAG]).await;
     let (mut manifest, etag) = f.repo.remote.get_manifest().await.unwrap();
     manifest.refs.insert(TAG.to_string(), h.b.clone());
-    f.repo.remote.put_manifest(&manifest, etag.as_deref()).await.unwrap();
+    let _ = f.repo.remote.put_manifest(&manifest, etag.as_deref()).await.unwrap();
 
     let result = f.restore(DeletionSide::Local, TAG).await;
 
@@ -429,7 +429,7 @@ async fn a_local_restore_refuses_a_ref_nested_with_one_made_since() {
         f.deleted_on_the_forge(&[deleted]).await;
         let (mut manifest, etag) = f.repo.remote.get_manifest().await.unwrap();
         manifest.refs.insert(made.to_string(), h.a.clone());
-        f.repo.remote.put_manifest(&manifest, etag.as_deref()).await.unwrap();
+        let _ = f.repo.remote.put_manifest(&manifest, etag.as_deref()).await.unwrap();
 
         let request = RestoreRequest {
             side: DeletionSide::Local,
@@ -470,7 +470,7 @@ async fn a_restore_refuses_when_the_objects_are_gone() {
         expected_sha: "1".repeat(40),
         ..record.unwrap()
     };
-    collection
+    let _ = collection
         .put(
             f.ctx.backend().as_ref(),
             &f.ctx.cipher,
@@ -495,7 +495,7 @@ async fn a_local_restore_goes_through_the_repos_policy() {
     f.deleted_on_the_forge(&[TAG]).await;
     let (mut config, etag) = f.repo.remote.get_repo_config().await.unwrap();
     config.archived = true;
-    gitquarry_core::storage::settings::put_repo_config(
+    let _ = gitquarry_core::storage::settings::put_repo_config(
         f.ctx.backend().as_ref(),
         f.repo.uid.as_str(),
         &config,
@@ -574,7 +574,7 @@ async fn a_remote_restore_records_the_ref_when_both_sides_agree() {
     f.deleted_here(&[BRANCH]).await;
     let (mut manifest, etag) = f.repo.remote.get_manifest().await.unwrap();
     manifest.refs.insert(BRANCH.to_string(), h.b.clone());
-    f.repo.remote.put_manifest(&manifest, etag.as_deref()).await.unwrap();
+    let _ = f.repo.remote.put_manifest(&manifest, etag.as_deref()).await.unwrap();
 
     f.restore(DeletionSide::Remote, BRANCH).await.unwrap();
 
@@ -755,10 +755,8 @@ async fn a_scheduled_backup_obeys_a_retention_another_process_has_just_raised() 
     scheduled_backup(&f.ctx).await;
     f.repo.remote.delete_pack(&whole).await.unwrap();
     scheduled_backup(&f.ctx).await;
-    let cache = CacheConfig {
-        ttl: Duration::from_secs(60 * 60),
-        ..Default::default()
-    };
+    let mut cache = CacheConfig::default();
+    cache.ttl = Duration::from_secs(60 * 60);
     let server = AppContext {
         backend: Arc::new(CachedBackend::new(Arc::clone(&f.ctx.backend), cache)),
         ..ctx(&f.root.path().join("server"))

@@ -7,10 +7,7 @@ use s3db_crypto::{Cipher, SALT_LEN};
 use std::sync::Arc;
 
 fn test_backend_and_cipher(root: &std::path::Path) -> (LocalBackend, Cipher) {
-    let backend = LocalBackend::new(&LocalParams {
-        bucket: root.to_string_lossy().to_string(),
-        engine: LocalEngine::Redb,
-    });
+    let backend = LocalBackend::new(&LocalParams::new(root.to_string_lossy(), LocalEngine::Redb));
     let cipher = Cipher::derive("test passphrase", &[7u8; SALT_LEN]).unwrap();
     (backend, cipher)
 }
@@ -102,7 +99,7 @@ async fn list_issues_excludes_the_counter_and_sorts_newest_first() {
     for number in [1, 2, 3] {
         let n = next_issue_number(backend.as_ref(), &cipher, &uid).await.unwrap();
         assert_eq!(n, number);
-        put_issue(backend.as_ref(), &cipher, &uid, &sample(number), None)
+        let _ = put_issue(backend.as_ref(), &cipher, &uid, &sample(number), None)
             .await
             .unwrap();
     }
@@ -122,7 +119,7 @@ async fn list_issues_skips_the_comment_threads_nested_under_each_issue() {
     let cipher = Arc::new(cipher);
     let uid = Uid::new();
 
-    put_issue(backend.as_ref(), &cipher, &uid, &sample(1), None)
+    let _ = put_issue(backend.as_ref(), &cipher, &uid, &sample(1), None)
         .await
         .unwrap();
     let comment = IssueComment {
@@ -226,7 +223,7 @@ async fn an_issue_stored_before_workflow_states_reads_back_in_the_default_pair()
             "created_at": "2024-01-01T00:00:00Z",
             "updated_at": "2024-01-01T00:00:00Z",
         });
-        issues_collection(&uid)
+        let _ = issues_collection(&uid)
             .put(&backend, &cipher, &number.to_string(), &old, None)
             .await
             .unwrap();
@@ -258,7 +255,7 @@ async fn setting_a_state_keeps_the_status_an_older_release_reads_in_step() {
     };
     let mut issue = sample(1);
     issue.set_state(&wont_fix);
-    put_issue(&backend, &cipher, &uid, &issue, None).await.unwrap();
+    let _ = put_issue(&backend, &cipher, &uid, &issue, None).await.unwrap();
 
     let (raw, _) = issues_collection(&uid)
         .get::<serde_json::Value>(&backend, &cipher, "1")
@@ -298,7 +295,7 @@ async fn an_issue_without_priority_or_kind_loads_and_is_written_without_them() {
         "created_at": "2024-01-01T00:00:00Z",
         "updated_at": "2024-01-01T00:00:00Z",
     });
-    issues_collection(&uid)
+    let _ = issues_collection(&uid)
         .put(&backend, &cipher, "1", &old, None)
         .await
         .unwrap();
@@ -307,7 +304,7 @@ async fn an_issue_without_priority_or_kind_loads_and_is_written_without_them() {
     assert_eq!(issue.priority, None);
     assert_eq!(issue.kind, None);
 
-    put_issue(&backend, &cipher, &uid, &issue, etag.as_deref())
+    let _ = put_issue(&backend, &cipher, &uid, &issue, etag.as_deref())
         .await
         .unwrap();
     let (raw, _) = issues_collection(&uid)
@@ -329,7 +326,7 @@ async fn priority_and_kind_round_trip() {
         kind: Some("bug".to_string()),
         ..sample(1)
     };
-    put_issue(&backend, &cipher, &uid, &issue, None).await.unwrap();
+    let _ = put_issue(&backend, &cipher, &uid, &issue, None).await.unwrap();
     let (read, _) = get_issue(&backend, &cipher, &uid, 1).await.unwrap();
     let read = read.unwrap();
     assert_eq!(read.priority.as_deref(), Some("urgent"));
@@ -351,7 +348,7 @@ async fn an_issue_without_lock_or_pin_loads_and_is_written_without_them() {
         "created_at": "2024-01-01T00:00:00Z",
         "updated_at": "2024-01-01T00:00:00Z",
     });
-    issues_collection(&uid)
+    let _ = issues_collection(&uid)
         .put(&backend, &cipher, "1", &old, None)
         .await
         .unwrap();
@@ -360,7 +357,7 @@ async fn an_issue_without_lock_or_pin_loads_and_is_written_without_them() {
     assert!(!issue.locked);
     assert!(!issue.pinned);
 
-    put_issue(&backend, &cipher, &uid, &issue, etag.as_deref())
+    let _ = put_issue(&backend, &cipher, &uid, &issue, etag.as_deref())
         .await
         .unwrap();
     let (raw, _) = issues_collection(&uid)
@@ -382,7 +379,7 @@ async fn lock_and_pin_round_trip() {
         pinned: true,
         ..sample(1)
     };
-    put_issue(&backend, &cipher, &uid, &issue, None).await.unwrap();
+    let _ = put_issue(&backend, &cipher, &uid, &issue, None).await.unwrap();
     let (read, _) = get_issue(&backend, &cipher, &uid, 1).await.unwrap();
     let read = read.unwrap();
     assert!(read.locked);

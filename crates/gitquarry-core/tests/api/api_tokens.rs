@@ -16,6 +16,7 @@ use gitquarry_core::storage::entities::Visibility;
 use gitquarry_core::storage::uid::Uid;
 use gitquarry_i18n::Locale;
 use gitquarry_test_support::{Page, account, send};
+use s3db::Entity;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -209,15 +210,21 @@ async fn the_ceiling_is_capped_at_the_owners_permission_when_added() {
     let env = Env::new(dir.path());
     let alice = account(&env.ctx, "alice", None).await;
     account(&env.ctx, "bob", None).await;
-    domain::group::create(&env.ctx, "team", None, alice.uid.clone(), None, Locale::En)
+    let _ = domain::group::create(&env.ctx, "team", None, alice.uid.clone(), None, Locale::En)
         .await
         .unwrap()
         .unwrap();
     let source = env.repo("bob/lib").await;
     let fork_uri = format!("/_api/v1/repos/{source}/forks");
-    gitquarry_core::domain::repo::set_permission(&env.ctx, &source, "alice", Some(Permission::Reporter), Locale::En)
-        .await
-        .unwrap();
+    let _ = gitquarry_core::domain::repo::set_permission(
+        &env.ctx,
+        &source,
+        "alice",
+        Some(Permission::Reporter),
+        Locale::En,
+    )
+    .await
+    .unwrap();
     let token = env
         .token(
             &alice.uid,
@@ -241,7 +248,7 @@ async fn the_ceiling_is_capped_at_the_owners_permission_when_added() {
     domain::group::set_member(&env.ctx, &mut group, "alice", "maintainer", Locale::En)
         .await
         .unwrap();
-    group
+    let _ = group
         .put(backend.as_ref(), &env.ctx.cipher, etag.as_deref())
         .await
         .unwrap();
@@ -296,9 +303,15 @@ async fn adding_needs_the_repo_admin_scope() {
     account(&env.ctx, "bob", None).await;
     let source = env.repo("bob/lib").await;
     let fork_uri = format!("/_api/v1/repos/{source}/forks");
-    gitquarry_core::domain::repo::set_permission(&env.ctx, &source, "alice", Some(Permission::Reporter), Locale::En)
-        .await
-        .unwrap();
+    let _ = gitquarry_core::domain::repo::set_permission(
+        &env.ctx,
+        &source,
+        "alice",
+        Some(Permission::Reporter),
+        Locale::En,
+    )
+    .await
+    .unwrap();
     let writer = env
         .token(
             &alice.uid,
@@ -337,9 +350,15 @@ async fn maintained(env: &Env, paths: &[&str]) -> (Uid, Token) {
     let alice = account(&env.ctx, "alice", None).await;
     account(&env.ctx, "bob", None).await;
     let source = env.repo("bob/lib").await;
-    gitquarry_core::domain::repo::set_permission(&env.ctx, &source, "alice", Some(Permission::Maintainer), Locale::En)
-        .await
-        .unwrap();
+    let _ = gitquarry_core::domain::repo::set_permission(
+        &env.ctx,
+        &source,
+        "alice",
+        Some(Permission::Maintainer),
+        Locale::En,
+    )
+    .await
+    .unwrap();
     let paths = if paths.is_empty() {
         BTreeMap::new()
     } else {
@@ -584,7 +603,7 @@ async fn a_revoked_or_expired_token_is_refused() {
         .unwrap();
     let mut stale = stale.unwrap();
     stale.expires_at = Some(gitquarry_core::storage::audit::format_unix_secs(0));
-    stale
+    let _ = stale
         .put(env.ctx.backend().as_ref(), &env.ctx.cipher, etag.as_deref())
         .await
         .unwrap();

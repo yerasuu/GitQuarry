@@ -188,7 +188,7 @@ async fn a_permission_list_that_lacks_an_unreadable_account_fails() {
         (b"garbage".to_vec(), "couldn't read the record of user "),
     ] {
         let (_, etag) = ctx.backend.get(key).await.unwrap();
-        ctx.backend.put_cas(key, stored, etag.as_deref()).await.unwrap();
+        let _ = ctx.backend.put_cas(key, stored, etag.as_deref()).await.unwrap();
 
         let out = instance.run(&["repo", "permission", "list", "alice/proj"], "");
         let error = String::from_utf8_lossy(&out.stderr);

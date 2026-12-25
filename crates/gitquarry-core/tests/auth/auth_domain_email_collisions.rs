@@ -43,7 +43,7 @@ async fn a_primary_claim_cannot_take_an_address_another_account_holds_as_seconda
     let ctx = gitquarry_test_support::ctx(dir.path());
     account(&ctx, "bob", Some("bob@example.com")).await;
     account(&ctx, "alice", None).await;
-    user::add_secondary_email(&ctx, "bob", "shared@example.com", Locale::En)
+    let _ = user::add_secondary_email(&ctx, "bob", "shared@example.com", Locale::En)
         .await
         .unwrap();
 
@@ -66,14 +66,14 @@ async fn a_secondary_removal_leaves_the_address_free_for_another_account() {
     let ctx = gitquarry_test_support::ctx(dir.path());
     account(&ctx, "alice", None).await;
     account(&ctx, "bob", None).await;
-    user::add_secondary_email(&ctx, "alice", "shared@example.com", Locale::En)
+    let _ = user::add_secondary_email(&ctx, "alice", "shared@example.com", Locale::En)
         .await
         .unwrap();
-    user::remove_secondary_email(&ctx, "alice", "shared@example.com", Locale::En)
+    let _ = user::remove_secondary_email(&ctx, "alice", "shared@example.com", Locale::En)
         .await
         .unwrap();
 
-    user::add_secondary_email(&ctx, "bob", "shared@example.com", Locale::En)
+    let _ = user::add_secondary_email(&ctx, "bob", "shared@example.com", Locale::En)
         .await
         .expect("bob should be able to claim an address alice released");
     let resolved = access::resolve_by_any_email(ctx.backend().as_ref(), &ctx.cipher, "shared@example.com")
@@ -92,7 +92,7 @@ async fn a_refusal_says_the_same_of_any_address_another_account_holds() {
     account(&ctx, "bob", Some("bob@example.com")).await;
     account(&ctx, "alice", None).await;
     for (username, email) in [("bob", "bob-alt@example.com"), ("alice", "alice-alt@example.com")] {
-        user::add_secondary_email(&ctx, username, email, Locale::En)
+        let _ = user::add_secondary_email(&ctx, username, email, Locale::En)
             .await
             .unwrap();
     }

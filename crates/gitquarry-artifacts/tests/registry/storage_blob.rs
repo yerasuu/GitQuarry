@@ -12,10 +12,10 @@ use std::sync::Arc;
 use tower::ServiceExt;
 
 fn test_backend_and_cipher(root: &Path) -> (Arc<dyn Backend>, s3db_crypto::Cipher) {
-    let backend: Arc<dyn Backend> = Arc::new(LocalBackend::new(&LocalParams {
-        bucket: root.to_string_lossy().to_string(),
-        engine: LocalEngine::Redb,
-    }));
+    let backend: Arc<dyn Backend> = Arc::new(LocalBackend::new(&LocalParams::new(
+        root.to_string_lossy(),
+        LocalEngine::Redb,
+    )));
     let cipher = s3db_crypto::Cipher::derive("test passphrase", &[71u8; s3db_crypto::SALT_LEN]).unwrap();
     (backend, cipher)
 }

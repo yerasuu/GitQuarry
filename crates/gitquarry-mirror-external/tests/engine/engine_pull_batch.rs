@@ -189,7 +189,7 @@ impl World {
             .await
             .unwrap();
         settings.mirror_extra_hosts.push("example.invalid".to_string());
-        gitquarry_core::storage::settings::put_settings(
+        let _ = gitquarry_core::storage::settings::put_settings(
             ctx.backend().as_ref(),
             &settings,
             etag.as_deref(),
@@ -572,7 +572,7 @@ async fn a_ref_that_cannot_be_written_does_not_stop_the_others() {
     // `dir` here and `dir/new` there can't both exist in one repo.
     let (mut manifest, etag) = w.repo.remote.get_manifest().await.unwrap();
     manifest.refs.insert("refs/heads/dir".to_string(), w.base.clone());
-    w.repo.remote.put_manifest(&manifest, etag.as_deref()).await.unwrap();
+    let _ = w.repo.remote.put_manifest(&manifest, etag.as_deref()).await.unwrap();
     // The same commit without its tree on both sides, so nothing is fetched
     // and only packing it can tell.
     let broken = {

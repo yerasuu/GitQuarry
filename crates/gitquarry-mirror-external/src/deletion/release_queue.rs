@@ -14,7 +14,6 @@ use super::plan::{DeletionClass, DeletionSide};
 use anyhow::Result;
 use gitquarry_core::app::AppContext;
 use gitquarry_core::storage::Cas;
-use gitquarry_core::storage::removal::delete_confirmed;
 use gitquarry_core::storage::uid::Uid;
 use std::collections::BTreeSet;
 
@@ -245,10 +244,10 @@ pub(crate) async fn sync_release_queue(
                 }
             }
             Some(_) => {
-                delete_confirmed(backend.as_ref(), &ctx.cipher, &collection, &name).await?;
+                collection.delete(backend.as_ref(), &ctx.cipher, &name).await?;
             }
             None if settled(&entry) => {
-                delete_confirmed(backend.as_ref(), &ctx.cipher, &collection, &name).await?;
+                collection.delete(backend.as_ref(), &ctx.cipher, &name).await?;
             }
             None => {
                 present.insert(name);
@@ -288,5 +287,8 @@ pub(crate) async fn remove_release_entry(
     entry: PendingRelease<'_>,
 ) -> Result<()> {
     let collection = pending::pending_collection(uid, mirror_id);
-    delete_confirmed(ctx.backend().as_ref(), &ctx.cipher, &collection, &entry.name()).await
+    collection
+        .delete(ctx.backend().as_ref(), &ctx.cipher, &entry.name())
+        .await?;
+    Ok(())
 }

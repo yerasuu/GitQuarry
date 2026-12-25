@@ -19,7 +19,6 @@ use crate::validate::{
 use anyhow::{Context, Result, bail};
 use gitquarry_core::crypto::Cipher;
 use gitquarry_core::storage::history::{forget_deleted_history, names_with_deleted_history};
-use gitquarry_core::storage::removal::delete_confirmed;
 use gitquarry_core::storage::uid::Uid;
 use gitquarry_core::storage::{Backend, Cas, REPOS_PREFIX};
 use s3db::Collection;
@@ -684,7 +683,7 @@ pub fn generate_mirror_id() -> String {
 }
 
 fn mirrors_collection(uid: &Uid) -> Collection {
-    Collection::new_owned(format!("{REPOS_PREFIX}/{uid}/mirrors"))
+    Collection::new_owned(format!("{REPOS_PREFIX}/{uid}/mirrors")).without_history()
 }
 
 /// Forgets every copy of a deleted external mirror that s3db archived:
@@ -779,9 +778,11 @@ pub async fn list_external_mirrors_with_etags(
 ///
 /// The mirror is still configured, and a sync may still use its token.
 pub async fn delete_external_mirror(backend: &dyn Backend, cipher: &Cipher, uid: &Uid, mirror_id: &str) -> Result<()> {
-    delete_confirmed(backend, cipher, &mirrors_collection(uid), mirror_id)
+    mirrors_collection(uid)
+        .delete(backend, cipher, mirror_id)
         .await
-        .context("couldn't delete the mirror, it is still configured")
+        .context("couldn't delete the mirror, it is still configured")?;
+    Ok(())
 }
 
 /// Links one local `gitquarry_core::storage::merge_requests::MergeRequestMeta`
@@ -820,7 +821,7 @@ pub struct ExternalPrLink {
 }
 
 fn mr_links_collection(uid: &Uid, mirror_id: &str) -> Collection {
-    Collection::new_owned(format!("{REPOS_PREFIX}/{uid}/mirrors/{mirror_id}/mr-links"))
+    Collection::new_owned(format!("{REPOS_PREFIX}/{uid}/mirrors/{mirror_id}/mr-links")).without_history()
 }
 
 pub async fn get_mr_link(

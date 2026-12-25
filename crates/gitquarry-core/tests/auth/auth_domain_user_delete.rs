@@ -9,6 +9,7 @@ use gitquarry_core::auth::entities::User;
 use gitquarry_core::storage::list_all_keys;
 use gitquarry_i18n::Locale;
 use gitquarry_test_support::account;
+use s3db::Entity;
 
 /// Every key of a user or a federation token whose name or opened object contains `secret`.
 async fn keys_holding(ctx: &AppContext, secret: &str) -> Vec<String> {
@@ -29,10 +30,10 @@ async fn keys_holding(ctx: &AppContext, secret: &str) -> Vec<String> {
 /// Creates `username` with a password and a TOTP seed, returning both as stored.
 async fn user_with_credentials(ctx: &AppContext, username: &str) -> (String, String) {
     account(ctx, username, None).await;
-    user::set_password(ctx, username, Some("correct horse battery"), Locale::En)
+    let _ = user::set_password(ctx, username, Some("correct horse battery"), Locale::En)
         .await
         .unwrap();
-    user::enable_totp(ctx, username, Locale::En).await.unwrap();
+    let _ = user::enable_totp(ctx, username, Locale::En).await.unwrap();
     let stored = access::get_user(ctx.backend().as_ref(), &ctx.cipher, username)
         .await
         .unwrap()

@@ -16,13 +16,13 @@ const DAY: u64 = 86400;
 
 async fn put(b: &Arc<dyn Backend>, key: &str, body: &[u8]) {
     let (_, etag) = b.get(key).await.unwrap();
-    b.put_cas(key, body.to_vec(), etag.as_deref()).await.unwrap();
+    let _ = b.put_cas(key, body.to_vec(), etag.as_deref()).await.unwrap();
 }
 
 async fn put_sealed(b: &Arc<dyn Backend>, c: &Cipher, key: &str, body: &[u8]) {
     let sealed = c.seal(key, body, CompressionStrategy::None).unwrap();
     let (_, etag) = b.get(key).await.unwrap();
-    b.put_cas(key, sealed, etag.as_deref()).await.unwrap();
+    let _ = b.put_cas(key, sealed, etag.as_deref()).await.unwrap();
 }
 
 async fn exists(b: &Arc<dyn Backend>, key: &str) -> bool {
@@ -30,7 +30,7 @@ async fn exists(b: &Arc<dyn Backend>, key: &str) -> bool {
 }
 
 async fn delete(b: &Arc<dyn Backend>, key: &str) {
-    b.delete(key).await.unwrap();
+    let _ = b.delete(key).await.unwrap();
 }
 
 /// A source and a destination already in sync, plus one key at the
@@ -515,7 +515,8 @@ async fn pruning_keeps_the_newest_complete_snapshot_behind_incomplete_ones() {
             .unwrap();
         assert!(manifest.complete, "{:?}", run.failures);
     }
-    live.put_cas(".conf/users/bob.json", b"damaged".to_vec(), None)
+    let _ = live
+        .put_cas(".conf/users/bob.json", b"damaged".to_vec(), None)
         .await
         .unwrap();
     for id in ["snap3", "snap4"] {

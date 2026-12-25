@@ -93,9 +93,7 @@ impl Work {
             refs,
             head: Some(head.to_string()),
         };
-        repo.remote
-            .put_manifest(&manifest, etag.as_deref())
-            .await
-            .expect("writing the manifest");
+        let written = repo.remote.put_manifest(&manifest, etag.as_deref()).await;
+        assert_eq!(written.expect("writing the manifest"), s3db::Cas::Ok);
     }
 }

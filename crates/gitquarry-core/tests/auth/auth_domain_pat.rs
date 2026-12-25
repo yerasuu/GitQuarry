@@ -2,7 +2,7 @@ use gitquarry_core::app::AppContext;
 use gitquarry_core::auth::access;
 use gitquarry_core::auth::domain;
 use gitquarry_core::auth::domain::pat::Lifetime;
-use gitquarry_core::auth::entities::{ApiGrant, ApiScope, Permission, PersonalAccessToken};
+use gitquarry_core::auth::entities::{ApiGrant, ApiScope, Permission, PersonalAccessToken, PersonalAccessTokenIndexes};
 use gitquarry_core::domain::repo_batch::{self, BatchAction, ItemOutcome};
 use gitquarry_core::domain::repo_select::Selector;
 use gitquarry_core::storage::entities::Visibility;
@@ -11,6 +11,7 @@ use gitquarry_core::storage::uid::Uid;
 use gitquarry_i18n::Locale;
 use gitquarry_test_support::account;
 use reqwest::StatusCode;
+use s3db::Entity;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -174,7 +175,7 @@ async fn a_token_opens_nothing_once_a_move_dropped_its_owners_grant() {
     let (_alice, proj) = make_alice(&ctx).await;
     let bob = account(&ctx, "bob", None).await.uid;
     account(&ctx, "carol", None).await;
-    gitquarry_core::domain::repo::set_permission(&ctx, &proj, "bob", Some(Permission::Developer), Locale::En)
+    let _ = gitquarry_core::domain::repo::set_permission(&ctx, &proj, "bob", Some(Permission::Developer), Locale::En)
         .await
         .unwrap();
     let scopes = BTreeMap::from([(proj.clone(), Permission::Developer)]);
@@ -245,7 +246,7 @@ async fn an_expired_pat_is_refused_over_http() {
     .unwrap();
     let mut stale = stale.unwrap();
     stale.expires_at = Some(gitquarry_core::storage::audit::format_unix_secs(0));
-    stale
+    let _ = stale
         .put(ctx.backend().as_ref(), &ctx.cipher, etag.as_deref())
         .await
         .unwrap();
@@ -349,7 +350,7 @@ async fn a_token_stored_before_api_scopes_still_works_for_git_and_not_the_api() 
     let (_, etag) = PersonalAccessToken::get(ctx.backend().as_ref(), &ctx.cipher, token.uid.as_str())
         .await
         .unwrap();
-    legacy
+    let _ = legacy
         .put(ctx.backend().as_ref(), &ctx.cipher, etag.as_deref())
         .await
         .unwrap();
@@ -430,7 +431,9 @@ async fn revoking_a_pat_purges_the_copy_an_earlier_revocation_left() {
     PersonalAccessToken::delete(ctx.backend().as_ref(), &ctx.cipher, old.uid.as_str())
         .await
         .unwrap();
-    old.release_token_hash(ctx.backend().as_ref()).await.unwrap();
+    old.release_token_hash(ctx.backend().as_ref(), &ctx.cipher)
+        .await
+        .unwrap();
     assert!(!keys_holding(&ctx, &old.token_hash).await.is_empty());
     let (kept, _) = create("kept").await.unwrap().unwrap();
     let (other, _) = create("other").await.unwrap().unwrap();

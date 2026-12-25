@@ -1,6 +1,7 @@
 use gitquarry_core::config::*;
 use gitquarry_core::storage::entities::Visibility;
 use gitquarry_test_support::warnings;
+use std::time::Duration;
 
 fn load(toml: &str) -> anyhow::Result<Config> {
     let dir = tempfile::tempdir().unwrap();
@@ -572,10 +573,10 @@ fn write_new_keeps_a_passphrase_that_looks_like_a_source_literal() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("gitquarry.toml");
     let bucket = BucketConfig {
-        backend: BackendConfig::Local(LocalParams {
-            bucket: dir.path().join("data").display().to_string(),
-            engine: LocalEngine::Redb,
-        }),
+        backend: BackendConfig::Local(LocalParams::new(
+            dir.path().join("data").display().to_string(),
+            LocalEngine::Redb,
+        )),
         passphrase: "env:NOT_A_VARIABLE".to_string().into(),
         resilience: Default::default(),
     };
@@ -1047,6 +1048,69 @@ fn no_example_or_documented_key_is_taken_for_an_unknown_one() {
     }
 }
 
+/// Written for 0.7, whose names s3db refuses by now.
+#[test]
+fn a_renamed_resilience_key_still_works_and_its_new_name_is_logged() {
+    let toml = r#"
+        [buckets.main]
+        driver = "local"
+        engine = "redb"
+        bucket = "/tmp/gq"
+        passphrase = "hunter2"
+        [buckets.main.resilience]
+        base_backoff = 7
+        circuit_breaker = { open_duration = 8 }
+        cache = { ttl = 9 }
+    "#;
+    let config = load(toml).unwrap();
+    let resilience = &config.bucket("main").unwrap().resilience;
+    assert_eq!(resilience.base_backoff, Duration::from_millis(7));
+    assert_eq!(resilience.circuit_breaker.open_duration, Duration::from_millis(8));
+    assert_eq!(resilience.cache.ttl, Duration::from_millis(9));
+    assert_eq!(unknown_keys(toml), [""; 0]);
+
+    let logs = warnings(|| drop(load(toml)));
+    for key in ["base_backoff_ms", "circuit_breaker.open_duration_ms", "cache.ttl_ms"] {
+        assert!(logs.contains(&format!("buckets.main.resilience.{key}")), "{logs}");
+    }
+}
+
+#[test]
+fn a_resilience_key_under_both_names_stops_the_load() {
+    let error = load(
+        r#"
+        [buckets.main]
+        driver = "local"
+        engine = "redb"
+        bucket = "/tmp/gq"
+        passphrase = "hunter2"
+        [buckets.main.resilience.cache]
+        ttl = 1
+        ttl_ms = 2
+    "#,
+    )
+    .unwrap_err();
+    let error = format!("{error:#}");
+    assert!(error.contains("buckets.main.resilience.cache.ttl_ms"), "{error}");
+}
+
+#[test]
+fn unconditional_deletes_are_off_unless_asked_for() {
+    let allowed = |extra: &str| {
+        let config = load(&format!(
+            "[buckets.main]\ndriver = \"s3\"\nbucket = \"b\"\naccess_key_id = \"id\"\n\
+             secret_access_key = \"secret\"\npassphrase = \"hunter2\"\n{extra}"
+        ))
+        .unwrap();
+        match &config.bucket("main").unwrap().backend {
+            BackendConfig::S3(s3) => s3.allow_unconditional_delete,
+            other => panic!("{other:?}"),
+        }
+    };
+    assert!(!allowed(""));
+    assert!(allowed("allow_unconditional_delete = true\n"));
+}
+
 /// The keys the examples leave out.
 #[test]
 fn a_key_that_is_only_read_in_some_setups_is_known() {
@@ -1066,9 +1130,9 @@ fn a_key_that_is_only_read_in_some_setups_is_known() {
         max_concurrent_put = 1
         max_concurrent_list = 1
         max_retries = 1
-        base_backoff = 5
-        circuit_breaker = { failure_threshold = 1, open_duration = 5 }
-        cache = { max_entries = 1, max_bytes = 1, ttl = 5, backing = { kind = "redb", dir = "c" } }
+        base_backoff_ms = 5
+        circuit_breaker = { failure_threshold = 1, open_duration_ms = 5 }
+        cache = { max_entries = 1, max_bytes = 1, ttl_ms = 5, backing = { kind = "redb", dir = "c" } }
         [buckets.replica]
         driver = "r2"
         bucket = "b"
@@ -1082,6 +1146,7 @@ fn a_key_that_is_only_read_in_some_setups_is_known() {
         access_key_id = "AKIA"
         secret_access_key = "secret"
         allow_insecure_http = true
+        allow_unconditional_delete = true
         passphrase = "hunter2"
         [tracker]
         internal_bind = "127.0.0.1:3"

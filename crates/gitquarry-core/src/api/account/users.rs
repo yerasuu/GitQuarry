@@ -462,7 +462,7 @@ pub(in crate::api) async fn create_user(
                 repos_field: "",
                 locale: Locale::DEFAULT,
             };
-            user::create(ctx, new_user)
+            let _ = user::create(ctx, new_user)
                 .await
                 .map_err(|e| ApiError::internal(&e))?
                 .ok_or_else(taken)?;

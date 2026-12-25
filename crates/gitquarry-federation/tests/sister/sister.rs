@@ -13,7 +13,7 @@ async fn seed_peer(backend: &dyn Backend, cipher: &Cipher, name: &str, auto_link
         auto_linked,
         ..Default::default()
     };
-    access::put_peer(backend, cipher, &peer, None).await.unwrap();
+    let _ = access::put_peer(backend, cipher, &peer, None).await.unwrap();
 }
 
 #[tokio::test]

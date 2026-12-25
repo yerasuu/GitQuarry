@@ -48,7 +48,7 @@ async fn diverged() -> Diverged {
             .await
             .unwrap();
     settings.mirror_extra_hosts = vec!["example.invalid".to_string()];
-    gitquarry_core::storage::settings::put_settings(
+    let _ = gitquarry_core::storage::settings::put_settings(
         gq.ctx.backend().as_ref(),
         &settings,
         etag.as_deref(),
@@ -85,7 +85,7 @@ async fn diverged() -> Diverged {
         remote_url: target.to_string_lossy().to_string(),
         ..mirror
     };
-    collection
+    let _ = collection
         .put(
             gq.ctx.backend().as_ref(),
             &gq.ctx.cipher,
@@ -259,7 +259,7 @@ async fn an_automatic_resolution_is_listed_with_its_level() {
     // overwrites.
     let (mut manifest, etag) = resolved.remote.get_manifest().await.unwrap();
     manifest.head = None;
-    resolved.remote.put_manifest(&manifest, etag.as_deref()).await.unwrap();
+    let _ = resolved.remote.put_manifest(&manifest, etag.as_deref()).await.unwrap();
     let collection = s3db::Collection::new_owned(format!(
         "{}/{}/mirrors",
         gitquarry_core::storage::REPOS_PREFIX,
@@ -271,7 +271,7 @@ async fn an_automatic_resolution_is_listed_with_its_level() {
         .unwrap();
     let mut mirror = mirror.unwrap();
     mirror.on_diverge.branches = access::OnDiverge::LocalWins;
-    collection
+    let _ = collection
         .put(
             d.gq.ctx.backend().as_ref(),
             &d.gq.ctx.cipher,

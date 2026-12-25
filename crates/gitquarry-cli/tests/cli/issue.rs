@@ -8,7 +8,7 @@ fn number(created: &serde_json::Value) -> String {
 async fn issue_lifecycle_through_the_cli() {
     let server = Server::start_tracker().await;
     let resolved = server.ctx.resolve_repo(REPO).await.unwrap().unwrap();
-    gitquarry_core::domain::repo::set_labels(&server.ctx, &resolved, "bug:#d73a4a,auth:#0075ca")
+    let _ = gitquarry_core::domain::repo::set_labels(&server.ctx, &resolved, "bug:#d73a4a,auth:#0075ca")
         .await
         .unwrap();
 
@@ -259,7 +259,7 @@ async fn an_issue_says_when_the_server_left_a_damaged_comment_out() {
         .await
         .unwrap();
     let record = serde_json::json!({ "created_at": 5 });
-    comments
+    let _ = comments
         .put(backend.as_ref(), &server.ctx.cipher, &name, &record, etag.as_deref())
         .await
         .unwrap();

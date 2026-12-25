@@ -14,7 +14,6 @@
 use crate::app::AppContext;
 use crate::storage::audit::format_unix_secs;
 use crate::storage::history::forget_deleted_history;
-use crate::storage::removal::delete_confirmed;
 use crate::storage::uid::Uid;
 use crate::storage::{Cas, REPOS_PREFIX, cas_retry_backoff};
 use crate::webhooks::delivery;
@@ -32,7 +31,7 @@ use std::fmt;
 const MAX_ATTEMPTS: u32 = 5;
 
 pub(crate) fn collection(repo_uid: &Uid) -> Collection {
-    Collection::new_owned(format!("{REPOS_PREFIX}/{repo_uid}/webhooks"))
+    Collection::new_owned(format!("{REPOS_PREFIX}/{repo_uid}/webhooks")).without_history()
 }
 
 /// Where a webhook's secret comes from.
@@ -319,7 +318,8 @@ pub async fn rotate_secret(
 pub async fn delete(ctx: &AppContext, repo_uid: &Uid, id: &WebhookId) -> Result<Webhook, WebhookError> {
     let hook = get(ctx, repo_uid, id).await?;
     let collection = collection(repo_uid);
-    delete_confirmed(ctx.backend().as_ref(), &ctx.cipher, &collection, id.as_str())
+    collection
+        .delete(ctx.backend().as_ref(), &ctx.cipher, id.as_str())
         .await
         .context("couldn't delete the webhook, it is still configured")?;
     delivery::hooks_changed();

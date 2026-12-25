@@ -123,13 +123,13 @@ async fn events_and_comments_interleave_in_order() {
     issue::add_comment(&f.tracker, &f.target, n, "bob", "first comment", Locale::En)
         .await
         .unwrap();
-    issue::close(&f.tracker, &f.target, n, "carol", Locale::En)
+    let _ = issue::close(&f.tracker, &f.target, n, "carol", Locale::En)
         .await
         .unwrap();
     issue::add_comment(&f.tracker, &f.target, n, "bob", "second comment", Locale::En)
         .await
         .unwrap();
-    issue::reopen(&f.tracker, &f.target, n, "dave", Locale::En)
+    let _ = issue::reopen(&f.tracker, &f.target, n, "dave", Locale::En)
         .await
         .unwrap();
 

@@ -40,7 +40,7 @@ async fn labels_are_added_once_and_removed_leaving_the_rest() {
         .await;
         assert_eq!(cas.unwrap(), Cas::Ok);
     }
-    issue::change(
+    let _ = issue::change(
         &state,
         &target,
         number,
@@ -50,7 +50,7 @@ async fn labels_are_added_once_and_removed_leaving_the_rest() {
     )
     .await
     .unwrap();
-    issue::change(
+    let _ = issue::change(
         &state,
         &target,
         number,
@@ -60,7 +60,7 @@ async fn labels_are_added_once_and_removed_leaving_the_rest() {
     )
     .await
     .unwrap();
-    issue::change(
+    let _ = issue::change(
         &state,
         &target,
         number,
@@ -107,7 +107,7 @@ async fn the_assignee_is_replaced_or_cleared_and_must_exist() {
         (Some("carol"), vec!["carol"]),
         (None, vec![]),
     ] {
-        issue::change(
+        let _ = issue::change(
             &state,
             &target,
             number,
@@ -151,7 +151,7 @@ async fn the_milestone_moves_its_counts_and_a_closed_one_is_refused() {
         .unwrap()
         .number;
 
-    issue::change(
+    let _ = issue::change(
         &state,
         &target,
         number,
@@ -161,7 +161,7 @@ async fn the_milestone_moves_its_counts_and_a_closed_one_is_refused() {
     )
     .await
     .unwrap();
-    issue::change(
+    let _ = issue::change(
         &state,
         &target,
         number,
@@ -175,7 +175,7 @@ async fn the_milestone_moves_its_counts_and_a_closed_one_is_refused() {
     assert_eq!(open_issues(milestone::get(&state, &target, first).await.unwrap()), 0);
     assert_eq!(open_issues(milestone::get(&state, &target, second).await.unwrap()), 1);
 
-    milestone::close(&state, &target, first, Locale::En).await.unwrap();
+    let _ = milestone::close(&state, &target, first, Locale::En).await.unwrap();
     let e = issue::change(
         &state,
         &target,
@@ -199,7 +199,7 @@ async fn the_milestone_moves_its_counts_and_a_closed_one_is_refused() {
     .unwrap_err();
     assert!(matches!(refusal(&e), DomainError::Invalid(_)), "{e:#}");
 
-    issue::change(
+    let _ = issue::change(
         &state,
         &target,
         number,
@@ -244,7 +244,7 @@ async fn the_label_set_is_replaced_whole_keeping_a_label_the_repo_dropped() {
         .await
         .unwrap()
         .number;
-    issue::change(
+    let _ = issue::change(
         &state,
         &target,
         number,
@@ -282,7 +282,7 @@ async fn the_label_set_is_replaced_whole_keeping_a_label_the_repo_dropped() {
     .await
     .unwrap_err();
     assert!(matches!(refusal(&e), DomainError::Invalid(_)), "{e:#}");
-    issue::change(
+    let _ = issue::change(
         &state,
         &target,
         number,
@@ -344,7 +344,7 @@ async fn priority_kind_estimate_and_assignees_change_one_at_a_time() {
         IssueChange::SetEstimate(None),
         IssueChange::SetAssignees(&[]),
     ] {
-        issue::change(&state, &target, number, "alice", cleared, Locale::En)
+        let _ = issue::change(&state, &target, number, "alice", cleared, Locale::En)
             .await
             .unwrap();
     }
@@ -370,7 +370,7 @@ async fn assigning_keeps_stored_assignees_who_lost_the_grant() {
         .unwrap()
         .extend(["dave".to_string(), "erin".to_string()]);
     let both = ["dave".to_string(), "erin".to_string()];
-    apply(IssueChange::SetAssignees(&both)).await.unwrap();
+    let _ = apply(IssueChange::SetAssignees(&both)).await.unwrap();
     fake.users.lock().unwrap().remove("dave");
 
     let reordered = ["erin".to_string(), "dave".to_string()];

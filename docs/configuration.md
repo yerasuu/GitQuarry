@@ -22,6 +22,7 @@ endpoint_url = "https://s3.example.com"
 access_key_id = "..."
 secret_access_key = "..."
 path_style = true
+# allow_unconditional_delete = true   # MinIO, R2: see "Endpoints without conditional deletes"
 passphrase = "..."         # mandatory: encrypts everything uploaded
 
 # [web]
@@ -193,17 +194,23 @@ resolves against the directory holding `gitquarry.toml`.
 
 An on-disk s3db cache (`[buckets.<name>.resilience.cache.backing]` with
 `kind = "disk"` or `"redb"` and a `dir`) is emptied every time the server
-starts, so it belongs to one server: a relative `dir` lands under the user's
+starts and belongs to one server: a relative `dir` lands under the user's
 cache dir (`~/.cache/gitquarry/s3db-cache/<bucket>/<dir>` on Linux), and a
 second server on the same directory refuses to start. Git hooks and the
 one-shot commands (`fsck`, `migrate`, `backup`...) always cache in memory and
 never touch it.
 
-`resilience.cache.ttl` (milliseconds, 30 s by default) is how long the server
+`resilience.cache.ttl_ms` (milliseconds, 30 s by default) is how long the server
 may miss a change another process made in the bucket. Users, groups, tokens,
 passkeys, SSH keys, grants and repo configs are the exception: they are cached
 for two seconds at most, always in memory, so an access revoked from the
 command line or another instance stops working within that time.
+
+Three keys under `[buckets.<name>.resilience]` have a new name since 0.8.0:
+`base_backoff` is `base_backoff_ms`, `circuit_breaker.open_duration` is
+`circuit_breaker.open_duration_ms` and `cache.ttl` is `cache.ttl_ms`, still in
+milliseconds. The old ones keep working with a warning; both names of one key in
+the same section stop startup.
 
 To run federation alongside, add a `[federation]` section with
 `internal_bind`, `internal_token` and `federation_url` (see
@@ -488,3 +495,18 @@ resolution off, keeps deletion records for 30 days, and forgets a
 `release_trash_retention_days` of 0 (never purge). Set them again after
 upgrading back.
 
+## Endpoints without conditional deletes
+
+Removing a token, a user, a group, a package version, a renamed repo's old name
+and much else is a delete that must only succeed if the object is still the one
+that was read, sent as a `DELETE` with `If-Match`. AWS S3 honours it; MinIO
+ignores it and R2 may. There such a delete is refused with an error that names
+the key below, nothing is deleted, and the server logs a warning at startup.
+
+`allow_unconditional_delete = true` in the `[buckets.<name>]` of an `s3` or `r2`
+driver, and beside `driver` in `gitquarry-tracker.toml`,
+`gitquarry-artifacts.toml` and `gitquarry-federation.toml`, makes them work: the
+object is read again and, if it hasn't changed, deleted with a plain request. The
+cost is that a change landing between those two requests is lost although it was
+reported as saved. It is `false` by default and changes nothing on an endpoint
+that honours the condition.

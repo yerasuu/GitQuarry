@@ -59,7 +59,7 @@ async fn renaming_a_used_state_is_allowed() {
     let dir = tempfile::tempdir().unwrap();
     let (ctx, repo) = repo(dir.path()).await;
     let raw = "open | To do\nclosed | Done | terminal";
-    set_states(&ctx, &repo, raw, &used(&["open", "closed"]), Locale::En)
+    let _ = set_states(&ctx, &repo, raw, &used(&["open", "closed"]), Locale::En)
         .await
         .unwrap();
     let (config, _) = repo.remote.get_repo_config().await.unwrap();
@@ -87,7 +87,7 @@ async fn deleting_a_state_an_issue_is_in_is_refused() {
 async fn deleting_a_state_no_issue_is_in_is_allowed() {
     let dir = tempfile::tempdir().unwrap();
     let (ctx, repo) = repo(dir.path()).await;
-    set_states(
+    let _ = set_states(
         &ctx,
         &repo,
         "todo | To do\nclosed | Closed | terminal",

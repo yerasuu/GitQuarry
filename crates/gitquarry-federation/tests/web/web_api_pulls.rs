@@ -11,6 +11,7 @@ use gitquarry_federation::entities::AccessToken;
 use gitquarry_federation::web::router;
 use gitquarry_test_support::{federation_state, send};
 use gitquarry_wire::Uid;
+use s3db::Entity;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};

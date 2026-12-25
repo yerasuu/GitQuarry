@@ -38,7 +38,7 @@ impl Fixture {
             .await
             .unwrap();
         settings.mirror_extra_hosts.push("example.invalid".to_string());
-        gitquarry_core::storage::settings::put_settings(
+        let _ = gitquarry_core::storage::settings::put_settings(
             ctx.backend().as_ref(),
             &settings,
             etag.as_deref(),
@@ -104,7 +104,7 @@ impl Fixture {
             .unwrap();
         stored.filter.exclude.push("docs/**".to_string());
         stored.filter_epoch += 1;
-        publish::update(&self.ctx, &self.repo.uid, &stored, &etag)
+        let _ = publish::update(&self.ctx, &self.repo.uid, &stored, &etag)
             .await
             .unwrap();
         stored.remote_url = self.mirror.remote_url.clone();
@@ -279,7 +279,7 @@ async fn a_mirror_whose_entity_does_not_open_is_skipped_and_reported() {
         .find(|key| key.contains(&fx.mirror.id))
         .unwrap();
     let (_, etag) = backend.get(&entity).await.unwrap();
-    backend
+    let _ = backend
         .put_cas(&entity, b"not a sealed object".to_vec(), etag.as_deref())
         .await
         .unwrap();
@@ -318,7 +318,7 @@ async fn keys_that_are_no_valid_epoch_object_are_reported_and_kept() {
         format!("repos/{uid}/publish/{id}/0/notes.txt"),
     ];
     for key in &odd {
-        backend.put_cas(key, b"x".to_vec(), None).await.unwrap();
+        let _ = backend.put_cas(key, b"x".to_vec(), None).await.unwrap();
     }
 
     let report = fx.sweep(0).await;

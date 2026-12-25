@@ -14,7 +14,6 @@
 //! A cross-fork MR still lives on the *target* repo, never the fork it
 //! proposes merging from — same as a GitHub MR belongs to the upstream repo.
 
-use super::removal::delete_confirmed;
 use super::thread::{TailLimit, ThreadTail};
 use super::uid::Uid;
 use super::undecodable::Undecodable;
@@ -50,7 +49,7 @@ const COUNTER_KEY: &str = "_counter";
 const COUNTER_MAX_RETRIES: u32 = 8;
 
 pub fn merges_collection(uid: &Uid) -> Collection {
-    Collection::new_owned(format!("{REPOS_PREFIX}/{uid}/merges"))
+    Collection::new_owned(format!("{REPOS_PREFIX}/{uid}/merges")).without_history()
 }
 
 /// Mints the next sequential MR number for this repo: a CAS get/increment/
@@ -222,11 +221,11 @@ async fn scan_merge_requests(
 }
 
 fn mr_comments_collection(uid: &Uid, number: u64) -> Collection {
-    Collection::new_owned(format!("{REPOS_PREFIX}/{uid}/merges/{number}/comments"))
+    Collection::new_owned(format!("{REPOS_PREFIX}/{uid}/merges/{number}/comments")).without_history()
 }
 
 fn mr_reviews_collection(uid: &Uid, number: u64) -> Collection {
-    Collection::new_owned(format!("{REPOS_PREFIX}/{uid}/merges/{number}/reviews"))
+    Collection::new_owned(format!("{REPOS_PREFIX}/{uid}/merges/{number}/reviews")).without_history()
 }
 
 /// Appends one review to `number`'s review thread. Reviews are never
@@ -432,5 +431,8 @@ pub async fn delete_mr_comment(
     number: u64,
     comment_id: &str,
 ) -> Result<()> {
-    delete_confirmed(backend, cipher, &mr_comments_collection(uid, number), comment_id).await
+    mr_comments_collection(uid, number)
+        .delete(backend, cipher, comment_id)
+        .await?;
+    Ok(())
 }

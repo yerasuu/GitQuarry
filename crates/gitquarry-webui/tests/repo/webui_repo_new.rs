@@ -37,7 +37,7 @@ async fn site() -> Site {
         .unwrap()
         .uid;
     for group in ["acme", "widgets"] {
-        gitquarry_core::auth::domain::group::create(&ctx, group, None, alice_uid.clone(), None, Locale::En)
+        let _ = gitquarry_core::auth::domain::group::create(&ctx, group, None, alice_uid.clone(), None, Locale::En)
             .await
             .unwrap()
             .unwrap();

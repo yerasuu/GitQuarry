@@ -49,9 +49,14 @@ async fn world(deletions: RefDeletionMode, direction: SyncDirection, cap: Option
         .await
         .unwrap();
     settings.mirror_extra_hosts.push("http://127.0.0.1".to_string());
-    gitquarry_core::storage::settings::put_settings(ctx.backend().as_ref(), &settings, etag.as_deref(), &ctx.cipher)
-        .await
-        .unwrap();
+    let _ = gitquarry_core::storage::settings::put_settings(
+        ctx.backend().as_ref(),
+        &settings,
+        etag.as_deref(),
+        &ctx.cipher,
+    )
+    .await
+    .unwrap();
 
     let fake = FakeGitHub::start("acme", "demo").await;
     let mirror = domain::create(
@@ -115,7 +120,7 @@ impl World {
     /// Local releases on `tags`, published by one sweep.
     async fn synced(&self, tags: &[&str]) {
         for tag in tags {
-            gitquarry_core::domain::release::create(
+            let _ = gitquarry_core::domain::release::create(
                 &self.ctx,
                 &self.repo,
                 tag,
@@ -389,7 +394,7 @@ async fn a_release_edited_here_after_the_forge_deleted_it_is_a_conflict() {
     let w = world(RefDeletionMode::Auto, SyncDirection::Bidirectional, None).await;
     w.synced(&["v1"]).await;
     w.delete_on_forge("v1").await;
-    gitquarry_core::domain::release::edit(&w.repo, "v1", "Edited", "notes", false, false, Locale::En)
+    let _ = gitquarry_core::domain::release::edit(&w.repo, "v1", "Edited", "notes", false, false, Locale::En)
         .await
         .unwrap();
 
@@ -484,9 +489,19 @@ async fn a_forge_release_recreated_under_another_id_is_never_deleted() {
 #[tokio::test]
 async fn a_draft_the_forge_stops_listing_is_never_taken_for_deleted() {
     let w = world(RefDeletionMode::Auto, SyncDirection::Bidirectional, None).await;
-    gitquarry_core::domain::release::create(&w.ctx, &w.repo, "v1", "One", "notes", false, true, "alice", Locale::En)
-        .await
-        .unwrap();
+    let _ = gitquarry_core::domain::release::create(
+        &w.ctx,
+        &w.repo,
+        "v1",
+        "One",
+        "notes",
+        false,
+        true,
+        "alice",
+        Locale::En,
+    )
+    .await
+    .unwrap();
     w.sweep().await;
     assert_eq!(w.fake.releases().len(), 1);
     assert_eq!(w.link("v1").await.remote_draft, Some(true));

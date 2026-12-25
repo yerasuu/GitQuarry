@@ -13,7 +13,7 @@ use std::sync::Arc;
 async fn put_sealed(b: &Arc<dyn Backend>, c: &Cipher, key: &str, body: &[u8]) {
     let sealed = c.seal(key, body, CompressionStrategy::None).unwrap();
     let (_, etag) = b.get(key).await.unwrap();
-    b.put_cas(key, sealed, etag.as_deref()).await.unwrap();
+    let _ = b.put_cas(key, sealed, etag.as_deref()).await.unwrap();
 }
 
 async fn read_sealed(b: &Arc<dyn Backend>, c: &Cipher, key: &str) -> Option<Vec<u8>> {
@@ -385,7 +385,7 @@ fn patterned(len: usize) -> Vec<u8> {
 async fn corrupt(b: &Arc<dyn Backend>, key: &str) {
     let (mut sealed, etag) = b.get(key).await.unwrap();
     *sealed.last_mut().unwrap() ^= 0x01;
-    b.put_cas(key, sealed, etag.as_deref()).await.unwrap();
+    let _ = b.put_cas(key, sealed, etag.as_deref()).await.unwrap();
 }
 
 async fn is_stream_sealed(b: &Arc<dyn Backend>, key: &str) -> bool {
@@ -682,6 +682,8 @@ async fn a_pack_whose_idx_fails_its_restore_is_not_written() {
     assert_eq!(
         list_all_keys(restored.as_ref(), "").await.unwrap(),
         [
+            // The reader floor that a stream needs.
+            ".conf/data-version.json",
             "repos/r1/objects/pack/pack-cc.idx",
             "repos/r1/objects/pack/pack-cc.pack",
             "repos/r1/refs.json"
@@ -709,7 +711,7 @@ async fn restoring_a_snapshot_that_lost_objects_says_it_is_incomplete() {
         .unwrap();
     assert!(whole.manifest.complete);
 
-    src.delete(".conf/backups/snap1/.conf/groups/team.json").await.unwrap();
+    let _ = src.delete(".conf/backups/snap1/.conf/groups/team.json").await.unwrap();
 
     let short = snapshot::restore(&src, &c, src.as_ref(), &c, "snap1", Mode::DryRun)
         .await

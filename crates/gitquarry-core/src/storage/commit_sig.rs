@@ -28,7 +28,7 @@ use s3db::{Entity, Singleton};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Default, Serialize, Deserialize, Entity)]
-#[entity(collection = ".conf/commit-sig")]
+#[entity(collection = ".conf/commit-sig", without_history)]
 pub struct CommitSigCache {
     #[serde(default)]
     #[entity(key)]

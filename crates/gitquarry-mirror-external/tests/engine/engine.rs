@@ -12,9 +12,14 @@ async fn allow_mirror_host(ctx: &AppContext, host: &str) {
         .await
         .unwrap();
     settings.mirror_extra_hosts.push(host.to_string());
-    gitquarry_core::storage::settings::put_settings(ctx.backend().as_ref(), &settings, etag.as_deref(), &ctx.cipher)
-        .await
-        .unwrap();
+    let _ = gitquarry_core::storage::settings::put_settings(
+        ctx.backend().as_ref(),
+        &settings,
+        etag.as_deref(),
+        &ctx.cipher,
+    )
+    .await
+    .unwrap();
 }
 
 /// Commit `a` (root) with two children `b` and `c` — so `a` is an ancestor
@@ -91,7 +96,8 @@ async fn tick_as(
     let refs = local
         .map(|sha| BTreeMap::from([("refs/heads/main".to_string(), sha.to_string())]))
         .unwrap_or_default();
-    repo.remote
+    let _ = repo
+        .remote
         .put_manifest(
             &Manifest {
                 refs,
@@ -806,7 +812,7 @@ async fn sync_mirror_once_refuses_a_pull_that_violates_the_repos_own_policy() {
     }
     let (mut config, etag) = source.remote.get_repo_config().await.unwrap();
     config.require_signed_commits.insert("main".to_string());
-    gitquarry_core::storage::settings::put_repo_config(
+    let _ = gitquarry_core::storage::settings::put_repo_config(
         ctx.backend().as_ref(),
         source.uid.as_str(),
         &config,
@@ -902,7 +908,7 @@ async fn a_deleted_repo_stops_being_mirrored_outward() {
 
     let (mut config, etag) = source.remote.get_repo_config().await.unwrap();
     config.deleted_at = Some(1);
-    gitquarry_core::storage::settings::put_repo_config(
+    let _ = gitquarry_core::storage::settings::put_repo_config(
         ctx.backend().as_ref(),
         source.uid.as_str(),
         &config,

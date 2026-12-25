@@ -6,6 +6,7 @@ use gitquarry_core::crypto::bootstrap::get_or_create_cipher;
 use gitquarry_core::domain::unfinished_creation::{MIN_QUIET_SECS, Sighting};
 use gitquarry_core::storage::list_all_keys;
 use gitquarry_test_support::backend;
+use s3db::Entity;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -56,7 +57,7 @@ async fn age_note(bucket: &Path, cipher: &Cipher) {
         .unwrap();
     let mut noted = noted.expect("--apply noted nothing");
     noted.since -= MIN_QUIET_SECS;
-    Sighting::COLLECTION
+    let _ = Sighting::COLLECTION
         .put(b.as_ref(), cipher, UID, &noted, etag.as_deref())
         .await
         .unwrap();
@@ -72,7 +73,7 @@ async fn deleting_takes_two_applies_a_day_apart() {
         let cipher = get_or_create_cipher(b.as_ref(), "hunter2").await.unwrap();
         for tail in ["objects/pack/pack-1.idx", "objects/pack/pack-1.pack"] {
             let key = format!("repos/{UID}/{tail}");
-            b.put_cas(&key, b"data".to_vec(), None).await.unwrap();
+            let _ = b.put_cas(&key, b"data".to_vec(), None).await.unwrap();
         }
         cipher
     };
@@ -107,7 +108,7 @@ async fn what_holds_issues_is_listed_as_kept() {
         get_or_create_cipher(b.as_ref(), "hunter2").await.unwrap();
         for tail in ["issues/1.json", "objects/pack/pack-1.pack"] {
             let key = format!("repos/{UID}/{tail}");
-            b.put_cas(&key, b"data".to_vec(), None).await.unwrap();
+            let _ = b.put_cas(&key, b"data".to_vec(), None).await.unwrap();
         }
     }
     let planted = left(&bucket).await;

@@ -39,6 +39,10 @@ path_style = true
 ## The endpoint above is plain http://, refused unless this opts in. Remove it
 ## for an https:// endpoint.
 allow_insecure_http = true
+## MinIO ignores the condition of a conditional delete, so removing a token, a
+## user or a package is refused without this. A change made while its object is
+## being deleted can be lost: leave it out for AWS S3.
+allow_unconditional_delete = true
 passphrase = "local-test-passphrase-not-secret"
 
 ## Optional: only needed to run a `gitquarry-federation` process alongside

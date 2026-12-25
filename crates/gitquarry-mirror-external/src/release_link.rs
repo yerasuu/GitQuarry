@@ -16,7 +16,6 @@
 
 use anyhow::{Result, bail};
 use gitquarry_core::crypto::Cipher;
-use gitquarry_core::storage::removal::delete_confirmed;
 use gitquarry_core::storage::uid::Uid;
 use gitquarry_core::storage::{Backend, Cas, REPOS_PREFIX};
 
@@ -147,7 +146,7 @@ impl ExternalReleaseAsset {
 }
 
 fn release_links_collection(uid: &Uid, mirror_id: &str) -> Collection {
-    Collection::new_owned(format!("{REPOS_PREFIX}/{uid}/mirrors/{mirror_id}/release-links"))
+    Collection::new_owned(format!("{REPOS_PREFIX}/{uid}/mirrors/{mirror_id}/release-links")).without_history()
 }
 
 /// The collection key for a tag: hex-encoded, so `v1/rc1` is one key, not a
@@ -250,5 +249,6 @@ pub async fn delete_release_link(
     tag: &str,
 ) -> Result<()> {
     let collection = release_links_collection(uid, mirror_id);
-    delete_confirmed(backend, cipher, &collection, &link_key(tag)).await
+    collection.delete(backend, cipher, &link_key(tag)).await?;
+    Ok(())
 }

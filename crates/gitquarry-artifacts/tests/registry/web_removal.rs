@@ -83,10 +83,7 @@ struct Env {
 impl Env {
     async fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
-        let backend = LocalBackend::new(&LocalParams {
-            bucket: dir.path().to_string_lossy().to_string(),
-            engine: LocalEngine::Redb,
-        });
+        let backend = LocalBackend::new(&LocalParams::new(dir.path().to_string_lossy(), LocalEngine::Redb));
         let reports = Reports::default();
         let state = Arc::new(ArtifactsState::new(
             Arc::new(backend),
@@ -369,7 +366,7 @@ async fn a_delete_that_fails_part_way_reports_what_it_deleted() {
     let key = "artifacts/pkg/npm/pad/versions/1.1.0.json";
     let backend = env.state.backend.as_ref();
     let (_, etag) = backend.get(key).await.unwrap();
-    backend
+    let _ = backend
         .put_cas(key, b"garbage".to_vec(), etag.as_deref())
         .await
         .unwrap();

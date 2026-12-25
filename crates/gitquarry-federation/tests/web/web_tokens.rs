@@ -246,7 +246,7 @@ async fn a_linked_peer_offers_the_link_form() {
         git_base_url: "https://acme.example".to_string(),
         ..Default::default()
     };
-    access::put_peer(state.backend.as_ref(), &state.cipher, &peer, None)
+    let _ = access::put_peer(state.backend.as_ref(), &state.cipher, &peer, None)
         .await
         .unwrap();
     let html = page(&state).await;
@@ -331,7 +331,7 @@ async fn the_page_hides_the_secret_typed_and_needs_no_inline_style() {
         linked_at: "2026-08-05T00:00:00Z".to_string(),
         ..Default::default()
     };
-    access::put_peer(state.backend.as_ref(), &state.cipher, &peer, None)
+    let _ = access::put_peer(state.backend.as_ref(), &state.cipher, &peer, None)
         .await
         .unwrap();
     let html = page(&state).await;
@@ -345,7 +345,7 @@ async fn the_page_hides_the_secret_typed_and_needs_no_inline_style() {
 
 /// Makes every listing of peers fail.
 async fn break_the_peer_list(state: &FederationState) {
-    state
+    let _ = state
         .backend
         .put_cas(".conf/peers/broken.json", b"not a sealed record".to_vec(), None)
         .await
@@ -539,7 +539,7 @@ async fn a_credential_that_keeps_losing_its_write_says_so_in_the_viewers_languag
         git_base_url: "https://acme.example".to_string(),
         ..Default::default()
     };
-    access::put_peer(state.backend.as_ref(), &state.cipher, &peer, None)
+    let _ = access::put_peer(state.backend.as_ref(), &state.cipher, &peer, None)
         .await
         .unwrap();
     let state = Arc::new(FederationState {
@@ -580,7 +580,7 @@ async fn only_an_action_that_changed_something_is_reported_for_the_audit_trail()
         git_base_url: "https://acme.example".to_string(),
         ..Default::default()
     };
-    access::put_peer(state.backend.as_ref(), &state.cipher, &peer, None)
+    let _ = access::put_peer(state.backend.as_ref(), &state.cipher, &peer, None)
         .await
         .unwrap();
 

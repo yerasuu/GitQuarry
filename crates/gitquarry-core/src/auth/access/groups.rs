@@ -1,6 +1,6 @@
 //! [`Group`] CRUD and listing — same shape as [`super::users`], for groups.
 
-use crate::auth::entities::Group;
+use crate::auth::entities::{Group, GroupIndexes};
 use crate::crypto::Cipher;
 use crate::storage::Backend;
 use crate::storage::Cas;
@@ -8,6 +8,7 @@ use crate::storage::uid::Uid;
 use crate::storage::undecodable::Undecodable;
 use anyhow::{Context, Result};
 use gitquarry_wire::PartialListing;
+use s3db::Entity;
 use s3db::txn::TxnOp;
 use std::sync::Arc;
 
@@ -106,7 +107,7 @@ pub async fn delete_group_object(backend: &dyn Backend, name: &str, etag: &str) 
 }
 
 fn user_group_index(user_uid: &Uid) -> s3db::Collection {
-    s3db::Collection::new_owned(format!("{}/user-group/{user_uid}", crate::storage::INDEX_PREFIX))
+    s3db::Collection::new_owned(format!("{}/user-group/{user_uid}", crate::storage::INDEX_PREFIX)).without_history()
 }
 
 /// Marks `user_uid` as a member of `group_uid` — content unused, existence
@@ -133,7 +134,7 @@ pub async fn add_user_group_index(backend: &dyn Backend, cipher: &Cipher, user_u
 ///
 /// The entry couldn't be written; one already there is no error.
 pub async fn index_user_group(backend: &dyn Backend, cipher: &Cipher, user_uid: &Uid, group_uid: &Uid) -> Result<()> {
-    user_group_index(user_uid)
+    let _ = user_group_index(user_uid)
         .put(backend, cipher, group_uid.as_str(), &(), None)
         .await?;
     Ok(())
@@ -172,7 +173,7 @@ pub async fn list_groups_for_user(backend: &dyn Backend, cipher: &Cipher, user_u
 }
 
 fn child_group_index(parent_uid: &Uid) -> s3db::Collection {
-    s3db::Collection::new_owned(format!("{}/group-child/{parent_uid}", crate::storage::INDEX_PREFIX))
+    s3db::Collection::new_owned(format!("{}/group-child/{parent_uid}", crate::storage::INDEX_PREFIX)).without_history()
 }
 
 /// Marks `child_uid` as nested directly under `parent_uid` — content

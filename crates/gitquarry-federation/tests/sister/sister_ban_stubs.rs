@@ -21,7 +21,7 @@ async fn link(state: &FederationState, name: &str, url: &str) {
         git_base_url: url.to_string(),
         ..Default::default()
     };
-    access::put_peer(state.backend.as_ref(), &state.cipher, &peer, None)
+    let _ = access::put_peer(state.backend.as_ref(), &state.cipher, &peer, None)
         .await
         .unwrap();
 }

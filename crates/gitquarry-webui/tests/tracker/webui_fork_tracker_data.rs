@@ -64,7 +64,7 @@ async fn fixture_with_tracker_data() -> TrackerFixture {
     milestone::create(&f.tracker, &f.target, "v1.0", "", "", "")
         .await
         .unwrap();
-    board::add_column(&f.tracker, &f.target, "Doing").await.unwrap();
+    let _ = board::add_column(&f.tracker, &f.target, "Doing").await.unwrap();
     board::add_card(
         &f.tracker,
         &f.target,

@@ -1,5 +1,5 @@
 use gitquarry_core::auth::access;
-use gitquarry_core::auth::entities::{Group, Permission, Team, User};
+use gitquarry_core::auth::entities::{Group, GroupIndexes, Permission, Team, User, UserIndexes};
 use gitquarry_core::crypto::Cipher;
 use gitquarry_core::migrations;
 use gitquarry_core::storage::entities::RepoConfig;
@@ -11,13 +11,16 @@ use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+/// How many a server applies by itself to a bucket an older release created.
+const AT_STARTUP: usize = migrations::PREVIOUS_RELEASE_REVISION as usize;
+
 async fn store_user(backend: &Arc<dyn Backend>, cipher: &Arc<Cipher>, username: &str) -> User {
     let user = User {
         uid: Uid::new(),
         username: username.to_string(),
         ..Default::default()
     };
-    access::put_user(backend.as_ref(), cipher, &user, None).await.unwrap();
+    let _ = access::put_user(backend.as_ref(), cipher, &user, None).await.unwrap();
     user.claim_uid(backend.as_ref(), cipher).await.unwrap();
     user
 }
@@ -38,7 +41,7 @@ async fn store_legacy_group(
         legacy_teams: teams,
         ..Default::default()
     };
-    access::put_group(backend.as_ref(), cipher, &group, None).await.unwrap();
+    let _ = access::put_group(backend.as_ref(), cipher, &group, None).await.unwrap();
     group.claim_uid(backend.as_ref(), cipher).await.unwrap();
     group
 }
@@ -117,7 +120,7 @@ async fn run_pending_folds_legacy_membership_and_stamps_the_version() {
     let applied = migrations::run_pending(&backend, &cipher, migrations::Step::Rolling)
         .await
         .unwrap();
-    assert_eq!(applied.len(), migrations::MIGRATIONS.len());
+    assert_eq!(applied.len(), AT_STARTUP);
     assert!(applied.iter().all(|(_, outcome)| outcome.incomplete == 0));
 
     let stored = access::get_group(backend.as_ref(), &cipher, "acme")
@@ -142,7 +145,7 @@ async fn run_pending_folds_legacy_membership_and_stamps_the_version() {
             .await
             .unwrap()
             .version,
-        migrations::CURRENT_DATA_VERSION
+        migrations::PREVIOUS_RELEASE_REVISION
     );
 }
 
@@ -202,7 +205,7 @@ async fn a_scoped_team_never_lowers_a_grant_the_user_already_holds() {
         repos: BTreeMap::from([(web.clone(), Permission::Owner)]),
         ..Default::default()
     };
-    access::put_user(backend.as_ref(), &cipher, &alice, None).await.unwrap();
+    let _ = access::put_user(backend.as_ref(), &cipher, &alice, None).await.unwrap();
     alice.claim_uid(backend.as_ref(), &cipher).await.unwrap();
     store_legacy_group(
         &backend,
@@ -276,8 +279,8 @@ async fn the_stamp_records_what_was_applied() {
         .await
         .unwrap();
     let state = migrations::stored_version(backend.as_ref(), &cipher).await.unwrap();
-    assert_eq!(state.version, migrations::CURRENT_DATA_VERSION);
-    assert_eq!(state.applied.len(), migrations::MIGRATIONS.len());
+    assert_eq!(state.version, migrations::PREVIOUS_RELEASE_REVISION);
+    assert_eq!(state.applied.len(), AT_STARTUP);
     assert_eq!(state.applied[0].name, "group-members");
     assert!(!state.applied[0].at.is_empty());
 }
@@ -290,7 +293,7 @@ async fn every_registered_migration_is_dispatchable() {
     let dir = tempfile::tempdir().unwrap();
     let backend = backend(dir.path());
     let cipher = cipher();
-    let planned = migrations::plan(&backend, &cipher, migrations::Step::Rolling)
+    let planned = migrations::plan(&backend, &cipher, migrations::Step::Contract)
         .await
         .unwrap();
     assert_eq!(planned.len(), migrations::MIGRATIONS.len());
@@ -312,7 +315,7 @@ async fn an_unindexed_grant_is_indexed_and_a_second_run_changes_nothing() {
     let mut alice = store_user(&backend, &cipher, "alice").await;
     alice.repos.insert(repo_uid.clone(), Permission::Developer);
     let (_, etag) = access::get_user(backend.as_ref(), &cipher, "alice").await.unwrap();
-    access::put_user(backend.as_ref(), &cipher, &alice, etag.as_deref())
+    let _ = access::put_user(backend.as_ref(), &cipher, &alice, etag.as_deref())
         .await
         .unwrap();
     assert!(
@@ -478,7 +481,7 @@ async fn a_scoped_team_never_lowers_what_the_group_already_gives() {
         full_name: "acme/sites/web".to_string(),
         ..Default::default()
     };
-    settings::put_repo_config(backend.as_ref(), web.as_str(), &config, None, &cipher)
+    let _ = settings::put_repo_config(backend.as_ref(), web.as_str(), &config, None, &cipher)
         .await
         .unwrap();
     let claimed =
@@ -528,7 +531,7 @@ async fn a_scoped_team_grants_nothing_on_a_repo_that_left_the_group() {
             full_name: full_name.to_string(),
             ..Default::default()
         };
-        settings::put_repo_config(backend.as_ref(), uid.as_str(), &config, None, &cipher)
+        let _ = settings::put_repo_config(backend.as_ref(), uid.as_str(), &config, None, &cipher)
             .await
             .unwrap();
         settings::claim_repo_name_self_healing(backend.as_ref(), &cipher, full_name, &uid, |_| async { Ok(false) })
@@ -555,7 +558,7 @@ async fn a_scoped_team_grants_nothing_on_a_repo_that_left_the_group() {
             migrations::run_pending(&backend, &cipher, migrations::Step::Rolling)
                 .await
                 .unwrap();
-            assert_eq!(version(&backend, &cipher).await, migrations::CURRENT_DATA_VERSION);
+            assert_eq!(version(&backend, &cipher).await, migrations::PREVIOUS_RELEASE_REVISION);
         }
         for (full_name, expected) in [
             ("bob/web", None),
@@ -587,7 +590,7 @@ async fn an_unreadable_record_keeps_its_migration_pending() {
         store_legacy_group(&backend, &cipher, "acme", &[], Vec::new()).await;
         let (good, etag) = backend.get(damaged).await.unwrap();
         assert!(etag.is_some(), "{damaged} is where the record is");
-        backend
+        let _ = backend
             .put_cas(damaged, b"damaged".to_vec(), etag.as_deref())
             .await
             .unwrap();
@@ -599,11 +602,11 @@ async fn an_unreadable_record_keeps_its_migration_pending() {
         assert_eq!(version(&backend, &cipher).await, stamped, "{damaged}");
 
         let (_, etag) = backend.get(damaged).await.unwrap();
-        backend.put_cas(damaged, good, etag.as_deref()).await.unwrap();
+        let _ = backend.put_cas(damaged, good, etag.as_deref()).await.unwrap();
         migrations::run_pending(&backend, &cipher, migrations::Step::Rolling)
             .await
             .unwrap();
-        assert_eq!(version(&backend, &cipher).await, migrations::CURRENT_DATA_VERSION);
+        assert_eq!(version(&backend, &cipher).await, migrations::PREVIOUS_RELEASE_REVISION);
     }
 }
 
@@ -616,7 +619,7 @@ async fn an_index_entry_that_cannot_be_written_keeps_its_migration_pending() {
         let mut alice = store_user(&backend, &cipher, "alice").await;
         alice.repos.insert(Uid::new(), Permission::Reporter);
         let (_, etag) = access::get_user(backend.as_ref(), &cipher, "alice").await.unwrap();
-        access::put_user(backend.as_ref(), &cipher, &alice, etag.as_deref())
+        let _ = access::put_user(backend.as_ref(), &cipher, &alice, etag.as_deref())
             .await
             .unwrap();
         store_legacy_group(&backend, &cipher, "acme", &[&alice], Vec::new()).await;

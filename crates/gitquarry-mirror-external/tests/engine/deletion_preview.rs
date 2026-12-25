@@ -16,9 +16,14 @@ async fn allow_mirror_host(ctx: &AppContext, host: &str) {
         .await
         .unwrap();
     settings.mirror_extra_hosts.push(host.to_string());
-    gitquarry_core::storage::settings::put_settings(ctx.backend().as_ref(), &settings, etag.as_deref(), &ctx.cipher)
-        .await
-        .unwrap();
+    let _ = gitquarry_core::storage::settings::put_settings(
+        ctx.backend().as_ref(),
+        &settings,
+        etag.as_deref(),
+        &ctx.cipher,
+    )
+    .await
+    .unwrap();
 }
 
 /// Every object in the bucket with its sealed bytes.
@@ -88,7 +93,7 @@ async fn a_preview_plans_against_both_sides_and_writes_nothing() {
         .collect(),
         ..created
     };
-    Collection::new_owned(format!("{REPOS_PREFIX}/{}/mirrors", repo.uid))
+    let _ = Collection::new_owned(format!("{REPOS_PREFIX}/{}/mirrors", repo.uid))
         .put(ctx.backend().as_ref(), &ctx.cipher, &stored.id, &stored, Some(&etag))
         .await
         .unwrap();
@@ -136,7 +141,7 @@ async fn a_preview_plans_against_both_sides_and_writes_nothing() {
         deletions_ready: false,
         ..stored.clone()
     };
-    Collection::new_owned(format!("{REPOS_PREFIX}/{}/mirrors", repo.uid))
+    let _ = Collection::new_owned(format!("{REPOS_PREFIX}/{}/mirrors", repo.uid))
         .put(ctx.backend().as_ref(), &ctx.cipher, &unready.id, &unready, Some(&etag))
         .await
         .unwrap();

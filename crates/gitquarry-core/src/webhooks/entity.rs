@@ -219,8 +219,8 @@ impl fmt::Display for UnknownEvent {
 
 impl std::error::Error for UnknownEvent {}
 
-/// The stored record. Written with plain `put` only, never `put_versioned`:
-/// an archived copy would be an old secret at rest; see
+/// The stored record. In a collection `without_history`: an archived
+/// copy would be an old secret at rest; see
 /// [`crate::storage::history`].
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub(crate) struct StoredWebhook {

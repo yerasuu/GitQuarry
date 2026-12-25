@@ -28,7 +28,7 @@ async fn store(state: &FederationState, name: &str, url: &str, banned_by_sister:
         synced_from_sister: banned_by_sister.then(|| "sis".to_string()),
         ..Default::default()
     };
-    access::put_peer(state.backend.as_ref(), &state.cipher, &peer, None)
+    let _ = access::put_peer(state.backend.as_ref(), &state.cipher, &peer, None)
         .await
         .unwrap();
 }

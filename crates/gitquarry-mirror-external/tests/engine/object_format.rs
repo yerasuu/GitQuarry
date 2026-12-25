@@ -28,7 +28,7 @@ async fn sha256_source(ctx: &AppContext) -> (ResolvedRepo, String) {
         refs: [("refs/heads/main".to_string(), sha.clone())].into(),
         head: Some("refs/heads/main".to_string()),
     };
-    repo.remote.put_manifest(&manifest, None).await.unwrap();
+    let _ = repo.remote.put_manifest(&manifest, None).await.unwrap();
     // Scoped: the guard holds the repo lock the sync retakes.
     {
         ctx.open_mirror(&repo).await.unwrap();
@@ -65,9 +65,14 @@ async fn github_mirror(ctx: &AppContext, repo: &ResolvedRepo, target: &Path) -> 
         .await
         .unwrap();
     settings.mirror_extra_hosts.push("example.invalid".to_string());
-    gitquarry_core::storage::settings::put_settings(ctx.backend().as_ref(), &settings, etag.as_deref(), &ctx.cipher)
-        .await
-        .unwrap();
+    let _ = gitquarry_core::storage::settings::put_settings(
+        ctx.backend().as_ref(),
+        &settings,
+        etag.as_deref(),
+        &ctx.cipher,
+    )
+    .await
+    .unwrap();
     let mut mirror = domain::create(
         ctx,
         &repo.uid,

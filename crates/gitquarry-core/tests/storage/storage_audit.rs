@@ -27,7 +27,7 @@ fn month_of(secs: u64) -> String {
 }
 
 fn month_collection(month: &str) -> Collection {
-    Collection::new_owned(format!(".conf/audit/{month}"))
+    Collection::new_owned(format!(".conf/audit/{month}")).without_history()
 }
 
 fn entry(target: &str) -> AuditEntry {
@@ -81,15 +81,16 @@ async fn records_show_up_in_list_recent_newest_first() {
     let now = now();
     let coll = month_collection(&month_of(now.as_secs()));
     for (millis, target) in [(now.as_millis(), "alice/one"), (now.as_millis() + 1, "alice/two")] {
-        coll.put(
-            backend.as_ref(),
-            &cipher,
-            &format!("{millis:020}-00000000"),
-            &entry(target),
-            None,
-        )
-        .await
-        .unwrap();
+        let _ = coll
+            .put(
+                backend.as_ref(),
+                &cipher,
+                &format!("{millis:020}-00000000"),
+                &entry(target),
+                None,
+            )
+            .await
+            .unwrap();
     }
 
     let entries = list_recent(&backend, &cipher).await.unwrap();
@@ -113,17 +114,19 @@ async fn list_recent_walks_back_month_by_month_across_the_year_boundary() {
     let old_month = months_back((y.parse().unwrap(), mo.parse().unwrap()), 11);
     let coll = month_collection(&old_month);
     for i in 0..200u32 {
-        coll.put(
-            backend.as_ref(),
-            &cipher,
-            &format!("{i:020}-00000000"),
-            &entry("walked"),
-            None,
-        )
-        .await
-        .unwrap();
+        let _ = coll
+            .put(
+                backend.as_ref(),
+                &cipher,
+                &format!("{i:020}-00000000"),
+                &entry("walked"),
+                None,
+            )
+            .await
+            .unwrap();
     }
-    Collection::new_owned(".conf/audit".to_string())
+    let _ = Collection::new_owned(".conf/audit".to_string())
+        .without_history()
         .put(
             backend.as_ref(),
             &cipher,
@@ -147,7 +150,8 @@ async fn list_recent_still_finds_legacy_flat_entries() {
     let dir = tempfile::tempdir().unwrap();
     let backend = backend(dir.path());
     let cipher = cipher();
-    Collection::new_owned(".conf/audit".to_string())
+    let _ = Collection::new_owned(".conf/audit".to_string())
+        .without_history()
         .put(
             backend.as_ref(),
             &cipher,

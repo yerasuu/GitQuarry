@@ -81,10 +81,10 @@ reqwest = { version = "0.13.5", default-features = false, features = ["json", "r
 # so this adds no second TLS stack; `prefer-post-quantum` is named here so
 # X25519MLKEM768 stays first even if the SDK stops enabling it for us.
 rustls = { version = "0.23.46", default-features = false, features = ["std", "aws-lc-rs", "prefer-post-quantum"] }
-# Its own project: pinned by tag, never a floating branch, so a rebuild
-# always resolves the exact same engine. Public repo over plain https.
-s3db = { git = "https://git.yerasuu.com/yerasuu/s3db", tag = "v0.6.3" }
-s3db-crypto = { git = "https://git.yerasuu.com/yerasuu/s3db", tag = "v0.6.3" }
+# Its own project. On its development branch until 0.8.0 is tagged there;
+# Cargo.lock pins the commit, so a rebuild still resolves the same engine.
+s3db = { git = "https://git.yerasuu.com/yerasuu/s3db", branch = "develop" }
+s3db-crypto = { git = "https://git.yerasuu.com/yerasuu/s3db", branch = "develop" }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 rmp-serde = "1.3"

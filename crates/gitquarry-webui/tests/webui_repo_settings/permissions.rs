@@ -188,7 +188,7 @@ async fn a_limited_maintainer_cannot_tell_a_privileged_account_from_a_missing_on
         default_permission: Some(Permission::Maintainer),
         ..dave.unwrap()
     };
-    gitquarry_core::auth::access::put_user(backend.as_ref(), cipher, &dave, etag.as_deref())
+    let _ = gitquarry_core::auth::access::put_user(backend.as_ref(), cipher, &dave, etag.as_deref())
         .await
         .unwrap();
     let mallory = gq.login("mallory").await;
@@ -227,7 +227,7 @@ async fn perm_grid_says_that_a_granted_user_cannot_be_read() {
         .seal(key, b"not a user", CompressionStrategy::None)
         .unwrap();
     let (_, etag) = gq.ctx.backend.get(key).await.unwrap();
-    gq.ctx.backend.put_cas(key, sealed, etag.as_deref()).await.unwrap();
+    let _ = gq.ctx.backend.put_cas(key, sealed, etag.as_deref()).await.unwrap();
     let html = gq.get(&page, Some(&root)).await.body;
     assert!(
         html.contains("some permissions are missing from this list: 1 users"),

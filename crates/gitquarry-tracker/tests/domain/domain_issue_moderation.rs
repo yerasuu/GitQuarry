@@ -140,11 +140,11 @@ async fn a_pin_past_the_cap_is_refused_naming_the_pinned_ones() {
         let number = new_issue(&state, &target).await;
         pinned.push(number);
     }
-    issue::close(&state, &target, pinned[0], "dev", Locale::En)
+    let _ = issue::close(&state, &target, pinned[0], "dev", Locale::En)
         .await
         .unwrap();
     for &number in &pinned {
-        issue::set_flag(&state, &target, number, flag(IssueFlag::Pinned, true, true), Locale::En)
+        let _ = issue::set_flag(&state, &target, number, flag(IssueFlag::Pinned, true, true), Locale::En)
             .await
             .unwrap();
     }
@@ -161,7 +161,7 @@ async fn a_pin_past_the_cap_is_refused_naming_the_pinned_ones() {
     assert!(!issue::get(&state, &target, fourth).await.unwrap().unwrap().pinned);
     assert!(event_kinds(&state, &target, fourth).await.is_empty());
 
-    issue::set_flag(
+    let _ = issue::set_flag(
         &state,
         &target,
         pinned[1],
@@ -170,7 +170,7 @@ async fn a_pin_past_the_cap_is_refused_naming_the_pinned_ones() {
     )
     .await
     .unwrap();
-    issue::set_flag(&state, &target, fourth, flag(IssueFlag::Pinned, true, true), Locale::En)
+    let _ = issue::set_flag(&state, &target, fourth, flag(IssueFlag::Pinned, true, true), Locale::En)
         .await
         .unwrap();
     assert!(issue::get(&state, &target, fourth).await.unwrap().unwrap().pinned);
@@ -185,7 +185,7 @@ async fn a_locked_issue_refuses_a_reporters_comment_but_takes_a_developers() {
     issue::add_comment(&state, &target, number, "reporter", "before the lock", Locale::En)
         .await
         .unwrap();
-    issue::set_flag(&state, &target, number, flag(IssueFlag::Locked, true, true), Locale::En)
+    let _ = issue::set_flag(&state, &target, number, flag(IssueFlag::Locked, true, true), Locale::En)
         .await
         .unwrap();
 
@@ -221,7 +221,7 @@ async fn a_locked_issue_refuses_a_reporters_comment_but_takes_a_developers() {
         .unwrap_err();
     assert!(matches!(refusal(&err), DomainError::Forbidden(_)), "{err:#}");
 
-    issue::set_flag(
+    let _ = issue::set_flag(
         &state,
         &target,
         number,
@@ -230,7 +230,7 @@ async fn a_locked_issue_refuses_a_reporters_comment_but_takes_a_developers() {
     )
     .await
     .unwrap();
-    issue::edit_comment(&state, &target, number, id, "reporter", edit(false), Locale::En)
+    let _ = issue::edit_comment(&state, &target, number, id, "reporter", edit(false), Locale::En)
         .await
         .unwrap();
     issue::add_comment(&state, &target, number, "reporter", "after the unlock", Locale::En)

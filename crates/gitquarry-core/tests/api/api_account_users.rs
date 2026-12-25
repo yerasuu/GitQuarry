@@ -49,7 +49,7 @@ impl Env {
         let (_, etag) = access::get_user(self.ctx.backend().as_ref(), &self.ctx.cipher, &user.username)
             .await
             .unwrap();
-        access::put_user(self.ctx.backend().as_ref(), &self.ctx.cipher, user, etag.as_deref())
+        let _ = access::put_user(self.ctx.backend().as_ref(), &self.ctx.cipher, user, etag.as_deref())
             .await
             .unwrap();
     }

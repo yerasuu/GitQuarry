@@ -2,7 +2,9 @@
 //! refuses it, and who raises the floor.
 
 use gitquarry_core::domain::repo::{self, ConfPatch};
-use gitquarry_core::migrations::{self, CURRENT_DATA_VERSION, DataVersion, READER_FLOOR, ReaderFloorError};
+use gitquarry_core::migrations::{
+    self, CURRENT_DATA_VERSION, DataVersion, PREVIOUS_RELEASE_REVISION, READER_FLOOR, ReaderFloorError,
+};
 use gitquarry_core::storage::entities::Visibility;
 use gitquarry_core::storage::{Backend, list_all_keys};
 use gitquarry_test_support::{backend, cipher, ctx};
@@ -27,7 +29,7 @@ async fn write_floor(backend: &Arc<dyn Backend>, min_reader: u32) {
         .await
         .unwrap();
     state.min_reader = min_reader;
-    DATA_VERSION
+    let _ = DATA_VERSION
         .put(backend.as_ref(), &cipher(), &state, etag.as_deref())
         .await
         .unwrap();
@@ -58,7 +60,7 @@ async fn a_bucket_without_the_field_reads_as_floor_zero_and_opens() {
         version: 2,
         applied: Vec::new(),
     };
-    DATA_VERSION.put(backend.as_ref(), &cipher(), &old, None).await.unwrap();
+    let _ = DATA_VERSION.put(backend.as_ref(), &cipher(), &old, None).await.unwrap();
 
     let stored = migrations::ensure_readable(backend.as_ref(), &cipher()).await.unwrap();
     assert_eq!((stored.version, stored.min_reader), (2, 0));
@@ -74,7 +76,7 @@ async fn an_old_shape_data_version_round_trips() {
         version: 2,
         applied: vec![serde_json::json!({"version": 2, "name": "repo-permission-index", "at": "x"})],
     };
-    DATA_VERSION.put(backend.as_ref(), &cipher(), &old, None).await.unwrap();
+    let _ = DATA_VERSION.put(backend.as_ref(), &cipher(), &old, None).await.unwrap();
 
     migrations::raise_reader_floor(backend.as_ref(), &cipher(), READER_FLOOR)
         .await
@@ -147,7 +149,7 @@ async fn a_newer_version_under_an_admitting_floor_still_opens() {
         min_reader: CURRENT_DATA_VERSION,
         ..Default::default()
     };
-    DATA_VERSION
+    let _ = DATA_VERSION
         .put(backend.as_ref(), &cipher(), &newer, None)
         .await
         .unwrap();
@@ -210,7 +212,7 @@ async fn storing_an_unlisted_repo_raises_the_floor() {
         archived: false,
         is_template: false,
     };
-    repo::set_conf(&ctx, &resolved, patch).await.unwrap();
+    let _ = repo::set_conf(&ctx, &resolved, patch).await.unwrap();
     assert_eq!(floor(&ctx.backend()).await, READER_FLOOR);
 
     let other = tempfile::tempdir().unwrap();
@@ -248,7 +250,7 @@ async fn the_reader_floor_migration_covers_unlisted_repos_written_before_it() {
     let stored = migrations::stored_version(backend.as_ref(), &cipher()).await.unwrap();
     assert_eq!(
         (stored.version, stored.min_reader),
-        (CURRENT_DATA_VERSION, READER_FLOOR)
+        (PREVIOUS_RELEASE_REVISION, READER_FLOOR)
     );
 }
 
@@ -266,5 +268,5 @@ async fn the_reader_floor_migration_leaves_a_bucket_without_unlisted_repos_alone
     let stored = migrations::stored_version(ctx.backend().as_ref(), &cipher())
         .await
         .unwrap();
-    assert_eq!((stored.version, stored.min_reader), (CURRENT_DATA_VERSION, 0));
+    assert_eq!((stored.version, stored.min_reader), (PREVIOUS_RELEASE_REVISION, 0));
 }

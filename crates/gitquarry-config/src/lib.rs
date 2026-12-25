@@ -8,6 +8,8 @@
 mod bucket;
 mod child_env;
 mod cli;
+mod driver;
+mod files_keys;
 mod overrides;
 mod perms;
 mod secret;
@@ -25,7 +27,7 @@ pub use child_env::{NETWORK_ENV, child_command, inherit, inherit_env_sources};
 pub use cli::{Parsed, module_args, parse_args};
 pub use overrides::set_cli;
 pub use secret::{Secret, literal_source};
-pub use unknown::{driver_fields, fields, unclaimed, warn_unknown_beside_backend, warn_unknown_keys};
+pub use unknown::{driver_fields, fields, take_unclaimed, take_unclaimed_beside_backend, warn_unknown_keys};
 
 /// The names one binary's config file goes by.
 #[derive(Debug)]
@@ -78,33 +80,39 @@ impl ConfigFile {
     ///
     /// Those of [`load_toml`], plus an override that can't be applied.
     pub fn load<T: DeserializeOwned>(&self, path: &Path, read_hint: &str) -> Result<T> {
-        self.load_inspected(path, read_hint, |_| ())
+        self.load_prepared(path, read_hint, |_| Ok(()))
     }
 
-    /// [`ConfigFile::load`], handing `inspect` the keys as written, overrides
-    /// applied, before the schema or any secret source is looked at. It runs
-    /// even if the load fails after that, and never for a file that can't be
-    /// read or isn't TOML.
+    /// [`ConfigFile::load`], handing `prepare` the keys as written, overrides
+    /// applied, before the schema or any secret source is looked at: what it
+    /// changes is what gets read. It runs even if the load fails after that,
+    /// and never for a file that can't be read or isn't TOML.
     ///
     /// # Errors
     ///
-    /// Those of [`ConfigFile::load`].
-    pub fn load_inspected<T: DeserializeOwned>(
+    /// Those of [`ConfigFile::load`], and any of `prepare`, as it is.
+    pub fn load_prepared<T: DeserializeOwned>(
         &self,
         path: &Path,
         read_hint: &str,
-        inspect: impl FnOnce(&toml::Table),
+        prepare: impl FnOnce(&mut toml::Table) -> Result<()>,
     ) -> Result<T> {
-        load(path, read_hint, Readable::Warn, Some(self.env_var), inspect)
+        load(path, read_hint, Readable::Warn, Some(self.env_var), prepare)
     }
 
-    /// [`ConfigFile::load`] without the warnings, as [`load_toml_quiet`].
+    /// [`ConfigFile::load_prepared`] without the warnings, as
+    /// [`load_toml_quiet`].
     ///
     /// # Errors
     ///
-    /// Those of [`ConfigFile::load`].
-    pub fn load_quiet<T: DeserializeOwned>(&self, path: &Path, read_hint: &str) -> Result<T> {
-        load(path, read_hint, Readable::Quiet, Some(self.env_var), |_| ())
+    /// Those of [`ConfigFile::load_prepared`].
+    pub fn load_quiet<T: DeserializeOwned>(
+        &self,
+        path: &Path,
+        read_hint: &str,
+        prepare: impl FnOnce(&mut toml::Table) -> Result<()>,
+    ) -> Result<T> {
+        load(path, read_hint, Readable::Quiet, Some(self.env_var), prepare)
     }
 
     /// The keys `--set` and `<PREFIX>__KEY` variables give this binary, as
@@ -175,7 +183,7 @@ fn absolutize(path: PathBuf) -> PathBuf {
 /// an error naming `path` and its mode when it holds a literal secret
 /// and group or others can write it.
 pub fn load_toml<T: DeserializeOwned>(path: &Path, read_hint: &str) -> Result<T> {
-    load(path, read_hint, Readable::Warn, None, |_| ())
+    load(path, read_hint, Readable::Warn, None, |_| Ok(()))
 }
 
 /// [`load_toml`] without its warnings for a config or `file:` secret that
@@ -188,7 +196,7 @@ pub fn load_toml<T: DeserializeOwned>(path: &Path, read_hint: &str) -> Result<T>
 ///
 /// Those of [`load_toml`].
 pub fn load_toml_quiet<T: DeserializeOwned>(path: &Path, read_hint: &str) -> Result<T> {
-    load(path, read_hint, Readable::Quiet, None, |_| ())
+    load(path, read_hint, Readable::Quiet, None, |_| Ok(()))
 }
 
 /// What a load does about secrets that group or others can read; writable
@@ -204,7 +212,7 @@ fn load<T: DeserializeOwned>(
     read_hint: &str,
     readable: Readable,
     overrides: Option<&str>,
-    inspect: impl FnOnce(&toml::Table),
+    prepare: impl FnOnce(&mut toml::Table) -> Result<()>,
 ) -> Result<T> {
     let unreadable = || format!("couldn't read config {} ({read_hint})", path.display());
     // A file that exists but this user can't open is not one to create: the
@@ -226,7 +234,7 @@ fn load<T: DeserializeOwned>(
     if let Some(env_var) = overrides {
         overrides::apply(&mut table, env_var).with_context(invalid)?;
     }
-    inspect(&table);
+    prepare(&mut table)?;
     let (config, literal_seen) = secret::scoped(readable, || {
         secret::resolve_backend_secrets(&mut table, "")
             .map_err(|e| anyhow!(e))

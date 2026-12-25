@@ -1,0 +1,224 @@
+//! Streams as releases up to 0.7.0 sealed them: read as they are, sealed again
+//! only by the contract step, and out of reach of those releases afterwards.
+
+use chacha20poly1305::aead::{Aead, KeyInit, Payload};
+use chacha20poly1305::{XChaCha20Poly1305, XNonce};
+use gitquarry_core::maintenance::lfs::lfs_stats;
+use gitquarry_core::migrations::{self, CURRENT_DATA_VERSION, PREVIOUS_RELEASE_REVISION, STREAM_READER_FLOOR, Step};
+use gitquarry_core::storage::Backend;
+use gitquarry_core::storage::remote::Remote;
+use gitquarry_core::storage::uid::Uid;
+use gitquarry_test_support::backend;
+use s3db_crypto::{Cipher, CipherAlgorithm, SealedLayout};
+use std::sync::Arc;
+
+const KEY: [u8; 32] = [1; 32];
+const OID: &str = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08";
+const CONTENT: &[u8] = b"an object pushed to 0.7.0";
+
+struct Bucket {
+    dir: tempfile::TempDir,
+    backend: Arc<dyn Backend>,
+    cipher: Arc<Cipher>,
+    uid: Uid,
+}
+
+impl Bucket {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        Bucket {
+            backend: backend(&dir.path().join("bucket")),
+            cipher: Arc::new(Cipher::from_key(&KEY, CipherAlgorithm::XChaCha20Poly1305)),
+            uid: Uid::new(),
+            dir,
+        }
+    }
+
+    fn remote(&self) -> Remote {
+        Remote::new(
+            Arc::clone(&self.backend),
+            format!("repos/{}", self.uid),
+            Arc::clone(&self.cipher),
+        )
+    }
+
+    async fn upload(&self) -> String {
+        let source = self.dir.path().join("source");
+        std::fs::write(&source, CONTENT).unwrap();
+        self.remote().upload_lfs_object(OID, &source).await.unwrap();
+        let listed = self
+            .backend
+            .list_prefix(&format!("repos/{}/lfs/", self.uid))
+            .await
+            .unwrap();
+        let [(key, _)] = listed.as_slice() else {
+            panic!("{listed:?}");
+        };
+        key.clone()
+    }
+
+    /// Leaves the bucket as 0.7.0 does after the same upload, and returns the
+    /// object's key.
+    async fn uploaded_by_the_previous_release(&self) -> String {
+        let key = self.upload().await;
+        let (_, etag) = self.backend.get(&key).await.unwrap();
+        let _ = self
+            .backend
+            .put_cas(&key, seal_unbound(&key, CONTENT), etag.as_deref())
+            .await
+            .unwrap();
+        let _ = self.backend.delete(".conf/data-version.json").await.unwrap();
+        key
+    }
+
+    async fn download(&self) -> Vec<u8> {
+        let dest = self.dir.path().join("dest");
+        self.remote().download_lfs_object(OID, &dest).await.unwrap();
+        std::fs::read(&dest).unwrap()
+    }
+
+    async fn layout(&self, key: &str) -> SealedLayout {
+        let (sealed, _) = self.backend.get(key).await.unwrap();
+        Cipher::sealed_format(&sealed).unwrap().layout
+    }
+
+    /// The revision the bucket is at and its reader floor.
+    async fn revision(&self) -> (u32, u32) {
+        let stored = migrations::stored_version(self.backend.as_ref(), &self.cipher)
+            .await
+            .unwrap();
+        (stored.version, stored.min_reader)
+    }
+}
+
+/// `Cipher::seal_stream` as s3db 0.6.3 has it, for less than a chunk.
+fn seal_unbound(key: &str, plain: &[u8]) -> Vec<u8> {
+    let nonce = [9; 24];
+    let aad = format!("{key}\0stream\0{}\00", plain.len());
+    let ciphertext = XChaCha20Poly1305::new(&KEY.into())
+        .encrypt(
+            &XNonce::from(nonce),
+            Payload {
+                msg: plain,
+                aad: aad.as_bytes(),
+            },
+        )
+        .unwrap();
+    let mut sealed = [b"GQCSTRM1".as_slice(), &(plain.len() as u64).to_le_bytes()].concat();
+    sealed.extend((ciphertext.len() as u32).to_le_bytes());
+    sealed.extend(nonce);
+    sealed.extend(ciphertext);
+    sealed
+}
+
+async fn sealed_bytes(bucket: &Bucket, key: &str) -> Vec<u8> {
+    bucket.backend.get(key).await.unwrap().0
+}
+
+#[tokio::test]
+async fn a_start_reads_what_the_previous_release_stored_and_leaves_it_alone() {
+    let bucket = Bucket::new();
+    let key = bucket.uploaded_by_the_previous_release().await;
+    let before = sealed_bytes(&bucket, &key).await;
+
+    migrations::run_pending(&bucket.backend, &bucket.cipher, Step::Rolling)
+        .await
+        .unwrap();
+
+    assert_eq!(bucket.download().await, CONTENT);
+    assert_eq!(sealed_bytes(&bucket, &key).await, before);
+    assert_eq!(bucket.revision().await, (PREVIOUS_RELEASE_REVISION, 0));
+    let waiting = migrations::awaiting_contract(bucket.backend.as_ref(), &bucket.cipher)
+        .await
+        .unwrap();
+    assert_eq!(waiting.iter().map(|m| m.name).collect::<Vec<_>>(), ["stored-formats"]);
+}
+
+#[tokio::test]
+async fn the_contract_step_seals_it_again_and_shuts_the_previous_release_out() {
+    let bucket = Bucket::new();
+    let key = bucket.uploaded_by_the_previous_release().await;
+    assert_eq!(bucket.layout(&key).await, SealedLayout::UnboundStream);
+
+    let planned = migrations::plan(&bucket.backend, &bucket.cipher, Step::Contract)
+        .await
+        .unwrap();
+    assert_eq!(planned.last().unwrap().1.changed, 1, "{planned:?}");
+    assert_eq!(bucket.revision().await, (0, 0));
+
+    let applied = migrations::run_pending(&bucket.backend, &bucket.cipher, Step::Contract)
+        .await
+        .unwrap();
+
+    assert_eq!(applied.last().unwrap().1.changed, 1, "{applied:?}");
+    assert_eq!(bucket.layout(&key).await, SealedLayout::BoundStream);
+    assert_eq!(bucket.download().await, CONTENT);
+    assert_eq!(bucket.revision().await, (CURRENT_DATA_VERSION, STREAM_READER_FLOOR));
+}
+
+/// Left as it is, and the migration stays pending instead of counting it done.
+#[tokio::test]
+async fn an_object_the_key_does_not_open_is_not_rewritten() {
+    let mut bucket = Bucket::new();
+    let key = bucket.uploaded_by_the_previous_release().await;
+    let before = sealed_bytes(&bucket, &key).await;
+    bucket.cipher = Arc::new(Cipher::from_key(&[2; 32], CipherAlgorithm::XChaCha20Poly1305));
+
+    let applied = migrations::run_pending(&bucket.backend, &bucket.cipher, Step::Contract)
+        .await
+        .unwrap();
+
+    let (last, outcome) = applied.last().unwrap();
+    assert_eq!((last.name, outcome.incomplete), ("stored-formats", 1), "{outcome:?}");
+    assert_eq!(bucket.revision().await.0, PREVIOUS_RELEASE_REVISION);
+    assert_eq!(sealed_bytes(&bucket, &key).await, before);
+}
+
+/// Before the object itself, so that no binary that can't read it opens a
+/// bucket that holds it.
+#[tokio::test]
+async fn the_first_upload_shuts_the_previous_release_out() {
+    let bucket = Bucket::new();
+    assert_eq!(bucket.revision().await, (0, 0));
+
+    let key = bucket.upload().await;
+
+    assert_eq!(bucket.layout(&key).await, SealedLayout::BoundStream);
+    assert_eq!(bucket.revision().await, (0, STREAM_READER_FLOOR));
+}
+
+/// Too large for s3db to rewrite in memory. It stays readable, and holding the
+/// migration back for it would hold every later one back for good.
+#[tokio::test]
+async fn an_object_too_large_to_rewrite_does_not_keep_the_migration_pending() {
+    let bucket = Bucket::new();
+    let key = bucket.uploaded_by_the_previous_release().await;
+    let mut sealed = sealed_bytes(&bucket, &key).await;
+    sealed.resize(65 * 1024 * 1024, 0);
+    let etag = bucket.backend.get(&key).await.unwrap().1;
+    let _ = bucket.backend.put_cas(&key, sealed, etag.as_deref()).await.unwrap();
+
+    let applied = migrations::run_pending(&bucket.backend, &bucket.cipher, Step::Contract)
+        .await
+        .unwrap();
+
+    let outcome = &applied.last().unwrap().1;
+    assert_eq!(outcome.incomplete, 0, "{outcome:?}");
+    assert!(outcome.summary.contains("1 large object(s) kept"), "{outcome:?}");
+    assert_eq!(bucket.layout(&key).await, SealedLayout::UnboundStream);
+    assert_eq!(bucket.revision().await.0, CURRENT_DATA_VERSION);
+}
+
+#[tokio::test]
+async fn an_object_counts_its_own_size_in_either_format() {
+    let bucket = Bucket::new();
+    let size = CONTENT.len() as u64;
+
+    bucket.upload().await;
+    let ours = lfs_stats(bucket.backend.as_ref(), &bucket.uid).await.unwrap();
+    bucket.uploaded_by_the_previous_release().await;
+    let theirs = lfs_stats(bucket.backend.as_ref(), &bucket.uid).await.unwrap();
+
+    assert_eq!((ours.bytes, theirs.bytes), (size, size));
+    assert!(bucket.remote().lfs_object_exists(OID).await.unwrap());
+}

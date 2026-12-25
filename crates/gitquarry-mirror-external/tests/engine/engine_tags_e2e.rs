@@ -219,7 +219,7 @@ impl World {
         if !opts.protected_tags.is_empty() {
             let (mut config, etag) = repo.remote.get_repo_config().await.unwrap();
             config.protected_tags = opts.protected_tags.iter().map(ToString::to_string).collect();
-            gitquarry_core::storage::settings::put_repo_config(
+            let _ = gitquarry_core::storage::settings::put_repo_config(
                 ctx.backend().as_ref(),
                 repo.uid.as_str(),
                 &config,
@@ -233,7 +233,7 @@ impl World {
             .await
             .unwrap();
         settings.mirror_extra_hosts.push("example.invalid".to_string());
-        gitquarry_core::storage::settings::put_settings(
+        let _ = gitquarry_core::storage::settings::put_settings(
             ctx.backend().as_ref(),
             &settings,
             etag.as_deref(),
@@ -295,7 +295,7 @@ impl World {
             .unwrap()
             .unwrap();
         edit(&mut mirror);
-        domain::update(&self.ctx, &self.repo.uid, &mirror, &etag).await.unwrap();
+        let _ = domain::update(&self.ctx, &self.repo.uid, &mirror, &etag).await.unwrap();
     }
 
     async fn state(&self, name: &str) -> (Option<RefSyncStatus>, Option<RefStatusReason>) {
@@ -347,7 +347,7 @@ impl World {
             Some(sha) => manifest.refs.insert(tag(name), sha),
             None => manifest.refs.remove(&tag(name)),
         };
-        self.repo.remote.put_manifest(&manifest, etag.as_deref()).await.unwrap();
+        let _ = self.repo.remote.put_manifest(&manifest, etag.as_deref()).await.unwrap();
     }
 
     /// Deletes the tag here, the way a user's push would.

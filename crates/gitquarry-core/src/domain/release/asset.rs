@@ -455,7 +455,7 @@ pub async fn generate_source_archives(
             .tempfile()?
             .into_temp_path();
         tokio::fs::write(&tmp, &bytes).await?;
-        add_asset(
+        let added = add_asset(
             ctx,
             resolved,
             NewAsset {
@@ -470,6 +470,9 @@ pub async fn generate_source_archives(
             },
         )
         .await?;
+        if added == Cas::Conflict {
+            anyhow::bail!("{filename} wasn't added to the release, which kept changing");
+        }
     }
     Ok(())
 }

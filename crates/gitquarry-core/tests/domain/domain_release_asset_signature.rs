@@ -24,7 +24,7 @@ fn test_resolved(ctx: &AppContext) -> ResolvedRepo {
 async fn put_tag(resolved: &ResolvedRepo, tag: &str) {
     let mut manifest = Manifest::default();
     manifest.refs.insert(format!("refs/tags/{tag}"), "a".repeat(40));
-    resolved.remote.put_manifest(&manifest, None).await.unwrap();
+    let _ = resolved.remote.put_manifest(&manifest, None).await.unwrap();
 }
 
 fn gpg_available() -> bool {
@@ -91,7 +91,7 @@ async fn unsigned_asset_is_never_marked_verified() {
     let ctx = ctx(dir.path());
     let resolved = test_resolved(&ctx);
     put_tag(&resolved, "v1.0").await;
-    create(
+    let _ = create(
         &ctx,
         &resolved,
         "v1.0",
@@ -108,7 +108,7 @@ async fn unsigned_asset_is_never_marked_verified() {
     let asset_path = src_dir.path().join("a.bin");
     tokio::fs::write(&asset_path, b"hello").await.unwrap();
 
-    add_asset(
+    let _ = add_asset(
         &ctx,
         &resolved,
         NewAsset {
@@ -140,12 +140,12 @@ async fn signed_asset_verifies_against_the_uploaders_own_stored_key() {
     let resolved = test_resolved(&ctx);
     gitquarry_test_support::user(&ctx, "alice", false).await;
     let key = generate_key();
-    user::add_gpg_key(&ctx, "alice", &key.armored_public, Locale::En)
+    let _ = user::add_gpg_key(&ctx, "alice", &key.armored_public, Locale::En)
         .await
         .unwrap();
 
     put_tag(&resolved, "v1.0").await;
-    create(
+    let _ = create(
         &ctx,
         &resolved,
         "v1.0",
@@ -164,7 +164,7 @@ async fn signed_asset_verifies_against_the_uploaders_own_stored_key() {
     tokio::fs::write(&asset_path, data).await.unwrap();
     let signature = sign(&key, data);
 
-    add_asset(
+    let _ = add_asset(
         &ctx,
         &resolved,
         NewAsset {
@@ -199,12 +199,12 @@ async fn signed_asset_by_an_unrelated_key_is_not_verified() {
     // signed the asset below.
     let signer = generate_key();
     let other = generate_key();
-    user::add_gpg_key(&ctx, "alice", &other.armored_public, Locale::En)
+    let _ = user::add_gpg_key(&ctx, "alice", &other.armored_public, Locale::En)
         .await
         .unwrap();
 
     put_tag(&resolved, "v1.0").await;
-    create(
+    let _ = create(
         &ctx,
         &resolved,
         "v1.0",
@@ -223,7 +223,7 @@ async fn signed_asset_by_an_unrelated_key_is_not_verified() {
     tokio::fs::write(&asset_path, data).await.unwrap();
     let signature = sign(&signer, data);
 
-    add_asset(
+    let _ = add_asset(
         &ctx,
         &resolved,
         NewAsset {

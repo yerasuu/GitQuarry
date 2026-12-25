@@ -74,7 +74,8 @@ pub(super) async fn withdraw<C: Claim>(
 ) -> Result<()> {
     let (holder, etag) = index.resolve::<C>(backend, cipher, raw).await?;
     if let Some(etag) = etag.filter(|_| holder.is_some_and(|holder| holder.username() == username)) {
-        backend.delete_cas(&index.key(raw)?, &etag).await?;
+        // `Conflict`: another account holds it by now.
+        let _ = backend.delete_cas(&index.key(raw)?, &etag).await?;
     }
     Ok(())
 }
@@ -161,7 +162,7 @@ pub(super) async fn release_unused<C: Claim>(
         let (user, _etag) = get_user(backend, cipher, username).await?;
         if !user.is_some_and(|user| holds(&user)) {
             // `Conflict`: another account holds it by now.
-            backend.delete_cas(&index.key(raw)?, &etag).await?;
+            let _ = backend.delete_cas(&index.key(raw)?, &etag).await?;
         }
         Ok(())
     }

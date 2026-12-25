@@ -48,10 +48,10 @@ struct Bucket {
 impl Bucket {
     fn new(root: &Path) -> Self {
         Bucket {
-            backend: Arc::new(LocalBackend::new(&LocalParams {
-                bucket: root.to_string_lossy().to_string(),
-                engine: LocalEngine::Redb,
-            })),
+            backend: Arc::new(LocalBackend::new(&LocalParams::new(
+                root.to_string_lossy(),
+                LocalEngine::Redb,
+            ))),
             cipher: Arc::new(s3db_crypto::Cipher::derive("test passphrase", &[29u8; s3db_crypto::SALT_LEN]).unwrap()),
             removals: Arc::default(),
         }
@@ -224,7 +224,7 @@ async fn a_version_record_that_does_not_decrypt_keeps_every_blob() {
     let bucket = Bucket::new(dir.path());
     let alice = user('a');
     bucket.publish(&alice, "pkg", "1.0.0", b"bytes").await.unwrap();
-    bucket
+    let _ = bucket
         .backend
         .put_cas("artifacts/pkg/raw/odd/versions/1.0.json", b"garbage".to_vec(), None)
         .await
@@ -270,7 +270,7 @@ async fn a_package_being_deleted_takes_no_publish_until_the_delete_is_repeated()
     let (meta, etag) = records::get_package(backend, cipher, "npm", "pkg").await.unwrap();
     let mut meta = meta.unwrap();
     meta.deleting = true;
-    records::put_package(backend, cipher, "npm", "pkg", &meta, etag.as_deref())
+    let _ = records::put_package(backend, cipher, "npm", "pkg", &meta, etag.as_deref())
         .await
         .unwrap();
 
@@ -468,7 +468,7 @@ async fn a_delete_keeps_a_blob_a_version_written_meanwhile_uses() {
             }],
             ..Default::default()
         };
-        records::put_package_version(other.backend.as_ref(), &other.cipher, "npm", "pkg", &version, None)
+        let _ = records::put_package_version(other.backend.as_ref(), &other.cipher, "npm", "pkg", &version, None)
             .await
             .unwrap();
     });
@@ -520,7 +520,7 @@ async fn a_delete_overtaken_by_another_one_leaves_a_package_published_since_alon
             first.publish(&taker, "pkg", "1.0.0", b"new").await.unwrap();
             let mut tags = records::PackageTags::default();
             tags.0.insert("latest".to_string(), "1.0.0".to_string());
-            records::put_tags(first.backend.as_ref(), &first.cipher, "npm", "pkg", &tags, None)
+            let _ = records::put_tags(first.backend.as_ref(), &first.cipher, "npm", "pkg", &tags, None)
                 .await
                 .unwrap();
         });
@@ -732,7 +732,7 @@ async fn a_claim_that_does_not_decrypt_stops_publishes_and_keeps_every_blob() {
     bucket.publish(&alice, "pkg", "1.0.0", b"bytes").await.unwrap();
     let claim = "artifacts/quota/claim/current.json";
     let (_, etag) = bucket.backend.get(claim).await.unwrap();
-    bucket
+    let _ = bucket
         .backend
         .put_cas(claim, b"garbage".to_vec(), etag.as_deref())
         .await

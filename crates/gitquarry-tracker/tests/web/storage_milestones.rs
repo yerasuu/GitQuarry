@@ -7,10 +7,7 @@ use s3db_crypto::{Cipher, SALT_LEN};
 use std::sync::Arc;
 
 fn test_backend_and_cipher(root: &std::path::Path) -> (LocalBackend, Cipher) {
-    let backend = LocalBackend::new(&LocalParams {
-        bucket: root.to_string_lossy().to_string(),
-        engine: LocalEngine::Redb,
-    });
+    let backend = LocalBackend::new(&LocalParams::new(root.to_string_lossy(), LocalEngine::Redb));
     let cipher = Cipher::derive("test passphrase", &[19u8; SALT_LEN]).unwrap();
     (backend, cipher)
 }
@@ -93,7 +90,7 @@ async fn list_milestones_excludes_the_counter_and_sorts_newest_first() {
     for number in [1, 2, 3] {
         let n = next_milestone_number(backend.as_ref(), &cipher, &uid).await.unwrap();
         assert_eq!(n, number);
-        put_milestone(backend.as_ref(), &cipher, &uid, &sample(number), None)
+        let _ = put_milestone(backend.as_ref(), &cipher, &uid, &sample(number), None)
             .await
             .unwrap();
     }

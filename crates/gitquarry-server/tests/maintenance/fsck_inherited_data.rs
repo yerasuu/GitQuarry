@@ -190,7 +190,7 @@ async fn source(ctx: &AppContext) -> ResolvedRepo {
         created_at: before(),
         ..Default::default()
     };
-    put_milestone(backend.as_ref(), cipher, uid, &milestone, None)
+    let _ = put_milestone(backend.as_ref(), cipher, uid, &milestone, None)
         .await
         .unwrap();
     let board = Board {
@@ -204,7 +204,7 @@ async fn source(ctx: &AppContext) -> ResolvedRepo {
         }],
         next_card_id: 2,
     };
-    put_board(backend.as_ref(), cipher, uid, &board, None).await.unwrap();
+    let _ = put_board(backend.as_ref(), cipher, uid, &board, None).await.unwrap();
     source
 }
 
@@ -421,7 +421,8 @@ async fn an_unreadable_entry_fails_the_check_and_the_rest_is_still_reported() {
         let source = source(&ctx).await;
         let copy = old_copy(&ctx, &source, "bob/made", Some(copied_at())).await;
         let broken = format!("repos/{}/issues/7.json", copy.uid);
-        ctx.backend
+        let _ = ctx
+            .backend
             .put_cas(&broken, b"not sealed".to_vec(), None)
             .await
             .unwrap();

@@ -110,7 +110,7 @@ async fn commit_by_a_registered_gpg_key_shows_the_gitquarry_verified_badge() {
     let dir = tempfile::tempdir().unwrap();
     let (ctx, app, sha) = publish_commit(dir.path(), "alice@example.com", Some(home.path())).await;
     account(&ctx, "alice", Some("alice@example.com")).await;
-    user::add_gpg_key(&ctx, "alice", &armored, Locale::En).await.unwrap();
+    let _ = user::add_gpg_key(&ctx, "alice", &armored, Locale::En).await.unwrap();
 
     let html = get(&app, &format!("/team/proj?view=commit&sha={sha}"), None).await;
     assert!(

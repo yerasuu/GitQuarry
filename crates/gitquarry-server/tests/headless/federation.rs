@@ -21,6 +21,7 @@ use gitquarry_test_support::module_process::free_port;
 use gitquarry_test_support::private_file::write_private;
 use gitquarry_test_support::{Session, Work, federation_state, git, user};
 use gitquarry_wire::ipc::AcceptedTokens;
+use s3db::Entity;
 use std::net::SocketAddr;
 use std::path::Path;
 use std::sync::Arc;
@@ -130,7 +131,7 @@ async fn node_b(root: &Path) -> (Instance, Server) {
     git(work.path(), &["checkout", "-q", "-b", "topic"]).await;
     work.commit(&[("feature.txt", "new\n")], "a feature").await;
     work.push(&resolved, "refs/heads/main").await;
-    set_repo_perm(&ctx, "bob", REPO, Some(Permission::Reporter), Locale::En)
+    let _ = set_repo_perm(&ctx, "bob", REPO, Some(Permission::Reporter), Locale::En)
         .await
         .unwrap();
     serve_federation(root, &ctx, "node-b", &url, federation, internal).await;
@@ -346,7 +347,7 @@ async fn the_merge_requests_of_a_repo_a_node_does_not_list_open_with_its_token_a
             .await
             .unwrap()
             .unwrap();
-        set_repo_perm(&ctx, "bob", name, Some(Permission::Reporter), Locale::En)
+        let _ = set_repo_perm(&ctx, "bob", name, Some(Permission::Reporter), Locale::En)
             .await
             .unwrap();
     }
@@ -510,7 +511,7 @@ async fn a_node_without_a_ui_links_becomes_a_sister_bans_and_gossips() {
         banned: false,
         ..stored.unwrap()
     };
-    access::put_peer(bucket.backend().as_ref(), &bucket.cipher, &twin, None)
+    let _ = access::put_peer(bucket.backend().as_ref(), &bucket.cipher, &twin, None)
         .await
         .unwrap();
     let ban_column = |list: &str| -> Vec<String> {
@@ -608,7 +609,7 @@ async fn an_unban_that_lifts_only_some_bans_is_audited() {
             banned: true,
             ..Default::default()
         };
-        access::put_peer(backend.as_ref(), &ctx.cipher, &peer, None)
+        let _ = access::put_peer(backend.as_ref(), &ctx.cipher, &peer, None)
             .await
             .unwrap();
     }
@@ -674,7 +675,7 @@ async fn an_unlink_that_fails_partway_is_audited() {
         sister_confirmed: true,
         ..Default::default()
     };
-    access::put_peer(backend.as_ref(), &ctx.cipher, &sister, None)
+    let _ = access::put_peer(backend.as_ref(), &ctx.cipher, &sister, None)
         .await
         .unwrap();
     let held = instance.bucket().join(".conf/peer-tokens/bob");
@@ -715,7 +716,7 @@ async fn a_sister_end_that_fails_partway_is_audited() {
         sister_confirmed: true,
         ..Default::default()
     };
-    access::put_peer(backend.as_ref(), &ctx.cipher, &sister, None)
+    let _ = access::put_peer(backend.as_ref(), &ctx.cipher, &sister, None)
         .await
         .unwrap();
     let held = instance.bucket().join(".conf/peer-tokens");

@@ -9,7 +9,7 @@ use crate::validate::instance_key;
 use anyhow::{Result, bail};
 use futures::stream::{StreamExt, TryStreamExt};
 use gitquarry_i18n::web::federation_peers as t;
-use s3db::{Backend, Cas, Cipher};
+use s3db::{Backend, Cas, Cipher, Entity};
 use std::collections::HashSet;
 
 const MAX_PEER_NAME_LEN: usize = 128;

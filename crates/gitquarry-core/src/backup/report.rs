@@ -86,7 +86,7 @@ pub struct ClassStat {
 }
 
 #[derive(Debug, Default, Serialize, Deserialize, Entity)]
-#[entity(collection = ".conf/backup-runs")]
+#[entity(collection = ".conf/backup-runs", without_history)]
 pub struct BackupRun {
     /// `<zero-padded millis>-<random>` — lexicographic order is
     /// chronological order, same scheme (and same reasoning) as

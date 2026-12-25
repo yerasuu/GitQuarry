@@ -3,9 +3,9 @@ use gitquarry_test_support::{backend, cipher};
 use std::collections::BTreeSet;
 
 use gitquarry_federation::access;
-use gitquarry_federation::entities::AccessToken;
+use gitquarry_federation::entities::{AccessToken, AccessTokenIndexes};
 use gitquarry_wire::Uid;
-use s3db::{Backend, Cipher, list_all_keys};
+use s3db::{Backend, Cipher, Entity, list_all_keys};
 
 #[tokio::test]
 async fn create_rejects_an_empty_repo_set() {
@@ -98,7 +98,7 @@ async fn revoking_a_token_purges_the_copy_an_earlier_revocation_left() {
     let (old, _) = mint("old").await.unwrap().unwrap();
     // Revoked the way a server without the purge did, keeping the archive.
     AccessToken::delete(backend, &cipher, old.uid.as_str()).await.unwrap();
-    old.release_token_hash(backend).await.unwrap();
+    old.release_token_hash(backend, &cipher).await.unwrap();
     assert!(!keys_holding(backend, &cipher, &old.token_hash).await.is_empty());
     let (kept, _) = mint("kept").await.unwrap().unwrap();
     let (other, _) = mint("other").await.unwrap().unwrap();

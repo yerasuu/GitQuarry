@@ -11,8 +11,8 @@ use std::sync::Arc;
 
 /// Column `A` holds one note, column `B` is empty.
 async fn two_columns(f: &TrackerFixture) {
-    board::add_column(&f.tracker, &f.target, "A").await.unwrap();
-    board::add_column(&f.tracker, &f.target, "B").await.unwrap();
+    let _ = board::add_column(&f.tracker, &f.target, "A").await.unwrap();
+    let _ = board::add_column(&f.tracker, &f.target, "B").await.unwrap();
     let note = CardRef::Note("remember".into());
     board::add_card(&f.tracker, &f.target, 0, note, "alice", Locale::En)
         .await
@@ -21,7 +21,7 @@ async fn two_columns(f: &TrackerFixture) {
 
 async fn page_as(f: &TrackerFixture, name: &str, perm: Permission) -> String {
     gitquarry_test_support::user(&f.ctx, name, false).await;
-    user::set_repo_perm(&f.ctx, name, "team/proj", Some(perm), Locale::En)
+    let _ = user::set_repo_perm(&f.ctx, name, "team/proj", Some(perm), Locale::En)
         .await
         .unwrap();
     let app = gitquarry_webui::webui::router(Arc::clone(&f.ctx));

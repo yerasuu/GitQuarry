@@ -14,7 +14,7 @@ use std::sync::Arc;
 
 async fn manager(f: &TrackerFixture) -> (axum::Router, Session) {
     gitquarry_test_support::user(&f.ctx, "alice", false).await;
-    user::set_repo_perm(&f.ctx, "alice", "team/proj", Some(Permission::Developer), Locale::En)
+    let _ = user::set_repo_perm(&f.ctx, "alice", "team/proj", Some(Permission::Developer), Locale::En)
         .await
         .unwrap();
     let app = gitquarry_webui::webui::router(Arc::clone(&f.ctx));
@@ -134,8 +134,8 @@ async fn a_refused_query_and_a_flash_are_announced() {
 #[tokio::test]
 async fn the_board_names_its_icon_buttons_and_labels_its_column_forms() {
     let f = tracker_fixture(&[]).await;
-    board::add_column(&f.tracker, &f.target, "todo").await.unwrap();
-    board::add_column(&f.tracker, &f.target, "done").await.unwrap();
+    let _ = board::add_column(&f.tracker, &f.target, "todo").await.unwrap();
+    let _ = board::add_column(&f.tracker, &f.target, "done").await.unwrap();
     board::add_card(&f.tracker, &f.target, 0, CardRef::Note("n".into()), "alice", Locale::En)
         .await
         .unwrap();

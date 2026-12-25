@@ -18,7 +18,7 @@ use tracing::{info, warn};
 /// on: one collection per uid, and the instance's own uid is empty.
 const PEER_TOKENS: &str = ".conf/peer-tokens/";
 /// `gitquarry_federation::entities::Peer`'s collection.
-const PEERS: Collection = Collection::new(".conf/peers");
+const PEERS: Collection = Collection::new(".conf/peers").without_history();
 
 struct Orphan {
     peer: String,
@@ -159,6 +159,7 @@ async fn orphan_etag(backend: &dyn Backend, cipher: &Cipher, peer: &str, key: &s
         return Ok(Some(etag));
     };
     let (secret, _) = Collection::new(PEER_TOKENS)
+        .without_history()
         .get::<Value>(backend, cipher, peer)
         .await
         .with_context(|| format!("reading the secret of {peer}"))?;

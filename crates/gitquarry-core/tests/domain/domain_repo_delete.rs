@@ -217,7 +217,7 @@ async fn restore_is_refused_while_a_purge_claims_the_repo() {
         purge_started_at: Some(now_secs()),
         ..current
     };
-    storage::settings::put_repo_config(
+    let _ = storage::settings::put_repo_config(
         ctx.backend().as_ref(),
         resolved.uid.as_str(),
         &claimed,
@@ -260,7 +260,7 @@ async fn sweep_purges_only_repos_past_their_grace_window() {
         deleted_at: Some(now_secs() - repo::DELETE_GRACE_SECS - 100),
         ..current
     };
-    storage::settings::put_repo_config(
+    let _ = storage::settings::put_repo_config(
         ctx.backend().as_ref(),
         expired.uid.as_str(),
         &backdated,
@@ -322,7 +322,7 @@ async fn a_wipe_that_leaves_objects_fails_and_can_run_again() {
         .unwrap()
         .unwrap();
     let stuck = format!("repos/{}/objects/pack/stuck.pack", resolved.uid.as_str());
-    ctx.backend().put_cas(&stuck, b"pack".to_vec(), None).await.unwrap();
+    let _ = ctx.backend().put_cas(&stuck, b"pack".to_vec(), None).await.unwrap();
     let lock = bucket.join(format!("{stuck}.s3dblock"));
     std::fs::set_permissions(&lock, std::fs::Permissions::from_mode(0o400)).unwrap();
     repo::delete(&ctx, &resolved, "team/proj").await.unwrap();
@@ -421,7 +421,7 @@ async fn a_deleted_or_purging_repo_cannot_be_moved() {
         purge_started_at: Some(now_secs()),
         ..current
     };
-    storage::settings::put_repo_config(
+    let _ = storage::settings::put_repo_config(
         ctx.backend().as_ref(),
         resolved.uid.as_str(),
         &claimed,

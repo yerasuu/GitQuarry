@@ -141,7 +141,7 @@ async fn pass_repo(inner: &Arc<Inner>, uid: &Uid, now: u64, sends: &mut JoinSet<
         };
         let Some(stored) = stored else {
             let key = collection.key(id.as_str())?;
-            backend.delete(&key).await?;
+            crate::storage::all_deleted(backend.delete(&key).await?)?;
             queue::drop_pointer(ctx, uid, &hook_id, &id).await;
             continue;
         };
