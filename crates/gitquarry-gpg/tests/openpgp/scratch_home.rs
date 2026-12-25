@@ -49,7 +49,7 @@ fn shutting_down_the_runtime_leaves_no_scratch_keyring_or_gpg() {
     )
     .unwrap();
     let out = Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", "shut_down_while_gpg_runs"])
+        .args(["--exact", "scratch_home::shut_down_while_gpg_runs"])
         .env("PATH", path)
         .env("TMPDIR", &tmp)
         .env(LAB, lab.path())

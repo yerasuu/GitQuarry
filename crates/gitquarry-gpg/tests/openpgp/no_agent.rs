@@ -82,7 +82,7 @@ fn checking_a_key_or_a_signature_starts_no_agent() {
     )
     .unwrap();
     let out = Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", "check_under_the_wrapper"])
+        .args(["--exact", "no_agent::check_under_the_wrapper"])
         .env("PATH", path)
         .env(LAB, lab.path())
         .output()
