@@ -298,10 +298,12 @@ async fn read_stream_sealed(b: &Arc<dyn Backend>, c: &Cipher, key: &str) -> Vec<
 
 /// A pack and an LFS object (one over the 1 MiB cut-off) every blob snapshot
 /// below captures, plus one pack only the newer snapshot sees.
-const BLOBS: [(&str, usize); 3] = [
+const BLOBS: [(&str, usize); 5] = [
     ("repos/r1/objects/pack/pack-aa.pack", 300),
+    ("repos/r1/objects/pack/pack-aa.idx", 150),
     ("repos/r1/lfs/big", (1 << 20) + 7),
     ("repos/r1/objects/pack/pack-new.pack", 400),
+    ("repos/r1/objects/pack/pack-new.idx", 150),
 ];
 
 fn body(len: usize) -> Vec<u8> {
@@ -316,7 +318,7 @@ async fn pruning_a_blob_snapshot_keeps_the_newer_snapshots_copies_and_the_live_b
     let c = cipher();
     let classes = snapshot::classes(&Selection::default(), Blobs::Capture);
     for (i, id) in ["snap1", "snap2"].into_iter().enumerate() {
-        for &(key, len) in &BLOBS[..2 + i] {
+        for &(key, len) in &BLOBS[..3 + 2 * i] {
             put_stream_sealed(&live, &c, key, &body(len)).await;
         }
         let mut run = BackupRun::starting("self", Trigger::Cli);
