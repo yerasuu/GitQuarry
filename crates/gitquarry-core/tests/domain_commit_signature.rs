@@ -14,7 +14,7 @@ use gitquarry_core::domain::commit_signature::{CommitSigner, verified_signer};
 use gitquarry_core::storage::commit_sig::{bump_signing_epoch, signing_epoch};
 use gitquarry_core::storage::{Backend, Cas};
 use gitquarry_i18n::Locale;
-use gitquarry_test_support::{account, ctx};
+use gitquarry_test_support::{GpgHome, account, ctx};
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -25,7 +25,7 @@ fn gpg_available() -> bool {
 
 struct SignedRepo {
     _work: tempfile::TempDir,
-    _gpg_homedir: tempfile::TempDir,
+    _gpg_homedir: GpgHome,
     git_dir: std::path::PathBuf,
     signed_sha: String,
     armored_public: String,
@@ -35,12 +35,7 @@ struct SignedRepo {
 /// `test@example.com`, plus that key's armored public half — everything
 /// `verified_signer` needs to reach a real verdict instead of a stub.
 fn setup_signed_repo() -> SignedRepo {
-    let gpg_homedir = tempfile::tempdir().unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(gpg_homedir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
-    }
+    let gpg_homedir = GpgHome::new();
     let batch = "\
 %no-protection
 Key-Type: eddsa

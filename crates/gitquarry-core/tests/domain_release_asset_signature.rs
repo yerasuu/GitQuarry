@@ -10,7 +10,7 @@ use gitquarry_core::domain::release::{NewAsset, add_asset, create};
 use gitquarry_core::storage::remote::{Manifest, Remote};
 use gitquarry_core::storage::uid::Uid;
 use gitquarry_i18n::Locale;
-use gitquarry_test_support::ctx;
+use gitquarry_test_support::{GpgHome, ctx};
 use std::sync::Arc;
 
 fn test_resolved(ctx: &AppContext) -> ResolvedRepo {
@@ -32,17 +32,12 @@ fn gpg_available() -> bool {
 }
 
 struct TestKey {
-    homedir: tempfile::TempDir,
+    homedir: GpgHome,
     armored_public: String,
 }
 
 fn generate_key() -> TestKey {
-    let homedir = tempfile::tempdir().unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(homedir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
-    }
+    let homedir = GpgHome::new();
     let batch = "\
 %no-protection
 Key-Type: eddsa

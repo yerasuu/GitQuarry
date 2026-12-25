@@ -3,7 +3,7 @@
 //! commit. Skipped (not failed) if `gpg` isn't on `PATH`.
 
 use gitquarry_core::git;
-use gitquarry_test_support::Work;
+use gitquarry_test_support::{GpgHome, Work};
 
 fn gpg_available() -> bool {
     std::process::Command::new("gpg").arg("--version").output().is_ok()
@@ -11,7 +11,7 @@ fn gpg_available() -> bool {
 
 struct SignedRepo {
     _work: Work,
-    _gpg_homedir: tempfile::TempDir,
+    _gpg_homedir: GpgHome,
     git_dir: std::path::PathBuf,
     signed_sha: String,
     unsigned_sha: String,
@@ -19,12 +19,7 @@ struct SignedRepo {
 }
 
 async fn setup_signed_repo() -> SignedRepo {
-    let gpg_homedir = tempfile::tempdir().unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(gpg_homedir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
-    }
+    let gpg_homedir = GpgHome::new();
     let batch = "\
 %no-protection
 Key-Type: eddsa

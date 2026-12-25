@@ -12,6 +12,7 @@ pub mod fake_gitlab;
 mod fake_proxy;
 mod git;
 mod git_flood;
+mod gpg;
 pub mod interrupted;
 pub mod leaving_client;
 mod logs;
@@ -24,6 +25,7 @@ mod web;
 pub use fake_proxy::FakeProxy;
 pub use git::{Work, git};
 pub use git_flood::{FLOOD_ERROR, Flood, ManyRefs, flooding_remote, many_refs_remote, work_remote};
+pub use gpg::GpgHome;
 pub use logs::warnings;
 pub use tracker::{
     CoreApiPort, TrackerFixture, serve_core_tracker_api, spawn_counted_tracker, spawn_tracker, tracker_fixture,

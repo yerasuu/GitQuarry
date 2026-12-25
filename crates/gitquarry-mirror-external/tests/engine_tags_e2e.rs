@@ -18,7 +18,7 @@ use gitquarry_mirror_external::access::{
 };
 use gitquarry_mirror_external::domain;
 use gitquarry_mirror_external::engine::{SyncReport, SyncTrigger, sync_mirror_once};
-use gitquarry_test_support::{Work, ctx, git};
+use gitquarry_test_support::{GpgHome, Work, ctx, git};
 use std::path::{Path, PathBuf};
 use tokio::process::Command;
 
@@ -36,7 +36,9 @@ fn tag(name: &str) -> String {
 /// Throwaway signing identity and the git configuration that uses it.
 struct Signer {
     name: &'static str,
-    dir: tempfile::TempDir,
+    _dir: tempfile::TempDir,
+    /// `GNUPGHOME` of the gpg signer, stopped with it.
+    _gnupg: Option<GpgHome>,
     env: Vec<(&'static str, String)>,
     config: Vec<String>,
 }
@@ -65,23 +67,23 @@ impl Signer {
         Some(Signer {
             name: "ssh",
             env: vec![("HOME", dir.path().display().to_string())],
-            dir,
+            _dir: dir,
+            _gnupg: None,
             config,
         })
     }
 
     async fn gpg() -> Option<Signer> {
         let dir = tempfile::tempdir_in(std::env::var_os("TMPDIR").unwrap_or("/tmp".into())).ok()?;
-        let home = dir.path().join("gnupg");
-        std::fs::create_dir(&home).ok()?;
-        std::fs::set_permissions(&home, std::os::unix::fs::PermissionsExt::from_mode(0o700)).ok()?;
+        let home = GpgHome::new();
         let signer = Signer {
             name: "gpg",
             env: vec![
                 ("HOME", dir.path().display().to_string()),
-                ("GNUPGHOME", home.display().to_string()),
+                ("GNUPGHOME", home.path().display().to_string()),
             ],
-            dir,
+            _dir: dir,
+            _gnupg: Some(home),
             config: vec![
                 "gpg.format=openpgp".to_string(),
                 "user.signingkey=test@example.com".to_string(),
@@ -138,18 +140,6 @@ impl Signer {
             .unwrap()
             .status
             .success()
-    }
-}
-
-impl Drop for Signer {
-    fn drop(&mut self) {
-        if self.name == "gpg" {
-            // Stops the gpg-agent this signer's key generation started.
-            let _ = std::process::Command::new("gpgconf")
-                .env("GNUPGHOME", self.dir.path().join("gnupg"))
-                .args(["--kill", "gpg-agent"])
-                .status();
-        }
     }
 }
 

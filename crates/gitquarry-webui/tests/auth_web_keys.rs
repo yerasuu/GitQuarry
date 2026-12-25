@@ -180,8 +180,7 @@ async fn a_private_key_pasted_by_mistake_is_not_echoed() {
 
 /// The armored private half of a throwaway key, or `None` without `gpg`.
 fn private_gpg_key() -> Option<String> {
-    let homedir = tempfile::tempdir().unwrap();
-    std::fs::set_permissions(homedir.path(), std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+    let homedir = gitquarry_test_support::GpgHome::new();
     let gpg = |args: &[&str]| {
         std::process::Command::new("gpg")
             .args(["--batch", "--no-tty", "--pinentry-mode", "loopback", "--passphrase", ""])

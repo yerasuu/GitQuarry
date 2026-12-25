@@ -5,19 +5,14 @@
 use gitquarry_core::auth::access;
 use gitquarry_core::auth::domain::user;
 use gitquarry_i18n::Locale;
-use gitquarry_test_support::account;
+use gitquarry_test_support::{GpgHome, account};
 
 fn gpg_available() -> bool {
     std::process::Command::new("gpg").arg("--version").output().is_ok()
 }
 
 fn generate_key() -> String {
-    let homedir = tempfile::tempdir().unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(homedir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
-    }
+    let homedir = GpgHome::new();
     let batch = "\
 %no-protection
 Key-Type: eddsa

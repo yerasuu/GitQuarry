@@ -5,10 +5,11 @@
 //! fails" tolerance other environment-dependent tests in this workspace
 //! already have.
 
+use gitquarry_test_support::GpgHome;
 use std::process::Command;
 
 struct TestKey {
-    homedir: tempfile::TempDir,
+    homedir: GpgHome,
     armored_public: String,
 }
 
@@ -24,12 +25,7 @@ fn generate_key() -> TestKey {
 /// sign) in the past and already be past its `expire` by the time the test
 /// verifies against the real clock.
 fn generate_key_at(expire: &str, faked_time: Option<&str>) -> TestKey {
-    let homedir = tempfile::tempdir().unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(homedir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
-    }
+    let homedir = GpgHome::new();
     let batch = format!(
         "\
 %no-protection

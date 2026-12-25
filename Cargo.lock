@@ -2100,6 +2100,7 @@ version = "0.7.0"
 dependencies = [
  "anyhow",
  "gitquarry-config",
+ "gitquarry-test-support",
  "tempfile",
  "tokio",
  "tracing",

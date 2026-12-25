@@ -7,7 +7,7 @@ use gitquarry_core::app::AppContext;
 use gitquarry_core::auth::domain::user;
 use gitquarry_core::storage::entities::Visibility;
 use gitquarry_i18n::Locale;
-use gitquarry_test_support::{Session, Work, account, ctx, git};
+use gitquarry_test_support::{GpgHome, Session, Work, account, ctx, git};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -23,13 +23,8 @@ fn gpg_available() -> bool {
 
 /// A throwaway ed25519 key for `email` in its own `GNUPGHOME`, plus its
 /// armored public half.
-fn gpg_key(email: &str) -> (tempfile::TempDir, String) {
-    let home = tempfile::tempdir().unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(home.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
-    }
+fn gpg_key(email: &str) -> (GpgHome, String) {
+    let home = GpgHome::new();
     let batch = home.path().join("batch");
     std::fs::write(
         &batch,

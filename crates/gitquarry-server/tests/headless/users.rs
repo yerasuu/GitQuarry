@@ -6,8 +6,8 @@ use gitquarry_auth_crypto::{password, webauthn};
 use gitquarry_core::auth::access;
 use gitquarry_core::auth::entities::{Permission, User};
 use gitquarry_core::storage::audit;
-use gitquarry_test_support::PASSWORD;
 use gitquarry_test_support::authenticator::{Authenticator, Key, UP, UV, live_code};
+use gitquarry_test_support::{GpgHome, PASSWORD};
 
 /// An initialised instance with the account `bob`.
 async fn with_bob(dir: &std::path::Path) -> Instance {
@@ -106,7 +106,7 @@ async fn ssh_keys_are_added_listed_and_removed() {
 async fn gpg_keys_are_added_once_and_a_private_one_never() {
     let dir = tempfile::tempdir().unwrap();
     let instance = with_bob(dir.path()).await;
-    let home = dir.path().join("gnupg");
+    let home = GpgHome::new();
     let gpg = |args: &[&str]| {
         let out = std::process::Command::new("gpg")
             .args([
@@ -118,15 +118,13 @@ async fn gpg_keys_are_added_once_and_a_private_one_never() {
                 "",
                 "--homedir",
             ])
-            .arg(&home)
+            .arg(home.path())
             .args(args)
             .output()
             .unwrap();
         assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
         String::from_utf8(out.stdout).unwrap()
     };
-    std::fs::create_dir(&home).unwrap();
-    std::fs::set_permissions(&home, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
     gpg(&["--quick-gen-key", "bob@example.com", "ed25519", "sign", "never"]);
     let private = gpg(&["--armor", "--export-secret-keys"]);
     let public = gpg(&["--armor", "--export"]);
