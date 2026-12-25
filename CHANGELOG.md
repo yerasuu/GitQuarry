@@ -1069,23 +1069,18 @@ serves for the running version.
   a push-only mirror). Later syncs delete as configured.
 - Sync every external mirror that pulls before upgrading, and fix what it
   reports. An earlier version could show a branch or tag as in sync without
-  having stored it, and syncing on that version doesn't store it: the first
-  sync after upgrading does, if it runs on the same `--mirrors-dir`. So
-  with several instances start first the one that was syncing the mirrors, and
-  let that sync finish before anyone pushes. That instance keeps what wasn't
-  stored when it starts, and before a push, a merge or a change on the web or
-  through the API: the next sync pulls it again if the forge has it, and its
-  commits can be restored from the mirror's page either way. With it stopped,
-  `gitquarry repo set ... default-branch`, `repack --apply`, `mirror sync`,
-  `mirror force --apply`, `mirror restore --apply` and `mirror restore-forced`
-  do the same if they find its mirrors directory: one given only as the
-  `--mirrors-dir` flag has to be in `GITQUARRY_MIRRORS_DIR` for them. If another
-  instance changes the repository before any of that, the
-  branch or tag is dropped, and what is left can't be told from one deleted
-  here. With `deletions` on it is still
+  having stored it, and syncing again on that version doesn't store it.
+- After upgrading, start the server on the same mirrors directory
+  (`--mirrors-dir`); with several instances, start first the one that was
+  syncing the mirrors. Until its first sync ends, don't push through another
+  instance or run commands that write to a repository. It keeps what wasn't
+  stored: a mirror that pulls gets it again if the forge still has it, and the
+  commits can be restored from the mirrors tab for the mirror's retention (30
+  days by default). If the repository changes elsewhere before that, the branch
+  or tag is dropped and reads as deleted here: with `deletions` on it is still
   pulled again from the forge, as said above; with `deletions` off it shows as
-  diverged, and pushing it here from a clone brings it back. Commits that the
-  forge no longer has either are lost.
+  diverged, and pushing it from a clone brings it back. Commits that neither
+  the forge nor a clone has are then lost.
 
 ## [0.7.0] — 2026-12-19
 
