@@ -32,6 +32,9 @@ region = "us-east-1"
 access_key_id = "gitquarry"
 secret_access_key = "gitquarry-test-only"
 path_style = true
+## The endpoint above is plain http://, refused unless this opts in. Remove it
+## for an https:// endpoint.
+allow_insecure_http = true
 passphrase = "local-test-passphrase-not-secret"
 
 ## Required: what this instance calls itself to others, in gossip and in a

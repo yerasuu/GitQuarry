@@ -19,6 +19,9 @@ region = "us-east-1"
 access_key_id = "gitquarry"
 secret_access_key = "gitquarry-test-only"
 path_style = true
+## The endpoint above is plain http://, refused unless this opts in. Remove it
+## for an https:// endpoint.
+allow_insecure_http = true
 
 ## Required, non-empty: must match the bucket's own passphrase in
 ## gitquarry.toml, the tracker never picks its own.
