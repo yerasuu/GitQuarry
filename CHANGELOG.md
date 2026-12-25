@@ -258,6 +258,7 @@ serves for the running version.
 - The rest of what looks at a branch or tag right after a push no longer goes by the refs from before it, for up to `resilience.cache.ttl`: choosing the default branch, protecting branches and tags, requiring signed commits and releasing a tag were refused, and the merge request page could show a conflict already solved, or none where there was one. A merge landed the source branch as it was before the push, also past an `If-Match` read before it, or merged a request just closed on another instance.
 - Security: a request left half sent to the setup wizard, which needs no token, no longer keeps the server from starting once the setup is done. It waits 5 seconds at most for the requests still open.
 - `gitquarry-tracker`, `gitquarry-artifacts` and `gitquarry-federation` fail a call that the bucket doesn't answer in two minutes, as the server does; at startup they end with an error. They waited for good. Uploads get longer by their size, and a download goes on while it keeps moving.
+- The retention of a backup no longer loads a whole pack (up to 1 GiB) into memory to find out whether an object it had noted as deleted is back in the bucket.
 - A server that opened a repository while `gitquarry repack` was running on it no longer keeps the deleted packs in its local copy until the next push.
 - Dragging a card between board columns updates both columns' counters and the over-limit mark, without reloading.
 - Failed badges and code inside error messages are readable in the dark theme.

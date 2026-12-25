@@ -8,6 +8,7 @@ use gitquarry_core::crypto::{Cipher, CompressionStrategy};
 use gitquarry_core::storage::Backend;
 use gitquarry_test_support::undeletable::Undeletable;
 use gitquarry_test_support::{backend, cipher, no_kept_objects};
+use s3db::{CacheConfig, CachedBackend, InMemoryMetrics, MeteredBackend};
 use std::sync::Arc;
 
 const ENCRYPTION_KEY: &str = ".conf/encryption.json";
@@ -198,6 +199,47 @@ async fn an_orphan_that_comes_back_loses_its_note_and_survives() {
     assert_eq!(outcome.deleted, 0, "the grace period must measure continuous absence");
     assert_eq!(outcome.noted, 1);
     assert!(exists(&dest, "repos/r1/objects/pack/pack-gone.pack").await);
+}
+
+/// The object can be a pack of 1 GiB, and a `get` holds all of it in memory.
+#[tokio::test]
+async fn an_orphan_that_came_back_is_recognized_without_downloading_it() {
+    let src_dir = tempfile::tempdir().unwrap();
+    let dest_dir = tempfile::tempdir().unwrap();
+    let (src, dest, c) = synced_pair(src_dir.path(), dest_dir.path()).await;
+    let grace = 7 * DAY;
+    prune::prune_replica(&src, &dest, &c, Selection::default(), grace, DAY, no_kept_objects)
+        .await
+        .unwrap();
+    put(&src, "repos/r1/objects/pack/pack-gone.pack", b"doomed").await;
+    let metrics = Arc::new(InMemoryMetrics::default());
+    let src: Arc<dyn Backend> = Arc::new(MeteredBackend::new(src, metrics.clone()));
+
+    let outcome = prune::prune_replica(&src, &dest, &c, Selection::default(), grace, 2 * DAY, no_kept_objects)
+        .await
+        .unwrap();
+
+    assert_eq!(outcome.cleared, 1);
+    assert_eq!(metrics.counter_value("s3db_backend_get_total"), None);
+}
+
+/// The server's cache still has the pack that a repack in another process deleted.
+#[tokio::test]
+async fn an_orphan_still_in_the_read_cache_keeps_its_note() {
+    let src_dir = tempfile::tempdir().unwrap();
+    let dest_dir = tempfile::tempdir().unwrap();
+    let (src, dest, c) = synced_pair(src_dir.path(), dest_dir.path()).await;
+    let gone = "repos/r1/objects/pack/pack-gone.pack";
+    put(&src, gone, b"doomed").await;
+    let server: Arc<dyn Backend> = Arc::new(CachedBackend::new(Arc::clone(&src), CacheConfig::default()));
+    assert!(exists(&server, gone).await);
+    delete(&src, gone).await;
+
+    let outcome = prune::prune_replica(&server, &dest, &c, Selection::default(), 7 * DAY, DAY, no_kept_objects)
+        .await
+        .unwrap();
+
+    assert_eq!((outcome.noted, outcome.cleared), (1, 0));
 }
 
 #[tokio::test]

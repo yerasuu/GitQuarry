@@ -231,8 +231,7 @@ pub async fn prune_replica(
             .get::<Orphan>(dest.as_ref(), dest_cipher, &name)
             .await?;
         let Some(note) = note else { continue };
-        let (_, src_etag) = src.get(&note.key).await?;
-        if src_etag.is_some() {
+        if stored(src.as_ref(), &note.key).await? {
             forget(dest, dest_cipher, &name).await?;
             outcome.cleared += 1;
         }
