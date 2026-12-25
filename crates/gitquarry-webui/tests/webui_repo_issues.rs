@@ -8,6 +8,7 @@ use gitquarry_core::auth::entities::Permission;
 use gitquarry_i18n::Locale;
 use gitquarry_test_support::{Page, Session, TrackerFixture, tracker_fixture};
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 async fn get(f: &TrackerFixture, query: &str) -> Page {
     let app = gitquarry_webui::webui::router(Arc::clone(&f.ctx));
@@ -455,4 +456,61 @@ async fn bulk_refuses_a_selection_over_the_cap() {
     fields.extend(numbers.iter().map(|n| ("numbers", n.as_str())));
     let page = carol.post(&app, "/_issues/bulk", &fields).await;
     assert_eq!(page.status, StatusCode::BAD_REQUEST, "{}", page.body);
+}
+
+async fn file_issue(f: &TrackerFixture, title: &str) {
+    gitquarry_tracker::domain::issue::create(&f.tracker, &f.target, title, "b", "alice")
+        .await
+        .unwrap();
+}
+
+async fn comment(f: &TrackerFixture, number: u64, body: &str) {
+    gitquarry_tracker::domain::issue::add_comment(&f.tracker, &f.target, number, "alice", body, Locale::En)
+        .await
+        .unwrap();
+}
+
+/// The issue page, with how many calls it made to the tracker.
+async fn view_counting(f: &TrackerFixture, query: &str) -> (String, usize) {
+    let before = f.tracker_calls.load(Ordering::SeqCst);
+    let html = view(f, query).await;
+    (html, f.tracker_calls.load(Ordering::SeqCst) - before)
+}
+
+/// Anyone who can read the repo opens this page, so what it asks the tracker
+/// must not grow with the thread.
+#[tokio::test]
+async fn an_issue_page_looks_every_mention_of_the_thread_up_at_once() {
+    let f = tracker_fixture(&[]).await;
+    file_issue(&f, "one").await;
+    file_issue(&f, "two").await;
+    comment(&f, 1, "after #2, not #100").await;
+    let (_, calls_for_one) = view_counting(&f, "view=issue&number=1").await;
+
+    for n in 1..12 {
+        comment(&f, 1, &format!("after #2, not #{}", 100 + n)).await;
+    }
+    let (html, calls) = view_counting(&f, "view=issue&number=1").await;
+
+    assert_eq!(calls, calls_for_one);
+    assert_eq!(html.matches(">#2</a>").count(), 12, "{html}");
+    assert!(!html.contains(">#100</a>"), "{html}");
+}
+
+/// Only so many numbers are looked up for one page, whatever its comments say;
+/// the rest stay text.
+#[tokio::test]
+async fn mentions_past_what_an_issue_page_looks_up_stay_text() {
+    let f = tracker_fixture(&[]).await;
+    file_issue(&f, "one").await;
+    file_issue(&f, "two").await;
+    for n in 1..=4_u64 {
+        let missing: Vec<String> = (0..50).map(|i| format!("!{}", 1000 * n + i)).collect();
+        comment(&f, 1, &missing.join(" ")).await;
+    }
+    comment(&f, 1, "see #2").await;
+
+    let html = view(&f, "view=issue&number=1").await;
+
+    assert!(html.contains("see #2"), "{html}");
 }

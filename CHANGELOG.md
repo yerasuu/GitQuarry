@@ -228,6 +228,7 @@ serves for the running version.
 
 ### Fixed
 
+- An issue or merge request page looks all the `#N`/`!N` mentions of its thread up in one go instead of comment by comment, and links at most 200 distinct ones per page.
 - Checking a GPG key or signature no longer starts `gpg-agent` and `scdaemon` for its scratch keyring; they could stay running when the server or a command stopped before removing it.
 - The milestones page looks up all the issues its descriptions mention in one call to the tracker, instead of one call per mention, and links at most 200 mentions; the ones past that stay plain text. Anyone who can read the repository can open it.
 - An entry of the tracker's issue index that decrypts but can't be parsed is rebuilt in the background. It made every view that needed it read all the repository's issues, for good. One that can't be decrypted is left in place and logged as an error; the views that need it read the issues instead.

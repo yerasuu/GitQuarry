@@ -197,25 +197,11 @@ async fn can_moderate_comments(ctx: &AppContext, headers: &HeaderMap, repo_name:
     Ok(perm >= Some(Permission::Developer))
 }
 
-/// An issue's own body, or one of its thread comments, as HTML: resolve the
-/// `#123` mentions, then render — same two-step treatment `merges::render_body`
-/// gives an MR's own body/comments/reviews, for the same untrusted-markdown
-/// reason.
+/// One body on its own, as the composer previews it, rendered the way the
+/// thread renders it: resolve the `#123` mentions, then render.
 async fn render_body(ctx: &AppContext, target: &ResolvedRepo, repo_name: &str, body: &str) -> String {
     let mentions = super::components::resolve_number_mentions(ctx, target, repo_name, &[body]).await;
     crate::webui::markdown::render_with_mentions(body, &mentions)
-}
-
-/// [`render_body`] for the issue's own body, whose task boxes post a toggle.
-async fn render_issue_body(
-    ctx: &AppContext,
-    target: &ResolvedRepo,
-    repo_name: &str,
-    tasks: &crate::webui::markdown::TaskBoxes<'_>,
-    body: &str,
-) -> String {
-    let mentions = super::components::resolve_number_mentions(ctx, target, repo_name, &[body]).await;
-    crate::webui::markdown::render_with_tasks(body, &mentions, tasks)
 }
 
 mod composer;

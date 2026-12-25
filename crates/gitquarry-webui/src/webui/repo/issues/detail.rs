@@ -1,11 +1,10 @@
 use super::fields::{FieldChoices, IssueField};
 use super::{
-    can_manage, can_moderate_comments, composer, render_body, render_issue_body, sidebar, state_label, status_label,
-    timeline, tracker_unavailable,
+    can_manage, can_moderate_comments, composer, sidebar, state_label, status_label, timeline, tracker_unavailable,
 };
 use crate::auth::web::login;
 use crate::webui::markdown::{self, TaskBoxes};
-use crate::webui::repo::components::unreadable_notice;
+use crate::webui::repo::components::{resolve_number_mentions, unreadable_notice};
 use crate::webui::{AppError, csrf_field, repo_link, tracker_client};
 use axum::http::HeaderMap;
 use gitquarry_core::app::{AppContext, ResolvedRepo};
@@ -308,12 +307,17 @@ pub async fn render_issue_detail(
         check_label: &t::task_check_label(locale),
         uncheck_label: &t::task_uncheck_label(locale),
     };
-    let body_html = render_issue_body(ctx, target, repo_name, &tasks, &issue.body).await;
+    // One lookup for the whole thread, so what the page costs doesn't grow with it.
+    let bodies: Vec<&str> = std::iter::once(issue.body.as_str())
+        .chain(comments.iter().map(|c| c.body.as_str()))
+        .collect();
+    let mentions = resolve_number_mentions(ctx, target, repo_name, &bodies).await;
+    let body_html = markdown::render_with_tasks(&issue.body, &mentions, &tasks);
     let (tasks_done, tasks_total) = markdown::task_counts(&issue.body);
-    let mut comment_htmls = Vec::with_capacity(comments.len());
-    for comment in &comments {
-        comment_htmls.push(render_body(ctx, target, repo_name, &comment.body).await);
-    }
+    let comment_htmls: Vec<String> = comments
+        .iter()
+        .map(|c| markdown::render_with_mentions(&c.body, &mentions))
+        .collect();
 
     Ok(html! {
         div class="issue-layout" {

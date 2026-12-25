@@ -223,18 +223,8 @@ fn verdict_label(verdict: ReviewVerdict, locale: Locale) -> String {
 /// options offered depend on whether the viewer authored the MR: an author
 /// can only leave a neutral review (`domain::merge_request::add_review`
 /// rejects anything else regardless of what this form offered).
-/// One MR body -- a description, a thread comment, a review, an inline
-/// diff note -- as HTML. They are all the same kind of untrusted markdown
-/// written by the same people in the same box, so they go through the same
-/// two steps: resolve the `#123` mentions, then render.
-async fn render_body(ctx: &AppContext, target: &ResolvedRepo, repo_name: &str, body: &str) -> String {
-    let mentions = super::components::resolve_number_mentions(ctx, target, repo_name, &[body]).await;
-    crate::webui::markdown::render_with_mentions(body, &mentions)
-}
-
 /// `bodies` holds one pre-rendered body per entry of `reviews`, in the same
-/// order -- rendering one is async (it resolves `#123` mentions against
-/// storage) and this isn't. `head_sha` is the source head the page's diff
+/// order. `head_sha` is the source head the page's diff
 /// shows: approvals count against it, and the form sends it back as the
 /// head the reviewer saw.
 #[allow(clippy::too_many_arguments)]
@@ -665,10 +655,15 @@ pub(super) async fn render_merge_detail(
     // anchored ones: which comments the diff actually places is decided
     // inside `annotated_diff::render`, and it indexes into this by the same
     // position, so the two have to line up one-for-one.
-    let mut comment_bodies = Vec::with_capacity(comments.len());
-    for (_id, comment) in &comments {
-        comment_bodies.push(render_body(ctx, target, repo_name, &comment.body).await);
-    }
+    // One lookup for the description, the thread and the reviews together, so
+    // what the page costs doesn't grow with them.
+    let bodies: Vec<&str> = std::iter::once(mr.description.as_str())
+        .chain(comments.iter().map(|(_, c)| c.body.as_str()))
+        .chain(reviews.iter().map(|r| r.body.as_str()))
+        .collect();
+    let mentions = super::components::resolve_number_mentions(ctx, target, repo_name, &bodies).await;
+    let render = |body| crate::webui::markdown::render_with_mentions(body, &mentions);
+    let comment_bodies: Vec<String> = comments.iter().map(|(_, c)| render(&c.body)).collect();
 
     let active_anchor = annotated_diff::active_anchor(params);
     let annotated = match diff_view {
@@ -717,7 +712,7 @@ pub(super) async fn render_merge_detail(
         };
         format!("{repo_label}:{}", mr.source_branch)
     };
-    let description_html = render_body(ctx, target, repo_name, &mr.description).await;
+    let description_html = render(&mr.description);
     // Milestones are owned by the optional `gitquarry-tracker` crate
     // (`docs/tracker-binary-split-concept.md`) — computed as a cfg'd binding
     // before the `html!` macro below (maud can't take `#[cfg]` inside a
@@ -807,10 +802,7 @@ pub(super) async fn render_merge_detail(
         .iter()
         .map(|&index| comment_bodies[index].clone())
         .collect();
-    let mut review_htmls = Vec::with_capacity(reviews.len());
-    for review in &reviews {
-        review_htmls.push(render_body(ctx, target, repo_name, &review.body).await);
-    }
+    let review_htmls: Vec<String> = reviews.iter().map(|r| render(&r.body)).collect();
 
     let has_meta = !mr.labels.is_empty()
         || !mr.assignees.is_empty()

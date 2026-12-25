@@ -14,6 +14,8 @@ use gitquarry_core::storage::uid::Uid;
 use gitquarry_i18n::Locale;
 use gitquarry_test_support::{Page, Session, Work, git};
 use std::sync::Arc;
+#[cfg(feature = "tracker")]
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 /// A public `team/proj` whose `feature` branch is one commit ahead of
@@ -163,6 +165,64 @@ async fn merge_detail_links_hash_to_the_issue_and_bang_to_the_merge_request_of_o
         html.contains(r#"<a href="/team/proj?view=merge&amp;number=1">!1</a>"#),
         "{html}"
     );
+}
+
+/// Anyone who can read the repo opens this page, so what it asks the tracker
+/// must not grow with the thread or the reviews.
+#[cfg(feature = "tracker")]
+#[tokio::test]
+async fn a_merge_request_page_looks_every_mention_up_at_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = gitquarry_test_support::ctx(dir.path());
+    let (tracker_state, link, core_port, tracker_calls) = gitquarry_test_support::spawn_counted_tracker(&base).await;
+    let f = fixture_on(
+        dir,
+        AppContext {
+            tracker: Some(link),
+            ..base
+        },
+    )
+    .await;
+    gitquarry_test_support::serve_core_tracker_api(Arc::clone(&f.ctx), core_port).await;
+    let target = gitquarry_tracker::state::TrackerTarget {
+        uid: f.repo.uid.clone(),
+    };
+    gitquarry_tracker::domain::issue::create(&tracker_state, &target, "The bug", "b", "alice")
+        .await
+        .unwrap();
+    open_mr(&f).await;
+    let comment = async |body: &str| {
+        merge_request::add_comment(&f.ctx, &f.repo, 1, "bob", body, Locale::En)
+            .await
+            .unwrap();
+    };
+    let calls = async || {
+        let before = tracker_calls.load(Ordering::SeqCst);
+        let html = detail(&f, None).await;
+        (html, tracker_calls.load(Ordering::SeqCst) - before)
+    };
+    comment("after #1, not #100").await;
+    let (_, calls_for_one) = calls().await;
+
+    for n in 1..6 {
+        comment(&format!("after #1, not #{}", 100 + n)).await;
+        let head = feature_head(&f).await;
+        let body = format!("see #1, not #{}", 200 + n);
+        let review = NewReview {
+            author: "bob",
+            verdict: ReviewVerdict::Commented,
+            body: &body,
+            seen_head: Some(&head),
+        };
+        merge_request::add_review(&f.ctx, &f.repo, 1, review, Locale::En)
+            .await
+            .unwrap();
+    }
+    let (html, calls_for_all) = calls().await;
+
+    assert_eq!(calls_for_all, calls_for_one);
+    assert_eq!(html.matches(">#1</a>").count(), 11, "{html}");
+    assert!(!html.contains(">#100</a>"), "{html}");
 }
 
 #[tokio::test]
