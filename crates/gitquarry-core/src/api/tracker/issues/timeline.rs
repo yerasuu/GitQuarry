@@ -2,7 +2,6 @@ use super::{IssueNumber, etag};
 use crate::api::auth::ApiPrincipal;
 use crate::api::cursor::{self, PageRequest};
 use crate::api::error::{ApiError, ErrorCode};
-use crate::api::merges;
 use crate::api::repos::RepoUid;
 use crate::api::resource::Operation;
 use crate::api::tracker::{Gate, tracker_error};
@@ -32,8 +31,37 @@ enum Entry {
         /// `null` on an event recorded before every route carried an actor.
         actor: Option<String>,
         #[serde(flatten)]
-        event: IssueEventKindDto,
+        event: EventKind,
     },
+}
+
+#[derive(Debug, Serialize)]
+#[serde(untagged)]
+enum EventKind {
+    Whole(IssueEventKindDto),
+    Numberless(NumberlessKind),
+}
+
+/// The kinds that keep their place on the timeline of a token that can't
+/// read merge requests, named as in [`IssueEventKindDto`].
+#[derive(Debug, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum NumberlessKind {
+    ClosedByMergeRequest,
+}
+
+impl EventKind {
+    /// `kind` without the number of any merge request, `None` for one that
+    /// says nothing else.
+    fn without_merge_request(kind: IssueEventKindDto) -> Option<Self> {
+        match kind {
+            IssueEventKindDto::ReferencedByMergeRequest { .. } => None,
+            IssueEventKindDto::ClosedByMergeRequest { .. } => {
+                Some(EventKind::Numberless(NumberlessKind::ClosedByMergeRequest))
+            }
+            kind => Some(EventKind::Whole(kind)),
+        }
+    }
 }
 
 impl Entry {
@@ -47,13 +75,19 @@ impl Entry {
         }
     }
 
-    fn event(event: IssueEventDto) -> Self {
-        Entry::Event {
+    /// `None` for an event the token is not told of.
+    fn event(event: IssueEventDto, reads_merge_requests: bool) -> Option<Self> {
+        let kind = if reads_merge_requests {
+            EventKind::Whole(event.kind)
+        } else {
+            EventKind::without_merge_request(event.kind)?
+        };
+        Some(Entry::Event {
             id: event.id,
             created_at: event.created_at,
             actor: event.actor,
-            event: event.kind,
-        }
+            event: kind,
+        })
     }
 }
 
@@ -70,7 +104,7 @@ pub(in crate::api) struct TimelinePage {
 /// Both threads are sorted by their thread id, which is chronological and
 /// drawn from one clock format, so a plain merge keeps the order; a comment
 /// goes before an event of the same id, as the web timeline does.
-fn merge(comments: Vec<IssueCommentDto>, events: Vec<IssueEventDto>) -> Vec<Entry> {
+fn merge(comments: Vec<IssueCommentDto>, events: Vec<IssueEventDto>, reads_merge_requests: bool) -> Vec<Entry> {
     let mut entries = Vec::with_capacity(comments.len() + events.len());
     let mut comments = comments.into_iter().peekable();
     let mut events = events.into_iter().peekable();
@@ -84,7 +118,11 @@ fn merge(comments: Vec<IssueCommentDto>, events: Vec<IssueEventDto>) -> Vec<Entr
         if take_comment {
             entries.extend(comments.next().map(Entry::comment));
         } else {
-            entries.extend(events.next().map(Entry::event));
+            entries.extend(
+                events
+                    .next()
+                    .and_then(|event| Entry::event(event, reads_merge_requests)),
+            );
         }
     }
     entries
@@ -92,8 +130,8 @@ fn merge(comments: Vec<IssueCommentDto>, events: Vec<IssueEventDto>) -> Vec<Entr
 
 /// `GET /_api/v1/repos/{uid}/issues/{number}/timeline`: one page of the
 /// issue's comments and events, oldest first. A mention from a merge request
-/// is left out for a token that can't read the repo's merge requests, which
-/// `tracker:*` alone doesn't reach.
+/// is left out for a token that can't read the repo's merge requests, and a
+/// close by one comes without its number.
 pub(in crate::api) async fn timeline(
     State(ctx): State<Arc<AppContext>>,
     principal: ApiPrincipal,
@@ -120,17 +158,12 @@ pub(in crate::api) async fn timeline(
     let comments = tracker_client::list_issue_comments(gate.link, repo_uid, number)
         .await
         .map_err(|e| tracker_error(&e))?;
-    let mut events = tracker_client::list_issue_events(gate.link, repo_uid, number)
+    let events = tracker_client::list_issue_events(gate.link, repo_uid, number)
         .await
         .map_err(|e| tracker_error(&e))?;
-    if !merges::may_read(&principal, repo_uid) {
-        events
-            .events
-            .retain(|event| !matches!(event.kind, IssueEventKindDto::ReferencedByMergeRequest { .. }));
-    }
     let partial = events.partial;
     let unreadable = comments.unreadable + events.unreadable;
-    let entries = merge(comments.items, events.events);
+    let entries = merge(comments.items, events.events, gate.reads_merge_requests);
     let total = entries.len();
     let end = skip.saturating_add(page.limit()).min(total);
     let items: Vec<Entry> = entries.into_iter().skip(skip).take(page.limit()).collect();

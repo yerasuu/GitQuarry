@@ -10,6 +10,13 @@
 //! anything, as everywhere else in the API. A token confined to paths in
 //! the repo is not refused: issues aren't tree paths.
 //!
+//! Neither such a token nor one with `tracker:*` alone can read the repo's
+//! merge requests, so nothing here gives it the number of one (see
+//! [`Gate::reads_merge_requests`]): the number is left out of a close, a
+//! close reason or a board card, and so is the whole of an event that says
+//! nothing else. What people wrote in a title, body, comment or note is
+//! answered as written.
+//!
 //! What tracker answers is mapped by [`tracker_error`]: its refusals keep
 //! their meaning (`invalid_parameter`, `not_found`, `forbidden`,
 //! `edit_conflict`), and everything else about the call, tracker's own
@@ -35,6 +42,7 @@ pub(in crate::api) use milestones::{
 use super::audit;
 use super::auth::{ApiPrincipal, Area};
 use super::error::{ApiError, ErrorCode};
+use super::merges;
 use super::repos::{RepoUid, Target, repo};
 use super::resource::{self, Operation};
 use crate::app::{AppContext, TrackerLink};
@@ -93,6 +101,9 @@ struct Gate<'a> {
     target: Target,
     /// The lower of the owner's permission and the token's tracker ceiling.
     permission: Permission,
+    /// Whether an answer may give the number of one of the repo's merge
+    /// requests.
+    reads_merge_requests: bool,
 }
 
 impl<'a> Gate<'a> {
@@ -122,10 +133,12 @@ impl<'a> Gate<'a> {
         }
         let (target, permission) = repo(ctx, principal, Area::Tracker, uid, op).await?;
         let link = ctx.tracker.as_ref().ok_or_else(unavailable)?;
+        let reads_merge_requests = merges::may_read(principal, &target.resolved.uid);
         Ok(Gate {
             link,
             target,
             permission,
+            reads_merge_requests,
         })
     }
 

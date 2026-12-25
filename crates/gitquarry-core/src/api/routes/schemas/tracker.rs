@@ -24,14 +24,14 @@ pub(super) fn tracker() -> Vec<(&'static str, Value)> {
         "estimate": { "type": ["integer", "null"], "minimum": 0 },
         "priority": text_or_null(),
         "kind": text_or_null(),
-        "closed_by": text_or_null(),
+        "closed_by": { "type": ["string", "null"], "description": "Who closed it, or `!N` for a merge request; `null` while open and, when a merge request closed it, for a token that can't read the repo's merge requests." },
         "closed_at": time_or_null(),
         "close_reason": or_null(json!({
             "type": "object",
             "required": ["type"],
             "properties": {
                 "type": { "type": "string", "enum": ["manual", "merge_request", "unknown"] },
-                "number": { "type": "integer", "minimum": 1, "description": "The merge request, for `merge_request`." },
+                "number": { "type": "integer", "minimum": 1, "description": "The merge request, for `merge_request`; absent for a token that can't read the repo's merge requests." },
             },
             "description": "`null` while open and on an issue closed before reasons were recorded; `unknown` is a reason a newer tracker records.",
         })),
@@ -144,7 +144,7 @@ pub(super) fn tracker() -> Vec<(&'static str, Value)> {
                             "parent_changed", "blocks_added", "blocks_removed", "blocked_by_added",
                             "blocked_by_removed", "unknown"
                         ],
-                        "description": "Of an `event`; `unknown` is one a newer tracker records, and `referenced_by_merge_request` is left out for a token that can't read the repo's merge requests. The fields of the type follow: `from`/`to`, `label`, `user`, `state`, `number`, `issue`.",
+                        "description": "Of an `event`; `unknown` is one a newer tracker records, and `referenced_by_merge_request` is left out for a token that can't read the repo's merge requests, which gets `closed_by_merge_request` without its `number`. The fields of the type follow: `from`/`to`, `label`, `user`, `state`, `number`, `issue`.",
                     },
                 },
                 "additionalProperties": true,
@@ -267,7 +267,7 @@ pub(super) fn tracker() -> Vec<(&'static str, Value)> {
                                 "properties": {
                                     "id": { "type": ["integer", "null"], "minimum": 0, "description": "`null` only on a card a dry run adds." },
                                     "type": { "type": "string", "enum": ["issue", "merge_request", "note"] },
-                                    "number": { "type": "integer", "minimum": 1, "description": "The issue or merge request, for those types." },
+                                    "number": { "type": "integer", "minimum": 1, "description": "The issue or merge request, for those types; absent on a merge request for a token that can't read the repo's merge requests." },
                                     "text": { "type": "string", "description": "The note's text, for `note`." },
                                 },
                             },

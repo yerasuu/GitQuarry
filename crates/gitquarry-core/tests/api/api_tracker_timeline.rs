@@ -12,6 +12,7 @@ use gitquarry_core::auth::entities::{ApiGrant, ApiScope, Permission};
 use gitquarry_core::config::ApiSection;
 use gitquarry_core::storage::entities::Visibility;
 use gitquarry_core::storage::uid::Uid;
+use gitquarry_core::tracker_client;
 use gitquarry_i18n::Locale;
 use gitquarry_test_support::{Page, Work, account, git, send, serve_core_tracker_api, spawn_tracker};
 use serde_json::{Value, json};
@@ -535,5 +536,115 @@ async fn a_token_that_cannot_read_merge_requests_is_not_told_of_one() {
         let page = fx.get(&format!("/issues/{issue}/timeline"), bearer).await;
         assert_eq!(page.status, StatusCode::OK, "{}", page.body);
         assert!(shape(&page).is_empty(), "{}", page.body);
+    }
+}
+
+/// Closing an issue is the issue's history, so it stays, without the number.
+#[tokio::test]
+async fn a_token_that_cannot_read_merge_requests_gets_no_number_of_the_one_that_closed_an_issue() {
+    let fx = fixture(true).await;
+    fx.push_topic().await;
+    let alice = fx
+        .token(
+            "alice",
+            &[ApiScope::TrackerWrite, ApiScope::RepoWrite, ApiScope::RepoMerge],
+        )
+        .await;
+    // An issue of another number, so that the two can't be mistaken.
+    fx.file(&alice, "filler", "").await;
+    let issue = fx.file(&alice, "one", "").await;
+    let mr = fx.open_merge(&alice, "Fix it", &format!("closes #{issue}")).await;
+    let page = fx.post(&format!("/merges/{mr}/merge"), &alice, json!({})).await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    fx.settle().await;
+
+    let one = format!("/issues/{issue}");
+    let told = json(&fx.get(&one, &alice).await);
+    assert_eq!(told["closed_by"], format!("!{mr}"));
+    assert_eq!(told["close_reason"], json!({ "type": "merge_request", "number": mr }));
+    let page = fx.get(&format!("{one}/timeline"), &alice).await;
+    assert_eq!(shape(&page), ["referenced_by_merge_request", "closed_by_merge_request"]);
+    assert_eq!(json(&page)["items"][1]["number"], mr);
+
+    let both = &[ApiScope::TrackerWrite, ApiScope::RepoRead];
+    let tracker_only = fx.token("dave", &[ApiScope::TrackerWrite]).await;
+    let confined = fx.token_within("dave", both, &["docs"]).await;
+    for bearer in [&tracker_only, &confined] {
+        let page = fx.get(&format!("{one}/timeline"), bearer).await;
+        let kinds = shape(&page);
+        assert_eq!(kinds[0], "closed_by_merge_request", "{kinds:?}");
+        assert!(!kinds.contains(&"referenced_by_merge_request".to_string()), "{kinds:?}");
+        let entry = &json(&page)["items"][0];
+        assert!(entry.get("number").is_none(), "{entry}");
+        assert_eq!(entry["actor"], "alice");
+
+        let listed = json(&fx.get("/issues?status=closed", bearer).await)["items"][0].clone();
+        let viewed = json(&fx.get(&one, bearer).await);
+        let edited = json(&fx.patch(&one, bearer, json!({ "title": "two" }), None).await);
+        let operations = json!({ "operations": [{ "op": "edit", "number": issue, "title": "three" }] });
+        let batch = json(&fx.post("/issues/batch", bearer, operations).await)["results"][0]["body"].clone();
+        for answer in [listed, viewed, edited, batch] {
+            assert_eq!(answer["number"], issue, "{answer}");
+            assert_eq!(answer["status"], "closed", "{answer}");
+            assert!(answer["closed_by"].is_null(), "{answer}");
+            assert!(answer["closed_at"].is_string(), "{answer}");
+            assert_eq!(answer["close_reason"], json!({ "type": "merge_request" }), "{answer}");
+        }
+    }
+
+    // An issue closed before reasons were recorded has only `closed_by`.
+    let issues = s3db::Collection::new_owned(format!("repos/{}/issues", fx.repo));
+    let (backend, name) = (fx.ctx.backend(), issue.to_string());
+    let (record, etag) = issues
+        .get::<Value>(backend.as_ref(), &fx.ctx.cipher, &name)
+        .await
+        .unwrap();
+    let mut record = record.unwrap();
+    record.as_object_mut().unwrap().remove("close_reason").unwrap();
+    issues
+        .put(backend.as_ref(), &fx.ctx.cipher, &name, &record, etag.as_deref())
+        .await
+        .unwrap();
+    assert_eq!(json(&fx.get(&one, &alice).await)["closed_by"], format!("!{mr}"));
+    let old = json(&fx.get(&one, &tracker_only).await);
+    assert!(old["closed_by"].is_null() && old["close_reason"].is_null(), "{old}");
+}
+
+/// The card stays, since `position` counts it.
+#[tokio::test]
+async fn a_token_that_cannot_read_merge_requests_gets_no_number_on_their_cards() {
+    let fx = fixture(true).await;
+    fx.push_topic().await;
+    let link = fx.ctx.tracker.as_ref().unwrap();
+    for column in ["Todo", "Doing"] {
+        assert!(tracker_client::add_board_column(link, &fx.repo, column).await.unwrap());
+    }
+    let alice = fx.token("alice", TRACKER_AND_REPO).await;
+    let issue = fx.file(&alice, "one", "").await;
+    let mr = fx.open_merge(&alice, "Fix it", "d").await;
+    for card in [
+        json!({ "type": "merge_request", "number": mr }),
+        json!({ "type": "issue", "number": issue }),
+    ] {
+        let page = fx.post("/board/columns/0/cards", &alice, card).await;
+        assert_eq!(page.status, StatusCode::CREATED, "{}", page.body);
+    }
+    let told = json(&fx.get("/board", &alice).await);
+    assert_eq!(told["columns"][0]["cards"][0]["number"], mr);
+    let id = &told["columns"][0]["cards"][0]["id"];
+
+    let both = &[ApiScope::TrackerWrite, ApiScope::RepoRead];
+    let tracker_only = fx.token("dave", &[ApiScope::TrackerWrite]).await;
+    let confined = fx.token_within("dave", both, &["docs"]).await;
+    for bearer in [&tracker_only, &confined] {
+        let cards = json(&fx.get("/board", bearer).await)["columns"][0]["cards"].clone();
+        assert_eq!(cards[0], json!({ "id": id, "type": "merge_request" }));
+        assert_eq!(cards[1]["number"], issue);
+        for query in ["?dry_run=true", ""] {
+            let to = json!({ "column": 0, "position": 0 });
+            let page = fx.post(&format!("/board/cards/{id}/move{query}"), bearer, to).await;
+            assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+            assert_eq!(json(&page)["columns"][0]["cards"], cards, "{query}");
+        }
     }
 }

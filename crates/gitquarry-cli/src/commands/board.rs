@@ -199,6 +199,8 @@ fn describe(board: &Value) -> String {
 fn card_line(card: &Value) -> String {
     let what = match card["type"].as_str() {
         Some("issue") => format!("issue #{}", output::field(card, "number")),
+        // The server leaves the number out for a token that can't read them.
+        Some("merge_request") if card["number"].is_null() => "merge request".to_string(),
         Some("merge_request") => format!("merge request !{}", output::field(card, "number")),
         _ => format!("note: {}", output::field(card, "text")),
     };

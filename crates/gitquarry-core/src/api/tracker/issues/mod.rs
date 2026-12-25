@@ -60,7 +60,11 @@ impl From<IssueStatus> for Status {
 #[serde(tag = "type", rename_all = "snake_case")]
 enum CloseReason {
     Manual,
-    MergeRequest { number: u64 },
+    MergeRequest {
+        /// `None` for a token that can't read the repo's merge requests.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        number: Option<u64>,
+    },
     Unknown,
 }
 
@@ -68,7 +72,7 @@ impl From<CloseReasonDto> for CloseReason {
     fn from(reason: CloseReasonDto) -> Self {
         match reason {
             CloseReasonDto::Manual => CloseReason::Manual,
-            CloseReasonDto::MergeRequest { number } => CloseReason::MergeRequest { number },
+            CloseReasonDto::MergeRequest { number } => CloseReason::MergeRequest { number: Some(number) },
             CloseReasonDto::Unknown => CloseReason::Unknown,
         }
     }
@@ -102,6 +106,20 @@ pub(in crate::api) struct IssueBody {
     locked: bool,
     /// Read-only here, as [`Self::locked`].
     pinned: bool,
+}
+
+impl IssueBody {
+    /// Takes out the number of the merge request that closed the issue.
+    fn withhold_merge_request(&mut self) {
+        if let Some(CloseReason::MergeRequest { number }) = &mut self.close_reason {
+            *number = None;
+        }
+        // A close by hand records a username, which may look like `!N` too.
+        if !matches!(self.close_reason, Some(CloseReason::Manual)) {
+            self.closed_by
+                .take_if(|by| by.strip_prefix('!').is_some_and(|number| number.parse::<u64>().is_ok()));
+        }
+    }
 }
 
 impl From<IssueSummary> for IssueBody {
@@ -144,7 +162,11 @@ impl Gate<'_> {
             created: stored(&issue.created_at),
             updated: stored(&issue.updated_at),
         };
-        Resource::new(headers, id, stamps, Some(self.permission), IssueBody::from(issue))
+        let mut body = IssueBody::from(issue);
+        if !self.reads_merge_requests {
+            body.withhold_merge_request();
+        }
+        Resource::new(headers, id, stamps, Some(self.permission), body)
     }
 
     /// Issue `number` as stored now, with its version.

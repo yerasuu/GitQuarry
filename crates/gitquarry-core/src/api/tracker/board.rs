@@ -33,16 +33,24 @@ const MAX_NOTE_LEN: usize = 2 * 1024;
 #[derive(Debug, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 enum Card {
-    Issue { number: u64 },
-    MergeRequest { number: u64 },
-    Note { text: String },
+    Issue {
+        number: u64,
+    },
+    MergeRequest {
+        /// `None` for a token that can't read the repo's merge requests.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        number: Option<u64>,
+    },
+    Note {
+        text: String,
+    },
 }
 
 impl From<CardRefDto> for Card {
     fn from(card: CardRefDto) -> Self {
         match card {
             CardRefDto::Issue(number) => Card::Issue { number },
-            CardRefDto::MergeRequest(number) => Card::MergeRequest { number },
+            CardRefDto::MergeRequest(number) => Card::MergeRequest { number: Some(number) },
             CardRefDto::Note(text) => Card::Note { text },
         }
     }
@@ -74,6 +82,18 @@ pub(in crate::api) struct BoardBody {
     columns: Vec<ColumnBody>,
 }
 
+impl BoardBody {
+    /// Takes the numbers out of the merge request cards. The cards stay,
+    /// since a move's `position` counts them.
+    fn withhold_merge_requests(&mut self) {
+        for card in self.columns.iter_mut().flat_map(|column| &mut column.cards) {
+            if let Card::MergeRequest { number } = &mut card.card {
+                *number = None;
+            }
+        }
+    }
+}
+
 impl From<BoardStateDto> for BoardBody {
     fn from(board: BoardStateDto) -> Self {
         let columns = board
@@ -100,7 +120,10 @@ impl From<BoardStateDto> for BoardBody {
 }
 
 impl Gate<'_> {
-    fn board(&self, headers: &HeaderMap, board: BoardBody) -> Resource<BoardBody> {
+    fn board(&self, headers: &HeaderMap, mut board: BoardBody) -> Resource<BoardBody> {
+        if !self.reads_merge_requests {
+            board.withhold_merge_requests();
+        }
         let path = format!("/repos/{}/board", self.target.resolved.uid);
         let id = Some((Id::Tag("board".to_string()), path));
         Resource::new(headers, id, Stamps::default(), Some(self.permission), board)

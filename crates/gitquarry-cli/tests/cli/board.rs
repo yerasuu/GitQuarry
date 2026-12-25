@@ -1,4 +1,5 @@
 use crate::server::{REPO, Server};
+use gitquarry_core::auth::entities::ApiScope;
 use gitquarry_core::tracker_client;
 
 #[tokio::test(flavor = "multi_thread")]
@@ -84,4 +85,32 @@ async fn board_cards_through_the_cli() {
         .gq(&["board", "move-card", "-R", REPO, "9999", "--column", "0"])
         .await
         .exits(4);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_merge_request_card_without_a_number_shows_as_one() {
+    let server = Server::start_tracker().await;
+    let uid = server.ctx.resolve_repo(REPO).await.unwrap().unwrap().uid;
+    let link = server.ctx.tracker.as_ref().unwrap();
+    assert!(tracker_client::add_board_column(link, &uid, "Todo").await.unwrap());
+    let opened = server
+        .gq(&[
+            "mr", "create", "-R", REPO, "--source", "feature", "--target", "main", "--title", "t", "--json",
+        ])
+        .await;
+    let mr = opened.ok().json()["number"].as_u64().unwrap().to_string();
+    let added = server
+        .gq(&["board", "add-card", "-R", REPO, "--column", "0", "--mr", &mr])
+        .await;
+    assert!(
+        added.ok().stdout.contains(&format!("merge request !{mr}")),
+        "{}",
+        added.stdout
+    );
+
+    let scopes = [ApiScope::TrackerRead, ApiScope::RepoRead];
+    let confined = server.token_with(&[REPO], &scopes, &["src"]).await;
+    let shown = server.gq_as(&confined, &["board", "show", "-R", REPO]).await;
+    let shown = &shown.ok().stdout;
+    assert!(shown.contains(": merge request") && !shown.contains('!'), "{shown}");
 }

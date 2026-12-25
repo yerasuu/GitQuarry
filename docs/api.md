@@ -225,7 +225,7 @@ request field can name another one.
 | `GET`, `POST /_api/v1/repos/{uid}/issues/{number}/comments` | List its comments, oldest first, with `unreadable` (see the lists below); comment `{body}` |
 | `PATCH`, `DELETE /_api/v1/repos/{uid}/issues/{number}/comments/{comment_id}` | Edit your own comment `{body}`; delete yours, or anyone's |
 | `POST /_api/v1/repos/{uid}/issues/batch` | Up to 100 creates, edits, closes, reopens and comments in one request, a result each (below) |
-| `GET /_api/v1/repos/{uid}/issues/{number}/timeline` | Its comments and events merged, oldest first; each entry is `{kind: "comment"\|"event", id, created_at, actor}` plus `body`, `etag` or the event's `type` and fields (`unknown` for a type this server can't name; `referenced_by_merge_request` only for a token that can read the repo's merge requests); `partial` is `true` when the tracker left older events out, and `unreadable` counts the damaged comments and events left out (see the lists below) |
+| `GET /_api/v1/repos/{uid}/issues/{number}/timeline` | Its comments and events merged, oldest first; each entry is `{kind: "comment"\|"event", id, created_at, actor}` plus `body`, `etag` or the event's `type` and fields (`unknown` for a type this server can't name; merge requests' as below); `partial` is `true` when the tracker left older events out, and `unreadable` counts the damaged comments and events left out (see the lists below) |
 | `GET`, `POST /_api/v1/repos/{uid}/milestones` | List milestones (`?status=open\|closed\|all`, `open` when absent); open one `{title, description, due_date, start_date}` |
 | `GET`, `PATCH /_api/v1/repos/{uid}/milestones/{number}` | One milestone; edit its title, description and dates |
 | `POST /_api/v1/repos/{uid}/milestones/{number}/{close,reopen}` | Close or reopen it |
@@ -244,6 +244,15 @@ An issue's `locked` and `pinned` are read-only here, set by a developer
 from the web UI: while `locked`, only developers may comment or edit a
 comment, which every API write already needs; `pinned` puts it first on
 the web UI's issue list while open, at most 3 per repo.
+
+A token that can't read the repo's merge requests (one with only
+`tracker:*` scopes, or confined to paths) isn't given their numbers. An
+issue closed by one has `closed_by: null` and a `close_reason` of
+`{type: "merge_request"}` without its `number`; the timeline has
+`closed_by_merge_request` without its `number` and leaves
+`referenced_by_merge_request` out; and a `merge_request` card on the board
+has no `number`. What people wrote in an issue, a comment or a note is
+answered as it is.
 
 `q` is the issue search syntax, at most 512 bytes and 16 terms:
 `is:open`/`is:closed`, `label:` (each one must match), `no:label`,
