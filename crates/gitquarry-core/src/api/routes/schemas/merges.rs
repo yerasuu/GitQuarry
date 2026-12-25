@@ -37,7 +37,8 @@ pub(super) fn merges() -> Vec<(&'static str, Value)> {
                 "changes_requested_by": { "type": "array", "items": text(), "description": "Who asks for changes and has the repo through a grant, `default_permission` or being an admin; any of them blocks the merge." },
                 "items": { "type": "array", "items": reference("Review") },
             })),
-            "comments": { "type": "array", "items": reference("Comment") },
+            "comments": { "type": "array", "items": reference("Comment"), "description": "The oldest ones, as many as fit in the answer." },
+            "comments_total": { "type": "integer", "minimum": 0, "description": "Comments there are. More than `comments` holds: list them all at `/repos/{uid}/merges/{number}/comments`." },
             "unreadable": { "type": "integer", "minimum": 0, "description": "Reviews and comments left out because the stored record is damaged; the server's log names them. Above 0, `reviews` and `comments` are incomplete." },
             "can_manage": { "type": "boolean", "description": "Whether this token may edit, close, reopen or flip the draft flag." },
             "can_merge": { "type": "boolean", "description": "Whether this token (`repo:merge` or `repo:admin`) and its owner may merge here." },
@@ -82,6 +83,7 @@ pub(super) fn merges() -> Vec<(&'static str, Value)> {
                 "anchor": or_null(anchor(&["path", "side", "line"])),
             })),
         ),
+        ("CommentPage", partial_page(reference("Comment"))),
         (
             "MergeResult",
             object(json!({

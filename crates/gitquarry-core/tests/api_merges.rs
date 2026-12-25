@@ -1332,3 +1332,175 @@ async fn damage(fx: &Fixture, prefix: &str) {
         .await
         .unwrap();
 }
+
+/// Comments that together are over the response cap: the view answers with the
+/// ones that fit and the comment list pages through all of them.
+#[tokio::test]
+async fn a_thread_over_the_response_cap_is_viewed_cut_and_listed_whole() {
+    let dir = tempfile::tempdir().unwrap();
+    let fx = fixture(dir.path()).await;
+    let bob = fx.token("bob", WRITE).await;
+    let number = fx.open(&bob, "topic-ff").await;
+    let comments = format!("/_api/v1/repos/:uid/merges/{number}/comments");
+    let sent: Vec<String> = (0..25).map(|n| format!("{n:02}{}", "c".repeat(60_000))).collect();
+    for body in &sent {
+        let page = fx.post(&comments, &bob, json!({"body": body})).await;
+        assert!(page.status.is_success(), "{}", page.body);
+    }
+
+    let view = fx.view(number, &bob).await;
+    let shown = view["comments"].as_array().unwrap();
+    assert!((10..25).contains(&shown.len()), "{}", shown.len());
+    assert_eq!(shown[0]["body"], sent[0].as_str());
+    assert_eq!(view["comments_total"], 25);
+
+    let mut listed = Vec::new();
+    let mut uri = comments.clone();
+    loop {
+        let page = fx.call(Method::GET, &uri, &bob, None, None).await;
+        assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+        let page = body(&page);
+        assert_eq!(page["unreadable"], 0);
+        listed.extend(page["items"].as_array().unwrap().iter().cloned());
+        let Some(cursor) = page["next_cursor"].as_str() else {
+            break;
+        };
+        uri = format!("{comments}?cursor={cursor}");
+    }
+    let bodies: Vec<&str> = listed.iter().map(|c| c["body"].as_str().unwrap()).collect();
+    assert_eq!(bodies, sent);
+    assert_eq!(listed[0], shown[0], "the view and the list show a comment alike");
+}
+
+#[tokio::test]
+async fn merge_request_comments_are_paged_like_every_other_list() {
+    let dir = tempfile::tempdir().unwrap();
+    let fx = fixture(dir.path()).await;
+    let bob = fx.token("bob", WRITE).await;
+    let number = fx.open(&bob, "topic-ff").await;
+    let other = fx.open(&bob, "topic-merge").await;
+    let at = |number: u64, query: &str| format!("/_api/v1/repos/:uid/merges/{number}/comments{query}");
+    for body in ["one", "two", "three"] {
+        fx.post(&at(number, ""), &bob, json!({"body": body})).await;
+    }
+
+    let first = body(&fx.call(Method::GET, &at(number, "?limit=2"), &bob, None, None).await);
+    assert_eq!(first["items"].as_array().unwrap().len(), 2);
+    assert_eq!(first["items"][0]["body"], "one");
+    let cursor = first["next_cursor"].as_str().unwrap();
+    let rest = format!("?limit=2&cursor={cursor}");
+    let second = body(&fx.call(Method::GET, &at(number, &rest), &bob, None, None).await);
+    assert_eq!(second["items"].as_array().unwrap().len(), 1);
+    assert_eq!(second["items"][0]["body"], "three");
+    assert_eq!(second["next_cursor"], Value::Null);
+
+    let whole = fx.view(number, &bob).await;
+    assert_eq!(whole["comments"].as_array().unwrap().len(), 3);
+    assert_eq!(whole["comments_total"], 3);
+
+    let confined = fx.token_for("bob", READ, &["src"]).await;
+    let carol = fx.token("carol", READ).await;
+    for (uri, bearer, expected) in [
+        (at(other, &rest), &bob, "invalid_cursor"),
+        (at(number, "?limit=0"), &bob, "invalid_parameter"),
+        (at(99, ""), &bob, "not_found"),
+        (at(number, &rest), &carol, "invalid_cursor"),
+        (at(number, ""), &confined, "forbidden"),
+    ] {
+        let page = fx.call(Method::GET, &uri, bearer, None, None).await;
+        assert_eq!(code(&page), expected, "{uri}: {}", page.body);
+    }
+    damage(&fx, &format!("repos/{}/merges/{number}/comments", fx.repo)).await;
+    let page = body(&fx.call(Method::GET, &at(number, ""), &bob, None, None).await);
+    assert_eq!(page["unreadable"], 1);
+    assert_eq!(page["items"].as_array().unwrap().len(), 2);
+}
+
+impl Fixture {
+    async fn diff(&self, number: u64, query: &str, bearer: &str) -> Page {
+        let uri = format!("/_api/v1/repos/:uid/merges/{number}/diff{query}");
+        self.call(Method::GET, &uri, bearer, None, None).await
+    }
+}
+
+fn paths(diff: &Value) -> Vec<&str> {
+    let files = diff["files"].as_array().unwrap();
+    files.iter().map(|f| f["path"].as_str().unwrap()).collect()
+}
+
+/// `main` moved on after every topic was cut, which a comparison of the two
+/// trees would show as undone by the merge request.
+#[tokio::test]
+async fn a_merge_request_diff_starts_at_the_merge_base_and_works_for_a_fork() {
+    let dir = tempfile::tempdir().unwrap();
+    let fx = fixture(dir.path()).await;
+    let bob = fx.token("bob", WRITE).await;
+    let own = fx.open(&bob, "topic-ff").await;
+    let (_fork, forked) = open_from_fork(&fx).await;
+    let base = git(fx.work.path(), &["merge-base", "main", "topic-ff"]).await;
+
+    for (number, topic) in [(own, "topic-ff"), (forked.number, "topic-merge")] {
+        let page = fx.diff(number, "", &bob).await;
+        assert_eq!(page.status, StatusCode::OK, "{topic}: {}", page.body);
+        let diff = body(&page);
+        assert_eq!(diff["base"], base.trim(), "{topic}");
+        assert_eq!(diff["revision"], fx.tips[topic].as_str());
+        assert_eq!(paths(&diff), [format!("{topic}.txt")]);
+        assert!(diff["patch"].as_str().unwrap().contains("+new\n"), "{diff}");
+        assert_eq!(diff["truncated"], false);
+    }
+
+    let narrowed = body(&fx.diff(own, "?path=shared.txt", &bob).await);
+    assert_eq!(narrowed["path"], "shared.txt");
+    assert_eq!(paths(&narrowed), [""; 0]);
+
+    let confined = fx.token_for("bob", READ, &["src"]).await;
+    for (number, query, bearer, expected) in [
+        (99, "", &bob, "not_found"),
+        (own, "?path=../x", &bob, "invalid_parameter"),
+        (own, "", &confined, "forbidden"),
+    ] {
+        let page = fx.diff(number, query, bearer).await;
+        assert_eq!(code(&page), expected, "{number}{query}: {}", page.body);
+    }
+}
+
+#[tokio::test]
+async fn the_diff_of_a_merged_merge_request_is_what_it_landed() {
+    let dir = tempfile::tempdir().unwrap();
+    let fx = fixture(dir.path()).await;
+    let bob = fx.token("bob", MERGE).await;
+    let number = fx.open(&bob, "topic-merge").await;
+    let merge = format!("/_api/v1/repos/:uid/merges/{number}/merge");
+    let page = fx.post(&merge, &bob, json!({"delete_source_branch": true})).await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+
+    let diff = body(&fx.diff(number, "", &bob).await);
+
+    assert_eq!(diff["revision"], body(&page)["merge_commit_sha"]);
+    assert_eq!(diff["base"], fx.tips["main"].as_str());
+    assert_eq!(paths(&diff), ["topic-merge.txt"]);
+}
+
+#[tokio::test]
+async fn a_merge_request_with_nothing_to_compare_says_why() {
+    let dir = tempfile::tempdir().unwrap();
+    let fx = fixture(dir.path()).await;
+    let bob = fx.token("bob", READ).await;
+    let (fork, mr) = open_from_fork(&fx).await;
+
+    git(fx.work.path(), &["checkout", "-q", "--orphan", "unrelated"]).await;
+    fx.work.commit(&[("other.txt", "x\n")], "unrelated").await;
+    git(fx.work.path(), &["branch", "-f", "topic-merge", "unrelated"]).await;
+    fx.work.push(&fork, "refs/heads/main").await;
+    let page = fx.diff(mr.number, "", &bob).await;
+    assert_eq!(code(&page), "not_found", "{}", page.body);
+    assert!(page.body.contains("no commit in common"), "{}", page.body);
+
+    gitquarry_core::domain::repo::delete(&fx.ctx, &fork, "bob/proj")
+        .await
+        .unwrap();
+    let page = fx.diff(mr.number, "", &bob).await;
+    assert_eq!(code(&page), "not_found", "{}", page.body);
+    assert!(page.body.contains("source branch"), "{}", page.body);
+}

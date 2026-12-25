@@ -326,6 +326,26 @@ pub async fn is_ancestor(git_dir: &Path, ancestor: &str, descendant: &str) -> Re
     }
 }
 
+/// The best common ancestor of two commits in `git_dir`, the one
+/// `git diff a...b` starts from; `None` when their histories never met.
+///
+/// # Errors
+///
+/// Either commit is missing, or git can't be run.
+pub async fn merge_base(git_dir: &Path, a: &str, b: &str) -> Result<Option<String>> {
+    let out = git_command()
+        .current_dir(git_dir)
+        .args(["merge-base", "--end-of-options", a, b])
+        .output()
+        .await
+        .context("couldn't run git merge-base")?;
+    match out.status.code() {
+        Some(0) => Ok(Some(String::from_utf8_lossy(&out.stdout).trim().to_string())),
+        Some(1) => Ok(None),
+        _ => bail!("git merge-base failed: {}", String::from_utf8_lossy(&out.stderr).trim()),
+    }
+}
+
 /// Whether `sha` and every object it reaches are in `git_dir`, which is
 /// what a ref recreated at `sha` needs to be served at all. Only the part
 /// no ref of `git_dir` already reaches is walked (`--not --all`): that part

@@ -97,6 +97,48 @@ pub async fn diff(
     })
 }
 
+/// What [`compared`] found to compare.
+pub enum Compared {
+    /// Two commits: what the merge request changes is what changed from the
+    /// tree of `base` to the tree of `head`.
+    Commits { base: String, head: String },
+    /// The source and target branches share no commit.
+    Unrelated,
+    /// The source branch, or the fork it was on, is gone and nothing was merged.
+    Gone,
+}
+
+/// The two commits [`diff`] compares, for a caller that reads the trees
+/// itself: the merge base and the source's head or, once merged, what landed.
+/// Takes the target's open mirror for the reason [`diff`] gives, and leaves in
+/// it the objects both commits need.
+///
+/// # Errors
+///
+/// Git or the bucket failed. Unlike in [`diff`], that is never told as a
+/// source that is gone.
+pub async fn compared(
+    ctx: &AppContext,
+    target: &ResolvedRepo,
+    git_dir: &std::path::Path,
+    mr: &MergeRequestMeta,
+) -> Result<Compared> {
+    let head = match super::source_head(ctx, target, mr).await? {
+        Some(_) => match fetch_source_ref(ctx, target, git_dir, mr).await? {
+            Some(head_ref) => git::browse::resolve_commit(git_dir, &head_ref).await?,
+            None => None,
+        },
+        None => None,
+    };
+    let Some((base, head)) = diff_endpoints(git_dir, mr, head.as_deref()).await? else {
+        return Ok(Compared::Gone);
+    };
+    Ok(match git::merge_base(git_dir, &base, &head).await? {
+        Some(base) => Compared::Commits { base, head },
+        None => Compared::Unrelated,
+    })
+}
+
 /// The `(base, head)` pair [`diff`] compares, or `None` when there is
 /// nothing left to compare at all.
 ///

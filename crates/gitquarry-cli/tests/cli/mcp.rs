@@ -3,7 +3,7 @@
 
 mod write;
 
-use crate::server::{REPO, Run, Server, run_gq};
+use crate::server::{REPO, Run, Server, comment_past_the_response_cap, run_gq};
 use gitquarry_core::auth::entities::ApiScope;
 use gitquarry_core::storage::entities::Visibility;
 use gitquarry_core::storage::merge_requests::{self, MergeRequestMeta};
@@ -15,7 +15,7 @@ use tokio::process::{Child, ChildStdin, ChildStdout};
 
 const MODERN: &str = "2026-07-28";
 /// What a token with only `repo:read` is offered.
-const TOOLS: [&str; 11] = [
+const TOOLS: [&str; 12] = [
     "whoami",
     "list_repos",
     "get_repo",
@@ -27,6 +27,7 @@ const TOOLS: [&str; 11] = [
     "get_diff",
     "list_merge_requests",
     "get_merge_request",
+    "get_merge_request_diff",
 ];
 const ISSUE_TOOLS: [&str; 3] = ["list_issues", "get_issue", "list_issue_comments"];
 
@@ -725,6 +726,15 @@ async fn merge_requests_are_listed_read_and_found() {
         .await;
     assert!(diff["patch"].as_str().unwrap().contains("+pub fn extra()"), "{diff}");
 
+    let own = json!({"repo": REPO, "number": 1});
+    let diff = session.ok("get_merge_request_diff", own).await;
+    assert_eq!(diff["revision"], mr["head_sha"]);
+    assert!(diff["patch"].as_str().unwrap().contains("+pub fn extra()"), "{diff}");
+    let two = json!({"repo": REPO, "number": 1, "lines": 2});
+    let piece = session.ok("get_merge_request_diff", two).await;
+    assert_eq!(piece["next_start"], 3);
+    assert!(piece["note"].as_str().unwrap().contains("start=3"), "{piece}");
+
     let found = session.ok("search", json!({"type": "merges", "query": "extra"})).await;
     assert_eq!(strings(&found, "title"), ["Add extra"]);
     assert_eq!(found["items"][0]["repo"]["full_name"], REPO);
@@ -807,6 +817,26 @@ async fn a_long_merge_request_is_read_in_marked_pieces() {
         let error = session.fails("get_merge_request", arguments.clone()).await;
         assert_eq!(error["code"], "usage", "{arguments}: {error}");
     }
+    session.close().await;
+}
+
+/// Past what the API puts in the view of a merge request.
+#[tokio::test(flavor = "multi_thread")]
+async fn every_comment_of_a_huge_thread_can_be_reached() {
+    let server = Server::start().await;
+    open_merge_request(&server, "d").await;
+    comment_past_the_response_cap(&server).await;
+    let mut session = Session::read_only(&server).await;
+
+    let last = session
+        .ok(
+            "get_merge_request",
+            json!({"repo": REPO, "number": 1, "comments_start": 25, "limit": 5}),
+        )
+        .await;
+
+    assert_eq!(last["comments_total"], 25);
+    assert!(last["comments"][0]["body"].as_str().unwrap().starts_with("comment 25 "));
     session.close().await;
 }
 

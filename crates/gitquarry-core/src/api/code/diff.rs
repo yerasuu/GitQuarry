@@ -11,6 +11,7 @@ use axum::extract::State;
 use axum::http::Uri;
 use axum::response::{IntoResponse, Response};
 use serde::Serialize;
+use std::path::Path;
 use std::sync::Arc;
 
 /// Bytes of `git diff --numstat` read to list the files; far above what
@@ -31,7 +32,7 @@ struct File {
 }
 
 #[derive(Debug, Serialize)]
-struct DiffBody {
+pub(in crate::api) struct DiffBody {
     /// The commit `base` resolved to; `revision` is the other side.
     base: String,
     path: String,
@@ -68,26 +69,42 @@ pub(in crate::api) async fn diff(
                 .with_hint("pass a branch, tag or commit sha the repo has")
         })?;
 
+    let body = compare(&ctx, read.git_dir(), base, read.sha(), path).await?;
+    Ok(Json(Pinned {
+        revision: &read.revision,
+        body,
+    })
+    .into_response())
+}
+
+/// What changed under `path` from the tree of `base` to the tree of `head`,
+/// two commits in `git_dir`, within the caps of a diff answer. The caller has
+/// checked the token against `path`.
+///
+/// # Errors
+///
+/// `internal` if git fails.
+pub(in crate::api) async fn compare(
+    ctx: &AppContext,
+    git_dir: &Path,
+    base: String,
+    head: &str,
+    path: &str,
+) -> Result<DiffBody, ApiError> {
     let pathspec = literal_pathspec(path);
-    let (mut changes, mut truncated) = browse::diff_tree_files(
-        read.git_dir(),
-        &base,
-        read.sha(),
-        pathspec.as_deref(),
-        FILE_LIST_SCAN_BYTES,
-    )
-    .await
-    .map_err(|e| ApiError::internal(&e))?;
+    let (mut changes, mut truncated) =
+        browse::diff_tree_files(git_dir, &base, head, pathspec.as_deref(), FILE_LIST_SCAN_BYTES)
+            .await
+            .map_err(|e| ApiError::internal(&e))?;
     if changes.len() > MAX_DIFF_FILES {
         changes.truncate(MAX_DIFF_FILES);
         truncated = true;
     }
     let listed: usize = changes.iter().map(|c| c.path.len() + FILE_ENTRY_OVERHEAD).sum();
     let budget = ctx.api_limits.content_budget(MAX_DIFF_BYTES).saturating_sub(listed);
-    let (mut patch, patch_cut) =
-        browse::diff_tree_patch(read.git_dir(), &base, read.sha(), pathspec.as_deref(), budget as u64)
-            .await
-            .map_err(|e| ApiError::internal(&e))?;
+    let (mut patch, patch_cut) = browse::diff_tree_patch(git_dir, &base, head, pathspec.as_deref(), budget as u64)
+        .await
+        .map_err(|e| ApiError::internal(&e))?;
     if patch_cut {
         patch.truncate(patch.rfind('\n').map_or(0, |i| i + 1));
         truncated = true;
@@ -102,16 +119,11 @@ pub(in crate::api) async fn diff(
             deletions: c.deletions,
         })
         .collect();
-    let body = DiffBody {
+    Ok(DiffBody {
         base,
         path: path.to_string(),
         files,
         patch,
         truncated,
-    };
-    Ok(Json(Pinned {
-        revision: &read.revision,
-        body,
     })
-    .into_response())
 }

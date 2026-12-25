@@ -1,7 +1,7 @@
-use super::{CURSOR, LIMIT};
+use super::{CURSOR, LIMIT, PAGE_QUERY};
 use crate::api::merges;
 use crate::api::routes::Access::Repo;
-use crate::api::routes::Kind::{OneOf, Text};
+use crate::api::routes::Kind::{OneOf, Text, TreePath};
 use crate::api::routes::{Answer, Body, Op, Param, Route};
 use crate::auth::entities::ApiScope::{RepoMerge, RepoRead, RepoWrite};
 use crate::auth::entities::Permission::{Developer, Reporter};
@@ -20,6 +20,8 @@ const MERGES_QUERY: &[Param] = &[
     LIMIT,
     CURSOR,
 ];
+
+const DIFF_QUERY: &[Param] = &[Param::optional("path", TreePath, "Only the changes under this path.")];
 
 const MERGE_REQUEST_WRITE: &str = "Needs `repo:write` with a ceiling of developer or more on the repo. Editing, \
 closing, reopening and flipping the draft flag of someone else's merge request also need developer from the \
@@ -66,7 +68,9 @@ pub(super) fn merge_routes() -> Vec<Route> {
                 .doc(
                     "View a merge request",
                     "With its reviews, comments, source head and, while open, whether it would merge \
-                         cleanly. The `ETag` covers the source head.",
+                         cleanly. The `ETag` covers the source head. `comments` holds the oldest that fit in the \
+                         answer; when that is fewer than `comments_total`, list them all with \
+                         `list_merge_request_comments`.",
                 )
                 .needs(read),
                 manage(
@@ -80,6 +84,18 @@ pub(super) fn merge_routes() -> Vec<Route> {
             "/repos/{uid}/merges/{number}/comments",
             "merge_request.comments",
             vec![
+                Op::get(
+                    "list_merge_request_comments",
+                    merges::comments,
+                    Answer::json("CommentPage"),
+                )
+                .doc(
+                    "List a merge request's comments",
+                    "Oldest first. A page of long comments can hold fewer than `limit` and still have a \
+                         `next_cursor`.",
+                )
+                .needs(read)
+                .query(PAGE_QUERY),
                 Op::post(
                     "comment_merge_request",
                     merges::comment,
@@ -92,6 +108,22 @@ pub(super) fn merge_routes() -> Vec<Route> {
                 )
                 .needs(write)
                 .body(Body::Json("CommentCreate")),
+            ],
+        ),
+        Route::new(
+            "/repos/{uid}/merges/{number}/diff",
+            "merge_request.diff",
+            vec![
+                Op::get("get_merge_request_diff", merges::diff, Answer::json("Diff"))
+                    .doc(
+                        "Compare a merge request",
+                        "What it changes: from `base`, the merge base of the target and source branches, to \
+                         `revision`, the source's head, on a fork too. Once merged, what landed. `not_found` when \
+                         the source is gone and nothing was merged, or the branches share no commit. \
+                         `truncated` when over the caps.",
+                    )
+                    .needs(read)
+                    .query(DIFF_QUERY),
             ],
         ),
         Route::new(

@@ -102,6 +102,8 @@ changes, and everything in a repo below it:
 | `POST /_api/v1/repos/{uid}/commits` | Commit file changes to a branch that is neither the default one nor protected (see below) |
 | `GET`, `POST /_api/v1/repos/{uid}/merges` | List merge requests (`?status=`, `?q=`), open one (from a fork: `source_repo` is its uid) |
 | `GET`, `PATCH /_api/v1/repos/{uid}/merges/{number}` | One merge request; edit its title, description, labels, assignees, reviewers |
+| `GET /_api/v1/repos/{uid}/merges/{number}/comments` | Its comments, oldest first |
+| `GET /_api/v1/repos/{uid}/merges/{number}/diff` | What it changes, from the merge base, for a fork too (`?path=`) |
 | `POST /_api/v1/repos/{uid}/merges/{number}/{comments,reviews}` | Comment, review |
 | `POST /_api/v1/repos/{uid}/merges/{number}/merge` | Merge it (`repo:merge`) |
 | `POST /_api/v1/repos/{uid}/merges/{number}/{close,reopen,ready,draft}` | Change its state |
@@ -430,6 +432,17 @@ Commit to a feature branch, then open a merge request into the target.
   stays readable by its sha, to a token that can read the repo, until the
   server's copy is evicted. Knowing the sha is the only barrier.
 
+### Merge request diffs
+
+`GET /_api/v1/repos/{uid}/merges/{number}/diff` answers what `.../diff` does
+(`revision`, `base`, `path`, `files`, `patch`, `truncated`, same caps), but from
+the merge base: `base` is the last commit the target and source branches share
+and `revision` the source's head, also when it is on a fork. So what the target
+gained meanwhile doesn't show, as it does when comparing the two branches with
+`.../diff?base=`. Once merged and the source has nothing new, it is what landed;
+for a `rebase` merge, its last commit only. With the source gone and nothing merged,
+or no commit in common, it is `not_found` with a message that says which.
+
 ### Discovering the API
 
 Two endpoints describe all the others. They need an API token like
@@ -572,7 +585,11 @@ Lists answer `{items, next_cursor}` and take `limit` (default 50, at most
 `invalid_parameter` and its hint names the maximum). No list gives a `total`:
 counting would mean walking the whole history, tree or bucket listing.
 
-The lists of users, merge requests, issues, milestones and an issue's comments also answer `unreadable`:
+A merge request's `comments` holds the oldest that fit in one answer. When that
+is fewer than its `comments_total`, `GET .../merges/{number}/comments` lists them
+all; a page of long comments ends before `limit` and has a `next_cursor`.
+
+The lists of users, merge requests, issues, milestones and the comments of an issue or a merge request also answer `unreadable`:
 how many stored records are missing from the list because they are damaged and
 can't be parsed. Above 0 the list is incomplete, on every page and whatever the
 filters, since nothing is known about what is missing; the server's log names

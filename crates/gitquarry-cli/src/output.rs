@@ -48,6 +48,31 @@ impl Output {
         note(&format!("gq: {error}"));
     }
 
+    /// A diff answer: under `--json` as it is, else its patch, byte for byte so
+    /// it can be applied, with what the patch leaves out in notes.
+    pub fn diff(&self, body: &Value) -> Result<()> {
+        if self.json {
+            json(body);
+            return Ok(());
+        }
+        raw(body["patch"].as_str().unwrap_or_default().as_bytes())?;
+        let binary: Vec<&str> = body["files"]
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+            .iter()
+            .filter(|f| f["binary"].as_bool() == Some(true))
+            .filter_map(|f| f["path"].as_str())
+            .collect();
+        if !binary.is_empty() {
+            self.note(&format!("binary files changed: {}", binary.join(", ")));
+        }
+        if body["truncated"].as_bool() == Some(true) {
+            self.note("the diff was cut at the server's size cap; pass a narrower path to see the rest");
+        }
+        Ok(())
+    }
+
     /// Under a list printed for a person, what is missing from it and how to
     /// get the next page.
     pub fn more(&self, body: &Value) {

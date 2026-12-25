@@ -1,4 +1,4 @@
-use crate::server::{REPO, Server};
+use crate::server::{REPO, Server, comment_past_the_response_cap};
 use gitquarry_core::storage::merge_requests::{self, MergeRequestMeta};
 
 #[tokio::test(flavor = "multi_thread")]
@@ -256,4 +256,29 @@ async fn a_view_says_when_the_server_left_a_damaged_comment_out() {
     let run = server.gq(&["mr", "view", "-R", REPO, "1"]).await;
 
     assert!(run.ok().stderr.contains("left out 1"), "{}", run.stderr);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn diff_and_a_view_past_the_response_cap() {
+    let server = Server::start().await;
+    server
+        .gq(&[
+            "mr", "create", "-R", REPO, "--source", "feature", "--target", "main", "--title", "t",
+        ])
+        .await
+        .ok();
+
+    let run = server.gq(&["mr", "diff", "-R", REPO, "1"]).await;
+    assert!(run.ok().stdout.starts_with("diff --git "), "{}", run.stdout);
+    assert!(run.stdout.contains("+pub fn extra()"), "{}", run.stdout);
+    let run = server.gq(&["mr", "diff", "-R", REPO, "1", "docs", "--json"]).await;
+    assert_eq!(run.ok().json()["files"], serde_json::json!([]));
+
+    comment_past_the_response_cap(&server).await;
+    let run = server.gq(&["mr", "view", "-R", REPO, "1", "--json"]).await;
+    let view = run.ok().json();
+    assert_eq!(view["comments_total"], 25);
+    let comments = view["comments"].as_array().unwrap();
+    assert_eq!(comments.len(), 25);
+    assert!(comments[24]["body"].as_str().unwrap().starts_with("comment 25 "));
 }

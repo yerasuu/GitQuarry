@@ -20,7 +20,7 @@ mod tree;
 pub(super) use blob::blob;
 pub(super) use commit::commit;
 pub(super) use commits::commits;
-pub(super) use diff::diff;
+pub(super) use diff::{DiffBody, compare, diff};
 pub(super) use search::search;
 pub(super) use tree::tree;
 

@@ -27,7 +27,7 @@ mod rejection;
 mod review;
 mod state;
 
-pub use diff::{MrDiff, conflicts, diff, fast_forwardable};
+pub use diff::{Compared, MrDiff, compared, conflicts, diff, fast_forwardable};
 pub use merge::{MergeOutcome, MergePreview, mark_merged_externally, merge, merge_and_delete_source, preview_merge};
 pub(crate) use merge::{git_date_now, merger_identity};
 pub use push::source_push_consumer;

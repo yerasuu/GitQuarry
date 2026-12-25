@@ -280,3 +280,14 @@ pub async fn run_gq(home: &Path, args: &[&str], env: &[(&str, &str)], stdin: Opt
         stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
     }
 }
+
+/// 25 comments on merge request 1, 1.5 MB in all: more than one API answer holds.
+pub async fn comment_past_the_response_cap(server: &Server) {
+    for n in 1..=25 {
+        let body = format!("comment {n} {}", "c".repeat(60_000));
+        server
+            .gq(&["mr", "comment", "-R", REPO, "1", "--body", &body])
+            .await
+            .ok();
+    }
+}

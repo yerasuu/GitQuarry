@@ -272,27 +272,7 @@ pub async fn run(command: Command, ctx: &Ctx) -> Result<()> {
                 ],
             )
             .await?;
-            let body = client.get(url).await?;
-            if ctx.out.json {
-                output::json(&body);
-                return Ok(());
-            }
-            output::raw(body["patch"].as_str().unwrap_or_default().as_bytes())?;
-            let binary: Vec<&str> = body["files"]
-                .as_array()
-                .map(Vec::as_slice)
-                .unwrap_or_default()
-                .iter()
-                .filter(|f| f["binary"].as_bool() == Some(true))
-                .filter_map(|f| f["path"].as_str())
-                .collect();
-            if !binary.is_empty() {
-                ctx.out.note(&format!("binary files changed: {}", binary.join(", ")));
-            }
-            if body["truncated"].as_bool() == Some(true) {
-                ctx.out
-                    .note("the diff was cut at the server's size cap; pass a narrower path to see the rest");
-            }
+            ctx.out.diff(&client.get(url).await?)?;
         }
         Command::Search {
             repo,

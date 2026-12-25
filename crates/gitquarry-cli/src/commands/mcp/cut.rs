@@ -115,8 +115,9 @@ pub fn blob(body: &mut Value, asked_end: u64, wanted_end: Option<u64>) {
 /// Cuts the `patch` of a diff answer to at most `max_lines` from the patch
 /// line `start`, and its `files` to [`MAX_FILES`]. `next_start` is the patch
 /// line to go on from; what the server itself left out can only be reached
-/// with a narrower path. `false` when `start` is past the end of the patch.
-pub fn diff(body: &mut Value, start: u64, max_lines: u32) -> bool {
+/// with a narrower path. `again` ends the advice to call again with how to get
+/// the rest of this same patch. `false` when `start` is past the end of the patch.
+pub fn diff(body: &mut Value, start: u64, max_lines: u32, again: &str) -> bool {
     let patch = body["patch"].as_str().unwrap_or_default();
     let kept = window(patch, start, u64::from(max_lines), MAX_TEXT_BYTES);
     if kept.count == 0 && start > 1 {
@@ -135,7 +136,7 @@ pub fn diff(body: &mut Value, start: u64, max_lines: u32) -> bool {
     if more {
         body["next_start"] = json!(next);
         notes.push(format!(
-            "the patch goes on; call again with start={next} and rev set to `revision`, or with a narrower path"
+            "the patch goes on; call again with a narrower path, or with start={next}{again}"
         ));
     }
     if server_cut {
@@ -179,8 +180,8 @@ pub struct MergeRequestPart {
     pub limit: u32,
 }
 
-/// Cuts a merge request answer to `part`. The API answers every comment and
-/// review at once, so they are paged here, by position: `comments_total` and
+/// Cuts a merge request answer to `part`. `answer` holds every comment and
+/// review, so they are paged here, by position: `comments_total` and
 /// `reviews_total` count them, and `comments_next_start` and
 /// `reviews_next_start` are where to go on. `false` when `part.start` is past
 /// the end of the description.

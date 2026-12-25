@@ -1,6 +1,6 @@
 use super::{Ctx, insert, names, read_body};
 use crate::cli::{BodyArgs, ConfirmArgs, PageArgs, RepoArg, WriteArgs};
-use crate::client::{Client, RepoName};
+use crate::client::{Client, RepoName, append_query};
 use crate::error::{Error, Result};
 use crate::output;
 use crate::paging;
@@ -71,6 +71,14 @@ pub enum Command {
     View {
         #[command(flatten)]
         target: Target,
+    },
+    /// Show what a merge request changes, from the merge base, as a unified patch
+    #[command(after_help = "Examples:\n  gq mr diff -R team/api 12\n  gq mr diff -R team/api 12 src/ --json")]
+    Diff {
+        #[command(flatten)]
+        target: Target,
+        /// Only this file or directory
+        path: Option<String>,
     },
     /// Open a merge request from a branch (of this repo or a fork) into another
     #[command(after_help = "\
@@ -219,16 +227,6 @@ async fn mr_url(client: &Client, target: &Target, action: Option<&str>) -> Resul
     client.repo_resource(&target.repo.repo, &segments).await
 }
 
-/// `url` with one more path segment.
-fn below(url: &Url, segment: &str) -> Result<Url> {
-    let mut below = url.clone();
-    below
-        .path_segments_mut()
-        .map_err(|()| Error::config(format!("{url} can't take a path")))?
-        .push(segment);
-    Ok(below)
-}
-
 pub async fn run(command: Command, ctx: &Ctx) -> Result<()> {
     let client = ctx.client()?;
     match command {
@@ -273,9 +271,16 @@ pub async fn run(command: Command, ctx: &Ctx) -> Result<()> {
             ctx.out.more(&body);
         }
         Command::View { target } => {
-            let body = client.get(mr_url(&client, &target, None).await?).await?;
+            let url = mr_url(&client, &target, None).await?;
+            let mut body = client.get(url.clone()).await?;
+            paging::all_comments(&client, &url, &mut body).await?;
             ctx.out.show(&body, describe);
             ctx.out.more(&body);
+        }
+        Command::Diff { target, path } => {
+            let mut url = mr_url(&client, &target, Some("diff")).await?;
+            append_query(&mut url, &[("path", path.as_deref())]);
+            ctx.out.diff(&client.get(url).await?)?;
         }
         Command::Create {
             repo,
@@ -363,7 +368,7 @@ pub async fn run(command: Command, ctx: &Ctx) -> Result<()> {
             let answer = client
                 .write(
                     Method::POST,
-                    below(&mr, "reviews")?,
+                    paging::below(&mr, "reviews")?,
                     Some(&Value::Object(fields)),
                     &write,
                 )

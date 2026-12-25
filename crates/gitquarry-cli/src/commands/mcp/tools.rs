@@ -6,6 +6,7 @@ use super::cut;
 use super::repos::Repos;
 use crate::client::{Client, append_query};
 use crate::error::{Error, Result};
+use crate::paging;
 use reqwest::Url;
 use rmcp::model::{self, JsonObject, ToolAnnotations};
 use rmcp::schemars::{self, JsonSchema};
@@ -31,6 +32,7 @@ pub enum Tool {
     GetDiff,
     ListMergeRequests,
     GetMergeRequest,
+    GetMergeRequestDiff,
     ListIssues,
     GetIssue,
     ListIssueComments,
@@ -248,6 +250,24 @@ struct GetMergeRequestArgs {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+struct GetMergeRequestDiffArgs {
+    /// The repo, as namespace/name
+    repo: String,
+    /// The merge request's number
+    #[schemars(range(min = 1))]
+    number: u64,
+    /// Only this file or directory
+    path: Option<String>,
+    /// First line of the patch to answer, from 1 (default 1)
+    #[schemars(range(min = 1))]
+    start: Option<u64>,
+    /// Lines of the patch to answer (default 400)
+    #[schemars(range(min = 1, max = 2000))]
+    lines: Option<u32>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct ListIssuesArgs {
     /// The repo, as namespace/name
     repo: String,
@@ -306,7 +326,7 @@ pub struct Areas {
 impl Tool {
     /// In the order `tools/list` answers, which must stay the same between
     /// calls: clients cache the list and models are prompted with it.
-    pub const ALL: [Tool; 14] = [
+    pub const ALL: [Tool; 15] = [
         Tool::Whoami,
         Tool::ListRepos,
         Tool::GetRepo,
@@ -318,6 +338,7 @@ impl Tool {
         Tool::GetDiff,
         Tool::ListMergeRequests,
         Tool::GetMergeRequest,
+        Tool::GetMergeRequestDiff,
         Tool::ListIssues,
         Tool::GetIssue,
         Tool::ListIssueComments,
@@ -336,6 +357,7 @@ impl Tool {
             Tool::GetDiff => "get_diff",
             Tool::ListMergeRequests => "list_merge_requests",
             Tool::GetMergeRequest => "get_merge_request",
+            Tool::GetMergeRequestDiff => "get_merge_request_diff",
             Tool::ListIssues => "list_issues",
             Tool::GetIssue => "get_issue",
             Tool::ListIssueComments => "list_issue_comments",
@@ -357,7 +379,8 @@ impl Tool {
             | Tool::ListCommits
             | Tool::GetDiff
             | Tool::ListMergeRequests
-            | Tool::GetMergeRequest => reads.repos,
+            | Tool::GetMergeRequest
+            | Tool::GetMergeRequestDiff => reads.repos,
         }
     }
 
@@ -396,9 +419,13 @@ impl Tool {
             )
             .with_input_schema::<ListMergeRequestsArgs>(),
             Tool::GetMergeRequest => tool(
-                "Show one merge request: description, branches, `head_sha`, conflicts, reviews and comments. Its patch is not here: when the source is a branch of the same repo, get_diff from the target branch to `head_sha` compares both as they are now. `note` says how to go on when something is left out.",
+                "Show one merge request: description, branches, `head_sha`, conflicts, reviews and comments. Its patch is in get_merge_request_diff. `note` says how to go on when something is left out.",
             )
             .with_input_schema::<GetMergeRequestArgs>(),
+            Tool::GetMergeRequestDiff => tool(
+                "Show what a merge request changes, from a fork too: the files, and a unified patch from the merge base (`base`) to the source's head (`revision`), or what landed once merged. A long patch comes back `truncated` with the `next_start` to go on from.",
+            )
+            .with_input_schema::<GetMergeRequestDiffArgs>(),
             Tool::ListIssues => tool(
                 "List a repo's issues, newest first. A long body is cut: get_issue reads it whole.",
             )
@@ -527,6 +554,15 @@ impl Tool {
                 page(client, url, args.limit, args.cursor).await
             }
             Tool::GetMergeRequest => merge_request(client, repos, parse(args)?).await,
+            Tool::GetMergeRequestDiff => {
+                let args: GetMergeRequestDiffArgs = parse(args)?;
+                let (start, lines) = lines_from(args.start, args.lines)?;
+                let path = ["merges", &args.number.to_string(), "diff"];
+                let mut url = repos.url(client, &args.repo, &path).await?;
+                append_query(&mut url, &[("path", args.path.as_deref())]);
+                let again = "; from the first line if `revision` or `base` is another by then";
+                cut_diff(client.get(url).await?, start, lines, again)
+            }
             Tool::ListIssues => {
                 let args: ListIssuesArgs = parse(args)?;
                 let mut url = repos.issues_url(client, &args.repo, &[]).await?;
@@ -599,8 +635,12 @@ async fn diff(client: &Client, repos: &Repos, args: GetDiffArgs) -> Result<Value
             ("path", args.path.as_deref()),
         ],
     );
-    let mut body = client.get(url).await?;
-    if !cut::diff(&mut body, start, lines) {
+    cut_diff(client.get(url).await?, start, lines, " and rev set to `revision`")
+}
+
+/// `again` as [`cut::diff`] takes it.
+fn cut_diff(mut body: Value, start: u64, lines: u32, again: &str) -> Result<Value> {
+    if !cut::diff(&mut body, start, lines, again) {
         return Err(Error::usage("`start` is past the end of the patch"));
     }
     Ok(body)
@@ -618,7 +658,8 @@ async fn merge_request(client: &Client, repos: &Repos, args: GetMergeRequestArgs
     let url = repos
         .url(client, &args.repo, &["merges", &args.number.to_string()])
         .await?;
-    let mut body = client.get(url).await?;
+    let mut body = client.get(url.clone()).await?;
+    paging::all_comments(client, &url, &mut body).await?;
     if !cut::merge_request(&mut body, &part) {
         return Err(Error::usage("`start` is past the end of the description"));
     }

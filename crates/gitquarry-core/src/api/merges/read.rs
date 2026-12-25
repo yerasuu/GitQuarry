@@ -8,7 +8,7 @@ use crate::app::AppContext;
 use crate::auth::entities::Permission;
 use crate::domain::merge_request::{self as mrs, StatusFilter};
 use crate::storage::entities::Visibility;
-use crate::storage::merge_requests::{CommentAnchor, DiffSide, MrStatus};
+use crate::storage::merge_requests::{CommentAnchor, DiffSide, MrComment, MrStatus};
 use crate::validate;
 use axum::Json;
 use axum::extract::State;
@@ -131,7 +131,11 @@ pub(super) struct ViewBody {
     /// `null` unless the merge request is open and its source still there.
     mergeability: Option<Mergeability>,
     reviews: Reviews,
+    /// The oldest ones, as many as fit in the answer; [`comments`] lists all.
     comments: Vec<CommentBody>,
+    /// Comments there are, damaged ones aside. Also what makes the `ETag`
+    /// change when one is added that `comments` has no room for.
+    comments_total: usize,
     /// Stored reviews and comments left out because they are damaged.
     unreadable: usize,
     /// Whether this token may edit, close, reopen or flip the draft flag
@@ -191,6 +195,46 @@ pub(super) struct AnchorBody {
     pub(super) line: u32,
 }
 
+impl From<(String, MrComment)> for CommentBody {
+    fn from((id, comment): (String, MrComment)) -> Self {
+        CommentBody {
+            id: Some(id),
+            author: comment.author,
+            body: comment.body,
+            created_at: comment.created_at,
+            anchor: comment.anchor.as_ref().map(AnchorBody::from),
+        }
+    }
+}
+
+/// Bytes left in an answer for the comments it lists.
+struct Room(usize);
+
+/// Kept free of comments for what surrounds them: the resource envelope, or a
+/// page's cursor and count.
+const ENVELOPE_BYTES: usize = 1024;
+
+impl Room {
+    /// What the response cap leaves beside `others`, the rest of the answer.
+    fn beside<T: Serialize>(ctx: &AppContext, others: &T) -> Result<Room, ApiError> {
+        let taken = json_len(others)? + ENVELOPE_BYTES;
+        Ok(Room(ctx.api_limits.max_response_bytes().saturating_sub(taken)))
+    }
+
+    /// Whether `comment` still fits, taking its room if it does.
+    fn take(&mut self, comment: &CommentBody) -> Result<bool, ApiError> {
+        let left = self.0.checked_sub(json_len(comment)? + 1);
+        self.0 = left.unwrap_or(0);
+        Ok(left.is_some())
+    }
+}
+
+fn json_len<T: Serialize>(value: &T) -> Result<usize, ApiError> {
+    serde_json::to_vec(value)
+        .map(|json| json.len())
+        .map_err(|e| ApiError::internal(&anyhow::Error::new(e)))
+}
+
 impl From<&CommentAnchor> for AnchorBody {
     fn from(anchor: &CommentAnchor) -> Self {
         AnchorBody {
@@ -202,6 +246,59 @@ impl From<&CommentAnchor> for AnchorBody {
             line: anchor.line,
         }
     }
+}
+
+/// `GET /_api/v1/repos/{uid}/merges/{number}/comments`: one page of the merge
+/// request's comments, oldest first. A page ends before `limit` rather than
+/// go over the response cap.
+pub(in crate::api) async fn comments(
+    State(ctx): State<Arc<AppContext>>,
+    principal: ApiPrincipal,
+    uid: RepoUid,
+    number: MrNumber,
+    page: PageRequest,
+) -> Result<Response, ApiError> {
+    let gate = Gate::open(&ctx, &principal, uid, Access::Read).await?;
+    let target = &gate.target.resolved;
+    let number = number.get()?;
+    let scope = format!("merges.comments:{}:{}:{number}", principal.token().uid, target.uid);
+    // The last comment's key: they sort by the time they were made, and a
+    // comment deleted between two pages moves no other.
+    let after = page.position(&ctx.cipher, &scope)?;
+    let internal = |e: anyhow::Error| ApiError::internal(&e);
+    mrs::get(&ctx, target, number)
+        .await
+        .map_err(internal)?
+        .ok_or_else(no_such_mr)?;
+    let listed = mrs::list_readable_comments(&ctx, target, number)
+        .await
+        .map_err(internal)?;
+    let mut comments = listed
+        .items
+        .into_iter()
+        .filter(|(id, _)| after.as_ref().is_none_or(|after| id > after))
+        .map(CommentBody::from)
+        .peekable();
+    let mut room = Room::beside(&ctx, &())?;
+    let mut items: Vec<CommentBody> = Vec::with_capacity(page.limit());
+    while items.len() < page.limit()
+        && let Some(comment) = comments.peek()
+    {
+        // The first one goes in regardless, or its page would never advance.
+        if !room.take(comment)? && !items.is_empty() {
+            break;
+        }
+        items.extend(comments.next());
+    }
+    let next_cursor = match (comments.peek(), items.last().and_then(|c| c.id.as_deref())) {
+        (Some(_), Some(last)) => Some(cursor::seal(&ctx.cipher, &scope, last)?),
+        _ => None,
+    };
+    Ok(Json(PartialPage {
+        page: Page { items, next_cursor },
+        unreadable: listed.unreadable,
+    })
+    .into_response())
 }
 
 /// `GET /_api/v1/repos/{uid}/merges/{number}`: the merge request with its
@@ -315,32 +412,29 @@ pub(super) async fn view_resource(
         .await
         .map_err(internal)?;
     unreadable += listed_comments.unreadable;
-    let comments = listed_comments
-        .items
-        .into_iter()
-        .map(|(id, comment)| CommentBody {
-            id: Some(id),
-            author: comment.author,
-            body: comment.body,
-            created_at: comment.created_at,
-            anchor: comment.anchor.as_ref().map(AnchorBody::from),
-        })
-        .collect();
 
     let can_write = principal.ceiling(Area::Repo, &target.uid) >= Some(Permission::Developer);
     let can_manage = can_write && mrs::may_manage(&mr.author, &principal.user().username, Some(gate.permission));
     let can_merge = gate.can_merge(ctx, principal).await?;
     let (id, stamps) = gate.identity(&mr);
-    let body = ViewBody {
+    let mut body = ViewBody {
         mr: MrBody::from(mr),
         source_repo,
         head_sha,
         mergeability,
         reviews,
-        comments,
+        comments: Vec::new(),
+        comments_total: listed_comments.items.len(),
         unreadable,
         can_manage,
         can_merge,
     };
+    let mut room = Room::beside(ctx, &body)?;
+    for comment in listed_comments.items.into_iter().map(CommentBody::from) {
+        if !room.take(&comment)? {
+            break;
+        }
+        body.comments.push(comment);
+    }
     Ok(Resource::new(headers, id, stamps, Some(gate.permission), body))
 }

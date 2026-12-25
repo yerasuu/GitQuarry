@@ -2,7 +2,7 @@
 
 use crate::cli::PageArgs;
 use crate::client::{Client, append_query};
-use crate::error::Result;
+use crate::error::{Error, Result};
 use crate::output::Output;
 use reqwest::Url;
 use serde_json::Value;
@@ -49,6 +49,45 @@ pub async fn list(client: &Client, url: &Url, page: &PageArgs, out: Output) -> R
         }
         body["next_cursor"] = next.get("next_cursor").cloned().unwrap_or(Value::Null);
     }
+}
+
+/// Puts every comment of the merge request at `url` in `mr`, its view, which
+/// leaves out the ones that don't fit in one answer.
+pub async fn all_comments(client: &Client, url: &Url, mr: &mut Value) -> Result<()> {
+    let shown = mr["comments"].as_array().map_or(0, Vec::len);
+    // Missing from a server that never leaves any out.
+    let total = mr["comments_total"].as_u64().unwrap_or(0);
+    if usize::try_from(total).is_ok_and(|total| total <= shown) {
+        return Ok(());
+    }
+    let url = below(url, "comments")?;
+    let mut comments = Vec::new();
+    let mut cursor = None;
+    loop {
+        let mut page_url = url.clone();
+        append_query(&mut page_url, &[("cursor", cursor.as_deref())]);
+        let mut page = client.get(page_url).await?;
+        if let Some(items) = page["items"].as_array_mut() {
+            comments.append(items);
+        }
+        cursor = page["next_cursor"].as_str().map(str::to_string);
+        if cursor.is_none() {
+            break;
+        }
+    }
+    mr["comments_total"] = comments.len().into();
+    mr["comments"] = comments.into();
+    Ok(())
+}
+
+/// `url` with one more path segment.
+pub fn below(url: &Url, segment: &str) -> Result<Url> {
+    let mut below = url.clone();
+    below
+        .path_segments_mut()
+        .map_err(|()| Error::config(format!("{url} can't take a path")))?
+        .push(segment);
+    Ok(below)
 }
 
 fn page_url(url: &Url, page: &PageArgs, cursor: Option<&str>) -> Url {

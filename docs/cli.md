@@ -34,7 +34,7 @@ gq auth status
 | `gq user create NAME` / `delete NAME [--yes]` | Create or delete a user (admin, `admin:write`) |
 | `gq group list` / `view` / `create [--parent PATH]` / `edit` / `delete [--yes]` | Groups, by path |
 | `gq group member add` / `edit` / `remove GROUP USER [--role ROLE]` | A group's members (its owners) |
-| `gq mr list` / `view` / `create` / `comment` / `review` / `edit` / `close` / `reopen` / `ready` / `draft` / `merge` | Merge requests, by number; `merge` needs a token with `repo:merge` or `repo:admin`, not just `repo:write` |
+| `gq mr list` / `view` / `diff` / `create` / `comment` / `review` / `edit` / `close` / `reopen` / `ready` / `draft` / `merge` | Merge requests, by number; `merge` needs a token with `repo:merge` or `repo:admin`, not just `repo:write` |
 | `gq release list` / `view` / `create` / `edit` / `delete` | Releases, by tag |
 | `gq issue list` / `view` / `create` / `edit` / `close` / `reopen` | Issues, by number (`tracker:read` to read, `tracker:write` to change). `list --q QUERY --status S` takes the tracker's search syntax; `view --timeline` adds comments and events; `edit` takes `--title`, `--body`, `--label`, `--assignee`, `--milestone`, `--priority`, `--kind` and `--if-match VERSION` |
 | `gq issue comment list` / `add` / `edit` / `delete` | An issue's comments; `edit` takes `--if-match` with the comment's `etag`, `delete` asks first |
@@ -159,6 +159,7 @@ gq code log src/auth.rs --limit 5 --json       # who touched it last
 gq code commit --branch fix-login --create-branch --put src/auth.rs=auth.rs -m "Fix login redirect" --json
 gq mr create --source fix-login --target main --title "Fix login redirect" --json
 gq mr view 12 --json                           # reviews, head_sha, mergeability
+gq mr diff 12                                  # from the merge base, as a patch
 gq mr review 12 --approve --head <head_sha> --json
 gq mr merge 12 --strategy squash --dry-run --json && gq mr merge 12 --strategy squash --yes --json   # needs repo:merge
 ```
@@ -235,6 +236,7 @@ A failure to start is one line on stderr and the usual exit code; `gq mcp
 | `get_diff` | `repo, base, [rev, path, start, lines]` | Changed files and a unified patch |
 | `list_merge_requests` | `repo, [status, query, limit, cursor]` | Merge requests, newest first |
 | `get_merge_request` | `repo, number, [start, lines, comments_start, reviews_start, limit]` | One merge request with its description, conflicts, reviews and comments |
+| `get_merge_request_diff` | `repo, number, [path, start, lines]` | What a merge request changes from the merge base, from a fork too |
 | `list_issues` | `repo, [status, query, limit, cursor]` | Issues, newest first |
 | `get_issue` | `repo, number, [start, lines]` | One issue with its body |
 | `list_issue_comments` | `repo, number, [limit, cursor]` | An issue's comments, oldest first |
@@ -254,9 +256,9 @@ Answers are kept small, and say so when something is missing:
 - Lists hold 20 items unless `limit` (at most 100) says otherwise;
   `next_cursor` gets the next page. A string over 2000 bytes in an item ends in
   `[truncated]`, and so does a list of over 100 names or paths in one.
-- `get_blob` and `get_diff` answer 400 lines by default, and at most 2000 lines
+- `get_blob`, `get_diff` and `get_merge_request_diff` answer 400 lines by default, and at most 2000 lines
   and 64 KiB. A cut one has `"truncated": true`, a `note`, and `next_start`, the
-  `start` to go on from. `get_diff` lists at most 100 files.
+  `start` to go on from. The diffs list at most 100 files.
 - `get_issue` cuts the body the same way. `get_merge_request` answers up to
   400 lines and 32 KiB of the description, and 20 comments and 20 reviews
   unless `limit` says otherwise; `comments_next_start` and
