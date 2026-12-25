@@ -83,7 +83,7 @@
 //!   nothing — see [`gitquarry_mirror_external::publish::inbound`].
 
 use anyhow::Result;
-use gitquarry::serve;
+use gitquarry::{serve, unsaved_refs};
 use gitquarry_core::config;
 use gitquarry_core::crypto::Cipher;
 use gitquarry_core::maintenance::repack::KeptObject;
@@ -218,10 +218,12 @@ async fn dispatch() -> Result<()> {
         Some("token") => commands::token::run(&args[2..]).await,
         Some("federation") => gitquarry::federation_command::run(&args[2..]).await,
         Some("fsck") => commands::fsck::run(&args[2..]).await,
-        Some("repo") => commands::repo::run(&args[2..]).await,
+        Some("repo") => commands::repo::run(&args[2..], unsaved_refs::keep_before_command).await,
         Some("webhook") => commands::webhook::run(&args[2..]).await,
         Some("repos") => commands::repos::run(&args[2..]).await,
-        Some("repack") => commands::repack::run(&args[2..], repack_kept_objects).await,
+        Some("repack") => {
+            commands::repack::run(&args[2..], unsaved_refs::keep_before_command, repack_kept_objects).await
+        }
         Some("backfill-repo-index") => commands::backfill_repo_index::run(&args[2..]).await,
         Some("recreate-repo-config") => commands::recreate_repo_config::run(&args[2..]).await,
         Some("migrate") => commands::migrate::run(&args[2..]).await,

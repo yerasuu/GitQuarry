@@ -3,14 +3,14 @@
 //! what is kept and why. This side parses the flags, opens the bucket and
 //! reports.
 
+use crate::commands::operator;
 use anyhow::{Context, Result, bail};
-use gitquarry_core::app::Locks;
+use gitquarry_core::app::{AppContext, ResolvedRepo};
 use gitquarry_core::crypto::Cipher;
 use gitquarry_core::maintenance::repack::{self as core_repack, KeptObject, RepackOutcome};
 use gitquarry_core::storage::Backend;
 use gitquarry_core::storage::uid::Uid;
-use gitquarry_core::{config, git, storage, validate};
-use std::sync::Arc;
+use gitquarry_core::{git, validate};
 use tracing::info;
 
 const USAGE: &str = "\
@@ -46,6 +46,7 @@ merge doesn't notice and can be lost, so stop such a server first.";
 
 /// The command. `kept_objects` is handed to
 /// [`core_repack::repack_repo`] unchanged; see there for when it is called.
+/// `before_manifest_write` runs once it is certain that packs will be rewritten.
 ///
 /// # Errors
 ///
@@ -53,6 +54,7 @@ merge doesn't notice and can be lost, so stop such a server first.";
 /// deleted: what it couldn't read might need keeping.
 pub async fn run(
     rest: &[String],
+    before_manifest_write: impl AsyncFn(&mut AppContext, &ResolvedRepo),
     kept_objects: impl AsyncFn(&dyn Backend, &Cipher, &Uid) -> Result<Vec<KeptObject>>,
 ) -> Result<()> {
     let mut bucket_arg: Option<String> = None;
@@ -82,26 +84,13 @@ pub async fn run(
     let repo = repo_arg.context(format!("missing repo\n\n{USAGE}"))?;
     let repo = validate::sanitize_path(&repo)?;
 
-    let config_path = config::Config::resolve_path()?;
-    let conf =
-        config::Config::load_from(&config_path).with_context(|| format!("couldn't read {}", config_path.display()))?;
-    let bucket = match bucket_arg {
-        Some(b) => b,
-        None => conf
-            .default_bucket_name()
-            .map(str::to_string)
-            .context("--bucket NAME required (config has more than one bucket and no default_bucket)")?,
-    };
-    let bucket_cfg = conf.bucket(&bucket)?.clone();
-    let backend = storage::build_backend(&bucket_cfg)?.backend;
-    let cipher = Arc::new(
-        gitquarry_core::crypto::bootstrap::open_cipher(backend.as_ref(), bucket_cfg.passphrase.expose()).await?,
-    );
-    gitquarry_core::migrations::ensure_readable(backend.as_ref(), &cipher).await?;
-    let repo_uid = storage::settings::resolve_repo_name(backend.as_ref(), &cipher, &repo)
+    let mut ctx = operator::instance(bucket_arg).await?;
+    let resolved = ctx
+        .resolve_repo(&repo)
         .await?
-        .with_context(|| format!("repo '{repo}' doesn't exist in bucket '{bucket}'"))?;
-    let before = core_repack::pack_stats(backend.as_ref(), &repo_uid).await?;
+        .with_context(|| format!("repo '{repo}' doesn't exist in bucket '{}'", ctx.bucket))?;
+    let repo_uid = &resolved.uid;
+    let before = core_repack::pack_stats(ctx.backend.as_ref(), repo_uid).await?;
     if before.count <= 1 {
         info!(
             "gitquarry: '{repo}' already has {} pack(s), nothing to consolidate.",
@@ -119,10 +108,18 @@ pub async fn run(
         return Ok(());
     }
 
-    // No server shares this process, so these locks guard nothing but this
+    before_manifest_write(&mut ctx, &resolved).await;
+    // No server shares this process, so its locks guard nothing but this
     // run; `repack_repo` is safe beside a server without them.
-    let locks = Locks::default();
-    match core_repack::repack_repo(&backend, &cipher, &repo_uid, max_pack_size_bytes, &locks, kept_objects).await? {
+    let repacked = core_repack::repack_repo(
+        &ctx.backend,
+        &ctx.cipher,
+        repo_uid,
+        max_pack_size_bytes,
+        &ctx.locks,
+        kept_objects,
+    );
+    match repacked.await? {
         RepackOutcome::AlreadyPacked(stats) => {
             info!(
                 "gitquarry: '{repo}' already has {} pack(s), nothing to consolidate.",

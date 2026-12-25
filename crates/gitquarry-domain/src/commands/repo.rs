@@ -74,7 +74,14 @@ fn shape(command: &str) -> Option<Shape> {
     })
 }
 
-pub async fn run(rest: &[String]) -> Result<()> {
+/// Runs the command; `before_manifest_write` first, when it is one that writes
+/// to the repo's refs.
+///
+/// # Errors
+///
+/// Bad arguments, a config or bucket that can't be opened, and whatever the
+/// action itself is refused for.
+pub async fn run(rest: &[String], before_manifest_write: impl AsyncFn(&mut AppContext, &ResolvedRepo)) -> Result<()> {
     if rest.iter().any(|arg| arg == "--help" || arg == "-h") {
         println!("{USAGE}"); // stdout, not tracing, because --help output is the CLI's answer
         return Ok(());
@@ -98,7 +105,11 @@ pub async fn run(rest: &[String]) -> Result<()> {
         "show" => show(&resolved).await,
         "set" => {
             ctx.tracker = operator::tracker(&ctx)?;
-            set(&ctx, &resolved, &name, &args.value()?, &args.value()?).await
+            let (setting, value) = (args.value()?, args.value()?);
+            if setting == "default-branch" {
+                before_manifest_write(&mut ctx, &resolved).await;
+            }
+            set(&ctx, &resolved, &name, &setting, &value).await
         }
         "permission list" => permissions(&ctx, &resolved).await,
         "permission set" => {

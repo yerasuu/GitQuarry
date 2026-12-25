@@ -160,6 +160,8 @@ pub async fn run(rest: &[String]) -> Result<()> {
         "edit" => edit(&ctx, &repo, &name, &id, &mut args).await,
         "sync" => {
             ctx.mirror_asset_trust = operator::config(&ctx)?.mirrors().asset_trust.clone();
+            crate::unsaved_refs::keep_before_command(&mut ctx, &repo).await;
+            // Read after that, which corrects what the mirror last synced.
             let (mirror, _etag) = stored(&ctx, &repo, &id).await?;
             engine::sync_one_mirror_now(&ctx, &repo, &mirror).await?;
             audited(&ctx, "mirror.sync", &name, mirror.display_name()).await;
@@ -168,6 +170,7 @@ pub async fn run(rest: &[String]) -> Result<()> {
         }
         "forced" => forced(&ctx, &repo, &stored(&ctx, &repo, &id).await?.0).await,
         "restore-forced" => {
+            crate::unsaved_refs::keep_before_command(&mut ctx, &repo).await;
             let mirror = stored(&ctx, &repo, &id).await?.0;
             restore_forced(&ctx, &repo, &mirror, &mut args).await
         }

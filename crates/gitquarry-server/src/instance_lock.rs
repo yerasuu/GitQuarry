@@ -37,13 +37,22 @@ impl InstanceLock {
     ///
     /// Another process holds it, or the lock file can't be opened.
     pub(crate) fn mirrors(mirrors_root: &Path) -> Result<Self> {
-        Self::acquire(&mirrors_root.join(MIRRORS_LOCK_FILE))?.with_context(|| {
+        Self::try_mirrors(mirrors_root)?.with_context(|| {
             format!(
                 "another gitquarry instance is using the mirrors directory {}: use a separate \
                  --mirrors-dir per instance, e.g. one per colour",
                 mirrors_root.display()
             )
         })
+    }
+
+    /// [`Self::mirrors`], with `Ok(None)` when another process holds it.
+    ///
+    /// # Errors
+    ///
+    /// The lock file can't be opened.
+    pub(crate) fn try_mirrors(mirrors_root: &Path) -> Result<Option<Self>> {
+        Self::acquire(&mirrors_root.join(MIRRORS_LOCK_FILE))
     }
 
     /// Claims an on-disk s3db cache directory through a sibling `<dir>.lock`

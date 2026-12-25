@@ -718,6 +718,11 @@ pub async fn run(rest: &[String]) -> Result<()> {
     // this point there's nothing to drain, so the default exit is right.
     let mut signals = gitquarry_wire::shutdown::Signals::register()?;
 
+    // Detached too: it reads every mirror on disk, and a push that comes first
+    // keeps those of its own repo.
+    ctx.shutdown
+        .spawn_periodic(crate::unsaved_refs::keep_at_startup(Arc::clone(&ctx)));
+
     // Detached, same reasoning as the periodic sweep just below: a repo
     // that was actively in use before a restart shouldn't make its next
     // request pay for a cold sync, but with many mirrors this can mean
