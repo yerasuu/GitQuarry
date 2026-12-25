@@ -260,7 +260,7 @@ pub async fn list_pending(ctx: &AppContext, uid: &Uid, mirror_id: &str) -> Resul
 
 /// [`list_pending`] with each entry's object name; two records of one ref
 /// in the order they were written.
-pub(super) async fn list_named(
+pub(crate) async fn list_named(
     backend: &dyn Backend,
     cipher: &Cipher,
     uid: &Uid,

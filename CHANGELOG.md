@@ -250,6 +250,7 @@ serves for the running version.
 - `gitquarry-tracker`, `gitquarry-artifacts` and `gitquarry-federation` stop on SIGTERM and SIGINT while they wait at startup for a bucket that doesn't answer. They only logged the signal and kept waiting.
 - A merge request can be opened for a branch right after pushing it. For up to `resilience.cache.ttl` (30 seconds by default) the form and the API answered that it wasn't a branch of the repository and to retry.
 - The retention of a scheduled backup (`backup_delete_grace_days`, "snapshots to keep") no longer deletes the only copy of something that a command or another server had made needed again up to 30 seconds before: a branch or tag whose restore period was just extended, a branch just pushed, a file just added to a release or package version. The server judged by its read cache.
+- Deleting an external mirror asks for the confirmation, and a sync keeps the records of deleted and overwritten refs and the release trash, when the mirror's retention was extended a moment before from a command or another server, or while that sync was running.
 - A server that opened a repository while `gitquarry repack` was running on it no longer keeps the deleted packs in its local copy until the next push.
 - Dragging a card between board columns updates both columns' counters and the over-limit mark, without reloading.
 - Failed badges and code inside error messages are readable in the dark theme.

@@ -3,8 +3,8 @@
 //! still restore a ref the deletion needs an explicit confirmation.
 
 use gitquarry_core::app::{AppContext, ResolvedRepo};
-use gitquarry_core::storage::REPOS_PREFIX;
 use gitquarry_core::storage::audit::format_unix_secs;
+use gitquarry_core::storage::{Cas, REPOS_PREFIX};
 use gitquarry_mirror_external::access::{self, ExternalMirror, ExternalPrLink};
 use gitquarry_mirror_external::deletion::{
     DeletionCandidate, DeletionClass, DeletionDecision, DeletionPlan, DeletionSide, PendingDeletion, PendingStatus,
@@ -14,7 +14,8 @@ use gitquarry_mirror_external::divergence::Side;
 use gitquarry_mirror_external::domain::{self, DeleteConfirmation, MirrorRecords, RestorableRecords};
 use gitquarry_mirror_external::force::{ForcedOverwrite, ForcedStatus, list_forced};
 use gitquarry_test_support::ctx;
-use s3db::Collection;
+use s3db::{CacheConfig, CachedBackend, Collection};
+use std::sync::Arc;
 
 const SHA: &str = "1111111111111111111111111111111111111111";
 const DAY: u64 = 24 * 60 * 60;
@@ -50,6 +51,18 @@ impl Fixture {
             repo,
             mirror,
         }
+    }
+
+    /// Stores the mirror with that many days of retention.
+    async fn with_retention(&self, days: u32) -> ExternalMirror {
+        let (mut mirror, etag) = domain::get(&self.ctx, &self.repo.uid, &self.mirror.id)
+            .await
+            .unwrap()
+            .unwrap();
+        mirror.applied_retention_days = Some(days);
+        let written = domain::update(&self.ctx, &self.repo.uid, &mirror, &etag).await.unwrap();
+        assert_eq!(written, Cas::Ok);
+        mirror
     }
 
     fn collection(&self, name: &str) -> Collection {
@@ -265,6 +278,27 @@ async fn expired_records_need_no_confirmation_but_are_purged() {
     );
     assert!(!f.exists().await);
     assert_eq!(f.keys_left().await, Vec::<String>::new());
+}
+
+/// Read from the cache, the records would still count as expired.
+#[tokio::test]
+async fn a_retention_another_process_has_just_raised_asks_for_the_confirmation() {
+    let mut f = Fixture::new().await;
+    f.mirror = f.with_retention(7).await;
+    f.applied_deletion("applied-one", 10).await;
+    f.forced("local-forced", 10).await;
+    let bucket = Arc::clone(&f.ctx.backend);
+    f.ctx.backend = Arc::new(CachedBackend::new(Arc::clone(&bucket), CacheConfig::default()));
+    assert!(f.exists().await);
+    let server = std::mem::replace(&mut f.ctx.backend, bucket);
+    f.with_retention(30).await;
+    f.ctx.backend = server;
+
+    let error = f.delete(DeleteConfirmation::Unconfirmed).await.unwrap_err();
+
+    assert!(error.is::<RestorableRecords>(), "{error:#}");
+    assert!(f.exists().await);
+    assert_eq!(list_pending(&f.ctx, &f.repo.uid, &f.mirror.id).await.unwrap().len(), 1);
 }
 
 #[tokio::test]

@@ -18,7 +18,9 @@ use gitquarry_mirror_external::deletion::{
 };
 use gitquarry_mirror_external::domain;
 use gitquarry_mirror_external::engine::{SyncReport, SyncTrigger, sync_mirror_once};
+use gitquarry_mirror_external::force::{ForcedOverwrite, list_forced};
 use gitquarry_test_support::{Work, ctx, git};
+use s3db::{CacheConfig, CachedBackend, Collection};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -241,6 +243,15 @@ impl Fixture {
         format!("mirror:{}", self.mirror_id)
     }
 
+    async fn set_retention(&self, days: u32) {
+        let (mut mirror, etag) = domain::get(&self.ctx, &self.repo.uid, &self.mirror_id)
+            .await
+            .unwrap()
+            .unwrap();
+        mirror.applied_retention_days = Some(days);
+        domain::update(&self.ctx, &self.repo.uid, &mirror, &etag).await.unwrap();
+    }
+
     /// The records of applied deletions.
     async fn applied(&self) -> Vec<PendingDeletion> {
         let mut applied = self.queue().await;
@@ -264,7 +275,7 @@ impl Fixture {
 
     /// Stores an applied-deletion record the way the sync writes one.
     async fn store_applied(&self, name: &str, created_at: &str) {
-        let collection = s3db::Collection::new_owned(format!(
+        let collection = Collection::new_owned(format!(
             "{}/{}/mirrors/{}/pending-deletions",
             gitquarry_core::storage::REPOS_PREFIX,
             self.repo.uid,
@@ -331,6 +342,48 @@ async fn applied_records_follow_the_mirrors_own_retention() {
     f.sync().await;
     let left: Vec<_> = f.queue().await.into_iter().map(|r| r.created_at).collect();
     assert_eq!(left, [at(6)]);
+}
+
+/// A sync goes on for minutes with the mirror it read when it started, and the settings
+/// change meanwhile, here or from a command.
+#[tokio::test]
+async fn a_retention_raised_during_a_sync_keeps_the_records() {
+    let h = history().await;
+    let mut f = Fixture::new(&h, Case::new(&h, RefDeletionMode::Off)).await;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let created_at = gitquarry_core::storage::audit::format_unix_secs(now - 10 * 24 * 60 * 60);
+    f.store_applied("applied-old", &created_at).await;
+    let forced = ForcedOverwrite {
+        ref_name: DELETED_HERE.to_string(),
+        created_at,
+        ..Default::default()
+    };
+    Collection::new_owned(format!(
+        "repos/{}/mirrors/{}/forced-overwrites",
+        f.repo.uid, f.mirror_id
+    ))
+    .put(f.ctx.backend.as_ref(), &f.ctx.cipher, "remote-old", &forced, None)
+    .await
+    .unwrap();
+    f.set_retention(7).await;
+    let bucket = Arc::clone(&f.ctx.backend);
+    let server = Arc::new(CachedBackend::new(Arc::clone(&bucket), CacheConfig::default()));
+    f.ctx.backend = server.clone();
+    let mut mirror = f.stored().await;
+    mirror.remote_url = f.target.to_string_lossy().to_string();
+    f.ctx.backend = bucket;
+    f.set_retention(30).await;
+    f.ctx.backend = server;
+
+    sync_mirror_once(&f.ctx, &f.repo, &mirror, SyncTrigger::Sweep)
+        .await
+        .unwrap();
+
+    assert_eq!(f.applied().await.len(), 1);
+    assert_eq!(list_forced(&f.ctx, &f.repo.uid, &f.mirror_id).await.unwrap().len(), 1);
 }
 
 fn deleted(sides: &[(&str, &str)]) -> Vec<String> {
@@ -917,7 +970,7 @@ async fn a_branch_just_pushed_here_is_deleted_when_the_forge_deleted_it() {
     let case = Case::new(&h, RefDeletionMode::Auto).with(DELETED_THERE, &h.b, Some(&h.a), None);
     let f = Fixture::new(&h, case).await;
     let cached = AppContext {
-        backend: Arc::new(s3db::CachedBackend::new(f.ctx.backend(), s3db::CacheConfig::default())),
+        backend: Arc::new(CachedBackend::new(f.ctx.backend(), CacheConfig::default())),
         mirrors_root: f.ctx.mirrors_root.clone(),
         ..ctx(&f._root.path().join("cached"))
     };

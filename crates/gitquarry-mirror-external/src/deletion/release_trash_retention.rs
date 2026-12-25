@@ -6,7 +6,7 @@
 //! something is kept is the setting of whoever deleted it, and what a removed
 //! mirror or a user left has nobody's, so it stays until a person purges it.
 
-use crate::access;
+use crate::access::ExternalMirror;
 use anyhow::Result;
 use gitquarry_core::app::{AppContext, ResolvedRepo};
 use gitquarry_wire::time::unix_secs;
@@ -21,27 +21,23 @@ pub const AUDIT_RELEASE_TRASH_PURGED: &str = "release.trash.purge";
 /// the run holds up the repo's other mirrors; the rest waits for the next.
 const MAX_PURGES_PER_RUN: usize = 50;
 
-/// Purges the records `mirror_id` left in the release trash before its
+/// Purges the records `mirror` left in the release trash before its
 /// retention and returns how many. What counts as old enough, and every
 /// reason to keep a record, is `Remote::purge_expired_trash`'s.
-///
-/// The mirror is read again here, so a retention turned off or extended while
-/// the run was under way is obeyed.
 ///
 /// A record that fails is logged and left for a later run, so that it can't
 /// hold back the others.
 ///
 /// # Errors
 ///
-/// The mirror can't be read or the trash can't be listed.
+/// The trash can't be listed.
 pub(crate) async fn purge_expired_releases(
     ctx: &AppContext,
     resolved: &ResolvedRepo,
-    mirror_id: &str,
+    mirror: &ExternalMirror,
 ) -> Result<usize> {
-    let (mirror, _etag) =
-        access::get_external_mirror(ctx.backend().as_ref(), &ctx.cipher, &resolved.uid, mirror_id).await?;
-    let Some(retention) = mirror.and_then(|m| m.release_trash_retention()) else {
+    let mirror_id = mirror.id.as_str();
+    let Some(retention) = mirror.release_trash_retention() else {
         return Ok(0);
     };
     let now = unix_secs();

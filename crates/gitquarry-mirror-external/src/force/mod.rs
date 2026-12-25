@@ -36,8 +36,8 @@ pub(crate) mod command;
 mod record;
 mod restore;
 
-pub(crate) use record::purge_expired;
 pub use record::{ForcedOverwrite, ForcedRestorePoint, ForcedStatus, list_forced, restorable, restore_points};
+pub(crate) use record::{list_named, purge_expired};
 pub(crate) use restore::objects_present;
 pub use restore::{
     AUDIT_REF_FORCE_RESTORED, ForceRestorePlan, ForceRestoreRefused, ForceRestoreRequest, remote_recovery_command,

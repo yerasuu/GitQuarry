@@ -6,6 +6,8 @@
 use crate::access::{self, ExternalMirror};
 use anyhow::{Context, Result, bail};
 use gitquarry_core::app::AppContext;
+use gitquarry_core::crypto::Cipher;
+use gitquarry_core::storage::uncached::Uncached;
 use gitquarry_core::storage::{Backend, Cas, REPOS_PREFIX, list_all_keys, uid::Uid};
 use std::collections::BTreeSet;
 
@@ -200,7 +202,11 @@ pub async fn delete(
             ..Default::default()
         }));
     };
-    let records = count_records(ctx, uid, &mirror).await?;
+    // Past the cache: another process may have raised the retention, or completed a
+    // record, and none of this can be undone.
+    let bucket = Uncached(ctx.backend());
+    let (current, _etag) = access::get_external_mirror(&bucket, &ctx.cipher, uid, mirror_id).await?;
+    let records = count_records(&bucket, &ctx.cipher, uid, &current.unwrap_or(mirror)).await?;
     if records.restorable() > 0 && confirmation == DeleteConfirmation::Unconfirmed {
         return Err(RestorableRecords(records).into());
     }
@@ -257,22 +263,27 @@ fn is_entry(key: &str, prefix: &str) -> bool {
         .is_some_and(|rest| !rest.split('/').any(|segment| segment.starts_with('.')))
 }
 
-async fn count_records(ctx: &AppContext, uid: &Uid, mirror: &ExternalMirror) -> Result<MirrorRecords> {
+async fn count_records(
+    backend: &dyn Backend,
+    cipher: &Cipher,
+    uid: &Uid,
+    mirror: &ExternalMirror,
+) -> Result<MirrorRecords> {
     let mut records = MirrorRecords::default();
-    for record in crate::deletion::list_pending(ctx, uid, &mirror.id).await? {
+    for (_name, record) in crate::deletion::list_named(backend, cipher, uid, &mirror.id).await? {
         if crate::deletion::restorable(mirror, &record) {
             records.restorable_deletions += 1;
         } else if !record.status.is_record() {
             records.pending += 1;
         }
     }
-    records.restorable_forces = crate::force::list_forced(ctx, uid, &mirror.id)
+    records.restorable_forces = crate::force::list_named(backend, cipher, uid, &mirror.id)
         .await?
         .iter()
-        .filter(|record| crate::force::restorable(mirror, record))
+        .filter(|(_name, record)| crate::force::restorable(mirror, record))
         .count();
     let prefix = records_prefix(uid, &mirror.id);
-    records.total = list_all_keys(ctx.backend().as_ref(), &prefix)
+    records.total = list_all_keys(backend, &prefix)
         .await?
         .iter()
         .filter(|key| is_entry(key, &prefix))

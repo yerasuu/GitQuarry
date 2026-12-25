@@ -109,7 +109,7 @@ pub async fn list_forced(ctx: &AppContext, uid: &Uid, mirror_id: &str) -> Result
         .collect())
 }
 
-pub(super) async fn list_named(
+pub(crate) async fn list_named(
     backend: &dyn Backend,
     cipher: &Cipher,
     uid: &Uid,

@@ -493,7 +493,7 @@ pub async fn sync_mirror_once(
     }
     // Not under `PreServe`, which has a latency bound.
     if trigger.may_change_history_or_delete() {
-        purge_expired(ctx, resolved, mirror).await;
+        purge_expired(ctx, resolved, &mirror.id).await;
     }
     Ok(report)
 }

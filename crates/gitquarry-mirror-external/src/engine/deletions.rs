@@ -7,6 +7,7 @@ use anyhow::Result;
 use gitquarry_core::app::{AppContext, ResolvedRepo};
 use gitquarry_core::backup::replica_mark;
 use gitquarry_core::storage::uid::Uid;
+use gitquarry_core::storage::uncached::Uncached;
 use gitquarry_wire::without_contents;
 use tracing::warn;
 
@@ -14,25 +15,38 @@ use tracing::warn;
 /// once its time is over: records of deletions, whatever the mode is now, of
 /// forced overwrites, and the release trash. Each is only logged if it fails.
 ///
+/// The mirror is read again, past the cache: a retention turned off or extended
+/// while the run was under way is obeyed, also when another process did it.
+///
 /// Never on a backup's replica, which outlives what its source deletes, nor
 /// when its mark can't be read: the next run can still purge.
-pub(super) async fn purge_expired(ctx: &AppContext, resolved: &ResolvedRepo, mirror: &access::ExternalMirror) {
+pub(super) async fn purge_expired(ctx: &AppContext, resolved: &ResolvedRepo, mirror_id: &str) {
     match replica_mark::is_replica(ctx.backend().as_ref()).await {
         Ok(false) => {}
         Ok(true) => return,
         Err(e) => {
-            warn!(repo = %resolved.uid, mirror = %mirror.id, error = %without_contents(&e), "couldn't tell whether this is a replica, nothing expired is purged");
+            warn!(repo = %resolved.uid, mirror = mirror_id, error = %without_contents(&e), "couldn't tell whether this is a replica, nothing expired is purged");
             return;
         }
     }
-    if let Err(e) = crate::deletion::purge_expired_applied(ctx, &resolved.uid, mirror).await {
-        warn!(repo = %resolved.uid, mirror = %mirror.id, error = %without_contents(&e), "couldn't purge expired deletion records");
+    let bucket = Uncached(ctx.backend());
+    let mirror = match access::get_external_mirror(&bucket, &ctx.cipher, &resolved.uid, mirror_id).await {
+        Ok((Some(mirror), _etag)) => mirror,
+        // Deleting a mirror purges what it kept.
+        Ok((None, _etag)) => return,
+        Err(e) => {
+            warn!(repo = %resolved.uid, mirror = mirror_id, error = %without_contents(&e), "couldn't read the mirror's retention, nothing expired is purged");
+            return;
+        }
+    };
+    if let Err(e) = crate::deletion::purge_expired_applied(ctx, &resolved.uid, &mirror).await {
+        warn!(repo = %resolved.uid, mirror = mirror_id, error = %without_contents(&e), "couldn't purge expired deletion records");
     }
-    if let Err(e) = crate::force::purge_expired(ctx, &resolved.uid, mirror).await {
-        warn!(repo = %resolved.uid, mirror = %mirror.id, error = %without_contents(&e), "couldn't purge expired forced-overwrite records");
+    if let Err(e) = crate::force::purge_expired(ctx, &resolved.uid, &mirror).await {
+        warn!(repo = %resolved.uid, mirror = mirror_id, error = %without_contents(&e), "couldn't purge expired forced-overwrite records");
     }
-    if let Err(e) = crate::deletion::purge_expired_releases(ctx, resolved, &mirror.id).await {
-        warn!(repo = %resolved.uid, mirror = %mirror.id, error = %without_contents(&e), "couldn't purge the expired release trash");
+    if let Err(e) = crate::deletion::purge_expired_releases(ctx, resolved, &mirror).await {
+        warn!(repo = %resolved.uid, mirror = mirror_id, error = %without_contents(&e), "couldn't purge the expired release trash");
     }
 }
 

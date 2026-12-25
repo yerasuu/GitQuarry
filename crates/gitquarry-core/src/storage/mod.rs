@@ -13,7 +13,7 @@ pub mod settings;
 pub mod thread;
 pub mod token_audit;
 pub mod uid;
-pub(crate) mod uncached;
+pub mod uncached;
 pub(crate) mod undecodable;
 
 use crate::config::BucketConfig;
