@@ -6,6 +6,7 @@ use axum::extract::{Request, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use tokio::sync::Notify;
 
@@ -23,6 +24,8 @@ enum Fault {
     Cut,
     /// Answers a gateway's own error page instead.
     GatewayTimeout,
+    /// Answers an API error of this status with a very long message and hint.
+    Wordy(StatusCode),
     /// Never answers; the notification says the server has.
     Hold(Arc<Notify>),
 }
@@ -36,6 +39,8 @@ struct Proxy {
     faults: Mutex<VecDeque<Option<Fault>>>,
     /// The `Idempotency-Key` of every `POST`.
     keys: Mutex<Vec<String>>,
+    /// How many times a repo was looked up by name.
+    lookups: AtomicUsize,
     /// Added to the scopes `whoami` answers.
     extra_scope: Option<&'static str>,
 }
@@ -51,6 +56,7 @@ impl Proxy {
             http: reqwest::Client::new(),
             faults: Mutex::new(faults.into()),
             keys: Mutex::default(),
+            lookups: AtomicUsize::new(0),
             extra_scope,
         });
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -70,6 +76,9 @@ async fn forward(State(proxy): State<Arc<Proxy>>, request: Request) -> Response 
     let body = axum::body::to_bytes(body, usize::MAX).await.unwrap();
     let mut headers = parts.headers;
     headers.remove("host");
+    if parts.uri.query().is_some_and(|query| query.contains("full_name=")) {
+        proxy.lookups.fetch_add(1, Ordering::SeqCst);
+    }
     let is_write = parts.method == "POST";
     if is_write {
         let key = headers["idempotency-key"].to_str().unwrap().to_string();
@@ -102,6 +111,10 @@ async fn forward(State(proxy): State<Arc<Proxy>>, request: Request) -> Response 
             (status, Body::from_stream(futures::stream::iter(pieces))).into_response()
         }
         Some(Fault::GatewayTimeout) => (StatusCode::GATEWAY_TIMEOUT, "<html>timeout</html>").into_response(),
+        Some(Fault::Wordy(status)) => {
+            let error = json!({"code": "wordy", "message": "m".repeat(50_000), "hint": "h".repeat(9_000)});
+            (status, error.to_string()).into_response()
+        }
         Some(Fault::Hold(answered)) => {
             answered.notify_one();
             std::future::pending().await
@@ -204,6 +217,19 @@ async fn a_token_that_can_administer_or_merge_is_refused_with_the_flag_too() {
         run.exits(1);
         assert_eq!(run.stdout, "");
         assert!(run.stderr.contains("repo:merge"), "{}", run.stderr);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_scope_this_version_does_not_know_is_refused() {
+    let server = Server::start().await;
+    let token = server.token_with(&[REPO], &[ApiScope::RepoRead], &[]).await;
+    for scope in ["repo:force", "federation:write", "everything"] {
+        let (_, url) = Proxy::start(&server, Vec::new(), Some(scope)).await;
+        let run = mcp_with(&server, &["mcp"], &[("GQ_HOST", &url), ("GQ_TOKEN", &token)]).await;
+        run.exits(1);
+        assert_eq!(run.stdout, "");
+        assert!(run.stderr.contains(scope), "{}", run.stderr);
     }
 }
 
@@ -472,6 +498,124 @@ async fn a_cancelled_write_can_be_called_again() {
         .await;
     session.ok("comment_merge_request", arguments).await;
     assert_eq!(comments_total(&mut session).await, 1);
+    session.close().await;
+}
+
+/// The answer can cross the cancellation on its way, and the client then drops it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_write_cancelled_after_its_answer_is_not_made_twice() {
+    let server = Server::start().await;
+    open_merge_request(&server, "").await;
+    let mut session = writer(&server, &server.url).await;
+    let arguments = json!({"repo": REPO, "number": 1, "body": "once"});
+
+    session.ok("comment_merge_request", arguments.clone()).await;
+    let answered = session.next_id;
+    session
+        .write(&json!({
+            "jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": answered, "_meta": meta(MODERN)},
+        }))
+        .await;
+    session.ok("comment_merge_request", arguments.clone()).await;
+    assert_eq!(comments_total(&mut session).await, 1);
+
+    session.ok("comment_merge_request", arguments).await;
+    assert_eq!(comments_total(&mut session).await, 2);
+    session.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_long_error_is_cut_and_keeps_its_advice() {
+    let server = Server::start().await;
+    open_merge_request(&server, "").await;
+    let faults = [StatusCode::UNPROCESSABLE_ENTITY, StatusCode::INTERNAL_SERVER_ERROR];
+    let (_, url) = Proxy::start(&server, faults.map(|status| Some(Fault::Wordy(status))).into(), None).await;
+    let mut session = writer(&server, &url).await;
+
+    for status in faults {
+        let error = session
+            .fails(
+                "comment_merge_request",
+                json!({"repo": REPO, "number": 1, "body": status.as_str()}),
+            )
+            .await;
+        assert_eq!(error["code"], "wordy");
+        for field in ["message", "hint"] {
+            let text = error[field].as_str().unwrap();
+            assert!(
+                text.len() < 2100 && text.ends_with("[truncated]"),
+                "{field}: {}",
+                text.len()
+            );
+        }
+        let advised = error["hint"].as_str().unwrap().contains("read it back");
+        assert_eq!(advised, status.is_server_error(), "{error}");
+    }
+    session.close().await;
+}
+
+/// Renames a repo of alice's, whose uid comes from her `alice/copy`: [`REPO`]
+/// records no owner.
+async fn rename(server: &Server, from: &str, to: &str) {
+    let repo = server.ctx.resolve_repo(from).await.unwrap().unwrap();
+    let copy = server.ctx.resolve_repo("alice/copy").await.unwrap().unwrap();
+    let owner = copy.remote.get_repo_config().await.unwrap().0.owner.unwrap();
+    gitquarry_core::domain::repo::rename(&server.ctx, &repo, from, to, owner, None, gitquarry_i18n::Locale::En)
+        .await
+        .unwrap()
+        .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_repo_is_looked_up_once_for_many_reads_and_again_for_each_write() {
+    let server = Server::start().await;
+    server.gq(&["repo", "fork", REPO, "--name", "copy"]).await.ok();
+    let (proxy, url) = Proxy::start(&server, Vec::new(), None).await;
+    let lookups = || proxy.lookups.load(Ordering::SeqCst);
+    let token = server
+        .token_with(&[REPO, "alice/copy"], &[ApiScope::RepoWrite], &[])
+        .await;
+    let mut session = Session::spawn_at(&server, &url, &token, &["--allow-write"]);
+
+    let base = head(&mut session, "main").await;
+    session.ok("get_repo", json!({"repo": REPO})).await;
+    session.ok("get_tree", json!({"repo": REPO})).await;
+    assert_eq!(lookups(), 1);
+
+    // The name now stands for another repo, which a write must land in.
+    rename(&server, REPO, "alice/former").await;
+    rename(&server, "alice/copy", REPO).await;
+    let mut commit = put("agent/fix", &base, "x.txt", "x\n");
+    commit["create_branch"] = json!(true);
+    session.ok("create_commit", commit).await;
+    assert_eq!(lookups(), 2);
+    head(&mut session, "agent/fix").await;
+    assert_eq!(lookups(), 2, "the write's lookup serves the reads after it");
+    let elsewhere = session
+        .fails("list_commits", json!({"repo": "alice/former", "rev": "agent/fix"}))
+        .await;
+    assert_eq!(elsewhere["code"], "not_found");
+    session.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_name_taken_over_from_a_deleted_repo_is_found_at_once() {
+    let server = Server::start().await;
+    server.gq(&["repo", "fork", REPO, "--name", "copy"]).await.ok();
+    let token = server
+        .token_with(&[REPO, "alice/copy"], &[ApiScope::RepoRead], &[])
+        .await;
+    let mut session = Session::spawn(&server, &token, &[]);
+    let first = session.ok("get_repo", json!({"repo": REPO})).await;
+
+    rename(&server, REPO, "alice/former").await;
+    let former = server.ctx.resolve_repo("alice/former").await.unwrap().unwrap();
+    gitquarry_core::domain::repo::delete(&server.ctx, &former, "alice/former")
+        .await
+        .unwrap();
+    rename(&server, "alice/copy", REPO).await;
+    let second = session.ok("get_repo", json!({"repo": REPO})).await;
+    assert_ne!(first["uid"], second["uid"]);
     session.close().await;
 }
 

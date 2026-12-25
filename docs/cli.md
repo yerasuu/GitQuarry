@@ -186,9 +186,10 @@ own:
 | Paths | A path list, if part of a repo is enough. Reading the root, whole-repo history and diffs, merge requests, and `search` by commit or merge request then answer `forbidden` or nothing. Issues are not files: a path list doesn't limit them |
 | Expiry | Short; `gq token renew` extends it |
 
-At startup `gq mcp` asks the server what the token holds and refuses one with
-`repo:admin`, `repo:merge`, `account:*` or `admin:*` (exit 1), with or without
-`--allow-write`. `repo:write` and `tracker:write` are accepted without that flag
+At startup `gq mcp` asks the server what the token holds and refuses one with any
+scope but `repo:read`, `repo:write`, `tracker:read` and `tracker:write` (exit 1),
+with or without `--allow-write`: no tool needs `repo:admin`, `repo:merge`,
+`packages:*`, `account:*`, `admin:*` or a scope newer than this `gq`. `repo:write` and `tracker:write` are accepted without that flag
 but no tool writes with them, and an agent that also has a shell could: leave
 them out. Only the tools the token can use are offered: the issue ones need a
 `tracker:*` scope, and all the others but `whoami` a `repo:*` one.
@@ -245,7 +246,8 @@ counts as closed. `query` in `list_issues` takes the filters of `gq issue list
 Each answer is the API's JSON as text. A failed call is a tool result with
 `isError` and `{"error": {"status", "code", "message", "hint"}}`; a repo the
 token can't read is the same `not_found` as one that doesn't exist, and on a
-server without an issue tracker the issue tools answer `tracker_unavailable`.
+server without an issue tracker the issue tools answer `tracker_unavailable`. A
+message or hint over 2000 bytes ends in `[truncated]`.
 
 Answers are kept small, and say so when something is missing:
 
@@ -299,7 +301,9 @@ owner to be a developer there too.
   enough the call fails with `network`, and the agent calling again with the same
   arguments, in the same session, still gets the first answer instead of a second
   write. After a server error (5xx) that isn't certain, and the hint says to look
-  first. Once a call has succeeded, the same call is a new write.
+  first. A call the client cancelled counts as one whose answer was lost, even if
+  the answer was already on its way. Once a call has succeeded, the same call is a
+  new write.
 
 The tools are marked with MCP annotations (`readOnlyHint` false, and
 `destructiveHint` on `create_commit`, which can replace and delete files on its
@@ -319,5 +323,7 @@ it in an issue or a commit somewhere others can read. Without `--allow-write`
 `gq mcp` can't write, but the client's other tools can; with it, name in the
 token only repos whose readers may see each other's contents. Don't give one
 agent both private repos and a way to publish, and keep the client's
-confirmation prompts on. Every call counts against the token's rate limit; most make two requests,
-since the repo's name is looked up first.
+confirmation prompts on. Every request counts against the token's rate limit. A repo's
+name is looked up with one more request, which later reads reuse for a minute and
+every write repeats, so that it can't land in another repo that has just taken
+the name.

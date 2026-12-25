@@ -3,17 +3,18 @@
 //! There is no tool to merge, review, close or delete: those stay a person's.
 
 use super::cut;
-use super::tools::{Areas, issues_url, parse, repo_name, repo_uid, repo_url};
+use super::repos::Repos;
+use super::tools::{Areas, parse};
 use crate::cli::WriteArgs;
 use crate::client::Client;
 use crate::error::{Error, Result};
 use reqwest::{Method, Url};
-use rmcp::model::{self, JsonObject, ToolAnnotations};
+use rmcp::model::{self, JsonObject, RequestId, ToolAnnotations};
 use rmcp::schemars::{self, JsonSchema};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::HashMap;
 use std::collections::hash_map::RandomState;
+use std::collections::{HashMap, VecDeque};
 use std::hash::BuildHasher;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
@@ -201,13 +202,23 @@ impl WriteTool {
     }
 
     /// The API's answer to this call, its long strings cut, with `dry_run`
-    /// true when nothing was written.
+    /// true when nothing was written. `id` is the MCP request's, for
+    /// [`Keys::cancelled`].
     ///
     /// # Errors
     ///
     /// `usage` for arguments that don't fit the schema; else what the API
     /// answers, its hint naming tools instead of routes.
-    pub async fn call(self, client: &Client, keys: &Keys, args: JsonObject) -> Result<Value> {
+    pub async fn call(
+        self,
+        client: &Client,
+        repos: &Repos,
+        keys: &Keys,
+        id: &RequestId,
+        args: JsonObject,
+    ) -> Result<Value> {
+        // A write must not land in the repo that had the name a moment ago.
+        repos.forget(&args);
         let (url, body, dry_run) = match self {
             WriteTool::CreateCommit => {
                 let args: CreateCommitArgs = parse(args)?;
@@ -218,12 +229,12 @@ impl WriteTool {
                     "create_branch": args.create_branch.unwrap_or_default(),
                     "changes": args.changes,
                 });
-                (repo_url(client, &args.repo, &["commits"]).await?, body, args.dry_run)
+                (repos.url(client, &args.repo, &["commits"]).await?, body, args.dry_run)
             }
             WriteTool::CreateMergeRequest => {
                 let args: CreateMergeRequestArgs = parse(args)?;
                 let source_repo = match &args.source_repo {
-                    Some(name) => Some(repo_uid(client, &repo_name(name)?).await?),
+                    Some(name) => Some(repos.uid(client, name).await?),
                     None => None,
                 };
                 let body = json!({
@@ -233,50 +244,98 @@ impl WriteTool {
                     "title": args.title,
                     "description": args.description,
                 });
-                (repo_url(client, &args.repo, &["merges"]).await?, body, args.dry_run)
+                (repos.url(client, &args.repo, &["merges"]).await?, body, args.dry_run)
             }
             WriteTool::CommentMergeRequest => {
                 let args: CommentArgs = parse(args)?;
                 let path = ["merges", &args.number.to_string(), "comments"];
-                let url = repo_url(client, &args.repo, &path).await?;
+                let url = repos.url(client, &args.repo, &path).await?;
                 (url, json!({ "body": args.body }), args.dry_run)
             }
             WriteTool::CreateIssue => {
                 let args: CreateIssueArgs = parse(args)?;
                 let body = json!({ "title": args.title, "body": args.body.unwrap_or_default() });
-                (issues_url(client, &args.repo, &[]).await?, body, args.dry_run)
+                (repos.issues_url(client, &args.repo, &[]).await?, body, args.dry_run)
             }
             WriteTool::CommentIssue => {
                 let args: CommentArgs = parse(args)?;
-                let url = issues_url(client, &args.repo, &[&args.number.to_string(), "comments"]).await?;
+                let url = repos
+                    .issues_url(client, &args.repo, &[&args.number.to_string(), "comments"])
+                    .await?;
                 (url, json!({ "body": args.body }), args.dry_run)
             }
         };
-        send(client, keys, url, &body, dry_run.unwrap_or_default()).await
+        send(client, keys, id, url, &body, dry_run.unwrap_or_default()).await
     }
 }
 
-/// The `Idempotency-Key` of each write not yet known to have succeeded, so
-/// that repeating a call whose answer was lost, or that was cancelled, gets
-/// the first one's answer instead of writing twice. Forgotten on success:
-/// the same call after that is a new write.
+/// How many answered writes can still be cancelled: far more than a client
+/// has in flight at once.
+const ANSWERED_KEPT: usize = 64;
+
+/// The `Idempotency-Key` of each write whose answer the client is not known to
+/// have, so that repeating a call whose answer was lost, or that was cancelled,
+/// gets the first one's answer instead of writing twice. Forgotten once
+/// answered: the same call after that is a new write.
 #[derive(Default)]
 pub struct Keys {
     hasher: RandomState,
+    state: Mutex<KeysState>,
+}
+
+#[derive(Default)]
+struct KeysState {
     /// By a hash of the request, since a commit's body can be megabytes.
-    open: Mutex<HashMap<u64, String>>,
+    open: HashMap<u64, String>,
+    /// The latest writes answered, oldest first.
+    answered: VecDeque<Answered>,
+}
+
+struct Answered {
+    id: RequestId,
+    request: u64,
+    key: String,
 }
 
 impl Keys {
-    fn open(&self) -> MutexGuard<'_, HashMap<u64, String>> {
-        self.open.lock().unwrap_or_else(PoisonError::into_inner)
+    fn state(&self) -> MutexGuard<'_, KeysState> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn answered(&self, id: &RequestId, request: u64) {
+        let mut state = self.state();
+        let Some(key) = state.open.remove(&request) else {
+            return;
+        };
+        if state.answered.len() == ANSWERED_KEPT {
+            state.answered.pop_front();
+        }
+        state.answered.push_back(Answered {
+            id: id.clone(),
+            request,
+            key,
+        });
+    }
+
+    /// Takes back that the write of the MCP request `id` was answered: a
+    /// client drops an answer that crosses its cancellation, so its user may
+    /// well repeat the call. Does nothing for a call that wasn't answered,
+    /// whose key is still kept.
+    pub fn cancelled(&self, id: &RequestId) {
+        let mut state = self.state();
+        if let Some(at) = state.answered.iter().rposition(|answered| answered.id == *id)
+            && let Some(Answered { request, key, .. }) = state.answered.remove(at)
+        {
+            state.open.entry(request).or_insert(key);
+        }
     }
 }
 
-async fn send(client: &Client, keys: &Keys, url: Url, body: &Value, dry_run: bool) -> Result<Value> {
+async fn send(client: &Client, keys: &Keys, id: &RequestId, url: Url, body: &Value, dry_run: bool) -> Result<Value> {
     let request = keys.hasher.hash_one((url.as_str(), body.to_string()));
     let key = keys
-        .open()
+        .state()
+        .open
         .entry(request)
         .or_insert_with(|| format!("gq-mcp-{:032x}", rand::random::<u128>()))
         .clone();
@@ -293,7 +352,7 @@ async fn send(client: &Client, keys: &Keys, url: Url, body: &Value, dry_run: boo
         .await
         .map_err(|e| explained(e, uid))?;
     if !dry_run {
-        keys.open().remove(&request);
+        keys.answered(id, request);
     }
     cut::fields(&mut answer);
     answer["dry_run"] = json!(dry_run);
@@ -316,12 +375,15 @@ fn explained(error: Error, uid: &str) -> Error {
         for (route, tool) in ROUTES {
             hint = hint.replace(route, tool);
         }
-        if failed {
-            if !hint.is_empty() {
-                hint.push_str("; ");
-            }
-            hint.push_str("the write may have been made all the same: read it back before calling again");
+        if !failed {
+            return hint;
         }
-        hint
+        // Before the server's hint, whose length has no bound: a long one is cut at the end.
+        let advice = "the write may have been made all the same: read it back before calling again";
+        if hint.is_empty() {
+            advice.to_string()
+        } else {
+            format!("{advice}; {hint}")
+        }
     })
 }

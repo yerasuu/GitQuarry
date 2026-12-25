@@ -3,7 +3,8 @@
 //! the two can't disagree; its doc comments are what the model reads.
 
 use super::cut;
-use crate::client::{Client, RepoName, append_query};
+use super::repos::Repos;
+use crate::client::{Client, append_query};
 use crate::error::{Error, Result};
 use reqwest::Url;
 use rmcp::model::{self, JsonObject, ToolAnnotations};
@@ -15,7 +16,7 @@ use serde_json::Value;
 /// Items in one page when the call names no `limit`; the API's own default
 /// is 50.
 const DEFAULT_ITEMS: u32 = 20;
-const MAX_ITEMS: u32 = 100;
+pub const MAX_ITEMS: u32 = 100;
 
 #[derive(Debug, Clone, Copy)]
 pub enum Tool {
@@ -421,7 +422,19 @@ impl Tool {
     /// `usage` for arguments that don't fit the schema; else what the API
     /// answers. A repo the token can't read is the same `not_found` as one
     /// that doesn't exist.
-    pub async fn call(self, client: &Client, args: JsonObject) -> Result<Value> {
+    pub async fn call(self, client: &Client, repos: &Repos, args: JsonObject) -> Result<Value> {
+        let reused = repos.would_reuse(&args);
+        match self.read(client, repos, args.clone()).await {
+            // The name may have gone to another repo since it was looked up.
+            Err(e) if reused && e.is_not_found() => {
+                repos.forget(&args);
+                self.read(client, repos, args).await
+            }
+            answer => answer,
+        }
+    }
+
+    async fn read(self, client: &Client, repos: &Repos, args: JsonObject) -> Result<Value> {
         match self {
             Tool::Whoami => {
                 let args: WhoamiArgs = parse(args)?;
@@ -435,23 +448,23 @@ impl Tool {
             }
             Tool::GetRepo => {
                 let args: GetRepoArgs = parse(args)?;
-                let mut body = client.get(repo_url(client, &args.repo, &[]).await?).await?;
+                let mut body = client.get(repos.url(client, &args.repo, &[]).await?).await?;
                 cut::fields(&mut body);
                 Ok(body)
             }
             Tool::GetTree => {
                 let args: GetTreeArgs = parse(args)?;
-                let mut url = repo_url(client, &args.repo, &["tree"]).await?;
+                let mut url = repos.url(client, &args.repo, &["tree"]).await?;
                 append_query(
                     &mut url,
                     &[("path", args.path.as_deref()), ("rev", args.rev.as_deref())],
                 );
                 page(client, url, args.limit, args.cursor).await
             }
-            Tool::GetBlob => blob(client, parse(args)?).await,
+            Tool::GetBlob => blob(client, repos, parse(args)?).await,
             Tool::SearchCode => {
                 let args: SearchCodeArgs = parse(args)?;
-                let mut url = repo_url(client, &args.repo, &["search"]).await?;
+                let mut url = repos.url(client, &args.repo, &["search"]).await?;
                 append_query(
                     &mut url,
                     &[
@@ -466,7 +479,7 @@ impl Tool {
             Tool::Search => {
                 let args: SearchArgs = parse(args)?;
                 let repo = match &args.repo {
-                    Some(name) => Some(repo_uid(client, &repo_name(name)?).await?),
+                    Some(name) => Some(repos.uid(client, name).await?),
                     None => None,
                 };
                 let kind = match args.kind {
@@ -489,7 +502,7 @@ impl Tool {
             }
             Tool::ListCommits => {
                 let args: ListCommitsArgs = parse(args)?;
-                let mut url = repo_url(client, &args.repo, &["commits"]).await?;
+                let mut url = repos.url(client, &args.repo, &["commits"]).await?;
                 append_query(
                     &mut url,
                     &[
@@ -500,10 +513,10 @@ impl Tool {
                 );
                 page(client, url, args.limit, args.cursor).await
             }
-            Tool::GetDiff => diff(client, parse(args)?).await,
+            Tool::GetDiff => diff(client, repos, parse(args)?).await,
             Tool::ListMergeRequests => {
                 let args: ListMergeRequestsArgs = parse(args)?;
-                let mut url = repo_url(client, &args.repo, &["merges"]).await?;
+                let mut url = repos.url(client, &args.repo, &["merges"]).await?;
                 append_query(
                     &mut url,
                     &[
@@ -513,10 +526,10 @@ impl Tool {
                 );
                 page(client, url, args.limit, args.cursor).await
             }
-            Tool::GetMergeRequest => merge_request(client, parse(args)?).await,
+            Tool::GetMergeRequest => merge_request(client, repos, parse(args)?).await,
             Tool::ListIssues => {
                 let args: ListIssuesArgs = parse(args)?;
-                let mut url = issues_url(client, &args.repo, &[]).await?;
+                let mut url = repos.issues_url(client, &args.repo, &[]).await?;
                 append_query(
                     &mut url,
                     &[
@@ -529,7 +542,9 @@ impl Tool {
             Tool::GetIssue => {
                 let args: GetIssueArgs = parse(args)?;
                 let (start, lines) = lines_from(args.start, args.lines)?;
-                let url = issues_url(client, &args.repo, &[&args.number.to_string()]).await?;
+                let url = repos
+                    .issues_url(client, &args.repo, &[&args.number.to_string()])
+                    .await?;
                 let mut body = client.get(url).await?;
                 if !cut::issue(&mut body, start, lines) {
                     return Err(Error::usage("`start` is past the end of the body"));
@@ -538,7 +553,9 @@ impl Tool {
             }
             Tool::ListIssueComments => {
                 let args: ListIssueCommentsArgs = parse(args)?;
-                let url = issues_url(client, &args.repo, &[&args.number.to_string(), "comments"]).await?;
+                let url = repos
+                    .issues_url(client, &args.repo, &[&args.number.to_string(), "comments"])
+                    .await?;
                 let mut body = whole_page(client, url, args.limit, args.cursor).await?;
                 cut::comments(&mut body);
                 Ok(body)
@@ -547,7 +564,7 @@ impl Tool {
     }
 }
 
-async fn blob(client: &Client, args: GetBlobArgs) -> Result<Value> {
+async fn blob(client: &Client, repos: &Repos, args: GetBlobArgs) -> Result<Value> {
     let start = args.start.unwrap_or(1);
     let lines = if args.end.is_some() {
         cut::MAX_LINES
@@ -556,7 +573,7 @@ async fn blob(client: &Client, args: GetBlobArgs) -> Result<Value> {
     };
     let last = start.saturating_add(u64::from(lines) - 1);
     let end = args.end.map_or(last, |end| end.min(last));
-    let mut url = repo_url(client, &args.repo, &["blob"]).await?;
+    let mut url = repos.url(client, &args.repo, &["blob"]).await?;
     append_query(
         &mut url,
         &[
@@ -571,9 +588,9 @@ async fn blob(client: &Client, args: GetBlobArgs) -> Result<Value> {
     Ok(body)
 }
 
-async fn diff(client: &Client, args: GetDiffArgs) -> Result<Value> {
+async fn diff(client: &Client, repos: &Repos, args: GetDiffArgs) -> Result<Value> {
     let (start, lines) = lines_from(args.start, args.lines)?;
-    let mut url = repo_url(client, &args.repo, &["diff"]).await?;
+    let mut url = repos.url(client, &args.repo, &["diff"]).await?;
     append_query(
         &mut url,
         &[
@@ -589,7 +606,7 @@ async fn diff(client: &Client, args: GetDiffArgs) -> Result<Value> {
     Ok(body)
 }
 
-async fn merge_request(client: &Client, args: GetMergeRequestArgs) -> Result<Value> {
+async fn merge_request(client: &Client, repos: &Repos, args: GetMergeRequestArgs) -> Result<Value> {
     let (start, lines) = lines_from(args.start, args.lines)?;
     let part = cut::MergeRequestPart {
         start,
@@ -598,7 +615,9 @@ async fn merge_request(client: &Client, args: GetMergeRequestArgs) -> Result<Val
         reviews_start: from_one("reviews_start", args.reviews_start)?,
         limit: item_limit(args.limit)?,
     };
-    let url = repo_url(client, &args.repo, &["merges", &args.number.to_string()]).await?;
+    let url = repos
+        .url(client, &args.repo, &["merges", &args.number.to_string()])
+        .await?;
     let mut body = client.get(url).await?;
     if !cut::merge_request(&mut body, &part) {
         return Err(Error::usage("`start` is past the end of the description"));
@@ -646,67 +665,11 @@ async fn page(client: &Client, url: Url, limit: Option<u32>, cursor: Option<Stri
 }
 
 /// One page of the listing at `url` as the API answers it, nothing cut.
-async fn whole_page(client: &Client, mut url: Url, limit: Option<u32>, cursor: Option<String>) -> Result<Value> {
+pub async fn whole_page(client: &Client, mut url: Url, limit: Option<u32>, cursor: Option<String>) -> Result<Value> {
     let limit = item_limit(limit)?;
     append_query(
         &mut url,
         &[("limit", Some(&limit.to_string())), ("cursor", cursor.as_deref())],
     );
     client.get(url).await
-}
-
-pub fn repo_name(raw: &str) -> Result<RepoName> {
-    raw.parse().map_err(|e: String| Error::usage(e))
-}
-
-pub async fn repo_uid(client: &Client, repo: &RepoName) -> Result<String> {
-    client.repo_uid(repo).await.map_err(|e| {
-        if e.is_not_found() {
-            e.with_hint("check the name (namespace/name); list_repos shows the repos this token can read")
-        } else {
-            e
-        }
-    })
-}
-
-pub async fn repo_url(client: &Client, repo: &str, segments: &[&str]) -> Result<Url> {
-    let uid = repo_uid(client, &repo_name(repo)?).await?;
-    let mut path = vec!["repos", uid.as_str()];
-    path.extend_from_slice(segments);
-    client.url(&path)
-}
-
-/// `<repo>/issues/<segments>`. `GET /repos` lists nothing to a token without
-/// a `repo:*` scope, so the repo is then looked for among those `whoami`
-/// says the token names.
-pub async fn issues_url(client: &Client, repo: &str, segments: &[&str]) -> Result<Url> {
-    let name = repo_name(repo)?;
-    let uid = match repo_uid(client, &name).await {
-        Err(e) if e.is_not_found() => named_uid(client, &name).await?.ok_or(e)?,
-        found => found?,
-    };
-    let mut path = vec!["repos", uid.as_str(), "issues"];
-    path.extend_from_slice(segments);
-    client.url(&path)
-}
-
-async fn named_uid(client: &Client, repo: &RepoName) -> Result<Option<String>> {
-    let full_name = repo.to_string();
-    let mut cursor = None;
-    loop {
-        let mut body = whole_page(client, client.url(&["whoami"])?, Some(MAX_ITEMS), cursor).await?;
-        let named = &mut body["scopes"];
-        let items = named["items"].as_array().map(Vec::as_slice).unwrap_or_default();
-        if let Some(uid) = items
-            .iter()
-            .find(|item| item["repo"] == full_name)
-            .and_then(|item| item["repo_uid"].as_str())
-        {
-            return Ok(Some(uid.to_string()));
-        }
-        cursor = match named["next_cursor"].take() {
-            Value::String(next) => Some(next),
-            _ => return Ok(None),
-        };
-    }
 }

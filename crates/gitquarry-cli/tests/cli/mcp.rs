@@ -572,10 +572,12 @@ async fn only_what_the_token_can_use_is_offered() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_token_that_can_administer_is_refused_at_startup() {
+async fn a_token_with_a_scope_no_tool_needs_is_refused_at_startup() {
     let server = Server::start().await;
     for scope in [
         ApiScope::RepoAdmin,
+        ApiScope::PackagesRead,
+        ApiScope::PackagesWrite,
         ApiScope::AccountRead,
         ApiScope::AccountWrite,
         ApiScope::AdminRead,
