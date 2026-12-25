@@ -3,7 +3,7 @@
 //! [`super`]'s own doc comment on why.
 
 use crate::auth::web::login;
-use crate::validate::require_comment;
+use crate::validate::{require_comment, require_merge_branches};
 use crate::webui::repo::bulk::BulkForm;
 use crate::webui::repo::require_writable_repo;
 use crate::webui::{
@@ -244,10 +244,7 @@ pub(crate) async fn handler_create_post(
 
     let source_branch = form.source_branch.trim();
     let target_branch = form.target_branch.trim();
-    if let Err(e) = validate::validate_rev(source_branch) {
-        fail!(e.to_string());
-    }
-    if let Err(e) = validate::validate_rev(target_branch) {
+    if let Err(e) = require_merge_branches(source_branch, target_branch, locale) {
         fail!(e.to_string());
     }
     let description = validate::normalize_newlines(&form.description);

@@ -704,6 +704,27 @@ async fn an_async_merge_that_conflicts_is_an_error_not_a_page() {
     assert!(response.body.contains("f.txt"), "{}", response.body);
 }
 
+#[tokio::test]
+async fn the_new_merge_request_form_says_which_branch_is_wrong() {
+    let f = fixture().await;
+    add_user(&f.ctx, "alice", Some(Permission::Developer)).await;
+    let alice = login(&f.app, "alice").await;
+    for (source, target, message) in [
+        ("feature", "", "the target branch is missing"),
+        (" ", "main", "the source branch is missing"),
+        ("feature", "a b", "the target branch isn't a valid branch name"),
+    ] {
+        let fields = [
+            ("repo_uid", f.repo.uid.as_str()),
+            ("source_branch", source),
+            ("target_branch", target),
+        ];
+        let page = alice.post(&f.app, "/_merges/create/team/proj", &fields).await;
+        assert!(page.body.contains(message), "{message}: {}", page.body);
+    }
+    assert!(merge_request::get(&f.ctx, &f.repo, 1).await.unwrap().is_none());
+}
+
 /// The forms take the same texts as `/_api/v1`, so the same limit applies.
 #[tokio::test]
 async fn every_merge_request_form_refuses_a_text_over_the_limit() {

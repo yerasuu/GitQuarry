@@ -839,6 +839,39 @@ async fn a_new_remote_merge_request_the_peer_would_refuse_for_its_form_is_not_se
     assert_eq!(page.status, StatusCode::SEE_OTHER, "the peer names it after its commit");
 }
 
+/// On an unlisted repo there is nothing to pick the target branch from, so it
+/// is easily left empty (#1094).
+#[tokio::test]
+async fn a_new_remote_merge_request_says_which_branch_is_wrong() {
+    let dir = tempfile::tempdir().unwrap();
+    let (ctx, app, mut rx) = answering(dir.path(), StatusCode::OK, r#"{"number":12}"#).await;
+    user(&ctx, "bob", false).await;
+    let Session { cookie, csrf } = Session::login(&app, "bob").await;
+    for (locale, source, target, message) in [
+        ("en", "topic", " ", "the target branch is missing"),
+        ("es", "topic", "", "falta la rama destino"),
+        ("en", "", "main", "the source branch is missing"),
+        ("es", "", "main", "falta la rama origen"),
+        ("en", "topic", "a..b", "the target branch isn't a valid branch name"),
+        ("es", "-x", "main", "la rama origen no es un nombre de rama válido"),
+    ] {
+        let form = format!(
+            "peer=instance-b&repo=acme%2Fdemo&source_branch={}&target_branch={}&csrf={csrf}",
+            url_encode(source),
+            url_encode(target)
+        );
+        let cookie = format!("{cookie}; locale={locale}");
+        let page = post_form(&app, "/_remote_pulls/create", Some(&cookie), &form).await;
+        assert_eq!(page.status, StatusCode::BAD_REQUEST, "{message}");
+        assert!(page.body.contains(message), "{message}: {}", page.body);
+        for field in ["source_branch", "target_branch"] {
+            let input = page.body.split("<input").find(|input| input.contains(field)).unwrap();
+            assert!(input.split('>').next().unwrap().contains(" required"), "{input}");
+        }
+    }
+    assert_nothing_forwarded(&mut rx, "a form without a branch");
+}
+
 #[tokio::test]
 async fn a_refused_remote_merge_request_keeps_what_was_typed() {
     for (status, answer, shown, trail) in [

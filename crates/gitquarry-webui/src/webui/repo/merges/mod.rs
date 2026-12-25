@@ -548,11 +548,11 @@ pub(crate) fn new_merge_form(
             }
             div class="field" {
                 label { (t::source_branch_label(locale)) }
-                input list="merge-refs" name="source_branch" size="30" value=(values.source_branch);
+                input list="merge-refs" name="source_branch" size="30" required value=(values.source_branch);
             }
             div class="field" {
                 label { (t::target_branch_label(locale)) }
-                input list="merge-refs" name="target_branch" size="30" value=(values.target_branch);
+                input list="merge-refs" name="target_branch" size="30" required value=(values.target_branch);
             }
             div class="field wide" {
                 label { (t::title_label(locale)) }

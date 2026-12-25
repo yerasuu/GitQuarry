@@ -10,6 +10,7 @@ use super::{
     AppError, State_, effective_locale, layout_for_viewer, repo_link, require_csrf, require_login, url_encode,
 };
 use crate::auth::web::login;
+use crate::validate::require_merge_branches;
 use axum::extract::{Form, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{Html, IntoResponse, Redirect, Response};
@@ -81,14 +82,13 @@ struct NewRemoteMerge<'a> {
 impl<'a> NewRemoteMerge<'a> {
     /// The checks a local merge request gets, so that what the peer would refuse
     /// for its form isn't sent. An empty title is the peer's to fill in.
-    fn checked(form: &'a NewRemoteMergeForm, repo: &'a str) -> anyhow::Result<Self> {
+    fn checked(form: &'a NewRemoteMergeForm, repo: &'a str, locale: Locale) -> anyhow::Result<Self> {
         let source_repo = match form.source_repo.trim() {
             "" => String::new(),
             name => validate::sanitize_path(name)?,
         };
         let (source_branch, target_branch) = (form.source_branch.trim(), form.target_branch.trim());
-        validate::validate_rev(source_branch)?;
-        validate::validate_rev(target_branch)?;
+        require_merge_branches(source_branch, target_branch, locale)?;
         let title = match form.title.trim() {
             "" => String::new(),
             title => validate::validate_issue_title(title)?,
@@ -142,7 +142,7 @@ pub(crate) async fn handler_create_post(
     let repo = validate::sanitize_path(&form.repo).map_err(AppError::bad_request)?;
     let link_name = format!("_remote/{}/{repo}", form.peer);
 
-    let opened = match NewRemoteMerge::checked(&form, &repo) {
+    let opened = match NewRemoteMerge::checked(&form, &repo, locale) {
         Ok(new) => {
             let write = PeerWrite {
                 action: "create",

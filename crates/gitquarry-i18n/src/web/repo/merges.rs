@@ -26,6 +26,20 @@ msg!(source_repo_placeholder() {
 });
 msg!(source_branch_label() { Locale::Es => "rama origen", Locale::En => "source branch" });
 msg!(target_branch_label() { Locale::Es => "rama destino", Locale::En => "target branch" });
+msg!(
+    /// `field` is `source_branch_label` or `target_branch_label`.
+    branch_missing(field: &str) {
+        Locale::Es => "falta la {field}",
+        Locale::En => "the {field} is missing",
+    }
+);
+msg!(
+    /// As `branch_missing`.
+    branch_invalid(field: &str) {
+        Locale::Es => "la {field} no es un nombre de rama válido",
+        Locale::En => "the {field} isn't a valid branch name",
+    }
+);
 msg!(title_label() { Locale::Es => "titulo", Locale::En => "title" });
 msg!(description_label() { Locale::Es => "descripcion", Locale::En => "description" });
 msg!(create_merge_button() { Locale::Es => "crear merge request", Locale::En => "create merge request" });

@@ -5,12 +5,30 @@
 use anyhow::bail;
 use anyhow::{Result, ensure};
 use gitquarry_i18n::Locale;
+use gitquarry_i18n::web::repo::merges as t;
 
 /// Refuses a comment form's text that has nothing left once
 /// [`gitquarry_core::validate::trim_blank_lines`] has been over it. A review is
 /// not a comment: its verdict is enough.
 pub(crate) fn require_comment(text: &str, locale: Locale) -> Result<()> {
     ensure!(!text.is_empty(), "{}", gitquarry_i18n::shared::empty_comment(locale));
+    Ok(())
+}
+
+/// [`gitquarry_core::validate::validate_rev`] for both branches of a new merge
+/// request, saying which of them is wrong.
+pub(crate) fn require_merge_branches(source: &str, target: &str, locale: Locale) -> Result<()> {
+    for (label, branch) in [
+        (t::source_branch_label(locale), source),
+        (t::target_branch_label(locale), target),
+    ] {
+        ensure!(!branch.is_empty(), "{}", t::branch_missing(locale, &label));
+        ensure!(
+            gitquarry_core::validate::validate_rev(branch).is_ok(),
+            "{}",
+            t::branch_invalid(locale, &label)
+        );
+    }
     Ok(())
 }
 
