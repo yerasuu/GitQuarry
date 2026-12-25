@@ -4,6 +4,7 @@ mod webui_damaged_records;
 mod webui_fork_tracker_data;
 mod webui_repo_board;
 mod webui_repo_board_columns;
+mod webui_repo_board_menus;
 mod webui_repo_board_ux;
 mod webui_repo_board_workflow;
 mod webui_repo_milestone_detail;

@@ -4,7 +4,6 @@ use super::super::super::{Locale, msg};
 
 msg!(board_heading() { Locale::Es => "tablero", Locale::En => "board" });
 msg!(no_columns_hint() { Locale::Es => "(sin columnas todavia)", Locale::En => "(no columns yet)" });
-msg!(new_column_heading() { Locale::Es => "nueva columna", Locale::En => "new column" });
 msg!(new_column_placeholder() { Locale::Es => "nombre de la columna", Locale::En => "column name" });
 msg!(add_column_button() { Locale::Es => "agregar columna", Locale::En => "add column" });
 msg!(rename_column_summary() { Locale::Es => "renombrar columna", Locale::En => "rename column" });
@@ -13,7 +12,7 @@ msg!(move_column_up_title() { Locale::Es => "mover la columna a la izquierda", L
 msg!(move_column_down_title() { Locale::Es => "mover la columna a la derecha", Locale::En => "move column right" });
 msg!(remove_column_button() { Locale::Es => "borrar columna", Locale::En => "delete column" });
 
-msg!(add_card_summary() { Locale::Es => "agregar tarjeta", Locale::En => "add card" });
+msg!(add_card_summary() { Locale::Es => "crear tarjeta", Locale::En => "create card" });
 msg!(card_kind_label() { Locale::Es => "tipo", Locale::En => "kind" });
 msg!(card_kind_note() { Locale::Es => "nota", Locale::En => "note" });
 msg!(card_kind_issue() { Locale::Es => "issue", Locale::En => "issue" });
@@ -102,3 +101,12 @@ msg!(unassigned_title() { Locale::Es => "sin asignar", Locale::En => "unassigned
 msg!(draft_badge() { Locale::Es => "borrador", Locale::En => "draft" });
 msg!(drop_hint() { Locale::Es => "arrastra aqui una tarjeta", Locale::En => "drag a card here" });
 msg!(no_cards_hint() { Locale::Es => "sin tarjetas", Locale::En => "no cards" });
+msg!(confirm_remove_column_button() { Locale::Es => "confirmar borrado", Locale::En => "confirm delete" });
+msg!(column_menu_label(name: &str) {
+    Locale::Es => "acciones de la columna {name}",
+    Locale::En => "actions of column {name}",
+});
+msg!(card_menu_label(name: &str) {
+    Locale::Es => "acciones de la tarjeta {name}",
+    Locale::En => "actions of card {name}",
+});

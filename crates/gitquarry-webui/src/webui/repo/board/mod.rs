@@ -1,7 +1,7 @@
 //! The `board` view: one kanban board per repo, columns of cards pointing
-//! at an issue, an MR, or a freeform note. Everything works as plain forms:
-//! up/down buttons swap a card with its neighbor, and a `<select>` form
-//! POSTing to `/_board/move_to_column` changes its column. `style/board.js`
+//! at an issue, an MR, or a freeform note. Everything works as plain forms
+//! inside `<details>` menus: up/down swap a card with its neighbor, and a
+//! `<select>` form POSTing to `/_board/move_to_column` changes its column. `style/board.js`
 //! adds drag and drop on top, reading the `data-*` attributes rendered below
 //! and POSTing to `/_board/move_card`.
 //! The `/_board*` mutation handlers these forms POST to live in [`handlers`],
@@ -18,7 +18,7 @@ use crate::webui::repo::components::unreadable_notice;
 use crate::webui::{AppError, csrf_field, tracker_client, url_encode};
 use axum::http::HeaderMap;
 use card::{BoardPage, CardData, MrCard};
-use column::render_column;
+use column::{new_column, render_column};
 use filter::BoardFilter;
 use gitquarry_core::app::{AppContext, ResolvedRepo};
 use gitquarry_core::auth::entities::Permission;
@@ -29,7 +29,7 @@ use gitquarry_i18n::web::repo::board as t;
 use gitquarry_wire::tracker::BoardStateDto;
 use gitquarry_wire::tracker::{CardRefDto, IssueSummary, WorkflowState};
 use gitquarry_wire::without_contents;
-use maud::{PreEscaped, html};
+use maud::html;
 use std::collections::{BTreeSet, HashMap};
 
 fn tracker_unavailable(locale: Locale) -> AppError {
@@ -196,18 +196,12 @@ pub async fn render_board(
             @for (index, column) in board.columns.iter().enumerate() {
                 (render_column(&page, index, column, &filter))
             }
+            @if can_manage {
+                (new_column(&page))
+            }
         }
         @if can_drag {
             script src=(crate::webui::board_js_url()) defer {}
-        }
-        @if can_manage {
-            h3 class="subhead" { (t::new_column_heading(locale)) }
-            form method="post" action="/_board/add_column" {
-                (PreEscaped(&page.csrf_html))
-                input type="hidden" name="repo" value=(repo_name);
-                input name="name" size="30" placeholder=(t::new_column_placeholder(locale)) aria-label=(t::new_column_placeholder(locale));
-                button type="submit" { (t::add_column_button(locale)) }
-            }
         }
     }
     .into_string())

@@ -210,7 +210,7 @@ serves for the running version.
 
 ### Changed
 
-- The board is laid out as lanes with cards: each card shows its labels, number, kind, estimate, assignees and state warnings, and the filters sit in one toolbar, with the assignee picked from those on the board.
+- The board is laid out as lanes with cards: each card shows its labels, number, kind, estimate, assignees and state warnings, and the filters sit in one toolbar, with the assignee picked from those on the board. The actions of a column or of a card are in its "⋯" menu, "create card" sits at the foot of each column and "add column" at the end of the row; deleting a column now asks to confirm.
 - A key that `gitquarry.toml` doesn't have, such as a misspelt `push_create_visiblity`, is warned about by name in the log at startup and in `gitquarry config check`, wherever the file is found and for `--set` and `GITQUARRY__*` too. It was ignored without a word and its default stayed in force. The server still starts; `[api]`, `[lfs]`, `[web]`, `[webhooks]` and `[mirrors]` go on refusing theirs.
 - `gitquarry-tracker` and `gitquarry-artifacts` likewise warn by name, at startup, about a key their `gitquarry-tracker.toml` or `gitquarry-artifacts.toml` doesn't have, and start. It was ignored without a word.
 - `POST /_api/pulls` and `POST /_api/pulls/comment` refuse a description or comment over 64 KiB, or holding a NUL character, with a 422 naming the field: the limit `/_api/v1` already had. Peers and token clients that send longer text are now rejected.

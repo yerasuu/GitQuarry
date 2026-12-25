@@ -30,6 +30,35 @@
 .board-cards [draggable="true"] { cursor: grab; }
 .board-cards .dragging { opacity: 0.5; }
 
+/* Menus. The toggle is taken out of the flow into the corner so that opening
+   one doesn't move it; the panel stays in the flow, see `column_menu`. */
+.board-menu > summary { position: absolute; top: 0.3rem; right: 0.3rem; display: flex; align-items: center; justify-content: center;
+                        width: 2rem; height: 2rem; border-radius: var(--radius-sm); cursor: pointer; color: var(--fg2); }
+.board-column > .board-menu > summary { top: 0.5rem; right: 0.5rem; }
+.board-menu > summary:hover, .board-menu[open] > summary { background: var(--surface-3); color: var(--fg); }
+.board-menu > summary, .board-add > summary, .board-newcol > summary { list-style: none; }
+.board-menu > summary::-webkit-details-marker, .board-add > summary::-webkit-details-marker,
+.board-newcol > summary::-webkit-details-marker { display: none; }
+.board-card:has(> .board-menu) .board-card-title { padding-right: 2rem; }
+.board-menu-panel { margin-top: 0.5rem; padding: 0.25rem; border: 1px solid var(--border-strong); border-radius: 8px;
+                    background: var(--board-card); box-shadow: var(--shadow); }
+.board-column > .board-menu > .board-menu-panel { margin: 0 0 0.5rem; }
+.board-menu-action, .board-menu-form { margin: 0; }
+.board-menu-action button { width: 100%; text-align: left; background: transparent; border-color: transparent; box-shadow: none; }
+.board-menu-section > summary { padding: var(--pad-y-sm) var(--pad-x-sm); border-radius: var(--radius-sm); cursor: pointer; }
+.board-menu-action button:hover, .board-menu-section > summary:hover { background: var(--surface-3); }
+.board-menu-danger > summary, .board-menu-danger button { color: var(--danger-600); }
+.board-menu-form { display: flex; flex-direction: column; gap: 0.35rem; padding: var(--pad-y-sm) var(--pad-x-sm); }
+.board-menu-form .field { margin: 0; }
+.board-menu-form input, .board-menu-form select { width: 100%; min-width: 0; box-sizing: border-box; }
+
+.board-add { margin-top: 0.4rem; }
+.board-add > summary { padding: var(--pad-y-sm) var(--pad-x-sm); border-radius: var(--radius-sm); cursor: pointer; color: var(--fg2); }
+.board-add > summary:hover { background: var(--board-card); color: var(--fg); }
+.board-newcol { flex: 0 0 13rem; border: 1px dashed var(--border-strongest); border-radius: 10px; }
+.board-newcol > summary { padding: 0.6rem; cursor: pointer; color: var(--fg2); }
+.board-newcol[open] { flex-basis: 17rem; }
+
 .board-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; margin: 0 0 0.75rem; }
 .board-toolbar input[type="search"] { width: 15rem; max-width: 100%; }
 .board-toolbar select { max-width: 14rem; }
@@ -39,7 +68,10 @@
 .board-chip[aria-current="true"] { border-color: var(--accent); color: var(--accent); font-weight: 600; }
 
 @media (max-width: 640px) {
-  .board-column { flex-basis: 85vw; }
+  .board-column, .board-newcol[open] { flex-basis: 85vw; }
+  #content .board-menu > summary { width: 40px; height: 40px; }
+  #content .board-card:has(> .board-menu) .board-card-title { padding-right: 2.6rem; min-height: 2rem; }
+  #content .board-column-name { padding-right: 3rem; }
   .board-toolbar { flex-direction: column; align-items: stretch; }
   .board-toolbar input[type="search"], .board-toolbar select { width: 100%; max-width: 100%; box-sizing: border-box; min-height: 40px; }
   .board-chip { display: flex; align-items: center; justify-content: center; min-height: 40px; }

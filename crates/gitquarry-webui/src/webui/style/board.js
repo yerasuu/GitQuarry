@@ -1,6 +1,6 @@
 // Drag and drop for the board, progressive enhancement only: every move it
-// makes is also available as the up/down buttons and the "move to column"
-// select of each card, which keep working with this file absent.
+// makes is also available in each card's menu (up, down, "move to
+// column"), which keep working with this file absent.
 //
 // Reads what `repo::board` renders: `.board-column[data-column-index]`
 // holding a `.board-cards` list of `[data-card-id]` cards, and `.board-columns[data-move-url]` with

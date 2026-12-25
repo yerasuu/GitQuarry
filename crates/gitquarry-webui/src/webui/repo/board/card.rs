@@ -16,6 +16,9 @@ use std::collections::HashMap;
 /// Past this many, the rest are counted instead of drawn: a card is 17rem wide.
 const MAX_AVATARS: usize = 3;
 
+/// How much of a note names its menu.
+const NAME_CHARS: usize = 40;
+
 pub(super) enum MrCard {
     Found(Box<MergeRequestMeta>),
     Missing,
@@ -63,6 +66,8 @@ pub(super) struct BoardPage<'a> {
 /// The parts of a card that depend on what it points at.
 struct Face<'a> {
     title: Markup,
+    /// What the card's menu is called, so that two of them sound different.
+    name: String,
     key: Option<(&'static str, String, u64)>,
     labels: &'a [String],
     badges: Markup,
@@ -72,9 +77,10 @@ struct Face<'a> {
 }
 
 impl<'a> Face<'a> {
-    fn bare(title: Markup) -> Self {
+    fn bare(name: String, title: Markup) -> Self {
         Self {
             title,
+            name,
             key: None,
             labels: &[],
             badges: html! {},
@@ -90,11 +96,12 @@ impl BoardPage<'_> {
         let Some(issue) = self.data.issues.get(&number) else {
             // Issues are never deleted, so with some of them damaged this is
             // one of those rather than a reference to nothing.
-            return Face::bare(if self.data.unreadable_issues > 0 {
-                html! { em { (t::unreadable_issue_hint(locale, number)) } }
+            let hint = if self.data.unreadable_issues > 0 {
+                t::unreadable_issue_hint(locale, number)
             } else {
-                html! { em { (t::broken_reference_hint(locale)) } }
-            });
+                t::broken_reference_hint(locale)
+            };
+            return Face::bare(format!("#{number}"), html! { em { (hint) } });
         };
         // The board never rewrites itself to follow an issue moved elsewhere
         // (issue page, `closes #N`), so a card in a bound column can disagree
@@ -109,6 +116,7 @@ impl BoardPage<'_> {
             title: html! {
                 a href=(repo_link(self.repo_name, "issue", "").number(number).to_string()) { (issue.title) }
             },
+            name: format!("#{number} {}", issue.title),
             key: Some(("●", t::card_kind_issue(locale), number)),
             labels: &issue.labels,
             badges: html! {
@@ -134,6 +142,7 @@ impl BoardPage<'_> {
                 title: html! {
                     a href=(repo_link(self.repo_name, "merge", "").number(number).to_string()) { (mr.title) }
                 },
+                name: format!("#{number} {}", mr.title),
                 key: Some(("⇄", t::card_kind_merge_request(locale), number)),
                 labels: &mr.labels,
                 badges: html! {
@@ -148,8 +157,14 @@ impl BoardPage<'_> {
                 estimate: None,
                 assignees: Some(&mr.assignees),
             },
-            Some(MrCard::Unreadable) => Face::bare(html! { em { (t::unreadable_merge_request_hint(locale, number)) } }),
-            Some(MrCard::Missing) | None => Face::bare(html! { em { (t::broken_reference_hint(locale)) } }),
+            Some(MrCard::Unreadable) => Face::bare(
+                format!("#{number}"),
+                html! { em { (t::unreadable_merge_request_hint(locale, number)) } },
+            ),
+            Some(MrCard::Missing) | None => Face::bare(
+                format!("#{number}"),
+                html! { em { (t::broken_reference_hint(locale)) } },
+            ),
         }
     }
 }
@@ -188,7 +203,7 @@ pub(super) fn render_card(page: &BoardPage<'_>, card: &BoardCardDto, place: Plac
     let face = match &card.card {
         CardRefDto::Issue(number) => page.issue_face(*number, place.bound),
         CardRefDto::MergeRequest(number) => page.merge_request_face(*number),
-        CardRefDto::Note(text) => Face::bare(html! { (text) }),
+        CardRefDto::Note(text) => Face::bare(text.chars().take(NAME_CHARS).collect(), html! { (text) }),
     };
     html! {
         article class="board-card" draggable=[page.can_drag.then_some("true")] data-card-id=(card.id) {
@@ -223,7 +238,7 @@ pub(super) fn render_card(page: &BoardPage<'_>, card: &BoardCardDto, place: Plac
                 }
             }
             @if page.can_manage {
-                (card_actions(page, card.id, place))
+                (card_menu(page, card.id, &face.name, place))
             }
         }
     }
@@ -237,7 +252,7 @@ fn label_color<'a>(config: &'a RepoConfig, name: &str) -> &'a str {
         .map_or("#999999", |label| label.color.as_str())
 }
 
-fn card_actions(page: &BoardPage<'_>, card_id: u64, place: Place<'_>) -> Markup {
+fn card_menu(page: &BoardPage<'_>, card_id: u64, name: &str, place: Place<'_>) -> Markup {
     let BoardPage {
         repo_name,
         csrf_html,
@@ -245,40 +260,41 @@ fn card_actions(page: &BoardPage<'_>, card_id: u64, place: Place<'_>) -> Markup 
         ..
     } = page;
     let locale = *locale;
-    let column_count = page.column_names.len();
+    let fields = html! {
+        (PreEscaped(csrf_html))
+        input type="hidden" name="repo" value=(repo_name);
+        input type="hidden" name="card_id" value=(card_id);
+    };
     html! {
-        form method="post" action="/_board/move_up" class="inline-form" {
-            (PreEscaped(csrf_html))
-            input type="hidden" name="repo" value=(repo_name);
-            input type="hidden" name="card_id" value=(card_id);
-            button type="submit" aria-label=(t::move_card_up_label(locale)) { "↑" }
-        }
-        form method="post" action="/_board/move_down" class="inline-form" {
-            (PreEscaped(csrf_html))
-            input type="hidden" name="repo" value=(repo_name);
-            input type="hidden" name="card_id" value=(card_id);
-            button type="submit" aria-label=(t::move_card_down_label(locale)) { "↓" }
-        }
-        @if column_count > 1 {
-            form method="post" action="/_board/move_to_column" class="inline-form" {
-                (PreEscaped(csrf_html))
-                input type="hidden" name="repo" value=(repo_name);
-                input type="hidden" name="card_id" value=(card_id);
-                select name="to_column" aria-label=(t::move_to_column_label(locale)) {
-                    @for i in 0..column_count {
-                        @if i != place.column {
-                            option value=(i) { (t::move_to_column_option(locale, i + 1)) }
+        details class="board-menu" name="board-menu" {
+            summary aria-label=(t::card_menu_label(locale, name)) { span aria-hidden="true" { "⋯" } }
+            div class="board-menu-panel" {
+                form method="post" action="/_board/move_up" class="board-menu-action" {
+                    (fields)
+                    button type="submit" aria-label=(t::move_card_up_label(locale)) { (t::move_card_up_label(locale)) }
+                }
+                form method="post" action="/_board/move_down" class="board-menu-action" {
+                    (fields)
+                    button type="submit" aria-label=(t::move_card_down_label(locale)) { (t::move_card_down_label(locale)) }
+                }
+                @if page.column_names.len() > 1 {
+                    form method="post" action="/_board/move_to_column" class="board-menu-form" {
+                        (fields)
+                        select name="to_column" aria-label=(t::move_to_column_label(locale)) {
+                            @for i in 0..page.column_names.len() {
+                                @if i != place.column {
+                                    option value=(i) { (t::move_to_column_option(locale, i + 1)) }
+                                }
+                            }
                         }
+                        button type="submit" { (t::move_button(locale)) }
                     }
                 }
-                button type="submit" { (t::move_button(locale)) }
+                form method="post" action="/_board/remove_card" class="board-menu-action board-menu-danger" {
+                    (fields)
+                    button type="submit" { (t::remove_card_button(locale)) }
+                }
             }
-        }
-        form method="post" action="/_board/remove_card" class="inline-form" {
-            (PreEscaped(csrf_html))
-            input type="hidden" name="repo" value=(repo_name);
-            input type="hidden" name="card_id" value=(card_id);
-            button type="submit" { (t::remove_card_button(locale)) }
         }
     }
 }
