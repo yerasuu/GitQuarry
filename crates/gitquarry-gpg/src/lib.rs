@@ -30,9 +30,8 @@ use tracing::{error, warn};
 /// distro builds refuse to operate at all) on a homedir any other user on
 /// the box could read.
 ///
-/// Creation and removal run on the blocking pool because every caller is
-/// async and both are plain filesystem syscalls that would otherwise stall
-/// a runtime worker.
+/// Creation runs on the blocking pool because every caller is async and it is
+/// plain filesystem syscalls that would otherwise stall a runtime worker.
 struct ScratchHome(PathBuf);
 
 impl ScratchHome {
@@ -56,20 +55,12 @@ impl ScratchHome {
     }
 }
 
+/// Removes inline: work handed to the runtime from a drop is discarded when the
+/// runtime is shutting down, and a keyring is only a few small files.
 impl Drop for ScratchHome {
     fn drop(&mut self) {
-        let path = std::mem::take(&mut self.0);
-        let remove = move || {
-            if let Err(err) = std::fs::remove_dir_all(&path) {
-                warn!(path = %path.display(), %err, "couldn't remove scratch gpg homedir");
-            }
-        };
-        // Dropped outside a runtime only if a caller drives these futures
-        // with a bare executor; removing inline is then the only option.
-        if let Ok(handle) = tokio::runtime::Handle::try_current() {
-            handle.spawn_blocking(remove);
-        } else {
-            remove();
+        if let Err(err) = std::fs::remove_dir_all(&self.0) {
+            warn!(path = %self.0.display(), %err, "couldn't remove scratch gpg homedir");
         }
     }
 }
@@ -102,12 +93,14 @@ fn spawn_error(action: &str, err: std::io::Error) -> anyhow::Error {
 
 /// `gpg` over `homedir`. Only public keys are ever handled, so no agent is
 /// needed, and one started here (with its `scdaemon`) would stay behind if the
-/// homedir's removal never ran.
+/// homedir's removal never ran. A dropped call kills its `gpg`, which would
+/// otherwise keep writing into a homedir being removed.
 fn gpg(homedir: &Path) -> Command {
     let mut cmd = Command::from(gitquarry_config::child_command("gpg"));
     cmd.arg("--homedir")
         .arg(homedir)
-        .args(["--no-autostart", "--batch", "--no-tty"]);
+        .args(["--no-autostart", "--batch", "--no-tty"])
+        .kill_on_drop(true);
     cmd
 }
 
