@@ -8,7 +8,7 @@
 use anyhow::{Context, Result, bail};
 use axum::http::{HeaderMap, StatusCode};
 use gitquarry_wire::ipc::{FORK_REQUEST_TIMEOUT, LOOPBACK_REQUEST_TIMEOUT, SignedRequestBuilderExt};
-use gitquarry_wire::{MergeRequestMeta, MrDetail, MrList, RepoSummary, Uid, omitted_in, unreadable_in};
+use gitquarry_wire::{MergeRequestMeta, MrDetail, MrList, RepoSummary, Uid};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::time::Duration;
@@ -305,21 +305,20 @@ impl CoreClient {
         Ok(resp.max_days)
     }
 
-    /// `GET /_internal/merge-requests/list?repo=` — the newest MRs on `repo`;
-    /// core bounds how many.
+    /// `GET /_internal/merge-requests/list?repo=[&before=]` — the newest MRs on
+    /// `repo`, of those numbered below `before` when given; core bounds how many.
     ///
     /// # Errors
     ///
     /// A [`CoreRefusal`] with a 404 when `repo` doesn't exist, so that a repo
     /// deleted since it was authorized isn't one without merge requests.
-    pub async fn list_merge_requests(&self, repo: &str) -> Result<MrList> {
-        self.get_with_headers(&["merge-requests", "list"], &[("repo", repo)])
+    pub async fn list_merge_requests(&self, repo: &str, before: Option<u64>) -> Result<MrList> {
+        let before = before.map(|before| before.to_string());
+        let mut query = vec![("repo", repo)];
+        query.extend(before.as_deref().map(|before| ("before", before)));
+        self.get_with_headers(&["merge-requests", "list"], &query)
             .await?
-            .map(|(items, headers)| MrList {
-                items,
-                unreadable: unreadable_in(&headers),
-                omitted: omitted_in(&headers),
-            })
+            .map(|(items, headers)| MrList::from_parts(items, &headers))
             .ok_or_else(|| {
                 CoreRefusal {
                     status: StatusCode::NOT_FOUND,

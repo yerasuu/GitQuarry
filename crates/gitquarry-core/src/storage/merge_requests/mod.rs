@@ -143,18 +143,29 @@ pub async fn list_readable_merge_requests(
     scan_merge_requests(backend, cipher, uid, Undecodable::Skip).await
 }
 
-/// The newest MRs that fit in [`MrList::MAX_ENTRIES`] and
-/// [`MrList::MAX_BYTES`], for an answer that has no second page. The rest
-/// isn't read.
+/// The newest MRs, of those numbered below `before` when given, that fit in
+/// [`MrList::MAX_ENTRIES`] and [`MrList::MAX_BYTES`]. The rest isn't read.
+///
+/// Following [`MrList::next_before`] goes through all of them once.
 ///
 /// # Errors
 ///
 /// As [`list_readable_merge_requests`].
-pub async fn list_newest_merge_requests(backend: &dyn Backend, cipher: &Cipher, uid: &Uid) -> Result<MrList> {
+pub async fn list_newest_merge_requests(
+    backend: &dyn Backend,
+    cipher: &Cipher,
+    uid: &Uid,
+    before: Option<u64>,
+) -> Result<MrList> {
     let collection = merges_collection(uid);
     let mut names = merge_request_names(&collection, backend).await?;
+    let number = |name: &str| name.parse::<u64>().ok();
+    if let Some(before) = before {
+        names.retain(|name| number(name).is_some_and(|number| number < before));
+    }
     // The bucket sorts them as text, 1000 before 999.
-    names.sort_by_cached_key(|name| std::cmp::Reverse(name.parse::<u64>().ok()));
+    names.sort_by_cached_key(|name| std::cmp::Reverse(number(name)));
+    let numbers: Vec<Option<u64>> = names.iter().map(|name| number(name)).collect();
     let limit = TailLimit {
         entries: MrList::MAX_ENTRIES,
         bytes: MrList::MAX_BYTES,
@@ -164,10 +175,16 @@ pub async fn list_newest_merge_requests(backend: &dyn Backend, cipher: &Cipher, 
         unreadable,
         omitted,
     } = super::thread::read_within(&collection, names, backend, cipher, limit).await?;
+    // Not the last of `items`, after which there may be damaged ones.
+    let next_before = match omitted {
+        0 => None,
+        _ => numbers[..numbers.len() - omitted].last().copied().flatten(),
+    };
     Ok(MrList {
         items,
         unreadable,
         omitted,
+        next_before,
     })
 }
 

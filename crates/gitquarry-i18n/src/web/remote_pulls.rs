@@ -47,6 +47,11 @@ msg!(
     }
 );
 
+msg!(invalid_before_param() {
+    Locale::Es => "?before= no es valido",
+    Locale::En => "invalid ?before=",
+});
+
 msg!(link_credential_prompt_prefix() {
     Locale::Es => "Vincula una credencial hacia esta instancia en ",
     Locale::En => "Link a credential toward this peer at ",

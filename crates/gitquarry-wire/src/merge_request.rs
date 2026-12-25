@@ -1,4 +1,8 @@
+use crate::ipc::json_response;
 use crate::uid::Uid;
+use crate::{next_before_in, omitted_in, unreadable_in, with_next_before, with_omitted, with_unreadable};
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Response};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
@@ -241,8 +245,8 @@ impl MrDetail {
 }
 
 /// A repo's merge requests as another instance is given them, newest first.
-/// They travel as a bare array, the two counts in
-/// [`crate::UNREADABLE_HEADER`] and [`crate::OMITTED_HEADER`].
+/// They travel as a bare array, the rest in [`crate::UNREADABLE_HEADER`],
+/// [`crate::OMITTED_HEADER`] and [`crate::NEXT_BEFORE_HEADER`].
 #[derive(Debug, Default)]
 pub struct MrList {
     pub items: Vec<MergeRequestMeta>,
@@ -251,6 +255,8 @@ pub struct MrList {
     /// Merge requests left out for [`Self::MAX_ENTRIES`] or
     /// [`Self::MAX_BYTES`], damaged or not.
     pub omitted: usize,
+    /// With some omitted, the `before` that lists the next of them.
+    pub next_before: Option<u64>,
 }
 
 impl MrList {
@@ -258,4 +264,21 @@ impl MrList {
     pub const MAX_ENTRIES: usize = 500;
     /// Most bytes of JSON sent.
     pub const MAX_BYTES: usize = 2 * 1024 * 1024;
+
+    /// The list back from the body and headers its [`IntoResponse`] sends.
+    pub fn from_parts(items: Vec<MergeRequestMeta>, headers: &HeaderMap) -> Self {
+        Self {
+            items,
+            unreadable: unreadable_in(headers),
+            omitted: omitted_in(headers),
+            next_before: next_before_in(headers),
+        }
+    }
+}
+
+impl IntoResponse for MrList {
+    fn into_response(self) -> Response {
+        let response = with_unreadable(json_response(StatusCode::OK, &self.items), self.unreadable);
+        with_next_before(with_omitted(response, self.omitted), self.next_before)
+    }
 }

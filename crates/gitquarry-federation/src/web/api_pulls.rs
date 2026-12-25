@@ -19,7 +19,7 @@ use crate::state::State_;
 use axum::body::Bytes;
 use axum::extract::{Query, State};
 use axum::http::{HeaderMap, StatusCode, header};
-use axum::response::Response;
+use axum::response::{IntoResponse, Response};
 use gitquarry_wire::ipc::{json_error, json_response};
 use gitquarry_wire::without_contents;
 use serde::Deserialize;
@@ -160,9 +160,11 @@ fn core_error(error: &anyhow::Error) -> Response {
     }
 }
 
-/// `GET /_api/pulls?repo=`: the repo's newest merge requests as an array, those
-/// core couldn't read counted in `gitquarry_wire::UNREADABLE_HEADER` and those
-/// it had no room for in `gitquarry_wire::OMITTED_HEADER`.
+/// `GET /_api/pulls?repo=[&before=]`: the repo's newest merge requests as an
+/// array, of those numbered below `before` when given. Those core couldn't read
+/// are counted in `gitquarry_wire::UNREADABLE_HEADER` and those it had no room
+/// for in `gitquarry_wire::OMITTED_HEADER`, with the `before` that lists them in
+/// `gitquarry_wire::NEXT_BEFORE_HEADER`.
 pub(crate) async fn handler_list_get(
     State(state): State_,
     headers: HeaderMap,
@@ -171,14 +173,14 @@ pub(crate) async fn handler_list_get(
     let Some(repo) = params.get("repo").filter(|repo| !repo.is_empty()) else {
         return json_error(StatusCode::BAD_REQUEST, "missing ?repo=");
     };
+    let Ok(before) = params.get("before").map(|s| s.parse::<u64>()).transpose() else {
+        return json_error(StatusCode::BAD_REQUEST, "invalid ?before=");
+    };
     if let Err(resp) = authorize_read(&state, &headers, repo).await {
         return *resp;
     }
-    match state.core.list_merge_requests(repo).await {
-        Ok(prs) => gitquarry_wire::with_omitted(
-            gitquarry_wire::with_unreadable(json_response(StatusCode::OK, &prs.items), prs.unreadable),
-            prs.omitted,
-        ),
+    match state.core.list_merge_requests(repo, before).await {
+        Ok(prs) => prs.into_response(),
         Err(e) => core_error(&e),
     }
 }

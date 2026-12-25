@@ -13,6 +13,11 @@ pub const UNREADABLE_HEADER: &str = "x-gitquarry-unreadable";
 /// Only sent when there is one.
 pub const OMITTED_HEADER: &str = "x-gitquarry-omitted";
 
+/// Where the next page of a listing begins: only its records with a number
+/// below this one are left. Sent with [`OMITTED_HEADER`] by a sender that takes
+/// `before=`; without it, asking for that would get the same page again.
+pub const NEXT_BEFORE_HEADER: &str = "x-gitquarry-next-before";
+
 /// The records a listing could read, for whoever shows them to a person.
 /// Never decide a write on one: a record counted in [`Self::unreadable`]
 /// exists and may hold anything.
@@ -35,6 +40,16 @@ pub fn with_omitted(response: Response, count: usize) -> Response {
     with_count(response, OMITTED_HEADER, count)
 }
 
+/// `response` with [`NEXT_BEFORE_HEADER`], untouched without a next page.
+pub fn with_next_before(mut response: Response, before: Option<u64>) -> Response {
+    if let Some(before) = before {
+        response
+            .headers_mut()
+            .insert(NEXT_BEFORE_HEADER, HeaderValue::from(before));
+    }
+    response
+}
+
 fn with_count(mut response: Response, header: &'static str, count: usize) -> Response {
     if count > 0 {
         response.headers_mut().insert(header, HeaderValue::from(count));
@@ -53,9 +68,15 @@ pub fn omitted_in(headers: &HeaderMap) -> usize {
     count_in(headers, OMITTED_HEADER)
 }
 
+/// What [`with_next_before`] put in `headers`. `None` for a malformed one too.
+pub fn next_before_in(headers: &HeaderMap) -> Option<u64> {
+    number_in(headers, NEXT_BEFORE_HEADER)
+}
+
 fn count_in(headers: &HeaderMap, header: &str) -> usize {
-    headers
-        .get(header)
-        .and_then(|value| value.to_str().ok()?.parse().ok())
-        .unwrap_or(0)
+    number_in(headers, header).unwrap_or(0)
+}
+
+fn number_in<T: std::str::FromStr>(headers: &HeaderMap, header: &str) -> Option<T> {
+    headers.get(header)?.to_str().ok()?.parse().ok()
 }

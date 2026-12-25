@@ -245,7 +245,9 @@ have no command, since only this instance's own pages use them.
   account gets 120 visits to these views and comments (`/_remote_pulls/comment`)
   a minute, counted together over all peers and repos; past that it gets the same
   429 for any peer, repo or number, existing or not, and neither federation nor
-  the peer is asked.
+  the peer is asked. The list links to its next page (`&before=`) when the peer
+  sends `X-Gitquarry-Next-Before`; an earlier version doesn't and ignores
+  `before=`, so its list has one page and a notice with how many are missing.
 
 ## 6. Peers, access levels, bans, sisters
 
@@ -601,7 +603,7 @@ can act as them on chosen repos:
 |---|---|---|
 | `GET /_api/instance`, `/_api/banned-peers` | public | same |
 | `GET /_api/repos[/name]` | public repos | plus private/limited repos the token lists and its owner can still read (Reporter) |
-| `GET /_api/pulls?repo=` (the newest 500, up to 2 MiB; `X-Gitquarry-Omitted: N` when N are left out for that, `X-Gitquarry-Unreadable: N` when N damaged ones are missing), `/_api/pulls/detail?repo=&number=` (the newest 500 comments and 500 reviews, up to 1 MiB of each; `comments_omitted` and `reviews_omitted` count the rest) | public repos only | a token that lists the repo |
+| `GET /_api/pulls?repo=[&before=]` (the newest 500, up to 2 MiB, of those numbered below `before` if given; when N are left out for that, `X-Gitquarry-Omitted: N` and, for the next page, `X-Gitquarry-Next-Before` with the `before` to ask for; `X-Gitquarry-Unreadable: N` when N damaged ones are missing), `/_api/pulls/detail?repo=&number=` (the newest 500 comments and 500 reviews, up to 1 MiB of each; `comments_omitted` and `reviews_omitted` count the rest) | public repos only | a token that lists the repo |
 | `POST /_api/pulls` (JSON: repo, source_branch, target_branch, title, description, optional source_repo) | 401 | `write` token covering the repo, owner at least Reporter |
 | `POST /_api/pulls/comment` (repo, number, body) | 401 | same |
 | `POST /_api/pulls/merge` (repo, number, strategy) | 401 | `merge` token and owner at least Developer |

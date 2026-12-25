@@ -24,8 +24,11 @@ use gitquarry_core::peer_guard::CheckedPeerUrl;
 use gitquarry_core::storage::merge_requests::MergeRequestMeta;
 use gitquarry_i18n::Locale;
 use gitquarry_i18n::web::remote_pulls as remote_pulls_t;
+use gitquarry_i18n::web::repo::log as log_t;
 use gitquarry_i18n::web::repo::merges as pulls_t;
-use gitquarry_wire::{MrComment, MrDetail, MrList, MrReview, MrStatus, ReviewVerdict, omitted_in, unreadable_in};
+use gitquarry_wire::{
+    MrComment, MrDetail, MrList, MrReview, MrStatus, ReviewVerdict, next_before_in, omitted_in, unreadable_in,
+};
 use maud::{PreEscaped, html};
 use serde::Deserialize;
 use serde::de::{Deserializer, IgnoredAny, SeqAccess, Visitor};
@@ -136,11 +139,15 @@ static DETAIL_CACHE: LazyLock<PeerCallCache<MrDetail>> = LazyLock::new(|| PeerCa
 async fn fetch_remote_pull_requests(
     peer: &CheckedPeerUrl,
     repo_name: &str,
+    before: Option<u64>,
     credential_secret: Option<&str>,
 ) -> Result<PeerList> {
     let client = http_client(peer)?;
     let url = format!("{}/_api/pulls", peer.url().trim_end_matches('/'));
     let mut req = client.get(&url).query(&[("repo", repo_name)]);
+    if let Some(before) = before {
+        req = req.query(&[("before", before)]);
+    }
     if let Some(secret) = credential_secret {
         req = req.bearer_auth(secret);
     }
@@ -150,12 +157,16 @@ async fn fetch_remote_pull_requests(
     }
     let unreadable = unreadable_in(resp.headers());
     let omitted = omitted_in(resp.headers());
+    let next_before = next_before_in(resp.headers());
     let body = read_capped(resp, &url).await?;
     let listed: Listed = serde_json::from_slice(&body).with_context(|| format!("{url} returned malformed JSON"))?;
     Ok(PeerList {
         prs: listed.prs,
         unreadable,
         omitted: omitted.saturating_add(listed.dropped),
+        // The peer's next page starts after what was dropped, and one that
+        // doesn't go back leads nowhere.
+        next_before: next_before.filter(|next| listed.dropped == 0 && before.is_none_or(|before| *next < before)),
     })
 }
 
@@ -206,6 +217,9 @@ struct PeerList {
     unreadable: usize,
     /// By the peer, and here.
     omitted: usize,
+    /// The `before` for the page that lists the omitted ones. `None` too from a
+    /// peer that predates it.
+    next_before: Option<u64>,
 }
 
 /// What the tab shows of a merge request. The rest of what the peer sends,
@@ -358,27 +372,36 @@ fn verdict_label(verdict: ReviewVerdict, locale: Locale) -> String {
 
 /// Takes `peer` (already through [`gitquarry_core::peer_guard::check`]) and `credential`
 /// resolved by the caller (`webui::remote_repo::handler_remote_repo`) rather
-/// than deriving them itself.
+/// than deriving them itself. `before` asks for the page of those numbered
+/// below it, which only a peer that offered it understands.
 pub(super) async fn render_remote_pulls_list(
     peer: &CheckedPeerUrl,
     repo_name: &str,
     link_name: &str,
+    before: Option<u64>,
     credential: Option<&str>,
     locale: Locale,
 ) -> Result<String, AppError> {
-    let key = format!("{}\0{repo_name}\0{}", peer.url(), credential.unwrap_or_default());
+    let page = before.map(|before| before.to_string()).unwrap_or_default();
+    let key = format!(
+        "{}\0{repo_name}\0{page}\0{}",
+        peer.url(),
+        credential.unwrap_or_default()
+    );
     let prs = LIST_CACHE
         .through(
             key,
             "list",
             locale,
-            fetch_remote_pull_requests(peer, repo_name, credential),
+            fetch_remote_pull_requests(peer, repo_name, before, credential),
         )
         .await?;
 
     Ok(html! {
         (unreadable_notice(prs.unreadable, remote_pulls_t::unreadable_pulls_warning, locale))
-        (unreadable_notice(prs.omitted, remote_pulls_t::omitted_pulls_notice, locale))
+        @if prs.next_before.is_none() {
+            (unreadable_notice(prs.omitted, remote_pulls_t::omitted_pulls_notice, locale))
+        }
         div class="table-scroll" {
         table class="list" {
             tr {
@@ -404,6 +427,9 @@ pub(super) async fn render_remote_pulls_list(
                 }
             }
         }
+        }
+        @if let Some(next) = prs.next_before {
+            p { a href=(repo_link(link_name, "merges", "").before(next).to_string()) { (log_t::older_link(locale)) } }
         }
     }
     .into_string())

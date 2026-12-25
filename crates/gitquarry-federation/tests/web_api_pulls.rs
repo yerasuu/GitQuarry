@@ -503,3 +503,45 @@ async fn the_list_passes_on_how_many_merge_requests_core_left_out() {
     assert_eq!(page.headers["x-gitquarry-unreadable"], "2");
     assert_eq!(page.headers["x-gitquarry-omitted"], "9");
 }
+
+/// `before` goes to core and the way to the next page comes back.
+#[tokio::test]
+async fn the_list_is_read_page_by_page() {
+    let core = axum::Router::new()
+        .route(
+            "/_internal/repos/public/{*name}",
+            axum::routing::get(|| async {
+                axum::Json(serde_json::json!({ "name": "alice/demo", "description": null }))
+            }),
+        )
+        .route(
+            "/_internal/merge-requests/list",
+            axum::routing::get(|uri: axum::http::Uri| async move {
+                let query = uri.query().unwrap().to_string();
+                (
+                    [("x-gitquarry-omitted", "9"), ("x-gitquarry-next-before", "41")],
+                    axum::Json(serde_json::json!([{ "number": 41, "title": query }])),
+                )
+            }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}/_internal", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, core).await.unwrap() });
+    let dir = tempfile::tempdir().unwrap();
+    let app = router(federation_state(dir.path(), &base));
+    let list = async |query: &str| {
+        let req = Request::get(format!("/_api/pulls?repo=alice/demo{query}"));
+        send(&app, req.body(Body::empty()).unwrap()).await
+    };
+
+    let page = list("&before=77").await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    assert!(page.body.contains("before=77"), "{}", page.body);
+    assert_eq!(page.headers["x-gitquarry-next-before"], "41");
+
+    let first = list("").await;
+    assert!(!first.body.contains("before"), "{}", first.body);
+    for bad in ["", "x", "-1"] {
+        assert_eq!(list(&format!("&before={bad}")).await.status, StatusCode::BAD_REQUEST);
+    }
+}

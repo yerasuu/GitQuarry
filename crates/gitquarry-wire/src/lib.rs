@@ -28,7 +28,8 @@ mod uid;
 pub use audit::{AUDIT_HEADER, AuditNote, take_audit, with_audit};
 pub use instance::InstanceInfo;
 pub use listing::{
-    OMITTED_HEADER, PartialListing, UNREADABLE_HEADER, omitted_in, unreadable_in, with_omitted, with_unreadable,
+    NEXT_BEFORE_HEADER, OMITTED_HEADER, PartialListing, UNREADABLE_HEADER, next_before_in, omitted_in, unreadable_in,
+    with_next_before, with_omitted, with_unreadable,
 };
 pub use merge_request::{
     CommentAnchor, DiffSide, MergeRequestMeta, MergeStrategy, MrComment, MrDetail, MrList, MrReview, MrStatus,

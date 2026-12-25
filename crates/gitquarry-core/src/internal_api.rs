@@ -40,7 +40,7 @@ use axum::Router;
 use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
-use axum::response::Response;
+use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use futures::stream::{self, StreamExt, TryStreamExt};
 use gitquarry_i18n::Locale;
@@ -415,9 +415,11 @@ async fn live_repo_or_404(ctx: &AppContext, repo: &str) -> Result<ResolvedRepo, 
     }
 }
 
-/// `GET /_internal/merge-requests/list?repo=` — the newest MRs on `repo`, as
-/// many as [`gitquarry_wire::MrList`] allows. Those left out are counted in
-/// `gitquarry_wire::OMITTED_HEADER`, damaged ones in
+/// `GET /_internal/merge-requests/list?repo=[&before=]` — the newest MRs on
+/// `repo`, of those numbered below `before` when given, as many as
+/// [`gitquarry_wire::MrList`] allows. Those left out are counted in
+/// `gitquarry_wire::OMITTED_HEADER`, with the `before` that lists them in
+/// `gitquarry_wire::NEXT_BEFORE_HEADER`, and damaged ones in
 /// `gitquarry_wire::UNREADABLE_HEADER`.
 pub async fn handler_mr_list(
     State(ctx): State<Arc<AppContext>>,
@@ -426,15 +428,15 @@ pub async fn handler_mr_list(
     let Some(repo) = params.get("repo") else {
         return json_error(StatusCode::BAD_REQUEST, "missing ?repo=");
     };
+    let Ok(before) = params.get("before").map(|s| s.parse::<u64>()).transpose() else {
+        return json_error(StatusCode::BAD_REQUEST, "invalid ?before=");
+    };
     let target = match live_repo_or_404(&ctx, repo).await {
         Ok(target) => target,
         Err(resp) => return *resp,
     };
-    match merge_requests::list_newest_merge_requests(ctx.backend().as_ref(), &ctx.cipher, &target.uid).await {
-        Ok(mrs) => gitquarry_wire::with_omitted(
-            gitquarry_wire::with_unreadable(json_response(StatusCode::OK, &mrs.items), mrs.unreadable),
-            mrs.omitted,
-        ),
+    match merge_requests::list_newest_merge_requests(ctx.backend().as_ref(), &ctx.cipher, &target.uid, before).await {
+        Ok(mrs) => mrs.into_response(),
         Err(e) => internal_failure("listing merge requests", &e),
     }
 }

@@ -989,6 +989,71 @@ async fn a_peer_s_list_of_long_merge_requests_is_cut_by_size() {
     assert_eq!(numbers, (omitted + 1..=COUNT).rev().collect::<Vec<_>>());
 }
 
+/// The numbers on every page of `acme/demo`'s list, going from one to the next
+/// as a peer does.
+async fn every_page(ctx: &Arc<gitquarry_core::app::AppContext>) -> Vec<Vec<u64>> {
+    let mut pages = Vec::new();
+    let mut before: Option<String> = None;
+    loop {
+        let mut asked = vec![("repo", "acme/demo")];
+        asked.extend(before.as_deref().map(|before| ("before", before)));
+        let resp = handler_mr_list(State(Arc::clone(ctx)), query(&asked)).await;
+        let header = |name: &str| Some(resp.headers().get(name)?.to_str().unwrap().to_string());
+        let (next, omitted) = (header("x-gitquarry-next-before"), header("x-gitquarry-omitted"));
+        assert_eq!(next.is_some(), omitted.is_some(), "{next:?} {omitted:?}");
+        let (status, json) = body_status(resp).await;
+        assert_eq!(status, StatusCode::OK, "{json}");
+        let numbers = json.as_array().unwrap().iter().map(|mr| mr["number"].as_u64().unwrap());
+        pages.push(numbers.collect());
+        assert!(pages.len() < 10, "it never ends: {pages:?}");
+        before = next;
+        if before.is_none() {
+            return pages;
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_peer_reaches_every_merge_request_page_by_page() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = Arc::new(gitquarry_test_support::ctx(dir.path()));
+    let target = gitquarry_test_support::repo(&ctx, "acme/demo").await;
+    store_merge_requests(&ctx, &target, 1003, |_| String::new()).await;
+
+    let pages = every_page(&ctx).await;
+
+    assert_eq!(pages.iter().map(Vec::len).collect::<Vec<_>>(), [500, 500, 3]);
+    assert_eq!(pages.concat(), (1..=1003).rev().collect::<Vec<_>>());
+    for bad in ["", "x", "-1", "1.5"] {
+        let asked = query(&[("repo", "acme/demo"), ("before", bad)]);
+        let resp = handler_mr_list(State(Arc::clone(&ctx)), asked).await;
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "{bad}");
+    }
+}
+
+/// A page of nothing but damaged ones still leads to those before.
+#[tokio::test]
+async fn damaged_merge_requests_do_not_hide_the_ones_before_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = Arc::new(gitquarry_test_support::ctx(dir.path()));
+    let target = gitquarry_test_support::repo(&ctx, "acme/demo").await;
+    store_merge_requests(&ctx, &target, 502, |_| String::new()).await;
+    let merges = gitquarry_core::storage::merge_requests::merges_collection(&target.uid);
+    let backend = ctx.backend();
+    for number in 3..=502u64 {
+        let key = number.to_string();
+        let (_, etag) = merges
+            .get::<serde_json::Value>(backend.as_ref(), &ctx.cipher, &key)
+            .await
+            .unwrap();
+        let damaged = serde_json::json!({ "number": "not a number" });
+        let stored = merges.put(backend.as_ref(), &ctx.cipher, &key, &damaged, etag.as_deref());
+        assert_eq!(stored.await.unwrap(), Cas::Ok);
+    }
+
+    assert_eq!(every_page(&ctx).await, [vec![], vec![2, 1]]);
+}
+
 /// What `/_api/pulls` forwards is held to the size `/_api/v1` takes. 422,
 /// because federation passes only that and 404 on to the peer.
 #[tokio::test]

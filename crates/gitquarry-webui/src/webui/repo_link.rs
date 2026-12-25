@@ -14,6 +14,7 @@ pub struct RepoLink<'a> {
     skip: Option<usize>,
     tag: Option<&'a str>,
     number: Option<u64>,
+    before: Option<u64>,
 }
 
 pub fn repo_link<'a>(repo: &'a str, view: &'a str, rev: &'a str) -> RepoLink<'a> {
@@ -26,6 +27,7 @@ pub fn repo_link<'a>(repo: &'a str, view: &'a str, rev: &'a str) -> RepoLink<'a>
         skip: None,
         tag: None,
         number: None,
+        before: None,
     }
 }
 
@@ -54,6 +56,11 @@ impl<'a> RepoLink<'a> {
         self.number = Some(number);
         self
     }
+
+    pub(crate) fn before(mut self, before: u64) -> Self {
+        self.before = Some(before);
+        self
+    }
 }
 
 impl std::fmt::Display for RepoLink<'_> {
@@ -76,6 +83,9 @@ impl std::fmt::Display for RepoLink<'_> {
         }
         if let Some(number) = self.number {
             write!(f, "&number={number}")?;
+        }
+        if let Some(before) = self.before {
+            write!(f, "&before={before}")?;
         }
         Ok(())
     }

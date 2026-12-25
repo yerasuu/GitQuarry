@@ -332,8 +332,13 @@ async fn render_merges(
         )
         .await;
     }
+    let before = params
+        .get("before")
+        .map(|before| before.parse())
+        .transpose()
+        .map_err(|_| AppError::bad_request(anyhow::anyhow!("{}", remote_pulls_t::invalid_before_param(locale))))?;
     let link_name = format!("_remote/{peer_name}/{repo_name}");
-    render_remote_pulls_list(&peer_api, repo_name, &link_name, secret, locale).await
+    render_remote_pulls_list(&peer_api, repo_name, &link_name, before, secret, locale).await
 }
 
 /// Whether `peer_name` lists `repo_name` among its public repos, as

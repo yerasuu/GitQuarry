@@ -47,6 +47,7 @@ serves for the running version.
 
 ### Added
 
+- `GET /_api/pulls`, the merge requests of a repository as other instances read them, takes `before=N` for those numbered below N, so the ones past the newest 500 can be read. When some are left out, the `X-Gitquarry-Next-Before` header says the `before` that lists the next of them. The merge request tab of a remote repository links to the next page; from a peer of an earlier version, which sends no such header, it still says how many are missing.
 - The API lists a merge request's reviews page by page too (`GET /_api/v1/repos/{uid}/merges/{number}/reviews`), and its view says how many there are in `reviews_total`.
 - The API lists a merge request's comments page by page (`GET /_api/v1/repos/{uid}/merges/{number}/comments`) and answers its diff from the merge base, for a fork too (`GET .../merges/{number}/diff`). `gq mr diff` shows it, and `gq mcp` has `get_merge_request_diff`.
 - The form that moves a repository can also remove every permission given to users on it, as `repos move --drop-grants` does; it is audited as `repo.batch.move`.

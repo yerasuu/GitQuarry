@@ -130,7 +130,7 @@ async fn a_404_that_is_not_core_s_own_is_a_failure() {
     assert!(core.public_repo("alice/demo").await.is_err());
     assert!(core.uid_for_name("alice/demo").await.is_err());
     assert!(core.merge_request_detail("alice/demo", 1).await.is_err());
-    assert!(core.list_merge_requests("alice/demo").await.is_err());
+    assert!(core.list_merge_requests("alice/demo", None).await.is_err());
 }
 
 #[tokio::test]
@@ -140,7 +140,7 @@ async fn core_s_own_404_means_there_is_no_such_thing() {
     assert!(core.uid_for_name("alice/demo").await.unwrap().is_none());
     assert!(core.merge_request_detail("alice/demo", 1).await.unwrap().is_none());
     // A repo that is gone has no list, not an empty one.
-    let gone = core.list_merge_requests("alice/demo").await.unwrap_err();
+    let gone = core.list_merge_requests("alice/demo", None).await.unwrap_err();
     let refusal = gone
         .downcast_ref::<gitquarry_federation::core_client::CoreRefusal>()
         .unwrap();

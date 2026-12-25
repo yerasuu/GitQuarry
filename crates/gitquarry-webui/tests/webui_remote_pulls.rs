@@ -476,3 +476,50 @@ async fn a_list_the_peer_left_everything_out_of_does_not_look_empty() {
     assert!(page.body.contains("1 pull requests"), "{}", page.body);
     assert!(!page.body.contains("(no pull requests"), "{}", page.body);
 }
+
+/// A peer's list whose title says what it was asked for, with `headers`.
+fn asked_for(headers: &'static [(&'static str, &'static str)]) -> axum::routing::MethodRouter {
+    axum::routing::get(move |uri: axum::http::Uri| async move {
+        let title = uri.query().unwrap_or_default().replace('&', " ");
+        (
+            axum::response::AppendHeaders(headers.iter().copied()),
+            axum::Json(serde_json::json!([{ "number": 41, "title": title }])),
+        )
+    })
+}
+
+#[tokio::test]
+async fn a_long_list_links_to_its_next_page() {
+    const FIRST: &[(&str, &str)] = &[("x-gitquarry-omitted", "9"), ("x-gitquarry-next-before", "41")];
+    let next = "/_remote/instance-b/acme/demo?view=merges&amp;before=41";
+    let page = pull_requests_page(asked_for(FIRST)).await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    assert!(page.body.contains(next), "{}", page.body);
+    assert!(!page.body.contains("9 pull requests"), "{}", page.body);
+    assert!(!page.body.contains("before=41 "), "{}", page.body);
+
+    let page = peer_page("/_api/pulls", asked_for(&[]), "merges&before=41").await;
+    assert!(page.body.contains("repo=acme%2Fdemo before=41"), "{}", page.body);
+    assert!(!page.body.contains("&amp;before="), "{}", page.body);
+
+    let page = peer_page("/_api/pulls", asked_for(&[]), "merges&before=x").await;
+    assert_eq!(page.status, StatusCode::BAD_REQUEST, "{}", page.body);
+}
+
+/// Without the header the peer doesn't know `before` and would answer with the
+/// same page; with one that doesn't go back, it would send the reader in circles.
+#[tokio::test]
+async fn no_next_page_is_offered_where_there_is_none() {
+    const LOOP: &[(&str, &str)] = &[("x-gitquarry-omitted", "9"), ("x-gitquarry-next-before", "41")];
+    const JUNK: &[(&str, &str)] = &[("x-gitquarry-omitted", "9"), ("x-gitquarry-next-before", "41&x=1")];
+    for (headers, view) in [
+        (&[("x-gitquarry-omitted", "9")][..], "merges"),
+        (LOOP, "merges&before=41"),
+        (JUNK, "merges"),
+    ] {
+        let page = peer_page("/_api/pulls", asked_for(headers), view).await;
+        assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+        assert!(!page.body.contains("&amp;before="), "{view}: {}", page.body);
+        assert!(page.body.contains("9 pull requests"), "{view}: {}", page.body);
+    }
+}
