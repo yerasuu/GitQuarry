@@ -4,6 +4,7 @@ mod search_web;
 mod webui_api;
 mod webui_artifacts_proxy;
 mod webui_audit;
+mod webui_board_toolbar;
 mod webui_changelog;
 mod webui_compound_path;
 mod webui_contrast;
