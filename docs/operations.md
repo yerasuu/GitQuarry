@@ -472,11 +472,12 @@ name is refused with the new name, so it never lands in a repo other than the
 one the remote names: point the remote at the new address. The exception is an
 SSH push by an owner of the former name's namespace (the user, or an owner of
 the group) on an instance with `allow_push_create = true`: it creates a new repo
-under that name, with the visibility of the one that moved, and the redirect
-ends. Whoever still has the old remote in a clone does the same by pushing to
-it, so update those remotes first. Only who can see
-the repo under its new name gets any of this; everyone else gets the answer of
-a name nobody ever had. For an unlisted repo that means a permission on it, as
+under that name, with `push_create_visibility` or the visibility of the one that moved,
+whichever is stricter, and the redirect ends. Whoever still has the old remote
+in a clone does the same by pushing to it, so update those remotes first. Only
+who can see the repo under its new name gets any of this; everyone else gets
+the answer of a name nobody ever had, except that a repo their push creates
+there is no more open than the moved one either. For an unlisted repo that means a permission on it, as
 for a private one: its address is what opens it, and renaming it is how that
 address is taken back. A former name stays free to take: the redirect ends
 for good once a new repo, a repo moved there or a group takes it or the repo is
@@ -614,7 +615,8 @@ gitquarry token create --user alice --label setup --scope admin:write
 That token manages users, groups and tokens through the API. A token with
 `repo:*` or `tracker:*` scopes has to name a repo that exists, so the first
 repo comes from `gitquarry repo create alice/<repo>`, or from a push over ssh
-to `ssh://git@host:2222/alice/<repo>` with `allow_push_create = true`. A token
+to `ssh://git@host:2222/alice/<repo>` with `allow_push_create = true`, which
+creates it private unless `push_create_visibility` says otherwise. A token
 created then with `--scope repo:admin --repo alice/<repo>:owner` creates the
 other repos through the API, as alice is an admin.
 

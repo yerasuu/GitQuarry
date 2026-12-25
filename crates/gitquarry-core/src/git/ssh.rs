@@ -239,11 +239,11 @@ impl ConnHandler {
 /// Which repo a command is served from ([`ConnHandler::asked_repo`]).
 struct AskedRepo {
     name: String,
-    /// The visibility of the repo a push creates under `name`. For a name a
-    /// repo moved from, that repo's: the push may come from a clone whose
-    /// remote was never updated, and a private repo's contents must not end up
-    /// in a public one.
-    create_as: Visibility,
+    /// The visibility of the repo a push creates under `name`, `None` where a
+    /// push creates none. For a name a repo moved from, never more open than
+    /// that repo: the push may come from a clone whose remote was never
+    /// updated, and a private repo's contents must not end up in a public one.
+    create_as: Option<Visibility>,
 }
 
 impl server::Handler for ConnHandler {
@@ -347,7 +347,7 @@ impl ConnHandler {
     async fn asked_repo(&self, user: &User, git_subcmd: &str, name: String) -> Result<AskedRepo> {
         let as_asked = |name| AskedRepo {
             name,
-            create_as: Visibility::default(),
+            create_as: self.ctx.push_create,
         };
         if self.ctx.resolve_repo(&name).await?.is_some() {
             return Ok(as_asked(name));
@@ -358,15 +358,17 @@ impl ConnHandler {
         let backend = self.ctx.backend();
         let permission =
             access::effective_permission_for_user(backend.as_ref(), &self.ctx.cipher, user, &moved.full_name).await?;
+        let create_as = self
+            .ctx
+            .push_create
+            .map(|configured| configured.strictest(moved.config.visibility));
         if permission < Some(Permission::Reporter) {
-            return Ok(as_asked(name));
+            // Whoever lost access to the repo may still have a clone of it.
+            return Ok(AskedRepo { name, create_as });
         }
         if git_subcmd == "receive-pack" {
-            if self.ctx.allow_push_create && self.owns_namespace_of(user, &name).await? {
-                return Ok(AskedRepo {
-                    name,
-                    create_as: moved.config.visibility,
-                });
+            if create_as.is_some() && self.owns_namespace_of(user, &name).await? {
+                return Ok(AskedRepo { name, create_as });
             }
             bail!(
                 "repo '{name}' moved to '{}': point the remote at its new address to push",
@@ -418,16 +420,15 @@ impl ConnHandler {
             bail!("key has no {verb} permission on '{name}'");
         }
 
-        let resolved = match self.ctx.resolve_repo(&name).await? {
-            Some(r) => r,
+        let resolved = match (self.ctx.resolve_repo(&name).await?, create_as) {
+            (Some(r), _) => r,
             // `receive-pack` here already implies at least `Permission::Developer` (the
             // bail above), so a nonexistent repo under a namespace this
             // pusher can write to is exactly "first push creates it" —
             // same implicit-create `webui::repo_new` assumes for a personal
             // namespace, just reached via `git push` instead of `/_new`.
-            // Gated by `allow_push_create` (off by default, see
-            // `config::RawConfig::allow_push_create`'s doc comment): a
-            // typo'd repo name shouldn't silently create a new empty repo.
+            // `create_as` is `None` unless `allow_push_create` is on: a typo'd
+            // repo name shouldn't silently create a new empty repo.
             // `upload-pack` never takes this branch: cloning something that
             // doesn't exist yet is an error, not an implicit creation.
             //
@@ -437,16 +438,16 @@ impl ConnHandler {
             // showing up as a blank row on `/`/`/_profile/<user>`, since
             // those list by `RepoConfig::full_name`, which nothing used to
             // write for this path.
-            None if git_subcmd == "receive-pack" && self.ctx.allow_push_create => {
+            (None, Some(visibility)) if git_subcmd == "receive-pack" => {
                 let owner = match name.rsplit_once('/') {
                     Some((namespace, _)) => domain::repo::resolve_owner_ref(&self.ctx, namespace).await?,
                     None => None,
                 };
-                domain::repo::create(&self.ctx, &name, None, owner, None, create_as)
+                domain::repo::create(&self.ctx, &name, None, owner, None, visibility)
                     .await?
                     .with_context(|| format!("couldn't create '{name}'"))?
             }
-            None => bail!("repo '{name}' doesn't exist"),
+            (None, _) => bail!("repo '{name}' doesn't exist"),
         };
         // Same reasoning as `git::http`'s own gate: a soft-deleted repo
         // (`domain::repo::delete`) is invisible over every transport, not

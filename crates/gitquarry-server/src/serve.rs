@@ -243,7 +243,7 @@ pub async fn run(rest: &[String]) -> Result<()> {
         tracker_cfg,
         artifacts_cfg,
         web_enabled,
-        allow_push_create,
+        push_create,
         trust_forwarded_for,
         webhooks_cfg,
         mirrors_cfg,
@@ -257,7 +257,7 @@ pub async fn run(rest: &[String]) -> Result<()> {
         let tracker_cfg = conf.tracker().cloned();
         let artifacts_cfg = conf.artifacts().cloned();
         let web_enabled = conf.web().enabled;
-        let allow_push_create = conf.allow_push_create();
+        let push_create = conf.push_create();
         let trust_forwarded_for = conf.trust_forwarded_for();
         let webhooks_cfg = conf.webhooks().clone();
         let mirrors_cfg = conf.mirrors().clone();
@@ -352,7 +352,7 @@ pub async fn run(rest: &[String]) -> Result<()> {
                 tracker_cfg,
                 artifacts_cfg,
                 web_enabled,
-                allow_push_create,
+                push_create,
                 trust_forwarded_for,
                 webhooks_cfg,
                 mirrors_cfg,
@@ -371,7 +371,7 @@ pub async fn run(rest: &[String]) -> Result<()> {
                 tracker_cfg,
                 artifacts_cfg,
                 web_enabled,
-                allow_push_create,
+                push_create,
                 trust_forwarded_for,
                 webhooks_cfg,
                 mirrors_cfg,
@@ -383,8 +383,8 @@ pub async fn run(rest: &[String]) -> Result<()> {
     } else {
         // First run, no `gitquarry.toml` at all yet — `[federation]`/`[tracker]`/`[artifacts]` can't
         // exist either, and the setup wizard writes a bucket-only config, so
-        // `allow_push_create`/`trust_forwarded_for` are both off too until an
-        // operator opts in by hand, and `[api]`, `[lfs]`, `[webhooks]` and the shutdown
+        // `trust_forwarded_for` is off too until an operator opts in by hand,
+        // and `[api]`, `[lfs]`, `[webhooks]` and the shutdown
         // grace keep their defaults.
         if !config::Config::web_without_file()?.enabled {
             return Err(needs_setup_commands(
@@ -392,6 +392,8 @@ pub async fn run(rest: &[String]) -> Result<()> {
                 &format!("create it with a [buckets.<name>] section, then {INIT_THEN_ADMIN}"),
             ));
         }
+        // Read before the wizard, so that a bad override stops the start.
+        let push_create = config::Config::push_create_without_file()?;
         let web_bind = args.web_bind.clone().unwrap_or_else(|| DEFAULT_WEB_BIND.to_string());
         let outcome = setup::run(&config_path, &web_bind, None, gitquarry_auth_crypto::random_token()).await?;
         (
@@ -404,7 +406,7 @@ pub async fn run(rest: &[String]) -> Result<()> {
             None,
             None,
             true,
-            false,
+            push_create,
             false,
             Default::default(),
             config::MirrorsSection::default(),
@@ -635,7 +637,7 @@ pub async fn run(rest: &[String]) -> Result<()> {
         tracker: tracker_link,
         artifacts: artifacts_link,
         web_enabled,
-        allow_push_create,
+        push_create,
         trust_forwarded_for,
         webhooks: webhooks_cfg,
         mirror_pack_memory: mirrors_cfg.pack_max_memory(),

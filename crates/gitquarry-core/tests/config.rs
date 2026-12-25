@@ -1,4 +1,5 @@
 use gitquarry_core::config::*;
+use gitquarry_core::storage::entities::Visibility;
 use gitquarry_test_support::warnings;
 
 fn load(toml: &str) -> anyhow::Result<Config> {
@@ -443,7 +444,37 @@ fn the_shutdown_unready_phase_is_unset_by_default_and_admits_zero() {
 }
 
 #[test]
-fn the_configuration_doc_example_loads_with_allow_push_create_at_top_level() {
+fn a_push_creates_no_repo_by_default_and_a_private_one_once_allowed() {
+    assert_eq!(load(ONE_BUCKET).unwrap().push_create(), None);
+    let allowed = load(&format!("allow_push_create = true\n{ONE_BUCKET}")).unwrap();
+    assert_eq!(allowed.push_create(), Some(Visibility::Private));
+}
+
+#[test]
+fn the_push_create_visibility_counts_only_where_a_push_may_create() {
+    for (value, expected) in [
+        ("public", Visibility::Public),
+        ("limited", Visibility::Limited),
+        ("private", Visibility::Private),
+        ("unlisted", Visibility::Unlisted),
+    ] {
+        let chosen = format!("push_create_visibility = \"{value}\"\n{ONE_BUCKET}");
+        assert_eq!(load(&chosen).unwrap().push_create(), None, "{value}");
+        let allowed = load(&format!("allow_push_create = true\n{chosen}")).unwrap();
+        assert_eq!(allowed.push_create(), Some(expected), "{value}");
+    }
+}
+
+#[test]
+fn rejects_a_push_create_visibility_that_does_not_exist() {
+    for value in ["Public", "internal", ""] {
+        let err = load(&format!("push_create_visibility = \"{value}\"\n{ONE_BUCKET}")).unwrap_err();
+        assert!(format!("{err:#}").contains("push_create_visibility"), "{err:#}");
+    }
+}
+
+#[test]
+fn the_configuration_doc_example_loads_with_the_push_create_keys_at_top_level() {
     let doc = include_str!("../../../docs/configuration.md");
     let example = doc
         .split("```toml\n")
@@ -452,7 +483,7 @@ fn the_configuration_doc_example_loads_with_allow_push_create_at_top_level() {
         .find(|block| block.contains("[buckets.myrepo]"))
         .unwrap();
     let config = load(example).unwrap();
-    assert!(config.allow_push_create());
+    assert_eq!(config.push_create(), Some(Visibility::Private));
     assert!(config.bucket("myrepo").is_ok());
 }
 

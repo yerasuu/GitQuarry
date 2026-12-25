@@ -218,6 +218,22 @@ impl Visibility {
     pub fn is_readable_by_link(self) -> bool {
         matches!(self, Self::Public | Self::Unlisted)
     }
+
+    /// The most open tier that is listed, or readable by link, only if both
+    /// `self` and `other` are. `Limited` and `Unlisted` each hide what the
+    /// other shows, so between them that is `Private`.
+    #[must_use]
+    pub fn strictest(self, other: Self) -> Self {
+        match (
+            self.is_listed() && other.is_listed(),
+            self.is_readable_by_link() && other.is_readable_by_link(),
+        ) {
+            (true, true) => Self::Public,
+            (true, false) => Self::Limited,
+            (false, true) => Self::Unlisted,
+            (false, false) => Self::Private,
+        }
+    }
 }
 
 /// The name it is stored and answered under.

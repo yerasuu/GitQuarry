@@ -46,7 +46,7 @@ docker compose -f deploy/docker-compose.yml up -d gitquarry
 A minimal `gitquarry.toml` (every key is in [docs/configuration.md](docs/configuration.md)):
 
 ```toml
-allow_push_create = true   # let a push create an unknown repo
+allow_push_create = true   # let an ssh push create an unknown repo, private
 
 [buckets.myrepo]
 driver = "s3"              # s3 | r2 | local
@@ -92,7 +92,7 @@ What stays on, what goes and how to create the first repo is in [docs/operations
 ```bash
 git clone ssh://git@host:2222/team/project
 git clone https://host/team/project
-git push origin main        # with allow_push_create, an unknown repo is created
+git push origin main        # over ssh and with allow_push_create, an unknown repo is created
 ```
 
 ## Architecture

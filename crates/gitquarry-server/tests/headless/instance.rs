@@ -138,6 +138,11 @@ pub struct Server {
 impl Server {
     /// Starts it on `web_port` and waits until it listens there.
     pub fn start(instance: &Instance, web_port: u16) -> Self {
+        Self::start_with(instance, web_port, &[])
+    }
+
+    /// [`Self::start`] with `args` added to the command line.
+    pub fn start_with(instance: &Instance, web_port: u16, args: &[&str]) -> Self {
         let log = instance.root.join("server.log");
         let ssh_port = free_port();
         let child = instance
@@ -149,6 +154,7 @@ impl Server {
                 "--mirrors-dir",
             ])
             .arg(instance.root.join("server-mirrors"))
+            .args(args)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(std::fs::File::create(&log).unwrap())

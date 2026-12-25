@@ -10,6 +10,7 @@ user-global path.
 
 ```toml
 allow_push_create = true   # off by default: pushing an unknown repo fails
+push_create_visibility = "private"   # of the repos it creates: private | limited | unlisted | public
 shutdown_grace_secs = 120  # SIGTERM drain, 1 to 3600 seconds (--shutdown-grace overrides)
 shutdown_unready_secs = 5  # unready phase before the drain, 0 to 300 seconds (--shutdown-unready overrides)
 
@@ -52,6 +53,16 @@ passphrase = "..."         # mandatory: encrypts everything uploaded
 # [hooks]                         # the pre-receive hook's operator log
 # log_max_mib = 16                 # size at which gitquarry-hook.log rotates (default 16)
 ```
+
+An ssh push to a repo that doesn't exist is refused, as a fetch of it is, unless
+`allow_push_create = true`. Then it creates the repo, when the pusher may write
+in that namespace, with `push_create_visibility`: `private` unless set, whatever
+the visibility of the other repos there. A push over HTTP never creates a repo.
+Under a name that a repo moved away from, the new repo is
+no more open than the moved one either (`limited` and `unlisted` together give
+`private`). Repos that exist are not changed by these keys. Both can be given as
+`GITQUARRY__ALLOW_PUSH_CREATE` and `GITQUARRY__PUSH_CREATE_VISIBILITY` or with
+`--set`; any other visibility stops startup.
 
 Repo webhooks are delivered from the server itself, so a destination is
 checked before any request leaves: `https://` only (`http://` with

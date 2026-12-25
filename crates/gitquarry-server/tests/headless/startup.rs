@@ -3,6 +3,7 @@
 //! serves programs and no page.
 
 use crate::instance::{Instance, Server, ssh_key};
+use gitquarry_core::storage::entities::Visibility;
 use gitquarry_core::storage::list_all_keys;
 use gitquarry_test_support::module_process::free_port;
 use gitquarry_test_support::{Work, files_backend};
@@ -71,6 +72,22 @@ fn without_a_config_file_the_flag_and_the_variable_count() {
     }
 }
 
+/// Until the wizard has written a file nothing else would tell the operator
+/// that what they set for pushes isn't what is in force.
+#[test]
+fn without_a_config_file_a_bad_push_create_override_stops_the_start() {
+    let dir = tempfile::tempdir().unwrap();
+    let instance = Instance::new(dir.path(), "");
+    std::fs::remove_file(instance.config()).unwrap();
+    for env in [
+        ("GITQUARRY__PUSH_CREATE_VISIBILITY", "secret"),
+        ("GITQUARRY__ALLOW_PUSH_CREATE", "never"),
+    ] {
+        let log = failed_start(&instance, &[], &[env]);
+        assert!(log.contains("push_create"), "{log}");
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn after_the_commands_the_server_serves_programs_and_no_page() {
     let dir = tempfile::tempdir().unwrap();
@@ -111,6 +128,73 @@ async fn after_the_commands_the_server_serves_programs_and_no_page() {
     assert!(log.contains("without the web UI"), "{log}");
 }
 
+/// Pushes one commit over ssh to `repo`, as whoever `key` belongs to.
+async fn push(server: &Server, key: &std::path::Path, repo: &str) -> std::process::Output {
+    let work = Work::new().await;
+    work.commit(&[("README", "first\n")], "first").await;
+    std::process::Command::new("timeout")
+        .args(["300", "git", "push"])
+        .arg(format!("ssh://git@127.0.0.1:{}/{repo}", server.ssh_port))
+        .arg("HEAD:refs/heads/main")
+        .current_dir(work.path())
+        .env(
+            "GIT_SSH_COMMAND",
+            format!(
+                "ssh -F /dev/null -i {} -o IdentitiesOnly=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o BatchMode=yes",
+                key.display()
+            ),
+        )
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_push_creates_a_repo_only_where_allowed_and_private_unless_chosen() {
+    let dir = tempfile::tempdir().unwrap();
+    let instance = Instance::new(dir.path(), NO_UI);
+    let key = dir.path().join("key");
+    let pubkey = ssh_key(&key);
+    instance.ok(&["init"], "");
+    instance.ok(&["admin", "create", "root", "--pubkey-file", &pubkey], "pw");
+
+    for (repo, set, expected) in [
+        ("root/refused", &[][..], None),
+        (
+            "root/allowed",
+            &["--set", "allow_push_create=true"],
+            Some(Visibility::Private),
+        ),
+        (
+            "root/chosen",
+            &[
+                "--set",
+                "allow_push_create=true",
+                "--set",
+                "push_create_visibility=limited",
+            ],
+            Some(Visibility::Limited),
+        ),
+    ] {
+        let server = Server::start_with(&instance, free_port(), set);
+        let out = push(&server, &key, repo).await;
+        drop(server);
+
+        let log = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.success(), expected.is_some(), "{repo}: {log}");
+        let created = instance.ctx().await.resolve_repo(repo).await.unwrap();
+        let visibility = match created {
+            Some(created) => Some(created.remote.get_repo_config().await.unwrap().0.visibility),
+            None => None,
+        };
+        assert_eq!(visibility, expected, "{repo}");
+        if expected.is_none() {
+            // Not an auth or transport failure: OpenSSH drops the reason itself.
+            assert!(log.contains("exec request failed"), "{log}");
+        }
+    }
+}
+
 /// The way to a first repo that docs/operations.md gives: a repo-bound token
 /// needs a repo to name, so it can't be the token that creates the first one.
 #[tokio::test(flavor = "multi_thread")]
@@ -125,23 +209,7 @@ async fn a_new_instance_reaches_its_first_repo_without_a_page() {
     instance.ok(&["admin", "create", "root", "--pubkey-file", &pubkey], "pw");
 
     let server = Server::start(&instance, free_port());
-    let work = Work::new().await;
-    work.commit(&[("README", "first\n")], "first").await;
-    let push = std::process::Command::new("timeout")
-        .args(["300", "git", "push"])
-        .arg(format!("ssh://git@127.0.0.1:{}/root/first", server.ssh_port))
-        .arg("HEAD:refs/heads/main")
-        .current_dir(work.path())
-        .env(
-            "GIT_SSH_COMMAND",
-            format!(
-                "ssh -F /dev/null -i {} -o IdentitiesOnly=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o BatchMode=yes",
-                key.display()
-            ),
-        )
-        .stdin(std::process::Stdio::null())
-        .output()
-        .unwrap();
+    let push = push(&server, &key, "root/first").await;
     assert!(push.status.success(), "{}", String::from_utf8_lossy(&push.stderr));
 
     let create = [

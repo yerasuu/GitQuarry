@@ -448,7 +448,7 @@ async fn a_push_creates_a_repo_under_a_former_name_for_the_owner_of_its_namespac
     if !tools_available() {
         return;
     }
-    let server = Server::start_with(|ctx| ctx.allow_push_create = true).await;
+    let server = Server::start_with(|ctx| ctx.push_create = Some(Visibility::Private)).await;
     let (boss, dev) = a_group_with_a_moved_repo(&server).await;
     let moved = server.ctx.resolve_repo(MOVED).await.unwrap().unwrap().uid;
 
@@ -475,7 +475,7 @@ async fn a_push_under_a_former_name_creates_a_repo_in_the_pusher_s_own_namespace
     if !tools_available() {
         return;
     }
-    let server = Server::start_with(|ctx| ctx.allow_push_create = true).await;
+    let server = Server::start_with(|ctx| ctx.push_create = Some(Visibility::Private)).await;
     let key = server.add_user("dora", None).await;
     let moved = repo::create(&server.ctx, "dora/proj", None, None, None, Visibility::Private)
         .await
@@ -513,4 +513,48 @@ async fn an_owner_s_push_under_a_former_name_is_refused_without_push_create() {
 
     assert_refused(&out);
     assert!(server.ctx.resolve_repo("crew/proj").await.unwrap().is_none());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_repo_created_under_a_former_name_is_no_more_open_than_the_config_or_the_moved_repo() {
+    use Visibility::{Limited, Private, Public, Unlisted};
+    if !tools_available() {
+        return;
+    }
+    let reader = Some(Permission::Reporter);
+    for (configured, former, grant, expected) in [
+        (Private, Public, reader, Private),
+        (Public, Private, reader, Private),
+        // The pusher lost access to the repo, but may still have a clone.
+        (Public, Private, None, Private),
+        (Private, Public, None, Private),
+        (Limited, Unlisted, reader, Private),
+        (Public, Public, reader, Public),
+    ] {
+        let case = format!("configured {configured}, moved {former}, grant {grant:?}");
+        let server = Server::start_with(|ctx| ctx.push_create = Some(configured)).await;
+        let key = server.add_user("dora", None).await;
+        let moved = repo::create(&server.ctx, "dora/proj", None, None, None, former)
+            .await
+            .unwrap()
+            .unwrap()
+            .uid;
+        if grant.is_some() {
+            repo::set_permission(&server.ctx, &moved, "dora", grant, Locale::En)
+                .await
+                .unwrap();
+        }
+        server.move_from("dora/proj").await;
+
+        let out = server.exec(&key, "git-receive-pack '/dora/proj'").await;
+
+        assert!(out.status.success(), "{case}: {}", stderr(&out));
+        let created = server.ctx.resolve_repo("dora/proj").await.unwrap().unwrap();
+        assert_ne!(created.uid, moved, "{case}");
+        let config = created.remote.get_repo_config().await.unwrap().0;
+        assert_eq!(config.visibility, expected, "{case}");
+        let still = server.ctx.resolve_repo(MOVED).await.unwrap().unwrap();
+        let config = still.remote.get_repo_config().await.unwrap().0;
+        assert_eq!(config.visibility, former, "{case}: the moved repo changed");
+    }
 }

@@ -6,6 +6,7 @@ use super::refused_refs::{mirror_path, push_body};
 use super::{repo_with_trunk_and_side, server_ctx};
 use gitquarry_core::app::AppContext;
 use gitquarry_core::auth::domain::user;
+use gitquarry_core::storage::entities::Visibility;
 use gitquarry_i18n::Locale;
 use gitquarry_test_support::git;
 use gitquarry_test_support::leaving_client::HeldWrite;
@@ -132,7 +133,7 @@ async fn a_repo_whose_first_push_left_while_it_was_created_is_whole() {
         let held = HeldWrite::over(Arc::clone(&base.backend));
         let ctx = Arc::new(AppContext {
             backend: held.clone(),
-            allow_push_create: true,
+            push_create: Some(Visibility::Private),
             ..base
         });
         gitquarry_test_support::user(&ctx, "alice", false).await;

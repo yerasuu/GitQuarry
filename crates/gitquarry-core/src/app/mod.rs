@@ -12,6 +12,7 @@ mod locks;
 
 use crate::crypto::Cipher;
 use crate::storage::Backend;
+use crate::storage::entities::Visibility;
 use crate::storage::remote::{Manifest, Remote};
 use crate::storage::uid::Uid;
 use anyhow::{Context, Result, bail};
@@ -122,10 +123,9 @@ pub struct AppContext {
     /// `[web] enabled` — `false` leaves every page, web login and asset out
     /// of `webui::router`, whose machine endpoints stay.
     pub web_enabled: bool,
-    /// `config::Config::allow_push_create` — gates the ssh:// receive-pack
-    /// handler's implicit "first push creates the repo" branch. `false` by
-    /// default (see that field's doc comment for why).
-    pub allow_push_create: bool,
+    /// `config::Config::push_create`: the visibility of a repo created by an
+    /// ssh push to a name that doesn't exist, `None` where that is refused.
+    pub push_create: Option<Visibility>,
     /// `config::Config::trust_forwarded_for` — whether `git::http`'s
     /// anonymous rate limiter may key on `X-Forwarded-For` instead of the
     /// socket address. `false` by default; see that field for why it can't

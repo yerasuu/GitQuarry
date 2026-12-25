@@ -3,6 +3,7 @@
 //! here — it needs `gitquarry-webui`'s `esc`/`layout`/`non_empty` to render
 //! its form, and this crate can't depend on that without a cycle.
 
+use crate::storage::entities::Visibility;
 use anyhow::{Context, Result, bail};
 use gitquarry_config::{ConfigFile, Secret};
 use gitquarry_wire::ipc::AcceptedTokens;
@@ -384,6 +385,22 @@ impl Default for WebSection {
     }
 }
 
+/// The keys on pushing to a repo that doesn't exist, as `--set` and the
+/// environment give them when there is no file.
+#[derive(Deserialize)]
+struct PushCreateKeys {
+    #[serde(default)]
+    allow_push_create: bool,
+    #[serde(default = "push_create_visibility")]
+    push_create_visibility: Visibility,
+}
+
+/// Not `Visibility::default()`, which is `Public`: nobody chose to publish
+/// what a push creates.
+fn push_create_visibility() -> Visibility {
+    Visibility::Private
+}
+
 #[derive(Debug, Deserialize)]
 struct RawConfig {
     #[serde(default)]
@@ -413,12 +430,15 @@ struct RawConfig {
     /// only surface at startup as "bucket not configured".
     #[serde(default)]
     pub default_bucket: Option<String>,
-    /// Whether `git push` to a repo name that doesn't exist yet creates it
-    /// (same as `webui::repo_new`, just reached via `git push` instead of
-    /// `/_new`). Defaults to off: a typo'd repo name in the push URL should
-    /// fail loudly, not silently create a new empty repo.
+    /// Whether an ssh push to a repo name that doesn't exist yet creates it,
+    /// for a pusher who may write in its namespace. Off by default: a
+    /// typo'd name in the push URL should fail, not become a repo.
     #[serde(default)]
     allow_push_create: bool,
+    /// The visibility of a repo created that way, which has no form to choose
+    /// it in. Private by default.
+    #[serde(default = "push_create_visibility")]
+    push_create_visibility: Visibility,
     /// Whether `X-Forwarded-For`'s last hop may be taken as the client
     /// address for rate limiting: anonymous git, failed logins and API
     /// credentials, and the client named to federation for its public
@@ -499,7 +519,7 @@ pub struct Config {
     webhooks: crate::webhooks::DestinationPolicy,
     mirrors: MirrorsSection,
     default_bucket: Option<String>,
-    allow_push_create: bool,
+    push_create: Option<Visibility>,
     trust_forwarded_for: bool,
     shutdown_grace: Option<crate::shutdown::Grace>,
     shutdown_unready: Option<crate::shutdown::Unready>,
@@ -655,7 +675,7 @@ impl Config {
             webhooks: raw.webhooks,
             mirrors: raw.mirrors,
             default_bucket: raw.default_bucket,
-            allow_push_create: raw.allow_push_create,
+            push_create: raw.allow_push_create.then_some(raw.push_create_visibility),
             trust_forwarded_for: raw.trust_forwarded_for,
             shutdown_grace,
             shutdown_unready,
@@ -722,9 +742,25 @@ impl Config {
         &self.mirrors
     }
 
-    /// See `RawConfig::allow_push_create`'s doc comment.
-    pub fn allow_push_create(&self) -> bool {
-        self.allow_push_create
+    /// The visibility of a repo created by pushing to a name that doesn't
+    /// exist (`push_create_visibility`), or `None` where such a push is
+    /// refused (`allow_push_create = false`).
+    pub fn push_create(&self) -> Option<Visibility> {
+        self.push_create
+    }
+
+    /// [`Config::push_create`] as `--set` and the environment alone give it,
+    /// for the run whose setup wizard is still to write the config file.
+    ///
+    /// # Errors
+    ///
+    /// An override that can't be applied, or a value the keys don't take.
+    pub fn push_create_without_file() -> Result<Option<Visibility>> {
+        let keys: PushCreateKeys = CONFIG_FILE
+            .overrides()?
+            .try_into()
+            .context("invalid allow_push_create or push_create_visibility override")?;
+        Ok(keys.allow_push_create.then_some(keys.push_create_visibility))
     }
 
     /// See `RawConfig::trust_forwarded_for`'s doc comment.

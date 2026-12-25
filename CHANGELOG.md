@@ -15,6 +15,7 @@ serves for the running version.
 
 ### Breaking
 
+- With `allow_push_create = true`, an ssh push to a repo that doesn't exist creates it private, no longer public. The new `push_create_visibility` (`private`, `limited`, `unlisted` or `public`; `private` by default) chooses it: set `push_create_visibility = "public"`, or `GITQUARRY__PUSH_CREATE_VISIBILITY=public`, to go back. Instances that don't set `allow_push_create` still refuse such a push. Repos that exist keep their visibility: review those that pushes created as public.
 - Merging through the API needs the new `repo:merge` scope (or `repo:admin`); `repo:write` no longer merges. Existing `repo:write` tokens keep everything else but get a 403 on merge: create a new token with `repo:merge` where merging is wanted. An older server can't read a token that has the new scope, so revoke those before downgrading.
 - The loopback contract between core and the tracker changed: every issue
   write now carries the acting user (`IssueChangeRequest` is `{actor,
@@ -101,8 +102,8 @@ serves for the running version.
   to the same readers; an API token needs the repo in its scope. An entry of
   `POST /_api/v1/batch` now carries the read's `location` header.
 - With `allow_push_create = true`, an SSH push under a former name by an owner
-  of its namespace creates a new repo there, with the visibility of the one that
-  moved, and ends the redirect. Any other push under it is still refused.
+  of its namespace creates a new repo there, with `push_create_visibility` or the
+  visibility of the one that moved, whichever is stricter, and ends the redirect. Any other push under it is still refused.
 - `gitquarry fsck` lists the redirects from a former name that should be gone
   (the repo was purged, or something else took the name) and `--apply` removes
   them, except on a backup's replica.
