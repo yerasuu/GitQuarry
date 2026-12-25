@@ -474,6 +474,30 @@ async fn a_snapshot_preview_counts_the_one_commit_it_publishes_not_the_history()
 }
 
 #[tokio::test]
+async fn a_snapshot_preview_publishes_nothing_for_a_tag() {
+    let fx = Fixture::new().await;
+    fx.work.commit(&[("LICENSE", MIT)], "start\n").await;
+    git(fx.work.path(), &["tag", "v1", "main"]).await;
+    let mut m = mirror(excluding(&[]));
+    m.publish_tags = ["v1".to_string()].into();
+    m.publisher = Some(Publisher {
+        name: "Acme Publisher".to_string(),
+        email: "publish@acme.example".to_string(),
+    });
+
+    let preview = fx.preview(&m).await;
+
+    let tag = preview.refs.iter().find(|r| r.ref_name == "refs/tags/v1").unwrap();
+    assert!(tag.error.is_none(), "{:?}", tag.error);
+    assert_eq!(tag.public_head, None);
+    assert!(!tag.unchanged);
+    assert!(tag.published_paths.is_empty(), "{:?}", tag.published_paths);
+    assert_eq!(tag.published_paths_total, 0);
+    // The audit gates still run over the tagged content.
+    assert!(!tag.gates.is_empty());
+}
+
+#[tokio::test]
 async fn a_snapshot_preview_of_a_fully_excluded_tree_counts_no_commit() {
     let fx = Fixture::new().await;
     fx.work.commit(&[("deploy/run.sh", "echo\n")], "start\n").await;

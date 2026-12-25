@@ -66,14 +66,16 @@ pub struct RefPreview {
     pub private_head: String,
     /// What a publish would leave on the public branch, by the mirror's
     /// mode: the snapshot commit, or the one already there when
-    /// [`Self::unchanged`]. `None` when the filter leaves nothing, or when
-    /// the mode has no publisher to author the commit.
+    /// [`Self::unchanged`]. `None` when the filter leaves nothing, when
+    /// the mode has no publisher to author the commit, or for a tag in
+    /// snapshot mode, which publishes none.
     pub public_head: Option<String>,
     /// A publish would push nothing: the filtered tree is the one the last
     /// recorded snapshot holds.
     pub unchanged: bool,
     /// The file and gitlink paths of the public head tree, sorted, the first
-    /// [`MAX_PREVIEW_PATHS`] of [`Self::published_paths_total`].
+    /// [`MAX_PREVIEW_PATHS`] of [`Self::published_paths_total`]. Empty for a
+    /// tag in snapshot mode.
     pub published_paths: Vec<String>,
     pub published_paths_total: usize,
     /// Only the newest [`MAX_PREVIEW_COMMITS`] commits were rewritten, so
@@ -214,7 +216,10 @@ fn preview_ref(
     }
     let full_head = rewriter.mapped(&head).flatten();
     let head_tree = full_head.and_then(|c| rewriter.public_tree_of(&c));
+    // A snapshot run publishes branches only; a tag is still gated.
+    let skipped_tag = mirror.mode == PublishMode::Snapshot && !ref_name.starts_with("refs/heads/");
     let (public_head, unchanged) = match mirror.mode {
+        PublishMode::Snapshot if skipped_tag => (None, false),
         PublishMode::Snapshot => snapshot_head(mirror, log, ref_name, &head_commit, head_tree)?,
         // Only reached for a history too long to preview whole, where the
         // window's ids are not the real public ones.
@@ -236,16 +241,19 @@ fn preview_ref(
     ];
     let (published_commits, collapsed_commits) = match mirror.mode {
         // Not `public_head`: without a publisher there is none yet, and the
-        // commit is still what a publish is for. Tags get no snapshot.
+        // commit is still what a publish is for.
         PublishMode::Snapshot => {
-            let new = ref_name.starts_with("refs/heads/") && !unchanged && head_tree.is_some_and(|t| t != EMPTY_TREE);
+            let new = !skipped_tag && !unchanged && head_tree.is_some_and(|t| t != EMPTY_TREE);
             (usize::from(new), None)
         }
         PublishMode::History => (rewriter.published.len(), Some(rewriter.collapsed)),
     };
     let mut excluded = BTreeMap::new();
     count_exclusions(reader, &filter, String::new(), head_commit.tree, false, &mut excluded)?;
-    let mut paths = head_tree.map(|t| published_paths(&rewriter, t)).unwrap_or_default();
+    let mut paths = head_tree
+        .filter(|_| !skipped_tag)
+        .map(|t| published_paths(&rewriter, t))
+        .unwrap_or_default();
     let published_paths_total = paths.len();
     paths.truncate(MAX_PREVIEW_PATHS);
     Ok(RefPreview {
