@@ -233,6 +233,7 @@ serves for the running version.
 - Mirrors that share a forge token ask the forge one request at a time between
   them, not each on its own, so a sweep of several no longer trips GitHub's
   secondary rate limits.
+- Creating a user with an SSH key on `/_users` records the key's fingerprint in the audit log.
 - A tracker that answers 404 to a listing (milestones, comments, the board, ...) is reported as an error instead of read as empty.
 - A damaged merge request comment or review no longer fails the API's merge request view or a peer's copy of the page: both show the rest and count what is missing in a new `unreadable` field.
 - A merge request's page still loads, edit form included, while the tracker is down; it says that the tracker's data is unavailable.

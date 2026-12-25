@@ -322,3 +322,25 @@ async fn an_ssh_key_added_or_removed_is_audited_with_its_fingerprint() {
         ]
     );
 }
+
+#[tokio::test]
+async fn creating_a_user_with_an_ssh_key_is_audited_with_its_fingerprint() {
+    const PUBKEY: &str =
+        "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIK787z0ABFAXS4w2j6x8H+c/+hhOEFYZwauXxV9nstMy alice@laptop";
+    let dir = tempfile::tempdir().unwrap();
+    let (ctx, app, carol) = setup(dir.path()).await;
+    let pubkey = format!(" {PUBKEY}\n");
+    let fields = [
+        ("user_action", "add_user"),
+        ("username", "bob"),
+        ("email", "bob@example.com"),
+        ("pubkey", pubkey.as_str()),
+    ];
+    carol.post(&app, "/_users", &fields).await;
+
+    let entries = gitquarry_core::storage::audit::list_recent(&ctx.backend(), &ctx.cipher)
+        .await
+        .unwrap();
+    let created = entries.iter().find(|e| e.action == "user.add_user").unwrap();
+    assert_eq!(created.detail, Some(access::key_fingerprint(PUBKEY).unwrap()));
+}
