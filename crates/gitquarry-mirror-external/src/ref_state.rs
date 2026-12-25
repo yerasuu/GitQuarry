@@ -4,8 +4,11 @@
 //! once for each.
 
 use crate::access::{ExternalMirror, RefStatusReason, RefSyncStatus, stored_status, update_mirror_if};
+use crate::pulled_refs::PulledRef;
 use anyhow::{Context, Result};
 use gitquarry_core::app::{AppContext, ResolvedRepo};
+use gitquarry_core::storage::REPOS_PREFIX;
+use gitquarry_core::storage::remote::Remote;
 use gitquarry_core::storage::uid::Uid;
 use s3db::payload::MAX_OBJECT_BYTES;
 use serde::Serialize;
@@ -122,6 +125,8 @@ impl RefChanges {
 /// then deleted on one side would come back from the other.
 pub(crate) struct CutSafe<'a> {
     changes: RefChanges,
+    /// Refs on their way to the manifest, with the sha the remote has.
+    pulling: BTreeMap<String, String>,
     ctx: &'a AppContext,
     uid: &'a Uid,
     mirror: &'a ExternalMirror,
@@ -132,15 +137,26 @@ impl<'a> CutSafe<'a> {
     pub(crate) fn new(ctx: &'a AppContext, resolved: &'a ResolvedRepo, mirror: &'a ExternalMirror) -> Self {
         Self {
             changes: RefChanges::default(),
+            pulling: BTreeMap::new(),
             ctx,
             uid: &resolved.uid,
             mirror,
         }
     }
 
+    /// To be called before `pulls` are written to the manifest: from then until
+    /// their outcomes are recorded, only the manifest tells which ones landed.
+    pub(crate) fn pulling(&mut self, pulls: &[PulledRef]) {
+        self.pulling = pulls
+            .iter()
+            .map(|pull| (pull.ref_name.clone(), pull.sha.clone()))
+            .collect();
+    }
+
     /// The run wrote its changes itself, or gave up on it.
     pub(crate) fn settled(mut self) {
         self.changes.0.clear();
+        self.pulling.clear();
     }
 }
 
@@ -161,20 +177,39 @@ impl DerefMut for CutSafe<'_> {
 impl Drop for CutSafe<'_> {
     fn drop(&mut self) {
         let mut synced = std::mem::take(&mut self.changes);
+        let pulling = std::mem::take(&mut self.pulling);
         synced.0.retain(|_, change| matches!(change, RefChange::Synced(_)));
         // Nothing can be spawned where the runtime is already gone.
-        if synced.0.is_empty() || tokio::runtime::Handle::try_current().is_err() {
+        if (synced.0.is_empty() && pulling.is_empty()) || tokio::runtime::Handle::try_current().is_err() {
             return;
         }
         let compared_by: BTreeMap<_, _> = synced
             .0
             .keys()
+            .chain(pulling.keys())
             .filter_map(|name| Some((name.clone(), self.mirror.last_synced.get(name)?.clone())))
             .collect();
         // The long-lived backend, since this outlives the request.
         let (backend, cipher) = (Arc::clone(&self.ctx.backend), Arc::clone(&self.ctx.cipher));
         let (uid, id) = (self.uid.clone(), self.mirror.id.clone());
         self.ctx.shutdown.spawn(async move {
+            if !pulling.is_empty() {
+                let prefix = format!("{REPOS_PREFIX}/{uid}");
+                let remote = Remote::new(Arc::clone(&backend), prefix, Arc::clone(&cipher));
+                match remote.get_manifest_uncached().await {
+                    Ok(manifest) => {
+                        for (name, sha) in pulling.iter().filter(|(name, sha)| manifest.refs.get(*name) == Some(sha)) {
+                            synced.synced(name, sha);
+                        }
+                    }
+                    Err(e) => {
+                        warn!(repo = %uid, mirror = %id, error = %format!("{e:#}"), "couldn't tell which refs a sync had pulled before it was cut");
+                    }
+                }
+            }
+            if synced.0.is_empty() {
+                return;
+            }
             let written = update_mirror_if(backend.as_ref(), &cipher, &uid, &id, "ref state", |mirror| {
                 // The repo's sweep lock and lease went with the run, so a later
                 // one may have recorded a newer sha already.

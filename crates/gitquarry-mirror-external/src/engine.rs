@@ -1143,6 +1143,7 @@ pub async fn sync_mirror_once(
 
         record_outcome(&mut changes, &ref_name, outcome, &mut report);
     }
+    changes.pulling(&pulls);
     for (ref_name, outcome) in apply_pulls(ctx, resolved, mirror, bare_repo, &pulls, &moved_tags).await {
         report.pulled += usize::from(outcome.is_ok());
         record_outcome(&mut changes, &ref_name, outcome, &mut report);

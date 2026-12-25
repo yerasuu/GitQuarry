@@ -1591,3 +1591,23 @@ async fn a_sync_cut_while_it_asks_git_about_a_pull_leaves_no_lock() {
     }
     panic!("the ref stays locked");
 }
+
+/// Unrecorded, one deleted on either side before the next sync would come back
+/// from the other.
+#[tokio::test]
+async fn a_sync_cut_after_the_manifest_remembers_what_it_pulled() {
+    const PULLED: &str = "refs/heads/new";
+    let w = World::new().await;
+    let sha = w.forge_gets(&[PULLED], "new\n").await;
+
+    cut_while_writing_refs(&w, "committed").await;
+
+    assert_eq!(w.holds(PULLED).await.as_ref(), Some(&sha));
+    for _ in 0..200 {
+        if w.stored().await.last_synced.get(PULLED) == Some(&sha) {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("the pull was forgotten");
+}
