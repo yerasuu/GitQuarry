@@ -90,6 +90,8 @@ struct FakeGitLab {
     /// From this request on, counting from 1, every answer is a 429 with an
     /// hour's `retry-after`.
     limited_from: Option<u32>,
+    /// Requests for anything but MRs, which is the releases.
+    release_requests: u32,
 }
 
 type Shared = Arc<RwLock<FakeGitLab>>;
@@ -108,6 +110,9 @@ async fn handle(State(state): State<Shared>, req: Request) -> Response {
         .and_then(|b| serde_json::from_slice(&b).ok())
         .unwrap_or(Value::Null);
     let Some(rest) = path.strip_prefix("/api/v4/projects/acme%2Fdemo/merge_requests") else {
+        if path.starts_with("/api/v4/") {
+            state.write().unwrap().release_requests += 1;
+        }
         return StatusCode::NOT_FOUND.into_response();
     };
     let segments: Vec<&str> = rest.split('/').filter(|s| !s.is_empty()).collect();
@@ -802,5 +807,51 @@ async fn an_external_mr_whose_branches_arent_mirrored_is_skipped_not_retried() {
     assert!(
         w.links().await.is_empty(),
         "an MR that can't be imported shouldn't get a link"
+    );
+}
+
+/// "Sync now" of a mirror whose ref sync fails, as the git side here does.
+async fn sync_now_with_releases(w: &World) -> String {
+    let (mut mirror, etag) = domain::get(&w.ctx, &w.repo.uid, &w.mirror.id).await.unwrap().unwrap();
+    mirror.sync_releases = true;
+    domain::update(&w.ctx, &w.repo.uid, &mirror, &etag).await.unwrap();
+    let error = engine::sync_one_mirror_now(&w.ctx, &w.repo, &mirror).await.unwrap_err();
+    let (stored, _etag) = domain::get(&w.ctx, &w.repo.uid, &w.mirror.id).await.unwrap().unwrap();
+    assert_eq!(stored.last_error, Some(error.to_string()));
+    error.to_string()
+}
+
+#[tokio::test]
+async fn sync_now_goes_on_to_mrs_and_releases_after_the_refs_fail() {
+    let w = world(SyncDirection::Bidirectional, FakeGitLab::default()).await;
+
+    let error = sync_now_with_releases(&w).await;
+
+    assert!(error.contains("ls-remote"), "{error}");
+    assert!(w.requests() > 0, "the MRs were skipped");
+    assert!(
+        w.gitlab.read().unwrap().release_requests > 0,
+        "the releases were skipped"
+    );
+}
+
+#[tokio::test]
+async fn sync_now_asks_for_no_releases_once_the_mr_pass_was_rate_limited() {
+    let w = world(
+        SyncDirection::Bidirectional,
+        FakeGitLab {
+            limited_from: Some(1),
+            ..Default::default()
+        },
+    )
+    .await;
+
+    sync_now_with_releases(&w).await;
+
+    assert_eq!(w.requests(), 1);
+    assert_eq!(
+        w.gitlab.read().unwrap().release_requests,
+        0,
+        "the limited forge was asked again"
     );
 }

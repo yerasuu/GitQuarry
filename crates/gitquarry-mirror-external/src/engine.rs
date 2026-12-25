@@ -11,6 +11,7 @@
 use crate::access::{self, RefStatusReason, RefSyncStatus};
 use crate::git_remote::peels_to_commit;
 use crate::pulled_refs::{Persisted, PulledRef, persist_pulled_refs};
+use crate::rate_limit::limited_until;
 use crate::ref_state::{CutSafe, RefChanges};
 use crate::sweep_lease;
 use crate::unsaved::take_back_unsaved_refs;
@@ -258,54 +259,75 @@ async fn sync_listed_mirrors(
                 continue;
             }
         };
-        let refs = sync_mirror_once(ctx, resolved, &mirror, trigger).await;
-        let refs_synced = refs.is_ok();
-        let (mut failure, deletions_spent) = match refs {
-            // A per-ref failure never makes this an `Err` — see
-            // [`SyncReport`] — so the report is where "the sweep ran but
-            // nothing moved" has to be read off.
-            Ok(report) => (report.failure_summary(), report.deletions_spent()),
-            Err(e) => {
-                let error = redacted(&e, &mirror);
-                warn!(repo = %resolved.uid, mirror = %mirror.id, label = ?mirror.label, %error, "mirror sync failed");
-                (Some(error), u32::MAX)
-            }
-        };
-        // Track B, opt-in: MR discovery assumes Track A's own ref sync
-        // right above already pulled every MR's head/base branch locally,
-        // so this always runs after, never in parallel with it.
-        // Not gated on `trigger`: it creates, edits, closes and marks merged
-        // MR records but never moves or deletes a git ref, so it is not one
-        // of the phases `SyncTrigger::PreServe` excludes.
-        if mirror.sync_merge_requests
-            && let Err(e) = crate::mr_sync::sync_merge_requests_once(ctx, resolved, &mirror, trigger).await
-        {
-            let error = redacted(&e, &mirror);
-            warn!(repo = %resolved.uid, mirror = %mirror.id, label = ?mirror.label, %error, "MR sync failed");
-            // Only if the ref sync above didn't already fail: that one is
-            // the more fundamental failure, and it's usually the cause of
-            // this one rather than a second, separate problem.
-            failure.get_or_insert(error);
+        sync_phases(ctx, resolved, &mirror, trigger).await;
+    }
+}
+
+/// Runs every phase of one mirror and records how it went on the mirror.
+/// Returns what failed first, without the token. The caller holds the repo's
+/// sweep lock and its lease.
+///
+/// One phase's failure doesn't hold back the next: a branch that stays
+/// diverged would otherwise keep a release from ever syncing. The forge's rate
+/// limit in the MR phase does hold back the releases, whatever `trigger`: both
+/// ask the same API with the same token.
+async fn sync_phases(
+    ctx: &AppContext,
+    resolved: &ResolvedRepo,
+    mirror: &access::ExternalMirror,
+    trigger: SyncTrigger,
+) -> Option<String> {
+    let refs = sync_mirror_once(ctx, resolved, mirror, trigger).await;
+    let refs_synced = refs.is_ok();
+    let (mut failure, deletions_spent) = match refs {
+        // A per-ref failure never makes this an `Err` — see
+        // [`SyncReport`] — so the report is where "the sweep ran but
+        // nothing moved" has to be read off.
+        Ok(report) => (report.failure_summary(), report.deletions_spent()),
+        Err(e) => {
+            let error = redacted(&e, mirror);
+            warn!(repo = %resolved.uid, mirror = %mirror.id, label = ?mirror.label, %error, "mirror sync failed");
+            (Some(error), u32::MAX)
         }
-        if mirror.sync_releases && trigger.may_change_history_or_delete() {
-            match crate::releases::sync_releases_once(ctx, resolved, &mirror, trigger, deletions_spent).await {
-                Ok(report) => {
-                    if let Some(error) = report.failure_summary() {
-                        failure.get_or_insert(error);
-                    }
-                }
-                Err(e) => {
-                    let error = redacted(&e, &mirror);
-                    warn!(repo = %resolved.uid, mirror = %mirror.id, label = ?mirror.label, %error, "release sync failed");
+    };
+    // Track B, opt-in: MR discovery assumes Track A's own ref sync
+    // right above already pulled every MR's head/base branch locally,
+    // so this always runs after, never in parallel with it.
+    // Not gated on `trigger`: it creates, edits, closes and marks merged
+    // MR records but never moves or deletes a git ref, so it is not one
+    // of the phases `SyncTrigger::PreServe` excludes.
+    let mut rate_limited = false;
+    if mirror.sync_merge_requests
+        && let Err(e) = crate::mr_sync::sync_merge_requests_once(ctx, resolved, mirror, trigger).await
+    {
+        rate_limited = limited_until(&e).is_some();
+        let error = redacted(&e, mirror);
+        warn!(repo = %resolved.uid, mirror = %mirror.id, label = ?mirror.label, %error, "MR sync failed");
+        // Only if the ref sync above didn't already fail: that one is
+        // the more fundamental failure, and it's usually the cause of
+        // this one rather than a second, separate problem.
+        failure.get_or_insert(error);
+    }
+    if mirror.sync_releases && trigger.may_change_history_or_delete() && !rate_limited {
+        match crate::releases::sync_releases_once(ctx, resolved, mirror, trigger, deletions_spent).await {
+            Ok(report) => {
+                if let Some(error) = report.failure_summary() {
                     failure.get_or_insert(error);
                 }
             }
+            Err(e) => {
+                let error = redacted(&e, mirror);
+                warn!(repo = %resolved.uid, mirror = %mirror.id, label = ?mirror.label, %error, "release sync failed");
+                failure.get_or_insert(error);
+            }
         }
-        if refs_synced {
-            allow_deletions_from_now_on(ctx, &resolved.uid, &mirror, trigger).await;
-        }
-        record_sync_outcome(ctx, &resolved.uid, &mirror.id, failure).await;
     }
+    if refs_synced {
+        allow_deletions_from_now_on(ctx, &resolved.uid, mirror, trigger).await;
+    }
+    let failure = failure.map(|e| crate::git_remote::redact_secrets(&e, &[mirror.token.expose()]));
+    record_sync_outcome(ctx, &resolved.uid, &mirror.id, failure.clone()).await;
+    failure
 }
 
 /// The order [`sync_repo_mirrors`] syncs one repo's mirrors in: highest
@@ -375,61 +397,12 @@ async fn sync_stored_mirror_now(ctx: &AppContext, resolved: &ResolvedRepo, mirro
     let Some((mirror, _etag)) = crate::domain::get(ctx, &resolved.uid, mirror_id).await? else {
         bail!("no such external mirror: {mirror_id}");
     };
-    let mirror = &mirror;
-    let mut refs_synced = false;
-    let outcome = async {
-        // A ref that failed to push is exactly what this click needs to
-        // hear about, and `sync_mirror_once` deliberately doesn't `Err` on
-        // one (see [`SyncReport`]) — so the report is turned into one here.
-        // Without this, a mirror whose every push was rejected still came
-        // back as a plain success.
-        let report = sync_mirror_once(ctx, resolved, mirror, SyncTrigger::Manual).await?;
-        refs_synced = true;
-        // As in the sweep, one phase's failure doesn't hold back the next: a
-        // branch that stays diverged would otherwise keep this from ever
-        // syncing a release. The first one is what the click hears about.
-        let mut failure = report.failure_summary();
-        if mirror.sync_merge_requests
-            && let Err(e) = crate::mr_sync::sync_merge_requests_once(ctx, resolved, mirror, SyncTrigger::Manual).await
-        {
-            failure.get_or_insert(format!("{e:#}"));
-        }
-        if mirror.sync_releases {
-            let report = crate::releases::sync_releases_once(
-                ctx,
-                resolved,
-                mirror,
-                SyncTrigger::Manual,
-                report.deletions_spent(),
-            )
-            .await;
-            let error = match report {
-                Ok(report) => report.failure_summary(),
-                Err(e) => Some(format!("{e:#}")),
-            };
-            failure = failure.or(error);
-        }
-        match failure {
-            Some(failure) => bail!("{failure}"),
-            None => Ok(()),
-        }
+    // A ref that failed to push is exactly what this click needs to hear about,
+    // and so is anything else that kept a phase from its end.
+    match sync_phases(ctx, resolved, &mirror, SyncTrigger::Manual).await {
+        Some(failure) => bail!("{failure}"),
+        None => Ok(()),
     }
-    .await
-    .map_err(|e| anyhow::anyhow!(redacted(&e, mirror)));
-    if refs_synced {
-        allow_deletions_from_now_on(ctx, &resolved.uid, mirror, SyncTrigger::Manual).await;
-    }
-    // Recorded here too, not just on the periodic/push-triggered path: this
-    // click and that sweep write the same `last_error`, so a manual sync
-    // that succeeds has to clear what the last automatic one left behind.
-    record_sync_outcome(
-        ctx,
-        &resolved.uid,
-        &mirror.id,
-        outcome.as_ref().err().map(ToString::to_string),
-    )
-    .await;
-    outcome
 }
 
 /// What one mirror's ref sweep actually did.
