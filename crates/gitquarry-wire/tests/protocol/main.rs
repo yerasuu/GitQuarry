@@ -5,6 +5,7 @@ mod audit;
 mod ipc;
 mod loopback_redirect;
 mod record_error;
+mod repo;
 mod shutdown;
 mod time;
 mod tracker_actors;

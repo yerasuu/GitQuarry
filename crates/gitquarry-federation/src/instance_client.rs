@@ -252,7 +252,6 @@ pub async fn verify_instance(web_base_url: &str, transport: PeerTransport) -> Re
 /// How much of a peer's repo description and topics is kept: enough for the
 /// one-line listings they are shown in.
 const MAX_DESCRIPTION_CHARS: usize = 500;
-const MAX_TOPICS: usize = 20;
 const MAX_TOPIC_CHARS: usize = 50;
 
 /// A peer's `/_api/repos`, kept up to [`MAX_PEER_REPOS`]. What is past it is
@@ -325,7 +324,6 @@ pub async fn fetch_repos(web_base_url: &str, transport: PeerTransport) -> Result
             topics: repo
                 .topics
                 .iter()
-                .take(MAX_TOPICS)
                 .map(|topic| clamp_peer_text(topic, MAX_TOPIC_CHARS))
                 .collect(),
             ..repo
