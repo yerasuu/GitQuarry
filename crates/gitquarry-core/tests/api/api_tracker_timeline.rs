@@ -15,6 +15,7 @@ use gitquarry_core::storage::uid::Uid;
 use gitquarry_core::tracker_client;
 use gitquarry_i18n::Locale;
 use gitquarry_test_support::{Page, Work, account, git, send, serve_core_tracker_api, spawn_tracker};
+use gitquarry_wire::tracker::IssueEventKindDto;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -647,4 +648,65 @@ async fn a_token_that_cannot_read_merge_requests_gets_no_number_on_their_cards()
             assert_eq!(json(&page)["columns"][0]["cards"], cards, "{query}");
         }
     }
+}
+
+/// One event of each kind the tracker can send, from a list the compiler
+/// refuses while a kind is missing from it.
+macro_rules! gq_event_of_each_kind {
+    ($($kind:ident { $($field:ident: $value:expr),* })*) => {{
+        let _complete = |kind: &IssueEventKindDto| match kind {
+            $(IssueEventKindDto::$kind { .. } => (),)*
+        };
+        [$(IssueEventKindDto::$kind { $($field: $value),* }),*]
+    }};
+}
+
+#[tokio::test]
+async fn the_openapi_document_names_every_kind_of_event() {
+    let text = String::new;
+    let events = gq_event_of_each_kind! {
+        Renamed { from: text(), to: text() }
+        Labeled { label: text() }
+        Unlabeled { label: text() }
+        Assigned { user: text() }
+        Unassigned { user: text() }
+        MilestoneChanged { from: None, to: None }
+        PriorityChanged { from: None, to: None }
+        KindChanged { from: None, to: None }
+        EstimateChanged { from: None, to: None }
+        Closed { state: text() }
+        ClosedByMergeRequest { number: 1 }
+        ReferencedByMergeRequest { number: 1 }
+        Reopened { state: text() }
+        StateChanged { from: text(), to: text() }
+        ParentChanged { from: None, to: None }
+        BlocksAdded { issue: 1 }
+        BlocksRemoved { issue: 1 }
+        BlockedByAdded { issue: 1 }
+        BlockedByRemoved { issue: 1 }
+        Locked {}
+        Unlocked {}
+        Pinned {}
+        Unpinned {}
+        Unknown {}
+    };
+    let mut emitted: Vec<Value> = events
+        .iter()
+        .map(|event| serde_json::to_value(event).unwrap()["type"].clone())
+        .collect();
+
+    let fx = fixture(false).await;
+    let app = axum::Router::new()
+        .merge(api::router(&fx.ctx))
+        .with_state(Arc::clone(&fx.ctx));
+    let bearer = fx.token("alice", &[ApiScope::TrackerRead]).await;
+    let request = Request::get("/_api/v1/openapi.json")
+        .header(header::HOST, "gq.example")
+        .header(header::AUTHORIZATION, bearer);
+    let document = json(&send(&app, request.body(Body::empty()).unwrap()).await);
+    let named = &document["components"]["schemas"]["IssueTimelineEntry"]["properties"]["type"]["enum"];
+    let mut named = named.as_array().unwrap().clone();
+    named.sort_by_key(Value::to_string);
+    emitted.sort_by_key(Value::to_string);
+    assert_eq!(named, emitted);
 }

@@ -142,7 +142,7 @@ pub(super) fn tracker() -> Vec<(&'static str, Value)> {
                             "priority_changed", "kind_changed", "estimate_changed", "closed",
                             "closed_by_merge_request", "referenced_by_merge_request", "reopened", "state_changed",
                             "parent_changed", "blocks_added", "blocks_removed", "blocked_by_added",
-                            "blocked_by_removed", "unknown"
+                            "blocked_by_removed", "locked", "unlocked", "pinned", "unpinned", "unknown"
                         ],
                         "description": "Of an `event`; `unknown` is one a newer tracker records, and `referenced_by_merge_request` is left out for a token that can't read the repo's merge requests, which gets `closed_by_merge_request` without its `number`. The fields of the type follow: `from`/`to`, `label`, `user`, `state`, `number`, `issue`.",
                     },
