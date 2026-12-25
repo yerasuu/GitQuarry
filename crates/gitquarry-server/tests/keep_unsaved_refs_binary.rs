@@ -12,7 +12,7 @@ use gitquarry_mirror_external::domain;
 use gitquarry_test_support::module_process::free_port;
 use gitquarry_test_support::{Work, ctx, git, user};
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -134,6 +134,38 @@ impl Lab {
         out
     }
 
+    async fn uid(&self) -> String {
+        let ctx = self.ctx().await;
+        ctx.resolve_repo(REPO).await.unwrap().unwrap().uid.to_string()
+    }
+
+    async fn stored_refs(&self) -> BTreeMap<String, String> {
+        let ctx = self.ctx().await;
+        let repo = ctx.resolve_repo(REPO).await.unwrap().unwrap();
+        repo.remote.get_manifest().await.unwrap().0.refs
+    }
+
+    /// Makes a repo on disk the mirror's forge, which only the stored record
+    /// can name: the settings take none but https.
+    async fn point_at(&self, forge: &Path) {
+        let ctx = self.ctx().await;
+        let uid = gitquarry_core::storage::uid::Uid::from(self.uid().await);
+        let (stored, etag) = domain::get(&ctx, &uid, &self.mirror_id).await.unwrap().unwrap();
+        s3db::Collection::new_owned(format!("repos/{uid}/mirrors"))
+            .put(
+                ctx.backend().as_ref(),
+                &ctx.cipher,
+                &self.mirror_id,
+                &ExternalMirror {
+                    remote_url: forge.to_string_lossy().into_owned(),
+                    ..stored
+                },
+                Some(etag.as_str()),
+            )
+            .await
+            .unwrap();
+    }
+
     /// The sha of each record that can bring [`LOST`] back.
     async fn kept(&self, ctx: &AppContext, repo: &ResolvedRepo) -> Vec<String> {
         list_pending(ctx, &repo.uid, &self.mirror_id)
@@ -217,6 +249,115 @@ async fn a_sync_from_a_command_keeps_refs_never_stored() {
         .unwrap();
     assert!(!out.status.success(), "the forge doesn't exist");
     lab.assert_kept().await;
+}
+
+/// The forge has the branch at a commit of its own, and overwrites the one here.
+#[tokio::test]
+async fn a_force_from_a_command_keeps_refs_never_stored() {
+    let lab = Lab::new().await;
+    let old = "refs/heads/old";
+    let uid = lab.uid().await;
+    let forge = lab.dir.path().join("forge.git");
+    git(
+        lab.dir.path(),
+        &[
+            "clone",
+            "-q",
+            "--bare",
+            &lab.served().join(&uid).to_string_lossy(),
+            "forge.git",
+        ],
+    )
+    .await;
+    let theirs = git(&forge, &["commit-tree", "-m", "theirs", &format!("{old}^{{tree}}")]).await;
+    git(&forge, &["update-ref", old, theirs.trim()]).await;
+    lab.point_at(&forge).await;
+    let force = [
+        ["mirror", "force"].as_slice(),
+        &["--repo", REPO, "--mirror", &lab.mirror_id],
+        &["--ref", old, "--direction", "local"],
+    ]
+    .concat();
+
+    lab.run(&force);
+    {
+        let ctx = lab.ctx().await;
+        let repo = ctx.resolve_repo(REPO).await.unwrap().unwrap();
+        assert!(lab.kept(&ctx, &repo).await.is_empty(), "a preview writes nothing");
+    }
+    lab.run(&[force.as_slice(), &["--apply", "--confirm-ref", old]].concat());
+
+    lab.assert_kept().await;
+    let refs = lab.stored_refs().await;
+    assert_eq!(refs.get(old).map(String::as_str), Some(theirs.trim()));
+}
+
+/// The branch restored here is one that was kept before.
+#[tokio::test]
+async fn a_restore_from_a_command_keeps_refs_never_stored() {
+    let lab = Lab::new().await;
+    lab.run(&["repo", "set", REPO, "default-branch", "old"]);
+    lab.assert_kept().await;
+    let served = {
+        let ctx = lab.ctx().await;
+        let repo = ctx.resolve_repo(REPO).await.unwrap().unwrap();
+        ctx.open_mirror(&repo).await.unwrap().path.clone()
+    };
+    let later = git(&served, &["commit-tree", "-m", "later", "refs/heads/main^{tree}"]).await;
+    let later = later.trim();
+    git(&served, &["update-ref", "refs/heads/later", later]).await;
+
+    lab.run(&[
+        "mirror",
+        "restore",
+        "--repo",
+        REPO,
+        "--mirror",
+        &lab.mirror_id,
+        "--ref",
+        LOST,
+        "--side",
+        "local",
+        "--apply",
+    ]);
+
+    assert_eq!(lab.stored_refs().await.get(LOST), Some(&lab.unsaved));
+    let ctx = lab.ctx().await;
+    let repo = ctx.resolve_repo(REPO).await.unwrap().unwrap();
+    let records = list_pending(&ctx, &repo.uid, &lab.mirror_id).await.unwrap();
+    assert!(
+        records
+            .iter()
+            .any(|r| r.status == PendingStatus::Applied && r.ref_name == "refs/heads/later" && r.expected_sha == later),
+        "{records:?}"
+    );
+}
+
+/// The ref restored is also one never stored, at another commit: what the
+/// preview showed is what comes back.
+#[tokio::test]
+async fn a_restore_takes_the_record_there_was_before_the_command() {
+    let lab = Lab::new().await;
+    lab.run(&["repo", "set", REPO, "default-branch", "old"]);
+    let served = {
+        let ctx = lab.ctx().await;
+        let repo = ctx.resolve_repo(REPO).await.unwrap().unwrap();
+        ctx.open_mirror(&repo).await.unwrap().path.clone()
+    };
+    let later = git(&served, &["commit-tree", "-m", "later", "refs/heads/main^{tree}"]).await;
+    git(&served, &["update-ref", LOST, later.trim()]).await;
+    let restore = [
+        ["mirror", "restore"].as_slice(),
+        &["--repo", REPO, "--mirror", &lab.mirror_id],
+        &["--ref", LOST, "--side", "local"],
+    ]
+    .concat();
+    let shown = lab.run(&restore);
+    assert!(String::from_utf8_lossy(&shown.stdout).contains(&lab.unsaved));
+
+    lab.run(&[restore.as_slice(), &["--apply"]].concat());
+
+    assert_eq!(lab.stored_refs().await.get(LOST), Some(&lab.unsaved));
 }
 
 #[tokio::test]

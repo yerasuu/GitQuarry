@@ -1058,11 +1058,11 @@ serves for the running version.
   stored when it starts, and before a push, a merge or a change on the web or
   through the API: the next sync pulls it again if the forge has it, and its
   commits can be restored from the mirror's page either way. With it stopped,
-  `gitquarry repo set ... default-branch`, `repack --apply`, `mirror sync` and
-  `mirror restore-forced` do the same if they find its mirrors directory: one
-  given only as the `--mirrors-dir` flag has to be in `GITQUARRY_MIRRORS_DIR`
-  for them. If another instance, `gitquarry mirror force` or `gitquarry mirror
-  restore` changes the repository before any of that, the
+  `gitquarry repo set ... default-branch`, `repack --apply`, `mirror sync`,
+  `mirror force --apply`, `mirror restore --apply` and `mirror restore-forced`
+  do the same if they find its mirrors directory: one given only as the
+  `--mirrors-dir` flag has to be in `GITQUARRY_MIRRORS_DIR` for them. If another
+  instance changes the repository before any of that, the
   branch or tag is dropped, and what is left can't be told from one deleted
   here. With `deletions` on it is still
   pulled again from the forge, as said above; with `deletions` off it shows as

@@ -120,7 +120,7 @@ pub async fn run(rest: &[String]) -> Result<()> {
         if matches!(command, "" | "--help" | "-h") {
             println!("{USAGE}\n"); // stdout, not tracing, because --help output is the CLI's answer
         }
-        return deletion::command::run(rest).await;
+        return deletion::command::run(rest, crate::unsaved_refs::keep_before_command).await;
     };
     let rest = &rest[1..];
     if rest.iter().any(|arg| arg == "--help" || arg == "-h") {

@@ -14,6 +14,7 @@ use crate::divergence::{
 };
 use crate::validate::validate_mirror_id;
 use anyhow::{Context, Result, bail};
+use gitquarry_core::app::{AppContext, ResolvedRepo};
 use gitquarry_core::validate;
 use std::fmt::Write as _;
 
@@ -137,7 +138,11 @@ fn parse_args(rest: &[String]) -> Result<Option<Args>> {
     }))
 }
 
-pub(crate) async fn run(rest: &[String]) -> Result<()> {
+/// `before_manifest_write` is [`crate::deletion::command::run`]'s.
+pub(crate) async fn run(
+    rest: &[String],
+    before_manifest_write: impl AsyncFn(&mut AppContext, &ResolvedRepo),
+) -> Result<()> {
     let Some(args) = parse_args(rest)? else {
         return Ok(());
     };
@@ -154,11 +159,14 @@ pub(crate) async fn run(rest: &[String]) -> Result<()> {
         );
     }
     let cache = tempfile::tempdir().context("creating a temporary mirror directory")?;
-    let ctx = open(args.bucket, cache.path()).await?;
+    let mut ctx = open(args.bucket, cache.path()).await?;
     let resolved = ctx
         .resolve_repo(&args.repo)
         .await?
         .with_context(|| format!("repo '{}' doesn't exist in bucket '{}'", args.repo, ctx.bucket))?;
+    if matches!(args.action, Action::Force { apply: true, .. }) {
+        before_manifest_write(&mut ctx, &resolved).await;
+    }
     let mirror = stored_mirror(&ctx, &resolved, &args.mirror).await?;
     let out = match args.action {
         Action::Diff { file, offsets } => {

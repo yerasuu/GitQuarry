@@ -228,9 +228,16 @@ fn parse_args(rest: &[String]) -> Result<Option<Args>> {
     Ok(Some(Args { bucket, repo, command }))
 }
 
-pub async fn run(rest: &[String]) -> Result<()> {
+/// Runs the command; `before_manifest_write` first, when it is one that may
+/// write to the repo's refs, and before the mirror it acts on is read.
+///
+/// # Errors
+///
+/// Bad arguments, a config or bucket that can't be opened, and whatever the
+/// action itself is refused for.
+pub async fn run(rest: &[String], before_manifest_write: impl AsyncFn(&mut AppContext, &ResolvedRepo)) -> Result<()> {
     if matches!(rest.first().map(String::as_str), Some("diff" | "force")) {
-        return crate::force::command::run(rest).await;
+        return crate::force::command::run(rest, before_manifest_write).await;
     }
     if let Some("releases-trash") = rest.first().map(String::as_str) {
         return super::release_trash_command::run(&rest[1..]).await;
@@ -243,7 +250,7 @@ pub async fn run(rest: &[String]) -> Result<()> {
         return Ok(());
     };
     let cache = tempfile::tempdir().context("creating a temporary mirror directory")?;
-    let ctx = open(args.bucket, cache.path()).await?;
+    let mut ctx = open(args.bucket, cache.path()).await?;
     let resolved = ctx
         .resolve_repo(&args.repo)
         .await?
@@ -267,17 +274,22 @@ pub async fn run(rest: &[String]) -> Result<()> {
             new_name,
             apply,
         } => {
-            let mirror = stored_mirror(&ctx, &resolved, &mirror).await?;
-            let request = RestoreRequest {
+            let id = mirror;
+            let mirror = stored_mirror(&ctx, &resolved, &id).await?;
+            let mut request = RestoreRequest {
                 side,
                 ref_name: &ref_name,
                 expected_sha: None,
                 new_name: new_name.as_ref(),
             };
-            let plan = match apply {
-                true => super::restore_deleted_ref(&ctx, &resolved, &mirror, request, ACTOR).await?,
-                false => super::preview_restore(&ctx, &resolved, &mirror, request).await?,
-            };
+            let mut plan = super::preview_restore(&ctx, &resolved, &mirror, request).await?;
+            if apply {
+                before_manifest_write(&mut ctx, &resolved).await;
+                let mirror = stored_mirror(&ctx, &resolved, &id).await?;
+                // That may have added a newer record of the same ref.
+                request.expected_sha = Some(&plan.record.expected_sha);
+                plan = super::restore_deleted_ref(&ctx, &resolved, &mirror, request, ACTOR).await?;
+            }
             println!("{}", render_plan(&plan, apply)); // stdout, not tracing, because the outcome is the CLI's answer
             if !apply {
                 info!("(dry-run -- run again with --apply to restore)");
