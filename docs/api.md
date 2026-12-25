@@ -251,8 +251,11 @@ issue closed by one has `closed_by: null` and a `close_reason` of
 `{type: "merge_request"}` without its `number`; the timeline has
 `closed_by_merge_request` without its `number` and leaves
 `referenced_by_merge_request` out; and a `merge_request` card on the board
-has no `number`. What people wrote in an issue, a comment or a note is
-answered as it is.
+has no `number`. Such a token can't put a merge request on the board
+either: that is `forbidden`, dry runs included, with the same answer
+whether or not the number exists. It can still move and remove the cards
+that are there, by `card_id`. What people wrote in an issue, a comment or a
+note is answered as it is.
 
 `q` is the issue search syntax, at most 512 bytes and 16 terms:
 `is:open`/`is:closed`, `label:` (each one must match), `no:label`,

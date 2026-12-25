@@ -129,6 +129,21 @@ impl Gate<'_> {
         Resource::new(headers, id, Stamps::default(), Some(self.permission), board)
     }
 
+    /// Refuses a card for a merge request to a token that can't read them.
+    /// Runs before the number is looked at or the tracker asked: the tracker
+    /// refuses a number that names none, or one already on the board, so its
+    /// answer would say which exist.
+    fn require_merge_requests(&self) -> Result<(), ApiError> {
+        if self.reads_merge_requests {
+            return Ok(());
+        }
+        Err(ApiError::new(
+            ErrorCode::Forbidden,
+            "this token can't read this repo's merge requests, so it can't put one on the board",
+        )
+        .with_hint("use a token that also has `repo:read` on this repo, without a path list for it"))
+    }
+
     async fn stored_board(&self) -> Result<BoardStateDto, ApiError> {
         tracker_client::get_board(self.link, &self.target.resolved.uid)
             .await
@@ -267,7 +282,8 @@ impl CardInput {
 /// `POST /_api/v1/repos/{uid}/board/columns/{column}/cards`: puts a card at
 /// the end of the column, acting as the token's owner, who the tracker
 /// records on an issue the column's bound state moves. Answers `201` with
-/// the board.
+/// the board. A merge request's card is `forbidden` to a token that can't
+/// read the repo's merge requests, whether or not the number names one.
 pub(in crate::api) async fn add_card(
     State(ctx): State<Arc<AppContext>>,
     principal: ApiPrincipal,
@@ -281,7 +297,11 @@ pub(in crate::api) async fn add_card(
     let (ctx, principal, gate, headers) = (&ctx, &principal, &gate, &headers);
     let response = write
         .run(ctx, principal, |mode, body| async move {
-            let card = parse::<CardInput>(&body)?.into_ref()?;
+            let card = parse::<CardInput>(&body)?;
+            if matches!(card, CardInput::MergeRequest { .. }) {
+                gate.require_merge_requests()?;
+            }
+            let card = card.into_ref()?;
             if mode == Mode::DryRun {
                 let mut board = gate.stored_board().await?;
                 let target = board.columns.get_mut(column).ok_or_else(no_such_column)?;

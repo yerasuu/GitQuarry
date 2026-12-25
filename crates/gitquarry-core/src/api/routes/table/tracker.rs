@@ -323,7 +323,9 @@ pub(super) fn tracker_routes() -> Vec<Route> {
                         "Put a card on the board",
                         "At the end of the column. An issue or merge request is on the board once; a note \
                          as often as written. A column bound to a workflow state moves an issue's state, \
-                         recorded as the token's owner's. Answers the board.",
+                         recorded as the token's owner's. A merge request takes a token that can read the \
+                         repo's merge requests, and is `forbidden` to any other whether or not it exists. \
+                         Answers the board.",
                     )
                     .needs(write)
                     .body(Body::Json("BoardCardCreate")),

@@ -282,7 +282,7 @@ pub(super) fn tracker() -> Vec<(&'static str, Value)> {
                 "type": "object",
                 "required": ["type"],
                 "properties": {
-                    "type": { "type": "string", "enum": ["issue", "merge_request", "note"] },
+                    "type": { "type": "string", "enum": ["issue", "merge_request", "note"], "description": "`merge_request` takes a token that can read the repo's merge requests." },
                     "number": { "type": "integer", "minimum": 1, "description": "Required for `issue` and `merge_request`." },
                     "text": { "type": "string", "minLength": 1, "maxLength": 2048, "description": "Required for `note`." },
                 },

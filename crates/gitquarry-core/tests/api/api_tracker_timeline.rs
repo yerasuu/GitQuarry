@@ -710,3 +710,65 @@ async fn the_openapi_document_names_every_kind_of_event() {
     emitted.sort_by_key(Value::to_string);
     assert_eq!(named, emitted);
 }
+
+/// The tracker refuses a number that names no merge request, or one already
+/// on the board, so any answer that depends on the number tells which exist.
+#[tokio::test]
+async fn a_token_that_cannot_read_merge_requests_cannot_probe_them_through_the_board() {
+    let fx = fixture(true).await;
+    fx.push_topic().await;
+    let link = fx.ctx.tracker.as_ref().unwrap();
+    assert!(tracker_client::add_board_column(link, &fx.repo, "Todo").await.unwrap());
+    let alice = fx.token("alice", TRACKER_AND_REPO).await;
+    let mr = fx.open_merge(&alice, "Fix it", "d").await;
+    let card = |number: u64| json!({ "type": "merge_request", "number": number });
+
+    let both = &[ApiScope::TrackerWrite, ApiScope::RepoRead];
+    let tracker_only = fx.token("dave", &[ApiScope::TrackerWrite]).await;
+    let confined = fx.token_within("dave", both, &["docs"]).await;
+    let mut answers = Vec::new();
+    for on_board in [false, true] {
+        if on_board {
+            let page = fx.post("/board/columns/0/cards", &alice, card(mr)).await;
+            assert_eq!(page.status, StatusCode::CREATED, "{}", page.body);
+        }
+        let before = json(&fx.get("/board", &alice).await);
+        for bearer in [&tracker_only, &confined] {
+            for path in ["/board/columns/0/cards", "/board/columns/9/cards"] {
+                for query in ["", "?dry_run=true"] {
+                    for number in [mr, 999, 0] {
+                        let page = fx.post(&format!("{path}{query}"), bearer, card(number)).await;
+                        assert_eq!(
+                            page.status,
+                            StatusCode::FORBIDDEN,
+                            "{path}{query} !{number}: {}",
+                            page.body
+                        );
+                        let body = json(&page);
+                        answers.push((body["code"].clone(), body["message"].clone(), body["hint"].clone()));
+                    }
+                }
+            }
+        }
+        assert_eq!(json(&fx.get("/board", &alice).await)["columns"], before["columns"]);
+    }
+    assert_eq!(answers[0].0, "forbidden");
+    assert!(answers.iter().all(|answer| *answer == answers[0]), "{answers:?}");
+
+    let whole = fx.token("dave", both).await;
+    let page = fx.post("/board/columns/0/cards", &whole, card(999)).await;
+    assert_eq!(page.status, StatusCode::BAD_REQUEST, "{}", page.body);
+    let id = json(&fx.get("/board", &alice).await)["columns"][0]["cards"][0]["id"].clone();
+    let page = fx
+        .call(
+            Method::DELETE,
+            &format!("/board/cards/{id}"),
+            Some(&tracker_only),
+            None,
+            None,
+        )
+        .await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    let page = fx.post("/board/columns/0/cards", &whole, card(mr)).await;
+    assert_eq!(page.status, StatusCode::CREATED, "{}", page.body);
+}

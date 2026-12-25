@@ -14,7 +14,8 @@
 //! merge requests, so nothing here gives it the number of one (see
 //! [`Gate::reads_merge_requests`]): the number is left out of a close, a
 //! close reason or a board card, and so is the whole of an event that says
-//! nothing else. What people wrote in a title, body, comment or note is
+//! nothing else. It can't put one on the board by number either, since the
+//! answer would say whether it exists. What people wrote in a title, body, comment or note is
 //! answered as written.
 //!
 //! What tracker answers is mapped by [`tracker_error`]: its refusals keep
