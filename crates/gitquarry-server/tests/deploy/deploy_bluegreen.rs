@@ -2,7 +2,8 @@
 //! made with throwaway keys, two real `gitquarry` processes as the colours
 //! on one local `files` bucket, and a `socat` switch standing in for the
 //! proxy. The runtime adapter here starts plain processes; the compose and
-//! Traefik one (`runtime-compose.sh`) is not exercised. With modules, a
+//! Traefik one (`runtime-compose.sh`) has its own tests in
+//! `runtime_compose.rs`. With modules, a
 //! colour's tracker is a fake that answers core's health probe, on ports of
 //! its own since plain processes share one network namespace.
 

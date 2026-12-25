@@ -20,7 +20,8 @@
 # `gitquarry:X.Y.Z` (the tag without its `v`). Images are never removed here,
 # so every earlier release stays loadable for a rollback.
 #
-# Not exercised by the tests (no Traefik there): see docs/deploy-bluegreen.md.
+# The tests drive the compose calls with a fake engine, never a real one or
+# Traefik: see docs/deploy-bluegreen.md.
 
 set +x
 set -eu

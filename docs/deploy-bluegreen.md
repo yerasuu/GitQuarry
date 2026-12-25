@@ -399,9 +399,17 @@ reads the target port per connection stands in for the proxy:
 - `--dry-run`, also through `--from-ssh`, writes and calls nothing;
 - bad arguments, a bad `SSH_ORIGINAL_COMMAND` and a missing config exit 2.
 
+`runtime_compose.rs` runs `runtime-compose.sh` with a fake `podman` that only
+records its calls: which services each verb names, on which image and in what
+order (an old colour's module containers removed before its core is
+recreated), and that the compose file defines every one of them.
+
+Run once by hand, not by any test: a deploy with `runtime-compose.sh` over
+podman and signed throwaway releases. A good deploy, a gate failed by a broken
+tracker and a rollback passed.
+
 Not run anywhere: Traefik (the file-provider flip, its health checks, how it
-treats connections open at the flip), `runtime-compose.sh`, docker or podman
-compose (profiles, `network_mode: service:` across a recreated core), the
-real `gitquarry-tracker` and `gitquarry-artifacts` binaries in a deploy, image archives, MinIO or S3, and a release older than the reader
-floor's binary. The switch proves the script's ordering (flip before drain,
+treats connections open at the flip), real Docker, the federation services in
+a deploy, MinIO or S3, and a release older than the reader floor's binary. The
+switch proves the script's ordering (flip before drain,
 no listener closed under clients), not Traefik's behaviour.
