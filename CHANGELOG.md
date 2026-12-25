@@ -11,7 +11,9 @@ modules, functions, constants, deploy steps — is in
 [`tag-changelog/vX.Y.Z.md`](tag-changelog/), which is also what `/_changelog`
 serves for the running version.
 
-## [Unreleased]
+## [0.8.0] — unreleased
+
+Technical notes: [`tag-changelog/v0.8.0.md`](tag-changelog/v0.8.0.md).
 
 ### Breaking
 
