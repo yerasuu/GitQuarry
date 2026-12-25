@@ -12,13 +12,14 @@
 //! entry found here is the one entry `serde_json` sees, because there must
 //! be exactly one.
 
-use super::{encoded_len, hex, invalid};
+use super::{encoded_len, invalid};
 use crate::error::Refused;
 use crate::web::error::ApiError;
 use anyhow::Context;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use base64::read::DecoderReader;
+use gitquarry_wire::hex;
 use sha1::Sha1;
 use sha2::{Digest, Sha256, Sha512};
 use std::io::{self, BufRead, BufReader, BufWriter, Read, Write};
@@ -313,10 +314,10 @@ impl<R: BufRead> Scanner<R> {
                 .context("writing the tarball tempfile")?;
             let sha1 = sha1.finalize();
             let digests = Digests {
-                shasum: hex(&sha1),
+                shasum: hex::encode(&sha1),
                 sha1_integrity: format!("sha1-{}", STANDARD.encode(sha1)),
                 sha512_integrity: format!("sha512-{}", STANDARD.encode(sha512.finalize())),
-                sha256: hex(&sha256.finalize()),
+                sha256: hex::encode(&sha256.finalize()),
             };
             (len, digests, data_taken)
         };

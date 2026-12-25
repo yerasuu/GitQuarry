@@ -38,12 +38,13 @@ use crate::storage::{blob, package, quota};
 use anyhow::{Context, Result, bail};
 use futures::{StreamExt, TryStreamExt};
 use gitquarry_wire::artifacts::NamespaceOwner;
+use gitquarry_wire::time::unix_secs;
 use s3db::{Backend, Cas, Cipher, Collection, Update};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::hash::{BuildHasher, RandomState};
 use std::sync::{Arc, PoisonError};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 use tokio::sync::Mutex;
 use tokio::time::Instant;
 
@@ -75,13 +76,6 @@ const CONCURRENT_READS: usize = 16;
 /// [`HOLD`], not minutes.
 const WARM_UNREAD: usize = 1000;
 
-fn unix_now() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs()
-}
-
 /// Each `RandomState` is keyed afresh from the system's randomness.
 fn random() -> u64 {
     RandomState::new().hash_one(0)
@@ -101,7 +95,7 @@ struct Mark {
 
 impl Mark {
     fn new() -> Self {
-        let taken_at = unix_now();
+        let taken_at = unix_secs();
         Mark {
             holder: random(),
             taken_at,
@@ -109,7 +103,7 @@ impl Mark {
     }
 
     fn age(&self) -> Duration {
-        Duration::from_secs(unix_now().saturating_sub(self.taken_at))
+        Duration::from_secs(unix_secs().saturating_sub(self.taken_at))
     }
 
     /// # Errors

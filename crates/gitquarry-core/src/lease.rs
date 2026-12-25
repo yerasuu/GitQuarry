@@ -22,10 +22,11 @@ use crate::crypto::Cipher;
 use crate::storage::uid::Uid;
 use crate::storage::{Backend, Cas, REPOS_PREFIX, get_json, list_all_keys};
 use anyhow::{Context, Result};
+use gitquarry_wire::time::unix_millis;
 use s3db::lsm::{LeaseRecord, WriterLease};
 use std::future::Future;
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 use tokio::task::JoinHandle;
 use tokio::time::MissedTickBehavior;
 use tokio_util::sync::CancellationToken;
@@ -83,7 +84,7 @@ impl Lease {
                 // the same kind of error, so the record is what tells them apart.
                 let current = WriterLease::current(backend.as_ref(), cipher, &root).await;
                 if let Ok(Some(other)) = &current
-                    && !other.is_expired(now_ms())
+                    && !other.is_expired(unix_millis())
                 {
                     debug!(lease = name, holder = %other.holder_id, "lease held by another instance");
                     return Ok(None);
@@ -144,12 +145,6 @@ impl Drop for Lease {
     fn drop(&mut self) {
         self.stop.cancel();
     }
-}
-
-fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |since| u64::try_from(since.as_millis()).unwrap_or(u64::MAX))
 }
 
 /// Renews `held` until `stop`, then gives it back. Ends early, cancelling
@@ -233,7 +228,7 @@ pub async fn orphan_mirror_leases(backend: &dyn Backend, cipher: &Cipher) -> Res
         let (record, etag) = get_json::<LeaseRecord>(backend, &mirror_lease_key(&uid), cipher)
             .await
             .with_context(|| format!("reading the lease on the mirrors of repo {uid}"))?;
-        let Some(etag) = etag.filter(|_| record.is_expired(now_ms())) else {
+        let Some(etag) = etag.filter(|_| record.is_expired(unix_millis())) else {
             continue;
         };
         if list_all_keys(backend, &format!("{REPOS_PREFIX}/{uid}/"))

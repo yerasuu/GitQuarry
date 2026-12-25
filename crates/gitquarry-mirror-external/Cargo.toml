@@ -9,6 +9,7 @@ license.workspace = true
 [dependencies]
 gitquarry-config = { workspace = true }
 gitquarry-core = { workspace = true }
+gitquarry-wire = { workspace = true }
 gitquarry-forge-clients = { workspace = true }
 gitquarry-i18n = { workspace = true }
 s3db = { workspace = true }

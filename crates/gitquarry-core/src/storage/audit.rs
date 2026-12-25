@@ -11,7 +11,7 @@
 use super::{Backend, Cas, get_json, list_all_keys};
 use crate::crypto::Cipher;
 use anyhow::{Result, bail};
-use gitquarry_wire::time::civil_from_days;
+use gitquarry_wire::time::{civil_from_days, unix_secs};
 use s3db::Collection;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -108,10 +108,7 @@ const MAX_MONTHS_BACK: u32 = 12;
 /// segment) still under the same `AUDIT_PREFIX`, so nothing written before
 /// this change goes missing.
 async fn recent_keys(backend: &dyn Backend) -> Result<Vec<String>> {
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs();
+    let now = unix_secs();
     let mut cursor = civil_from_days((now / 86400) as i64);
     let mut collected = Vec::new();
     for _ in 0..MAX_MONTHS_BACK {

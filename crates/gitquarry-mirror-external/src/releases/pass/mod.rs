@@ -15,8 +15,8 @@ use gitquarry_core::domain::release;
 use gitquarry_core::storage::remote::ReleaseMeta;
 use gitquarry_core::storage::uid::Uid;
 use gitquarry_forge_clients::{Conditional, ReleaseApi, ReleaseCaps, ReleaseFields, RemoteRelease};
+use gitquarry_wire::time::unix_secs;
 use std::collections::{BTreeMap, BTreeSet};
-use std::time::{SystemTime, UNIX_EPOCH};
 use tracing::{info, warn};
 
 mod preview;
@@ -28,10 +28,6 @@ pub(super) use preview::preview;
 use state::{Local, Remote, mass_vanish, remote_maybe_draft, synced, tag_synced};
 pub(super) use status::{CONFLICT_TEXT, redact, skip_text};
 pub(super) use target::Target;
-
-pub(in crate::releases) fn now_unix() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
-}
 
 pub(in crate::releases) fn local_fields(meta: &ReleaseMeta) -> ReleaseFields {
     ReleaseFields {
@@ -124,7 +120,7 @@ pub(super) async fn run(
     asset_status.retain(|tag, _| tags.contains(tag));
     let mut asset_pass: Option<AssetPass> = None;
     let mut clean = ignored == 0;
-    let now = now_unix();
+    let now = unix_secs();
     let caps = api.capabilities();
 
     for tag in &tags {

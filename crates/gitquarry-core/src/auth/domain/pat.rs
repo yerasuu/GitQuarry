@@ -17,6 +17,7 @@ use crate::storage::token_audit;
 use crate::storage::uid::Uid;
 use crate::validate;
 use anyhow::{Context, Result};
+use gitquarry_wire::time::unix_secs;
 use s3db::txn;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -161,7 +162,7 @@ fn bounded_days(requested: Option<u32>, max: Option<u32>) -> Result<u32, Lifetim
 }
 
 fn expiry_after(days: u32) -> String {
-    format_unix_secs(access::now_secs() + u64::from(days) * 86400)
+    format_unix_secs(unix_secs() + u64::from(days) * 86400)
 }
 
 /// Creates a git-smart-HTTP token owned by `owner_uid`, scoped to `scopes`
@@ -248,7 +249,7 @@ async fn insert(
     let expires_at = lifetime.expires_at(ctx)?;
 
     let secret = access::generate_secret();
-    let now = access::now_secs();
+    let now = unix_secs();
     let token = PersonalAccessToken {
         uid: Uid::new(),
         owner_uid: owner_uid.clone(),
@@ -419,7 +420,7 @@ pub fn renewal_expires_at(
     days: Option<u32>,
 ) -> Result<String, RenewalError> {
     let max = ctx.api_limits.max_token_lifetime_days();
-    let now = access::now_secs();
+    let now = unix_secs();
     let wanted = now + u64::from(bounded_days(days, max).map_err(RenewalError::Lifetime)?) * 86400;
     let Some(max) = max else {
         return Ok(format_unix_secs(wanted));

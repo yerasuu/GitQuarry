@@ -26,10 +26,11 @@ use axum::extract::Request;
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use futures::stream::{self, StreamExt};
+use gitquarry_wire::hex;
+use gitquarry_wire::time::unix_secs;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 /// `Retry-After` for an LFS download refused for want of a slot. Short: a
@@ -61,13 +62,6 @@ impl Default for LfsLimits {
     fn default() -> Self {
         LfsLimits::new(&crate::config::LfsSection::default())
     }
-}
-
-fn now_secs() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs()
 }
 
 pub(super) const BATCH_CONTENT_TYPE: &str = "application/vnd.git-lfs+json";
@@ -306,14 +300,6 @@ pub(super) async fn batch_response(
 /// Lowercase hex, no new dependency for what's a two-line loop — `hex` is
 /// only in this binary transitively (via other crates' internals), not a
 /// direct dependency this module can rely on staying available.
-fn encode_hex(bytes: &[u8]) -> String {
-    use std::fmt::Write;
-    bytes.iter().fold(String::with_capacity(bytes.len() * 2), |mut s, b| {
-        let _ = write!(s, "{b:02x}");
-        s
-    })
-}
-
 /// `PUT .../info/lfs/objects/<oid>`: streams the request body into a scratch
 /// tempfile while hashing it, rejects on a sha256 mismatch against `oid`
 /// (the integrity guarantee — the batch's declared `size` is never checked
@@ -371,7 +357,7 @@ pub(super) async fn upload_object(
     file.flush().await.context("flushing LFS temp file")?;
     drop(file);
 
-    let digest = encode_hex(&hasher.finalize());
+    let digest = hex::encode(&hasher.finalize());
     if digest != oid {
         return Ok((
             error_response(
@@ -581,7 +567,7 @@ pub(super) async fn create_lock_response(
             uid,
             req.path,
             owner.to_string(),
-            crate::storage::audit::format_unix_secs(now_secs()),
+            crate::storage::audit::format_unix_secs(unix_secs()),
         )
         .await?
         {

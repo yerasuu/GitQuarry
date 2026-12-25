@@ -27,6 +27,7 @@ use axum::Json;
 use axum::body::Body;
 use axum::extract::{Path, State};
 use axum::http::HeaderMap;
+use gitquarry_wire::hex;
 use serde::Deserialize;
 use serde::de::IgnoredAny;
 use serde_json::{Value, json};
@@ -53,7 +54,7 @@ impl Revision {
             self.0.update(format!("\n{tag}\n{version}"));
         }
         // CouchDB's `<generation>-<hash>` shape; there is no generation here.
-        format!("1-{}", super::hex(&self.0.finalize()[..16]))
+        format!("1-{}", hex::encode(&self.0.finalize()[..16]))
     }
 }
 

@@ -17,6 +17,7 @@ use crate::owner_quota::{self, OverQuota};
 use crate::storage::entities::{OwnerRef, PeerOrigin, RepoConfig, Visibility};
 use crate::storage::remote::Manifest;
 use anyhow::{Context, Result};
+use gitquarry_wire::time::unix_secs;
 
 pub struct SeedFromRemote<'a> {
     pub source_git_base_url: &'a str,
@@ -133,7 +134,7 @@ pub async fn seed_from_remote(
         archived: false,
         deleted_at: None,
         purge_started_at: None,
-        created_at: Some(super::repo::now_secs()),
+        created_at: Some(unix_secs()),
         updated_at: None,
         last_push: None,
         last_push_commits: None,

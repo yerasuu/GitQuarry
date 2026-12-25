@@ -3,6 +3,7 @@ use super::{Backend, Cas};
 use crate::crypto::Cipher;
 use anyhow::{Context, Result};
 use futures::stream::{self, StreamExt};
+use gitquarry_wire::time::unix_secs;
 use s3db::{Collection, SecondaryIndex, Segment, Singleton};
 use serde::{Deserialize, Serialize};
 
@@ -28,13 +29,6 @@ pub async fn put_settings(
     cipher: &Cipher,
 ) -> Result<Cas> {
     SETTINGS.put(backend, cipher, settings, expected_etag).await
-}
-
-fn now_secs() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs()
 }
 
 /// There is no `config.json` under this repo's uid: it was purged, it never
@@ -127,7 +121,7 @@ pub(crate) async fn put_repo_config_stamped(
         crate::migrations::raise_reader_floor(backend, cipher, crate::migrations::READER_FLOOR).await?;
     }
     let stamped = RepoConfig {
-        updated_at: Some(now_secs()),
+        updated_at: Some(unix_secs()),
         ..config.clone()
     };
     let cas = RepoConfig::COLLECTION
@@ -859,7 +853,7 @@ pub async fn touch_last_push(backend: &dyn Backend, cipher: &Cipher, uid: &Uid, 
     let Ok((mut config, etag)) = get_repo_config(backend, uid.as_str(), cipher).await else {
         return;
     };
-    config.last_push = Some(now_secs());
+    config.last_push = Some(unix_secs());
     config.last_push_commits = Some(commits);
     config.last_push_branch = Some(branch.to_string());
     let _ = put_repo_config(backend, uid.as_str(), &config, etag.as_deref(), cipher).await;

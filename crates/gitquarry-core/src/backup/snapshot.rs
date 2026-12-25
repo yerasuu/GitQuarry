@@ -46,10 +46,10 @@ use crate::storage::uid::Uid;
 use crate::storage::{Backend, Cas, get_json, put_json, settings};
 use anyhow::{Context, Result, bail};
 use futures::stream::{self, StreamExt};
+use gitquarry_wire::time::unix_secs;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
 use tempfile::TempPath;
 
 /// Root of every snapshot. Classified [`Class::Never`] by
@@ -139,13 +139,6 @@ pub struct SnapshotManifest {
     pub complete: bool,
 }
 
-pub(crate) fn now_secs() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs()
-}
-
 /// `.conf/backups/<id>` — the directory every captured key hangs under.
 pub(crate) fn snapshot_prefix(id: &str) -> Result<String> {
     // `id` lands straight in an object key, so it goes through the same
@@ -196,7 +189,7 @@ pub async fn capture(
         bail!("the encryption config can't be snapshotted (it isn't sealed under the data key)");
     }
     let prefix = snapshot_prefix(id)?;
-    let started_at = now_secs();
+    let started_at = unix_secs();
     let mut manifest = SnapshotManifest {
         id: id.to_string(),
         started_at,
@@ -310,7 +303,7 @@ pub async fn capture(
     }
 
     manifest.complete = run.failures_total == failures_before;
-    manifest.finished_at = now_secs();
+    manifest.finished_at = unix_secs();
     put_json(dest.as_ref(), &manifest_key(id)?, &manifest, None, dest_cipher)
         .await
         .context("writing the snapshot manifest")?;

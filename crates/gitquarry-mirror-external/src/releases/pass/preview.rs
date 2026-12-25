@@ -7,8 +7,7 @@ use super::super::delete::{self, Candidate, Verdict};
 use super::super::{ReleaseDeletionPreview, ReleasePlan, ReleaseSkip};
 use super::state::mass_vanish;
 use super::{
-    assets_follow, doomed, judge_deletion, links_by_tag, listed_by_tag, local_releases, now_unix, repo_name,
-    settle_plan,
+    assets_follow, doomed, judge_deletion, links_by_tag, listed_by_tag, local_releases, repo_name, settle_plan,
 };
 use crate::access::{ExternalMirror, RefDeletionMode};
 use crate::deletion::{PendingDeletion, PendingStatus, ReleaseDeletion};
@@ -16,6 +15,7 @@ use crate::engine::SyncTrigger;
 use anyhow::{Context, Result, bail};
 use gitquarry_core::app::{AppContext, ResolvedRepo};
 use gitquarry_forge_clients::{Conditional, ReleaseApi};
+use gitquarry_wire::time::unix_secs;
 
 /// Judged as a sweep would: "sync now" also retries what is backing off or
 /// was refused as immutable. `spent` is what the ref phase would use of the
@@ -38,7 +38,7 @@ pub(in crate::releases) async fn preview(
     let vanished = mass_vanish(&links, &locals, &remotes);
     let repo = repo_name(resolved).await?;
     let caps = api.capabilities();
-    let now = now_unix();
+    let now = unix_secs();
 
     let mut candidates = Vec::new();
     for (tag, link) in &links {

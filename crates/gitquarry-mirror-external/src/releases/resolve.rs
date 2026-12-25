@@ -19,6 +19,7 @@ use anyhow::{Result, bail};
 use gitquarry_core::storage::Cas;
 use gitquarry_core::storage::remote::ReleaseMeta;
 use gitquarry_forge_clients::{ReleaseFields, RemoteRelease, stamp};
+use gitquarry_wire::time::unix_secs;
 use std::time::Duration;
 use tracing::info;
 
@@ -125,7 +126,7 @@ impl Target<'_> {
     ) -> Result<()> {
         let tag = self.tag;
         let policy = self.mirror.on_diverge.releases;
-        let overwritten_at = gitquarry_core::storage::audit::format_unix_secs(super::pass::now_unix());
+        let overwritten_at = gitquarry_core::storage::audit::format_unix_secs(unix_secs());
         match written {
             ReleaseSide::Remote => {
                 let current = self.reread_remote(remote.id, &remote.fields.digest()).await?;

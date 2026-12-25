@@ -1,11 +1,12 @@
+use super::REDELIVERY_INTERVAL;
 use super::queue::{self, REQUEUES};
 use super::record::{self, Delivery, DeliveryId, DeliveryStatus, DeliverySummary};
-use super::{REDELIVERY_INTERVAL, system_now_ms};
 use crate::app::AppContext;
 use crate::domain::webhook::{self, WebhookError};
 use crate::storage::uid::Uid;
 use crate::storage::{Cas, cas_retry_backoff};
 use crate::webhooks::{StoredWebhook, WebhookId};
+use gitquarry_wire::time::unix_millis;
 use std::fmt;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
@@ -94,7 +95,7 @@ pub async fn redeliver(
     if delivery.status == DeliveryStatus::Pending {
         return Err(RedeliverError::Pending);
     }
-    let now = system_now_ms();
+    let now = unix_millis();
     take_redelivery_slot(ctx, repo_uid, webhook_id, now).await?;
     for cas_attempt in 1..=CAS_ATTEMPTS {
         let (Some(mut delivery), Some(etag)) = deliveries

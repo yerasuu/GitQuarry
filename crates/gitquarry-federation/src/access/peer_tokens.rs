@@ -23,12 +23,11 @@
 //! `.conf/peer-tokens/` on the `files` engine returns with a single slash.
 
 use crate::entities::Peer;
-use crate::time::now_secs;
 use crate::user_error::UserError;
 use anyhow::{Context, Result, bail};
 use gitquarry_wire::Uid;
 use gitquarry_wire::address::shown_url;
-use gitquarry_wire::time::format_unix_secs;
+use gitquarry_wire::time::{format_unix_secs, unix_secs};
 use s3db::{Backend, Cas, Cipher, Collection, list_all_keys};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -146,7 +145,7 @@ pub async fn set_peer_credential(
     let credential = PeerCredential {
         secret: secret.to_string(),
         label: label.to_string(),
-        linked_at: format_unix_secs(now_secs()),
+        linked_at: format_unix_secs(unix_secs()),
         peer_link_id: peer.link_id.clone(),
         peer_web_base_url: peer.web_base_url.clone(),
     };

@@ -20,7 +20,7 @@ use gitquarry_mirror_external::release_link::{ExternalReleaseLink, get_release_l
 use gitquarry_mirror_external::releases::{
     AssetReason, AssetSkip, MAX_ASSET_STATUS_PER_RELEASE, OMITTED_KEY, ReleaseReason, ReleaseSide, ReleaseSkip,
 };
-use gitquarry_wire::time::format_unix_secs;
+use gitquarry_wire::time::{format_unix_secs, unix_secs};
 use maud::{Markup, html};
 use std::collections::{BTreeMap, HashMap};
 
@@ -54,15 +54,9 @@ fn redacted(text: &str, mirror: &ExternalMirror) -> String {
     text.chars().take(MAX_ERROR_CHARS).collect()
 }
 
-fn now_secs() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs())
-}
-
 /// Tags and asset names are free text; hex keeps the element id a valid, collision-free token.
 fn hex_id(text: &str) -> String {
-    text.bytes().map(|b| format!("{b:02x}")).collect()
+    gitquarry_wire::hex::encode(text.as_bytes())
 }
 
 fn release_skip_text(skip: ReleaseSkip, locale: Locale) -> String {
@@ -285,7 +279,7 @@ fn rows<'a>(
 /// so a script or an agent can read it without parsing prose.
 pub(super) fn render_release_status(mirror: &ExternalMirror, links: &[ExternalReleaseLink], locale: Locale) -> Markup {
     let rows = rows(mirror, links, locale);
-    let now = now_secs();
+    let now = unix_secs();
     let id = &mirror.id;
     html! {
         div id=(format!("mirror-{id}-releases")) data-mirror-id=(id) {

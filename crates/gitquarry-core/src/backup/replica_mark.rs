@@ -15,6 +15,7 @@
 use crate::crypto::Cipher;
 use crate::storage::Backend;
 use anyhow::{Context, Result};
+use gitquarry_wire::time::unix_secs;
 use s3db::Singleton;
 use serde::{Deserialize, Serialize};
 
@@ -40,9 +41,7 @@ pub(crate) async fn set(dest: &dyn Backend, cipher: &Cipher) -> Result<()> {
     if is_replica(dest).await? {
         return Ok(());
     }
-    let mark = ReplicaMark {
-        marked_at: crate::backup::snapshot::now_secs(),
-    };
+    let mark = ReplicaMark { marked_at: unix_secs() };
     // A `Conflict` is another backup that marked it first.
     MARK.put(dest, cipher, &mark, None)
         .await

@@ -61,10 +61,6 @@ fn encoded_len(max_blob_bytes: u64) -> u64 {
     max_blob_bytes.div_ceil(3).saturating_mul(4)
 }
 
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
-}
-
 fn invalid(message: &'static str) -> ApiError {
     ApiError::new(ErrorCode::InvalidParameter, message)
 }

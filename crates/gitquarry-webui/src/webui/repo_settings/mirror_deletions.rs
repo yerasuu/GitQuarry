@@ -163,7 +163,7 @@ fn valid_asset_name(name: &str) -> bool {
 }
 
 fn to_hex(text: &str) -> String {
-    text.bytes().map(|b| format!("{b:02x}")).collect()
+    gitquarry_wire::hex::encode(text.as_bytes())
 }
 
 fn from_hex(hex: &str) -> Option<String> {

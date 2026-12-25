@@ -12,7 +12,6 @@
 //! collection too.
 
 use crate::app::AppContext;
-use crate::auth::access::now_secs;
 use crate::storage::audit::format_unix_secs;
 use crate::storage::history::forget_deleted_history;
 use crate::storage::removal::delete_confirmed;
@@ -24,6 +23,7 @@ use crate::webhooks::{
     Webhook, WebhookEvent, WebhookId, WebhookSecret,
 };
 use anyhow::Context;
+use gitquarry_wire::time::unix_secs;
 use s3db::Collection;
 use std::collections::BTreeSet;
 use std::fmt;
@@ -203,7 +203,7 @@ pub async fn create(
     if live_ids(ctx, &collection).await?.len() >= MAX_WEBHOOKS_PER_REPO {
         return Err(WebhookError::TooMany);
     }
-    let now = format_unix_secs(now_secs());
+    let now = format_unix_secs(unix_secs());
     let mut stored = StoredWebhook {
         hook: Webhook {
             id: WebhookId::generate(),
@@ -362,7 +362,7 @@ async fn modify(
             return Err(WebhookError::NotFound);
         };
         change(&mut stored);
-        stored.hook.updated_at = format_unix_secs(now_secs());
+        stored.hook.updated_at = format_unix_secs(unix_secs());
         let cas = collection
             .put(ctx.backend().as_ref(), &ctx.cipher, id.as_str(), &stored, Some(&etag))
             .await?;

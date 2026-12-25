@@ -35,13 +35,14 @@ use anyhow::Result;
 use axum::body::Body;
 use axum::http::{HeaderValue, Method, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
+use gitquarry_wire::hex;
+use gitquarry_wire::time::unix_secs;
 use s3db::{Cas, Entity};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::fmt::Write;
 use std::future::Future;
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 use tracing::{error, warn};
 
 pub const HEADER: &str = "idempotency-key";
@@ -98,20 +99,6 @@ struct StoredResponse {
     body: String,
 }
 
-fn now_secs() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs()
-}
-
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().fold(String::with_capacity(bytes.len() * 2), |mut out, b| {
-        let _ = write!(out, "{b:02x}");
-        out
-    })
-}
-
 /// The header's key. The draft makes the field an RFC 9651 sf-string
 /// (`"…"`, with `\"` and `\\` escapes); a bare token is accepted too, as
 /// most clients send it that way. Either way printable ASCII only, 1 to
@@ -163,7 +150,7 @@ pub(crate) fn fingerprint(method: &Method, uri: &Uri, body: &[u8]) -> String {
         hash.update((part.len() as u64).to_be_bytes());
         hash.update(part);
     }
-    hex(&hash.finalize())
+    hex::encode(&hash.finalize())
 }
 
 /// A hash, not the key itself: a client key may hold characters an object
@@ -173,7 +160,7 @@ fn record_name(token_uid: &Uid, key: &str) -> String {
     hash.update(token_uid.as_str().as_bytes());
     hash.update([0]);
     hash.update(key.as_bytes());
-    hex(&hash.finalize())
+    hex::encode(&hash.finalize())
 }
 
 fn expired(record: &IdempotencyRecord, now: u64) -> bool {
@@ -207,7 +194,7 @@ async fn begin(ctx: &AppContext, name: &str, fingerprint: &str) -> Result<Begin,
             .get::<IdempotencyRecord>(backend, &ctx.cipher, name)
             .await
             .map_err(|e| ApiError::internal(&e))?;
-        let now = now_secs();
+        let now = unix_secs();
         if let Some(record) = current.as_ref().filter(|r| !expired(r, now) && !abandoned(r, now)) {
             if record.fingerprint != fingerprint {
                 return Err(ApiError::new(
@@ -225,7 +212,7 @@ async fn begin(ctx: &AppContext, name: &str, fingerprint: &str) -> Result<Begin,
                 .with_hint("retry the same request in a few seconds to get its answer")),
             };
         }
-        let attempt = hex(&rand::random::<[u8; 16]>());
+        let attempt = hex::encode(&rand::random::<[u8; 16]>());
         let pending = IdempotencyRecord {
             name: name.to_string(),
             fingerprint: fingerprint.to_string(),
@@ -369,7 +356,7 @@ where
 /// Listing the collection failed.
 pub async fn sweep_expired(ctx: &AppContext) -> Result<usize> {
     let backend = ctx.backend.as_ref();
-    let now = now_secs();
+    let now = unix_secs();
     let mut purged = 0;
     for name in IdempotencyRecord::COLLECTION.list_names(backend).await? {
         match IdempotencyRecord::COLLECTION

@@ -26,6 +26,7 @@ use crate::crypto::Cipher;
 use crate::storage::audit::format_unix_secs;
 use crate::storage::{Backend, Cas, cas_retry_backoff, get_json, list_all_keys, put_json};
 use anyhow::{Context, Result};
+use gitquarry_wire::time::unix_secs;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -242,12 +243,6 @@ impl fmt::Display for TrashRefusal {
 
 impl std::error::Error for TrashRefusal {}
 
-fn now_secs() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs())
-}
-
 /// The object names a record's assets may be deleted under. A legacy asset
 /// object containing `/` or named `meta.json` may be another tag's (see
 /// [`Remote::delete_release`]), so it never is.
@@ -369,7 +364,7 @@ impl Remote {
         let record = TrashedRelease {
             meta,
             kind: TrashKind::Release,
-            deleted_at: now_secs(),
+            deleted_at: unix_secs(),
             deleted_by: cause.deleted_by.to_string(),
             reason: cause.reason.to_string(),
             origin: cause.origin.to_string(),
@@ -457,7 +452,7 @@ impl Remote {
         let record = TrashedRelease {
             meta: release_shell(&meta, vec![asset]),
             kind: TrashKind::Asset,
-            deleted_at: now_secs(),
+            deleted_at: unix_secs(),
             deleted_by: cause.deleted_by.to_string(),
             reason: cause.reason.to_string(),
             origin: cause.origin.to_string(),

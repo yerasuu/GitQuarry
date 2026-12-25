@@ -27,6 +27,7 @@ use crate::sweep_lease;
 use anyhow::{Context, Result, bail};
 use gitquarry_core::app::{AppContext, ResolvedRepo};
 use gitquarry_core::storage::{REPOS_PREFIX, list_all_keys};
+use gitquarry_wire::time::unix_secs;
 use std::path::Path;
 use std::time::Instant;
 use tracing::{debug, info, warn};
@@ -112,7 +113,7 @@ struct Push {
 async fn publish_once(ctx: &AppContext, resolved: &ResolvedRepo, mirror: &PublishMirror) -> Result<PublishRun> {
     let started = Instant::now();
     let mut run = PublishRun {
-        started_at: gitquarry_core::storage::audit::format_unix_secs(log::unix_now()),
+        started_at: gitquarry_core::storage::audit::format_unix_secs(unix_secs()),
         duration_ms: 0,
         mode: mirror.mode,
         epoch: Some(mirror.filter_epoch),
@@ -420,7 +421,7 @@ async fn record(
     run: &PublishRun,
     fingerprint: Option<Fingerprint>,
 ) -> Result<()> {
-    let now = log::unix_now();
+    let now = unix_secs();
     log::update(ctx, &resolved.uid, &mirror.id, |log| {
         if let Some(fingerprint) = &fingerprint
             && matches!(run.outcome, RunOutcome::Published | RunOutcome::Unchanged)

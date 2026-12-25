@@ -15,7 +15,7 @@ use gitquarry_core::app::AppContext;
 use gitquarry_core::storage::Cas;
 use gitquarry_core::storage::audit::format_unix_secs;
 use gitquarry_core::storage::remote::{TrashEntry, TrashId, TrashKind, TrashRefusal, TrashStatus};
-use std::time::{SystemTime, UNIX_EPOCH};
+use gitquarry_wire::time::unix_secs;
 
 pub(crate) const USAGE: &str = "\
 usage:
@@ -266,7 +266,7 @@ fn pick_for_restore(entries: Vec<TrashEntry>, target: Target) -> Result<TrashEnt
 /// Never a record an operation holds as `restoring`: its owner may still be
 /// running. A half-purged one is finished.
 fn older_than(entries: Vec<TrashEntry>, days: u64) -> Vec<TrashEntry> {
-    let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    let now = unix_secs();
     let cutoff = now.saturating_sub(days.saturating_mul(24 * 60 * 60));
     entries
         .into_iter()

@@ -15,15 +15,12 @@ use anyhow::{Result, bail};
 use args::{Args, Command, USAGE};
 use gitquarry_core::app::AppContext;
 use gitquarry_core::domain::repo_batch::{self, BatchError};
+use gitquarry_wire::time::unix_secs;
 use purge::PurgeOutcome;
 use serde_json::{Value, json};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 pub async fn run(rest: &[String]) -> Result<()> {
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs();
+    let now = unix_secs();
     let args = match args::parse(rest, now)? {
         None => {
             println!("{USAGE}"); // stdout, not tracing, because --help output is the CLI's answer

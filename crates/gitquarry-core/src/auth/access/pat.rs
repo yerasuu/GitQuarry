@@ -13,21 +13,15 @@ use crate::storage::INDEX_PREFIX;
 use crate::storage::audit::format_unix_secs;
 use crate::storage::uid::Uid;
 use anyhow::{Result, bail};
+use gitquarry_wire::hex;
+use gitquarry_wire::time::unix_secs;
 use s3db::{Backend, Cipher, Collection};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
-use std::time::{SystemTime, UNIX_EPOCH};
 use subtle::ConstantTimeEq;
 
 pub const MAX_PAT_LABEL_LEN: usize = 128;
-
-pub(crate) fn now_secs() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs()
-}
 
 /// Validates a token's display label — operator-chosen free text ending up
 /// in an HTML page, never an S3 key segment (the key is a fresh [`Uid`]),
@@ -49,21 +43,13 @@ pub fn validate_pat_label(label: &str) -> Result<()> {
 /// from a federation token in logs/support requests.
 pub fn generate_secret() -> String {
     let raw: [u8; 20] = rand::random();
-    format!("gqpat_{}", encode_hex(&raw))
+    format!("gqpat_{}", hex::encode(&raw))
 }
 
 /// SHA256 hex of a token secret — a plain fast digest, not Argon2: see
 /// [`PersonalAccessToken::token_hash`]'s doc comment for why.
 pub fn hash_token(secret: &str) -> String {
-    encode_hex(&Sha256::digest(secret.as_bytes()))
-}
-
-fn encode_hex(bytes: &[u8]) -> String {
-    use std::fmt::Write;
-    bytes.iter().fold(String::with_capacity(bytes.len() * 2), |mut s, b| {
-        let _ = write!(s, "{b:02x}");
-        s
-    })
+    hex::encode(&Sha256::digest(secret.as_bytes()))
 }
 
 fn owner_index(owner_uid: &Uid) -> Collection {
@@ -195,7 +181,7 @@ pub async fn resolve_by_secret(
         return Ok(None);
     }
     if let Some(expires_at) = &token.expires_at
-        && expires_at.as_str() <= format_unix_secs(now_secs()).as_str()
+        && expires_at.as_str() <= format_unix_secs(unix_secs()).as_str()
     {
         return Ok(None);
     }
@@ -209,6 +195,6 @@ pub(crate) async fn touch_pat_last_used(backend: &dyn Backend, cipher: &Cipher, 
     let Ok((Some(mut fresh), etag)) = PersonalAccessToken::get(backend, cipher, token.uid.as_str()).await else {
         return;
     };
-    fresh.last_used_at = Some(format_unix_secs(now_secs()));
+    fresh.last_used_at = Some(format_unix_secs(unix_secs()));
     let _ = fresh.put(backend, cipher, etag.as_deref()).await;
 }

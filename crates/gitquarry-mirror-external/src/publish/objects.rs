@@ -222,11 +222,7 @@ pub(crate) const EMPTY_BLOB: Oid = [
 ];
 
 pub(crate) fn to_hex(oid: &Oid) -> String {
-    use std::fmt::Write as _;
-    oid.iter().fold(String::with_capacity(40), |mut out, b| {
-        let _ = write!(out, "{b:02x}");
-        out
-    })
+    gitquarry_wire::hex::encode(oid)
 }
 
 pub(crate) fn from_hex(hex: &str) -> Result<Oid> {

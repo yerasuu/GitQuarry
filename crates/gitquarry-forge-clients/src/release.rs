@@ -5,6 +5,7 @@
 
 use crate::{Conditional, DownloadedAsset};
 use anyhow::Result;
+use gitquarry_wire::hex;
 use sha2::{Digest, Sha256};
 use std::path::Path;
 use tokio::io::AsyncRead;
@@ -57,7 +58,7 @@ impl ReleaseFields {
             hasher.update(text.as_bytes());
         }
         hasher.update([u8::from(self.draft), u8::from(self.prerelease)]);
-        crate::asset::hex(&hasher.finalize())
+        hex::encode(&hasher.finalize())
     }
 }
 

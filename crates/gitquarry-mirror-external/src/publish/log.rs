@@ -22,7 +22,6 @@ use gitquarry_core::storage::{Backend, REPOS_PREFIX};
 use s3db::{Collection, Update};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Runs kept per mirror, newest first. The sweep runs every 15 minutes, so
 /// an unbounded list would grow by a hundred records a day for a mirror
@@ -237,11 +236,4 @@ impl PublishLog {
         self.runs.insert(0, run);
         self.runs.truncate(MAX_RUNS);
     }
-}
-
-pub(crate) fn unix_now() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs()
 }

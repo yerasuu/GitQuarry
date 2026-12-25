@@ -3,6 +3,7 @@ use crate::crypto::Cipher;
 use crate::maintenance::lfs::plaintext_len;
 use anyhow::{Context, Result};
 use futures::stream::{self, StreamExt};
+use gitquarry_wire::time::unix_secs;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -170,9 +171,7 @@ impl ReleaseMeta {
     /// Records now as [`Self::updated_at`]; every write that changes a
     /// release's fields calls it.
     pub fn mark_edited(&mut self) {
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_secs());
+        let now = unix_secs();
         self.updated_at = Some(now);
     }
 }

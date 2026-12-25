@@ -12,20 +12,16 @@ use crate::storage::remote::{Manifest, Remote};
 use anyhow::{Context, Result, bail};
 use gitquarry_i18n::shared::merge_request as msg;
 use gitquarry_wire::ipc::SignedRequestBuilderExt;
-use gitquarry_wire::time::now_stamp;
+use gitquarry_wire::time::{now_stamp, unix_secs};
 use std::collections::BTreeSet;
 use std::path::Path;
-use std::time::{SystemTime, UNIX_EPOCH};
 use tracing::warn;
 
 /// `GIT_AUTHOR_DATE`/`GIT_COMMITTER_DATE` want `<unix-seconds> <tz-offset>`,
 /// not the ISO 8601 shape [`now_stamp`] gives every other timestamp in this
 /// module — always UTC here, there's no per-request timezone to thread in.
 pub(crate) fn git_date_now() -> String {
-    let secs = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs();
+    let secs = unix_secs();
     format!("{secs} +0000")
 }
 

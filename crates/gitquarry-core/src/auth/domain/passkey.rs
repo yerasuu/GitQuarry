@@ -12,6 +12,7 @@ use crate::storage::removal::delete_confirmed;
 use crate::storage::uid::Uid;
 use anyhow::{Context, Result, bail};
 use gitquarry_auth_crypto::webauthn::{self, NewCredential, RelyingParty, WebauthnError};
+use gitquarry_wire::time::unix_secs;
 
 /// Stores a credential [`webauthn::verify_registration`] accepted for `owner`.
 ///
@@ -38,7 +39,7 @@ pub async fn register(ctx: &AppContext, owner: &User, credential: NewCredential,
         sign_count: credential.sign_count,
         label: label.trim().to_string(),
         backup_eligible: credential.backup_eligible,
-        created_at: format_unix_secs(access::now_secs()),
+        created_at: format_unix_secs(unix_secs()),
         last_used_at: None,
     };
     // Create-only: an id already on file stays with whoever registered it.
@@ -192,7 +193,7 @@ pub async fn verify(
         return Ok(Err(PasskeyRefusal::OwnerGone));
     };
     passkey.sign_count = verified.sign_count;
-    passkey.last_used_at = Some(format_unix_secs(access::now_secs()));
+    passkey.last_used_at = Some(format_unix_secs(unix_secs()));
     if passkey.put(backend.as_ref(), &ctx.cipher, etag.as_deref()).await? == Cas::Conflict {
         return Ok(Err(PasskeyRefusal::ConcurrentUse));
     }

@@ -15,6 +15,7 @@
 use crate::error::{MissingBlob, Refused};
 use crate::validate::validate_sha256;
 use anyhow::{Context, Result, bail};
+use gitquarry_wire::hex;
 use s3db::{Backend, Cipher};
 use sha2::{Digest, Sha256};
 use std::path::Path;
@@ -25,10 +26,6 @@ const BLOBS_PREFIX: &str = "artifacts/blobs";
 fn blob_key(sha256_hex: &str) -> Result<String> {
     validate_sha256(sha256_hex)?;
     Ok(format!("{BLOBS_PREFIX}/{sha256_hex}"))
-}
-
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 const CHUNK_LEN: usize = 64 * 1024;
@@ -51,7 +48,7 @@ async fn sha256_file(path: &Path, max_bytes: u64) -> Result<(String, u64)> {
         }
         hasher.update(&buf[..n]);
     }
-    Ok((hex(&hasher.finalize()), len))
+    Ok((hex::encode(&hasher.finalize()), len))
 }
 
 /// A file whose sha256 and size [`hash_source`] computed. Only that function

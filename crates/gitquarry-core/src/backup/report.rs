@@ -17,6 +17,7 @@ use crate::backup::inventory::Class;
 use crate::crypto::Cipher;
 use crate::storage::{Backend, Cas};
 use anyhow::Result;
+use gitquarry_wire::time::unix_secs;
 use s3db::Entity;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -239,12 +240,7 @@ impl BackupRun {
     /// anything failed at all: a report that says `Ok` has to mean every
     /// selected object is at the destination.
     pub fn finish(&mut self) {
-        self.finished_at = Some(
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_secs(),
-        );
+        self.finished_at = Some(unix_secs());
         self.outcome = if self.failures_total > 0 {
             Outcome::Partial
         } else {
@@ -255,12 +251,7 @@ impl BackupRun {
     /// Stamps the end of a run that never got going. `error` is the reason
     /// no per-key failure line can explain.
     pub fn fail(&mut self, error: String) {
-        self.finished_at = Some(
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_secs(),
-        );
+        self.finished_at = Some(unix_secs());
         self.outcome = Outcome::Failed;
         self.error = Some(error);
     }

@@ -9,7 +9,7 @@
 use crate::access;
 use anyhow::Result;
 use gitquarry_core::app::{AppContext, ResolvedRepo};
-use std::time::{SystemTime, UNIX_EPOCH};
+use gitquarry_wire::time::unix_secs;
 use tracing::warn;
 
 /// Audit action for a release trash record purged, by a mirror's retention
@@ -43,7 +43,7 @@ pub(crate) async fn purge_expired_releases(
     let Some(retention) = mirror.and_then(|m| m.release_trash_retention()) else {
         return Ok(0);
     };
-    let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    let now = unix_secs();
     let Some(cutoff) = now.checked_sub(retention.as_secs()) else {
         return Ok(0);
     };

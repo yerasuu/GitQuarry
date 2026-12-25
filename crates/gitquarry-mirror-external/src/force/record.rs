@@ -13,6 +13,7 @@ use gitquarry_core::crypto::Cipher;
 use gitquarry_core::storage::removal::delete_confirmed;
 use gitquarry_core::storage::uid::Uid;
 use gitquarry_core::storage::{Backend, Cas, REPOS_PREFIX};
+use gitquarry_wire::time::unix_secs;
 use s3db::Collection;
 use serde::{Deserialize, Serialize};
 use std::fmt::Write;
@@ -81,15 +82,8 @@ pub(super) fn forced_collection(uid: &Uid, mirror_id: &str) -> Collection {
     Collection::new_owned(format!("{REPOS_PREFIX}/{uid}/mirrors/{mirror_id}/forced-overwrites"))
 }
 
-pub(super) fn unix_now() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs()
-}
-
 pub(super) fn now() -> String {
-    gitquarry_core::storage::audit::format_unix_secs(unix_now())
+    gitquarry_core::storage::audit::format_unix_secs(unix_secs())
 }
 
 /// `<side>-<hex of the ref>-<unix secs>`: hex because a ref name carries `/`
@@ -186,7 +180,7 @@ pub(super) async fn record_forced(
     mirror_id: &str,
     record: &ForcedOverwrite,
 ) -> Result<(String, ForcedOverwrite)> {
-    let secs = unix_now();
+    let secs = unix_secs();
     let name = record_name(record.side, &record.ref_name, secs);
     let record = ForcedOverwrite {
         created_at: gitquarry_core::storage::audit::format_unix_secs(secs),
@@ -231,7 +225,7 @@ pub(crate) async fn purge_expired(ctx: &AppContext, uid: &Uid, mirror: &External
 
 /// How many forces of `mirror` were applied since `since` (seconds ago).
 pub(super) async fn applied_since(ctx: &AppContext, uid: &Uid, mirror_id: &str, since: u64) -> Result<usize> {
-    let cutoff = gitquarry_core::storage::audit::format_unix_secs(unix_now().saturating_sub(since));
+    let cutoff = gitquarry_core::storage::audit::format_unix_secs(unix_secs().saturating_sub(since));
     Ok(list_named(ctx.backend().as_ref(), &ctx.cipher, uid, mirror_id)
         .await?
         .iter()
@@ -240,7 +234,7 @@ pub(super) async fn applied_since(ctx: &AppContext, uid: &Uid, mirror_id: &str, 
 }
 
 fn retention_cutoff(mirror: &ExternalMirror) -> String {
-    gitquarry_core::storage::audit::format_unix_secs(unix_now().saturating_sub(mirror.applied_retention().as_secs()))
+    gitquarry_core::storage::audit::format_unix_secs(unix_secs().saturating_sub(mirror.applied_retention().as_secs()))
 }
 
 /// Whether `record` was created before `cutoff`. A record without a readable

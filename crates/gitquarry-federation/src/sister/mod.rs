@@ -25,7 +25,6 @@ pub use end::{deactivate, end, lift_bans_from};
 use crate::access::{self, sister_index};
 use crate::entities::{Peer, PeerAccessLevel};
 use crate::state::FederationState;
-use crate::time::now_secs;
 use crate::user_error::UserError;
 use crate::validate::{
     MAX_BAN_REASON_CHARS, MAX_BANNED_BY_CHARS, PeerTransport, clamp_ban_text, validate_git_base_url,
@@ -37,7 +36,7 @@ use gitquarry_i18n::web::federation_peers as t;
 use gitquarry_i18n::web::federation_tokens::no_such_peer;
 use gitquarry_wire::Uid;
 use gitquarry_wire::address::shown_url;
-use gitquarry_wire::time::format_unix_secs;
+use gitquarry_wire::time::{format_unix_secs, unix_secs};
 use s3db::{Backend, Cipher};
 use serde::{Deserialize, Serialize};
 use subtle::ConstantTimeEq;
@@ -458,7 +457,7 @@ async fn apply_one(
                         .filter(|_| refresh)
                         .and_then(|p| p.banned_at.as_deref())
                 })
-                .map_or_else(|| format_unix_secs(now_secs()), str::to_string);
+                .map_or_else(|| format_unix_secs(unix_secs()), str::to_string);
             // Without a usable one, what the sister said before still holds:
             // it may have gone back to a version that doesn't send it.
             let banned_web_url = event

@@ -29,6 +29,7 @@ use gitquarry_core::app::{AppContext, ResolvedRepo};
 use gitquarry_core::domain::release;
 use gitquarry_core::storage::remote::{TrashCause, TrashRefusal};
 use gitquarry_forge_clients::{DeleteOutcome, ReleaseApi, RemoteRelease};
+use gitquarry_wire::time::unix_secs;
 use std::collections::BTreeMap;
 use std::fmt::Write;
 use tracing::{info, warn};
@@ -406,7 +407,7 @@ pub(super) async fn apply(
         return;
     }
 
-    let now = super::pass::now_unix();
+    let now = unix_secs();
     for candidate in candidates {
         let target = Target {
             ctx,

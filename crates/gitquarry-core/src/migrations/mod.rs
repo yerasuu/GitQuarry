@@ -135,6 +135,7 @@ use crate::crypto::Cipher;
 use crate::storage::{Backend, Cas};
 use anyhow::{Context, Result};
 use futures::stream::{self, StreamExt};
+use gitquarry_wire::time::unix_secs;
 use s3db::Singleton;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -591,7 +592,7 @@ async fn stamp(backend: &dyn Backend, cipher: &Cipher, migration: &Migration) ->
     state.applied.push(AppliedMigration {
         version: migration.version,
         name: migration.name.to_string(),
-        at: crate::storage::audit::format_unix_secs(now_unix()),
+        at: crate::storage::audit::format_unix_secs(unix_secs()),
     });
     match DATA_VERSION.put(backend, cipher, &state, etag.as_deref()).await? {
         Cas::Ok => Ok(()),
@@ -608,11 +609,4 @@ async fn stamp(backend: &dyn Backend, cipher: &Cipher, migration: &Migration) ->
             )
         }
     }
-}
-
-fn now_unix() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs()
 }

@@ -55,14 +55,6 @@ pub fn check_text(title: &str, notes: &str, locale: gitquarry_i18n::Locale) -> R
 
 /// Lowercase hex — same tiny local helper `git::lfs` has, not worth a shared
 /// utility module for four lines.
-fn encode_hex(bytes: &[u8]) -> String {
-    use std::fmt::Write;
-    bytes.iter().fold(String::with_capacity(bytes.len() * 2), |mut s, b| {
-        let _ = write!(s, "{b:02x}");
-        s
-    })
-}
-
 /// How many read-modify-CAS rounds a release write that changes only its
 /// own fields makes before answering `Cas::Conflict`. The record is shared
 /// with the source-archive task every create spawns, which writes it twice

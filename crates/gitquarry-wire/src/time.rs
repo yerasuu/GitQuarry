@@ -2,7 +2,7 @@
 //! Lives here, below core, tracker, federation and artifacts, so none of them
 //! needs a date dependency or its own copy of a few lines of pure math.
 
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// Howard Hinnant's
 /// [`civil_from_days`](https://howardhinnant.github.io/date_algorithms.html#civil_from_days):
@@ -31,11 +31,27 @@ pub fn format_unix_secs(secs: u64) -> String {
     format!("{y:04}-{mo:02}-{d:02}T{h:02}:{m:02}:{s:02}Z")
 }
 
+/// Whole seconds since the Unix epoch; `0` if the system clock is set before
+/// it.
+pub fn unix_secs() -> u64 {
+    since_epoch().as_secs()
+}
+
+/// [`unix_secs`] in milliseconds, saturating at `u64::MAX`.
+pub fn unix_millis() -> u64 {
+    u64::try_from(since_epoch().as_millis()).unwrap_or(u64::MAX)
+}
+
+/// [`unix_secs`] in nanoseconds.
+pub fn unix_nanos() -> u128 {
+    since_epoch().as_nanos()
+}
+
+fn since_epoch() -> Duration {
+    SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default()
+}
+
 /// [`format_unix_secs`] of the current time.
 pub fn now_stamp() -> String {
-    let secs = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs();
-    format_unix_secs(secs)
+    format_unix_secs(unix_secs())
 }

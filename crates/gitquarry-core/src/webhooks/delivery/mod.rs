@@ -46,10 +46,11 @@ use crate::app::AppContext;
 use crate::events::{Consumer, RepoEvent};
 use crate::storage::uid::Uid;
 use crate::webhooks::Resolver;
+use gitquarry_wire::time::unix_millis;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 use tokio::sync::Semaphore;
 
 /// Attempts per delivery: the first, sent at once, and one retry after each
@@ -113,17 +114,8 @@ pub struct SystemClock;
 
 impl Clock for SystemClock {
     fn now_ms(&self) -> u64 {
-        system_now_ms()
+        unix_millis()
     }
-}
-
-pub(crate) fn system_now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis()
-        .try_into()
-        .unwrap_or(u64::MAX)
 }
 
 /// The delivery engine of one process: the bus consumer and the worker.

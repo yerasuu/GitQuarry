@@ -20,10 +20,10 @@ use axum::response::{IntoResponse, Redirect, Response};
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64;
 use gitquarry_core::app::AppContext;
+use gitquarry_wire::time::unix_secs;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::LazyLock;
-use std::time::{SystemTime, UNIX_EPOCH};
 use tracing::{info, warn};
 
 pub(crate) const BOOTSTRAP_COOKIE: &str = "bootstrap-grant";
@@ -43,13 +43,6 @@ struct Grant {
     /// The real deadline, same reasoning as `auth::web::login`'s cookies:
     /// `Max-Age` only binds a cooperating browser.
     exp: u64,
-}
-
-fn now_secs() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
 }
 
 /// Constant-time compare — the token is high-entropy, but the submitted
@@ -77,7 +70,7 @@ pub(crate) fn holds_grant(ctx: &AppContext, headers: &HeaderMap) -> bool {
     let Ok(grant) = serde_json::from_slice::<Grant>(&plain) else {
         return false;
     };
-    grant.exp >= now_secs()
+    grant.exp >= unix_secs()
 }
 
 /// `GET /_bootstrap?token=…`: trades the printed token for the grant cookie
@@ -105,7 +98,7 @@ pub(crate) async fn handler_bootstrap_get(
     }
 
     let grant = Grant {
-        exp: now_secs().saturating_add(GRANT_TTL_SECS as u64),
+        exp: unix_secs().saturating_add(GRANT_TTL_SECS as u64),
     };
     let sealed = ctx.cipher.seal(
         BOOTSTRAP_COOKIE,

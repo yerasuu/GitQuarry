@@ -13,6 +13,7 @@ use crate::storage::{quota, record};
 use crate::validate::validate_filename;
 use anyhow::Result;
 use gitquarry_wire::artifacts::NamespaceOwner;
+use gitquarry_wire::time::unix_secs;
 use s3db::{Backend, Cas, Cipher, MAX_OBJECT_BYTES};
 use std::path::Path;
 
@@ -39,11 +40,7 @@ pub struct NewPackageVersion<'a> {
 /// crate. A real calendar-date format is later-phase polish, not a
 /// foundation concern.
 fn now_stamp() -> String {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs()
-        .to_string()
+    unix_secs().to_string()
 }
 
 /// Publishes a new version. Versions are immutable: the version entry is

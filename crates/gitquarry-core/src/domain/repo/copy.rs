@@ -1,7 +1,6 @@
 //! Forks and copies from a template.
 
 use super::super::new_repo;
-use super::now_secs;
 use crate::app::{AppContext, ResolvedRepo};
 use crate::owner_quota::{self, HeldRoom};
 use crate::storage::entities::{OwnerRef, RepoConfig};
@@ -9,6 +8,7 @@ use crate::storage::remote::{Manifest, PACK_CATALOG_SUFFIX, PublishedReleases};
 use crate::storage::uid::Uid;
 use crate::storage::{self};
 use anyhow::{Result, bail};
+use gitquarry_wire::time::unix_secs;
 
 /// Holds room in `owner`'s quota for a copy of the repo whose config is
 /// `config`, to keep until the copy is stored. Only what the copy gets is
@@ -140,11 +140,11 @@ pub async fn fork(
         archived: false,
         deleted_at: None,
         purge_started_at: None,
-        created_at: Some(now_secs()),
+        created_at: Some(unix_secs()),
         updated_at: None,
         // A byte-for-byte copy landing right now is itself a content change
         // for the new repo, same as a push or a mirror sync would be.
-        last_push: Some(now_secs()),
+        last_push: Some(unix_secs()),
         last_push_commits: None,
         last_push_branch: None,
         // A real byte-for-byte copy (`copy_contents_to`), unlike
@@ -253,11 +253,11 @@ pub async fn create_from_template(
         archived: false,
         deleted_at: None,
         purge_started_at: None,
-        created_at: Some(now_secs()),
+        created_at: Some(unix_secs()),
         updated_at: None,
         // Same reasoning as `fork`'s own doc comment on this field: a
         // byte-for-byte copy landing right now is itself a content change.
-        last_push: Some(now_secs()),
+        last_push: Some(unix_secs()),
         last_push_commits: None,
         last_push_branch: None,
         // Same reasoning as `fork`'s own doc comment on this field: a real

@@ -34,6 +34,7 @@ use gitquarry_core::app::ResolvedRepo;
 use gitquarry_core::storage::entities::OwnerRef;
 use gitquarry_core::storage::remote::ReleaseMeta;
 use gitquarry_forge_clients::{RemoteAsset, RemoteRelease};
+use gitquarry_wire::time::unix_secs;
 use plan::{AssetPlan, LocalView, RemoteView, plan_asset, remote_unchanged};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
@@ -456,7 +457,7 @@ pub(super) async fn sync_tag(
     } = tag_assets;
     let tag = target.tag;
     let mirror = target.mirror;
-    let now = super::pass::now_unix();
+    let now = unix_secs();
     let mut status = BTreeMap::new();
 
     let mut uploaded: BTreeMap<&str, &RemoteAsset> = listed

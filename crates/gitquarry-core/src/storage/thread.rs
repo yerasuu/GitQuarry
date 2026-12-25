@@ -13,6 +13,7 @@ use crate::crypto::Cipher;
 use anyhow::{Context, Result, bail};
 use futures::stream::{self, StreamExt};
 use gitquarry_wire::PartialListing;
+use gitquarry_wire::time::unix_nanos;
 use s3db::Collection;
 use serde::Serialize;
 
@@ -28,13 +29,6 @@ fn thread_key(at_nanos: u128) -> String {
     format!("{at_nanos:032}-{:08x}", rand::random::<u32>())
 }
 
-fn now_nanos() -> u128 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos()
-}
-
 /// Appends `value` under a fresh [`thread_key`]. Shared by every append-only,
 /// chronologically-keyed collection hanging off an MR or issue, with the same
 /// "a `Cas::Conflict` here can only mean a key collision" contract.
@@ -45,7 +39,7 @@ pub async fn append_to_thread<T: Serialize + Sync>(
     value: &T,
     what: &str,
 ) -> Result<()> {
-    let key = thread_key(now_nanos());
+    let key = thread_key(unix_nanos());
     match collection.put(backend, cipher, &key, value, None).await? {
         Cas::Ok => Ok(()),
         Cas::Conflict => {

@@ -49,12 +49,4 @@ pub use protection::{
 pub(crate) use refs::delete_branch_at;
 pub use refs::{TagHasRelease, create_tag, delete_branch, delete_tag, set_default_branch};
 pub use rename::{MoveOverQuota, MoveUnsettled, NameTrouble, audited_new_name, rename, rename_over};
-use std::time::{SystemTime, UNIX_EPOCH};
 pub use upkeep::{toggle_star, toggle_watch, update_primary_language, update_search_index};
-
-pub(in crate::domain) fn now_secs() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs()
-}

@@ -16,6 +16,7 @@ use gitquarry_core::backup::schedule;
 use gitquarry_core::domain::server_settings;
 use gitquarry_core::storage;
 use gitquarry_core::storage::entities::ServerSettings;
+use gitquarry_wire::time::unix_secs;
 use maud::{Markup, PreEscaped, html};
 use std::sync::Arc;
 use tracing::warn;
@@ -137,10 +138,7 @@ fn render_backup_page(
 ) -> Markup {
     use gitquarry_i18n::web::settings as t;
     let selection = Selection::from_settings(settings);
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs();
+    let now = unix_secs();
     html! {
         div id="backup-body" {
             (saved_in_bucket_prose(Applies::Live, locale))

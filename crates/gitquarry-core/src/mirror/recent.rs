@@ -15,11 +15,12 @@ use crate::crypto::Cipher;
 use crate::storage::Backend;
 use crate::storage::uid::Uid;
 use anyhow::Result;
+use gitquarry_wire::time::unix_secs;
 use s3db::{Singleton, Update};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 const RECENT_MIRRORS: Singleton = Singleton::new(".conf/index/mirrors-recent.json");
 
@@ -74,13 +75,6 @@ fn debounce_passes(uid: &str) -> bool {
     true
 }
 
-fn now_secs() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs()
-}
-
 /// Records that `uid`'s mirror was just opened by a real request. Silent on
 /// failure, and debounced per process: losing an entry costs one cold sync
 /// after the next restart, never correctness, and this runs on the same
@@ -89,7 +83,7 @@ pub async fn record_use(backend: &dyn Backend, cipher: &Cipher, uid: &Uid) {
     if !debounce_passes(uid.as_str()) {
         return;
     }
-    let now = now_secs();
+    let now = unix_secs();
     let _ = RECENT_MIRRORS
         .update::<RecentMirrors, _>(backend, cipher, |recent| {
             recent.entries.retain(|e| e.uid != *uid);
@@ -114,7 +108,7 @@ pub async fn record_use(backend: &dyn Backend, cipher: &Cipher, uid: &Uid) {
 /// [`super::gc::prewarm_recent_mirrors`] syncs at startup.
 pub async fn recent_uids(backend: &dyn Backend, cipher: &Cipher, max_age: Duration) -> Result<Vec<Uid>> {
     let (recent, _etag) = RECENT_MIRRORS.get::<RecentMirrors>(backend, cipher).await?;
-    let cutoff = now_secs().saturating_sub(max_age.as_secs());
+    let cutoff = unix_secs().saturating_sub(max_age.as_secs());
     Ok(recent
         .entries
         .into_iter()

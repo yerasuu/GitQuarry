@@ -1,5 +1,5 @@
 use super::rejection::{RejectionKind, reject};
-use super::{WRITE_ATTEMPTS, encode_hex, msg, release_not_found};
+use super::{WRITE_ATTEMPTS, msg, release_not_found};
 use crate::app::{AppContext, ResolvedRepo};
 use crate::git;
 use crate::owner_quota::{self, HeldRoom, OverQuota};
@@ -8,6 +8,7 @@ use crate::storage::{Cas, cas_retry_backoff};
 use anyhow::{Context, Result};
 use axum::body::{Body, Bytes};
 use futures::stream;
+use gitquarry_wire::hex;
 use gitquarry_wire::time::now_stamp;
 use sha2::{Digest, Sha256};
 use std::path::Path;
@@ -88,7 +89,7 @@ impl Spool {
         Ok(SpooledAsset {
             path: self.path,
             size: self.size,
-            sha256: encode_hex(&self.hasher.finalize()),
+            sha256: hex::encode(&self.hasher.finalize()),
         })
     }
 }
@@ -446,7 +447,7 @@ pub async fn generate_source_archives(
     let _room = hold_asset_room(ctx, resolved, (tar_gz.len() + zip.len()) as u64, locale).await?;
 
     for (fmt, bytes) in [("tar.gz", tar_gz), ("zip", zip)] {
-        let sha256 = encode_hex(&Sha256::digest(&bytes));
+        let sha256 = hex::encode(&Sha256::digest(&bytes));
         let size = bytes.len() as u64;
         let filename = git::browse::archive_filename(repo_name, tag, fmt);
         let tmp = tempfile::Builder::new()

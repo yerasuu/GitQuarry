@@ -23,7 +23,6 @@ pub mod peer_repos;
 pub mod rate_limit;
 pub mod sister;
 pub mod state;
-mod time;
 pub mod user_error;
 pub mod validate;
 pub mod web;

@@ -8,6 +8,7 @@
 use super::scan::{Entries, Undecodable, read_entries};
 use anyhow::{Result, bail};
 use gitquarry_wire::Uid;
+use gitquarry_wire::time::unix_nanos;
 use s3db::{Backend, Cas, Collection};
 use s3db_crypto::Cipher;
 use serde::Serialize;
@@ -15,13 +16,6 @@ use serde::de::DeserializeOwned;
 
 fn thread_key(at_nanos: u128) -> String {
     format!("{at_nanos:032}-{:08x}", rand::random::<u32>())
-}
-
-fn now_nanos() -> u128 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos()
 }
 
 /// Appends `value` under a fresh [`thread_key`] — same "a `Cas::Conflict`
@@ -33,7 +27,7 @@ pub async fn append_to_thread<T: Serialize + Sync>(
     value: &T,
     what: &str,
 ) -> Result<()> {
-    let key = thread_key(now_nanos());
+    let key = thread_key(unix_nanos());
     match collection.put(backend, cipher, &key, value, None).await? {
         Cas::Ok => Ok(()),
         Cas::Conflict => {

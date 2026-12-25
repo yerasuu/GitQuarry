@@ -16,6 +16,7 @@ use crate::lease::{self, Lease};
 use crate::maintenance::repack::ReadKeptObjects;
 use crate::storage::entities::ServerSettings;
 use anyhow::{Context, Result};
+use gitquarry_wire::time::unix_secs;
 use std::sync::Arc;
 use std::time::Duration;
 use tracing::{debug, info, warn};
@@ -209,10 +210,7 @@ async fn execute(
         return Ok(());
     }
     if let Some(days) = settings.backup_delete_grace_days.filter(|_| resolved.replica) {
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_secs();
+        let now = unix_secs();
         let outcome = prune::prune_replica(
             backend,
             &resolved.backend,
@@ -341,9 +339,6 @@ async fn due(ctx: &AppContext) -> Result<bool> {
     // destination would just have the two fight over the same keys — wait
     // for the interval to pass from when it *started* before trying again.
     let since = last.finished_at.unwrap_or(last.started_at);
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs();
+    let now = unix_secs();
     Ok(now.saturating_sub(since) >= interval(&settings).as_secs())
 }

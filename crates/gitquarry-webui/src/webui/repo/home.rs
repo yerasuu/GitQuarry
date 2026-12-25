@@ -9,6 +9,7 @@ use axum::response::Html;
 use gitquarry_core::app::AppContext;
 use gitquarry_core::storage::entities::Visibility;
 use gitquarry_core::{domain, storage};
+use gitquarry_wire::time::unix_secs;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use tokio::task::JoinSet;
@@ -203,10 +204,7 @@ pub(crate) async fn handler_index(
         .and_then(|h| h.split(':').next())
         .unwrap_or("<host>");
     let ssh_port = ctx.ssh_bind.rsplit_once(':').map(|(_, p)| p).unwrap_or(&ctx.ssh_bind);
-    let now_unix = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs();
+    let now_unix = unix_secs();
 
     // `#repo-list`'s own inner content, factored out so the async path below
     // (live search-as-you-type, `style/app.js`'s `data-live-search`) can

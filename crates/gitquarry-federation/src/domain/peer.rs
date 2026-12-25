@@ -6,7 +6,6 @@ use crate::access::{self, sister_index};
 use crate::entities::{Peer, PeerAccessLevel};
 use crate::instance_client::{PeerCallError, check_git_base_url, verify_instance};
 use crate::sister::{self, BanAction, BanEventWire};
-use crate::time::now_secs;
 use crate::user_error::UserError;
 use crate::validate::{
     PeerTransport, require_same_host, validate_ban_reason, validate_git_base_url, validate_web_base_url,
@@ -15,7 +14,7 @@ use anyhow::{Context, Result};
 use gitquarry_i18n::web::federation_peers as t;
 use gitquarry_wire::Uid;
 use gitquarry_wire::address::shown_url;
-use gitquarry_wire::time::format_unix_secs;
+use gitquarry_wire::time::{format_unix_secs, unix_secs};
 use s3db::{Backend, Cas, Cipher};
 
 /// Create-only: `Ok(None)` if a peer with this `name` already exists.
@@ -167,7 +166,7 @@ pub(crate) async fn check_new(
         name: name.to_string(),
         web_base_url: web_base_url.to_string(),
         git_base_url: git_base_url.to_string(),
-        linked_at: format_unix_secs(now_secs()),
+        linked_at: format_unix_secs(unix_secs()),
         access_level,
         auto_linked,
         link_id: Uid::new().to_string(),
@@ -340,7 +339,7 @@ pub async fn ban(
     };
     peer.banned = true;
     peer.ban_reason = Some(reason.to_string());
-    peer.banned_at = Some(format_unix_secs(now_secs()));
+    peer.banned_at = Some(format_unix_secs(unix_secs()));
     peer.banned_by = banned_by.to_string();
     let taken_from = peer.synced_from_sister.take();
     if taken_from.is_some() {

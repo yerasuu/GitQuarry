@@ -17,6 +17,7 @@ use gitquarry_core::crypto::Cipher;
 use gitquarry_core::storage::removal::delete_confirmed;
 use gitquarry_core::storage::uid::Uid;
 use gitquarry_core::storage::{Backend, Cas, REPOS_PREFIX};
+use gitquarry_wire::time::unix_secs;
 use s3db::Collection;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -239,15 +240,8 @@ pub(super) fn push_hex(name: &mut String, text: &str) {
     }
 }
 
-fn unix_now() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs()
-}
-
 pub(super) fn now() -> String {
-    gitquarry_core::storage::audit::format_unix_secs(unix_now())
+    gitquarry_core::storage::audit::format_unix_secs(unix_secs())
 }
 
 /// Prefix of every applied-deletion record's name. Ref entries start with
@@ -605,7 +599,7 @@ async fn write_applied(
     decided_by: &str,
     decided_at: Option<String>,
 ) -> Result<String> {
-    let secs = unix_now();
+    let secs = unix_secs();
     let created_at = gitquarry_core::storage::audit::format_unix_secs(secs);
     let name = format!(
         "{APPLIED_PREFIX}{}-{secs}",
@@ -691,7 +685,7 @@ pub(crate) async fn purge_expired_applied(ctx: &AppContext, uid: &Uid, mirror: &
 
 /// The `created_at` before which a record of `mirror` has expired.
 pub(super) fn retention_cutoff(mirror: &ExternalMirror) -> String {
-    gitquarry_core::storage::audit::format_unix_secs(unix_now().saturating_sub(mirror.applied_retention().as_secs()))
+    gitquarry_core::storage::audit::format_unix_secs(unix_secs().saturating_sub(mirror.applied_retention().as_secs()))
 }
 
 /// Whether `record` was created before `cutoff`. A record with no readable

@@ -1,11 +1,11 @@
 //! Soft delete, restore within the grace window, and purge.
 
-use super::now_secs;
 use crate::app::{AppContext, ResolvedRepo};
 use crate::auth::access;
 use crate::storage::entities::RepoConfig;
 use crate::storage::{self, Cas};
 use anyhow::{Context, Result, bail};
+use gitquarry_wire::time::unix_secs;
 
 /// How long a soft-deleted repo (`RepoConfig::deleted_at` set) survives
 /// before `mirror::deleted_repo_sweep` calls [`purge`] on it. Fixed rather
@@ -17,7 +17,7 @@ pub const DELETE_GRACE_SECS: u64 = 30 * 24 * 60 * 60;
 /// `deleted_at` — `0` once expired (the sweep hasn't necessarily run yet,
 /// but nothing should present this as "still recoverable").
 pub fn grace_seconds_remaining(deleted_at: u64) -> u64 {
-    DELETE_GRACE_SECS.saturating_sub(now_secs().saturating_sub(deleted_at))
+    DELETE_GRACE_SECS.saturating_sub(unix_secs().saturating_sub(deleted_at))
 }
 
 /// Soft-delete: stamps `deleted_at` and hides the repo from
@@ -105,7 +105,7 @@ async fn set_deleted_at_over(
         _ => {}
     }
     let config = RepoConfig {
-        deleted_at: matches!(deletion, Deletion::Delete).then(now_secs),
+        deleted_at: matches!(deletion, Deletion::Delete).then(unix_secs),
         ..current
     };
     let backend = ctx.backend();
@@ -200,7 +200,7 @@ async fn purge_at(
         bail!("repo isn't deleted");
     }
     let claimed = RepoConfig {
-        purge_started_at: current.purge_started_at.or_else(|| Some(now_secs())),
+        purge_started_at: current.purge_started_at.or_else(|| Some(unix_secs())),
         ..current
     };
     let backend = ctx.backend();

@@ -25,12 +25,13 @@ pub mod command;
 pub(super) mod keys;
 
 use super::epoch::published_epoch;
-use super::log::{PublishLog, log_collection, unix_now};
+use super::log::{PublishLog, log_collection};
 use super::{PublishMirror, publish_mirrors_collection};
 use anyhow::{Context, Result, bail};
 use gitquarry_core::crypto::Cipher;
 use gitquarry_core::storage::uid::Uid;
 use gitquarry_core::storage::{Backend, REPOS_PREFIX};
+use gitquarry_wire::time::unix_secs;
 use keys::EpochKeys;
 use std::collections::BTreeMap;
 use tracing::warn;
@@ -124,7 +125,7 @@ pub async fn plan(backend: &dyn Backend, cipher: &Cipher, repo: Option<&Uid>, gr
         None => format!("{REPOS_PREFIX}/"),
     };
     let listing = keys::classify(backend.list_prefix(&prefix).await?);
-    let now = unix_now();
+    let now = unix_secs();
     let grace = u64::from(grace_days) * DAY_SECS;
     let mut mirrors = Vec::with_capacity(listing.mirrors.len());
     for ((uid, mirror_id), epochs) in listing.mirrors {
@@ -189,7 +190,7 @@ pub async fn apply(backend: &dyn Backend, cipher: &Cipher, report: &mut GcReport
                 continue;
             }
         };
-        let now = unix_now();
+        let now = unix_secs();
         let mut deleted = Vec::new();
         for epoch in mirror.epochs.iter_mut().filter(|e| e.verdict == Verdict::Removable) {
             epoch.verdict = state.verdict(epoch.epoch, now, grace);

@@ -4,11 +4,10 @@
 
 use crate::access;
 use crate::entities::AccessToken;
-use crate::time::now_secs;
 use crate::user_error::UserError;
 use anyhow::{Context, Result};
 use gitquarry_wire::Uid;
-use gitquarry_wire::time::format_unix_secs;
+use gitquarry_wire::time::{format_unix_secs, unix_secs};
 use s3db::{Backend, Cas, Cipher, txn};
 use std::collections::BTreeSet;
 
@@ -53,7 +52,7 @@ pub async fn create(
 
     let Ceiling { write, merge } = ceiling.into();
     let secret = access::generate_secret();
-    let expires_at = expires_in_days.map(|days| format_unix_secs(now_secs() + u64::from(days) * 86400));
+    let expires_at = expires_in_days.map(|days| format_unix_secs(unix_secs() + u64::from(days) * 86400));
     let token = AccessToken {
         uid: Uid::new(),
         owner: owner.to_string(),
@@ -62,7 +61,7 @@ pub async fn create(
         repos,
         write,
         merge,
-        created_at: format_unix_secs(now_secs()),
+        created_at: format_unix_secs(unix_secs()),
         expires_at,
         last_used_at: None,
     };

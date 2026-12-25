@@ -4,6 +4,7 @@
 //! go (`docs/external-mirror-concept.md` §9.1).
 
 use crate::RemoteAsset;
+use gitquarry_wire::hex;
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use tempfile::TempDir;
@@ -101,16 +102,6 @@ impl DownloadedAsset {
     }
 }
 
-pub(crate) fn hex(bytes: &[u8]) -> String {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for byte in bytes {
-        out.push(char::from(HEX[usize::from(byte >> 4)]));
-        out.push(char::from(HEX[usize::from(byte & 0x0f)]));
-    }
-    out
-}
-
 /// What [`upload_body`] reports once the body is read: the sha256 hex of
 /// exactly `size` bytes, or why the source did not hold that many.
 pub(crate) type UploadDigest = oneshot::Receiver<Result<String, AssetError>>;
@@ -134,7 +125,7 @@ impl UploadSource {
             && let Some(report) = self.report.take()
         {
             // The receiver is gone only when the upload was abandoned.
-            let _ = report.send(Ok(hex(&hasher.finalize())));
+            let _ = report.send(Ok(hex::encode(&hasher.finalize())));
         }
     }
 
@@ -225,7 +216,7 @@ pub(crate) async fn spool_download(
     if size != expected {
         return Err(AssetError::SizeMismatch { expected }.into());
     }
-    let sha256 = hex(&hasher.finalize());
+    let sha256 = hex::encode(&hasher.finalize());
     if let Some(expected) = asset.sha256.as_deref()
         && !expected.eq_ignore_ascii_case(&sha256)
     {

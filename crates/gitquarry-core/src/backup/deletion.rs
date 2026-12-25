@@ -4,14 +4,15 @@
 //! grace window, as soon as the server starts. A backup taken inside that window
 //! carries the old `deleted_at`, and by the time it is used the window is over.
 
+use crate::backup::inventory;
 use crate::backup::pager::KeyPages;
 use crate::backup::report::BackupRun;
-use crate::backup::{inventory, snapshot};
 use crate::crypto::Cipher;
 use crate::storage::entities::RepoConfig;
 use crate::storage::uid::Uid;
 use crate::storage::{Backend, Cas, get_json, settings};
 use anyhow::{Context, Result, bail};
+use gitquarry_wire::time::unix_secs;
 use std::sync::Arc;
 use tracing::warn;
 
@@ -35,7 +36,7 @@ pub enum DeletionOutcome {
 
 fn deleted_now(config: RepoConfig) -> RepoConfig {
     RepoConfig {
-        deleted_at: Some(snapshot::now_secs()),
+        deleted_at: Some(unix_secs()),
         // The claim of a purge that isn't running here: kept, it would make the
         // deletion impossible to undo.
         purge_started_at: None,

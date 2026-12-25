@@ -15,10 +15,10 @@
 //! see `docs/federation-binary-split-concept.md` section 3B.
 
 use crate::entities::AccessToken;
-use crate::time::now_secs;
 use anyhow::{Result, bail};
 use gitquarry_wire::Uid;
-use gitquarry_wire::time::format_unix_secs;
+use gitquarry_wire::hex;
+use gitquarry_wire::time::{format_unix_secs, unix_secs};
 use s3db::{Backend, Cipher, Collection};
 use sha2::{Digest, Sha256};
 
@@ -45,21 +45,13 @@ pub fn validate_token_label(label: &str) -> Result<()> {
 /// bearer secret, not just a collision-resistant identifier.
 pub fn generate_secret() -> String {
     let raw: [u8; 20] = rand::random();
-    format!("token_{}", encode_hex(&raw))
+    format!("token_{}", hex::encode(&raw))
 }
 
 /// SHA256 hex of a token secret — a plain fast digest, not Argon2: see
 /// [`AccessToken::token_hash`]'s doc comment for why.
 pub fn hash_token(secret: &str) -> String {
-    encode_hex(&Sha256::digest(secret.as_bytes()))
-}
-
-fn encode_hex(bytes: &[u8]) -> String {
-    use std::fmt::Write;
-    bytes.iter().fold(String::with_capacity(bytes.len() * 2), |mut s, b| {
-        let _ = write!(s, "{b:02x}");
-        s
-    })
+    hex::encode(&Sha256::digest(secret.as_bytes()))
 }
 
 fn owner_index(owner: &str) -> Collection {
@@ -121,7 +113,7 @@ pub async fn resolve_by_token(
         return Ok(None);
     }
     if let Some(expires_at) = &token.expires_at
-        && expires_at.as_str() <= format_unix_secs(now_secs()).as_str()
+        && expires_at.as_str() <= format_unix_secs(unix_secs()).as_str()
     {
         return Ok(None);
     }
@@ -136,6 +128,6 @@ pub async fn touch_token_last_used(backend: &dyn Backend, cipher: &Cipher, token
     let Ok((Some(mut fresh), etag)) = AccessToken::get(backend, cipher, token.uid.as_str()).await else {
         return;
     };
-    fresh.last_used_at = Some(format_unix_secs(now_secs()));
+    fresh.last_used_at = Some(format_unix_secs(unix_secs()));
     let _ = fresh.put(backend, cipher, etag.as_deref()).await;
 }

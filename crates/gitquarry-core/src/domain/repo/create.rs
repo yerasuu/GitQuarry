@@ -1,7 +1,6 @@
 //! Creating a repo and deriving its name.
 
 use super::super::new_repo;
-use super::now_secs;
 use super::rename::move_back;
 use crate::app::{AppContext, ResolvedRepo};
 use crate::crypto::Cipher;
@@ -11,6 +10,7 @@ use crate::storage::uid::Uid;
 use crate::storage::{self, Backend, Cas};
 use crate::validate;
 use anyhow::{Result, bail};
+use gitquarry_wire::time::unix_secs;
 use std::sync::Arc;
 
 /// The display name and full name of a new repo typed as `name` under
@@ -75,7 +75,7 @@ pub async fn create(
         description,
         owner,
         visibility,
-        created_at: Some(now_secs()),
+        created_at: Some(unix_secs()),
         ..Default::default()
     };
     let stored = new_repo::store(

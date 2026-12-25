@@ -11,6 +11,7 @@
 pub mod address;
 pub mod artifacts;
 mod audit;
+pub mod hex;
 mod instance;
 pub mod ipc;
 mod listing;

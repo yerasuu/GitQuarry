@@ -21,6 +21,7 @@ use crate::force::{self, ForceDirection, ForceRefused, ForceRequest, ForcedStatu
 use anyhow::Result;
 use gitquarry_core::app::{AppContext, ResolvedRepo};
 use gitquarry_core::storage::uid::Uid;
+use gitquarry_wire::time::unix_secs;
 use std::collections::BTreeSet;
 use std::path::Path;
 use std::time::Duration;
@@ -137,7 +138,7 @@ pub(crate) async fn winner(
         OnDiverge::LocalWins => Some(ForceDirection::LocalWins),
         OnDiverge::RemoteWins => Some(ForceDirection::RemoteWins),
         OnDiverge::NewestWins => {
-            let latest = unix_now().saturating_add(MAX_FUTURE_SKEW.as_secs());
+            let latest = unix_secs().saturating_add(MAX_FUTURE_SKEW.as_secs());
             let trusted = |date: Option<i64>| date.filter(|d| *d > 0 && u64::try_from(*d).is_ok_and(|d| d <= latest));
             let local_date = trusted(crate::git_remote::object_date(bare_repo, local).await?);
             let remote_date = trusted(crate::git_remote::object_date(bare_repo, remote).await?);
@@ -148,13 +149,6 @@ pub(crate) async fn winner(
             }
         }
     })
-}
-
-fn unix_now() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs()
 }
 
 /// Applies each candidate in order, as `mirror:<id>`, through
