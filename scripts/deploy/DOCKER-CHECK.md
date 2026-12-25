@@ -110,8 +110,8 @@ Podman, run `down` before `up -d` when the containers already exist (see
 ## 5. Blue/green with modules
 
 ```sh
-# RUNTIME_MODULES=tracker,artifacts goes in deploy.conf; remove [federation],
-# which the blue/green file has no service for
+# RUNTIME_MODULES=tracker,artifacts goes in deploy.conf; with [federation], add
+# `federation` there and gitquarry-federation-blue to the `up` below
 docker build -f deploy/Dockerfile -t gitquarry:0.7.0 .
 GITQUARRY_IMAGE=gitquarry:0.7.0 docker compose -f deploy/docker-compose.bluegreen.yml \
   --profile blue --profile modules-blue up -d gitquarry-blue gitquarry-tracker-blue gitquarry-artifacts-blue

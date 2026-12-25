@@ -110,9 +110,9 @@ services:
 
   # Optional modules per colour, the blue/green counterpart of
   # docker-compose.yml's module services. Each colour's modules share
-  # that colour's network namespace, so `internal_bind`, `tracker_url` and
-  # `artifacts_url` name the same loopback ports in both colours without a
-  # clash, and run that colour's image (core and modules are one release).
+  # that colour's network namespace, so `internal_bind`, `tracker_url`,
+  # `artifacts_url` and `federation_url` name the same loopback ports in both
+  # colours without a clash, and run that colour's image (core and modules are one release).
   # The profile is per colour (`modules-blue`, `modules-green`) because a
   # plain `modules` profile would start both colours' modules, and two
   # releases of a module must never write the bucket at once
@@ -157,6 +157,23 @@ services:
     volumes:
       - ${GITQUARRY_CONFIG_DIR:-..}/gitquarry-artifacts.toml:/app/gitquarry-artifacts.toml:ro
 
+  gitquarry-federation-blue:
+    profiles: [modules-blue]
+    image: ${GITQUARRY_IMAGE:-gitquarry:latest}
+    entrypoint: ["gitquarry-federation"]
+    command: []
+    network_mode: "service:gitquarry-blue"
+    depends_on:
+      - gitquarry-blue
+    restart: unless-stopped
+    stop_grace_period: 150s
+    healthcheck:
+      disable: true
+    environment:
+      - GITQUARRY_FEDERATION_CONFIG=/app/gitquarry-federation.toml
+    volumes:
+      - ${GITQUARRY_CONFIG_DIR:-..}/gitquarry-federation.toml:/app/gitquarry-federation.toml:ro
+
   gitquarry-tracker-green:
     profiles: [modules-green]
     image: ${GITQUARRY_IMAGE:-gitquarry:latest}
@@ -190,6 +207,23 @@ services:
       - GITQUARRY_ARTIFACTS_CONFIG=/app/gitquarry-artifacts.toml
     volumes:
       - ${GITQUARRY_CONFIG_DIR:-..}/gitquarry-artifacts.toml:/app/gitquarry-artifacts.toml:ro
+
+  gitquarry-federation-green:
+    profiles: [modules-green]
+    image: ${GITQUARRY_IMAGE:-gitquarry:latest}
+    entrypoint: ["gitquarry-federation"]
+    command: []
+    network_mode: "service:gitquarry-green"
+    depends_on:
+      - gitquarry-green
+    restart: unless-stopped
+    stop_grace_period: 150s
+    healthcheck:
+      disable: true
+    environment:
+      - GITQUARRY_FEDERATION_CONFIG=/app/gitquarry-federation.toml
+    volumes:
+      - ${GITQUARRY_CONFIG_DIR:-..}/gitquarry-federation.toml:/app/gitquarry-federation.toml:ro
 
 networks:
   expose-public:

@@ -120,7 +120,7 @@ second server pointed at either refuses to start. The lock is `flock`, so it
 holds across containers on one host but not on NFS or across hosts. Only HTTP goes through Traefik: ssh is published on a host port per
 colour (2222 blue, 2223 green) until the ssh relay (#314) exists. The flip
 between colours is the deploy script's job (#309), not the compose file's.
-Each colour runs its own tracker and registry on its own release under the
+Each colour runs its own tracker, registry and federation on its own release under the
 `modules-blue`/`modules-green` profiles (`RUNTIME_MODULES` for the deploy
 script); only one release of a module runs at a time, so a deploy stops the
 old colour's modules before it starts the new colour (see

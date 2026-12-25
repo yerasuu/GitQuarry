@@ -245,8 +245,8 @@ For the operator's own tools, only called here:
 
 ## Modules
 
-An instance with `[tracker]` or `[artifacts]` deploys blue/green too, with
-one rule: **two releases of a module never run at once.** A rolling deploy
+An instance with `[tracker]`, `[artifacts]` or `[federation]` deploys
+blue/green too, with one rule: **two releases of a module never run at once.** A rolling deploy
 stops the serving colour's modules (only them: its core keeps serving git
 and the web UI) before it starts the new colour with its own modules.
 
@@ -283,12 +283,15 @@ Same release, two processes: safe by construction.
   (up to 10 minutes). Tested with two real processes by
   `crates/gitquarry-artifacts/tests/service/two_processes.rs`.
 
+`gitquarry-federation` has not been analysed for two processes on one bucket,
+and the deploy needs no such analysis: the rule above never lets two run.
+
 Two releases, one process each: not proven, and refused here.
 
 - No module checks the bucket's data revision: `ensure_readable` and the
   reader floor (release-compat.md, rule 5) are core's only
-  (`gitquarry-core/src/migrations`); `gitquarry-tracker` and
-  `gitquarry-artifacts` never call them.
+  (`gitquarry-core/src/migrations`); `gitquarry-tracker`,
+  `gitquarry-artifacts` and `gitquarry-federation` never call them.
 - Records are serde structs without `deny_unknown_fields` or a catch-all:
   an older module that rewrites an object a newer one wrote drops the new
   fields with a valid CAS (the same loss release-compat.md lists for
@@ -310,8 +313,8 @@ Two releases, one process each: not proven, and refused here.
   namespace (`network_mode: service:gitquarry-COLOUR` in
   `deploy/docker-compose.bluegreen.yml`), as in `docker-compose.yml`. So
   `internal_bind` (loopback only: `require_loopback` in
-  `gitquarry-core/src/config/mod.rs`), `tracker_url`, `artifacts_url` and
-  the modules' `listen` and `core_internal_url` hold the same values for
+  `gitquarry-core/src/config/mod.rs`), `tracker_url`, `artifacts_url`,
+  `federation_url` and the modules' `listen` and `core_internal_url` hold the same values for
   both colours and one shared `gitquarry.toml` and module file each. A
   runtime without namespaces (the test adapter) gives each colour its own
   ports instead, e.g. with `GITQUARRY__TRACKER__INTERNAL_BIND` and
@@ -339,7 +342,9 @@ Two releases, one process each: not proven, and refused here.
 
 From `stop-modules` to the flip (start, `/_readyz`, smoke) the old colour
 serves git over ssh and HTTP and the web UI, but its issue, board,
-milestone and package routes fail. With a Traefik health check on
+milestone, package and federation routes fail (peers' requests included).
+Federation's gossip table lives in memory, so the new process fills it again
+from `seed_peers` and its ticks. With a Traefik health check on
 `/_readyz` the old colour drops out of rotation at that moment instead, and
 everything answers 503 until the flip. Either way the window lasts as
 long as the new colour takes to pass its gates. A gate failure brings the old colour's modules back
@@ -348,16 +353,18 @@ before the deploy; a failure there is exit 4.
 
 ### Setting it up
 
-1. `deploy.conf`: `RUNTIME_MODULES=tracker`, `artifacts` or
-   `tracker,artifacts` (the adapter rejects anything else).
-2. `gitquarry-tracker.toml` and `gitquarry-artifacts.toml` next to
-   `gitquarry.toml`, as for `docker-compose.yml` (docs/docker.md,
-   Docker); `gitquarry.toml` holds the matching sections with the same
+1. `deploy.conf`: `RUNTIME_MODULES=` with the modules the instance runs, any
+   of `tracker`, `artifacts` and `federation`, comma-separated (the adapter
+   rejects anything else).
+2. Their `gitquarry-tracker.toml`, `gitquarry-artifacts.toml` and
+   `gitquarry-federation.toml` next to `gitquarry.toml`, as for
+   `docker-compose.hub.yml`; `gitquarry.toml` holds the matching sections with the same
    `internal_token`.
 3. Bootstrap the serving colour with its modules:
    `docker compose -f deploy/docker-compose.bluegreen.yml --profile blue
    --profile modules-blue up -d gitquarry-blue gitquarry-tracker-blue`
-   (plus `gitquarry-artifacts-blue`).
+   (plus `gitquarry-artifacts-blue` and `gitquarry-federation-blue`, as
+   configured).
 
 ## What the tests prove, and what they don't
 
