@@ -211,7 +211,7 @@ of a repo's settings say so while the mark is there.
 
 Nor does it run the scheduled backup, whose settings and destination are the
 source's: that destination is the replica itself. `gitquarry backup` and "run
-now" still work.
+now" still work. `/_settings/backup` says so while the mark is there.
 
 If a replica takes over from its source for good, first
 stop the backups that write to it, then delete `.conf/replica.json` with the

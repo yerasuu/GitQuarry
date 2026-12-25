@@ -157,6 +157,10 @@ msg!(settings_backup_dest_hint() {
     Locale::Es => "bucket:<nombre> es una seccion [buckets.<nombre>] de gitquarry.toml y es el unico destino que sobrevive perder la cuenta del proveedor. self solo hace snapshot, no replica.",
     Locale::En => "bucket:<name> is a [buckets.<name>] section of gitquarry.toml, and the only destination that survives losing the provider account. self only snapshots, it never replicates.",
 });
+msg!(settings_backup_on_replica() {
+    Locale::Es => "Este bucket es la réplica de un backup (.conf/replica.json): el backup periódico no se ejecuta aquí, aunque esté activado, porque su configuración es la del origen. «Ejecutar ahora» sí funciona.",
+    Locale::En => "This bucket is a backup's replica (.conf/replica.json): the scheduled backup doesn't run here even if it is on, because its settings are the source's. \"Run now\" still works.",
+});
 msg!(settings_backup_enabled_hint() {
     Locale::Es => "ejecutar el backup periodico",
     Locale::En => "run the backup on a schedule",

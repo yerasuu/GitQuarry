@@ -3,6 +3,7 @@
 use crate::support::*;
 use axum::http::StatusCode;
 use gitquarry_core::backup::inventory::Class;
+use gitquarry_core::backup::replica_mark;
 use gitquarry_core::backup::report::{self, BackupRun, Trigger};
 use gitquarry_core::storage::entities::ServerSettings;
 
@@ -240,4 +241,28 @@ async fn a_still_running_run_shows_no_duration_rather_than_zero() {
     let html = backup_page(&ServerSettings::default(), &[run]).await;
     assert!(html.contains(">running<"), "{html}");
     assert!(html.contains("<td>-</td>"), "{html}");
+}
+
+/// The schedule is off there whatever the form says, and the form alone looks
+/// as if it ran.
+#[tokio::test]
+async fn a_replica_says_that_its_schedule_does_not_run() {
+    const NOTICE: &str = "the scheduled backup doesn&#39;t run here";
+    let gq = Instance::new().await;
+    let root = gq.login("root").await;
+    let shown = async || {
+        gq.get("/_settings/backup", Some(&root))
+            .await
+            .body
+            .replace('\'', "&#39;")
+    };
+    assert!(!shown().await.contains(NOTICE));
+
+    gq.ctx
+        .backend()
+        .put_cas(replica_mark::KEY, b"mark".to_vec(), None)
+        .await
+        .unwrap();
+    let html = shown().await;
+    assert!(html.contains(NOTICE), "{html}");
 }

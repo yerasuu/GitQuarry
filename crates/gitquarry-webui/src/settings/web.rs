@@ -19,6 +19,7 @@ use axum::http::HeaderMap;
 use axum::response::{IntoResponse, Redirect, Response};
 use gitquarry_core::app::AppContext;
 use gitquarry_core::backup::inventory::Selection;
+use gitquarry_core::backup::replica_mark;
 use gitquarry_core::backup::report::{self, BackupRun, Outcome, Trigger};
 use gitquarry_core::backup::schedule;
 use gitquarry_core::domain::server_settings;
@@ -837,6 +838,7 @@ fn trigger_label(trigger: Trigger) -> &'static str {
 fn render_backup_page(
     settings: &ServerSettings,
     runs: &[BackupRun],
+    on_replica: bool,
     csrf: &str,
     message: Option<Flash>,
     locale: gitquarry_i18n::Locale,
@@ -851,6 +853,9 @@ fn render_backup_page(
         div id="backup-body" {
             (saved_in_bucket_prose(Applies::Live, locale))
             (PreEscaped(render_flash(message, locale)))
+            @if on_replica {
+                div class="flash flash-warn" role="status" { (t::settings_backup_on_replica(locale)) }
+            }
             (settings_section(&t::settings_backup_heading(locale), Some(&t::settings_backup_prose(locale)), html! {
                 form method="post" action="/_settings/backup" data-async data-async-target="#backup-body" {
                     (PreEscaped(csrf))
@@ -1002,9 +1007,10 @@ pub(crate) async fn handler_settings_backup_get(State(ctx): State_, headers: Hea
         return Ok(resp);
     }
     let (settings, _etag) = storage::settings::get_settings(ctx.backend().as_ref(), &ctx.cipher).await?;
+    let on_replica = replica_mark::is_replica(ctx.backend().as_ref()).await?;
     let runs = report::list_recent(ctx.backend().as_ref(), &ctx.cipher, report::LIST_LIMIT).await?;
     let locale = effective_locale(&ctx, &headers).await;
-    let content = render_backup_page(&settings, &runs, &csrf_field(&headers), None, locale);
+    let content = render_backup_page(&settings, &runs, on_replica, &csrf_field(&headers), None, locale);
     Ok(render_page(&ctx, &headers, "backup", content, locale).await)
 }
 
@@ -1019,11 +1025,19 @@ pub(crate) async fn handler_settings_backup_post(
     require_csrf(&headers, &form.csrf)?;
     let locale = effective_locale(&ctx, &headers).await;
     let (current, etag) = storage::settings::get_settings(ctx.backend().as_ref(), &ctx.cipher).await?;
+    let on_replica = replica_mark::is_replica(ctx.backend().as_ref()).await?;
 
     let settings = match build_backup_settings(&ctx, form, current.clone(), locale) {
         Ok(settings) => settings,
         Err(message) => {
-            let content = render_backup_page(&current, &[], &csrf_field(&headers), Some(Flash::Err(&message)), locale);
+            let content = render_backup_page(
+                &current,
+                &[],
+                on_replica,
+                &csrf_field(&headers),
+                Some(Flash::Err(&message)),
+                locale,
+            );
             if is_async(&headers) {
                 return Ok(axum::response::Html(content.into_string()).into_response());
             }
@@ -1044,7 +1058,7 @@ pub(crate) async fn handler_settings_backup_post(
     let notice = gitquarry_i18n::shared::saved_to_bucket(locale);
     let flash = saved.as_ref().map_or_else(|e| Flash::Err(e), |()| Flash::Ok(&notice));
     let runs = report::list_recent(ctx.backend().as_ref(), &ctx.cipher, report::LIST_LIMIT).await?;
-    let content = render_backup_page(&settings, &runs, &csrf_field(&headers), Some(flash), locale);
+    let content = render_backup_page(&settings, &runs, on_replica, &csrf_field(&headers), Some(flash), locale);
     if is_async(&headers) {
         return Ok(axum::response::Html(content.into_string()).into_response());
     }
@@ -1114,11 +1128,13 @@ pub(crate) async fn handler_settings_backup_run_post(
 
     let locale = effective_locale(&ctx, &headers).await;
     let (settings, _etag) = storage::settings::get_settings(ctx.backend().as_ref(), &ctx.cipher).await?;
+    let on_replica = replica_mark::is_replica(ctx.backend().as_ref()).await?;
     let runs = report::list_recent(ctx.backend().as_ref(), &ctx.cipher, report::LIST_LIMIT).await?;
     let started = gitquarry_i18n::web::settings::settings_backup_run_started(locale);
     let content = render_backup_page(
         &settings,
         &runs,
+        on_replica,
         &csrf_field(&headers),
         Some(Flash::Ok(&started)),
         locale,
