@@ -6,6 +6,7 @@
 //! top-level-route shape every other repo mutation set uses.
 
 use crate::auth::web::login;
+use crate::webui::markdown::ThreadMarkdown;
 use crate::webui::repo::components::unreadable_notice;
 use crate::webui::{AppError, csrf_field, repo_link, tracker_client};
 use axum::http::HeaderMap;
@@ -180,10 +181,12 @@ pub async fn render_milestones_list(
     let (milestones, unreadable) = (listed.items, listed.unreadable);
     let descriptions: Vec<&str> = milestones.iter().map(|m| m.description.as_str()).collect();
     let mentions = super::components::resolve_number_mentions(ctx, target, repo_name, &descriptions).await;
-    let description_of = |milestone: &MilestoneSummaryDto| {
-        crate::webui::markdown::render_with_mentions(&milestone.description, &mentions)
-    };
     let (open, closed): (Vec<_>, Vec<_>) = milestones.into_iter().partition(|m| m.status == MilestoneStatus::Open);
+    // In page order, so that the open ones are the last to lose their format.
+    let mut markdown = ThreadMarkdown::new(&mentions);
+    let mut render = |m: &MilestoneSummaryDto| markdown.render(&m.description);
+    let open_html: Vec<String> = open.iter().map(&mut render).collect();
+    let closed_html: Vec<String> = closed.iter().map(&mut render).collect();
     let can_manage = can_manage(ctx, headers, repo_name).await?;
     let csrf_html = csrf_field(headers);
 
@@ -197,15 +200,15 @@ pub async fn render_milestones_list(
         @if open.is_empty() {
             p class="muted" { (t::no_open_milestones_hint(locale)) }
         }
-        @for milestone in &open {
-            (render_milestone_row(milestone, &description_of(milestone), can_manage, repo_name, &csrf_html, locale))
+        @for (milestone, description) in open.iter().zip(&open_html) {
+            (render_milestone_row(milestone, description, can_manage, repo_name, &csrf_html, locale))
         }
         h3 class="subhead" { (t::closed_milestones_heading(locale)) }
         @if closed.is_empty() {
             p class="muted" { (t::no_closed_milestones_hint(locale)) }
         }
-        @for milestone in &closed {
-            (render_milestone_row(milestone, &description_of(milestone), can_manage, repo_name, &csrf_html, locale))
+        @for (milestone, description) in closed.iter().zip(&closed_html) {
+            (render_milestone_row(milestone, description, can_manage, repo_name, &csrf_html, locale))
         }
         @if can_manage {
             h3 class="subhead" { (t::new_milestone_heading(locale)) }

@@ -676,3 +676,22 @@ async fn the_milestone_edit_form_keeps_a_leading_newline_of_the_description() {
 
     assert!(html.contains(">\n\nfirst</textarea>"), "{html}");
 }
+
+/// As in a thread: a few KiB of table Markdown make megabytes of HTML, and
+/// this page renders every description at once.
+#[tokio::test]
+async fn milestone_descriptions_cannot_grow_the_page_without_bound() {
+    let f = tracker_fixture(&[]).await;
+    let bomb = format!("{}\n{}\n{}", "|a".repeat(500), "|-".repeat(500), "|b\n".repeat(500));
+    for n in 0..12 {
+        milestone::create(&f.tracker, &f.target, &format!("v{n}"), &bomb, "", "")
+            .await
+            .unwrap();
+    }
+
+    let html = view(&f, "view=milestones", None).await;
+
+    assert!(html.len() < 16 * 1024 * 1024, "{} bytes", html.len());
+    assert!(html.contains("<td>b</td>"), "no table at all");
+    assert!(html.contains("<pre>|a|a"), "nothing left as source");
+}
