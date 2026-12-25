@@ -372,7 +372,7 @@ These must be run in the strict pass unless noted. In the lab pass the guard is 
 | FED-H-019 | SEC | Verify oracle | `/_federation/sister/verify` with guesses | Answers only yes/no, requires the exact secret (constant time); rate-limited by IP only; staged secrets are 160 bit | none |
 | FED-H-020 | SEC | Sister secret in transit | Capture traffic in the lab | Secret is sent in a JSON body (handshake) and as bearer (events) over `http://` in the lab; in strict mode https only | `peer_transport.rs` family |
 | FED-H-021 | AM | Sister request when `own_*` unset | Request in UI | "sister requested locally ... set both" message; no half state shown as confirmed | none |
-| FED-H-022 | AE | Sister ended or deleted | On `/_peers` end the sister status (or withdraw a pending request); separately, delete a confirmed sister and re-add it | Secret deleted and the bans it brought lifted, without deleting the peer in the first case; a re-added peer starts with no secret. A banned sister can be cut loose without being unbanned | `sister_end.rs::a_banned_sister_can_be_cut_loose_and_deleted_without_the_sync_resuming`, `a_pending_sister_request_can_be_withdrawn`, `bans_of_a_sister_that_is_gone_are_lifted` |
+| FED-H-022 | AE | Sister ended or deleted | On `/_peers` end the sister status (or withdraw a pending request); separately, delete a confirmed sister and re-add it | Secret deleted and the bans it brought lifted, without deleting the peer in the first case; a re-added peer starts with no secret. A banned sister can be cut loose without being unbanned | `sister_end.rs::a_banned_sister_can_be_cut_loose_and_deleted_without_the_sync_resuming`, `a_pending_sister_request_can_be_withdrawn`, `bans_of_a_sister_that_is_gone_are_lifted`; the other side ends it too, told with the shared secret: `sister_end_notice.rs` |
 | FED-H-023 | AM | Replays | Replay a captured ban-event | Idempotent: an identical replay changes nothing; a replay with older content from the same sister overwrites its own ban's reason and time | none |
 | FED-H-024 | AE | `sister_by_secret` cost | Unauthenticated requests with random bearer | At most three bucket reads per call, one for a secret nobody holds (`.conf/index/sister-secret/`) | `sister_index.rs` |
 
@@ -652,7 +652,7 @@ Legend: Y allowed, N refused (expected status), L limited to own data, T needs t
 | `POST /_api/pulls/merge` | N | N | N | T needs `write` and developer | N | Y |
 | `POST /_federation/gossip/announce`, `GET /_federation/gossip/peers` | Y (rate limited) | Y | Y | Y | Y | Y |
 | `POST /_federation/sister/handshake`, `/verify` | Y but needs matching local request and dial-back / exact secret | Y | Y | Y | Y | Y |
-| `POST /_federation/sister/ban-event`, `GET /_federation/sister/bans` | N 401 | N | N | N | Y | Y |
+| `POST /_federation/sister/ban-event`, `GET /_federation/sister/bans`, `POST /_federation/sister/end` | N 401 | N | N | N | Y | Y |
 | `/_peers` GET/POST | N login | N 403 | Y | N | N | Y (X-Gitquarry-User trusted) |
 | `/_account/tokens` | N login | L own | L own | N | N | Y (any uid) |
 | `POST /_remote_pulls/comment` | N login | Y (needs credential, peer full) | Y | N | N | Y |

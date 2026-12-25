@@ -177,7 +177,7 @@ its passphrase may run it, as with every other server command.
 | `GET /_remote/{peer}/{*repo}` | Browse a peer's repo from a local mirror. Views: summary, tree, blob, log, blame, commit, merge-requests tab. Details below. |
 | `/_peers` GET/POST, `/_account/tokens` GET/POST, `POST /_remote_pulls/comment` | Proxied to federation after the gates above, with `X-Gitquarry-User`, `-User-Uid`, `-Csrf`. For an action on the first two that changed something federation answers with `X-Gitquarry-Audit` (form-encoded `action`, `target`, `detail`; never a secret); core writes it to the audit trail under the session's user and takes it off the answer. Core waits up to 2 minutes for an action; one that gets no answer is recorded as `peer.unconfirmed`, `federation_token.unconfirmed` or `peer_credential.unconfirmed`. |
 | `/_api/instance`, `/_api/repos`, `/_api/repos/{*name}`, `/_api/pulls` (GET, POST), `/_api/pulls/detail`, `/_api/pulls/comment`, `/_api/pulls/merge`, `/_api/banned-peers` | Public passthrough to federation; `Authorization` rides through unchanged. |
-| `/_federation/gossip/announce`, `/_federation/gossip/peers`, `/_federation/sister/handshake`, `/_federation/sister/verify`, `/_federation/sister/ban-event`, `/_federation/sister/bans` | Public passthrough. Instance to instance, over the internet, not loopback-only. |
+| `/_federation/gossip/announce`, `/_federation/gossip/peers`, `/_federation/sister/handshake`, `/_federation/sister/verify`, `/_federation/sister/ban-event`, `/_federation/sister/bans`, `/_federation/sister/end` | Public passthrough. Instance to instance, over the internet, not loopback-only. |
 | `/_internal/*` on `internal_bind` | Federation to core: `authorize`, `repos/authorize-and-summarize`, `repos/visible`, `repos/public[/{*name}]`, `repos/uid-for-name`, `token-lifetime`, `merge-requests[/list|/comment|/merge]`, `repos/fork-from-remote`. |
 
 There is no `/_profile/<user>/tokens` and no `/_peers/{name}/ban`: tokens live at
@@ -391,6 +391,14 @@ Two instances can converge on one ban list:
 keeps the peer linked, and banned if it was: the secret is deleted and the bans
 that sister brought are lifted. It is how to be rid of a banned sister without
 the sync resuming between its unban and its deletion.
+
+Ending it, or deleting the sister, also tells the other side
+(`POST /_federation/sister/end`, `Authorization: Bearer <secret>`, no body), which
+then ends it the same way: it keeps its peer, drops the secret and lifts the bans
+this instance brought. The call is best-effort and made once, after the ending
+here: a sister that is unreachable, or runs a version without the route, stays
+one on its own side, with its calls answered 401, until its admin ends it too. A
+banned sister is not told, and its own notice is refused with a 401.
 
 Sister secrets are stored as an instance-level credential under the system uid
 sentinel and compared in constant time. They never expire or rotate (section 11).

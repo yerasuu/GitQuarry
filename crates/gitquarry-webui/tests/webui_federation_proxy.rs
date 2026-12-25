@@ -651,6 +651,7 @@ async fn sister_routes_reach_federation_with_their_body_and_bearer() {
         ("POST", "/_federation/sister/verify"),
         ("POST", "/_federation/sister/ban-event"),
         ("GET", "/_federation/sister/bans"),
+        ("POST", "/_federation/sister/end"),
     ] {
         let body = if method == "POST" { r#"{"k":"v"}"# } else { "" };
         let request = Request::builder()

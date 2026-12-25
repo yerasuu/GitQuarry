@@ -429,6 +429,10 @@ fn machine_routes(ctx: &Arc<AppContext>) -> Router<Arc<AppContext>> {
             axum::routing::post(federation_proxy::proxy_public),
         )
         .route("/_federation/sister/bans", get(federation_proxy::proxy_public))
+        .route(
+            "/_federation/sister/end",
+            axum::routing::post(federation_proxy::proxy_public),
+        )
 }
 
 /// [`license`] and the assets it links, for a server without [`page_routes`]:

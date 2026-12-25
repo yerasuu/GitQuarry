@@ -6,6 +6,7 @@
 //! a different URL isn't something this design calls for.
 
 use crate::entities::{Peer, PeerAccessLevel};
+use crate::sister::EndNotice;
 use crate::state::{FederationState, State_};
 use crate::user_error::{explain_in, worded};
 use crate::validate::{PeerTransport, require_usable_peer};
@@ -161,7 +162,13 @@ pub(crate) async fn handler_peers_post(
                 Err(e) => Some(explain_in(locale, t::linking_failed, &e)),
             }
         }
-        "delete_peer" => match domain::peer::delete(state.backend.as_ref(), &state.cipher, name).await {
+        "delete_peer" => match telling_the_sister(
+            &state,
+            name,
+            domain::peer::delete(state.backend.as_ref(), &state.cipher, name),
+        )
+        .await
+        {
             Ok(true) => {
                 record("remove", None);
                 None
@@ -235,7 +242,13 @@ pub(crate) async fn handler_peers_post(
             }
             Err(e) => Some(explain_in(locale, t::sister_request_failed, &e)),
         },
-        "end_sister" => match crate::sister::end(state.backend.as_ref(), &state.cipher, name).await {
+        "end_sister" => match telling_the_sister(
+            &state,
+            name,
+            crate::sister::end(state.backend.as_ref(), &state.cipher, name),
+        )
+        .await
+        {
             Ok(()) => {
                 record("end_sister", None);
                 None
@@ -251,6 +264,18 @@ pub(crate) async fn handler_peers_post(
         Some(note) => with_audit(page, note),
         None => page,
     }
+}
+
+/// Runs `ending`, which ends the relationship with `name` if it is a sister,
+/// and then tells that sister.
+async fn telling_the_sister<T>(state: &FederationState, name: &str, ending: impl Future<Output = T>) -> T {
+    let (backend, cipher) = (state.backend.as_ref(), state.cipher.as_ref());
+    let notice = EndNotice::prepare(backend, cipher, name).await;
+    let ended = ending.await;
+    if let Some(notice) = notice {
+        notice.send(backend, cipher, state.peer_transport).await;
+    }
+    ended
 }
 
 /// Section 7's initiator side, once [`crate::sister::request`] marked

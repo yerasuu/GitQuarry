@@ -73,6 +73,7 @@ fn public_routes(state: Arc<FederationState>) -> Router {
             axum::routing::post(sister::handler_ban_event_post),
         )
         .route("/_federation/sister/bans", get(sister::handler_bans_get))
+        .route("/_federation/sister/end", axum::routing::post(sister::handler_end_post))
         .layer(axum::middleware::from_fn(rate_limit_middleware::layer(Arc::clone(
             &state,
         ))))

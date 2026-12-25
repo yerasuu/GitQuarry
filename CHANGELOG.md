@@ -855,6 +855,12 @@ serves for the running version.
   without deleting the peer: the secret goes and the bans it brought are
   lifted. A banned sister no longer has to be unbanned first, which resumed
   the ban sync until it was deleted.
+- Ending a sister relationship, or deleting a sister, on `/_peers` or with
+  `gitquarry federation` ends it on the other instance too, which kept the bans
+  it had learned and got a 401 at every reconciliation. An instance that can't
+  be reached, or runs an earlier version, isn't told and has to end it itself;
+  the log says so. It is a new public route, `POST /_federation/sister/end`,
+  authenticated with the secret both share.
 - `/_peers` says so on a linked peer whose sister ban was lifted here, since
   sisters' bans for it are ignored from then on.
 - Federation logs every ban and unban sent to a sister, or why it wasn't

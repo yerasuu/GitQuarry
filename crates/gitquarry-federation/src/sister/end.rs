@@ -1,9 +1,10 @@
 //! The way out of a sister relationship, and of the bans it brought.
 
-use super::instance_uid;
+use super::{credential_for, instance_uid, is_active_sister};
 use crate::access::{self, sister_index};
 use crate::entities::{Peer, PeerAccessLevel};
 use crate::user_error::UserError;
+use crate::validate::PeerTransport;
 use anyhow::Result;
 use gitquarry_i18n::web::federation_peers as t;
 use gitquarry_i18n::web::federation_tokens::no_such_peer;
@@ -14,8 +15,8 @@ use std::collections::HashSet;
 /// keeps the peer linked, banned if it was: the one way out for a banned
 /// sister, which can't be deleted while banned and whose sync an unban would
 /// resume. Its secret is deleted and the bans it brought are lifted
-/// ([`lift_bans_from`]). The other side isn't told; its calls are refused from
-/// then on. A no-op for a peer that has nothing of this, so it can be retried.
+/// ([`lift_bans_from`]). The other side's calls are refused from then on;
+/// telling it is the caller's part ([`EndNotice`]). A no-op for a peer that has nothing of this, so it can be retried.
 ///
 /// # Errors
 ///
@@ -30,6 +31,81 @@ pub async fn end(backend: &dyn Backend, cipher: &Cipher, name: &str) -> Result<(
     deactivate(backend, cipher, name).await?;
     access::delete_peer_credential(backend, cipher, &instance_uid(), name).await?;
     lift_bans_from(backend, cipher, name).await
+}
+
+/// The other side of [`end`]: `sister`, as [`super::sister_by_secret`] found it,
+/// ended the relationship. It gives that instance nothing it couldn't do
+/// already, since it can lift every ban it brought here. A no-op if the
+/// relationship is no longer the one it proved to be in.
+///
+/// # Errors
+///
+/// As [`end`].
+pub async fn end_from_sister(backend: &dyn Backend, cipher: &Cipher, sister: &Peer) -> Result<()> {
+    let now = access::get_peer(backend, cipher, &sister.name).await?;
+    if now.is_some_and(|now| is_active_sister(&now) && now.link_id == sister.link_id) {
+        end(backend, cipher, &sister.name).await?;
+    }
+    Ok(())
+}
+
+/// What tells a sister that the relationship is over. Taken before
+/// [`end`] or [`crate::domain::peer::delete`], which remove what the call
+/// needs, and sent after, so that a sister is never told of an ending that
+/// didn't happen.
+pub struct EndNotice {
+    sister: Peer,
+    secret: String,
+}
+
+impl EndNotice {
+    /// `None` when there is nobody to tell: no peer called `name`, one that is
+    /// no sister, or a banned one, which is never called. Neither does a
+    /// bucket error stop the ending; it is logged.
+    pub async fn prepare(backend: &dyn Backend, cipher: &Cipher, name: &str) -> Option<Self> {
+        let read = async {
+            // The ending itself says what is wrong with such a name.
+            if access::validate_peer_name(name).is_err() {
+                return Ok(None);
+            }
+            let Some(sister) = access::get_peer(backend, cipher, name).await?.filter(is_active_sister) else {
+                return Ok(None);
+            };
+            let secret = credential_for(backend, cipher, name).await?;
+            Ok::<_, anyhow::Error>(secret.map(|secret| Self { sister, secret }))
+        };
+        read.await.unwrap_or_else(|e| {
+            tracing::warn!(target: "gitquarry_federation::sister", sister = %super::loggable_name(name), error = %format!("{e:#}"), "couldn't prepare to tell a sister that the relationship ends");
+            None
+        })
+    }
+
+    /// Tells the sister, unless the relationship still stands here. To be
+    /// called whether the ending succeeded or failed: one that failed half-way
+    /// may be past the point where the relationship is over, and a retry finds
+    /// no sister to tell. Best-effort, for at most one call's timeout: a
+    /// sister that misses it, or runs a version without the route, keeps the
+    /// relationship on its side until an admin there ends it.
+    pub async fn send(self, backend: &dyn Backend, cipher: &Cipher, transport: PeerTransport) {
+        let Self { sister, secret } = self;
+        let told = async {
+            let now = access::get_peer(backend, cipher, &sister.name).await?;
+            if now.is_some_and(|now| now.sister_confirmed) {
+                return Ok(false);
+            }
+            crate::instance_client::send_sister_end(&sister.web_base_url, &secret, transport).await?;
+            Ok::<_, anyhow::Error>(true)
+        };
+        match told.await {
+            Ok(true) => {
+                tracing::info!(target: "gitquarry_federation::sister", sister = %sister.name, "sister told that the relationship ended");
+            }
+            Ok(false) => {}
+            Err(e) => {
+                tracing::warn!(target: "gitquarry_federation::sister", sister = %sister.name, error = %format!("{e:#}"), "couldn't tell a sister that the relationship ended; it has to be ended there too");
+            }
+        }
+    }
 }
 
 /// Stores that `name` is no sister and isn't asked to be one, before anything

@@ -138,6 +138,33 @@ pub(crate) async fn handler_ban_event_post(State(state): State_, headers: Header
     }
 }
 
+/// `POST /_federation/sister/end`: the calling sister ended the relationship,
+/// so it ends here as well, with the bans it brought. Bearer authentication as
+/// for the ban-event push; no body.
+pub(crate) async fn handler_end_post(State(state): State_, headers: HeaderMap) -> Response {
+    let Some(secret) = bearer_token(&headers) else {
+        return json_error(StatusCode::UNAUTHORIZED, "missing bearer token");
+    };
+    let sister_peer = match sister::sister_by_secret(state.backend.as_ref(), &state.cipher, &secret).await {
+        Ok(Some(peer)) => peer,
+        Ok(None) => return unknown_sister(),
+        Err(e) => return storage_unavailable(&e),
+    };
+    let ended = sister::end_from_sister(state.backend.as_ref(), &state.cipher, &sister_peer).await;
+    // Also after a failure, which may have come with some bans lifted.
+    state.forget_peers().await;
+    match ended {
+        Ok(()) => {
+            tracing::info!(target: "gitquarry_federation::web::sister", sister = %sister_peer.name, "a sister ended the relationship");
+            json_response(StatusCode::OK, &serde_json::json!({ "ok": true }))
+        }
+        Err(e) => {
+            tracing::warn!(target: "gitquarry_federation::web::sister", sister = %sister_peer.name, error = %format!("{e:#}"), "couldn't end the relationship a sister ended");
+            failure(&e, "ending the relationship")
+        }
+    }
+}
+
 /// `GET /_federation/sister/bans` — every ban this instance issued itself
 /// (the full list, not a delta), for the periodic reconciliation pull
 /// (`sister::reconcile_with_sister`).

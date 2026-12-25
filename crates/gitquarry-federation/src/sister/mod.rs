@@ -20,7 +20,7 @@
 
 mod end;
 
-pub use end::{deactivate, end, lift_bans_from};
+pub use end::{EndNotice, deactivate, end, end_from_sister, lift_bans_from};
 
 use crate::access::{self, sister_index};
 use crate::entities::{Peer, PeerAccessLevel};

@@ -446,6 +446,22 @@ pub async fn send_sister_ban_event(
     Ok(())
 }
 
+/// `POST <web_base_url>/_federation/sister/end`: tells a sister that the
+/// relationship is over here ([`crate::sister::EndNotice`]).
+pub async fn send_sister_end(web_base_url: &str, secret: &str, transport: PeerTransport) -> Result<()> {
+    let (url, client) = peer_request(web_base_url, "/_federation/sister/end", transport).await?;
+    let resp = client
+        .post(&*url)
+        .bearer_auth(secret)
+        .send()
+        .await
+        .with_context(|| url.unreachable())?;
+    if !resp.status().is_success() {
+        bail!(url.refused(resp.status()));
+    }
+    Ok(())
+}
+
 /// `GET <web_base_url>/_federation/sister/bans` — the periodic
 /// reconciliation pull (`sister::reconcile_with_sister`), full current ban
 /// list, not just what changed since last time.

@@ -16,6 +16,7 @@ use gitquarry_core::storage::{audit, settings};
 use gitquarry_domain::commands::operator;
 use gitquarry_federation::config::Config;
 use gitquarry_federation::entities::{Peer, PeerAccessLevel};
+use gitquarry_federation::sister::EndNotice;
 use gitquarry_federation::{access, domain, instance_client, sister};
 use gitquarry_wire::address::shown_url;
 use std::collections::BTreeSet;
@@ -45,7 +46,8 @@ instance's name and allow_insecure_peers.
 public. After a ban is lifted the peer is back to browse_only.
 
 `sister request` offers the other instance to share ban lists; once each side
-has asked the other, they do.
+has asked the other, they do. `sister end` and `peer remove` end that on both
+sides; one that couldn't be told is logged, and has to end it itself.
 
 `token create` prints the token on stdout, alone and only this once. It reads
 the repos named, which the account must have been granted; --write also lets
@@ -190,7 +192,12 @@ async fn peer(ctx: &AppContext, config: &Config, action: &str, args: &Args) -> R
             "linked"
         }
         "remove" => {
-            domain::peer::delete(backend, cipher, name).await?;
+            let notice = EndNotice::prepare(backend, cipher, name).await;
+            let deleted = domain::peer::delete(backend, cipher, name).await;
+            if let Some(notice) = notice {
+                notice.send(backend, cipher, transport).await;
+            }
+            deleted?;
             record(ctx, "peer.remove", name, None).await;
             "unlinked"
         }
@@ -270,7 +277,12 @@ async fn sister_action(ctx: &AppContext, config: &Config, action: &str, name: &s
     let (backend, cipher) = (backend.as_ref(), ctx.cipher.as_ref());
     known_peer(ctx, name).await?;
     if action == "end" {
-        sister::end(backend, cipher, name).await?;
+        let notice = EndNotice::prepare(backend, cipher, name).await;
+        let ended = sister::end(backend, cipher, name).await;
+        if let Some(notice) = notice {
+            notice.send(backend, cipher, config.peer_transport()).await;
+        }
+        ended?;
         record(ctx, "peer.end_sister", name, None).await;
         println!("'{name}' is no longer a sister"); // stdout, not tracing, because the outcome is the CLI's answer
         return Ok(());

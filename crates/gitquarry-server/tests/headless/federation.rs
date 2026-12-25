@@ -384,7 +384,12 @@ async fn a_node_without_a_ui_links_becomes_a_sister_bans_and_gossips() {
         .unwrap();
     assert!(peers.contains("node-a"), "{peers}");
 
+    // Ending it on B ends it on A too.
+    let page = alice.get(&a, "/_peers").await.body;
+    assert!(page.contains("value=\"end_sister\""), "{page}");
     b.ok(&["federation", "sister", "end", "node-a"], "");
+    let page = alice.get(&a, "/_peers").await.body;
+    assert!(page.contains("value=\"request_sister\""), "{page}");
     b.ok(&["federation", "peer", "remove", "node-a"], "");
     assert_eq!(b.ok(&["federation", "peer", "list"], "").lines().count(), 1);
 
