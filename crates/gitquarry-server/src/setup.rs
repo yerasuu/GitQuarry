@@ -46,7 +46,8 @@ use s3db::SpooledBackend;
 use serde::Deserialize;
 use std::future::IntoFuture;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 use subtle::ConstantTimeEq;
 use tokio::sync::oneshot;
 use tracing::{info, warn};
@@ -78,10 +79,9 @@ struct WizardState {
     token: String,
     prefill: Option<Prefill>,
     // `Option` + taken on the one successful submit: a `oneshot::Sender`
-    // only sends once, and this wizard only ever completes once (the
-    // server shuts down right after).
+    // only sends once, and this wizard only ever completes once ([`run`]
+    // closes it right after).
     result_tx: Mutex<Option<oneshot::Sender<WizardOutcome>>>,
-    shutdown_tx: Mutex<Option<oneshot::Sender<()>>>,
 }
 
 type State_ = axum::extract::State<Arc<WizardState>>;
@@ -89,6 +89,11 @@ type State_ = axum::extract::State<Arc<WizardState>>;
 /// The wizard's own path, under the `/_` prefix every non-repo route uses,
 /// so the page it serves reads as setup and not as some repository.
 const SETUP_PATH: &str = "/_setup";
+
+/// How long the requests still open when a submit succeeds have to finish,
+/// that submit's own answer among them, before the server starts without them.
+/// Whoever reaches the port can leave one half sent, token or not.
+const HANDOFF_LIMIT: Duration = Duration::from_secs(5);
 
 /// Serves the wizard until one submit succeeds, or until a signal: `None`
 /// then, and the caller ends the process. A submit under way at that moment has
@@ -114,13 +119,11 @@ pub async fn run(
     ensure!(!token.is_empty(), "setup token can't be empty");
     let is_prefilled = prefill.is_some();
     let (result_tx, result_rx) = oneshot::channel();
-    let (shutdown_tx, shutdown_rx) = oneshot::channel();
     let state = Arc::new(WizardState {
         config_path: config_path.to_path_buf(),
         token,
         prefill,
         result_tx: Mutex::new(Some(result_tx)),
-        shutdown_tx: Mutex::new(Some(shutdown_tx)),
     });
 
     let app = Router::new()
@@ -151,15 +154,16 @@ pub async fn run(
     let (stop_tx, stop_rx) = oneshot::channel::<()>();
     let server = axum::serve(listener, app)
         .with_graceful_shutdown(async {
-            tokio::select! {
-                _ = shutdown_rx => {}
-                _ = stop_rx => {}
-            }
+            let _ = stop_rx.await;
         })
         .into_future();
     tokio::pin!(server);
-    tokio::select! {
-        served = &mut server => served.context("setup wizard failed")?,
+    let outcome = tokio::select! {
+        served = &mut server => {
+            served.context("setup wizard failed")?;
+            bail!("setup wizard closed without finishing configuration")
+        }
+        outcome = result_rx => outcome.context("setup wizard closed without finishing configuration")?,
         () = signals.recv() => {
             info!(
                 grace_secs = grace.duration().as_secs(),
@@ -176,12 +180,19 @@ pub async fn run(
             }
             return Ok(None);
         }
-    }
+    };
 
-    result_rx
-        .await
-        .map(Some)
-        .context("setup wizard closed without finishing configuration")
+    let _ = stop_tx.send(());
+    tokio::select! {
+        served = tokio::time::timeout(HANDOFF_LIMIT, &mut server) => match served {
+            Ok(served) => served.context("setup wizard failed while closing")?,
+            Err(tokio::time::error::Elapsed { .. }) => {
+                warn!("a request to the setup wizard is still open: starting the server without waiting for it");
+            }
+        },
+        () = signals.recv() => return Ok(None),
+    }
+    Ok(Some(outcome))
 }
 
 #[derive(Deserialize)]
@@ -193,6 +204,11 @@ struct TokenQuery {
 impl WizardState {
     fn token_matches(&self, submitted: &str) -> bool {
         bool::from(submitted.as_bytes().ct_eq(self.token.as_bytes()))
+    }
+
+    /// `None` in it once a submit has succeeded.
+    fn result_tx(&self) -> MutexGuard<'_, Option<oneshot::Sender<WizardOutcome>>> {
+        self.result_tx.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -285,18 +301,33 @@ async fn handler_post(State(state): State_, Form(form): Form<WizardForm>) -> Res
     if !state.token_matches(&form.token) {
         return token_refused();
     }
+    // A request that outlives the wizard is still answered, by then next to the
+    // server that this configured.
+    if state.result_tx().is_none() {
+        return (
+            StatusCode::CONFLICT,
+            Html(layout(
+                "setup",
+                "",
+                "<p>The setup is already done.</p>",
+                "",
+                "",
+                "",
+                gitquarry_i18n::Locale::DEFAULT,
+            )),
+        )
+            .into_response();
+    }
     match try_setup(&state, &form).await {
         Ok(outcome) => {
-            // Hand off the result and trigger shutdown only once startup can
+            // Hand off the result, which closes the wizard, only once startup can
             // actually proceed — everything that can fail already happened
             // inside `try_setup` above, so there's nothing left here that
             // could strand the browser on a "done" page while the process
             // exits without ever using what it was just given.
-            let result_tx = state.result_tx.lock().expect("wizard mutex never poisoned").take();
-            let shutdown_tx = state.shutdown_tx.lock().expect("wizard mutex never poisoned").take();
-            if let (Some(result_tx), Some(shutdown_tx)) = (result_tx, shutdown_tx) {
+            let result_tx = state.result_tx().take();
+            if let Some(result_tx) = result_tx {
                 let _ = result_tx.send(outcome);
-                let _ = shutdown_tx.send(());
             }
             Html(layout(
                 "done",

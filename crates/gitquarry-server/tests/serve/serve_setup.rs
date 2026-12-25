@@ -131,6 +131,11 @@ async fn a_prefilled_wizard_over_a_local_redb_bucket_completes_and_hands_off() {
     let readyz = http.get(format!("{base}/_readyz")).send().await.unwrap();
     assert_eq!(readyz.status().as_u16(), 404);
 
+    // Left half sent by whoever reached the port, it must not keep it either.
+    let form = "Content-Type: application/x-www-form-urlencoded\r\n";
+    let stranger = HeldRequest::open(web, "POST", "/_setup", form, b"token=x", 5);
+    stranger.wait_served(server.0.id());
+
     let bucket = bucket.to_string_lossy().to_string();
     let fields = [
         ("token", token.as_str()),

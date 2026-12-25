@@ -6,6 +6,7 @@ use gitquarry::setup::{self, Prefill, WizardOutcome};
 use gitquarry_core::auth::access;
 use gitquarry_core::config::{BackendConfig, BucketConfig, LocalEngine, LocalParams, S3Params};
 use gitquarry_core::shutdown::Grace;
+use gitquarry_test_support::module_process::HeldRequest;
 use gitquarry_wire::shutdown::Signals;
 use std::path::Path;
 use std::time::Duration;
@@ -426,6 +427,39 @@ async fn a_local_submit_writes_the_config_seeds_the_admin_and_starts_on_redb() {
             .unwrap(),
         ["admin"]
     );
+}
+
+/// Whoever reaches the port can leave a request half sent, with no token.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_half_sent_request_does_not_hold_the_server_back_once_setup_is_done() {
+    let dir = tempfile::tempdir().unwrap();
+    let bucket = dir.path().join("bucket");
+    std::fs::create_dir(&bucket).unwrap();
+    let wizard = start(&dir.path().join("gitquarry.toml"), None).await;
+    let bucket = bucket.to_string_lossy();
+    let fields = with_admin(&[("driver", "local"), ("local_bucket", &bucket)]);
+    let port = wizard.base.rsplit(':').next().unwrap().parse().unwrap();
+    let hold = |body: &str| {
+        let form = "Content-Type: application/x-www-form-urlencoded\r\n";
+        let held = HeldRequest::open(port, "POST", "/_setup", form, body.as_bytes(), 5);
+        held.wait_served(std::process::id());
+        held
+    };
+    let _stranger = hold("token=x");
+    let mut second = vec![("token", wizard.token.as_str())];
+    second.extend_from_slice(&fields);
+    let second = hold(&encode(&second));
+
+    let (status, html) = wizard.post(&fields).await;
+    assert_eq!(status, 200, "{html}");
+
+    let outcome = tokio::time::timeout(Duration::from_secs(30), wizard.handle)
+        .await
+        .expect("the wizard waits for a request nobody finishes");
+    assert_eq!(outcome.unwrap().unwrap().bucket, "main");
+    // Nor can one configure anything any more.
+    let late = second.finish();
+    assert!(late.starts_with("HTTP/1.1 409"), "{late}");
 }
 
 #[tokio::test]
