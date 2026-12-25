@@ -1,19 +1,18 @@
 //! Reads past the backend's read cache, for a decision that can't be taken back.
 
-use super::{Backend, Cas};
+use super::{Backend, Cas, is_stored};
 use anyhow::{Context, Result, bail};
 use async_trait::async_trait;
-use s3db::DeleteOutcome;
+use s3db::{DeleteOutcome, ListPage};
 use std::path::Path;
 use std::sync::Arc;
 
 /// A read-only view of a backend whose `get` answers with what the bucket holds now. The cache can
 /// still have an object as it was before another process (a command, a hook, another instance) wrote it.
 ///
-/// A key that doesn't exist is an error rather than an absent object, so it only suits reads of keys
-/// that a listing has just named.
+/// The etag of `get` only says that the object exists: no write can be conditioned on it.
 #[derive(Debug)]
-pub(crate) struct Uncached(pub(crate) Arc<dyn Backend>);
+pub struct Uncached(pub Arc<dyn Backend>);
 
 #[async_trait]
 impl Backend for Uncached {
@@ -24,11 +23,17 @@ impl Backend for Uncached {
             .with_context(|| format!("creating a temp file for {key}"))?
             .into_temp_path();
         // The only read of a whole object that no cache answers.
-        self.0.get_stream(key, &body).await?;
+        if self.0.get_stream(key, &body).await.is_err() {
+            // It fails for a missing object too, without saying which it was.
+            if !is_stored(self.0.as_ref(), key).await? {
+                return Ok((Vec::new(), None));
+            }
+            // It may have been written since.
+            self.0.get_stream(key, &body).await?;
+        }
         let body = tokio::fs::read(&body)
             .await
             .with_context(|| format!("reading downloaded {key}"))?;
-        // It says that the object exists; nothing can be written with it here.
         Ok((body, Some("uncached".to_string())))
     }
 
@@ -46,6 +51,10 @@ impl Backend for Uncached {
 
     async fn list_prefix(&self, prefix: &str) -> Result<Vec<(String, u64)>> {
         self.0.list_prefix(prefix).await
+    }
+
+    async fn list_page(&self, prefix: &str, after: Option<&str>, limit: usize) -> Result<ListPage> {
+        self.0.list_page(prefix, after, limit).await
     }
 
     async fn get_range(&self, key: &str, offset: u64, len: u64) -> Result<Vec<u8>> {

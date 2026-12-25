@@ -91,7 +91,10 @@ impl<'a> RepoStore<'a> {
 
     async fn get_uncached<T: DeserializeOwned>(&self, suffix: &str) -> Result<T> {
         let key = self.remote.key(suffix);
-        let (sealed, _etag) = Uncached(Arc::clone(&self.remote.backend)).get(&key).await?;
+        let (sealed, etag) = Uncached(Arc::clone(&self.remote.backend)).get(&key).await?;
+        if etag.is_none() {
+            bail!("{key} doesn't exist");
+        }
         let plain = self
             .remote
             .cipher

@@ -16,7 +16,9 @@ use gitquarry_core::storage::Backend;
 use gitquarry_core::storage::remote::{AssetMeta, ReleaseMeta, TrashCause};
 use gitquarry_core::storage::uid::Uid;
 use gitquarry_test_support::{Work, backend, ctx, no_kept_objects};
+use s3db::{CacheConfig, CachedBackend};
 use std::sync::Arc;
+use std::time::Duration;
 
 const DAY: u64 = 86400;
 const GRACE: u64 = 7 * DAY;
@@ -64,6 +66,20 @@ impl Lab {
             .collect();
         let record = rmp_serde::to_vec_named(&serde_json::json!({ "files": files })).unwrap();
         self.put(VERSION, &record).await;
+    }
+
+    /// The live bucket as a server sees it that has just read `keys`: its cache goes
+    /// on answering with what they held, whatever another process writes.
+    async fn server_that_read(&self, keys: &[&str]) -> Arc<dyn Backend> {
+        let config = CacheConfig {
+            ttl: Duration::from_secs(60 * 60),
+            ..Default::default()
+        };
+        let server = Arc::new(CachedBackend::new(Arc::clone(&self.live), config));
+        for key in keys {
+            server.get(key).await.unwrap();
+        }
+        server
     }
 
     async fn lose(&self, keys: &[&str]) {
@@ -660,4 +676,96 @@ async fn a_snapshot_with_the_last_copy_of_a_restorable_ref_is_kept() {
     lab.lose(&[&restorable_key(&repo.uid)]).await;
     let (_, left) = prune_to_one(&lab, restorable).await;
     assert_eq!(left, ["snap2"]);
+}
+
+#[tokio::test]
+async fn a_restorable_ref_another_process_has_just_recorded_keeps_its_pack() {
+    let lab = Lab::new().await;
+    let (repo, pack) = repo_with_its_branch_deleted(&lab).await;
+    let record = restorable_key(&repo.uid);
+    let (sealed, _) = lab.live.get(&record).await.unwrap();
+    lab.copy().await;
+    capture(&lab, "snap1").await;
+    lab.lose(&[&record, &pack]).await;
+    capture(&lab, "snap2").await;
+    let server = lab.server_that_read(&[&record]).await;
+    lab.live.put_cas(&record, sealed, None).await.unwrap();
+
+    lab.prune_keeping(&server, START, restorable).await;
+    let outcome = lab.prune_keeping(&server, START + GRACE, restorable).await;
+    assert_kept(&outcome, &pack, "a deleted branch");
+    assert!(lab.at_replica(&pack).await);
+
+    let cipher = &lab.ctx.cipher;
+    let outcome = prune::prune_snapshots(&server, cipher, &lab.live, cipher, 1, restorable)
+        .await
+        .unwrap();
+    assert_kept(&outcome, ".conf/backups/snap1", "a deleted branch");
+}
+
+/// The push hook writes the refs from a process of its own.
+#[tokio::test]
+async fn a_branch_another_process_has_just_written_keeps_its_pack() {
+    let lab = Lab::new().await;
+    let (repo, _) = pushed_repo(&lab, "alice/repo").await;
+    let refs = format!("repos/{}/refs.json", repo.uid);
+    let name = repo.remote.list_pack_names().await.unwrap().remove(0);
+    let pack = format!("repos/{}/objects/pack/{name}.pack", repo.uid);
+    lab.copy().await;
+    let (with_branch, etag) = repo.remote.get_manifest().await.unwrap();
+    repo.remote
+        .put_manifest(&Default::default(), etag.as_deref())
+        .await
+        .unwrap();
+    let server = lab.server_that_read(&[&refs]).await;
+    let (_, etag) = repo.remote.get_manifest().await.unwrap();
+    repo.remote.put_manifest(&with_branch, etag.as_deref()).await.unwrap();
+    lab.lose(&[&pack]).await;
+
+    lab.prune(&server, START).await;
+    let outcome = lab.prune(&server, START + GRACE).await;
+
+    assert_kept(&outcome, &pack, "rebuilding the repo");
+    assert!(lab.at_replica(&pack).await);
+}
+
+#[tokio::test]
+async fn a_file_another_process_has_just_listed_in_a_record_is_kept() {
+    const AVATAR: &str = "avatars/alice";
+    let lab = Lab::new().await;
+    let (repo, _) = pushed_repo(&lab, "alice/repo").await;
+    gitquarry_test_support::user(&lab.ctx, "alice", false).await;
+    lab.publish(&[UNNAMED]).await;
+    let mut release = ReleaseMeta {
+        tag: "v1".to_string(),
+        ..Default::default()
+    };
+    repo.remote.put_release(&release, None).await.unwrap();
+    let dir = format!("repos/{}/releases/v1", repo.uid);
+    let file = format!("{dir}/assets/tool");
+    for key in [NAMED, &file] {
+        lab.put(key, b"content").await;
+    }
+    let server = lab
+        .server_that_read(&[VERSION, &format!("{dir}/meta.json"), ".conf/users/alice"])
+        .await;
+
+    lab.publish(&[NAMED]).await;
+    release.assets.push(asset("tool"));
+    let (_, etag) = repo.remote.get_release("v1").await.unwrap();
+    repo.remote.put_release(&release, etag.as_deref()).await.unwrap();
+    let picture = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(picture.path(), b"png").unwrap();
+    let locale = gitquarry_i18n::Locale::En;
+    user::set_avatar(&lab.ctx, "alice", "image/png", picture.path(), locale)
+        .await
+        .unwrap();
+    lab.copy().await;
+    lab.lose(&[NAMED, &file, AVATAR]).await;
+    lab.prune(&server, START).await;
+    let outcome = lab.prune(&server, START + GRACE).await;
+
+    assert_kept(&outcome, NAMED, "still names it");
+    assert_kept(&outcome, &file, "release v1 still lists it");
+    assert_kept(&outcome, AVATAR, "user alice still has an avatar");
 }

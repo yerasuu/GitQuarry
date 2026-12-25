@@ -19,6 +19,7 @@ use crate::maintenance::repack::ReadKeptObjects;
 use crate::storage::Backend;
 use crate::storage::remote::{MANIFEST_SUFFIX, Remote, TrashStatus};
 use crate::storage::uid::Uid;
+use crate::storage::uncached::Uncached;
 use crate::{git, mirror, validate};
 use anyhow::{Context, Result};
 use futures::stream::TryStreamExt;
@@ -89,12 +90,16 @@ pub(super) fn is_costly(key: &str) -> bool {
 /// For a key that [`is_costly`] it downloads every pack of the repo into the
 /// temporary directory. `kept_objects` names what is needed there although no ref
 /// reaches it.
+///
+/// Reads past `src`'s cache, `kept_objects` included: another process may have
+/// written a moment ago what makes one of them needed.
 pub(super) async fn still_needed(
     src: &Arc<dyn Backend>,
     cipher: &Arc<Cipher>,
     gone: &[String],
     kept_objects: ReadKeptObjects,
 ) -> BTreeMap<String, String> {
+    let src: Arc<dyn Backend> = Arc::new(Uncached(Arc::clone(src)));
     let mut by_witness = BTreeMap::<_, Vec<_>>::new();
     for key in gone {
         if let Some(witness) = witness(key) {
@@ -103,7 +108,7 @@ pub(super) async fn still_needed(
     }
     let mut needed = BTreeMap::new();
     for (witness, keys) in by_witness {
-        match ask(src, cipher, &witness, &keys, kept_objects).await {
+        match ask(&src, cipher, &witness, &keys, kept_objects).await {
             Ok(found) => needed.extend(found),
             Err(e) => {
                 let why = format!("can't tell whether it is still needed: {}", without_contents(&e));

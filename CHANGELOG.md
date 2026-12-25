@@ -249,6 +249,7 @@ serves for the running version.
 - The server stops on SIGTERM and SIGINT while the setup wizard runs, and at any point of its startup. In a container it ignored them until it was up, so `docker stop` or `podman stop` waited the whole timeout and killed it (exit 137). A setup form being submitted gets `shutdown_grace_secs` to finish, and a second signal doesn't wait.
 - `gitquarry-tracker`, `gitquarry-artifacts` and `gitquarry-federation` stop on SIGTERM and SIGINT while they wait at startup for a bucket that doesn't answer. They only logged the signal and kept waiting.
 - A merge request can be opened for a branch right after pushing it. For up to `resilience.cache.ttl` (30 seconds by default) the form and the API answered that it wasn't a branch of the repository and to retry.
+- The retention of a scheduled backup (`backup_delete_grace_days`, "snapshots to keep") no longer deletes the only copy of something that a command or another server had made needed again up to 30 seconds before: a branch or tag whose restore period was just extended, a branch just pushed, a file just added to a release or package version. The server judged by its read cache.
 - A server that opened a repository while `gitquarry repack` was running on it no longer keeps the deleted packs in its local copy until the next push.
 - Dragging a card between board columns updates both columns' counters and the over-limit mark, without reloading.
 - Failed badges and code inside error messages are readable in the dark theme.

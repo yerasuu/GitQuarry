@@ -7,9 +7,12 @@
 //! is the one the sync writes.
 
 use gitquarry_core::app::{AppContext, ResolvedRepo};
+use gitquarry_core::backup::report::{BackupRun, Outcome, Trigger};
+use gitquarry_core::backup::schedule;
 use gitquarry_core::storage::Backend;
-use gitquarry_core::storage::audit::AuditEntry;
+use gitquarry_core::storage::audit::{AuditEntry, format_unix_secs};
 use gitquarry_core::storage::remote::MANIFEST_SUFFIX;
+use gitquarry_core::storage::settings::{get_settings, put_settings};
 use gitquarry_mirror_external::access::{self, ExternalMirror, RefDeletionMode, SyncDirection};
 use gitquarry_mirror_external::deletion::{
     AUDIT_DELETION_RESTORED, DeletionSide, PendingDeletion, PendingStatus, RestoreRefused, RestoreRequest,
@@ -20,8 +23,10 @@ use gitquarry_mirror_external::domain;
 use gitquarry_mirror_external::engine::{SyncReport, SyncTrigger, sync_mirror_once};
 use gitquarry_test_support::interrupted::{Before, Interrupted};
 use gitquarry_test_support::{Work, ctx, git};
-use std::path::PathBuf;
+use s3db::{CacheConfig, CachedBackend};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 const MAIN: &str = "refs/heads/main";
 const BRANCH: &str = "refs/heads/topic";
@@ -51,7 +56,7 @@ async fn history() -> History {
 /// One repo with one `Auto` mirror whose target is a local bare repo. Both
 /// sides start with `main`, `topic` and `v2` synced.
 struct Fixture {
-    _root: tempfile::TempDir,
+    root: tempfile::TempDir,
     ctx: AppContext,
     repo: ResolvedRepo,
     mirror_id: String,
@@ -99,18 +104,11 @@ impl Fixture {
             git(&target, &["update-ref", name, sha]).await;
         }
 
-        let (mut settings, etag) = gitquarry_core::storage::settings::get_settings(ctx.backend().as_ref(), &ctx.cipher)
+        let (mut settings, etag) = get_settings(ctx.backend().as_ref(), &ctx.cipher).await.unwrap();
+        settings.mirror_extra_hosts.push("example.invalid".to_string());
+        put_settings(ctx.backend().as_ref(), &settings, etag.as_deref(), &ctx.cipher)
             .await
             .unwrap();
-        settings.mirror_extra_hosts.push("example.invalid".to_string());
-        gitquarry_core::storage::settings::put_settings(
-            ctx.backend().as_ref(),
-            &settings,
-            etag.as_deref(),
-            &ctx.cipher,
-        )
-        .await
-        .unwrap();
         let mirror = domain::create(
             &ctx,
             &repo.uid,
@@ -133,7 +131,7 @@ impl Fixture {
                 .unwrap();
         }
         Fixture {
-            _root: root,
+            root,
             ctx,
             repo,
             mirror_id: mirror.id,
@@ -240,6 +238,49 @@ impl Fixture {
 
     async fn last_synced(&self, name: &str) -> Option<String> {
         self.mirror().await.last_synced.get(name).cloned()
+    }
+
+    async fn set_retention(&self, days: u32) {
+        let (mut mirror, etag) = domain::get(&self.ctx, &self.repo.uid, &self.mirror_id)
+            .await
+            .unwrap()
+            .unwrap();
+        mirror.applied_retention_days = Some(days);
+        domain::update(&self.ctx, &self.repo.uid, &mirror, &etag).await.unwrap();
+    }
+
+    /// Backdates the only record there is.
+    async fn record_is_days_old(&self, days: u64) {
+        let records = s3db::Collection::new_owned(format!(
+            "repos/{}/mirrors/{}/pending-deletions",
+            self.repo.uid, self.mirror_id
+        ));
+        let (backend, cipher) = (self.ctx.backend.as_ref(), &self.ctx.cipher);
+        let name = records.list_names(backend).await.unwrap().remove(0);
+        let (record, etag) = records.get::<PendingDeletion>(backend, cipher, &name).await.unwrap();
+        let at = gitquarry_wire::time::unix_secs() - days * 24 * 60 * 60;
+        let record = PendingDeletion {
+            created_at: format_unix_secs(at),
+            ..record.unwrap()
+        };
+        records
+            .put(backend, cipher, &name, &record, etag.as_deref())
+            .await
+            .unwrap();
+    }
+
+    /// Turns on backups to `replica`, which forget what is gone here by the next run.
+    async fn back_up_to(&self, replica: &Path) {
+        let (backend, cipher) = (self.ctx.backend.as_ref(), &self.ctx.cipher);
+        backend
+            .put_cas(".conf/encryption.json", b"{\"salt\":\"abc\"}".to_vec(), None)
+            .await
+            .unwrap();
+        let (mut settings, etag) = get_settings(backend, cipher).await.unwrap();
+        settings.backup_dest = Some(format!("path:{}", replica.display()));
+        settings.backup_snapshot = Some(false);
+        settings.backup_delete_grace_days = Some(0);
+        put_settings(backend, &settings, etag.as_deref(), cipher).await.unwrap();
     }
 
     async fn audited(&self, action: &str) -> Vec<AuditEntry> {
@@ -687,4 +728,59 @@ async fn another_name_must_be_free_and_of_the_same_kind() {
     let (after, _) = f.repo.remote.get_manifest().await.unwrap();
     assert_eq!(after.refs, before.refs);
     assert_eq!(f.records().await[0].status, PendingStatus::Applied);
+}
+
+/// The server's cache still has the retention that had let the record expire when a
+/// scheduled backup prunes the last copy of what it restores.
+#[tokio::test]
+async fn a_scheduled_backup_obeys_a_retention_another_process_has_just_raised() {
+    let h = history().await;
+    let f = Fixture::new(&h, SyncDirection::Bidirectional).await;
+    f.deleted_on_the_forge(&[BRANCH]).await;
+    f.record_is_days_old(10).await;
+    f.set_retention(7).await;
+    let whole = f.repo.remote.list_pack_names().await.unwrap().remove(0);
+    let packs = tempfile::tempdir().unwrap();
+    let rest = gitquarry_core::git::pack_objects_for_push(&h.work.git_dir(), &h.c, &[], packs.path())
+        .await
+        .unwrap()
+        .unwrap();
+    f.repo
+        .remote
+        .upload_pack(&rest.base_name, &rest.pack_path, &rest.idx_path)
+        .await
+        .unwrap();
+    let replica = tempfile::tempdir().unwrap();
+    f.back_up_to(replica.path()).await;
+    scheduled_backup(&f.ctx).await;
+    f.repo.remote.delete_pack(&whole).await.unwrap();
+    scheduled_backup(&f.ctx).await;
+    let cache = CacheConfig {
+        ttl: Duration::from_secs(60 * 60),
+        ..Default::default()
+    };
+    let server = AppContext {
+        backend: Arc::new(CachedBackend::new(Arc::clone(&f.ctx.backend), cache)),
+        ..ctx(&f.root.path().join("server"))
+    };
+    domain::get(&server, &f.repo.uid, &f.mirror_id).await.unwrap().unwrap();
+
+    f.set_retention(30).await;
+    let run = scheduled_backup(&server).await;
+
+    assert_eq!(run.kept_total, 2, "{:?}", run.kept);
+    let replica = gitquarry_test_support::backend(replica.path());
+    let kept = replica
+        .list_prefix(&format!("repos/{}/objects/pack/{whole}", f.repo.uid))
+        .await
+        .unwrap();
+    assert_eq!(kept.len(), 2);
+}
+
+async fn scheduled_backup(server: &AppContext) -> BackupRun {
+    let run = schedule::run_once(server, Trigger::Scheduled, gitquarry_mirror_external::kept_objects)
+        .await
+        .unwrap();
+    assert_eq!(run.outcome, Outcome::Ok, "{:?} {:?}", run.error, run.failures);
+    run
 }
