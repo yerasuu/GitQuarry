@@ -57,7 +57,7 @@ async fn put_branch(target: &ResolvedRepo, branch: &str, sha: &str) {
 }
 
 #[tokio::test]
-async fn create_rejects_a_nonexistent_branch_and_says_a_fresh_push_may_need_a_retry() {
+async fn create_rejects_a_nonexistent_branch() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = ctx(dir.path());
     let target = test_target(&ctx).await;
@@ -72,10 +72,50 @@ async fn create_rejects_a_nonexistent_branch_and_says_a_fresh_push_may_need_a_re
     };
     let err = create(&ctx, &target, new, gitquarry_i18n::Locale::En)
         .await
-        .unwrap_err()
-        .to_string();
-    assert!(err.starts_with("'feature' isn't a branch of this repo"), "{err}");
-    assert!(err.contains("just pushed") && err.contains("retry"), "{err}");
+        .unwrap_err();
+    assert_eq!(Rejection::of(&err).map(Rejection::kind), Some(RejectionKind::Invalid));
+    assert_eq!(err.to_string(), "'feature' isn't a branch of this repo");
+}
+
+/// The hook of a push stores it from a process of its own, so for a while the
+/// server's cache still answers with the refs from before.
+#[tokio::test]
+async fn create_takes_a_branch_pushed_while_the_cache_is_stale() {
+    let dir = tempfile::tempdir().unwrap();
+    let hook = ctx(&dir.path().join("hook"));
+    let pushed = test_target(&hook).await;
+    let work = Work::new().await;
+    work.commit(&[("f.txt", "base\n")], "base\n").await;
+    work.push(&pushed, "refs/heads/main").await;
+    let server = AppContext {
+        backend: Arc::new(s3db::CachedBackend::new(hook.backend(), s3db::CacheConfig::default())),
+        cipher: Arc::clone(&hook.cipher),
+        ..ctx(&dir.path().join("server"))
+    };
+    let target = ResolvedRepo {
+        uid: pushed.uid.clone(),
+        remote: server.remote_for_uid(&pushed.uid),
+    };
+    server.open_mirror(&target).await.unwrap();
+
+    git(work.path(), &["checkout", "-q", "-b", "feature"]).await;
+    let tip = work.commit(&[("f.txt", "feature\n")], "Subject\n\nBody\n").await;
+    work.push(&pushed, "refs/heads/main").await;
+    let stale = target.remote.get_manifest().await.unwrap().0;
+    assert!(!stale.refs.contains_key("refs/heads/feature"));
+    let new = NewMergeRequest {
+        source_repo: &target.uid,
+        source_branch: "feature",
+        target_branch: "main",
+        title: "",
+        description: "",
+        author: "alice",
+    };
+
+    let mr = create(&server, &target, new, Locale::En).await.unwrap();
+
+    assert_eq!(mr.title, "Subject");
+    assert_eq!(source_head(&server, &target, &mr).await.unwrap(), Some(tip));
 }
 
 #[tokio::test]

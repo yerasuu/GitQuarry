@@ -233,6 +233,25 @@ impl Remote {
         self.store().get_manifest_uncached().await
     }
 
+    /// The bucket's manifest and its etag, for a caller that can't go on with
+    /// `read`, which came through the cache. Later reads through this cache
+    /// don't answer with the outdated one any more either.
+    ///
+    /// # Errors
+    ///
+    /// The repo has no manifest in the bucket, or the bucket couldn't be read
+    /// or asked to write.
+    pub async fn reread_manifest(&self, read: (Manifest, Option<String>)) -> Result<(Manifest, Option<String>)> {
+        let stored = self.get_manifest_uncached().await?;
+        if stored == read.0 {
+            return Ok(read);
+        }
+        // Only a read through the cache gives the etag. The bucket has moved past
+        // this one, so the write conflicts, which is what makes the cache forget it.
+        self.put_manifest(&stored, read.1.as_deref()).await?;
+        self.get_manifest().await
+    }
+
     /// The manifest's etag alone, without decrypting or decoding the
     /// manifest itself — for callers that only compare the etag (the
     /// mirror's sync-marker fast path).

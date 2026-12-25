@@ -54,9 +54,20 @@ use rejection::reject;
 use std::collections::BTreeSet;
 use tracing::warn;
 
+/// Never says that a branch is missing from the read cache alone: the hook of a
+/// push stores the refs from a process of its own, and this one's cache answers
+/// with those from before until it expires.
 async fn branch_exists(remote: &Remote, branch: &str) -> Result<bool> {
-    let (manifest, _etag) = remote.get_manifest().await?;
-    Ok(manifest.refs.contains_key(&format!("refs/heads/{branch}")))
+    let name = format!("refs/heads/{branch}");
+    let read = remote.get_manifest().await?;
+    if read.0.refs.contains_key(&name) {
+        return Ok(true);
+    }
+    if !remote.exists().await? {
+        return Ok(false);
+    }
+    let (manifest, _etag) = remote.reread_manifest(read).await?;
+    Ok(manifest.refs.contains_key(&name))
 }
 
 pub struct NewMergeRequest<'a> {
@@ -172,7 +183,7 @@ pub async fn preview_create(
         if !branch_exists(remote, branch).await? {
             return Err(reject(
                 RejectionKind::Invalid,
-                msg::merge_request_branch_not_found(locale, branch),
+                gitquarry_i18n::shared::repo::not_a_branch(locale, branch),
             ));
         }
     }

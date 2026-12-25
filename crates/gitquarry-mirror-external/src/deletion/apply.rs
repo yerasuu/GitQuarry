@@ -336,9 +336,7 @@ impl Applier<'_> {
             // A push's hook stores it from a process of its own, which this
             // one's cache doesn't see until it expires.
             if read.0.refs.get(ref_name) != Some(&candidate.expected_sha) {
-                read = crate::pulled_refs::reread_manifest(remote, read)
-                    .await
-                    .map_err(bucket_failure)?;
+                read = remote.reread_manifest(read).await.map_err(bucket_failure)?;
             }
             let (mut manifest, etag) = read;
             if manifest.refs.get(ref_name) != Some(&candidate.expected_sha) {
