@@ -89,5 +89,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # `cargo deny` runs `cargo metadata`, which fetches `s3db` too.
+      - name: Fetch s3db from its mirror
+        run: git config --global url."https://github.com/yerasuu/s3db".insteadOf https://git.yerasuu.com/yerasuu/s3db
       - run: cargo install cargo-deny --version 0.22.3 --locked
       - run: cargo deny check
