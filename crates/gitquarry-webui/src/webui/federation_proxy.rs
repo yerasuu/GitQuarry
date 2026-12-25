@@ -458,7 +458,8 @@ pub(crate) struct RemoteCommentForm {
 /// `POST /_remote_pulls/comment`: logged-in-only (same as before the
 /// split), CSRF-checked *here* since federation has no session state to
 /// validate a submitted token against — only core's own session cookie
-/// can do that.
+/// can do that. An account over its rate of merge request views and comments
+/// gets a 429.
 pub(crate) async fn proxy_remote_comment(
     State(ctx): State_,
     headers: HeaderMap,
@@ -472,6 +473,12 @@ pub(crate) async fn proxy_remote_comment(
     let Some(federation) = &ctx.federation else {
         return Ok(federation_unavailable());
     };
+    // With the visits of `/_remote`: a comment costs the peer a request too,
+    // and may name any repo or number. Before anything of the form is looked
+    // at, so that being refused tells nothing about it.
+    if !ctx.remote_merges_rate_limiter.check_authenticated(&user.username) {
+        return Ok(AppError::over_rate_limit(effective_locale(&ctx, &headers).await));
+    }
     // The peer refuses it too, but federation relays that as a bare 502
     // instead of an error on the page the form is on.
     let text = validate::normalize_newlines(&form.body);

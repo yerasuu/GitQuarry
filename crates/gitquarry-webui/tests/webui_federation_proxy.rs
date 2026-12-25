@@ -655,6 +655,60 @@ async fn a_remote_comment_over_the_limit_is_refused_before_reaching_federation()
     assert_nothing_forwarded(&mut rx, "an oversize comment");
 }
 
+/// Each comment costs the peer a request whatever repo or number it names, so
+/// they count with the visits to its merge requests, and the refusal is the
+/// same for all.
+#[tokio::test]
+async fn one_account_can_only_send_so_many_remote_comments() {
+    let dir = tempfile::tempdir().unwrap();
+    let (ctx, app, mut rx) = wired(dir.path()).await;
+    user(&ctx, "alice", false).await;
+    user(&ctx, "bob", false).await;
+    let alice = Session::login(&app, "alice").await;
+    let comment = async |session: &Session, form: &str| {
+        let form = format!("{form}&csrf={}", session.csrf);
+        post_form(&app, "/_remote_pulls/comment", Some(&session.cookie), &form).await
+    };
+    // Forged from another site, it must not use up what alice may send.
+    for _ in 0..200 {
+        let forged = "peer=instance-b&repo=acme%2Fdemo&number=1&body=hi&csrf=wrong";
+        post_form(&app, "/_remote_pulls/comment", Some(&alice.cookie), forged).await;
+    }
+
+    let mut tried = 0;
+    let refused = loop {
+        let form = format!("peer=instance-b&repo=acme%2Fguess{tried}&number={tried}&body=hi");
+        let page = comment(&alice, &form).await;
+        if page.status != StatusCode::CREATED {
+            break page;
+        }
+        received(&mut rx);
+        tried += 1;
+        assert!(tried <= 200, "{tried} comments in a row and no limit");
+    };
+    assert_eq!(refused.status, StatusCode::TOO_MANY_REQUESTS, "{}", refused.body);
+    assert_eq!(refused.headers[header::RETRY_AFTER], "60");
+    assert!(tried >= 60, "only {tried} comments a minute");
+
+    let long = "x".repeat(64 * 1024 + 1);
+    for form in [
+        "peer=instance-b&repo=acme%2Fdemo&number=7&body=hi".to_string(),
+        "peer=nobody&repo=acme%2Fdemo&number=7&body=hi".to_string(),
+        format!("peer=instance-b&repo=acme%2Fdemo&number=7&body={long}"),
+    ] {
+        let page = comment(&alice, &form).await;
+        assert_eq!(page.status, StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(page.body, refused.body);
+    }
+    let view = get(&app, "/_remote/instance-b/acme/demo?view=merges", Some(&alice.cookie)).await;
+    assert_eq!(view.status, StatusCode::TOO_MANY_REQUESTS);
+    assert_nothing_forwarded(&mut rx, "a request over the limit");
+
+    let bob = Session::login(&app, "bob").await;
+    let page = comment(&bob, "peer=instance-b&repo=acme%2Fdemo&number=7&body=hi").await;
+    assert_eq!(page.status, StatusCode::CREATED);
+}
+
 fn url_encode(value: &str) -> String {
     form_urlencoded::byte_serialize(value.as_bytes()).collect()
 }
