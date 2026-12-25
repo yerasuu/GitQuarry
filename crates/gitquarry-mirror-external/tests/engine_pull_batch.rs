@@ -1540,3 +1540,54 @@ async fn a_sync_cut_short_remembers_the_push_it_had_made() {
     }
     panic!("the push of {FIRST} was forgotten");
 }
+
+/// Drops a sync before serving a clone while a git writing the refs of the
+/// served mirror is in `state` of its transaction, then lets that git go on.
+async fn cut_while_writing_refs(w: &World, state: &str) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let served = w.ctx.open_mirror(&w.repo).await.unwrap().path.clone();
+    let (reached, go) = (w.root.path().join("reached"), w.root.path().join("go"));
+    let hook = served.join("hooks/reference-transaction");
+    std::fs::write(
+        &hook,
+        format!(
+            "#!/bin/sh\n[ \"$1\" = {state} ] || exit 0\n: > '{}'\nwhile [ ! -e '{}' ]; do sleep 0.05; done\n",
+            reached.display(),
+            go.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mut mirror = w.stored().await;
+    mirror.remote_url = w.target.to_string_lossy().to_string();
+
+    tokio::select! {
+        report = sync_mirror_once(&w.ctx, &w.repo, &mirror, SyncTrigger::PreServe) => panic!("not cut: {report:?}"),
+        () = async {
+            while !reached.exists() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        } => {}
+    }
+    std::fs::write(go, "").unwrap();
+    served
+}
+
+/// A git killed there leaves the ref locked, and nothing removes the lock while
+/// the manifest stays as it is.
+#[tokio::test]
+async fn a_sync_cut_while_it_asks_git_about_a_pull_leaves_no_lock() {
+    let w = World::new().await;
+    w.forge_gets(&["refs/heads/new"], "new\n").await;
+
+    let served = cut_while_writing_refs(&w, "prepared").await;
+
+    let lock = served.join("refs/heads/new.lock");
+    for _ in 0..100 {
+        if !lock.exists() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("the ref stays locked");
+}

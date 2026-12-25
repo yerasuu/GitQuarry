@@ -431,6 +431,9 @@ async fn push(
 /// than the filesystem takes, `a` next to `a/b`) would, once in the manifest,
 /// fail every later sync of the served mirror.
 ///
+/// git holds the ref's lock file meanwhile, so it isn't killed when the future
+/// is dropped: it aborts by itself once its input ends, and removes the lock.
+///
 /// # Errors
 ///
 /// git refuses the update, or can't be run.
@@ -445,7 +448,6 @@ pub(crate) async fn check_ref_update(git_dir: &Path, ref_name: &str, sha: &str) 
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::piped())
-        .kill_on_drop(true)
         .spawn()
         .context("couldn't run git update-ref")?;
     let mut stdin = child.stdin.take().context("git update-ref has no stdin")?;
