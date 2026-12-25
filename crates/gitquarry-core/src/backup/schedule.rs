@@ -12,9 +12,12 @@ use crate::backup::dest::{self, Dest, Source};
 use crate::backup::inventory::{Class, Selection};
 use crate::backup::report::{self, BackupRun, Outcome, Trigger};
 use crate::backup::{prune, replica, replica_mark, snapshot, source_gaps};
+use crate::crypto::Cipher;
 use crate::lease::{self, Lease};
 use crate::maintenance::repack::ReadKeptObjects;
 use crate::storage::entities::ServerSettings;
+use crate::storage::uncached::Uncached;
+use crate::storage::{Backend, settings};
 use anyhow::{Context, Result};
 use gitquarry_wire::time::unix_secs;
 use gitquarry_wire::without_contents;
@@ -97,7 +100,7 @@ pub async fn run_for(
     kept_objects: ReadKeptObjects,
 ) -> Result<BackupRun> {
     let backend = source.backend;
-    let (settings, _etag) = crate::storage::settings::get_settings(backend.as_ref(), source.cipher)
+    let settings = settings_now(backend, source.cipher)
         .await
         .context("reading the instance settings")?;
 
@@ -127,6 +130,13 @@ pub async fn run_for(
         warn!(error = %e, "couldn't prune old backup run records");
     }
     Ok(run)
+}
+
+/// The settings as the bucket holds them, past the read cache: another process may have just
+/// raised a retention, and what a run deletes by the old one is gone.
+async fn settings_now(backend: &Arc<dyn Backend>, cipher: &Cipher) -> Result<ServerSettings> {
+    let (settings, _etag) = settings::get_settings(&Uncached(Arc::clone(backend)), cipher).await?;
+    Ok(settings)
 }
 
 /// The run itself. Split out so [`run_for`] has exactly one place to turn an
@@ -325,7 +335,7 @@ pub async fn run_if_due(ctx: &AppContext, kept_objects: ReadKeptObjects) -> Resu
 /// running it.
 async fn due(ctx: &AppContext) -> Result<bool> {
     let backend = ctx.backend();
-    let (settings, _etag) = crate::storage::settings::get_settings(backend.as_ref(), &ctx.cipher).await?;
+    let settings = settings_now(&backend, &ctx.cipher).await?;
     if !settings.backup_enabled || settings.backup_dest.as_deref().unwrap_or_default().trim().is_empty() {
         return Ok(false);
     }

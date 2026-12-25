@@ -10,6 +10,7 @@ use gitquarry_core::storage::Backend;
 use gitquarry_core::storage::entities::ServerSettings;
 use gitquarry_core::storage::settings::put_settings;
 use gitquarry_test_support::{ctx, no_kept_objects};
+use s3db::{CacheConfig, CachedBackend};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -542,6 +543,76 @@ async fn replica_retention_keeps_what_an_unselected_class_still_names() {
     let stored = stored_at(&replica, &[SMALL_PACK, LFS, BLOB, AVATAR]).await;
     let held: Vec<_> = stored.iter().map(Option::is_some).collect();
     assert_eq!(held, [true, true, true, false]);
+}
+
+/// `ctx`'s bucket as a server sees it that has just read the settings: its cache goes on
+/// answering with them, whatever another process stores.
+async fn server_that_read_the_settings(ctx: &AppContext, root: &std::path::Path) -> AppContext {
+    let config = CacheConfig {
+        ttl: Duration::from_secs(60 * 60),
+        ..Default::default()
+    };
+    let server = AppContext {
+        backend: Arc::new(CachedBackend::new(ctx.backend(), config)),
+        ..gitquarry_test_support::ctx(&root.join("server"))
+    };
+    gitquarry_core::storage::settings::get_settings(server.backend().as_ref(), &server.cipher)
+        .await
+        .unwrap();
+    server
+}
+
+#[tokio::test]
+async fn a_grace_period_another_process_has_just_raised_applies_to_the_run() {
+    const LFS: &str = "repos/r1/lfs/oid1";
+    let dir = tempfile::tempdir().unwrap();
+    let settings = ServerSettings {
+        backup_snapshot: Some(false),
+        backup_delete_grace_days: Some(0),
+        ..Default::default()
+    };
+    let (ctx, replica) = replicated(dir.path(), settings.clone()).await;
+    put_stream_sealed(&ctx.backend(), &ctx.cipher, LFS, &patterned(200)).await;
+    schedule::run_once(&ctx, Trigger::Cli, no_kept_objects).await.unwrap();
+    ctx.backend().delete(LFS).await.unwrap();
+    // Notes it as gone, so the next run may delete it.
+    schedule::run_once(&ctx, Trigger::Cli, no_kept_objects).await.unwrap();
+    let server = server_that_read_the_settings(&ctx, dir.path()).await;
+
+    let raised = ServerSettings {
+        backup_dest: Some(format!("path:{}", replica.display())),
+        backup_delete_grace_days: Some(30),
+        ..settings
+    };
+    save_settings(&ctx, &raised).await;
+    let run = schedule::run_once(&server, Trigger::Manual, no_kept_objects)
+        .await
+        .unwrap();
+
+    assert_eq!(run.outcome, Outcome::Ok, "{:?} {:?}", run.error, run.failures);
+    assert!(stored_at(&replica, &[LFS]).await[0].is_some());
+}
+
+#[tokio::test]
+async fn a_schedule_another_process_has_just_turned_off_starts_no_backup() {
+    let dir = tempfile::tempdir().unwrap();
+    let settings = ServerSettings {
+        backup_enabled: true,
+        backup_dest: Some("self".to_string()),
+        ..Default::default()
+    };
+    let ctx = ctx(dir.path());
+    save_settings(&ctx, &settings).await;
+    let server = server_that_read_the_settings(&ctx, dir.path()).await;
+
+    let off = ServerSettings {
+        backup_enabled: false,
+        ..settings
+    };
+    save_settings(&ctx, &off).await;
+
+    let run = schedule::run_if_due(&server, no_kept_objects).await.unwrap();
+    assert!(run.is_none(), "{run:?}");
 }
 
 #[tokio::test]
