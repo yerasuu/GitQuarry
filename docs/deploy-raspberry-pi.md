@@ -195,7 +195,7 @@ no environment, no secret and no push.
 | `sbom` | amd64 | SPDX SBOM per platform image (syft via `anchore/sbom-action`), attested on GitHub against the platform digest, attached to the release. |
 | `scan` | amd64 | Grype (`anchore/scan-action`) over each SBOM, SARIF to the Security tab. Informational only: never fails and nothing waits for it. |
 | `binaries` | native, in the Dockerfile's builder image | Tarballs linked against bookworm's glibc, hardened and checked. |
-| `reproducible` | native, in the Dockerfile's builder image | Builds the binaries again and fails on a sha256 different from the tarballs'. Nothing waits for it. |
+| `reproducible` | native, in the Dockerfile's builder image | Builds the binaries again and fails on a sha256 different from the tarballs'. `latest` and the GitHub release wait for it. |
 | `release` | amd64 | Waits for `smoke`, `sbom` and `binaries`; `SHA256SUMS` over every asset, provenance attestation for every asset, the GitHub release with the tag-changelog as notes. |
 
 A failed smoke test leaves `X.Y.Z` published on Docker Hub, but `latest` and

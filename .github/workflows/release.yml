@@ -28,7 +28,8 @@ name: release
 # of that digest, scripts/smoke-image.sh) -> latest (stable tags only) and the
 # GitHub release. In parallel with smoke: sbom (per arch, attested, release
 # assets) -> scan (informational, never gating). A failed smoke test leaves
-# `X.Y.Z` published and `latest` and the GitHub release where they were.
+# `X.Y.Z` published and `latest` and the GitHub release where they were, and
+# so does a `reproducible` failure: both of those wait for it.
 # Nothing here runs on pull requests, so no fork can reach the secrets or the
 # write tokens.
 on:
@@ -345,7 +346,7 @@ jobs:
   # A failed smoke test leaves `X.Y.Z` published but `latest` where it was.
   latest:
     if: needs.verify.outputs.publish == 'true' && needs.verify.outputs.stable == 'true'
-    needs: [verify, merge, smoke]
+    needs: [verify, merge, smoke, reproducible]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     environment: docker
@@ -504,8 +505,8 @@ jobs:
           if-no-files-found: error
           retention-days: ${{ needs.verify.outputs.publish == 'true' && 1 || 7 }}
 
-  # Not in `release`'s needs: a difference is something to explain, and it
-  # turns the run red without holding back a build that passed its checks.
+  # In `release`'s needs: what cannot be built twice to the same bytes is not
+  # published as a release.
   reproducible:
     needs: [verify, vendor, binaries]
     strategy:
@@ -548,7 +549,7 @@ jobs:
 
   release:
     if: needs.verify.outputs.publish == 'true'
-    needs: [verify, vendor, merge, smoke, sbom, binaries]
+    needs: [verify, vendor, merge, smoke, sbom, binaries, reproducible]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
