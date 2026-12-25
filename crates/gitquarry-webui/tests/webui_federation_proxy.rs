@@ -644,6 +644,22 @@ async fn a_remote_comment_is_csrf_checked_here_and_re_encoded_without_the_token(
     );
 }
 
+#[tokio::test]
+async fn an_empty_remote_comment_is_not_sent_to_the_peer() {
+    let dir = tempfile::tempdir().unwrap();
+    let (ctx, app, mut rx) = answering(dir.path(), StatusCode::OK, COMMENTED).await;
+    user(&ctx, "bob", false).await;
+    let Session { cookie: session, csrf } = Session::login(&app, "bob").await;
+    let form = format!("peer=instance-b&repo=acme%2Fdemo&number=7&body=+%0D%0A+&csrf={csrf}");
+
+    let response = post_form(&app, "/_remote_pulls/comment", Some(&session), &form).await;
+
+    assert_eq!(response.status, StatusCode::SEE_OTHER, "{}", response.body);
+    assert_eq!(response.location(), "/_remote/instance-b/acme/demo?view=merge&number=7");
+    assert_nothing_forwarded(&mut rx, "an empty comment");
+    assert_eq!(audited(&ctx).await, [""; 0]);
+}
+
 /// The browser was left on the JSON federation answers core with (#1078).
 #[tokio::test]
 async fn a_remote_comment_that_was_not_taken_goes_back_with_the_reason() {

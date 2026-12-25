@@ -18,6 +18,15 @@ pub mod tracker;
 pub mod workflow;
 
 msg!(
+    /// A comment form, of an issue or a merge request, sent with nothing but
+    /// blanks, which `/_api/v1` refuses too.
+    empty_comment() {
+        Locale::Es => "el comentario esta vacio",
+        Locale::En => "the comment is empty",
+    }
+);
+
+msg!(
     /// A `Cas::Conflict` on a bucket-side write: someone else's edit landed
     /// first. Confirmed duplicated verbatim across 9 files before this
     /// (`domain::repo::rename` plus 8 web `Flash::Err` sites) — this is the

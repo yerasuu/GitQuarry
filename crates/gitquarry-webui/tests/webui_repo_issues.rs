@@ -589,14 +589,38 @@ async fn a_comment_keeps_the_indentation_it_starts_with() {
     let page = alice.get(&app, "/team/proj?view=issue&number=1").await;
     assert!(page.body.contains("<pre><code>let a;\nlet b;"), "{}", page.body);
 
-    for (typed, kept) in [("\tcode\r\n", "\tcode"), (" \r\n ", "")] {
+    let edit = [("comment_id", id.as_str()), ("body", "\tcode\r\n")];
+    let page = alice
+        .post(&app, "/_issues/comment/edit", &[&to[..], &edit].concat())
+        .await;
+    assert_eq!(page.status, StatusCode::SEE_OTHER, "{}", page.body);
+    assert_eq!(stored().await[0].1.body, "\tcode");
+}
+
+/// `/_api/v1` refuses one too.
+#[tokio::test]
+async fn an_empty_comment_is_refused_and_not_stored() {
+    let f = tracker_fixture(&[]).await;
+    let (app, alice, number, id) = commented_issue(&f).await;
+    let number_field = number.to_string();
+    let to = [("repo", "team/proj"), ("number", number_field.as_str())];
+
+    for typed in ["", " \r\n\t "] {
+        let add = [("body", typed)];
         let edit = [("comment_id", id.as_str()), ("body", typed)];
-        let page = alice
-            .post(&app, "/_issues/comment/edit", &[&to[..], &edit].concat())
-            .await;
-        assert_eq!(page.status, StatusCode::SEE_OTHER, "{}", page.body);
-        assert_eq!(stored().await[0].1.body, kept);
+        for (route, fields) in [("/_issues/comment", &add[..]), ("/_issues/comment/edit", &edit[..])] {
+            let page = alice.post(&app, route, &[&to[..], fields].concat()).await;
+            assert_eq!(page.status, StatusCode::SEE_OTHER, "{route}: {}", page.body);
+            let flash = page.cookie("gq_flash");
+            assert!(flash.contains("the+comment+is+empty"), "{route}: {flash}");
+        }
     }
+
+    let comments = gitquarry_tracker::domain::issue::list_comments(&f.tracker, &f.target, number)
+        .await
+        .unwrap();
+    assert_eq!(comments.len(), 1);
+    assert_eq!(comments[0].1.body, "mine");
 }
 
 /// The HTML parser drops a newline right after `<textarea>`, so a body that

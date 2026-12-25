@@ -660,6 +660,7 @@ serves for the running version.
 - Leaving a page, or a request that is cut, stops the git processes that were reading the repository for it. They used to run to their end.
 - An issue or merge request comment, or a review, typed on the web keeps the indentation of its first line, so one that starts with an indented code block is shown as such. A comment on a peer's merge request does too when both instances run this version. Blank lines around the text are still dropped.
 - An issue or merge request comment, or a review, sent through `/_api/v1` keeps the indentation of its first line too. Blank lines around the text are still dropped.
+- The web UI refuses an empty issue or merge request comment, new or edited, and on a peer's merge request, as `/_api/v1` already did. It was stored. A review may still be a verdict with no text.
 - Commenting on a peer's merge request goes back to that merge request, and shows there why if the comment wasn't taken. The browser was left on a page with `{"ok":true}` or the error as JSON. `POST /_remote_pulls/comment` now answers a redirect, never JSON.
 
 ### Security

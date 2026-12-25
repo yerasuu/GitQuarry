@@ -33,6 +33,7 @@ use super::{
 };
 use crate::auth::web::login;
 use crate::settings::web::require_admin_or_federation_moderator;
+use crate::validate::require_comment;
 use axum::body::Bytes;
 use axum::extract::{Request, State};
 use axum::http::{HeaderMap, HeaderName, StatusCode, header};
@@ -619,7 +620,9 @@ pub(crate) async fn proxy_remote_comment(
     // The peer refuses it too, but without saying why.
     let text = validate::normalize_newlines(&form.body);
     let text = validate::trim_blank_lines(&text);
-    validate::validate_text_body(text).map_err(|e| AppError::flash_back(&headers, &merge, e))?;
+    require_comment(text, locale)
+        .and_then(|()| validate::validate_text_body(text))
+        .map_err(|e| AppError::flash_back(&headers, &merge, e))?;
     #[derive(Deserialize)]
     struct Commented {
         #[allow(dead_code)]

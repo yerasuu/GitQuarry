@@ -3,6 +3,7 @@
 //! [`super`]'s own doc comment on why.
 
 use crate::auth::web::login;
+use crate::validate::require_comment;
 use crate::webui::repo::bulk::BulkForm;
 use crate::webui::repo::require_writable_repo;
 use crate::webui::{
@@ -483,6 +484,7 @@ pub(crate) async fn handler_comment_post(
 
     let body = validate::normalize_newlines(&form.body);
     let body = validate::trim_blank_lines(&body);
+    require_comment(body, locale).map_err(mr_error(&headers, &name, form.number))?;
     validate::validate_text_body(body).map_err(mr_error(&headers, &name, form.number))?;
     match parse_anchor(&form)? {
         Some(anchor) => {
@@ -535,6 +537,7 @@ pub(crate) async fn handler_comment_edit_post(
 
     let body = validate::normalize_newlines(&form.body);
     let body = validate::trim_blank_lines(&body);
+    require_comment(body, locale).map_err(mr_error(&headers, &name, form.number))?;
     validate::validate_text_body(body).map_err(mr_error(&headers, &name, form.number))?;
 
     let cas = domain::merge_request::edit_comment(

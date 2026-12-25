@@ -2,7 +2,17 @@
 //! `gitquarry_core::validate` (repo path, rev, sha, tree path).
 
 #[cfg(feature = "tracker")]
-use anyhow::{Result, bail};
+use anyhow::bail;
+use anyhow::{Result, ensure};
+use gitquarry_i18n::Locale;
+
+/// Refuses a comment form's text that has nothing left once
+/// [`gitquarry_core::validate::trim_blank_lines`] has been over it. A review is
+/// not a comment: its verdict is enough.
+pub(crate) fn require_comment(text: &str, locale: Locale) -> Result<()> {
+    ensure!(!text.is_empty(), "{}", gitquarry_i18n::shared::empty_comment(locale));
+    Ok(())
+}
 
 /// A tracker comment id as `gitquarry-tracker`'s `storage::thread::thread_key`
 /// mints it: 32 decimal digits of nanoseconds, `-`, 8 lowercase hex digits.

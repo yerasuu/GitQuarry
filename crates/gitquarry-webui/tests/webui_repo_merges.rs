@@ -1195,10 +1195,46 @@ async fn a_merge_request_comment_keeps_the_indentation_it_starts_with() {
     assert_eq!(reviews[0].body, kept);
 
     let id = comments[0].0.as_str();
-    for (typed, kept) in [("\tcode\r\n", "\tcode"), (" \r\n ", "")] {
-        post("comment_edit", &[("comment_id", id), ("body", typed)]).await;
-        let comments = stored().await;
-        let (_, edited) = comments.iter().find(|(key, _)| key == id).unwrap();
-        assert_eq!(edited.body, kept);
+    post("comment_edit", &[("comment_id", id), ("body", "\tcode\r\n")]).await;
+    let comments = stored().await;
+    let (_, edited) = comments.iter().find(|(key, _)| key == id).unwrap();
+    assert_eq!(edited.body, "\tcode");
+}
+
+/// `/_api/v1` refuses one too, and takes a review that is only a verdict.
+#[tokio::test]
+async fn an_empty_comment_is_refused_but_not_a_review_without_text() {
+    let f = fixture().await;
+    open_mr(&f).await;
+    add_user(&f.ctx, "bob", None).await;
+    let bob = login(&f.app, "bob").await;
+    let post = async |route: &str, fields: &[(&str, &str)]| {
+        let to = [("repo_uid", f.repo.uid.as_str()), ("number", "1")];
+        let path = format!("/_merges/{route}/team/proj");
+        bob.post(&f.app, &path, &[&to[..], fields].concat()).await
+    };
+    let stored = async || merge_request::list_comments(&f.ctx, &f.repo, 1).await.unwrap();
+    assert_eq!(post("comment", &[("body", "mine")]).await.status, StatusCode::SEE_OTHER);
+    let id = stored().await.remove(0).0;
+
+    let empty = ("body", " \r\n\t ");
+    for (route, fields) in [
+        ("comment", &[empty][..]),
+        ("comment", &[empty, ("anchor_path", "f.txt"), ("anchor_line", "2")]),
+        ("comment_edit", &[empty, ("comment_id", id.as_str())]),
+    ] {
+        let page = post(route, fields).await;
+        assert_eq!(page.status, StatusCode::SEE_OTHER, "{route}: {}", page.body);
+        let flash = page.cookie("gq_flash");
+        assert!(flash.contains("the+comment+is+empty"), "{route}: {flash}");
     }
+    let comments = stored().await;
+    assert_eq!(comments.len(), 1);
+    assert_eq!(comments[0].1.body, "mine");
+
+    let mr = merge_request::get(&f.ctx, &f.repo, 1).await.unwrap().unwrap();
+    let head = merge_request::source_head(&f.ctx, &f.repo, &mr).await.unwrap().unwrap();
+    let review = [("verdict", "approved"), ("body", ""), ("head_sha", head.as_str())];
+    assert_eq!(post("review", &review).await.status, StatusCode::SEE_OTHER);
+    assert_eq!(merge_request::list_reviews(&f.ctx, &f.repo, 1).await.unwrap().len(), 1);
 }

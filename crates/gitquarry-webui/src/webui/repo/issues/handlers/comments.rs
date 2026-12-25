@@ -1,4 +1,5 @@
 use super::{is_developer, resolve_target, tracker_unavailable};
+use crate::validate::require_comment;
 use crate::webui::{
     AppError, State_, effective_locale, repo_link, require_csrf, require_login, tracker_client, url_encode,
 };
@@ -37,17 +38,15 @@ pub(crate) async fn handler_comment_post(
         return Err(tracker_unavailable(locale));
     };
 
+    let body = normalize_newlines(&form.body);
+    let back = repo_link(&name, "issue", "").number(form.number).to_string();
+    let body = trim_blank_lines(&body);
+    require_comment(body, locale).map_err(|e| AppError::flash_back(&headers, &back, e))?;
+
     let is_moderator = is_developer(&ctx, &me, &name).await?;
-    tracker_client::add_issue_comment(
-        tracker,
-        &resolved.uid,
-        form.number,
-        &me.username,
-        trim_blank_lines(&normalize_newlines(&form.body)),
-        is_moderator,
-    )
-    .await
-    .map_err(tracker_client::app_error)?;
+    tracker_client::add_issue_comment(tracker, &resolved.uid, form.number, &me.username, body, is_moderator)
+        .await
+        .map_err(tracker_client::app_error)?;
 
     gitquarry_core::storage::audit::record(
         ctx.backend().as_ref(),
@@ -58,7 +57,7 @@ pub(crate) async fn handler_comment_post(
         None,
     )
     .await;
-    Ok(Redirect::to(&repo_link(&name, "issue", "").number(form.number).to_string()).into_response())
+    Ok(Redirect::to(&back).into_response())
 }
 
 #[derive(serde::Deserialize)]
@@ -97,13 +96,17 @@ pub(crate) async fn handler_comment_edit_post(
         return Err(tracker_unavailable(locale));
     };
 
+    let body = normalize_newlines(&form.body);
+    let back = repo_link(&name, "issue", "").number(form.number).to_string();
+    let body = trim_blank_lines(&body);
+    require_comment(body, locale).map_err(|e| AppError::flash_back(&headers, &back, e))?;
+
     let req = EditIssueCommentRequest {
         actor: me.username.clone(),
-        body: trim_blank_lines(&normalize_newlines(&form.body)).to_string(),
+        body: body.to_string(),
         expected_version: tracker_client::expected_version(form.version),
         is_moderator: is_developer(&ctx, &me, &name).await?,
     };
-    let back = repo_link(&name, "issue", "").number(form.number).to_string();
     let ok = tracker_client::edit_issue_comment(tracker, &resolved.uid, form.number, &form.comment_id, &req)
         .await
         .map_err(|e| tracker_client::edit_error(&headers, &back, locale, e))?;
