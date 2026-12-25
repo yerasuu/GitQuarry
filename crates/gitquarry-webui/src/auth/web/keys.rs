@@ -27,6 +27,7 @@ use gitquarry_core::auth::access;
 use gitquarry_core::auth::domain;
 use gitquarry_core::auth::entities::User;
 use gitquarry_core::storage::Cas;
+use gitquarry_core::validate::normalize_newlines;
 use maud::{Markup, PreEscaped, html};
 
 const ACTION_URL: &str = "/_account/keys";
@@ -139,6 +140,7 @@ pub(crate) async fn handler_keys_post(
 
     // What each action leaves in the audit trail as its detail.
     let mut fingerprint = None;
+    let gpg_key = normalize_newlines(form.gpg_key.trim());
     let cas = match form.action.as_str() {
         "add_pubkey" => {
             if let Err(e) = reauth::require_reauth_for_credential_change(&ctx, &me, form.reauth.trim(), locale).await {
@@ -158,7 +160,7 @@ pub(crate) async fn handler_keys_post(
                 Err(e) => fail!(e.to_string()),
             }
         }
-        "add_gpg_key" => match domain::user::add_gpg_key(&ctx, &me.username, form.gpg_key.trim(), locale).await {
+        "add_gpg_key" => match domain::user::add_gpg_key(&ctx, &me.username, &gpg_key, locale).await {
             Ok(cas) => cas,
             Err(e) => fail!(e.to_string()),
         },
@@ -181,7 +183,7 @@ pub(crate) async fn handler_keys_post(
             .into_iter()
             .flat_map(|(user, _etag)| user)
             .flat_map(|user| user.gpg_keys)
-            .find(|key| key.armored == form.gpg_key.trim())
+            .find(|key| key.armored == *gpg_key)
             .map(|key| key.fingerprint);
     }
     super::record_own_change(&ctx, &me.username, &format!("user.{}", form.action), fingerprint).await;

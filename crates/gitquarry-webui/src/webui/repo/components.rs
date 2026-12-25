@@ -748,7 +748,7 @@ pub(crate) fn comment_edit_delete_controls(
                     input type="hidden" name="repo_uid" value=(repo_uid);
                     input type="hidden" name="number" value=(number);
                     input type="hidden" name="comment_id" value=(comment_id);
-                    textarea name="body" rows="4" cols="60" { (body) }
+                    textarea name="body" rows="4" cols="60" { "\n" (body) }
                     p { button type="submit" { (t::save_comment_button(locale)) } }
                 }
             }

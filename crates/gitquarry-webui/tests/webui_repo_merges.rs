@@ -1147,3 +1147,20 @@ async fn the_edit_form_keeps_a_leading_newline_of_the_description() {
     assert_eq!(page.status, StatusCode::OK, "{}", page.body);
     assert!(page.body.contains(">\n\nfirst</textarea>"), "{}", page.body);
 }
+
+/// The HTML parser drops a newline right after `<textarea>`, so the field
+/// showed a comment that starts with one without it (#1077).
+#[tokio::test]
+async fn the_comment_edit_form_keeps_a_leading_newline_of_the_body() {
+    let f = fixture().await;
+    open_mr(&f).await;
+    add_user(&f.ctx, "bob", None).await;
+    merge_request::add_comment(&f.ctx, &f.repo, 1, "bob", "\nfirst", Locale::En)
+        .await
+        .unwrap();
+    let bob = login(&f.app, "bob").await;
+
+    let html = detail(&f, Some(&bob.cookie)).await;
+
+    assert!(html.contains(">\n\nfirst</textarea>"), "{html}");
+}

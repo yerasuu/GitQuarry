@@ -630,3 +630,49 @@ async fn editing_a_merge_request_on_a_closed_milestone_does_not_take_it_off() {
     let offered = picked_milestone(&app, &session, free).await;
     assert_eq!(offered, (String::new(), false));
 }
+
+/// Browsers submit a textarea's line breaks as CRLF, which was stored as
+/// sent (#1077).
+#[tokio::test]
+async fn milestone_forms_store_line_breaks_as_lf() {
+    let f = tracker_fixture(&[]).await;
+    let (app, carol) = developer_session(&f).await;
+    let post = async |path: &str, fields: &[(&str, &str)]| {
+        let mut fields = fields.to_vec();
+        fields.push(("repo", "team/proj"));
+        let page = carol.post(&app, path, &fields).await;
+        assert_eq!(page.status, StatusCode::SEE_OTHER, "{path}: {}", page.body);
+    };
+    let description = async || {
+        milestone::get(&f.tracker, &f.target, 1)
+            .await
+            .unwrap()
+            .unwrap()
+            .description
+    };
+
+    post("/_milestones", &[("title", "v1"), ("description", "a\r\nb")]).await;
+    assert_eq!(description().await, "a\nb");
+
+    post(
+        "/_milestones/edit",
+        &[("number", "1"), ("title", "v1"), ("description", "c\r\nd")],
+    )
+    .await;
+    assert_eq!(description().await, "c\nd");
+}
+
+/// The HTML parser drops a newline right after `<textarea>`, so a description
+/// that starts with one lost it on the next save (#1077).
+#[tokio::test]
+async fn the_milestone_edit_form_keeps_a_leading_newline_of_the_description() {
+    let f = tracker_fixture(&[]).await;
+    milestone::create(&f.tracker, &f.target, "v1", "\nfirst", "", "")
+        .await
+        .unwrap();
+    let (_app, carol) = developer_session(&f).await;
+
+    let html = view(&f, "view=milestones", Some(&carol.cookie)).await;
+
+    assert!(html.contains(">\n\nfirst</textarea>"), "{html}");
+}

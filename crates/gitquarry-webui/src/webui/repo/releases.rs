@@ -176,7 +176,7 @@ pub async fn render_releases_list_with_prefill(
                 }
                 div class="field" {
                     label { (t::notes_label(locale)) }
-                    textarea name="notes" rows="4" cols="60" { (prefill.notes) }
+                    textarea name="notes" rows="4" cols="60" { "\n" (prefill.notes) }
                     br;
                     button type="submit" formaction=(format!("/_releases/generate_notes/{}", url_encode(repo_name))) { (t::generate_notes_button(locale)) }
                 }
@@ -325,7 +325,7 @@ pub async fn render_release_detail(
                 }
                 div class="field" {
                     label { (t::notes_label(locale)) }
-                    textarea name="notes" rows="4" cols="60" { (release.notes) }
+                    textarea name="notes" rows="4" cols="60" { "\n" (release.notes) }
                 }
                 div class="field" {
                     label { input type="checkbox" name="is_prerelease" value="1" checked[release.is_prerelease]; " " (t::prerelease_checkbox_label(locale)) }
@@ -483,7 +483,7 @@ pub(crate) async fn handler_create_post(
         &resolved,
         tag,
         form.title.trim(),
-        &form.notes,
+        &validate::normalize_newlines(&form.notes),
         form.is_prerelease == "1",
         form.is_draft == "1",
         &me.username,
@@ -609,7 +609,7 @@ pub(crate) async fn handler_edit_post(
         &resolved,
         tag,
         form.title.trim(),
-        &form.notes,
+        &validate::normalize_newlines(&form.notes),
         form.is_prerelease == "1",
         form.is_draft == "1",
         locale,
@@ -782,7 +782,7 @@ pub(crate) async fn handler_upload_asset_post(
     })?;
     let tag = tag.trim();
     validate::validate_rev(tag).map_err(AppError::bad_request)?;
-    let signature = non_empty(signature);
+    let signature = non_empty(validate::normalize_newlines(&signature).into_owned());
     let _room = release::hold_asset_room(&ctx, &resolved, spooled.size, locale)
         .await
         .map_err(|e| {

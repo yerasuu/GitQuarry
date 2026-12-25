@@ -266,3 +266,39 @@ async fn changing_the_own_keys_is_audited() {
         ]
     );
 }
+
+/// The armored public half of a throwaway key, or `None` without `gpg`.
+fn public_gpg_key() -> Option<String> {
+    let home = tempfile::tempdir().unwrap();
+    let gpg = |args: &[&str]| {
+        std::process::Command::new("gpg")
+            .env("GNUPGHOME", home.path())
+            .args(["--batch", "--pinentry-mode", "loopback", "--passphrase", ""])
+            .args(args)
+            .output()
+    };
+    let made = gpg(&["--quick-gen-key", "alice@example.com", "ed25519", "sign", "never"]).ok()?;
+    assert!(made.status.success(), "{}", String::from_utf8_lossy(&made.stderr));
+    let exported = gpg(&["--armor", "--export"]).unwrap();
+    String::from_utf8(exported.stdout).ok()
+}
+
+/// Browsers submit a textarea's line breaks as CRLF, which was stored as
+/// sent (#1077).
+#[tokio::test]
+async fn a_pasted_gpg_key_is_stored_with_lf_line_breaks() {
+    let Some(public) = public_gpg_key() else {
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let (ctx, app, session) = app_with_alice(dir.path()).await;
+    let typed = public.replace('\n', "\r\n");
+    let fields = [("keys_action", "add_gpg_key"), ("gpg_key", typed.as_str())];
+
+    session.post(&app, "/_account/keys", &fields).await;
+
+    let (user, _etag) = gitquarry_core::auth::access::get_user(ctx.backend().as_ref(), &ctx.cipher, "alice")
+        .await
+        .unwrap();
+    assert_eq!(user.unwrap().gpg_keys[0].armored, public.trim());
+}

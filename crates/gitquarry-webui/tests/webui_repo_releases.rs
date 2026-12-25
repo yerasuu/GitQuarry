@@ -300,9 +300,24 @@ async fn release_detail_notes_a_dangling_tag_without_hiding_the_release() {
 /// The detail page's upload form as a browser sends it: `csrf`, `tag`, then
 /// `file` holding `content` as `filename`.
 async fn upload_asset(r: &Repo, session: &gitquarry_test_support::Session, filename: &str, content: &[u8]) -> Page {
+    upload_signed_asset(r, session, filename, content, "").await
+}
+
+/// [`upload_asset`] with `signature` typed into the form's textarea.
+async fn upload_signed_asset(
+    r: &Repo,
+    session: &gitquarry_test_support::Session,
+    filename: &str,
+    content: &[u8],
+    signature: &str,
+) -> Page {
     let boundary = "gitquarry-test-boundary";
     let mut body = Vec::with_capacity(content.len() + 512);
-    for (name, value) in [("csrf", session.csrf.as_str()), ("tag", "v1.0")] {
+    for (name, value) in [
+        ("csrf", session.csrf.as_str()),
+        ("tag", "v1.0"),
+        ("signature", signature),
+    ] {
         body.extend_from_slice(
             format!("--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n").as_bytes(),
         );
@@ -528,4 +543,60 @@ async fn a_draft_asset_downloads_only_for_a_writer() {
     let published = get(&r.app, uri, "").await;
     assert_eq!(published.status, StatusCode::OK);
     assert_eq!(published.body, "unpublished bytes");
+}
+
+/// A logged-in developer of `team/proj`.
+async fn developer(r: &Repo) -> gitquarry_test_support::Session {
+    gitquarry_test_support::user(&r.ctx, "alice", false).await;
+    user::set_repo_perm(&r.ctx, "alice", "team/proj", Some(Permission::Developer), Locale::En)
+        .await
+        .unwrap();
+    gitquarry_test_support::Session::login(&r.app, "alice").await
+}
+
+async fn stored(r: &Repo) -> ReleaseMeta {
+    r.resolved.remote.get_release("v1.0").await.unwrap().0
+}
+
+/// Browsers submit a textarea's line breaks as CRLF, which was stored as
+/// sent (#1077).
+#[tokio::test]
+async fn release_forms_store_line_breaks_as_lf() {
+    let r = repo(&["v1.0"]).await;
+    let alice = developer(&r).await;
+    let post = async |path: &str, notes: &str| {
+        let page = alice.post(&r.app, path, &[("tag", "v1.0"), ("notes", notes)]).await;
+        assert_eq!(page.status, StatusCode::SEE_OTHER, "{path}: {}", page.body);
+    };
+
+    post("/_releases/create/team/proj", "a\r\nb").await;
+    assert_eq!(stored(&r).await.notes, "a\nb");
+
+    post("/_releases/edit/team/proj", "c\r\nd").await;
+    assert_eq!(stored(&r).await.notes, "c\nd");
+
+    let signature = "-----BEGIN PGP SIGNATURE-----\r\n\r\nabc\r\n-----END PGP SIGNATURE-----";
+    let Page { status, body, .. } = upload_signed_asset(&r, &alice, "a.bin", b"a", signature).await;
+    assert_eq!(status, StatusCode::SEE_OTHER, "{body}");
+    let release = stored(&r).await;
+    let asset = release.assets.iter().find(|asset| asset.filename == "a.bin").unwrap();
+    assert_eq!(asset.signature, Some(signature.replace("\r\n", "\n")));
+}
+
+/// The HTML parser drops a newline right after `<textarea>`, so notes that
+/// start with one lost it on the next save (#1077).
+#[tokio::test]
+async fn the_release_forms_keep_a_leading_newline_of_the_notes() {
+    let r = repo(&["v1.0"]).await;
+    let alice = developer(&r).await;
+    let fields = [("tag", "v1.0"), ("notes", "\nfirst")];
+    let page = alice.post(&r.app, "/_releases/create/team/proj", &fields).await;
+    assert_eq!(page.status, StatusCode::SEE_OTHER, "{}", page.body);
+
+    let Page { body: html, .. } = get(&r.app, "/team/proj?view=release&tag=v1.0", &alice.cookie).await;
+    assert!(html.contains(">\n\nfirst</textarea>"), "{html}");
+
+    // The refused second create hands the typed notes back.
+    let page = alice.post(&r.app, "/_releases/create/team/proj", &fields).await;
+    assert!(page.body.contains(">\n\nfirst</textarea>"), "{}", page.body);
 }

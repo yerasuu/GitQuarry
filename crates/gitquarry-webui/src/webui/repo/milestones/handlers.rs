@@ -117,7 +117,7 @@ pub(crate) async fn handler_create_post(
         tracker,
         &resolved.uid,
         &form.title,
-        &form.description,
+        &validate::normalize_newlines(&form.description),
         &form.due_date,
         &form.start_date,
     )
@@ -174,7 +174,7 @@ pub(crate) async fn handler_edit_post(
 
     let req = EditMilestoneRequest {
         title: form.title,
-        description: form.description,
+        description: validate::normalize_newlines(&form.description).into_owned(),
         due_date: form.due_date,
         start_date: form.start_date,
         expected_version: tracker_client::expected_version(form.version),

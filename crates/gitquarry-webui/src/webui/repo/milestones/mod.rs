@@ -104,7 +104,7 @@ fn render_milestone_row(
                         }
                         div class="field" {
                             label for=(format!("milestone-{}-description", milestone.number)) { (t::description_label(locale)) }
-                            textarea id=(format!("milestone-{}-description", milestone.number)) name="description" rows="4" cols="60" { (milestone.description) }
+                            textarea id=(format!("milestone-{}-description", milestone.number)) name="description" rows="4" cols="60" { "\n" (milestone.description) }
                         }
                         div class="field" {
                             label for=(format!("milestone-{}-due-date", milestone.number)) { (t::due_date_label(locale)) }
