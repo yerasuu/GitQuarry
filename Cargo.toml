@@ -112,3 +112,11 @@ codegen-units = 1
 strip = "debuginfo"
 # `panic` stays `unwind`: `abort` would turn a panicking request task into a
 # dead server.
+
+# Unoptimized, one Argon2id hash at the production cost takes seconds, and the
+# tests pay one for every password they set or check.
+[profile.dev.package.argon2]
+opt-level = 3
+
+[profile.dev.package.blake2]
+opt-level = 3
