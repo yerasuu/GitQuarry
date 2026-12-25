@@ -100,15 +100,24 @@ fn spawn_error(action: &str, err: std::io::Error) -> anyhow::Error {
     anyhow::Error::new(err).context(format!("couldn't run gpg for {action}"))
 }
 
+/// `gpg` over `homedir`. Only public keys are ever handled, so no agent is
+/// needed, and one started here (with its `scdaemon`) would stay behind if the
+/// homedir's removal never ran.
+fn gpg(homedir: &Path) -> Command {
+    let mut cmd = Command::from(gitquarry_config::child_command("gpg"));
+    cmd.arg("--homedir")
+        .arg(homedir)
+        .args(["--no-autostart", "--batch", "--no-tty"]);
+    cmd
+}
+
 async fn import(homedir: &Path, armored_key: &str) -> Result<()> {
     let key_path = homedir.join("key.asc");
     tokio::fs::write(&key_path, armored_key)
         .await
         .context("writing a scratch gpg key file")?;
-    let out = Command::from(gitquarry_config::child_command("gpg"))
-        .arg("--homedir")
-        .arg(homedir)
-        .args(["--batch", "--yes", "--no-tty", "--import"])
+    let out = gpg(homedir)
+        .args(["--yes", "--import"])
         .arg(&key_path)
         .output()
         .await
@@ -165,10 +174,8 @@ pub async fn fingerprint(armored_key: &str) -> Result<String> {
     }
     let dir = ScratchHome::new().await?;
     import(dir.path(), armored_key).await?;
-    let out = Command::from(gitquarry_config::child_command("gpg"))
-        .arg("--homedir")
-        .arg(dir.path())
-        .args(["--batch", "--no-tty", "--with-colons", "--list-keys"])
+    let out = gpg(dir.path())
+        .args(["--with-colons", "--list-keys"])
         .output()
         .await
         .map_err(|e| spawn_error("this key", e))?;
@@ -220,10 +227,8 @@ pub async fn verify_detached_signature(data: &[u8], signature: &str, armored_key
     tokio::fs::write(&sig_path, signature)
         .await
         .context("writing scratch signature file")?;
-    let out = Command::from(gitquarry_config::child_command("gpg"))
-        .arg("--homedir")
-        .arg(dir.path())
-        .args(["--batch", "--no-tty", "--status-fd=1", "--verify"])
+    let out = gpg(dir.path())
+        .args(["--status-fd=1", "--verify"])
         .arg(&sig_path)
         .arg(&data_path)
         .output()
