@@ -513,3 +513,81 @@ async fn a_node_without_a_ui_links_becomes_a_sister_bans_and_gossips() {
         );
     }
 }
+
+/// The bans it did lift had no entry in the audit trail (#1060).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_unban_that_lifts_only_some_bans_is_audited() {
+    let dir = tempfile::tempdir().unwrap();
+    let instance = Instance::new(dir.path(), "");
+    write_private(
+        dir.path().join("gitquarry-federation.toml"),
+        format!(
+            "driver = \"local\"\nengine = \"files\"\nbucket = {:?}\npassphrase = {PASSPHRASE:?}\n\
+             instance_name = \"node\"\nlisten = \"127.0.0.1:1\"\n\
+             core_internal_url = \"http://127.0.0.1:1/_internal\"\ninternal_token = {TOKEN:?}\n\
+             allow_insecure_peers = true\n",
+            instance.bucket().to_string_lossy()
+        ),
+    )
+    .unwrap();
+    instance.ok(&["init"], "");
+    let ctx = instance.ctx().await;
+    let backend = ctx.backend();
+    for name in ["new", "old"] {
+        let peer = Peer {
+            name: name.to_string(),
+            web_base_url: "http://127.0.0.7:1".to_string(),
+            git_base_url: "http://127.0.0.7:1".to_string(),
+            link_id: name.to_string(),
+            banned: true,
+            ..Default::default()
+        };
+        access::put_peer(backend.as_ref(), &ctx.cipher, &peer, None)
+            .await
+            .unwrap();
+    }
+
+    // The `files` engine reads under a shared lock and writes under an
+    // exclusive one: the command reads both records, lifts the ban of `new`
+    // and waits here to write `old`, whose version changes meanwhile.
+    let old = instance.bucket().join(".conf/peers/old.json");
+    let beside = |suffix: &str| std::path::PathBuf::from(format!("{}{suffix}", old.display()));
+    let lock = std::fs::File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(beside(".s3dblock"))
+        .unwrap();
+    lock.lock_shared().unwrap();
+    let mut command = instance.command(&["federation", "peer", "unban", "old"]);
+    let unban = tokio::task::spawn_blocking(move || command.output().unwrap());
+    let banned = async |name: &str| {
+        let (peer, _) = Peer::get(backend.as_ref(), &ctx.cipher, name).await.unwrap();
+        peer.unwrap().banned
+    };
+    let deadline = std::time::Instant::now() + Duration::from_secs(300);
+    while banned("new").await {
+        assert!(!unban.is_finished(), "{:?}", unban.await);
+        assert!(std::time::Instant::now() < deadline, "the ban of 'new' is never lifted");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    std::fs::write(beside(".s3dbrev"), "1000").unwrap();
+    drop(lock);
+    let out = unban.await.unwrap();
+
+    assert!(!out.status.success(), "{out:?}");
+    let error = String::from_utf8_lossy(&out.stderr);
+    assert!(error.contains("still banned"), "{error}");
+    assert!(banned("old").await);
+    let entries = audit::list_recent(&backend, &ctx.cipher).await.unwrap();
+    let entry = entries
+        .iter()
+        .find(|e| e.action == "peer.unban")
+        .expect("nothing in the audit trail");
+    assert_eq!(entry.target, "old");
+    let detail = entry.detail.as_deref().unwrap();
+    assert!(
+        detail.starts_with("incomplete: lifted from 'new', still banned as 'old': "),
+        "{detail}"
+    );
+}

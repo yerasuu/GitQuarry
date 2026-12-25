@@ -216,7 +216,12 @@ pub(crate) async fn handler_peers_post(
                     None
                 }
                 Ok(false) => Some(t::not_banned(locale, name)),
-                Err(e) => Some(explain_in(locale, t::unbanning_failed, &e)),
+                Err(e) => {
+                    if let Some(partly) = domain::peer::PartlyUnbanned::of(&e) {
+                        record("unban", Some(partly.audit_note()));
+                    }
+                    Some(explain_in(locale, t::unbanning_failed, &e))
+                }
             }
         }
         "set_rate_limit" => match parse_rate_limit(&form.rate_limit) {

@@ -388,8 +388,9 @@ pub async fn ban(
 /// # Errors
 ///
 /// A bucket error, or a record changed at the same time. The instance is still
-/// banned then, by the bans not reached yet; if others were already lifted the
-/// error names them, and calling this again with any of its links lifts the rest.
+/// banned then, by the bans not reached yet; if others were already lifted it is a
+/// [`PartlyUnbanned`], for the audit trail, and calling this again with any of its
+/// links lifts the rest.
 pub async fn unban(backend: &dyn Backend, cipher: &Cipher, name: &str, transport: PeerTransport) -> Result<bool> {
     let records = access::list_peer_records(backend, cipher).await?;
     let Some(target) = records.iter().find(|p| p.name == name) else {
@@ -425,7 +426,8 @@ pub async fn unban(backend: &dyn Backend, cipher: &Cipher, name: &str, transport
 
     let mut lifted = Vec::with_capacity(bans.len());
     let mut failure = None;
-    for (peer, etag) in bans {
+    let mut bans = bans.into_iter();
+    for (peer, etag) in bans.by_ref() {
         let banned_as = peer.name.clone();
         match lift_ban(backend, cipher, peer, &etag, overridden).await {
             Ok(ban) => lifted.push(ban),
@@ -449,13 +451,63 @@ pub async fn unban(backend: &dyn Backend, cipher: &Cipher, name: &str, transport
     if lifted.is_empty() {
         return Err(e);
     }
-    let gone = lifted
-        .iter()
-        .map(|ban| format!("'{}'", ban.event.peer_name))
-        .collect::<Vec<_>>()
-        .join(", ");
-    Err(e.context(UserError::translated(move |l| t::partly_unbanned(l, &gone, &left))))
+    let partly = PartlyUnbanned {
+        lifted: lifted.into_iter().map(|ban| ban.event.peer_name).collect(),
+        still_banned: std::iter::once(left.clone())
+            .chain(bans.map(|(peer, _etag)| peer.name))
+            .collect(),
+        reason: e.downcast_ref::<UserError>().map(UserError::to_string),
+    };
+    let gone = quoted(&partly.lifted);
+    Err(e
+        .context(partly)
+        .context(UserError::translated(move |l| t::partly_unbanned(l, &gone, &left))))
 }
+
+fn quoted(names: &[String]) -> String {
+    names
+        .iter()
+        .map(|name| format!("'{name}'"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// An [`unban`] that failed after lifting some of the instance's bans.
+#[derive(Debug)]
+pub struct PartlyUnbanned {
+    /// The names whose ban is gone.
+    pub lifted: Vec<String>,
+    /// Those that keep theirs, the one it failed on first.
+    pub still_banned: Vec<String>,
+    /// Why it failed, if that may be shown. The rest is in the log.
+    reason: Option<String>,
+}
+
+impl PartlyUnbanned {
+    /// The [`PartlyUnbanned`] `error` carries, if some bans were lifted.
+    pub fn of(error: &anyhow::Error) -> Option<&Self> {
+        error.downcast_ref()
+    }
+
+    /// The detail of the unban's audit entry. Holds nothing the user who
+    /// unbanned may not see.
+    pub fn audit_note(&self) -> String {
+        format!(
+            "incomplete: lifted from {}, still banned as {}: {}",
+            quoted(&self.lifted),
+            quoted(&self.still_banned),
+            self.reason.as_deref().unwrap_or("the bucket failed, see the log")
+        )
+    }
+}
+
+impl std::fmt::Display for PartlyUnbanned {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the unban stopped partway")
+    }
+}
+
+impl std::error::Error for PartlyUnbanned {}
 
 /// Takes a link that another record's ban covers down to `BrowseOnly`, for that
 /// ban to be lifted next, and marks it [`Peer::sister_ban_overridden`] if

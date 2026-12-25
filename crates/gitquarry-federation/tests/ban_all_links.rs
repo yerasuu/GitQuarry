@@ -406,3 +406,57 @@ async fn sisters_are_told_of_every_ban_an_unban_lifts() {
     let left = send(&router(Arc::clone(&state)), req).await.body;
     assert!(serde_json::from_str::<Vec<SisterBanEntry>>(&left).unwrap().is_empty());
 }
+
+/// The bans it did lift had no entry in the audit trail (#1060).
+#[tokio::test]
+async fn an_unban_that_lifts_only_some_bans_is_reported_for_the_audit_trail() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = linked_twice(dir.path()).await;
+    ban(&state, "old").await;
+    ban(&state, "new").await;
+    let mut busy = Arc::into_inner(state).unwrap();
+    busy.backend = Arc::new(contended(&busy, "old"));
+    let app = router(Arc::new(busy));
+
+    let unban = || {
+        Request::post("/_peers")
+            .header("x-gitquarry-user", "alice")
+            .header("content-type", "application/x-www-form-urlencoded")
+            .body(Body::from("action=unban_peer&name=old"))
+            .unwrap()
+    };
+    let mut page = send(&app, unban()).await;
+    assert!(page.body.contains("still banned"), "{}", page.body);
+    let note = gitquarry_wire::take_audit(&mut page.headers).expect("nothing for the audit trail");
+    assert_eq!((note.action.as_str(), note.target.as_str()), ("peer.unban", "old"));
+    let detail = note.detail.unwrap();
+    assert!(
+        detail.starts_with("incomplete: lifted from 'new', still banned as 'old': "),
+        "{detail}"
+    );
+    assert!(detail.contains("try again"), "{detail}");
+
+    let mut page = send(&app, unban()).await;
+    let note = gitquarry_wire::take_audit(&mut page.headers).unwrap();
+    assert_eq!((note.action.as_str(), note.detail), ("peer.unban", None));
+}
+
+/// Nothing changed, so there is nothing to record.
+#[tokio::test]
+async fn an_unban_that_lifts_nothing_is_not_reported_for_the_audit_trail() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = linked_twice(dir.path()).await;
+    ban(&state, "old").await;
+    let mut busy = Arc::into_inner(state).unwrap();
+    busy.backend = Arc::new(contended(&busy, "old"));
+
+    let req = Request::post("/_peers")
+        .header("x-gitquarry-user", "alice")
+        .header("content-type", "application/x-www-form-urlencoded")
+        .body(Body::from("action=unban_peer&name=old"))
+        .unwrap();
+    let mut page = send(&router(Arc::new(busy)), req).await;
+
+    assert!(page.body.contains("try again"), "{}", page.body);
+    assert_eq!(gitquarry_wire::take_audit(&mut page.headers), None);
+}
