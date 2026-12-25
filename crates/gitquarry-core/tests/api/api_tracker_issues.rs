@@ -18,7 +18,7 @@ use gitquarry_i18n::Locale;
 use gitquarry_test_support::{Page, account, send, serve_core_tracker_api, spawn_tracker};
 use gitquarry_wire::tracker::{IssueFlagDto, IssueFlagRequest};
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -390,6 +390,34 @@ async fn close_and_reopen_record_the_tokens_owner() {
             actions.contains(&(action.to_string(), target.clone())),
             "{action}: {actions:?}"
         );
+    }
+}
+
+#[tokio::test]
+async fn a_dry_run_of_close_or_reopen_answers_as_the_write_does() {
+    let fx = fixture(true).await;
+    let alice = fx.token("alice", &[ApiScope::TrackerWrite]).await;
+    let resolved = fx.ctx.resolve_repo("alice/proj").await.unwrap().unwrap();
+    let states = "todo | To do\nshipped | Shipped | terminal\nwontfix | Won't fix | terminal";
+    gitquarry_core::domain::workflow::set_states(&fx.ctx, &resolved, states, &BTreeSet::new(), Locale::En)
+        .await
+        .unwrap();
+    let number = fx.file(&alice, "bug", "").await;
+
+    for (action, state) in [("close", "shipped"), ("reopen", "todo")] {
+        let path = format!("/issues/{number}/{action}");
+        let dry = fx.post(&format!("{path}?dry_run=true"), &alice, json!({})).await;
+        assert_eq!(dry.status, StatusCode::OK, "{action}: {}", dry.body);
+        assert_eq!(json(&dry)["state"], state, "{action}");
+        let done = fx.post(&path, &alice, json!({})).await;
+        assert_eq!(done.status, StatusCode::OK, "{action}: {}", done.body);
+        assert_eq!(json(&done)["state"], state, "{action}");
+
+        let dry = fx.post(&format!("{path}?dry_run=true"), &alice, json!({})).await;
+        let refused = fx.post(&path, &alice, json!({})).await;
+        assert_eq!(refused.status, StatusCode::BAD_REQUEST, "{action}: {}", refused.body);
+        assert_eq!(dry.status, refused.status, "{action}: {}", dry.body);
+        assert_eq!(json(&dry)["error"], json(&refused)["error"], "{action}");
     }
 }
 

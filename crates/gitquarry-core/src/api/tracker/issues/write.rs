@@ -12,6 +12,7 @@ use axum::Json;
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
+use gitquarry_i18n::Locale;
 use gitquarry_wire::tracker::{CloseReasonDto, CreateIssueRequest, EditIssueRequest, IssueStatus, IssueSummary};
 use serde::Deserialize;
 use std::sync::Arc;
@@ -310,17 +311,7 @@ pub(super) async fn change_status(
     } = w;
     let actor = gate.actor(principal);
     if mode == Mode::DryRun {
-        let mut issue = gate.existing(number).await?;
-        issue.version = None;
-        issue.status = status;
-        (issue.closed_by, issue.closed_at, issue.close_reason) = match status {
-            IssueStatus::Closed => (
-                Some(actor.to_string()),
-                Some(gitquarry_wire::time::now_stamp()),
-                Some(CloseReasonDto::Manual),
-            ),
-            IssueStatus::Open => (None, None, None),
-        };
+        let issue = preview_status(gate, number, status, actor).await?;
         return Ok(Json(gate.issue(headers, issue)).into_response());
     }
     let repo_uid = &gate.target.resolved.uid;
@@ -339,6 +330,52 @@ pub(super) async fn change_status(
     }
     gate.record(ctx, principal, action, &format!("#{number}"), None).await;
     current(gate, headers, number).await
+}
+
+/// Issue `number` as closing or reopening it would leave it.
+///
+/// Mirrors tracker's `close` and `reopen`: the issue moves to the workflow's
+/// first state of that kind, and one already of that kind is refused.
+async fn preview_status(
+    gate: &Gate<'_>,
+    number: u64,
+    status: IssueStatus,
+    actor: &str,
+) -> Result<IssueSummary, ApiError> {
+    let mut issue = gate.existing(number).await?;
+    if issue.status == status {
+        let message = gitquarry_i18n::shared::tracker::issue_wrong_status(Locale::En);
+        return Err(ApiError::new(ErrorCode::InvalidParameter, message));
+    }
+    let (config, _etag) = gate
+        .target
+        .resolved
+        .remote
+        .get_repo_config()
+        .await
+        .map_err(|e| ApiError::internal(&e))?;
+    let terminal = status == IssueStatus::Closed;
+    let Some(state) = config
+        .effective_workflow_states()
+        .iter()
+        .find(|s| s.terminal == terminal)
+        .cloned()
+    else {
+        return Err(ApiError::internal(&anyhow::anyhow!(
+            "the repo's workflow has no state with terminal={terminal}"
+        )));
+    };
+    let now = gitquarry_wire::time::now_stamp();
+    issue.version = None;
+    issue.status = status;
+    issue.state = state.id;
+    (issue.closed_by, issue.closed_at, issue.close_reason) = if terminal {
+        (Some(actor.to_string()), Some(now.clone()), Some(CloseReasonDto::Manual))
+    } else {
+        (None, None, None)
+    };
+    issue.updated_at = now;
+    Ok(issue)
 }
 
 /// `POST /_api/v1/repos/{uid}/issues/{number}/close`.
