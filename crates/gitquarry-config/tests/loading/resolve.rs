@@ -61,7 +61,7 @@ impl Sandbox {
     fn resolve(&self, cwd: &Path, env: Option<&str>) -> PathBuf {
         let out = self.root.join("resolved");
         let mut cmd = Command::new(std::env::current_exe().unwrap());
-        cmd.args(["--exact", "resolve_path_in_child", "--test-threads=1"])
+        cmd.args(["--exact", "resolve::resolve_path_in_child", "--test-threads=1"])
             .current_dir(cwd)
             .stdout(Stdio::null())
             .env(OUT_ENV, &out)

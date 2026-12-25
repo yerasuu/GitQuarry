@@ -211,7 +211,7 @@ fn load_with_env(dir: &Dir, toml: &str, value: Option<&str>) -> String {
     let config = dir.config(toml);
     let out = dir.dir.path().join("out");
     let mut cmd = Command::new(std::env::current_exe().unwrap());
-    cmd.args(["--exact", "load_in_child", "--test-threads=1"])
+    cmd.args(["--exact", "secret::load_in_child", "--test-threads=1"])
         .stdout(Stdio::null())
         .env(CONFIG_ENV, &config)
         .env(OUT_ENV, &out);

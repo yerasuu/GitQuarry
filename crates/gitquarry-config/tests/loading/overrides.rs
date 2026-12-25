@@ -91,7 +91,7 @@ impl Case {
     fn run(&self) -> String {
         let out = self.dir.path().join("out");
         let mut cmd = Command::new(std::env::current_exe().unwrap());
-        cmd.args(["--exact", "load_in_child", "--test-threads=1"])
+        cmd.args(["--exact", "overrides::load_in_child", "--test-threads=1"])
             .stdout(Stdio::null())
             .env(OUT_ENV, &out)
             .env(FILE.env_var, self.dir.path().join("app.toml"))
