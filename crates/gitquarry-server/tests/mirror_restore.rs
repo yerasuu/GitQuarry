@@ -221,6 +221,26 @@ impl Fixture {
             .unwrap();
     }
 
+    /// A second deletion record of [`TAG`], at `sha` and later than the
+    /// fixture's one.
+    async fn add_newer_record(&self, sha: &str) {
+        self.age_record(1).await;
+        let mut record = self.applied().await.remove(0);
+        let ctx = instance(self.dir.path(), "mirrors-newer").await;
+        let repo = resolve(&ctx).await;
+        record.expected_sha = sha.to_string();
+        record.created_at = gitquarry_core::storage::audit::format_unix_secs(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_secs(),
+        );
+        self.records(&repo)
+            .put(ctx.backend().as_ref(), &ctx.cipher, "applied-newer", &record, None)
+            .await
+            .unwrap();
+    }
+
     /// A release deletion of tag `v1` queued here the way the release pass
     /// queues one, under the name it gives it.
     async fn add_release_entry(&self) {
@@ -420,6 +440,42 @@ async fn mirror_restore_takes_another_name_when_the_tag_exists_again() {
     let ctx = instance(f.dir.path(), "mirrors-rescued").await;
     let (manifest, _etag) = resolve(&ctx).await.remote.get_manifest().await.unwrap();
     assert_eq!(manifest.refs.get("refs/tags/rescued"), Some(&f.c));
+}
+
+/// The tag was deleted twice, at two commits: `--expect` picks the record,
+/// as the button next to each one in the settings tab does.
+#[tokio::test]
+async fn mirror_restore_takes_the_record_at_the_expected_sha() {
+    let f = Fixture::new().await;
+    let newer = {
+        let ctx = instance(f.dir.path(), "mirrors-main").await;
+        let (manifest, _etag) = resolve(&ctx).await.remote.get_manifest().await.unwrap();
+        manifest.refs[MAIN].clone()
+    };
+    f.add_newer_record(&newer).await;
+    let restore = |more: &[&str]| {
+        let args = ["mirror", "restore", "--repo", REPO, "--mirror", &f.mirror_id];
+        let out = f.run_any(&[&args[..], &["--ref", TAG, "--side", "local"], more].concat());
+        let said = [out.stdout, out.stderr].concat();
+        (out.status.success(), String::from_utf8(said).unwrap())
+    };
+
+    let (ok, said) = restore(&[]);
+    assert!(
+        ok && said.contains(&format!("would restore: local {TAG} at {newer}")),
+        "{said}"
+    );
+    let (ok, said) = restore(&["--apply", "--expect", "not-a-sha"]);
+    assert!(!ok && said.contains("--expect takes the sha"), "{said}");
+    let (ok, said) = restore(&["--apply", "--expect", &"1".repeat(40)]);
+    assert!(!ok && said.contains("can be restored"), "{said}");
+    assert_eq!(f.local_tag().await, None);
+
+    let (ok, said) = restore(&["--apply", "--expect", &f.c]);
+    assert!(ok, "{said}");
+    assert_eq!(f.local_tag().await, Some(f.c.clone()));
+    let left: Vec<String> = f.applied().await.into_iter().map(|r| r.expected_sha).collect();
+    assert_eq!(left, [newer]);
 }
 
 /// A record of the other side doesn't exist: nothing to restore.

@@ -924,7 +924,7 @@ push-only one. Either way no later run deletes it again
 lists each mirror's queue and records with their state (`pending`,
 `approved`, `cancelled`, `restorable`, `restored`, `expired`).
 `gitquarry mirror restore --repo OWNER/NAME --mirror ID --ref REF --side
-local|remote [--as REF] [--apply]` restores; without `--apply` it runs the preview. Both
+local|remote [--expect SHA] [--as REF] [--apply]` restores (`--expect` names the record by its sha); without `--apply` it runs the preview. Both
 open a throwaway local mirror, never the server's cache directory, refuse a
 bucket above their reader floor (`migrations::ensure_readable`) and audit as
 `operator`. The button in the mirrors tab is #261's.

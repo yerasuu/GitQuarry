@@ -182,6 +182,7 @@ serves for the running version.
 - `[mirrors.forges."HOST"] asset_trusted_cidrs`: private ranges an asset
   download redirect from that forge may reach, for one whose asset storage is
   on a private network.
+- `gitquarry mirror restore ... --expect SHA` restores the record at that sha, as `mirror deletions` lists it, instead of the newest one of the ref.
 - A branch or tag that a mirror deleted, or whose commits it kept because the forge rewrote them, can be restored under another name when its own is taken again: the name field next to the button in the mirrors tab, or `gitquarry mirror restore ... --as REF`. The ref that has the name now isn't touched, and one that already has the new name is never overwritten.
 - `gitquarry restore SNAPSHOT --apply --keep-refs`: restores the whole snapshot except the git data (branches, tags, default branch and packs) of the live repos whose refs differ from it, and lists them. It excludes `--overwrite-refs` and doesn't go with `--repo`.
 - On a server started on a backup's replica, both mirror pages of a repo's settings say that its mirrors don't sync on their own.

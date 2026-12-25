@@ -27,7 +27,7 @@ usage:
   gitquarry mirror approve|cancel --repo OWNER/NAME --mirror ID --side local|remote --expect VALUE
                                   (--ref REF | --release TAG [--asset NAME]) [--bucket NAME]
   gitquarry mirror restore --repo OWNER/NAME --mirror ID --ref REF --side local|remote
-                           [--as REF] [--apply] [--bucket NAME]
+                           [--expect SHA] [--as REF] [--apply] [--bucket NAME]
   gitquarry mirror diff --repo OWNER/NAME --mirror ID --ref REF [--file PATH]
                         [--local-offset N] [--remote-offset N] [--bucket NAME]
   gitquarry mirror force --repo OWNER/NAME --mirror ID --ref REF --direction local|remote
@@ -56,9 +56,9 @@ another one is refused rather than decided unseen. Audited as
 mirror.deletion.approved or mirror.deletion.cancelled with actor 'operator'.
 
 restore recreates a branch or tag the mirror deleted, at the sha of the
-newest restorable record of that side and ref, on that same side: 'local'
-for one deleted in this repo, 'remote' for one deleted on the forge. It
-never overwrites a ref that exists again: --as restores it under another name
+newest restorable record of that side and ref, or of the one --expect names,
+on that same side: 'local' for one deleted in this repo, 'remote' for one
+deleted on the forge. It never overwrites a ref that exists again: --as restores it under another name
 instead and leaves that ref as it is. It needs the objects still in
 the repo's packs, which 'gitquarry repack' keeps while the record is
 restorable. Without --apply it only says what it would do, after the same
@@ -75,7 +75,8 @@ mirror.deletion.restored with actor 'operator'.
                      at another commit is refused
   --release TAG      the tag of a queued release deletion
   --asset NAME       with --release, the asset of a queued asset deletion
-  --expect VALUE     the sha or value the deletions listing shows
+  --expect VALUE     the sha or value the deletions listing shows; with
+                     restore, the sha of the record to restore
   --apply            restore";
 
 /// What the audit log names as the one who restored.
@@ -90,6 +91,7 @@ enum Command {
         mirror: String,
         ref_name: String,
         side: DeletionSide,
+        expect: Option<String>,
         new_name: Option<MirrorRefName>,
         apply: bool,
     },
@@ -192,11 +194,13 @@ fn parse_args(rest: &[String]) -> Result<Option<Args>> {
     }
     let repo = repo.with_context(|| format!("--repo is required\n\n{USAGE}"))?;
     let decided = matches!(subcommand, "approve" | "cancel");
-    if !decided && (tag.is_some() || asset.is_some() || expect.is_some()) {
-        bail!("only approve and cancel take --release, --asset or --expect\n\n{USAGE}");
+    if !decided && (tag.is_some() || asset.is_some()) {
+        bail!("only approve and cancel take --release or --asset\n\n{USAGE}");
     }
     let command = match subcommand {
-        "deletions" if ref_name.is_some() || side.is_some() => bail!("deletions takes no --ref or --side\n\n{USAGE}"),
+        "deletions" if ref_name.is_some() || side.is_some() || expect.is_some() => {
+            bail!("deletions takes no --ref, --side or --expect\n\n{USAGE}")
+        }
         "deletions" => Command::Deletions { mirror },
         _ if decided => {
             let target = match (ref_name, tag, asset) {
@@ -217,13 +221,19 @@ fn parse_args(rest: &[String]) -> Result<Option<Args>> {
                 expect,
             }
         }
-        _ => Command::Restore {
-            mirror: mirror.context("--mirror is required")?,
-            ref_name: ref_name.context("--ref is required")?,
-            side: side.context("--side is required")?,
-            new_name,
-            apply,
-        },
+        _ => {
+            if let Some(sha) = &expect {
+                validate::validate_sha(sha).context("--expect takes the sha of a ref deletion")?;
+            }
+            Command::Restore {
+                mirror: mirror.context("--mirror is required")?,
+                ref_name: ref_name.context("--ref is required")?,
+                side: side.context("--side is required")?,
+                expect,
+                new_name,
+                apply,
+            }
+        }
     };
     Ok(Some(Args { bucket, repo, command }))
 }
@@ -271,6 +281,7 @@ pub async fn run(rest: &[String], before_manifest_write: impl AsyncFn(&mut AppCo
             mirror,
             ref_name,
             side,
+            expect,
             new_name,
             apply,
         } => {
@@ -279,7 +290,7 @@ pub async fn run(rest: &[String], before_manifest_write: impl AsyncFn(&mut AppCo
             let mut request = RestoreRequest {
                 side,
                 ref_name: &ref_name,
-                expected_sha: None,
+                expected_sha: expect.as_deref(),
                 new_name: new_name.as_ref(),
             };
             let mut plan = super::preview_restore(&ctx, &resolved, &mirror, request).await?;
