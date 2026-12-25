@@ -20,7 +20,8 @@
 
 mod end;
 
-pub use end::{EndNotice, deactivate, end, end_from_sister, lift_bans_from};
+pub use end::{EndNotice, end, end_from_sister};
+pub(crate) use end::{Ending, deactivate, lift_bans_from};
 
 use crate::access::{self, sister_index};
 use crate::entities::{Peer, PeerAccessLevel};
@@ -513,7 +514,7 @@ async fn apply_one(
             if peer.is_banned_by_sister(sister_name) {
                 // A lost race is caught by the next tick, as below.
                 let peers = access::list_all_peers(backend, cipher).await?;
-                let _ = end::lift(backend, cipher, peer, etag.as_deref(), &peers).await?;
+                let _ = end::lift(backend, cipher, peer, etag.as_deref(), &peers, &mut Ending::default()).await?;
             }
             return Ok(Applied::Done);
         }
@@ -564,7 +565,7 @@ async fn still_applies(backend: &dyn Backend, cipher: &Cipher, sister: &Peer, pe
     let now = access::get_peer(backend, cipher, &sister.name).await?;
     let Some(now) = now.filter(|now| now.sister_confirmed && now.link_id == sister.link_id) else {
         let peers = access::list_all_peers(backend, cipher).await?;
-        end::lift_ban_of(backend, cipher, &sister.name, peer_name, &peers).await?;
+        end::lift_ban_of(backend, cipher, &sister.name, peer_name, &peers, &mut Ending::default()).await?;
         return Ok(false);
     };
     Ok(!now.banned)
@@ -756,7 +757,7 @@ async fn merge_sister_bans(
         let (now, etag) = Peer::get(backend, cipher, &listed.name).await?;
         if let Some(peer) = now.filter(|p| p.is_banned_by_sister(&sister.name)) {
             // A lost race is caught by the next tick.
-            let _ = end::lift(backend, cipher, peer, etag.as_deref(), &peers).await?;
+            let _ = end::lift(backend, cipher, peer, etag.as_deref(), &peers, &mut Ending::default()).await?;
         }
     }
     Ok(())

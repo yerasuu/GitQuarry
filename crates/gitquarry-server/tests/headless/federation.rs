@@ -555,13 +555,10 @@ async fn a_node_without_a_ui_links_becomes_a_sister_bans_and_gossips() {
     }
 }
 
-/// The bans it did lift had no entry in the audit trail (#1060).
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn an_unban_that_lifts_only_some_bans_is_audited() {
-    let dir = tempfile::tempdir().unwrap();
-    let instance = Instance::new(dir.path(), "");
+/// The config of a federation that the command alone reads: no module runs.
+fn without_a_module(instance: &Instance, dir: &Path) {
     write_private(
-        dir.path().join("gitquarry-federation.toml"),
+        dir.join("gitquarry-federation.toml"),
         format!(
             "driver = \"local\"\nengine = \"files\"\nbucket = {:?}\npassphrase = {PASSPHRASE:?}\n\
              instance_name = \"node\"\nlisten = \"127.0.0.1:1\"\n\
@@ -571,6 +568,14 @@ async fn an_unban_that_lifts_only_some_bans_is_audited() {
         ),
     )
     .unwrap();
+}
+
+/// The bans it did lift had no entry in the audit trail (#1060).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_unban_that_lifts_only_some_bans_is_audited() {
+    let dir = tempfile::tempdir().unwrap();
+    let instance = Instance::new(dir.path(), "");
+    without_a_module(&instance, dir.path());
     instance.ok(&["init"], "");
     let ctx = instance.ctx().await;
     let backend = ctx.backend();
@@ -630,5 +635,46 @@ async fn an_unban_that_lifts_only_some_bans_is_audited() {
     assert!(
         detail.starts_with("incomplete: lifted from 'new', still banned as 'old': "),
         "{detail}"
+    );
+}
+
+/// The same for an unlink (#1080), stopped at a credential that can't be deleted.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_unlink_that_fails_partway_is_audited() {
+    let dir = tempfile::tempdir().unwrap();
+    let instance = Instance::new(dir.path(), "");
+    without_a_module(&instance, dir.path());
+    instance.ok(&["init"], "");
+    let ctx = instance.ctx().await;
+    let backend = ctx.backend();
+    let sister = Peer {
+        name: "sis".to_string(),
+        web_base_url: "http://127.0.0.1:1".to_string(),
+        git_base_url: "http://127.0.0.1:1".to_string(),
+        sister_confirmed: true,
+        ..Default::default()
+    };
+    access::put_peer(backend.as_ref(), &ctx.cipher, &sister, None)
+        .await
+        .unwrap();
+    let held = instance.bucket().join(".conf/peer-tokens/bob");
+    // The `files` engine can't lock what has a directory for a lock file.
+    std::fs::create_dir_all(held.join("sis.json.s3dblock")).unwrap();
+    std::fs::write(held.join("sis.json"), "sealed").unwrap();
+
+    instance.refused(&["federation", "peer", "remove", "sis"], "");
+
+    let entries = audit::list_recent(&backend, &ctx.cipher).await.unwrap();
+    let entry = entries
+        .iter()
+        .find(|e| e.action == "peer.remove")
+        .expect("nothing in the audit trail");
+    assert_eq!(entry.target, "sis");
+    assert_eq!(
+        entry.detail.as_deref(),
+        Some(
+            "incomplete: not unlinked: couldn't delete the credential, it is still linked; \
+             sister relationship ended"
+        )
     );
 }

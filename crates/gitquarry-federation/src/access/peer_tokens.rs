@@ -304,14 +304,20 @@ async fn delete_single_slash_secret(backend: &dyn Backend, peer_name: &str) -> R
 
 /// Deletes the credential every user, and the sister handshake under the
 /// instance's own pseudo-user, holds for `peer_name`, archived copies
-/// included: what unlinking that peer leaves nothing of.
+/// included: what unlinking that peer leaves nothing of. Adds each to `purged`
+/// as it goes, for a caller that has to say what a failure left done.
 ///
 /// # Errors
 ///
 /// A bucket error listing the credentials, or the first one that couldn't
 /// be deleted (see [`delete_peer_credential`]); those not reached yet stay
 /// for a retry.
-pub async fn purge_peer_credentials(backend: &dyn Backend, cipher: &Cipher, peer_name: &str) -> Result<()> {
+pub async fn purge_peer_credentials(
+    backend: &dyn Backend,
+    cipher: &Cipher,
+    peer_name: &str,
+    purged: &mut usize,
+) -> Result<()> {
     let entry = format!("{peer_name}.json");
     let holders: BTreeSet<String> = list_all_keys(backend, PEER_TOKENS_PREFIX)
         .await
@@ -327,6 +333,7 @@ pub async fn purge_peer_credentials(backend: &dyn Backend, cipher: &Cipher, peer
         .collect();
     for uid in holders {
         delete_peer_credential(backend, cipher, &Uid::from(uid), peer_name).await?;
+        *purged += 1;
     }
     Ok(())
 }

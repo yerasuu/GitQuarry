@@ -368,6 +368,10 @@ a banned peer is cut off whatever its level.
   the audit trail as `peer.unban` with `incomplete: ...`.
 - A banned peer cannot be deleted (the ban would be lost); unban first. A banned
   peer is never auto-linked and is not asked for gossip.
+- Unlinking a sister ends the relationship, deletes the credentials held for it and
+  lifts the bans it brought before its record goes. If a step fails, the ones before
+  it stay done and are in the audit trail as `peer.remove` with `incomplete: ...`;
+  unlinking again does the rest.
 - A ban also holds for whatever name comes with that host and port later: a manual
   link, an auto-link, an announce and a sister handshake are all refused until
   the unban. So does a sister's ban of a name not linked here,

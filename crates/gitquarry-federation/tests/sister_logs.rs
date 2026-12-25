@@ -99,7 +99,7 @@ async fn every_push_to_a_sister_is_logged_whatever_becomes_of_it() {
     make_sister(&state, "willing", &spawn_answering(StatusCode::OK).await).await;
     make_sister(&state, "refusing", &spawn_answering(StatusCode::BAD_REQUEST).await).await;
     make_sister(&state, "keyless", "http://127.0.0.1:1").await;
-    access::purge_peer_credentials(state.backend.as_ref(), &state.cipher, "keyless")
+    access::purge_peer_credentials(state.backend.as_ref(), &state.cipher, "keyless", &mut 0)
         .await
         .unwrap();
     link(&state, "acme", "https://acme.example").await;

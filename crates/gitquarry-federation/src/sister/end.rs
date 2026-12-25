@@ -13,6 +13,19 @@ use gitquarry_wire::without_contents;
 use s3db::{Backend, Cas, Cipher};
 use std::collections::HashSet;
 
+/// What the steps of an ending have changed so far, which stays changed if a
+/// later one fails.
+#[derive(Debug, Default)]
+pub(crate) struct Ending {
+    /// The relationship, or the request for it, is over.
+    pub(crate) over: bool,
+    /// The names whose ban is gone.
+    pub(crate) lifted: Vec<String>,
+    /// The links without a ban of their own that were taken down to
+    /// `BrowseOnly`, which they stay at.
+    pub(crate) reset: Vec<String>,
+}
+
 /// Ends the relationship with `name`, or withdraws the request for it, and
 /// keeps the peer linked, banned if it was: the one way out for a banned
 /// sister, which can't be deleted while banned and whose sync an unban would
@@ -30,9 +43,10 @@ pub async fn end(backend: &dyn Backend, cipher: &Cipher, name: &str) -> Result<(
             UserError::translated(move |l| no_such_peer(l, &name)).into()
         });
     }
-    deactivate(backend, cipher, name).await?;
+    let mut ending = Ending::default();
+    deactivate(backend, cipher, name, &mut ending).await?;
     access::delete_peer_credential(backend, cipher, &instance_uid(), name).await?;
-    lift_bans_from(backend, cipher, name).await
+    lift_bans_from(backend, cipher, name, &mut ending).await
 }
 
 /// The other side of [`end`]: `sister`, as [`super::sister_by_secret`] found it,
@@ -121,7 +135,7 @@ impl EndNotice {
 /// # Errors
 ///
 /// A bucket error, or a peer changed at the same time.
-pub async fn deactivate(backend: &dyn Backend, cipher: &Cipher, name: &str) -> Result<()> {
+pub(crate) async fn deactivate(backend: &dyn Backend, cipher: &Cipher, name: &str, ending: &mut Ending) -> Result<()> {
     let (peer, etag) = Peer::get(backend, cipher, name).await?;
     let Some(mut peer) = peer.filter(|p| p.sister_confirmed || p.sister_requested) else {
         return Ok(());
@@ -131,6 +145,7 @@ pub async fn deactivate(backend: &dyn Backend, cipher: &Cipher, name: &str) -> R
     peer.sister_requested = false;
     peer.sister_secret_hash = String::new();
     access::update_peer(backend, cipher, &peer, etag.as_deref()).await?;
+    ending.over = true;
     // Only tidiness: the lookup grants nothing for a peer that is no sister.
     if let Ok(Some(stored)) = access::get_peer_credential(backend, cipher, &instance_uid(), &peer).await {
         sister_index::forget_sister_secret(backend, &stored.secret).await?;
@@ -147,10 +162,15 @@ pub async fn deactivate(backend: &dyn Backend, cipher: &Cipher, name: &str) -> R
 ///
 /// A bucket error, or a peer changed at the same time; the bans not reached
 /// yet stay for a retry.
-pub async fn lift_bans_from(backend: &dyn Backend, cipher: &Cipher, sister_name: &str) -> Result<()> {
+pub(crate) async fn lift_bans_from(
+    backend: &dyn Backend,
+    cipher: &Cipher,
+    sister_name: &str,
+    ending: &mut Ending,
+) -> Result<()> {
     let peers = access::list_all_peers(backend, cipher).await?;
     for listed in peers.iter().filter(|p| p.is_banned_by_sister(sister_name)) {
-        lift_ban_of(backend, cipher, sister_name, &listed.name, &peers).await?;
+        lift_ban_of(backend, cipher, sister_name, &listed.name, &peers, ending).await?;
     }
     Ok(())
 }
@@ -181,7 +201,7 @@ pub(super) async fn lift_orphaned_bans(backend: &dyn Backend, cipher: &Cipher, p
             continue;
         }
         tracing::info!(target: "gitquarry_federation::sister", sister = %name, "lifting the bans of a sister that is gone");
-        lift_bans_from(backend, cipher, name).await?;
+        lift_bans_from(backend, cipher, name, &mut Ending::default()).await?;
     }
     Ok(())
 }
@@ -194,12 +214,13 @@ pub(super) async fn lift_ban_of(
     sister_name: &str,
     peer_name: &str,
     peers: &[Peer],
+    ending: &mut Ending,
 ) -> Result<()> {
     let (peer, etag) = Peer::get(backend, cipher, peer_name).await?;
     let Some(peer) = peer.filter(|p| p.is_banned_by_sister(sister_name)) else {
         return Ok(());
     };
-    if lift(backend, cipher, peer, etag.as_deref(), peers).await? == Cas::Conflict {
+    if lift(backend, cipher, peer, etag.as_deref(), peers, ending).await? == Cas::Conflict {
         return Err({
             let name = peer_name.to_string();
             let sister = sister_name.to_string();
@@ -222,14 +243,17 @@ pub(super) async fn lift(
     mut peer: Peer,
     etag: Option<&str>,
     peers: &[Peer],
+    ending: &mut Ending,
 ) -> Result<Cas> {
     let instance = peer.instance();
     let covered = peers.iter().filter(|p| {
         !p.banned && instance.is_some() && p.instance() == instance && access::ban_covering(peers, p).is_some()
     });
     for link in covered {
-        if reset_covered_link(backend, cipher, &link.name, false).await? == LinkReset::Conflict {
-            return Ok(Cas::Conflict);
+        match reset_covered_link(backend, cipher, &link.name, false).await? {
+            LinkReset::Done => ending.reset.push(link.name.clone()),
+            LinkReset::NotNeeded => {}
+            LinkReset::Conflict => return Ok(Cas::Conflict),
         }
     }
     let sister_name = peer.synced_from_sister.take();
@@ -242,8 +266,11 @@ pub(super) async fn lift(
         clear_ban(&mut peer);
         peer.put(backend, cipher, etag).await?
     };
-    if let Some(sister_name) = sister_name.filter(|_| stored == Cas::Ok) {
-        sister_index::remove_sister_ban(backend, &sister_name, &peer.name).await;
+    if stored == Cas::Ok {
+        if let Some(sister_name) = sister_name {
+            sister_index::remove_sister_ban(backend, &sister_name, &peer.name).await;
+        }
+        ending.lifted.push(peer.name);
     }
     Ok(stored)
 }

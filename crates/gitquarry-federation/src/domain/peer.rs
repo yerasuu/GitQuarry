@@ -5,7 +5,7 @@
 use crate::access::{self, sister_index};
 use crate::entities::{Peer, PeerAccessLevel};
 use crate::instance_client::{PeerCallError, check_git_base_url, verify_instance};
-use crate::sister::{self, BanAction, BanEventWire};
+use crate::sister::{self, BanAction, BanEventWire, Ending};
 use crate::user_error::UserError;
 use crate::validate::{
     PeerTransport, require_same_host, validate_ban_reason, validate_git_base_url, validate_web_base_url,
@@ -13,6 +13,7 @@ use crate::validate::{
 use anyhow::{Context, Result};
 use futures::future::join_all;
 use gitquarry_i18n::web::federation_peers as t;
+use gitquarry_i18n::web::federation_tokens::no_such_peer;
 use gitquarry_wire::Uid;
 use gitquarry_wire::address::shown_url;
 use gitquarry_wire::time::{format_unix_secs, unix_secs};
@@ -273,15 +274,36 @@ pub async fn set_rate_limit_override(
 /// A credential that couldn't be purged or a ban that couldn't be lifted, with the peer still linked so the
 /// unlink can be retried. Even then a later link under the same name never
 /// receives it: credentials are bound to [`Peer::link_id`].
+///
+/// Whatever was done before the failure stays done, and the error carries it as
+/// a [`PartlyUnlinked`], for the audit trail. That is also the answer, instead
+/// of `Ok(false)`, for a name that isn't linked but had something to clean up.
 pub async fn delete(backend: &dyn Backend, cipher: &Cipher, name: &str) -> Result<bool> {
     access::validate_peer_name(name).map_err(UserError::from_check)?;
     if let Some(peer) = access::get_peer(backend, cipher, name).await? {
         refuse_banned(&peer)?;
     }
+    let mut done = PartlyUnlinked::default();
+    let error = match unlink(backend, cipher, name, &mut done).await {
+        Ok(true) => return Ok(true),
+        Ok(false) if done.is_nothing() => return Ok(false),
+        Ok(false) => {
+            let name = name.to_string();
+            UserError::translated(move |l| no_such_peer(l, &name)).into()
+        }
+        Err(e) if done.is_nothing() => return Err(e),
+        Err(e) => e,
+    };
+    done.reason = error.downcast_ref::<UserError>().map(UserError::to_string);
+    Err(error.context(done))
+}
+
+/// The steps of [`delete`], each noted in `done` once it is.
+async fn unlink(backend: &dyn Backend, cipher: &Cipher, name: &str, done: &mut PartlyUnlinked) -> Result<bool> {
     // First, so the sister can't bring back a ban lifted next.
-    sister::deactivate(backend, cipher, name).await?;
-    access::purge_peer_credentials(backend, cipher, name).await?;
-    sister::lift_bans_from(backend, cipher, name).await?;
+    sister::deactivate(backend, cipher, name, &mut done.ending).await?;
+    access::purge_peer_credentials(backend, cipher, name, &mut done.credentials).await?;
+    sister::lift_bans_from(backend, cipher, name, &mut done.ending).await?;
     // Again, on the very record the delete below is conditional on: it may
     // have been banned since.
     let (Some(peer), Some(etag)) = Peer::get(backend, cipher, name).await? else {
@@ -300,6 +322,61 @@ pub async fn delete(backend: &dyn Backend, cipher: &Cipher, name: &str) -> Resul
     }
     Ok(true)
 }
+
+/// A [`delete`] that failed after changing something.
+#[derive(Debug, Default)]
+pub struct PartlyUnlinked {
+    ending: Ending,
+    /// How many stored credentials were deleted.
+    credentials: usize,
+    /// Why it failed, if that may be shown. The rest is in the log.
+    reason: Option<String>,
+}
+
+impl PartlyUnlinked {
+    /// The [`PartlyUnlinked`] `error` carries, if anything was changed.
+    pub fn of(error: &anyhow::Error) -> Option<&Self> {
+        error.downcast_ref()
+    }
+
+    fn is_nothing(&self) -> bool {
+        let Ending { over, lifted, reset } = &self.ending;
+        !over && lifted.is_empty() && reset.is_empty() && self.credentials == 0
+    }
+
+    /// The detail of the unlink's audit entry. Holds nothing the user who
+    /// unlinked may not see. The names come last and after their count, because
+    /// a sister may have brought more bans than an entry has room for.
+    pub fn audit_note(&self) -> String {
+        let mut note = format!(
+            "incomplete: not unlinked: {}",
+            self.reason.as_deref().unwrap_or("the bucket failed, see the log")
+        );
+        if self.ending.over {
+            note.push_str("; sister relationship ended");
+        }
+        if self.credentials > 0 {
+            note.push_str(&format!("; credentials deleted: {}", self.credentials));
+        }
+        for (what, names) in [
+            ("links reset to browse_only", &self.ending.reset),
+            ("bans lifted", &self.ending.lifted),
+        ] {
+            if !names.is_empty() {
+                note.push_str(&format!("; {what}: {} ({})", names.len(), quoted(names)));
+            }
+        }
+        note
+    }
+}
+
+impl std::fmt::Display for PartlyUnlinked {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the unlink stopped partway")
+    }
+}
+
+impl std::error::Error for PartlyUnlinked {}
 
 /// Deleting the record of a banned peer would erase the ban.
 fn refuse_banned(peer: &Peer) -> Result<()> {

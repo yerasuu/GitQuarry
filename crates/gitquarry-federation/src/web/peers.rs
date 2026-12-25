@@ -175,7 +175,12 @@ pub(crate) async fn handler_peers_post(
                 None
             }
             Ok(false) => Some(no_such_peer(locale, name)),
-            Err(e) => Some(explain_in(locale, t::unlinking_failed, &e)),
+            Err(e) => {
+                if let Some(partly) = domain::peer::PartlyUnlinked::of(&e) {
+                    record("remove", Some(partly.audit_note()));
+                }
+                Some(explain_in(locale, t::unlinking_failed, &e))
+            }
         },
         "set_access_level" => match parse_access_level(form.access_level.trim()) {
             None => Some(t::invalid_access_level(locale, &form.access_level)),
