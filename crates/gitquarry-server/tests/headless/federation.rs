@@ -239,11 +239,10 @@ async fn a_node_without_a_ui_is_linked_browsed_forked_and_proposed_to() {
         ("body", "Looks good from A"),
     ];
     let page = alice.post(&a, "/_remote_pulls/comment", &comment).await;
-    assert!(
-        !page.status.is_client_error() && !page.status.is_server_error(),
-        "{}",
-        page.body
-    );
+    assert_eq!(page.status, StatusCode::SEE_OTHER, "{}", page.body);
+    assert_eq!(page.location(), format!("/_remote/node-b/{REPO}?view=merge&number=1"));
+    let flashed = |(_, v): (_, &axum::http::HeaderValue)| v.as_bytes().starts_with(b"gq_flash=");
+    assert!(!page.headers.iter().any(flashed), "{:?}", page.headers);
     let detail = http
         .get(format!("{b_url}/_api/pulls/detail?repo={REPO}&number=1"))
         .send()

@@ -108,6 +108,13 @@ msg!(comment_failed() {
     Locale::Es => "no se ha podido comentar en la instancia remota, inténtalo más tarde",
     Locale::En => "commenting on the peer failed, try again later",
 });
+msg!(
+    /// As `create_unconfirmed`.
+    comment_unconfirmed() {
+        Locale::Es => "la instancia remota no ha confirmado el comentario: mira si aparece en el merge request antes de volver a intentarlo",
+        Locale::En => "the peer didn't confirm the comment: check the merge request for it before trying again",
+    }
+);
 
 msg!(comment_peer_not_linked() {
     Locale::Es => "esa instancia no está vinculada",

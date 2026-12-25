@@ -35,20 +35,24 @@ use crate::settings::web::require_admin_or_federation_moderator;
 use axum::body::Bytes;
 use axum::extract::{Request, State};
 use axum::http::{HeaderMap, HeaderName, StatusCode, header};
-use axum::response::{IntoResponse, Response};
+use axum::response::{IntoResponse, Redirect, Response};
 use gitquarry_core::app::{AppContext, FederationLink};
 use gitquarry_core::validate;
+use gitquarry_i18n::Locale;
+use gitquarry_i18n::web::remote_pulls;
 use gitquarry_wire::AuditNote;
 use gitquarry_wire::ipc::SignedRequestBuilderExt;
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use std::time::Duration;
 
 const USER_HEADER: &str = "x-gitquarry-user";
-pub(super) const USER_UID_HEADER: &str = "x-gitquarry-user-uid";
+const USER_UID_HEADER: &str = "x-gitquarry-user-uid";
 const CSRF_HEADER: &str = "x-gitquarry-csrf";
 /// The language federation words its page in: it has no session of its own to
 /// resolve it from.
-pub(super) const LOCALE_HEADER: &str = "x-gitquarry-locale";
+const LOCALE_HEADER: &str = "x-gitquarry-locale";
 /// The client federation's `PeerRateLimiter` counts a public request
 /// against — federation's own loopback bind never sees anything but *this*
 /// process's address, since it's never reachable except through this proxy
@@ -196,24 +200,52 @@ async fn send_for_user(ctx: &Arc<AppContext>, request: UserRequest) -> anyhow::R
         .await
 }
 
-/// The body federation answers a `POST` with, whatever its status. Waits for it
-/// as long as for any other action that calls a peer.
-pub(super) async fn act(
+/// Asks federation for `action` on a peer, a write of `/_remote_pulls` made with
+/// the credential of the user `user_uid`. Waits for it as long as for any other
+/// action that calls a peer.
+///
+/// # Errors
+///
+/// Why it wasn't done, as federation worded it for the user; `None` when it said
+/// nothing that can be read, after which it may have been done.
+pub(super) async fn write_on_peer<T: DeserializeOwned>(
     federation: &FederationLink,
-    url: reqwest::Url,
-    extra_headers: &[(&str, String)],
-    body: Bytes,
-) -> reqwest::Result<Bytes> {
-    let mut req = federation
-        .http
-        .post(url)
-        .signed(&federation.internal_token)
-        .timeout(ACTION_TIMEOUT)
-        .body(body);
-    for (name, value) in extra_headers {
-        req = req.header(*name, value);
+    action: &str,
+    body: &impl Serialize,
+    user_uid: &str,
+    locale: Locale,
+) -> Result<T, Option<String>> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Answer<T> {
+        Refused { error: String },
+        Done(T),
     }
-    req.send().await?.bytes().await
+    let unanswered = |error: String| {
+        tracing::warn!(target: "webui::federation_proxy", action, error, "no answer to a write on a peer");
+        None
+    };
+    let url = loopback_url::from_segments(&federation.base_url, &["_remote_pulls", action], &[])
+        .map_err(|_| unanswered("invalid federation address".to_string()))?;
+    let answer = async {
+        let request = federation
+            .http
+            .post(url)
+            .signed(&federation.internal_token)
+            .header(USER_UID_HEADER, user_uid)
+            .header(LOCALE_HEADER, locale.code())
+            .timeout(ACTION_TIMEOUT)
+            .json(body);
+        request.send().await?.bytes().await
+    };
+    let answer = answer
+        .await
+        .map_err(|e| unanswered(format!("{:#}", anyhow::Error::new(e))))?;
+    match serde_json::from_slice(&answer) {
+        Ok(Answer::Done(done)) => Ok(done),
+        Ok(Answer::Refused { error }) => Err(Some(error)),
+        Err(e) => Err(unanswered(e.to_string())),
+    }
 }
 
 /// `timeout` replaces the one of the link's client.
@@ -465,7 +497,7 @@ async fn framed(answer: Response, page: impl AsyncFnOnce(&str) -> String) -> Res
     (parts, page(&String::from_utf8_lossy(&content)).await).into_response()
 }
 
-#[derive(serde::Deserialize)]
+#[derive(Deserialize)]
 pub(crate) struct RemoteCommentForm {
     #[serde(default)]
     csrf: String,
@@ -479,7 +511,8 @@ pub(crate) struct RemoteCommentForm {
 /// `POST /_remote_pulls/comment`: logged-in-only (same as before the
 /// split), CSRF-checked *here* since federation has no session state to
 /// validate a submitted token against — only core's own session cookie
-/// can do that. An account over its rate of merge request views and comments
+/// can do that. Goes back to the merge request, with the reason if the comment
+/// wasn't taken. An account over its rate of merge request views and comments
 /// gets a 429.
 pub(crate) async fn proxy_remote_comment(
     State(ctx): State_,
@@ -500,37 +533,31 @@ pub(crate) async fn proxy_remote_comment(
     if !ctx.remote_merges_rate_limiter.check_authenticated(&user.username) {
         return Ok(AppError::over_rate_limit(effective_locale(&ctx, &headers).await));
     }
-    // The peer refuses it too, but federation relays that as a bare 502
-    // instead of an error on the page the form is on.
+    let locale = effective_locale(&ctx, &headers).await;
+    let merge = format!(
+        "/_remote/{}/{}?view=merge&number={}",
+        url_encode(&form.peer),
+        url_encode(&form.repo),
+        form.number
+    );
+    // The peer refuses it too, but without saying why.
     let text = validate::normalize_newlines(&form.body);
-    validate::validate_text_body(text.trim()).map_err(|e| {
-        let back = format!(
-            "/_remote/{}/{}?view=merge&number={}",
-            url_encode(&form.peer),
-            url_encode(&form.repo),
-            form.number
-        );
-        AppError::flash_back(&headers, &back, e)
-    })?;
-    // Re-encoded as JSON, not forwarded verbatim (the original body was
-    // already consumed by the `Form` extractor above to check `csrf`,
-    // which federation's own `RemoteCommentForm` doesn't have a field for)
-    // — so `Content-Type` is set explicitly here to match, instead of
-    // `content_type_header` forwarding the original `urlencoded` value.
-    let extra = vec![
-        (USER_UID_HEADER, user.uid.to_string()),
-        (LOCALE_HEADER, effective_locale(&ctx, &headers).await.code().to_string()),
-        ("content-type", "application/json".to_string()),
-    ];
-    let body = serde_json::to_vec(&serde_json::json!({
+    validate::validate_text_body(text.trim()).map_err(|e| AppError::flash_back(&headers, &merge, e))?;
+    #[derive(Deserialize)]
+    struct Commented {
+        #[allow(dead_code)]
+        ok: bool,
+    }
+    let comment = serde_json::json!({
         "peer": form.peer, "repo": form.repo, "number": form.number, "body": text,
-    }))
-    .unwrap_or_default();
-    let url = match loopback_url::from_segments(&federation.base_url, &["_remote_pulls", "comment"], &[]) {
-        Ok(url) => url,
-        Err(e) => return Ok(e.into_response()),
-    };
-    Ok(send(federation, reqwest::Method::POST, url, &extra, Bytes::from(body)).await)
+    });
+    write_on_peer::<Commented>(federation, "comment", &comment, user.uid.as_str(), locale)
+        .await
+        .map_err(|refusal| {
+            let refusal = refusal.unwrap_or_else(|| remote_pulls::comment_unconfirmed(locale));
+            AppError::flash_back(&headers, &merge, anyhow::anyhow!(refusal))
+        })?;
+    Ok(Redirect::to(&merge).into_response())
 }
 
 /// The `csrf` field of a proxied `application/x-www-form-urlencoded` body,

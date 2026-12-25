@@ -3,15 +3,13 @@
 //! to. `gitquarry-federation` makes the call, as it does for a comment, because
 //! it keeps the credentials. Both branches have to be on the peer already.
 
-use super::federation_proxy::{self, LOCALE_HEADER, USER_UID_HEADER};
+use super::federation_proxy;
 use super::remote_repo::render_remote_header;
 use super::repo::merges::{NewMergeFormValues, new_merge_form};
 use super::{
-    AppError, State_, effective_locale, layout_for_viewer, loopback_url, repo_link, require_csrf, require_login,
-    url_encode,
+    AppError, State_, effective_locale, layout_for_viewer, repo_link, require_csrf, require_login, url_encode,
 };
 use crate::auth::web::login;
-use axum::body::Bytes;
 use axum::extract::{Form, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{Html, IntoResponse, Redirect, Response};
@@ -182,29 +180,11 @@ async fn ask_federation(
     locale: Locale,
 ) -> Result<u64, String> {
     #[derive(Deserialize)]
-    #[serde(untagged)]
-    enum Answer {
-        Opened { number: u64 },
-        Refused { error: String },
+    struct Opened {
+        number: u64,
     }
-    let unconfirmed = |what: &str| {
-        tracing::warn!(target: "webui::remote_new_merge", error = what, "no answer to a new remote merge request");
-        t::create_unconfirmed(locale)
-    };
-    let extra = [
-        (USER_UID_HEADER, user_uid.to_string()),
-        (LOCALE_HEADER, locale.code().to_string()),
-        ("content-type", "application/json".to_string()),
-    ];
-    let body = serde_json::to_vec(new).map_err(|e| unconfirmed(&e.to_string()))?;
-    let url = loopback_url::from_segments(&federation.base_url, &["_remote_pulls", "create"], &[])
-        .map_err(|_| unconfirmed("invalid federation address"))?;
-    let answer = federation_proxy::act(federation, url, &extra, Bytes::from(body))
+    federation_proxy::write_on_peer::<Opened>(federation, "create", new, user_uid, locale)
         .await
-        .map_err(|e| unconfirmed(&format!("{:#}", anyhow::Error::new(e))))?;
-    match serde_json::from_slice(&answer) {
-        Ok(Answer::Opened { number }) => Ok(number),
-        Ok(Answer::Refused { error }) => Err(error),
-        Err(e) => Err(unconfirmed(&e.to_string())),
-    }
+        .map(|opened| opened.number)
+        .map_err(|refusal| refusal.unwrap_or_else(|| t::create_unconfirmed(locale)))
 }

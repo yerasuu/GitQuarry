@@ -590,7 +590,7 @@ async fn account_tokens_asserts_the_session_s_own_uid() {
 #[tokio::test]
 async fn a_remote_comment_is_csrf_checked_here_and_re_encoded_without_the_token() {
     let dir = tempfile::tempdir().unwrap();
-    let (ctx, app, mut rx) = wired(dir.path()).await;
+    let (ctx, app, mut rx) = answering(dir.path(), StatusCode::OK, COMMENTED).await;
     user(&ctx, "bob", false).await;
     let uid = gitquarry_core::auth::access::get_user(ctx.backend().as_ref(), &ctx.cipher, "bob")
         .await
@@ -624,7 +624,8 @@ async fn a_remote_comment_is_csrf_checked_here_and_re_encoded_without_the_token(
         &format!("{form}&csrf={csrf}"),
     )
     .await;
-    assert_eq!(response.status, StatusCode::CREATED);
+    assert_eq!(response.status, StatusCode::SEE_OTHER, "{}", response.body);
+    assert_eq!(response.location(), "/_remote/instance-b/acme/demo?view=merge&number=7");
     let got = received(&mut rx);
     assert_eq!(got.method, "POST");
     assert_eq!(got.uri, "/_remote_pulls/comment");
@@ -637,6 +638,41 @@ async fn a_remote_comment_is_csrf_checked_here_and_re_encoded_without_the_token(
         json,
         serde_json::json!({ "peer": "instance-b", "repo": "acme/demo", "number": 7, "body": "hi\nthere" })
     );
+}
+
+/// The browser was left on the JSON federation answers core with (#1078).
+#[tokio::test]
+async fn a_remote_comment_that_was_not_taken_goes_back_with_the_reason() {
+    for (status, answer, shown) in [
+        (
+            StatusCode::BAD_GATEWAY,
+            r#"{"error":"the peer refused the comment (403)"}"#,
+            "refused the comment (403)",
+        ),
+        (
+            StatusCode::NOT_FOUND,
+            "",
+            "check the merge request for it before trying again",
+        ),
+        (
+            StatusCode::OK,
+            "{}",
+            "check the merge request for it before trying again",
+        ),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let (ctx, app, _rx) = answering(dir.path(), status, answer).await;
+        user(&ctx, "bob", false).await;
+        let Session { cookie, csrf } = Session::login(&app, "bob").await;
+        let form = format!("peer=instance-b&repo=acme%2Fdemo&number=7&body=hi&csrf={csrf}");
+
+        let page = post_form(&app, "/_remote_pulls/comment", Some(&cookie), &form).await;
+
+        assert_eq!(page.status, StatusCode::SEE_OTHER, "{}", page.body);
+        assert_eq!(page.location(), "/_remote/instance-b/acme/demo?view=merge&number=7");
+        let flash = page.cookie("gq_flash");
+        assert!(flash.contains(&url_encode(shown)), "{flash}");
+    }
 }
 
 #[tokio::test]
@@ -677,6 +713,9 @@ async fn answering(
     let app = gitquarry_webui::webui::router(Arc::clone(&ctx));
     (ctx, app, rx)
 }
+
+/// Federation's answer to a comment the peer took.
+const COMMENTED: &str = r#"{"ok":true}"#;
 
 const NEW_MERGE: &str = "peer=instance-b&repo=acme%2Fdemo&source_repo=bob%2Fdemo&source_branch=+topic+\
                          &target_branch=main&title=A+title&description=Why%3F";
@@ -808,7 +847,7 @@ async fn a_refused_remote_merge_request_keeps_what_was_typed() {
 #[tokio::test]
 async fn one_account_can_only_send_so_many_remote_comments() {
     let dir = tempfile::tempdir().unwrap();
-    let (ctx, app, mut rx) = wired(dir.path()).await;
+    let (ctx, app, mut rx) = answering(dir.path(), StatusCode::OK, COMMENTED).await;
     user(&ctx, "alice", false).await;
     user(&ctx, "bob", false).await;
     let alice = Session::login(&app, "alice").await;
@@ -826,7 +865,7 @@ async fn one_account_can_only_send_so_many_remote_comments() {
     let refused = loop {
         let form = format!("peer=instance-b&repo=acme%2Fguess{tried}&number={tried}&body=hi");
         let page = comment(&alice, &form).await;
-        if page.status != StatusCode::CREATED {
+        if page.status != StatusCode::SEE_OTHER {
             break page;
         }
         received(&mut rx);
@@ -860,7 +899,7 @@ async fn one_account_can_only_send_so_many_remote_comments() {
 
     let bob = Session::login(&app, "bob").await;
     let page = comment(&bob, "peer=instance-b&repo=acme%2Fdemo&number=7&body=hi").await;
-    assert_eq!(page.status, StatusCode::CREATED);
+    assert_eq!(page.status, StatusCode::SEE_OTHER);
 }
 
 fn url_encode(value: &str) -> String {
