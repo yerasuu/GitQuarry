@@ -35,15 +35,43 @@ pub(super) struct CardData {
     pub(super) merge_requests: HashMap<u64, MrCard>,
 }
 
+/// What a card can be searched and filtered by.
+pub(super) struct Facts<'a> {
+    pub(super) text: String,
+    pub(super) labels: &'a [String],
+    /// `None` for a card that cannot be assigned at all.
+    pub(super) assignees: Option<&'a [String]>,
+    pub(super) milestone: Option<u64>,
+}
+
 impl CardData {
-    pub(super) fn assignees(&self, card: &CardRefDto) -> &[String] {
+    pub(super) fn facts(&self, card: &CardRefDto) -> Facts<'_> {
+        let bare = |text| Facts {
+            text,
+            labels: &[],
+            assignees: None,
+            milestone: None,
+        };
         match card {
-            CardRefDto::Issue(number) => self.issues.get(number).map_or(&[], |issue| &issue.assignees),
+            CardRefDto::Issue(number) => self.issues.get(number).map_or_else(
+                || bare(format!("#{number}")),
+                |issue| Facts {
+                    text: format!("#{number} {}", issue.title),
+                    labels: &issue.labels,
+                    assignees: Some(&issue.assignees),
+                    milestone: issue.milestone,
+                },
+            ),
             CardRefDto::MergeRequest(number) => match self.merge_requests.get(number) {
-                Some(MrCard::Found(mr)) => &mr.assignees,
-                _ => &[],
+                Some(MrCard::Found(mr)) => Facts {
+                    text: format!("#{number} {}", mr.title),
+                    labels: &mr.labels,
+                    assignees: Some(&mr.assignees),
+                    milestone: None,
+                },
+                _ => bare(format!("#{number}")),
             },
-            CardRefDto::Note(_) => &[],
+            CardRefDto::Note(text) => bare(text.clone()),
         }
     }
 }

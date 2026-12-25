@@ -83,8 +83,8 @@ msg!(filter_assignee_aria() { Locale::Es => "filtrar por asignado", Locale::En =
 msg!(filter_button() { Locale::Es => "filtrar", Locale::En => "filter" });
 msg!(filter_clear() { Locale::Es => "quitar filtros", Locale::En => "clear filters" });
 msg!(filter_active_hint() {
-    Locale::Es => "filtro activo: solo se muestran issues que lo cumplen y no se puede arrastrar",
-    Locale::En => "filter active: only matching issues are shown and dragging is off",
+    Locale::Es => "filtro activo: solo se muestran las tarjetas que lo cumplen y no se puede arrastrar",
+    Locale::En => "filter active: only matching cards are shown and dragging is off",
 });
 msg!(filter_hidden_count(shown: usize, total: usize) {
     Locale::Es => "{shown} de {total}",
@@ -110,3 +110,10 @@ msg!(card_menu_label(name: &str) {
     Locale::Es => "acciones de la tarjeta {name}",
     Locale::En => "actions of card {name}",
 });
+msg!(search_placeholder() { Locale::Es => "buscar en el tablero", Locale::En => "search the board" });
+msg!(search_invalid(max: usize) {
+    Locale::Es => "la busqueda admite hasta {max} caracteres, sin caracteres de control",
+    Locale::En => "a search is at most {max} characters, with no control characters",
+});
+msg!(filter_mine() { Locale::Es => "solo lo mio", Locale::En => "only mine" });
+msg!(filter_unassigned() { Locale::Es => "sin asignar", Locale::En => "unassigned" });

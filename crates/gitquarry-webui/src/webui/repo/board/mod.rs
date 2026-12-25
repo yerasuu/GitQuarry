@@ -113,7 +113,8 @@ pub async fn render_board(
     let (config, _etag) = target.remote.get_repo_config().await?;
     let states = config.effective_workflow_states();
     let can_manage = can_manage(ctx, headers, repo_name).await?;
-    let filter = BoardFilter::from_params(params);
+    let me = login::current_user(ctx, headers).await.map(|user| user.username);
+    let filter = BoardFilter::from_params(params, me.as_deref(), locale)?;
     let numbers: Vec<u64> = board
         .columns
         .iter()
@@ -146,7 +147,7 @@ pub async fn render_board(
             .columns
             .iter()
             .flat_map(|column| &column.cards)
-            .flat_map(|card| data.assignees(&card.card).iter().cloned()),
+            .flat_map(|card| data.facts(&card.card).assignees.unwrap_or_default().to_vec()),
     )
     .await?;
 
@@ -171,7 +172,7 @@ pub async fn render_board(
         .columns
         .iter()
         .flat_map(|column| &column.cards)
-        .flat_map(|card| page.data.assignees(&card.card))
+        .flat_map(|card| page.data.facts(&card.card).assignees.unwrap_or_default())
         .map(String::as_str)
         .collect();
 
