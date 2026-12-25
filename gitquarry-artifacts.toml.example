@@ -35,7 +35,7 @@ listen = "127.0.0.1:9092"
 ## Every call carries internal_token: a host other than this one needs https://
 ## or a private network (http:// starts with a warning, see
 ## docs/configuration.md).
-core_internal_url = "http://127.0.0.1:8091/_internal"
+core_internal_url = "http://127.0.0.1:8095/_internal"
 
 ## Required, non-empty: must match core's [artifacts].internal_token.
 internal_token = "local-test-internal-token-not-secret"

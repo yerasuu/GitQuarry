@@ -346,7 +346,7 @@ To run it alongside, add an `[artifacts]` section to `gitquarry.toml`:
 
 ```toml
 [artifacts]
-internal_bind = "127.0.0.1:8093"           # core's loopback API for artifacts
+internal_bind = "127.0.0.1:8095"           # core's loopback API for artifacts
 internal_token = "..."                     # non-empty, same as gitquarry-artifacts.toml's
 # internal_token_previous = "..."          # only while rotating, see secret-rotation.md
 artifacts_url = "http://127.0.0.1:9092"    # gitquarry-artifacts' own listen
