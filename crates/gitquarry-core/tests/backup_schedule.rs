@@ -9,7 +9,7 @@ use gitquarry_core::crypto::{Cipher, CompressionStrategy};
 use gitquarry_core::storage::Backend;
 use gitquarry_core::storage::entities::ServerSettings;
 use gitquarry_core::storage::settings::put_settings;
-use gitquarry_test_support::ctx;
+use gitquarry_test_support::{ctx, no_kept_objects};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -85,7 +85,7 @@ async fn a_run_with_no_destination_configured_is_recorded_as_failed() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = ctx(dir.path());
 
-    let run = schedule::run_once(&ctx, Trigger::Cli).await.unwrap();
+    let run = schedule::run_once(&ctx, Trigger::Cli, no_kept_objects).await.unwrap();
     assert_eq!(run.outcome, Outcome::Failed);
     assert!(
         run.error
@@ -118,7 +118,9 @@ async fn a_run_against_an_unparseable_destination_is_recorded_as_failed() {
     )
     .await;
 
-    let run = schedule::run_once(&ctx, Trigger::Manual).await.unwrap();
+    let run = schedule::run_once(&ctx, Trigger::Manual, no_kept_objects)
+        .await
+        .unwrap();
     assert_eq!(run.outcome, Outcome::Failed);
     assert!(
         run.error.as_deref().unwrap_or_default().contains("unrecognized"),
@@ -140,7 +142,9 @@ async fn a_self_destination_takes_a_snapshot_and_no_replica() {
     )
     .await;
 
-    let run = schedule::run_once(&ctx, Trigger::Manual).await.unwrap();
+    let run = schedule::run_once(&ctx, Trigger::Manual, no_kept_objects)
+        .await
+        .unwrap();
     assert_eq!(run.outcome, Outcome::Ok, "run failed: {:?}", run.error);
     assert_eq!(run.snapshot_id.as_deref(), Some(run.id.as_str()));
 
@@ -171,7 +175,7 @@ async fn a_directory_destination_replicates_and_snapshots() {
     )
     .await;
 
-    let run = schedule::run_once(&ctx, Trigger::Cli).await.unwrap();
+    let run = schedule::run_once(&ctx, Trigger::Cli, no_kept_objects).await.unwrap();
     assert_eq!(run.outcome, Outcome::Ok, "run failed: {:?}", run.error);
 
     let dest = gitquarry_test_support::backend(dest_dir.path());
@@ -199,7 +203,9 @@ async fn the_snapshot_half_can_be_turned_off() {
     )
     .await;
 
-    let run = schedule::run_once(&ctx, Trigger::Manual).await.unwrap();
+    let run = schedule::run_once(&ctx, Trigger::Manual, no_kept_objects)
+        .await
+        .unwrap();
     assert_eq!(run.outcome, Outcome::Ok, "run failed: {:?}", run.error);
     assert_eq!(run.snapshot_id, None);
     assert!(
@@ -225,7 +231,7 @@ async fn snapshot_retention_applies_at_the_end_of_a_run() {
     .await;
 
     for _ in 0..3 {
-        let run = schedule::run_once(&ctx, Trigger::Cli).await.unwrap();
+        let run = schedule::run_once(&ctx, Trigger::Cli, no_kept_objects).await.unwrap();
         assert_eq!(run.outcome, Outcome::Ok, "run failed: {:?}", run.error);
         std::thread::sleep(Duration::from_millis(2));
     }
@@ -250,7 +256,7 @@ async fn retention_is_off_unless_configured() {
     .await;
 
     for _ in 0..3 {
-        schedule::run_once(&ctx, Trigger::Cli).await.unwrap();
+        schedule::run_once(&ctx, Trigger::Cli, no_kept_objects).await.unwrap();
         std::thread::sleep(Duration::from_millis(2));
     }
 
@@ -324,7 +330,9 @@ async fn by_default_a_snapshot_holds_the_entities_and_no_blobs() {
     let ctx = ctx(dir.path());
     self_backup_with_blobs(&ctx, None).await;
 
-    let run = schedule::run_once(&ctx, Trigger::Manual).await.unwrap();
+    let run = schedule::run_once(&ctx, Trigger::Manual, no_kept_objects)
+        .await
+        .unwrap();
     assert_eq!(run.outcome, Outcome::Ok, "run failed: {:?}", run.error);
     let id = run.snapshot_id.expect("a snapshot");
 
@@ -352,7 +360,9 @@ async fn with_the_setting_on_a_snapshot_holds_git_lfs_and_releases_and_restores_
         ctx.backend().put_cas(key, sealed, None).await.unwrap();
     }
 
-    let run = schedule::run_once(&ctx, Trigger::Manual).await.unwrap();
+    let run = schedule::run_once(&ctx, Trigger::Manual, no_kept_objects)
+        .await
+        .unwrap();
     assert_eq!(run.outcome, Outcome::Ok, "run failed: {:?}", run.failures);
     let id = run.snapshot_id.expect("a snapshot");
     let manifests = snapshot::list(&ctx.backend(), &ctx.cipher).await.unwrap();
@@ -394,7 +404,7 @@ async fn the_cli_flag_overrides_the_setting_for_one_run() {
         config_path: &ctx.config_path,
     };
 
-    let on = schedule::run_for(&source, Trigger::Cli, None, None, Some(Blobs::Capture))
+    let on = schedule::run_for(&source, Trigger::Cli, None, None, Some(Blobs::Capture), no_kept_objects)
         .await
         .unwrap();
     assert_eq!(on.outcome, Outcome::Ok, "run failed: {:?}", on.failures);
@@ -404,7 +414,7 @@ async fn the_cli_flag_overrides_the_setting_for_one_run() {
 
     std::thread::sleep(Duration::from_millis(2));
     self_backup_with_blobs(&ctx, Some(true)).await;
-    let off = schedule::run_for(&source, Trigger::Cli, None, None, Some(Blobs::Skip))
+    let off = schedule::run_for(&source, Trigger::Cli, None, None, Some(Blobs::Skip), no_kept_objects)
         .await
         .unwrap();
     let off_id = off.snapshot_id.expect("a snapshot");
@@ -435,7 +445,9 @@ async fn a_corrupted_blob_at_the_source_fails_the_run_and_is_never_captured() {
     *sealed.last_mut().unwrap() ^= 0x01;
     ctx.backend().put_cas(bad, sealed, etag.as_deref()).await.unwrap();
 
-    let run = schedule::run_once(&ctx, Trigger::Manual).await.unwrap();
+    let run = schedule::run_once(&ctx, Trigger::Manual, no_kept_objects)
+        .await
+        .unwrap();
     assert_eq!(run.outcome, Outcome::Partial);
     assert_eq!(run.failures_total, 1, "{:?}", run.failures);
     assert!(run.failures[0].starts_with(bad), "{:?}", run.failures);
@@ -504,7 +516,7 @@ async fn replica_retention_keeps_what_an_unselected_class_still_names() {
     }
     put_sealed(&ctx, AVATAR, b"png").await;
     put_sealed(&ctx, REFS, b"names aa").await;
-    let run = schedule::run_once(&ctx, Trigger::Cli).await.unwrap();
+    let run = schedule::run_once(&ctx, Trigger::Cli, no_kept_objects).await.unwrap();
     assert_eq!(run.outcome, Outcome::Ok, "{:?}", run.failures);
 
     // The live refs move on, but with git unticked the replica's own still
@@ -523,7 +535,7 @@ async fn replica_retention_keeps_what_an_unselected_class_still_names() {
     )
     .await;
     for _ in 0..2 {
-        let run = schedule::run_once(&ctx, Trigger::Cli).await.unwrap();
+        let run = schedule::run_once(&ctx, Trigger::Cli, no_kept_objects).await.unwrap();
         assert_eq!(run.outcome, Outcome::Ok, "{:?}", run.failures);
     }
 
@@ -546,7 +558,7 @@ async fn a_run_with_failures_keeps_the_last_complete_snapshot() {
     )
     .await;
     put_sealed(&ctx, USER, b"alice").await;
-    let complete = schedule::run_once(&ctx, Trigger::Cli).await.unwrap();
+    let complete = schedule::run_once(&ctx, Trigger::Cli, no_kept_objects).await.unwrap();
     assert_eq!(complete.outcome, Outcome::Ok, "{:?}", complete.failures);
 
     let (_, etag) = ctx.backend().get(USER).await.unwrap();
@@ -555,7 +567,7 @@ async fn a_run_with_failures_keeps_the_last_complete_snapshot() {
         .await
         .unwrap();
     std::thread::sleep(Duration::from_millis(2));
-    let partial = schedule::run_once(&ctx, Trigger::Cli).await.unwrap();
+    let partial = schedule::run_once(&ctx, Trigger::Cli, no_kept_objects).await.unwrap();
     assert_eq!(partial.outcome, Outcome::Partial);
 
     let kept = snapshot::list(&ctx.backend(), &ctx.cipher).await.unwrap();
@@ -582,7 +594,7 @@ async fn a_damaged_live_object_never_replaces_the_good_copy_at_the_replica() {
     put_sealed(&ctx, USER, b"alice").await;
     let keys = [SMALL_PACK, BIG_PACK, REFS, USER];
 
-    let run = schedule::run_once(&ctx, Trigger::Cli).await.unwrap();
+    let run = schedule::run_once(&ctx, Trigger::Cli, no_kept_objects).await.unwrap();
     assert_eq!(run.outcome, Outcome::Ok, "{:?}", run.failures);
     let good = stored_at(&replica, &keys).await;
 
@@ -592,7 +604,7 @@ async fn a_damaged_live_object_never_replaces_the_good_copy_at_the_replica() {
         ctx.backend().put_cas(key, sealed, etag.as_deref()).await.unwrap();
     }
 
-    let run = schedule::run_once(&ctx, Trigger::Cli).await.unwrap();
+    let run = schedule::run_once(&ctx, Trigger::Cli, no_kept_objects).await.unwrap();
     assert!(
         stored_at(&replica, &keys).await == good,
         "a damaged object reached the replica"
@@ -612,7 +624,7 @@ async fn a_big_object_truncated_to_nothing_keeps_the_good_copy_at_the_replica() 
     let dir = tempfile::tempdir().unwrap();
     let (ctx, replica) = replicated(dir.path(), ServerSettings::default()).await;
     put_stream_sealed(&ctx.backend(), &ctx.cipher, BIG_PACK, &patterned(3 << 20)).await;
-    schedule::run_once(&ctx, Trigger::Cli).await.unwrap();
+    schedule::run_once(&ctx, Trigger::Cli, no_kept_objects).await.unwrap();
     let good = stored_at(&replica, &[BIG_PACK]).await;
 
     let (_, etag) = ctx.backend().get(BIG_PACK).await.unwrap();
@@ -620,7 +632,7 @@ async fn a_big_object_truncated_to_nothing_keeps_the_good_copy_at_the_replica() 
         .put_cas(BIG_PACK, Vec::new(), etag.as_deref())
         .await
         .unwrap();
-    let run = schedule::run_once(&ctx, Trigger::Cli).await.unwrap();
+    let run = schedule::run_once(&ctx, Trigger::Cli, no_kept_objects).await.unwrap();
 
     assert!(stored_at(&replica, &[BIG_PACK]).await == good);
     assert_eq!(run.outcome, Outcome::Partial);
@@ -631,7 +643,7 @@ async fn a_replica_copy_cut_short_is_replaced_by_the_good_live_object() {
     let dir = tempfile::tempdir().unwrap();
     let (ctx, replica) = replicated(dir.path(), ServerSettings::default()).await;
     put_stream_sealed(&ctx.backend(), &ctx.cipher, SMALL_PACK, &patterned(200)).await;
-    schedule::run_once(&ctx, Trigger::Cli).await.unwrap();
+    schedule::run_once(&ctx, Trigger::Cli, no_kept_objects).await.unwrap();
     let good = stored_at(&replica, &[SMALL_PACK]).await;
     {
         let replica = gitquarry_test_support::backend(&replica);
@@ -642,7 +654,7 @@ async fn a_replica_copy_cut_short_is_replaced_by_the_good_live_object() {
             .unwrap();
     }
 
-    let run = schedule::run_once(&ctx, Trigger::Cli).await.unwrap();
+    let run = schedule::run_once(&ctx, Trigger::Cli, no_kept_objects).await.unwrap();
 
     assert_eq!(run.outcome, Outcome::Ok, "{:?}", run.failures);
     assert!(stored_at(&replica, &[SMALL_PACK]).await == good);
@@ -676,7 +688,7 @@ async fn a_damaged_pack_never_becomes_the_first_copy_and_is_copied_once_repaired
 
     // Reported every time, not only by the run that first met it.
     for _ in 0..2 {
-        let run = schedule::run_once(&ctx, Trigger::Cli).await.unwrap();
+        let run = schedule::run_once(&ctx, Trigger::Cli, no_kept_objects).await.unwrap();
         assert_eq!(run.outcome, Outcome::Partial);
         for key in packs {
             assert!(
@@ -691,7 +703,7 @@ async fn a_damaged_pack_never_becomes_the_first_copy_and_is_copied_once_repaired
     }
 
     flip_last_byte().await;
-    let run = schedule::run_once(&ctx, Trigger::Cli).await.unwrap();
+    let run = schedule::run_once(&ctx, Trigger::Cli, no_kept_objects).await.unwrap();
     assert_eq!(run.outcome, Outcome::Ok, "{:?}", run.failures);
     for (key, stored) in packs.into_iter().zip(stored_at(&replica, &packs).await) {
         let live = ctx.backend().get(key).await.unwrap().0;
@@ -712,7 +724,7 @@ async fn refs_truncated_to_nothing_are_not_taken_for_backed_up() {
     .await;
     ctx.backend().put_cas(REFS, Vec::new(), None).await.unwrap();
 
-    let run = schedule::run_once(&ctx, Trigger::Cli).await.unwrap();
+    let run = schedule::run_once(&ctx, Trigger::Cli, no_kept_objects).await.unwrap();
 
     assert_eq!(run.outcome, Outcome::Partial);
     assert!(

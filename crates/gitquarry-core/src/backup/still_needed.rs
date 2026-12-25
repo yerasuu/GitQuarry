@@ -15,9 +15,11 @@ use crate::backup::replica_remains::blobs_named;
 use crate::backup::restore_blobs::{is_blob, stored};
 use crate::backup::source_gaps::package_versions;
 use crate::crypto::Cipher;
+use crate::maintenance::repack::ReadKeptObjects;
 use crate::storage::Backend;
 use crate::storage::remote::{MANIFEST_SUFFIX, Remote, TrashStatus};
-use crate::{git, mirror};
+use crate::storage::uid::Uid;
+use crate::{git, mirror, validate};
 use anyhow::{Context, Result};
 use futures::stream::TryStreamExt;
 use std::collections::{BTreeMap, HashSet};
@@ -42,8 +44,8 @@ enum Witness<'a> {
     Repo(&'a str),
     /// The releases of this repo and its release trash.
     Releases(&'a str),
-    /// The history of this repo's refs. No record names the packs either, and a
-    /// repack does delete them one by one.
+    /// The history of this repo's refs, and of those that can still be restored. No
+    /// record names the packs either, and a repack does delete them one by one.
     Refs(&'a str),
     /// Anything left of this publish epoch, which is only deleted whole.
     Epoch(&'a str),
@@ -84,11 +86,13 @@ pub(super) fn is_costly(key: &str) -> bool {
 /// the error as its reason.
 ///
 /// For a key that [`is_costly`] it downloads every pack of the repo into the
-/// temporary directory.
+/// temporary directory. `kept_objects` names what is needed there although no ref
+/// reaches it.
 pub(super) async fn still_needed(
     src: &Arc<dyn Backend>,
     cipher: &Arc<Cipher>,
     gone: &[String],
+    kept_objects: ReadKeptObjects,
 ) -> BTreeMap<String, String> {
     let mut by_witness = BTreeMap::<_, Vec<_>>::new();
     for key in gone {
@@ -98,7 +102,7 @@ pub(super) async fn still_needed(
     }
     let mut needed = BTreeMap::new();
     for (witness, keys) in by_witness {
-        match ask(src, cipher, &witness, &keys).await {
+        match ask(src, cipher, &witness, &keys, kept_objects).await {
             Ok(found) => needed.extend(found),
             Err(e) => {
                 let why = format!("can't tell whether it is still needed: {e:#}");
@@ -114,6 +118,7 @@ async fn ask(
     cipher: &Arc<Cipher>,
     witness: &Witness<'_>,
     keys: &[&str],
+    kept_objects: ReadKeptObjects,
 ) -> Result<BTreeMap<String, String>> {
     let why = match witness {
         Witness::Versions => return named_by_versions(src, cipher, keys).await,
@@ -128,7 +133,7 @@ async fn ask(
         Witness::Repo(repo) => stands(src.as_ref(), repo)
             .await?
             .then(|| format!("{repo} still exists")),
-        Witness::Refs(repo) => lacking_history(src, cipher, repo).await?,
+        Witness::Refs(repo) => lacking_history(src, cipher, repo, kept_objects).await?,
         Witness::Epoch(epoch) => {
             let left = src
                 .list_page(&format!("{epoch}/"), None, 1)
@@ -221,16 +226,34 @@ async fn named_by_releases(remote: &Remote, repo: &str, keys: &[&str]) -> Result
 }
 
 /// Why the packs gone from `repo` are needed: the ones left don't hold all that
-/// its refs reach. After a repack they do, and `None` is the answer.
-async fn lacking_history(src: &Arc<dyn Backend>, cipher: &Arc<Cipher>, repo: &str) -> Result<Option<String>> {
+/// its refs and `kept_objects` reach. After a repack they do, and `None` is the
+/// answer.
+async fn lacking_history(
+    src: &Arc<dyn Backend>,
+    cipher: &Arc<Cipher>,
+    repo: &str,
+    kept_objects: ReadKeptObjects,
+) -> Result<Option<String>> {
     if !stored(src.as_ref(), &format!("{repo}/{MANIFEST_SUFFIX}")).await? {
         let why = || format!("{repo} still exists, without its {MANIFEST_SUFFIX}");
         return Ok(stands(src.as_ref(), repo).await?.then(why));
     }
+    let uid = Uid::from(repo.strip_prefix("repos/").unwrap_or(repo).to_string());
+    let read_kept = async || {
+        kept_objects(src.as_ref(), cipher, &uid)
+            .await
+            .context("reading which deleted or overwritten refs can be restored")
+    };
+    // Around the refs: one restored meanwhile is in the first read, one deleted
+    // meanwhile, which is recorded before it goes, in the second.
+    let mut kept = read_kept().await?;
     let remote = remote(src, cipher, repo);
     let (manifest, _etag) = remote.get_manifest().await?;
-    if manifest.refs.is_empty() {
-        return Ok(None);
+    if manifest.refs.is_empty() && kept.is_empty() {
+        kept = read_kept().await?;
+        if kept.is_empty() {
+            return Ok(None);
+        }
     }
     let tmp = tempfile::tempdir().context("creating a temporary directory for the repo")?;
     git::init_bare(tmp.path(), mirror::stored_object_format(&remote).await?).await?;
@@ -245,6 +268,15 @@ async fn lacking_history(src: &Arc<dyn Backend>, cipher: &Arc<Cipher>, repo: &st
     for ref_ in &refused {
         if !git::objects_complete(tmp.path(), &ref_.sha).await? {
             return Ok(Some(format!("the packs left lack objects that {} needs", ref_.name)));
+        }
+    }
+    kept.extend(read_kept().await?);
+    for object in &kept {
+        if validate::validate_sha(&object.sha).is_err() || !git::objects_complete(tmp.path(), &object.sha).await? {
+            return Ok(Some(format!(
+                "the packs left lack objects that restoring a ref needs: {}",
+                object.reason
+            )));
         }
     }
     Ok(None)

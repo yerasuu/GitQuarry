@@ -32,10 +32,12 @@ pub use tracker::{
 };
 pub use web::{Page, Session, post_form, send};
 
+use futures::future::BoxFuture;
 use gitquarry_core::app::{AppContext, ResolvedRepo};
 use gitquarry_core::auth::domain::user::{self, NewUser};
 use gitquarry_core::config::{LocalEngine, LocalParams};
 use gitquarry_core::crypto::Cipher;
+use gitquarry_core::maintenance::repack::KeptObject;
 use gitquarry_core::storage::entities::RepoConfig;
 use gitquarry_core::storage::settings;
 use gitquarry_core::storage::uid::Uid;
@@ -121,6 +123,16 @@ pub fn ctx(root: &Path) -> AppContext {
         shutdown: Default::default(),
         readiness: Default::default(),
     }
+}
+
+/// What a backup is given to read a repo's restorable refs with when the test has
+/// no external mirror: there are none.
+pub fn no_kept_objects<'a>(
+    _backend: &'a dyn Backend,
+    _cipher: &'a Cipher,
+    _uid: &'a Uid,
+) -> BoxFuture<'a, anyhow::Result<Vec<KeptObject>>> {
+    Box::pin(async { Ok(Vec::new()) })
 }
 
 /// [`ctx`] with `[federation] allow_insecure_peers = true`, for a test whose

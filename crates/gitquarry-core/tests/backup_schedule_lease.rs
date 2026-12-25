@@ -7,7 +7,7 @@ use gitquarry_core::backup::{replica_mark, schedule};
 use gitquarry_core::lease::{self, Lease};
 use gitquarry_core::storage::entities::ServerSettings;
 use gitquarry_core::storage::settings::{get_settings, put_settings};
-use gitquarry_test_support::ctx;
+use gitquarry_test_support::{ctx, no_kept_objects};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -44,7 +44,10 @@ async fn a_due_backup_is_run_by_only_one_of_two_instances() {
     let root = tempfile::tempdir().unwrap();
     let (blue, green) = two_instances(root.path()).await;
 
-    let (by_blue, by_green) = tokio::join!(schedule::run_if_due(&blue), schedule::run_if_due(&green));
+    let (by_blue, by_green) = tokio::join!(
+        schedule::run_if_due(&blue, no_kept_objects),
+        schedule::run_if_due(&green, no_kept_objects)
+    );
 
     let ran: Vec<_> = [by_blue.unwrap(), by_green.unwrap()].into_iter().flatten().collect();
     assert_eq!(ran.len(), 1, "one due backup, run {} times", ran.len());
@@ -53,8 +56,8 @@ async fn a_due_backup_is_run_by_only_one_of_two_instances() {
     assert_eq!(runs_recorded(&blue).await, 1);
 
     // And the one that didn't run it finds it done, not just held.
-    assert!(schedule::run_if_due(&green).await.unwrap().is_none());
-    assert!(schedule::run_if_due(&blue).await.unwrap().is_none());
+    assert!(schedule::run_if_due(&green, no_kept_objects).await.unwrap().is_none());
+    assert!(schedule::run_if_due(&blue, no_kept_objects).await.unwrap().is_none());
     assert_eq!(runs_recorded(&blue).await, 1);
 }
 
@@ -67,11 +70,11 @@ async fn an_instance_leaves_a_due_backup_to_the_one_holding_its_lease() {
         .unwrap()
         .expect("a free lease was refused");
 
-    assert!(schedule::run_if_due(&green).await.unwrap().is_none());
+    assert!(schedule::run_if_due(&green, no_kept_objects).await.unwrap().is_none());
     assert_eq!(runs_recorded(&green).await, 0);
 
     held.release().await;
-    assert!(schedule::run_if_due(&green).await.unwrap().is_some());
+    assert!(schedule::run_if_due(&green, no_kept_objects).await.unwrap().is_some());
 }
 
 #[test]
@@ -87,10 +90,10 @@ fn a_due_backup_is_run_once_the_lease_of_a_killed_instance_expires() {
     killed.shutdown_background();
 
     alive.block_on(async {
-        assert!(schedule::run_if_due(&green).await.unwrap().is_none());
+        assert!(schedule::run_if_due(&green, no_kept_objects).await.unwrap().is_none());
 
         tokio::time::sleep(ttl + Duration::from_secs(1)).await;
-        let run = schedule::run_if_due(&green).await.unwrap();
+        let run = schedule::run_if_due(&green, no_kept_objects).await.unwrap();
         assert_eq!(run.expect("the backup was never taken over").outcome, Outcome::Ok);
     });
 }
@@ -101,10 +104,10 @@ async fn an_instance_on_its_way_out_starts_no_scheduled_backup() {
     let (blue, green) = two_instances(root.path()).await;
 
     blue.shutdown.withdraw();
-    assert!(schedule::run_if_due(&blue).await.unwrap().is_none());
+    assert!(schedule::run_if_due(&blue, no_kept_objects).await.unwrap().is_none());
     assert_eq!(runs_recorded(&blue).await, 0);
 
-    assert!(schedule::run_if_due(&green).await.unwrap().is_some());
+    assert!(schedule::run_if_due(&green, no_kept_objects).await.unwrap().is_some());
 }
 
 /// Its settings are the source's, so its destination is the source's too: the
@@ -116,9 +119,9 @@ async fn a_backups_replica_starts_no_scheduled_backup() {
     let mark = served.backend.put_cas(replica_mark::KEY, b"mark".to_vec(), None);
     mark.await.unwrap();
 
-    assert!(schedule::run_if_due(&served).await.unwrap().is_none());
+    assert!(schedule::run_if_due(&served, no_kept_objects).await.unwrap().is_none());
     assert_eq!(runs_recorded(&served).await, 0);
 
     served.backend.delete(replica_mark::KEY).await.unwrap();
-    assert!(schedule::run_if_due(&served).await.unwrap().is_some());
+    assert!(schedule::run_if_due(&served, no_kept_objects).await.unwrap().is_some());
 }

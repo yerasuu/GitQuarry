@@ -800,8 +800,8 @@ mirror from the manifest's refs, runs `git repack -a -d`, which leaves out
 every unreachable object ([git-repack](https://git-scm.com/docs/git-repack):
 `-a` with `-d` drops what `git prune` would), and deletes the old packs. It
 now takes a callback for the objects it must keep (`repack::KeptObject`); the
-server wires it to `deletion::restore_points`, every `Applied` record within
-its mirror's retention, of every mirror of the repo. Read after the throwaway
+server wires it to `kept_objects`, which reads `deletion::restore_points`:
+every `Applied` record within its mirror's retention, of every mirror of the repo. Read after the throwaway
 mirror holds the manifest's refs: a deletion is recorded before the ref leaves
 the manifest, so a ref deleted in between is in one of the two reads. Each
 kept sha gets a ref `refs/gitquarry-keep/<n>` in the throwaway mirror only,
@@ -811,7 +811,10 @@ new pack for good, so repacking would stop shrinking anything; a ref keeps
 exactly the history a restore needs, for as long as its record. A record
 whose sha or history is already missing (`git::objects_complete`) is logged
 and skipped, never fatal; a record that can't be read fails the repack before
-anything is deleted. Once the record expires (or is restored) the next repack
+anything is deleted. A backup's retention reads the same records through
+`kept_objects` before it deletes a pack this bucket no longer has
+(`backup::still_needed`); one that can't be read keeps the repo's packs there.
+Once the record expires (or is restored) the next repack
 drops what only it reached.
 
 Other paths that delete pack objects, checked for #286: `fsck --apply`
@@ -1029,7 +1032,7 @@ one), `overwritten_sha`, `written_sha`, `created_at`, `forced_by`, `status`
 `applied_retention` (§8.1); the runs that purge expired deletion records
 purge these too (`force::purge_expired`). `gitquarry repack` keeps the
 `overwritten_sha` of every restorable record through the same
-`refs/gitquarry-keep/<n>` callback as deletions (the server chains
+`refs/gitquarry-keep/<n>` callback as deletions (`kept_objects` chains
 `force::restore_points` after `deletion::restore_points`).
 
 **Restore** (the tab's button, `restore_overwritten`). Only while the

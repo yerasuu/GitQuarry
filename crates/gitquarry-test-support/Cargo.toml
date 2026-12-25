@@ -9,6 +9,7 @@ publish = false
 
 [dependencies]
 anyhow = { workspace = true }
+futures = { workspace = true }
 async-trait = { workspace = true }
 gitquarry-auth-crypto = { workspace = true }
 ciborium = { workspace = true }

@@ -11,7 +11,7 @@ use gitquarry_core::storage::entities::ServerSettings;
 use gitquarry_core::storage::remote::Manifest;
 use gitquarry_core::storage::settings::put_settings;
 use gitquarry_core::storage::{Backend, Cas};
-use gitquarry_test_support::{backend, cipher};
+use gitquarry_test_support::{backend, cipher, no_kept_objects};
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -518,7 +518,7 @@ async fn retention_never_deletes_a_pack_while_its_replacement_fails_to_copy() {
             cipher: &cipher(),
             config_path: Path::new("/nonexistent/gitquarry.toml"),
         };
-        schedule::run_for(&source, Trigger::Cli, Some(&dest), None, None)
+        schedule::run_for(&source, Trigger::Cli, Some(&dest), None, None, no_kept_objects)
             .await
             .unwrap()
     };

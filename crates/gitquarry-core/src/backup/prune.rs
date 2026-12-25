@@ -37,6 +37,7 @@ use crate::backup::restore_blobs::stored;
 use crate::backup::snapshot::{self, SNAPSHOT_ROOT, SnapshotManifest};
 use crate::backup::still_needed::{is_costly, still_needed};
 use crate::crypto::Cipher;
+use crate::maintenance::repack::ReadKeptObjects;
 use crate::storage::Backend;
 use anyhow::{Context, Result};
 use futures::stream::{StreamExt, TryStreamExt};
@@ -119,6 +120,10 @@ impl PruneOutcome {
 /// grace period starts once nothing needs it. Packs are the exception, since
 /// telling takes a download of their repo ([`is_costly`]): they are looked at
 /// only when they are due, and keep their note.
+///
+/// `kept_objects` reads what else of a repo's packs is needed besides the history
+/// of its refs, as for [`crate::maintenance::repack::repack_repo`]; while it fails,
+/// the repo's packs stay.
 pub async fn prune_replica(
     src: &Arc<dyn Backend>,
     dest: &Arc<dyn Backend>,
@@ -126,6 +131,7 @@ pub async fn prune_replica(
     selection: Selection,
     grace_secs: u64,
     now: u64,
+    kept_objects: ReadKeptObjects,
 ) -> Result<PruneOutcome> {
     let mut outcome = PruneOutcome::default();
 
@@ -161,7 +167,7 @@ pub async fn prune_replica(
 
     // The replica shares the source's data key, so its cipher opens both.
     let (packs, others): (Vec<_>, Vec<_>) = orphans.into_iter().partition(|key| is_costly(key));
-    let needed = still_needed(src, dest_cipher, &others).await;
+    let needed = still_needed(src, dest_cipher, &others, kept_objects).await;
 
     let mut to_delete: Vec<String> = Vec::new();
     let mut due_packs: Vec<String> = Vec::new();
@@ -202,7 +208,7 @@ pub async fn prune_replica(
             }
         }
     }
-    let needed = still_needed(src, dest_cipher, &due_packs).await;
+    let needed = still_needed(src, dest_cipher, &due_packs, kept_objects).await;
     for key in due_packs {
         match needed.get(&key) {
             Some(why) => outcome.keep(&key, why),
@@ -273,13 +279,15 @@ async fn forget(dest: &Arc<dyn Backend>, dest_cipher: &Cipher, name: &str) -> Re
 /// key, blobs included), so deleting one never takes an object a newer
 /// snapshot or the live bucket still needs; the price is that space is
 /// never shared either. One that holds the last copy of an object `src` lost and
-/// still needs is kept until that object is back, or nothing needs it.
+/// still needs is kept until that object is back, or nothing needs it;
+/// `kept_objects` is the same as [`prune_replica`]'s.
 pub async fn prune_snapshots(
     src: &Arc<dyn Backend>,
     src_cipher: &Arc<Cipher>,
     dest: &Arc<dyn Backend>,
     dest_cipher: &Cipher,
     keep: u32,
+    kept_objects: ReadKeptObjects,
 ) -> Result<PruneOutcome> {
     let mut outcome = PruneOutcome::default();
     let keep = keep.max(1) as usize;
@@ -302,7 +310,7 @@ pub async fn prune_snapshots(
         }
         if holds_blobs(manifest) {
             let only_here = only_copies(src, dest, &manifest.id, &staying).await?;
-            let needed = still_needed(src, src_cipher, &only_here).await;
+            let needed = still_needed(src, src_cipher, &only_here, kept_objects).await;
             if let Some((key, why)) = needed.first_key_value() {
                 let why = format!("the last copy of {} object(s), the first {key}: {why}", needed.len());
                 outcome.keep(&format!("{SNAPSHOT_ROOT}/{}", manifest.id), &why);

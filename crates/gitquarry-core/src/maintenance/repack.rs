@@ -24,6 +24,7 @@ use crate::storage::uid::Uid;
 use crate::storage::{Backend, Cas};
 use crate::{git, storage, validate};
 use anyhow::{Context, Result, bail};
+use futures::future::BoxFuture;
 use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::Arc;
@@ -37,6 +38,10 @@ pub struct KeptObject {
     /// Who needs it, for the operator's log.
     pub reason: String,
 }
+
+/// Reads every [`KeptObject`] of a repo. A failure means there may be more, so
+/// whoever deletes packs must then leave them.
+pub type ReadKeptObjects = for<'a> fn(&'a dyn Backend, &'a Cipher, &'a Uid) -> BoxFuture<'a, Result<Vec<KeptObject>>>;
 
 /// How many `.pack` files a repo has in the bucket and what they weigh.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

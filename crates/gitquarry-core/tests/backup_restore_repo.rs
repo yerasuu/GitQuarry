@@ -15,7 +15,7 @@ use gitquarry_core::storage::remote::{
 use gitquarry_core::storage::uid::Uid;
 use gitquarry_core::storage::{self, Backend, Cas, get_json, list_all_keys, put_json};
 use gitquarry_i18n::Locale;
-use gitquarry_test_support::{Work, account, backend, git};
+use gitquarry_test_support::{Work, account, backend, git, no_kept_objects};
 use sha2::{Digest, Sha256};
 use std::path::Path;
 use std::sync::Arc;
@@ -62,7 +62,7 @@ async fn a_purged_repo_comes_back_from_the_replica_and_a_snapshot() {
         config_path: &ctx.config_path,
     };
     let dest = format!("path:{}", backup_dir.path().display());
-    let run = schedule::run_for(&source, Trigger::Cli, Some(&dest), None, None)
+    let run = schedule::run_for(&source, Trigger::Cli, Some(&dest), None, None, no_kept_objects)
         .await
         .unwrap();
     assert_eq!(run.outcome, Outcome::Ok, "backup failed: {:?}", run.error);
@@ -212,7 +212,7 @@ async fn purged_repo_with(content: &str) -> Purged {
         config_path: &ctx.config_path,
     };
     let dest = format!("path:{}", backup_dir.path().display());
-    let run = schedule::run_for(&source, Trigger::Cli, Some(&dest), None, None)
+    let run = schedule::run_for(&source, Trigger::Cli, Some(&dest), None, None, no_kept_objects)
         .await
         .unwrap();
     assert_eq!(run.outcome, Outcome::Ok, "backup failed: {:?}", run.error);
@@ -787,7 +787,7 @@ async fn purged_after_moves() -> Purged {
         config_path: &ctx.config_path,
     };
     let dest = format!("path:{}", backup_dir.path().display());
-    let run = schedule::run_for(&source, Trigger::Cli, Some(&dest), None, None)
+    let run = schedule::run_for(&source, Trigger::Cli, Some(&dest), None, None, no_kept_objects)
         .await
         .unwrap();
     assert_eq!(run.outcome, Outcome::Ok, "backup failed: {:?}", run.error);

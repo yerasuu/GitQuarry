@@ -4,7 +4,8 @@
 //! after it, and `gitquarry mirror` lists the record and restores the tag
 //! from it. A queued release deletion beside the record is listed and
 //! decided by `gitquarry mirror approve|cancel`, and never read by the
-//! repack as a ref.
+//! repack as a ref. `gitquarry backup` keeps the replica's packs the tag is
+//! restored from when this server lost them.
 //!
 //! The tag's commit `c` is reachable from the tag alone, and the repo has
 //! two packs, so a repack that keeps only what the manifest reaches leaves
@@ -560,4 +561,121 @@ async fn mirror_approve_names_a_ref_or_a_release_and_the_value_it_saw() {
     }
     let missing = f.decide("approve", "etag-of-v1");
     assert!(String::from_utf8_lossy(&missing.stderr).contains("no such pending deletion"));
+}
+
+/// A repo whose bucket lost the packs holding the deleted tag's objects, all its
+/// refs still being complete, after a backup that copied them. Returns the
+/// replica's `--dest` directory and the keys lost.
+async fn lost_after_a_backup(f: &Fixture) -> (PathBuf, Vec<String>) {
+    let replica = f.dir.path().join("replica");
+    std::fs::create_dir(&replica).unwrap();
+    {
+        let ctx = instance(f.dir.path(), "mirrors-settings").await;
+        let (mut settings, etag) = gitquarry_core::storage::settings::get_settings(ctx.backend().as_ref(), &ctx.cipher)
+            .await
+            .unwrap();
+        settings.backup_delete_grace_days = Some(0);
+        settings.backup_snapshot = Some(false);
+        gitquarry_core::storage::settings::put_settings(
+            ctx.backend().as_ref(),
+            &settings,
+            etag.as_deref(),
+            &ctx.cipher,
+        )
+        .await
+        .unwrap();
+    }
+    back_up(f, &replica);
+    let before = pack_keys(f, f.dir.path().join("bucket")).await;
+    // A repack that sees the record as expired leaves just what losing those
+    // packs would: the history of the refs, and none of the tag's.
+    f.age_record(31).await;
+    f.run(&["repack", REPO, "--apply"]);
+    f.age_record(0).await;
+    let after = pack_keys(f, f.dir.path().join("bucket")).await;
+    let lost: Vec<_> = before.into_iter().filter(|key| !after.contains(key)).collect();
+    assert_eq!(lost.len(), 4, "{lost:?}");
+    assert!(!f.readable(&f.c, "mirrors-lost").await);
+    (replica, lost)
+}
+
+fn back_up(f: &Fixture, replica: &Path) -> String {
+    let out = f.run(&["backup", "--dest", &format!("path:{}", replica.display())]);
+    String::from_utf8(out.stderr).unwrap()
+}
+
+async fn pack_keys(f: &Fixture, bucket: PathBuf) -> Vec<String> {
+    let uid = resolve(&instance(f.dir.path(), "mirrors-uid").await).await.uid;
+    let listed = gitquarry_test_support::backend(&bucket)
+        .list_prefix(&format!("repos/{uid}/objects/pack/"))
+        .await
+        .unwrap();
+    listed.into_iter().map(|(key, _size)| key).collect()
+}
+
+/// No ref reaches the tag's commit any more, only the record that can bring it
+/// back, and the replica holds its last copy.
+#[tokio::test]
+async fn a_backup_keeps_the_lost_packs_a_deleted_tag_is_restored_from() {
+    let f = Fixture::new().await;
+    let (replica, lost) = lost_after_a_backup(&f).await;
+
+    back_up(&f, &replica);
+    let said = back_up(&f, &replica);
+
+    let held = pack_keys(&f, replica.clone()).await;
+    assert!(lost.iter().all(|key| held.contains(key)), "{said}");
+    assert!(said.contains(&format!("local {TAG} deleted at")), "{said}");
+
+    {
+        let live = gitquarry_test_support::backend(&f.dir.path().join("bucket"));
+        let replica = gitquarry_test_support::backend(&replica);
+        for key in &lost {
+            let (body, _etag) = replica.get(key).await.unwrap();
+            live.put_cas(key, body, None).await.unwrap();
+        }
+    }
+    let restored = f.restore("local", true);
+    assert!(
+        restored.status.success(),
+        "{}",
+        String::from_utf8_lossy(&restored.stderr)
+    );
+    assert_eq!(f.local_tag().await, Some(f.c.clone()));
+}
+
+#[tokio::test]
+async fn a_backup_lets_the_packs_of_a_deleted_tag_go_once_its_record_expired() {
+    let f = Fixture::new().await;
+    let (replica, lost) = lost_after_a_backup(&f).await;
+    f.age_record(31).await;
+
+    back_up(&f, &replica);
+    back_up(&f, &replica);
+
+    let held = pack_keys(&f, replica).await;
+    assert!(!lost.iter().any(|key| held.contains(key)), "{held:?}");
+}
+
+#[tokio::test]
+async fn a_backup_keeps_the_lost_packs_while_a_deletion_record_is_not_readable() {
+    let f = Fixture::new().await;
+    let (replica, lost) = lost_after_a_backup(&f).await;
+    f.age_record(31).await;
+    {
+        let ctx = instance(f.dir.path(), "mirrors-damage").await;
+        let repo = resolve(&ctx).await;
+        // It decrypts, so the copy has nothing against it.
+        f.records(&repo)
+            .put(ctx.backend().as_ref(), &ctx.cipher, "damaged", &"not a record", None)
+            .await
+            .unwrap();
+    }
+
+    back_up(&f, &replica);
+    let said = back_up(&f, &replica);
+
+    let held = pack_keys(&f, replica).await;
+    assert!(lost.iter().all(|key| held.contains(key)), "{said}");
+    assert!(said.contains("can't tell whether it is still needed"), "{said}");
 }

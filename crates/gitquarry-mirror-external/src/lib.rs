@@ -17,6 +17,7 @@ pub mod domain;
 pub mod engine;
 pub mod force;
 pub mod git_remote;
+mod kept_objects;
 mod mr_sync;
 pub mod notice;
 pub mod publish;
@@ -30,5 +31,6 @@ mod unsaved;
 // Lives in the forge clients, whose `since` cutoff needs the same
 // comparison and can't depend on this crate without a cycle.
 pub use gitquarry_forge_clients::stamp;
+pub use kept_objects::kept_objects;
 pub use unsaved::keep_unsaved_refs;
 pub mod validate;

@@ -13,6 +13,7 @@ use gitquarry_core::backup::inventory::{Class, Selection};
 use gitquarry_core::backup::report::{BackupRun, Outcome, Trigger};
 use gitquarry_core::backup::schedule;
 use gitquarry_core::backup::snapshot::Blobs;
+use gitquarry_core::maintenance::repack::ReadKeptObjects;
 use gitquarry_core::{config, storage};
 use tracing::{info, warn};
 
@@ -88,7 +89,8 @@ pub fn parse_args(rest: &[String]) -> Result<Option<Args>> {
     Ok(Some(args))
 }
 
-pub async fn run(rest: &[String]) -> Result<()> {
+/// The command. `kept_objects` is handed to [`schedule::run_for`] unchanged.
+pub async fn run(rest: &[String], kept_objects: ReadKeptObjects) -> Result<()> {
     let Some(args) = parse_args(rest)? else {
         return Ok(());
     };
@@ -128,6 +130,7 @@ pub async fn run(rest: &[String]) -> Result<()> {
         dest_override.as_deref(),
         selection,
         snapshot_blobs,
+        kept_objects,
     )
     .await?;
     print_report(&run);

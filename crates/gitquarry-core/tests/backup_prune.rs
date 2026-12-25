@@ -7,7 +7,7 @@ use gitquarry_core::backup::snapshot::{self, Blobs, DEFAULT_CLASSES};
 use gitquarry_core::crypto::{Cipher, CompressionStrategy};
 use gitquarry_core::storage::Backend;
 use gitquarry_test_support::undeletable::Undeletable;
-use gitquarry_test_support::{backend, cipher};
+use gitquarry_test_support::{backend, cipher, no_kept_objects};
 use std::sync::Arc;
 
 const ENCRYPTION_KEY: &str = ".conf/encryption.json";
@@ -60,9 +60,17 @@ async fn the_first_pass_only_notes_an_orphan() {
     let dest_dir = tempfile::tempdir().unwrap();
     let (src, dest, c) = synced_pair(src_dir.path(), dest_dir.path()).await;
 
-    let outcome = prune::prune_replica(&src, &dest, &c, Selection::default(), 7 * DAY, 1_000_000)
-        .await
-        .unwrap();
+    let outcome = prune::prune_replica(
+        &src,
+        &dest,
+        &c,
+        Selection::default(),
+        7 * DAY,
+        1_000_000,
+        no_kept_objects,
+    )
+    .await
+    .unwrap();
     assert_eq!(outcome.noted, 1);
     assert_eq!(outcome.deleted, 0);
     // Still there, which is the entire point of the grace period.
@@ -76,12 +84,28 @@ async fn a_second_pass_inside_the_grace_period_still_deletes_nothing() {
     let dest_dir = tempfile::tempdir().unwrap();
     let (src, dest, c) = synced_pair(src_dir.path(), dest_dir.path()).await;
 
-    prune::prune_replica(&src, &dest, &c, Selection::default(), 7 * DAY, 1_000_000)
-        .await
-        .unwrap();
-    let outcome = prune::prune_replica(&src, &dest, &c, Selection::default(), 7 * DAY, 1_000_000 + DAY)
-        .await
-        .unwrap();
+    prune::prune_replica(
+        &src,
+        &dest,
+        &c,
+        Selection::default(),
+        7 * DAY,
+        1_000_000,
+        no_kept_objects,
+    )
+    .await
+    .unwrap();
+    let outcome = prune::prune_replica(
+        &src,
+        &dest,
+        &c,
+        Selection::default(),
+        7 * DAY,
+        1_000_000 + DAY,
+        no_kept_objects,
+    )
+    .await
+    .unwrap();
     assert_eq!(outcome.deleted, 0);
     assert_eq!(outcome.noted, 0, "the note already exists, it shouldn't be re-made");
     assert!(exists(&dest, "repos/r1/objects/pack/pack-gone.pack").await);
@@ -93,12 +117,28 @@ async fn a_pass_past_the_grace_period_deletes_the_orphan_only() {
     let dest_dir = tempfile::tempdir().unwrap();
     let (src, dest, c) = synced_pair(src_dir.path(), dest_dir.path()).await;
 
-    prune::prune_replica(&src, &dest, &c, Selection::default(), 7 * DAY, 1_000_000)
-        .await
-        .unwrap();
-    let outcome = prune::prune_replica(&src, &dest, &c, Selection::default(), 7 * DAY, 1_000_000 + 8 * DAY)
-        .await
-        .unwrap();
+    prune::prune_replica(
+        &src,
+        &dest,
+        &c,
+        Selection::default(),
+        7 * DAY,
+        1_000_000,
+        no_kept_objects,
+    )
+    .await
+    .unwrap();
+    let outcome = prune::prune_replica(
+        &src,
+        &dest,
+        &c,
+        Selection::default(),
+        7 * DAY,
+        1_000_000 + 8 * DAY,
+        no_kept_objects,
+    )
+    .await
+    .unwrap();
 
     assert_eq!(outcome.deleted, 1);
     assert!(!exists(&dest, "repos/r1/objects/pack/pack-gone.pack").await);
@@ -113,24 +153,48 @@ async fn an_orphan_that_comes_back_loses_its_note_and_survives() {
     let dest_dir = tempfile::tempdir().unwrap();
     let (src, dest, c) = synced_pair(src_dir.path(), dest_dir.path()).await;
 
-    prune::prune_replica(&src, &dest, &c, Selection::default(), 7 * DAY, 1_000_000)
-        .await
-        .unwrap();
+    prune::prune_replica(
+        &src,
+        &dest,
+        &c,
+        Selection::default(),
+        7 * DAY,
+        1_000_000,
+        no_kept_objects,
+    )
+    .await
+    .unwrap();
     // Restored at the source (the repo was un-purged, the pack re-pushed).
     put(&src, "repos/r1/objects/pack/pack-gone.pack", b"doomed").await;
 
-    let outcome = prune::prune_replica(&src, &dest, &c, Selection::default(), 7 * DAY, 1_000_000 + DAY)
-        .await
-        .unwrap();
+    let outcome = prune::prune_replica(
+        &src,
+        &dest,
+        &c,
+        Selection::default(),
+        7 * DAY,
+        1_000_000 + DAY,
+        no_kept_objects,
+    )
+    .await
+    .unwrap();
     assert_eq!(outcome.cleared, 1);
     assert_eq!(outcome.deleted, 0);
 
     // And because the note is gone, a later pass has to start the clock over
     // rather than delete on the strength of the old note.
     delete(&src, "repos/r1/objects/pack/pack-gone.pack").await;
-    let outcome = prune::prune_replica(&src, &dest, &c, Selection::default(), 7 * DAY, 1_000_000 + 20 * DAY)
-        .await
-        .unwrap();
+    let outcome = prune::prune_replica(
+        &src,
+        &dest,
+        &c,
+        Selection::default(),
+        7 * DAY,
+        1_000_000 + 20 * DAY,
+        no_kept_objects,
+    )
+    .await
+    .unwrap();
     assert_eq!(outcome.deleted, 0, "the grace period must measure continuous absence");
     assert_eq!(outcome.noted, 1);
     assert!(exists(&dest, "repos/r1/objects/pack/pack-gone.pack").await);
@@ -142,11 +206,11 @@ async fn a_zero_grace_still_takes_two_passes() {
     let dest_dir = tempfile::tempdir().unwrap();
     let (src, dest, c) = synced_pair(src_dir.path(), dest_dir.path()).await;
 
-    let first = prune::prune_replica(&src, &dest, &c, Selection::default(), 0, 1_000_000)
+    let first = prune::prune_replica(&src, &dest, &c, Selection::default(), 0, 1_000_000, no_kept_objects)
         .await
         .unwrap();
     assert_eq!(first.deleted, 0, "nothing is deleted the first time it's seen");
-    let second = prune::prune_replica(&src, &dest, &c, Selection::default(), 0, 1_000_000)
+    let second = prune::prune_replica(&src, &dest, &c, Selection::default(), 0, 1_000_000, no_kept_objects)
         .await
         .unwrap();
     assert_eq!(second.deleted, 1);
@@ -165,11 +229,11 @@ async fn the_ledger_and_previous_snapshots_are_never_treated_as_orphans() {
     put_sealed(&dest, &c, ".conf/backups/snap1/.conf/users/alice.json", b"alice").await;
     put_sealed(&dest, &c, ".conf/backup-runs/00001-aaaa.json", b"report").await;
 
-    let outcome = prune::prune_replica(&src, &dest, &c, Selection::default(), 0, 1_000_000)
+    let outcome = prune::prune_replica(&src, &dest, &c, Selection::default(), 0, 1_000_000, no_kept_objects)
         .await
         .unwrap();
     assert_eq!(outcome.noted, 0);
-    let outcome = prune::prune_replica(&src, &dest, &c, Selection::default(), 0, 1_000_000)
+    let outcome = prune::prune_replica(&src, &dest, &c, Selection::default(), 0, 1_000_000, no_kept_objects)
         .await
         .unwrap();
     assert_eq!(outcome.deleted, 0);
@@ -191,7 +255,10 @@ async fn snapshot_retention_keeps_the_newest_and_deletes_the_rest() {
     }
 
     assert_eq!(
-        prune::prune_snapshots(&dest, &c, &dest, &c, 2).await.unwrap().deleted,
+        prune::prune_snapshots(&dest, &c, &dest, &c, 2, no_kept_objects)
+            .await
+            .unwrap()
+            .deleted,
         2
     );
     let left: Vec<String> = snapshot::list(&dest, &c)
@@ -221,7 +288,10 @@ async fn snapshot_retention_never_leaves_nothing_behind() {
     // A configured `0` is treated as 1: a retention setting shouldn't be
     // able to wipe every snapshot in one pass.
     assert_eq!(
-        prune::prune_snapshots(&dest, &c, &dest, &c, 0).await.unwrap().deleted,
+        prune::prune_snapshots(&dest, &c, &dest, &c, 0, no_kept_objects)
+            .await
+            .unwrap()
+            .deleted,
         1
     );
     assert_eq!(snapshot::list(&dest, &c).await.unwrap().len(), 1);
@@ -239,7 +309,10 @@ async fn snapshot_retention_does_nothing_when_under_the_limit() {
         .unwrap();
 
     assert_eq!(
-        prune::prune_snapshots(&dest, &c, &dest, &c, 5).await.unwrap().deleted,
+        prune::prune_snapshots(&dest, &c, &dest, &c, 5, no_kept_objects)
+            .await
+            .unwrap()
+            .deleted,
         0
     );
     assert_eq!(snapshot::list(&dest, &c).await.unwrap().len(), 1);
@@ -338,7 +411,10 @@ async fn pruning_a_blob_snapshot_keeps_the_newer_snapshots_copies_and_the_live_b
     }
 
     assert_eq!(
-        prune::prune_snapshots(&live, &c, &live, &c, 1).await.unwrap().deleted,
+        prune::prune_snapshots(&live, &c, &live, &c, 1, no_kept_objects)
+            .await
+            .unwrap()
+            .deleted,
         1
     );
     for (key, len) in BLOBS {
@@ -376,7 +452,7 @@ async fn replica_retention_never_takes_blob_snapshot_copies_for_orphans() {
 
     // Grace 0 still needs two passes: the second is the one that would delete.
     for _ in 0..2 {
-        let outcome = prune::prune_replica(&src, &dest, &c, Selection::default(), 0, 10 * DAY)
+        let outcome = prune::prune_replica(&src, &dest, &c, Selection::default(), 0, 10 * DAY, no_kept_objects)
             .await
             .unwrap();
         assert_eq!(outcome.deleted, 0);
@@ -409,7 +485,10 @@ async fn pruning_keeps_the_newest_complete_snapshot_behind_incomplete_ones() {
     }
 
     assert_eq!(
-        prune::prune_snapshots(&live, &c, &live, &c, 1).await.unwrap().deleted,
+        prune::prune_snapshots(&live, &c, &live, &c, 1, no_kept_objects)
+            .await
+            .unwrap()
+            .deleted,
         2
     );
 
@@ -437,7 +516,7 @@ async fn a_snapshot_only_partly_deleted_is_listed_as_incomplete() {
     }
 
     let refusing = Undeletable::over(Arc::clone(&live), ".conf/backups/snap1/.conf/users/");
-    prune::prune_snapshots(&live, &c, &refusing, &c, 1)
+    prune::prune_snapshots(&live, &c, &refusing, &c, 1, no_kept_objects)
         .await
         .expect_err("a delete the bucket refused is not a pruned snapshot");
 
@@ -446,7 +525,10 @@ async fn a_snapshot_only_partly_deleted_is_listed_as_incomplete() {
     assert!(!half.complete);
 
     assert_eq!(
-        prune::prune_snapshots(&live, &c, &live, &c, 1).await.unwrap().deleted,
+        prune::prune_snapshots(&live, &c, &live, &c, 1, no_kept_objects)
+            .await
+            .unwrap()
+            .deleted,
         1
     );
     assert_eq!(snapshot::list(&live, &c).await.unwrap().len(), 1);

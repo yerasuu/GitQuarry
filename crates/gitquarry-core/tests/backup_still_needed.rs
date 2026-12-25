@@ -2,6 +2,7 @@
 //! backup's copy is the last good one for as long as something at the source
 //! still needs it, and goes like any other once nothing does.
 
+use futures::future::BoxFuture;
 use gitquarry_core::app::{AppContext, ResolvedRepo};
 use gitquarry_core::auth::domain::user;
 use gitquarry_core::backup::inventory::Selection;
@@ -9,10 +10,12 @@ use gitquarry_core::backup::prune::{self, PruneOutcome};
 use gitquarry_core::backup::replica;
 use gitquarry_core::backup::report::{BackupRun, Trigger};
 use gitquarry_core::backup::snapshot::{self, Blobs};
-use gitquarry_core::crypto::CompressionStrategy;
+use gitquarry_core::crypto::{Cipher, CompressionStrategy};
+use gitquarry_core::maintenance::repack::{KeptObject, ReadKeptObjects};
 use gitquarry_core::storage::Backend;
 use gitquarry_core::storage::remote::{AssetMeta, ReleaseMeta, TrashCause};
-use gitquarry_test_support::{Work, backend, ctx};
+use gitquarry_core::storage::uid::Uid;
+use gitquarry_test_support::{Work, backend, ctx, no_kept_objects};
 use std::sync::Arc;
 
 const DAY: u64 = 86400;
@@ -92,9 +95,21 @@ impl Lab {
     }
 
     async fn prune(&self, live: &Arc<dyn Backend>, now: u64) -> PruneOutcome {
-        prune::prune_replica(live, &self.replica, &self.ctx.cipher, Selection::default(), GRACE, now)
-            .await
-            .unwrap()
+        self.prune_keeping(live, now, no_kept_objects).await
+    }
+
+    async fn prune_keeping(&self, live: &Arc<dyn Backend>, now: u64, kept_objects: ReadKeptObjects) -> PruneOutcome {
+        prune::prune_replica(
+            live,
+            &self.replica,
+            &self.ctx.cipher,
+            Selection::default(),
+            GRACE,
+            now,
+            kept_objects,
+        )
+        .await
+        .unwrap()
     }
 
     /// Two runs, the second one past the grace period of the first.
@@ -515,9 +530,9 @@ async fn capture(lab: &Lab, id: &str) {
     assert!(manifest.complete, "{:?}", run.failures);
 }
 
-async fn prune_to_one(lab: &Lab) -> (PruneOutcome, Vec<String>) {
+async fn prune_to_one(lab: &Lab, kept_objects: ReadKeptObjects) -> (PruneOutcome, Vec<String>) {
     let cipher = &lab.ctx.cipher;
-    let outcome = prune::prune_snapshots(&lab.live, cipher, &lab.live, cipher, 1)
+    let outcome = prune::prune_snapshots(&lab.live, cipher, &lab.live, cipher, 1, kept_objects)
         .await
         .unwrap();
     let left = snapshot::list(&lab.live, cipher).await.unwrap();
@@ -537,13 +552,13 @@ async fn the_newest_snapshot_with_the_last_copy_of_a_needed_file_is_kept() {
         capture(&lab, id).await;
     }
 
-    let (outcome, left) = prune_to_one(&lab).await;
+    let (outcome, left) = prune_to_one(&lab, no_kept_objects).await;
     assert_eq!(left, ["snap4", "snap2"]);
     assert_eq!((outcome.deleted, outcome.kept_total), (2, 1));
     assert_kept(&outcome, ".conf/backups/snap2", &format!("the first {NAMED}"));
 
     lab.lose(&[VERSION]).await;
-    let (outcome, left) = prune_to_one(&lab).await;
+    let (outcome, left) = prune_to_one(&lab, no_kept_objects).await;
     assert_eq!(left, ["snap4"]);
     assert_eq!((outcome.deleted, outcome.kept_total), (1, 0));
 }
@@ -566,9 +581,83 @@ async fn a_snapshot_is_not_kept_for_what_the_replica_beside_it_holds() {
         }
     }
 
-    let outcome = prune::prune_snapshots(&lab.live, cipher, &lab.replica, cipher, 1)
+    let outcome = prune::prune_snapshots(&lab.live, cipher, &lab.replica, cipher, 1, no_kept_objects)
         .await
         .unwrap();
 
     assert_eq!((outcome.deleted, outcome.kept_total), (1, 0), "{:?}", outcome.kept);
+}
+
+/// Stands for the records a mirror leaves, which core can't read: the sha a test
+/// stored in the repo.
+fn restorable<'a>(
+    backend: &'a dyn Backend,
+    cipher: &'a Cipher,
+    uid: &'a Uid,
+) -> BoxFuture<'a, anyhow::Result<Vec<KeptObject>>> {
+    Box::pin(async move {
+        let key = restorable_key(uid);
+        let (body, etag) = backend.get(&key).await?;
+        if etag.is_none() {
+            return Ok(Vec::new());
+        }
+        let sha = String::from_utf8(cipher.open(&key, &body)?)?;
+        let reason = "a deleted branch".to_string();
+        Ok(vec![KeptObject { sha, reason }])
+    })
+}
+
+fn restorable_key(uid: &Uid) -> String {
+    format!("repos/{uid}/restorable")
+}
+
+/// A repo whose only branch was deleted and can be restored. Returns the key of
+/// its one pack.
+async fn repo_with_its_branch_deleted(lab: &Lab) -> (ResolvedRepo, String) {
+    let (repo, _) = pushed_repo(lab, "alice/repo").await;
+    let (mut manifest, etag) = repo.remote.get_manifest().await.unwrap();
+    let sha = manifest.refs.remove("refs/heads/main").unwrap();
+    lab.put(&restorable_key(&repo.uid), sha.as_bytes()).await;
+    repo.remote.put_manifest(&manifest, etag.as_deref()).await.unwrap();
+    let name = repo.remote.list_pack_names().await.unwrap().remove(0);
+    let pack = format!("repos/{}/objects/pack/{name}.pack", repo.uid);
+    (repo, pack)
+}
+
+#[tokio::test]
+async fn a_pack_is_kept_for_a_restorable_ref_of_a_repo_left_without_refs() {
+    let lab = Lab::new().await;
+    let (repo, pack) = repo_with_its_branch_deleted(&lab).await;
+    lab.copy().await;
+    lab.lose(&[&pack]).await;
+    lab.prune_keeping(&lab.live, START, restorable).await;
+
+    let outcome = lab.prune_keeping(&lab.live, START + GRACE, restorable).await;
+    assert_kept(
+        &outcome,
+        &pack,
+        "the packs left lack objects that restoring a ref needs: a deleted branch",
+    );
+    assert!(lab.at_replica(&pack).await);
+
+    lab.lose(&[&restorable_key(&repo.uid)]).await;
+    lab.prune_keeping(&lab.live, START + GRACE, restorable).await;
+    assert!(!lab.at_replica(&pack).await);
+}
+
+#[tokio::test]
+async fn a_snapshot_with_the_last_copy_of_a_restorable_ref_is_kept() {
+    let lab = Lab::new().await;
+    let (repo, pack) = repo_with_its_branch_deleted(&lab).await;
+    capture(&lab, "snap1").await;
+    lab.lose(&[&pack]).await;
+    capture(&lab, "snap2").await;
+
+    let (outcome, left) = prune_to_one(&lab, restorable).await;
+    assert_eq!(left, ["snap2", "snap1"]);
+    assert_kept(&outcome, ".conf/backups/snap1", "a deleted branch");
+
+    lab.lose(&[&restorable_key(&repo.uid)]).await;
+    let (_, left) = prune_to_one(&lab, restorable).await;
+    assert_eq!(left, ["snap2"]);
 }

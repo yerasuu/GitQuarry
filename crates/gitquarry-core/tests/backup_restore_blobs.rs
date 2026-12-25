@@ -17,7 +17,7 @@ use gitquarry_core::backup::snapshot::{self, DEFAULT_CLASSES, RestoreReport};
 use gitquarry_core::storage::Backend;
 use gitquarry_core::storage::entities::ServerSettings;
 use gitquarry_core::storage::settings::put_settings;
-use gitquarry_test_support::{backend, cipher};
+use gitquarry_test_support::{backend, cipher, no_kept_objects};
 use gitquarry_wire::Uid;
 use gitquarry_wire::artifacts::NamespaceOwner;
 use s3db::{Cas, Collection};
@@ -462,7 +462,7 @@ async fn back_up(live: &Arc<dyn Backend>, dest: &str) -> BackupRun {
         cipher: &cipher(),
         config_path: Path::new("/nonexistent/gitquarry.toml"),
     };
-    schedule::run_for(&source, Trigger::Cli, Some(dest), None, None)
+    schedule::run_for(&source, Trigger::Cli, Some(dest), None, None, no_kept_objects)
         .await
         .unwrap()
 }

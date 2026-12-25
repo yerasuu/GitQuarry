@@ -1140,7 +1140,7 @@ pub(crate) async fn handler_settings_backup_run_post(
     require_csrf(&headers, &form.csrf)?;
     let detached = Arc::clone(&ctx);
     tokio::spawn(async move {
-        match schedule::run_once(&detached, Trigger::Manual).await {
+        match schedule::run_once(&detached, Trigger::Manual, gitquarry_mirror_external::kept_objects).await {
             Ok(run) if run.outcome == Outcome::Failed => warn!(
                 reason = run.error.as_deref().unwrap_or("no reason recorded"),
                 "manual backup failed"

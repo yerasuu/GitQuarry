@@ -85,12 +85,9 @@
 use anyhow::Result;
 use gitquarry::{serve, unsaved_refs};
 use gitquarry_core::config;
-use gitquarry_core::crypto::Cipher;
-use gitquarry_core::maintenance::repack::KeptObject;
 use gitquarry_core::mirror;
-use gitquarry_core::storage::Backend;
-use gitquarry_core::storage::uid::Uid;
 use gitquarry_domain::commands;
+use gitquarry_mirror_external::kept_objects;
 use std::process::ExitCode;
 use tracing::error;
 use tracing_subscriber::filter::filter_fn;
@@ -222,13 +219,14 @@ async fn dispatch() -> Result<()> {
         Some("webhook") => commands::webhook::run(&args[2..]).await,
         Some("repos") => commands::repos::run(&args[2..]).await,
         Some("repack") => {
-            commands::repack::run(&args[2..], unsaved_refs::keep_before_command, repack_kept_objects).await
+            let kept = async |backend: &_, cipher: &_, uid: &_| kept_objects(backend, cipher, uid).await;
+            commands::repack::run(&args[2..], unsaved_refs::keep_before_command, kept).await
         }
         Some("backfill-repo-index") => commands::backfill_repo_index::run(&args[2..]).await,
         Some("recreate-repo-config") => commands::recreate_repo_config::run(&args[2..]).await,
         Some("migrate") => commands::migrate::run(&args[2..]).await,
         Some("record-deploy") => commands::record_deploy::run(&args[2..]).await,
-        Some("backup") => commands::backup::run(&args[2..]).await,
+        Some("backup") => commands::backup::run(&args[2..], kept_objects).await,
         Some("restore") => commands::restore::run(&args[2..]).await,
         Some("publish-gc") => gitquarry_mirror_external::publish::gc::command::run(&args[2..]).await,
         Some("publish-inverse-backfill") => gitquarry_mirror_external::publish::inverse::command::run(&args[2..]).await,
@@ -237,39 +235,6 @@ async fn dispatch() -> Result<()> {
         Some("publish-inbound-dry-run") => gitquarry_mirror_external::publish::inbound::command::run(&args[2..]).await,
         _ => serve::run(&args[1..]).await,
     }
-}
-
-/// The objects `gitquarry repack` keeps although no ref reaches them: those
-/// of every ref an external mirror deleted, and of every sha a forced sync
-/// overwrote, that can still be restored.
-async fn repack_kept_objects(backend: &dyn Backend, cipher: &Cipher, uid: &Uid) -> Result<Vec<KeptObject>> {
-    let deleted = gitquarry_mirror_external::deletion::restore_points(backend, cipher, uid)
-        .await?
-        .into_iter()
-        .map(|point| KeptObject {
-            reason: format!(
-                "mirror {}: {} {} deleted at {}",
-                point.mirror_id,
-                point.record.side.as_str(),
-                point.record.ref_name,
-                point.record.created_at
-            ),
-            sha: point.record.expected_sha,
-        });
-    let overwritten = gitquarry_mirror_external::force::restore_points(backend, cipher, uid)
-        .await?
-        .into_iter()
-        .map(|point| KeptObject {
-            reason: format!(
-                "mirror {}: {} {} overwritten at {}",
-                point.mirror_id,
-                point.record.side.as_str(),
-                point.record.ref_name,
-                point.record.created_at
-            ),
-            sha: point.record.overwritten_sha,
-        });
-    Ok(deleted.chain(overwritten).collect())
 }
 
 async fn run_hook() -> Result<()> {

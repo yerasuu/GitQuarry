@@ -256,10 +256,12 @@ holds the last good copy:
 - a package file that a published version names;
 - a release file that a release, or one in the release trash, lists;
 - LFS objects, `refs.json` and the configuration of a repo that still exists;
-- packs, when the ones left here lack objects that the repo's refs reach. To
-  tell, a run rebuilds in the temporary directory (`TMPDIR`) each repo with packs
-  past their days, once after a repack and at every run while the repo is
-  damaged, so it needs room for the largest one;
+- packs, when the ones left here lack objects that the repo's refs reach, or
+  that a branch or tag an external mirror deleted or overwrote needs while
+  `mirror restore` or `mirror restore-forced` can bring it back. To tell, a run
+  rebuilds in the temporary directory (`TMPDIR`) each repo with packs past their
+  days, once after a repack and at every run while the repo is damaged, so it
+  needs room for the largest one;
 - the packs of a publish mirror's epoch that wasn't deleted;
 - the avatar of a user who still has one;
 - the newest snapshot with any of these, when neither the replica nor a snapshot

@@ -817,8 +817,10 @@ pub async fn run(rest: &[String]) -> Result<()> {
         .spawn_periodic(gitquarry_mirror_external::engine::run_periodic_sync(Arc::clone(&ctx)));
     // Same detached treatment, and it stays a no-op on every tick until an
     // admin configures a destination and turns it on (`backup_enabled`).
-    ctx.shutdown
-        .spawn_periodic(backup::schedule::run_periodic(Arc::clone(&ctx)));
+    ctx.shutdown.spawn_periodic(backup::schedule::run_periodic(
+        Arc::clone(&ctx),
+        gitquarry_mirror_external::kept_objects,
+    ));
 
     let mut ssh_server = tokio::spawn({
         let ctx = Arc::clone(&ctx);

@@ -10,7 +10,7 @@ use gitquarry_core::domain::repo;
 use gitquarry_core::mirror::deleted_repo_sweep;
 use gitquarry_core::storage::entities::{RepoConfig, ServerSettings, Visibility};
 use gitquarry_core::storage::settings;
-use gitquarry_test_support::{backend, ctx};
+use gitquarry_test_support::{backend, ctx, no_kept_objects};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -114,7 +114,7 @@ async fn replicated_to(live: &AppContext, root: &Path) -> PathBuf {
 }
 
 async fn backup(live: &AppContext) {
-    let run = schedule::run_once(live, Trigger::Cli).await.unwrap();
+    let run = schedule::run_once(live, Trigger::Cli, no_kept_objects).await.unwrap();
     assert_eq!(run.outcome, Outcome::Ok, "{:?}", run.failures);
 }
 

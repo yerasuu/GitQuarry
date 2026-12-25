@@ -13,6 +13,7 @@ use crate::backup::inventory::{Class, Selection};
 use crate::backup::report::{self, BackupRun, Outcome, Trigger};
 use crate::backup::{prune, replica, replica_mark, snapshot, source_gaps};
 use crate::lease::{self, Lease};
+use crate::maintenance::repack::ReadKeptObjects;
 use crate::storage::entities::ServerSettings;
 use anyhow::{Context, Result};
 use std::sync::Arc;
@@ -64,7 +65,9 @@ pub fn interval(settings: &ServerSettings) -> Duration {
 /// all recorded *in* the returned run (`Outcome::Failed`, with the reason),
 /// because a failed backup is something an operator has to be able to see
 /// afterwards, not just something that logged once.
-pub async fn run_once(ctx: &AppContext, trigger: Trigger) -> Result<BackupRun> {
+///
+/// `kept_objects` is for the retention, see [`prune::prune_replica`].
+pub async fn run_once(ctx: &AppContext, trigger: Trigger, kept_objects: ReadKeptObjects) -> Result<BackupRun> {
     let backend = ctx.backend();
     let source = Source {
         bucket_name: &ctx.bucket,
@@ -72,7 +75,7 @@ pub async fn run_once(ctx: &AppContext, trigger: Trigger) -> Result<BackupRun> {
         cipher: &ctx.cipher,
         config_path: &ctx.config_path,
     };
-    run_for(&source, trigger, None, None, None).await
+    run_for(&source, trigger, None, None, None, kept_objects).await
 }
 
 /// [`run_once`] without an [`AppContext`] — what `gitquarry backup` uses,
@@ -89,6 +92,7 @@ pub async fn run_for(
     dest_override: Option<&str>,
     selection_override: Option<Selection>,
     blobs_override: Option<snapshot::Blobs>,
+    kept_objects: ReadKeptObjects,
 ) -> Result<BackupRun> {
     let backend = source.backend;
     let (settings, _etag) = crate::storage::settings::get_settings(backend.as_ref(), source.cipher)
@@ -105,6 +109,7 @@ pub async fn run_for(
         dest_override,
         selection_override,
         blobs_override,
+        kept_objects,
         &mut run,
     )
     .await
@@ -130,6 +135,7 @@ async fn execute(
     dest_override: Option<&str>,
     selection_override: Option<Selection>,
     blobs_override: Option<snapshot::Blobs>,
+    kept_objects: ReadKeptObjects,
     run: &mut BackupRun,
 ) -> Result<()> {
     let configured = dest_override
@@ -214,6 +220,7 @@ async fn execute(
             selection,
             u64::from(days) * 86400,
             now,
+            kept_objects,
         )
         .await?;
         if outcome.deleted > 0 || outcome.noted > 0 {
@@ -228,7 +235,15 @@ async fn execute(
     }
     if let Some(keep) = settings.backup_keep {
         // After the replica's own retention: a copy it still holds spares a snapshot.
-        let outcome = prune::prune_snapshots(backend, source.cipher, &resolved.backend, &resolved.cipher, keep).await?;
+        let outcome = prune::prune_snapshots(
+            backend,
+            source.cipher,
+            &resolved.backend,
+            &resolved.cipher,
+            keep,
+            kept_objects,
+        )
+        .await?;
         run.note_kept(outcome.kept, outcome.kept_total);
     }
     if let Some(months) = settings.backup_audit_keep_months.filter(|_| resolved.replica) {
@@ -242,10 +257,10 @@ async fn execute(
 /// ([`crate::shutdown::Shutdown::spawn_periodic`]), same as
 /// `mirror::gc::run_periodic_sweep` and `mirror::deleted_repo_sweep` — a
 /// failed backup must never take down ssh://, git-smart-HTTP or the web UI.
-pub async fn run_periodic(ctx: Arc<AppContext>) {
+pub async fn run_periodic(ctx: Arc<AppContext>, kept_objects: ReadKeptObjects) {
     let mut ticker = tokio::time::interval(CHECK_INTERVAL);
     while ctx.shutdown.next_tick(&mut ticker).await {
-        match run_if_due(&ctx).await {
+        match run_if_due(&ctx, kept_objects).await {
             Ok(Some(run)) if run.outcome == Outcome::Failed => {
                 warn!(
                     reason = run.error.as_deref().unwrap_or("no reason recorded"),
@@ -274,7 +289,7 @@ pub async fn run_periodic(ctx: Arc<AppContext>) {
 ///
 /// The settings, the run records, the replica mark or the lease couldn't be
 /// read or written.
-pub async fn run_if_due(ctx: &AppContext) -> Result<Option<BackupRun>> {
+pub async fn run_if_due(ctx: &AppContext, kept_objects: ReadKeptObjects) -> Result<Option<BackupRun>> {
     // Before the lease, which costs writes: most checks end here.
     if ctx.shutdown.is_withdrawn() || !due(ctx).await? {
         return Ok(None);
@@ -296,7 +311,7 @@ pub async fn run_if_due(ctx: &AppContext) -> Result<Option<BackupRun>> {
     // Asked again now that nobody else can start one: the holder before this
     // one may have run this very backup since the check above.
     let run = match due(ctx).await {
-        Ok(true) => run_once(ctx, Trigger::Scheduled).await.map(Some),
+        Ok(true) => run_once(ctx, Trigger::Scheduled, kept_objects).await.map(Some),
         Ok(false) => Ok(None),
         Err(e) => Err(e),
     };

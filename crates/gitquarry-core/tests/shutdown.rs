@@ -88,7 +88,10 @@ async fn the_periodic_sweeps_return_once_a_drain_starts() {
                 gitquarry_core::mirror::gc::run_periodic_sweep(Arc::clone(&ctx)),
                 gitquarry_core::mirror::deleted_repo_sweep::run_periodic_sweep(Arc::clone(&ctx)),
                 gitquarry_core::api::idempotency::run_periodic_sweep(Arc::clone(&ctx)),
-                gitquarry_core::backup::schedule::run_periodic(Arc::clone(&ctx)),
+                gitquarry_core::backup::schedule::run_periodic(
+                    Arc::clone(&ctx),
+                    gitquarry_test_support::no_kept_objects
+                ),
             )
         }
     });
