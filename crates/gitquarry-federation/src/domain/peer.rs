@@ -75,19 +75,55 @@ pub async fn add(
 /// A peer [`check_new`] let through, ready to be written.
 pub(crate) struct CheckedPeer {
     peer: Peer,
-    /// Etag of the stub it takes the place of.
-    replaces: Option<String>,
+    /// The stub it takes the place of, and its etag.
+    replaces: Option<(Peer, String)>,
 }
 
 impl CheckedPeer {
     /// The write of [`add`]. `Ok(None)` when the name was stored, or its stub
     /// changed, since the check.
+    ///
+    /// Nothing is held between the check and the write, so the instance may
+    /// have been linked or banned under another name in between. Hence it is
+    /// looked for again after the write, when whoever writes later has to see
+    /// this one, and the link taken back if it is there. Of two links made at
+    /// once both may go, but both never stay.
+    ///
+    /// # Errors
+    ///
+    /// A bucket error, or what [`add`] refuses, noticed only now.
     pub(crate) async fn store(self, backend: &dyn Backend, cipher: &Cipher) -> Result<Option<Cas>> {
-        let cas = access::put_peer(backend, cipher, &self.peer, self.replaces.as_deref()).await?;
-        Ok(match cas {
-            Cas::Ok => Some(cas),
-            Cas::Conflict => None,
-        })
+        let expected = self.replaces.as_ref().map(|(_, etag)| etag.as_str());
+        if access::put_peer(backend, cipher, &self.peer, expected).await? == Cas::Conflict {
+            return Ok(None);
+        }
+        if let Err(refusal) = refuse_known_instance(backend, cipher, &self.peer.name, &self.peer.web_base_url).await {
+            self.take_back(backend, cipher).await?;
+            return Err(refusal);
+        }
+        Ok(Some(Cas::Ok))
+    }
+
+    /// Leaves the name as it was before [`Self::store`] wrote it, unless it was
+    /// banned or linked anew since.
+    async fn take_back(&self, backend: &dyn Backend, cipher: &Cipher) -> Result<()> {
+        const MAX_ATTEMPTS: usize = 5;
+        for _ in 0..MAX_ATTEMPTS {
+            let (Some(now), Some(etag)) = Peer::get(backend, cipher, &self.peer.name).await? else {
+                return Ok(());
+            };
+            if now.banned || now.link_id != self.peer.link_id {
+                return Ok(());
+            }
+            let undone = match &self.replaces {
+                Some((stub, _)) => access::put_peer(backend, cipher, stub, Some(&etag)).await?,
+                None => access::delete_peer_object(backend, &self.peer.name, &etag).await?,
+            };
+            if undone == Cas::Ok {
+                return Ok(());
+            }
+        }
+        Err(access::changed_meanwhile(&self.peer.name).into())
     }
 }
 
@@ -126,7 +162,7 @@ pub(crate) async fn check_new(
     verify_instance(web_base_url, transport).await.map_err(unverified)?;
     // Again, since the dials take seconds in which it may have been banned or linked.
     refuse_known_instance(backend, cipher, name, web_base_url).await?;
-    let stub = existing.filter(Peer::is_stub);
+    let replaces = existing.filter(Peer::is_stub).zip(etag);
     let peer = Peer {
         name: name.to_string(),
         web_base_url: web_base_url.to_string(),
@@ -135,10 +171,9 @@ pub(crate) async fn check_new(
         access_level,
         auto_linked,
         link_id: Uid::new().to_string(),
-        sister_ban_overridden: auto_linked && stub.as_ref().is_some_and(|s| s.sister_ban_overridden),
+        sister_ban_overridden: auto_linked && replaces.as_ref().is_some_and(|(stub, _)| stub.sister_ban_overridden),
         ..Default::default()
     };
-    let replaces = etag.filter(|_| stub.is_some());
     Ok(CheckedPeer { peer, replaces })
 }
 

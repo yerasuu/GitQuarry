@@ -232,6 +232,7 @@ serves for the running version.
 
 ### Fixed
 
+- Linking one federation instance under two names at the same moment, by hand or through gossip, no longer leaves it linked twice: one of the links is refused, or both, and then linking it again works. Nor does linking it just as it is banned under another name.
 - `gitquarry fsck --archived-credentials` also finds the copies of deleted sister secrets in a bucket on the local `files` engine.
 - `gitquarry fsck` lists the secrets shared with a sister instance that is unlinked, or no sister any more, and `--apply` deletes them: unlinking a peer left them in a bucket on the local `files` engine. One that doesn't decrypt, or whose peer doesn't, is listed and never deleted, and nothing is on a backup's replica.
 - Sister instances keep working after a bucket is moved from the local `files` engine with `s3db-local-migrate`: each side's calls were refused until the peer was unlinked and the handshake repeated. The secret goes back to its place the first time it is read.
