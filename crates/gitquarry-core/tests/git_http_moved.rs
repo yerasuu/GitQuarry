@@ -260,3 +260,16 @@ async fn a_new_repo_under_the_former_name_is_served_itself() {
 
     assert_eq!(refs.redirect(), (StatusCode::OK, None));
 }
+
+/// A client may keep following a 301 it has stored after another repo takes
+/// the former name.
+#[tokio::test]
+async fn a_redirect_from_the_former_name_is_not_to_be_stored() {
+    let server = Server::with_moved_repo(Visibility::Public).await;
+
+    let url = format!("{}/{OLD}/{FETCH_REFS}", server.base);
+    let response = server.client.get(url).send().await.unwrap();
+
+    assert_eq!(response.status(), StatusCode::MOVED_PERMANENTLY);
+    assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+}

@@ -52,7 +52,15 @@ pub(crate) async fn redirect(
             location.push_str(query);
         }
         return Ok(Some(
-            (StatusCode::MOVED_PERMANENTLY, [(header::LOCATION, location)]).into_response(),
+            (
+                StatusCode::MOVED_PERMANENTLY,
+                // A stored 301 would outlive the former name's reuse.
+                [
+                    (header::LOCATION, location),
+                    (header::CACHE_CONTROL, "no-store".to_string()),
+                ],
+            )
+                .into_response(),
         ));
     }
     Ok(None)

@@ -343,7 +343,12 @@ async fn answer_moved(ctx: &AppContext, moved: &Moved, kind: Kind, client_key: &
     } else {
         StatusCode::TEMPORARY_REDIRECT
     };
-    Ok((status, [(header::LOCATION, location)]).into_response())
+    // A stored redirect would outlive the former name's reuse.
+    let headers = [
+        (header::LOCATION, location),
+        (header::CACHE_CONTROL, "no-store".to_string()),
+    ];
+    Ok((status, headers).into_response())
 }
 
 /// A request the client got wrong, kept apart from server failures so it

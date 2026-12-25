@@ -204,3 +204,16 @@ async fn raw_files_and_feeds_of_a_hidden_repo_redirect_only_who_holds_a_grant() 
         }
     }
 }
+
+/// A browser may keep following a 301 it has stored after another repo takes
+/// the former name.
+#[tokio::test]
+async fn a_redirect_from_the_former_name_is_not_to_be_stored() {
+    let gq = Instance::with_moved_repo(Visibility::Public).await;
+
+    for asked in ["/alice/proj", "/_raw/atom/alice/proj"] {
+        let page = gq.get(asked, None).await;
+        assert_eq!(page.status, StatusCode::MOVED_PERMANENTLY, "{asked}");
+        assert_eq!(page.headers["cache-control"], "no-store", "{asked}");
+    }
+}
