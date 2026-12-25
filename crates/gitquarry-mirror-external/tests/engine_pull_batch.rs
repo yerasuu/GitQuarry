@@ -1611,3 +1611,48 @@ async fn a_sync_cut_after_the_manifest_remembers_what_it_pulled() {
     }
     panic!("the pull was forgotten");
 }
+
+/// This test binary is run again as an account whose git config has git log
+/// each of its runs: the sync's own must not read it, since it could as well
+/// name hooks to run.
+#[tokio::test]
+async fn the_servers_git_config_does_not_reach_the_syncs_own_calls() {
+    let home = tempfile::tempdir().unwrap();
+    let log = home.path().join("runs");
+    std::fs::write(
+        home.path().join(".gitconfig"),
+        format!("[trace2]\n\teventTarget = {}\n", log.display()),
+    )
+    .unwrap();
+
+    let out = tokio::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "--ignored", "--nocapture", "a_pull_with_a_config_that_logs"])
+        .env("HOME", home.path())
+        .env_remove("XDG_CONFIG_HOME")
+        .output()
+        .await
+        .unwrap();
+
+    let report = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success() && report.contains("1 passed"), "{report}");
+    let runs = std::fs::read_to_string(log).unwrap();
+    // `git push` of the test's own, so the log does work.
+    assert!(runs.contains(r#""push""#), "{runs}");
+    for own in [
+        // Whether git would take a pulled ref.
+        r#""update-ref","-z","--stdin""#,
+        // The refs of the served mirror.
+        r#""--format=%(refname)%09%(objectname)""#,
+    ] {
+        assert!(!runs.contains(own), "{own} read the account's config");
+    }
+}
+
+#[tokio::test]
+#[ignore = "run by the_servers_git_config_does_not_reach_the_syncs_own_calls, in the environment it sets"]
+async fn a_pull_with_a_config_that_logs() {
+    let w = World::new().await;
+    let sha = w.forge_gets(&["refs/heads/new"], "new\n").await;
+    assert_eq!(w.sync().await.pulled, 1);
+    assert_eq!(w.holds("refs/heads/new").await, Some(sha));
+}

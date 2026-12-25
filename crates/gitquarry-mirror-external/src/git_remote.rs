@@ -26,14 +26,14 @@ use tokio::process::Command;
 const GIT_OP_TIMEOUT: Duration = Duration::from_secs(300);
 
 /// Narrows `cmd`, built by [`gitquarry_config::child_command`], to what a git
-/// touching untrusted objects or talking to a forge may see (§4): no user or system git config, so
-/// only the flags and `GIT_DIR` the caller sets next configure it, plus the
-/// proxy and TLS-trust settings of [`gitquarry_config::NETWORK_ENV`], without
+/// this crate runs may see (§4), on the served mirror as well: no user or
+/// system git config, so only the flags and `GIT_DIR` the caller sets next
+/// configure it, plus the proxy and TLS-trust settings of [`gitquarry_config::NETWORK_ENV`], without
 /// which an instance behind a proxy or with a private CA can't fetch at all.
 /// Nothing here or in the callers logs an environment value, since a proxy URL
 /// can carry the operator's credentials. The server account's own config could
-/// send git to an address nobody checked (`url.<base>.insteadOf`) or follow it
-/// through another proxy.
+/// send git to an address nobody checked (`url.<base>.insteadOf`), through
+/// another proxy, or name hooks to run (`core.hooksPath`).
 ///
 /// `GIT_CONFIG_NOSYSTEM`/`GIT_CONFIG_GLOBAL`:
 /// [git-config](https://git-scm.com/docs/git-config#Documentation/git-config.txt-GITCONFIGNOSYSTEM).
@@ -64,6 +64,7 @@ pub(crate) fn isolate(cmd: &mut std::process::Command) -> Result<()> {
 
 async fn run(git_dir: Option<&Path>, args: &[&OsStr]) -> Result<Vec<u8>> {
     let mut cmd = Command::from(gitquarry_config::child_command("git"));
+    isolate(cmd.as_std_mut())?;
     if let Some(dir) = git_dir {
         cmd.env("GIT_DIR", dir);
     }
@@ -442,7 +443,9 @@ pub(crate) async fn check_ref_update(git_dir: &Path, ref_name: &str, sha: &str) 
     // `-z`: the name is the remote's, and in the line format a space in it
     // would shift the fields after it.
     let input = format!("start\0update {ref_name}\0{sha}\0\0prepare\0abort\0");
-    let mut child = Command::from(gitquarry_config::child_command("git"))
+    let mut cmd = Command::from(gitquarry_config::child_command("git"));
+    isolate(cmd.as_std_mut())?;
+    let mut child = cmd
         .env("GIT_DIR", git_dir)
         .args(["update-ref", "-z", "--stdin"])
         .stdin(std::process::Stdio::piped())

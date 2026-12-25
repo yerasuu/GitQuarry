@@ -395,7 +395,9 @@ fn host_summary(host: &GateReport) -> Option<String> {
 }
 
 async fn has_commit(repo: &Path, sha: &str) -> Result<bool> {
-    let status = tokio::process::Command::from(gitquarry_config::child_command("git"))
+    let mut cmd = tokio::process::Command::from(gitquarry_config::child_command("git"));
+    crate::git_remote::isolate(cmd.as_std_mut())?;
+    let status = cmd
         .env("GIT_DIR", repo)
         .args(["cat-file", "-e", "--end-of-options"])
         .arg(format!("{sha}^{{commit}}"))
