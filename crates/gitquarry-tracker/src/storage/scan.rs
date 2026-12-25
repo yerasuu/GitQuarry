@@ -21,7 +21,7 @@ pub(super) enum Undecodable {
 /// decrypted, doesn't hold the record expected there. False for a storage
 /// error and for a failed decrypt, which `s3db` reports before it ever
 /// parses.
-fn is_undecodable(error: &anyhow::Error) -> bool {
+pub(crate) fn is_undecodable(error: &anyhow::Error) -> bool {
     error.is::<rmp_serde::decode::Error>()
 }
 

@@ -10,6 +10,10 @@
 //! first one that finds it readable again asks for a new rebuild. Nothing that
 //! writes takes an answer from a partly built index.
 //!
+//! An object of the index that decrypts but doesn't parse asks for a rebuild
+//! too, which replaces it. One that doesn't decrypt is logged as an error and
+//! never deleted nor written over; the views that need it scan.
+//!
 //! A write that may change what the index says runs between [`begin`] and
 //! [`finish`]: a pending marker goes in before the issue write and comes out
 //! once every changed issue is reconciled, so a crash in between leaves the
@@ -17,8 +21,9 @@
 
 use super::mentions::mentioned_numbers;
 use crate::state::{TrackerState, TrackerTarget};
-use crate::storage::issue_index::{self as index, IssueLinks, MergeRequestLinks, OwnLinks};
+use crate::storage::issue_index::{self as index, IndexObject, IssueLinks, MergeRequestLinks, OwnLinks};
 use crate::storage::issues::{self, IssueMeta};
+use crate::storage::scan::is_undecodable;
 use anyhow::Result;
 use futures::stream::{self, StreamExt, TryStreamExt};
 use gitquarry_wire::Uid;
@@ -252,6 +257,7 @@ async fn still_unread(state: &TrackerState, target: &TrackerTarget) -> Option<BT
         Ok(None) => None,
         Err(e) => {
             tracing::warn!(target: LOG_TARGET, repo = %target.uid, error = %format!("{e:#}"), "checking the issues left out of the issue index failed; scanning");
+            unread_object(state, target, IndexObject::PartlyBuilt, &e).await;
             None
         }
     }
@@ -274,6 +280,7 @@ pub(super) async fn issue_links(
         }
         Err(e) => {
             tracing::warn!(target: LOG_TARGET, repo = %target.uid, issue = issue.number, error = %format!("{e:#}"), "reading the issue index failed; scanning");
+            unread_object(state, target, IndexObject::IssueLinks(issue.number), &e).await;
             None
         }
     }
@@ -291,8 +298,21 @@ pub(super) async fn merge_request_links(
         Ok(links) => Some((links, unread)),
         Err(e) => {
             tracing::warn!(target: LOG_TARGET, repo = %target.uid, merge_request = number, error = %format!("{e:#}"), "reading the issue index failed; scanning");
+            unread_object(state, target, IndexObject::MergeRequestLinks(number), &e).await;
             None
         }
+    }
+}
+
+/// Called by a reader that `e` kept from reading `object`. One that doesn't
+/// parse asks for a rebuild, without which every view that needs it would scan
+/// for good. Nothing else does: a rebuild takes the whole index down while it
+/// runs, and mends neither a failing bucket nor what doesn't decrypt.
+async fn unread_object(state: &TrackerState, target: &TrackerTarget, object: IndexObject, e: &anyhow::Error) {
+    if is_undecodable(e) {
+        rebuild_in_background(state, target);
+    } else if let Err(e) = may_replace(state, &target.uid, object).await {
+        tracing::warn!(target: LOG_TARGET, repo = %target.uid, ?object, error = %format!("{e:#}"), "checking an object of the issue index failed");
     }
 }
 
@@ -382,6 +402,71 @@ async fn scan_facts(state: &TrackerState, uid: &Uid) -> Result<Facts> {
     })
 }
 
+/// What a rebuild does about `object`, which `e` kept it from writing: `true`
+/// to write again, now that one that didn't parse is gone, `false` to go on
+/// without it. One that doesn't decrypt is left as it is, and the index can
+/// still be trusted, since whoever needs that entry fails to read it and scans.
+///
+/// # Errors
+///
+/// `e`, when the object isn't what is wrong.
+async fn make_way(state: &TrackerState, uid: &Uid, object: IndexObject, e: anyhow::Error) -> Result<bool> {
+    if is_undecodable(&e) {
+        index::delete(state.backend.as_ref(), uid, object).await?;
+        return Ok(true);
+    }
+    if may_replace(state, uid, object).await? {
+        return Err(e);
+    }
+    Ok(false)
+}
+
+/// Whether `object` decrypts, logging that it stays when it doesn't.
+async fn may_replace(state: &TrackerState, uid: &Uid, object: IndexObject) -> Result<bool> {
+    let decrypts = index::decrypts(state.backend.as_ref(), &state.cipher, uid, object).await?;
+    if !decrypts {
+        tracing::error!(target: LOG_TARGET, repo = %uid, ?object, "an object of the issue index doesn't decrypt; left in place");
+    }
+    Ok(decrypts)
+}
+
+async fn rewrite_issue_links(state: &TrackerState, uid: &Uid, number: u64, wanted: IssueLinks) -> Result<()> {
+    let write = || {
+        index::update_issue_links(state.backend.as_ref(), &state.cipher, uid, number, |links| {
+            let changed = *links != wanted;
+            links.clone_from(&wanted);
+            changed
+        })
+    };
+    if let Err(e) = write().await
+        && make_way(state, uid, IndexObject::IssueLinks(number), e).await?
+    {
+        write().await?;
+    }
+    Ok(())
+}
+
+async fn rewrite_merge_request_links(
+    state: &TrackerState,
+    uid: &Uid,
+    number: u64,
+    wanted: MergeRequestLinks,
+) -> Result<()> {
+    let write = || {
+        index::update_merge_request_links(state.backend.as_ref(), &state.cipher, uid, number, |links| {
+            let changed = *links != wanted;
+            links.clone_from(&wanted);
+            changed
+        })
+    };
+    if let Err(e) = write().await
+        && make_way(state, uid, IndexObject::MergeRequestLinks(number), e).await?
+    {
+        write().await?;
+    }
+    Ok(())
+}
+
 /// Rewrites every entry from a scan and marks the index built, unless an
 /// issue's facts changed between that scan and a second one taken after
 /// every entry was written: a write landing in that window may have been
@@ -400,35 +485,25 @@ async fn rebuild(state: &TrackerState, uid: &Uid) -> Result<bool> {
     let keep_issues: BTreeSet<u64> = issue_entries.keys().copied().collect();
     let keep_merge_requests: BTreeSet<u64> = merge_request_entries.keys().copied().collect();
     stream::iter(issue_entries)
-        .map(|(number, wanted)| {
-            index::update_issue_links(backend, cipher, uid, number, move |links| {
-                let changed = *links != wanted;
-                links.clone_from(&wanted);
-                changed
-            })
-        })
+        .map(|(number, wanted)| rewrite_issue_links(state, uid, number, wanted))
         .buffer_unordered(REBUILD_CONCURRENCY)
         .try_collect::<()>()
         .await?;
     stream::iter(merge_request_entries)
-        .map(|(number, wanted)| {
-            index::update_merge_request_links(backend, cipher, uid, number, move |links| {
-                let changed = *links != wanted;
-                links.clone_from(&wanted);
-                changed
-            })
-        })
+        .map(|(number, wanted)| rewrite_merge_request_links(state, uid, number, wanted))
         .buffer_unordered(REBUILD_CONCURRENCY)
         .try_collect::<()>()
         .await?;
     for number in index::issue_link_numbers(backend, uid).await? {
-        if !keep_issues.contains(&number) {
-            index::delete_issue_links(backend, uid, number).await?;
+        let object = IndexObject::IssueLinks(number);
+        if !keep_issues.contains(&number) && may_replace(state, uid, object).await? {
+            index::delete(backend, uid, object).await?;
         }
     }
     for number in index::merge_request_link_numbers(backend, uid).await? {
-        if !keep_merge_requests.contains(&number) {
-            index::delete_merge_request_links(backend, uid, number).await?;
+        let object = IndexObject::MergeRequestLinks(number);
+        if !keep_merge_requests.contains(&number) && may_replace(state, uid, object).await? {
+            index::delete(backend, uid, object).await?;
         }
     }
 

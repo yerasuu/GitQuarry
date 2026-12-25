@@ -10,7 +10,7 @@
 //! nothing.
 
 use crate::storage::REPOS_PREFIX;
-use anyhow::Result;
+use anyhow::{Result, ensure};
 use gitquarry_wire::Uid;
 use s3db::{Backend, Cas, Collection, Update};
 use s3db_crypto::Cipher;
@@ -180,11 +180,24 @@ pub async fn clear_pending(backend: &dyn Backend, uid: &Uid, name: &str) -> Resu
     Ok(())
 }
 
+/// # Errors
+///
+/// Un-building deletes both build markers, or neither when one doesn't
+/// decrypt.
 pub async fn set_built(backend: &dyn Backend, cipher: &Cipher, uid: &Uid, built: bool) -> Result<()> {
     let collection = state_collection(uid);
     if !built {
-        backend.delete(&collection.key(BUILT_NAME)?).await?;
-        backend.delete(&collection.key(PARTLY_BUILT_NAME)?).await?;
+        let markers = [IndexObject::Built, IndexObject::PartlyBuilt];
+        for marker in markers {
+            ensure!(
+                decrypts(backend, cipher, uid, marker).await?,
+                "{} doesn't decrypt; it is left in place",
+                marker.key(uid)?
+            );
+        }
+        for marker in markers {
+            delete(backend, uid, marker).await?;
+        }
         return Ok(());
     }
     let (_, etag) = collection.get::<Marker>(backend, cipher, BUILT_NAME).await?;
@@ -218,6 +231,48 @@ pub async fn unread_issues(backend: &dyn Backend, cipher: &Cipher, uid: &Uid) ->
         .get::<PartlyBuilt>(backend, cipher, PARTLY_BUILT_NAME)
         .await?;
     Ok(marker.map(|marker| marker.unread))
+}
+
+/// One object of the index, for [`decrypts`] and [`delete`].
+#[derive(Debug, Clone, Copy)]
+pub enum IndexObject {
+    IssueLinks(u64),
+    MergeRequestLinks(u64),
+    Built,
+    /// What [`unread_issues`] reads.
+    PartlyBuilt,
+}
+
+impl IndexObject {
+    fn key(self, uid: &Uid) -> Result<String> {
+        match self {
+            Self::IssueLinks(number) => issues_collection(uid).key(&number.to_string()),
+            Self::MergeRequestLinks(number) => merge_requests_collection(uid).key(&number.to_string()),
+            Self::Built => state_collection(uid).key(BUILT_NAME),
+            Self::PartlyBuilt => state_collection(uid).key(PARTLY_BUILT_NAME),
+        }
+    }
+}
+
+/// `false` if `object` is stored and doesn't decrypt: a wrong key or a swapped
+/// object, which nothing may delete or replace on its own, derived or not. A
+/// missing one counts as decrypting.
+///
+/// # Errors
+///
+/// The bucket failed the read, so nothing is known about the object.
+pub async fn decrypts(backend: &dyn Backend, cipher: &Cipher, uid: &Uid, object: IndexObject) -> Result<bool> {
+    let key = object.key(uid)?;
+    let (sealed, _etag) = backend.get(&key).await?;
+    // An empty object reads as a missing one everywhere else.
+    Ok(sealed.is_empty() || cipher.open(&key, &sealed).is_ok())
+}
+
+/// Hard delete, as for markers: the index is rebuilt from the issues, never
+/// restored. Only for an object that [`decrypts`].
+pub async fn delete(backend: &dyn Backend, uid: &Uid, object: IndexObject) -> Result<()> {
+    backend.delete(&object.key(uid)?).await?;
+    Ok(())
 }
 
 /// `number`'s entry and its etag, for a CAS write with [`put_issue_links`];
@@ -310,20 +365,4 @@ pub async fn merge_request_link_numbers(backend: &dyn Backend, uid: &Uid) -> Res
         .iter()
         .filter_map(|name| name.parse().ok())
         .collect())
-}
-
-/// Hard delete, as for markers: an entry is rebuilt from the issues, never
-/// restored.
-pub async fn delete_issue_links(backend: &dyn Backend, uid: &Uid, number: u64) -> Result<()> {
-    backend
-        .delete(&issues_collection(uid).key(&number.to_string())?)
-        .await?;
-    Ok(())
-}
-
-pub async fn delete_merge_request_links(backend: &dyn Backend, uid: &Uid, number: u64) -> Result<()> {
-    backend
-        .delete(&merge_requests_collection(uid).key(&number.to_string())?)
-        .await?;
-    Ok(())
 }

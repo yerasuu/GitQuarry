@@ -330,3 +330,157 @@ async fn indexed_answers_match_the_scan_on_a_generated_repo() {
         .await
         .unwrap();
 }
+
+fn index_key(target: &TrackerTarget, collection: &str, name: &str) -> String {
+    s3db::Collection::new_owned(format!("repos/{}/issue-index/{collection}", target.uid))
+        .key(name)
+        .unwrap()
+}
+
+async fn overwrite(state: &TrackerState, key: &str, body: Vec<u8>) {
+    let (_, etag) = state.backend.get(key).await.unwrap();
+    state.backend.put_cas(key, body, etag.as_deref()).await.unwrap();
+}
+
+/// The views of [`seeded_repo`]'s #1 and !7 are right; whether both came from
+/// the index.
+async fn right_from_the_index(state: &TrackerState, counting: &CountingBackend, target: &TrackerTarget) -> [bool; 2] {
+    let start = counting.counts().gets;
+    let around = issue::relations(state, target, 1).await.unwrap().unwrap();
+    assert_eq!(numbers(&around.children.issues), [2, 3]);
+    let middle = counting.counts().gets;
+    let refs = issue::merge_request_mentions(state, target, 7).await.unwrap();
+    assert_eq!(numbers(&refs.mentioned_in.issues), [6]);
+    [middle - start < 30, counting.counts().gets - middle < 30]
+}
+
+/// Such an entry made every view of its page scan for good: nothing asked for
+/// a rebuild, and one asked for by something else failed on it (#939).
+#[tokio::test]
+async fn an_entry_that_does_not_parse_falls_back_and_heals() {
+    for (collection, name) in [("issues", "1"), ("merge-requests", "7")] {
+        let dir = tempfile::tempdir().unwrap();
+        let (state, counting) = counted_state(dir.path()).await;
+        let target = test_target();
+        seeded_repo(&state, &target, 30).await;
+        issue::relations(&state, &target, 1).await.unwrap();
+        wait_until_trusted(&state, &target).await;
+        let key = index_key(&target, collection, name);
+        let junk = state
+            .cipher
+            .seal(&key, b"\xc1", s3db_crypto::CompressionStrategy::None)
+            .unwrap();
+        overwrite(&state, &key, junk).await;
+
+        let mut healed = false;
+        for _ in 0..400 {
+            if right_from_the_index(&state, &counting, &target).await == [true, true] {
+                healed = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        assert!(healed, "{collection}: views scan for good");
+    }
+}
+
+/// Failing to decrypt means the wrong key or a swapped object, never something
+/// to write over: not by a view, nor by a rebuild, which finds entries it wants
+/// to rewrite (#1, !7) and one it has no use for (#900).
+#[tokio::test]
+async fn an_entry_that_does_not_decrypt_is_left_in_place() {
+    let dir = tempfile::tempdir().unwrap();
+    let (state, counting) = counted_state(dir.path()).await;
+    let target = test_target();
+    seeded_repo(&state, &target, 30).await;
+    issue::relations(&state, &target, 1).await.unwrap();
+    wait_until_trusted(&state, &target).await;
+    let foreign = b"sealed with some other key".to_vec();
+    let keys = [("issues", "1"), ("merge-requests", "7"), ("issues", "900")]
+        .map(|(collection, name)| index_key(&target, collection, name));
+    for key in &keys {
+        overwrite(&state, key, foreign.clone()).await;
+    }
+
+    assert_eq!(right_from_the_index(&state, &counting, &target).await, [false, false]);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(index_state(&state, &target).await.trusted(), "a view gave the index up");
+
+    issue_index::set_built(state.backend.as_ref(), &state.cipher, &target.uid, false)
+        .await
+        .unwrap();
+    issue::relations(&state, &target, 1).await.unwrap();
+    wait_until_trusted(&state, &target).await;
+    assert_eq!(right_from_the_index(&state, &counting, &target).await, [false, false]);
+    assert!(
+        reads_for(&state, &counting, &target, 8).await < 30,
+        "the rest lost its index"
+    );
+    for key in &keys {
+        assert_eq!(state.backend.get(key).await.unwrap().0, foreign, "{key}");
+    }
+}
+
+/// The bucket it wraps, where `key` can't be read.
+#[derive(Debug)]
+struct FailingReads {
+    inner: Arc<dyn s3db::Backend>,
+    key: String,
+}
+
+#[async_trait::async_trait]
+impl s3db::Backend for FailingReads {
+    async fn get(&self, key: &str) -> anyhow::Result<(Vec<u8>, Option<String>)> {
+        anyhow::ensure!(key != self.key, "the store is having a bad day");
+        self.inner.get(key).await
+    }
+    async fn put_cas(&self, key: &str, body: Vec<u8>, expected_etag: Option<&str>) -> anyhow::Result<s3db::Cas> {
+        self.inner.put_cas(key, body, expected_etag).await
+    }
+    async fn delete(&self, key: &str) -> anyhow::Result<s3db::DeleteOutcome> {
+        self.inner.delete(key).await
+    }
+    async fn delete_many(&self, keys: &[String]) -> anyhow::Result<s3db::DeleteOutcome> {
+        self.inner.delete_many(keys).await
+    }
+    async fn list_prefix(&self, prefix: &str) -> anyhow::Result<Vec<(String, u64)>> {
+        self.inner.list_prefix(prefix).await
+    }
+    async fn put_stream(&self, key: &str, source: &std::path::Path) -> anyhow::Result<()> {
+        self.inner.put_stream(key, source).await
+    }
+    async fn get_stream(&self, key: &str, dest: &std::path::Path) -> anyhow::Result<()> {
+        self.inner.get_stream(key, dest).await
+    }
+    async fn get_range(&self, key: &str, offset: u64, len: u64) -> anyhow::Result<Vec<u8>> {
+        self.inner.get_range(key, offset, len).await
+    }
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+}
+
+/// A store having a bad moment is no reason to throw the index away.
+#[tokio::test]
+async fn an_entry_the_store_fails_to_read_does_not_take_the_index_down() {
+    let dir = tempfile::tempdir().unwrap();
+    let (state, _counting) = counted_state(dir.path()).await;
+    let target = test_target();
+    seeded_repo(&state, &target, 30).await;
+    issue::relations(&state, &target, 1).await.unwrap();
+    wait_until_trusted(&state, &target).await;
+
+    let key = index_key(&target, "issues", "1");
+    let failing = TrackerState {
+        backend: Arc::new(FailingReads {
+            inner: Arc::clone(&state.backend),
+            key,
+        }),
+        cipher: Arc::clone(&state.cipher),
+        core: state.core.clone(),
+    };
+    let around = issue::relations(&failing, &target, 1).await.unwrap().unwrap();
+    assert_eq!(numbers(&around.children.issues), [2, 3]);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(index_state(&state, &target).await.trusted(), "the index was given up");
+}

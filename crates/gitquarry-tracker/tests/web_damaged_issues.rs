@@ -251,3 +251,65 @@ async fn relations_are_not_edited_from_an_index_that_leaves_an_issue_out() {
         .unwrap();
     assert!(stored.unwrap().blocked_by.is_empty());
 }
+
+/// A repo whose index leaves #4 out, its marker overwritten with what `junk`
+/// makes of the marker's key. Returns that key and what is there now.
+async fn with_marker(
+    state: &Arc<TrackerState>,
+    target: &TrackerTarget,
+    junk: impl Fn(&str) -> Vec<u8>,
+) -> (String, Vec<u8>) {
+    seeded(state, target).await;
+    damage(state, target, 4).await;
+    around(state, target, 1).await;
+    wait_until_trusted(state, target).await;
+    let marker = s3db::Collection::new_owned(format!("repos/{}/issue-index/state", target.uid))
+        .key("partly-built-v1")
+        .unwrap();
+    let (_, etag) = state.backend.get(&marker).await.unwrap();
+    let junk = junk(&marker);
+    state
+        .backend
+        .put_cas(&marker, junk.clone(), etag.as_deref())
+        .await
+        .unwrap();
+    (marker, junk)
+}
+
+/// The marker names the issues the index leaves out; while it couldn't be read
+/// every view scanned, and nothing asked for a new one (#939).
+#[tokio::test]
+async fn a_partly_built_marker_that_does_not_parse_is_replaced() {
+    let dir = tempfile::tempdir().unwrap();
+    let (state, _fake) = test_state(dir.path()).await;
+    let target = test_target();
+    let sealed = |key: &str| {
+        let how = s3db_crypto::CompressionStrategy::None;
+        state.cipher.seal(key, b"\xc1", how).unwrap()
+    };
+    let (marker, junk) = with_marker(&state, &target, sealed).await;
+
+    for _ in 0..400 {
+        assert_eq!(around(&state, &target, 1).await, json!([[], [2], [], [3], 1]));
+        if trusted(&state, &target).await && state.backend.get(&marker).await.unwrap().0 != junk {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    panic!("the damaged marker stayed");
+}
+
+#[tokio::test]
+async fn a_partly_built_marker_that_does_not_decrypt_is_left_in_place() {
+    let dir = tempfile::tempdir().unwrap();
+    let (state, _fake) = test_state(dir.path()).await;
+    let target = test_target();
+    let (marker, junk) = with_marker(&state, &target, |_| b"sealed with some other key".to_vec()).await;
+
+    assert_eq!(around(&state, &target, 1).await, json!([[], [2], [], [3], 1]));
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let unbuilt = issue_index::set_built(state.backend.as_ref(), &state.cipher, &target.uid, false).await;
+    assert!(unbuilt.is_err());
+    assert_eq!(state.backend.get(&marker).await.unwrap().0, junk);
+    assert_eq!(around(&state, &target, 1).await, json!([[], [2], [], [3], 1]));
+}

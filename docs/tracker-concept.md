@@ -198,6 +198,12 @@ Failure modes:
   the checks above still catch it whenever a view reads the issues involved.
 - The index never makes a view fail: an error reading it is logged and the
   view scans.
+- An entry, or the marker naming the issues a partly built index leaves out,
+  that decrypts but doesn't parse starts a rebuild, which replaces it. An error
+  of the bucket starts none.
+- One that doesn't decrypt is logged as an error and never deleted nor written
+  over. Behind an entry, only the views that need it scan; behind a build
+  marker, the whole index stays out of use until someone deals with the object.
 
 ## Explicitly out of scope
 
