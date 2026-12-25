@@ -194,8 +194,9 @@ async fn new_issue_form_ignores_a_folder_named_like_the_template() {
 async fn new_issue_form_body_is_empty_without_a_template() {
     let f = tracker_fixture(&[]).await;
     let html = view(&f, "view=new_issue").await;
+    // The one newline is the parser's to drop, so the field is empty.
     assert!(
-        html.contains(r#"<textarea name="body" id="issue-body""#) && html.contains(r#""></textarea>"#),
+        html.contains(r#"<textarea name="body" id="issue-body""#) && html.contains("\">\n</textarea>"),
         "{html}"
     );
 }
@@ -513,4 +514,70 @@ async fn mentions_past_what_an_issue_page_looks_up_stay_text() {
     let html = view(&f, "view=issue&number=1").await;
 
     assert!(html.contains("see #2"), "{html}");
+}
+
+/// Browsers submit a textarea's line breaks as CRLF, which was stored as
+/// sent (#1076).
+#[tokio::test]
+async fn issue_forms_store_line_breaks_as_lf() {
+    let f = tracker_fixture(&[]).await;
+    gitquarry_test_support::user(&f.ctx, "alice", false).await;
+    let app = gitquarry_webui::webui::router(Arc::clone(&f.ctx));
+    let alice = Session::login(&app, "alice").await;
+    let post = async |path: &str, fields: &[(&str, &str)]| {
+        let mut fields = fields.to_vec();
+        fields.push(("repo", "team/proj"));
+        let page = alice.post(&app, path, &fields).await;
+        assert_eq!(page.status, StatusCode::SEE_OTHER, "{path}: {}", page.body);
+    };
+    let issue = async || {
+        gitquarry_tracker::domain::issue::get(&f.tracker, &f.target, 1)
+            .await
+            .unwrap()
+            .unwrap()
+    };
+    let comments = async || {
+        gitquarry_tracker::domain::issue::list_comments(&f.tracker, &f.target, 1)
+            .await
+            .unwrap()
+    };
+
+    post("/_issues", &[("title", "Lines"), ("body", "a\r\nb")]).await;
+    assert_eq!(issue().await.body, "a\nb");
+
+    post(
+        "/_issues/edit",
+        &[("number", "1"), ("title", "Lines"), ("body", "c\r\nd")],
+    )
+    .await;
+    assert_eq!(issue().await.body, "c\nd");
+
+    post("/_issues/comment", &[("number", "1"), ("body", "e\r\nf")]).await;
+    let (comment_id, comment) = comments().await.remove(0);
+    assert_eq!(comment.body, "e\nf");
+
+    post(
+        "/_issues/comment/edit",
+        &[("number", "1"), ("comment_id", &comment_id), ("body", "g\r\nh")],
+    )
+    .await;
+    assert_eq!(comments().await[0].1.body, "g\nh");
+}
+
+/// The HTML parser drops a newline right after `<textarea>`, so a body that
+/// starts with one lost it on the next save (#1076).
+#[tokio::test]
+async fn the_edit_form_keeps_a_leading_newline_of_the_body() {
+    let f = tracker_fixture(&[]).await;
+    gitquarry_tracker::domain::issue::create(&f.tracker, &f.target, "Bug", "\nfirst", "alice")
+        .await
+        .unwrap();
+    gitquarry_test_support::user(&f.ctx, "alice", false).await;
+    let app = gitquarry_webui::webui::router(Arc::clone(&f.ctx));
+    let alice = Session::login(&app, "alice").await;
+
+    let page = alice.get(&app, "/team/proj?view=issue&number=1").await;
+
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    assert!(page.body.contains(">\n\nfirst</textarea>"), "{}", page.body);
 }

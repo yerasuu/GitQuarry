@@ -5,6 +5,7 @@ use crate::webui::{
 use axum::extract::{Form, State};
 use axum::http::HeaderMap;
 use axum::response::{IntoResponse, Redirect, Response};
+use gitquarry_core::validate::normalize_newlines;
 use gitquarry_wire::tracker::EditIssueCommentRequest;
 
 #[derive(serde::Deserialize)]
@@ -42,7 +43,7 @@ pub(crate) async fn handler_comment_post(
         &resolved.uid,
         form.number,
         &me.username,
-        form.body.trim(),
+        &normalize_newlines(form.body.trim()),
         is_moderator,
     )
     .await
@@ -98,7 +99,7 @@ pub(crate) async fn handler_comment_edit_post(
 
     let req = EditIssueCommentRequest {
         actor: me.username.clone(),
-        body: form.body.trim().to_string(),
+        body: normalize_newlines(form.body.trim()).into_owned(),
         expected_version: tracker_client::expected_version(form.version),
         is_moderator: is_developer(&ctx, &me, &name).await?,
     };

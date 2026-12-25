@@ -535,7 +535,7 @@ pub(super) fn render_new_merge_form(
             }
             div class="field wide" {
                 label { (t::description_label(locale)) }
-                textarea name="description" rows="6" cols="60" { (description) }
+                textarea name="description" rows="6" cols="60" { "\n" (description) }
             }
             datalist id="merge-refs" {
                 @for name in ref_names {
@@ -854,7 +854,8 @@ pub(super) async fn render_merge_detail(
                     }
                     div class="field wide" {
                         label { (t::description_label(locale)) }
-                        textarea name="description" rows="4" cols="60" { (mr.description) }
+                        // The parser drops one newline after the tag; see `composer_textarea`.
+                        textarea name="description" rows="4" cols="60" { "\n" (mr.description) }
                     }
                     div class="field" {
                         label { (t::labels_label(locale)) }

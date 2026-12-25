@@ -7,6 +7,7 @@ use crate::webui::{
 use axum::extract::{Form, State};
 use axum::http::HeaderMap;
 use axum::response::{Html, IntoResponse, Redirect, Response};
+use gitquarry_core::validate::normalize_newlines;
 use gitquarry_wire::tracker::CreateIssueRequest;
 
 #[derive(serde::Deserialize)]
@@ -46,7 +47,7 @@ pub(crate) async fn handler_create_post(
         priority: super::fields::submitted(&form.priority).map(str::to_string),
         kind: super::fields::submitted(&form.kind).map(str::to_string),
         title: form.title,
-        body: form.body,
+        body: normalize_newlines(&form.body).into_owned(),
         actor: me.username,
     };
     let issue = match tracker_client::create_issue(tracker, &resolved.uid, &req).await {

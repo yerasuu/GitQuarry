@@ -5,6 +5,7 @@ use crate::webui::{
 use axum::extract::{Form, State};
 use axum::http::HeaderMap;
 use axum::response::{IntoResponse, Redirect, Response};
+use gitquarry_core::validate::normalize_newlines;
 use gitquarry_wire::tracker::EditIssueRequest;
 
 #[derive(serde::Deserialize)]
@@ -59,7 +60,7 @@ pub(crate) async fn handler_edit_post(
     let req = EditIssueRequest {
         actor: me.username.clone(),
         title: form.title,
-        body: form.body,
+        body: normalize_newlines(&form.body).into_owned(),
         labels_csv: form.labels,
         assignees_csv: form.assignees,
         milestone,

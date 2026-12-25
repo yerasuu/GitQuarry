@@ -1124,3 +1124,26 @@ async fn saving_metadata_keeps_an_oversize_description_that_was_not_edited() {
     let mr = merge_request::get(&f.ctx, &f.repo, 1).await.unwrap().unwrap();
     assert_eq!((mr.title.as_str(), mr.description), ("Renamed", long));
 }
+
+/// The HTML parser drops a newline right after `<textarea>`, so a description
+/// that starts with one lost it on the next save (#1076).
+#[tokio::test]
+async fn the_edit_form_keeps_a_leading_newline_of_the_description() {
+    let f = fixture().await;
+    add_user(&f.ctx, "alice", Some(Permission::Developer)).await;
+    let new = NewMergeRequest {
+        source_repo: &f.repo.uid,
+        source_branch: "feature",
+        target_branch: "main",
+        title: "Lead",
+        description: "\nfirst",
+        author: "alice",
+    };
+    merge_request::create(&f.ctx, &f.repo, new, Locale::En).await.unwrap();
+    let alice = login(&f.app, "alice").await;
+
+    let page = alice.get(&f.app, "/team/proj?view=merge&number=1").await;
+
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    assert!(page.body.contains(">\n\nfirst</textarea>"), "{}", page.body);
+}

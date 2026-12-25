@@ -12,6 +12,9 @@ pub(crate) const MAX_PREVIEW_BYTES: usize = 64 * 1024;
 /// The `name="body"` textarea with the hooks `composer.js` upgrades. Without
 /// that script it stays the plain field it always was. `id` must be unique
 /// on the page: the script derives its own element ids from it.
+///
+/// The HTML parser drops a newline right after the start tag, so one is
+/// written ahead of `content` for it to drop instead of one of `content`'s.
 pub(crate) fn composer_textarea(id: &str, repo_name: &str, content: &str, locale: Locale) -> Markup {
     html! {
         textarea name="body" id=(id) rows="4" cols="60" data-composer="" data-repo=(repo_name)
@@ -23,7 +26,7 @@ pub(crate) fn composer_textarea(id: &str, repo_name: &str, content: &str, locale
             data-label-list=(t::composer_list(locale)) data-label-quote=(t::composer_quote(locale))
             data-label-empty=(t::composer_preview_empty(locale))
             data-label-loading=(t::composer_preview_loading(locale))
-            data-label-failed=(t::composer_preview_failed(locale)) { (content) }
+            data-label-failed=(t::composer_preview_failed(locale)) { "\n" (content) }
     }
 }
 
