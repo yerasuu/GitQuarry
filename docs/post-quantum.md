@@ -62,10 +62,12 @@ provider decides whether to accept it.
 
 ### ssh
 
-The ssh server (russh 0.63.3, default `Config`) offers `mlkem768x25519-sha256`
+The ssh server (russh 0.65.4, default algorithm preferences) offers `mlkem768x25519-sha256`
 first ([RFC 10042](https://www.rfc-editor.org/rfc/rfc10042)). OpenSSH 10.0 and
-later use it by default ([OpenSSH release notes](https://www.openssh.org/releasenotes.html));
-9.x clients fall back to curve25519. A test in
+later prefer it ([OpenSSH release notes](https://www.openssh.org/releasenotes.html)).
+9.9 offers it too, behind sntrup761, which this server does not have, so it also
+negotiates it ([9.9 notes](https://www.openssh.org/txt/release-9.9)); 9.8 and
+earlier fall back to curve25519. A test in
 `crates/gitquarry-core/tests/git/git_ssh_kex.rs` pins it. To check:
 
 ```sh
@@ -89,11 +91,57 @@ Expect `kex: algorithm: mlkem768x25519-sha256`.
 
 ssh host and user keys, commit and tag signatures, passkeys and OIDC ID tokens
 are signatures. A quantum computer can forge them only once it exists; recorded
-traffic gains nothing. Git, GnuPG and WebAuthn have no post-quantum signature
-support yet, so GitQuarry has none to offer. Upstream tracking: kb #283 (ssh),
-#284 (passkeys, OIDC), #285 (OpenPGP). What you can do now: when support lands,
-rotate to the new keys. RSA ssh user keys stay accepted for verification only
-(decision #76, unchanged, D3): Ed25519 is no safer against Shor.
+traffic gains nothing. Post-quantum signatures now exist for most of these, but
+GitQuarry uses none of them yet: its ssh host key and its own commit signing key
+are Ed25519, and passkey registration asks for ES256 or EdDSA only.
+
+### ssh
+
+OpenSSH 10.6 enables the hybrid `ssh-mldsa44-ed25519` signature algorithm, which
+10.4 had added as experimental; keys made with the experimental version must be
+regenerated ([OpenSSH release notes](https://www.openssh.org/releasenotes.html)).
+The specification is still an Internet-Draft
+([draft-ietf-sshm-composite-sigs](https://datatracker.ietf.org/doc/draft-ietf-sshm-composite-sigs/)).
+
+In Rust, russh ships it from 0.66.0, on by default
+([russh 0.66.0](https://github.com/warp-tech/russh/releases/tag/v0.66.0)), and
+ssh-key from 0.7.0, behind the `mldsa44-ed25519` feature
+([ssh-key changelog](https://github.com/RustCrypto/SSH/blob/master/ssh-key/CHANGELOG.md)).
+`Cargo.lock` pins russh 0.65.4 and ssh-key 0.7.0-rc.12, which have neither, so
+this server cannot accept an ML-DSA user key: keep an Ed25519 key registered.
+Upstream support is no longer what blocks this (kb #283).
+
+### Commit and tag signatures
+
+With `gpg.format=ssh`, git signs and verifies through `ssh-keygen`
+([git gpg config](https://git-scm.com/docs/git-config#Documentation/git-config.txt-gpgformat)),
+so the OpenSSH installed decides: git 2.56.0 with OpenSSH 10.6p1 signs and
+verifies a commit with an `ssh-mldsa44-ed25519` key.
+
+OpenPGP has a standard for composite ML-DSA signatures
+([RFC 9980](https://www.rfc-editor.org/rfc/rfc9980)), but GnuPG does not sign
+with it yet. 2.5.25 adds ML-DSA to `gpgsm` (S/MIME); for `gpg --allow-9980` the
+news list ML-KEM encryption and no ML-DSA
+([GnuPG NEWS](https://github.com/gpg/gnupg/blob/master/NEWS));
+its maintainer scheduled Dilithium signatures for early summer 2027
+([gnupg-devel, 2026-12-03](https://www.mail-archive.com/gnupg-devel@gnupg.org/msg01105.html))
+(kb #285).
+
+### Passkeys and OIDC
+
+[RFC 9964](https://www.rfc-editor.org/rfc/rfc9964) standardises ML-DSA for COSE
+and JOSE; COSE identifiers -48, -49 and -50 are ML-DSA-44, -65 and -87
+([IANA COSE algorithms](https://www.iana.org/assignments/cose/cose.xhtml)).
+WebAuthn names algorithms by COSE identifier, but neither that RFC nor
+[WebAuthn Level 3](https://www.w3.org/TR/webauthn-3/) says anything about ML-DSA
+passkeys, and which authenticators and browsers create them has not been checked
+here. GitQuarry's verifier handles ES256 and EdDSA, and `openidconnect` 4.0.1
+has no ML-DSA algorithm for ID tokens (kb #284).
+
+What you can do now: nothing in GitQuarry needs rotating yet. When it accepts
+post-quantum keys, rotate to them. RSA ssh user keys stay accepted for
+verification only (decision #76, unchanged, D3): Ed25519 is no safer against
+Shor.
 
 ## 4. What GitQuarry deliberately does not do
 
@@ -116,7 +164,8 @@ unknown code.
 | Reverse proxy TLS | Your stack | `openssl s_client -groups X25519MLKEM768 -connect host:443`, read `Negotiated TLS1.3 group` |
 | Outbound TLS (S3, OIDC, forges) | Hybrid preferred, classical fallback | Startup log `rustls crypto provider installed` |
 | S3 provider | AWS: supported | CloudTrail `tlsDetails.keyExchange`; others: provider docs |
-| ssh key exchange | `mlkem768x25519-sha256` first | `ssh -vv -p PORT git@host`, `kex: algorithm:` (OpenSSH 10+) |
+| ssh key exchange | `mlkem768x25519-sha256` first | `ssh -vv -p PORT git@host`, `kex: algorithm:` (OpenSSH 9.9+) |
 | Federation peers | `http://` still accepted | Use `https://` URLs (kb #288) |
 | Outbound git (mirrors, forks) | Classical in the image ([details](outbound-git-tls.md)) | `GIT_CURL_VERBOSE=1 git ls-remote` against `openssl s_server -groups X25519MLKEM768` fails |
-| Signatures and keys | Classical, upstream-blocked | Rotate when support lands (kb #283-#285) |
+| ssh and commit signatures | Classical in GitQuarry; ssh has upstream support | Rotate when GitQuarry accepts the new keys (kb #283, #285) |
+| Passkeys, OIDC ID tokens | Classical (ES256, EdDSA for passkeys) | Rotate when support lands (kb #284) |
