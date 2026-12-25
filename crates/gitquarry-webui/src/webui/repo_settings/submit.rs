@@ -1,0 +1,425 @@
+//! `POST` of the settings forms: dispatches each `action` to the module that saves it.
+
+use super::authority::{hidden_by_deletion, require_repo_authority};
+use super::move_repo::MoveTargets;
+use super::required_reviewers::fetch_reviewers_without_grant;
+use super::section::{mirrors_on_replica, render_settings_section, section_for_action};
+use super::{FlashOutcome, Namespaces, PageChrome, RepoConfForm, RepoState};
+use crate::auth::web::login;
+use crate::webui::repo_link;
+use crate::webui::{
+    AppError, Flash, State_, csrf_field, effective_density, effective_locale, effective_theme, layout,
+    owner_is_linkable, render_repo_action_buttons, require_csrf, tracker_ui_active, url_encode,
+};
+use axum::extract::{Form, Path, State};
+use axum::http::HeaderMap;
+use axum::response::{IntoResponse, Redirect, Response};
+use gitquarry_core::auth::access;
+use gitquarry_core::domain::issue_fields::IssueField;
+use gitquarry_core::validate;
+
+pub(crate) async fn handler_repo_conf_post(
+    State(ctx): State_,
+    Path(raw_repo): Path<String>,
+    headers: HeaderMap,
+    Form(form): Form<RepoConfForm>,
+) -> Result<Response, AppError> {
+    require_csrf(&headers, &form.csrf)?;
+    let locale = effective_locale(&ctx, &headers).await;
+    let name = validate::sanitize_path(&raw_repo).map_err(AppError::bad_request)?;
+    // `None` only for the bootstrap-grant holder, who acts as the operator
+    // before any login exists (see `require_repo_authority`). Read before that
+    // gate: a session that ends after it would pass for the operator.
+    let me = login::current_user(&ctx, &headers).await;
+    if let Some(resp) = require_repo_authority(&ctx, &headers, &name, Some(&form)).await? {
+        return Ok(resp);
+    }
+    let not_found = || {
+        AppError::not_found(anyhow::anyhow!(
+            "{}",
+            gitquarry_i18n::shared::repo::repo_not_found_in_bucket(locale, &name)
+        ))
+    };
+    let Some(resolved) = ctx.resolve_repo(&name).await? else {
+        return Err(not_found());
+    };
+    let (config, _etag) = resolved.remote.get_repo_config().await?;
+    let refused_by_deletion =
+        config.deleted_at.is_some() && !matches!(form.action.as_str(), "restore_repo" | "purge_repo");
+    if refused_by_deletion && hidden_by_deletion(&config, me.as_ref()) {
+        return Err(not_found());
+    }
+    // A repo can't go to an account that can't be read.
+    let users = access::list_all_users(&ctx.backend(), &ctx.cipher).await?.items;
+    let group_names = access::list_group_names(ctx.backend().as_ref()).await?;
+    let move_targets = MoveTargets::for_actor(&ctx, me.as_ref(), &name, &users, &group_names).await?;
+    let actor = me.as_ref().map_or("", |u| u.username.as_str());
+
+    let mut shown_preview = None;
+    let mut shown_diff = None;
+    let mut shown_force = None;
+    let mut shown_delete = None;
+    let mut shown_secret = None;
+    let outcome = match form.action.as_str() {
+        _ if refused_by_deletion => FlashOutcome::Invalid(gitquarry_i18n::shared::repo::repo_is_deleted(locale, &name)),
+        "delete_repo" if form.confirm_name.trim() != name => FlashOutcome::Invalid(
+            gitquarry_i18n::shared::repo::type_name_to_confirm_deletion(locale, &name),
+        ),
+        "delete_repo" => {
+            gitquarry_core::domain::repo::delete(&ctx, &resolved, &name).await?;
+            gitquarry_core::storage::audit::record(
+                ctx.backend().as_ref(),
+                &ctx.cipher,
+                actor,
+                "repo.delete",
+                &name,
+                None,
+            )
+            .await;
+            return Ok(Redirect::to("/").into_response());
+        }
+        "purge_repo" if form.confirm_name.trim() != name => FlashOutcome::Invalid(
+            gitquarry_i18n::shared::repo::type_name_to_confirm_deletion(locale, &name),
+        ),
+        "purge_repo" => {
+            // Audited before the wipe too, as `gitquarry repos purge` does: a wipe that fails half-way
+            // or a process killed during one still leaves a record that it began.
+            let backend = ctx.backend();
+            let audit = |action: &'static str, detail: Option<String>| {
+                gitquarry_core::storage::audit::record(backend.as_ref(), &ctx.cipher, actor, action, &name, detail)
+            };
+            let plan = format!("uid={}", resolved.uid);
+            audit("repo.purge.start", Some(plan.clone())).await;
+            match gitquarry_core::domain::repo::purge(&ctx, &resolved, &name).await {
+                Ok(()) => audit("repo.purge", Some(plan)).await,
+                Err(e) => {
+                    audit("repo.purge.failed", Some(format!("{plan} error={e:#}"))).await;
+                    return Err(e.into());
+                }
+            }
+            return Ok(Redirect::to("/").into_response());
+        }
+        "restore_repo" => {
+            gitquarry_core::domain::repo::restore(&ctx, &resolved).await?;
+            gitquarry_core::storage::audit::record(
+                ctx.backend().as_ref(),
+                &ctx.cipher,
+                actor,
+                "repo.restore",
+                &name,
+                None,
+            )
+            .await;
+            return Ok(Redirect::to(&repo_link(&name, "settings", "").to_string()).into_response());
+        }
+        "move_repo" => match super::move_repo::move_repo(&ctx, me.as_ref(), &resolved, &name, &form, locale).await? {
+            Err(msg) => FlashOutcome::Invalid(msg),
+            Ok(new_name) => return Ok(Redirect::to(&format!("/{}", url_encode(&new_name))).into_response()),
+        },
+        "set_perm" => super::permissions::save_perm(&ctx, &resolved, &name, &form, me.as_ref(), locale).await?,
+        "set_default_branch" => {
+            super::default_branch::save_default_branch(&ctx, &resolved, &name, &form, actor, locale).await?
+        }
+        "set_protected_branches" => {
+            super::protected_branches::save_protected_branches(&ctx, &resolved, &name, &form, actor, locale).await?
+        }
+        "set_protected_tags" => {
+            super::protected_tags::save_protected_tags(&ctx, &resolved, &name, &form, actor, locale).await?
+        }
+        "set_require_signed_commits" => {
+            super::require_signed_commits::save_require_signed_commits(&ctx, &resolved, &name, &form, actor, locale)
+                .await?
+        }
+        "set_topics" => super::topics::save_topics(&ctx, &resolved, &name, &form, actor, locale).await?,
+        "set_required_reviewers" => {
+            super::required_reviewers::save_required_reviewers(&ctx, &resolved, &name, &form, actor, locale).await?
+        }
+        "set_close_issues_on" => {
+            super::close_issues::save_close_issues_on(&ctx, &resolved, &name, &form, actor, locale).await?
+        }
+        "set_labels" => super::labels::save_labels(&ctx, &resolved, &name, &form, actor, locale).await?,
+        "set_workflow_states" => super::workflow::save_workflow(&ctx, &resolved, &name, &form, actor, locale).await?,
+        "set_issue_priorities" => {
+            super::issue_fields::save_issue_field(&ctx, &resolved, &name, &form, actor, IssueField::Priority, locale)
+                .await?
+        }
+        "set_issue_kinds" => {
+            super::issue_fields::save_issue_field(&ctx, &resolved, &name, &form, actor, IssueField::Kind, locale)
+                .await?
+        }
+        "set_lfs_max_blob_size" => {
+            super::lfs_limit::save_lfs_max_blob_size(&ctx, &resolved, &name, &form, actor, locale).await?
+        }
+        "add_mirror" | "edit_mirror" | "sync_mirror_now" => {
+            super::mirrors::save_mirror(&ctx, &resolved, &name, &form, actor, locale).await?
+        }
+        "delete_mirror" => {
+            let (outcome, confirm) =
+                super::mirrors::delete_mirror(&ctx, &resolved, &name, &form, actor, locale).await?;
+            shown_delete = confirm;
+            outcome
+        }
+        "approve_deletions" | "discard_deletions" | "restore_deletion" | "preview_deletions" => {
+            super::mirror_deletions::save_deletions(&ctx, &resolved, &name, &form, actor, locale).await?
+        }
+        "restore_release_trash" | "purge_release_trash" => {
+            super::release_trash::save_release_trash(&ctx, &resolved, &name, &form, actor, locale).await?
+        }
+        "view_mirror_diff" => {
+            let (outcome, diff) = super::mirror_diff::view_diff(&ctx, &resolved, &form, locale).await?;
+            shown_diff = diff;
+            outcome
+        }
+        "preview_mirror_force" | "apply_mirror_force" | "restore_mirror_force" => {
+            let (outcome, force) = super::mirror_force::save_force(&ctx, &resolved, &form, actor, locale).await?;
+            shown_force = force;
+            outcome
+        }
+        "add_publish_mirror"
+        | "edit_publish_mirror"
+        | "delete_publish_mirror"
+        | "preview_publish_mirror"
+        | "publish_mirror_now" => {
+            let (outcome, preview) =
+                super::publish_mirrors::save_publish_mirror(&ctx, &resolved, &name, &form, actor, locale).await?;
+            shown_preview = preview;
+            outcome
+        }
+        "add_webhook" | "edit_webhook" | "rotate_webhook_secret" | "delete_webhook" => {
+            let (outcome, secret) = super::webhooks::save_webhook(&ctx, &resolved, &name, &form, actor, locale).await?;
+            shown_secret = secret;
+            outcome
+        }
+        "redeliver_webhook" => super::webhooks::redeliver(&ctx, &resolved, &name, &form, actor, locale).await,
+        _ => super::general::save_conf(&ctx, &resolved, &name, &form, actor, locale).await?,
+    };
+    let is_async = headers.contains_key(crate::webui::ASYNC_HEADER);
+    let cas_conflict_msg = gitquarry_i18n::shared::cas_conflict(locale);
+    // Async is different from the plain fallback below: none of this page's
+    // three async targets (`#mirrors-section`, `#perm-grid`, and every
+    // other action's `#repo-settings-section-body` — see
+    // `render_settings_section`'s own doc comment) is guaranteed to
+    // contain a flash banner (the first two don't), so a rejected/
+    // conflicted save goes through `AppError` here instead: a real non-2xx
+    // status, picked up by `extractFlashMessage`/`showErrorToast` the same
+    // way any other failed `data-async` request already is — same
+    // reasoning `keys::handler_keys_post`'s own doc comment gives for its
+    // `fail!`. Checked before any of `save_conf`/`save_topics`/etc.'s
+    // success paths below, so it also covers the two narrow fragments that
+    // were already async (`sync_mirror_now`/`delete_mirror`/`set_perm`)
+    // and previously had this same gap. A deletion refused for confirmation
+    // is the exception: its answer is the confirmation panel, swapped in
+    // below like any other mirrors-section response.
+    if is_async && shown_delete.is_none() {
+        match &outcome {
+            FlashOutcome::Conflict => return Err(AppError::bad_request(anyhow::anyhow!("{}", cas_conflict_msg))),
+            FlashOutcome::Invalid(msg) => return Err(AppError::bad_request(anyhow::anyhow!("{msg}"))),
+            FlashOutcome::Ok(_) => {}
+        }
+    }
+    let flash = match &outcome {
+        FlashOutcome::Ok(msg) => Flash::Ok(msg),
+        FlashOutcome::Conflict => Flash::Err(&cas_conflict_msg),
+        FlashOutcome::Invalid(msg) => Flash::Err(msg),
+    };
+    // `Some(&form)` only on a rejected/conflicted save — every sub-form
+    // below re-renders from freshly-refetched `config`/`manifest` regardless
+    // of outcome, so without this a failed submit would silently discard
+    // whatever the user just typed and show the old stored value instead.
+    let retry_form: Option<&RepoConfForm> =
+        matches!(outcome, FlashOutcome::Conflict | FlashOutcome::Invalid(_)).then_some(&form);
+
+    let (config, _etag) = resolved.remote.get_repo_config().await?;
+    let (manifest, _etag) = resolved.remote.get_manifest().await?;
+    let actions = render_repo_action_buttons(&ctx, &name, &resolved.uid, &headers).await;
+    let owner_display =
+        access::resolve_owner_display(ctx.backend().as_ref(), &ctx.cipher, config.owner.as_ref()).await?;
+    let granted = access::list_repo_permissions(&ctx.backend(), &ctx.cipher, &resolved.uid).await?;
+    let reviewers_without_grant =
+        fetch_reviewers_without_grant(&ctx, &resolved.uid, &config, section_for_action(&form.action)).await?;
+    let mirrors_list = gitquarry_mirror_external::domain::list_with_etags(&ctx, &resolved.uid).await?;
+    let unfinished_deletions = gitquarry_mirror_external::domain::unfinished_deletions(&ctx, &resolved.uid).await?;
+    let mr_links_by_mirror = super::mirrors::fetch_mr_links_by_mirror(&ctx, &resolved.uid, &mirrors_list).await?;
+    let deletion_records = super::mirror_deletions::fetch_deletion_records(&ctx, &resolved.uid, &mirrors_list).await?;
+    let forced_records = super::mirror_force::fetch_forced_records(&ctx, &resolved.uid, &mirrors_list).await?;
+    let release_links = super::release_status::fetch_release_links(&ctx, &resolved.uid, &mirrors_list).await?;
+    let release_trash = super::release_trash::fetch_release_trash(&resolved).await?;
+    let publish_mirrors_list = super::publish_mirrors::list_publish_mirrors(&ctx, &resolved.uid).await?;
+    let on_replica = mirrors_on_replica(&ctx, section_for_action(&form.action)).await?;
+    let webhooks_list = gitquarry_core::domain::webhook::list(&ctx, &resolved.uid).await?;
+    let delivery_log = if form.action == "redeliver_webhook" {
+        super::webhooks::fetch_delivery_log(&ctx, &resolved.uid, &form.webhook_id).await?
+    } else {
+        None
+    };
+    // Async (`data-async-target="#mirrors-section"`, see `crate::webui::ASYNC_HEADER`'s
+    // own doc comment): `sync_mirror_now`/`delete_mirror` only ever change
+    // this one section, and everything `render_mirrors_section` needs is
+    // already fetched above regardless of which action fired -- no extra
+    // query for this path.
+    if is_async && matches!(form.action.as_str(), "sync_mirror_now" | "delete_mirror") {
+        return Ok(axum::response::Html(
+            super::mirrors::render_mirrors_section(
+                &name,
+                &mirrors_list,
+                &unfinished_deletions,
+                super::mirrors::MirrorRows {
+                    mr_links: &mr_links_by_mirror,
+                    deletion_records: &deletion_records,
+                    forced_records: &forced_records,
+                    release_links: &release_links,
+                },
+                shown_delete.as_ref(),
+                &csrf_field(&headers),
+                locale,
+            )
+            .into_string(),
+        )
+        .into_response());
+    }
+    // Async (`data-async-target="#perm-grid"`, see `crate::webui::ASYNC_HEADER`'s
+    // own doc comment): `set_perm` (row save or the add-access form) only
+    // ever changes this one grid, and `granted` is already fetched above
+    // regardless of which action fired.
+    if is_async && form.action == "set_perm" {
+        return Ok(axum::response::Html(
+            super::permissions::render_perm_grid_fragment(&name, &granted.items, &csrf_field(&headers), locale)
+                .into_string(),
+        )
+        .into_response());
+    }
+    // Async, every other action (general/topics/labels/protected-branches/
+    // protected-tags/signed-commits/reviewers/lfs-limit/move/danger-zone's
+    // own name-mismatch retry — everything not already handled by the two
+    // narrower targets above): `render_settings_section` re-renders the
+    // one active section, wrapped in `#repo-settings-body` (see that fn's
+    // own doc comment) so `data-async-target="#repo-settings-body"` has
+    // something to swap.
+    if is_async {
+        return Ok(one_time(
+            shown_secret.is_some(),
+            axum::response::Html(
+                render_settings_section(
+                    section_for_action(&form.action),
+                    &name,
+                    &config,
+                    owner_display.as_deref().unwrap_or(""),
+                    Namespaces {
+                        move_targets: &move_targets,
+                    },
+                    RepoState {
+                        manifest: &manifest,
+                        granted: &granted,
+                        reviewers_without_grant: &reviewers_without_grant,
+                        mirrors: &mirrors_list,
+                        unfinished_mirror_deletions: &unfinished_deletions,
+                        mr_links: &mr_links_by_mirror,
+                        deletion_records: &deletion_records,
+                        forced_records: &forced_records,
+                        release_links: &release_links,
+                        release_trash: &release_trash,
+                        publish_mirrors: &publish_mirrors_list,
+                        on_replica,
+                        webhooks: &webhooks_list,
+                        webhook_deliveries: delivery_log.as_ref(),
+                    },
+                    PageChrome {
+                        csrf: &csrf_field(&headers),
+                        message: Some(flash),
+                        publish_preview: shown_preview.as_ref(),
+                        mirror_diff: shown_diff.as_ref(),
+                        mirror_force: shown_force.as_ref(),
+                        mirror_delete: shown_delete.as_ref(),
+                        webhook_secret: shown_secret.as_ref(),
+                        retry: retry_form,
+                        locale,
+                    },
+                )
+                .into_string(),
+            ),
+        ));
+    }
+    let density = effective_density(&ctx, &headers).await;
+    let header = crate::webui::header_bar(
+        &name,
+        "",
+        "settings",
+        crate::webui::HeaderExtras {
+            description: config.description.as_deref(),
+            display_name: config.display_name.as_deref(),
+            archived: config.archived,
+            visibility: config.visibility,
+            branches: &[],
+            menu_extra: &actions,
+            below_header: "",
+            sub_tabs: "",
+            tracker_active: tracker_ui_active(&ctx),
+            owner_linked: owner_is_linkable(&ctx, &headers, &name).await,
+            locale,
+        },
+    );
+    let topnav = login::topnav(&ctx, &headers).await;
+    let body = render_settings_section(
+        section_for_action(&form.action),
+        &name,
+        &config,
+        owner_display.as_deref().unwrap_or(""),
+        Namespaces {
+            move_targets: &move_targets,
+        },
+        RepoState {
+            manifest: &manifest,
+            granted: &granted,
+            reviewers_without_grant: &reviewers_without_grant,
+            mirrors: &mirrors_list,
+            unfinished_mirror_deletions: &unfinished_deletions,
+            mr_links: &mr_links_by_mirror,
+            deletion_records: &deletion_records,
+            forced_records: &forced_records,
+            release_links: &release_links,
+            release_trash: &release_trash,
+            publish_mirrors: &publish_mirrors_list,
+            on_replica,
+            webhooks: &webhooks_list,
+            webhook_deliveries: delivery_log.as_ref(),
+        },
+        PageChrome {
+            csrf: &csrf_field(&headers),
+            message: Some(flash),
+            publish_preview: shown_preview.as_ref(),
+            mirror_diff: shown_diff.as_ref(),
+            mirror_force: shown_force.as_ref(),
+            mirror_delete: shown_delete.as_ref(),
+            webhook_secret: shown_secret.as_ref(),
+            retry: retry_form,
+            locale,
+        },
+    )
+    .into_string();
+    Ok(one_time(
+        shown_secret.is_some(),
+        axum::response::Html(layout(
+            &name,
+            &header,
+            &body,
+            &topnav,
+            effective_theme(&ctx, &headers).await,
+            density,
+            locale,
+        )),
+    ))
+}
+
+/// A response showing a webhook secret is `no-store` whoever asked for it:
+/// the session-keyed default (`webui::security_headers`) doesn't cover a
+/// first-boot bootstrap grant, and nothing may keep the secret around.
+fn one_time(secret_shown: bool, page: axum::response::Html<String>) -> Response {
+    let mut resp = page.into_response();
+    if secret_shown {
+        resp.headers_mut().insert(
+            axum::http::header::CACHE_CONTROL,
+            axum::http::HeaderValue::from_static("no-store"),
+        );
+    }
+    resp
+}

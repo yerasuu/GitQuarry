@@ -642,7 +642,7 @@ pub(crate) fn rate_limited(retry_after: u64) -> Response {
         .into_response()
 }
 
-/// git smart-HTTP exactly the way `gitquarry-core/src/git/http.rs` speaks
+/// git smart-HTTP exactly the way `gitquarry_core::git::http` speaks
 /// it: `GET info/refs?service=` advertises with `--advertise-refs`, the
 /// `POST /git-<svc>` bodies are handed to `git <svc> --stateless-rpc` and
 /// its stdout streamed back. A local path is fine here — the fake IS the
