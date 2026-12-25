@@ -27,6 +27,13 @@ msg!(
 
 msg!(
     /// `count` as the peer reports it, plus those of its answer this server dropped.
+    omitted_pulls_notice(count: usize) {
+        Locale::Es => "la lista es demasiado larga: faltan {count} pull requests, que estan en la instancia remota",
+        Locale::En => "this list is too long to show whole: {count} pull requests are left out and can be read on the peer",
+    }
+);
+msg!(
+    /// `count` as the peer reports it, plus those of its answer this server dropped.
     omitted_comments_notice(count: usize) {
         Locale::Es => "el hilo es demasiado largo: faltan {count} comentarios anteriores, que estan en la instancia remota",
         Locale::En => "this thread is too long to show whole: the oldest {count} comments are left out and can be read on the peer",

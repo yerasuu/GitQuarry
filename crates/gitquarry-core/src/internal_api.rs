@@ -421,8 +421,10 @@ async fn live_repo_or_404(ctx: &AppContext, repo: &str) -> Result<ResolvedRepo, 
     }
 }
 
-/// `GET /_internal/merge-requests/list?repo=` — every MR on `repo`, those
-/// left out counted in `gitquarry_wire::UNREADABLE_HEADER`.
+/// `GET /_internal/merge-requests/list?repo=` — the newest MRs on `repo`, as
+/// many as [`gitquarry_wire::MrList`] allows. Those left out are counted in
+/// `gitquarry_wire::OMITTED_HEADER`, damaged ones in
+/// `gitquarry_wire::UNREADABLE_HEADER`.
 pub async fn handler_mr_list(
     State(ctx): State<Arc<AppContext>>,
     Query(params): Query<HashMap<String, String>>,
@@ -434,8 +436,11 @@ pub async fn handler_mr_list(
         Ok(target) => target,
         Err(resp) => return *resp,
     };
-    match merge_request::list(&ctx, &target, None).await {
-        Ok(mrs) => gitquarry_wire::with_unreadable(json_response(StatusCode::OK, &mrs.items), mrs.unreadable),
+    match merge_requests::list_newest_merge_requests(ctx.backend().as_ref(), &ctx.cipher, &target.uid).await {
+        Ok(mrs) => gitquarry_wire::with_omitted(
+            gitquarry_wire::with_unreadable(json_response(StatusCode::OK, &mrs.items), mrs.unreadable),
+            mrs.omitted,
+        ),
         Err(e) => internal_failure("listing merge requests", &e),
     }
 }

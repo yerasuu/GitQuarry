@@ -172,8 +172,9 @@ fn core_error(error: &anyhow::Error) -> Response {
     }
 }
 
-/// `GET /_api/pulls?repo=`: the repo's merge requests as an array, those core
-/// couldn't read counted in `gitquarry_wire::UNREADABLE_HEADER`.
+/// `GET /_api/pulls?repo=`: the repo's newest merge requests as an array, those
+/// core couldn't read counted in `gitquarry_wire::UNREADABLE_HEADER` and those
+/// it had no room for in `gitquarry_wire::OMITTED_HEADER`.
 pub(crate) async fn handler_list_get(
     State(state): State_,
     headers: HeaderMap,
@@ -186,7 +187,10 @@ pub(crate) async fn handler_list_get(
         return *resp;
     }
     match state.core.list_merge_requests(repo).await {
-        Ok(prs) => gitquarry_wire::with_unreadable(json_response(StatusCode::OK, &prs.items), prs.unreadable),
+        Ok(prs) => gitquarry_wire::with_omitted(
+            gitquarry_wire::with_unreadable(json_response(StatusCode::OK, &prs.items), prs.unreadable),
+            prs.omitted,
+        ),
         Err(e) => core_error(&e),
     }
 }

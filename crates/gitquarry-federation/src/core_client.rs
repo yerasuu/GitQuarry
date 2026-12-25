@@ -6,9 +6,9 @@
 //! `gitquarry-core`'s `internal_api` module enforces.
 
 use anyhow::{Context, Result, bail};
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode};
 use gitquarry_wire::ipc::{FORK_REQUEST_TIMEOUT, LOOPBACK_REQUEST_TIMEOUT, SignedRequestBuilderExt};
-use gitquarry_wire::{MergeRequestMeta, MrDetail, PartialListing, RepoSummary, Uid, unreadable_in};
+use gitquarry_wire::{MergeRequestMeta, MrDetail, MrList, RepoSummary, Uid, omitted_in, unreadable_in};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::time::Duration;
@@ -134,15 +134,15 @@ impl CoreClient {
         segments: &[&str],
         query: &[(&str, &str)],
     ) -> Result<Option<Resp>> {
-        Ok(self.get_counted(segments, query).await?.map(|(body, _)| body))
+        Ok(self.get_with_headers(segments, query).await?.map(|(body, _)| body))
     }
 
-    /// [`Self::get_json`] with how many records core says it left out.
-    async fn get_counted<Resp: for<'de> Deserialize<'de>>(
+    /// [`Self::get_json`] with the headers, where a listing says what it lacks.
+    async fn get_with_headers<Resp: for<'de> Deserialize<'de>>(
         &self,
         segments: &[&str],
         query: &[(&str, &str)],
-    ) -> Result<Option<(Resp, usize)>> {
+    ) -> Result<Option<(Resp, HeaderMap)>> {
         let url = self.url(segments, query)?;
         let resp = self
             .http
@@ -161,10 +161,10 @@ impl CoreClient {
         if !resp.status().is_success() {
             bail!("core at {url} returned {}", resp.status());
         }
-        let unreadable = unreadable_in(resp.headers());
+        let headers = resp.headers().clone();
         resp.json()
             .await
-            .map(|body| Some((body, unreadable)))
+            .map(|body| Some((body, headers)))
             .with_context(|| format!("core's response from {url} wasn't valid JSON"))
     }
 
@@ -305,16 +305,21 @@ impl CoreClient {
         Ok(resp.max_days)
     }
 
-    /// `GET /_internal/merge-requests/list?repo=` — every MR on `repo`.
+    /// `GET /_internal/merge-requests/list?repo=` — the newest MRs on `repo`;
+    /// core bounds how many.
     ///
     /// # Errors
     ///
     /// A [`CoreRefusal`] with a 404 when `repo` doesn't exist, so that a repo
     /// deleted since it was authorized isn't one without merge requests.
-    pub async fn list_merge_requests(&self, repo: &str) -> Result<PartialListing<MergeRequestMeta>> {
-        self.get_counted(&["merge-requests", "list"], &[("repo", repo)])
+    pub async fn list_merge_requests(&self, repo: &str) -> Result<MrList> {
+        self.get_with_headers(&["merge-requests", "list"], &[("repo", repo)])
             .await?
-            .map(|(items, unreadable)| PartialListing { items, unreadable })
+            .map(|(items, headers)| MrList {
+                items,
+                unreadable: unreadable_in(&headers),
+                omitted: omitted_in(&headers),
+            })
             .ok_or_else(|| {
                 CoreRefusal {
                     status: StatusCode::NOT_FOUND,

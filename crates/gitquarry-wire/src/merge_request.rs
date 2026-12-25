@@ -239,3 +239,23 @@ impl MrDetail {
     /// Most bytes of JSON sent of each of the two threads.
     pub const MAX_THREAD_BYTES: usize = 1024 * 1024;
 }
+
+/// A repo's merge requests as another instance is given them, newest first.
+/// They travel as a bare array, the two counts in
+/// [`crate::UNREADABLE_HEADER`] and [`crate::OMITTED_HEADER`].
+#[derive(Debug, Default)]
+pub struct MrList {
+    pub items: Vec<MergeRequestMeta>,
+    /// Merge requests the instance couldn't read, among those it tried.
+    pub unreadable: usize,
+    /// Merge requests left out for [`Self::MAX_ENTRIES`] or
+    /// [`Self::MAX_BYTES`], damaged or not.
+    pub omitted: usize,
+}
+
+impl MrList {
+    /// Most merge requests sent, and kept of a peer's answer.
+    pub const MAX_ENTRIES: usize = 500;
+    /// Most bytes of JSON sent.
+    pub const MAX_BYTES: usize = 2 * 1024 * 1024;
+}

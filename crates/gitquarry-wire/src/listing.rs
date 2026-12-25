@@ -9,6 +9,10 @@ use axum::response::Response;
 /// decrypted but couldn't be parsed. Only sent when there is one.
 pub const UNREADABLE_HEADER: &str = "x-gitquarry-unreadable";
 
+/// How many records a listing left out because it is too long to send whole.
+/// Only sent when there is one.
+pub const OMITTED_HEADER: &str = "x-gitquarry-omitted";
+
 /// The records a listing could read, for whoever shows them to a person.
 /// Never decide a write on one: a record counted in [`Self::unreadable`]
 /// exists and may hold anything.
@@ -22,11 +26,18 @@ pub struct PartialListing<T> {
 }
 
 /// `response` with [`UNREADABLE_HEADER`], untouched when `count` is zero.
-pub fn with_unreadable(mut response: Response, count: usize) -> Response {
+pub fn with_unreadable(response: Response, count: usize) -> Response {
+    with_count(response, UNREADABLE_HEADER, count)
+}
+
+/// `response` with [`OMITTED_HEADER`], untouched when `count` is zero.
+pub fn with_omitted(response: Response, count: usize) -> Response {
+    with_count(response, OMITTED_HEADER, count)
+}
+
+fn with_count(mut response: Response, header: &'static str, count: usize) -> Response {
     if count > 0 {
-        response
-            .headers_mut()
-            .insert(UNREADABLE_HEADER, HeaderValue::from(count));
+        response.headers_mut().insert(header, HeaderValue::from(count));
     }
     response
 }
@@ -34,8 +45,17 @@ pub fn with_unreadable(mut response: Response, count: usize) -> Response {
 /// What [`with_unreadable`] put in `headers`. Zero without the header, which
 /// is also what a sender that predates it answers, and for a malformed one.
 pub fn unreadable_in(headers: &HeaderMap) -> usize {
+    count_in(headers, UNREADABLE_HEADER)
+}
+
+/// [`unreadable_in`] for what [`with_omitted`] put there.
+pub fn omitted_in(headers: &HeaderMap) -> usize {
+    count_in(headers, OMITTED_HEADER)
+}
+
+fn count_in(headers: &HeaderMap, header: &str) -> usize {
     headers
-        .get(UNREADABLE_HEADER)
+        .get(header)
         .and_then(|value| value.to_str().ok()?.parse().ok())
         .unwrap_or(0)
 }

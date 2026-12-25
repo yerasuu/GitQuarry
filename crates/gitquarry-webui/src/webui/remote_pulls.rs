@@ -25,10 +25,10 @@ use gitquarry_core::storage::merge_requests::MergeRequestMeta;
 use gitquarry_i18n::Locale;
 use gitquarry_i18n::web::remote_pulls as remote_pulls_t;
 use gitquarry_i18n::web::repo::merges as pulls_t;
-use gitquarry_wire::{MrComment, MrDetail, MrReview, MrStatus, PartialListing, ReviewVerdict, unreadable_in};
+use gitquarry_wire::{MrComment, MrDetail, MrList, MrReview, MrStatus, ReviewVerdict, omitted_in, unreadable_in};
 use maud::{PreEscaped, html};
 use serde::Deserialize;
-use serde::de::{Deserializer, SeqAccess, Visitor};
+use serde::de::{Deserializer, IgnoredAny, SeqAccess, Visitor};
 use std::collections::{HashMap, VecDeque};
 use std::marker::PhantomData;
 use std::sync::{Arc, LazyLock, Mutex};
@@ -57,14 +57,13 @@ const LIST_TTL: Duration = Duration::from_secs(15);
 /// Shorter than [`LIST_TTL`] because a viewer who has just commented expects
 /// the comment on the page they land on, and nothing here learns of it.
 const DETAIL_TTL: Duration = Duration::from_secs(3);
-const LIST_CACHE_ENTRIES: usize = 256;
-/// Fewer than [`LIST_CACHE_ENTRIES`] because each can reach [`MAX_DETAIL_BYTES`].
-const DETAIL_CACHE_ENTRIES: usize = 32;
+/// Few, because each outcome can reach [`MAX_PEER_BYTES`].
+const CACHE_ENTRIES: usize = 32;
 
-/// Largest merge request detail read from a peer, the same as
-/// `gitquarry-federation` reads of any answer. One of this version sends some
-/// 2 MiB of threads at most; an earlier one sends them whole.
-const MAX_DETAIL_BYTES: usize = 8 * 1024 * 1024;
+/// Largest answer read from a peer, the same as `gitquarry-federation` reads
+/// of any. One of this version sends some 2 MiB at most, of a list as of the
+/// threads of a merge request; an earlier one sends them whole.
+const MAX_PEER_BYTES: usize = 8 * 1024 * 1024;
 
 /// Outcomes keyed by peer address, repo and credential, so two viewers whose
 /// credentials the peer treats differently never see each other's answer.
@@ -74,15 +73,13 @@ type Outcome<T> = Option<Arc<T>>;
 
 struct PeerCallCache<T> {
     ttl: Duration,
-    max_entries: usize,
     entries: Mutex<HashMap<String, (Instant, Outcome<T>)>>,
 }
 
 impl<T> PeerCallCache<T> {
-    fn new(ttl: Duration, max_entries: usize) -> Self {
+    fn new(ttl: Duration) -> Self {
         Self {
             ttl,
-            max_entries,
             entries: Mutex::new(HashMap::new()),
         }
     }
@@ -100,7 +97,7 @@ impl<T> PeerCallCache<T> {
         // Each may hold megabytes of a peer's choosing, so none outlives its
         // use until the map fills up.
         map.retain(|_, (at, _)| at.elapsed() < self.ttl);
-        if map.len() >= self.max_entries {
+        if map.len() >= CACHE_ENTRIES {
             map.clear();
         }
         map.insert(key, (Instant::now(), outcome));
@@ -133,16 +130,14 @@ impl<T> PeerCallCache<T> {
     }
 }
 
-static LIST_CACHE: LazyLock<PeerCallCache<PartialListing<MergeRequestMeta>>> =
-    LazyLock::new(|| PeerCallCache::new(LIST_TTL, LIST_CACHE_ENTRIES));
-static DETAIL_CACHE: LazyLock<PeerCallCache<MrDetail>> =
-    LazyLock::new(|| PeerCallCache::new(DETAIL_TTL, DETAIL_CACHE_ENTRIES));
+static LIST_CACHE: LazyLock<PeerCallCache<PeerList>> = LazyLock::new(|| PeerCallCache::new(LIST_TTL));
+static DETAIL_CACHE: LazyLock<PeerCallCache<MrDetail>> = LazyLock::new(|| PeerCallCache::new(DETAIL_TTL));
 
 async fn fetch_remote_pull_requests(
     peer: &CheckedPeerUrl,
     repo_name: &str,
     credential_secret: Option<&str>,
-) -> Result<PartialListing<MergeRequestMeta>> {
+) -> Result<PeerList> {
     let client = http_client(peer)?;
     let url = format!("{}/_api/pulls", peer.url().trim_end_matches('/'));
     let mut req = client.get(&url).query(&[("repo", repo_name)]);
@@ -154,11 +149,14 @@ async fn fetch_remote_pull_requests(
         bail!("{url} returned {}", resp.status());
     }
     let unreadable = unreadable_in(resp.headers());
-    let items = resp
-        .json()
-        .await
-        .with_context(|| format!("{url} returned malformed JSON"))?;
-    Ok(PartialListing { items, unreadable })
+    let omitted = omitted_in(resp.headers());
+    let body = read_capped(resp, &url).await?;
+    let listed: Listed = serde_json::from_slice(&body).with_context(|| format!("{url} returned malformed JSON"))?;
+    Ok(PeerList {
+        prs: listed.prs,
+        unreadable,
+        omitted: omitted.saturating_add(listed.dropped),
+    })
 }
 
 async fn fetch_remote_pull_request_detail(
@@ -185,7 +183,7 @@ async fn fetch_remote_pull_request_detail(
         .with_context(|| format!("{url} returned malformed JSON"))
 }
 
-/// The body, refused once it passes [`MAX_DETAIL_BYTES`] instead of buffered
+/// The body, refused once it passes [`MAX_PEER_BYTES`] instead of buffered
 /// whole.
 async fn read_capped(mut resp: reqwest::Response, url: &str) -> Result<Vec<u8>> {
     let mut body = Vec::new();
@@ -194,12 +192,72 @@ async fn read_capped(mut resp: reqwest::Response, url: &str) -> Result<Vec<u8>> 
         .await
         .with_context(|| format!("{url} broke off its answer"))?
     {
-        if body.len() + chunk.len() > MAX_DETAIL_BYTES {
-            bail!("{url} returned more than {MAX_DETAIL_BYTES} bytes");
+        if body.len() + chunk.len() > MAX_PEER_BYTES {
+            bail!("{url} returned more than {MAX_PEER_BYTES} bytes");
         }
         body.extend_from_slice(&chunk);
     }
     Ok(body)
+}
+
+/// A peer's list as the tab shows it.
+struct PeerList {
+    prs: Vec<ListedPull>,
+    unreadable: usize,
+    /// By the peer, and here.
+    omitted: usize,
+}
+
+/// What the tab shows of a merge request. The rest of what the peer sends,
+/// descriptions above all, would only take up room in [`LIST_CACHE`].
+#[derive(Deserialize)]
+struct ListedPull {
+    #[serde(default)]
+    number: u64,
+    #[serde(default)]
+    title: String,
+    #[serde(default)]
+    status: MrStatus,
+    #[serde(default)]
+    author: String,
+}
+
+/// The first [`MrList::MAX_ENTRIES`] of a peer's list, which are the newest,
+/// for the same reasons as [`PeerDetail`].
+struct Listed {
+    prs: Vec<ListedPull>,
+    dropped: usize,
+}
+
+impl<'de> Deserialize<'de> for Listed {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Pulls;
+
+        impl<'de> Visitor<'de> for Pulls {
+            type Value = Listed;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("an array")
+            }
+
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Listed, A::Error> {
+                let mut prs = Vec::new();
+                while prs.len() < MrList::MAX_ENTRIES {
+                    match seq.next_element()? {
+                        Some(pr) => prs.push(pr),
+                        None => return Ok(Listed { prs, dropped: 0 }),
+                    }
+                }
+                let mut dropped = 0;
+                while seq.next_element::<IgnoredAny>()?.is_some() {
+                    dropped += 1;
+                }
+                Ok(Listed { prs, dropped })
+            }
+        }
+
+        deserializer.deserialize_seq(Pulls)
+    }
 }
 
 /// [`MrDetail`] as a peer sends it, holding only the newest
@@ -320,6 +378,7 @@ pub(super) async fn render_remote_pulls_list(
 
     Ok(html! {
         (unreadable_notice(prs.unreadable, remote_pulls_t::unreadable_pulls_warning, locale))
+        (unreadable_notice(prs.omitted, remote_pulls_t::omitted_pulls_notice, locale))
         div class="table-scroll" {
         table class="list" {
             tr {
@@ -328,7 +387,7 @@ pub(super) async fn render_remote_pulls_list(
                 th { (pulls_t::status_column(locale)) }
                 th { (pulls_t::author_column(locale)) }
             }
-            @if prs.items.is_empty() {
+            @if prs.prs.is_empty() && prs.unreadable == 0 && prs.omitted == 0 {
                 tr { td colspan="4" {
                     div class="empty-state" {
                         span class="empty-state-icon" { (crate::webui::icons::fork()) }
@@ -336,7 +395,7 @@ pub(super) async fn render_remote_pulls_list(
                     }
                 } }
             }
-            @for pr in prs.items.iter() {
+            @for pr in prs.prs.iter() {
                 tr {
                     td { (pr.number) }
                     td { a href=(repo_link(link_name, "merge", "").number(pr.number).to_string()) { (pr.title) } }

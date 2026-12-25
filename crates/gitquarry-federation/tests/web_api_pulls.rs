@@ -470,8 +470,8 @@ async fn a_write_token_stored_before_the_merge_permission_only_writes() {
     assert_eq!(merged.load(Ordering::SeqCst), 0);
 }
 
-/// The answer is a bare array, so the count of merge requests core couldn't
-/// read reaches the caller as core sent it (#918).
+/// The answer is a bare array, so the counts of merge requests core couldn't
+/// read (#918) and had no room for reach the caller as core sent them.
 #[tokio::test]
 async fn the_list_passes_on_how_many_merge_requests_core_left_out() {
     let core = axum::Router::new()
@@ -485,7 +485,7 @@ async fn the_list_passes_on_how_many_merge_requests_core_left_out() {
             "/_internal/merge-requests/list",
             axum::routing::get(|| async {
                 (
-                    [("x-gitquarry-unreadable", "2")],
+                    [("x-gitquarry-unreadable", "2"), ("x-gitquarry-omitted", "9")],
                     axum::Json(serde_json::json!([{ "number": 1 }])),
                 )
             }),
@@ -501,4 +501,5 @@ async fn the_list_passes_on_how_many_merge_requests_core_left_out() {
 
     assert_eq!(page.status, StatusCode::OK, "{}", page.body);
     assert_eq!(page.headers["x-gitquarry-unreadable"], "2");
+    assert_eq!(page.headers["x-gitquarry-omitted"], "9");
 }

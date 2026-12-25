@@ -906,3 +906,85 @@ async fn a_thread_of_many_short_comments_is_cut_by_their_number() {
     assert_eq!(detail.comments_omitted, 3);
     assert_eq!(detail.comments[0].body, "3");
 }
+
+/// Stores merge requests `1..=count` of `target`, each with the description
+/// `describe` gives its number.
+async fn store_merge_requests(
+    ctx: &gitquarry_core::app::AppContext,
+    target: &gitquarry_core::app::ResolvedRepo,
+    count: u64,
+    describe: impl Fn(u64) -> String,
+) {
+    use gitquarry_core::storage::merge_requests::{MergeRequestMeta, put_merge_request};
+
+    for number in 1..=count {
+        let mr = MergeRequestMeta {
+            number,
+            description: describe(number),
+            ..Default::default()
+        };
+        let stored = put_merge_request(ctx.backend().as_ref(), &ctx.cipher, &target.uid, &mr, None).await;
+        assert_eq!(stored.unwrap(), Cas::Ok);
+    }
+}
+
+/// The numbers a peer is given of `acme/demo`, how many it is told are
+/// missing, and the length of the answer.
+async fn listed(ctx: &Arc<gitquarry_core::app::AppContext>) -> (Vec<u64>, Option<String>, usize) {
+    let resp = handler_mr_list(State(Arc::clone(ctx)), query(&[("repo", "acme/demo")])).await;
+    let omitted = resp
+        .headers()
+        .get("x-gitquarry-omitted")
+        .map(|count| count.to_str().unwrap().to_string());
+    let (status, json) = body_status(resp).await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    let numbers = json.as_array().unwrap().iter().map(|mr| mr["number"].as_u64().unwrap());
+    (numbers.collect(), omitted, json.to_string().len())
+}
+
+#[tokio::test]
+async fn a_peer_is_listed_the_newest_of_too_many_merge_requests() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = Arc::new(gitquarry_test_support::ctx(dir.path()));
+    let target = gitquarry_test_support::repo(&ctx, "acme/demo").await;
+    store_merge_requests(&ctx, &target, 500, |_| String::new()).await;
+
+    let (numbers, omitted, _) = listed(&ctx).await;
+    assert_eq!(numbers, (1..=500).rev().collect::<Vec<_>>());
+    assert_eq!(omitted, None);
+
+    // Numbers sort as text in the bucket, where 1000 comes before 999.
+    let newer = gitquarry_core::storage::merge_requests::MergeRequestMeta {
+        number: 1000,
+        ..Default::default()
+    };
+    gitquarry_core::storage::merge_requests::put_merge_request(
+        ctx.backend().as_ref(),
+        &ctx.cipher,
+        &target.uid,
+        &newer,
+        None,
+    )
+    .await
+    .unwrap();
+    let (numbers, omitted, _) = listed(&ctx).await;
+    assert_eq!(numbers.len(), 500);
+    assert_eq!(numbers[..2], [1000, 500]);
+    assert_eq!(omitted.as_deref(), Some("1"));
+}
+
+#[tokio::test]
+async fn a_peer_s_list_of_long_merge_requests_is_cut_by_size() {
+    const COUNT: u64 = 20;
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = Arc::new(gitquarry_test_support::ctx(dir.path()));
+    let target = gitquarry_test_support::repo(&ctx, "acme/demo").await;
+    store_merge_requests(&ctx, &target, COUNT, |_| "x".repeat(200 * 1024)).await;
+
+    let (numbers, omitted, sent) = listed(&ctx).await;
+
+    assert!(sent <= 2 * 1024 * 1024, "{sent} bytes sent");
+    let omitted: u64 = omitted.expect("some are left out").parse().unwrap();
+    assert!(omitted < COUNT);
+    assert_eq!(numbers, (omitted + 1..=COUNT).rev().collect::<Vec<_>>());
+}

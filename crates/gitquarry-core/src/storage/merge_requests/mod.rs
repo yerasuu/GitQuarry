@@ -21,7 +21,7 @@ use super::undecodable::{Undecodable, is_undecodable};
 use super::{Backend, Cas, REPOS_PREFIX};
 use crate::crypto::Cipher;
 use anyhow::{Context, Result, bail};
-use gitquarry_wire::PartialListing;
+use gitquarry_wire::{MrList, PartialListing};
 use s3db::Collection;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -143,6 +143,41 @@ pub async fn list_readable_merge_requests(
     scan_merge_requests(backend, cipher, uid, Undecodable::Skip).await
 }
 
+/// The newest MRs that fit in [`MrList::MAX_ENTRIES`] and
+/// [`MrList::MAX_BYTES`], for an answer that has no second page. The rest
+/// isn't read.
+///
+/// # Errors
+///
+/// As [`list_readable_merge_requests`].
+pub async fn list_newest_merge_requests(backend: &dyn Backend, cipher: &Cipher, uid: &Uid) -> Result<MrList> {
+    let collection = merges_collection(uid);
+    let mut names = merge_request_names(&collection, backend).await?;
+    // The bucket sorts them as text, 1000 before 999.
+    names.sort_by_cached_key(|name| std::cmp::Reverse(name.parse::<u64>().ok()));
+    let limit = TailLimit {
+        entries: MrList::MAX_ENTRIES,
+        bytes: MrList::MAX_BYTES,
+    };
+    let ThreadTail {
+        items,
+        unreadable,
+        omitted,
+    } = super::thread::read_within(&collection, names, backend, cipher, limit).await?;
+    Ok(MrList {
+        items,
+        unreadable,
+        omitted,
+    })
+}
+
+/// The names in `collection` that are an MR's.
+async fn merge_request_names(collection: &Collection, backend: &dyn Backend) -> Result<Vec<String>> {
+    let mut names = collection.list_names(backend).await?;
+    names.retain(|name| name != COUNTER_KEY && !name.contains('/'));
+    Ok(names)
+}
+
 async fn scan_merge_requests(
     backend: &Arc<dyn Backend>,
     cipher: &Arc<Cipher>,
@@ -150,12 +185,7 @@ async fn scan_merge_requests(
     undecodable: Undecodable,
 ) -> Result<PartialListing<MergeRequestMeta>> {
     let collection = merges_collection(uid);
-    let names: Vec<String> = collection
-        .list_names(backend.as_ref())
-        .await?
-        .into_iter()
-        .filter(|name| name != COUNTER_KEY && !name.contains('/'))
-        .collect();
+    let names = merge_request_names(&collection, backend.as_ref()).await?;
 
     let mut set = tokio::task::JoinSet::new();
     for name in names {

@@ -328,14 +328,23 @@ async fn a_pull_request_page_warns_of_what_the_peer_could_not_read() {
 
 /// Merge request 1 as shown when the peer answers its detail with `answer`.
 async fn pull_request_page(answer: axum::routing::MethodRouter) -> gitquarry_test_support::Page {
+    peer_page("/_api/pulls/detail", answer, "merge&number=1").await
+}
+
+/// The merge request tab when the peer answers its list with `answer`.
+async fn pull_requests_page(answer: axum::routing::MethodRouter) -> gitquarry_test_support::Page {
+    peer_page("/_api/pulls", answer, "merges").await
+}
+
+async fn peer_page(route: &str, answer: axum::routing::MethodRouter, view: &str) -> gitquarry_test_support::Page {
     let dir_b = tempfile::tempdir().unwrap();
     let git_base_url = git_peer(dir_b.path()).await;
-    let web_base_url = serve(axum::Router::new().route("/_api/pulls/detail", answer)).await;
+    let web_base_url = serve(axum::Router::new().route(route, answer)).await;
     let federation = federation_knowing(web_base_url, git_base_url).await;
     let dir_a = tempfile::tempdir().unwrap();
     let (app, alice) = instance(dir_a.path(), federation, PeerTransport::AllowInsecure).await;
     alice
-        .get(&app, "/_remote/instance-b/acme/demo?view=merge&number=1")
+        .get(&app, &format!("/_remote/instance-b/acme/demo?view={view}"))
         .await
 }
 
@@ -393,29 +402,77 @@ async fn only_the_newest_entries_of_a_peer_s_endless_thread_are_kept() {
     assert!(page.body.contains("25 comments"), "{}", page.body);
 }
 
-#[tokio::test]
-async fn a_peer_s_oversized_answer_is_not_read_to_its_end() {
-    const CHUNK: usize = 1024 * 1024;
-    const CHUNKS: usize = 64;
-    let sent = Arc::new(AtomicUsize::new(0));
-    let counter = Arc::clone(&sent);
-    let page = pull_request_page(axum::routing::get(move || {
-        let counter = Arc::clone(&counter);
+/// `CHUNKS` MiB of JSON between `open` and `close`, counting in `sent` those
+/// that were asked for.
+fn endless(open: &'static str, close: &'static str, sent: &Arc<AtomicUsize>) -> axum::routing::MethodRouter {
+    let sent = Arc::clone(sent);
+    axum::routing::get(move || {
+        let counter = Arc::clone(&sent);
         async move {
             let filler = futures::stream::iter(0..CHUNKS).map(move |_| {
                 counter.fetch_add(1, Ordering::SeqCst);
-                "x".repeat(CHUNK)
+                "x".repeat(1024 * 1024)
             });
-            let body = futures::stream::once(async { r#"{"mr":{"number":1},"filler":""#.to_string() })
+            let body = futures::stream::once(async move { open.to_string() })
                 .chain(filler)
-                .chain(futures::stream::once(async { r#""}"#.to_string() }))
+                .chain(futures::stream::once(async move { close.to_string() }))
                 .map(Ok::<_, std::io::Error>);
             axum::body::Body::from_stream(body)
         }
-    }))
-    .await;
+    })
+}
+
+const CHUNKS: usize = 64;
+
+#[tokio::test]
+async fn a_peer_s_oversized_answer_is_not_read_to_its_end() {
+    let sent = Arc::new(AtomicUsize::new(0));
+    let page = pull_request_page(endless(r#"{"mr":{"number":1},"filler":""#, r#""}"#, &sent)).await;
 
     assert_eq!(page.status, StatusCode::BAD_REQUEST, "{}", page.body);
     let sent = sent.load(Ordering::SeqCst);
     assert!(sent < CHUNKS, "all {sent} MiB were read");
+}
+
+#[tokio::test]
+async fn a_peer_s_oversized_list_is_not_read_to_its_end() {
+    let sent = Arc::new(AtomicUsize::new(0));
+    let page = pull_requests_page(endless(r#"[{"number":1,"filler":""#, r#""}]"#, &sent)).await;
+
+    assert_eq!(page.status, StatusCode::BAD_REQUEST);
+    let sent = sent.load(Ordering::SeqCst);
+    assert!(sent < CHUNKS, "all {sent} MiB were read");
+}
+
+/// The list comes newest first, so its start is what is worth keeping of one
+/// from a peer that doesn't cut it.
+#[tokio::test]
+async fn only_the_start_of_a_peer_s_endless_list_is_kept() {
+    const KEPT: usize = 500;
+    let page = pull_requests_page(axum::routing::get(|| async {
+        let listed: Vec<_> = (0..KEPT + 25)
+            .map(|i| serde_json::json!({ "number": i, "title": format!("title-{i}.") }))
+            .collect();
+        ([("x-gitquarry-omitted", "7")], axum::Json(listed))
+    }))
+    .await;
+
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    assert!(page.body.contains("title-0."));
+    assert!(page.body.contains(&format!("title-{}.", KEPT - 1)));
+    assert!(!page.body.contains(&format!("title-{KEPT}.")));
+    // What the peer left out and what was dropped here.
+    assert!(page.body.contains("32 pull requests"), "{}", page.body);
+}
+
+#[tokio::test]
+async fn a_list_the_peer_left_everything_out_of_does_not_look_empty() {
+    let page = pull_requests_page(axum::routing::get(|| async {
+        ([("x-gitquarry-omitted", "1")], axum::Json(serde_json::json!([])))
+    }))
+    .await;
+
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    assert!(page.body.contains("1 pull requests"), "{}", page.body);
+    assert!(!page.body.contains("(no pull requests"), "{}", page.body);
 }

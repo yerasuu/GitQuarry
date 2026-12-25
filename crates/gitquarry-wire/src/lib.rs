@@ -24,9 +24,12 @@ mod uid;
 
 pub use audit::{AUDIT_HEADER, AuditNote, take_audit, with_audit};
 pub use instance::InstanceInfo;
-pub use listing::{PartialListing, UNREADABLE_HEADER, unreadable_in, with_unreadable};
+pub use listing::{
+    OMITTED_HEADER, PartialListing, UNREADABLE_HEADER, omitted_in, unreadable_in, with_omitted, with_unreadable,
+};
 pub use merge_request::{
-    CommentAnchor, DiffSide, MergeRequestMeta, MergeStrategy, MrComment, MrDetail, MrReview, MrStatus, ReviewVerdict,
+    CommentAnchor, DiffSide, MergeRequestMeta, MergeStrategy, MrComment, MrDetail, MrList, MrReview, MrStatus,
+    ReviewVerdict,
 };
 pub use repo::RepoSummary;
 pub use uid::Uid;

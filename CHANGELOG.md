@@ -1079,6 +1079,7 @@ serves for the running version.
 - Adding an SSH key or an email address that is already in use no longer says that it belongs to another user.
 - Two accounts adding the same SSH key, or the same additional email address, at the same moment no longer both keep it, which made SSH sign one of them in as the other: one of the two is refused. An account created with a key that another one takes at that moment isn't created.
 - A merge request with a very long thread can still be opened from another instance: `/_api/pulls/detail` sends the newest 500 comments and 500 reviews at most, 1 MiB of each, and says how many it leaves out in `comments_omitted` and `reviews_omitted`, which the page of a remote merge request shows. It read and sent all of them, so whoever could comment could make the merge request impossible to open from other instances and use up the server's memory. That page also stops reading a peer's answer at 8 MiB, instead of keeping whatever the peer sent.
+- The merge request tab of a remote repository stops reading a peer's list at 8 MiB and shows its first 500 merge requests, instead of keeping whatever the peer sent, which let a hostile one use up the server's memory. `/_api/pulls` now sends the newest 500 merge requests at most, up to 2 MiB, and says how many it leaves out in the `X-Gitquarry-Omitted` header, which that tab shows.
 
 ### Upgrade notes
 

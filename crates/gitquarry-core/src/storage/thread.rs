@@ -127,7 +127,7 @@ async fn scan_thread<T: serde::de::DeserializeOwned + Default + Send + 'static>(
     })
 }
 
-/// How much of a thread [`list_newest_readable`] gives.
+/// How much of a listing [`list_newest_readable`] gives.
 pub struct TailLimit {
     pub entries: usize,
     /// Of the entries as JSON.
@@ -136,7 +136,7 @@ pub struct TailLimit {
 
 /// The end of a thread, as [`list_newest_readable`] gives it.
 pub struct ThreadTail<T> {
-    /// Oldest first.
+    /// Oldest first, or in the order of the names [`read_within`] was given.
     pub items: Vec<T>,
     /// Entries that can't be parsed, among those that were read.
     pub unreadable: usize,
@@ -144,7 +144,7 @@ pub struct ThreadTail<T> {
     pub omitted: usize,
 }
 
-/// Entries [`list_newest_readable`] reads at once, and so holds beyond the
+/// Entries [`read_within`] reads at once, and so holds beyond the
 /// ones it keeps.
 const TAIL_READS: usize = 32;
 
@@ -163,10 +163,29 @@ pub async fn list_newest_readable<T: Serialize + serde::de::DeserializeOwned + D
     cipher: &Cipher,
     limit: TailLimit,
 ) -> Result<ThreadTail<T>> {
-    let names = collection.list_names(backend).await?;
+    let mut names = collection.list_names(backend).await?;
+    names.reverse();
+    let mut tail = read_within(&collection, names, backend, cipher, limit).await?;
+    tail.items.reverse();
+    Ok(tail)
+}
+
+/// The first of `names`, in their order, that fit in `limit`, reading none of
+/// the rest: what [`list_newest_readable`] is made of, for records whose names
+/// sort some other way.
+///
+/// # Errors
+///
+/// As [`list_readable_thread`].
+pub(super) async fn read_within<T: Serialize + serde::de::DeserializeOwned + Default>(
+    collection: &Collection,
+    names: Vec<String>,
+    backend: &dyn Backend,
+    cipher: &Cipher,
+    limit: TailLimit,
+) -> Result<ThreadTail<T>> {
     let mut omitted = names.len();
-    let collection = &collection;
-    let mut reads = stream::iter(names.into_iter().rev().take(limit.entries))
+    let mut reads = stream::iter(names.into_iter().take(limit.entries))
         .map(|key| async move {
             let read = collection.get::<T>(backend, cipher, &key).await;
             (key, read)
@@ -178,7 +197,7 @@ pub async fn list_newest_readable<T: Serialize + serde::de::DeserializeOwned + D
     while let Some((key, read)) = reads.next().await {
         match read {
             Ok((Some(value), _etag)) => {
-                let len = serde_json::to_vec(&value).context("measuring a thread entry")?.len() + 1;
+                let len = serde_json::to_vec(&value).context("measuring a listed record")?.len() + 1;
                 let Some(left) = room.checked_sub(len) else {
                     break;
                 };
@@ -188,14 +207,14 @@ pub async fn list_newest_readable<T: Serialize + serde::de::DeserializeOwned + D
             // Deleted since the listing, as in `scan_thread`.
             Ok((None, _etag)) => {}
             Err(e) if is_undecodable(&e) => {
-                tracing::warn!(target: "gitquarry_core::storage::thread", entry = %key, error = %format!("{e:#}"), "a thread entry can't be parsed; left out of a listing");
+                let record = collection.key(&key).unwrap_or(key);
+                tracing::warn!(target: "gitquarry_core::storage::thread", %record, error = %format!("{e:#}"), "a record can't be parsed; left out of a listing");
                 unreadable += 1;
             }
-            Err(e) => return Err(e.context(format!("reading thread entry {key}"))),
+            Err(e) => return Err(e.context(format!("reading listed record {key}"))),
         }
         omitted -= 1;
     }
-    items.reverse();
     Ok(ThreadTail {
         items,
         unreadable,
