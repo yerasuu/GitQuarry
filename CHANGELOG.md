@@ -232,6 +232,7 @@ serves for the running version.
 
 ### Fixed
 
+- Sister instances keep working after a bucket is moved from the local `files` engine with `s3db-local-migrate`: each side's calls were refused until the peer was unlinked and the handshake repeated. The secret goes back to its place the first time it is read.
 - A backup of a bucket on the local `files` engine carries the secrets shared with sister instances. Every run failed to copy them, ended as partial, and left them out of the replica and of the snapshots.
 - The deletion preview of an external mirror says that the first run with `deletions` on deletes and queues nothing, instead of listing what it would delete.
 - An issue or merge request page looks all the `#N`/`!N` mentions of its thread up in one go instead of comment by comment, and links at most 200 distinct ones per page.

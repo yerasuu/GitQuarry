@@ -185,10 +185,52 @@ async fn stored_credential(
     user_uid: &Uid,
     peer_name: &str,
 ) -> Result<Option<PeerCredential>> {
-    Ok(peer_tokens_collection(user_uid)
-        .get::<PeerCredential>(backend, cipher, peer_name)
-        .await?
-        .0)
+    let collection = peer_tokens_collection(user_uid);
+    let (stored, _) = collection.get::<PeerCredential>(backend, cipher, peer_name).await?;
+    if stored.is_some() || *user_uid != Uid::default() {
+        return Ok(stored);
+    }
+    if !restore_double_slash(backend, cipher, &collection, peer_name).await? {
+        return Ok(None);
+    }
+    Ok(collection.get::<PeerCredential>(backend, cipher, peer_name).await?.0)
+}
+
+/// Where the `files` engine lists the instance's own credential for
+/// `peer_name`, and so where a copy of such a bucket made key by key
+/// (`s3db-local-migrate`) has it.
+fn single_slash_key(peer_name: &str) -> String {
+    format!("{PEER_TOKENS_PREFIX}{peer_name}.json")
+}
+
+/// Moves the instance credential of a bucket that left the `files` engine back
+/// to the key it was sealed for: every sister's calls would be refused without
+/// it, and no backup could open it. `false` if there is none to move. Only to
+/// be called with nothing at that key: on `files` itself both are one object.
+///
+/// # Errors
+///
+/// A bucket error, or an object that wasn't sealed for that key, left alone.
+async fn restore_double_slash(
+    backend: &dyn Backend,
+    cipher: &Cipher,
+    collection: &Collection,
+    peer_name: &str,
+) -> Result<bool> {
+    let listed = single_slash_key(peer_name);
+    let (sealed, Some(etag)) = backend.get(&listed).await? else {
+        return Ok(false);
+    };
+    let key = collection.key(peer_name)?;
+    cipher
+        .open(&key, &sealed)
+        .with_context(|| format!("opening {listed} as the credential of {key}"))?;
+    if backend.put_cas(&key, sealed, None).await? == Cas::Ok
+        && let Err(e) = backend.delete_cas(&listed, &etag).await
+    {
+        tracing::warn!(target: "gitquarry_federation::peer_tokens", key = %listed, error = %format!("{e:#}"), "couldn't delete the old copy of a sister's secret; unlinking the peer does");
+    }
+    Ok(true)
 }
 
 /// Every peer this `user_uid` has a credential linked for, sorted by peer
@@ -248,12 +290,12 @@ pub async fn delete_peer_credential(
     Ok(())
 }
 
-/// The instance credential in a bucket copied from the `files` engine, which
-/// lists it with a single slash, to one that tells that key from the
-/// collection's own `//`. Straight on the bucket: it was sealed for the `//`
-/// key, so [`Collection::delete`] couldn't open it under this one.
+/// The instance credential under [`single_slash_key`], in a bucket that tells
+/// that key from the collection's own `//`. Straight on the bucket: it was
+/// sealed for the `//` key, so [`Collection::delete`] couldn't open it under
+/// this one.
 async fn delete_single_slash_secret(backend: &dyn Backend, peer_name: &str) -> Result<()> {
-    let deleted = backend.delete(&format!("{PEER_TOKENS_PREFIX}{peer_name}.json")).await?;
+    let deleted = backend.delete(&single_slash_key(peer_name)).await?;
     if deleted.confirmed < deleted.attempted {
         bail!("the bucket didn't confirm the delete");
     }
