@@ -636,3 +636,26 @@ async fn refs_a_full_record_leaves_out_are_warned_about_in_the_viewers_language(
         assert!(html.contains("refs/tags/v9"), "{locale}: {html}");
     }
 }
+
+#[tokio::test]
+async fn the_mirror_form_stacks_each_field_under_its_own_label() {
+    let gq = Instance::new().await;
+    let html = mirrors_page(&gq).await;
+    for (name, text) in [
+        ("label", "label"),
+        ("remote_url", "remote url"),
+        ("token", "token"),
+        ("provider", "provider"),
+        ("direction", "direction"),
+        ("branch_patterns", "branch patterns"),
+        ("sync_priority", "priority (0-100)"),
+    ] {
+        let start = format!(r#"<div class="field"><label for="mirror-new-{name}">{text}"#);
+        assert!(html.contains(&start), "{name}: {html}");
+        assert!(html.contains(&format!(r#"id="mirror-new-{name}""#)), "{name}: {html}");
+    }
+    assert!(
+        html.contains(r#"<div class="field"><label><input type="checkbox" name="mirror_enabled""#),
+        "{html}"
+    );
+}

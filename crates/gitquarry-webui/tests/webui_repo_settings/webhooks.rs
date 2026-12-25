@@ -400,3 +400,29 @@ async fn the_form_subscribes_to_new_commits_on_merge_requests_on_their_own() {
         [WebhookEvent::MergeRequestUpdated].into_iter().collect()
     );
 }
+
+#[tokio::test]
+async fn the_webhook_forms_stack_each_field_under_its_own_label() {
+    let gq = Instance::new().await;
+    let alice = gq.login("alice").await;
+    let page = gq.save(&alice, &create_fields(URL)).await;
+    let id = hooks(&gq).await[0].id.clone();
+
+    for prefix in [
+        "webhook-new-url".to_string(),
+        "webhook-new-secret".to_string(),
+        format!("webhook-{id}-url"),
+    ] {
+        let start = format!(r#"<div class="field"><label for="{prefix}">"#);
+        assert!(page.body.contains(&start), "{prefix}: {}", page.body);
+        assert!(
+            page.body.contains(&format!(r#"id="{prefix}""#)),
+            "{prefix}: {}",
+            page.body
+        );
+    }
+    for name in ["webhook_push", "webhook_active"] {
+        let start = format!(r#"<div class="field"><label><input type="checkbox" name="{name}""#);
+        assert!(page.body.contains(&start), "{name}: {}", page.body);
+    }
+}

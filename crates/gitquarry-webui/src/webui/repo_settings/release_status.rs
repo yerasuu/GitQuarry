@@ -330,10 +330,7 @@ pub(super) fn render_release_status(mirror: &ExternalMirror, links: &[ExternalRe
 pub(super) fn render_sync_releases_field(mirror: &ExternalMirror, supported: bool, locale: Locale) -> Markup {
     html! {
         @if supported {
-            label {
-                input type="checkbox" name="sync_releases" value="1" checked[mirror.sync_releases];
-                " " (gitquarry_i18n::web::repo_settings::mirror_field_label_sync_releases(locale))
-            }
+            (super::checkbox("sync_releases", mirror.sync_releases, &gitquarry_i18n::web::repo_settings::mirror_field_label_sync_releases(locale)))
         } @else {
             p class="hint" { (t::releases_unsupported(locale)) }
         }

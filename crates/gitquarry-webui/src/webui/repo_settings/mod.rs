@@ -65,6 +65,7 @@ use super::{AppError, Flash};
 pub(crate) use authority::{hidden_by_deletion, require_repo_authority};
 use gitquarry_core::auth::entities::{Permission, User};
 use gitquarry_core::storage::remote::Manifest;
+use maud::{Markup, html};
 /// Re-exported so `webui::repo`'s own GET handler (a sibling module, not a
 /// descendant of this one) can fetch the same data
 /// [`handler_repo_conf_post`] does without `mirrors` itself needing to be
@@ -82,6 +83,19 @@ pub(crate) use required_reviewers::fetch_reviewers_without_grant;
 pub(crate) use section::{mirrors_on_replica, render_settings_section};
 pub(crate) use submit::handler_repo_conf_post;
 pub(crate) use webhooks::{DeliveryLog, fetch_delivery_log};
+
+/// The control sits inside its `label`, so `.field`'s full-width rule for
+/// direct children doesn't stretch the box.
+fn checkbox(name: &str, checked: bool, text: &str) -> Markup {
+    html! {
+        div class="field" {
+            label {
+                input type="checkbox" name=(name) value="1" checked[checked];
+                " " (text)
+            }
+        }
+    }
+}
 
 /// What each `save_*` helper below reports back, instead of a
 /// `Flash<'static>` directly: locale-resolved messages (the CAS conflict,

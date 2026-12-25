@@ -294,6 +294,8 @@ msg!(mirror_token_placeholder_unchanged() {
     Locale::Es => "sin cambios (dejar en blanco)",
     Locale::En => "unchanged (leave blank)",
 });
+msg!(mirror_field_label_provider() { Locale::Es => "proveedor", Locale::En => "provider" });
+msg!(mirror_field_label_direction() { Locale::Es => "dirección", Locale::En => "direction" });
 msg!(mirror_field_label_label() { Locale::Es => "etiqueta", Locale::En => "label" });
 msg!(mirror_label_placeholder() { Locale::Es => "backup en github", Locale::En => "github backup" });
 msg!(mirror_field_label_enabled() { Locale::Es => "habilitado", Locale::En => "enabled" });

@@ -449,6 +449,9 @@ fn render_mirror_form(
     let resolves_on_its_own = [m.on_diverge.branches, m.on_diverge.tags, m.on_diverge.releases]
         .iter()
         .any(|level| *level != OnDiverge::Manual);
+    // One form per mirror on the page, so ids carry the mirror's.
+    let id_prefix = if mirror_id.is_empty() { "new" } else { mirror_id };
+    let id = |name: &str| format!("mirror-{id_prefix}-{name}");
     html! {
         form method="post" action=(&action_url) {
             (PreEscaped(csrf))
@@ -457,78 +460,75 @@ fn render_mirror_form(
                 input type="hidden" name="mirror_id" value=(mirror_id);
                 input type="hidden" name="mirror_etag" value=(etag);
             }
-            label {
-                (t::mirror_field_label_label(locale)) " "
-                input name="label" value=(label) placeholder=(t::mirror_label_placeholder(locale));
+            div class="field" {
+                label for=(id("label")) { (t::mirror_field_label_label(locale)) }
+                input name="label" value=(label) placeholder=(t::mirror_label_placeholder(locale)) id=(id("label"));
             }
-            label {
-                (t::mirror_field_label_url(locale)) " "
-                input type="url" name="remote_url" value=(remote_url) required size="40" placeholder=(t::mirror_url_placeholder(locale));
+            div class="field" {
+                label for=(id("remote_url")) { (t::mirror_field_label_url(locale)) }
+                input type="url" name="remote_url" value=(remote_url) required size="40" placeholder=(t::mirror_url_placeholder(locale)) id=(id("remote_url"));
             }
-            label {
-                (t::mirror_field_label_token(locale)) " "
+            div class="field" {
+                label for=(id("token")) { (t::mirror_field_label_token(locale)) }
                 input type="password" name="token" size="24"
-                    placeholder=(if mirror_id.is_empty() { t::mirror_token_placeholder_new(locale) } else { t::mirror_token_placeholder_unchanged(locale) });
+                    placeholder=(if mirror_id.is_empty() { t::mirror_token_placeholder_new(locale) } else { t::mirror_token_placeholder_unchanged(locale) }) id=(id("token"));
                 @if !mirror_id.is_empty() {
-                    " " span class="hint" { (gitquarry_i18n::shared::settings::mirror_token_host_change_hint(locale)) }
+                    span class="hint" { (gitquarry_i18n::shared::settings::mirror_token_host_change_hint(locale)) }
                 }
             }
-            select name="provider" {
-                option value="github" selected[provider == ExternalMirrorProvider::GitHub] { "GitHub" }
-                option value="gitlab" selected[provider == ExternalMirrorProvider::GitLab] { "GitLab" }
-                option value="codeberg" selected[provider == ExternalMirrorProvider::Codeberg] { (provider_label(ExternalMirrorProvider::Codeberg)) }
-                option value="other" selected[provider == ExternalMirrorProvider::Other] { "other" }
+            div class="field" {
+                label for=(id("provider")) { (t::mirror_field_label_provider(locale)) }
+                select name="provider" id=(id("provider")) {
+                    option value="github" selected[provider == ExternalMirrorProvider::GitHub] { "GitHub" }
+                    option value="gitlab" selected[provider == ExternalMirrorProvider::GitLab] { "GitLab" }
+                    option value="codeberg" selected[provider == ExternalMirrorProvider::Codeberg] { (provider_label(ExternalMirrorProvider::Codeberg)) }
+                    option value="other" selected[provider == ExternalMirrorProvider::Other] { "other" }
+                }
             }
-            select name="direction" {
-                option value="bidirectional" selected[direction == SyncDirection::Bidirectional] { (t::direction_bidirectional_option(locale)) }
-                option value="push_only" selected[direction == SyncDirection::PushOnly] { (t::direction_push_only_option(locale)) }
-                option value="pull_only" selected[direction == SyncDirection::PullOnly] { (t::direction_pull_only_option(locale)) }
+            div class="field" {
+                label for=(id("direction")) { (t::mirror_field_label_direction(locale)) }
+                select name="direction" id=(id("direction")) {
+                    option value="bidirectional" selected[direction == SyncDirection::Bidirectional] { (t::direction_bidirectional_option(locale)) }
+                    option value="push_only" selected[direction == SyncDirection::PushOnly] { (t::direction_push_only_option(locale)) }
+                    option value="pull_only" selected[direction == SyncDirection::PullOnly] { (t::direction_pull_only_option(locale)) }
+                }
             }
-            label {
-                input type="checkbox" name="mirror_enabled" value="1" checked[m.enabled];
-                " " (t::mirror_field_label_enabled(locale))
-            }
-            label {
-                input type="checkbox" name="sync_merge_requests" value="1" checked[m.sync_merge_requests];
-                " " (t::mirror_field_label_sync_merge_requests(locale))
-            }
+            (super::checkbox("mirror_enabled", m.enabled, &t::mirror_field_label_enabled(locale)))
+            (super::checkbox("sync_merge_requests", m.sync_merge_requests, &t::mirror_field_label_sync_merge_requests(locale)))
             (super::release_status::render_sync_releases_field(m, provider != ExternalMirrorProvider::Other, locale))
-            label {
-                (t::mirror_field_label_branch_patterns(locale)) " "
+            div class="field" {
+                label for=(id("branch_patterns")) { (t::mirror_field_label_branch_patterns(locale)) }
                 input name="branch_patterns" value=(csv(&m.branch_patterns)) size="40"
-                    placeholder=(t::mirror_branch_patterns_placeholder(locale));
+                    placeholder=(t::mirror_branch_patterns_placeholder(locale)) id=(id("branch_patterns"));
             }
-            label {
-                (t::mirror_field_label_tag_patterns(locale)) " "
+            div class="field" {
+                label for=(id("tag_patterns")) { (t::mirror_field_label_tag_patterns(locale)) }
                 input name="tag_patterns" value=(csv(&m.tag_patterns)) size="40"
-                    placeholder=(t::mirror_tag_patterns_placeholder(locale));
+                    placeholder=(t::mirror_tag_patterns_placeholder(locale)) id=(id("tag_patterns"));
             }
-            label {
-                input type="checkbox" name="move_tags" value="1" checked[m.move_tags];
-                " " (t::mirror_field_label_move_tags(locale))
-            }
-            label {
-                (t::mirror_field_label_deletions(locale)) " "
-                select name="deletions" {
+            (super::checkbox("move_tags", m.move_tags, &t::mirror_field_label_move_tags(locale)))
+            div class="field" {
+                label for=(id("deletions")) { (t::mirror_field_label_deletions(locale)) }
+                select name="deletions" id=(id("deletions")) {
                     option value="off" selected[m.deletions == RefDeletionMode::Off] { (t::deletions_off_option(locale)) }
                     option value="confirm" selected[m.deletions == RefDeletionMode::Confirm] { (t::deletions_confirm_option(locale)) }
                     option value="auto" selected[m.deletions == RefDeletionMode::Auto] { (t::deletions_auto_option(locale)) }
                 }
             }
-            label {
-                (t::mirror_field_label_max_deletions(locale)) " "
+            div class="field" {
+                label for=(id("max_deletions_per_run")) { (t::mirror_field_label_max_deletions(locale)) }
                 input type="number" name="max_deletions_per_run" min="1" max=(access::MAX_DELETIONS_PER_RUN)
-                    value=[m.max_deletions_per_run] placeholder=(t::mirror_max_deletions_placeholder(locale));
+                    value=[m.max_deletions_per_run] placeholder=(t::mirror_max_deletions_placeholder(locale)) id=(id("max_deletions_per_run"));
             }
-            label {
-                (t::mirror_field_label_retention_days(locale)) " "
+            div class="field" {
+                label for=(id("applied_retention_days")) { (t::mirror_field_label_retention_days(locale)) }
                 input type="number" name="applied_retention_days" min="1" max=(access::MAX_APPLIED_RETENTION_DAYS)
-                    value=[m.applied_retention_days] placeholder=(t::mirror_retention_days_placeholder(locale));
+                    value=[m.applied_retention_days] placeholder=(t::mirror_retention_days_placeholder(locale)) id=(id("applied_retention_days"));
             }
-            label {
-                (t::mirror_field_label_release_trash_retention(locale)) " "
+            div class="field" {
+                label for=(id("release_trash_retention_days")) { (t::mirror_field_label_release_trash_retention(locale)) }
                 input type="number" name="release_trash_retention_days" min="0" max=(access::MAX_RELEASE_TRASH_RETENTION_DAYS)
-                    value=[m.release_trash_retention_days] placeholder=(t::mirror_retention_days_placeholder(locale));
+                    value=[m.release_trash_retention_days] placeholder=(t::mirror_retention_days_placeholder(locale)) id=(id("release_trash_retention_days"));
             }
             p class="hint" { (t::mirror_deletions_hint(locale)) }
             // Always there, so choosing "automatic" in the select is read
@@ -539,19 +539,18 @@ fn render_mirror_form(
             fieldset {
                 legend { (t::mirror_on_diverge_heading(locale)) }
                 @for (name, class_label, level, syncs) in &on_diverge_classes {
-                    label {
-                        (class_label) " "
-                        select name=(name) {
+                    div class="field" {
+                        label for=(id(name)) { (class_label) }
+                        select name=(name) id=(id(name)) {
                             option value="manual" selected[*level == OnDiverge::Manual] { (t::on_diverge_manual_option(locale)) }
                             option value="local_wins" selected[*level == OnDiverge::LocalWins] { (t::on_diverge_local_wins_option(locale)) }
                             option value="remote_wins" selected[*level == OnDiverge::RemoteWins] { (t::on_diverge_remote_wins_option(locale)) }
                             option value="newest_wins" selected[*level == OnDiverge::NewestWins] { (t::on_diverge_newest_wins_option(locale)) }
                         }
                         @if !syncs {
-                            " " span class="hint" { (t::on_diverge_no_effect_yet(locale)) }
+                            span class="hint" { (t::on_diverge_no_effect_yet(locale)) }
                         }
                     }
-                    " "
                 }
                 p class="hint" { (t::mirror_on_diverge_hint(locale)) }
                 p class="hint" { (t::on_diverge_releases_hint(locale)) }
@@ -560,9 +559,9 @@ fn render_mirror_form(
                     (t::on_diverge_auto_warning(locale))
                 }
             }
-            label {
-                (t::mirror_field_label_sync_priority(locale)) " "
-                input type="number" name="sync_priority" min="0" max=(SyncPriority::MAX) value=(m.sync_priority.0);
+            div class="field" {
+                label for=(id("sync_priority")) { (t::mirror_field_label_sync_priority(locale)) }
+                input type="number" name="sync_priority" min="0" max=(SyncPriority::MAX) value=(m.sync_priority.0) id=(id("sync_priority"));
             }
             p class="hint" { (t::mirror_sync_priority_hint(locale)) }
             button type="submit" {

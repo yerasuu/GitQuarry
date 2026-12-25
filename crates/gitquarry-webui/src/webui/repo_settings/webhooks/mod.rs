@@ -279,14 +279,16 @@ pub(super) fn render_webhooks_section(
             form method="post" action=(&action) data-async data-async-target="#repo-settings-body" {
                 (PreEscaped(csrf))
                 input type="hidden" name="conf_action" value="add_webhook";
-                label { (t::field_url(locale)) " "
-                    input name="webhook_url" type="url" size="60" required value=(retry_add.map_or("", |f| f.webhook_url.as_str())) placeholder="https://";
+                div class="field" {
+                    label for="webhook-new-url" { (t::field_url(locale)) }
+                    input name="webhook_url" type="url" size="60" required value=(retry_add.map_or("", |f| f.webhook_url.as_str())) placeholder="https://" id="webhook-new-url";
                 }
                 (render_event_boxes(|event| retry_add.map_or(event == WebhookEvent::Push, |f| !event_field(f, event).is_empty()), locale))
                 // Never refilled from a retried submit: the secret only ever
                 // travels from the browser to the store.
-                label { (t::field_secret(locale)) " "
-                    input name="webhook_secret" type="password" autocomplete="new-password" size="40" maxlength=(MAX_SECRET_LEN) placeholder=(t::secret_placeholder(locale));
+                div class="field" {
+                    label for="webhook-new-secret" { (t::field_secret(locale)) }
+                    input name="webhook_secret" type="password" autocomplete="new-password" size="40" maxlength=(MAX_SECRET_LEN) placeholder=(t::secret_placeholder(locale)) id="webhook-new-secret";
                 }
                 button type="submit" { (t::add_button(locale)) }
             }
@@ -297,17 +299,19 @@ pub(super) fn render_webhooks_section(
 fn render_edit_form(action: &str, hook: &Webhook, retry: Option<&RepoConfForm>, csrf: &str, locale: Locale) -> Markup {
     let url = retry.map_or(hook.url.as_str(), |f| f.webhook_url.as_str());
     let active = retry.map_or(hook.active, |f| !f.webhook_active.is_empty());
+    // One edit form per webhook on the page, so ids carry the webhook's.
+    let url_id = format!("webhook-{}-url", hook.id);
     html! {
         form method="post" action=(action) data-async data-async-target="#repo-settings-body" {
             (PreEscaped(csrf))
             input type="hidden" name="conf_action" value="edit_webhook";
             input type="hidden" name="webhook_id" value=(hook.id);
-            label { (t::field_url(locale)) " "
-                input name="webhook_url" type="url" size="60" required value=(url);
+            div class="field" {
+                label for=(url_id) { (t::field_url(locale)) }
+                input name="webhook_url" type="url" size="60" required value=(url) id=(url_id);
             }
             (render_event_boxes(|event| retry.map_or(hook.events.contains(&event), |f| !event_field(f, event).is_empty()), locale))
-            label { input type="checkbox" name="webhook_active" value="1" checked[active]; " " (t::field_active(locale)) }
-            " "
+            (super::checkbox("webhook_active", active, &t::field_active(locale)))
             button type="submit" { (t::save_button(locale)) }
         }
     }
@@ -318,11 +322,7 @@ fn render_event_boxes(checked: impl Fn(WebhookEvent) -> bool, locale: Locale) ->
         fieldset {
             legend { (t::field_events(locale)) }
             @for event in WebhookEvent::ALL {
-                label {
-                    input type="checkbox" name=(format!("webhook_{event}")) value="1" checked[checked(event)];
-                    " " (event_label(event, locale))
-                }
-                " "
+                (super::checkbox(&format!("webhook_{event}"), checked(event), &event_label(event, locale)))
             }
         }
     }

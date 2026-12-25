@@ -3,6 +3,7 @@
 
 use crate::webui::repo_link;
 use crate::webui::repo_settings::RepoConfForm;
+use crate::webui::repo_settings::checkbox;
 use gitquarry_i18n::Locale;
 use gitquarry_i18n::web::publish_mirrors as t;
 use gitquarry_mirror_external::publish::{
@@ -146,19 +147,6 @@ impl FormValues {
             passthrough: form.publish_unmapped == "passthrough",
             spdx: form.publish_spdx.clone(),
             allowlist: form.publish_secret_allowlist.clone(),
-        }
-    }
-}
-
-/// The control sits inside its `label`, so `.field`'s full-width rule for
-/// direct children doesn't stretch the box.
-fn checkbox(name: &str, checked: bool, text: &str) -> Markup {
-    html! {
-        div class="field" {
-            label {
-                input type="checkbox" name=(name) value="1" checked[checked];
-                " " (text)
-            }
         }
     }
 }
