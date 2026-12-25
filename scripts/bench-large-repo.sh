@@ -18,13 +18,16 @@
 # stays unchanged, so scripts/bench-delay-proxy.py sits in front of that endpoint.
 #
 # Defaults to just over 10000 commits so the web log at skip=10000 reads a real
-# page rather than an empty one.
+# page rather than an empty one. GQ_BENCH_WEB=0 serves with `[web] enabled =
+# false` and leaves the web log steps out, as there is no page to time.
 set -euo pipefail
 
 commits=${GQ_BENCH_COMMITS:-10100}
 files=${GQ_BENCH_FILES:-20}
 runs=${GQ_BENCH_RUNS:-3}
 latency=${GQ_BENCH_LATENCY_MS:-0}
+web=${GQ_BENCH_WEB:-1}
+case $web in 0 | 1) ;; *) echo "bench: GQ_BENCH_WEB must be 0 or 1" >&2; exit 2 ;; esac
 for value in "$commits" "$files" "$runs"; do
     case $value in
         '' | *[!0-9]* | 0) echo "bench: commit, file and run counts must be positive integers" >&2; exit 2 ;;
@@ -51,6 +54,8 @@ esac
 bin=$(cd "$(dirname "$bin")" && pwd)/$(basename "$bin")
 
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/gq-bench.XXXXXX")
+# Operator commands keep their local mirrors under TMPDIR; this removes them too.
+export TMPDIR="$tmp"
 server_pid=
 proxy_pid=
 cleanup() {
@@ -124,6 +129,7 @@ write_config() {
         printf '[buckets.main]\ndriver = "local"\nengine = "files"\nbucket = "%s"\npassphrase = "%s"\n' \
             "$bucket" "$passphrase" >"$config"
     fi
+    [ "$web" = 1 ] || printf '[web]\nenabled = false\n' >>"$config"
 }
 
 start_proxy() {
@@ -156,94 +162,51 @@ stop_server() {
     server_pid=
 }
 
-# Writes a secret to a 0600 file under $tmp for curl's `--data-urlencode name@file`:
-# a value on the command line is readable by any local user in /proc/*/cmdline.
+# Writes a secret to a 0600 file under $tmp, for `--password-file` and curl's
+# `--data-urlencode name@file`: a value on the command line is readable by any
+# local user in /proc/*/cmdline.
 secret_file() {
     (umask 077 && printf '%s' "$2" >"$tmp/$1")
 }
 
-# The config has no admin yet, so the server runs its setup wizard, which logs a
-# one-time token with the setup URL. The wizard keeps the stored engine and
-# passphrase when they are already in the config, which is why the script writes it.
-setup_admin() {
-    local token=
-    for _ in $(seq 1 300); do
-        token=$(grep -o 'token=[A-Za-z0-9_-]*' "$log" | head -n 1 | cut -d= -f2 || true)
-        [ -n "$token" ] && break
-        sleep 0.1
+gq() {
+    GITQUARRY_CONFIG="$config" "$bin" "$@"
+}
+
+# Commands, not the pages: they also work with the web UI off. They run before
+# the server so that it starts with a user and doesn't ask for the setup wizard.
+setup_instance() {
+    local i grants=()
+    secret_file password "$password"
+    gq init >>"$tmp/steps.log" 2>&1
+    gq admin create "$user" --password-file "$tmp/password" >>"$tmp/steps.log" 2>&1
+    for i in $(seq 1 "$runs"); do
+        gq repo create "$user/r$i" --visibility private >>"$tmp/steps.log" 2>&1
+        grants+=(--repo "$user/r$i:developer")
     done
-    [ -n "$token" ] || { echo "bench: no setup token in the server log" >&2; exit 1; }
-    local code driver=local
-    [ "$latency" -gt 0 ] && driver=s3
-    secret_file s3secret "${GQ_BENCH_S3_SECRET_KEY:-}"
-    secret_file password "$password"
-    code=$(curl -sS -o "$tmp/setup.html" -w '%{http_code}' -c "$jar" -b "$jar" -X POST "$base/_setup" \
-        --data-urlencode "token=$token" \
-        --data-urlencode "name=main" \
-        --data-urlencode "driver=$driver" \
-        --data-urlencode "local_bucket=$bucket" \
-        --data-urlencode "s3_bucket=${GQ_BENCH_S3_BUCKET:-}" \
-        --data-urlencode "s3_region=us-east-1" \
-        --data-urlencode "s3_endpoint_url=http://127.0.0.1:$proxy_port" \
-        --data-urlencode "s3_access_key_id=${GQ_BENCH_S3_ACCESS_KEY:-}" \
-        --data-urlencode "s3_secret_access_key@$tmp/s3secret" \
-        --data-urlencode "s3_path_style=on" \
-        --data-urlencode "admin_username=$user" \
-        --data-urlencode "admin_password@$tmp/password" \
-        --data-urlencode "admin_password_confirm@$tmp/password")
-    if [ "$code" -ge 400 ]; then
-        echo "bench: setup wizard refused the admin (HTTP $code):" >&2
-        sed 's/<[^>]*>/ /g' "$tmp/setup.html" | tr -s ' ' >&2
-        exit 1
-    fi
-}
-
-csrf_from() {
-    curl -fsS -c "$jar" -b "$jar" "$1" | grep -o 'name="csrf" value="[^"]*"' | head -n 1 \
-        | sed 's/.*value="//;s/"$//'
-}
-
-login() {
-    local csrf
-    csrf=$(csrf_from "$base/_login")
-    [ -n "$csrf" ] || { echo "bench: no login csrf token" >&2; exit 1; }
-    secret_file password "$password"
-    curl -fsS -o /dev/null -c "$jar" -b "$jar" -X POST "$base/_login" \
-        --data-urlencode "csrf=$csrf" \
-        --data-urlencode "username=$user" \
-        --data-urlencode "password@$tmp/password" \
-        --data-urlencode "return_to=/"
-}
-
-create_repo() {
-    local csrf name=$1
-    csrf=$(csrf_from "$base/_new")
-    [ -n "$csrf" ] || { echo "bench: no repo-new csrf token; login failed?" >&2; exit 1; }
-    curl -fsS -o /dev/null -c "$jar" -b "$jar" -X POST "$base/_new" \
-        --data-urlencode "csrf=$csrf" \
-        --data-urlencode "namespace=$user" \
-        --data-urlencode "name=$name" \
-        --data-urlencode "visibility=private"
-}
-
-# A git token is checked with a cheap lookup; the account password would be
-# re-hashed with Argon2id on each git request. The secret is shown once in the
-# reveal banner's <pre>.
-mint_token() {
-    local csrf scopes page
-    csrf=$(csrf_from "$base/_account/pat")
-    [ -n "$csrf" ] || { echo "bench: no token-page csrf" >&2; exit 1; }
-    scopes=$(for i in $(seq 1 "$runs"); do printf '%s/r%s:developer,' "$user" "$i"; done)
-    page=$(curl -fsS -c "$jar" -b "$jar" -X POST "$base/_account/pat" \
-        --data-urlencode "csrf=$csrf" --data-urlencode "pat_action=create" --data-urlencode "kind=git" \
-        --data-urlencode "label=bench" --data-urlencode "lifetime=30" --data-urlencode "scopes=${scopes%,}")
-    token=$(printf '%s' "$page" | grep -o '<pre>[^<]*</pre>' | head -n 1 | sed 's/<[^>]*>//g')
-    [ -n "$token" ] || { echo "bench: no token in the reveal banner" >&2; exit 1; }
+    # A git token is checked with a cheap lookup; the account password would be
+    # re-hashed with Argon2id on each git request.
+    token=$(gq token create --user "$user" --label bench "${grants[@]}" 2>>"$tmp/steps.log")
+    [ -n "$token" ] || { echo "bench: no token from 'gitquarry token create'" >&2; exit 1; }
     local auth
     # The git smart-HTTP gate reads the token from the Basic username.
     auth=$(printf '%s:x' "$token" | base64 -w0)
     # Preemptive, so no 401 round trip is timed; kept in env so it isn't in ps.
     export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.extraheader "GIT_CONFIG_VALUE_0=Authorization: Basic $auth"
+}
+
+# The web log pages of a private repo need a session.
+login() {
+    [ "$web" = 1 ] || return 0
+    local csrf
+    csrf=$(curl -fsS -c "$jar" -b "$jar" "$base/_login" | grep -o 'name="csrf" value="[^"]*"' | head -n 1 \
+        | sed 's/.*value="//;s/"$//')
+    [ -n "$csrf" ] || { echo "bench: no login csrf token" >&2; exit 1; }
+    curl -fsS -o /dev/null -c "$jar" -b "$jar" -X POST "$base/_login" \
+        --data-urlencode "csrf=$csrf" \
+        --data-urlencode "username=$user" \
+        --data-urlencode "password@$tmp/password" \
+        --data-urlencode "return_to=/"
 }
 
 # One commit per step after the first, each touching one file, so the history
@@ -280,12 +243,10 @@ web_log() {
 
 [ "$latency" -gt 0 ] && start_proxy
 write_config
-echo "bench: starting gitquarry on $base (commits=$commits files=$files runs=$runs latency=${latency}ms)" >&2
+setup_instance
+echo "bench: starting gitquarry on $base (commits=$commits files=$files runs=$runs latency=${latency}ms web=$web)" >&2
 start_server
-setup_admin
 login
-for i in $(seq 1 "$runs"); do create_repo "r$i"; done
-mint_token
 
 git -C "$src" init -q -b main
 measure "generate history" "fast-import, $commits commits" generate_history
@@ -317,8 +278,10 @@ for i in $(seq 1 "$runs"); do
     measure "push (one commit)" "incremental push, one commit" \
         git -C "$work/full$i" push -q origin HEAD:refs/heads/main
 
-    measure "web log skip=0" "log page, first page" web_log 0
-    measure "web log skip=$deep" "log page, deep page" web_log "$deep"
+    if [ "$web" = 1 ]; then
+        measure "web log skip=0" "log page, first page" web_log 0
+        measure "web log skip=$deep" "log page, deep page" web_log "$deep"
+    fi
     rm -rf "$work/full$i" "$work/shallow$i" "$work/filter$i"
 done
 

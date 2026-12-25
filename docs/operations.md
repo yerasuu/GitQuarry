@@ -270,6 +270,9 @@ CARGO_TARGET_DIR=~/.cache/gq-bench GQ_BENCH_COMMITS=10100 GQ_BENCH_RUNS=3 script
 - Git authenticates with a git token (sent as a Basic `Authorization` header
   through `GIT_CONFIG_*`, never on a command line), so Argon2id password hashing
   is not part of what is timed. Only the web log steps use the login session.
+  The account, repos and token are made with `gitquarry` commands, so
+  `GQ_BENCH_WEB=0` runs it with `[web] enabled = false`, without the web log
+  steps.
 - Each step runs `GQ_BENCH_RUNS` times (default 3), every run on its own fresh
   repo and, for the cold sync, after a server restart with an empty mirrors dir.
   The table gives the median and the min to max range in milliseconds. Compare
