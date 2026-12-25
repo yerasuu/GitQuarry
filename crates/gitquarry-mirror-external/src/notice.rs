@@ -9,6 +9,11 @@ use serde::{Deserialize, Serialize};
 /// sweep, and a forge can make a list thousands of refs long.
 const MAX_LISTED: usize = 20;
 
+/// Most bytes of names in a [`SyncNotice::RefsUnrecorded`]: it is stored in a
+/// record with no more than `ref_state`'s reserve left, and a forge can make a
+/// single ref name thousands of bytes long.
+const MAX_UNRECORDED_BYTES: usize = 5 * 1024;
+
 /// The first names of a list and how many more there were.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Listed<T> {
@@ -52,6 +57,11 @@ pub enum SyncNotice {
     DeletionsRemoteEmpty {
         refs: Listed<HeldRef>,
     },
+    /// The mirror's record is full, so what was last synced of these refs
+    /// isn't in it.
+    RefsUnrecorded {
+        refs: Listed<String>,
+    },
     ReleaseDeletionsFirstRun {
         releases: Listed<String>,
     },
@@ -89,6 +99,7 @@ impl SyncNotice {
             SyncNotice::ResolutionsCapped { .. } => "resolutions_capped",
             SyncNotice::DeletionsCapped { .. } => "deletions_capped",
             SyncNotice::DeletionsRemoteEmpty { .. } => "deletions_remote_empty",
+            SyncNotice::RefsUnrecorded { .. } => "refs_unrecorded",
             SyncNotice::ReleaseDeletionsFirstRun { .. } => "release_deletions_first_run",
             SyncNotice::ReleaseDeletionsVanished { .. } => "release_deletions_vanished",
             SyncNotice::ReleaseDeletionsCapped { .. } => "release_deletions_capped",
@@ -97,6 +108,24 @@ impl SyncNotice {
             SyncNotice::AssetConflicts { .. } => "asset_conflicts",
             SyncNotice::RateLimited { .. } => "rate_limited",
             SyncNotice::Unknown => "unknown",
+        }
+    }
+
+    pub(crate) fn refs_unrecorded(refs: &[String]) -> Self {
+        let mut room = MAX_UNRECORDED_BYTES;
+        let items: Vec<String> = refs
+            .iter()
+            .take(MAX_LISTED)
+            .take_while(|name| {
+                let fits = name.len() <= room;
+                room = room.saturating_sub(name.len());
+                fits
+            })
+            .cloned()
+            .collect();
+        let more = refs.len() - items.len();
+        SyncNotice::RefsUnrecorded {
+            refs: Listed { items, more },
         }
     }
 

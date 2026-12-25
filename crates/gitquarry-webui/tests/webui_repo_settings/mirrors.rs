@@ -9,6 +9,7 @@ use gitquarry_core::storage::Cas;
 use gitquarry_mirror_external::access::{
     self, ExternalMirror, ExternalMirrorProvider, ExternalPrLink, RefSyncStatus, SyncDirection,
 };
+use gitquarry_mirror_external::notice::{Listed, SyncNotice};
 
 fn sample_mirror() -> ExternalMirror {
     ExternalMirror {
@@ -603,5 +604,35 @@ async fn saving_and_syncing_a_mirror_answer_in_the_viewers_language() {
         let sync = [("conf_action", "sync_mirror_now"), ("mirror_id", mirror.id.as_str())];
         let page = gq.save(&root, &sync).await;
         assert!(page.body.contains(synced), "{locale}: {}", page.body);
+    }
+}
+
+#[tokio::test]
+async fn refs_a_full_record_leaves_out_are_warned_about_in_the_viewers_language() {
+    let gq = Instance::new().await;
+    let mirror = seed(&gq, sample_mirror()).await;
+    let refs = Listed {
+        items: vec!["refs/tags/v9".to_string()],
+        more: 3,
+    };
+    store(
+        &gq,
+        &ExternalMirror {
+            last_error: Some("the mirror's record is full".to_string()),
+            last_notice: Some(SyncNotice::RefsUnrecorded { refs }),
+            ..mirror
+        },
+    )
+    .await;
+    let mut root = gq.login("root").await;
+    let session = root.cookie.clone();
+    for (locale, warning) in [
+        ("en", "may come back from the other"),
+        ("es", "puede volver desde el otro"),
+    ] {
+        root.cookie = format!("{session}; locale={locale}");
+        let html = gq.get(&settings_url("settings_mirrors"), Some(&root)).await.body;
+        assert!(html.contains(warning), "{locale}: {html}");
+        assert!(html.contains("refs/tags/v9"), "{locale}: {html}");
     }
 }

@@ -33,6 +33,14 @@ enum RefChange {
     Forget,
 }
 
+/// What a full record had no room for.
+#[derive(Default)]
+struct LeftOut {
+    changes: usize,
+    /// The refs among them whose `last_synced` isn't what it should be.
+    unsynced: Vec<String>,
+}
+
 /// One run's changes, at most one per ref: the last one recorded stands.
 #[derive(Default)]
 pub(crate) struct RefChanges(BTreeMap<String, RefChange>);
@@ -61,17 +69,19 @@ impl RefChanges {
     ///
     /// Changes that would grow the record past its size limit are left out and
     /// logged, statuses before synced shas: the sha is what tells a deleted ref
-    /// from a new one.
+    /// from a new one. Returns the refs whose synced sha was left out, by name:
+    /// until there is room, one of those deleted on one side comes back from
+    /// the other.
     ///
     /// # Errors
     ///
     /// The mirror is gone, or the record can't be read or written; none of the
     /// changes is stored then.
-    pub(crate) async fn write(&self, ctx: &AppContext, uid: &Uid, mirror_id: &str) -> Result<()> {
+    pub(crate) async fn write(&self, ctx: &AppContext, uid: &Uid, mirror_id: &str) -> Result<Vec<String>> {
         if self.0.is_empty() {
-            return Ok(());
+            return Ok(Vec::new());
         }
-        let mut left_out = 0;
+        let mut left_out = LeftOut::default();
         update_mirror_if(
             ctx.backend().as_ref(),
             &ctx.cipher,
@@ -85,17 +95,17 @@ impl RefChanges {
             },
         )
         .await?;
-        if left_out > 0 {
-            warn!(repo = %uid, mirror = mirror_id, refs = left_out, "the mirror's record is full, some refs' state isn't recorded");
+        if left_out.changes > 0 {
+            warn!(repo = %uid, mirror = mirror_id, refs = left_out.changes, "the mirror's record is full, some refs' state isn't recorded");
         }
-        Ok(())
+        Ok(left_out.unsynced)
     }
 
-    /// Returns whether `mirror` changed and how many changes didn't fit.
-    fn apply(&self, mirror: &mut ExternalMirror) -> Result<(bool, usize)> {
+    /// Returns whether `mirror` changed and what didn't fit.
+    fn apply(&self, mirror: &mut ExternalMirror) -> Result<(bool, LeftOut)> {
         let mut size = encoded_len(mirror)?;
         let limit = size.max(MAX_OBJECT_BYTES - RECORD_RESERVE);
-        let (mut changed, mut left_out) = (false, 0);
+        let (mut changed, mut left_out) = (false, LeftOut::default());
         let (statuses, first): (Vec<_>, Vec<_>) = self
             .0
             .iter()
@@ -108,7 +118,10 @@ impl RefChanges {
             }
             let grown = size - old.encoded_len(ref_name)? + new.encoded_len(ref_name)?;
             if grown > limit {
-                left_out += 1;
+                left_out.changes += 1;
+                if new.last_synced != old.last_synced {
+                    left_out.unsynced.push(ref_name.clone());
+                }
                 continue;
             }
             new.store(mirror, ref_name);

@@ -8,6 +8,7 @@ use gitquarry_core::storage::{Backend, Cas};
 use gitquarry_mirror_external::engine::{
     SyncReport, SyncTrigger, sync_mirror_once, sync_one_mirror_now, sync_repo_mirrors,
 };
+use gitquarry_mirror_external::notice::SyncNotice;
 use gitquarry_mirror_external::{access, deletion, domain};
 use gitquarry_test_support::{Work, ctx, git};
 use std::path::{Path, PathBuf};
@@ -758,10 +759,16 @@ async fn a_mirror_record_that_cannot_hold_every_ref_keeps_what_fits() {
 
     let report = w.sync().await;
 
-    assert_eq!(report.failure_summary(), None);
     assert_eq!(report.pulled, 800);
     let stored = w.stored().await;
     assert!(stored.last_synced.len() > 400, "{}", stored.last_synced.len());
+    let pulled = w.manifest().await.refs;
+    let missing: Vec<&String> = pulled
+        .keys()
+        .filter(|name| !stored.last_synced.contains_key(*name))
+        .collect();
+    assert_eq!(report.unrecorded.iter().collect::<Vec<_>>(), missing);
+    assert!(report.failure_summary().unwrap().contains(missing[0].as_str()));
     access::set_mirror_error(
         w.ctx.backend().as_ref(),
         &w.ctx.cipher,
@@ -1655,4 +1662,112 @@ async fn a_pull_with_a_config_that_logs() {
     let sha = w.forge_gets(&["refs/heads/new"], "new\n").await;
     assert_eq!(w.sync().await.pulled, 1);
     assert_eq!(w.holds("refs/heads/new").await, Some(sha));
+}
+
+/// A ref the full record has no room for comes back when it is deleted on one
+/// side, so the mirror says which ones those are for as long as it lasts.
+#[tokio::test]
+async fn refs_missing_from_a_full_record_are_named_on_the_mirror() {
+    let w = World::new().await;
+    create_refs(&w.target, (0..800).map(|i| long_name("tags", i)), &w.base).await;
+    w.store_local(|_| {}).await;
+
+    w.sweep().await;
+    w.sweep().await;
+
+    let stored = w.stored().await;
+    let Some(SyncNotice::RefsUnrecorded { refs }) = &stored.last_notice else {
+        panic!("{:?} {:?}", stored.last_notice, stored.last_error);
+    };
+    assert!(!refs.items.is_empty());
+    assert!(refs.items.iter().all(|name| !stored.last_synced.contains_key(name)));
+    let left_out = w.manifest().await.refs.len() - stored.last_synced.len();
+    assert_eq!(refs.items.len() + refs.more, left_out);
+
+    let tags: Vec<String> = (0..800)
+        .map(|i| long_name("tags", i).replace("refs/tags/", ""))
+        .collect();
+    for chunk in tags.chunks(100) {
+        let mut args = vec!["tag", "-d"];
+        args.extend(chunk.iter().map(String::as_str));
+        git(&w.target, &args).await;
+    }
+    w.edit_manifest(|m| m.refs.retain(|name, _| !name.starts_with("refs/tags/")))
+        .await;
+    w.sweep().await;
+    let stored = w.stored().await;
+    assert_eq!((stored.last_error, stored.last_notice), (None, None));
+}
+
+/// A forge whose first branch by name isn't its default one.
+async fn forge_with_default(w: &World, head: &str, branches: &[&str]) {
+    w.edit_manifest(|m| *m = Manifest::default()).await;
+    w.configure(|m| m.last_synced.clear()).await;
+    git(&w.target, &["symbolic-ref", "HEAD", head]).await;
+    git(&w.target, &["update-ref", "-d", "refs/heads/main"]).await;
+    w.forge_gets(branches, "new\n").await;
+}
+
+#[tokio::test]
+async fn the_first_pull_takes_the_forges_default_branch_as_head() {
+    let w = World::new().await;
+    forge_with_default(
+        &w,
+        "refs/heads/trunk",
+        &["refs/heads/aaa", "refs/heads/trunk", "refs/heads/zzz"],
+    )
+    .await;
+
+    assert_eq!(w.sync().await.pulled, 3);
+
+    assert_eq!(w.manifest().await.head.as_deref(), Some("refs/heads/trunk"));
+}
+
+/// One run fetches the objects of 256 refs, by name. The others share one
+/// commit, so only the default branch could be left waiting.
+#[tokio::test]
+async fn the_forges_default_branch_is_fetched_first_when_not_every_ref_fits_a_run() {
+    let w = World::new().await;
+    forge_with_default(&w, "refs/heads/trunk", &["refs/heads/trunk"]).await;
+    let many = w.commit("many\n").await;
+    let names = (0..260).map(|i| format!("refs/heads/a{i:03}"));
+    git(
+        w.work.path(),
+        &[
+            "push",
+            "-q",
+            &w.target.to_string_lossy(),
+            &format!("{many}:refs/heads/a"),
+        ],
+    )
+    .await;
+    git(&w.target, &["update-ref", "-d", "refs/heads/a"]).await;
+    create_refs(&w.target, names, &many).await;
+
+    assert_eq!(w.sync().await.pulled, 261);
+
+    assert_eq!(w.manifest().await.head.as_deref(), Some("refs/heads/trunk"));
+}
+
+/// The forge's default branch is one the mirror doesn't take, or the forge
+/// names none.
+#[tokio::test]
+async fn without_the_forges_default_branch_head_is_the_first_one_pulled() {
+    let w = World::new().await;
+    forge_with_default(&w, "refs/heads/gone", &["refs/heads/bbb", "refs/heads/ccc"]).await;
+
+    assert_eq!(w.sync().await.pulled, 2);
+
+    assert_eq!(w.manifest().await.head.as_deref(), Some("refs/heads/bbb"));
+}
+
+#[tokio::test]
+async fn a_head_already_chosen_here_is_not_the_forges_to_change() {
+    let w = World::new().await;
+    git(&w.target, &["symbolic-ref", "HEAD", "refs/heads/trunk"]).await;
+    w.forge_gets(&["refs/heads/trunk"], "new\n").await;
+
+    assert_eq!(w.sync().await.pulled, 1);
+
+    assert_eq!(w.manifest().await.head.as_deref(), Some("refs/heads/main"));
 }

@@ -54,6 +54,29 @@ async fn ls_remote_refs_lists_every_ref_by_name() {
 }
 
 #[tokio::test]
+async fn the_remotes_default_branch_is_the_one_its_head_names() {
+    let dir = tempfile::tempdir().unwrap();
+    let git_dir = dir.path().join("repo.git");
+    std::fs::create_dir_all(&git_dir).unwrap();
+    git(&git_dir, &["init", "--quiet", "--bare"]).await;
+    let sha = commit_with_files(&git_dir, None, &[("f.txt", "hello\n")], "init");
+    for name in ["refs/heads/main", "refs/heads/trunk", "refs/heads/HEAD"] {
+        update_ref(&git_dir, name, &sha).await.unwrap();
+    }
+    let url = git_dir.to_string_lossy();
+
+    git(&git_dir, &["symbolic-ref", "HEAD", "refs/heads/trunk"]).await;
+    let named = remote_default_branch(&url, "").await.unwrap();
+    assert_eq!(named.as_deref(), Some("refs/heads/trunk"));
+
+    git(&git_dir, &["symbolic-ref", "HEAD", "refs/heads/unborn"]).await;
+    assert_eq!(remote_default_branch(&url, "").await.unwrap(), None);
+
+    git(&git_dir, &["update-ref", "--no-deref", "HEAD", &sha]).await;
+    assert_eq!(remote_default_branch(&url, "").await.unwrap(), None);
+}
+
+#[tokio::test]
 async fn list_refs_with_sha_maps_every_ref_to_its_object() {
     let dir = tempfile::tempdir().unwrap();
     let git_dir = dir.path().join("repo.git");

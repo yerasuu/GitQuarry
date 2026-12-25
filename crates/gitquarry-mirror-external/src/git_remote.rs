@@ -357,6 +357,41 @@ pub async fn ls_remote_refs(url: &str, token: &str) -> Result<std::collections::
     Ok(refs)
 }
 
+/// The branch `url`'s `HEAD` names, `None` when it names none: a detached or
+/// missing `HEAD`, or one on a branch without commits yet.
+///
+/// A call of its own: [`ls_remote_refs`] can't ask for it and keep `--refs`,
+/// which is also what drops the names git itself finds malformed.
+///
+/// Same out-of-band credential as [`ls_remote_refs`].
+///
+/// # Errors
+///
+/// The remote can't be reached or refuses the credential.
+pub async fn remote_default_branch(url: &str, token: &str) -> Result<Option<String>> {
+    let raw = run_authed_with(
+        memory_limited_git(),
+        None,
+        token,
+        &[
+            OsStr::new("ls-remote"),
+            OsStr::new("--symref"),
+            OsStr::new("--end-of-options"),
+            OsStr::new(url),
+            OsStr::new("HEAD"),
+        ],
+        None,
+    )
+    .await
+    .map_err(|e| anyhow::anyhow!(redact_url(&e.to_string())))?;
+    // The pattern also matches a ref whose last component is `HEAD`.
+    Ok(String::from_utf8_lossy(&raw)
+        .lines()
+        .filter_map(|line| line.strip_prefix("ref: ")?.strip_suffix("\tHEAD"))
+        .find(|name| name.starts_with("refs/heads/") && crate::validate::validate_mirror_ref_name(name).is_ok())
+        .map(str::to_string))
+}
+
 /// `git push` against `url`, which does its own wire negotiation — no pack
 /// building here, unlike the pre-receive hook's push-to-S3 path.
 ///

@@ -324,6 +324,10 @@ msg!(notice_deletions_remote_empty(refs: &str) {
     Locale::Es => "el remoto no lista ningún ref (URL errónea, repo vacío o token sin acceso), no se ha borrado nada: {refs}",
     Locale::En => "the remote lists no refs (wrong URL, empty repository or a token that sees nothing), nothing was deleted: {refs}",
 });
+msg!(notice_refs_unrecorded(refs: &str) {
+    Locale::Es => "el registro de este espejo está lleno y no recuerda haber sincronizado estos refs: si borras uno en un lado, puede volver desde el otro; déjalos fuera con los patrones de ramas o tags, o borra en los dos lados los refs que sobren: {refs}",
+    Locale::En => "this mirror's record is full and doesn't remember syncing these refs: one you delete on one side may come back from the other; leave them out with the branch or tag patterns, or delete refs you no longer need on both sides: {refs}",
+});
 msg!(notice_release_first_run(list: &str) {
     Locale::Es => "la primera sincronización con borrados no borra releases; la siguiente puede hacerlo: {list}",
     Locale::En => "the first sync with deletions deletes no releases; the next one may: {list}",

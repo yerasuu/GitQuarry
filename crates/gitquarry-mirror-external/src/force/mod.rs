@@ -597,7 +597,7 @@ async fn force_local(
         sha: wanted.written_sha.clone(),
         expected: Some(wanted.overwritten_sha.clone()),
     };
-    let persisted = persist_pulled_refs(ctx, resolved, workspace.git_dir(), &[moved])
+    let persisted = persist_pulled_refs(ctx, resolved, workspace.git_dir(), &[moved], None)
         .await
         .pop();
     // A purge that listed the repo before the record was written doesn't

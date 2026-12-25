@@ -51,14 +51,18 @@ type Outcome = Result<Persisted, String>;
 /// the upload or of the write itself fails every ref not settled by then, and
 /// moves none of them. So does a purge of the repo, which leaves nothing of
 /// this in the bucket.
+///
+/// A repo whose `HEAD` names no branch gets one: `default_branch`, if the repo
+/// has it by then, or else the first branch of `pulled`.
 pub(crate) async fn persist_pulled_refs(
     ctx: &AppContext,
     resolved: &ResolvedRepo,
     git_dir: &Path,
     pulled: &[PulledRef],
+    default_branch: Option<&str>,
 ) -> Vec<Outcome> {
     let mut settled = vec![None; pulled.len()];
-    let rest = match write_unsettled(ctx, resolved, git_dir, pulled, &mut settled).await {
+    let rest = match write_unsettled(ctx, resolved, git_dir, pulled, default_branch, &mut settled).await {
         Ok(()) => Ok(Persisted::Written),
         Err(e) => {
             warn!(repo = %resolved.uid, refs = pulled.len(), error = %format!("{e:#}"), "couldn't persist pulled refs");
@@ -77,6 +81,7 @@ async fn write_unsettled(
     resolved: &ResolvedRepo,
     git_dir: &Path,
     pulled: &[PulledRef],
+    default_branch: Option<&str>,
     settled: &mut [Option<Outcome>],
 ) -> Result<()> {
     let mut tried = false;
@@ -102,7 +107,7 @@ async fn write_unsettled(
                 manifest.refs.insert(pull.ref_name.clone(), pull.sha.clone());
             }
         }
-        settle_oversized(&mut manifest, pulled, settled)?;
+        settle_oversized(&mut manifest, pulled, default_branch, settled)?;
         let unsettled: Vec<&PulledRef> = pulled
             .iter()
             .zip(settled.iter())
@@ -111,8 +116,12 @@ async fn write_unsettled(
         if unsettled.is_empty() {
             return Ok(());
         }
-        for pull in &unsettled {
-            give_head(&mut manifest, &pull.ref_name);
+        let default_branch = default_branch.filter(|name| manifest.refs.contains_key(*name));
+        for ref_name in default_branch
+            .into_iter()
+            .chain(unsettled.iter().map(|pull| pull.ref_name.as_str()))
+        {
+            give_head(&mut manifest, ref_name);
         }
 
         // A tip another host pushed since this mirror was synced has no
@@ -227,21 +236,35 @@ pub(crate) async fn reread_manifest(
 /// a tag: a clone would check it out detached, and nothing moves `HEAD` off it
 /// but the owner. Earlier versions did leave it on one.
 pub(crate) fn give_head(manifest: &mut Manifest, ref_name: &str) {
-    let is_branch = |name: &str| name.starts_with("refs/heads/");
-    if is_branch(ref_name) && !manifest.head.as_deref().is_some_and(is_branch) {
+    if is_branch(ref_name) && lacks_head(manifest) {
         manifest.head = Some(ref_name.to_string());
     }
+}
+
+/// Whether [`give_head`] would still choose this repo's `HEAD`.
+pub(crate) fn lacks_head(manifest: &Manifest) -> bool {
+    !manifest.head.as_deref().is_some_and(is_branch)
+}
+
+fn is_branch(ref_name: &str) -> bool {
+    ref_name.starts_with("refs/heads/")
 }
 
 /// Takes back out of `manifest`, last first, the unsettled refs that are new to
 /// it until it can be stored, and fails each. A ref that only moves takes no
 /// more room than before. Done before the pack is built: one whose manifest is
 /// then refused stays in the bucket with nothing naming it.
-fn settle_oversized(manifest: &mut Manifest, pulled: &[PulledRef], settled: &mut [Option<Outcome>]) -> Result<()> {
+fn settle_oversized(
+    manifest: &mut Manifest,
+    pulled: &[PulledRef],
+    default_branch: Option<&str>,
+    settled: &mut [Option<Outcome>],
+) -> Result<()> {
     // `HEAD` is given later, at most to one of these names.
     let longest = pulled
         .iter()
         .map(|pull| pull.ref_name.as_str())
+        .chain(default_branch)
         .max_by_key(|name| name.len());
     let limit = MAX_OBJECT_BYTES - encoded_len(&longest)?;
     let mut size = encoded_len(manifest)?;

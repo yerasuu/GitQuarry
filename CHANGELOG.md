@@ -232,6 +232,8 @@ serves for the running version.
 
 ### Fixed
 
+- A repository filled by an external mirror takes the forge's default branch as its own. It took the first branch by name, and kept it. Only a repository without a default branch yet is given one, and the first branch pulled is still the choice when the mirror's patterns leave the forge's out. One that already has the wrong branch is changed under `Settings`, `Default branch`.
+- An external mirror with more refs than its record holds says so in `Settings`, `Mirrors`, in `gitquarry mirror list|show` (`refs_unrecorded`) and when synced by hand, and names them. Only the server's log did, and one of those refs deleted on one side can come back from the other.
 - `/_peers` and the log of `gitquarry-federation` at startup point out an instance linked under two names, which versions up to 0.7 allowed: a ban of one leaves the other link working until it is banned or deleted too.
 - Linking one federation instance under two names at the same moment, by hand or through gossip, no longer leaves it linked twice: one of the links is refused, or both, and then linking it again works. Nor does linking it just as it is banned under another name.
 - `gitquarry fsck --archived-credentials` also finds the copies of deleted sister secrets in a bucket on the local `files` engine.

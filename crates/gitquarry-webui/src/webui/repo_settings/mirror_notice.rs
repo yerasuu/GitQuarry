@@ -26,6 +26,7 @@ pub(super) fn text(notice: &SyncNotice, locale: Locale) -> Option<String> {
         }
         SyncNotice::DeletionsCapped { cap, refs } => t::notice_deletions_capped(locale, *cap, &held(refs)),
         SyncNotice::DeletionsRemoteEmpty { refs } => t::notice_deletions_remote_empty(locale, &held(refs)),
+        SyncNotice::RefsUnrecorded { refs } => t::notice_refs_unrecorded(locale, &names(refs)),
         SyncNotice::ReleaseDeletionsFirstRun { releases } => t::notice_release_first_run(locale, &names(releases)),
         SyncNotice::ReleaseDeletionsVanished {
             vanished,

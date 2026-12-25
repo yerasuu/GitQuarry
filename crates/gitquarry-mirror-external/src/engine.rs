@@ -473,6 +473,10 @@ pub struct SyncReport {
     /// the mirror reached `force::MAX_FORCES_PER_WINDOW`. Also in
     /// `diverged`; a failure, so `last_error` names them.
     pub resolutions_capped: Vec<String>,
+    /// Refs in sync that the mirror's full record has no room to say so of. A
+    /// failure, though nothing is wrong with them yet: one deleted on one side
+    /// later is taken for new on the other, and comes back.
+    pub unrecorded: Vec<String>,
 }
 
 impl SyncReport {
@@ -485,8 +489,9 @@ impl SyncReport {
     /// One line naming what didn't sync, or `None` if everything the sweep
     /// planned actually landed. A diverged ref counts: the caller asked for
     /// a sync and that ref didn't get one, whatever the reason. So do
-    /// deletions a circuit breaker held back and conflict resolutions the
-    /// force cap held back, after any ref that failed; deletions waiting for
+    /// deletions a circuit breaker held back, conflict resolutions the
+    /// force cap held back and refs the mirror's record has no room for, after
+    /// any ref that failed; deletions waiting for
     /// approval don't.
     pub fn failure_summary(&self) -> Option<String> {
         self.outcome().map(|(text, _)| text)
@@ -512,6 +517,15 @@ impl SyncReport {
             );
             let refs = self.resolutions_capped.iter().cloned().collect();
             return Some((text, Some(SyncNotice::ResolutionsCapped { refs })));
+        }
+        // Before the diverged refs, which have a status of their own to show.
+        if !self.unrecorded.is_empty() {
+            let text = format!(
+                "the mirror's record is full: {} synced ref(s) don't fit in it, and one deleted on one side may come back from the other; leave them out with the branch or tag patterns, or delete refs no longer needed on both sides: {}",
+                self.unrecorded.len(),
+                self.unrecorded.join(", ")
+            );
+            return Some((text, Some(SyncNotice::refs_unrecorded(&self.unrecorded))));
         }
         if self.diverged.is_empty() {
             return None;
@@ -711,15 +725,20 @@ fn record_error(changes: &mut RefChanges, ref_name: &str, error: String, report:
 }
 
 /// Logged, not propagated: the refs themselves did sync. Losing the
-/// bookkeeping only has the next run compare and record them again.
+/// bookkeeping only has the next run compare and record them again. What the
+/// record had no room for goes to [`SyncReport::unrecorded`].
 async fn write_ref_state(
     ctx: &AppContext,
     resolved: &ResolvedRepo,
     mirror: &access::ExternalMirror,
     changes: &RefChanges,
+    report: &mut SyncReport,
 ) {
-    if let Err(e) = changes.write(ctx, &resolved.uid, &mirror.id).await {
-        warn!(repo = %resolved.uid, mirror = %mirror.id, error = %format!("{e:#}"), "couldn't record the refs' state");
+    match changes.write(ctx, &resolved.uid, &mirror.id).await {
+        Ok(unrecorded) => report.unrecorded.extend(unrecorded),
+        Err(e) => {
+            warn!(repo = %resolved.uid, mirror = %mirror.id, error = %format!("{e:#}"), "couldn't record the refs' state");
+        }
     }
 }
 
@@ -733,13 +752,14 @@ async fn apply_pulls(
     mirror: &access::ExternalMirror,
     bare_repo: &Path,
     pulls: &[PulledRef],
+    default_branch: Option<&str>,
     moved_tags: &BTreeSet<String>,
 ) -> Vec<(String, Result<String>)> {
     if pulls.is_empty() {
         return Vec::new();
     }
     let mut results = Vec::with_capacity(pulls.len());
-    let outcomes = persist_pulled_refs(ctx, resolved, bare_repo, pulls).await;
+    let outcomes = persist_pulled_refs(ctx, resolved, bare_repo, pulls, default_branch).await;
     for (pull, outcome) in pulls.iter().zip(outcomes) {
         let PulledRef {
             ref_name,
@@ -818,7 +838,16 @@ pub async fn sync_mirror_once(
     // would make every clone and push of this repo wait behind it.
     let mut remote_refs = crate::git_remote::ls_remote_refs(&url, &token).await?;
     let first_deleting_run = is_first_deleting_run(mirror, trigger);
-    let prefetch = prefetch_remote_objects(ctx, resolved, mirror, &remote_refs, first_deleting_run).await?;
+    let default_branch = default_branch_to_pull(resolved, mirror, &remote_refs).await?;
+    let prefetch = prefetch_remote_objects(
+        ctx,
+        resolved,
+        mirror,
+        &remote_refs,
+        default_branch.as_deref(),
+        first_deleting_run,
+    )
+    .await?;
 
     let (local_mirror, synced_to) = ctx.open_mirror_with_manifest(resolved).await?;
     let bare_repo = &local_mirror.path;
@@ -1146,12 +1175,22 @@ pub async fn sync_mirror_once(
         record_outcome(&mut changes, &ref_name, outcome, &mut report);
     }
     changes.pulling(&pulls);
-    for (ref_name, outcome) in apply_pulls(ctx, resolved, mirror, bare_repo, &pulls, &moved_tags).await {
+    let pulled = apply_pulls(
+        ctx,
+        resolved,
+        mirror,
+        bare_repo,
+        &pulls,
+        default_branch.as_deref(),
+        &moved_tags,
+    )
+    .await;
+    for (ref_name, outcome) in pulled {
         report.pulled += usize::from(outcome.is_ok());
         record_outcome(&mut changes, &ref_name, outcome, &mut report);
     }
     // Before the conflicts: a force records its own ref.
-    write_ref_state(ctx, resolved, mirror, &changes).await;
+    write_ref_state(ctx, resolved, mirror, &changes, &mut report).await;
     changes.settled();
     // The quarantine sits inside the served mirror: removed while its lock
     // is still held.
@@ -1165,6 +1204,31 @@ pub async fn sync_mirror_once(
         purge_expired(ctx, resolved, mirror).await;
     }
     Ok(report)
+}
+
+/// The remote's default branch when this run is the one to choose the repo's
+/// `HEAD`, which later ones leave alone. `None` otherwise, without asking, and
+/// when the remote names no branch this mirror takes: the first branch pulled
+/// is the default then.
+///
+/// # Errors
+///
+/// The manifest can't be read, or the remote doesn't answer: a `HEAD` chosen
+/// without it would stay wrong, while the next run can ask again.
+async fn default_branch_to_pull(
+    resolved: &ResolvedRepo,
+    mirror: &access::ExternalMirror,
+    remote_refs: &std::collections::HashMap<String, String>,
+) -> Result<Option<String>> {
+    let pulls_a_branch = mirror.direction.allows_pull()
+        && remote_refs
+            .keys()
+            .any(|name| name.starts_with("refs/heads/") && crate::deletion::in_scope(mirror, name));
+    if !pulls_a_branch || !crate::pulled_refs::lacks_head(&resolved.remote.get_manifest().await?.0) {
+        return Ok(None);
+    }
+    let default_branch = crate::git_remote::remote_default_branch(&mirror.remote_url, mirror.token.expose()).await?;
+    Ok(default_branch.filter(|name| remote_refs.contains_key(name) && crate::deletion::in_scope(mirror, name)))
 }
 
 /// Purges what `mirror` keeps for a while so that a user can bring it back,
@@ -1334,6 +1398,9 @@ impl Prefetch {
 /// A mirror that can't pull fetches nothing: see the ref loop of
 /// [`sync_mirror_once`] for what it does with a remote sha it lacks.
 ///
+/// `default_branch` is fetched before any other ref, so that the cap never
+/// leaves it for a run after the one that chooses the repo's `HEAD`.
+///
 /// `first_deleting_run`: refs missing here are about to be forgotten, so they
 /// are fetched as new ones.
 ///
@@ -1347,6 +1414,7 @@ async fn prefetch_remote_objects(
     resolved: &ResolvedRepo,
     mirror: &access::ExternalMirror,
     remote_refs: &std::collections::HashMap<String, String>,
+    default_branch: Option<&str>,
     first_deleting_run: bool,
 ) -> Result<Prefetch> {
     let served = ctx.open_mirror_read(resolved).await?;
@@ -1374,7 +1442,7 @@ async fn prefetch_remote_objects(
     let missing =
         gitquarry_core::git::missing_objects(&served.path, wanted.iter().map(|(_, sha)| sha.as_str())).await?;
     wanted.retain(|(_, sha)| missing.contains(*sha));
-    wanted.sort();
+    wanted.sort_by_key(|&(name, _)| (default_branch != Some(name.as_str()), name));
     let mut prefetch = Prefetch {
         deferred: wanted
             .iter()
@@ -1445,7 +1513,7 @@ async fn resolve_conflicts(
             }
         }
     }
-    write_ref_state(ctx, resolved, mirror, &changes).await;
+    write_ref_state(ctx, resolved, mirror, &changes, report).await;
 }
 
 /// Action of the audit entry for a tag a sync moved to follow the other side.
