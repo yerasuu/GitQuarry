@@ -6,6 +6,7 @@ use crate::storage::issue_events::{self, IssueEvent, IssueEventKind, IssueEvents
 use crate::storage::issues::IssueMeta;
 use anyhow::Result;
 use gitquarry_wire::time::now_stamp;
+use gitquarry_wire::without_contents;
 
 /// The events that turn `before` into `after`, for the fields an edit can
 /// change: title, labels, assignees, milestone, priority, kind, estimate,
@@ -108,7 +109,7 @@ pub async fn record(
     for result in futures::future::join_all(appends).await {
         if let Err(err) = result {
             tracing::warn!(target: "gitquarry_tracker::domain::issue::events", repo = %target.uid,
-                issue = number, error = %format!("{err:#}"), "could not record an issue event");
+                issue = number, error = %without_contents(&err), "could not record an issue event");
         }
     }
 }

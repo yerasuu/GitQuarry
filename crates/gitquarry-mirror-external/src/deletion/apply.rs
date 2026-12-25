@@ -18,6 +18,7 @@ use gitquarry_core::app::{AppContext, ResolvedRepo};
 use gitquarry_core::mirror::policy::InboundGate;
 use gitquarry_core::storage::Cas;
 use gitquarry_core::storage::remote::Remote;
+use gitquarry_wire::without_contents;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write;
 use std::path::Path;
@@ -228,14 +229,19 @@ impl Applier<'_> {
         let (ctx, uid, mirror) = (self.ctx, &self.resolved.uid, self.mirror);
         let record = record_applied(ctx, uid, &mirror.id, candidate, decided_by, decided_at)
             .await
-            .map_err(|e| Failure::Failed(format!("couldn't record the deletion, so it wasn't applied: {e:#}")))?;
+            .map_err(|e| {
+                Failure::Failed(format!(
+                    "couldn't record the deletion, so it wasn't applied: {}",
+                    without_contents(&e)
+                ))
+            })?;
         let deleted = match candidate.side {
             DeletionSide::Remote => self.delete_remote(candidate).await,
             DeletionSide::Local => self.delete_local(candidate).await,
         };
         if let Err(failure) = deleted {
             if let Err(e) = discard_applied(ctx, uid, &mirror.id, &record).await {
-                warn!(repo = %uid, mirror = %mirror.id, record, error = %format!("{e:#}"), "couldn't discard the record of a deletion that wasn't applied");
+                warn!(repo = %uid, mirror = %mirror.id, record, error = %without_contents(&e), "couldn't discard the record of a deletion that wasn't applied");
             }
             return Err(failure);
         }
@@ -245,10 +251,10 @@ impl Applier<'_> {
         // from both sides; a queue entry left behind is dropped by the next
         // `record_pending`, since the ref is no longer a candidate.
         if let Err(e) = access::forget_ref(ctx.backend().as_ref(), &ctx.cipher, uid, &mirror.id, ref_name).await {
-            warn!(repo = %uid, mirror = %mirror.id, ref_name, error = %format!("{e:#}"), "deleted, but couldn't forget the ref");
+            warn!(repo = %uid, mirror = %mirror.id, ref_name, error = %without_contents(&e), "deleted, but couldn't forget the ref");
         }
         if let Err(e) = remove_queued(ctx, uid, &mirror.id, candidate.side, ref_name).await {
-            warn!(repo = %uid, mirror = %mirror.id, ref_name, error = %format!("{e:#}"), "deleted, but couldn't clear its queue entry");
+            warn!(repo = %uid, mirror = %mirror.id, ref_name, error = %without_contents(&e), "deleted, but couldn't clear its queue entry");
         }
         audit(
             ctx,
@@ -281,7 +287,7 @@ impl Applier<'_> {
         )
         .await
         .map_err(|e| {
-            let error = format!("{e:#}");
+            let error = without_contents(&e);
             let redacted = crate::git_remote::redact_secrets(&error, &[mirror.token.expose()]);
             classify_push_error(&error, redacted)
         })
@@ -357,7 +363,7 @@ impl Applier<'_> {
                     // by, and the next `open_mirror` drops from the bare
                     // repo any ref the manifest no longer has.
                     if let Err(e) = gitquarry_core::git::delete_ref(self.bare_repo, ref_name).await {
-                        warn!(repo = %self.resolved.uid, ref_name, error = %format!("{e:#}"), "deleted from the manifest, not yet from the bare repo");
+                        warn!(repo = %self.resolved.uid, ref_name, error = %without_contents(&e), "deleted from the manifest, not yet from the bare repo");
                     }
                     return Ok(());
                 }
@@ -387,7 +393,7 @@ pub(super) async fn released_tags(repo: &Remote) -> Result<BTreeSet<String>> {
 }
 
 fn bucket_failure(e: anyhow::Error) -> Failure {
-    Failure::Failed(format!("{e:#}"))
+    Failure::Failed(without_contents(&e))
 }
 
 /// Tells a lost lease from a refusal from a forge that can't be reached, by

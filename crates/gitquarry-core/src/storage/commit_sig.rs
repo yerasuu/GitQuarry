@@ -23,6 +23,7 @@
 use crate::crypto::Cipher;
 use crate::storage::Backend;
 use anyhow::Result;
+use gitquarry_wire::without_contents;
 use s3db::{Entity, Singleton};
 use serde::{Deserialize, Serialize};
 
@@ -122,7 +123,7 @@ pub async fn bump_signing_epoch(backend: &dyn Backend, cipher: &Cipher) {
         }
     }
     tracing::warn!(
-        error = last_error.map(|e| format!("{e:#}")),
+        error = last_error.map(|e| without_contents(&e)),
         "signing epoch not bumped: commits checked before the last key or email change keep their old verdict"
     );
 }

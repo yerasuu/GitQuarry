@@ -9,6 +9,7 @@ use anyhow::{Context, Result, bail};
 use gitquarry_core::storage::REPOS_PREFIX;
 use gitquarry_core::storage::uid::Uid;
 use gitquarry_core::{config, storage, validate};
+use gitquarry_wire::without_contents;
 use tracing::{info, warn};
 
 const USAGE: &str = "\
@@ -102,7 +103,7 @@ pub async fn run(rest: &[String]) -> Result<()> {
                         repo = %uid,
                         mirror = %mirror_id,
                         epoch,
-                        error = %format!("{error:#}"),
+                        error = %without_contents(&error),
                         "can't be planned"
                     );
                     continue;
@@ -140,7 +141,7 @@ pub async fn run(rest: &[String]) -> Result<()> {
                         repo = %uid,
                         mirror = %mirror_id,
                         epoch,
-                        error = %format!("{error:#}"),
+                        error = %without_contents(&error),
                         "not backfilled"
                     );
                 }

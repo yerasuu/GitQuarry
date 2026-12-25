@@ -11,6 +11,7 @@ use crate::ref_state::{CutSafe, RefChanges};
 use crate::unsaved::take_back_unsaved_refs;
 use anyhow::{Result, bail};
 use gitquarry_core::app::{AppContext, ResolvedRepo};
+use gitquarry_wire::without_contents;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use tracing::{debug, warn};
@@ -28,7 +29,7 @@ async fn write_ref_state(
     match changes.write(ctx, &resolved.uid, &mirror.id).await {
         Ok(unrecorded) => report.unrecorded.extend(unrecorded),
         Err(e) => {
-            warn!(repo = %resolved.uid, mirror = %mirror.id, error = %format!("{e:#}"), "couldn't record the refs' state");
+            warn!(repo = %resolved.uid, mirror = %mirror.id, error = %without_contents(&e), "couldn't record the refs' state");
         }
     }
 }
@@ -61,7 +62,7 @@ async fn apply_pulls(
             // Logged: the manifest is what every reader goes by, and the next
             // `open_mirror` applies it.
             if let Err(e) = gitquarry_core::git::update_ref(bare_repo, ref_name, sha).await {
-                warn!(repo = %resolved.uid, ref_name, error = %format!("{e:#}"), "pulled into the manifest, not yet into the bare repo");
+                warn!(repo = %resolved.uid, ref_name, error = %without_contents(&e), "pulled into the manifest, not yet into the bare repo");
             }
             if persisted == Persisted::Written
                 && moved_tags.contains(ref_name)
@@ -185,7 +186,7 @@ pub async fn sync_mirror_once(
         true => Some(
             gitquarry_core::mirror::policy::InboundGate::load(ctx, resolved)
                 .await
-                .map_err(|e| format!("{e:#}")),
+                .map_err(|e| without_contents(&e)),
         ),
         false => None,
     };
@@ -196,7 +197,7 @@ pub async fn sync_mirror_once(
         true => match resolved.remote.get_repo_config().await {
             Ok((config, _etag)) => Some(config.protected_tags),
             Err(e) => {
-                let error = format!("{e:#}");
+                let error = without_contents(&e);
                 warn!(repo = %resolved.uid, mirror = %mirror.id, %error, "couldn't read protected tags, moving no tag");
                 None
             }

@@ -19,6 +19,8 @@ use gitquarry_core::domain;
 use gitquarry_core::storage::merge_requests::{MrReview, MrStatus, ReviewVerdict};
 use gitquarry_i18n::Locale;
 use gitquarry_i18n::web::repo::merges as t;
+#[cfg(feature = "tracker")]
+use gitquarry_wire::without_contents;
 use maud::{Markup, PreEscaped, html};
 
 fn status_label(status: MrStatus, locale: Locale) -> String {
@@ -759,7 +761,7 @@ pub(super) async fn render_merge_detail(
                 )
             }
             Err(e) => {
-                tracing::warn!(target: "gitquarry_webui::merges", repo = %target.uid, error = %format!("{e:#}"), "couldn't list the milestones of a merge request page");
+                tracing::warn!(target: "gitquarry_webui::merges", repo = %target.uid, error = %without_contents(&e), "couldn't list the milestones of a merge request page");
                 tracker_down = true;
                 (
                     mr.milestone.map(|number| format!("#{number}")),
@@ -789,7 +791,7 @@ pub(super) async fn render_merge_detail(
                     (super::issues::render_mentioned_in(&mentions.mentioned_in, repo_name, locale))
                 },
                 Err(e) => {
-                    tracing::warn!(target: "gitquarry_webui::merges", repo = %target.uid, error = %format!("{e:#}"), "couldn't read the issues mentioning a merge request");
+                    tracing::warn!(target: "gitquarry_webui::merges", repo = %target.uid, error = %without_contents(&e), "couldn't read the issues mentioning a merge request");
                     tracker_down = true;
                     html! {}
                 }

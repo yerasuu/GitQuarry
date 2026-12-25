@@ -7,6 +7,7 @@
 use super::tokens::{INDEX_PREFIX, hash_token};
 use crate::entities::Peer;
 use anyhow::Result;
+use gitquarry_wire::without_contents;
 use s3db::{Backend, Cipher, Collection, SecondaryIndex, Segment};
 use std::collections::HashSet;
 
@@ -74,7 +75,7 @@ pub(crate) async fn add_sister_ban(
 /// Best-effort, once the ban is gone or no longer `sister_name`'s.
 pub(crate) async fn remove_sister_ban(backend: &dyn Backend, sister_name: &str, peer_name: &str) {
     if let Err(e) = delete_entry(backend, sister_name, peer_name).await {
-        tracing::warn!(target: "gitquarry_federation::sister", sister = %sister_name, peer = %peer_name, error = %format!("{e:#}"), "a lifted sister ban still counts against its cap until the next reconciliation");
+        tracing::warn!(target: "gitquarry_federation::sister", sister = %sister_name, peer = %peer_name, error = %without_contents(&e), "a lifted sister ban still counts against its cap until the next reconciliation");
     }
 }
 

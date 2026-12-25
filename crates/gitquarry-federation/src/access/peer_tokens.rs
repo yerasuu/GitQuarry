@@ -28,6 +28,7 @@ use anyhow::{Context, Result, bail};
 use gitquarry_wire::Uid;
 use gitquarry_wire::address::shown_url;
 use gitquarry_wire::time::{format_unix_secs, unix_secs};
+use gitquarry_wire::without_contents;
 use s3db::{Backend, Cas, Cipher, Collection, list_all_keys};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -227,7 +228,7 @@ async fn restore_double_slash(
     if backend.put_cas(&key, sealed, None).await? == Cas::Ok
         && let Err(e) = backend.delete_cas(&listed, &etag).await
     {
-        tracing::warn!(target: "gitquarry_federation::peer_tokens", key = %listed, error = %format!("{e:#}"), "couldn't delete the old copy of a sister's secret; unlinking the peer does");
+        tracing::warn!(target: "gitquarry_federation::peer_tokens", key = %listed, error = %without_contents(&e), "couldn't delete the old copy of a sister's secret; unlinking the peer does");
     }
     Ok(true)
 }

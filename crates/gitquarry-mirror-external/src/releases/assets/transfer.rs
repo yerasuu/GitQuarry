@@ -9,6 +9,7 @@ use gitquarry_core::domain::release::{self, Rejection, RejectionKind};
 use gitquarry_core::storage::Cas;
 use gitquarry_core::storage::remote::TrashCause;
 use gitquarry_forge_clients::{AssetError, DeleteOutcome, MAX_ASSET_BYTES, RemoteAsset, check_asset_name};
+use gitquarry_wire::without_contents;
 use sha2::{Digest, Sha256};
 use std::path::Path;
 use tokio::io::{AsyncRead, AsyncReadExt};
@@ -148,7 +149,7 @@ async fn clean_failed_upload(target: &Target<'_>, release_id: u64, name: &str, s
 /// where without the entry it copies that side over again.
 async fn forget_after_failed_replace(target: &Target<'_>, name: &str) {
     if let Err(e) = target.put_asset_entry(name, None).await {
-        warn!(repo = %target.resolved.uid, mirror = %target.mirror.id, tag = target.tag, asset = name, error = %format!("{e:#}"), "couldn't drop the entry of a failed asset replacement");
+        warn!(repo = %target.resolved.uid, mirror = %target.mirror.id, tag = target.tag, asset = name, error = %without_contents(&e), "couldn't drop the entry of a failed asset replacement");
     }
 }
 
@@ -354,7 +355,7 @@ impl Target<'_> {
                 mirror = %self.mirror.id,
                 tag = self.tag,
                 asset = name,
-                error = %format!("{e:#}"),
+                error = %without_contents(&e),
                 "couldn't record a release asset failure"
             );
         }

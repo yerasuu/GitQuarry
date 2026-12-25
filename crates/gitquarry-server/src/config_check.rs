@@ -14,6 +14,7 @@ use gitquarry_config::{ConfigFile, Secret};
 use gitquarry_core::config::Config;
 use gitquarry_core::crypto::bootstrap;
 use gitquarry_core::storage;
+use gitquarry_wire::without_contents;
 use serde::Deserialize;
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -335,7 +336,7 @@ async fn check_bucket(config: &Config, name: &str, report: &mut Report) {
                 }
             ),
         ),
-        Err(e) => report.line(Status::Fail, &check, format_args!("{e:#}")),
+        Err(e) => report.line(Status::Fail, &check, without_contents(&e)),
     }
 }
 

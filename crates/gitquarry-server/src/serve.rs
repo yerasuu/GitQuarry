@@ -20,6 +20,7 @@ use gitquarry_core::mirror::{deleted_repo_sweep, gc};
 use gitquarry_core::shutdown::{Grace, Unready};
 use gitquarry_core::{config, storage};
 use gitquarry_webui::webui;
+use gitquarry_wire::without_contents;
 use std::path::PathBuf;
 use std::sync::Arc;
 use tracing::{error, info, warn};
@@ -513,7 +514,10 @@ pub async fn run(rest: &[String]) -> Result<()> {
     match s3db::txn::recover_stale(backend.as_ref(), &cipher, std::time::Duration::from_secs(600)).await {
         Ok(0) => {}
         Ok(n) => info!("recovered {n} stale transaction(s) left by a previous crash"),
-        Err(e) => warn!("stale-transaction recovery sweep failed, continuing: {e:#}"),
+        Err(e) => warn!(
+            "stale-transaction recovery sweep failed, continuing: {}",
+            without_contents(&e)
+        ),
     }
 
     // Replays writes a previous run of this server, a git hook or a CLI
@@ -707,7 +711,10 @@ pub async fn run(rest: &[String]) -> Result<()> {
     // whatever's already there instead. Best-effort: a failure here just
     // means the first real request pays for it instead, same as today.
     if let Err(e) = ctx.visible_repo_uids().await {
-        warn!("couldn't warm the visible-repo cache at startup, continuing: {e:#}");
+        warn!(
+            "couldn't warm the visible-repo cache at startup, continuing: {}",
+            without_contents(&e)
+        );
     }
 
     // Before either server accepts a connection: an instance with no login
@@ -767,7 +774,7 @@ pub async fn run(rest: &[String]) -> Result<()> {
                 gitquarry_core::internal_api::run_server(&internal_bind, internal_ctx, federation.accepted_tokens())
                     .await
             {
-                error!(error = %format!("{e:#}"), "fatal: internal API server failed");
+                error!(error = %without_contents(&e), "fatal: internal API server failed");
                 std::process::exit(1);
             }
         });
@@ -781,7 +788,7 @@ pub async fn run(rest: &[String]) -> Result<()> {
             if let Err(e) =
                 gitquarry_core::tracker_api::run_server(&internal_bind, internal_ctx, tracker.accepted_tokens()).await
             {
-                tracing::error!(error = %format!("{e:#}"), "fatal: internal API server (tracker) failed");
+                tracing::error!(error = %without_contents(&e), "fatal: internal API server (tracker) failed");
                 std::process::exit(1);
             }
         });
@@ -794,7 +801,7 @@ pub async fn run(rest: &[String]) -> Result<()> {
                 gitquarry_core::artifacts_api::run_server(&internal_bind, internal_ctx, artifacts.accepted_tokens())
                     .await
             {
-                tracing::error!(error = %format!("{e:#}"), "fatal: internal API server (artifacts) failed");
+                tracing::error!(error = %without_contents(&e), "fatal: internal API server (artifacts) failed");
                 std::process::exit(1);
             }
         });
@@ -887,7 +894,10 @@ async fn run_periodic_stale_transaction_sweep(ctx: Arc<AppContext>) {
         match s3db::txn::recover_stale(ctx.backend.as_ref(), &ctx.cipher, STALE_TRANSACTION_SWEEP_INTERVAL).await {
             Ok(0) => {}
             Ok(n) => info!("recovered {n} stale transaction(s)"),
-            Err(e) => warn!("stale-transaction recovery sweep failed, continuing: {e:#}"),
+            Err(e) => warn!(
+                "stale-transaction recovery sweep failed, continuing: {}",
+                without_contents(&e)
+            ),
         }
     }
 }
@@ -905,7 +915,7 @@ async fn recover_spool(spool: &s3db::SpooledBackend) {
             still_pending = report.still_pending,
             "replayed spooled writes"
         ),
-        Err(e) => warn!("spool recovery sweep failed, continuing: {e:#}"),
+        Err(e) => warn!("spool recovery sweep failed, continuing: {}", without_contents(&e)),
     }
 }
 

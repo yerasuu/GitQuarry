@@ -14,6 +14,7 @@ use crate::validate::validate_filename;
 use anyhow::Result;
 use gitquarry_wire::artifacts::NamespaceOwner;
 use gitquarry_wire::time::unix_secs;
+use gitquarry_wire::without_contents;
 use s3db::{Backend, Cas, Cipher, MAX_OBJECT_BYTES};
 use std::path::Path;
 
@@ -260,7 +261,7 @@ pub async fn publish_version(
             format,
             name,
             unused_bytes = unused,
-            error = %format!("{release_err:#}"),
+            error = %without_contents(&release_err),
             "couldn't give back what a publish reserved; usage stays counted"
         );
     }
@@ -346,7 +347,7 @@ async fn withdraw(
             format,
             name,
             version,
-            error = %format!("{err:#}"),
+            error = %without_contents(&err),
             "couldn't withdraw a version whose publish failed"
         );
         false

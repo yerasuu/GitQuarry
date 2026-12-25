@@ -11,6 +11,7 @@ use crate::storage::{self, Backend, Cas};
 use crate::validate;
 use anyhow::{Result, bail};
 use gitquarry_wire::time::unix_secs;
+use gitquarry_wire::without_contents;
 use std::sync::Arc;
 
 /// The display name and full name of a new repo typed as `name` under
@@ -239,7 +240,7 @@ pub async fn backfill_slug(
                     if let Err(error) = undone {
                         tracing::warn!(
                             uid = uid.as_str(),
-                            error = format!("{error:#}"),
+                            error = without_contents(&error),
                             "couldn't undo a slug backfill"
                         );
                     }
@@ -249,7 +250,7 @@ pub async fn backfill_slug(
                 Err(error) => {
                     tracing::warn!(
                         uid = uid.as_str(),
-                        error = format!("{error:#}"),
+                        error = without_contents(&error),
                         "couldn't confirm a backfilled slug"
                     );
                     stored

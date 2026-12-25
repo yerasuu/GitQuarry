@@ -10,6 +10,7 @@ use gitquarry_artifacts::core_client::CoreClient;
 use gitquarry_artifacts::state::ArtifactsState;
 use gitquarry_artifacts::web;
 use gitquarry_wire::shutdown::ModuleShutdown;
+use gitquarry_wire::without_contents;
 use std::sync::Arc;
 use tracing_subscriber::EnvFilter;
 
@@ -42,7 +43,7 @@ async fn main() {
         // `main`, keeps the runtime from waiting on it (blocking tasks are waited for on drop).
         Ok(()) => std::process::exit(0),
         Err(e) => {
-            tracing::error!(target: "gitquarry_artifacts", error = %format!("{e:#}"), "fatal");
+            tracing::error!(target: "gitquarry_artifacts", error = %without_contents(&e), "fatal");
             std::process::exit(1);
         }
     }

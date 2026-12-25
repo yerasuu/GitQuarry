@@ -26,6 +26,7 @@ use gitquarry_i18n::Locale;
 use gitquarry_i18n::web::repo::board as t;
 use gitquarry_wire::MrStatus;
 use gitquarry_wire::tracker::{BoardCardDto, CardRefDto, IssueStatus, IssueSummary, WorkflowState};
+use gitquarry_wire::without_contents;
 use maud::{Markup, PreEscaped, html};
 use std::collections::{BTreeSet, HashMap};
 
@@ -129,7 +130,7 @@ async fn render_card_body(
                     target: "gitquarry_webui::repo::board",
                     repo = %target.uid,
                     merge_request = number,
-                    error = %format!("{e:#}"),
+                    error = %without_contents(&e),
                     "a board card's merge request can't be read"
                 );
                 html! { em { (t::unreadable_merge_request_hint(locale, *number)) } }

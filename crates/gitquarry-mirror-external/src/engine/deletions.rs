@@ -7,6 +7,7 @@ use anyhow::Result;
 use gitquarry_core::app::{AppContext, ResolvedRepo};
 use gitquarry_core::backup::replica_mark;
 use gitquarry_core::storage::uid::Uid;
+use gitquarry_wire::without_contents;
 use tracing::warn;
 
 /// Purges what `mirror` keeps for a while so that a user can bring it back,
@@ -20,18 +21,18 @@ pub(super) async fn purge_expired(ctx: &AppContext, resolved: &ResolvedRepo, mir
         Ok(false) => {}
         Ok(true) => return,
         Err(e) => {
-            warn!(repo = %resolved.uid, mirror = %mirror.id, error = %format!("{e:#}"), "couldn't tell whether this is a replica, nothing expired is purged");
+            warn!(repo = %resolved.uid, mirror = %mirror.id, error = %without_contents(&e), "couldn't tell whether this is a replica, nothing expired is purged");
             return;
         }
     }
     if let Err(e) = crate::deletion::purge_expired_applied(ctx, &resolved.uid, mirror).await {
-        warn!(repo = %resolved.uid, mirror = %mirror.id, error = %format!("{e:#}"), "couldn't purge expired deletion records");
+        warn!(repo = %resolved.uid, mirror = %mirror.id, error = %without_contents(&e), "couldn't purge expired deletion records");
     }
     if let Err(e) = crate::force::purge_expired(ctx, &resolved.uid, mirror).await {
-        warn!(repo = %resolved.uid, mirror = %mirror.id, error = %format!("{e:#}"), "couldn't purge expired forced-overwrite records");
+        warn!(repo = %resolved.uid, mirror = %mirror.id, error = %without_contents(&e), "couldn't purge expired forced-overwrite records");
     }
     if let Err(e) = crate::deletion::purge_expired_releases(ctx, resolved, &mirror.id).await {
-        warn!(repo = %resolved.uid, mirror = %mirror.id, error = %format!("{e:#}"), "couldn't purge the expired release trash");
+        warn!(repo = %resolved.uid, mirror = %mirror.id, error = %without_contents(&e), "couldn't purge the expired release trash");
     }
 }
 
@@ -105,6 +106,6 @@ pub(super) async fn allow_deletions_from_now_on(
     )
     .await;
     if let Err(e) = ready {
-        warn!(repo = %uid, mirror = %mirror.id, error = %format!("{e:#}"), "couldn't record the mirror's first deleting run");
+        warn!(repo = %uid, mirror = %mirror.id, error = %without_contents(&e), "couldn't record the mirror's first deleting run");
     }
 }

@@ -1595,3 +1595,33 @@ mod npm {
         }
     }
 }
+
+/// The decode error of a record quotes the value it couldn't use (#1071).
+#[test]
+fn a_damaged_package_record_is_logged_by_name_and_without_what_it_holds() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let logged = gitquarry_test_support::warnings_and_errors(|| {
+        runtime.block_on(async {
+            let env = env().await;
+            let uri = "/_packages/raw/site/1.0.0/index.html";
+            let put = put_raw(&env, uri, "alice", &alice_ns(), b"<p>").await;
+            assert_eq!(put.status, StatusCode::CREATED);
+            let (backend, cipher) = (env.state.backend.as_ref(), &env.state.cipher);
+            let records = s3db::Collection::new("artifacts/pkg/raw/meta");
+            let (record, etag) = records.get::<serde_json::Value>(backend, cipher, "site").await.unwrap();
+            let mut record = record.unwrap();
+            record["owner"]["kind"] = "a-stored-secret".into();
+            records
+                .put(backend, cipher, "site", &record, etag.as_deref())
+                .await
+                .unwrap();
+            let answer = get_as(&env, Method::GET, uri, Some("alice"), &alice_ns()).await;
+            assert_eq!(answer.status, StatusCode::INTERNAL_SERVER_ERROR);
+        });
+    });
+    assert!(logged.contains("artifacts/pkg/raw/meta/site"), "{logged}");
+    assert!(!logged.contains("a-stored-secret"), "{logged}");
+}

@@ -16,6 +16,7 @@ use super::{NEVER_PUBLISHED_REF_PREFIXES, PublishMirror, PublishMode};
 use anyhow::{Context, Result};
 use gitquarry_core::app::{AppContext, ResolvedRepo};
 use gitquarry_core::git::codeowners::segments_match;
+use gitquarry_wire::without_contents;
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -173,7 +174,7 @@ pub(super) fn preview_refs(git_dir: &Path, mirror: &PublishMirror, log: &Publish
                 preview_ref(&mut reader, git_dir, mirror, log, &ref_name, head).unwrap_or_else(|e| RefPreview {
                     ref_name: ref_name.clone(),
                     private_head: to_hex(&head),
-                    error: Some(format!("{e:#}")),
+                    error: Some(without_contents(&e)),
                     ..Default::default()
                 })
             }
@@ -288,7 +289,7 @@ pub(super) fn load_repo_filter(
         None => (None, None),
         Some(bytes) => match RepoFilterFile::parse(&bytes) {
             Ok(file) => (Some(file), None),
-            Err(e) => (None, Some(format!("{e:#}"))),
+            Err(e) => (None, Some(without_contents(&e))),
         },
     })
 }

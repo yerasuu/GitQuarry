@@ -10,6 +10,7 @@ use crate::access;
 use anyhow::Result;
 use gitquarry_core::app::{AppContext, ResolvedRepo};
 use gitquarry_wire::time::unix_secs;
+use gitquarry_wire::without_contents;
 use tracing::warn;
 
 /// Audit action for a release trash record purged, by a mirror's retention
@@ -57,7 +58,7 @@ pub(crate) async fn purge_expired_releases(
             Ok(Some(record)) => record,
             Ok(None) => continue,
             Err(e) => {
-                warn!(repo = %resolved.uid, mirror = mirror_id, record = %id, error = %format!("{e:#}"), "couldn't purge an expired release trash record");
+                warn!(repo = %resolved.uid, mirror = mirror_id, record = %id, error = %without_contents(&e), "couldn't purge an expired release trash record");
                 continue;
             }
         };

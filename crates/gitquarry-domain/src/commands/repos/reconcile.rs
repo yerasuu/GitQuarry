@@ -11,6 +11,7 @@ use gitquarry_core::domain::repo_select::RepoRow;
 use gitquarry_core::maintenance::lfs::lfs_stats;
 use gitquarry_core::storage::settings::{get_repo_config, put_repo_config};
 use gitquarry_core::storage::{self, Cas};
+use gitquarry_wire::without_contents;
 
 /// Attempts at one repo before a config that keeps changing is reported as a
 /// conflict instead of waited on.
@@ -63,7 +64,7 @@ pub(super) async fn run(ctx: &AppContext, rows: Vec<RepoRow>, apply: bool, actor
                 recorded: row.lfs_bytes,
                 actual: row.lfs_bytes,
                 row,
-                state: State::Failed(format!("{e:#}")),
+                state: State::Failed(without_contents(&e)),
             },
         };
         entries.push(entry);

@@ -9,6 +9,7 @@ use crate::engine::SyncTrigger;
 use gitquarry_core::app::AppContext;
 use gitquarry_core::storage::uid::Uid;
 use gitquarry_forge_clients::ForgeError;
+use gitquarry_wire::without_contents;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tracing::warn;
 
@@ -64,6 +65,6 @@ pub(crate) async fn remember(ctx: &AppContext, uid: &Uid, before: &ExternalMirro
     )
     .await;
     if let Err(e) = stored {
-        warn!(repo = %uid, mirror = %before.id, error = %format!("{e:#}"), "couldn't record the forge's rate limit");
+        warn!(repo = %uid, mirror = %before.id, error = %without_contents(&e), "couldn't record the forge's rate limit");
     }
 }

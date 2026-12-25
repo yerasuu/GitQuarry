@@ -4,6 +4,7 @@ use crate::maintenance::lfs::plaintext_len;
 use anyhow::{Context, Result};
 use futures::stream::{self, StreamExt};
 use gitquarry_wire::time::unix_secs;
+use gitquarry_wire::without_contents;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -860,7 +861,7 @@ impl Remote {
             Ok(trashed) if trashed.contains(object) => {}
             Ok(_) => self.delete_asset(tag, object).await,
             Err(e) => {
-                warn!(tag, object, error = %format!("{e:#}"), "release asset kept, the trash can't be read");
+                warn!(tag, object, error = %without_contents(&e), "release asset kept, the trash can't be read");
             }
         }
     }

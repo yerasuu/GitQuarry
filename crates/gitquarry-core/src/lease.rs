@@ -23,6 +23,7 @@ use crate::storage::uid::Uid;
 use crate::storage::{Backend, Cas, REPOS_PREFIX, get_json, list_all_keys};
 use anyhow::{Context, Result};
 use gitquarry_wire::time::unix_millis;
+use gitquarry_wire::without_contents;
 use s3db::lsm::{LeaseRecord, WriterLease};
 use std::future::Future;
 use std::sync::Arc;
@@ -177,11 +178,11 @@ async fn keep(
             continue;
         };
         if !held.looks_valid() {
-            warn!(lease = %name, error = %format!("{e:#}"), "lease lost: not renewed within its TTL");
+            warn!(lease = %name, error = %without_contents(&e), "lease lost: not renewed within its TTL");
             lost.cancel();
             return;
         }
-        warn!(lease = %name, error = %format!("{e:#}"), "lease not renewed, trying again");
+        warn!(lease = %name, error = %without_contents(&e), "lease not renewed, trying again");
     }
     held.release(backend.as_ref(), &cipher).await;
 }

@@ -37,6 +37,7 @@ use gitquarry_i18n::web::federation_tokens::no_such_peer;
 use gitquarry_wire::Uid;
 use gitquarry_wire::address::shown_url;
 use gitquarry_wire::time::{format_unix_secs, unix_secs};
+use gitquarry_wire::without_contents;
 use s3db::{Backend, Cipher};
 use serde::{Deserialize, Serialize};
 use subtle::ConstantTimeEq;
@@ -593,7 +594,7 @@ fn stub_git_base_url(sister_name: &str, event: &BanEventWire) -> String {
                 target: "gitquarry_federation::sister",
                 sister = %sister_name,
                 peer = %event.peer_name,
-                error = %format!("{e:#}"),
+                error = %without_contents(&e),
                 "sister ban applied without its git URL"
             );
             String::new()
@@ -619,7 +620,7 @@ pub async fn push_ban_event(backend: &dyn Backend, cipher: &Cipher, event: &BanE
         Err(e) => {
             tracing::warn!(
                 target: "gitquarry_federation::sister",
-                error = %format!("{e:#}"),
+                error = %without_contents(&e),
                 "sister ban-event push skipped: couldn't list peers"
             );
             return;
@@ -639,7 +640,7 @@ pub async fn push_ban_event(backend: &dyn Backend, cipher: &Cipher, event: &BanE
                 sister = %sister.name,
                 peer = %event.peer_name,
                 action = ?event.action,
-                error = %format!("{e:#}"),
+                error = %without_contents(&e),
                 "sister ban event not delivered; the sister learns of it at its next reconciliation"
             ),
         }
@@ -731,7 +732,7 @@ async fn merge_sister_bans(
                 target: "gitquarry_federation::sister",
                 sister = %sister.name,
                 peer = %loggable_name(&entry.peer_name),
-                error = %format!("{e:#}"),
+                error = %without_contents(&e),
                 "skipped a sister ban entry"
             ),
         }
@@ -791,19 +792,19 @@ pub async fn run_periodic_reconcile_tick(
         let peers = match access::list_all_peers(backend, cipher).await {
             Ok(peers) => peers,
             Err(e) => {
-                tracing::warn!(target: "gitquarry_federation::sister", error = %format!("{e:#}"), "sister reconcile tick couldn't list peers");
+                tracing::warn!(target: "gitquarry_federation::sister", error = %without_contents(&e), "sister reconcile tick couldn't list peers");
                 continue;
             }
         };
         access::align_instance_bans(backend, cipher, &peers).await;
         if let Err(e) = end::lift_orphaned_bans(backend, cipher, &peers).await {
-            tracing::warn!(target: "gitquarry_federation::sister", error = %format!("{e:#}"), "couldn't lift the bans of sisters that are gone");
+            tracing::warn!(target: "gitquarry_federation::sister", error = %without_contents(&e), "couldn't lift the bans of sisters that are gone");
         }
         let open = access::open_in(&peers);
         // Before any of them is called, as a slow one would hold up the rest.
         for sister in peers.iter().filter(|p| p.sister_confirmed && open(p)) {
             if let Err(e) = index_sister(backend, cipher, sister, &peers).await {
-                tracing::warn!(target: "gitquarry_federation::sister", sister = %sister.name, error = %format!("{e:#}"), "couldn't update a sister's lookups; its calls may be refused");
+                tracing::warn!(target: "gitquarry_federation::sister", sister = %sister.name, error = %without_contents(&e), "couldn't update a sister's lookups; its calls may be refused");
             }
         }
         for sister in peers.into_iter().filter(|p| p.sister_confirmed && open(p)) {
@@ -824,7 +825,7 @@ pub async fn run_periodic_reconcile_tick(
                 tracing::warn!(
                     target: "gitquarry_federation::sister",
                     sister = %sister.name,
-                    error = %format!("{e:#}"),
+                    error = %without_contents(&e),
                     "sister reconciliation failed"
                 );
             }

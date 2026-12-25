@@ -30,6 +30,7 @@ use gitquarry_core::auth::access;
 use gitquarry_core::storage::entities::OwnerRef;
 use gitquarry_core::storage::uid::Uid;
 use gitquarry_core::{config, storage};
+use gitquarry_wire::without_contents;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use tracing::{info, warn};
@@ -228,13 +229,13 @@ pub async fn run(rest: &[String]) -> Result<()> {
     let mut failed = 0usize;
     for (uid, owner) in &needs_owner {
         if let Err(error) = storage::settings::index_owner(backend.as_ref(), &cipher, owner, uid).await {
-            warn!(repo = %uid, error = %format!("{error:#}"), "couldn't write an owner-index entry");
+            warn!(repo = %uid, error = %without_contents(&error), "couldn't write an owner-index entry");
             failed += 1;
         }
     }
     for uid in &needs_visible {
         if let Err(error) = storage::settings::index_visible(backend.as_ref(), &cipher, uid).await {
-            warn!(repo = %uid, error = %format!("{error:#}"), "couldn't write a visible-index entry");
+            warn!(repo = %uid, error = %without_contents(&error), "couldn't write a visible-index entry");
             failed += 1;
         }
     }
@@ -243,7 +244,7 @@ pub async fn run(rest: &[String]) -> Result<()> {
             warn!(
                 repo = %repo_uid,
                 user = %user_uid,
-                error = %format!("{error:#}"),
+                error = %without_contents(&error),
                 "couldn't write a permission-index entry"
             );
             failed += 1;
@@ -273,7 +274,7 @@ pub async fn run(rest: &[String]) -> Result<()> {
                 warn!("gitquarry: warning: '{full_name}' is still claimed by another live repo, left alone.");
             }
             Err(error) => {
-                warn!(full_name, repo = %uid, error = %format!("{error:#}"), "couldn't write a repo-name entry");
+                warn!(full_name, repo = %uid, error = %without_contents(&error), "couldn't write a repo-name entry");
                 failed += 1;
             }
         }

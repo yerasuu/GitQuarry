@@ -21,6 +21,7 @@ use anyhow::{Result, bail};
 use gitquarry_core::app::{AppContext, Mirror, ResolvedRepo};
 use gitquarry_core::storage::Cas;
 use gitquarry_core::storage::remote::Manifest;
+use gitquarry_wire::without_contents;
 use tracing::warn;
 
 /// Audit action for a user restoring a ref a mirror deleted.
@@ -279,7 +280,7 @@ async fn remote_sha(ctx: &AppContext, mirror: &ExternalMirror, ref_name: &str) -
         .await
         .map_err(|e| {
             anyhow::anyhow!(crate::git_remote::redact_secrets(
-                &format!("{e:#}"),
+                &without_contents(&e),
                 &[mirror.token.expose()]
             ))
         })?;
@@ -320,7 +321,7 @@ async fn recreate_local(resolved: &ResolvedRepo, bare_repo: &std::path::Path, re
                 // Best-effort: the manifest is what every reader goes by,
                 // and the next `open_mirror` brings the bare repo in line.
                 if let Err(e) = gitquarry_core::git::update_ref(bare_repo, ref_name, sha).await {
-                    warn!(repo = %resolved.uid, ref_name, error = %format!("{e:#}"), "restored in the manifest, not yet in the bare repo");
+                    warn!(repo = %resolved.uid, ref_name, error = %without_contents(&e), "restored in the manifest, not yet in the bare repo");
                 }
                 return Ok(());
             }
@@ -354,7 +355,7 @@ async fn recreate_remote(
     let Err(e) = pushed else {
         return Ok(());
     };
-    let error = format!("{e:#}");
+    let error = without_contents(&e);
     // Read off the raw text, as `apply::classify_push_error` does: redacting
     // the token can cut through these words.
     if error.contains("stale info") {
@@ -430,7 +431,7 @@ async fn settle_last_synced(
         DeletionSide::Remote => match resolved.remote.get_manifest().await {
             Ok((manifest, _etag)) => manifest.refs.get(ref_name) == Some(&record.expected_sha),
             Err(e) => {
-                warn!(repo = %uid, mirror = %mirror.id, ref_name, error = %format!("{e:#}"), "restored, couldn't read the manifest");
+                warn!(repo = %uid, mirror = %mirror.id, ref_name, error = %without_contents(&e), "restored, couldn't read the manifest");
                 false
             }
         },
@@ -451,6 +452,6 @@ async fn settle_last_synced(
         false => access::forget_ref(backend.as_ref(), &ctx.cipher, uid, &mirror.id, ref_name).await,
     };
     if let Err(e) = settled {
-        warn!(repo = %uid, mirror = %mirror.id, ref_name, error = %format!("{e:#}"), "restored, couldn't update what the mirror remembers of it");
+        warn!(repo = %uid, mirror = %mirror.id, ref_name, error = %without_contents(&e), "restored, couldn't update what the mirror remembers of it");
     }
 }

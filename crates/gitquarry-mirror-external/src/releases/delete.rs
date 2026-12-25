@@ -30,6 +30,7 @@ use gitquarry_core::domain::release;
 use gitquarry_core::storage::remote::{TrashCause, TrashRefusal};
 use gitquarry_forge_clients::{DeleteOutcome, ReleaseApi, RemoteRelease};
 use gitquarry_wire::time::unix_secs;
+use gitquarry_wire::without_contents;
 use std::collections::BTreeMap;
 use std::fmt::Write;
 use tracing::{info, warn};
@@ -503,7 +504,7 @@ async fn spend(run: &Run<'_>, candidate: &Candidate) {
     }
     let (ctx, uid, mirror) = (run.ctx, &run.resolved.uid, run.mirror);
     if let Err(e) = crate::deletion::remove_release_entry(ctx, uid, &mirror.id, candidate.pending()).await {
-        warn!(repo = %uid, mirror = %mirror.id, tag = %candidate.tag, error = %format!("{e:#}"), "deleted, but couldn't clear its queue entry");
+        warn!(repo = %uid, mirror = %mirror.id, tag = %candidate.tag, error = %without_contents(&e), "deleted, but couldn't clear its queue entry");
     }
 }
 

@@ -12,6 +12,7 @@ use crate::access::{self, ExternalMirror};
 use anyhow::{Context, Result, bail};
 use gitquarry_core::app::{AppContext, ResolvedRepo};
 use gitquarry_core::storage::Cas;
+use gitquarry_wire::without_contents;
 use std::collections::BTreeSet;
 use std::path::Path;
 use tracing::{info, warn};
@@ -71,7 +72,7 @@ pub(crate) async fn keep_unsaved(
                 info!(repo = %uid, mirror = %mirror.id, ref_name, sha, "kept commits pulled earlier and never stored");
             }
             Err(e) => {
-                warn!(repo = %uid, mirror = %mirror.id, ref_name, sha, error = %format!("{e:#}"), "couldn't keep commits pulled earlier and never stored");
+                warn!(repo = %uid, mirror = %mirror.id, ref_name, sha, error = %without_contents(&e), "couldn't keep commits pulled earlier and never stored");
             }
         }
     }

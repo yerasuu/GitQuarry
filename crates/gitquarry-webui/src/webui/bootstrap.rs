@@ -21,6 +21,7 @@ use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64;
 use gitquarry_core::app::AppContext;
 use gitquarry_wire::time::unix_secs;
+use gitquarry_wire::without_contents;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::LazyLock;
@@ -129,7 +130,7 @@ pub async fn print_hint(ctx: &AppContext, web_bind: &str) {
             gitquarry_core::auth::access::settle_password_login_count(ctx.backend().as_ref(), &ctx.cipher).await
     {
         warn!(
-            error = format!("{error:#}"),
+            error = without_contents(&error),
             "couldn't check the password-login counter against the users"
         );
     }

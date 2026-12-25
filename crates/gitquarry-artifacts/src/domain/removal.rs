@@ -13,6 +13,7 @@ use crate::storage::reclaim::{self, Removals};
 use crate::storage::{quota, record};
 use anyhow::Result;
 use gitquarry_wire::artifacts::NamespaceOwner;
+use gitquarry_wire::without_contents;
 use s3db::{Backend, Cas, Cipher, Update};
 use std::collections::BTreeSet;
 
@@ -193,7 +194,7 @@ fn logged(target: &Target<'_>, what: &'static str, outcome: Result<()>) {
             target: "gitquarry_artifacts::domain",
             format = target.format,
             name = target.name,
-            error = %format!("{err:#}"),
+            error = %without_contents(&err),
             "{what}"
         );
     }

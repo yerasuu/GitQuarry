@@ -9,6 +9,7 @@ use crate::state::{TrackerState, TrackerTarget};
 use crate::storage::issues::{self, IssueMeta};
 use crate::storage::milestones::{self, MilestoneMeta};
 use anyhow::Result;
+use gitquarry_wire::without_contents;
 use s3db::Cas;
 use std::collections::HashMap;
 
@@ -41,7 +42,7 @@ pub async fn bump_counts(
             Ok((Some(milestone), etag)) => (milestone, etag),
             Ok((None, _)) => return,
             Err(e) => {
-                tracing::warn!(target: "gitquarry_tracker::milestone", number, error = %format!("{e:#}"), "couldn't read a milestone to update its counts");
+                tracing::warn!(target: "gitquarry_tracker::milestone", number, error = %without_contents(&e), "couldn't read a milestone to update its counts");
                 return;
             }
         };
@@ -60,7 +61,7 @@ pub async fn bump_counts(
             Ok(Cas::Conflict) if attempt < COUNTS_MAX_RETRIES => crate::storage::cas_retry_backoff(attempt).await,
             Ok(Cas::Conflict) => {}
             Err(e) => {
-                tracing::warn!(target: "gitquarry_tracker::milestone", number, error = %format!("{e:#}"), "couldn't write a milestone's counts");
+                tracing::warn!(target: "gitquarry_tracker::milestone", number, error = %without_contents(&e), "couldn't write a milestone's counts");
                 return;
             }
         }
@@ -162,7 +163,7 @@ pub async fn reconcile(
     let counts = match tally(state, target, issues).await {
         Ok(counts) => counts,
         Err(e) => {
-            tracing::warn!(target: "gitquarry_tracker::milestone", error = %format!("{e:#}"), "couldn't derive milestone counts, showing the stored ones");
+            tracing::warn!(target: "gitquarry_tracker::milestone", error = %without_contents(&e), "couldn't derive milestone counts, showing the stored ones");
             return;
         }
     };
@@ -174,7 +175,7 @@ pub async fn reconcile(
         milestone.open_issues = open;
         milestone.closed_issues = closed;
         if store && let Err(e) = store_counts(state, target, milestone.number, open, closed).await {
-            tracing::warn!(target: "gitquarry_tracker::milestone", number = milestone.number, error = %format!("{e:#}"), "couldn't store the recomputed milestone counts");
+            tracing::warn!(target: "gitquarry_tracker::milestone", number = milestone.number, error = %without_contents(&e), "couldn't store the recomputed milestone counts");
         }
     }
 }

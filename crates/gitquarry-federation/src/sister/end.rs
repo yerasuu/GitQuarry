@@ -9,6 +9,7 @@ use crate::validate::PeerTransport;
 use anyhow::Result;
 use gitquarry_i18n::web::federation_peers as t;
 use gitquarry_i18n::web::federation_tokens::no_such_peer;
+use gitquarry_wire::without_contents;
 use s3db::{Backend, Cas, Cipher};
 use std::collections::HashSet;
 
@@ -81,7 +82,7 @@ impl EndNotice {
             Ok::<_, anyhow::Error>(secret.map(|secret| Self { sister, secret }))
         };
         read.await.unwrap_or_else(|e| {
-            tracing::warn!(target: "gitquarry_federation::sister", sister = %super::loggable_name(name), error = %format!("{e:#}"), "couldn't prepare to tell a sister that the relationship ends");
+            tracing::warn!(target: "gitquarry_federation::sister", sister = %super::loggable_name(name), error = %without_contents(&e), "couldn't prepare to tell a sister that the relationship ends");
             None
         })
     }
@@ -108,7 +109,7 @@ impl EndNotice {
             }
             Ok(false) => {}
             Err(e) => {
-                tracing::warn!(target: "gitquarry_federation::sister", sister = %sister.name, error = %format!("{e:#}"), "couldn't tell a sister that the relationship ended; it has to be ended there too");
+                tracing::warn!(target: "gitquarry_federation::sister", sister = %sister.name, error = %without_contents(&e), "couldn't tell a sister that the relationship ended; it has to be ended there too");
             }
         }
     }

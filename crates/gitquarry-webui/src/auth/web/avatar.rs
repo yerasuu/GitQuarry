@@ -18,6 +18,7 @@ use gitquarry_core::app::AppContext;
 use gitquarry_core::auth::entities::User;
 use gitquarry_core::auth::{access, domain};
 use gitquarry_core::validate;
+use gitquarry_wire::without_contents;
 use maud::{Markup, PreEscaped, html};
 
 /// Disk-fill guard on the scratch buffer the multipart body streams into
@@ -440,7 +441,7 @@ pub(crate) async fn handler_avatar_get(State(ctx): State_, Path(username): Path<
     };
 
     let bytes = read_avatar(&ctx, &username).await.map_err(|error| {
-        tracing::error!(target: "gitquarry_webui::avatar", username, error = %format!("{error:#}"), "couldn't read a stored avatar");
+        tracing::error!(target: "gitquarry_webui::avatar", username, error = %without_contents(&error), "couldn't read a stored avatar");
         no_avatar()
     })?;
 

@@ -56,6 +56,7 @@ use crate::validate;
 use anyhow::{Context, Result};
 use git::{COMMIT_FORMAT, parse_commits, parse_name_status, parse_tag, run_capped, run_text};
 use gitquarry_core::app::{AppContext, Mirror, ResolvedRepo};
+use gitquarry_wire::without_contents;
 use serde::{Deserialize, Serialize};
 use std::ffi::OsStr;
 use std::fmt;
@@ -358,7 +359,7 @@ impl Workspace {
             .await
             .map_err(|e| match e.downcast_ref::<DivergenceRefused>() {
                 Some(_) => e,
-                None => anyhow::anyhow!(redact_secrets(&format!("{e:#}"), &[mirror.token.expose()])),
+                None => anyhow::anyhow!(redact_secrets(&without_contents(&e), &[mirror.token.expose()])),
             })
     }
 

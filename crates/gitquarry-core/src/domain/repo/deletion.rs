@@ -6,6 +6,7 @@ use crate::storage::entities::RepoConfig;
 use crate::storage::{self, Cas};
 use anyhow::{Context, Result, bail};
 use gitquarry_wire::time::unix_secs;
+use gitquarry_wire::without_contents;
 
 /// How long a soft-deleted repo (`RepoConfig::deleted_at` set) survives
 /// before `mirror::deleted_repo_sweep` calls [`purge`] on it. Fixed rather
@@ -223,7 +224,7 @@ async fn purge_at(
             storage::settings::try_drop_repo_redirect(backend.as_ref(), full_name).await;
         }
         Ok(_) => {}
-        Err(e) => tracing::warn!(target: "gitquarry::repo", repo = %resolved.uid, error = %format!("{e:#}"),
+        Err(e) => tracing::warn!(target: "gitquarry::repo", repo = %resolved.uid, error = %without_contents(&e),
             "couldn't tell whether a repo being purged holds its name, so a redirect from it may be left"),
     }
     resolved.remote.delete_all().await?;
@@ -232,7 +233,7 @@ async fn purge_at(
     // create of that name takes it over.
     if let Err(e) = storage::settings::release_repo_name(backend.as_ref(), &ctx.cipher, full_name, &resolved.uid).await
     {
-        tracing::warn!(target: "gitquarry::repo", repo = %resolved.uid, error = %format!("{e:#}"),
+        tracing::warn!(target: "gitquarry::repo", repo = %resolved.uid, error = %without_contents(&e),
             "couldn't free a purged repo's name");
     }
     if let Some(owner) = &claimed.owner {
@@ -249,16 +250,16 @@ async fn purge_at(
     // failed purge: the caller would audit a wipe that happened as one that
     // didn't. A leftover grant entry names a uid nothing resolves.
     if let Err(e) = access::clear_repo_permission_index(backend.as_ref(), &ctx.cipher, &resolved.uid).await {
-        tracing::warn!(target: "gitquarry::repo", repo = %resolved.uid, error = %format!("{e:#}"),
+        tracing::warn!(target: "gitquarry::repo", repo = %resolved.uid, error = %without_contents(&e),
             "couldn't clear a purged repo's permission index");
     }
     if let Err(e) = storage::settings::drop_repo_redirects_to(backend.as_ref(), &ctx.cipher, &resolved.uid).await {
-        tracing::warn!(target: "gitquarry::repo", repo = %resolved.uid, error = %format!("{e:#}"),
+        tracing::warn!(target: "gitquarry::repo", repo = %resolved.uid, error = %without_contents(&e),
             "couldn't remove every redirect to a purged repo");
     }
     // Outside the repo prefix too, like the mirrors index above.
     if let Err(e) = crate::webhooks::delivery::unmark_repo(ctx, &resolved.uid).await {
-        tracing::warn!(target: "gitquarry::webhooks", repo = %resolved.uid, error = %format!("{e:#}"),
+        tracing::warn!(target: "gitquarry::webhooks", repo = %resolved.uid, error = %without_contents(&e),
             "couldn't remove a purged repo from the webhook queue index");
     }
     Ok(Cas::Ok)

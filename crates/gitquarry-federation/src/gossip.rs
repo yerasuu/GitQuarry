@@ -20,6 +20,7 @@ use crate::validate::{
     PeerTransport, instance_key, validate_git_base_url, validate_gossip_candidate, validate_web_base_url,
 };
 use gitquarry_wire::shutdown::ModuleShutdown;
+use gitquarry_wire::without_contents;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, RwLock};
@@ -910,7 +911,7 @@ async fn knows_bans(state: &FederationState) -> bool {
         .refresh_bans(state.backend.as_ref(), &state.cipher, state.peer_transport)
         .await;
     if let Err(e) = &read {
-        tracing::warn!(target: "gitquarry_federation::gossip", error = %format!("{e:#}"), "couldn't read the bans, so nothing is announced for now");
+        tracing::warn!(target: "gitquarry_federation::gossip", error = %without_contents(e), "couldn't read the bans, so nothing is announced for now");
     }
     read.is_ok()
 }
@@ -939,7 +940,7 @@ pub async fn run_auto_link_tick(
     let peers = match crate::access::list_all_peers(backend, cipher).await {
         Ok(peers) => peers,
         Err(e) => {
-            tracing::warn!(target: "gitquarry_federation::gossip", error = %format!("{e:#}"), "auto-link tick couldn't list current peers");
+            tracing::warn!(target: "gitquarry_federation::gossip", error = %without_contents(&e), "auto-link tick couldn't list current peers");
             return;
         }
     };
@@ -1019,7 +1020,7 @@ pub async fn run_auto_link_tick(
             Err(e) => tracing::warn!(
                 target: "gitquarry_federation::gossip",
                 peer = %candidate.name,
-                error = %format!("{e:#}"),
+                error = %without_contents(&e),
                 "auto-link failed"
             ),
         }

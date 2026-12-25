@@ -21,6 +21,7 @@ use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use gitquarry_i18n::Locale;
+use gitquarry_wire::without_contents;
 use serde::Deserialize;
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -85,7 +86,7 @@ async fn record_provenance(ctx: &AppContext, principal: &ApiPrincipal, repo_uid:
     let entry = CreatedRepo { paths: BTreeSet::new() };
     if let Err(e) = access::record_created_repo(ctx.backend().as_ref(), &ctx.cipher, token_uid, repo_uid, &entry).await
     {
-        error!(target: "gitquarry::api", token = %token_uid, repo = %repo_uid, error = %format!("{e:#}"),
+        error!(target: "gitquarry::api", token = %token_uid, repo = %repo_uid, error = %without_contents(&e),
             "couldn't record which token made a repo; the token can't add it to its scope");
     }
 }

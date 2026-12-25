@@ -29,6 +29,7 @@ use super::preview::{count_exclusions, load_repo_filter, published_paths, select
 use super::rewrite::{EMPTY_TREE, Rewriter};
 use super::{IdentityMapping, PublishMirror};
 use anyhow::Result;
+use gitquarry_wire::without_contents;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::ops::Range;
 use std::path::Path;
@@ -261,7 +262,7 @@ pub(super) fn rewrite(git_dir: &Path, plan: &Plan, identities: &[IdentityMapping
             error: None,
         };
         if let Err(e) = finish_ref(&mut reader, &mut rewriter, r, &mut result, &seed) {
-            result.error = Some(format!("{e:#}"));
+            result.error = Some(without_contents(&e));
         }
         result.newly_excluded = rewriter
             .excluded_blobs

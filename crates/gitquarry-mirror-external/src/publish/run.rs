@@ -28,6 +28,7 @@ use anyhow::{Context, Result, bail};
 use gitquarry_core::app::{AppContext, ResolvedRepo};
 use gitquarry_core::storage::{REPOS_PREFIX, list_all_keys};
 use gitquarry_wire::time::unix_secs;
+use gitquarry_wire::without_contents;
 use std::path::Path;
 use std::time::Instant;
 use tracing::{debug, info, warn};
@@ -87,7 +88,7 @@ pub async fn publish_repo_mirrors(ctx: &AppContext, resolved: &ResolvedRepo) -> 
                     target: "publish",
                     repo = %resolved.uid,
                     mirror = %mirror.id,
-                    error = %stored_error(&format!("{e:#}")),
+                    error = %stored_error(&without_contents(&e)),
                     "publish run failed"
                 );
             }
@@ -133,7 +134,10 @@ async fn publish_once(ctx: &AppContext, resolved: &ResolvedRepo, mirror: &Publis
     // text inside a git or API error can quote a token in any other shape.
     let secrets = [mirror.token.expose(), mirror.inbound_token.expose()];
     if let Err(e) = &result {
-        run.error = Some(stored_error(&git_remote::redact_secrets(&format!("{e:#}"), &secrets)));
+        run.error = Some(stored_error(&git_remote::redact_secrets(
+            &without_contents(e),
+            &secrets,
+        )));
     }
     for error in run.refs.iter_mut().filter_map(|r| r.error.as_mut()) {
         *error = git_remote::redact_secrets(error, &secrets);
@@ -156,12 +160,12 @@ async fn publish_once(ctx: &AppContext, resolved: &ResolvedRepo, mirror: &Publis
     if purged_meanwhile(resolved).await
         && let Err(e) = discard(ctx, resolved, mirror).await
     {
-        warn!(target: "publish", repo = %resolved.uid, mirror = %mirror.id, error = %format!("{e:#}"),
+        warn!(target: "publish", repo = %resolved.uid, mirror = %mirror.id, error = %without_contents(&e),
             "the repo was purged during a publish run, but what the run stored couldn't be removed");
     }
     match (result, recorded) {
         (Err(e), _) => Err(anyhow::anyhow!(run.error.unwrap_or_else(|| stored_error(
-            &git_remote::redact_secrets(&format!("{e:#}"), &secrets)
+            &git_remote::redact_secrets(&without_contents(&e), &secrets)
         )))),
         (Ok(_), Err(e)) => Err(e.context("the run finished but couldn't be recorded")),
         (Ok(_), Ok(())) => Ok(run),

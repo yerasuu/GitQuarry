@@ -14,6 +14,7 @@ use gitquarry_i18n::web::repo::issues as t;
 use gitquarry_wire::tracker::{
     IssueRefDto, IssueRefsDto, IssueRelationsDto, IssueStatus, IssueSummary, MilestoneStatus,
 };
+use gitquarry_wire::without_contents;
 use maud::{Markup, PreEscaped, html};
 
 /// State line, state selector and close/reopen button, wrapped in
@@ -273,7 +274,7 @@ pub async fn render_issue_detail(
         Ok(events) => Some(events),
         Err(err) => {
             tracing::warn!(target: "gitquarry_webui::webui::repo::issues", repo = %repo_name, issue = number,
-                error = %format!("{err:#}"), "could not load the issue events");
+                error = %without_contents(&err), "could not load the issue events");
             None
         }
     };

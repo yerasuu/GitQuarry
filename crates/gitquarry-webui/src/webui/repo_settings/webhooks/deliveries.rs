@@ -17,6 +17,7 @@ use gitquarry_core::webhooks::{Webhook, WebhookId};
 use gitquarry_i18n::Locale;
 use gitquarry_i18n::web::webhooks as t;
 use gitquarry_wire::time::format_unix_secs;
+use gitquarry_wire::without_contents;
 use maud::{Markup, PreEscaped, html};
 
 /// One webhook's newest deliveries, for the page that shows them.
@@ -93,7 +94,7 @@ pub(in super::super) async fn redeliver(
         Err(RedeliverError::Conflict) => t::redelivery_failed(locale),
         Err(RedeliverError::Storage(e)) => {
             tracing::warn!(target: "gitquarry::webui::webhooks", repo = name, webhook = %webhook_id,
-                delivery = %delivery_id, error = %format!("{e:#}"), "couldn't queue a webhook redelivery");
+                delivery = %delivery_id, error = %without_contents(&e), "couldn't queue a webhook redelivery");
             t::redelivery_failed(locale)
         }
         // `RedeliverError` is non-exhaustive; nothing was queued either way.

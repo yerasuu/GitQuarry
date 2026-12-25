@@ -39,6 +39,7 @@ use anyhow::{Context, Result, bail};
 use futures::{StreamExt, TryStreamExt};
 use gitquarry_wire::artifacts::NamespaceOwner;
 use gitquarry_wire::time::unix_secs;
+use gitquarry_wire::without_contents;
 use s3db::{Backend, Cas, Cipher, Collection, Update};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -443,7 +444,7 @@ pub(crate) async fn reclaim(
             tracing::warn!(
                 target: "gitquarry_artifacts::storage",
                 sha256 = %sha256,
-                error = %format!("{err:#}"),
+                error = %without_contents(&err),
                 "couldn't take a reclaim mark away; publishes of this blob wait until it is stale"
             );
         }
@@ -455,7 +456,7 @@ fn kept(err: &anyhow::Error, blobs: usize) {
     tracing::error!(
         target: "gitquarry_artifacts::storage",
         blobs,
-        error = %format!("{err:#}"),
+        error = %without_contents(err),
         "couldn't reclaim blobs of a deleted version; they stay stored and charged"
     );
 }

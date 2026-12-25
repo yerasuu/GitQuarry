@@ -12,6 +12,7 @@ use anyhow::{Result, bail};
 use gitquarry_core::app::{AppContext, ResolvedRepo};
 use gitquarry_core::backup::replica_mark;
 use gitquarry_core::storage::uid::Uid;
+use gitquarry_wire::without_contents;
 use tracing::{debug, warn};
 
 /// Syncs every enabled mirror of one repo, one at a time, in
@@ -209,7 +210,7 @@ async fn record_sync_outcome(
 ) {
     let backend = ctx.backend();
     if let Err(e) = access::set_mirror_outcome(backend.as_ref(), &ctx.cipher, uid, mirror_id, failure, notice).await {
-        warn!(repo = %uid, mirror = %mirror_id, error = %format!("{e:#}"), "couldn't record sync status");
+        warn!(repo = %uid, mirror = %mirror_id, error = %without_contents(&e), "couldn't record sync status");
     }
 }
 

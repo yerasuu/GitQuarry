@@ -17,6 +17,7 @@ use axum::response::{IntoResponse, Redirect, Response};
 use gitquarry_core::auth::access;
 use gitquarry_core::domain::issue_fields::IssueField;
 use gitquarry_core::validate;
+use gitquarry_wire::without_contents;
 
 pub(crate) async fn handler_repo_conf_post(
     State(ctx): State_,
@@ -93,7 +94,11 @@ pub(crate) async fn handler_repo_conf_post(
             match gitquarry_core::domain::repo::purge(&ctx, &resolved, &name).await {
                 Ok(()) => audit("repo.purge", Some(plan)).await,
                 Err(e) => {
-                    audit("repo.purge.failed", Some(format!("{plan} error={e:#}"))).await;
+                    audit(
+                        "repo.purge.failed",
+                        Some(format!("{plan} error={}", without_contents(&e))),
+                    )
+                    .await;
                     return Err(e.into());
                 }
             }

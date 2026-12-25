@@ -10,6 +10,7 @@ use gitquarry_core::app::{AppContext, ResolvedRepo};
 use gitquarry_core::storage::REPOS_PREFIX;
 use gitquarry_core::storage::remote::Remote;
 use gitquarry_core::storage::uid::Uid;
+use gitquarry_wire::without_contents;
 use s3db::payload::MAX_OBJECT_BYTES;
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -216,7 +217,7 @@ impl Drop for CutSafe<'_> {
                         }
                     }
                     Err(e) => {
-                        warn!(repo = %uid, mirror = %id, error = %format!("{e:#}"), "couldn't tell which refs a sync had pulled before it was cut");
+                        warn!(repo = %uid, mirror = %id, error = %without_contents(&e), "couldn't tell which refs a sync had pulled before it was cut");
                     }
                 }
             }
@@ -234,7 +235,7 @@ impl Drop for CutSafe<'_> {
             match written.await {
                 Ok(()) => info!(repo = %uid, mirror = %id, "recorded the refs a sync had moved before it was cut"),
                 Err(e) => {
-                    warn!(repo = %uid, mirror = %id, error = %format!("{e:#}"), "couldn't record the refs a sync had moved before it was cut");
+                    warn!(repo = %uid, mirror = %id, error = %without_contents(&e), "couldn't record the refs a sync had moved before it was cut");
                 }
             }
         });

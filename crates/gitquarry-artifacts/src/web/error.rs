@@ -9,6 +9,7 @@ use crate::storage::cas::Contended;
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use gitquarry_wire::artifacts::NO_SUCH_PACKAGE_HINT;
+use gitquarry_wire::without_contents;
 use serde::Serialize;
 use std::borrow::Cow;
 use tokio::sync::TryAcquireError;
@@ -202,14 +203,14 @@ impl From<anyhow::Error> for ApiError {
             return ApiError::refused(refused);
         }
         if err.is::<Contended>() {
-            tracing::warn!(target: "gitquarry_artifacts::web", error = %format!("{err:#}"), "package request lost to concurrent writes");
+            tracing::warn!(target: "gitquarry_artifacts::web", error = %without_contents(&err), "package request lost to concurrent writes");
             return ApiError::new(ErrorCode::Busy, Contended.to_string()).with_hint("retry the request");
         }
         if err.is::<CoreUnavailable>() {
             tracing::error!(target: "gitquarry_artifacts::web", error = %format!("{err:#}"), "call to gitquarry-core failed");
             return ApiError::new(ErrorCode::CoreUnavailable, "gitquarry-core request failed");
         }
-        tracing::error!(target: "gitquarry_artifacts::web", error = %format!("{err:#}"), "package request failed");
+        tracing::error!(target: "gitquarry_artifacts::web", error = %without_contents(&err), "package request failed");
         ApiError::new(ErrorCode::Internal, "internal error")
     }
 }

@@ -10,6 +10,7 @@ use gitquarry_core::domain::repo;
 use gitquarry_core::domain::repo_batch::MAX_BATCH_ITEMS;
 use gitquarry_core::domain::repo_select::{RepoRow, Selector, select};
 use gitquarry_core::storage::{self, Cas};
+use gitquarry_wire::without_contents;
 use sha2::{Digest, Sha256};
 use std::fmt::Write;
 
@@ -110,7 +111,7 @@ pub(super) async fn purge(ctx: &AppContext, rows: Vec<RepoRow>, digest: &str, ac
         let outcome = match repo::purge_over(ctx, &resolved, &row.full_name, &row.config_etag).await {
             Ok(Cas::Ok) => PurgeOutcome::Purged,
             Ok(Cas::Conflict) => PurgeOutcome::Conflict,
-            Err(e) => PurgeOutcome::Failed(format!("{e:#}")),
+            Err(e) => PurgeOutcome::Failed(without_contents(&e)),
         };
         let (action, detail) = match &outcome {
             PurgeOutcome::Purged => ("repo.purge", plan),

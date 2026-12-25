@@ -19,6 +19,7 @@ use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::http::HeaderMap;
 use gitquarry_wire::artifacts::{PackageRemoval, PackageRemovalReport};
+use gitquarry_wire::without_contents;
 use serde::Deserialize;
 use std::sync::Arc;
 
@@ -105,7 +106,7 @@ async fn audit(state: &ArtifactsState, report: &PackageRemovalReport) {
             caller = %report.username,
             format,
             name,
-            error = %format!("{err:#}"),
+            error = %without_contents(&err),
             "core didn't take a delete for its audit trail"
         );
     }

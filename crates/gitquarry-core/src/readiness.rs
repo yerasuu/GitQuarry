@@ -12,6 +12,7 @@
 use crate::app::AppContext;
 use crate::migrations::{self, ReaderFloorError};
 use gitquarry_wire::ipc::SignedRequestBuilderExt;
+use gitquarry_wire::without_contents;
 use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -222,7 +223,7 @@ async fn check_storage(ctx: &AppContext) -> Result<(), Failure> {
                     Some(_) => Reason::DataVersion,
                     None => Reason::Bucket,
                 };
-                Failure::new(reason, format!("{e:#}"))
+                Failure::new(reason, without_contents(&e))
             })?;
         Ok(())
     };

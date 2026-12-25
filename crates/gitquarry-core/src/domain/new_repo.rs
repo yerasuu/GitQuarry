@@ -8,6 +8,7 @@ use crate::storage::entities::RepoConfig;
 use crate::storage::remote::Manifest;
 use crate::storage::{Cas, settings};
 use anyhow::{Result, bail};
+use gitquarry_wire::without_contents;
 
 /// Runs `upload` (whatever of the repo's contents `manifest` needs), then
 /// stores `config` and `manifest`, and adds the repo to the owner and
@@ -81,12 +82,12 @@ async fn store_identity(
 /// Best-effort: the caller reports what stopped the creation, not this.
 async fn discard(ctx: &AppContext, dest: &ResolvedRepo, full_name: &str) {
     if let Err(e) = dest.remote.delete_all().await {
-        tracing::warn!(target: "gitquarry::repo", repo = %dest.uid, error = %format!("{e:#}"),
+        tracing::warn!(target: "gitquarry::repo", repo = %dest.uid, error = %without_contents(&e),
             "couldn't remove what an unfinished repo creation wrote");
         return;
     }
     if let Err(e) = settings::release_repo_name(ctx.backend().as_ref(), &ctx.cipher, full_name, &dest.uid).await {
-        tracing::warn!(target: "gitquarry::repo", repo = %dest.uid, error = %format!("{e:#}"),
+        tracing::warn!(target: "gitquarry::repo", repo = %dest.uid, error = %without_contents(&e),
             "couldn't free the name of an unfinished repo creation");
     }
 }

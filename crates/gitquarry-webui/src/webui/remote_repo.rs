@@ -38,6 +38,7 @@ use gitquarry_core::git;
 use gitquarry_core::validate;
 use gitquarry_i18n::Locale;
 use gitquarry_i18n::web::remote_pulls as remote_pulls_t;
+use gitquarry_wire::without_contents;
 use std::collections::HashMap;
 use std::path::Path as FsPath;
 
@@ -355,7 +356,7 @@ fn remote_fetch_error(error: anyhow::Error, peer: &str, repo: &str, locale: Loca
     {
         return AppError::service_unavailable(error);
     }
-    tracing::warn!(target: "gitquarry_webui::remote_repo", peer, repo, error = %format!("{error:#}"), "peer mirror unavailable");
+    tracing::warn!(target: "gitquarry_webui::remote_repo", peer, repo, error = %without_contents(&error), "peer mirror unavailable");
     AppError::bad_request(anyhow::anyhow!("{}", remote_pulls_t::peer_unavailable(locale)))
 }
 

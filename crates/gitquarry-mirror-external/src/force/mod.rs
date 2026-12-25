@@ -52,6 +52,7 @@ use crate::pulled_refs::{MANIFEST_CAS_MAX_RETRIES, Persisted, PulledRef, persist
 use crate::sweep_lease;
 use anyhow::{Result, bail};
 use gitquarry_core::app::{AppContext, ResolvedRepo};
+use gitquarry_wire::without_contents;
 use std::collections::BTreeSet;
 use std::fmt;
 use std::path::Path;
@@ -352,7 +353,7 @@ async fn force_pinned(
     .map_err(|e| match e.downcast_ref::<DivergenceRefused>() {
         Some(_) => e,
         None => anyhow::anyhow!(crate::git_remote::redact_secrets(
-            &format!("{e:#}"),
+            &without_contents(&e),
             &[mirror.token.expose()]
         )),
     })?;
@@ -367,7 +368,7 @@ async fn force_pinned(
     )
     .await
     {
-        warn!(repo = %resolved.uid, mirror = %mirror.id, ref_name, error = %format!("{e:#}"), "forced, but couldn't record the ref as synced");
+        warn!(repo = %resolved.uid, mirror = %mirror.id, ref_name, error = %without_contents(&e), "forced, but couldn't record the ref as synced");
     }
     let mut detail = format!("{}: {} {ref_name} {overwritten} -> {written}", mirror.id, side.as_str());
     if let Some(level) = policy {
@@ -493,7 +494,7 @@ async fn force_remote(
     let now = match crate::git_remote::ls_remote_refs(&mirror.remote_url, mirror.token.expose()).await {
         Ok(mut refs) => refs.remove(ref_name),
         Err(unread) => {
-            let unread = crate::git_remote::redact_secrets(&format!("{unread:#}"), &[mirror.token.expose()]);
+            let unread = crate::git_remote::redact_secrets(&without_contents(&unread), &[mirror.token.expose()]);
             warn!(repo = %resolved.uid, mirror = %mirror.id, ref_name, error = %unread, "couldn't tell whether a force landed, its record is kept");
             return Err(e.context("the forced push failed, and the forge doesn't say whether it landed"));
         }
@@ -617,7 +618,7 @@ async fn force_local(
     let now = match resolved.remote.get_manifest().await {
         Ok((manifest, _etag)) => manifest.refs.get(ref_name).cloned(),
         Err(e) => {
-            warn!(repo = %resolved.uid, mirror = %mirror.id, ref_name, error = %format!("{e:#}"), "couldn't tell whether a force landed, its record is kept");
+            warn!(repo = %resolved.uid, mirror = %mirror.id, ref_name, error = %without_contents(&e), "couldn't tell whether a force landed, its record is kept");
             return Err(anyhow::anyhow!(error));
         }
     };
@@ -639,7 +640,7 @@ pub(crate) async fn purged_meanwhile(resolved: &ResolvedRepo) -> bool {
     match resolved.remote.discard_if_purged(&BTreeSet::new()).await {
         Ok(purged) => purged,
         Err(e) => {
-            warn!(repo = %resolved.uid, error = %format!("{e:#}"), "couldn't tell whether the repo was purged during a mirror's run");
+            warn!(repo = %resolved.uid, error = %without_contents(&e), "couldn't tell whether the repo was purged during a mirror's run");
             false
         }
     }
@@ -647,7 +648,7 @@ pub(crate) async fn purged_meanwhile(resolved: &ResolvedRepo) -> bool {
 
 async fn discard_record(ctx: &AppContext, resolved: &ResolvedRepo, mirror: &ExternalMirror, name: &str) {
     if let Err(e) = record::discard(ctx, &resolved.uid, &mirror.id, name).await {
-        warn!(repo = %resolved.uid, mirror = %mirror.id, record = name, error = %format!("{e:#}"), "the force didn't happen, but its record couldn't be removed");
+        warn!(repo = %resolved.uid, mirror = %mirror.id, record = name, error = %without_contents(&e), "the force didn't happen, but its record couldn't be removed");
     }
 }
 

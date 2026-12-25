@@ -48,6 +48,7 @@ use anyhow::{Context, Result, bail};
 use gitquarry_i18n::shared::merge_request as msg;
 use gitquarry_wire::PartialListing;
 use gitquarry_wire::time::now_stamp;
+use gitquarry_wire::without_contents;
 use rejection::reject;
 use tracing::warn;
 
@@ -694,7 +695,7 @@ async fn event_head(ctx: &AppContext, target: &ResolvedRepo, mr: &MergeRequestMe
     match source_head(ctx, target, mr).await {
         Ok(head) => head,
         Err(e) => {
-            warn!(number = mr.number, error = %format!("{e:#}"), "couldn't read a merge request's source head for its event");
+            warn!(number = mr.number, error = %without_contents(&e), "couldn't read a merge request's source head for its event");
             None
         }
     }

@@ -16,6 +16,7 @@ use crate::storage::entities::Visibility;
 use crate::storage::remote::{Manifest, Remote};
 use crate::storage::uid::Uid;
 use anyhow::{Context, Result, bail};
+use gitquarry_wire::without_contents;
 pub use limits::{Attempt, GitRateLimiter, LoginAttempts, SuggestRateLimiter};
 pub use locks::Locks;
 use std::path::{Path, PathBuf};
@@ -569,7 +570,7 @@ impl AppContext {
             anyhow::Ok(())
         };
         if let Err(e) = kept.await {
-            warn!(repo = %resolved.uid, error = %format!("{e:#}"), "couldn't look for refs pulled earlier and never stored");
+            warn!(repo = %resolved.uid, error = %without_contents(&e), "couldn't look for refs pulled earlier and never stored");
         }
     }
 
@@ -720,7 +721,7 @@ impl AppContext {
                 () = unwanted => return,
             };
             if let Err(Err(e)) = done.send(fetched.map(|()| guard)) {
-                warn!(path = %path.display(), error = %format!("{e:#}"), "a peer's fetch failed after its visitor left");
+                warn!(path = %path.display(), error = %without_contents(&e), "a peer's fetch failed after its visitor left");
             }
         });
         outcome.await.context("the fetch from the peer was cut")?

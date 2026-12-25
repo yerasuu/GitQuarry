@@ -15,6 +15,7 @@ use crate::sweep_lease;
 use anyhow::{Result, bail};
 use gitquarry_core::app::{AppContext, ResolvedRepo};
 use gitquarry_core::storage::Cas;
+use gitquarry_wire::without_contents;
 use std::path::Path;
 use tracing::warn;
 
@@ -111,7 +112,7 @@ pub async fn restore_overwritten(
     restored.map_err(|e| match e.downcast_ref::<ForceRestoreRefused>() {
         Some(_) => e,
         None => anyhow::anyhow!(crate::git_remote::redact_secrets(
-            &format!("{e:#}"),
+            &without_contents(&e),
             &[mirror.token.expose()]
         )),
     })
@@ -165,7 +166,7 @@ async fn restore_unredacted(
     )
     .await
     {
-        warn!(repo = %resolved.uid, mirror = %mirror.id, ref_name = %record.ref_name, error = %format!("{e:#}"), "restored, couldn't update what the mirror remembers of it");
+        warn!(repo = %resolved.uid, mirror = %mirror.id, ref_name = %record.ref_name, error = %without_contents(&e), "restored, couldn't update what the mirror remembers of it");
     }
     super::audit(
         ctx,
@@ -253,7 +254,7 @@ async fn restore_local(
                 // Best-effort: the manifest is what every reader goes by,
                 // and the next `open_mirror` brings the bare repo in line.
                 if let Err(e) = gitquarry_core::git::update_ref(served, ref_name, back).await {
-                    warn!(repo = %resolved.uid, ref_name, error = %format!("{e:#}"), "restored in the manifest, not yet in the bare repo");
+                    warn!(repo = %resolved.uid, ref_name, error = %without_contents(&e), "restored in the manifest, not yet in the bare repo");
                 }
                 return Ok(());
             }

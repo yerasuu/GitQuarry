@@ -46,6 +46,7 @@ use axum::response::{IntoResponse, Response};
 use futures::{StreamExt, TryStreamExt};
 use gitquarry_wire::artifacts::NPM_REGISTRY_URL_HEADER;
 use gitquarry_wire::time::format_unix_secs;
+use gitquarry_wire::without_contents;
 use serde_json::{Map, Value};
 use std::sync::Arc;
 
@@ -400,7 +401,7 @@ fn body(doc: Arc<Packument>) -> Body {
         Ok(cursor.next_chunk().await?.map(|chunk| (chunk, cursor)))
     })
     .inspect_err(move |err: &anyhow::Error| {
-        tracing::error!(target: "gitquarry_artifacts::web", package = %name, error = %format!("{err:#}"), "packument stopped part-way, connection aborted");
+        tracing::error!(target: "gitquarry_artifacts::web", package = %name, error = %without_contents(err), "packument stopped part-way, connection aborted");
     })
     .fuse();
     Body::from_stream(chunks)

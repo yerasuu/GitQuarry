@@ -8,6 +8,7 @@ use gitquarry_core::app::{AppContext, ResolvedRepo};
 use gitquarry_core::mirror::MirrorSyncHook;
 use gitquarry_core::storage::remote::Manifest;
 use gitquarry_mirror_external::engine::SyncTrigger;
+use gitquarry_wire::without_contents;
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Mutex;
@@ -75,7 +76,7 @@ impl MirrorSyncHook for MirrorExternalHook {
         {
             Ok(Ok(())) => {}
             Ok(Err(e)) => {
-                warn!(repo = %resolved.uid, error = %format!("{e:#}"), "pre-serve mirror sync failed, serving with what's local");
+                warn!(repo = %resolved.uid, error = %without_contents(&e), "pre-serve mirror sync failed, serving with what's local");
             }
             Err(_elapsed) => {
                 warn!(repo = %resolved.uid, timeout = ?SYNC_BEFORE_SERVE_TIMEOUT, "pre-serve mirror sync timed out, serving with what's local");
@@ -91,7 +92,7 @@ impl MirrorSyncHook for MirrorExternalHook {
         synced_to: &Manifest,
     ) {
         if let Err(e) = gitquarry_mirror_external::keep_unsaved_refs(ctx, resolved, bare_repo, synced_to).await {
-            warn!(repo = %resolved.uid, error = %format!("{e:#}"), "couldn't keep refs pulled earlier and never stored");
+            warn!(repo = %resolved.uid, error = %without_contents(&e), "couldn't keep refs pulled earlier and never stored");
         }
     }
 }

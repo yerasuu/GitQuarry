@@ -22,6 +22,7 @@ use anyhow::Result;
 use gitquarry_core::app::{AppContext, ResolvedRepo};
 use gitquarry_core::storage::uid::Uid;
 use gitquarry_wire::time::unix_secs;
+use gitquarry_wire::without_contents;
 use std::collections::BTreeSet;
 use std::path::Path;
 use std::time::Duration;
@@ -97,7 +98,7 @@ pub(crate) async fn candidate(
     let direction = match winner(bare_repo, level, local, remote).await {
         Ok(direction) => direction?,
         Err(e) => {
-            warn!(repo = %uid, mirror = %mirror.id, ref_name, error = %format!("{e:#}"), "couldn't compare the two sides of a diverged ref, leaving it");
+            warn!(repo = %uid, mirror = %mirror.id, ref_name, error = %without_contents(&e), "couldn't compare the two sides of a diverged ref, leaving it");
             return None;
         }
     };
@@ -177,7 +178,7 @@ pub(crate) async fn resolve(
     let guards = match Guards::load(ctx, resolved, mirror).await {
         Ok(guards) => guards,
         Err(e) => {
-            let error = crate::git_remote::redact_secrets(&format!("{e:#}"), &[mirror.token.expose()]);
+            let error = crate::git_remote::redact_secrets(&without_contents(&e), &[mirror.token.expose()]);
             warn!(repo = %resolved.uid, mirror = %mirror.id, %error, "couldn't read what guards automatic conflict resolution, resolving nothing");
             for candidate in candidates {
                 let reason = candidate.reason;
@@ -209,7 +210,7 @@ pub(crate) async fn resolve(
                         Settled::Left(candidate.reason)
                     }
                     _ => Settled::Failed(crate::git_remote::redact_secrets(
-                        &format!("{e:#}"),
+                        &without_contents(&e),
                         &[mirror.token.expose()],
                     )),
                 },

@@ -33,6 +33,7 @@ use crate::storage::entities::RepoConfig;
 use crate::storage::{Cas, cas_retry_backoff, get_json, put_json};
 use anyhow::{Context, Result, bail};
 use futures::stream::{self, TryStreamExt};
+use gitquarry_wire::without_contents;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -298,7 +299,7 @@ impl<'a> RepoStore<'a> {
         match self.discard_if_purged(uploaded).await {
             Ok(purged) => purged,
             Err(e) => {
-                warn!(repo = %self.remote.prefix, error = %format!("{e:#}"),
+                warn!(repo = %self.remote.prefix, error = %without_contents(&e),
                     "couldn't tell whether the repo was purged during a write, or delete the packs of that write");
                 false
             }

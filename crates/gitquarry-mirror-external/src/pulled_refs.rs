@@ -8,6 +8,7 @@ use anyhow::{Result, bail};
 use gitquarry_core::app::{AppContext, ResolvedRepo};
 use gitquarry_core::storage::Cas;
 use gitquarry_core::storage::remote::{Manifest, Remote};
+use gitquarry_wire::without_contents;
 use s3db::payload::MAX_OBJECT_BYTES;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -65,7 +66,7 @@ pub(crate) async fn persist_pulled_refs(
     let rest = match write_unsettled(ctx, resolved, git_dir, pulled, default_branch, &mut settled).await {
         Ok(()) => Ok(Persisted::Written),
         Err(e) => {
-            warn!(repo = %resolved.uid, refs = pulled.len(), error = %format!("{e:#}"), "couldn't persist pulled refs");
+            warn!(repo = %resolved.uid, refs = pulled.len(), error = %without_contents(&e), "couldn't persist pulled refs");
             Err(e.to_string())
         }
     };

@@ -23,6 +23,7 @@ use super::rewrite::{EMPTY_TREE, Rewriter};
 use super::scratch::{init_scratch, write_objects, written_by};
 use super::{NEVER_PUBLISHED_REF_PREFIXES, PublishMirror, Publisher};
 use anyhow::{Context, Result, bail};
+use gitquarry_wire::without_contents;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 
@@ -156,7 +157,7 @@ pub(super) fn build(
             (Some(head), Ok(base)) => builder.build_ref(&mut ref_build, head, base.as_ref()),
         };
         if let Err(e) = outcome {
-            ref_build.error = Some(RefError::Other(format!("{e:#}")));
+            ref_build.error = Some(RefError::Other(without_contents(&e)));
         }
         refs.push(ref_build);
     }

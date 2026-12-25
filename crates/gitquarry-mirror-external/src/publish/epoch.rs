@@ -14,6 +14,7 @@ use super::{PublishMirror, PublishMode};
 use gitquarry_core::app::AppContext;
 use gitquarry_core::storage::uid::Uid;
 use gitquarry_wire::time::unix_secs;
+use gitquarry_wire::without_contents;
 use serde::{Deserialize, Serialize};
 use sha1::{Digest, Sha1};
 use tracing::warn;
@@ -171,7 +172,7 @@ pub(crate) async fn record_bump(ctx: &AppContext, uid: &Uid, mirror_id: &str, le
             repo = %uid,
             mirror = %mirror_id,
             epoch = left,
-            error = %format!("{e:#}"),
+            error = %without_contents(&e),
             "couldn't record when the epoch was abandoned; the next GC sweep records it"
         );
     }

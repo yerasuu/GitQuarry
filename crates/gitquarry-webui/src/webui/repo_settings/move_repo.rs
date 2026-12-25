@@ -8,6 +8,7 @@ use gitquarry_core::domain::repo_batch::{self, BatchAction, ItemOutcome};
 use gitquarry_core::domain::repo_select::Selector;
 use gitquarry_core::storage::audit;
 use gitquarry_core::validate;
+use gitquarry_wire::without_contents;
 use maud::{Markup, PreEscaped, html};
 
 /// Relocates the repo — since physical storage is keyed by `resolved.uid`,
@@ -149,7 +150,7 @@ pub(super) async fn move_repo(
     if let Some((selector, action)) = &drop
         && let Err(e) = drop_grants(ctx, selector, action, actor).await
     {
-        tracing::warn!(target: "gitquarry::webui", repo = %new_name, error = %format!("{e:#}"), "grants left after a move");
+        tracing::warn!(target: "gitquarry::webui", repo = %new_name, error = %without_contents(&e), "grants left after a move");
         return Ok(Err(gitquarry_i18n::web::repo_settings::move_grants_left(
             locale, &new_name,
         )));

@@ -7,6 +7,7 @@ use crate::storage::entities::{OwnerRef, RepoConfig};
 use crate::storage::uid::Uid;
 use crate::storage::{self, Backend, Cas};
 use anyhow::{Result, bail};
+use gitquarry_wire::without_contents;
 
 /// Relocates the repo — since physical storage is keyed by `resolved.uid`,
 /// not by its display name, this is a pure metadata update: claim
@@ -268,7 +269,7 @@ async fn landed_all_the_same(backend: &dyn Backend, cipher: &Cipher, uid: &Uid, 
                 && stored.display_name == written.display_name
         }
         Err(e) => {
-            tracing::warn!(target: "gitquarry::repo", repo = %uid, error = %format!("{e:#}"),
+            tracing::warn!(target: "gitquarry::repo", repo = %uid, error = %without_contents(&e),
                 "couldn't tell whether a move whose write failed landed");
             false
         }

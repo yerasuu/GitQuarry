@@ -9,6 +9,7 @@ use anyhow::{Result, bail};
 use gitquarry_core::app::{AppContext, ResolvedRepo};
 use gitquarry_core::storage::remote::Manifest;
 use gitquarry_core::storage::uid::Uid;
+use gitquarry_wire::without_contents;
 use std::collections::HashMap;
 
 #[derive(Debug)]
@@ -63,7 +64,7 @@ pub async fn preview_deletions(ctx: &AppContext, uid: &Uid, mirror_id: &str) -> 
         .await
         .map_err(|e| {
             anyhow::anyhow!(crate::git_remote::redact_secrets(
-                &format!("{e:#}"),
+                &without_contents(&e),
                 &[mirror.token.expose()]
             ))
         })?;

@@ -5,6 +5,7 @@ use crate::auth::access;
 use crate::storage::uid::Uid;
 use crate::storage::{self, Cas};
 use anyhow::Result;
+use gitquarry_wire::without_contents;
 use std::collections::BTreeSet;
 
 /// Toggles `username`'s star on `repo_uid`: read/modify/CAS-write the user
@@ -180,7 +181,7 @@ pub async fn update_search_index(ctx: &AppContext, repo_uid: &Uid, git_dir: &std
     if !matches!(stored, Ok(Cas::Conflict))
         && let Err(e) = drop_index_if_purged(ctx, repo_uid).await
     {
-        tracing::warn!(target: "gitquarry::repo", repo = %repo_uid, error = %format!("{e:#}"),
+        tracing::warn!(target: "gitquarry::repo", repo = %repo_uid, error = %without_contents(&e),
             "couldn't tell whether the repo was purged while it was being indexed, or delete that index");
     }
 }

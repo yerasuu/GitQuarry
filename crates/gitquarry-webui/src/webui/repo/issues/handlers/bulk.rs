@@ -14,6 +14,7 @@ use gitquarry_i18n::Locale;
 use gitquarry_i18n::web::repo::issues as t;
 use gitquarry_wire::Uid;
 use gitquarry_wire::tracker::{IssueChangeRequest, IssueFieldChange};
+use gitquarry_wire::without_contents;
 use std::collections::BTreeSet;
 
 /// `Err` if `me` isn't `Developer`+ on `repo_name` — unlike
@@ -151,7 +152,7 @@ async fn apply(
         Err(e) => match e.downcast_ref::<tracker_client::TrackerRefusal>() {
             Some(rejected) => Err(rejected.to_string()),
             None => {
-                tracing::warn!(target: "gitquarry_webui::repo::issues", issue = number, error = %format!("{e:#}"), "bulk action on an issue failed");
+                tracing::warn!(target: "gitquarry_webui::repo::issues", issue = number, error = %without_contents(&e), "bulk action on an issue failed");
                 Err(gitquarry_i18n::shared::internal_error(locale))
             }
         },

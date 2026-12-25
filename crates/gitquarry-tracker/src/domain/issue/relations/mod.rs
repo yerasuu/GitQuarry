@@ -9,6 +9,7 @@ use crate::storage::issues::{self, IssueMeta};
 use anyhow::{Result, bail};
 use gitquarry_i18n::Locale;
 use gitquarry_wire::time::now_stamp;
+use gitquarry_wire::without_contents;
 use s3db::Cas;
 use std::collections::hash_map::Entry;
 use std::collections::{BTreeSet, HashMap};
@@ -217,7 +218,7 @@ async fn sync_mirror(
         let (issue, etag) = match issues::get_issue(state.backend.as_ref(), &state.cipher, &target.uid, other).await {
             Ok(found) => found,
             Err(e) => {
-                tracing::warn!(target: "gitquarry_tracker::domain::issue", repo = %target.uid, issue = number, other, error = %format!("{e:#}"), "reading the other side of a dependency failed; the pair stays one-sided");
+                tracing::warn!(target: "gitquarry_tracker::domain::issue", repo = %target.uid, issue = number, other, error = %without_contents(&e), "reading the other side of a dependency failed; the pair stays one-sided");
                 return false;
             }
         };
@@ -251,7 +252,7 @@ async fn sync_mirror(
             Ok(Cas::Conflict) if attempt < MIRROR_MAX_RETRIES => crate::storage::cas_retry_backoff(attempt).await,
             Ok(Cas::Conflict) => break,
             Err(e) => {
-                tracing::warn!(target: "gitquarry_tracker::domain::issue", repo = %target.uid, issue = number, other, error = %format!("{e:#}"), "writing the other side of a dependency failed; the pair stays one-sided");
+                tracing::warn!(target: "gitquarry_tracker::domain::issue", repo = %target.uid, issue = number, other, error = %without_contents(&e), "writing the other side of a dependency failed; the pair stays one-sided");
                 return false;
             }
         }

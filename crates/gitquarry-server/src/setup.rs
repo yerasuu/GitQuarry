@@ -39,6 +39,7 @@ use gitquarry_core::config::{self, BackendConfig, BucketConfig, LocalEngine, Loc
 use gitquarry_core::crypto::Cipher;
 use gitquarry_core::storage::{self, Backend, settings};
 use gitquarry_webui::webui::{esc, layout, non_empty};
+use gitquarry_wire::without_contents;
 use s3db::SpooledBackend;
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
@@ -267,11 +268,11 @@ async fn handler_post(State(state): State_, Form(form): Form<WizardForm>) -> Res
             .into_response()
         }
         Err(e) => {
-            warn!("setup wizard: {e:#}");
+            warn!("setup wizard: {}", without_contents(&e));
             (
                 StatusCode::BAD_REQUEST,
                 Html(render_form(
-                    Some(&format!("{e:#}")),
+                    Some(&without_contents(&e)),
                     state.prefill.is_some(),
                     &FieldValues::from(&form),
                     &state.token,

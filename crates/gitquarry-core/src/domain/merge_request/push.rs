@@ -3,6 +3,7 @@ use crate::events::{Consumer, MergeRequestAction, RepoEvent};
 use crate::storage::merge_requests::{self, MrStatus};
 use crate::storage::settings;
 use crate::storage::uid::Uid;
+use gitquarry_wire::without_contents;
 use std::sync::Arc;
 use tracing::warn;
 
@@ -37,7 +38,7 @@ async fn emit_updates(ctx: &AppContext, source: &Uid, moved: &[(String, String)]
     let parent = match settings::get_repo_config(backend.as_ref(), source.as_str(), &ctx.cipher).await {
         Ok((config, _etag)) => config.forked_from,
         Err(e) => {
-            warn!(repo = %source, error = %format!("{e:#}"), "couldn't read a pushed repo's config for merge request events");
+            warn!(repo = %source, error = %without_contents(&e), "couldn't read a pushed repo's config for merge request events");
             None
         }
     };
@@ -45,7 +46,7 @@ async fn emit_updates(ctx: &AppContext, source: &Uid, moved: &[(String, String)]
         let mrs = match merge_requests::list_readable_merge_requests(&backend, &ctx.cipher, target).await {
             Ok(mrs) => mrs.items,
             Err(e) => {
-                warn!(repo = %target, error = %format!("{e:#}"), "couldn't list merge requests for a push");
+                warn!(repo = %target, error = %without_contents(&e), "couldn't list merge requests for a push");
                 continue;
             }
         };

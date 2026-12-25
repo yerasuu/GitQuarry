@@ -7,6 +7,7 @@ use gitquarry_core::app::ResolvedRepo;
 use gitquarry_core::git;
 use gitquarry_core::git::browse::TreeEntry;
 use gitquarry_core::storage::uid::Uid;
+use gitquarry_wire::without_contents;
 use lru::LruCache;
 use std::num::NonZeroUsize;
 use std::path::Path;
@@ -93,7 +94,7 @@ pub async fn load(resolved: &ResolvedRepo, mirror_path: &Path) -> Arc<RepoTempla
     {
         Ok(templates) => Arc::clone(templates),
         Err(error) => {
-            tracing::warn!(target: "gitquarry_webui::issues", repo = %resolved.uid, error = %format!("{error:#}"), "couldn't read the issue templates");
+            tracing::warn!(target: "gitquarry_webui::issues", repo = %resolved.uid, error = %without_contents(&error), "couldn't read the issue templates");
             Arc::default()
         }
     }

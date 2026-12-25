@@ -4,6 +4,7 @@ use super::dto::milestone_summary;
 use super::listing::IssueListings;
 use super::*;
 use axum::Extension;
+use gitquarry_wire::without_contents;
 
 // ---- milestones ----
 
@@ -35,7 +36,7 @@ pub(super) async fn handler_milestone_list(
                 milestone::reconcile(&state, &target, &mut milestones.items, &listing.issues, listing.fresh).await;
             }
             Err(e) => {
-                tracing::warn!(target: "gitquarry_tracker::milestone", error = %format!("{e:#}"), "couldn't read the issues, showing the stored milestone counts");
+                tracing::warn!(target: "gitquarry_tracker::milestone", error = %without_contents(&e), "couldn't read the issues, showing the stored milestone counts");
             }
         }
     }

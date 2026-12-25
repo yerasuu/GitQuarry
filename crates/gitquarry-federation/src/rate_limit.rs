@@ -32,6 +32,7 @@
 use crate::access;
 use crate::validate::PeerTransport;
 use gitquarry_wire::address::classify;
+use gitquarry_wire::without_contents;
 use s3db::{Backend, Cipher};
 use std::collections::{BTreeSet, HashMap};
 use std::net::{IpAddr, Ipv6Addr};
@@ -308,7 +309,7 @@ async fn load_overrides(backend: &dyn Backend, cipher: &Cipher, transport: PeerT
     let peers = match access::list_open_peers(backend, cipher).await {
         Ok(peers) => peers,
         Err(e) => {
-            tracing::warn!(target: "gitquarry_federation::rate_limit", error = %format!("{e:#}"), "couldn't read the peers' rate limit overrides");
+            tracing::warn!(target: "gitquarry_federation::rate_limit", error = %without_contents(&e), "couldn't read the peers' rate limit overrides");
             return HashMap::new();
         }
     };

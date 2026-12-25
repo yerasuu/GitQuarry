@@ -15,6 +15,7 @@ use crate::storage::entities::ServerSettings;
 use anyhow::Context;
 use gitquarry_auth_crypto::webauthn::RelyingParty;
 use gitquarry_i18n::Locale;
+use gitquarry_wire::without_contents;
 use std::fmt;
 use std::path::Path;
 
@@ -41,7 +42,7 @@ impl SettingsError {
             SettingsError::CacheLimit(e) => e.to_string(),
             SettingsError::MirrorHost(host) => invalid_mirror_host_pattern(locale, host),
             SettingsError::OidcIncomplete => oidc_fields_go_together(locale),
-            SettingsError::BackupDestination(e) => format!("{e:#}"),
+            SettingsError::BackupDestination(e) => without_contents(e),
             SettingsError::BackupInterval(e) => format!("interval: {e:#}"),
         }
     }

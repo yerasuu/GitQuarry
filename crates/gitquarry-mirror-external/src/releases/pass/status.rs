@@ -3,11 +3,12 @@
 use super::super::delete;
 use super::super::{ReleaseSide, ReleaseSkip};
 use crate::access::{self, ExternalMirror};
+use gitquarry_wire::without_contents;
 
 /// `e`'s chain without the mirror's token, capped for a stored status.
 pub(in crate::releases) fn redact(mirror: &ExternalMirror, e: &anyhow::Error) -> String {
     access::cap_error(&crate::git_remote::redact_secrets(
-        &format!("{e:#}"),
+        &without_contents(e),
         &[mirror.token.expose()],
     ))
 }

@@ -12,6 +12,7 @@ use anyhow::{Context, Result};
 use gitquarry_core::app::{AppContext, ResolvedRepo, default_mirrors_root};
 use gitquarry_core::storage::settings;
 use gitquarry_core::storage::uid::Uid;
+use gitquarry_wire::without_contents;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tracing::warn;
@@ -26,7 +27,7 @@ use tracing::warn;
 /// does.
 pub async fn keep_before_command(ctx: &mut AppContext, resolved: &ResolvedRepo) {
     if let Err(e) = keep_in_served(ctx, resolved).await {
-        warn!(repo = %resolved.uid, error = %format!("{e:#}"), "couldn't look for refs pulled earlier and never stored");
+        warn!(repo = %resolved.uid, error = %without_contents(&e), "couldn't look for refs pulled earlier and never stored");
     }
 }
 

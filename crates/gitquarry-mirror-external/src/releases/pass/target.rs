@@ -12,6 +12,7 @@ use gitquarry_core::app::{AppContext, ResolvedRepo};
 use gitquarry_core::domain::release;
 use gitquarry_core::storage::Cas;
 use gitquarry_forge_clients::{ReleaseApi, RemoteRelease};
+use gitquarry_wire::without_contents;
 use std::time::Duration;
 use tracing::warn;
 
@@ -246,7 +247,7 @@ impl Target<'_> {
                 repo = %self.resolved.uid,
                 mirror = %self.mirror.id,
                 tag = self.tag,
-                error = %format!("{e:#}"),
+                error = %without_contents(&e),
                 "couldn't record a release failure"
             );
         }
