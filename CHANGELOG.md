@@ -226,6 +226,7 @@ serves for the running version.
 
 ### Fixed
 
+- A dry-run merge through the API no longer waits for the clones and pages reading the repository, nor makes them wait.
 - A server started on a backup's replica no longer runs the scheduled backup, whose settings, copied from the source, name the replica itself as destination. A backup asked for by hand still runs, and so does the schedule once the mark is deleted: see `docs/operations.md`.
 - A repository whose old name isn't a valid path no longer takes, when a list first shows it, a cleaned-up name that a group or an account already has. Both would have answered at the same address.
 - The sync of an external mirror before a clone, when it runs out of time, no longer leaves a branch or tag locked in the local mirror, where nothing could write it until the repository changed.

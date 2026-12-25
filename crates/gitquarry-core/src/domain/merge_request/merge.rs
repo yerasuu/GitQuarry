@@ -366,7 +366,7 @@ struct Ready {
 }
 
 /// Runs every gate [`merge`] has before it builds anything, in the mirror
-/// at `git_dir` (the target's, its lock held by the caller).
+/// at `git_dir` (the target's, its lock held by the caller, shared or not).
 async fn ready(
     ctx: &AppContext,
     target: &ResolvedRepo,
@@ -513,6 +513,9 @@ pub enum MergePreview {
 /// the probe only leaves git's own scratch objects in the mirror. For
 /// [`MergeStrategy::Rebase`] the probe merges the whole branch at once, so
 /// a replay that conflicts commit by commit can still pass it.
+///
+/// All that leaves nothing in the mirror but new objects, so its lock is only
+/// held shared: a dry run doesn't wait for a clone, nor a clone for it.
 pub async fn preview_merge(
     ctx: &AppContext,
     target: &ResolvedRepo,
@@ -520,7 +523,7 @@ pub async fn preview_merge(
     strategy: &MergeStrategy,
     locale: gitquarry_i18n::Locale,
 ) -> Result<MergePreview> {
-    let mirror = ctx.open_mirror(target).await?;
+    let mirror = ctx.open_mirror_read(target).await?;
     let Ready {
         target_sha, head_sha, ..
     } = ready(ctx, target, &mirror.path, number, strategy, locale).await?;

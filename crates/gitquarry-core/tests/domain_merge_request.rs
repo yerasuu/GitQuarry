@@ -6,6 +6,7 @@ use gitquarry_core::domain::repo;
 use gitquarry_core::events::{MergeRequestAction, RepoEvent};
 use gitquarry_core::mirror;
 use gitquarry_core::storage::Cas;
+use gitquarry_core::storage::entities::Visibility;
 use gitquarry_core::storage::merge_requests::{
     self, CommentAnchor, DiffSide, MergeRequestMeta, MergeStrategy, MrReview, MrStatus, ReviewVerdict,
 };
@@ -13,9 +14,10 @@ use gitquarry_core::storage::remote::{Manifest, Remote};
 use gitquarry_core::storage::uid::Uid;
 use gitquarry_i18n::Locale;
 use gitquarry_test_support::interrupted::{Before, Interrupted};
-use gitquarry_test_support::{ctx, git};
+use gitquarry_test_support::{Work, ctx, git};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 /// What a caller with no page to protect passes as `diff`'s `max_bytes`.
 const NO_CAP: u64 = u64::MAX;
@@ -769,6 +771,38 @@ async fn a_merge_is_refused_as_not_a_branch_once_the_fork_deleted_it() {
         .unwrap_or_else(|| panic!("not a refusal: {err:#}"));
     assert_eq!(refusal.kind(), RejectionKind::Blocked, "{err:#}");
     assert!(err.to_string().contains("'feature' isn't a branch"), "{err:#}");
+}
+
+/// A dry run only reads, so one must not queue behind a clone or a page.
+#[tokio::test]
+async fn a_merge_preview_does_not_wait_for_who_is_reading_the_repo() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = ctx(dir.path());
+    let target = repo::create(&ctx, "team/proj", None, None, None, Visibility::Public)
+        .await
+        .unwrap()
+        .unwrap();
+    let work = Work::new().await;
+    work.commit(&[("a.txt", "a\n")], "first").await;
+    git(work.path(), &["switch", "-q", "-c", "feature"]).await;
+    work.commit(&[("b.txt", "b\n")], "second").await;
+    work.push(&target, "refs/heads/main").await;
+    let new = NewMergeRequest {
+        source_repo: &target.uid,
+        source_branch: "feature",
+        target_branch: "main",
+        title: "t",
+        description: "d",
+        author: "alice",
+    };
+    let mr = create(&ctx, &target, new, Locale::En).await.unwrap();
+
+    let _reader = ctx.open_mirror_read(&target).await.unwrap();
+    let preview = preview_merge(&ctx, &target, mr.number, &MergeStrategy::Merge, Locale::En);
+    let preview = tokio::time::timeout(Duration::from_secs(20), preview)
+        .await
+        .expect("the preview waited for the reader");
+    assert!(matches!(preview.unwrap(), MergePreview::Clean { .. }));
 }
 
 #[tokio::test]
