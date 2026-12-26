@@ -345,9 +345,19 @@ async fn sync_to_manifest(
     remote: &crate::storage::remote::Remote,
     bare_repo: &Path,
 ) -> Result<(Manifest, Vec<git::RefusedRef>)> {
-    let store = remote.store();
-    let (manifest, etag) = store.get_manifest().await?;
+    let (manifest, etag) = remote.get_manifest().await?;
+    let refused = sync_to(remote, bare_repo, &manifest, etag).await?;
+    Ok((manifest, refused))
+}
 
+/// Brings the mirror to `manifest`, read with `etag`, and returns the refs git
+/// refused.
+async fn sync_to(
+    remote: &crate::storage::remote::Remote,
+    bare_repo: &Path,
+    manifest: &Manifest,
+    etag: Option<String>,
+) -> Result<Vec<git::RefusedRef>> {
     // Packs are always uploaded before the manifest CAS that references
     // them (`mirror::hook`'s push path uploads, then calls `put_manifest`),
     // so an unchanged etag guarantees the packs and refs below are already
@@ -361,7 +371,7 @@ async fn sync_to_manifest(
         && let Ok(marker) = SyncMarker::read(bare_repo).await
         && marker.etag == etag
     {
-        return Ok((manifest, marker.refused));
+        return Ok(marker.refused);
     }
 
     // Every ref write a killed git left unfinished has the marker behind the
@@ -373,7 +383,7 @@ async fn sync_to_manifest(
     tokio::fs::create_dir_all(&dest_dir)
         .await
         .with_context(|| format!("creating {}", dest_dir.display()))?;
-    let remote_packs = store.download_missing_packs(&dest_dir, &local_packs).await?;
+    let remote_packs = remote.store().download_missing_packs(&dest_dir, &local_packs).await?;
 
     // Diffed against the manifest before writing anything, and applied in
     // one batched `git update-ref --stdin` call: this sync runs on every
@@ -413,10 +423,10 @@ async fn sync_to_manifest(
         if !marker.refused.is_empty() {
             written.with_context(|| format!("writing the sync marker of {}", bare_repo.display()))?;
         }
-        return Ok((manifest, marker.refused));
+        return Ok(marker.refused);
     }
 
-    Ok((manifest, refused))
+    Ok(refused)
 }
 
 /// Name of the file the `pre-receive` hook leaves inside a mirror when its
@@ -447,13 +457,18 @@ pub(crate) async fn take_pushed_head(quarantine: &Path, bare_repo: &Path) -> Res
 /// [`sync_bare_repo_from_s3`] for the server process right after a
 /// `receive-pack` it ran, plus the HEAD the hook recorded. The hook wrote
 /// `refs.json` from its own process, so this process's backend cache can
-/// still hand the sync the pre-push manifest (until `resilience.cache.ttl`
-/// runs out), and the sync then leaves HEAD where `git init --bare` put it:
-/// a repo whose only branch isn't that default rendered as empty (#151).
+/// still hold the manifest from before the push, and even one newer than the
+/// mirror was synced to, if something read the bucket meanwhile: a sync that
+/// went by it would take back the refs git has just moved. This one asks the
+/// bucket, and leaves the answer in the cache for the syncs after it.
 pub(crate) async fn resync_after_push(remote: &crate::storage::remote::Remote, bare_repo: &Path) -> Result<()> {
     // The recorded HEAD is applied even when the sync fails: it comes from
     // the mirror, not the bucket, and the push it belongs to already landed.
-    let synced = sync_bare_repo_from_s3(remote, bare_repo).await;
+    let synced = async {
+        let (manifest, etag) = remote.get_latest_manifest().await?;
+        sync_to(remote, bare_repo, &manifest, etag).await
+    }
+    .await;
     apply_pushed_head(bare_repo).await?;
     synced?;
     Ok(())

@@ -83,8 +83,8 @@ impl<'a> RepoStore<'a> {
     /// hook wrote it from another process.
     ///
     /// The cache keeps the one it had, which is what the served mirror was
-    /// synced to: given a newer one while a push is running, the sync after
-    /// that push would take the mirror back to it.
+    /// synced to: given a newer one while the mirror's refs are being moved, a
+    /// later sync that goes by the cache would take the mirror back to it.
     ///
     /// # Errors
     ///

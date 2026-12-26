@@ -579,8 +579,8 @@ impl ConnHandler {
             );
 
             if git_subcmd == "receive-pack" && matches!(&status, Ok(s) if s.success()) {
-                // Taken before the re-sync below, which reads the same
-                // possibly-stale manifest and could only blur the diff.
+                // Taken before the re-sync below, which also brings in what
+                // others pushed and would blur the diff.
                 let after_refs = crate::events::mirror_refs(&mirror.path).await;
                 // the pre-receive hook already synced S3; refresh the
                 // mirror just in case (another concurrent push, deleted

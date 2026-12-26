@@ -51,8 +51,8 @@ pub(super) async fn receive_push(
     // other way to learn which refs a push touched.
     let before_refs = crate::events::mirror_refs(&mirror.path).await;
     let resp = receive_pack_response(ctx, name, &resolved.uid, &mirror, pack, actor.as_deref()).await?;
-    // Taken before the re-sync below, which reads the same possibly-stale
-    // manifest and could only blur the diff.
+    // Taken before the re-sync below, which also brings in what others pushed
+    // and would blur the diff.
     let after_refs = crate::events::mirror_refs(&mirror.path).await;
     // The pre-receive hook already pushed to the bucket; this just refreshes
     // the local mirror for the next reader, same as `ssh.rs` does after a push.
