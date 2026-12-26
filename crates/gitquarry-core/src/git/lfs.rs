@@ -372,6 +372,14 @@ pub(super) async fn spool_object(
     }))
 }
 
+/// What storing `object` adds to the repo: nothing if it already has it whole.
+pub(super) async fn missing_bytes(remote: &Remote, oid: &str, object: &SpooledObject) -> Result<u64> {
+    Ok(match remote.holds_lfs_object(oid, object.size).await? {
+        true => 0,
+        false => object.size,
+    })
+}
+
 /// Second half of `PUT .../info/lfs/objects/<oid>`: uploads via
 /// [`Remote::upload_lfs_object`]. Returns how many bytes actually got written
 /// to storage — `0` for an object already stored whole, which is never

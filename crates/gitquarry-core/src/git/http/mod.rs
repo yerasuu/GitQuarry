@@ -23,8 +23,9 @@ mod pack;
 mod route;
 mod unreadable;
 
-use crate::app::{AppContext, ResolvedRepo};
+use crate::app::{AppContext, REQUEST_BACKEND, ResolvedRepo};
 use crate::auth::entities::Permission;
+use crate::owner_quota::{OverQuota, hold_room};
 use crate::storage::entities::RepoConfig;
 use crate::storage::uid::Uid;
 use crate::validate;
@@ -173,14 +174,22 @@ async fn read_capped(body: axum::body::Body, limit: usize, what: &'static str) -
 
 const NO_CREDENTIAL: &str = "authorize() granted Developer without a credential";
 
-/// The answer to an LFS write whose body is in and which `caller` may no longer
-/// make. An archived repo is refused here too: no hook runs for LFS.
-async fn refuse_late_lfs_write(ctx: &AppContext, caller: &Caller, repo_uid: &Uid) -> Result<Option<Response>> {
-    let denial = match still_authorized(ctx, caller, repo_uid, Permission::Developer).await? {
-        Ok(config) => config.archived.then_some(Denial::Forbidden),
-        Err(denial) => Some(denial),
+/// The repo's config if `caller` still may make an LFS write whose body is in, or
+/// the answer to it. An archived repo is refused here too: no hook runs for LFS.
+async fn admit_late_lfs_write(
+    ctx: &AppContext,
+    caller: &Caller,
+    repo_uid: &Uid,
+) -> Result<Result<RepoConfig, Response>> {
+    let admitted = match still_authorized(ctx, caller, repo_uid, Permission::Developer).await? {
+        Ok(config) if config.archived => Err(Denial::Forbidden),
+        admitted => admitted,
     };
-    Ok(denial.map(crate::git::lfs::denial_response))
+    Ok(admitted.map_err(crate::git::lfs::denial_response))
+}
+
+async fn refuse_late_lfs_write(ctx: &AppContext, caller: &Caller, repo_uid: &Uid) -> Result<Option<Response>> {
+    Ok(admit_late_lfs_write(ctx, caller, repo_uid).await?.err())
 }
 
 async fn handle(
@@ -329,7 +338,8 @@ async fn handle(
                 }
                 // Same reasoning as the archived check above, for the
                 // owner's storage quota — `mirror::hook` covers ordinary
-                // pushes, LFS uploads need their own gate.
+                // pushes, LFS uploads need their own gate. Only spares
+                // receiving what can't fit: the size is weighed further down.
                 if crate::auth::access::check_quota(ctx.backend().as_ref(), &ctx.cipher, config.owner.as_ref())
                     .await?
                     .is_some()
@@ -341,9 +351,27 @@ async fn handle(
                     Ok(object) => object,
                     Err(refused) => return Ok(refused),
                 };
-                if let Some(refused) = refuse_late_lfs_write(ctx, &caller, &resolved.uid).await? {
-                    return Ok(refused);
-                }
+                let config = match admit_late_lfs_write(ctx, &caller, &resolved.uid).await? {
+                    Ok(config) => config,
+                    Err(refused) => return Ok(refused),
+                };
+                // Until its bytes are counted below.
+                let _room = match config.owner {
+                    None => None,
+                    Some(owner) => {
+                        let incoming = crate::git::lfs::missing_bytes(&resolved.remote, oid, &object);
+                        let held = REQUEST_BACKEND
+                            .scope(ctx.latest_backend(), hold_room(ctx, &owner, incoming))
+                            .await;
+                        match held {
+                            Ok(room) => room,
+                            Err(e) if e.is::<OverQuota>() => {
+                                return Ok(crate::git::lfs::denial_response(Denial::Forbidden));
+                            }
+                            Err(e) => return Err(e),
+                        }
+                    }
+                };
                 let written = crate::git::lfs::store_object(&resolved.remote, oid, &object).await?;
                 if written > 0 {
                     crate::storage::settings::bump_lfs_bytes(

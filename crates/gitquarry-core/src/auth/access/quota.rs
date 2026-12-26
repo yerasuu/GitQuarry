@@ -5,15 +5,14 @@
 //! owner has (`storage::settings::sum_owner_repo_bytes`).
 //!
 //! Deliberately a soft "you're already over, no more writes until you free
-//! space" gate, checked once up front (`mirror::hook::run_pre_receive_hook`,
-//! `git::http`'s LFS upload handler) — not an attempt to predict an
-//! incoming push's exact size, which nothing in this codebase (or git
+//! space" gate, checked once up front (`mirror::hook::run_pre_receive_hook`),
+//! not an attempt to predict an incoming push's exact size, which nothing in this codebase (or git
 //! itself, before the pack is actually built) knows ahead of time anyway.
 //! A push that lands while already under quota is never rejected mid-way
 //! even if it pushes the owner over; the *next* one is. A release asset's
 //! size is known before it is stored, so its uploads weigh it against the
 //! room left instead (`domain::release::hold_asset_room`, and the external
-//! mirror's asset sync), as a copied or moved repo's is
+//! mirror's asset sync), as an LFS object's and a copied or moved repo's are
 //! ([`crate::owner_quota`]).
 
 use super::{resolve_group_uid, resolve_user_uid};

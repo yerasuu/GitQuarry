@@ -14,11 +14,12 @@ use gitquarry_core::auth::access;
 use gitquarry_core::auth::domain::pat::{self, Lifetime};
 use gitquarry_core::auth::domain::user as accounts;
 use gitquarry_core::auth::entities::Permission;
-use gitquarry_core::domain::repo;
+use gitquarry_core::domain::{release, repo};
 use gitquarry_core::storage::lfs_locks::{CreatedLock, create_lock, list_locks};
 use gitquarry_core::storage::settings;
 use gitquarry_i18n::Locale;
 use gitquarry_test_support::{PASSWORD, Page, Work, git, send};
+use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::process::Stdio;
@@ -296,6 +297,83 @@ async fn an_lfs_object_is_judged_when_all_of_it_is_in() {
         let stored = w.proj.remote.lfs_object_exists(OID).await.unwrap();
         assert_judged(&page, loss, stored);
     }
+}
+
+/// Leaves alice's quota with room for `bytes` more than she uses.
+async fn leave_room(ctx: &AppContext, bytes: u64) {
+    let alice = repo::resolve_owner_ref(ctx, "alice").await.unwrap().unwrap();
+    let used = settings::sum_owner_repo_bytes(ctx.backend().as_ref(), &ctx.cipher, &alice).await;
+    let limit = Some(used.unwrap() + bytes);
+    let _ = accounts::set_storage_quota(ctx, "alice", limit, Locale::En)
+        .await
+        .unwrap();
+}
+
+impl World {
+    async fn upload(&self, content: &'static str) -> StatusCode {
+        let endpoint = format!("info/lfs/objects/{}", oid(content));
+        self.send_as_bob("PUT", &endpoint, content, Loss::Nothing).await.status
+    }
+
+    async fn holds(&self, content: &str) -> bool {
+        self.proj.remote.lfs_object_exists(&oid(content)).await.unwrap()
+    }
+}
+
+fn oid(content: &str) -> String {
+    gitquarry_wire::hex::encode(&Sha256::digest(content))
+}
+
+#[tokio::test]
+async fn an_lfs_object_is_stored_only_if_all_of_it_fits_in_the_quota() {
+    let w = world().await;
+    leave_room(&w.elsewhere, 4).await;
+    assert_eq!(w.upload("hello").await, StatusCode::FORBIDDEN);
+    assert!(!w.holds("hello").await);
+
+    leave_room(&w.elsewhere, 6).await;
+    let other = release::hold_asset_room(&w.server, &w.proj, 2, Locale::En)
+        .await
+        .unwrap();
+    assert_eq!(w.upload("hello").await, StatusCode::FORBIDDEN, "room held by another");
+    drop(other);
+    assert_eq!(w.upload("hello").await, StatusCode::OK);
+    assert!(w.holds("hello").await);
+
+    // Stored already, it takes none of the byte that is left.
+    assert_eq!(w.upload("hello").await, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn lfs_objects_sent_at_once_do_not_share_the_same_room() {
+    let w = world().await;
+    leave_room(&w.elsewhere, 12).await;
+
+    let sent = ["one..", "two..", "three", "four.", "five."];
+    let answers = futures::future::join_all(sent.map(|content| w.upload(content))).await;
+
+    let mut stored = 0;
+    for (content, answer) in sent.iter().zip(&answers) {
+        let held = w.holds(content).await;
+        assert_eq!(held, *answer == StatusCode::OK, "{content}: {answer}");
+        stored += usize::from(held);
+    }
+    assert!((1..=2).contains(&stored), "{stored} objects of 5 bytes in 12");
+}
+
+#[tokio::test]
+async fn an_lfs_object_goes_by_the_quota_of_when_it_is_in() {
+    let w = world().await;
+    let elsewhere = Arc::clone(&w.elsewhere);
+    let request = Request::put(format!("/alice/proj/info/lfs/objects/{OID}"))
+        .header(header::AUTHORIZATION, w.authorization(Loss::Nothing).await)
+        .body(late("hello", async move { leave_room(&elsewhere, 4).await }))
+        .unwrap();
+
+    let page = send(&app(Arc::clone(&w.server)), request).await;
+
+    assert_eq!(page.status, StatusCode::FORBIDDEN, "{}", page.body);
+    assert!(!w.holds("hello").await);
 }
 
 #[tokio::test]

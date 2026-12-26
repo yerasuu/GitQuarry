@@ -1,8 +1,8 @@
 //! Room in an owner's storage quota for what is about to become theirs: a
-//! whole repo (a fork, a repo from a template, a fork from a peer or a move)
-//! or a release asset. Its size is known before anything is stored, so unlike
-//! the "already over" gate of a push ([`crate::auth::access::check_quota`]) it
-//! is weighed against the room left.
+//! whole repo (a fork, a repo from a template, a fork from a peer or a move), a
+//! release asset or a Git LFS object. Its size is known before anything is
+//! stored, so unlike the "already over" gate of a push
+//! ([`crate::auth::access::check_quota`]) it is weighed against the room left.
 //!
 //! Either counts in the bucket only once it is stored, minutes after it was
 //! weighed, so until then its bytes are held here: otherwise several at once
@@ -18,7 +18,7 @@ use anyhow::Result;
 use std::collections::HashMap;
 use std::sync::{Mutex, PoisonError};
 
-/// The repo or asset doesn't fit in what is left of its new owner's quota;
+/// The repo, asset or LFS object doesn't fit in what is left of its new owner's quota;
 /// nothing was stored. `Display` is the [`gitquarry_i18n::Locale::DEFAULT`] sentence, for
 /// someone who may see the owner's usage.
 #[derive(Debug)]
@@ -70,9 +70,10 @@ impl IncomingBytes {
     }
 }
 
-/// Room for one repo or release asset in its owner's quota, until dropped.
-/// Whoever stores it keeps this until [`sum_owner_repo_bytes`] counts it: a
-/// repo once it is in the owner's index, an asset once its release lists it.
+/// Room for one repo, release asset or LFS object in its owner's quota, until
+/// dropped. Whoever stores it keeps this until [`sum_owner_repo_bytes`] counts
+/// it: a repo once it is in the owner's index, an asset once its release lists
+/// it, an LFS object once the repo's `lfs_bytes` has it.
 #[derive(Debug)]
 #[must_use = "the room is given back as soon as this is dropped"]
 pub struct HeldRoom<'a> {
