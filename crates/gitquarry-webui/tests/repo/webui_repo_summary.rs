@@ -6,6 +6,7 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
 use gitquarry_core::app::AppContext;
 use gitquarry_core::storage::entities::Visibility;
+use gitquarry_core::storage::settings;
 use gitquarry_test_support::{Work, send};
 use std::path::Path;
 use std::sync::Arc;
@@ -66,6 +67,46 @@ async fn the_summary_tab_shows_both_clone_urls() {
     let html = page(&gitquarry_webui::webui::router(ctx), "/acme/web?view=summary").await;
     assert!(html.contains("http://git.example.com:8080/acme/web"), "{html}");
     assert!(html.contains("ssh://git.example.com:2222/acme/web"), "{html}");
+}
+
+/// The page at `uri`, asked for with these headers and no other.
+async fn page_with(app: &Router, uri: &str, headers: &[(&str, &str)]) -> String {
+    let request = headers.iter().fold(Request::get(uri), |request, (name, value)| {
+        request.header(*name, *value)
+    });
+    let page = send(app, request.body(Body::empty()).unwrap()).await;
+    assert_eq!(page.status, StatusCode::OK, "GET {uri}: {}", page.body);
+    page.body
+}
+
+#[tokio::test]
+async fn the_http_clone_url_has_the_scheme_the_client_used() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = Arc::new(test_ctx(dir.path(), "127.0.0.1:2222"));
+    repo_with(&ctx, "acme/web", None).await;
+    let (mut stored, etag) = settings::get_settings(ctx.backend().as_ref(), &ctx.cipher)
+        .await
+        .unwrap();
+    stored.public_url = Some("https://git.example.com".to_string());
+    let _ = settings::put_settings(ctx.backend().as_ref(), &stored, etag.as_deref(), &ctx.cipher)
+        .await
+        .unwrap();
+    let app = gitquarry_webui::webui::router(ctx);
+
+    for (host, proto, base) in [
+        ("other.example.com", Some("https"), "https://other.example.com"),
+        ("other.example.com", Some("https, http"), "https://other.example.com"),
+        ("git.example.com", None, "https://git.example.com"),
+        ("git.example.com", Some("http"), "http://git.example.com"),
+        // Reached past the proxy, where nothing speaks TLS.
+        ("192.168.1.5:8080", None, "http://192.168.1.5:8080"),
+    ] {
+        let mut headers = vec![("host", host)];
+        headers.extend(proto.map(|proto| ("x-forwarded-proto", proto)));
+        let html = page_with(&app, "/acme/web", &headers).await;
+        let url = format!("<code>{base}/acme/web</code>");
+        assert!(html.contains(&url), "{host} {proto:?}, expected {url}: {html}");
+    }
 }
 
 #[tokio::test]

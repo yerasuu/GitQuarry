@@ -61,7 +61,7 @@ pub fn settle_host(headers: &mut HeaderMap, uri: &Uri) {
 ///
 /// A failed read of the settings. Guessing `http` instead would change the
 /// `ETag` of every API resource, which covers its links.
-pub(crate) async fn settle_scheme(ctx: &AppContext, headers: &mut HeaderMap) -> Result<()> {
+pub async fn settle_scheme(ctx: &AppContext, headers: &mut HeaderMap) -> Result<()> {
     if forwarded_proto(headers).is_some() {
         return Ok(());
     }

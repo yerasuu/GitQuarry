@@ -308,8 +308,8 @@ proxy_set_header X-Forwarded-Proto $scheme;
 
 If a chain of proxies sends several schemes (`https, http`), the first counts.
 
-The addresses that git-lfs transfers objects to and the links in the API's
-answers are built from both. Without `X-Forwarded-Proto` they take the scheme of
+The addresses that git-lfs transfers objects to, the links in the API's answers
+and the http clone URL on a repository's page are built from both. Without `X-Forwarded-Proto` they take the scheme of
 the instance's public URL (`/_settings/network` or
 `gitquarry settings network --public-url`) if the request came to its host and
 port, and are `http://` otherwise: git-lfs may then not send the credentials it

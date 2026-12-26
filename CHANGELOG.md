@@ -769,6 +769,7 @@ Technical notes: [`tag-changelog/v0.8.0.md`](tag-changelog/v0.8.0.md).
 - Behind a proxy that terminates TLS and sends no `X-Forwarded-Proto`, the addresses for Git LFS transfers start with `https://` if the instance's public URL does and the request came to its host. They started with `http://`, for which git-lfs may not use the credentials it has.
 - The links in the API's answers (`url`, `urls`, those of search hits and of `GET /_api/v1`) start with `https://` in that same case, a proxy that sends no `X-Forwarded-Proto` and a request to the host of an `https://` public URL. They always started with `http://` without the header. The `ETag` of an answer covers its links, so one kept from before no longer matches.
 - A request that names its host only in the request line, as HTTP/2 does (`:authority`), gets absolute links from the API and can transfer Git LFS objects. The links were `null` and Git LFS got a 422, `missing Host header`.
+- The http clone URL on a repository's page starts with `https://` behind a proxy that terminates TLS, by the same rules as the API's links: `X-Forwarded-Proto`, else the instance's public URL if the request came to its host. It always started with `http://`.
 - Behind a chain of proxies that sends `X-Forwarded-Proto: https, http`, the addresses for Git LFS transfers, the links in the API's answers and the npm registry's tarball URLs start with `https://`, the scheme the client used. The first two started with `https, http://`, which is no address, and the tarball URLs with `http://`.
 
 ### Security

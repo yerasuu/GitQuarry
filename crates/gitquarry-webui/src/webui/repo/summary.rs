@@ -13,6 +13,7 @@ use anyhow::{Context, Result};
 use axum::http::HeaderMap;
 use gitquarry_core::app::{AppContext, ResolvedRepo};
 use gitquarry_core::auth::entities::{Group, User};
+use gitquarry_core::client_url;
 use gitquarry_core::git;
 use gitquarry_core::storage::entities::RepoConfig;
 use gitquarry_i18n::web::repo::summary as t;
@@ -28,13 +29,13 @@ use std::path::Path as FsPath;
 /// push to, not just an existing one to clone from.
 pub(super) async fn render_clone_urls(ctx: &AppContext, repo_name: &str, headers: &HeaderMap) -> Result<Html> {
     let locale = effective_locale(ctx, headers).await;
-    // The `Host` header of this very request already carries the host:port
-    // the browser used to reach the web server — the same port git
-    // smart-HTTP is served on, since it's the same axum router.
-    let host_with_port = headers
-        .get(axum::http::header::HOST)
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("<host>");
+    // Git smart-HTTP is served by this same router, so the address the
+    // browser used is the one to clone from. The scheme is settled on a copy,
+    // not for the whole request, where it would also decide whether cookies
+    // are `Secure`.
+    let mut addressed = headers.clone();
+    client_url::settle_scheme(ctx, &mut addressed).await?;
+    let http_base = client_url::base_url(&addressed).unwrap_or_else(|| "http://<host>".to_string());
     let host = headers
         .get(axum::http::header::HOST)
         .and_then(|v| v.to_str().ok())
@@ -44,7 +45,7 @@ pub(super) async fn render_clone_urls(ctx: &AppContext, repo_name: &str, headers
     Ok(html! {
         h3 { (t::clone_heading(locale)) }
         table class="commit-meta" {
-            tr { td { "http" } td { code { "http://" (host_with_port) "/" (repo_name) } } }
+            tr { td { "http" } td { code { (http_base) "/" (repo_name) } } }
             tr { td { "ssh" } td { code { "ssh://" (host) ":" (ssh_port) "/" (repo_name) } } }
         }
     })
