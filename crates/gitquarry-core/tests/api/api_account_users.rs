@@ -89,6 +89,21 @@ impl Env {
         .1
     }
 
+    /// The federation tokens of `carol` that the trail says `alice` revoked, sorted.
+    async fn audited_revocations(&self) -> Vec<String> {
+        let entries = audit::list_recent(&self.ctx.backend(), &self.ctx.cipher).await.unwrap();
+        let mut revoked: Vec<_> = entries
+            .into_iter()
+            .filter(|e| e.action == "federation_token.revoke" && e.actor == "alice")
+            .map(|e| {
+                assert_eq!(e.detail.as_deref(), Some("owner=carol"));
+                e.target
+            })
+            .collect();
+        revoked.sort();
+        revoked
+    }
+
     async fn call(&self, method: Method, uri: &str, secret: &str, body: Option<Value>) -> Page {
         self.call_with(method, uri, secret, body, None).await
     }
@@ -720,16 +735,61 @@ async fn the_tokens_a_failed_deletion_revoked_are_audited() {
     assert!(env.stored("carol").await.is_some());
     let entries = audit::list_recent(&env.ctx.backend(), &env.ctx.cipher).await.unwrap();
     assert!(!entries.iter().any(|e| e.action == "user.delete_user"), "{entries:?}");
-    let mut revoked: Vec<_> = entries
-        .iter()
-        .filter(|e| e.action == "federation_token.revoke" && e.actor == "alice")
-        .map(|e| {
-            assert_eq!(e.detail.as_deref(), Some("owner=carol"));
-            e.target.clone()
-        })
-        .collect();
-    revoked.sort();
     tokens.pop();
     tokens.sort();
-    assert_eq!(revoked, tokens);
+    assert_eq!(env.audited_revocations().await, tokens);
+}
+
+/// Federation revokes them, so only its answer can say which.
+#[tokio::test]
+async fn the_tokens_federation_revoked_for_a_failed_deletion_are_audited() {
+    let dir = tempfile::tempdir().unwrap();
+    let plain = gitquarry_test_support::ctx(dir.path());
+    let backend = plain.backend();
+    let mut tokens = Vec::new();
+    for _ in 0..3 {
+        let repos = std::collections::BTreeSet::from([Uid::new()]);
+        let created = gitquarry_federation::domain::token::create(
+            backend.as_ref(),
+            &plain.cipher,
+            "carol",
+            "ci",
+            repos,
+            false,
+            None,
+        );
+        tokens.push(created.await.unwrap().unwrap().0.uid.to_string());
+    }
+    tokens.sort();
+    let kept = tokens.pop().unwrap();
+    let mut ctx = gitquarry_test_support::undeletable::refusing_deletes(plain, &format!(".conf/tokens/{kept}"));
+    let state = gitquarry_federation::state::FederationState {
+        backend: ctx.backend(),
+        cipher: Arc::clone(&ctx.cipher),
+        ..Arc::unwrap_or_clone(gitquarry_test_support::federation_state(
+            &dir.path().join("federation"),
+            "http://127.0.0.1:1",
+        ))
+    };
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    ctx.federation = Some(gitquarry_core::app::FederationLink {
+        base_url: format!("http://{}", listener.local_addr().unwrap()),
+        internal_token: "unused".to_string(),
+        http: gitquarry_wire::ipc::loopback_client().unwrap(),
+        peer_transport: gitquarry_core::peer_guard::PeerTransport::SecureOnly,
+    });
+    let federation = gitquarry_federation::web::router(Arc::new(state));
+    tokio::spawn(async move { axum::serve(listener, federation).await.unwrap() });
+    let env = Env { ctx: Arc::new(ctx) };
+    let alice = env.user("alice", true).await;
+    let carol = env.user("carol", false).await;
+    let admin = env.token(&alice, &[ApiScope::AdminWrite]).await;
+
+    for _ in 0..2 {
+        let page = env.call(Method::DELETE, &user_uri(&carol), &admin, None).await;
+        refused(&page, StatusCode::INTERNAL_SERVER_ERROR, "internal");
+    }
+
+    assert!(env.stored("carol").await.is_some());
+    assert_eq!(env.audited_revocations().await, tokens);
 }

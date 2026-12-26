@@ -340,3 +340,89 @@ async fn a_user_is_deleted_although_the_bucket_keeps_a_copy_of_a_federation_toke
     let token = gitquarry_federation::access::resolve_by_token(backend.as_ref(), &ctx.cipher, &secret).await;
     assert!(token.unwrap().is_none());
 }
+
+/// `ctx` with federation on, in this process and over the same bucket.
+async fn with_federation(ctx: AppContext) -> AppContext {
+    let dir = tempfile::tempdir().unwrap();
+    let state = gitquarry_federation::state::FederationState {
+        backend: ctx.backend(),
+        cipher: Arc::clone(&ctx.cipher),
+        ..Arc::unwrap_or_clone(gitquarry_test_support::federation_state(
+            dir.path(),
+            "http://127.0.0.1:1",
+        ))
+    };
+    with_federation_at(ctx, serve_federation(Arc::new(state)).await)
+}
+
+fn with_federation_at(ctx: AppContext, base_url: String) -> AppContext {
+    AppContext {
+        federation: Some(gitquarry_core::app::FederationLink {
+            base_url,
+            internal_token: "unused".to_string(),
+            http: gitquarry_wire::ipc::loopback_client().unwrap(),
+            peer_transport: gitquarry_core::peer_guard::PeerTransport::SecureOnly,
+        }),
+        ..ctx
+    }
+}
+
+/// Each token's copy stays, and none of them is a reason to stop at it.
+#[tokio::test]
+async fn a_user_is_deleted_although_federation_cannot_purge_a_copy_of_their_tokens() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = refusing_deletes(gitquarry_test_support::ctx(dir.path()), ".conf/tokens/.history/");
+    let ctx = with_federation(ctx).await;
+    account(&ctx, "alice", None).await;
+    let backend = ctx.backend();
+    let repos = std::collections::BTreeSet::from([gitquarry_wire::Uid::new()]);
+    let mut secrets = Vec::new();
+    for _ in 0..3 {
+        let created = gitquarry_federation::domain::token::create(
+            backend.as_ref(),
+            &ctx.cipher,
+            "alice",
+            "ci",
+            repos.clone(),
+            false,
+            None,
+        );
+        secrets.push(created.await.unwrap().unwrap().1);
+    }
+
+    let error = user::delete(&ctx, "alice").await.unwrap_err();
+
+    assert!(error.is::<user::ArchivedCredentialsKept>(), "{error:#}");
+    let (user, _etag) = access::get_user(backend.as_ref(), &ctx.cipher, "alice").await.unwrap();
+    assert!(user.is_none());
+    for secret in &secrets {
+        let token = gitquarry_federation::access::resolve_by_token(backend.as_ref(), &ctx.cipher, secret).await;
+        assert!(token.unwrap().is_none());
+    }
+}
+
+/// One built before it said which tokens it revoked, at the same wire version.
+#[tokio::test]
+async fn an_older_federation_still_decides_whether_a_user_is_deleted() {
+    use axum::http::StatusCode;
+    for (status, body, is_deleted) in [
+        (StatusCode::OK, r#"{"revoked":2}"#, true),
+        (StatusCode::INTERNAL_SERVER_ERROR, "couldn't revoke the tokens", false),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base_url = format!("http://{}", listener.local_addr().unwrap());
+        let app = axum::Router::new().fallback(move || async move { (status, body) });
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let ctx = with_federation_at(gitquarry_test_support::ctx(dir.path()), base_url);
+        account(&ctx, "alice", None).await;
+
+        let deleted = user::delete(&ctx, "alice").await;
+
+        assert_eq!(deleted.is_ok(), is_deleted, "{deleted:?}");
+        let (user, _etag) = access::get_user(ctx.backend().as_ref(), &ctx.cipher, "alice")
+            .await
+            .unwrap();
+        assert_eq!(user.is_none(), is_deleted);
+    }
+}

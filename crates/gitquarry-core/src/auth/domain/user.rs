@@ -9,14 +9,14 @@ use super::claims::mark_attempt;
 use crate::app::AppContext;
 use crate::auth::access;
 use crate::auth::entities::{Permission, SavedFilter, User, UserIndexes};
-use crate::auth::federation_token;
+use crate::auth::federation_token::{self, ArchivedCopies};
 use crate::auth::username_lookups::Lookup;
 use crate::crypto::Cipher;
 use crate::storage::history::forget_deleted_history;
 use crate::storage::settings;
 use crate::storage::uid::Uid;
 use crate::storage::{Backend, Cas};
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use gitquarry_auth_crypto::{password, totp};
 use gitquarry_wire::without_contents;
 use s3db::Entity;
@@ -38,7 +38,7 @@ impl std::fmt::Display for AvatarImageKept {
 
 /// In the chain of an error of [`delete`] that did delete the user, and
 /// couldn't purge the copies s3db archived of deleted accounts, which hold
-/// their credentials, or, with federation off, of revoked federation tokens.
+/// their credentials, or of revoked federation tokens.
 /// Look for it as for [`AvatarImageKept`]: whoever asked has to audit the
 /// deletion all the same.
 #[derive(Debug)]
@@ -51,8 +51,8 @@ impl std::fmt::Display for ArchivedCredentialsKept {
 }
 
 /// In the chain of an error of [`delete`] that left the user in place, with the
-/// uids of the federation tokens it did revoke, which it only knows with
-/// federation off. Whoever asked has to audit them: no retry finds them again.
+/// uids of the federation tokens it did revoke, unless the federation that did
+/// it didn't say. Whoever asked has to audit them: no retry finds them again.
 #[derive(Debug)]
 pub struct FederationTokensRevoked(pub Vec<Uid>);
 
@@ -275,8 +275,8 @@ pub async fn delete(ctx: &AppContext, username: &str) -> Result<()> {
     }
 }
 
-/// [`delete`], adding to `revoked` the federation tokens it deletes itself, also
-/// when it fails.
+/// [`delete`], adding to `revoked` the federation tokens it revokes, also when it
+/// fails.
 async fn delete_and_revoke(ctx: &AppContext, username: &str, revoked: &mut Vec<Uid>) -> Result<()> {
     const MAX_ATTEMPTS: u32 = 5;
     let (Some(mut user), Some(mut etag)) = access::get_user(ctx.backend().as_ref(), &ctx.cipher, username).await?
@@ -286,16 +286,25 @@ async fn delete_and_revoke(ctx: &AppContext, username: &str, revoked: &mut Vec<U
     // A federation token names its owner by username, so it would pass to the
     // next account created under this name. Revoked first: once the user is
     // gone a retry is a no-op and nothing would ever revoke them.
-    match &ctx.federation {
-        Some(federation) => federation_token::revoke_tokens_of(federation, username).await,
-        None => federation_token::revoke_stored_tokens_of(ctx, username, revoked).await,
-    }
-    .context("user not deleted: couldn't revoke their federation tokens")?;
+    let not_revoked = "user not deleted: couldn't revoke their federation tokens";
     // A copy opens nothing, so one that stays is no reason to keep the user. Also
     // with nothing revoked now, to retry a purge that failed before.
     let tokens_purged = match &ctx.federation {
-        Some(_) => Ok(()),
-        None => federation_token::forget_revoked_tokens(ctx).await,
+        Some(federation) => match federation_token::revoke_tokens_of(federation, username, revoked)
+            .await
+            .context(not_revoked)?
+        {
+            ArchivedCopies::Purged => Ok(()),
+            ArchivedCopies::Kept => Err(anyhow!(
+                "federation couldn't purge the archived copies of revoked tokens, its log says why"
+            )),
+        },
+        None => {
+            federation_token::revoke_stored_tokens_of(ctx, username, revoked)
+                .await
+                .context(not_revoked)?;
+            federation_token::forget_revoked_tokens(ctx).await
+        }
     };
     let mut attempt = 1;
     while access::delete_user_object(ctx.backend().as_ref(), username, &etag).await? == Cas::Conflict {

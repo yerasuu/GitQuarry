@@ -79,14 +79,34 @@ struct RevokeOwnerRequest<'a> {
     owner: &'a str,
 }
 
+/// Everything optional: a federation that predates a field answers without it.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct RevokeOwnerAnswer {
+    tokens: Vec<Uid>,
+    copies_kept: bool,
+}
+
+/// Whether the bucket still has an archived copy of a revoked federation token.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ArchivedCopies {
+    Purged,
+    Kept,
+}
+
 /// `POST /_internal-out/tokens/revoke-owner` — revokes every federation
-/// token `owner` holds; see `user::delete` for why it runs first.
+/// token `owner` holds; see `user::delete` for why it runs first. Adds to
+/// `revoked` those federation says it revoked, also when it fails.
 ///
 /// # Errors
 ///
 /// Federation unreachable or answering anything but 200: some of `owner`'s
-/// tokens may still be live.
-pub async fn revoke_tokens_of(federation: &FederationLink, owner: &str) -> anyhow::Result<()> {
+/// tokens may still be live. A 200 that can't be read is an error too.
+pub async fn revoke_tokens_of(
+    federation: &FederationLink,
+    owner: &str,
+    revoked: &mut Vec<Uid>,
+) -> anyhow::Result<ArchivedCopies> {
     let url = format!(
         "{}/_internal-out/tokens/revoke-owner",
         federation.base_url.trim_end_matches('/')
@@ -99,10 +119,20 @@ pub async fn revoke_tokens_of(federation: &FederationLink, owner: &str) -> anyho
         .send()
         .await
         .context("federation is unreachable")?;
-    if !resp.status().is_success() {
-        anyhow::bail!("federation answered {}", resp.status());
+    let status = resp.status();
+    let answer = resp.json::<RevokeOwnerAnswer>().await;
+    if !status.is_success() {
+        // An older federation says why in plain text, with no tokens to tell of.
+        revoked.extend(answer.unwrap_or_default().tokens);
+        anyhow::bail!("federation answered {status}");
     }
-    Ok(())
+    let answer = answer.context("reading federation's answer about revoked tokens")?;
+    revoked.extend(answer.tokens);
+    Ok(if answer.copies_kept {
+        ArchivedCopies::Kept
+    } else {
+        ArchivedCopies::Purged
+    })
 }
 
 /// What [`revoke_stored_tokens_of`] needs of
@@ -123,8 +153,8 @@ struct StoredToken {
 /// [`revoke_tokens_of`] for a server without federation: its tokens stay in
 /// the bucket both share, and would work again once it is turned back on.
 /// Same steps as `gitquarry_federation::domain::token::revoke_all_for_owner`,
-/// except that the archived copies are left to [`forget_revoked_tokens`]. Adds
-/// to `revoked` every token it deletes, also when it fails.
+/// with the archived copies left to [`forget_revoked_tokens`]. Adds to `revoked`
+/// every token it deletes, also when it fails.
 ///
 /// # Errors
 ///

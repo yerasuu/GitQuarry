@@ -601,7 +601,9 @@ can act as them on chosen repos:
   index entry fails closed. Revoking deletes the token first (it dies at once),
   then its index entries and the sealed archived copies. Deleting the owning
   account first revokes all its tokens (core calls `tokens/revoke-owner`; if
-  federation is unreachable the account is not deleted).
+  federation is unreachable the account is not deleted). Its answer names the
+  tokens it revoked, also when it fails, and core audits them if the account
+  stays. A sealed copy it can't purge doesn't stop the deletion.
 - Never an escalation: core decides on every use (`POST /_internal/authorize`)
   against the owner's current permission; the token only adds a ceiling (reads,
   plus `write` and `merge` if given) and a repo list.

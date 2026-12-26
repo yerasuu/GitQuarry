@@ -119,8 +119,24 @@ pub async fn revoke(backend: &dyn Backend, cipher: &Cipher, owner: &str, uid: &s
     if token.owner != owner {
         return Ok(false);
     }
+    delete_with_indexes(backend, cipher, &token).await?;
+    forget_revoked(backend)
+        .await
+        .context(RevokedIncompletely)
+        .context(UserError::translated(
+            gitquarry_i18n::web::federation_tokens::token_copy_left,
+        ))?;
+    Ok(true)
+}
+
+/// Deletes the token, then its index entries; its archived copy stays.
+///
+/// # Errors
+///
+/// As [`revoke`]: [`RevokedIncompletely`] tells whether the token is gone.
+async fn delete_with_indexes(backend: &dyn Backend, cipher: &Cipher, token: &AccessToken) -> Result<()> {
     AccessToken::COLLECTION
-        .delete(backend, cipher, uid)
+        .delete(backend, cipher, token.uid.as_str())
         .await
         .context(UserError::translated(
             gitquarry_i18n::web::federation_tokens::token_still_active,
@@ -132,17 +148,24 @@ pub async fn revoke(backend: &dyn Backend, cipher: &Cipher, owner: &str, uid: &s
         .context(UserError::translated(
             gitquarry_i18n::web::federation_tokens::token_hash_left,
         ))?;
-    access::remove_owner_index(backend, cipher, owner, &token.uid).await;
-    access::history::forget_deleted_history(backend, &AccessToken::COLLECTION)
-        .await
-        .context(RevokedIncompletely)
-        .context(UserError::translated(
-            gitquarry_i18n::web::federation_tokens::token_copy_left,
-        ))?;
-    Ok(true)
+    access::remove_owner_index(backend, cipher, &token.owner, &token.uid).await;
+    Ok(())
 }
 
-/// Revokes every token `owner` holds, returning how many. Core calls this
+/// Forgets the copies s3db archived of revoked tokens, whoever owned them, each
+/// holding a token's hash.
+///
+/// # Errors
+///
+/// Some of them are still in the bucket.
+pub async fn forget_revoked(backend: &dyn Backend) -> Result<()> {
+    access::history::forget_deleted_history(backend, &AccessToken::COLLECTION).await
+}
+
+/// Revokes every token `owner` holds, adding each to `revoked`, also when it
+/// fails: no retry finds them again, and somebody has to audit them. The
+/// archived copies are left to [`forget_revoked`]: they open nothing, so one
+/// that can't be purged is no reason to stop. Core calls this
 /// before deleting that account: a token names its owner by username, so
 /// the next account created under the name would otherwise inherit it.
 /// Scans the whole collection rather than the owner index, which is
@@ -150,16 +173,26 @@ pub async fn revoke(backend: &dyn Backend, cipher: &Cipher, owner: &str, uid: &s
 ///
 /// # Errors
 ///
-/// Listing or revoking failed; some of `owner`'s tokens may still be live.
-pub async fn revoke_all_for_owner(backend: &dyn Backend, cipher: &Cipher, owner: &str) -> Result<usize> {
-    let mut revoked = 0;
+/// Listing or revoking failed, so some of `owner`'s tokens may still be live;
+/// or one is revoked and its index entry isn't released.
+pub async fn revoke_all_for_owner(
+    backend: &dyn Backend,
+    cipher: &Cipher,
+    owner: &str,
+    revoked: &mut Vec<Uid>,
+) -> Result<()> {
     for uid in AccessToken::list_keys(backend).await? {
         let Some(token) = access::get_token(backend, cipher, &uid).await? else {
             continue;
         };
-        if token.owner == owner && revoke(backend, cipher, owner, &uid).await? {
-            revoked += 1;
+        if token.owner != owner {
+            continue;
         }
+        let deleted = delete_with_indexes(backend, cipher, &token).await;
+        if deleted.as_ref().err().is_none_or(|e| e.is::<RevokedIncompletely>()) {
+            revoked.push(token.uid);
+        }
+        deleted?;
     }
-    Ok(revoked)
+    Ok(())
 }

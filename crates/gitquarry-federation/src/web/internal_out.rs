@@ -7,6 +7,7 @@
 
 use crate::access;
 use crate::domain::fork::{self, DestOwnerKind, RequestFork};
+use crate::domain::token;
 use crate::entities::PeerAccessLevel;
 use crate::peer_repos::ListedPeer;
 use crate::state::{FederationState, State_};
@@ -319,23 +320,50 @@ struct RevokeOwnerRequest {
     owner: String,
 }
 
+/// Core reads every field as optional and an older one reads none, so a new one
+/// needs no other wire version.
 #[derive(Serialize)]
 struct RevokeOwnerResponse {
     revoked: usize,
+    /// The uids of the tokens revoked now, for core to audit.
+    tokens: Vec<Uid>,
+    /// The bucket keeps an archived copy of a revoked token, of this owner or
+    /// of another.
+    copies_kept: bool,
 }
 
 /// `POST /_internal-out/tokens/revoke-owner {owner}` — core's account
-/// deletion, which refuses to go ahead unless this answers 200
-/// ([`crate::domain::token::revoke_all_for_owner`]).
+/// deletion, which refuses to go ahead unless this answers 200: none of the
+/// owner's tokens is left ([`token::revoke_all_for_owner`]). A
+/// 500 has the same body, with the tokens it did revoke.
 pub(crate) async fn handler_tokens_revoke_owner_post(State(state): State_, body: Bytes) -> Response {
     let Ok(req) = serde_json::from_slice::<RevokeOwnerRequest>(&body) else {
         return (StatusCode::BAD_REQUEST, "invalid JSON body").into_response();
     };
-    match crate::domain::token::revoke_all_for_owner(state.backend.as_ref(), &state.cipher, &req.owner).await {
-        Ok(revoked) => json_response(StatusCode::OK, &RevokeOwnerResponse { revoked }),
+    let backend = state.backend.as_ref();
+    let mut tokens = Vec::new();
+    let mut copies_kept = false;
+    let status = match token::revoke_all_for_owner(backend, &state.cipher, &req.owner, &mut tokens).await {
+        Ok(()) => {
+            // Also with nothing revoked now, to retry a purge that failed before.
+            if let Err(e) = token::forget_revoked(backend).await {
+                tracing::warn!(target: "gitquarry_federation::tokens", owner = %req.owner, error = %without_contents(&e), "archived copies of revoked tokens not purged");
+                copies_kept = true;
+            }
+            StatusCode::OK
+        }
         Err(e) => {
             tracing::warn!(target: "gitquarry_federation::tokens", owner = %req.owner, error = %without_contents(&e), "couldn't revoke a deleted account's tokens");
-            (StatusCode::INTERNAL_SERVER_ERROR, "couldn't revoke the tokens").into_response()
+            StatusCode::INTERNAL_SERVER_ERROR
         }
-    }
+    };
+    let revoked = tokens.len();
+    json_response(
+        status,
+        &RevokeOwnerResponse {
+            revoked,
+            tokens,
+            copies_kept,
+        },
+    )
 }
