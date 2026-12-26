@@ -411,6 +411,43 @@ async fn a_dry_run_checks_every_operation_and_writes_nothing() {
     assert_eq!(fx.audited("alice").await.len(), 1);
 }
 
+/// A dry run answers what the same batch then does, and that includes what its own
+/// operations change for the ones after them.
+#[tokio::test]
+async fn a_dry_run_counts_what_its_earlier_operations_would_do() {
+    let fx = fixture(true).await;
+    let alice = fx.token("alice", &[ApiScope::TrackerWrite]).await;
+    let one = fx.file(&alice, "one").await;
+    let two = fx.file(&alice, "two").await;
+    let read = fx.get(&format!("/issues/{one}"), &alice).await;
+    let version = read.headers[header::ETAG].to_str().unwrap().to_string();
+    let ops = json!({ "operations": [
+        { "op": "edit", "number": one, "if_match": version, "title": "renamed" },
+        { "op": "edit", "number": one, "if_match": version, "title": "lost" },
+        { "op": "close", "number": one },
+        { "op": "close", "number": one },
+        { "op": "edit", "number": one, "body": "text" },
+        { "op": "reopen", "number": two },
+        { "op": "reopen", "number": one },
+        { "op": "reopen", "number": one },
+        { "op": "close", "number": two },
+    ] });
+    let run = async |path| outcomes(&fx.call(Method::POST, path, Some(&alice), Some(ops.clone()), None).await);
+
+    let preview = run("/issues/batch?dry_run=true").await;
+    let stored = json(&fx.get(&format!("/issues/{one}"), &alice).await);
+    assert_eq!((&stored["title"], &stored["status"]), (&json!("one"), &json!("open")));
+    let written = run("/issues/batch").await;
+
+    assert_eq!(statuses(&written), [200, 409, 200, 400, 200, 400, 200, 400, 200]);
+    assert_eq!(statuses(&preview), statuses(&written));
+    for (preview, written) in preview.iter().zip(&written) {
+        for field in ["code", "title", "body", "status", "state", "closed_by", "close_reason"] {
+            assert_eq!(preview["body"][field], written["body"][field], "{field}: {preview}");
+        }
+    }
+}
+
 #[tokio::test]
 async fn an_idempotency_key_replays_the_whole_answer() {
     let fx = fixture(true).await;

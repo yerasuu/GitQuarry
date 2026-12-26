@@ -1,4 +1,4 @@
-use super::{IssueNumber, NoFields, Writer, answer, edit_conflict, expected_version, invalid, present};
+use super::{IssueNumber, NoFields, Previewed, Writer, answer, edit_conflict, expected_version, invalid, present};
 use crate::api::auth::ApiPrincipal;
 use crate::api::error::{ApiError, ErrorCode};
 use crate::api::repos::RepoUid;
@@ -181,20 +181,22 @@ pub(in crate::api) async fn edit(
         .run(w.ctx, w.principal, |mode, body| async move {
             let input = parse(&body)?;
             let sent = expected_version(if_match.sent())?;
-            edit_issue(w, mode, number, sent, input).await
+            edit_issue(w, mode, number, sent, input, &mut Previewed::default()).await
         })
         .await;
     Ok(response)
 }
 
 /// Edits issue `number` to `input`, held to version `sent` when given and
-/// else to the version read here.
+/// else to the version read here. A dry run starts from what `earlier` has of
+/// it, and leaves its own result there.
 pub(super) async fn edit_issue(
     w: Writer<'_>,
     mode: Mode,
     number: u64,
     sent: Option<String>,
     input: EditInput,
+    earlier: &mut Previewed,
 ) -> Result<Response, ApiError> {
     let Writer {
         ctx,
@@ -202,11 +204,8 @@ pub(super) async fn edit_issue(
         gate,
         headers,
     } = w;
-    let mut issue = gate.existing(number).await?;
+    let mut issue = earlier.issue(gate, number, sent.as_deref()).await?;
     let read = issue.version.take();
-    if sent.is_some() && read.is_some() && sent != read {
-        return Err(edit_conflict());
-    }
     if let Some(title) = input.title {
         issue.title = validate::validate_issue_title(&title).map_err(|e| invalid("title", &e))?;
     }
@@ -234,6 +233,7 @@ pub(super) async fn edit_issue(
     if mode == Mode::DryRun {
         issue.labels = split(&labels_csv);
         issue.assignees = split(&assignees_csv);
+        earlier.keep(&issue);
         return Ok(Json(gate.issue(headers, issue)).into_response());
     }
     let req = EditIssueRequest {
@@ -289,19 +289,20 @@ async fn set_status(
     let response = write
         .run(ctx, principal, |mode, body| async move {
             parse::<NoFields>(&body)?;
-            change_status(w, mode, number, status).await
+            change_status(w, mode, number, status, &mut Previewed::default()).await
         })
         .await;
     Ok(response)
 }
 
 /// Closes or reopens issue `number` as the token's owner, who the tracker
-/// records as having closed it.
+/// records as having closed it. `earlier` is as in [`edit_issue`].
 pub(super) async fn change_status(
     w: Writer<'_>,
     mode: Mode,
     number: u64,
     status: IssueStatus,
+    earlier: &mut Previewed,
 ) -> Result<Response, ApiError> {
     let Writer {
         ctx,
@@ -311,7 +312,9 @@ pub(super) async fn change_status(
     } = w;
     let actor = gate.actor(principal);
     if mode == Mode::DryRun {
-        let issue = preview_status(gate, number, status, actor).await?;
+        let issue = earlier.issue(gate, number, None).await?;
+        let issue = preview_status(gate, issue, status, actor).await?;
+        earlier.keep(&issue);
         return Ok(Json(gate.issue(headers, issue)).into_response());
     }
     let repo_uid = &gate.target.resolved.uid;
@@ -332,17 +335,16 @@ pub(super) async fn change_status(
     current(gate, headers, number).await
 }
 
-/// Issue `number` as closing or reopening it would leave it.
+/// `issue` as closing or reopening it would leave it.
 ///
 /// Mirrors tracker's `close` and `reopen`: the issue moves to the workflow's
 /// first state of that kind, and one already of that kind is refused.
 async fn preview_status(
     gate: &Gate<'_>,
-    number: u64,
+    mut issue: IssueSummary,
     status: IssueStatus,
     actor: &str,
 ) -> Result<IssueSummary, ApiError> {
-    let mut issue = gate.existing(number).await?;
     if issue.status == status {
         let message = gitquarry_i18n::shared::tracker::issue_wrong_status(Locale::En);
         return Err(ApiError::new(ErrorCode::InvalidParameter, message));

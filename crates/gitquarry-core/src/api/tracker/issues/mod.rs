@@ -36,6 +36,7 @@ use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use gitquarry_wire::tracker::{CloseReasonDto, IssueCommentDto, IssueStatus, IssueSummary};
 use serde::{Deserialize, Deserializer, Serialize};
+use std::collections::BTreeMap;
 use std::convert::Infallible;
 
 #[derive(Debug, Clone, Copy, Serialize)]
@@ -192,6 +193,39 @@ struct Writer<'a> {
     gate: &'a Gate<'a>,
     /// The request's, from which answers build their URLs.
     headers: &'a HeaderMap,
+}
+
+/// The issues that a dry run says it would have written, as it would have left
+/// them, for the operations of a batch that come after. Empty for a real write,
+/// which finds them stored.
+#[derive(Default)]
+struct Previewed(BTreeMap<u64, IssueSummary>);
+
+impl Previewed {
+    /// Issue `number` as the operations before this one leave it, held to
+    /// version `sent` when given. It has no version if one of them wrote it.
+    ///
+    /// # Errors
+    ///
+    /// `edit_conflict` if `sent` isn't its version, which no version sent is
+    /// once an operation before has written it, and as [`Gate::existing`].
+    async fn issue(&self, gate: &Gate<'_>, number: u64, sent: Option<&str>) -> Result<IssueSummary, ApiError> {
+        if let Some(issue) = self.0.get(&number) {
+            return match sent {
+                Some(_) => Err(edit_conflict()),
+                None => Ok(issue.clone()),
+            };
+        }
+        let issue = gate.existing(number).await?;
+        if sent.is_some() && issue.version.is_some() && sent != issue.version.as_deref() {
+            return Err(edit_conflict());
+        }
+        Ok(issue)
+    }
+
+    fn keep(&mut self, issue: &IssueSummary) {
+        self.0.insert(issue.number, issue.clone());
+    }
 }
 
 /// `body` as JSON, with `version` as its `ETag` when the tracker gave one.

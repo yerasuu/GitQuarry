@@ -22,7 +22,7 @@
 
 use super::comments::{CommentInput, comment};
 use super::write::{CreateInput, EditInput, change_status, create_issue, edit_issue};
-use super::{NoFields, Writer, expected_version, no_such_issue};
+use super::{NoFields, Previewed, Writer, expected_version, no_such_issue};
 use crate::api::auth::ApiPrincipal;
 use crate::api::error::{ApiError, ErrorCode};
 use crate::api::limits;
@@ -72,9 +72,9 @@ struct Entry<'a> {
 }
 
 /// `POST /_api/v1/repos/{uid}/issues/batch`. With `dry_run=true` every
-/// operation is checked against the issues as stored, not as earlier
-/// operations would have left them; an `Idempotency-Key` replays the whole
-/// answer.
+/// operation is checked against the issues as those before it would have left
+/// them, except that one a `create` would file has no number yet to be named
+/// by; an `Idempotency-Key` replays the whole answer.
 pub(in crate::api) async fn batch(
     State(ctx): State<Arc<AppContext>>,
     principal: ApiPrincipal,
@@ -120,12 +120,13 @@ async fn run(w: Writer<'_>, mode: Mode, operations: Vec<Value>) -> Result<Respon
     }
     let token = w.principal.token().uid.as_str();
     let mut entries = Vec::with_capacity(count);
+    let mut previewed = Previewed::default();
     for (index, item) in operations.into_iter().enumerate() {
         reserved -= RESERVED_BYTES;
         let response = if w.ctx.api_limits.hit_token(token).exceeded() {
             limits::rate_limited("this token is over its request rate").into_response()
         } else {
-            operation(w, mode, item)
+            operation(w, mode, item, &mut previewed)
                 .await
                 .unwrap_or_else(IntoResponse::into_response)
         };
@@ -141,8 +142,9 @@ async fn run(w: Writer<'_>, mode: Mode, operations: Vec<Value>) -> Result<Respon
     Ok(answer(&entries))
 }
 
-/// Runs one operation of the batch as its own endpoint would.
-async fn operation(w: Writer<'_>, mode: Mode, item: Value) -> Result<Response, ApiError> {
+/// Runs one operation of the batch as its own endpoint would, after those that
+/// left `earlier`.
+async fn operation(w: Writer<'_>, mode: Mode, item: Value, earlier: &mut Previewed) -> Result<Response, ApiError> {
     let Value::Object(mut fields) = item else {
         return Err(invalid_operation("each operation is a JSON object"));
     };
@@ -165,7 +167,7 @@ async fn operation(w: Writer<'_>, mode: Mode, item: Value) -> Result<Response, A
             };
             let input = input::<EditInput>(fields)?;
             let sent = expected_version(if_match.as_deref())?;
-            edit_issue(w, mode, number, sent, input).await
+            edit_issue(w, mode, number, sent, input, earlier).await
         }
         "close" | "reopen" => {
             let number = number(&mut fields)?;
@@ -175,7 +177,7 @@ async fn operation(w: Writer<'_>, mode: Mode, item: Value) -> Result<Response, A
             } else {
                 IssueStatus::Open
             };
-            change_status(w, mode, number, status).await
+            change_status(w, mode, number, status, earlier).await
         }
         "comment" => {
             let number = number(&mut fields)?;

@@ -326,8 +326,9 @@ own request would have answered (an `Error` body when it failed) and
 past `[api] max_response_bytes` keeps its status and headers, with `body`
 `null` and `body_omitted: true`; a batch that couldn't fit even that is
 refused before it runs. `dry_run=true` checks every operation against the
-issues as stored, not as the operations before it would leave them, and
-writes nothing; an `Idempotency-Key` replays the whole answer. Each
+issues as the operations before it would leave them, and writes nothing (an
+issue that a `create` would file has no number yet, so no later operation
+can name it); an `Idempotency-Key` replays the whole answer. Each
 operation counts once more against the token's rate, as a read in
 `POST /_api/v1/batch` does; one past it gets a `rate_limited` result.
 

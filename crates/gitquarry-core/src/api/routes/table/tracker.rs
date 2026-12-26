@@ -85,8 +85,8 @@ pub(super) fn tracker_routes() -> Vec<Route> {
                          stops the others, and those that ran stay written. Each result, in the order of \
                          `operations`, holds the status, `ETag` and `Location` headers and the body its own \
                          request would have answered. With `dry_run` each operation is checked against the \
-                         issues as stored, not as earlier ones would leave them; an `Idempotency-Key` replays \
-                         the whole answer. Each operation counts once more against the token's rate. A result \
+                         issues as the earlier ones would leave them, but one that a `create` would file has \
+                         no number yet to be named by; an `Idempotency-Key` replays the whole answer. Each operation counts once more against the token's rate. A result \
                          that would take the answer past `[api] max_response_bytes` has its body left out and \
                          `body_omitted` set.",
                     )
