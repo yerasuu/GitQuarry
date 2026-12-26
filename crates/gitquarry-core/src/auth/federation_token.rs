@@ -122,14 +122,15 @@ struct StoredToken {
 
 /// [`revoke_tokens_of`] for a server without federation: its tokens stay in
 /// the bucket both share, and would work again once it is turned back on.
-/// Same steps as `gitquarry_federation::domain::token::revoke_all_for_owner`.
+/// Same steps as `gitquarry_federation::domain::token::revoke_all_for_owner`,
+/// except that the archived copies are left to [`forget_revoked_tokens`]. Adds
+/// to `revoked` every token it deletes, also when it fails.
 ///
 /// # Errors
 ///
 /// The tokens couldn't be listed, read or deleted, so some of `owner`'s may
-/// still be there; or they are deleted and an index entry or an archived copy
-/// isn't.
-pub async fn revoke_stored_tokens_of(ctx: &AppContext, owner: &str) -> anyhow::Result<()> {
+/// still be there; or one is deleted and its index entry isn't.
+pub async fn revoke_stored_tokens_of(ctx: &AppContext, owner: &str, revoked: &mut Vec<Uid>) -> anyhow::Result<()> {
     let backend = ctx.backend();
     let backend = backend.as_ref();
     let by_owner = Collection::new_owned(format!("{INDEX_PREFIX}/token-owner/{owner}")).without_history();
@@ -141,10 +142,20 @@ pub async fn revoke_stored_tokens_of(ctx: &AppContext, owner: &str) -> anyhow::R
             continue;
         }
         StoredToken::COLLECTION.delete(backend, &ctx.cipher, &uid).await?;
+        revoked.push(token.uid.clone());
         token.release_token_hash(backend, &ctx.cipher).await?;
         // Only a listing hint, as in federation itself.
         let _ = by_owner.delete(backend, &ctx.cipher, &uid).await;
     }
-    // Also with nothing revoked now, so that a retry finishes a call that failed here.
-    forget_deleted_history(backend, &StoredToken::COLLECTION).await
+    Ok(())
+}
+
+/// Forgets the copies s3db archived of revoked federation tokens, whoever owned
+/// them, each holding a token's hash.
+///
+/// # Errors
+///
+/// Some of them are still in the bucket.
+pub async fn forget_revoked_tokens(ctx: &AppContext) -> anyhow::Result<()> {
+    forget_deleted_history(ctx.backend().as_ref(), &StoredToken::COLLECTION).await
 }

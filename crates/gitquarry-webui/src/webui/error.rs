@@ -140,6 +140,11 @@ impl AppError {
         self.error.is::<E>()
     }
 
+    /// The `E` in the chain of the error, as `anyhow::Error::downcast_ref` finds it.
+    pub(crate) fn downcast_ref<E: std::fmt::Display + std::fmt::Debug + Send + Sync + 'static>(&self) -> Option<&E> {
+        self.error.downcast_ref()
+    }
+
     /// What the client is actually told, as opposed to what gets logged.
     ///
     /// A 4xx/503 message was written by this codebase for the person

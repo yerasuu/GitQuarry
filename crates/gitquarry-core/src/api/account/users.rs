@@ -526,7 +526,16 @@ pub(in crate::api) async fn delete_user(
             if mode == Mode::Apply {
                 let kept = match user::delete(ctx, &target.username).await {
                     Ok(()) => None,
-                    Err(e) => Some(kept_after_delete(&e).ok_or_else(|| ApiError::internal(&e))?),
+                    Err(e) => {
+                        if let Some(user::FederationTokensRevoked(tokens)) = e.downcast_ref() {
+                            for uid in tokens {
+                                let owner = Some(format!("owner={}", target.username));
+                                audit::record_account(ctx, principal, "federation_token.revoke", uid.as_str(), owner)
+                                    .await;
+                            }
+                        }
+                        Some(kept_after_delete(&e).ok_or_else(|| ApiError::internal(&e))?)
+                    }
                 };
                 audit::record_account(ctx, principal, "user.delete_user", &target.username, None).await;
                 if let Some(kept) = kept {

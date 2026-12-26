@@ -20,7 +20,9 @@ use axum::http::HeaderMap;
 use axum::response::{IntoResponse, Response};
 use gitquarry_core::auth::access;
 use gitquarry_core::auth::domain;
-use gitquarry_core::auth::domain::user::{AlreadyClaimed, ArchivedCredentialsKept, AvatarImageKept};
+use gitquarry_core::auth::domain::user::{
+    AlreadyClaimed, ArchivedCredentialsKept, AvatarImageKept, FederationTokensRevoked,
+};
 use gitquarry_core::auth::entities::{Permission, User};
 use gitquarry_core::storage::Cas;
 use gitquarry_core::storage::settings;
@@ -192,6 +194,19 @@ pub(crate) async fn handler_users_post(
 
     let action_result = match apply_users_action(&ctx, &form, locale).await {
         Err(e) => {
+            if let Some(FederationTokensRevoked(tokens)) = e.downcast_ref() {
+                for uid in tokens {
+                    gitquarry_core::storage::audit::record(
+                        ctx.backend().as_ref(),
+                        &ctx.cipher,
+                        &actor,
+                        "federation_token.revoke",
+                        uid.as_str(),
+                        Some(format!("owner={}", form.username)),
+                    )
+                    .await;
+                }
+            }
             let Some(kept) = kept_after_delete(&e, &form, locale) else {
                 return Err(e);
             };

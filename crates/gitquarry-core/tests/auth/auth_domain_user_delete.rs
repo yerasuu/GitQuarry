@@ -316,3 +316,27 @@ fn an_avatar_the_bucket_keeps_is_told_and_logged() {
         assert_eq!(bob.unwrap().avatar_content_type, None);
     });
 }
+
+/// The copy opens nothing, so it doesn't keep the account, which a retry would
+/// find in the same state for as long as the bucket keeps it.
+#[tokio::test]
+async fn a_user_is_deleted_although_the_bucket_keeps_a_copy_of_a_federation_token() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = refusing_deletes(gitquarry_test_support::ctx(dir.path()), ".conf/tokens/.history/");
+    account(&ctx, "alice", None).await;
+    let backend = ctx.backend();
+    let repos = std::collections::BTreeSet::from([gitquarry_wire::Uid::new()]);
+    let (_, secret) =
+        gitquarry_federation::domain::token::create(backend.as_ref(), &ctx.cipher, "alice", "ci", repos, false, None)
+            .await
+            .unwrap()
+            .unwrap();
+
+    let error = user::delete(&ctx, "alice").await.unwrap_err();
+
+    assert!(error.is::<user::ArchivedCredentialsKept>(), "{error:#}");
+    let (user, _etag) = access::get_user(backend.as_ref(), &ctx.cipher, "alice").await.unwrap();
+    assert!(user.is_none());
+    let token = gitquarry_federation::access::resolve_by_token(backend.as_ref(), &ctx.cipher, &secret).await;
+    assert!(token.unwrap().is_none());
+}

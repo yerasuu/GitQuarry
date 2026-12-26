@@ -680,3 +680,56 @@ async fn a_deleted_user_is_audited_when_archived_credentials_stay_in_the_bucket(
         "{told}"
     );
 }
+
+/// The tokens open nothing any more and no retry finds them, so this is the only
+/// chance to say who revoked them.
+#[tokio::test]
+async fn the_tokens_a_failed_deletion_revoked_are_audited() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = gitquarry_test_support::undeletable::refusing_deletes(
+        gitquarry_test_support::ctx(dir.path()),
+        ".conf/users/carol.json",
+    );
+    let env = Env { ctx: Arc::new(ctx) };
+    let alice = env.user("alice", true).await;
+    let carol = env.user("carol", false).await;
+    let admin = env.token(&alice, &[ApiScope::AdminWrite]).await;
+    let mut tokens = Vec::new();
+    for owner in ["carol", "carol", "alice"] {
+        let repos = std::collections::BTreeSet::from([Uid::new()]);
+        let (token, _) = gitquarry_federation::domain::token::create(
+            env.ctx.backend().as_ref(),
+            &env.ctx.cipher,
+            owner,
+            "ci",
+            repos,
+            false,
+            None,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        tokens.push(token.uid.to_string());
+    }
+
+    for _ in 0..2 {
+        let page = env.call(Method::DELETE, &user_uri(&carol), &admin, None).await;
+        refused(&page, StatusCode::INTERNAL_SERVER_ERROR, "internal");
+    }
+
+    assert!(env.stored("carol").await.is_some());
+    let entries = audit::list_recent(&env.ctx.backend(), &env.ctx.cipher).await.unwrap();
+    assert!(!entries.iter().any(|e| e.action == "user.delete_user"), "{entries:?}");
+    let mut revoked: Vec<_> = entries
+        .iter()
+        .filter(|e| e.action == "federation_token.revoke" && e.actor == "alice")
+        .map(|e| {
+            assert_eq!(e.detail.as_deref(), Some("owner=carol"));
+            e.target.clone()
+        })
+        .collect();
+    revoked.sort();
+    tokens.pop();
+    tokens.sort();
+    assert_eq!(revoked, tokens);
+}

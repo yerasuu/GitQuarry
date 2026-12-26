@@ -463,3 +463,44 @@ async fn a_deleted_user_is_audited_when_archived_credentials_stay_in_the_bucket(
         page.body
     );
 }
+
+#[tokio::test]
+async fn the_tokens_a_failed_deletion_revoked_are_audited() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = Arc::new(refusing_deletes(ctx(dir.path()), ".conf/users/alice.json"));
+    for (name, is_admin) in [("carol", true), ("alice", false)] {
+        gitquarry_test_support::user(&ctx, name, is_admin).await;
+    }
+    let token = serde_json::json!({ "uid": "t1", "owner": "alice" });
+    let _ = s3db::Collection::new(".conf/tokens")
+        .without_history()
+        .put(ctx.backend().as_ref(), &ctx.cipher, "t1", &token, None)
+        .await
+        .unwrap();
+    let app = gitquarry_webui::webui::router(Arc::clone(&ctx));
+    let carol = Session::login(&app, "carol").await;
+
+    let fields = [("user_action", "delete_user"), ("username", "alice")];
+    let page = carol.post(&app, "/_users", &fields).await;
+
+    assert_eq!(page.status, StatusCode::INTERNAL_SERVER_ERROR, "{}", page.body);
+    user(&ctx, "alice").await;
+    let audited = gitquarry_core::storage::audit::list_recent(&ctx.backend(), &ctx.cipher)
+        .await
+        .unwrap();
+    let entries: Vec<_> = audited
+        .iter()
+        .map(|e| {
+            (
+                e.actor.as_str(),
+                e.action.as_str(),
+                e.target.as_str(),
+                e.detail.as_deref(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        entries,
+        [("carol", "federation_token.revoke", "t1", Some("owner=alice"))]
+    );
+}
