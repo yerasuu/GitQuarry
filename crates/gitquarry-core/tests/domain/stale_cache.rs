@@ -293,6 +293,23 @@ async fn planning_a_tag_at_a_commit_follows_the_tags_as_they_are_now() {
 }
 
 #[tokio::test]
+async fn a_tag_whose_release_was_just_deleted_can_get_another() {
+    let w = world().await;
+    git(w.work.path(), &["tag", "v1"]).await;
+    w.push().await;
+    let release = release::create(&w.hook, &w.pushed, "v1", "One", "", false, false, "bob", Locale::En);
+    assert_eq!(release.await.unwrap(), Cas::Ok);
+    release::get(&w.target, "v1", true, Locale::En).await.unwrap();
+    let taken = release::plan_tag(&w.server, &w.target, "v1", None, Locale::En).await;
+    taken.unwrap_err();
+    release::delete(&w.pushed, "v1").await.unwrap();
+
+    let plan = release::plan_tag(&w.server, &w.target, "v1", None, Locale::En).await;
+
+    assert_eq!(plan.unwrap(), TagPlan::Existing);
+}
+
+#[tokio::test]
 async fn a_merge_into_a_branch_just_pushed_lands() {
     let w = world().await;
     git(w.work.path(), &["branch", "next", "main"]).await;

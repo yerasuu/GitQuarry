@@ -256,6 +256,7 @@ Technical notes: [`tag-changelog/v0.8.0.md`](tag-changelog/v0.8.0.md).
 
 ### Fixed
 
+- Planning the tag of a release (the API's dry run, and creating a release with `target`) asks the bucket whether the tag already has a release. For up to `resilience.cache.ttl_ms` after another server or a command deleted one, its tag was refused another.
 - The dry run of creating or editing an issue through the API (also in a batch) refuses a label, assignee, milestone, priority or kind that the repository doesn't have, a closed milestone and too many labels or assignees, with the message the write gives. It previewed them as accepted.
 - A release whose metadata the bucket held truncated to nothing was read as an empty release, and the next edit stored it like that. Any object left empty is now an error that names it.
 - A release, or any other change, that the bucket stored but whose answer was lost was reported as a conflict with somebody else, and the files uploaded for it could be dropped.

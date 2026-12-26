@@ -249,8 +249,7 @@ pub async fn plan_tag(
     target: Option<&str>,
     locale: gitquarry_i18n::Locale,
 ) -> Result<TagPlan> {
-    let (_release, etag) = resolved.remote.get_release(tag).await?;
-    if etag.is_some() {
+    if resolved.remote.release_is_stored(tag).await? {
         return Err(reject(
             RejectionKind::AlreadyExists,
             msg::release_already_exists_for_tag(locale, tag),
