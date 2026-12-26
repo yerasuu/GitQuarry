@@ -762,6 +762,7 @@ Technical notes: [`tag-changelog/v0.8.0.md`](tag-changelog/v0.8.0.md).
 - The new merge request form, for a repository here or on another instance, says which branch is missing or isn't a valid name, in the language of the page, instead of `empty or too-long rev`. The browser asks for both branches before sending it.
 - A new Git LFS object uploaded to a server several times at once is counted once in its repository's size and its owner's storage quota. Each of the uploads could be counted, until `gitquarry repos reconcile-usage --apply` corrected it.
 - Git LFS uploads, and downloads from a repository that isn't readable by everyone, work over HTTP with the username and password or token that git has, from a credential helper or in the URL. The server told git-lfs that the transfer needed no credentials, so it sent none, got a 401 and tried again without end; it only worked with `http.extraheader`.
+- A Git LFS upload to an archived repository is refused at once, saying that it is archived. The server offered to take each object and then refused it with a 403, which git-lfs tried again.
 
 ### Security
 

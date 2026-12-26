@@ -987,3 +987,31 @@ async fn only_the_download_of_what_anyone_may_read_says_it_needs_no_credential()
         );
     }
 }
+
+#[tokio::test]
+async fn an_archived_repo_offers_no_upload_and_still_gives_what_it_has() {
+    let server = start().await;
+    let bytes = b"hello".to_vec();
+    let oid = hex_sha256(&bytes);
+    let put = server.put_object(PRIVATE, Some("alice"), &oid, bytes).await;
+    assert_eq!(put.status(), StatusCode::OK);
+    let resolved = server.ctx.resolve_repo(PRIVATE).await.unwrap().unwrap();
+    let (mut config, etag) = resolved.remote.get_repo_config().await.unwrap();
+    config.archived = true;
+    let _ = settings::put_repo_config(
+        server.ctx.backend().as_ref(),
+        resolved.uid.as_str(),
+        &config,
+        etag.as_deref(),
+        &server.ctx.cipher,
+    )
+    .await
+    .unwrap();
+
+    let refused = server.batch(PRIVATE, Some("alice"), "upload", &"a".repeat(64), 5).await;
+    let message = assert_lfs_error(refused, StatusCode::FORBIDDEN).await;
+    assert!(message.contains("archived"), "{message}");
+
+    let offered = json(server.batch(PRIVATE, Some("carol"), "download", &oid, 5).await).await;
+    assert!(offered["objects"][0]["actions"]["download"].is_object());
+}

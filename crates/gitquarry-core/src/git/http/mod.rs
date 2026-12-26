@@ -303,8 +303,13 @@ async fn handle(
                 Authz::Allowed(caller) => caller,
                 Authz::Denied(reason) => return Ok(crate::git::lfs::denial_response(reason)),
             };
+            let is_upload = required == Permission::Developer;
+            // git-lfs sends an upload that is refused again, but not a batch.
+            if is_upload && config.archived {
+                return Ok(crate::git::lfs::archived_response());
+            }
             let usage = match &config.owner {
-                Some(owner) if required == Permission::Developer => usage(ctx, owner).await?,
+                Some(owner) if is_upload => usage(ctx, owner).await?,
                 _ => None,
             };
             let actor = caller.as_ref().map(Caller::username);

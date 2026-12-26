@@ -204,6 +204,10 @@ pub(super) fn over_quota_response(over: &OverQuota) -> Response {
     error_response(OVER_QUOTA, over_quota_message(over))
 }
 
+pub(super) fn archived_response() -> Response {
+    error_response(StatusCode::FORBIDDEN, "the repository is archived and takes no uploads")
+}
+
 fn over_quota_message(over: &OverQuota) -> String {
     format!(
         "the object doesn't fit in the owner's storage quota ({} of {} bytes taken, uploads in progress included), free up space or ask an admin to raise the limit",
