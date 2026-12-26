@@ -865,6 +865,35 @@ async fn a_redelivery_asked_for_in_another_process_is_sent_despite_the_cache() {
     assert_eq!(rx.count(), 2);
 }
 
+/// The web page asking has just seen the delivery pending, and another process
+/// has finished it since.
+#[tokio::test]
+async fn a_delivery_another_process_finished_can_be_redelivered_despite_the_cache() {
+    let s = setup().await;
+    let rx = Receiver::start(|_| Reply::Status(200)).await;
+    let uid = &s.repo.uid;
+    let id = hook(&s.ctx, uid, rx.port(), &[WebhookEvent::Push], &s.resolver).await;
+    let dir = tempfile::tempdir().unwrap();
+    let cached = AppContext {
+        backend: Arc::new(s3db::CachedBackend::new(s.ctx.backend(), s3db::CacheConfig::default())),
+        ..gitquarry_test_support::ctx(dir.path())
+    };
+    s.engine.enqueue(&push(uid)).await.unwrap();
+    let queued = summaries(&cached, uid, &id).await.remove(0);
+    assert!(matches!(
+        delivery::redeliver(&cached, uid, &id, &queued.id).await,
+        Err(RedeliverError::Pending)
+    ));
+    assert_eq!(s.engine.poll().await.unwrap(), 1);
+
+    let again = delivery::redeliver(&cached, uid, &id, &queued.id).await.unwrap();
+
+    assert_eq!((again.status, again.redelivery), (DeliveryStatus::Pending, true));
+    s.clock.advance(Duration::from_secs(5));
+    assert_eq!(s.engine.poll().await.unwrap(), 1);
+    assert_eq!(rx.count(), 2);
+}
+
 /// Its entry is still queued then, so the redelivery adds none, and the worker
 /// is about to delete that one.
 #[tokio::test]

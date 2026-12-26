@@ -83,8 +83,10 @@ pub async fn redeliver(
 ) -> Result<DeliverySummary, RedeliverError> {
     let backend = ctx.backend();
     let deliveries = record::deliveries(repo_uid, webhook_id);
+    // Past the read cache, which may hold it pending after another process
+    // finished it: that would refuse a redelivery there is nothing against.
     let (Some(delivery), _) = deliveries
-        .get::<Delivery>(backend.as_ref(), &ctx.cipher, delivery_id.as_str())
+        .get::<Delivery>(ctx.latest_backend().as_ref(), &ctx.cipher, delivery_id.as_str())
         .await?
     else {
         return Err(match webhook::get(ctx, repo_uid, webhook_id).await {
@@ -100,7 +102,7 @@ pub async fn redeliver(
     take_redelivery_slot(ctx, repo_uid, webhook_id, now).await?;
     for cas_attempt in 1..=CAS_ATTEMPTS {
         let (Some(mut delivery), Some(etag)) = deliveries
-            .get::<Delivery>(backend.as_ref(), &ctx.cipher, delivery_id.as_str())
+            .get::<Delivery>(ctx.latest_backend().as_ref(), &ctx.cipher, delivery_id.as_str())
             .await?
         else {
             return Err(RedeliverError::DeliveryNotFound);
