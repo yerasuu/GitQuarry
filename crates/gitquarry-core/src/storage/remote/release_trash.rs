@@ -21,7 +21,7 @@
 //! [`Remote::purge_expired_trash`] is the same purge decided by age instead of
 //! by a person, so it adds refusals of its own and keeps whatever is in doubt.
 
-use super::{AssetMeta, RELEASE_META_SUFFIX, RELEASES_PREFIX, ReleaseMeta, Remote};
+use super::{AccessLost, AssetMeta, RELEASE_META_SUFFIX, RELEASES_PREFIX, ReleaseMeta, Remote};
 use crate::crypto::Cipher;
 use crate::storage::audit::format_unix_secs;
 use crate::storage::uncached::Uncached;
@@ -580,17 +580,21 @@ impl Remote {
     /// [`TrashRefusal::NoRecord`], [`TrashRefusal::NotTrashed`] (also while
     /// a purge holds it) or [`TrashRefusal::Busy`]; a storage or decrypt
     /// failure otherwise. A failure after the claim leaves the record
-    /// `Restoring`, and a new restore settles it.
+    /// `Restoring`, and a new restore settles it, except for an
+    /// [`AccessLost`], which puts it back to [`TrashStatus::Trashed`].
     pub async fn restore_release(&self, id: &TrashId) -> Result<Cas> {
         let mut record = self.claim_for_restore(id).await?;
         let restored = match record.kind {
-            TrashKind::Release => self.put_release(&record.meta, None).await?,
-            TrashKind::Asset => self.append_asset(&record.meta).await?,
+            TrashKind::Release => self.put_release(&record.meta, None).await,
+            TrashKind::Asset => self.append_asset(&record.meta).await,
             TrashKind::Unknown => return Err(TrashRefusal::NotTrashed(id.clone()).into()),
         };
-        record.status = match restored {
-            Cas::Ok => TrashStatus::Restored,
-            Cas::Conflict => TrashStatus::Trashed,
+        record.status = match &restored {
+            Ok(Cas::Ok) => TrashStatus::Restored,
+            Ok(Cas::Conflict) => TrashStatus::Trashed,
+            // Nothing was written, so a purge may have the record again.
+            Err(e) if AccessLost::of(e).is_some() => TrashStatus::Trashed,
+            Err(_) => return restored,
         };
         let (_, etag) = self.get_record(id).await?;
         let marked = self.write_record(id, &record, Some(&etag)).await.with_context(|| {
@@ -602,7 +606,7 @@ impl Remote {
         if marked == Cas::Conflict {
             warn!(tag = record.meta.tag, %id, "release restore settled, its trash record changed meanwhile");
         }
-        Ok(restored)
+        restored
     }
 
     async fn append_asset(&self, trashed: &ReleaseMeta) -> Result<Cas> {

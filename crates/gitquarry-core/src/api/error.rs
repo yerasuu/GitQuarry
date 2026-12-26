@@ -329,7 +329,8 @@ impl From<AccessLost> for ApiError {
         let code = match lost {
             AccessLost::Credential => ErrorCode::InvalidToken,
             AccessLost::Repo => return super::repos::no_such_repo(),
-            AccessLost::Permission | AccessLost::Archived => ErrorCode::Forbidden,
+            AccessLost::Archived => return super::repos::archived(),
+            AccessLost::Permission => ErrorCode::Forbidden,
             AccessLost::Unchecked => ErrorCode::Internal,
         };
         ApiError::new(code, lost.to_string())

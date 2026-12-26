@@ -52,7 +52,7 @@ impl AppError {
         match lost {
             AccessLost::Repo => AppError::not_found(anyhow::anyhow!("{}", msg::write_lost_repo(locale))),
             AccessLost::Credential => AppError::forbidden(anyhow::anyhow!("{}", msg::write_lost_session(locale))),
-            AccessLost::Archived => AppError::forbidden(anyhow::anyhow!("{}", msg::write_lost_to_archive(locale))),
+            AccessLost::Archived => AppError::forbidden(anyhow::anyhow!("{}", msg::repo_is_archived(locale))),
             AccessLost::Permission | AccessLost::Unchecked => {
                 AppError::forbidden(anyhow::anyhow!("{}", msg::write_lost_permission(locale)))
             }

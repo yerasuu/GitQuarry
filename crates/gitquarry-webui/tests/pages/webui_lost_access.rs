@@ -8,6 +8,7 @@ use axum::http::StatusCode;
 use gitquarry_core::app::AppContext;
 use gitquarry_core::auth::domain::user as accounts;
 use gitquarry_core::domain::{merge_request, repo};
+use gitquarry_core::storage::remote::{TrashCause, TrashStatus};
 use gitquarry_core::storage::{Backend, settings};
 use gitquarry_i18n::Locale;
 use gitquarry_test_support::interrupted::{Before, Interrupted};
@@ -59,14 +60,28 @@ async fn post_while_storing(
 /// `fields` posted by carol, who loses `loss` right before the refs are first
 /// looked at, which is after everything she is checked for.
 async fn post_before_refs(w: &Arc<World>, path: &str, fields: &[(&str, &str)], loss: Loss) -> Page {
-    let dir = tempfile::tempdir().unwrap();
     let world = Arc::clone(w);
-    let racing = Arc::new(Interrupted::new(
-        w.elsewhere.backend(),
-        Before::Get,
-        format!("repos/{}/refs.json", w.proj.uid),
+    let refs = format!("repos/{}/refs.json", w.proj.uid);
+    post_until(
+        w,
+        (Before::Get, refs),
+        path,
+        fields,
         async move { lose(&world, loss).await },
-    ));
+    )
+    .await
+}
+
+/// `fields` posted by carol, with `first` done right before `call` on the key.
+async fn post_until(
+    w: &World,
+    (call, key): (Before, String),
+    path: &str,
+    fields: &[(&str, &str)],
+    first: impl Future<Output = ()> + Send + 'static,
+) -> Page {
+    let dir = tempfile::tempdir().unwrap();
+    let racing = Arc::new(Interrupted::new(w.elsewhere.backend(), call, key, first));
     let app = app_over(w, dir.path(), racing.clone());
     let session = Session::login(&app, "carol").await;
     let page = session.post(&app, path, fields).await;
@@ -214,4 +229,87 @@ async fn the_default_branch_changes_only_if_it_still_may() {
         let changed = manifest.head.as_deref() == Some("refs/heads/topic");
         assert_eq!(changed, loss == Loss::Nothing, "{loss:?}");
     }
+}
+
+async fn archive(w: &World) {
+    let (mut config, etag) = w.proj.remote.get_repo_config().await.unwrap();
+    config.archived = true;
+    let backend = w.elsewhere.backend();
+    let _ = settings::put_repo_config(
+        backend.as_ref(),
+        w.proj.uid.as_str(),
+        &config,
+        etag.as_deref(),
+        &w.elsewhere.cipher,
+    )
+    .await
+    .unwrap();
+}
+
+/// The answer is the one for a repo that was archived from the start.
+#[tokio::test]
+async fn a_repo_archived_during_a_write_refuses_it_as_one_archived_before() {
+    let mut answers = Vec::new();
+    for before in [true, false] {
+        let w = Arc::new(world().await);
+        new_carol(&w).await;
+        if before {
+            archive(&w).await;
+        }
+        let world = Arc::clone(&w);
+        let refs = format!("repos/{}/refs.json", w.proj.uid);
+        let fields = [("tag", "v2"), ("source", "main")];
+        let page = post_until(
+            &w,
+            (Before::Get, refs),
+            "/_tags/create/alice/proj",
+            &fields,
+            async move { archive(&world).await },
+        )
+        .await;
+
+        assert_eq!(reference(&w, "refs/tags/v2").await, None, "{}", page.body);
+        assert_eq!(page.status, StatusCode::FORBIDDEN, "{}", page.body);
+        answers.push(page.body.contains("the repo is archived and read-only"));
+    }
+    assert_eq!(answers, [true, true]);
+}
+
+/// A record left `Restoring` could not be purged.
+#[tokio::test]
+async fn a_trashed_release_stays_in_the_trash_if_its_repo_is_archived_during_the_restore() {
+    let w = Arc::new(world().await);
+    new_carol(&w).await;
+    let maintainer = Some(gitquarry_core::auth::entities::Permission::Maintainer);
+    let _ = repo::set_permission(&w.elsewhere, &w.proj.uid, "carol", maintainer, Locale::En)
+        .await
+        .unwrap();
+    let cause = TrashCause {
+        deleted_by: "alice",
+        reason: "test",
+        origin: "",
+    };
+    let id = w.proj.remote.trash_release("v1", cause).await.unwrap();
+    let keys = s3db::list_all_keys(w.elsewhere.backend().as_ref(), "").await.unwrap();
+    let record = keys
+        .into_iter()
+        .find(|key| key.contains("/release-trash/") && key.contains(id.as_str()))
+        .unwrap();
+
+    let world = Arc::clone(&w);
+    let fields = [("conf_action", "restore_release_trash"), ("trash_id", id.as_str())];
+    let page = post_until(&w, (Before::Put, record), "/alice/proj", &fields, async move {
+        archive(&world).await
+    })
+    .await;
+
+    assert_eq!(page.status, StatusCode::FORBIDDEN, "{}", page.body);
+    assert!(
+        page.body.contains("the repo is archived and read-only"),
+        "{}",
+        page.body
+    );
+    assert!(w.proj.remote.get_release("v1").await.unwrap().1.is_none());
+    let trash = w.proj.remote.list_release_trash(None).await.unwrap();
+    assert_eq!(trash[0].record.status, TrashStatus::Trashed);
 }

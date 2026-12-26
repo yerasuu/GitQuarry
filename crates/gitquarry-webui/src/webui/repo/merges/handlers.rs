@@ -765,7 +765,7 @@ pub(crate) async fn handler_merge_post(
     let locale = effective_locale(&ctx, &headers).await;
     let (resolved, name) = resolve_target(&ctx, &headers, &repo, &form.repo_uid, locale).await?;
     require_developer_permission(&ctx, &me, &name, locale).await?;
-    let resolved = guarded(&ctx, &headers, &me, resolved, Needs::Write);
+    let resolved = guarded(&ctx, &headers, &me, resolved, Needs::WRITE);
 
     let (outcome, deleted) = domain::merge_request::merge_and_delete_source(
         &ctx,

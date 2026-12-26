@@ -45,15 +45,30 @@ pub(crate) async fn by_what_is_stored_now<T>(ctx: &AppContext, work: impl Future
     CURRENT_USER_MEMO.scope(RefCell::new(None), work).await
 }
 
-/// What a web request still has to be allowed for its write to be published.
+/// Who a web write still has to be allowed to.
 #[derive(Clone, Copy)]
-pub(crate) enum Needs {
-    /// `Developer`, on a repo that isn't archived.
-    Write,
-    /// The settings tier, archived or not: its actions act on such a repo too.
+pub(crate) enum Tier {
+    Developer,
+    /// Who may change the repo's settings.
     Settings,
     /// Who may delete the repo or hand it over.
     Ownership,
+}
+
+/// What a web request still has to be allowed for its write to be published.
+#[derive(Clone, Copy)]
+pub(crate) struct Needs {
+    pub(crate) tier: Tier,
+    /// Whether an archived repo takes the write, as it does a setting.
+    pub(crate) even_archived: bool,
+}
+
+impl Needs {
+    /// Of a change to what the repo holds.
+    pub(crate) const WRITE: Needs = Needs {
+        tier: Tier::Developer,
+        even_archived: false,
+    };
 }
 
 /// `resolved` for a write of `me`'s that needs `needs`: each publication asks
@@ -75,22 +90,22 @@ pub(crate) fn guarded(
                 .filter(|(config, _etag)| config.deleted_at.is_none())
                 .ok_or(AccessLost::Repo)?;
             let (backend, cipher, name) = (ctx.backend(), &ctx.cipher, &config.full_name);
-            let allowed = match needs {
-                Needs::Write => {
+            let allowed = match needs.tier {
+                Tier::Developer => {
                     access::effective_permission_for_user(backend.as_ref(), cipher, &me, name).await?
                         >= Some(Permission::Developer)
                 }
-                Needs::Settings => {
+                Tier::Settings => {
                     access::can_manage_repo_settings_for(backend.as_ref(), cipher, &me.username, name).await?
                 }
-                Needs::Ownership => {
+                Tier::Ownership => {
                     access::can_manage_repo_members_for(backend.as_ref(), cipher, &me.username, name).await?
                 }
             };
             if !allowed {
                 return Err(AccessLost::Permission.into());
             }
-            if matches!(needs, Needs::Write) && config.archived {
+            if config.archived && !needs.even_archived {
                 return Err(AccessLost::Archived.into());
             }
             Ok(())

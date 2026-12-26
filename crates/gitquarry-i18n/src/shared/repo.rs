@@ -288,7 +288,8 @@ msg!(
 );
 
 msg!(
-    /// A change to a release or a merge request of an archived repo.
+    /// A change to what an archived repo holds, archived already or while the
+    /// change was being made.
     repo_is_archived() {
         Locale::Es => "el repo está archivado y es de solo lectura: desarchívalo primero",
         Locale::En => "the repo is archived and read-only: unarchive it first",
@@ -309,14 +310,6 @@ msg!(
     write_lost_session() {
         Locale::Es => "no se ha escrito nada: tu sesión terminó antes de acabar",
         Locale::En => "nothing was written: your session ended before it finished",
-    }
-);
-
-msg!(
-    /// `webui::error`: the same, for a repo archived meanwhile.
-    write_lost_to_archive() {
-        Locale::Es => "no se ha escrito nada: el repo se ha archivado mientras tanto",
-        Locale::En => "nothing was written: the repo was archived in the meantime",
     }
 );
 

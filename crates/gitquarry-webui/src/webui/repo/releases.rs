@@ -390,7 +390,7 @@ async fn require_write_target(
         )));
     }
     super::require_unarchived(&config, locale)?;
-    Ok((guarded(ctx, headers, me, resolved, Needs::Write), name))
+    Ok((guarded(ctx, headers, me, resolved, Needs::WRITE), name))
 }
 
 /// `GET` on a `/_releases/*` mutation target: what a reload or a back

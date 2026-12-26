@@ -60,7 +60,7 @@ async fn require_write_target(
             gitquarry_i18n::shared::repo::write_permission_required(locale)
         )));
     }
-    Ok((guarded(ctx, headers, me, resolved, Needs::Write), name))
+    Ok((guarded(ctx, headers, me, resolved, Needs::WRITE), name))
 }
 
 #[derive(serde::Deserialize)]

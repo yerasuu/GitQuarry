@@ -6,7 +6,7 @@ use super::required_reviewers::fetch_reviewers_without_grant;
 use super::section::{mirrors_on_replica, render_settings_section, section_for_action};
 use super::{FlashOutcome, Namespaces, PageChrome, RepoConfForm, RepoState};
 use crate::auth::web::login;
-use crate::webui::guards::{Needs, guarded};
+use crate::webui::guards::{Needs, Tier, guarded};
 use crate::webui::repo_link;
 use crate::webui::{
     AppError, Flash, State_, csrf_field, effective_density, effective_locale, effective_theme, layout,
@@ -20,18 +20,21 @@ use gitquarry_core::domain::issue_fields::IssueField;
 use gitquarry_core::validate;
 use gitquarry_wire::without_contents;
 
-/// Whether `form`'s action writes refs or a release for whoever sent it. A sync
-/// of a mirror does as well, but on the server's own account: the next sweep
-/// would do the same.
-fn publishes(form: &RepoConfForm) -> bool {
-    matches!(
-        form.action.as_str(),
-        "set_default_branch"
-            | "restore_deletion"
-            | "apply_mirror_force"
-            | "restore_mirror_force"
-            | "restore_release_trash"
-    )
+/// What `form`'s action still needs when it writes refs or a release for
+/// whoever sent it, `None` for any other. A sync of a mirror writes them as
+/// well, but on the server's own account: the next sweep would do the same.
+fn publishing_needs(form: &RepoConfForm) -> Option<Needs> {
+    let even_archived = match form.action.as_str() {
+        "set_default_branch" => true,
+        "restore_deletion" | "apply_mirror_force" | "restore_mirror_force" | "restore_release_trash" => false,
+        _ => return None,
+    };
+    let tier = if needs_owner_tier(form) {
+        Tier::Ownership
+    } else {
+        Tier::Settings
+    };
+    Some(Needs { tier, even_archived })
 }
 
 pub(crate) async fn handler_repo_conf_post(
@@ -59,15 +62,8 @@ pub(crate) async fn handler_repo_conf_post(
     let Some(resolved) = ctx.resolve_repo(&name).await? else {
         return Err(not_found());
     };
-    let resolved = match &me {
-        Some(me) if publishes(&form) => {
-            let needs = if needs_owner_tier(&form) {
-                Needs::Ownership
-            } else {
-                Needs::Settings
-            };
-            guarded(&ctx, &headers, me, resolved, needs)
-        }
+    let resolved = match (&me, publishing_needs(&form)) {
+        (Some(me), Some(needs)) => guarded(&ctx, &headers, me, resolved, needs),
         _ => resolved,
     };
     let (config, _etag) = resolved.remote.get_repo_config().await?;
