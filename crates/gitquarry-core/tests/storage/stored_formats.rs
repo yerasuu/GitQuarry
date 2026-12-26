@@ -91,7 +91,7 @@ impl Bucket {
     }
 }
 
-/// `Cipher::seal_stream` as s3db 0.6.3 has it.
+/// `Cipher::seal_stream` as s3db 0.6.1, which 0.7.0 pins, has it.
 fn seal_unbound(key: &str, plain: &[u8]) -> Vec<u8> {
     let cipher = XChaCha20Poly1305::new(&KEY.into());
     let mut sealed = [b"GQCSTRM1".as_slice(), &(plain.len() as u64).to_le_bytes()].concat();
