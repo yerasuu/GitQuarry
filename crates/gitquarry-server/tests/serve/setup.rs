@@ -751,3 +751,58 @@ async fn a_prefilled_config_left_as_it_was_gets_no_warning() {
     assert!(!html.contains("Configuration saved"), "{html}");
     assert!(!html.contains("until it restarts"), "{html}");
 }
+
+/// Until the next start the server would run with other limits, and its cache in
+/// memory, than the file says.
+#[tokio::test]
+async fn a_prefilled_submit_keeps_the_configured_resilience() {
+    let dir = tempfile::tempdir().unwrap();
+    let bucket = dir.path().join("bucket");
+    std::fs::create_dir(&bucket).unwrap();
+    let cache = dir.path().join("cache");
+    let mut prefill = local_prefill(&bucket);
+    let resilience = &mut prefill.bucket_cfg.resilience;
+    resilience.max_concurrent_get = 3;
+    resilience.max_retries = 9;
+    resilience.local_dir = dir.path().join("spool-here");
+    resilience.cache.backing = s3db::CacheBacking::Disk { dir: cache.clone() };
+    let wizard = start(&dir.path().join("gitquarry.toml"), Some(prefill)).await;
+
+    let bucket = bucket.to_string_lossy();
+    let (status, html) = wizard
+        .post(&with_admin(&[("driver", "local"), ("local_bucket", &bucket)]))
+        .await;
+    assert_eq!(status, 200, "{html}");
+    let outcome = wizard.handle.await.unwrap().unwrap();
+    let kept = &outcome.bucket_cfg.resilience;
+    assert_eq!((kept.max_concurrent_get, kept.max_retries), (3, 9));
+    assert_eq!(kept.local_dir, dir.path().join("spool-here"));
+    // The backend handed over is the server's own, so it caches where it was told.
+    let caches = std::fs::read_dir(&cache).map_or(0, Iterator::count);
+    assert_ne!(caches, 0);
+}
+
+/// The default spool directory is named after the entry, so it has to follow
+/// the name typed, as it will once the file has it.
+#[tokio::test]
+async fn a_renamed_entry_gets_the_default_spool_directory_of_its_new_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("gitquarry.toml");
+    let bucket = dir.path().join("bucket");
+    std::fs::create_dir(&bucket).unwrap();
+    let default_dir = |name| {
+        let unset = s3db::ResilienceConfig::default().local_dir;
+        gitquarry_core::config::resolve_local_dir(name, &unset, &config)
+    };
+    let mut prefill = local_prefill(&bucket);
+    prefill.bucket_cfg.resilience.local_dir = default_dir("main");
+    let wizard = start(&config, Some(prefill)).await;
+
+    let bucket = bucket.to_string_lossy();
+    let mut fields = with_admin(&[("driver", "local"), ("local_bucket", &bucket)]);
+    fields[0] = ("name", "renamed");
+    let (status, html) = wizard.post(&fields).await;
+    assert_eq!(status, 200, "{html}");
+    let outcome = wizard.handle.await.unwrap().unwrap();
+    assert_eq!(outcome.bucket_cfg.resilience.local_dir, default_dir("renamed"));
+}

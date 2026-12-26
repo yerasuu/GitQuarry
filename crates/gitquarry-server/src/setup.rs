@@ -43,7 +43,7 @@ use gitquarry_core::storage::{self, Backend, settings};
 use gitquarry_webui::webui::{esc, layout, non_empty};
 use gitquarry_wire::shutdown::Signals;
 use gitquarry_wire::without_contents;
-use s3db::SpooledBackend;
+use s3db::{ResilienceConfig, SpooledBackend};
 use serde::Deserialize;
 use std::collections::BTreeSet;
 use std::future::IntoFuture;
@@ -403,6 +403,21 @@ fn unsaved_keys(stored: &Prefill, name: &str, submitted: &BucketConfig) -> Resul
     Ok(unsaved)
 }
 
+/// The stored settings, which the form doesn't show. The default `local_dir` is
+/// put back unresolved, since it depends on the entry's name, which may be
+/// another now.
+fn resilience(state: &WizardState) -> ResilienceConfig {
+    let default = ResilienceConfig::default();
+    let Some(stored) = &state.prefill else {
+        return default;
+    };
+    let mut resilience = stored.bucket_cfg.resilience.clone();
+    if resilience.local_dir == config::resolve_local_dir(&stored.name, &default.local_dir, &state.config_path) {
+        resilience.local_dir = default.local_dir;
+    }
+    resilience
+}
+
 /// With the outcome, the [`unsaved_keys`] of a prefilled run.
 async fn try_setup(state: &WizardState, form: &WizardForm) -> Result<(WizardOutcome, Vec<String>)> {
     let name = form.name.trim().to_string();
@@ -435,7 +450,7 @@ async fn try_setup(state: &WizardState, form: &WizardForm) -> Result<(WizardOutc
     let bucket_cfg = BucketConfig {
         backend: backend_cfg,
         passphrase: passphrase.into(),
-        resilience: Default::default(),
+        resilience: resilience(state),
     };
     let unsaved = match &state.prefill {
         Some(stored) => unsaved_keys(stored, &name, &bucket_cfg)?,
@@ -448,7 +463,8 @@ async fn try_setup(state: &WizardState, form: &WizardForm) -> Result<(WizardOutc
     let mut live_cfg = bucket_cfg.clone();
     live_cfg.resilience.local_dir =
         config::resolve_local_dir(&name, &live_cfg.resilience.local_dir, &state.config_path);
-    let built = storage::build_backend(&live_cfg)?;
+    // The server goes on with this one.
+    let built = storage::build_server_backend(&live_cfg)?;
     let backend = built.backend;
     // The real round trip: wrong creds/endpoint/bucket, or a passphrase
     // that doesn't match a bucket already used before, all fail clearly
