@@ -73,3 +73,20 @@ fn a_module_that_loses_its_port_is_not_taken_for_the_one_that_holds_it() {
 
     start(&exe, dir.path());
 }
+
+/// Linux refuses to exec a file open for writing, which a script just written
+/// can still be: a child forked by another test holds the descriptor until it
+/// execs.
+#[test]
+#[should_panic(expected = "the module never came up")]
+fn a_script_still_open_for_writing_is_launched_once_it_is_closed() {
+    let dir = tempfile::tempdir().unwrap();
+    let exe = script(dir.path(), "#!/bin/sh\nexit 1\n");
+    let writer = std::fs::OpenOptions::new().write(true).open(&exe).unwrap();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(300));
+        drop(writer);
+    });
+
+    start(&exe, dir.path());
+}

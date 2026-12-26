@@ -215,15 +215,26 @@ impl ModuleProcess {
         )
         .expect("writing the config");
         let log = dir.join("module.log");
-        let child = Command::new(exe)
+        let mut command = Command::new(exe);
+        command
             .env(config_env, &config)
             .env("NO_COLOR", "1")
             .env("RUST_LOG", "info")
             .envs(env.iter().map(|(name, value)| (name, value)))
             .stdout(Stdio::null())
-            .stderr(std::fs::File::create(&log).expect("creating the log"))
-            .spawn()
-            .expect("spawning the module");
+            .stderr(std::fs::File::create(&log).expect("creating the log"));
+        // Linux refuses to exec a file open for writing, and a child another
+        // test forks holds the descriptor of an `exe` just written until it
+        // execs.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let child = loop {
+            match command.spawn() {
+                Err(error) if error.kind() == std::io::ErrorKind::ExecutableFileBusy && Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                spawned => break spawned.expect("spawning the module"),
+            }
+        };
         ModuleProcess { child, port, log }
     }
 
