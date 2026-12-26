@@ -18,6 +18,7 @@ use axum::response::{Html, IntoResponse, Redirect, Response};
 use gitquarry_core::app::AppContext;
 use gitquarry_core::auth::entities::User;
 use gitquarry_core::auth::{access, domain};
+use gitquarry_core::storage::Cas;
 use gitquarry_core::validate;
 use gitquarry_wire::without_contents;
 use maud::{Html as Markup, html};
@@ -252,7 +253,7 @@ pub(crate) async fn handler_emails_post(
         }
         other => fail!(gitquarry_i18n::shared::unknown_action(locale, other)),
     };
-    if cas == gitquarry_core::storage::Cas::Conflict {
+    if cas == Cas::Conflict {
         fail!(gitquarry_i18n::shared::cas_conflict(locale));
     }
     super::record_own_change(&ctx, &me.username, &format!("user.{}", form.action), None).await;
@@ -369,9 +370,10 @@ pub(crate) async fn handler_avatar_upload_post(
         .into_temp_path();
     tokio::fs::write(&tmp, &buf).await?;
 
-    let _ = domain::user::set_avatar(&ctx, &me.username, content_type, &tmp, locale)
+    let saved = domain::user::set_avatar(&ctx, &me.username, content_type, &tmp, locale)
         .await
         .map_err(AppError::bad_request)?;
+    require_saved(saved, &headers, locale)?;
 
     gitquarry_core::storage::audit::record(
         ctx.backend().as_ref(),
@@ -403,7 +405,8 @@ pub(crate) async fn handler_avatar_delete_post(
     require_csrf(&headers, &form.csrf)?;
     let locale = effective_locale(&ctx, &headers).await;
 
-    let _ = domain::user::remove_avatar(&ctx, &me.username, locale).await?;
+    let saved = domain::user::remove_avatar(&ctx, &me.username, locale).await?;
+    require_saved(saved, &headers, locale)?;
 
     gitquarry_core::storage::audit::record(
         ctx.backend().as_ref(),
@@ -415,6 +418,19 @@ pub(crate) async fn handler_avatar_delete_post(
     )
     .await;
     Ok(Redirect::to("/_account/profile").into_response())
+}
+
+/// Back to the profile page with the reason if another change to the account
+/// landed first, which leaves the avatar as that one has it.
+fn require_saved(saved: Cas, headers: &HeaderMap, locale: gitquarry_i18n::Locale) -> Result<(), AppError> {
+    match saved {
+        Cas::Ok => Ok(()),
+        Cas::Conflict => Err(AppError::flash_back(
+            headers,
+            "/_account/profile",
+            anyhow::anyhow!("{}", gitquarry_i18n::shared::cas_conflict(locale)),
+        )),
+    }
 }
 
 async fn read_avatar(ctx: &AppContext, username: &str) -> anyhow::Result<Vec<u8>> {

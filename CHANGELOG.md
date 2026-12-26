@@ -258,6 +258,7 @@ Technical notes: [`tag-changelog/v0.8.0.md`](tag-changelog/v0.8.0.md).
 
 ### Fixed
 
+- Setting or removing an avatar while another change to the same account lands says so and asks to try again. It told the user it was done, and recorded it in the audit log, with nothing saved.
 - A repository moved back to its old name while another server was still finishing the first move no longer loses that name, which left it unreachable by any.
 - The sweep that purges deleted repositories no longer forgets one that another process deleted while the sweep was looking at it, which then stayed in the bucket for good.
 - Planning the tag of a release (the API's dry run, and creating a release with `target`) asks the bucket whether the tag already has a release. For up to `resilience.cache.ttl_ms` after another server or a command deleted one, its tag was refused another.

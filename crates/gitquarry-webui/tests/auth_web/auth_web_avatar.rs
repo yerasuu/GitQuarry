@@ -3,6 +3,12 @@
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
+use gitquarry_core::app::AppContext;
+use gitquarry_core::auth::access;
+use gitquarry_core::auth::domain::user::set_avatar;
+use gitquarry_core::storage::{Backend, Cas};
+use gitquarry_i18n::Locale;
+use gitquarry_test_support::interrupted::{Before, Interrupted};
 use gitquarry_test_support::{Session, ctx, post_form, send, user};
 use std::sync::Arc;
 
@@ -254,4 +260,88 @@ async fn changing_the_own_addresses_is_audited() {
             "user.remove_secondary_email"
         ]
     );
+}
+
+/// The least that is taken for a PNG.
+const PNG: &[u8] = b"\x89PNG\r\n\x1a\n rest of the image";
+
+/// Another request changes the account between the read of `path` and its write:
+/// nothing was saved, so neither the page nor the audit log may say so.
+async fn a_conflicting_avatar_change(path: &str, upload: bool) {
+    let dir = tempfile::tempdir().unwrap();
+    let seeded = ctx(dir.path());
+    user(&seeded, "alice", false).await;
+    let source = dir.path().join("upload");
+    std::fs::write(&source, PNG).unwrap();
+    if !upload {
+        let _ = set_avatar(&seeded, "alice", "image/png", &source, Locale::DEFAULT)
+            .await
+            .unwrap();
+    }
+    let (backend, cipher) = (Arc::clone(&seeded.backend), Arc::clone(&seeded.cipher));
+    let racing = Arc::new(Interrupted::new(
+        Arc::clone(&seeded.backend),
+        Before::Put,
+        ".conf/users/alice.json",
+        async move {
+            let (user, etag) = access::get_user(backend.as_ref(), &cipher, "alice").await.unwrap();
+            let mut user = user.unwrap();
+            user.theme_default = "dark".to_string();
+            let put = access::put_user(backend.as_ref(), &cipher, &user, etag.as_deref()).await;
+            assert_eq!(put.unwrap(), Cas::Ok);
+        },
+    ));
+    let ctx = Arc::new(AppContext {
+        backend: Arc::clone(&racing) as Arc<dyn Backend>,
+        ..seeded
+    });
+    let app = gitquarry_webui::webui::router(Arc::clone(&ctx));
+    let session = Session::login(&app, "alice").await;
+    assert!(!racing.happened().await);
+
+    let response = if upload {
+        let mut body = format!(
+            "--gq\r\nContent-Disposition: form-data; name=\"csrf\"\r\n\r\n{}\r\n\
+             --gq\r\nContent-Disposition: form-data; name=\"avatar\"; filename=\"a.png\"\r\n\r\n",
+            session.csrf
+        )
+        .into_bytes();
+        body.extend_from_slice(PNG);
+        body.extend_from_slice(b"\r\n--gq--\r\n");
+        let request = Request::post(path)
+            .header(header::COOKIE, &session.cookie)
+            .header(header::CONTENT_TYPE, "multipart/form-data; boundary=gq")
+            .body(Body::from(body))
+            .unwrap();
+        send(&app, request).await
+    } else {
+        session.post(&app, path, &[]).await
+    };
+
+    assert!(racing.happened().await);
+    assert_eq!(response.location(), "/_account/profile");
+    let cookies = format!("{}; {}", session.cookie, response.cookie("gq_flash"));
+    let html = Session::get_as(&app, "/_account/profile", Some(&cookies)).await.body;
+    assert!(html.contains("flash-err"), "{html}");
+    let (user, _etag) = access::get_user(ctx.backend.as_ref(), &ctx.cipher, "alice")
+        .await
+        .unwrap();
+    assert_eq!(user.unwrap().avatar_content_type.is_some(), !upload);
+    let audited = gitquarry_core::storage::audit::list_recent(&ctx.backend(), &ctx.cipher)
+        .await
+        .unwrap();
+    assert!(
+        audited.iter().all(|entry| !entry.action.starts_with("avatar.")),
+        "{audited:?}"
+    );
+}
+
+#[tokio::test]
+async fn an_avatar_that_lost_to_another_change_is_not_told_as_saved() {
+    a_conflicting_avatar_change("/_account/profile", true).await;
+}
+
+#[tokio::test]
+async fn an_avatar_removal_that_lost_to_another_change_is_not_told_as_done() {
+    a_conflicting_avatar_change("/_account/profile/delete", false).await;
 }
