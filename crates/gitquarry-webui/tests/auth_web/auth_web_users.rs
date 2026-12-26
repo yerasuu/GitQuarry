@@ -8,7 +8,7 @@ use gitquarry_core::auth::access;
 use gitquarry_core::auth::domain;
 use gitquarry_core::auth::entities::{Permission, User};
 use gitquarry_core::crypto::CompressionStrategy;
-use gitquarry_test_support::{Session, ctx, post_form, send};
+use gitquarry_test_support::{Session, avatar, avatar_owners, ctx, post_form, send};
 use std::sync::Arc;
 
 async fn setup(root: &std::path::Path) -> (Arc<AppContext>, axum::Router, Session) {
@@ -377,4 +377,18 @@ async fn a_user_that_cannot_be_decrypted_fails_the_users_page() {
     let page = carol.get(&app, "/_users").await;
 
     assert_eq!(page.status, StatusCode::INTERNAL_SERVER_ERROR, "{}", page.body);
+}
+
+#[tokio::test]
+async fn deleting_a_user_on_the_page_deletes_their_avatar() {
+    let dir = tempfile::tempdir().unwrap();
+    let (ctx, app, carol) = setup(dir.path()).await;
+    avatar(&ctx, "alice").await;
+    avatar(&ctx, "carol").await;
+
+    let fields = [("user_action", "delete_user"), ("username", "alice")];
+    let page = carol.post(&app, "/_users", &fields).await;
+
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    assert_eq!(avatar_owners(ctx.backend().as_ref()).await, ["carol"]);
 }

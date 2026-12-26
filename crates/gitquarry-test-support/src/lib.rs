@@ -227,6 +227,31 @@ pub async fn account(ctx: &AppContext, username: &str, email: Option<&str>) -> g
         .expect("the test account was just created")
 }
 
+/// Stores an avatar for `username`, who must exist.
+pub async fn avatar(ctx: &AppContext, username: &str) {
+    let picture = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(picture.path(), b"\x89PNG\r\n\x1a\n").unwrap();
+    let stored = user::set_avatar(
+        ctx,
+        username,
+        "image/png",
+        picture.path(),
+        gitquarry_i18n::Locale::DEFAULT,
+    );
+    assert_eq!(stored.await.unwrap(), Cas::Ok);
+}
+
+/// Who the avatar images in the bucket belong to, one name per image.
+pub async fn avatar_owners(backend: &dyn Backend) -> Vec<String> {
+    let keys = gitquarry_core::storage::list_all_keys(backend, "avatars/")
+        .await
+        .unwrap();
+    keys.iter()
+        .filter_map(|key| key.rsplit('/').next())
+        .map(str::to_string)
+        .collect()
+}
+
 /// A federation process over a fresh bucket under `root`, whose `core`
 /// client points at `core_url` (an unreachable port when the test never
 /// calls core), with `allow_insecure_peers` on.

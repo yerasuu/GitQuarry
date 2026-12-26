@@ -84,7 +84,10 @@ async fn an_admin_creates_edits_and_deletes_a_user() {
         .gq_as(&admin, &["user", "delete", "carol", "--dry-run"])
         .await
         .ok();
+    gitquarry_test_support::avatar(&server.ctx, "carol").await;
     server.gq_as(&admin, &["user", "delete", "carol", "--yes"]).await.ok();
+    let avatars = gitquarry_test_support::avatar_owners(server.ctx.backend().as_ref()).await;
+    assert!(avatars.is_empty(), "{avatars:?}");
     server.gq_as(&admin, &["user", "view", "carol"]).await.exits(4);
     server
         .gq_as(&admin, &["user", "delete", "alice", "--yes"])

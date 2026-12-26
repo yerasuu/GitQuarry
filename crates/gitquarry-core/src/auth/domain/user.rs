@@ -185,10 +185,11 @@ pub async fn create(ctx: &AppContext, new_user: NewUser<'_>) -> Result<Option<Ca
 
 /// Revokes the user's federation tokens, deletes the user object (the one
 /// authoritative, fail-closed step — every lookup path stops finding them
-/// the instant it happens), then releases, best-effort, every index entry
-/// that pointed at them. Last, it forgets the copies s3db archived of user
-/// records that earlier versions deleted. A no-op if `username` doesn't
-/// exist, or if a concurrent call deletes it first: that call does the rest.
+/// the instant it happens), then, best-effort, deletes their avatar image and
+/// releases every index entry that pointed at them. Last, it forgets the
+/// copies s3db archived of user records that earlier versions deleted. A no-op
+/// if `username` doesn't exist, or if a concurrent call deletes it first: that
+/// call does the rest.
 ///
 /// # Errors
 ///
@@ -232,6 +233,10 @@ pub async fn delete(ctx: &AppContext, username: &str) -> Result<()> {
             _ => return Ok(()),
         }
     }
+    // Before the name is released: the next account to take it may store its own
+    // image under it. Asked for even without an `avatar_content_type`, since an
+    // upload that lost its write of the record leaves the image behind.
+    ctx.avatar_remote().delete_avatar(username).await;
     let _ = user.release_uid(ctx.backend().as_ref(), &ctx.cipher).await;
     for pubkey in &user.pubkeys {
         if let Ok(fp) = access::key_fingerprint(pubkey) {

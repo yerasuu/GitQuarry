@@ -1,6 +1,7 @@
 //! Deleting a user leaves no sealed copy of their credentials in the bucket
 //! (#338): `User::delete` archives the record under `.conf/users/.history/`,
-//! as every deletion by an earlier version did.
+//! as every deletion by an earlier version did. Nor does it leave their avatar
+//! (#1190).
 
 use gitquarry_core::app::AppContext;
 use gitquarry_core::auth::access;
@@ -8,8 +9,11 @@ use gitquarry_core::auth::domain::user;
 use gitquarry_core::auth::entities::User;
 use gitquarry_core::storage::list_all_keys;
 use gitquarry_i18n::Locale;
-use gitquarry_test_support::account;
+use gitquarry_test_support::interrupted::{Before, Interrupted};
+use gitquarry_test_support::undeletable::refusing_deletes;
+use gitquarry_test_support::{account, avatar, avatar_owners};
 use s3db::Entity;
+use std::sync::{Arc, Mutex};
 
 /// Every key of a user or a federation token whose name or opened object contains `secret`.
 async fn keys_holding(ctx: &AppContext, secret: &str) -> Vec<String> {
@@ -212,4 +216,61 @@ async fn a_user_is_kept_when_a_token_in_the_bucket_cannot_be_revoked() {
 
     let (user, _etag) = access::get_user(backend.as_ref(), &ctx.cipher, "alice").await.unwrap();
     assert!(user.is_some());
+}
+
+#[tokio::test]
+async fn deleting_a_user_deletes_their_avatar_and_no_other() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = gitquarry_test_support::ctx(dir.path());
+    for name in ["alice", "alice2", "bob"] {
+        account(&ctx, name, None).await;
+    }
+    avatar(&ctx, "alice").await;
+    avatar(&ctx, "alice2").await;
+
+    user::delete(&ctx, "alice").await.unwrap();
+    // Neither has an avatar to delete.
+    user::delete(&ctx, "bob").await.unwrap();
+    user::delete(&ctx, "nobody").await.unwrap();
+
+    assert_eq!(avatar_owners(ctx.backend().as_ref()).await, ["alice2"]);
+}
+
+#[tokio::test]
+async fn a_user_the_bucket_keeps_keeps_their_avatar() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = refusing_deletes(gitquarry_test_support::ctx(dir.path()), ".conf/users/alice.json");
+    account(&ctx, "alice", None).await;
+    avatar(&ctx, "alice").await;
+
+    user::delete(&ctx, "alice").await.unwrap_err();
+
+    assert_eq!(avatar_owners(ctx.backend().as_ref()).await, ["alice"]);
+}
+
+/// From then on the name, and the avatar stored under it, can be another account's.
+#[tokio::test]
+async fn the_avatar_is_deleted_before_the_name_is_free() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = gitquarry_test_support::ctx(dir.path());
+    account(&ctx, "alice", None).await;
+    avatar(&ctx, "alice").await;
+    let left = Arc::new(Mutex::new(None));
+    let (bucket, seen) = (ctx.backend(), Arc::clone(&left));
+    let ctx = AppContext {
+        backend: Arc::new(Interrupted::new(
+            ctx.backend(),
+            Before::Delete,
+            access::namespace_reservation_key("alice").unwrap(),
+            async move {
+                let owners = avatar_owners(bucket.as_ref()).await;
+                *seen.lock().unwrap() = Some(owners);
+            },
+        )),
+        ..ctx
+    };
+
+    user::delete(&ctx, "alice").await.unwrap();
+
+    assert_eq!(*left.lock().unwrap(), Some(Vec::new()));
 }

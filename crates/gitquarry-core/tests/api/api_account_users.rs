@@ -18,7 +18,7 @@ use gitquarry_core::storage::Cas;
 use gitquarry_core::storage::audit;
 use gitquarry_core::storage::entities::Visibility;
 use gitquarry_core::storage::uid::Uid;
-use gitquarry_test_support::{Page, account, send};
+use gitquarry_test_support::{Page, account, avatar, avatar_owners, send};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -459,13 +459,16 @@ async fn an_admin_creates_and_deletes_users_but_never_themselves() {
         StatusCode::FORBIDDEN,
         "forbidden",
     );
+    avatar(&env.ctx, "carol").await;
     ok(&env
         .call(Method::DELETE, &format!("{carol_uri}?dry_run=true"), &admin, None)
         .await);
     assert!(env.stored("carol").await.is_some());
+    assert_eq!(avatar_owners(env.ctx.backend().as_ref()).await, ["carol"]);
     let deleted = ok(&env.call(Method::DELETE, &carol_uri, &admin, None).await);
     assert_eq!(deleted["username"], "carol");
     assert!(env.stored("carol").await.is_none());
+    assert!(avatar_owners(env.ctx.backend().as_ref()).await.is_empty());
     refused(
         &env.call(Method::DELETE, &carol_uri, &admin, None).await,
         StatusCode::NOT_FOUND,
