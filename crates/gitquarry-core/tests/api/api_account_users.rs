@@ -567,6 +567,19 @@ async fn a_dry_run_refuses_a_primary_email_or_a_key_already_in_use() {
 }
 
 #[tokio::test]
+async fn a_user_is_created_with_a_post_quantum_hybrid_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = Env::new(dir.path());
+    let root = env.user("root", true).await;
+    let admin = env.token(&root, &[ApiScope::AdminWrite]).await;
+    let bob = json!({ "username": "bob", "pubkey": gitquarry_test_support::HYBRID_PUBKEY });
+    let page = env.call(Method::POST, "/_api/v1/users", &admin, Some(bob)).await;
+    assert_eq!(page.status, StatusCode::CREATED, "{}", page.body);
+    let stored = env.stored("bob").await.unwrap().pubkeys;
+    assert_eq!(stored, [gitquarry_test_support::HYBRID_PUBKEY.trim()]);
+}
+
+#[tokio::test]
 async fn an_admin_is_told_how_many_users_cannot_be_parsed() {
     let dir = tempfile::tempdir().unwrap();
     let env = Env::new(dir.path());

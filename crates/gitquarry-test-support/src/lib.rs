@@ -59,6 +59,10 @@ pub fn backend(root: &Path) -> Arc<dyn Backend> {
     )))
 }
 
+/// The public half of an `ssh-mldsa44-ed25519` key made by OpenSSH 10.6's
+/// `ssh-keygen`, whose private half was thrown away.
+pub const HYBRID_PUBKEY: &str = include_str!("mldsa44_ed25519.pub");
+
 /// The Files driver, whose revision counter is a sidecar on disk: two
 /// instances over one bucket each keep their own view, which is what a
 /// stale-etag race test needs (Redb takes a process-wide file lock).

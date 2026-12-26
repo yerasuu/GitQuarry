@@ -28,9 +28,10 @@ axum = { workspace = true, features = ["multipart"] }
 reqwest = { workspace = true }
 
 # git/ssh
-# The default features but `key-mldsa`, which would accept post-quantum user and
-# host keys, and the ones that nothing here offers or reads: CBC ciphers,
-# encrypted private keys and the NIST-curve key exchanges.
+# The default features but the ones that nothing here offers or reads: CBC
+# ciphers, encrypted private keys and the NIST-curve key exchanges. `key-mldsa`
+# turns on ssh-key's `mldsa44-ed25519` for the hybrid host and user keys, and
+# its `mldsa87-p384` with it, which OpenSSH doesn't have and nothing here takes.
 russh = { workspace = true, features = [
     "aws-lc-rs",
     "cipher-aes-ctr",
@@ -40,6 +41,7 @@ russh = { workspace = true, features = [
     "kex-dh",
     "kex-mlkem",
     "key-ecdsa",
+    "key-mldsa",
     "key-rsa",
 ] }
 

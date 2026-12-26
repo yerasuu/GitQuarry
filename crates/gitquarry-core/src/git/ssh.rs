@@ -63,6 +63,13 @@ pub async fn run_server(bind_addr: &str, ctx: Arc<AppContext>) -> Result<()> {
     let host_key = load_or_create_host_key(ctx.backend.as_ref(), &ctx.cipher).await?;
     let mut config = Config::default();
     config.keys = vec![host_key];
+    // The list also goes out as `server-sig-algs`, which is where a client
+    // reads the user keys it may offer.
+    config
+        .preferred
+        .key
+        .to_mut()
+        .retain(|algorithm| *algorithm != Algorithm::MlDsa87P384);
     // Pubkey only: no password or keyboard-interactive, so the client
     // doesn't even offer them.
     config.methods = MethodSet::from(&[MethodKind::PublicKey][..]);

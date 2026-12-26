@@ -6,7 +6,7 @@ use crate::auth::entities::{User, UserIndexes};
 use crate::crypto::Cipher;
 use crate::storage::{Backend, INDEX_PREFIX};
 use anyhow::{Context, Result};
-use russh::keys::{HashAlg, PublicKey};
+use russh::keys::{Algorithm, HashAlg, PublicKey};
 use s3db::{SecondaryIndex, Segment};
 use serde::{Deserialize, Serialize};
 
@@ -134,6 +134,9 @@ pub fn key_fingerprint(openssh_line: &str) -> Result<String> {
     let key = PublicKey::from_openssh(openssh_line.trim())
         // The parser's own error is dropped, because nothing promises that it leaves the line out.
         .ok()
+        // russh parses this type because it comes with the ML-DSA one that
+        // OpenSSH has. OpenSSH doesn't have this one.
+        .filter(|key| key.algorithm() != Algorithm::MlDsa87P384)
         .context("that is not one OpenSSH public key, such as the line in ~/.ssh/id_ed25519.pub")?;
     Ok(key.fingerprint(HashAlg::Sha256).to_string())
 }

@@ -4,7 +4,7 @@
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
 use gitquarry_core::app::AppContext;
-use gitquarry_test_support::{PASSWORD, Session, ctx, post_form, send, user};
+use gitquarry_test_support::{HYBRID_PUBKEY, PASSWORD, Session, ctx, post_form, send, user};
 use std::sync::Arc;
 
 /// The page at `uri` for `session`, which must render.
@@ -301,4 +301,21 @@ async fn a_pasted_gpg_key_is_stored_with_lf_line_breaks() {
         .await
         .unwrap();
     assert_eq!(user.unwrap().gpg_keys[0].armored, public.trim());
+}
+
+#[tokio::test]
+async fn a_post_quantum_hybrid_ssh_key_is_added_and_listed() {
+    let dir = tempfile::tempdir().unwrap();
+    let (ctx, app, session) = app_with_alice(dir.path()).await;
+
+    let fields = [
+        ("keys_action", "add_pubkey"),
+        ("pubkey", HYBRID_PUBKEY),
+        ("reauth", PASSWORD),
+    ];
+    let response = session.post(&app, "/_account/keys", &fields).await;
+    assert_eq!(response.status, StatusCode::OK);
+    let fingerprint = gitquarry_core::auth::access::key_fingerprint(HYBRID_PUBKEY).unwrap();
+    assert!(response.body.contains(&fingerprint), "{}", response.body);
+    assert_eq!(stored_pubkeys(&ctx).await, [HYBRID_PUBKEY.trim()]);
 }
