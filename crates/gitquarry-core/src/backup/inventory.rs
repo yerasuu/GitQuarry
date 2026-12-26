@@ -248,7 +248,11 @@ fn classify_repo(rest: &str) -> Class {
 fn classify_conf(rest: &str) -> Class {
     if matches!(
         rest,
-        "global.json" | "ssh_host_key.json" | "signing_key.json" | "data-version.json"
+        "global.json"
+            | "ssh_host_key.json"
+            | "ssh_host_key_mldsa44_ed25519.json"
+            | "signing_key.json"
+            | "data-version.json"
     ) {
         return Class::Entities;
     }

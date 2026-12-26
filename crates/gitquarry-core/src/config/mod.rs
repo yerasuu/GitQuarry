@@ -417,6 +417,27 @@ impl Default for WebSection {
     }
 }
 
+/// `[ssh]` in `gitquarry.toml`: the ssh server. Optional.
+///
+/// ```toml
+/// [ssh]
+/// hybrid_host_key = true
+/// ```
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SshSection {
+    /// `false` offers the Ed25519 host key alone, and neither creates nor reads
+    /// the hybrid `ssh-mldsa44-ed25519` one. User keys of that type work
+    /// either way. Default `true`.
+    pub hybrid_host_key: bool,
+}
+
+impl Default for SshSection {
+    fn default() -> Self {
+        SshSection { hybrid_host_key: true }
+    }
+}
+
 /// The keys on pushing to a repo that doesn't exist, as `--set` and the
 /// environment give them when there is no file.
 #[derive(Deserialize)]
@@ -449,6 +470,8 @@ struct RawConfig {
     lfs: LfsSection,
     #[serde(default)]
     web: WebSection,
+    #[serde(default)]
+    ssh: SshSection,
     #[serde(default)]
     webhooks: crate::webhooks::DestinationPolicy,
     #[serde(default)]
@@ -550,6 +573,7 @@ pub struct Config {
     api: ApiSection,
     lfs: LfsSection,
     web: WebSection,
+    ssh: SshSection,
     webhooks: crate::webhooks::DestinationPolicy,
     mirrors: MirrorsSection,
     maintenance: MaintenanceSection,
@@ -727,6 +751,7 @@ impl Config {
             api: raw.api,
             lfs: raw.lfs,
             web: raw.web,
+            ssh: raw.ssh,
             webhooks: raw.webhooks,
             mirrors: raw.mirrors,
             maintenance: raw.maintenance,
@@ -784,6 +809,24 @@ impl Config {
         match CONFIG_FILE.overrides()?.remove("web") {
             Some(section) => section.try_into().context("invalid [web] override"),
             None => Ok(WebSection::default()),
+        }
+    }
+
+    /// `[ssh]`, or its defaults when the section is absent.
+    pub fn ssh(&self) -> &SshSection {
+        &self.ssh
+    }
+
+    /// `[ssh]` as `--set` and the environment alone give it, for the run whose
+    /// setup wizard is still to write the config file.
+    ///
+    /// # Errors
+    ///
+    /// An override that can't be applied, or a value `[ssh]` doesn't take.
+    pub fn ssh_without_file() -> Result<SshSection> {
+        match CONFIG_FILE.overrides()?.remove("ssh") {
+            Some(section) => section.try_into().context("invalid [ssh] override"),
+            None => Ok(SshSection::default()),
         }
     }
 

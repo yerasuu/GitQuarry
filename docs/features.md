@@ -11,6 +11,8 @@ The full feature list of GitQuarry as published in 0.7.0. The README carries the
   locks), instance-signed merge commits, CODEOWNERS.
 - **Two transports, no surprises** — `ssh://` with pubkey auth and git
   smart-HTTP with basic auth, both on the same per-repo permission model.
+  ssh takes post-quantum hybrid keys (`ssh-mldsa44-ed25519`, OpenSSH 10.6 or
+  later) as user and host keys, next to the classical ones.
   There is no `git://` daemon and no direct-to-bucket remote helper.
 - **Encrypted at rest, always** — XChaCha20Poly1305 under an Argon2id-derived
   per-bucket key. Mandatory, with no opt-out; the storage provider sees object

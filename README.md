@@ -95,6 +95,8 @@ git clone https://host/team/project
 git push origin main        # over ssh and with allow_push_create, an unknown repo is created
 ```
 
+SSH keys of the post-quantum hybrid type of OpenSSH 10.6 (`ssh-keygen -t mldsa44-ed25519`) work too. The server has a host key of that type next to its Ed25519 one: see [docs/post-quantum.md](docs/post-quantum.md#ssh-1).
+
 ## Architecture
 
 ```mermaid

@@ -9,6 +9,7 @@ mod mirrors;
 mod publish_mirrors;
 mod repo;
 mod settings;
+mod ssh_mldsa;
 mod startup;
 mod users;
 mod webhooks;

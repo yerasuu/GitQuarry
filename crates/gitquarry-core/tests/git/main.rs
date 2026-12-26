@@ -20,6 +20,7 @@ mod git_signing;
 mod git_ssh;
 mod git_ssh_auth;
 mod git_ssh_kex;
+mod git_ssh_mldsa;
 mod maintenance_auto;
 mod maintenance_repack;
 mod mirror;

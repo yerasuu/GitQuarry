@@ -129,6 +129,9 @@ pub struct AppContext {
     /// `[web] enabled` — `false` leaves every page, web login and asset out
     /// of `webui::router`, whose machine endpoints stay.
     pub web_enabled: bool,
+    /// `[ssh] hybrid_host_key`: whether the ssh server also has the
+    /// `ssh-mldsa44-ed25519` host key.
+    pub ssh_hybrid_host_key: bool,
     /// `config::Config::push_create`: the visibility of a repo created by an
     /// ssh push to a name that doesn't exist, `None` where that is refused.
     pub push_create: Option<Visibility>,

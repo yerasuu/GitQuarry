@@ -891,6 +891,15 @@ fn an_unknown_web_key_is_refused() {
     assert!(format!("{error:#}").contains("unknown field `enable`"), "{error:#}");
 }
 
+#[test]
+fn the_hybrid_ssh_host_key_is_on_unless_turned_off() {
+    assert!(load(ONE_BUCKET).unwrap().ssh().hybrid_host_key);
+    let off = load(&format!("{ONE_BUCKET}\n[ssh]\nhybrid_host_key = false\n")).unwrap();
+    assert!(!off.ssh().hybrid_host_key);
+    let error = load(&format!("{ONE_BUCKET}\n[ssh]\nhybrid_key = false\n")).unwrap_err();
+    assert!(format!("{error:#}").contains("unknown field `hybrid_key`"), "{error:#}");
+}
+
 /// The quoted keys of the unknown key warnings that loading `toml` logs,
 /// whether the load then succeeds or not.
 fn unknown_keys(toml: &str) -> Vec<String> {

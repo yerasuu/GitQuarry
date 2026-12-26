@@ -88,29 +88,67 @@ Expect `kex: algorithm: mlkem768x25519-sha256`.
   [outbound-git-tls.md](outbound-git-tls.md) (kb #282). ssh remotes use
   OpenSSH 10.0, post-quantum by default.
 
-## 3. Authenticity: classical today, matters later
+## 3. Authenticity: hybrid for ssh, classical for the rest
 
 ssh host and user keys, commit and tag signatures, passkeys and OIDC ID tokens
 are signatures. A quantum computer can forge them only once it exists; recorded
-traffic gains nothing. Post-quantum signatures now exist for most of these, but
-GitQuarry uses none of them yet: its ssh host key and its own commit signing key
-are Ed25519, and passkey registration asks for ES256 or EdDSA only.
+traffic gains nothing. GitQuarry takes post-quantum signatures for ssh. Its own
+commit signing key is still Ed25519, and passkey registration asks for ES256 or
+EdDSA only.
 
 ### ssh
 
-OpenSSH 10.6 enables the hybrid `ssh-mldsa44-ed25519` signature algorithm, which
-10.4 had added as experimental; keys made with the experimental version must be
-regenerated ([OpenSSH release notes](https://www.openssh.org/releasenotes.html)).
-The specification is still an Internet-Draft
-([draft-ietf-sshm-composite-sigs](https://datatracker.ietf.org/doc/draft-ietf-sshm-composite-sigs/)).
+The type is `ssh-mldsa44-ed25519`: ML-DSA-44 and Ed25519 sign together and both
+signatures have to verify, so it is never weaker than Ed25519 alone. OpenSSH 10.6
+enables it, which 10.4 had added as experimental; keys made with the
+experimental version must be regenerated
+([OpenSSH release notes](https://www.openssh.org/releasenotes.html)). The
+specification is still an Internet-Draft
+([draft-ietf-sshm-composite-sigs](https://datatracker.ietf.org/doc/draft-ietf-sshm-composite-sigs/)):
+if it changes before it is final, the keys of this type have to be made again.
+The ML-DSA code is the `ml-dsa` crate, which has not been audited; the Ed25519
+half doesn't depend on it.
 
-In Rust, russh ships it from 0.66.0, on by default
-([russh 0.66.0](https://github.com/warp-tech/russh/releases/tag/v0.66.0)), and
-ssh-key from 0.7.0, behind the `mldsa44-ed25519` feature
-([ssh-key changelog](https://github.com/RustCrypto/SSH/blob/master/ssh-key/CHANGELOG.md)).
-`crates/gitquarry-core/Cargo.toml` builds russh 0.67.1 without its `key-mldsa`
-feature, so this server does not accept an ML-DSA user key: keep an Ed25519 key
-registered. Upstream support is no longer what blocks this (kb #283).
+**User keys.** Make one with OpenSSH 10.6 or later and register the `.pub` like
+any other key, on `/_account/keys`, on `/_users`, with
+`gitquarry user ssh-key add` or through the API:
+
+```sh
+ssh-keygen -t mldsa44-ed25519
+```
+
+Keep an Ed25519 key registered for the machines with an older OpenSSH, and for a
+return to a GitQuarry before 0.8.0, which can't read the new one.
+`ssh-mldsa87-p384`, the other composite type, is refused: OpenSSH doesn't have it.
+
+**Host key.** The server has two: the Ed25519 one it always had, unchanged in
+`.conf/ssh_host_key.json`, and a hybrid one in
+`.conf/ssh_host_key_mldsa44_ed25519.json`, made at the first start. Both are
+sealed, shared by every instance on the bucket and in its backups. The client
+chooses, and OpenSSH puts the hybrid last in its default list and the types it
+already knows of a host first, so nobody sees a changed key and nobody uses the
+hybrid without asking for it. To ask, record the key at a trusted moment and
+prefer its type in `~/.ssh/config`. In that order: OpenSSH takes a hybrid key for
+a changed one (`REMOTE HOST IDENTIFICATION HAS CHANGED`) while `known_hosts` has
+only the Ed25519 one.
+
+```sh
+ssh-keyscan -t ssh-mldsa44-ed25519 -p 2222 host >> ~/.ssh/known_hosts
+```
+
+```
+Host host
+    HostKeyAlgorithms ^ssh-mldsa44-ed25519
+```
+
+Check it with `ssh -v -p 2222 git@host`, which should print
+`kex: host key algorithm: ssh-mldsa44-ed25519`.
+
+`[ssh] hybrid_host_key = false` in `gitquarry.toml` turns the second host key
+off: it is neither made, read nor offered, and one already in the bucket stays
+there. A client that recorded only the hybrid key then gets that same warning for
+the Ed25519 one, as it does from an earlier version on the same bucket, so record
+both. User keys of the type don't depend on this setting.
 
 ### Commit and tag signatures
 
@@ -139,8 +177,8 @@ passkeys, and which authenticators and browsers create them has not been checked
 here. GitQuarry's verifier handles ES256 and EdDSA, and `openidconnect` 4.0.1
 has no ML-DSA algorithm for ID tokens (kb #284).
 
-What you can do now: nothing in GitQuarry needs rotating yet. When it accepts
-post-quantum keys, rotate to them. RSA ssh user keys stay accepted for
+What you can do now: where every machine has OpenSSH 10.6 or later, rotate ssh
+user keys to `ssh-mldsa44-ed25519`. Nothing else in GitQuarry needs rotating yet. RSA ssh user keys stay accepted for
 verification only (decision #76, unchanged, D3): Ed25519 is no safer against
 Shor.
 
@@ -168,5 +206,7 @@ unknown code.
 | ssh key exchange | `mlkem768x25519-sha256` first | `ssh -vv -p PORT git@host`, `kex: algorithm:` (OpenSSH 9.9+) |
 | Federation peers | `https://` required | Leave `allow_insecure_peers` off |
 | Outbound git (mirrors, forks) | Classical in the image ([details](outbound-git-tls.md)) | `GIT_CURL_VERBOSE=1 git ls-remote` against `openssl s_server -groups X25519MLKEM768` fails |
-| ssh and commit signatures | Classical in GitQuarry; ssh has upstream support | Rotate when GitQuarry accepts the new keys (kb #283, #285) |
+| ssh user keys | `ssh-mldsa44-ed25519` accepted | `ssh-keygen -lf KEY.pub` ends in `(MLDSA44-ED25519)` |
+| ssh host key | Ed25519, and `ssh-mldsa44-ed25519` for clients that ask | `ssh-keyscan -t ssh-mldsa44-ed25519 -p PORT host` |
+| Commit signatures | Classical in GitQuarry | Rotate when GitQuarry accepts the new keys (kb #285) |
 | Passkeys, OIDC ID tokens | Classical (ES256, EdDSA for passkeys) | Rotate when support lands (kb #284) |

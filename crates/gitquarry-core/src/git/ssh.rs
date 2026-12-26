@@ -32,6 +32,9 @@ use tokio::process::ChildStdin;
 use tracing::{debug, error, info, warn};
 
 const HOST_KEY: Singleton = Singleton::new(".conf/ssh_host_key.json");
+/// An object of its own, so that a version that only knows [`HOST_KEY`] keeps
+/// reading that one, with the same key in it, on the same bucket.
+const HYBRID_HOST_KEY: Singleton = Singleton::new(".conf/ssh_host_key_mldsa44_ed25519.json");
 /// Size of the read buffers when pumping git's stdout/stderr to the SSH
 /// channel.
 const STDOUT_CHUNK: usize = 32 * 1024;
@@ -57,12 +60,11 @@ const DISCONNECT_FLUSH: Duration = Duration::from_secs(5);
 ///
 /// # Errors
 ///
-/// Loading the host key from the bucket, binding `bind_addr`, or an accept
+/// Loading a host key from the bucket, binding `bind_addr`, or an accept
 /// error on the listener.
 pub async fn run_server(bind_addr: &str, ctx: Arc<AppContext>) -> Result<()> {
-    let host_key = load_or_create_host_key(ctx.backend.as_ref(), &ctx.cipher).await?;
     let mut config = Config::default();
-    config.keys = vec![host_key];
+    config.keys = host_keys(&ctx).await?;
     // The list also goes out as `server-sig-algs`, which is where a client
     // reads the user keys it may offer.
     config
@@ -147,35 +149,55 @@ async fn serve_connection(config: Arc<Config>, stream: TcpStream, ctx: Arc<AppCo
     }
 }
 
-/// Loads the host key persisted in the bucket, or generates it and saves it
-/// with CAS (create-if-absent) if it's the first time. Lives in the bucket
-/// (not on local disk) so identity isn't lost across restarts in ephemeral
-/// containers. It's a PRIVATE key: `HOST_KEY` encrypts it like any other
-/// bucket data, it never stays in the clear.
-async fn load_or_create_host_key(backend: &dyn Backend, cipher: &Cipher) -> Result<PrivateKey> {
+/// The keys the server proves its identity with. A client gets the first type
+/// of its own list that is here, so Ed25519 unless it knows the hybrid one
+/// and prefers it.
+async fn host_keys(ctx: &AppContext) -> Result<Vec<PrivateKey>> {
+    let backend = ctx.backend.as_ref();
+    let mut keys = vec![load_or_create_host_key(&HOST_KEY, Algorithm::Ed25519, backend, &ctx.cipher).await?];
+    if ctx.ssh_hybrid_host_key {
+        let hybrid = load_or_create_host_key(&HYBRID_HOST_KEY, Algorithm::MlDsa44Ed25519, backend, &ctx.cipher)
+            .await
+            .context("the ssh-mldsa44-ed25519 host key ([ssh] hybrid_host_key)")?;
+        keys.push(hybrid);
+    }
+    Ok(keys)
+}
+
+/// Loads the host key persisted in the bucket as `stored`, or generates it
+/// and saves it with CAS (create-if-absent) if it's the first time. Lives in
+/// the bucket (not on local disk) so identity isn't lost across restarts in
+/// ephemeral containers. It's a PRIVATE key: `stored` encrypts it like any
+/// other bucket data, it never stays in the clear.
+async fn load_or_create_host_key(
+    stored: &Singleton,
+    algorithm: Algorithm,
+    backend: &dyn Backend,
+    cipher: &Cipher,
+) -> Result<PrivateKey> {
     #[derive(Debug, Default, Serialize, Deserialize)]
     struct HostKeyDoc {
         #[serde(default)]
         openssh: Option<String>,
     }
 
-    let (doc, _etag) = HOST_KEY.get::<HostKeyDoc>(backend, cipher).await?;
+    let (doc, _etag) = stored.get::<HostKeyDoc>(backend, cipher).await?;
     if let Some(openssh) = doc.openssh {
         return PrivateKey::from_openssh(&openssh).context("invalid host key in bucket");
     }
 
-    let key = PrivateKey::random(&mut rand::rng(), Algorithm::Ed25519).context("generating SSH host key")?;
+    let key = PrivateKey::random(&mut rand::rng(), algorithm).context("generating SSH host key")?;
     let openssh = key
         .to_openssh(LineEnding::LF)
         .context("serializing SSH host key")?
         .to_string();
     let new_doc = HostKeyDoc { openssh: Some(openssh) };
-    match HOST_KEY.put(backend, cipher, &new_doc, None).await? {
+    match stored.put(backend, cipher, &new_doc, None).await? {
         Cas::Ok => Ok(key),
         // Two instances starting at once: doesn't matter which wins, we use
         // whichever ended up stored.
         Cas::Conflict => {
-            let (doc, _etag) = HOST_KEY.get::<HostKeyDoc>(backend, cipher).await?;
+            let (doc, _etag) = stored.get::<HostKeyDoc>(backend, cipher).await?;
             let openssh = doc
                 .openssh
                 .context("host key disappeared from bucket after a CAS conflict")?;

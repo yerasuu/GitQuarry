@@ -249,6 +249,7 @@ pub async fn run(rest: &[String]) -> Result<()> {
         tracker_cfg,
         artifacts_cfg,
         web_enabled,
+        ssh_hybrid_host_key,
         push_create,
         trust_forwarded_for,
         webhooks_cfg,
@@ -265,6 +266,7 @@ pub async fn run(rest: &[String]) -> Result<()> {
         let tracker_cfg = conf.tracker().cloned();
         let artifacts_cfg = conf.artifacts().cloned();
         let web_enabled = conf.web().enabled;
+        let ssh_hybrid_host_key = conf.ssh().hybrid_host_key;
         let push_create = conf.push_create();
         let trust_forwarded_for = conf.trust_forwarded_for();
         let webhooks_cfg = conf.webhooks().clone();
@@ -369,6 +371,7 @@ pub async fn run(rest: &[String]) -> Result<()> {
                 tracker_cfg,
                 artifacts_cfg,
                 web_enabled,
+                ssh_hybrid_host_key,
                 push_create,
                 trust_forwarded_for,
                 webhooks_cfg,
@@ -390,6 +393,7 @@ pub async fn run(rest: &[String]) -> Result<()> {
                 tracker_cfg,
                 artifacts_cfg,
                 web_enabled,
+                ssh_hybrid_host_key,
                 push_create,
                 trust_forwarded_for,
                 webhooks_cfg,
@@ -413,8 +417,9 @@ pub async fn run(rest: &[String]) -> Result<()> {
                 &format!("create it with a [buckets.<name>] section, then {INIT_THEN_ADMIN}"),
             ));
         }
-        // Read before the wizard, so that a bad override stops the start.
+        // Both read before the wizard, so that a bad override stops the start.
         let push_create = config::Config::push_create_without_file()?;
+        let ssh_hybrid_host_key = config::Config::ssh_without_file()?.hybrid_host_key;
         let web_bind = args.web_bind.clone().unwrap_or_else(|| DEFAULT_WEB_BIND.to_string());
         let mut signals = exit_on_signal.release().await?;
         let Some(outcome) = setup::run(
@@ -439,6 +444,7 @@ pub async fn run(rest: &[String]) -> Result<()> {
             None,
             None,
             true,
+            ssh_hybrid_host_key,
             push_create,
             false,
             Default::default(),
@@ -684,6 +690,7 @@ pub async fn run(rest: &[String]) -> Result<()> {
         tracker: tracker_link,
         artifacts: artifacts_link,
         web_enabled,
+        ssh_hybrid_host_key,
         push_create,
         trust_forwarded_for,
         webhooks: webhooks_cfg,

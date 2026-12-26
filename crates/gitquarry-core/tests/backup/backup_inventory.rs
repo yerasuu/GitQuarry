@@ -168,6 +168,7 @@ fn encryption_config_classifies_as_bootstrap() {
 fn instance_secrets_and_settings_classify_as_entities() {
     assert_eq!(classify(".conf/global.json"), Class::Entities);
     assert_eq!(classify(".conf/ssh_host_key.json"), Class::Entities);
+    assert_eq!(classify(".conf/ssh_host_key_mldsa44_ed25519.json"), Class::Entities);
     assert_eq!(classify(".conf/signing_key.json"), Class::Entities);
     assert_eq!(classify(".conf/users/alice.json"), Class::Entities);
     assert_eq!(classify(".conf/groups/team.json"), Class::Entities);

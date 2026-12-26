@@ -117,6 +117,7 @@ pub fn ctx(root: &Path) -> AppContext {
         tracker: None,
         artifacts: None,
         web_enabled: true,
+        ssh_hybrid_host_key: true,
         push_create: None,
         trust_forwarded_for: false,
         webhooks: Default::default(),
