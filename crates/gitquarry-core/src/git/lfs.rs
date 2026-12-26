@@ -447,27 +447,18 @@ pub(super) async fn spool_object(
     }))
 }
 
-/// What storing the `size` bytes of `oid` adds to the repo: nothing if it
+/// What storing the `size` bytes of `oid` adds to the repo, `None` if it
 /// already has it whole.
-pub(super) async fn missing_bytes(remote: &Remote, oid: &str, size: u64) -> Result<u64> {
-    Ok(match remote.holds_lfs_object(oid, size).await? {
-        true => 0,
-        false => size,
-    })
+pub(super) async fn missing_bytes(remote: &Remote, oid: &str, size: u64) -> Result<Option<u64>> {
+    Ok((!remote.holds_lfs_object(oid, size).await?).then_some(size))
 }
 
 /// Second half of `PUT .../info/lfs/objects/<oid>`: uploads via
-/// [`Remote::upload_lfs_object`]. Returns how many bytes actually got written
-/// to storage — `0` for an object already stored whole, which is never
-/// overwritten: a second upload cut short would damage it — so the
-/// caller (`git::http`) can bump `RepoConfig::lfs_bytes` without this module
-/// needing an `AppContext`/uid of its own.
-pub(super) async fn store_object(remote: &Remote, oid: &str, object: &SpooledObject) -> Result<u64> {
-    if remote.holds_lfs_object(oid, object.size).await? {
-        return Ok(0);
-    }
-    remote.upload_lfs_object(oid, &object.file).await?;
-    Ok(object.size)
+/// [`Remote::upload_lfs_object`]. Only for an object that [`missing_bytes`] says
+/// is missing, asked under [`LfsLimits::lock_object`]. The caller (`git::http`)
+/// adds its size to `RepoConfig::lfs_bytes`.
+pub(super) async fn store_object(remote: &Remote, oid: &str, object: &SpooledObject) -> Result<()> {
+    remote.upload_lfs_object(oid, &object.file).await
 }
 
 /// `GET .../info/lfs/objects/<oid>`: downloads (decrypts) to a scratch

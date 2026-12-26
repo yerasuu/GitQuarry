@@ -358,6 +358,32 @@ async fn an_lfs_object_is_stored_only_if_all_of_it_fits_in_the_quota() {
     assert_over_quota(&w.upload("world").await);
 }
 
+/// The limit can end up below what is stored: it was lowered, or a push that
+/// began under it landed whole.
+#[tokio::test]
+async fn an_owner_over_the_quota_can_send_again_an_lfs_object_the_repo_has() {
+    let w = world().await;
+    assert_eq!(w.upload("hello").await.status, StatusCode::OK);
+    let _ = accounts::set_storage_quota(&w.elsewhere, "alice", Some(1), Locale::En)
+        .await
+        .unwrap();
+
+    let (declared, _) = w.upload_declaring("hello", 5).await;
+    assert_eq!(declared.status, StatusCode::OK, "{}", declared.body);
+    let chunked = Request::put(format!("/alice/proj/info/lfs/objects/{OID}"))
+        .header(header::AUTHORIZATION, w.authorization(Loss::Nothing).await)
+        .body(late("hello", async {}))
+        .unwrap();
+    let chunked = w.send_past_caches(chunked).await;
+    assert_eq!(chunked.status, StatusCode::OK, "{}", chunked.body);
+    let (config, _) = w.proj.remote.get_repo_config().await.unwrap();
+    assert_eq!(config.lfs_bytes, 5);
+
+    let (new, read) = w.upload_declaring("world", 5).await;
+    assert_over_quota(&new);
+    assert!(!read, "received before it was refused");
+}
+
 #[tokio::test]
 async fn lfs_objects_sent_at_once_do_not_share_the_same_room() {
     let w = world().await;

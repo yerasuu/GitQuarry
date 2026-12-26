@@ -359,10 +359,11 @@ async fn handle(
                     let incoming = match crate::git::lfs::declared_len(req.headers()) {
                         Some(len) => crate::git::lfs::missing_bytes(&resolved.remote, oid, len).await?,
                         // Not known yet, but a full quota has no room for any.
-                        None => 1,
+                        None => (!resolved.remote.lfs_object_exists(oid).await?).then_some(1),
                     };
                     // Its room is held already, so it fits if the other upload does.
-                    if !ctx.lfs_limits.is_storing(&resolved.uid, oid)
+                    if let Some(incoming) = incoming
+                        && !ctx.lfs_limits.is_storing(&resolved.uid, oid)
                         && let Err(over) = usage.add(incoming)
                     {
                         return Ok(crate::git::lfs::over_quota_response(&over));
@@ -379,11 +380,17 @@ async fn handle(
                     Ok(config) => config,
                     Err(refused) => return Ok(refused),
                 };
+                // An owner over the quota may still send what the repo has, and
+                // it is never overwritten: a second upload cut short would damage it.
+                let missing = crate::git::lfs::missing_bytes(&resolved.remote, oid, object.size()).await?;
+                let Some(incoming) = missing else {
+                    return Ok(StatusCode::OK.into_response());
+                };
                 // Until its bytes are counted below.
                 let _room = match config.owner {
                     None => None,
                     Some(owner) => {
-                        let incoming = crate::git::lfs::missing_bytes(&resolved.remote, oid, object.size());
+                        let incoming = std::future::ready(Ok(incoming));
                         let held = REQUEST_BACKEND
                             .scope(ctx.latest_backend(), hold_room(ctx, &owner, incoming))
                             .await;
@@ -395,13 +402,13 @@ async fn handle(
                         }
                     }
                 };
-                let written = crate::git::lfs::store_object(&resolved.remote, oid, &object).await?;
-                if written > 0 {
+                crate::git::lfs::store_object(&resolved.remote, oid, &object).await?;
+                if incoming > 0 {
                     crate::storage::settings::bump_lfs_bytes(
                         ctx.backend().as_ref(),
                         &ctx.cipher,
                         &resolved.uid,
-                        written,
+                        incoming,
                     )
                     .await;
                 }
