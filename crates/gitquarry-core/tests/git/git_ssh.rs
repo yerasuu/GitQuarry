@@ -292,6 +292,52 @@ async fn a_developer_can_push() {
     assert!(String::from_utf8_lossy(&out.stdout).contains("report-status"));
 }
 
+/// Another process took the grant away, or deleted the repo, and the server's cache still
+/// has both as they were.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_push_goes_by_the_grant_and_the_repo_as_stored_now() {
+    if !tools_available() {
+        return;
+    }
+    for delete_repo in [false, true] {
+        let mut bucket = None;
+        let server = Server::start_with(|ctx| {
+            let direct = Arc::clone(&ctx.backend);
+            ctx.backend = Arc::new(s3db::CachedBackend::new(
+                Arc::clone(&direct),
+                s3db::CacheConfig::default(),
+            ));
+            bucket = Some(direct);
+        })
+        .await;
+        let elsewhere = AppContext {
+            backend: bucket.unwrap(),
+            cipher: Arc::clone(&server.ctx.cipher),
+            ..gitquarry_test_support::ctx(&server.keys.path().join("elsewhere"))
+        };
+        let key = server.add_user("dev", Some(Permission::Developer)).await;
+        let push = format!("git-receive-pack '/{REPO}'");
+        let out = server.exec(&key, &push).await;
+        assert!(out.status.success(), "receive-pack failed: {}", stderr(&out));
+
+        let resolved = elsewhere.resolve_repo(REPO).await.unwrap().unwrap();
+        if delete_repo {
+            let (mut config, etag) = resolved.remote.get_repo_config().await.unwrap();
+            config.deleted_at = Some(1);
+            let (backend, uid) = (elsewhere.backend(), resolved.uid.as_str());
+            let _ = settings::put_repo_config(backend.as_ref(), uid, &config, etag.as_deref(), &elsewhere.cipher)
+                .await
+                .unwrap();
+        } else {
+            let _ = repo::set_permission(&elsewhere, &resolved.uid, "dev", None, Locale::En)
+                .await
+                .unwrap();
+        }
+
+        assert_refused(&server.exec(&key, &push).await);
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_guest_cannot_even_fetch() {
     if !tools_available() {

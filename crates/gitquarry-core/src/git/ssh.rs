@@ -7,14 +7,14 @@
 //! authorized keys) lives in the bucket, so identity isn't lost on restart
 //! in a fresh container (the server is meant to be dockerized).
 
-use crate::app::AppContext;
+use crate::app::{AppContext, REQUEST_BACKEND, ResolvedRepo};
 use crate::auth::access;
 use crate::auth::entities::{Permission, User};
 use crate::crypto::Cipher;
 use crate::domain;
 use crate::mirror::{Commands, PushCommands, resync_after_push, spawn_git_subcommand};
 use crate::storage::entities::Visibility;
-use crate::storage::{Backend, Cas};
+use crate::storage::{Backend, Cas, settings};
 use crate::validate;
 use anyhow::{Context, Result, bail};
 use gitquarry_wire::without_contents;
@@ -405,13 +405,19 @@ impl ConnHandler {
 
         // The user and their grants are both read now rather than when the
         // connection was authenticated, so a removed key, a deleted account
-        // or a revoked grant stops the next command on an open connection.
-        let backend = self.ctx.backend();
+        // or a revoked grant stops the next command on an open connection. A
+        // push doesn't take the read cache's word for them, nor for which repo
+        // the name is and whether it is deleted.
+        let backend = match git_subcmd {
+            "receive-pack" => self.ctx.latest_backend(),
+            _ => self.ctx.backend(),
+        };
         let fingerprint = self.accepted_key.as_deref().context("not authenticated")?;
         let user = access::resolve_by_fingerprint(backend.as_ref(), &self.ctx.cipher, fingerprint)
             .await?
             .context("this key no longer belongs to any user")?;
-        let AskedRepo { name, create_as } = self.asked_repo(&user, git_subcmd, name).await?;
+        let asked = self.asked_repo(&user, git_subcmd, name);
+        let AskedRepo { name, create_as } = REQUEST_BACKEND.scope(Arc::clone(&backend), asked).await?;
         let permission = access::effective_permission_for_user(backend.as_ref(), &self.ctx.cipher, &user, &name)
             .await?
             .with_context(|| format!("no access to '{name}'"))?;
@@ -426,8 +432,14 @@ impl ConnHandler {
             bail!("key has no {verb} permission on '{name}'");
         }
 
-        let resolved = match (self.ctx.resolve_repo(&name).await?, create_as) {
-            (Some(r), _) => r,
+        let known = settings::resolve_repo_name(backend.as_ref(), &self.ctx.cipher, &name).await?;
+        let resolved = match (known, create_as) {
+            // Over the shared backend: what `backend` remembers would be out of
+            // date once the push is in.
+            (Some(uid), _) => ResolvedRepo {
+                remote: self.ctx.remote_for_uid(&uid),
+                uid,
+            },
             // `receive-pack` here already implies at least `Permission::Developer` (the
             // bail above), so a nonexistent repo under a namespace this
             // pusher can write to is exactly "first push creates it" —
@@ -459,7 +471,9 @@ impl ConnHandler {
         // (`domain::repo::delete`) is invisible over every transport, not
         // just blocked on push like an archived one. So is one with no
         // config, which might have been either.
-        let Some((config, _etag)) = resolved.remote.find_repo_config().await? else {
+        let Some((config, _etag)) =
+            settings::find_repo_config(backend.as_ref(), resolved.uid.as_str(), &self.ctx.cipher).await?
+        else {
             warn!(repo = %resolved.uid, "refusing a repo that has no config.json");
             bail!("repo '{name}' doesn't exist");
         };
