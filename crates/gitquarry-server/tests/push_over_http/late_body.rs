@@ -2,7 +2,7 @@
 //! through taken away by another process meanwhile: they are judged by what is
 //! stored once the body is in.
 
-use super::abandoned_ssh_push::{receive_pack_command, serve_ssh, tools_available};
+use super::abandoned_ssh_push::{SshLog, receive_pack_command, serve_ssh, tools_available};
 use super::refused_refs::push_body;
 use super::{app, new_repo_in, push_trunk_and_side, server_ctx};
 use axum::body::Body;
@@ -705,6 +705,7 @@ async fn a_push_over_ssh_is_judged_when_its_pack_is_in() {
         let w = world().await;
         let (body, new) = w.push_to_side().await;
         let (key, port) = serve_ssh(w.dir.path(), &w.server, "bob").await;
+        let _log = SshLog::of(&key);
         let mut client = receive_pack_command(&key, port, "alice/proj")
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())

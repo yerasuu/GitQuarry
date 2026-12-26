@@ -55,17 +55,47 @@ pub(super) async fn serve_ssh(root: &Path, ctx: &Arc<AppContext>, username: &str
     (key, port)
 }
 
+/// What the clients of one key say, printed if the test fails. Declare it after
+/// the test's directory, which has to outlive it.
+pub(super) struct SshLog(PathBuf);
+
+impl SshLog {
+    pub(super) fn of(key: &Path) -> Self {
+        SshLog(key.with_extension("log"))
+    }
+
+    /// For what the server sends to a client's stderr.
+    fn writer(&self) -> std::fs::File {
+        std::fs::File::options()
+            .create(true)
+            .append(true)
+            .open(&self.0)
+            .unwrap()
+    }
+}
+
+impl Drop for SshLog {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            let said = std::fs::read(&self.0).unwrap_or_default();
+            eprintln!("ssh said:\n{}", String::from_utf8_lossy(&said));
+        }
+    }
+}
+
 /// The `ssh` a `git push` to `repo` runs, for the test to kill.
 fn receive_pack(key: &Path, port: u16, repo: &str) -> Child {
     receive_pack_command(key, port, repo)
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stderr(SshLog::of(key).writer())
         .spawn()
         .unwrap()
 }
 
 pub(super) fn receive_pack_command(key: &Path, port: u16, repo: &str) -> Command {
     let mut ssh = Command::new("ssh");
+    // Its own messages go to the log, so stderr has only what the server says.
+    ssh.arg("-E").arg(&SshLog::of(key).0);
     ssh.args(["-F", "/dev/null", "-i"])
         .arg(key)
         .args(["-p", &port.to_string()])
@@ -75,7 +105,7 @@ pub(super) fn receive_pack_command(key: &Path, port: u16, repo: &str) -> Command
             "-o",
             "BatchMode=yes",
             "-o",
-            "LogLevel=ERROR",
+            "LogLevel=DEBUG1",
         ])
         .args(["-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null"])
         .args(["git@127.0.0.1", &format!("git-receive-pack '{repo}'")])
@@ -108,6 +138,7 @@ async fn a_push_over_ssh_whose_client_left_is_announced_and_indexed() {
     // Its objects first, since `push_body` holds none.
     git(work.path(), &["push", "-q", &url, "trunk:refs/heads/next"]).await;
     let (key, port) = serve_ssh(dir.path(), &ctx, "alice").await;
+    let _log = SshLog::of(&key);
     let mirror = mirror_path(&ctx).await;
     let gate = stall_hook(&mirror);
     let pushes = watch_pushes(&ctx);
@@ -145,6 +176,7 @@ async fn a_repo_whose_first_push_left_while_it_was_created_is_whole() {
         });
         gitquarry_test_support::user(&ctx, "alice", false).await;
         let (key, port) = serve_ssh(dir.path(), &ctx, "alice").await;
+        let _log = SshLog::of(&key);
 
         held.arm(suffix);
         let mut client = receive_pack(&key, port, "alice/fresh");

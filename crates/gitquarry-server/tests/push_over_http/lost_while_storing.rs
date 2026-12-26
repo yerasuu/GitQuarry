@@ -2,7 +2,7 @@
 //! with what let it through taken away by another process meanwhile: its refs
 //! don't move.
 
-use super::abandoned_ssh_push::{serve_ssh, tools_available};
+use super::abandoned_ssh_push::{SshLog, serve_ssh, tools_available};
 use super::late_body::{Loss, World, lose, world_on};
 use super::server_ctx;
 use axum::Json;
@@ -183,8 +183,9 @@ async fn a_push_over_ssh_lands_only_if_it_still_may_once_its_pack_is_stored() {
     ] {
         let (w, pause) = paused_world().await;
         let (key, port) = serve_ssh(w.dir.path(), &w.server, "bob").await;
+        let _log = SshLog::of(&key);
         let ssh = format!(
-            "ssh -F /dev/null -i '{}' -o IdentitiesOnly=yes -o BatchMode=yes -o LogLevel=ERROR \
+            "ssh -E '{0}.log' -F /dev/null -i '{0}' -o IdentitiesOnly=yes -o BatchMode=yes -o LogLevel=DEBUG1 \
              -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null",
             key.display()
         );
