@@ -436,6 +436,30 @@ async fn one_account_can_only_make_so_many_requests_to_a_peer_and_the_refusal_sa
     assert_eq!(here.get(MISSING, "").await.status, StatusCode::NOT_FOUND);
 }
 
+/// The answers are kept for everybody in one place of limited size. Going from
+/// one repo to the next, past that size, drops the oldest of them and never the
+/// one that has just come.
+#[tokio::test]
+async fn a_full_cache_of_peer_answers_keeps_the_newest() {
+    let (peer, calls) = recording(honest).await;
+    let dir = tempfile::tempdir().unwrap();
+    let here = Here::new(dir.path(), Link::new(&peer, Some("good"))).await;
+    // Another account, because the visits of one to a peer are limited.
+    user(&here.ctx, "bob", false).await;
+    let bob = Session::login(&here.app, "bob").await;
+    let visit = async |who: &Session, i: usize| {
+        let path = format!("/_remote/instance-b/acme/repo{i}?view=merges");
+        assert_eq!(who.get(&here.app, &path).await.status, StatusCode::NOT_FOUND);
+    };
+
+    visit(&here.alice, 0).await;
+    for i in 1..=33 {
+        visit(&here.alice, i).await;
+        visit(&bob, i - 1).await;
+        assert_eq!(calls.lock().unwrap().len(), i + 1, "repo{} was asked for again", i - 1);
+    }
+}
+
 /// The form asks the peer for nothing by itself, so without a check it would
 /// open for any name, or tell which ones it doesn't open for.
 #[tokio::test]

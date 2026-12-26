@@ -102,8 +102,13 @@ impl<T> PeerCallCache<T> {
         // Each may hold megabytes of a peer's choosing, so none outlives its
         // use until the map fills up.
         map.retain(|_, (at, _)| at.elapsed() < self.ttl);
-        if map.len() >= CACHE_ENTRIES {
-            map.clear();
+        if map.len() >= CACHE_ENTRIES && !map.contains_key(&key) {
+            // Only the oldest: emptying the map would send every reader of every
+            // peer back to it whenever one account visits enough repos.
+            let oldest = map.iter().min_by_key(|(_, (at, _))| *at).map(|(key, _)| key.clone());
+            if let Some(oldest) = oldest {
+                map.remove(&oldest);
+            }
         }
         map.insert(key, (Instant::now(), outcome));
     }
