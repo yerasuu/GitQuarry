@@ -11,7 +11,8 @@
 //! the operator's word as an explicit flag instead of guessing.
 
 use anyhow::{Context, Result, bail};
-use gitquarry_core::migrations::Step;
+use gitquarry_core::crypto::Cipher;
+use gitquarry_core::migrations::{MIGRATIONS, Migration, Outcome, Step};
 use gitquarry_core::{config, migrations, storage};
 use std::sync::Arc;
 use tracing::{info, warn};
@@ -97,30 +98,19 @@ pub async fn run(rest: &[String]) -> Result<()> {
         stored.min_reader
     );
     let outcomes = if apply {
-        migrations::run_pending(&backend, &cipher, step).await?
+        migrations::run_pending(&backend, &cipher, step).await
     } else {
-        migrations::plan(&backend, &cipher, step).await?
+        migrations::plan(&backend, &cipher, step).await
     };
-    report_waiting(
-        migrations::awaiting_contract(backend.as_ref(), &cipher).await?.len(),
-        step,
-    );
     // The contract step rewrites live config/metadata shapes; the rolling
     // step happens on every ordinary startup and would bury the trail.
-    // Recorded even when nothing was pending: the act of running the contract
-    // step is what the trail is for, not the number of objects it changed.
-    let unfinished = outcomes.iter().find(|(_, outcome)| apply && outcome.incomplete > 0);
+    // Recorded even when nothing was pending or the run failed: the act of
+    // running the contract step is what the trail is for, not the number of
+    // objects it changed.
     if apply && step == Step::Contract {
-        let detail = match unfinished {
-            // The run stops at the first one.
-            Some((migration, outcome)) => format!(
-                "contract step incomplete: {} migration(s) applied; {} ({}) left {} item(s) and stays pending",
-                outcomes.len() - 1,
-                migration.version,
-                migration.name,
-                outcome.incomplete
-            ),
-            None => format!("contract step: {} migration(s) applied", outcomes.len()),
+        let detail = match &outcomes {
+            Ok(outcomes) => contract_detail(outcomes),
+            Err(_failed) => failed_contract_detail(backend.as_ref(), &cipher, stored.version).await,
         };
         gitquarry_core::storage::audit::record(
             backend.as_ref(),
@@ -132,6 +122,11 @@ pub async fn run(rest: &[String]) -> Result<()> {
         )
         .await;
     }
+    let outcomes = outcomes?;
+    report_waiting(
+        migrations::awaiting_contract(backend.as_ref(), &cipher).await?.len(),
+        step,
+    );
     if outcomes.is_empty() {
         info!("gitquarry: nothing pending.");
         return Ok(());
@@ -149,7 +144,7 @@ pub async fn run(rest: &[String]) -> Result<()> {
             );
         }
     }
-    if let Some((migration, outcome)) = unfinished {
+    if apply && let Some((migration, outcome)) = unfinished(&outcomes) {
         let still_running = match step {
             Step::Contract => ", or held by a process still running: stop the server and its modules and wait a minute",
             Step::Rolling => "",
@@ -175,6 +170,45 @@ pub async fn run(rest: &[String]) -> Result<()> {
         ),
     }
     Ok(())
+}
+
+/// The migration a run that wrote stopped at, which is its last one.
+fn unfinished<'a>(outcomes: &'a [(&'static Migration, Outcome)]) -> Option<&'a (&'static Migration, Outcome)> {
+    outcomes.iter().find(|(_, outcome)| outcome.incomplete > 0)
+}
+
+/// What the audit trail says of a contract step that ran to its end or stopped at
+/// a migration it left incomplete.
+fn contract_detail(outcomes: &[(&'static Migration, Outcome)]) -> String {
+    match unfinished(outcomes) {
+        Some((migration, outcome)) => format!(
+            "contract step incomplete: {} migration(s) applied; {} ({}) left {} item(s) and stays pending",
+            outcomes.len() - 1,
+            migration.version,
+            migration.name,
+            outcome.incomplete
+        ),
+        None => format!("contract step: {} migration(s) applied", outcomes.len()),
+    }
+}
+
+/// [`contract_detail`] of a run that ended in an error, which doesn't say how far
+/// it got: the revision of the bucket does, `before` being the one it started at.
+async fn failed_contract_detail(backend: &dyn storage::Backend, cipher: &Cipher, before: u32) -> String {
+    let Ok(now) = migrations::stored_version(backend, cipher).await else {
+        return "contract step failed: the bucket couldn't be read to tell how many migrations were applied"
+            .to_string();
+    };
+    let (reached, pending): (Vec<_>, Vec<_>) = MIGRATIONS.iter().partition(|m| m.version <= now.version);
+    let applied = reached.iter().filter(|m| m.version > before).count();
+    match pending.first() {
+        Some(next) => format!(
+            "contract step failed: {applied} migration(s) applied; {} ({}) stays pending",
+            next.version, next.name
+        ),
+        // `stored-formats` is looked at again on a bucket past it.
+        None => format!("contract step failed: {applied} migration(s) applied; none stays pending"),
+    }
 }
 
 /// Read after the run, so it names what the rolling step stopped at.

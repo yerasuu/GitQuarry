@@ -51,6 +51,23 @@ fn migrate_as(config: &Path, actor: &str, args: &[&str]) -> Output {
         .unwrap()
 }
 
+/// The details of the `instance.migrate` entries. The local bucket takes one
+/// process at a time, so no `migrate` can run meanwhile.
+async fn audited(bucket: &Path) -> Vec<String> {
+    let backend = gitquarry_test_support::backend(bucket);
+    let cipher = gitquarry_core::crypto::bootstrap::get_or_create_cipher(backend.as_ref(), "hunter2")
+        .await
+        .unwrap();
+    let entries = gitquarry_core::storage::audit::list_recent(&backend, &cipher)
+        .await
+        .unwrap();
+    entries
+        .into_iter()
+        .filter(|e| e.action == "instance.migrate")
+        .filter_map(|e| e.detail)
+        .collect()
+}
+
 fn log_of(out: &Output) -> String {
     format!(
         "{}{}",
@@ -147,21 +164,36 @@ async fn an_incomplete_contract_step_fails_and_says_so_everywhere() {
         assert!(log.contains(line), "missing {line:?} in:\n{log}");
     }
 
-    let backend = gitquarry_test_support::backend(&bucket);
-    let cipher = gitquarry_core::crypto::bootstrap::get_or_create_cipher(backend.as_ref(), "hunter2")
-        .await
-        .unwrap();
-    let entries = gitquarry_core::storage::audit::list_recent(&backend, &cipher)
-        .await
-        .unwrap();
-    let details: Vec<_> = entries
-        .iter()
-        .filter(|e| e.action == "instance.migrate")
-        .filter_map(|e| e.detail.as_deref())
-        .collect();
     assert_eq!(
-        details,
+        audited(&bucket).await,
         ["contract step incomplete: 0 migration(s) applied; 1 (group-members) left 1 item(s) and stays pending"]
+    );
+}
+
+/// The migrations before the one that failed stay applied, so the trail has to
+/// tell of them.
+#[tokio::test]
+async fn a_contract_step_that_ends_in_an_error_is_in_the_audit_trail() {
+    let dir = tempfile::tempdir().unwrap();
+    let (config, bucket) = started_bucket(dir.path()).await;
+    {
+        let backend = gitquarry_test_support::backend(&bucket);
+        for key in ["repos/damaged/refs.json", "repos/damaged/.conf/config.json"] {
+            let _ = backend
+                .put_cas(key, b"not a sealed record".to_vec(), None)
+                .await
+                .unwrap();
+        }
+    }
+
+    let out = migrate(&config, &["--contract", "--apply", "--previous-release-retired"]);
+    let log = log_of(&out);
+    assert_eq!(out.status.code(), Some(1), "{log}");
+    assert!(log.contains("data migration 3 (reader-floor)"), "{log}");
+
+    assert_eq!(
+        audited(&bucket).await,
+        ["contract step failed: 2 migration(s) applied; 3 (reader-floor) stays pending"]
     );
 }
 
