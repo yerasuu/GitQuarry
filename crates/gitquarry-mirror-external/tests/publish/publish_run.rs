@@ -8,10 +8,11 @@ use gitquarry_mirror_external::access::RefSyncStatus;
 use gitquarry_mirror_external::publish::filter::{FilterConfig, FilterMode};
 use gitquarry_mirror_external::publish::log::{self, RunOutcome};
 use gitquarry_mirror_external::publish::preview::{RefPreview, preview};
-use gitquarry_mirror_external::publish::run::publish_mirror_now;
+use gitquarry_mirror_external::publish::run::{publish_mirror_now, publish_repo_mirrors};
 use gitquarry_mirror_external::publish::{self, MirrorToken, PublishMirror, Publisher, UnmappedPolicy};
 use gitquarry_test_support::{Work, ctx, git};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 const MIT: &str = "SPDX-License-Identifier: MIT\n\nPermission is hereby granted...\n";
 const TOKEN: &str = "s3cr3t-publish-token";
@@ -538,4 +539,49 @@ async fn a_snapshot_preview_judges_only_the_branches_a_run_publishes() {
     let (passed, run) = preview_and_run(&fx).await;
     assert!(run.is_err());
     assert!(!passed, "a run with no branch publishes nothing");
+}
+
+/// Its forge doesn't resolve, so a run that starts leaves a record of its failure.
+#[tokio::test]
+async fn a_mirror_or_repo_another_process_has_just_turned_off_is_not_published() {
+    for delete_repo in [false, true] {
+        let fx = Fixture::new().await;
+        let uid = &fx.repo.uid;
+        let bucket = fx.ctx.backend();
+        gitquarry_test_support::repo_config(bucket.as_ref(), &fx.ctx.cipher, uid, "alice/private").await;
+        let (mut mirror, _) = publish::get(&fx.ctx, uid, &fx.mirror.id).await.unwrap().unwrap();
+        mirror.enabled = true;
+        let (_, etag) = publish::get(&fx.ctx, uid, &mirror.id).await.unwrap().unwrap();
+        let _ = publish::update(&fx.ctx, uid, &mirror, &etag).await.unwrap();
+        let server = AppContext {
+            backend: Arc::new(s3db::CachedBackend::new(fx.ctx.backend(), s3db::CacheConfig::default())),
+            ..ctx(&fx._root.path().join("server"))
+        };
+        let repo = server.resolve_repo("alice/private").await.unwrap().unwrap();
+        repo.remote.get_repo_config().await.unwrap();
+        publish::list_with_etags(&server, uid).await.unwrap();
+        if delete_repo {
+            let (mut config, etag) = fx.repo.remote.get_repo_config().await.unwrap();
+            config.deleted_at = Some(1);
+            let backend = fx.ctx.backend();
+            let cipher = &fx.ctx.cipher;
+            let _ = gitquarry_core::storage::settings::put_repo_config(
+                backend.as_ref(),
+                uid.as_str(),
+                &config,
+                etag.as_deref(),
+                cipher,
+            )
+            .await
+            .unwrap();
+        } else {
+            let (_, etag) = publish::get(&fx.ctx, uid, &mirror.id).await.unwrap().unwrap();
+            mirror.enabled = false;
+            let _ = publish::update(&fx.ctx, uid, &mirror, &etag).await.unwrap();
+        }
+
+        publish_repo_mirrors(&server, &repo).await.unwrap();
+
+        assert!(fx.log().await.runs.is_empty(), "delete_repo: {delete_repo}");
+    }
 }

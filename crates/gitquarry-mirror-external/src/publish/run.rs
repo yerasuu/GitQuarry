@@ -81,9 +81,23 @@ pub async fn publish_repo_mirrors(ctx: &AppContext, resolved: &ResolvedRepo) -> 
         debug!(target: "publish", repo = %resolved.uid, "not published: another instance on this bucket is at this repo's mirrors");
         return Ok(());
     };
+    // What is published can't be taken back, so what follows goes past the read
+    // cache: another process may have just deleted the repo, disabled a mirror
+    // or excluded a path from it.
+    if resolved.remote.get_repo_config_uncached().await?.deleted_at.is_some() {
+        return Ok(());
+    }
     let publish_enabled = async {
-        for (mirror, _etag) in mirrors.iter().filter(|(mirror, _etag)| mirror.enabled) {
-            if let Err(e) = publish_once(ctx, resolved, mirror).await {
+        for (listed, _etag) in mirrors.iter().filter(|(mirror, _etag)| mirror.enabled) {
+            let mirror = match super::get_latest(ctx, &resolved.uid, &listed.id).await {
+                Ok(Some((mirror, _etag))) if mirror.enabled => mirror,
+                Ok(_) => continue,
+                Err(e) => {
+                    warn!(target: "publish", repo = %resolved.uid, mirror = %listed.id, error = %without_contents(&e), "couldn't read the publish mirror, not published");
+                    continue;
+                }
+            };
+            if let Err(e) = publish_once(ctx, resolved, &mirror).await {
                 warn!(
                     target: "publish",
                     repo = %resolved.uid,

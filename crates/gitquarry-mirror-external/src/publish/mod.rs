@@ -35,6 +35,7 @@ use crate::validate::{
 };
 use anyhow::{Context, Result, bail};
 use gitquarry_core::app::AppContext;
+use gitquarry_core::storage::Backend;
 use gitquarry_core::storage::history::{forget_deleted_history, names_with_deleted_history};
 use gitquarry_core::storage::uid::Uid;
 use gitquarry_core::storage::{Cas, REPOS_PREFIX};
@@ -376,8 +377,22 @@ pub async fn update(ctx: &AppContext, uid: &Uid, mirror: &PublishMirror, expecte
 }
 
 pub async fn get(ctx: &AppContext, uid: &Uid, mirror_id: &str) -> Result<Option<(PublishMirror, String)>> {
+    get_from(ctx.backend().as_ref(), ctx, uid, mirror_id).await
+}
+
+/// [`get`] past the read cache, for a run nobody is there to watch.
+async fn get_latest(ctx: &AppContext, uid: &Uid, mirror_id: &str) -> Result<Option<(PublishMirror, String)>> {
+    get_from(ctx.latest_backend().as_ref(), ctx, uid, mirror_id).await
+}
+
+async fn get_from(
+    backend: &dyn Backend,
+    ctx: &AppContext,
+    uid: &Uid,
+    mirror_id: &str,
+) -> Result<Option<(PublishMirror, String)>> {
     let (mirror, etag) = publish_mirrors_collection(uid)
-        .get(ctx.backend().as_ref(), &ctx.cipher, mirror_id)
+        .get(backend, &ctx.cipher, mirror_id)
         .await?;
     Ok(mirror.zip(etag))
 }
