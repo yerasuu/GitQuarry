@@ -14,11 +14,9 @@ use gitquarry_wire::time::now_stamp;
 use gitquarry_wire::tracker::WorkflowState;
 use s3db::Cas;
 
-/// Duplicated from `gitquarry_core::domain::pull_request::closing_issue_numbers`
-/// — a small, pure text-parsing function, no I/O, not worth a shared crate
-/// (same reasoning `gitquarry-graph-validate`'s design explicitly *rejected*
-/// for the DFS cycle check, which is non-trivial enough to justify a crate —
-/// this doesn't clear that bar).
+/// The words that make merging a merge request close issue `N` when its title
+/// or description has one right before `#N`, ignoring case. A longer word comes
+/// before any it starts with: [`closing_issue_numbers`] takes the first match.
 const CLOSING_KEYWORDS: &[&str] = &[
     "closes", "closed", "close", "fixes", "fixed", "fix", "resolves", "resolved", "resolve",
 ];
