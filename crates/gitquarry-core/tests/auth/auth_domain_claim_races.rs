@@ -11,7 +11,9 @@ use gitquarry_core::storage::entities::Visibility;
 use gitquarry_i18n::Locale;
 use gitquarry_test_support::crossed::Crossed;
 use gitquarry_test_support::interrupted::{Before, Interrupted};
-use gitquarry_test_support::{account, ctx};
+use gitquarry_test_support::undeletable::refusing_deletes;
+use gitquarry_test_support::{account, avatar, ctx};
+use s3db::Entity;
 use std::sync::Arc;
 
 const KEY: &str = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBI0nMr+cSaXUL1TPRVN35CkOEigmuVzAYqDCPMHnCcO laptop";
@@ -454,4 +456,36 @@ async fn an_account_and_a_repo_that_take_one_name_at_once_are_not_both_refused()
     assert!(repo.unwrap().is_none());
     assert!(lab.user("alice").await.is_some());
     assert!(lab.calm.resolve_repo("alice").await.unwrap().is_none());
+}
+
+/// The name is taken and the new account gone, whatever the bucket keeps of
+/// one deleted before.
+#[tokio::test]
+async fn an_account_taken_back_is_not_said_to_stay_for_what_older_ones_left() {
+    for kept in [".conf/users/.history/", "avatars/"] {
+        let lab = Lab::new(&["old"]).await;
+        User::delete(lab.calm.backend.as_ref(), &lab.calm.cipher, "old")
+            .await
+            .unwrap();
+        // Of an earlier alice, deleted by a version that left it.
+        account(&lab.calm, "alice", None).await;
+        avatar(&lab.calm, "alice").await;
+        let (_, etag) = access::get_user(lab.calm.backend.as_ref(), &lab.calm.cipher, "alice")
+            .await
+            .unwrap();
+        let gone = access::delete_user_object(lab.calm.backend.as_ref(), "alice", &etag.unwrap()).await;
+        assert_eq!(gone.unwrap(), Cas::Ok);
+        access::release_namespace(lab.calm.backend.as_ref(), "alice").await;
+        let other = Arc::clone(&lab.calm);
+        let reservation = access::namespace_reservation_key("alice").unwrap();
+        let (busy, bucket) = lab.interrupted(Before::Put, reservation, async move {
+            repo_called_alice(&other).await;
+        });
+
+        let created = user::create(&refusing_deletes(busy, kept), newcomer(None, None)).await;
+
+        assert!(bucket.happened().await);
+        assert_eq!(created.unwrap(), None, "{kept}");
+        assert_no_account_alice(&lab).await;
+    }
 }

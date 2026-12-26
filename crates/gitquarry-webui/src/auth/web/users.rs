@@ -156,14 +156,10 @@ pub struct UsersForm {
 }
 
 /// What to tell of a delete that left something behind in the bucket, `None` if
-/// the user wasn't deleted. Creating a user can fail with the same errors, when
-/// it deletes again the account it had just made: that isn't a deletion anybody
-/// asked for.
+/// the user wasn't deleted.
 fn kept_after_delete(e: &AppError, form: &UsersForm, locale: gitquarry_i18n::Locale) -> Option<String> {
     use gitquarry_i18n::web::auth::users as t;
-    if form.action != "delete_user" {
-        None
-    } else if e.is::<AvatarImageKept>() {
+    if e.is::<AvatarImageKept>() {
         Some(t::avatar_image_kept(locale, &form.username))
     } else if e.is::<ArchivedCredentialsKept>() {
         Some(t::archived_credentials_kept(locale, &form.username))

@@ -183,7 +183,7 @@ pub async fn create(ctx: &AppContext, new_user: NewUser<'_>) -> Result<Option<Ca
             .await
             .context("user created, but the claim on their key couldn't be confirmed: add the key again")?
     {
-        delete(ctx, username)
+        undo_create(ctx, username)
             .await
             .context("another account took the key meanwhile, and the user just created couldn't be removed")?;
         return Ok(None);
@@ -193,7 +193,7 @@ pub async fn create(ctx: &AppContext, new_user: NewUser<'_>) -> Result<Option<Ca
             .await
             .context("user created, but the claim on their email couldn't be confirmed: clear it and set it again")?
     {
-        delete(ctx, username)
+        undo_create(ctx, username)
             .await
             .context("another account took the email meanwhile, and the user just created couldn't be removed")?;
         return Ok(None);
@@ -202,12 +202,26 @@ pub async fn create(ctx: &AppContext, new_user: NewUser<'_>) -> Result<Option<Ca
     // this account's reservation the same way, and of the two it is the repo
     // that gives up.
     if settings::repo_name_kept_since(ctx.backend().as_ref(), username).await? {
-        delete(ctx, username)
+        undo_create(ctx, username)
             .await
             .context("a repo took the name meanwhile, and the user just created couldn't be removed")?;
         return Ok(None);
     }
     Ok(Some(cas))
+}
+
+/// [`delete`] of the user [`create`] has just made. What a delete can leave in
+/// the bucket isn't theirs but of users deleted before, so it is no failure
+/// here; it is in the log.
+///
+/// # Errors
+///
+/// The user is still there.
+async fn undo_create(ctx: &AppContext, username: &str) -> Result<()> {
+    match delete(ctx, username).await {
+        Err(e) if e.is::<ArchivedCredentialsKept>() || e.is::<AvatarImageKept>() => Ok(()),
+        deleted => deleted,
+    }
 }
 
 /// Revokes the user's federation tokens, deletes the user object (the one
