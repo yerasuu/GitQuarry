@@ -27,6 +27,8 @@
 //!   confirms its new packs in a fresh listing first), or once no ref can come to need it: the repack lists
 //!   the packs, then [`RepoStore::fence_writers`], then reads the refs. There is no retired prefix yet: the grace period
 //!   before a physical delete is the catalog's job (#588, phase 3) and belongs in this module.
+//!   The bucket may delete a `.pack` and keep its `.idx`, which is in no list of packs then: see
+//!   [`RepoStore::delete_lone_indexes`].
 //! - **AAD is the object's own key.** Moving a pack to another key is a decrypt and re-seal, never a byte
 //!   copy, so a retirement by key prefix would cost a full rewrite.
 
@@ -227,6 +229,50 @@ impl<'a> RepoStore<'a> {
             })
             .collect();
         Ok(names.into_iter().collect())
+    }
+
+    /// The keys of the `.idx` listed without their `.pack`.
+    pub(crate) async fn list_lone_indexes(&self) -> Result<Vec<String>> {
+        let prefix = self.remote.key(&format!("{PACK_PREFIX}/pack-"));
+        let keys: HashSet<String> = list_all_keys(self.remote.backend.as_ref(), &prefix)
+            .await?
+            .into_iter()
+            .collect();
+        let is_lone = |key: &String| {
+            key.strip_suffix(".idx")
+                .is_some_and(|base| !keys.contains(&format!("{base}.pack")))
+        };
+        Ok(keys.iter().filter(|key| is_lone(key)).cloned().collect())
+    }
+
+    /// Deletes those of `found`, a [`Self::list_lone_indexes`] of before this
+    /// call, that still have no `.pack`, and returns how many.
+    ///
+    /// One listing isn't enough: a page or a directory read while a pack is
+    /// uploaded can have its `.idx` and not the `.pack` that landed before. Once
+    /// an `.idx` was seen its `.pack` had landed, so a listing begun later that
+    /// lacks it means that it was deleted. A copy of a whole repo, as a restore
+    /// makes, may write the `.idx` first; losing it then costs what
+    /// [`Self::download_pack`] does without one.
+    ///
+    /// # Errors
+    ///
+    /// The bucket couldn't be listed, or it kept some of them.
+    pub(crate) async fn delete_lone_indexes(&self, found: &[String]) -> Result<usize> {
+        if found.is_empty() {
+            return Ok(0);
+        }
+        let mut lone = self.list_lone_indexes().await?;
+        lone.retain(|key| found.contains(key));
+        if !lone.is_empty() {
+            self.remote
+                .backend
+                .delete_many(&lone)
+                .await
+                .and_then(all_deleted)
+                .context("deleting the .idx whose .pack is gone")?;
+        }
+        Ok(lone.len())
     }
 
     /// Uploads `.pack` then `.idx`. That order matters: git only considers a

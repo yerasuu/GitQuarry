@@ -55,7 +55,7 @@ pub struct PackStats {
 
 #[derive(Debug)]
 pub enum RepackOutcome {
-    /// One pack or none: nothing was written or deleted.
+    /// One pack or none: no pack was written or deleted.
     AlreadyPacked(PackStats),
     Repacked {
         before: PackStats,
@@ -86,6 +86,9 @@ pub enum RepackOutcome {
 /// It runs with the lock held, so it must not take this repo's lock itself. The
 /// backend it gets is read-only and never answers from the read cache, where a
 /// record another process has just written may be missing.
+///
+/// It also deletes each `.idx` whose `.pack` is gone, as [`delete_lone_indexes`]
+/// does, and only logs a failure to: nothing reads them.
 ///
 /// Afterwards the repo's best-effort `pack_bytes` counter is set to the
 /// measured total with a CAS, correcting the drift `mirror::hook` (which only
@@ -136,6 +139,24 @@ pub(super) async fn repack_repo_spawned(
     finish(copy, &kept, backend.as_ref(), cipher, repo_uid, max_pack_size_bytes).await
 }
 
+/// Deletes each `.idx` of the repo whose `.pack` is gone, as a bucket leaves it
+/// that deleted only the `.pack` of an old pack, and returns how many. For a
+/// repo that needs no [`repack_repo`], which does it too.
+///
+/// # Errors
+///
+/// The bucket couldn't be listed, or it kept some of them.
+pub async fn delete_lone_indexes(backend: &Arc<dyn Backend>, cipher: &Arc<Cipher>, repo_uid: &Uid) -> Result<usize> {
+    let remote = Remote::new(
+        Arc::clone(backend),
+        format!("{}/{repo_uid}", storage::REPOS_PREFIX),
+        Arc::clone(cipher),
+    );
+    let store = remote.store();
+    let found = store.list_lone_indexes().await?;
+    store.delete_lone_indexes(&found).await
+}
+
 enum Prepared {
     AlreadyPacked(PackStats),
     Ready(ThrowawayCopy),
@@ -166,12 +187,19 @@ async fn prepare(
     );
 
     let store = remote.store();
+    let lone_indexes = store.list_lone_indexes().await?;
     let old_packs = store.list_pack_names().await?;
     let before = pack_stats(backend.as_ref(), repo_uid).await?;
-    if old_packs.len() <= 1 {
+    let is_packed = old_packs.len() <= 1;
+    if !is_packed {
+        store.fence_writers().await.context("nothing was repacked or deleted")?;
+    }
+    if let Err(e) = store.delete_lone_indexes(&lone_indexes).await {
+        warn!(repo = %repo_uid, error = %without_contents(&e), "pack indexes without their pack not deleted from the bucket");
+    }
+    if is_packed {
         return Ok(Prepared::AlreadyPacked(before));
     }
-    store.fence_writers().await.context("nothing was repacked or deleted")?;
 
     let mirror = tempfile::tempdir().context("creating temp directory")?;
     let mirror_path = mirror.path();

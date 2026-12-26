@@ -5,6 +5,7 @@ use gitquarry_core::maintenance::repack::{KeptObject, RepackOutcome, repack_repo
 use gitquarry_core::storage::Backend;
 use gitquarry_core::storage::uid::Uid;
 use gitquarry_core::{git, mirror, storage};
+use gitquarry_test_support::interrupted::{Before, Interrupted};
 use gitquarry_test_support::undeletable::Undeletable;
 use gitquarry_test_support::{Work, ctx};
 use std::path::Path;
@@ -493,4 +494,75 @@ async fn a_repack_replaces_a_pack_that_has_no_index_and_keeps_what_it_held() {
     for sha in [&head, &orphan] {
         assert!(git::objects_complete(copy.path(), sha).await.unwrap());
     }
+}
+
+/// The key of an `.idx` alone, as a bucket leaves it that deleted only the
+/// `.pack`.
+async fn lone_index(ctx: &AppContext, repo: &ResolvedRepo) -> String {
+    let key = format!("repos/{}/objects/pack/pack-{}.idx", repo.uid, "a".repeat(40));
+    let _ = ctx.backend.put_cas(&key, b"index".to_vec(), None).await.unwrap();
+    key
+}
+
+#[tokio::test]
+async fn a_repack_deletes_an_index_whose_pack_is_gone() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = ctx(dir.path());
+    let (repo, ..) = two_packs(&ctx).await;
+
+    // The second one finds a single pack, and nothing to consolidate.
+    for _ in 0..2 {
+        let lone = lone_index(&ctx, &repo).await;
+        repack_repo(
+            &ctx.backend,
+            &ctx.cipher,
+            &repo.uid,
+            git::DEFAULT_MAX_PACK_SIZE_BYTES,
+            &ctx.locks,
+            nothing_kept,
+        )
+        .await
+        .unwrap();
+
+        let left = indexes(&ctx, &repo).await;
+        assert!(!left.contains(&lone), "{left:?}");
+        assert_eq!(left.len(), 1, "{left:?}");
+        assert_eq!(repo.remote.list_pack_names().await.unwrap().len(), 1);
+    }
+}
+
+/// A listing that isn't of one moment can see the end of an upload and not its
+/// beginning.
+#[tokio::test]
+async fn a_repack_leaves_an_index_whose_pack_a_later_listing_has() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = ctx(dir.path());
+    let (repo, ..) = two_packs(&ctx).await;
+    let idx = lone_index(&ctx, &repo).await;
+    let pack = idx.replace(".idx", ".pack");
+    let (bucket, landed) = (Arc::clone(&ctx.backend), pack.clone());
+    let manifest = format!("repos/{}/refs.json", repo.uid);
+    let backend = Arc::new(Interrupted::new(
+        Arc::clone(&ctx.backend),
+        Before::Put,
+        manifest,
+        async move {
+            let _ = bucket.put_cas(&landed, b"pack".to_vec(), None).await.unwrap();
+        },
+    ));
+    let bucket: Arc<dyn Backend> = backend.clone();
+
+    // Whatever comes of the repack: this pack is none git can read.
+    let _ = repack_repo(
+        &bucket,
+        &ctx.cipher,
+        &repo.uid,
+        git::DEFAULT_MAX_PACK_SIZE_BYTES,
+        &ctx.locks,
+        nothing_kept,
+    )
+    .await;
+
+    assert!(backend.happened().await);
+    assert!(indexes(&ctx, &repo).await.contains(&idx));
 }

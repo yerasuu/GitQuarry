@@ -27,6 +27,9 @@ landed, and only then deletes the old ones. Rewrites refs.json with the
 same refs, so that pushes in progress notice -- the served content doesn't
 change, only how it's packed underneath.
 
+--apply also deletes any .idx whose .pack is gone, which a bucket can leave
+when it deletes an old pack only in part, even with nothing to consolidate.
+
 Objects no ref reaches are dropped, except those of a branch or tag an
 external mirror deleted, or a sha a forced mirror sync overwrote, whose
 record is still within the mirror's applied_retention_days (30 by default):
@@ -96,6 +99,12 @@ pub async fn run(
             "gitquarry: '{repo}' already has {} pack(s), nothing to consolidate.",
             before.count
         );
+        if apply {
+            let deleted = core_repack::delete_lone_indexes(&ctx.backend, &ctx.cipher, repo_uid).await?;
+            if deleted > 0 {
+                info!("gitquarry: {deleted} pack index(es) without their pack deleted.");
+            }
+        }
         return Ok(());
     }
     info!(

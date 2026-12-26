@@ -38,3 +38,26 @@ async fn pushes_get_the_repo_repacked_once_it_has_the_configured_packs() {
     git(work.path(), &["clone", "-q", &url, "copy"]).await;
     assert_eq!(git(&work.path().join("copy"), &["rev-parse", "HEAD"]).await, head);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn repack_deletes_an_index_without_its_pack_with_nothing_to_consolidate() {
+    let dir = tempfile::tempdir().unwrap();
+    let instance = Instance::new(dir.path(), "");
+    instance.ok(&["init"], "");
+    let ctx = instance.ctx().await;
+    gitquarry_test_support::user(&ctx, "alice", false).await;
+    instance.ok(&["repo", "create", "alice/proj"], "");
+    let repo = ctx.resolve_repo("alice/proj").await.unwrap().unwrap();
+    let prefix = format!("repos/{}/objects/pack/", repo.uid);
+    let idx = format!("{prefix}pack-{}.idx", "a".repeat(40));
+    let _ = ctx.backend.put_cas(&idx, b"index".to_vec(), None).await.unwrap();
+
+    for (args, left) in [
+        (&["repack", "alice/proj"][..], 1),
+        (&["repack", "alice/proj", "--apply"], 0),
+    ] {
+        instance.ok(args, "");
+        let listed = ctx.backend.list_prefix(&prefix).await.unwrap();
+        assert_eq!(listed.len(), left, "{args:?}: {listed:?}");
+    }
+}
