@@ -57,16 +57,16 @@ impl Bucket {
         key.clone()
     }
 
+    async fn replace(&self, key: &str, sealed: Vec<u8>) {
+        let (_, etag) = self.backend.get(key).await.unwrap();
+        let _ = self.backend.put_cas(key, sealed, etag.as_deref()).await.unwrap();
+    }
+
     /// Leaves the bucket as 0.7.0 does after the same upload, and returns the
     /// object's key.
     async fn uploaded_by_the_previous_release(&self) -> String {
         let key = self.upload().await;
-        let (_, etag) = self.backend.get(&key).await.unwrap();
-        let _ = self
-            .backend
-            .put_cas(&key, seal_unbound(&key, CONTENT), etag.as_deref())
-            .await
-            .unwrap();
+        self.replace(&key, seal_unbound(&key, CONTENT)).await;
         let _ = self.backend.delete(".conf/data-version.json").await.unwrap();
         key
     }
@@ -91,23 +91,22 @@ impl Bucket {
     }
 }
 
-/// `Cipher::seal_stream` as s3db 0.6.3 has it, for less than a chunk.
+/// `Cipher::seal_stream` as s3db 0.6.3 has it.
 fn seal_unbound(key: &str, plain: &[u8]) -> Vec<u8> {
-    let nonce = [9; 24];
-    let aad = format!("{key}\0stream\0{}\00", plain.len());
-    let ciphertext = XChaCha20Poly1305::new(&KEY.into())
-        .encrypt(
-            &XNonce::from(nonce),
-            Payload {
-                msg: plain,
-                aad: aad.as_bytes(),
-            },
-        )
-        .unwrap();
+    let cipher = XChaCha20Poly1305::new(&KEY.into());
     let mut sealed = [b"GQCSTRM1".as_slice(), &(plain.len() as u64).to_le_bytes()].concat();
-    sealed.extend((ciphertext.len() as u32).to_le_bytes());
-    sealed.extend(nonce);
-    sealed.extend(ciphertext);
+    for (index, chunk) in plain.chunks(4 * 1024 * 1024).enumerate() {
+        let nonce = [index as u8; 24];
+        let aad = format!("{key}\0stream\0{}\0{index}", plain.len());
+        let payload = Payload {
+            msg: chunk,
+            aad: aad.as_bytes(),
+        };
+        let ciphertext = cipher.encrypt(&XNonce::from(nonce), payload).unwrap();
+        sealed.extend((ciphertext.len() as u32).to_le_bytes());
+        sealed.extend(nonce);
+        sealed.extend(ciphertext);
+    }
     sealed
 }
 
@@ -187,26 +186,74 @@ async fn the_first_upload_shuts_the_previous_release_out() {
     assert_eq!(bucket.revision().await, (0, STREAM_READER_FLOOR));
 }
 
-/// Too large for s3db to rewrite in memory. It stays readable, and holding the
-/// migration back for it would hold every later one back for good.
+/// More than s3db rewrites in memory.
 #[tokio::test]
-async fn an_object_too_large_to_rewrite_does_not_keep_the_migration_pending() {
+async fn a_large_object_is_sealed_again_too() {
+    let content = vec![7; 65 * 1024 * 1024];
     let bucket = Bucket::new();
     let key = bucket.uploaded_by_the_previous_release().await;
-    let mut sealed = sealed_bytes(&bucket, &key).await;
-    sealed.resize(65 * 1024 * 1024, 0);
-    let etag = bucket.backend.get(&key).await.unwrap().1;
-    let _ = bucket.backend.put_cas(&key, sealed, etag.as_deref()).await.unwrap();
+    bucket.replace(&key, seal_unbound(&key, &content)).await;
 
     let applied = migrations::run_pending(&bucket.backend, &bucket.cipher, Step::Contract)
         .await
         .unwrap();
 
     let outcome = &applied.last().unwrap().1;
-    assert_eq!(outcome.incomplete, 0, "{outcome:?}");
-    assert!(outcome.summary.contains("1 large object(s) kept"), "{outcome:?}");
-    assert_eq!(bucket.layout(&key).await, SealedLayout::UnboundStream);
+    assert_eq!((outcome.changed, outcome.incomplete), (1, 0), "{outcome:?}");
+    assert_eq!(bucket.layout(&key).await, SealedLayout::BoundStream);
+    assert!(bucket.download().await == content);
     assert_eq!(bucket.revision().await.0, CURRENT_DATA_VERSION);
+}
+
+/// The only copy there is, so it is never replaced by what could be read of it.
+#[tokio::test]
+async fn a_large_object_that_does_not_open_is_left_and_keeps_the_migration_pending() {
+    let bucket = Bucket::new();
+    let key = bucket.uploaded_by_the_previous_release().await;
+    let mut sealed = sealed_bytes(&bucket, &key).await;
+    sealed.resize(65 * 1024 * 1024, 0);
+    bucket.replace(&key, sealed.clone()).await;
+
+    let applied = migrations::run_pending(&bucket.backend, &bucket.cipher, Step::Contract)
+        .await
+        .unwrap();
+
+    assert_eq!(applied.last().unwrap().1.incomplete, 1, "{applied:?}");
+    assert_eq!(bucket.revision().await.0, PREVIOUS_RELEASE_REVISION);
+    assert!(sealed_bytes(&bucket, &key).await == sealed);
+}
+
+/// As a restore leaves it: the objects of an old backup in a bucket that is
+/// past the migration.
+#[tokio::test]
+async fn the_contract_step_takes_what_turns_up_after_the_migration() {
+    let bucket = Bucket::new();
+    let key = bucket.upload().await;
+    migrations::run_pending(&bucket.backend, &bucket.cipher, Step::Contract)
+        .await
+        .unwrap();
+    assert_eq!(bucket.revision().await.0, CURRENT_DATA_VERSION);
+    bucket.replace(&key, seal_unbound(&key, CONTENT)).await;
+
+    let rolling = migrations::plan(&bucket.backend, &bucket.cipher, Step::Rolling)
+        .await
+        .unwrap();
+    assert!(rolling.is_empty(), "{rolling:?}");
+    let planned = migrations::plan(&bucket.backend, &bucket.cipher, Step::Contract)
+        .await
+        .unwrap();
+    assert_eq!(planned.len(), 1, "{planned:?}");
+    assert_eq!(bucket.layout(&key).await, SealedLayout::UnboundStream);
+
+    migrations::run_pending(&bucket.backend, &bucket.cipher, Step::Contract)
+        .await
+        .unwrap();
+    assert_eq!(bucket.layout(&key).await, SealedLayout::BoundStream);
+    assert_eq!(bucket.download().await, CONTENT);
+    let again = migrations::run_pending(&bucket.backend, &bucket.cipher, Step::Contract)
+        .await
+        .unwrap();
+    assert!(again.is_empty(), "{again:?}");
 }
 
 #[tokio::test]

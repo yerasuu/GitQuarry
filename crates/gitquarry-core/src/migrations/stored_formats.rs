@@ -10,14 +10,21 @@
 //! Contract: the previous release can't read a resealed stream. The bucket's
 //! key is proven by the caller, who has opened the cipher from the wrapped data
 //! key, and each object is opened before it is sealed again.
+//!
+//! `s3db::compat` holds each object in memory, so it leaves the large ones, which
+//! are rewritten here through files.
 
 use super::{Mode, Outcome, STREAM_READER_FLOOR};
 use crate::crypto::Cipher;
 use crate::storage::Backend;
 use anyhow::{Context, Result};
+use gitquarry_wire::without_contents;
 use s3db::compat::{ApplyOptions, CheckOptions, Step, StepOutcome, apply, check};
 use std::sync::Arc;
-use tracing::warn;
+use tempfile::TempPath;
+use tokio::fs::File;
+use tokio::io::AsyncWriteExt;
+use tracing::{info, warn};
 
 /// Not `Step::SettleDeletes`, which has to be told every collection there is,
 /// while gitquarry builds one per repo, issue and mirror: a delete that wasn't
@@ -49,6 +56,18 @@ pub async fn run(backend: &Arc<dyn Backend>, cipher: &Arc<Cipher>, mode: Mode) -
     }
 }
 
+/// What a bucket at this revision may still hold in an older format, `None` for
+/// nothing: `gitquarry restore` puts back objects as an earlier release sealed
+/// them, and a stamped migration doesn't run again for those.
+///
+/// # Errors
+///
+/// The bucket couldn't be read.
+pub(super) async fn left_behind(backend: &dyn Backend, cipher: &Cipher) -> Result<Option<Outcome>> {
+    let found = report(backend, cipher).await?;
+    Ok((found.changed > 0).then_some(found))
+}
+
 async fn report(backend: &dyn Backend, cipher: &Cipher) -> Result<Outcome> {
     let found = check(backend, Some(cipher), &CheckOptions::default())
         .await
@@ -77,6 +96,43 @@ async fn stored_size(backend: &dyn Backend, key: &str) -> Result<u64> {
     Ok(found.map_or(0, |(_, size)| *size))
 }
 
+fn scratch_file() -> Result<TempPath> {
+    let file = tempfile::Builder::new().prefix(".gitquarry-reseal-").tempfile();
+    Ok(file.context("creating a scratch file")?.into_temp_path())
+}
+
+/// Seals the stream at `key` again, one chunk in memory at a time. It takes twice
+/// its size in the system's temp dir meanwhile.
+///
+/// The write isn't conditional, which no backend offers for a stream: everything
+/// this large has its content in its name or a name of its own, so whatever is at
+/// `key` by then has the same content. The new copy is read back whole first,
+/// since it replaces the only one there is.
+///
+/// # Errors
+///
+/// It doesn't open, or the bucket or the temp dir failed; it is as it was then.
+async fn reseal_large(backend: &dyn Backend, cipher: &Cipher, key: &str) -> Result<()> {
+    let sealed = scratch_file()?;
+    let resealed = scratch_file()?;
+    backend.get_stream(key, &sealed).await?;
+    let mut input = File::open(&sealed).await.context("opening the downloaded object")?;
+    let mut output = File::create(&resealed).await.context("opening the scratch file")?;
+    cipher.reseal_stream(key, &mut input, &mut output).await?;
+    output.shutdown().await.context("writing the object sealed again")?;
+    drop(sealed);
+    let mut written = File::open(&resealed).await.context("reopening the scratch file")?;
+    cipher
+        .open_stream_to(key, &mut written, &mut tokio::io::sink())
+        .await
+        .context("checking the object sealed again")?;
+    // Deleted meanwhile: it would come back with nothing to refer to it.
+    if stored_size(backend, key).await? == 0 {
+        return Ok(());
+    }
+    backend.put_stream(key, &resealed).await
+}
+
 async fn rewrite(backend: &dyn Backend, cipher: &Cipher) -> Result<Outcome> {
     super::raise_reader_floor(backend, cipher, STREAM_READER_FLOOR).await?;
     let options = ApplyOptions::default().with_steps(STEPS);
@@ -99,25 +155,31 @@ async fn rewrite(backend: &dyn Backend, cipher: &Cipher) -> Result<Outcome> {
             }
         }
     }
-    let mut kept = 0;
+    let mut large = 0;
     for left in &done.unmigrated {
+        // The only reason `apply` has to leave one over its limit.
+        if left.step == Step::ResealOlderFormats && stored_size(backend, &left.key).await? > options.max_object_bytes {
+            info!(key = left.key, "sealing a large object again");
+            match reseal_large(backend, cipher, &left.key).await {
+                Ok(()) => large += 1,
+                Err(e) => {
+                    warn!(key = left.key, error = %without_contents(&e), "a large object is left as an older release stored it");
+                    outcome.incomplete += 1;
+                }
+            }
+            continue;
+        }
         warn!(
             step = left.step.name(),
             key = left.key,
             reason = left.reason,
             "left as an older release stored it"
         );
-        // One that s3db holds too large to rewrite stays so however often this runs.
-        if left.step == Step::ResealOlderFormats && stored_size(backend, &left.key).await? > options.max_object_bytes {
-            kept += 1;
-        } else {
-            outcome.incomplete += 1;
-        }
+        outcome.incomplete += 1;
     }
-    if kept > 0 {
-        parts.push(format!(
-            "{kept} large object(s) kept in their older format, which stays readable"
-        ));
+    if large > 0 {
+        outcome.changed += large;
+        parts.push(format!("{} of large objects: {large}", Step::ResealOlderFormats.name()));
     }
     outcome.summary = parts.join(", ");
     Ok(outcome)

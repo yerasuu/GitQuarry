@@ -50,7 +50,8 @@ floor, data revisions per release), `gitquarry_core::migrations::compat`,
    statement, after stopping every process of the previous release:
    servers, `pre-receive-hook`s of their mirrors and operator commands.
    It is idempotent (each migration is, and a second run finds them
-   stamped) and never stamps a pass that didn't finish, as at startup.
+   stamped, except `stored-formats`, which looks for older formats every
+   time) and never stamps a pass that didn't finish, as at startup.
 5. **The reader floor** (`DataVersion::min_reader`, kb #301) is raised only
    through `raise_reader_floor`, before the write that needs it. A floor
    above `PREVIOUS_RELEASE_REVISION` is itself a contract change: a
@@ -68,7 +69,7 @@ floor, data revisions per release), `gitquarry_core::migrations::compat`,
 | 1 | `group-members` (0.5.0) | Contract | Clears `Group` `owners`/`teams` after folding them into `members`; a 0.4.x process reads access only from those fields and keeps writing them after the stamp. At or below `PREVIOUS_RELEASE_REVISION` (3), so the startup still runs it: 0.5.0 and every later release apply it at their own startup, and on a fresh bucket it has nothing to fold. |
 | 2 | `repo-permission-index` (0.6.0) | Expand | Only adds index entries for grants in `User::repos`. A grant 0.5.x writes after the stamp lands without its entry, but access is decided from `User::repos`; it is only hidden from the grid, as before. |
 | 3 | `reader-floor` (0.7.0, the first release with the floor) | Expand | Raises `min_reader` to 3 only on a bucket that already holds an `Unlisted` repo (lazy). 0.6.1 ignores the field and every binary that enforces it is at revision 3 or later, so no running process is shut out. It does mark rollback to 0.6.1 as unsafe for the deploy script, which is the honest answer: 0.6.1 can't decode an `Unlisted` repo. |
-| 4 | `stored-formats` (0.8.0) | Contract | Seals again the packs, LFS objects, release files and packages that 0.7.0 and earlier stored, in the format that binds each chunk to its stream, and gives each tombstone a key of its own (`s3db::compat`). 0.7.0 can't read the new format and keeps writing the old one. Optional in effect: 0.8.0 reads both, so a bucket works the same before and without it. An object of more than 64 MiB is left as it is and named in the log. At startup only on a bucket created by 0.8.0 or later, which has nothing to rewrite. |
+| 4 | `stored-formats` (0.8.0) | Contract | Seals again the packs, LFS objects, release files and packages that 0.7.0 and earlier stored, in the format that binds each chunk to its stream, and gives each tombstone a key of its own (`s3db::compat`). 0.7.0 can't read the new format and keeps writing the old one. Optional in effect: 0.8.0 reads both, so a bucket works the same before and without it. An object of more than 64 MiB is rewritten through two files in the temp dir, each as large as it. The contract step runs it again on a bucket already past it that has older formats, as after restoring a backup of 0.7.0. At startup only on a bucket created by 0.8.0 or later, which has nothing to rewrite. |
 
 A bucket that 0.7.0 has run on therefore has one contract migration pending
 after the update to 0.8.0, and a fresh one has none.

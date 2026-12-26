@@ -163,6 +163,8 @@ const _: () = assert!(READER_FLOOR <= CURRENT_DATA_VERSION);
 pub const STREAM_READER_FLOOR: u32 = 4;
 const _: () = assert!(STREAM_READER_FLOOR <= CURRENT_DATA_VERSION);
 
+const STORED_FORMATS: u32 = 4;
+
 /// Migrations up to this one have nothing to do on a bucket that
 /// [`stored_formats::born_current`] says no release before 0.8.0 wrote to.
 const BORN_CURRENT_REVISION: u32 = 4;
@@ -490,12 +492,18 @@ pub async fn plan(
     for migration in pending_for(backend.as_ref(), cipher, step).await? {
         out.push((migration, run_one(backend, cipher, migration, Mode::Report).await?));
     }
+    if let Some(migration) = stamped_formats(&out, step) {
+        let left = stored_formats::left_behind(backend.as_ref(), cipher).await?;
+        out.extend(left.map(|outcome| (migration, outcome)));
+    }
     Ok(out)
 }
 
 /// Applies the pending migrations `step` covers in order, stamping the
 /// version after each one that finishes cleanly. Idempotent per step: a
-/// second run finds them stamped and does nothing.
+/// second run finds them stamped and does nothing, except that
+/// [`Step::Contract`] runs `stored-formats` again on a bucket that has objects
+/// in an older format, as after a restore.
 ///
 /// `Err` only for a real failure (backend unreachable, decrypt failure) —
 /// that's a startup-stopping condition, same as a wrong passphrase. A pass
@@ -523,7 +531,24 @@ pub async fn run_pending(
         }
         stamp(backend.as_ref(), cipher, migration).await?;
     }
+    if let Some(migration) = stamped_formats(&applied, step)
+        && stored_formats::left_behind(backend.as_ref(), cipher).await?.is_some()
+    {
+        let outcome = stored_formats::run(backend, cipher, Mode::Apply).await?;
+        applied.push((migration, outcome));
+    }
     Ok(applied)
+}
+
+/// `stored-formats`, for a `step` that covers it on a bucket already past it:
+/// neither it nor one before it was in what `step` `ran`.
+fn stamped_formats(ran: &[(&'static Migration, Outcome)], step: Step) -> Option<&'static Migration> {
+    let is_past = ran
+        .iter()
+        .all(|(migration, _outcome)| migration.version > STORED_FORMATS);
+    MIGRATIONS
+        .iter()
+        .find(|migration| step == Step::Contract && is_past && migration.version == STORED_FORMATS)
 }
 
 async fn run_one(
