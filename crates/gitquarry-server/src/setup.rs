@@ -36,10 +36,12 @@ use axum::routing::get;
 use gitquarry_auth_crypto::password as pw;
 use gitquarry_core::auth::access;
 use gitquarry_core::auth::entities::{User, UserIndexes};
+use gitquarry_core::auth::federation_token;
 use gitquarry_core::config::{self, BackendConfig, BucketConfig, LocalEngine, LocalParams, R2Params, S3Params};
 use gitquarry_core::crypto::Cipher;
 use gitquarry_core::shutdown::Grace;
-use gitquarry_core::storage::{self, Backend, settings};
+use gitquarry_core::storage::{self, Backend, audit, settings};
+use gitquarry_domain::commands::operator;
 use gitquarry_webui::webui::{esc, layout, non_empty};
 use gitquarry_wire::shutdown::Signals;
 use gitquarry_wire::without_contents;
@@ -627,8 +629,10 @@ fn backend_config_from_form(form: &WizardForm, existing: Option<&BackendConfig>)
 /// # Errors
 ///
 /// `username` is already a repo's or a group's, whose pages would become the
-/// account's: nothing is created then, so the wizard has to stay open for
-/// another name or the bucket would be left without an admin.
+/// account's, or the federation tokens an earlier account left under it, which
+/// would become the admin's, couldn't be revoked: nothing is created then, so
+/// the wizard has to stay open for another try or the bucket would be left
+/// without an admin.
 async fn seed_admin_user(
     backend: &dyn Backend,
     cipher: &Cipher,
@@ -656,6 +660,19 @@ async fn seed_admin_user(
     if settings::repo_name_kept_since(backend, username).await? {
         access::release_namespace(backend, username).await;
         bail!(taken());
+    }
+    let mut revoked = Vec::new();
+    let tokens = federation_token::revoke_stored_tokens_of(backend, cipher, username, &mut revoked).await;
+    for uid in &revoked {
+        let (actor, owner) = (operator::actor(), Some(format!("owner={username}")));
+        audit::record(backend, cipher, &actor, "federation_token.revoke", uid.as_str(), owner).await;
+    }
+    if let Err(e) = tokens {
+        access::release_namespace(backend, username).await;
+        return Err(e.context("admin not created: couldn't revoke the federation tokens left under the name"));
+    }
+    if let Err(e) = federation_token::forget_revoked_tokens(backend).await {
+        warn!(username, error = %without_contents(&e), "archived copies of revoked federation tokens not purged");
     }
     let password_hash = pw::hash_password(password)?;
     let user = User {

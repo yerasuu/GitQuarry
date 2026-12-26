@@ -342,7 +342,7 @@ async fn a_user_is_deleted_although_the_bucket_keeps_a_copy_of_a_federation_toke
 }
 
 /// `ctx` with federation on, in this process and over the same bucket.
-async fn with_federation(ctx: AppContext) -> AppContext {
+pub(super) async fn with_federation(ctx: AppContext) -> AppContext {
     let dir = tempfile::tempdir().unwrap();
     let state = gitquarry_federation::state::FederationState {
         backend: ctx.backend(),
@@ -355,7 +355,7 @@ async fn with_federation(ctx: AppContext) -> AppContext {
     with_federation_at(ctx, serve_federation(Arc::new(state)).await)
 }
 
-fn with_federation_at(ctx: AppContext, base_url: String) -> AppContext {
+pub(super) fn with_federation_at(ctx: AppContext, base_url: String) -> AppContext {
     AppContext {
         federation: Some(gitquarry_core::app::FederationLink {
             base_url,

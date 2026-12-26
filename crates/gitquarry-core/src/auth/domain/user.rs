@@ -15,7 +15,7 @@ use crate::crypto::Cipher;
 use crate::storage::history::forget_deleted_history;
 use crate::storage::settings;
 use crate::storage::uid::Uid;
-use crate::storage::{Backend, Cas};
+use crate::storage::{Backend, Cas, is_stored};
 use anyhow::{Context, Result, anyhow, bail};
 use gitquarry_auth_crypto::{password, totp};
 use gitquarry_wire::without_contents;
@@ -94,10 +94,19 @@ pub struct NewUser<'a> {
     pub locale: gitquarry_i18n::Locale,
 }
 
-/// Adds to `revoked` the federation tokens under the name that an account
-/// deleted before left, when the new account is taken back (`None`, or an error
-/// saying that it couldn't be removed): that revokes them, as [`delete`] does,
-/// and whoever asked has to audit them, since no retry finds them again.
+/// Creates the account `new_user` describes; see [`NewUser`] for what `None`
+/// means.
+///
+/// Before the account exists it revokes the federation tokens an earlier one
+/// left under the name, which would pass to it: a deletion by an older version
+/// leaves them, and so does one that runs while a token is being created. Adds
+/// them to `revoked`, also when nothing is created: whoever asked has to audit
+/// them, since no retry finds them again.
+///
+/// # Errors
+///
+/// Those tokens couldn't be revoked, by federation or, with it off, in the
+/// bucket; nothing is created then. Or the bucket failed.
 pub async fn create(ctx: &AppContext, new_user: NewUser<'_>, revoked: &mut Vec<Uid>) -> Result<Option<Cas>> {
     let NewUser {
         username,
@@ -190,6 +199,18 @@ pub async fn create(ctx: &AppContext, new_user: NewUser<'_>, revoked: &mut Vec<U
     }
     mark_attempt(&mut ops);
     ops.push(user.create_op()?);
+
+    // The transaction would refuse the name too, but only once the tokens of
+    // the account that has it were revoked.
+    if is_stored(ctx.backend().as_ref(), &User::COLLECTION.key(username)?).await? {
+        return Ok(None);
+    }
+    if let Err(e) = revoke_federation_tokens(ctx, username, revoked)
+        .await
+        .context("user not created: couldn't revoke the federation tokens left under the name")?
+    {
+        warn!(username, error = %without_contents(&e), "archived copies of revoked federation tokens not purged");
+    }
 
     let cas = txn::run(ctx.backend().as_ref(), &ctx.cipher, ops).await?;
     if cas == Cas::Conflict {
@@ -287,29 +308,12 @@ async fn delete_and_revoke(ctx: &AppContext, username: &str, revoked: &mut Vec<U
     else {
         return Ok(());
     };
-    // A federation token names its owner by username, so it would pass to the
-    // next account created under this name. Revoked first: once the user is
-    // gone a retry is a no-op and nothing would ever revoke them.
-    let not_revoked = "user not deleted: couldn't revoke their federation tokens";
-    // A copy opens nothing, so one that stays is no reason to keep the user. Also
-    // with nothing revoked now, to retry a purge that failed before.
-    let tokens_purged = match &ctx.federation {
-        Some(federation) => match federation_token::revoke_tokens_of(federation, username, revoked)
-            .await
-            .context(not_revoked)?
-        {
-            ArchivedCopies::Purged => Ok(()),
-            ArchivedCopies::Kept => Err(anyhow!(
-                "federation couldn't purge the archived copies of revoked tokens, its log says why"
-            )),
-        },
-        None => {
-            federation_token::revoke_stored_tokens_of(ctx, username, revoked)
-                .await
-                .context(not_revoked)?;
-            federation_token::forget_revoked_tokens(ctx).await
-        }
-    };
+    // Revoked first: once the user is gone a retry is a no-op and nothing would
+    // revoke them until the name is taken again. A copy opens nothing, so one
+    // that stays is no reason to keep the user.
+    let tokens_purged = revoke_federation_tokens(ctx, username, revoked)
+        .await
+        .context("user not deleted: couldn't revoke their federation tokens")?;
     let mut attempt = 1;
     while access::delete_user_object(ctx.backend().as_ref(), username, &etag).await? == Cas::Conflict {
         if attempt == MAX_ATTEMPTS {
@@ -361,6 +365,30 @@ async fn delete_and_revoke(ctx: &AppContext, username: &str, revoked: &mut Vec<U
         return Err(e.context(ArchivedCredentialsKept));
     }
     image.context(AvatarImageKept)
+}
+
+/// Revokes every federation token under `username`, adding each to `revoked`,
+/// also when it fails. A token names its owner by username, so it would pass to
+/// the next account created under the name. The inner error is of the archived
+/// copies of revoked tokens, purged also with nothing revoked now, to retry a
+/// purge that failed before.
+///
+/// # Errors
+///
+/// Some of the tokens may still be live.
+async fn revoke_federation_tokens(ctx: &AppContext, username: &str, revoked: &mut Vec<Uid>) -> Result<Result<()>> {
+    let Some(federation) = &ctx.federation else {
+        let backend = ctx.backend();
+        federation_token::revoke_stored_tokens_of(backend.as_ref(), &ctx.cipher, username, revoked).await?;
+        return Ok(federation_token::forget_revoked_tokens(backend.as_ref()).await);
+    };
+    let copies = federation_token::revoke_tokens_of(federation, username, revoked).await?;
+    Ok(match copies {
+        ArchivedCopies::Purged => Ok(()),
+        ArchivedCopies::Kept => Err(anyhow!(
+            "federation couldn't purge the archived copies of revoked tokens, its log says why"
+        )),
+    })
 }
 
 /// Marks every cached commit-signature verdict stale, so the next render

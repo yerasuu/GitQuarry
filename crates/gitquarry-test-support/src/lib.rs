@@ -186,6 +186,21 @@ pub async fn repo_config(backend: &dyn Backend, cipher: &Cipher, uid: &Uid, full
     assert_eq!(stored, Cas::Ok, "{full_name} already has a config");
 }
 
+/// Creates the account in `ctx`'s bucket as with federation off: the fake one of
+/// most tests can't revoke tokens, and a creation refuses to go on without that.
+async fn create_account(ctx: &AppContext, new_user: NewUser<'_>) -> anyhow::Result<Option<Cas>> {
+    if ctx.federation.is_none() {
+        return user::create(ctx, new_user, &mut Vec::new()).await;
+    }
+    let root = tempfile::tempdir()?;
+    let without_federation = AppContext {
+        backend: Arc::clone(&ctx.backend),
+        cipher: Arc::clone(&ctx.cipher),
+        ..self::ctx(root.path())
+    };
+    user::create(&without_federation, new_user, &mut Vec::new()).await
+}
+
 /// A user who logs in with [`PASSWORD`]. The first one switches login
 /// enforcement on for the whole instance.
 pub async fn user(ctx: &AppContext, username: &str, is_admin: bool) {
@@ -198,7 +213,7 @@ pub async fn user(ctx: &AppContext, username: &str, is_admin: bool) {
         repos_field: "",
         locale: gitquarry_i18n::Locale::En,
     };
-    let _ = user::create(ctx, new_user, &mut Vec::new())
+    let _ = create_account(ctx, new_user)
         .await
         .expect("creating the test user")
         .expect("test username already taken");
@@ -217,7 +232,7 @@ pub async fn account(ctx: &AppContext, username: &str, email: Option<&str>) -> g
         repos_field: "",
         locale: gitquarry_i18n::Locale::En,
     };
-    let _ = user::create(ctx, new_user, &mut Vec::new())
+    let _ = create_account(ctx, new_user)
         .await
         .expect("creating the test account")
         .expect("test username already taken");

@@ -284,9 +284,11 @@ async fn the_tokens_an_undone_admin_create_revoked_are_audited() {
         let error = String::from_utf8_lossy(&out.stderr);
         assert!(error.contains("already taken"), "{error}");
         let entries = audit_entries(&instance).await;
-        let revoked = entries.iter().find(|e| e.action == "federation_token.revoke");
+        let revoked = entries
+            .iter()
+            .find(|e| e.action == "federation_token.revoke" && e.target == name);
         let revoked = revoked.unwrap_or_else(|| panic!("{entries:?}"));
-        assert_eq!((revoked.actor.as_str(), &revoked.target), ("operator", &name));
+        assert_eq!(revoked.actor, "operator");
         assert_eq!(revoked.detail.as_deref(), Some(format!("owner={name}").as_str()));
         return;
     }

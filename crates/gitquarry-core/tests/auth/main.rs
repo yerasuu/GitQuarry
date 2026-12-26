@@ -20,5 +20,6 @@ mod auth_domain_user;
 mod auth_domain_user_delete;
 mod auth_domain_user_filters;
 mod auth_domain_user_gpg_keys;
+mod auth_domain_user_tokens;
 mod auth_domain_user_totp;
 mod auth_reservations_race;

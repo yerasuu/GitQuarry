@@ -745,6 +745,8 @@ async fn the_tokens_a_failed_deletion_revoked_are_audited() {
 async fn the_tokens_federation_revoked_for_a_failed_deletion_are_audited() {
     let dir = tempfile::tempdir().unwrap();
     let plain = gitquarry_test_support::ctx(dir.path());
+    // Before the tokens: creating the account would revoke them.
+    account(&plain, "carol", None).await;
     let backend = plain.backend();
     let mut tokens = Vec::new();
     for _ in 0..3 {
@@ -782,7 +784,7 @@ async fn the_tokens_federation_revoked_for_a_failed_deletion_are_audited() {
     tokio::spawn(async move { axum::serve(listener, federation).await.unwrap() });
     let env = Env { ctx: Arc::new(ctx) };
     let alice = env.user("alice", true).await;
-    let carol = env.user("carol", false).await;
+    let carol = env.stored("carol").await.unwrap();
     let admin = env.token(&alice, &[ApiScope::AdminWrite]).await;
 
     for _ in 0..2 {
@@ -831,4 +833,30 @@ async fn the_tokens_an_undone_creation_revoked_are_audited() {
     assert_eq!(env.audited_revocations().await, [token.uid.to_string()]);
     let entries = audit::list_recent(&backend, &env.ctx.cipher).await.unwrap();
     assert!(!entries.iter().any(|e| e.action == "user.add_user"), "{entries:?}");
+}
+
+#[tokio::test]
+async fn the_tokens_revoked_before_a_creation_are_audited() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = Env::new(dir.path());
+    let alice = env.user("alice", true).await;
+    let admin = env.token(&alice, &[ApiScope::AdminWrite]).await;
+    let backend = env.ctx.backend();
+    let repos = std::collections::BTreeSet::from([Uid::new()]);
+    let left = gitquarry_federation::domain::token::create(
+        backend.as_ref(),
+        &env.ctx.cipher,
+        "carol",
+        "ci",
+        repos,
+        false,
+        None,
+    );
+    let (token, _) = left.await.unwrap().unwrap();
+
+    let body = json!({ "username": "carol" });
+    let page = env.call(Method::POST, "/_api/v1/users", &admin, Some(body)).await;
+
+    assert_eq!(page.status, StatusCode::CREATED, "{}", page.body);
+    assert_eq!(env.audited_revocations().await, [token.uid.to_string()]);
 }

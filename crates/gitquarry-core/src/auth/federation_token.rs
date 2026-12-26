@@ -5,13 +5,13 @@
 //! stays in core, so this can't live in a crate core would have to depend
 //! back on.
 
-use crate::app::{AppContext, FederationLink};
+use crate::app::FederationLink;
 use crate::storage::INDEX_PREFIX;
 use crate::storage::history::forget_deleted_history;
 use anyhow::Context;
 use gitquarry_wire::Uid;
 use gitquarry_wire::ipc::SignedRequestBuilderExt;
-use s3db::{Collection, Entity};
+use s3db::{Backend, Cipher, Collection, Entity};
 use serde::{Deserialize, Serialize};
 
 #[derive(Serialize)]
@@ -95,8 +95,8 @@ pub enum ArchivedCopies {
 }
 
 /// `POST /_internal-out/tokens/revoke-owner` — revokes every federation
-/// token `owner` holds; see `user::delete` for why it runs first. Adds to
-/// `revoked` those federation says it revoked, also when it fails.
+/// token `owner` holds, before `user::delete` and `user::create` do anything
+/// else. Adds to `revoked` those federation says it revoked, also when it fails.
 ///
 /// # Errors
 ///
@@ -160,22 +160,25 @@ struct StoredToken {
 ///
 /// The tokens couldn't be listed, read or deleted, so some of `owner`'s may
 /// still be there; or one is deleted and its index entry isn't.
-pub async fn revoke_stored_tokens_of(ctx: &AppContext, owner: &str, revoked: &mut Vec<Uid>) -> anyhow::Result<()> {
-    let backend = ctx.backend();
-    let backend = backend.as_ref();
+pub async fn revoke_stored_tokens_of(
+    backend: &dyn Backend,
+    cipher: &Cipher,
+    owner: &str,
+    revoked: &mut Vec<Uid>,
+) -> anyhow::Result<()> {
     let by_owner = Collection::new_owned(format!("{INDEX_PREFIX}/token-owner/{owner}")).without_history();
     for uid in StoredToken::list_keys(backend).await? {
-        let (Some(token), _etag) = StoredToken::get(backend, &ctx.cipher, &uid).await? else {
+        let (Some(token), _etag) = StoredToken::get(backend, cipher, &uid).await? else {
             continue;
         };
         if token.owner != owner {
             continue;
         }
-        StoredToken::COLLECTION.delete(backend, &ctx.cipher, &uid).await?;
+        StoredToken::COLLECTION.delete(backend, cipher, &uid).await?;
         revoked.push(token.uid.clone());
-        token.release_token_hash(backend, &ctx.cipher).await?;
+        token.release_token_hash(backend, cipher).await?;
         // Only a listing hint, as in federation itself.
-        let _ = by_owner.delete(backend, &ctx.cipher, &uid).await;
+        let _ = by_owner.delete(backend, cipher, &uid).await;
     }
     Ok(())
 }
@@ -186,6 +189,6 @@ pub async fn revoke_stored_tokens_of(ctx: &AppContext, owner: &str, revoked: &mu
 /// # Errors
 ///
 /// Some of them are still in the bucket.
-pub async fn forget_revoked_tokens(ctx: &AppContext) -> anyhow::Result<()> {
-    forget_deleted_history(ctx.backend().as_ref(), &StoredToken::COLLECTION).await
+pub async fn forget_revoked_tokens(backend: &dyn Backend) -> anyhow::Result<()> {
+    forget_deleted_history(backend, &StoredToken::COLLECTION).await
 }

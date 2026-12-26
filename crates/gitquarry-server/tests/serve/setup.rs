@@ -806,3 +806,53 @@ async fn a_renamed_entry_gets_the_default_spool_directory_of_its_new_name() {
     let outcome = wizard.handle.await.unwrap().unwrap();
     assert_eq!(outcome.bucket_cfg.resilience.local_dir, default_dir("renamed"));
 }
+
+/// Every account of the bucket was deleted by a version that left their tokens,
+/// so the wizard's admin takes a name one of them is still under.
+#[tokio::test]
+async fn the_admin_inherits_no_federation_token() {
+    let dir = tempfile::tempdir().unwrap();
+    let bucket = dir.path().join("bucket");
+    std::fs::create_dir(&bucket).unwrap();
+    let bucket_str = bucket.to_string_lossy().to_string();
+    let bucket_cfg = BucketConfig {
+        backend: BackendConfig::Local(LocalParams::new(bucket_str.clone(), LocalEngine::Redb)),
+        passphrase: "hunter2".to_string().into(),
+        resilience: Default::default(),
+    };
+    let (token, secret) = {
+        let mut live = bucket_cfg.clone();
+        live.resilience.local_dir = dir.path().join("local");
+        let backend = gitquarry_core::storage::build_backend(&live).unwrap().backend;
+        let cipher = gitquarry_core::crypto::bootstrap::get_or_create_cipher(backend.as_ref(), "hunter2")
+            .await
+            .unwrap();
+        let repos = std::collections::BTreeSet::from([gitquarry_wire::Uid::new()]);
+        gitquarry_federation::domain::token::create(backend.as_ref(), &cipher, "admin", "ci", repos, true, None)
+            .await
+            .unwrap()
+            .unwrap()
+    };
+    let prefill = Prefill {
+        name: "main".to_string(),
+        bucket_cfg,
+    };
+    let wizard = start(&dir.path().join("gitquarry.toml"), Some(prefill)).await;
+
+    let fields = with_admin(&[("driver", "local"), ("local_bucket", &bucket_str)]);
+    let (status, html) = wizard.post(&fields).await;
+
+    assert_eq!(status, 200, "{html}");
+    let outcome = wizard.handle.await.unwrap().unwrap();
+    let (backend, cipher) = (&outcome.backend, &outcome.cipher);
+    assert_eq!(access::list_usernames(backend.as_ref()).await.unwrap(), ["admin"]);
+    let resolved = gitquarry_federation::access::resolve_by_token(backend.as_ref(), cipher, &secret).await;
+    assert!(resolved.unwrap().is_none());
+    let entries = gitquarry_core::storage::audit::list_recent(backend, cipher)
+        .await
+        .unwrap();
+    let is_revocation = |e: &&gitquarry_core::storage::audit::AuditEntry| {
+        e.action == "federation_token.revoke" && e.target == token.uid.as_str()
+    };
+    assert_eq!(entries.iter().filter(is_revocation).count(), 1, "{entries:?}");
+}

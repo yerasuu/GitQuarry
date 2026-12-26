@@ -1,0 +1,125 @@
+//! A federation token names its owner by username, so one an earlier account left
+//! would open the repos of the next one created under the name (#1231).
+
+use super::auth_domain_user_delete::{with_federation, with_federation_at};
+use gitquarry_core::app::AppContext;
+use gitquarry_core::auth::access;
+use gitquarry_core::auth::domain::user::{self, NewUser};
+use gitquarry_core::storage::Cas;
+use gitquarry_i18n::Locale;
+use gitquarry_test_support::undeletable::refusing_deletes;
+use gitquarry_wire::Uid;
+use std::collections::BTreeSet;
+
+async fn token_of(ctx: &AppContext, owner: &str) -> (Uid, String) {
+    let repos = BTreeSet::from([Uid::new()]);
+    let backend = ctx.backend();
+    let created =
+        gitquarry_federation::domain::token::create(backend.as_ref(), &ctx.cipher, owner, "ci", repos, true, None);
+    let (token, secret) = created.await.unwrap().unwrap();
+    (token.uid, secret)
+}
+
+async fn resolves(ctx: &AppContext, secret: &str) -> bool {
+    gitquarry_federation::access::resolve_by_token(ctx.backend().as_ref(), &ctx.cipher, secret)
+        .await
+        .unwrap()
+        .is_some()
+}
+
+async fn create_alice(ctx: &AppContext, revoked: &mut Vec<Uid>) -> anyhow::Result<Option<Cas>> {
+    let alice = NewUser {
+        username: "alice",
+        email: None,
+        pubkey: None,
+        password_plain: None,
+        is_admin: false,
+        repos_field: "",
+        locale: Locale::En,
+    };
+    user::create(ctx, alice, revoked).await
+}
+
+async fn assert_no_alice(ctx: &AppContext) {
+    let backend = ctx.backend();
+    let (alice, _etag) = access::get_user(backend.as_ref(), &ctx.cipher, "alice").await.unwrap();
+    assert!(alice.is_none());
+    let reserved = access::namespace_reserved(backend.as_ref(), &ctx.cipher, "alice").await;
+    assert!(!reserved.unwrap());
+}
+
+async fn assert_a_new_account_inherits_nothing(ctx: &AppContext) {
+    let mut left = Vec::new();
+    for _ in 0..2 {
+        left.push(token_of(ctx, "alice").await);
+    }
+    let (_, of_bob) = token_of(ctx, "bob").await;
+
+    let mut revoked = Vec::new();
+    let created = create_alice(ctx, &mut revoked).await;
+
+    assert_eq!(created.unwrap(), Some(Cas::Ok));
+    for (uid, secret) in &left {
+        assert!(!resolves(ctx, secret).await);
+        assert!(revoked.contains(uid), "{revoked:?}");
+    }
+    assert_eq!(revoked.len(), left.len());
+    assert!(resolves(ctx, &of_bob).await, "bob's token must survive");
+}
+
+#[tokio::test]
+async fn a_new_account_inherits_no_token_with_federation_off() {
+    let dir = tempfile::tempdir().unwrap();
+    assert_a_new_account_inherits_nothing(&gitquarry_test_support::ctx(dir.path())).await;
+}
+
+#[tokio::test]
+async fn a_new_account_inherits_no_token_with_federation_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = with_federation(gitquarry_test_support::ctx(dir.path())).await;
+    assert_a_new_account_inherits_nothing(&ctx).await;
+}
+
+#[tokio::test]
+async fn no_account_is_created_while_federation_is_unreachable() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = with_federation_at(
+        gitquarry_test_support::ctx(dir.path()),
+        "http://127.0.0.1:1".to_string(),
+    );
+
+    let error = create_alice(&ctx, &mut Vec::new()).await.unwrap_err();
+
+    assert!(error.to_string().starts_with("user not created"), "{error:#}");
+    assert_no_alice(&ctx).await;
+}
+
+#[tokio::test]
+async fn no_account_is_created_over_a_token_the_bucket_keeps() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = refusing_deletes(gitquarry_test_support::ctx(dir.path()), ".conf/tokens/");
+    let (_, secret) = token_of(&ctx, "alice").await;
+
+    let mut revoked = Vec::new();
+    create_alice(&ctx, &mut revoked).await.unwrap_err();
+
+    assert_no_alice(&ctx).await;
+    assert!(resolves(&ctx, &secret).await);
+    assert_eq!(revoked, Vec::<Uid>::new());
+}
+
+/// Asking for a name that is taken must not cost its holder their tokens.
+#[tokio::test]
+async fn a_creation_refused_for_the_name_leaves_its_holders_tokens() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = gitquarry_test_support::ctx(dir.path());
+    assert_eq!(create_alice(&ctx, &mut Vec::new()).await.unwrap(), Some(Cas::Ok));
+    let (_, secret) = token_of(&ctx, "alice").await;
+
+    let mut revoked = Vec::new();
+    let created = create_alice(&ctx, &mut revoked).await;
+
+    assert_eq!(created.unwrap(), None);
+    assert!(resolves(&ctx, &secret).await);
+    assert_eq!(revoked, Vec::<Uid>::new());
+}
