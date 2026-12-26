@@ -14,6 +14,7 @@
 //! `Remote`. Wired into [`super::http`], which owns routing/auth for both
 //! this and plain git-smart-HTTP.
 
+use crate::app::Locks;
 use crate::crypto::Cipher;
 use crate::owner_quota::{OverQuota, Usage};
 use crate::storage::Backend;
@@ -33,17 +34,20 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::sync::Arc;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::sync::OwnedRwLockWriteGuard;
 
 /// `Retry-After` for an LFS download refused for want of a slot. Short: a
 /// slot frees the moment any transfer ends, and git-lfs retries on its own.
 const BUSY_RETRY_AFTER_SECS: &str = "2";
 
 /// `[lfs]` as the object handlers use it: the upload ceiling and the
-/// download slots, shared by every request of the process.
+/// download slots, shared by every request of the process, plus the locks of
+/// the objects being stored.
 #[derive(Debug)]
 pub struct LfsLimits {
     max_object_bytes: u64,
     downloads: Arc<tokio::sync::Semaphore>,
+    storing: Locks,
 }
 
 impl LfsLimits {
@@ -55,7 +59,16 @@ impl LfsLimits {
         LfsLimits {
             max_object_bytes: section.max_object_bytes,
             downloads: Arc::new(tokio::sync::Semaphore::new(permits)),
+            storing: Locks::default(),
         }
+    }
+
+    /// Waits until no other upload of `oid` to `repo` is being stored. To be
+    /// kept from before looking for the object in the bucket until its bytes are
+    /// counted, or two uploads of a new one would each find it missing and count
+    /// it. Uploads through another process over the same bucket aren't seen.
+    pub(super) async fn lock_object(&self, repo: &Uid, oid: &str) -> OwnedRwLockWriteGuard<()> {
+        self.storing.lock(&format!("{repo}/{oid}")).await
     }
 }
 

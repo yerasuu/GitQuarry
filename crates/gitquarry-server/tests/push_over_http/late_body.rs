@@ -442,6 +442,38 @@ async fn an_lfs_object_longer_than_it_says_is_still_weighed_whole() {
     assert!(!w.holds("hello").await);
 }
 
+#[tokio::test]
+async fn the_same_lfs_object_sent_several_times_at_once_is_counted_once() {
+    const UPLOADS: usize = 6;
+    for limited in [false, true] {
+        let w = world().await;
+        if limited {
+            leave_room(&w.elsewhere, 5).await;
+        }
+        let authorization = w.authorization(Loss::Nothing).await;
+        // No body comes in until every upload has been let through to send it.
+        let all_started = Arc::new(tokio::sync::Barrier::new(UPLOADS));
+        let uploads = (0..UPLOADS).map(|_| {
+            let all_started = Arc::clone(&all_started);
+            let started = async move {
+                let _ = all_started.wait().await;
+            };
+            Request::put(format!("/alice/proj/info/lfs/objects/{OID}"))
+                .header(header::AUTHORIZATION, &authorization)
+                .body(late("hello", started))
+                .unwrap()
+        });
+
+        let answers = futures::future::join_all(uploads.map(|upload| w.send_past_caches(upload))).await;
+
+        for answer in answers {
+            assert_eq!(answer.status, StatusCode::OK, "limited: {limited}: {}", answer.body);
+        }
+        let (config, _) = w.proj.remote.get_repo_config().await.unwrap();
+        assert_eq!(config.lfs_bytes, 5, "limited: {limited}");
+    }
+}
+
 /// git-lfs shows an object's error and goes on with the others, while it sends
 /// an upload that is refused again, eight times.
 #[tokio::test]

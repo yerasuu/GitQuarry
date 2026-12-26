@@ -363,6 +363,8 @@ async fn handle(
                     Ok(object) => object,
                     Err(refused) => return Ok(refused),
                 };
+                // Before the caller is judged again, as the wait may be long.
+                let _storing = ctx.lfs_limits.lock_object(&resolved.uid, oid).await;
                 let config = match admit_late_lfs_write(ctx, &caller, &resolved.uid).await? {
                     Ok(config) => config,
                     Err(refused) => return Ok(refused),

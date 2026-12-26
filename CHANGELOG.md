@@ -758,6 +758,7 @@ Technical notes: [`tag-changelog/v0.8.0.md`](tag-changelog/v0.8.0.md).
 - A branch just pushed is served as pushed at once, even if another instance had pushed to the repository a moment before. If something read the repository's refs from the bucket while the push ran, this instance could go back to serving the branch as it was, for up to `resilience.cache.ttl_ms` (30 seconds by default). The push itself was never lost.
 - Opening the merge requests of many repositories of other instances no longer makes this one forget every answer it had just got from them: only the oldest one goes. Each of them was asked for again, by everybody, whenever 32 had piled up.
 - The new merge request form, for a repository here or on another instance, says which branch is missing or isn't a valid name, in the language of the page, instead of `empty or too-long rev`. The browser asks for both branches before sending it.
+- A new Git LFS object uploaded to a server several times at once is counted once in its repository's size and its owner's storage quota. Each of the uploads could be counted, until `gitquarry repos reconcile-usage --apply` corrected it.
 
 ### Security
 
