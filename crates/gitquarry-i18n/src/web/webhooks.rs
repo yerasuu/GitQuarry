@@ -159,6 +159,10 @@ msg!(failure_webhook_inactive() {
     Locale::Es => "el webhook estaba desactivado",
     Locale::En => "the webhook was disabled",
 });
+msg!(failure_event_unsubscribed() {
+    Locale::Es => "el webhook ya no estaba suscrito a este evento",
+    Locale::En => "the webhook no longer subscribed to this event",
+});
 msg!(redeliver_button() { Locale::Es => "reenviar", Locale::En => "redeliver" });
 msg!(redelivery_queued() { Locale::Es => "entrega en cola de nuevo.", Locale::En => "delivery queued again." });
 msg!(redelivery_rate_limited(secs: u64) {

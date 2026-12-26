@@ -106,6 +106,9 @@ pub enum DeliveryFailure {
     /// The webhook was disabled before this delivery went out. Permanent,
     /// and not counted against the webhook.
     WebhookInactive,
+    /// The webhook stopped subscribing to the event before this delivery went
+    /// out. Permanent, and not counted against the webhook.
+    EventUnsubscribed,
 }
 
 impl DeliveryFailure {
@@ -119,6 +122,7 @@ impl DeliveryFailure {
             DeliveryFailure::HttpStatus => "http_status",
             DeliveryFailure::Request => "request",
             DeliveryFailure::WebhookInactive => "webhook_inactive",
+            DeliveryFailure::EventUnsubscribed => "event_unsubscribed",
         }
     }
 }

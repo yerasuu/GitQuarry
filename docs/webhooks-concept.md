@@ -210,8 +210,9 @@ Outcomes (`DeliveryFailure`, a fixed vocabulary, nothing a receiver or resolver
 said is stored): `dns`, `connect`, `timeout`, `redirect` (any 3xx; never
 followed), `http_status`, `request` are retried; `destination_refused` (URL no
 longer passes `[webhooks]` or resolves to a forbidden address) is permanent;
-`webhook_inactive` (disabled before sending) is permanent and not counted
-against the webhook.
+`webhook_inactive` (disabled before sending) and `event_unsubscribed` (the
+webhook no longer takes that event, and nobody asked for a redelivery) are
+permanent and not counted against the webhook.
 
 ## Queue, retry, disable, redelivery
 

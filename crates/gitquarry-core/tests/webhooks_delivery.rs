@@ -756,6 +756,44 @@ async fn a_webhook_another_process_repointed_is_sent_to_its_new_url_at_once() {
 }
 
 #[tokio::test]
+async fn an_event_type_another_process_removed_is_not_sent_any_more() {
+    let s = setup().await;
+    let rx = Receiver::start(|_| Reply::Status(200)).await;
+    let uid = &s.repo.uid;
+    let id = hook(&s.ctx, uid, rx.port(), &[WebhookEvent::Push], &s.resolver).await;
+    let dir = tempfile::tempdir().unwrap();
+    let engine = engine_with_the_webhook_cached(&s, dir.path()).await;
+    let url = format!("http://receiver.invalid:{}/hook", rx.port());
+    let subscribe = async |events| {
+        let changes = WebhookChanges {
+            url: &url,
+            events: BTreeSet::from(events),
+            active: true,
+        };
+        webhook::update(&s.ctx, uid, &id, changes, s.resolver.as_ref())
+            .await
+            .unwrap();
+    };
+
+    subscribe([WebhookEvent::Issue]).await;
+    assert_eq!(engine.poll().await.unwrap(), 0);
+
+    assert_eq!(rx.count(), 1, "only the one from before");
+    let listed = summaries(&s.ctx, uid, &id).await;
+    let refused = |d: &&DeliverySummary| d.last_error == Some(DeliveryFailure::EventUnsubscribed);
+    let dropped = listed.iter().find(refused).expect("it says why it wasn't sent");
+    assert_eq!((dropped.status, dropped.attempts), (DeliveryStatus::Failed, 0));
+    let stored = webhook::get(&s.ctx, uid, &id).await.unwrap();
+    assert_eq!(stored.consecutive_failures, 0);
+
+    // Somebody asks for this one by hand, whatever the webhook subscribes to.
+    delivery::redeliver(&s.ctx, uid, &id, &dropped.id).await.unwrap();
+    s.clock.advance(Duration::from_secs(5));
+    assert_eq!(s.engine.poll().await.unwrap(), 1);
+    assert_eq!(rx.count(), 2);
+}
+
+#[tokio::test]
 async fn a_webhook_another_process_disabled_or_deleted_receives_nothing_more() {
     let s = setup().await;
     let rx = Receiver::start(|_| Reply::Status(200)).await;

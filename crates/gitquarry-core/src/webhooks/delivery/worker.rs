@@ -134,7 +134,8 @@ async fn pass_repo(inner: &Arc<Inner>, uid: &Uid, now: u64, sends: &mut JoinSet<
             Entry::Occupied(entry) => entry.into_mut(),
             Entry::Vacant(entry) => {
                 // Past the read cache: a webhook that another process has just
-                // deleted, disabled or repointed must not be sent to as it was.
+                // deleted, disabled, repointed or taken an event from must not be
+                // sent to as it was.
                 let (stored, _) = webhook::collection(uid)
                     .get::<StoredWebhook>(ctx.latest_backend().as_ref(), &ctx.cipher, hook_id.as_str())
                     .await?;
@@ -147,9 +148,17 @@ async fn pass_repo(inner: &Arc<Inner>, uid: &Uid, now: u64, sends: &mut JoinSet<
             queue::drop_pointer(ctx, uid, &hook_id, &id).await;
             continue;
         };
-        if !stored.hook.active {
+        // A redelivery was asked for by hand, whatever the webhook subscribes to.
+        let unwanted = if !stored.hook.active {
+            Some(DeliveryFailure::WebhookInactive)
+        } else if !delivery.redelivery && !stored.hook.events.contains(&delivery.event) {
+            Some(DeliveryFailure::EventUnsubscribed)
+        } else {
+            None
+        };
+        if unwanted.is_some() {
             delivery.status = DeliveryStatus::Failed;
-            delivery.last_error = Some(DeliveryFailure::WebhookInactive);
+            delivery.last_error = unwanted;
             delivery.last_status_code = None;
             delivery.last_duration_ms = None;
             if collection

@@ -126,6 +126,7 @@ fn failure_text(failure: DeliveryFailure, locale: Locale) -> String {
         DeliveryFailure::HttpStatus => t::failure_http_status(locale),
         DeliveryFailure::Request => t::failure_request(locale),
         DeliveryFailure::WebhookInactive => t::failure_webhook_inactive(locale),
+        DeliveryFailure::EventUnsubscribed => t::failure_event_unsubscribed(locale),
         // `DeliveryFailure` is non-exhaustive; a new code still shows, untranslated.
         other => other.as_str().to_owned(),
     }

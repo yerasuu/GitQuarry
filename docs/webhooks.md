@@ -47,7 +47,8 @@ ms, the last failure in words, the next attempt while pending, and the end of
 the delivery id (the whole id on hover). The body sent, its signature, the
 secret and the receiver's answer are never shown, and the failure is a fixed
 code (`destination_refused`, `dns`, `connect`, `timeout`, `redirect`,
-`http_status`, `request`, `webhook_inactive`), never text the receiver sent.
+`http_status`, `request`, `webhook_inactive`,
+`event_unsubscribed`), never text the receiver sent.
 
 A 2xx answer is a success. Anything else is a failure: a 3xx too (redirects
 are never followed), a connection that fails or takes more than 5 s, or a
@@ -57,7 +58,9 @@ none of it is kept. A failed attempt is retried after 10 s, 1 min, 10 min,
 which the delivery is failed. A destination the server no longer allows, or
 whose name now resolves to a forbidden address, fails at once without being
 contacted or retried. A delivery whose webhook was deactivated before it went
-out fails as `webhook_inactive` and doesn't count against it. After 20 failed
+out fails as `webhook_inactive` and doesn't count against it; one whose event
+the webhook has stopped subscribing to fails as `event_unsubscribed` in the same
+way, unless it was redelivered by hand. After 20 failed
 deliveries in a row (a success resets the count) the webhook is disabled with
 the reason "too many failed deliveries", audited as `webhook.disabled` by
 `system`; ticking "active" again and saving re-enables it and resets the
