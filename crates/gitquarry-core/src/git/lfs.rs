@@ -397,9 +397,6 @@ pub(super) async fn batch_response(
     Ok((StatusCode::OK, [(header::CONTENT_TYPE, BATCH_CONTENT_TYPE)], body).into_response())
 }
 
-/// Lowercase hex, no new dependency for what's a two-line loop — `hex` is
-/// only in this binary transitively (via other crates' internals), not a
-/// direct dependency this module can rely on staying available.
 /// The body of a `PUT .../info/lfs/objects/<oid>`, all of it in a scratch
 /// tempfile and known to hash to that oid.
 pub(super) struct SpooledObject {
