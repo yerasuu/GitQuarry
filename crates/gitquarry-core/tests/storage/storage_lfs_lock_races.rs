@@ -161,3 +161,76 @@ async fn an_unlock_whose_record_the_bucket_keeps_is_an_error() {
         .await
         .unwrap();
 }
+
+async fn lock_path(bucket: &dyn Backend, cipher: &Cipher, uid: &Uid, path: &str) -> LfsLock {
+    let made = lfs_locks::create_lock(bucket, cipher, uid, path.into(), "alice".into(), String::new()).await;
+    match made.unwrap() {
+        CreatedLock::Created(lock) => lock,
+        CreatedLock::Held(held) => panic!("{path} is held by lock {}", held.id),
+    }
+}
+
+/// Leaves the counter as a restore of an earlier release did.
+async fn rewind_counter(bucket: &dyn Backend, cipher: &Cipher, uid: &Uid, next: u64) {
+    let locks = lfs_locks::lfs_locks_collection(uid);
+    let (_, etag) = locks
+        .get::<serde_json::Value>(bucket, cipher, "_counter")
+        .await
+        .unwrap();
+    assert!(etag.is_some());
+    let rewound = serde_json::json!({ "next": next });
+    let _ = locks
+        .put(bucket, cipher, "_counter", &rewound, etag.as_deref())
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_lock_goes_past_the_ids_a_rewound_counter_forgot() {
+    let dir = tempfile::tempdir().unwrap();
+    let bucket = backend(dir.path());
+    let (cipher, uid) = (cipher(), Uid::new());
+    // Two digits, since the bucket lists 10 before 9.
+    for id in 1..=10 {
+        let made = lock_path(bucket.as_ref(), &cipher, &uid, &format!("old/{id}")).await;
+        assert_eq!(made.id, id);
+    }
+    rewind_counter(bucket.as_ref(), &cipher, &uid, 2).await;
+
+    let paths: Vec<_> = (0..4).map(|n| format!("new/{n}")).collect();
+    let made = paths.iter().map(|path| lock_path(bucket.as_ref(), &cipher, &uid, path));
+    let made = futures::future::join_all(made).await;
+
+    let mut ids: Vec<_> = made.iter().map(|lock| lock.id).collect();
+    ids.sort_unstable();
+    ids.dedup();
+    assert_eq!(ids.len(), 4, "{ids:?}");
+    assert!(ids[0] > 10, "{ids:?}");
+    let locks = lfs_locks::list_locks(&bucket, &cipher, &uid).await.unwrap();
+    assert_eq!(locks.len(), 14);
+    for (lock, id) in locks.iter().zip(1..=10) {
+        assert_eq!((lock.id, &lock.path), (id, &format!("old/{id}")));
+    }
+}
+
+/// Whoever still has the id of a lock released long ago must not be able to
+/// release somebody else's with it.
+#[tokio::test]
+async fn a_rewound_counter_does_not_give_out_the_id_of_a_released_lock() {
+    let dir = tempfile::tempdir().unwrap();
+    let bucket = backend(dir.path());
+    let (cipher, uid) = (cipher(), Uid::new());
+    for id in 1..=5 {
+        let released = lock_path(bucket.as_ref(), &cipher, &uid, PATH).await;
+        assert_eq!(released.id, id);
+        lfs_locks::delete_lock(bucket.as_ref(), &cipher, &uid, &released)
+            .await
+            .unwrap();
+    }
+    rewind_counter(bucket.as_ref(), &cipher, &uid, 2).await;
+
+    let first = lock_path(bucket.as_ref(), &cipher, &uid, PATH).await;
+    let second = lock_path(bucket.as_ref(), &cipher, &uid, "art/b.psd").await;
+
+    assert_eq!((first.id, second.id), (6, 7));
+}

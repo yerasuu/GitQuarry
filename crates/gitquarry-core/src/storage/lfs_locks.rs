@@ -15,6 +15,7 @@ use anyhow::{Context, Result, bail};
 use s3db::Collection;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
+use tracing::warn;
 
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub struct LfsLock {
@@ -46,6 +47,10 @@ const COUNTER_KEY: &str = "_counter";
 /// Same retry bound as `issues::COUNTER_MAX_RETRIES`.
 const COUNTER_MAX_RETRIES: u32 = 8;
 
+/// How many ids [`create_lock`] tries. The second is past every one given out
+/// when it was minted, so more than that needs a restore writing locks meanwhile.
+const CREATE_ATTEMPTS: u32 = 3;
+
 pub fn lfs_locks_collection(uid: &Uid) -> Collection {
     Collection::new_owned(format!("{REPOS_PREFIX}/{uid}/lfs-locks")).without_history()
 }
@@ -55,10 +60,15 @@ pub fn lfs_locks_collection(uid: &Uid) -> Collection {
 /// counter (lock ids are their own sequence, unrelated to issue/MR/milestone
 /// numbers).
 pub async fn next_lock_id(backend: &dyn Backend, cipher: &Cipher, uid: &Uid) -> Result<u64> {
+    mint(backend, cipher, uid, 1).await
+}
+
+/// [`next_lock_id`], but not below `at_least`.
+async fn mint(backend: &dyn Backend, cipher: &Cipher, uid: &Uid, at_least: u64) -> Result<u64> {
     let collection = lfs_locks_collection(uid);
     for attempt in 1..=COUNTER_MAX_RETRIES {
         let (counter, etag) = collection.get::<LockCounter>(backend, cipher, COUNTER_KEY).await?;
-        let id = counter.map_or(1, |c| c.next.max(1));
+        let id = counter.map_or(at_least, |c| c.next.max(at_least));
         let updated = LockCounter { next: id + 1 };
         match collection
             .put(backend, cipher, COUNTER_KEY, &updated, etag.as_deref())
@@ -73,6 +83,45 @@ pub async fn next_lock_id(backend: &dyn Backend, cipher: &Cipher, uid: &Uid) -> 
         }
     }
     bail!("too many CAS conflicts minting a lock id (giving up after {COUNTER_MAX_RETRIES} attempts)")
+}
+
+/// The highest id this repo has given out, to a lock still held or to a
+/// released one, which leaves a tombstone; `0` for none.
+async fn highest_lock_id(backend: &dyn Backend, cipher: &Cipher, uid: &Uid) -> Result<u64> {
+    let locks = lfs_locks_collection(uid);
+    let held = locks.list_names(backend).await?;
+    let released = locks.list_tombstones(backend, cipher).await?;
+    let names = held.iter().chain(released.iter().map(|(name, _tombstone)| name));
+    Ok(names.filter_map(|name| name.parse().ok()).max().unwrap_or(0))
+}
+
+/// Stores `lock` as a new record and gives it its id, whatever it came with.
+///
+/// A counter behind the ids given out, as a restore of an earlier release left
+/// it, is moved past them all. Besides the locks held, it knows of the released
+/// ones by what the bucket keeps of a deleted record: an id whose record was
+/// purged with the repo, and that the restored backup doesn't hold, can be given
+/// out again.
+///
+/// # Errors
+///
+/// The bucket failed, a tombstone needed to move the counter can't be read, or
+/// every id tried was taken. No lock is replaced.
+async fn store_new(backend: &dyn Backend, cipher: &Cipher, uid: &Uid, lock: &mut LfsLock) -> Result<()> {
+    let locks = lfs_locks_collection(uid);
+    lock.id = next_lock_id(backend, cipher, uid).await?;
+    for _ in 0..CREATE_ATTEMPTS {
+        let name = lock.id.to_string();
+        // Deleting a record archives it, so an id with versions has been used.
+        let was_released = !locks.list_versions(backend, &name).await?.is_empty();
+        if !was_released && locks.put(backend, cipher, &name, lock, None).await? == Cas::Ok {
+            return Ok(());
+        }
+        warn!(repo = %uid, id = lock.id, "lock id already given out; moving the counter past them all");
+        let highest = highest_lock_id(backend, cipher, uid).await?;
+        lock.id = mint(backend, cipher, uid, highest + 1).await?;
+    }
+    bail!("lock id collision: {CREATE_ATTEMPTS} ids in a row were already given out")
 }
 
 pub async fn get_lock(
@@ -126,17 +175,13 @@ pub async fn create_lock(
     owner: String,
     locked_at: String,
 ) -> Result<CreatedLock> {
-    let lock = LfsLock {
-        id: next_lock_id(backend, cipher, uid).await?,
+    let mut lock = LfsLock {
+        id: 0,
         path,
         owner,
         locked_at,
     };
-    let locks = lfs_locks_collection(uid);
-    match locks.put(backend, cipher, &lock.id.to_string(), &lock, None).await? {
-        Cas::Ok => {}
-        Cas::Conflict => bail!("lock id {} already taken", lock.id),
-    }
+    store_new(backend, cipher, uid, &mut lock).await?;
 
     let claims = lock_paths_collection(uid);
     let claim_name = path_claim_name(&lock.path);
