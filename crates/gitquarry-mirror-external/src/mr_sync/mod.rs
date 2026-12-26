@@ -98,7 +98,7 @@ pub async fn sync_merge_requests_once(
     trigger: SyncTrigger,
 ) -> Result<()> {
     let (settings, _etag) =
-        gitquarry_core::storage::settings::get_settings(ctx.backend().as_ref(), &ctx.cipher).await?;
+        gitquarry_core::storage::settings::get_settings(ctx.latest_backend().as_ref(), &ctx.cipher).await?;
     crate::validate::check_host_allowed(&mirror.remote_url, &crate::validate::effective_allowed_hosts(&settings))?;
     if let Some(until) = rate_limit::standing(mirror, trigger) {
         return Err(postponed(ForgeError::RateLimited { until }.into()));

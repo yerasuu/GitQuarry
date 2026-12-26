@@ -51,6 +51,9 @@ pub async fn sync_repo_mirrors(ctx: &AppContext, resolved: &ResolvedRepo, trigge
     // the last thing deleting a repo should mean. `mirror::policy` covers
     // the pull direction (it refuses to write into a deleted repo); this is
     // the other half.
+    //
+    // This first look only saves the rest its reads: another process may have
+    // just deleted the repo, so it is asked again once there is work to do.
     let (config, _etag) = resolved.remote.get_repo_config().await?;
     if config.deleted_at.is_some() {
         return Ok(());
@@ -70,6 +73,9 @@ pub async fn sync_repo_mirrors(ctx: &AppContext, resolved: &ResolvedRepo, trigge
         debug!(repo = %resolved.uid, ?trigger, "mirrors not synced: another instance on this bucket is syncing them");
         return Ok(());
     };
+    if resolved.remote.get_repo_config_uncached().await?.deleted_at.is_some() {
+        return Ok(());
+    }
     sort_by_sync_priority(&mut mirrors);
     if lease
         .run(sync_listed_mirrors(ctx, resolved, mirrors, trigger))
@@ -97,7 +103,7 @@ async fn sync_listed_mirrors(
         // can correct what every other last synced, and running from the copy
         // listed above would take a ref the other took back for one deleted
         // here.
-        let mirror = match crate::domain::get(ctx, &resolved.uid, &listed.id).await {
+        let mirror = match stored_now(ctx, &resolved.uid, &listed.id).await {
             Ok(Some((mirror, _etag))) if mirror.enabled => mirror,
             Ok(_) => continue,
             Err(e) => {
@@ -108,6 +114,15 @@ async fn sync_listed_mirrors(
         };
         sync_phases(ctx, resolved, &mirror, trigger).await;
     }
+}
+
+/// The mirror as stored now, past the read cache: another process may have just
+/// disabled it, or turned off its deletions, and what another server's sync
+/// left in it says which refs were deleted.
+async fn stored_now(ctx: &AppContext, uid: &Uid, mirror_id: &str) -> Result<Option<(access::ExternalMirror, String)>> {
+    let (mirror, etag) =
+        access::get_external_mirror(ctx.latest_backend().as_ref(), &ctx.cipher, uid, mirror_id).await?;
+    Ok(mirror.zip(etag))
 }
 
 /// Runs every phase of one mirror and records how it went on the mirror.
@@ -248,7 +263,7 @@ pub async fn sync_one_mirror_now(
 /// [`sync_one_mirror_now`] once it is this caller's turn: it holds the repo's
 /// sweep lock and its lease.
 async fn sync_stored_mirror_now(ctx: &AppContext, resolved: &ResolvedRepo, mirror_id: &str) -> Result<()> {
-    let Some((mirror, _etag)) = crate::domain::get(ctx, &resolved.uid, mirror_id).await? else {
+    let Some((mirror, _etag)) = stored_now(ctx, &resolved.uid, mirror_id).await? else {
         bail!("no such external mirror: {mirror_id}");
     };
     // A ref that failed to push is exactly what this click needs to hear about,

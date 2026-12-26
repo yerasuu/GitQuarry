@@ -158,7 +158,7 @@ impl<'a> ProtectedRefs<'a> {
             .is_some_and(|tag| self.released_tags.contains(tag))
     }
 
-    fn covers(&self, ref_name: &str) -> bool {
+    pub(super) fn covers(&self, ref_name: &str) -> bool {
         if self.head == Some(ref_name) {
             return true;
         }

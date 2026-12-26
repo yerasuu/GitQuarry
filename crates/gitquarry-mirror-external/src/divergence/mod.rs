@@ -376,7 +376,7 @@ impl Workspace {
             return Err(DivergenceRefused::OutOfScope.into());
         }
         let (settings, _etag) =
-            gitquarry_core::storage::settings::get_settings(ctx.backend().as_ref(), &ctx.cipher).await?;
+            gitquarry_core::storage::settings::get_settings(ctx.latest_backend().as_ref(), &ctx.cipher).await?;
         validate::check_host_allowed(&mirror.remote_url, &validate::effective_allowed_hosts(&settings))?;
         debug!(repo = %resolved.uid, mirror = %mirror.id, ref_name = ref_name.as_str(), "divergence fetch");
 

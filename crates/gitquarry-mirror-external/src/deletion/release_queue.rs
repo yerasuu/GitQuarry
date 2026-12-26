@@ -207,7 +207,7 @@ pub(crate) async fn sync_release_queue(
     queue_new: bool,
     settled: &(dyn Fn(&PendingDeletion) -> bool + Sync),
 ) -> Result<ReleaseQueue> {
-    let backend = ctx.backend();
+    let backend = ctx.latest_backend();
     let collection = pending::pending_collection(uid, mirror_id);
     let mut queue = ReleaseQueue::default();
     let mut present = BTreeSet::new();

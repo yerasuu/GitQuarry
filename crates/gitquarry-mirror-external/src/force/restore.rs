@@ -212,7 +212,7 @@ pub fn remote_recovery_command(mirror: &ExternalMirror, record: &ForcedOverwrite
 
 async fn remote_sha(ctx: &AppContext, mirror: &ExternalMirror, ref_name: &str) -> Result<Option<String>> {
     let (settings, _etag) =
-        gitquarry_core::storage::settings::get_settings(ctx.backend().as_ref(), &ctx.cipher).await?;
+        gitquarry_core::storage::settings::get_settings(ctx.latest_backend().as_ref(), &ctx.cipher).await?;
     crate::validate::check_host_allowed(&mirror.remote_url, &crate::validate::effective_allowed_hosts(&settings))?;
     Ok(
         crate::git_remote::ls_remote_refs(&mirror.remote_url, mirror.token.expose())

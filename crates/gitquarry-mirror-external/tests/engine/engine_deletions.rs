@@ -9,6 +9,7 @@
 
 use gitquarry_core::app::{AppContext, ResolvedRepo};
 use gitquarry_core::storage::audit::AuditEntry;
+use gitquarry_core::storage::entities::RepoConfig;
 use gitquarry_mirror_external::access::{
     self, ExternalMirror, RefDeletionMode, RefStatusReason, RefSyncStatus, SyncDirection,
 };
@@ -17,7 +18,7 @@ use gitquarry_mirror_external::deletion::{
     PendingDeletion, PendingRef, PendingStatus, approve, cancel, list_pending,
 };
 use gitquarry_mirror_external::domain;
-use gitquarry_mirror_external::engine::{SyncReport, SyncTrigger, sync_mirror_once};
+use gitquarry_mirror_external::engine::{SyncReport, SyncTrigger, sync_mirror_once, sync_repo_mirrors};
 use gitquarry_mirror_external::force::{ForcedOverwrite, list_forced};
 use gitquarry_test_support::{Work, ctx, git};
 use s3db::{CacheConfig, CachedBackend, Collection};
@@ -992,4 +993,135 @@ async fn a_branch_just_pushed_here_is_deleted_when_the_forge_deleted_it() {
     assert_eq!(report.failure_summary(), None);
     assert_eq!(report.deletions_applied, [DELETED_THERE]);
     assert_eq!(f.local(DELETED_THERE).await, None);
+}
+
+/// `f` as a server sees it that has just read the repo, its mirror and its queue: its
+/// cache goes on answering with them, whatever another process writes.
+async fn server_of(f: &Fixture) -> (AppContext, ResolvedRepo) {
+    let mut cache = CacheConfig::default();
+    cache.ttl = std::time::Duration::from_secs(60 * 60);
+    let server = AppContext {
+        backend: Arc::new(CachedBackend::new(f.ctx.backend(), cache)),
+        ..ctx(&f._root.path().join("server"))
+    };
+    let repo = server.resolve_repo(REPO).await.unwrap().unwrap();
+    repo.remote.get_repo_config().await.unwrap();
+    server.open_mirror(&repo).await.unwrap();
+    domain::get(&server, &repo.uid, &f.mirror_id).await.unwrap().unwrap();
+    list_pending(&server, &repo.uid, &f.mirror_id).await.unwrap();
+    (server, repo)
+}
+
+async fn synced_by_server(f: &Fixture, (server, repo): &(AppContext, ResolvedRepo)) -> SyncReport {
+    let mut mirror = f.stored().await;
+    mirror.remote_url = f.target.to_string_lossy().to_string();
+    sync_mirror_once(server, repo, &mirror, SyncTrigger::Sweep)
+        .await
+        .unwrap()
+}
+
+async fn change_config(f: &Fixture, change: impl FnOnce(&mut RepoConfig)) {
+    let (mut config, etag) = f.repo.remote.get_repo_config().await.unwrap();
+    change(&mut config);
+    let backend = f.ctx.backend();
+    let uid = f.repo.uid.as_str();
+    let stored = gitquarry_core::storage::settings::put_repo_config(
+        backend.as_ref(),
+        uid,
+        &config,
+        etag.as_deref(),
+        &f.ctx.cipher,
+    )
+    .await;
+    assert_eq!(stored.unwrap(), gitquarry_core::storage::Cas::Ok);
+}
+
+#[tokio::test]
+async fn refs_another_process_has_just_protected_are_not_deleted() {
+    let h = history().await;
+    let mut case = Case::new(&h, RefDeletionMode::Auto)
+        .with(DELETED_HERE, &h.b, None, Some(&h.b))
+        .with(DELETED_THERE, &h.c, Some(&h.c), None);
+    case.max_deletions_per_run = Some(5);
+    let f = Fixture::new(&h, case).await;
+    let server = server_of(&f).await;
+    change_config(&f, |config| {
+        config
+            .protected_branches
+            .extend(["deleted-here", "deleted-there"].map(str::to_string));
+    })
+    .await;
+
+    let report = synced_by_server(&f, &server).await;
+
+    assert!(report.deletions_applied.is_empty(), "{report:?}");
+    assert_eq!(f.remote(DELETED_HERE).await, Some(h.b));
+    assert_eq!(f.local(DELETED_THERE).await, Some(h.c));
+    assert!(f.applied().await.is_empty());
+}
+
+#[tokio::test]
+async fn an_approval_another_process_has_just_cancelled_deletes_nothing() {
+    let h = history().await;
+    let case = Case::new(&h, RefDeletionMode::Confirm).with(DELETED_HERE, &h.b, None, Some(&h.b));
+    let f = Fixture::new(&h, case).await;
+    f.sync().await;
+    let entry = || PendingRef {
+        side: DeletionSide::Remote,
+        ref_name: DELETED_HERE,
+        expected_sha: &h.b,
+    };
+    approve(&f.ctx, &f.repo.uid, REPO, &f.mirror_id, entry(), "alice")
+        .await
+        .unwrap();
+    let server = server_of(&f).await;
+    cancel(&f.ctx, &f.repo.uid, REPO, &f.mirror_id, entry(), "alice")
+        .await
+        .unwrap();
+
+    let report = synced_by_server(&f, &server).await;
+
+    assert!(report.deletions_applied.is_empty(), "{report:?}");
+    assert_eq!(f.remote(DELETED_HERE).await, Some(h.b));
+}
+
+/// Another server pushed the branch to the forge and recorded it as synced: missing from
+/// the refs this one still has cached, it looks deleted here.
+#[tokio::test]
+async fn a_branch_another_process_has_just_pushed_here_is_not_deleted_on_the_forge() {
+    let h = history().await;
+    let case = Case::new(&h, RefDeletionMode::Auto).with(DELETED_HERE, &h.b, None, Some(&h.b));
+    let f = Fixture::new(&h, case).await;
+    let server = server_of(&f).await;
+    let (mut manifest, etag) = f.repo.remote.get_manifest().await.unwrap();
+    manifest.refs.insert(DELETED_HERE.to_string(), h.b.clone());
+    let _ = f.repo.remote.put_manifest(&manifest, etag.as_deref()).await.unwrap();
+
+    let report = synced_by_server(&f, &server).await;
+
+    assert!(report.deletions_applied.is_empty(), "{report:?}");
+    assert_eq!(f.remote(DELETED_HERE).await, Some(h.b));
+    assert!(f.applied().await.is_empty());
+}
+
+/// The forge of the stored mirror doesn't resolve, so a sync that starts leaves its error.
+#[tokio::test]
+async fn a_mirror_or_repo_another_process_has_just_turned_off_is_not_synced() {
+    for delete_repo in [false, true] {
+        let h = history().await;
+        let f = Fixture::new(&h, Case::new(&h, RefDeletionMode::Auto)).await;
+        let (server, repo) = server_of(&f).await;
+        if delete_repo {
+            change_config(&f, |config| config.deleted_at = Some(1)).await;
+        } else {
+            let mut mirror = f.stored().await;
+            mirror.enabled = false;
+            let etag = domain::get(&f.ctx, &f.repo.uid, &f.mirror_id).await.unwrap().unwrap().1;
+            let _ = domain::update(&f.ctx, &f.repo.uid, &mirror, &etag).await.unwrap();
+        }
+
+        sync_repo_mirrors(&server, &repo, SyncTrigger::Sweep).await.unwrap();
+
+        assert_eq!(f.stored().await.last_error, None, "delete_repo: {delete_repo}");
+    }
 }

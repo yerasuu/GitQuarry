@@ -465,6 +465,6 @@ async fn check_host_allowed(ctx: &AppContext, remote_url: &str) -> Result<()> {
 
 async fn allowed_hosts(ctx: &AppContext) -> Result<Vec<String>> {
     let (settings, _etag) =
-        gitquarry_core::storage::settings::get_settings(ctx.backend().as_ref(), &ctx.cipher).await?;
+        gitquarry_core::storage::settings::get_settings(ctx.latest_backend().as_ref(), &ctx.cipher).await?;
     Ok(crate::validate::effective_allowed_hosts(&settings))
 }

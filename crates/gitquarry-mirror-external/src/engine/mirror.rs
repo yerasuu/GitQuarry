@@ -119,7 +119,7 @@ pub async fn sync_mirror_once(
     // host was allowed stops syncing here rather than carrying on because
     // it slipped in before the policy changed.
     let (settings, _etag) =
-        gitquarry_core::storage::settings::get_settings(ctx.backend().as_ref(), &ctx.cipher).await?;
+        gitquarry_core::storage::settings::get_settings(ctx.latest_backend().as_ref(), &ctx.cipher).await?;
     crate::validate::check_host_allowed(&mirror.remote_url, &crate::validate::effective_allowed_hosts(&settings))?;
     // The plain stored URL: the token rides in `git`'s environment instead
     // of its argv or this string — see `git_remote::TOKEN_ENV`.
@@ -195,8 +195,8 @@ pub async fn sync_mirror_once(
     // this run may move a tag at all. A config read failing moves no tag:
     // each is reported as moved instead, the side that overwrites nothing.
     let protected_tags = match mirror.move_tags && trigger.may_change_history_or_delete() {
-        true => match resolved.remote.get_repo_config().await {
-            Ok((config, _etag)) => Some(config.protected_tags),
+        true => match resolved.remote.get_repo_config_uncached().await {
+            Ok(config) => Some(config.protected_tags),
             Err(e) => {
                 let error = without_contents(&e);
                 warn!(repo = %resolved.uid, mirror = %mirror.id, %error, "couldn't read protected tags, moving no tag");
@@ -233,17 +233,7 @@ pub async fn sync_mirror_once(
     }
     if trigger.may_change_history_or_delete() && mirror.deletions != access::RefDeletionMode::Off && !first_deleting_run
     {
-        match crate::deletion::run_deletions(
-            ctx,
-            resolved,
-            mirror,
-            bare_repo,
-            &local_refs,
-            &remote_refs,
-            gate.as_ref(),
-        )
-        .await
-        {
+        match crate::deletion::run_deletions(ctx, resolved, mirror, bare_repo, &local_refs, &remote_refs).await {
             Ok(run) => {
                 for (ref_name, error) in run.failed {
                     record_error(&mut changes, &ref_name, error, &mut report);

@@ -191,10 +191,10 @@ pub async fn sync_releases_once(
         bail!("releases are never synced before serving a request");
     }
     let (settings, _etag) =
-        gitquarry_core::storage::settings::get_settings(ctx.backend().as_ref(), &ctx.cipher).await?;
+        gitquarry_core::storage::settings::get_settings(ctx.latest_backend().as_ref(), &ctx.cipher).await?;
     crate::validate::check_host_allowed(&mirror.remote_url, &crate::validate::effective_allowed_hosts(&settings))?;
     let (fresh, _etag) =
-        access::get_external_mirror(ctx.backend().as_ref(), &ctx.cipher, &resolved.uid, &mirror.id).await?;
+        access::get_external_mirror(ctx.latest_backend().as_ref(), &ctx.cipher, &resolved.uid, &mirror.id).await?;
     let Some(stored) = fresh else {
         bail!("no such external mirror: {}", mirror.id);
     };

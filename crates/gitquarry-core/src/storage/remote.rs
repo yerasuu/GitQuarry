@@ -762,7 +762,7 @@ impl Remote {
 
     /// Whether the bucket holds a release of `tag` at this moment. Asked with
     /// a listing, which no cache answers.
-    pub(crate) async fn release_is_stored(&self, tag: &str) -> Result<bool> {
+    pub async fn release_is_stored(&self, tag: &str) -> Result<bool> {
         let key = self.release_key(tag);
         Ok(self.backend.list_prefix(&key).await?.iter().any(|(k, _)| *k == key))
     }

@@ -846,3 +846,25 @@ async fn a_ref_another_process_has_just_deleted_is_restored() {
     assert!(!plan.already_there);
     assert_eq!(f.local(BRANCH).await, Some(h.b));
 }
+
+/// Recorded as synced with the ref this server still has cached, it would be deleted from
+/// the forge again by the next run.
+#[tokio::test]
+async fn a_ref_restored_on_the_forge_stays_when_this_repo_has_just_lost_it() {
+    let h = history().await;
+    let f = Fixture::new(&h, SyncDirection::Bidirectional).await;
+    let (server, repo) = server_of(&f).await;
+    f.deleted_here(&[BRANCH]).await;
+    let request = RestoreRequest {
+        side: DeletionSide::Remote,
+        ..DELETED_BRANCH
+    };
+
+    restore_deleted_ref(&server, &repo, &f.mirror().await, request, "alice")
+        .await
+        .unwrap();
+
+    assert_eq!(f.last_synced(BRANCH).await, None);
+    assert!(f.sync().await.deletions_applied.is_empty());
+    assert_eq!(f.remote(BRANCH).await, Some(h.b));
+}

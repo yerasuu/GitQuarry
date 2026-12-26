@@ -39,7 +39,7 @@ pub(crate) async fn keep_unsaved(
     if lost.is_empty() {
         return Ok(());
     }
-    let (backend, uid) = (ctx.backend(), &resolved.uid);
+    let (backend, uid) = (ctx.latest_backend(), &resolved.uid);
     let mut records = Vec::new();
     for owner in access::list_external_mirrors(backend.as_ref(), &ctx.cipher, uid).await? {
         let cutoff = pending::retention_cutoff(&owner);

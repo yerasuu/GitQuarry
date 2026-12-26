@@ -33,7 +33,6 @@ use std::sync::Arc;
 pub struct InboundGate {
     config: RepoConfig,
     have_tips: Vec<String>,
-    head: Option<String>,
     over_quota: Option<(u64, u64)>,
 }
 
@@ -55,38 +54,8 @@ impl InboundGate {
         Ok(InboundGate {
             config,
             have_tips: manifest.refs.values().cloned().collect(),
-            head: manifest.head,
             over_quota,
         })
-    }
-
-    /// `Some(reason)` if `ref_name` must not be deleted from this repo by a
-    /// mirror: the repo is deleted or archived, the ref is a protected branch
-    /// or tag (the pre-receive hook refuses deleting those to everyone), or
-    /// it is the branch `HEAD` points at, which would leave the repo without
-    /// a default branch. The quota, signature and blob checks of
-    /// [`Self::check`] have nothing to say about a deletion.
-    pub fn check_delete(&self, ref_name: &str) -> Option<String> {
-        if self.config.deleted_at.is_some() {
-            return Some("repo is deleted".to_string());
-        }
-        if self.config.archived {
-            return Some("repo is archived".to_string());
-        }
-        if let Some(short) = ref_name.strip_prefix("refs/heads/")
-            && self.config.protected_branches.contains(short)
-        {
-            return Some(format!("protected branch '{short}': can't be deleted"));
-        }
-        if let Some(short) = ref_name.strip_prefix("refs/tags/")
-            && self.config.protected_tags.contains(short)
-        {
-            return Some(format!("protected tag '{short}': can't be deleted"));
-        }
-        if self.head.as_deref() == Some(ref_name) {
-            return Some(format!("'{ref_name}' is this repo's default branch: can't be deleted"));
-        }
-        None
     }
 
     /// `Some(reason)` if `new_sha` must not become `ref_name`'s sha.
@@ -156,6 +125,35 @@ impl InboundGate {
             "blob over the repo's {raw_limit} limit without LFS: {path} ({size} bytes)"
         )))
     }
+}
+
+/// `Some(reason)` if `ref_name` must not be deleted from this repo by a
+/// mirror: the repo is deleted or archived, the ref is a protected branch
+/// or tag (the pre-receive hook refuses deleting those to everyone), or
+/// it is `head`, the branch `HEAD` points at, which would leave the repo
+/// without a default branch. The quota, signature and blob checks of
+/// [`InboundGate::check`] have nothing to say about a deletion.
+pub fn refuses_deletion(config: &RepoConfig, head: Option<&str>, ref_name: &str) -> Option<String> {
+    if config.deleted_at.is_some() {
+        return Some("repo is deleted".to_string());
+    }
+    if config.archived {
+        return Some("repo is archived".to_string());
+    }
+    if let Some(short) = ref_name.strip_prefix("refs/heads/")
+        && config.protected_branches.contains(short)
+    {
+        return Some(format!("protected branch '{short}': can't be deleted"));
+    }
+    if let Some(short) = ref_name.strip_prefix("refs/tags/")
+        && config.protected_tags.contains(short)
+    {
+        return Some(format!("protected tag '{short}': can't be deleted"));
+    }
+    if head == Some(ref_name) {
+        return Some(format!("'{ref_name}' is this repo's default branch: can't be deleted"));
+    }
+    None
 }
 
 /// The part of [`InboundGate::check`] that depends on the repo's config alone:

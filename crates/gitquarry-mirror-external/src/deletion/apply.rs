@@ -8,14 +8,14 @@
 
 use super::pending::{
     AUDIT_DELETION_APPLIED, AUDIT_DELETION_BLOCKED, AUDIT_DELETION_PENDING, PendingKind, PendingStatus,
-    discard_applied, list_pending, record_applied, record_pending, remove_queued,
+    discard_applied, list_named, record_applied, record_pending, remove_queued,
 };
 use super::plan::{DeletionBlock, DeletionCandidate, DeletionDecision, DeletionSide, ProtectedRefs, plan_deletions};
 use crate::access::{self, ExternalMirror, RefStatusReason};
 use crate::notice::{HeldRef, SyncNotice};
 use anyhow::{Context, Result};
 use gitquarry_core::app::{AppContext, ResolvedRepo};
-use gitquarry_core::mirror::policy::InboundGate;
+use gitquarry_core::mirror::policy::refuses_deletion;
 use gitquarry_core::storage::Cas;
 use gitquarry_core::storage::remote::Remote;
 use gitquarry_wire::without_contents;
@@ -64,7 +64,6 @@ struct Applier<'a> {
     resolved: &'a ResolvedRepo,
     mirror: &'a ExternalMirror,
     bare_repo: &'a Path,
-    gate: Option<&'a Result<InboundGate, String>>,
     /// The repo's name, the target its audit entries are recorded under.
     repo: &'a str,
 }
@@ -88,10 +87,9 @@ pub(crate) async fn run_deletions(
     bare_repo: &Path,
     local: &HashMap<String, String>,
     remote: &HashMap<String, String>,
-    gate: Option<&Result<InboundGate, String>>,
 ) -> Result<DeletionRun> {
-    let (config, _etag) = resolved.remote.get_repo_config().await?;
-    let (manifest, _etag) = resolved.remote.get_manifest().await?;
+    let config = resolved.remote.get_repo_config_uncached().await?;
+    let (manifest, _etag) = resolved.remote.get_latest_manifest().await?;
     let released_tags = released_tags(&resolved.remote).await?;
     let plan = plan_deletions(
         mirror,
@@ -148,11 +146,13 @@ pub(crate) async fn run_deletions(
     }
     let queue = match plan.candidates.is_empty() {
         true => Vec::new(),
-        false => list_pending(ctx, &resolved.uid, &mirror.id).await?,
+        // Past the cache, or a deletion the user has just cancelled from
+        // another process would still read as approved.
+        false => list_named(ctx.latest_backend().as_ref(), &ctx.cipher, &resolved.uid, &mirror.id).await?,
     };
     let mut approved = Vec::with_capacity(plan.candidates.len());
     for candidate in &plan.candidates {
-        let entry = queue.iter().find(|e| {
+        let entry = queue.iter().map(|(_name, entry)| entry).find(|e| {
             e.kind == PendingKind::Ref
                 && !e.status.is_record()
                 && e.side == candidate.side
@@ -188,7 +188,6 @@ pub(crate) async fn run_deletions(
         resolved,
         mirror,
         bare_repo,
-        gate,
         repo,
     };
     let mut forge_unreachable = false;
@@ -277,6 +276,21 @@ impl Applier<'_> {
             ));
         }
         let ref_name = &candidate.ref_name;
+        // The plan was made before the deletions ahead of this one, and from a
+        // served mirror that another process's push may not have reached.
+        let remote = &self.resolved.remote;
+        let config = remote.get_repo_config_uncached().await.map_err(bucket_failure)?;
+        let (manifest, _etag) = remote.get_latest_manifest().await.map_err(bucket_failure)?;
+        if manifest.refs.contains_key(ref_name) {
+            return Err(Failure::Conflict(format!(
+                "'{ref_name}' is in this repo again; not deleted on the forge"
+            )));
+        }
+        if ProtectedRefs::new(&config, manifest.head.as_deref(), &BTreeSet::new()).covers(ref_name) {
+            return Err(Failure::Failed(format!(
+                "'{ref_name}' became protected or this repo's default branch; not deleted on the forge"
+            )));
+        }
         crate::git_remote::push_atomic_with_leases(
             self.bare_repo,
             &mirror.remote_url,
@@ -301,30 +315,19 @@ impl Applier<'_> {
     /// rewrites; that is what a restore recreates the ref from (§8.1).
     async fn delete_local(&self, candidate: &DeletionCandidate) -> Result<(), Failure> {
         let ref_name = &candidate.ref_name;
-        let gate = match self.gate {
-            Some(Ok(gate)) => gate,
-            Some(Err(e)) => {
-                return Err(Failure::Failed(format!(
-                    "couldn't read this repo's own policy, refusing the deletion: {e}"
-                )));
-            }
-            None => {
-                return Err(Failure::Failed(
-                    "a mirror that can't pull tried to delete here".to_string(),
-                ));
-            }
-        };
-        if let Some(reason) = gate.check_delete(ref_name) {
-            return Err(Failure::Failed(format!("refused by this repo's own policy: {reason}")));
+        if !self.mirror.direction.allows_pull() {
+            return Err(Failure::Failed(
+                "a mirror that can't pull tried to delete here".to_string(),
+            ));
         }
         let remote = &self.resolved.remote;
+        let config = remote.get_repo_config_uncached().await.map_err(bucket_failure)?;
         // Decision #278 (#275): a tag can't go while its release exists, or
         // the release is left without a tag and a later tag of that name
         // inherits it. The plan already kept out every tag released when it
         // was made; this catches a release created since.
         if let Some(tag) = ref_name.strip_prefix("refs/tags/") {
-            let (_release, etag) = remote.get_release(tag).await.map_err(bucket_failure)?;
-            if etag.is_some() {
+            if remote.release_is_stored(tag).await.map_err(bucket_failure)? {
                 return Err(Failure::Failed(format!(
                     "tag '{tag}' has a release here; delete the release first"
                 )));
@@ -332,22 +335,14 @@ impl Applier<'_> {
         }
         let max = crate::pulled_refs::MANIFEST_CAS_MAX_RETRIES;
         for attempt in 1..=max {
-            let mut read = remote.get_manifest().await.map_err(bucket_failure)?;
-            // A push's hook stores it from a process of its own, which this
-            // one's cache doesn't see until it expires.
-            if read.0.refs.get(ref_name) != Some(&candidate.expected_sha) {
-                read = remote.reread_manifest(read).await.map_err(bucket_failure)?;
+            let (mut manifest, etag) = remote.get_latest_manifest().await.map_err(bucket_failure)?;
+            if let Some(reason) = refuses_deletion(&config, manifest.head.as_deref(), ref_name) {
+                return Err(Failure::Failed(format!("refused by this repo's own policy: {reason}")));
             }
-            let (mut manifest, etag) = read;
             if manifest.refs.get(ref_name) != Some(&candidate.expected_sha) {
                 return Err(Failure::Conflict(format!(
                     "'{ref_name}' changed in this repo since the sync read it at {}; not deleted",
                     candidate.expected_sha
-                )));
-            }
-            if manifest.head.as_deref() == Some(ref_name.as_str()) {
-                return Err(Failure::Failed(format!(
-                    "'{ref_name}' became this repo's default branch; not deleted"
                 )));
             }
             manifest.refs.remove(ref_name);

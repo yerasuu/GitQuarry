@@ -347,7 +347,7 @@ pub async fn record_pending(ctx: &AppContext, uid: &Uid, mirror_id: &str, plan: 
         return Ok(update);
     }
     let queue_new = plan.decision == DeletionDecision::Queue;
-    let backend = ctx.backend();
+    let backend = ctx.latest_backend();
     let collection = pending_collection(uid, mirror_id);
     let wanted: BTreeMap<String, &DeletionCandidate> = plan
         .candidates

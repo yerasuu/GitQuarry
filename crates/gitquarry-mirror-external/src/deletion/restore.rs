@@ -276,7 +276,7 @@ async fn find_record(
 /// The forge's sha for `ref_name`, under the same host gate a sync applies.
 async fn remote_sha(ctx: &AppContext, mirror: &ExternalMirror, ref_name: &str) -> Result<Option<String>> {
     let (settings, _etag) =
-        gitquarry_core::storage::settings::get_settings(ctx.backend().as_ref(), &ctx.cipher).await?;
+        gitquarry_core::storage::settings::get_settings(ctx.latest_backend().as_ref(), &ctx.cipher).await?;
     crate::validate::check_host_allowed(&mirror.remote_url, &crate::validate::effective_allowed_hosts(&settings))?;
     let mut refs = crate::git_remote::ls_remote_refs(&mirror.remote_url, mirror.token.expose())
         .await
@@ -430,7 +430,9 @@ async fn settle_last_synced(
 ) {
     let (backend, uid) = (ctx.backend(), &resolved.uid);
     let both_sides = match record.side {
-        DeletionSide::Remote => match resolved.remote.get_manifest().await {
+        // Past the cache: a ref this repo no longer has, recorded as synced,
+        // would be deleted from the forge again by the next run.
+        DeletionSide::Remote => match resolved.remote.get_latest_manifest().await {
             Ok((manifest, _etag)) => manifest.refs.get(ref_name) == Some(&record.expected_sha),
             Err(e) => {
                 warn!(repo = %uid, mirror = %mirror.id, ref_name, error = %without_contents(&e), "restored, couldn't read the manifest");
