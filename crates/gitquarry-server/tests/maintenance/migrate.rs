@@ -1,17 +1,23 @@
 //! `gitquarry migrate` run as the real binary against a local bucket.
 
+use gitquarry_core::storage::Backend;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
+use std::sync::Arc;
 
 /// A config over an empty local bucket; returns the config and bucket paths.
 fn empty_bucket(dir: &Path) -> (PathBuf, PathBuf) {
+    empty_bucket_on("redb", dir)
+}
+
+fn empty_bucket_on(engine: &str, dir: &Path) -> (PathBuf, PathBuf) {
     let bucket = dir.join("bucket");
     std::fs::create_dir(&bucket).unwrap();
     let config = dir.join("gitquarry.toml");
     gitquarry_test_support::private_file::write_private(
         &config,
         format!(
-            "[buckets.main]\ndriver = \"local\"\nengine = \"redb\"\nbucket = {:?}\npassphrase = \"hunter2\"\n",
+            "[buckets.main]\ndriver = \"local\"\nengine = {engine:?}\nbucket = {:?}\npassphrase = \"hunter2\"\n",
             bucket.to_string_lossy()
         ),
     )
@@ -54,7 +60,10 @@ fn migrate_as(config: &Path, actor: &str, args: &[&str]) -> Output {
 /// The details of the `instance.migrate` entries. The local bucket takes one
 /// process at a time, so no `migrate` can run meanwhile.
 async fn audited(bucket: &Path) -> Vec<String> {
-    let backend = gitquarry_test_support::backend(bucket);
+    audited_in(gitquarry_test_support::backend(bucket)).await
+}
+
+async fn audited_in(backend: Arc<dyn Backend>) -> Vec<String> {
     let cipher = gitquarry_core::crypto::bootstrap::get_or_create_cipher(backend.as_ref(), "hunter2")
         .await
         .unwrap();
@@ -175,16 +184,13 @@ async fn an_incomplete_contract_step_fails_and_says_so_everywhere() {
 #[tokio::test]
 async fn a_contract_step_that_ends_in_an_error_is_in_the_audit_trail() {
     let dir = tempfile::tempdir().unwrap();
-    let (config, bucket) = started_bucket(dir.path()).await;
-    {
-        let backend = gitquarry_test_support::backend(&bucket);
-        for key in ["repos/damaged/refs.json", "repos/damaged/.conf/config.json"] {
-            let _ = backend
-                .put_cas(key, b"not a sealed record".to_vec(), None)
-                .await
-                .unwrap();
-        }
-    }
+    let (config, bucket) = empty_bucket_on("files", dir.path());
+    let backend = gitquarry_test_support::files_backend(&bucket);
+    gitquarry_core::crypto::bootstrap::get_or_create_cipher(backend.as_ref(), "hunter2")
+        .await
+        .unwrap();
+    // A link to itself, so that listing the repos fails, for root too.
+    std::os::unix::fs::symlink("repos", bucket.join("repos")).unwrap();
 
     let out = migrate(&config, &["--contract", "--apply", "--previous-release-retired"]);
     let log = log_of(&out);
@@ -192,7 +198,7 @@ async fn a_contract_step_that_ends_in_an_error_is_in_the_audit_trail() {
     assert!(log.contains("data migration 3 (reader-floor)"), "{log}");
 
     assert_eq!(
-        audited(&bucket).await,
+        audited_in(backend).await,
         ["contract step failed: 2 migration(s) applied; 3 (reader-floor) stays pending"]
     );
 }

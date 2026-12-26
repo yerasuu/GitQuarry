@@ -6,6 +6,7 @@ use gitquarry_core::migrations::{
     self, CURRENT_DATA_VERSION, DataVersion, PREVIOUS_RELEASE_REVISION, READER_FLOOR, ReaderFloorError,
 };
 use gitquarry_core::storage::entities::Visibility;
+use gitquarry_core::storage::uid::Uid;
 use gitquarry_core::storage::{Backend, list_all_keys};
 use gitquarry_test_support::{backend, cipher, ctx};
 use s3db::Singleton;
@@ -269,4 +270,88 @@ async fn the_reader_floor_migration_leaves_a_bucket_without_unlisted_repos_alone
         .await
         .unwrap();
     assert_eq!((stored.version, stored.min_reader), (PREVIOUS_RELEASE_REVISION, 0));
+}
+
+/// Damages the config of `uid` and returns what it held.
+async fn damage_config(backend: &Arc<dyn Backend>, uid: &Uid) -> Vec<u8> {
+    replace_config(backend, uid, b"damaged".to_vec()).await
+}
+
+async fn replace_config(backend: &Arc<dyn Backend>, uid: &Uid, with: Vec<u8>) -> Vec<u8> {
+    let key = format!("repos/{uid}/.conf/config.json");
+    let (held, etag) = backend.get(&key).await.unwrap();
+    assert!(etag.is_some(), "{key} is where the config is");
+    let _ = backend.put_cas(&key, with, etag.as_deref()).await.unwrap();
+    held
+}
+
+/// The damaged one may be unlisted, so the migration can't count as done, but
+/// failing would keep the server from starting.
+#[tokio::test]
+async fn the_reader_floor_migration_waits_for_a_config_it_cannot_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = ctx(dir.path());
+    let hidden = repo::create(&ctx, "acme/hidden", None, None, None, Visibility::Unlisted)
+        .await
+        .unwrap()
+        .unwrap();
+    repo::create(&ctx, "acme/open", None, None, None, Visibility::Public)
+        .await
+        .unwrap()
+        .unwrap();
+    let backend = &ctx.backend();
+    write_floor(backend, 0).await;
+    let good = damage_config(backend, &hidden.uid).await;
+
+    let planned = migrations::plan(backend, &cipher(), migrations::Step::Rolling)
+        .await
+        .unwrap();
+    assert_eq!(planned.last().unwrap().1.incomplete, 1, "{planned:?}");
+    let applied = migrations::run_pending(backend, &cipher(), migrations::Step::Rolling)
+        .await
+        .unwrap();
+    let (last, outcome) = applied.last().unwrap();
+    assert_eq!((last.name, outcome.incomplete), ("reader-floor", 1), "{outcome:?}");
+    let stored = migrations::stored_version(backend.as_ref(), &cipher()).await.unwrap();
+    assert_eq!((stored.version, stored.min_reader), (2, 0));
+
+    replace_config(backend, &hidden.uid, good).await;
+    migrations::run_pending(backend, &cipher(), migrations::Step::Rolling)
+        .await
+        .unwrap();
+    let stored = migrations::stored_version(backend.as_ref(), &cipher()).await.unwrap();
+    assert_eq!(
+        (stored.version, stored.min_reader),
+        (PREVIOUS_RELEASE_REVISION, READER_FLOOR)
+    );
+}
+
+/// The floor is all this migration sets, so once another repo has called for it
+/// the damaged one changes nothing.
+#[tokio::test]
+async fn an_unlisted_repo_settles_the_reader_floor_whatever_else_is_damaged() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = ctx(dir.path());
+    let mut uids = Vec::new();
+    for name in ["acme/hidden", "acme/damaged"] {
+        let made = repo::create(&ctx, name, None, None, None, Visibility::Unlisted).await;
+        uids.push(made.unwrap().unwrap().uid);
+    }
+    let backend = &ctx.backend();
+    write_floor(backend, 0).await;
+    damage_config(backend, &uids[1]).await;
+
+    let applied = migrations::run_pending(backend, &cipher(), migrations::Step::Rolling)
+        .await
+        .unwrap();
+
+    assert!(
+        applied.iter().all(|(_, outcome)| outcome.incomplete == 0),
+        "{applied:?}"
+    );
+    let stored = migrations::stored_version(backend.as_ref(), &cipher()).await.unwrap();
+    assert_eq!(
+        (stored.version, stored.min_reader),
+        (PREVIOUS_RELEASE_REVISION, READER_FLOOR)
+    );
 }

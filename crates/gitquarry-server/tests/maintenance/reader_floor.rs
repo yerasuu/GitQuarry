@@ -34,6 +34,10 @@ async fn contents(backend: &Arc<dyn Backend>) -> Vec<(String, Vec<u8>)> {
 /// A bucket with an admin (so the server skips the first-run wizard) and
 /// the given floor. Returns the config path and the bucket's contents.
 async fn bucket_with_floor(dir: &Path, min_reader: u32) -> (PathBuf, Vec<(String, Vec<u8>)>) {
+    bucket_at(dir, CURRENT_DATA_VERSION, min_reader).await
+}
+
+async fn bucket_at(dir: &Path, version: u32, min_reader: u32) -> (PathBuf, Vec<(String, Vec<u8>)>) {
     let bucket = dir.join("bucket");
     std::fs::create_dir(&bucket).unwrap();
     let config = dir.join("gitquarry.toml");
@@ -58,7 +62,7 @@ async fn bucket_with_floor(dir: &Path, min_reader: u32) -> (PathBuf, Vec<(String
     };
     let _ = access::put_user(backend.as_ref(), &cipher, &root, None).await.unwrap();
     let state = DataVersion {
-        version: CURRENT_DATA_VERSION,
+        version,
         min_reader,
         ..Default::default()
     };
@@ -190,5 +194,27 @@ async fn a_floor_the_binary_meets_starts_as_before() {
     assert!(
         comes_up(dir.path(), &config).await,
         "the server didn't start over a bucket whose floor it meets"
+    );
+}
+
+/// One damaged repo must not keep every other one offline while the migration
+/// that reads them all is pending.
+#[tokio::test]
+async fn a_repo_config_that_cannot_be_read_does_not_stop_the_start() {
+    let dir = tempfile::tempdir().unwrap();
+    let (config, _) = bucket_at(dir.path(), 2, 0).await;
+    {
+        let backend = backend(&dir.path().join("bucket"));
+        for key in ["repos/damaged/refs.json", "repos/damaged/.conf/config.json"] {
+            let _ = backend
+                .put_cas(key, b"not a sealed record".to_vec(), None)
+                .await
+                .unwrap();
+        }
+    }
+
+    assert!(
+        comes_up(dir.path(), &config).await,
+        "one damaged repo stopped the start"
     );
 }

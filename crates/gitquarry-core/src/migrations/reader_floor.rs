@@ -24,17 +24,30 @@ pub async fn run(backend: &Arc<dyn Backend>, cipher: &Arc<Cipher>, mode: Mode) -
     if super::stored_version(backend.as_ref(), cipher).await?.min_reader >= READER_FLOOR {
         return Ok(Outcome::clean());
     }
-    let mut unlisted = 0usize;
-    for uid in remote::list_repo_paths(backend.as_ref()).await? {
-        // One with no config has no visibility an older reader could fail to
-        // decode, and an error here would keep the server from starting.
-        let found = settings::find_repo_config(backend.as_ref(), uid.as_str(), cipher).await?;
-        if found.is_some_and(|(config, _etag)| config.visibility == Visibility::Unlisted) {
-            unlisted += 1;
-        }
-    }
+    let uids = remote::list_repo_paths(backend.as_ref()).await?;
+    let names = uids.iter().map(ToString::to_string).collect();
+    // One with no config has no visibility an older reader could fail to decode.
+    let (visibilities, unreadable) = super::read_every(names, |uid| async move {
+        let found = settings::find_repo_config(backend.as_ref(), &uid, cipher).await?;
+        Ok(found.map_or((None, None), |(config, etag)| (Some(config.visibility), Some(etag))))
+    })
+    .await;
+    let unlisted = visibilities
+        .iter()
+        .filter(|visibility| **visibility == Visibility::Unlisted)
+        .count();
     if unlisted == 0 {
-        return Ok(Outcome::clean());
+        // Any of those may be unlisted. With one that is, the floor below is all
+        // there is to do for them too.
+        let summary = match unreadable {
+            0 => String::new(),
+            _ => format!("{unreadable} repo config(s) can't be read, so whether they need the reader floor is unknown"),
+        };
+        return Ok(Outcome {
+            summary,
+            changed: 0,
+            incomplete: unreadable,
+        });
     }
     if mode == Mode::Apply {
         super::raise_reader_floor(backend.as_ref(), cipher, READER_FLOOR).await?;
