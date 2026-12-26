@@ -14,7 +14,7 @@ use gitquarry_core::storage::entities::{RepoConfig, Visibility};
 use gitquarry_core::storage::merge_requests::{MergeRequestMeta, MergeStrategy};
 use gitquarry_core::storage::settings::put_repo_config;
 use gitquarry_i18n::Locale;
-use gitquarry_test_support::{Work, ctx, git};
+use gitquarry_test_support::{Work, account, ctx, git};
 use std::sync::Arc;
 
 const HEAD: &str = "refs/heads/main";
@@ -396,6 +396,78 @@ async fn a_reviewer_just_required_on_another_instance_holds_the_merge_back() {
             "{refused:#}"
         );
     }
+    assert_eq!(w.stored(HEAD).await, main);
+}
+
+/// A reviewer who approved, or asked for changes, and whose grant another
+/// instance has just changed: neither the merge nor its dry run goes by the
+/// grant from before.
+#[tokio::test]
+async fn a_merge_counts_reviews_by_the_grants_of_now() {
+    use gitquarry_core::auth::entities::Permission;
+    use gitquarry_core::storage::merge_requests::ReviewVerdict;
+
+    let w = world().await;
+    account(&w.hook, "carol", None).await;
+    let tip = w.stored("refs/heads/feature").await;
+    let grant = async |permission| {
+        let _ = repo::set_permission(&w.hook, &w.pushed.uid, "carol", permission, Locale::En)
+            .await
+            .unwrap();
+    };
+    let review = async |mr: &MergeRequestMeta, verdict| {
+        let new = merge_request::NewReview {
+            author: "carol",
+            verdict,
+            body: "",
+            seen_head: tip.as_deref(),
+        };
+        merge_request::add_review(&w.hook, &w.pushed, mr.number, new, Locale::En)
+            .await
+            .unwrap();
+    };
+    let server_reads_carol = async || {
+        let backend = w.server.backend();
+        let (user, _) = gitquarry_core::auth::access::get_user(backend.as_ref(), &w.server.cipher, "carol")
+            .await
+            .unwrap();
+        assert!(user.is_some());
+    };
+    let refusals = async |mr: &MergeRequestMeta| {
+        let strategy = MergeStrategy::Merge;
+        let previewed = preview_merge(&w.server, &w.target, mr.number, &strategy, Locale::En).await;
+        let merged = merge(&w.server, &w.target, mr.number, "bob", strategy, Locale::En).await;
+        for refused in [previewed.err(), merged.err()] {
+            let refused = refused.expect("the review holds it back");
+            assert_eq!(
+                Rejection::of(&refused).map(Rejection::kind),
+                Some(RejectionKind::Blocked),
+                "{refused:#}"
+            );
+        }
+    };
+    let main = w.stored(HEAD).await;
+
+    grant(Some(Permission::Developer)).await;
+    w.change_config(|config| {
+        config.required_reviewers.insert("carol".to_string());
+    })
+    .await;
+    let approved = w.open(&w.pushed, "feature", "main").await;
+    review(&approved, ReviewVerdict::Approved).await;
+    server_reads_carol().await;
+    grant(None).await;
+    refusals(&approved).await;
+
+    w.change_config(|config| config.required_reviewers.clear()).await;
+    let objected = w.open(&w.pushed, "feature", "main").await;
+    review(&objected, ReviewVerdict::ChangesRequested).await;
+    // Her grant from before is still "none" here.
+    let backend = w.server.backend();
+    backend.evict(".conf/users/carol.json");
+    server_reads_carol().await;
+    grant(Some(Permission::Developer)).await;
+    refusals(&objected).await;
     assert_eq!(w.stored(HEAD).await, main);
 }
 

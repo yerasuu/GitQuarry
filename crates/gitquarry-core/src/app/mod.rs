@@ -15,6 +15,7 @@ use crate::storage::Backend;
 use crate::storage::entities::Visibility;
 use crate::storage::remote::{Manifest, Remote};
 use crate::storage::uid::Uid;
+use crate::storage::uncached::Latest;
 use anyhow::{Context, Result, bail};
 use gitquarry_wire::without_contents;
 pub use limits::{Attempt, GitRateLimiter, LoginAttempts, SuggestRateLimiter};
@@ -349,6 +350,16 @@ impl AppContext {
         REQUEST_BACKEND
             .try_with(Arc::clone)
             .unwrap_or_else(|_| Arc::clone(&self.backend))
+    }
+
+    /// [`Self::backend`] past every read cache: an object is read from the
+    /// bucket the first time it is asked for here, then remembered by the
+    /// returned backend alone. For a decision that changes or destroys
+    /// something, which must not rest on a grant, a protection or a ref that
+    /// another process replaced a moment ago. Take one per decision, when it
+    /// is made: kept for longer it is one more cache.
+    pub fn latest_backend(&self) -> Arc<dyn Backend> {
+        Arc::new(s3db::RequestCache::new(Arc::new(Latest(self.backend()))))
     }
 
     /// Every repo uid currently indexed as visible

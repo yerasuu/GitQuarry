@@ -667,9 +667,15 @@ pub(super) async fn render_merge_detail(
     let unreadable_reviews = listed_reviews.unreadable;
     let comments = listed_comments.items;
     let reviews: Vec<_> = listed_reviews.items.into_iter().map(|(_key, review)| review).collect();
-    let counted =
-        domain::merge_request::counted_reviews(ctx, target, &target_config.full_name, &reviews, d.head_sha.as_deref())
-            .await?;
+    let counted = domain::merge_request::counted_reviews(
+        ctx.backend().as_ref(),
+        &ctx.cipher,
+        &target.uid,
+        &target_config.full_name,
+        &reviews,
+        d.head_sha.as_deref(),
+    )
+    .await?;
     let viewer = login::current_user(ctx, headers).await.map(|u| u.username);
     let logged_in = viewer.is_some();
     let diff_view = effective_diff_view(headers);

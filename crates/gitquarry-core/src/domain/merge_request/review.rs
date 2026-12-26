@@ -3,6 +3,8 @@ use super::{get, not_found, source_head};
 use crate::app::{AppContext, ResolvedRepo};
 use crate::auth::access;
 use crate::auth::entities::User;
+use crate::crypto::Cipher;
+use crate::storage::Backend;
 use crate::storage::merge_requests::{self, MrReview, ReviewVerdict};
 use crate::storage::uid::Uid;
 use anyhow::Result;
@@ -185,17 +187,21 @@ pub struct CountedReviews {
 /// alone: they are no strangers, and a merge held back by mistake is easier to put right than one
 /// that landed over their objection.
 ///
+/// The accounts and groups are read from `backend`: a page passes
+/// [`AppContext::backend`], a merge [`AppContext::latest_backend`], or it would
+/// count the approval of a reviewer who has just lost their grant.
+///
 /// # Errors
 ///
 /// When an account or the repo's group chain can't be read.
 pub async fn counted_reviews(
-    ctx: &AppContext,
-    target: &ResolvedRepo,
+    backend: &dyn Backend,
+    cipher: &Cipher,
+    target: &Uid,
     full_name: &str,
     reviews: &[MrReview],
     head_sha: Option<&str>,
 ) -> Result<CountedReviews> {
-    let backend = ctx.backend();
     let ReviewSummary {
         approved_by,
         changes_requested_by,
@@ -206,14 +212,14 @@ pub async fn counted_reviews(
         .map(|review| (review.author.as_str(), review.author_uid.as_ref()))
         .collect();
     let reviewer = async |name: &str| -> Result<Option<User>> {
-        let (user, _etag) = access::get_user(backend.as_ref(), &ctx.cipher, name).await?;
+        let (user, _etag) = access::get_user(backend, cipher, name).await?;
         let made_by = accounts.get(name).copied().flatten();
         Ok(user.filter(|user| made_by.is_none_or(|uid| *uid == user.uid)))
     };
     let mut split = CountedReviews::default();
     for name in approved_by {
         let counts = match reviewer(&name).await? {
-            Some(user) => access::approval_counts(backend.as_ref(), &ctx.cipher, &user, full_name, &target.uid).await?,
+            Some(user) => access::approval_counts(backend, cipher, &user, full_name, target).await?,
             None => false,
         };
         split.side(counts).approved_by.push(name);
@@ -223,7 +229,7 @@ pub async fn counted_reviews(
             Some(user) => {
                 user.is_admin
                     || user.default_permission.is_some()
-                    || access::holds_repo_grant(backend.as_ref(), &ctx.cipher, &user, full_name, &target.uid).await?
+                    || access::holds_repo_grant(backend, cipher, &user, full_name, target).await?
             }
             None => false,
         };

@@ -733,6 +733,51 @@ async fn merge_lands_with_each_strategy() {
     assert_eq!(code(&page), "invalid_state", "{}", page.body);
 }
 
+/// bob lost his grant on another instance, and this one's cache still has it.
+#[tokio::test]
+async fn a_merger_who_has_just_lost_their_grant_does_not_merge() {
+    let dir = tempfile::tempdir().unwrap();
+    let other = fixture(&dir.path().join("other")).await;
+    let ctx = Arc::new(AppContext {
+        backend: Arc::new(s3db::CachedBackend::new(
+            other.ctx.backend(),
+            s3db::CacheConfig::default(),
+        )),
+        cipher: Arc::clone(&other.ctx.cipher),
+        ..gitquarry_test_support::ctx(&dir.path().join("server"))
+    });
+    let fx = Fixture {
+        repo: other.repo.clone(),
+        resolved: ResolvedRepo {
+            uid: other.repo.clone(),
+            remote: ctx.remote_for_uid(&other.repo),
+        },
+        ctx,
+        tips: other.tips.clone(),
+        work: other.work,
+    };
+    let bob = fx.token("bob", MERGE).await;
+    let number = fx.open(&bob, "topic-merge").await;
+    let main = fx.branch("main").await;
+    fx.view(number, &bob).await;
+    let _ = gitquarry_core::domain::repo::set_permission(
+        &other.ctx,
+        &other.repo,
+        "bob",
+        Some(Permission::Reporter),
+        Locale::En,
+    )
+    .await
+    .unwrap();
+
+    for query in ["?dry_run=true", ""] {
+        let uri = format!("/_api/v1/repos/:uid/merges/{number}/merge{query}");
+        let page = fx.post(&uri, &bob, json!({})).await;
+        assert_eq!(page.status, StatusCode::FORBIDDEN, "{uri}: {}", page.body);
+    }
+    assert_eq!(fx.branch("main").await, main);
+}
+
 /// carol was required when she lost her grant: on this private repo she can't
 /// even see the merge request, so the block never lifts by itself. It must
 /// hold (nobody reviewed), and say why and how it is lifted.

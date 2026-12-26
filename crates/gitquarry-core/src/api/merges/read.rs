@@ -336,10 +336,17 @@ pub(super) async fn view_resource(
     })
     .await
     .map_err(internal)?;
-    let summary = mrs::counted_reviews(ctx, target, &gate.target.full_name, &reviews, head_sha.as_deref())
-        .await
-        .map_err(internal)?
-        .counted;
+    let summary = mrs::counted_reviews(
+        ctx.backend().as_ref(),
+        &ctx.cipher,
+        &target.uid,
+        &gate.target.full_name,
+        &reviews,
+        head_sha.as_deref(),
+    )
+    .await
+    .map_err(internal)?
+    .counted;
     let mut head = Head::new(ctx);
     unreadable += mrs::visit_readable_comments(ctx, target, number, |key, comment| {
         let text = comment.body.len();

@@ -724,6 +724,7 @@ Technical notes: [`tag-changelog/v0.8.0.md`](tag-changelog/v0.8.0.md).
 
 ### Security
 
+- Merging a merge request, and its dry run, goes by the permissions stored at that moment, of who merges and of who reviewed. For up to 2 seconds after a command or another server took them away, a developer could still merge, and the approval of a former reviewer still counted.
 - The API no longer gives the numbers of a repository's merge requests to a token that can't read them (one with only `tracker:*` scopes, or confined to paths). An issue closed by a merge request has `closed_by: null` and a `close_reason` without `number` for it, its timeline has `closed_by_merge_request` without `number`, and a merge request's card on the board has no `number`. `gq` and `gq mcp` show what the API answers.
 - A token that can't read a repository's merge requests (one with only `tracker:*` scopes, or confined to paths) can no longer put one on the board through the API, `gq board add-card --mr` included: it gets a 403, the same whether or not the number exists. Until now the answer told which numbers did. To add those cards, use a token that also has `repo:read` on the repository, with no path list for it. Cards already there can still be moved and removed.
 - A sister's ban list is refused past 20000 entries, and nothing of it is applied or lifted. An answer of tiny entries within the 8 MiB limit took several times that in memory. An instance with more bans of its own than that stops syncing by reconciliation with its sisters.

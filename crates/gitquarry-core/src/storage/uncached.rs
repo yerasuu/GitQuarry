@@ -3,9 +3,10 @@
 use super::{Backend, Cas, is_stored};
 use anyhow::{Context, Result, bail};
 use async_trait::async_trait;
-use s3db::{DeleteOutcome, ListPage};
+use s3db::{AtomicBackend, DeleteOutcome, ListPage, RangeBackend, SpooledBackend};
 use std::path::Path;
 use std::sync::Arc;
+use tokio::io::AsyncWrite;
 
 /// A read-only view of a backend whose `get` answers with what the bucket holds now. The cache can
 /// still have an object as it was before another process (a command, a hook, another instance) wrote it.
@@ -71,5 +72,83 @@ impl Backend for Uncached {
 
     fn as_any(&self) -> &dyn std::any::Any {
         self
+    }
+}
+
+/// A backend whose every `get` is answered by the bucket, with the object's own etag, and which the
+/// caches below take in too. Unlike [`Uncached`] it writes, so a read and the write based on it can
+/// both go through it. Meant to be used under a `RequestCache`
+/// ([`crate::app::AppContext::latest_backend`]): by itself it downloads an object on every read.
+#[derive(Debug)]
+pub(crate) struct Latest(pub(crate) Arc<dyn Backend>);
+
+#[async_trait]
+impl Backend for Latest {
+    async fn get(&self, key: &str) -> Result<(Vec<u8>, Option<String>)> {
+        self.0.get_uncached(key).await
+    }
+
+    async fn get_uncached(&self, key: &str) -> Result<(Vec<u8>, Option<String>)> {
+        self.0.get_uncached(key).await
+    }
+
+    async fn put_cas(&self, key: &str, body: Vec<u8>, expected_etag: Option<&str>) -> Result<Cas> {
+        self.0.put_cas(key, body, expected_etag).await
+    }
+
+    async fn delete(&self, key: &str) -> Result<DeleteOutcome> {
+        self.0.delete(key).await
+    }
+
+    async fn delete_many(&self, keys: &[String]) -> Result<DeleteOutcome> {
+        self.0.delete_many(keys).await
+    }
+
+    async fn delete_cas(&self, key: &str, expected_etag: &str) -> Result<Cas> {
+        self.0.delete_cas(key, expected_etag).await
+    }
+
+    async fn list_prefix(&self, prefix: &str) -> Result<Vec<(String, u64)>> {
+        self.0.list_prefix(prefix).await
+    }
+
+    async fn list_page(&self, prefix: &str, after: Option<&str>, limit: usize) -> Result<ListPage> {
+        self.0.list_page(prefix, after, limit).await
+    }
+
+    async fn get_range(&self, key: &str, offset: u64, len: u64) -> Result<Vec<u8>> {
+        self.0.get_range(key, offset, len).await
+    }
+
+    async fn put_stream(&self, key: &str, source: &Path) -> Result<()> {
+        self.0.put_stream(key, source).await
+    }
+
+    async fn get_stream(&self, key: &str, dest: &Path) -> Result<()> {
+        self.0.get_stream(key, dest).await
+    }
+
+    async fn get_stream_to(&self, key: &str, dest: &mut (dyn AsyncWrite + Send + Unpin)) -> Result<()> {
+        self.0.get_stream_to(key, dest).await
+    }
+
+    fn evict(&self, key: &str) {
+        self.0.evict(key);
+    }
+
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+
+    fn as_atomic(&self) -> Option<&dyn AtomicBackend> {
+        self.0.as_atomic()
+    }
+
+    fn as_range(&self) -> Option<&dyn RangeBackend> {
+        self.0.as_range()
+    }
+
+    fn as_spool(&self) -> Option<&SpooledBackend> {
+        self.0.as_spool()
     }
 }

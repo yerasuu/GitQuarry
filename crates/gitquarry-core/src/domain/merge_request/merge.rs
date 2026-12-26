@@ -420,7 +420,15 @@ async fn ready(
     // code that isn't the code being merged.
     let reviews = list_reviews(ctx, target, number).await?;
     let repo_config = target.remote.get_repo_config_uncached().await?;
-    let reviews = counted_reviews(ctx, target, &repo_config.full_name, &reviews, Some(&head_sha)).await?;
+    let reviews = counted_reviews(
+        ctx.latest_backend().as_ref(),
+        &ctx.cipher,
+        &target.uid,
+        &repo_config.full_name,
+        &reviews,
+        Some(&head_sha),
+    )
+    .await?;
     if !reviews.counted.changes_requested_by.is_empty() {
         return Err(reject(
             RejectionKind::Blocked,

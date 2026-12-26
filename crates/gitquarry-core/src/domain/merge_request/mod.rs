@@ -37,7 +37,7 @@ pub use review::{
     CountedReviews, NewReview, ReviewSummary, add_review, counted_reviews, list_readable_reviews, list_reviews,
     preview_review, review_is_current, review_summary, visit_readable_reviews,
 };
-pub use state::{StateChange, StatusFilter, matches_query, may_manage, may_merge};
+pub use state::{StateChange, StatusFilter, matches_query, may_manage, may_merge, may_merge_now};
 
 use crate::app::{AppContext, ResolvedRepo};
 use crate::git;
