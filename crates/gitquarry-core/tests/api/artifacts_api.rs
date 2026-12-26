@@ -7,13 +7,12 @@ use gitquarry_core::auth::domain::group;
 use gitquarry_core::auth::entities::{Group, User};
 use gitquarry_core::storage::audit;
 use gitquarry_i18n::Locale;
-use gitquarry_test_support::module_process::free_port;
+use gitquarry_test_support::in_process;
 use gitquarry_wire::ipc::{AcceptedTokens, SignedRequestBuilderExt};
 use reqwest::StatusCode;
 use s3db::Entity;
 use serde_json::{Value, json};
 use std::sync::Arc;
-use std::time::Duration;
 
 const TOKEN: &str = "artifacts-test-token";
 
@@ -32,27 +31,16 @@ impl Server {
 
     async fn serve(ctx: AppContext, bucket: tempfile::TempDir) -> Self {
         let ctx = Arc::new(ctx);
-        // run_server only takes an address, so the port is picked first.
-        let port = free_port();
         let server_ctx = Arc::clone(&ctx);
-        tokio::spawn(async move {
-            gitquarry_core::artifacts_api::run_server(
-                &format!("127.0.0.1:{port}"),
-                server_ctx,
-                AcceptedTokens::new(TOKEN.to_string(), None),
-            )
-            .await
-            .unwrap();
-        });
-        for _ in 0..100 {
-            if tokio::net::TcpStream::connect(("127.0.0.1", port)).await.is_ok() {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
+        let address = in_process::serve(move |address| {
+            let ctx = Arc::clone(&server_ctx);
+            let accepted = AcceptedTokens::new(TOKEN.to_string(), None);
+            async move { gitquarry_core::artifacts_api::run_server(&address, ctx, accepted).await }
+        })
+        .await;
         Server {
             ctx,
-            url: format!("http://127.0.0.1:{port}/_internal/artifacts"),
+            url: format!("http://{address}/_internal/artifacts"),
             _bucket: bucket,
         }
     }

@@ -10,7 +10,7 @@ use gitquarry_core::app::{AppContext, ResolvedRepo};
 use gitquarry_core::domain::{merge_request, repo};
 use gitquarry_core::storage::entities::{OwnerRef, Visibility};
 use gitquarry_i18n::Locale;
-use gitquarry_test_support::module_process::free_port;
+use gitquarry_test_support::in_process;
 use gitquarry_test_support::{Work, federation_state, send};
 use gitquarry_wire::ipc::AcceptedTokens;
 use std::sync::Arc;
@@ -70,18 +70,13 @@ impl Lab {
         };
         merge_request::create(&ctx, &repo, new, Locale::En).await.unwrap();
 
-        let bind = format!("127.0.0.1:{}", free_port());
         let served = serve(&ctx);
-        let core_bind = bind.clone();
-        tokio::spawn(async move {
+        let bind = in_process::serve(move |address| {
+            let served = Arc::clone(&served);
             let accepted = AcceptedTokens::new("unused".to_string(), None);
-            gitquarry_core::internal_api::run_server(&core_bind, served, accepted)
-                .await
-                .unwrap();
-        });
-        while tokio::net::TcpStream::connect(&bind).await.is_err() {
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        }
+            async move { gitquarry_core::internal_api::run_server(&address, served, accepted).await }
+        })
+        .await;
 
         let federation_dir = tempfile::tempdir().unwrap();
         let state = federation_state(federation_dir.path(), &format!("http://{bind}/_internal"));

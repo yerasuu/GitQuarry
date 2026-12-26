@@ -7,8 +7,8 @@ use gitquarry_core::events::{MergeRequestAction, RepoEvent};
 use gitquarry_core::storage::audit;
 use gitquarry_core::storage::merge_requests::MrStatus;
 use gitquarry_i18n::Locale;
+use gitquarry_test_support::in_process;
 use gitquarry_test_support::leaving_client::HeldWrite;
-use gitquarry_test_support::module_process::free_port;
 use gitquarry_test_support::{Work, account, git, repo};
 use gitquarry_wire::ipc::{AcceptedTokens, SignedRequestBuilderExt};
 use serde_json::{Value, json};
@@ -78,10 +78,13 @@ async fn a_peer_s_merge_is_finished_after_federation_gave_up() {
     ctx.events.register(Arc::new(move |event| {
         let _ = events.lock().unwrap().send(event);
     }));
-    let bind = format!("127.0.0.1:{}", free_port());
-    let url = format!("http://{bind}/_internal/merge-requests/merge");
     let served = Arc::clone(&ctx);
-    tokio::spawn(async move { gitquarry_core::internal_api::run_server(&bind, served, accepted()).await });
+    let bind = in_process::serve(move |address| {
+        let served = Arc::clone(&served);
+        async move { gitquarry_core::internal_api::run_server(&address, served, accepted()).await }
+    })
+    .await;
+    let url = format!("http://{bind}/_internal/merge-requests/merge");
 
     let merge = json!({ "repo": "acme/demo", "number": 1, "merged_by": "bob@peer" });
     // The stamp of the last push, the first write after the branch has moved.
@@ -107,10 +110,13 @@ async fn a_package_removal_is_audited_after_artifacts_gave_up() {
     let dir = tempfile::tempdir().unwrap();
     let (held, ctx) = held_ctx(dir.path());
     let alice = account(&ctx, "alice", None).await;
-    let bind = format!("127.0.0.1:{}", free_port());
-    let url = format!("http://{bind}/_internal/artifacts/package-removal");
     let served = Arc::clone(&ctx);
-    tokio::spawn(async move { gitquarry_core::artifacts_api::run_server(&bind, served, accepted()).await });
+    let bind = in_process::serve(move |address| {
+        let served = Arc::clone(&served);
+        async move { gitquarry_core::artifacts_api::run_server(&address, served, accepted()).await }
+    })
+    .await;
+    let url = format!("http://{bind}/_internal/artifacts/package-removal");
 
     let report = json!({
         "username": "alice",

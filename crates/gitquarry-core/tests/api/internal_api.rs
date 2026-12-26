@@ -793,15 +793,12 @@ async fn a_token_s_listing_reads_the_owner_once_and_two_objects_for_each_repo() 
 async fn a_federation_of_the_previous_release_is_refused_at_the_door() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = Arc::new(gitquarry_test_support::ctx(dir.path()));
-    let bind = format!("127.0.0.1:{}", gitquarry_test_support::module_process::free_port());
-    let core_bind = bind.clone();
-    tokio::spawn(async move {
+    let bind = gitquarry_test_support::in_process::serve(move |address| {
+        let ctx = Arc::clone(&ctx);
         let accepted = gitquarry_wire::ipc::AcceptedTokens::new("secret".to_string(), None);
-        run_server(&core_bind, ctx, accepted).await.unwrap();
-    });
-    while tokio::net::TcpStream::connect(&bind).await.is_err() {
-        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-    }
+        async move { run_server(&address, ctx, accepted).await }
+    })
+    .await;
     let resp = gitquarry_wire::ipc::loopback_client()
         .unwrap()
         .get(format!("http://{bind}/_internal/repos/public"))

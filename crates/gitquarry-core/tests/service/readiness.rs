@@ -75,17 +75,13 @@ impl Backend for Switchable {
 /// started.
 async fn serving(ctx: AppContext) -> Arc<AppContext> {
     let ctx = Arc::new(ctx);
-    let port = free_port();
-    tokio::spawn({
-        let ctx = Arc::clone(&ctx);
-        async move { gitquarry_core::git::ssh::run_server(&format!("127.0.0.1:{port}"), ctx).await }
-    });
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while tokio::net::TcpStream::connect(("127.0.0.1", port)).await.is_err() {
-        assert!(Instant::now() < deadline, "the ssh listener never came up");
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    // The flag is set right after the bind the connect just saw.
+    let served = Arc::clone(&ctx);
+    gitquarry_test_support::in_process::serve(move |address| {
+        let ctx = Arc::clone(&served);
+        async move { gitquarry_core::git::ssh::run_server(&address, ctx).await }
+    })
+    .await;
+    // The flag is set right after the bind just seen.
     tokio::time::sleep(Duration::from_millis(50)).await;
     ctx
 }

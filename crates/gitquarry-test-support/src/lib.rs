@@ -15,6 +15,7 @@ pub mod fake_s3;
 mod git;
 mod git_flood;
 mod gpg;
+pub mod in_process;
 pub mod interrupted;
 pub mod leaving_client;
 mod logs;
