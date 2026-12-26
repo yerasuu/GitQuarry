@@ -54,9 +54,11 @@ fn evicting_idle_keys_never_resets_a_key_still_at_its_ceiling() {
 #[test]
 fn an_expired_window_frees_up_the_allowance_again() {
     let limiter = PeerRateLimiter::default();
-    let window = Duration::from_millis(20);
-    assert!(limiter.check_public("1.2.3.4", 1, 1, window));
-    assert!(!limiter.check_public("1.2.3.4", 1, 1, window));
+    // Every check says how long its window is, so the same request can be inside
+    // one that no slow machine outlasts and past one that the sleep always does.
+    let (open, expired) = (Duration::from_secs(3600), Duration::from_millis(20));
+    assert!(limiter.check_public("1.2.3.4", 1, 1, open));
     std::thread::sleep(Duration::from_millis(30));
-    assert!(limiter.check_public("1.2.3.4", 1, 1, window));
+    assert!(!limiter.check_public("1.2.3.4", 1, 1, open));
+    assert!(limiter.check_public("1.2.3.4", 1, 1, expired));
 }
