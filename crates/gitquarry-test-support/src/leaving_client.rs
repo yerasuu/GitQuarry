@@ -59,23 +59,34 @@ impl HeldWrite {
     /// bucket holds then is final. `ctx` must use this backend; its drain
     /// can't be undone, so this works once per context.
     pub async fn leave_during(&self, ctx: &AppContext, app: axum::Router, suffix: &'static str, post: Post<'_>) {
+        let send = |client: &reqwest::Client, base: &str| {
+            let request = client.post(format!("{base}{}", post.path)).body(post.body);
+            post.headers
+                .iter()
+                .fold(request, |request, (name, value)| request.header(*name, *value))
+        };
+        self.leave_request(ctx, app, suffix, send).await;
+    }
+
+    /// [`Self::leave_during`] for any request, which `request` makes out of a
+    /// client and the server's base URL.
+    pub async fn leave_request(
+        &self,
+        ctx: &AppContext,
+        app: axum::Router,
+        suffix: &'static str,
+        request: impl FnOnce(&reqwest::Client, &str) -> reqwest::RequestBuilder,
+    ) {
         self.arm(suffix);
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("binding");
-        let url = format!(
-            "http://{}{}",
-            listener.local_addr().expect("the bound address"),
-            post.path
-        );
+        let base = format!("http://{}", listener.local_addr().expect("the bound address"));
         // `tap_io` as in `webui::run_server`: only axum's own listener types
         // can hand out the peer's address.
         let listener = ctx.shutdown.http_listener(listener).tap_io(|_| {});
         let server = tokio::spawn(async move {
             axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>()).await
         });
-        let mut request = reqwest::Client::new().post(url).body(post.body);
-        for (name, value) in post.headers {
-            request = request.header(*name, *value);
-        }
+        let request = request(&reqwest::Client::new(), &base);
         let mut client = tokio::spawn(request.send());
         tokio::select! {
             () = within(self.reached.notified(), "the request never got to the write") => {}
