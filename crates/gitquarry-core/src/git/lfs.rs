@@ -15,6 +15,7 @@
 //! this and plain git-smart-HTTP.
 
 use crate::crypto::Cipher;
+use crate::owner_quota::OverQuota;
 use crate::storage::Backend;
 use crate::storage::lfs_locks::{self, CreatedLock, LfsLock};
 use crate::storage::remote::Remote;
@@ -178,6 +179,16 @@ pub(super) fn denial_response(reason: super::http::Denial) -> Response {
             error_response(StatusCode::SERVICE_UNAVAILABLE, super::http::TOKEN_UNCHECKED)
         }
     }
+}
+
+/// The answer to an upload the owner has no room for. 507 is the status the LFS
+/// spec has for it; git-lfs takes a 403 for an expired credential.
+pub(super) fn over_quota_response(over: &OverQuota) -> Response {
+    let message = format!(
+        "the object doesn't fit in the owner's storage quota ({} of {} bytes taken, uploads in progress included), free up space or ask an admin to raise the limit",
+        over.used, over.limit
+    );
+    error_response(StatusCode::INSUFFICIENT_STORAGE, message)
 }
 
 fn unauthorized(message: &str) -> Response {

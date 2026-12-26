@@ -340,11 +340,15 @@ async fn handle(
                 // owner's storage quota — `mirror::hook` covers ordinary
                 // pushes, LFS uploads need their own gate. Only spares
                 // receiving what can't fit: the size is weighed further down.
-                if crate::auth::access::check_quota(ctx.backend().as_ref(), &ctx.cipher, config.owner.as_ref())
-                    .await?
-                    .is_some()
+                if let Some((used, limit)) =
+                    crate::auth::access::check_quota(ctx.backend().as_ref(), &ctx.cipher, config.owner.as_ref()).await?
                 {
-                    return Ok(crate::git::lfs::denial_response(Denial::Forbidden));
+                    let incoming = 0;
+                    return Ok(crate::git::lfs::over_quota_response(&OverQuota {
+                        incoming,
+                        used,
+                        limit,
+                    }));
                 }
                 let caller = caller.context(NO_CREDENTIAL)?;
                 let object = match crate::git::lfs::spool_object(&ctx.lfs_limits, oid, req).await? {
@@ -365,10 +369,9 @@ async fn handle(
                             .await;
                         match held {
                             Ok(room) => room,
-                            Err(e) if e.is::<OverQuota>() => {
-                                return Ok(crate::git::lfs::denial_response(Denial::Forbidden));
+                            Err(e) => {
+                                return e.downcast().map(|over| crate::git::lfs::over_quota_response(&over));
                             }
-                            Err(e) => return Err(e),
                         }
                     }
                 };

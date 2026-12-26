@@ -310,14 +310,24 @@ async fn leave_room(ctx: &AppContext, bytes: u64) {
 }
 
 impl World {
-    async fn upload(&self, content: &'static str) -> StatusCode {
+    async fn upload(&self, content: &'static str) -> Page {
         let endpoint = format!("info/lfs/objects/{}", oid(content));
-        self.send_as_bob("PUT", &endpoint, content, Loss::Nothing).await.status
+        self.send_as_bob("PUT", &endpoint, content, Loss::Nothing).await
     }
 
     async fn holds(&self, content: &str) -> bool {
         self.proj.remote.lfs_object_exists(&oid(content)).await.unwrap()
     }
+}
+
+/// `page` is what git-lfs shows its user as "over the quota": the status its
+/// spec has for that, and the reason in the body.
+fn assert_over_quota(page: &Page) {
+    assert_eq!(page.status, StatusCode::INSUFFICIENT_STORAGE, "{}", page.body);
+    assert_eq!(page.headers[header::CONTENT_TYPE], "application/vnd.git-lfs+json");
+    let error: serde_json::Value = serde_json::from_str(&page.body).unwrap();
+    let message = error["message"].as_str().unwrap();
+    assert!(message.contains("storage quota"), "{message}");
 }
 
 fn oid(content: &str) -> String {
@@ -328,20 +338,23 @@ fn oid(content: &str) -> String {
 async fn an_lfs_object_is_stored_only_if_all_of_it_fits_in_the_quota() {
     let w = world().await;
     leave_room(&w.elsewhere, 4).await;
-    assert_eq!(w.upload("hello").await, StatusCode::FORBIDDEN);
+    assert_over_quota(&w.upload("hello").await);
     assert!(!w.holds("hello").await);
 
     leave_room(&w.elsewhere, 6).await;
     let other = release::hold_asset_room(&w.server, &w.proj, 2, Locale::En)
         .await
         .unwrap();
-    assert_eq!(w.upload("hello").await, StatusCode::FORBIDDEN, "room held by another");
+    assert_over_quota(&w.upload("hello").await);
     drop(other);
-    assert_eq!(w.upload("hello").await, StatusCode::OK);
+    assert_eq!(w.upload("hello").await.status, StatusCode::OK);
     assert!(w.holds("hello").await);
 
     // Stored already, it takes none of the byte that is left.
-    assert_eq!(w.upload("hello").await, StatusCode::OK);
+    assert_eq!(w.upload("hello").await.status, StatusCode::OK);
+
+    leave_room(&w.elsewhere, 0).await;
+    assert_over_quota(&w.upload("world").await);
 }
 
 #[tokio::test]
@@ -355,7 +368,7 @@ async fn lfs_objects_sent_at_once_do_not_share_the_same_room() {
     let mut stored = 0;
     for (content, answer) in sent.iter().zip(&answers) {
         let held = w.holds(content).await;
-        assert_eq!(held, *answer == StatusCode::OK, "{content}: {answer}");
+        assert_eq!(held, answer.status == StatusCode::OK, "{content}: {}", answer.body);
         stored += usize::from(held);
     }
     assert!((1..=2).contains(&stored), "{stored} objects of 5 bytes in 12");
@@ -372,7 +385,7 @@ async fn an_lfs_object_goes_by_the_quota_of_when_it_is_in() {
 
     let page = send(&app(Arc::clone(&w.server)), request).await;
 
-    assert_eq!(page.status, StatusCode::FORBIDDEN, "{}", page.body);
+    assert_over_quota(&page);
     assert!(!w.holds("hello").await);
 }
 
