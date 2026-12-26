@@ -278,14 +278,15 @@ pub async fn add_asset(ctx: &AppContext, resolved: &ResolvedRepo, asset: NewAsse
         let (mut fresh, fresh_etag) = match check_new_asset(resolved, tag, filename, locale).await {
             Ok(fresh) => fresh,
             Err(e) => {
-                resolved.remote.delete_asset(tag, &object).await;
+                // Refused already, and `delete_asset` logs what stays.
+                let _ = resolved.remote.delete_asset(tag, &object).await;
                 return Err(e);
             }
         };
         fresh.assets.extend(release.assets.pop());
         (release, etag) = (fresh, fresh_etag);
     }
-    resolved.remote.delete_asset(tag, &object).await;
+    let _ = resolved.remote.delete_asset(tag, &object).await;
     Ok(Cas::Conflict)
 }
 
@@ -312,6 +313,18 @@ pub async fn find_asset(
         .ok_or_else(|| reject(RejectionKind::NotFound, msg::asset_not_found(locale, filename)))
 }
 
+/// In the chain of an error of [`remove_asset`] that did take the asset out of
+/// its release: only its bytes are still in the bucket. Look for it with
+/// `anyhow::Error::is`, to tell it from an asset that wasn't removed.
+#[derive(Debug)]
+pub struct AssetBytesKept;
+
+impl std::fmt::Display for AssetBytesKept {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the asset was removed, but its bytes are still in the bucket")
+    }
+}
+
 /// Removes the asset from the release's metadata first (CAS); only once
 /// that's confirmed does it delete the underlying blob — so a lost CAS race
 /// never deletes bytes a concurrently-still-live release version still
@@ -321,6 +334,11 @@ pub async fn find_asset(
 /// Refused as [`find_asset`] refuses, checked again on each of
 /// up to [`WRITE_ATTEMPTS`] re-reads after a lost CAS, as [`add_asset`]
 /// retries.
+///
+/// # Errors
+///
+/// The refusals above, or the release couldn't be read or written, with
+/// nothing removed; or [`AssetBytesKept`], with the asset out of the release.
 pub async fn remove_asset(
     resolved: &ResolvedRepo,
     tag: &str,
@@ -337,7 +355,11 @@ pub async fn remove_asset(
         };
         let removed = release.assets.remove(index);
         if resolved.remote.put_release(&release, etag.as_deref()).await? == Cas::Ok {
-            resolved.remote.delete_untrashed_asset(tag, removed.object_name()).await;
+            resolved
+                .remote
+                .delete_untrashed_asset(tag, removed.object_name())
+                .await
+                .context(AssetBytesKept)?;
             return Ok(Cas::Ok);
         }
         if attempt < WRITE_ATTEMPTS {

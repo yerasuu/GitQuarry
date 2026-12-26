@@ -20,6 +20,7 @@ use gitquarry_core::storage::uid::Uid;
 use gitquarry_core::storage::{Backend, Cas, get_json, list_all_keys, put_json};
 use gitquarry_i18n::Locale;
 use gitquarry_test_support::leaving_client::HeldWrite;
+use gitquarry_test_support::undeletable::Undeletable;
 use gitquarry_test_support::{Page, Work, account, send};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -1384,4 +1385,30 @@ async fn an_asset_uploaded_right_after_the_create_lands_beside_the_source_archiv
         assert_eq!(names.len(), 3, "{tag}: the upload and both source archives: {names:?}");
         assert!(names.contains(&"tool.bin".to_string()), "{tag}: {names:?}");
     }
+}
+
+/// The release lists it no more, so the audit trail says so, but its bytes stay.
+#[tokio::test]
+async fn a_deleted_asset_the_bucket_keeps_is_not_answered_as_done() {
+    let dir = tempfile::tempdir().unwrap();
+    let fx = fixture_over(dir.path(), |inner| Undeletable::over(inner, "repos/")).await;
+    let bob = fx.token("bob", WRITE).await;
+    fx.release_v1(&bob).await;
+    let release = "/_api/v1/repos/:uid/releases/v1.0";
+    let archive = asset_names(&body(&fx.get(release, &bob).await))[0].clone();
+
+    let page = fx
+        .call(Method::DELETE, &format!("{release}/assets/{archive}"), &bob, None, None)
+        .await;
+
+    assert_eq!(page.status, StatusCode::INTERNAL_SERVER_ERROR, "{}", page.body);
+    let told = body(&page);
+    assert!(
+        told["message"].as_str().unwrap().contains("the bucket kept its bytes"),
+        "{told}"
+    );
+    assert!(!asset_names(&body(&fx.get(release, &bob).await)).contains(&archive));
+    let audited = audit::list_recent(&fx.ctx.backend(), &fx.ctx.cipher).await.unwrap();
+    let removed = |entry: &&audit::AuditEntry| entry.action == "release.asset.remove";
+    assert_eq!(audited.iter().filter(removed).count(), 1, "{audited:?}");
 }

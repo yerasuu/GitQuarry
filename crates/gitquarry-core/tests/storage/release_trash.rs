@@ -324,6 +324,39 @@ async fn removing_an_asset_keeps_the_object_its_trash_record_lists() {
     assert_eq!(download(&remote, "v1", &object, dir.path()).await.unwrap(), b"bytes");
 }
 
+/// The release no longer lists it, so nothing else would ever tell.
+#[test]
+fn a_removed_asset_the_bucket_keeps_is_told_and_logged() {
+    let bucket_dir = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let remote = remote(&Undeletable::over(
+        backend(bucket_dir.path()),
+        &format!("{PREFIX}/releases/"),
+    ));
+    let object = runtime.block_on(add_asset(&remote, "v1", "app.bin", b"bytes", dir.path()));
+    let repo = ResolvedRepo {
+        uid: Uid::from("trash-uid".to_string()),
+        remote: remote.clone(),
+    };
+
+    let logged = gitquarry_test_support::warnings(|| {
+        let removed = runtime.block_on(remove_asset(&repo, "v1", "app.bin", Locale::En));
+        let error = format!("{:#}", removed.unwrap_err());
+        assert!(error.contains("still in the bucket"), "{error}");
+    });
+
+    assert!(
+        logged.contains(&format!("{PREFIX}/releases/v1/assets/{object}")),
+        "{logged}"
+    );
+    let (release, _etag) = runtime.block_on(remote.get_release("v1")).unwrap();
+    assert!(release.assets.is_empty());
+}
+
 #[tokio::test]
 async fn a_purge_whose_record_the_bucket_keeps_is_an_error() {
     let bucket_dir = tempfile::tempdir().unwrap();

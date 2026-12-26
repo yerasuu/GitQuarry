@@ -564,6 +564,10 @@ impl Remote {
     /// Deletes one pack's `.pack` and `.idx` and nothing else under the
     /// repo's prefix. The caller must already hold every object it needs in
     /// another listed pack.
+    ///
+    /// # Errors
+    ///
+    /// Some of it is still in the bucket, which is also logged here.
     pub async fn delete_pack(&self, base_name: &str) -> Result<()> {
         self.store().delete_pack(base_name).await
     }
@@ -907,26 +911,40 @@ impl Remote {
             .await
     }
 
-    /// Best-effort, like [`Self::delete_pack`] — call only after the
-    /// release's own metadata has already been CAS-updated to no longer
-    /// list this asset (or, for an upload whose CAS lost, never listed it),
-    /// so a lost race here never deletes bytes a concurrently-still-live
-    /// release version still references.
-    pub async fn delete_asset(&self, tag: &str, object: &str) {
+    /// Call only after the release's own metadata has already been
+    /// CAS-updated to no longer list this asset (or, for an upload whose CAS
+    /// lost, never listed it), so a lost race here never deletes bytes a
+    /// concurrently-still-live release version still references. One that
+    /// isn't there counts as deleted.
+    ///
+    /// # Errors
+    ///
+    /// The bytes are still in the bucket, which is also logged here with their
+    /// key: no release lists them, so nothing else would name them.
+    pub async fn delete_asset(&self, tag: &str, object: &str) -> Result<()> {
         let key = self.key(&format!("{RELEASES_PREFIX}/{tag}/assets/{object}"));
-        let _ = self.backend.delete(&key).await;
+        let deleted = self.backend.delete(&key).await.and_then(all_deleted);
+        if let Err(e) = &deleted {
+            warn!(key, error = %without_contents(e), "release asset not deleted from the bucket");
+        }
+        deleted
     }
 
     /// [`Self::delete_asset`], unless a trashed record of `tag` can still
     /// restore `object`: a restore whose record update was lost leaves both
-    /// the release and the record listing it. Kept too when the trash can't
-    /// be read; purging the record deletes it then.
-    pub(crate) async fn delete_untrashed_asset(&self, tag: &str, object: &str) {
+    /// the release and the record listing it.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::delete_asset`]. The bytes are kept too when the trash can't be
+    /// read, logged as well: if a record does list them, purging it deletes them.
+    pub(crate) async fn delete_untrashed_asset(&self, tag: &str, object: &str) -> Result<()> {
         match self.trashed_objects(tag, None).await {
-            Ok(trashed) if trashed.contains(object) => {}
+            Ok(trashed) if trashed.contains(object) => Ok(()),
             Ok(_) => self.delete_asset(tag, object).await,
             Err(e) => {
                 warn!(tag, object, error = %without_contents(&e), "release asset kept, the trash can't be read");
+                Err(e)
             }
         }
     }

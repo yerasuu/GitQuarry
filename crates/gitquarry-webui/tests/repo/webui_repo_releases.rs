@@ -12,6 +12,7 @@ use gitquarry_core::storage::entities::{OwnerRef, Visibility};
 use gitquarry_core::storage::remote::{AssetMeta, ReleaseMeta};
 use gitquarry_core::storage::settings;
 use gitquarry_i18n::Locale;
+use gitquarry_test_support::undeletable::Undeletable;
 use gitquarry_test_support::{Page, Session, Work, ctx, git, post_form};
 use std::sync::Arc;
 
@@ -622,4 +623,45 @@ async fn the_release_forms_keep_a_leading_newline_of_the_notes() {
     // The refused second create hands the typed notes back.
     let page = alice.post(&r.app, "/_releases/create/team/proj", &fields).await;
     assert!(page.body.contains(">\n\nfirst</textarea>"), "{}", page.body);
+}
+
+/// The release lists it no more, so the audit trail says so, but its bytes stay.
+#[tokio::test]
+async fn a_deleted_asset_the_bucket_keeps_is_not_shown_as_done() {
+    let r = repo(&["v1.0"]).await;
+    let file = r._dirs.0.path().join("payload");
+    std::fs::write(&file, b"payload").unwrap();
+    r.resolved
+        .remote
+        .upload_asset("v1.0", "payload.bin", &file)
+        .await
+        .unwrap();
+    put_release(&r, "v1.0", "First", false, vec![asset("payload.bin", "a", None)]).await;
+    developer(&r).await;
+    let dir = tempfile::tempdir().unwrap();
+    let refusing = Arc::new(AppContext {
+        backend: Undeletable::over(Arc::clone(&r.ctx.backend), "repos/"),
+        ..ctx(dir.path())
+    });
+    let app = gitquarry_webui::webui::router(Arc::clone(&refusing));
+    let session = Session::login(&app, "alice").await;
+
+    let fields = [("tag", "v1.0"), ("filename", "payload.bin")];
+    let page = session.post(&app, "/_releases/asset_delete/team/proj", &fields).await;
+
+    let back = page.location().to_string();
+    let cookies = format!("{}; {}", session.cookie, page.cookie("gq_flash"));
+    let html = get(&app, &back, &cookies).await.body;
+    assert!(
+        html.contains("flash-err") && html.contains("still in the bucket"),
+        "{html}"
+    );
+    assert!(stored(&r).await.assets.is_empty());
+    let audited = gitquarry_core::storage::audit::list_recent(&refusing.backend(), &refusing.cipher)
+        .await
+        .unwrap();
+    assert!(
+        audited.iter().any(|entry| entry.action == "release.asset.remove"),
+        "{audited:?}"
+    );
 }

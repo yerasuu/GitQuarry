@@ -5,6 +5,7 @@ use gitquarry_core::maintenance::repack::{KeptObject, RepackOutcome, repack_repo
 use gitquarry_core::storage::Backend;
 use gitquarry_core::storage::uid::Uid;
 use gitquarry_core::{git, mirror, storage};
+use gitquarry_test_support::undeletable::Undeletable;
 use gitquarry_test_support::{Work, ctx};
 use std::path::Path;
 use std::sync::Arc;
@@ -368,4 +369,42 @@ async fn the_kept_objects_are_not_read_from_the_cache() {
     .unwrap();
 
     assert!(matches!(outcome, RepackOutcome::Repacked { .. }), "{outcome:?}");
+}
+
+/// Its objects are in the new pack too, so nothing is lost, but the repo still
+/// takes the room a repack was run to free.
+#[tokio::test]
+async fn an_old_pack_the_bucket_keeps_is_told_and_the_others_go() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = ctx(dir.path());
+    let (repo, _work, head, _orphan) = two_packs(&ctx).await;
+    let old = repo.remote.list_pack_names().await.unwrap();
+    let keys = storage::list_all_keys(ctx.backend.as_ref(), &format!("repos/{}/", repo.uid))
+        .await
+        .unwrap();
+    let kept = keys
+        .iter()
+        .find_map(|key| key.strip_suffix(&format!("{}.pack", old[0])))
+        .map(|dir| format!("{dir}{}", old[0]))
+        .unwrap();
+    let refusing = Undeletable::over(Arc::clone(&ctx.backend), &kept);
+
+    let outcome = repack_repo(
+        &refusing,
+        &ctx.cipher,
+        &repo.uid,
+        git::DEFAULT_MAX_PACK_SIZE_BYTES,
+        &ctx.locks,
+        nothing_kept,
+    )
+    .await;
+
+    let error = outcome.unwrap_err().to_string();
+    assert!(error.contains("1 of 2 old packs"), "{error}");
+    let left = repo.remote.list_pack_names().await.unwrap();
+    assert!(left.contains(&old[0]) && !left.contains(&old[1]), "{left:?}");
+    assert_eq!(left.len(), 2, "{left:?}");
+    let copy = tempfile::tempdir().unwrap();
+    fresh_copy(&repo, copy.path()).await;
+    assert!(git::objects_complete(copy.path(), &head).await.unwrap());
 }

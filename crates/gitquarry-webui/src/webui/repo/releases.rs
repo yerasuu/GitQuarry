@@ -852,10 +852,9 @@ pub(crate) async fn handler_delete_asset_post(
     let tag = form.tag.trim();
     validate::validate_rev(tag).map_err(AppError::bad_request)?;
     let filename = validate::validate_asset_filename(&form.filename).map_err(AppError::bad_request)?;
-    let cas = release::remove_asset(&resolved, tag, &filename, locale)
-        .await
-        .map_err(AppError::bad_request)?;
-    if cas == Cas::Conflict {
+    let removed = release::remove_asset(&resolved, tag, &filename, locale).await;
+    let bytes_kept = matches!(&removed, Err(e) if e.is::<release::AssetBytesKept>());
+    if !bytes_kept && removed.map_err(AppError::bad_request)? == Cas::Conflict {
         return Err(AppError::bad_request(anyhow::anyhow!(
             "{}",
             gitquarry_i18n::shared::cas_conflict(locale)
@@ -871,7 +870,17 @@ pub(crate) async fn handler_delete_asset_post(
         Some(filename),
     )
     .await;
-    if headers.contains_key(crate::webui::ASYNC_HEADER) {
+    let is_async = headers.contains_key(crate::webui::ASYNC_HEADER);
+    if bytes_kept {
+        let notice = anyhow::anyhow!("{}", t::asset_bytes_kept(locale, &form.filename));
+        return Err(if is_async {
+            AppError::bad_request(notice)
+        } else {
+            let back = repo_link(&name, "release", "").tag(tag).to_string();
+            AppError::flash_back(&headers, &back, notice)
+        });
+    }
+    if is_async {
         let (release, _etag) = resolved.remote.get_release(tag).await?;
         let source_tar_gz = git::browse::archive_filename(&name, tag, "tar.gz");
         let source_zip = git::browse::archive_filename(&name, tag, "zip");

@@ -31,7 +31,7 @@ use super::pack_catalog::{PACK_CATALOG_SUFFIX, PackCatalog};
 use super::{REPO_CONFIG_SUFFIX, Remote, list_all_keys};
 use crate::storage::entities::RepoConfig;
 use crate::storage::uncached::Uncached;
-use crate::storage::{Backend, Cas, cas_retry_backoff, get_json, put_json};
+use crate::storage::{Backend, Cas, all_deleted, cas_retry_backoff, get_json, put_json};
 use anyhow::{Context, Result, bail};
 use futures::stream::{self, TryStreamExt};
 use gitquarry_wire::without_contents;
@@ -282,7 +282,7 @@ impl<'a> RepoStore<'a> {
     ///
     /// # Errors
     ///
-    /// The bucket couldn't be asked, the config is there and can't be read, or a delete failed.
+    /// The bucket couldn't be asked, or the config is there and can't be read.
     pub(crate) async fn discard_if_purged(&self, uploaded: &BTreeSet<String>) -> Result<bool> {
         // Past the cache, which can hold the config from before another process claimed the repo.
         let purged = match self.get_uncached::<RepoConfig>(REPO_CONFIG_SUFFIX).await {
@@ -296,7 +296,9 @@ impl<'a> RepoStore<'a> {
         };
         if purged {
             for pack in uploaded {
-                self.delete_pack(pack).await?;
+                // The caller has to know of the purge whether its packs went or
+                // not, and `delete_pack` logs the ones that stay.
+                let _ = self.delete_pack(pack).await;
             }
         }
         Ok(purged)
@@ -314,7 +316,7 @@ impl<'a> RepoStore<'a> {
             Ok(purged) => purged,
             Err(e) => {
                 warn!(repo = %self.remote.prefix, error = %without_contents(&e),
-                    "couldn't tell whether the repo was purged during a write, or delete the packs of that write");
+                    "couldn't tell whether the repo was purged during a write");
                 false
             }
         }
@@ -332,11 +334,19 @@ impl<'a> RepoStore<'a> {
     /// consolidated pack is confirmed uploaded. Unlike [`Remote::delete_all`]
     /// this doesn't touch anything else under the repo's prefix (`refs.json`,
     /// `.conf/config.json`, any other pack).
+    ///
+    /// # Errors
+    ///
+    /// Some of it is still in the bucket, which is also logged here.
     pub(crate) async fn delete_pack(&self, base_name: &str) -> Result<()> {
         let keys = [
             self.remote.key(&format!("{PACK_PREFIX}/{base_name}.pack")),
             self.remote.key(&format!("{PACK_PREFIX}/{base_name}.idx")),
         ];
-        self.remote.backend.delete_many(&keys).await.map(|_| ())
+        let deleted = self.remote.backend.delete_many(&keys).await.and_then(all_deleted);
+        if let Err(e) = &deleted {
+            warn!(repo = %self.remote.prefix, pack = base_name, error = %without_contents(e), "pack not deleted from the bucket");
+        }
+        deleted
     }
 }

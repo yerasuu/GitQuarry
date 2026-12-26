@@ -6,7 +6,7 @@ use crate::api::repos::RepoUid;
 use crate::api::resource::Operation;
 use crate::api::write::{Mode, StreamedWrite, WriteRequest, parse};
 use crate::app::{AppContext, REQUEST_BACKEND};
-use crate::domain::release::{self, NewAsset, Rejection, RejectionKind, Spool};
+use crate::domain::release::{self, AssetBytesKept, NewAsset, Rejection, RejectionKind, Spool};
 use crate::storage::Cas;
 use crate::validate;
 use axum::Json;
@@ -247,15 +247,19 @@ pub(in crate::api) async fn delete_asset(
                 .await
                 .map_err(|e| asset_error(&e))?;
             if mode == Mode::Apply {
-                match release::remove_asset(resolved, tag, name, Locale::DEFAULT)
-                    .await
-                    .map_err(|e| asset_error(&e))?
-                {
-                    Cas::Ok => {
-                        gate.record(ctx, principal, "release.asset.remove", tag, Some(name.to_string()))
-                            .await
-                    }
-                    Cas::Conflict => return Err(edit_conflict()),
+                let removed = release::remove_asset(resolved, tag, name, Locale::DEFAULT).await;
+                let bytes_kept = matches!(&removed, Err(e) if e.is::<AssetBytesKept>());
+                if !bytes_kept && removed.map_err(|e| asset_error(&e))? == Cas::Conflict {
+                    return Err(edit_conflict());
+                }
+                gate.record(ctx, principal, "release.asset.remove", tag, Some(name.to_string()))
+                    .await;
+                if bytes_kept {
+                    return Err(ApiError::new(
+                        ErrorCode::Internal,
+                        "the asset was removed from the release, but the bucket kept its bytes",
+                    )
+                    .with_hint("tell whoever runs the instance: the server log says why, and which object it is"));
                 }
             }
             Ok(Json(gate.asset(tag, asset)).into_response())

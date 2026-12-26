@@ -96,7 +96,8 @@ pub enum RepackOutcome {
 /// Any failure before the new packs are confirmed in the bucket leaves every
 /// old pack in place. That includes a failure of `kept_objects`: what it
 /// couldn't read might need keeping. Or the repo was purged meanwhile, and none
-/// of the new packs stays in the bucket.
+/// of the new packs stays in the bucket. Or the bucket kept some of the old
+/// packs, with everything else done.
 pub async fn repack_repo(
     backend: &Arc<dyn Backend>,
     cipher: &Arc<Cipher>,
@@ -217,8 +218,10 @@ async fn finish(
 
     let mut deleted = 0;
     for base_name in &copy.old_packs {
-        store.delete_pack(base_name).await?;
-        deleted += 1;
+        // Not a reason to stop: the mirrors have to hear of the packs that did go.
+        if store.delete_pack(base_name).await.is_ok() {
+            deleted += 1;
+        }
     }
     // Another process may have synced its mirror since the first fence, with the
     // old packs still listed. Its next sync drops them only if the etag moved.
@@ -227,6 +230,13 @@ async fn finish(
     }
 
     let after = record_pack_bytes(backend, cipher, repo_uid).await?;
+    let old = copy.old_packs.len();
+    if deleted < old {
+        bail!(
+            "repacked, but {} of {old} old packs are still in the bucket; the next repack tries again",
+            old - deleted
+        );
+    }
     Ok(RepackOutcome::Repacked {
         before,
         after,
