@@ -192,21 +192,21 @@ pub(crate) async fn handler_users_post(
         _ => None,
     };
 
-    let action_result = match apply_users_action(&ctx, &form, locale).await {
+    let mut revoked = Vec::new();
+    let applied = apply_users_action(&ctx, &form, locale, &mut revoked).await;
+    for uid in &revoked {
+        gitquarry_core::storage::audit::record(
+            ctx.backend().as_ref(),
+            &ctx.cipher,
+            &actor,
+            "federation_token.revoke",
+            uid.as_str(),
+            Some(format!("owner={}", form.username.trim())),
+        )
+        .await;
+    }
+    let action_result = match applied {
         Err(e) => {
-            if let Some(FederationTokensRevoked(tokens)) = e.downcast_ref() {
-                for uid in tokens {
-                    gitquarry_core::storage::audit::record(
-                        ctx.backend().as_ref(),
-                        &ctx.cipher,
-                        &actor,
-                        "federation_token.revoke",
-                        uid.as_str(),
-                        Some(format!("owner={}", form.username)),
-                    )
-                    .await;
-                }
-            }
             let Some(kept) = kept_after_delete(&e, &form, locale) else {
                 return Err(e);
             };
@@ -390,10 +390,13 @@ async fn taken_refusal(
 /// exceptional errors (backend/storage via bare `?`) — this whole route is
 /// already admin-gated by the caller, so there's no separate authorization
 /// class to keep apart here the way `groups::apply_groups_action` does.
+/// Adds to `revoked` the federation tokens revoked by a user creation taken
+/// back or a deletion that failed, for the caller to audit.
 pub(crate) async fn apply_users_action(
     ctx: &gitquarry_core::app::AppContext,
     form: &UsersForm,
     locale: gitquarry_i18n::Locale,
+    revoked: &mut Vec<Uid>,
 ) -> Result<Result<Cas, String>, AppError> {
     Ok(match form.action.as_str() {
         "add_user" => {
@@ -411,6 +414,7 @@ pub(crate) async fn apply_users_action(
                     repos_field: &form.repos,
                     locale,
                 },
+                revoked,
             )
             .await
             {
@@ -423,7 +427,11 @@ pub(crate) async fn apply_users_action(
             }
         }
         "delete_user" => {
-            domain::user::delete(ctx, &form.username).await?;
+            domain::user::delete(ctx, &form.username).await.inspect_err(|e| {
+                if let Some(FederationTokensRevoked(tokens)) = e.downcast_ref() {
+                    revoked.extend_from_slice(tokens);
+                }
+            })?;
             Ok(Cas::Ok)
         }
         "set_password" => {

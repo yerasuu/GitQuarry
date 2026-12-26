@@ -215,6 +215,7 @@ async fn repos_granted_at_account_creation_show_up_on_the_repo() {
             repos_field: "team/proj:reporter",
             locale: Locale::En,
         },
+        &mut Vec::new(),
     )
     .await
     .unwrap()

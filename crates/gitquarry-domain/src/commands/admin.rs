@@ -96,7 +96,20 @@ pub async fn run(rest: &[String]) -> Result<()> {
         repos_field: "",
         locale: Locale::En,
     };
-    if user::create(&ctx, new_user).await?.is_none() {
+    let mut revoked = Vec::new();
+    let created = user::create(&ctx, new_user, &mut revoked).await;
+    for uid in &revoked {
+        audit::record(
+            ctx.backend().as_ref(),
+            &ctx.cipher,
+            &operator::actor(),
+            "federation_token.revoke",
+            uid.as_str(),
+            Some(format!("owner={username}")),
+        )
+        .await;
+    }
+    if created?.is_none() {
         bail!(
             "'{username}', its email or its ssh key is already taken by an account, a group or a repo; nothing was created"
         );

@@ -504,3 +504,48 @@ async fn the_tokens_a_failed_deletion_revoked_are_audited() {
         [("carol", "federation_token.revoke", "t1", Some("owner=alice"))]
     );
 }
+
+/// The token is of an earlier `alice`, whose deletion left it.
+#[tokio::test]
+async fn the_tokens_an_undone_creation_revoked_are_audited() {
+    let dir = tempfile::tempdir().unwrap();
+    let calm = Arc::new(ctx(dir.path()));
+    gitquarry_test_support::user(&calm, "carol", true).await;
+    let token = serde_json::json!({ "uid": "t1", "owner": "alice", "token_hash": "0".repeat(64) });
+    let _ = s3db::Collection::new(".conf/tokens")
+        .without_history()
+        .put(calm.backend().as_ref(), &calm.cipher, "t1", &token, None)
+        .await
+        .unwrap();
+    let busy = gitquarry_test_support::name_taken_meanwhile(Arc::clone(&calm), "alice", &dir.path().join("other"));
+    let app = gitquarry_webui::webui::router(Arc::new(busy));
+    let carol = Session::login(&app, "carol").await;
+
+    let page = carol
+        .post(&app, "/_users", &[("user_action", "add_user"), ("username", "alice")])
+        .await;
+
+    assert!(page.body.contains("flash-err"), "{}", page.body);
+    let (alice, _etag) = access::get_user(calm.backend().as_ref(), &calm.cipher, "alice")
+        .await
+        .unwrap();
+    assert!(alice.is_none());
+    let audited = gitquarry_core::storage::audit::list_recent(&calm.backend(), &calm.cipher)
+        .await
+        .unwrap();
+    let entries: Vec<_> = audited
+        .iter()
+        .map(|e| {
+            (
+                e.actor.as_str(),
+                e.action.as_str(),
+                e.target.as_str(),
+                e.detail.as_deref(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        entries,
+        [("carol", "federation_token.revoke", "t1", Some("owner=alice"))]
+    );
+}

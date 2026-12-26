@@ -6,6 +6,8 @@ use gitquarry_core::auth::access;
 use gitquarry_core::domain::repo;
 use gitquarry_core::storage::audit::{self, AuditEntry};
 use gitquarry_core::storage::entities::Visibility;
+use gitquarry_core::storage::settings;
+use gitquarry_core::storage::uid::Uid;
 use gitquarry_test_support::PASSWORD;
 
 async fn audit_entries(instance: &Instance) -> Vec<AuditEntry> {
@@ -243,4 +245,50 @@ async fn token_create_refuses_what_the_account_page_would() {
     }
     let error = create("nobody", &["--scope", "account:read"]);
     assert!(error.contains("no account is called 'nobody'"), "{error}");
+}
+
+/// The command has checked the name by the time it reserves it, and checks it
+/// again once the account exists: a repo that takes it in between undoes the
+/// creation. Another process can't be stopped there, so a name whose repo came
+/// too late is followed by another try.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_tokens_an_undone_admin_create_revoked_are_audited() {
+    const TRIES: usize = 20;
+    let dir = tempfile::tempdir().unwrap();
+    let instance = Instance::new(dir.path(), "");
+    instance.ok(&["init"], "");
+    let ctx = instance.ctx().await;
+    let tokens = s3db::Collection::new(".conf/tokens").without_history();
+    for attempt in 0..TRIES {
+        let name = format!("root{attempt}");
+        let token = serde_json::json!({ "uid": name, "owner": name, "token_hash": "0".repeat(64) });
+        let stored = tokens.put(ctx.backend.as_ref(), &ctx.cipher, &name, &token, None).await;
+        assert_eq!(stored.unwrap(), gitquarry_core::storage::Cas::Ok);
+        let reservation = access::namespace_reservation_key(&name).unwrap();
+        let (bucket, cipher, taken) = (ctx.backend(), std::sync::Arc::clone(&ctx.cipher), name.clone());
+        let repo = tokio::spawn(async move {
+            while bucket.get(&reservation).await.unwrap().1.is_none() {
+                tokio::task::yield_now().await;
+            }
+            let uid = Uid::new();
+            let live = |_: &_| std::future::ready(Ok(true));
+            settings::claim_repo_name_self_healing(bucket.as_ref(), &cipher, &taken, &uid, live).await
+        });
+
+        let out = instance.run(&["admin", "create", &name], "pw");
+        assert!(repo.await.unwrap().unwrap());
+        if out.status.success() {
+            continue;
+        }
+
+        let error = String::from_utf8_lossy(&out.stderr);
+        assert!(error.contains("already taken"), "{error}");
+        let entries = audit_entries(&instance).await;
+        let revoked = entries.iter().find(|e| e.action == "federation_token.revoke");
+        let revoked = revoked.unwrap_or_else(|| panic!("{entries:?}"));
+        assert_eq!((revoked.actor.as_str(), &revoked.target), ("operator", &name));
+        assert_eq!(revoked.detail.as_deref(), Some(format!("owner={name}").as_str()));
+        return;
+    }
+    panic!("no repo took a name in time in {TRIES} tries");
 }

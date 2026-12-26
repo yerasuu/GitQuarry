@@ -462,10 +462,10 @@ pub(in crate::api) async fn create_user(
                 repos_field: "",
                 locale: Locale::DEFAULT,
             };
-            let _ = user::create(ctx, new_user)
-                .await
-                .map_err(|e| ApiError::internal(&e))?
-                .ok_or_else(taken)?;
+            let mut revoked = Vec::new();
+            let created = user::create(ctx, new_user, &mut revoked).await;
+            record_revoked_tokens(ctx, principal, &body.username, &revoked).await;
+            let _ = created.map_err(|e| ApiError::internal(&e))?.ok_or_else(taken)?;
             let (user, _) = stored(ctx, &body.username).await?;
             audit::record_account(
                 ctx,
@@ -528,11 +528,7 @@ pub(in crate::api) async fn delete_user(
                     Ok(()) => None,
                     Err(e) => {
                         if let Some(user::FederationTokensRevoked(tokens)) = e.downcast_ref() {
-                            for uid in tokens {
-                                let owner = Some(format!("owner={}", target.username));
-                                audit::record_account(ctx, principal, "federation_token.revoke", uid.as_str(), owner)
-                                    .await;
-                            }
+                            record_revoked_tokens(ctx, principal, &target.username, tokens).await;
                         }
                         Some(kept_after_delete(&e).ok_or_else(|| ApiError::internal(&e))?)
                     }
@@ -546,6 +542,14 @@ pub(in crate::api) async fn delete_user(
         })
         .await;
     Ok(response)
+}
+
+/// Audits the federation `tokens` of `owner` that a change to the account revoked.
+async fn record_revoked_tokens(ctx: &AppContext, principal: &ApiPrincipal, owner: &str, tokens: &[Uid]) {
+    for uid in tokens {
+        let owner = Some(format!("owner={owner}"));
+        audit::record_account(ctx, principal, "federation_token.revoke", uid.as_str(), owner).await;
+    }
 }
 
 /// The answer to a delete that left something behind in the bucket, `None` if

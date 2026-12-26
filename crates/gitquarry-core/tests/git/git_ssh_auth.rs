@@ -81,6 +81,7 @@ async fn start() -> Fixture {
             repos_field: "",
             locale: Locale::En,
         },
+        &mut Vec::new(),
     )
     .await
     .unwrap()

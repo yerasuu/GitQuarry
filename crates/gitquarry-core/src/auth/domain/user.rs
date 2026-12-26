@@ -94,7 +94,11 @@ pub struct NewUser<'a> {
     pub locale: gitquarry_i18n::Locale,
 }
 
-pub async fn create(ctx: &AppContext, new_user: NewUser<'_>) -> Result<Option<Cas>> {
+/// Adds to `revoked` the federation tokens under the name that an account
+/// deleted before left, when the new account is taken back (`None`, or an error
+/// saying that it couldn't be removed): that revokes them, as [`delete`] does,
+/// and whoever asked has to audit them, since no retry finds them again.
+pub async fn create(ctx: &AppContext, new_user: NewUser<'_>, revoked: &mut Vec<Uid>) -> Result<Option<Cas>> {
     let NewUser {
         username,
         email,
@@ -205,7 +209,7 @@ pub async fn create(ctx: &AppContext, new_user: NewUser<'_>) -> Result<Option<Ca
             .await
             .context("user created, but the claim on their key couldn't be confirmed: add the key again")?
     {
-        undo_create(ctx, username)
+        undo_create(ctx, username, revoked)
             .await
             .context("another account took the key meanwhile, and the user just created couldn't be removed")?;
         return Ok(None);
@@ -215,7 +219,7 @@ pub async fn create(ctx: &AppContext, new_user: NewUser<'_>) -> Result<Option<Ca
             .await
             .context("user created, but the claim on their email couldn't be confirmed: clear it and set it again")?
     {
-        undo_create(ctx, username)
+        undo_create(ctx, username, revoked)
             .await
             .context("another account took the email meanwhile, and the user just created couldn't be removed")?;
         return Ok(None);
@@ -224,7 +228,7 @@ pub async fn create(ctx: &AppContext, new_user: NewUser<'_>) -> Result<Option<Ca
     // this account's reservation the same way, and of the two it is the repo
     // that gives up.
     if settings::repo_name_kept_since(ctx.backend().as_ref(), username).await? {
-        undo_create(ctx, username)
+        undo_create(ctx, username, revoked)
             .await
             .context("a repo took the name meanwhile, and the user just created couldn't be removed")?;
         return Ok(None);
@@ -239,8 +243,8 @@ pub async fn create(ctx: &AppContext, new_user: NewUser<'_>) -> Result<Option<Ca
 /// # Errors
 ///
 /// The user is still there.
-async fn undo_create(ctx: &AppContext, username: &str) -> Result<()> {
-    match delete(ctx, username).await {
+async fn undo_create(ctx: &AppContext, username: &str, revoked: &mut Vec<Uid>) -> Result<()> {
+    match delete_and_revoke(ctx, username, revoked).await {
         Err(e) if is_user_gone(&e) => Ok(()),
         deleted => deleted,
     }

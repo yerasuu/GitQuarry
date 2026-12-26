@@ -84,6 +84,7 @@ impl Server {
                 repos_field: "",
                 locale: Locale::En,
             },
+            &mut Vec::new(),
         )
         .await
         .unwrap()

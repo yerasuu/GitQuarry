@@ -793,3 +793,42 @@ async fn the_tokens_federation_revoked_for_a_failed_deletion_are_audited() {
     assert!(env.stored("carol").await.is_some());
     assert_eq!(env.audited_revocations().await, tokens);
 }
+
+/// The tokens are of an earlier `carol`, whose deletion left them.
+#[tokio::test]
+async fn the_tokens_an_undone_creation_revoked_are_audited() {
+    let dir = tempfile::tempdir().unwrap();
+    let calm = Env::new(dir.path());
+    let alice = calm.user("alice", true).await;
+    let admin = calm.token(&alice, &[ApiScope::AdminWrite]).await;
+    let repos = std::collections::BTreeSet::from([Uid::new()]);
+    let backend = calm.ctx.backend();
+    let (token, _) = gitquarry_federation::domain::token::create(
+        backend.as_ref(),
+        &calm.ctx.cipher,
+        "carol",
+        "ci",
+        repos,
+        false,
+        None,
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let env = Env {
+        ctx: Arc::new(gitquarry_test_support::name_taken_meanwhile(
+            Arc::clone(&calm.ctx),
+            "carol",
+            &dir.path().join("other"),
+        )),
+    };
+
+    let body = json!({ "username": "carol" });
+    let page = env.call(Method::POST, "/_api/v1/users", &admin, Some(body)).await;
+
+    assert!(page.status.is_client_error(), "{} {}", page.status, page.body);
+    assert!(env.stored("carol").await.is_none());
+    assert_eq!(env.audited_revocations().await, [token.uid.to_string()]);
+    let entries = audit::list_recent(&backend, &env.ctx.cipher).await.unwrap();
+    assert!(!entries.iter().any(|e| e.action == "user.add_user"), "{entries:?}");
+}

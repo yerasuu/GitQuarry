@@ -198,7 +198,7 @@ pub async fn user(ctx: &AppContext, username: &str, is_admin: bool) {
         repos_field: "",
         locale: gitquarry_i18n::Locale::En,
     };
-    let _ = user::create(ctx, new_user)
+    let _ = user::create(ctx, new_user, &mut Vec::new())
         .await
         .expect("creating the test user")
         .expect("test username already taken");
@@ -217,7 +217,7 @@ pub async fn account(ctx: &AppContext, username: &str, email: Option<&str>) -> g
         repos_field: "",
         locale: gitquarry_i18n::Locale::En,
     };
-    let _ = user::create(ctx, new_user)
+    let _ = user::create(ctx, new_user, &mut Vec::new())
         .await
         .expect("creating the test account")
         .expect("test username already taken");
@@ -226,6 +226,26 @@ pub async fn account(ctx: &AppContext, username: &str, email: Option<&str>) -> g
         .expect("reading the test account back")
         .0
         .expect("the test account was just created")
+}
+
+/// `calm`'s bucket, where a repo with no namespace takes `username` while the
+/// account is being created, too late for the check that comes first, so the
+/// creation is undone. `root` is for what isn't in the bucket.
+pub fn name_taken_meanwhile(calm: Arc<AppContext>, username: &str, root: &Path) -> AppContext {
+    let reservation = gitquarry_core::auth::access::namespace_reservation_key(username).expect("a valid username");
+    let (bucket, name) = (Arc::clone(&calm.backend), username.to_string());
+    let taken = async move {
+        let private = gitquarry_core::storage::entities::Visibility::Private;
+        gitquarry_core::domain::repo::create(&calm, &name, None, None, None, private)
+            .await
+            .expect("creating the repo")
+            .expect("the name is free until then");
+    };
+    let before = interrupted::Before::Put;
+    AppContext {
+        backend: Arc::new(interrupted::Interrupted::new(bucket, before, reservation, taken)),
+        ..ctx(root)
+    }
 }
 
 /// Stores an avatar for `username`, who must exist.

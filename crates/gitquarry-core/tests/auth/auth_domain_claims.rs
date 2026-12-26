@@ -25,7 +25,7 @@ async fn add_alice(ctx: &AppContext) -> Option<Cas> {
         repos_field: "",
         locale: Locale::En,
     };
-    user::create(ctx, new_user).await.unwrap()
+    user::create(ctx, new_user, &mut Vec::new()).await.unwrap()
 }
 
 async fn assert_alice_keeps_her_claims(ctx: &AppContext) {

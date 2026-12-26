@@ -43,6 +43,7 @@ async fn create_user(ctx: &AppContext, username: &str, password: Option<&str>) {
             repos_field: "",
             locale: gitquarry_i18n::Locale::En,
         },
+        &mut Vec::new(),
     )
     .await
     .unwrap();

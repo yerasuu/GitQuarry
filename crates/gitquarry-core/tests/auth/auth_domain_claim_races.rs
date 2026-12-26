@@ -141,7 +141,9 @@ async fn an_account_created_with_a_key_taken_meanwhile_is_not_created() {
         assert_eq!(add_key(&bobs, "bob").await.unwrap(), Cas::Ok);
     });
 
-    let created = user::create(&busy, newcomer(None, Some(KEY))).await.unwrap();
+    let created = user::create(&busy, newcomer(None, Some(KEY)), &mut Vec::new())
+        .await
+        .unwrap();
 
     assert!(bucket.happened().await);
     lab.assert_key_is_only("bob", "alice").await;
@@ -309,7 +311,7 @@ async fn an_account_is_created_over_claims_nobody_stands_on() {
     let claimed = access::claim_pubkey(lab.calm.backend.as_ref(), &lab.calm.cipher, &fingerprint, "bob").await;
     assert!(claimed.unwrap());
 
-    let created = user::create(&lab.calm, newcomer(Some(EMAIL), Some(KEY))).await;
+    let created = user::create(&lab.calm, newcomer(Some(EMAIL), Some(KEY)), &mut Vec::new()).await;
 
     assert_eq!(created.unwrap(), Some(Cas::Ok));
     lab.assert_key_is_only("alice", "bob").await;
@@ -324,7 +326,7 @@ async fn an_account_created_with_an_email_taken_meanwhile_is_not_created() {
         assert_eq!(set_email(&bobs, "bob", EMAIL).await.unwrap(), Cas::Ok);
     });
 
-    let created = user::create(&busy, newcomer(Some(EMAIL), None)).await;
+    let created = user::create(&busy, newcomer(Some(EMAIL), None), &mut Vec::new()).await;
 
     assert!(bucket.happened().await);
     assert_eq!(created.unwrap(), None);
@@ -382,7 +384,7 @@ async fn an_account_created_with_an_email_added_elsewhere_meanwhile_is_not_creat
         assert_eq!(add_email(&bobs, "bob").await.unwrap(), Cas::Ok);
     });
 
-    let created = user::create(&busy, newcomer(Some(EMAIL), None)).await;
+    let created = user::create(&busy, newcomer(Some(EMAIL), None), &mut Vec::new()).await;
 
     assert!(bucket.happened().await);
     assert_eq!(created.unwrap(), None);
@@ -409,7 +411,7 @@ async fn an_account_is_not_created_under_the_name_of_a_repo() {
     let lab = Lab::new(&[]).await;
     repo_called_alice(&lab.calm).await;
 
-    let created = user::create(&lab.calm, newcomer(None, None)).await;
+    let created = user::create(&lab.calm, newcomer(None, None), &mut Vec::new()).await;
 
     assert_eq!(created.unwrap(), None);
     assert_no_account_alice(&lab).await;
@@ -424,7 +426,7 @@ async fn an_account_whose_name_a_repo_takes_meanwhile_is_not_created() {
         repo_called_alice(&other).await;
     });
 
-    let created = user::create(&busy, newcomer(None, None)).await;
+    let created = user::create(&busy, newcomer(None, None), &mut Vec::new()).await;
 
     assert!(bucket.happened().await);
     assert_eq!(created.unwrap(), None);
@@ -446,8 +448,9 @@ async fn an_account_and_a_repo_that_take_one_name_at_once_are_not_both_refused()
     };
     let (one, another) = (host("one"), host("another"));
 
+    let mut revoked = Vec::new();
     let (account, repo) = tokio::join!(
-        user::create(&one, newcomer(None, None)),
+        user::create(&one, newcomer(None, None), &mut revoked),
         repo::create(&another, "alice", None, None, None, Visibility::Private)
     );
 
@@ -482,7 +485,7 @@ async fn an_account_taken_back_is_not_said_to_stay_for_what_older_ones_left() {
             repo_called_alice(&other).await;
         });
 
-        let created = user::create(&refusing_deletes(busy, kept), newcomer(None, None)).await;
+        let created = user::create(&refusing_deletes(busy, kept), newcomer(None, None), &mut Vec::new()).await;
 
         assert!(bucket.happened().await);
         assert_eq!(created.unwrap(), None, "{kept}");
