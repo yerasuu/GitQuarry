@@ -163,7 +163,8 @@ pub async fn forget_revoked(backend: &dyn Backend) -> Result<()> {
 }
 
 /// Revokes every token `owner` holds, adding each to `revoked`, also when it
-/// fails: no retry finds them again, and somebody has to audit them. The
+/// fails: no retry finds them again, and somebody has to audit them. Each is
+/// also logged as it goes, for when `revoked` never reaches core. The
 /// archived copies are left to [`forget_revoked`]: they open nothing, so one
 /// that can't be purged is no reason to stop. Core calls this
 /// before deleting that account: a token names its owner by username, so
@@ -190,6 +191,7 @@ pub async fn revoke_all_for_owner(
         }
         let deleted = delete_with_indexes(backend, cipher, &token).await;
         if deleted.as_ref().err().is_none_or(|e| e.is::<RevokedIncompletely>()) {
+            tracing::info!(target: "gitquarry_federation::tokens", owner, uid = %token.uid, "federation token revoked on core's request");
             revoked.push(token.uid);
         }
         deleted?;

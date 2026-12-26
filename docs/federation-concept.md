@@ -605,7 +605,8 @@ can act as them on chosen repos:
   tokens it revoked, also when it fails, and core audits them if the account
   stays. A sealed copy it can't purge doesn't stop the deletion. Creating an
   account does the same first, for tokens an earlier account left under the
-  name, and creates nothing if they can't be revoked.
+  name, and creates nothing if they can't be revoked. Federation also logs each
+  token as it revokes it, and goes on when core stops waiting for the answer.
 - Never an escalation: core decides on every use (`POST /_internal/authorize`)
   against the owner's current permission; the token only adds a ceiling (reads,
   plus `write` and `merge` if given) and a repo list.

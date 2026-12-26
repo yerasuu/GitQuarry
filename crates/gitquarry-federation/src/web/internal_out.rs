@@ -23,6 +23,7 @@ use gitquarry_wire::address::shown_url;
 use gitquarry_wire::ipc::json_response;
 use gitquarry_wire::without_contents;
 use serde::{Deserialize, Serialize};
+use std::sync::Arc;
 
 /// For peers that can't be read from the bucket: core treats any failure as
 /// "nothing to show", but must not be told there are no peers.
@@ -333,13 +334,25 @@ struct RevokeOwnerResponse {
 }
 
 /// `POST /_internal-out/tokens/revoke-owner {owner}` — core's account
-/// deletion, which refuses to go ahead unless this answers 200: none of the
+/// deletion or creation, which refuses to go ahead unless this answers 200: none of the
 /// owner's tokens is left ([`token::revoke_all_for_owner`]). A
 /// 500 has the same body, with the tokens it did revoke.
 pub(crate) async fn handler_tokens_revoke_owner_post(State(state): State_, body: Bytes) -> Response {
     let Ok(req) = serde_json::from_slice::<RevokeOwnerRequest>(&body) else {
         return (StatusCode::BAD_REQUEST, "invalid JSON body").into_response();
     };
+    // On a task of its own: this future is dropped when core stops waiting, maybe
+    // between a token's deletion and the log line that says so.
+    match tokio::spawn(revoke_owner(state, req)).await {
+        Ok(response) => response,
+        Err(e) => {
+            tracing::error!(target: "gitquarry_federation::tokens", error = %e, "revoking an account's tokens was cut short");
+            StatusCode::INTERNAL_SERVER_ERROR.into_response()
+        }
+    }
+}
+
+async fn revoke_owner(state: Arc<FederationState>, req: RevokeOwnerRequest) -> Response {
     let backend = state.backend.as_ref();
     let mut tokens = Vec::new();
     let mut copies_kept = false;
@@ -353,7 +366,7 @@ pub(crate) async fn handler_tokens_revoke_owner_post(State(state): State_, body:
             StatusCode::OK
         }
         Err(e) => {
-            tracing::warn!(target: "gitquarry_federation::tokens", owner = %req.owner, error = %without_contents(&e), "couldn't revoke a deleted account's tokens");
+            tracing::warn!(target: "gitquarry_federation::tokens", owner = %req.owner, error = %without_contents(&e), "couldn't revoke an account's tokens");
             StatusCode::INTERNAL_SERVER_ERROR
         }
     };
