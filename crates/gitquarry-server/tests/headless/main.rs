@@ -2,6 +2,7 @@
 //! it is otherwise the only way to do.
 
 mod accounts;
+mod archived_copies;
 mod federation;
 mod instance;
 mod maintenance;

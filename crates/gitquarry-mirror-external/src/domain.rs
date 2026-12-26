@@ -154,6 +154,18 @@ impl std::fmt::Display for RestorableRecords {
 
 impl std::error::Error for RestorableRecords {}
 
+/// In the chain of an error of [`delete`] that did delete the mirror, with the
+/// records purged so far: whoever asked has to audit the deletion all the
+/// same. Not on a later [`delete`] of what this one left.
+#[derive(Debug)]
+pub struct DeletedIncompletely(pub MirrorRecords);
+
+impl std::fmt::Display for DeletedIncompletely {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the mirror is deleted, but something of it is still in the bucket")
+    }
+}
+
 /// Deletes a mirror together with everything stored under its prefix: the
 /// deletion queue and the records of applied deletions, the forced
 /// overwrites, the MR links, and any collection added there later. With the
@@ -181,9 +193,8 @@ impl std::error::Error for RestorableRecords {}
 ///
 /// An invalid `mirror_id`; [`RestorableRecords`] without the confirmation,
 /// with nothing deleted; a bucket error, or a purge the bucket didn't
-/// finish. A failed purge of the archived copies comes after the mirror is
-/// gone, so it is reported with the mirror already deleted; deleting it again
-/// retries it.
+/// finish. What fails after the mirror is gone, the purge of the archived
+/// copies included, is a [`DeletedIncompletely`]; deleting it again retries it.
 pub async fn delete(
     ctx: &AppContext,
     uid: &Uid,
@@ -214,7 +225,15 @@ pub async fn delete(
     let prefix = records_prefix(uid, mirror_id);
     let mut purged = purge(backend.as_ref(), &prefix).await?;
     access::delete_external_mirror(backend.as_ref(), &ctx.cipher, uid, mirror_id).await?;
-    purged += finish_deletion(ctx, uid, mirror_id).await?;
+    match finish_deletion(ctx, uid, mirror_id).await {
+        Ok(more) => purged += more,
+        Err(e) => {
+            return Err(e.context(DeletedIncompletely(MirrorRecords {
+                total: purged,
+                ..records
+            })));
+        }
+    }
     Ok(Some(MirrorRecords {
         total: purged,
         ..records

@@ -50,6 +50,14 @@ msg!(created() { Locale::Es => "webhook creado.", Locale::En => "webhook created
 msg!(updated() { Locale::Es => "webhook guardado.", Locale::En => "webhook saved." });
 msg!(rotated() { Locale::Es => "secreto rotado.", Locale::En => "secret rotated." });
 msg!(removed() { Locale::Es => "webhook eliminado.", Locale::En => "webhook removed." });
+msg!(rotated_copy_left() {
+    Locale::Es => "el secreto ha cambiado, pero en el bucket sigue una copia cifrada del de un webhook eliminado, y el nuevo no se puede mostrar: rótalo otra vez. `gitquarry fsck --archived-credentials --apply` borra la copia; el log del servidor dice por qué se quedó.",
+    Locale::En => "the secret was replaced, but a sealed copy of a deleted webhook's is still in the bucket, and the new one can't be shown: rotate it again. `gitquarry fsck --archived-credentials --apply` purges the copy; the server log says why it stayed.",
+});
+msg!(removed_copy_left() {
+    Locale::Es => "webhook eliminado, pero en el bucket sigue una copia cifrada de su secreto o del de otro eliminado. `gitquarry fsck --archived-credentials --apply` la borra; el log del servidor dice por qué se quedó.",
+    Locale::En => "webhook removed, but a sealed copy of its secret, or of another removed one's, is still in the bucket. `gitquarry fsck --archived-credentials --apply` purges it; the server log says why it stayed.",
+});
 msg!(secret_reveal_warning() {
     Locale::Es => "Este es el secreto del webhook. Cópialo ahora: no se volverá a mostrar.",
     Locale::En => "This is the webhook's secret. Copy it now: it won't be shown again.",

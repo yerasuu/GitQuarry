@@ -15,6 +15,7 @@ use gitquarry_core::storage::audit;
 use gitquarry_core::storage::entities::Visibility;
 use gitquarry_core::storage::uid::Uid;
 use gitquarry_test_support::fake_s3::FakeS3;
+use gitquarry_test_support::undeletable::refusing_deletes;
 use gitquarry_test_support::{Page, account, send};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -489,4 +490,39 @@ async fn a_token_renews_only_a_token_it_covers() {
     );
     let itself = env.call(Method::POST, &renew(&renewer), &renewer, None).await;
     assert_eq!(itself.status, StatusCode::OK, "{}", itself.body);
+}
+
+/// The token opens nothing any more, whatever stays of it in the bucket, and
+/// the audit trail has to say who revoked it.
+#[tokio::test]
+async fn a_revoked_token_is_audited_when_its_archived_copy_stays_in_the_bucket() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = Env {
+        ctx: Arc::new(refusing_deletes(
+            gitquarry_test_support::ctx(dir.path()),
+            ".conf/pat/.history/",
+        )),
+    };
+    let alice = env.user("alice", false).await;
+    let caller = env.token(&alice.uid, WRITE).await;
+    let other = env.token(&alice.uid, WRITE).await;
+
+    for (uri, token) in [(other.uid.as_str(), &other), ("self", &caller)] {
+        let page = env
+            .call(Method::DELETE, &format!("/_api/v1/tokens/{uri}"), &caller, None)
+            .await;
+
+        refused(&page, StatusCode::INTERNAL_SERVER_ERROR, "internal");
+        assert!(!env.exists(token).await);
+        let audited = audit::list_recent(&env.ctx.backend(), &env.ctx.cipher).await.unwrap();
+        let revoked =
+            |e: &&audit::AuditEntry| e.action == "pat.revoke" && e.target == token.uid.as_str() && e.actor == "alice";
+        assert_eq!(audited.iter().filter(revoked).count(), 1, "{uri}: {audited:?}");
+        let told = json(&page);
+        assert!(told["message"].as_str().unwrap().contains("was revoked"), "{told}");
+        assert!(
+            told["hint"].as_str().unwrap().contains("--archived-credentials"),
+            "{told}"
+        );
+    }
 }

@@ -22,6 +22,7 @@ use gitquarry_core::webhooks::{
 };
 use gitquarry_i18n::Locale;
 use gitquarry_i18n::web::webhooks as t;
+use gitquarry_wire::without_contents;
 use maud::{Html, html};
 use std::collections::BTreeSet;
 
@@ -83,12 +84,20 @@ pub(super) async fn save_webhook(
                 audit(ctx, actor, "webhook.rotate_secret", name, &issued.webhook).await;
                 Ok((FlashOutcome::Ok(t::rotated(locale)), shown(issued)))
             }
+            Err(WebhookError::ArchivedCopyKept { webhook, error }) => {
+                audit(ctx, actor, "webhook.rotate_secret", name, &webhook).await;
+                Ok(copy_kept(t::rotated_copy_left(locale), &error))
+            }
             Err(e) => refused(e, locale),
         },
         "delete_webhook" => match webhook::delete(ctx, uid, &id).await {
             Ok(hook) => {
                 audit(ctx, actor, "webhook.delete", name, &hook).await;
                 Ok((FlashOutcome::Ok(t::removed(locale)), None))
+            }
+            Err(WebhookError::ArchivedCopyKept { webhook, error }) => {
+                audit(ctx, actor, "webhook.delete", name, &webhook).await;
+                Ok(copy_kept(t::removed_copy_left(locale), &error))
             }
             Err(e) => refused(e, locale),
         },
@@ -97,6 +106,11 @@ pub(super) async fn save_webhook(
             None,
         )),
     }
+}
+
+fn copy_kept(message: String, error: &anyhow::Error) -> (FlashOutcome, Option<ShownSecret>) {
+    tracing::warn!(target: "gitquarry_webui::webhooks", error = %without_contents(error), "archived copy of a deleted webhook not purged");
+    (FlashOutcome::Invalid(message), None)
 }
 
 fn events(form: &RepoConfForm) -> BTreeSet<WebhookEvent> {

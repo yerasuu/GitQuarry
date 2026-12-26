@@ -16,7 +16,9 @@ use gitquarry_mirror_external::publish::log::{PublishLog, RunOutcome};
 use gitquarry_mirror_external::publish::preview::{Preview, preview};
 use gitquarry_mirror_external::publish::report::{finding_text, gate_label, rule_label};
 use gitquarry_mirror_external::publish::run::publish_mirror_now;
-use gitquarry_mirror_external::publish::{self, IdentityMapping, MirrorToken, PublishMirror, Publisher, SecretAllow};
+use gitquarry_mirror_external::publish::{
+    self, DeletedIncompletely, IdentityMapping, MirrorToken, PublishMirror, Publisher, SecretAllow,
+};
 use std::collections::BTreeSet;
 use std::fmt::Write;
 
@@ -169,8 +171,11 @@ pub async fn run(rest: &[String]) -> Result<()> {
                 publish::can_delete(&ctx, &repo.uid, &id).await?,
                 "the repo has no publish mirror {id}"
             );
-            publish::delete(&ctx, &repo.uid, &id).await?;
-            audited(&ctx, "publish_mirror.delete", &name, id.clone()).await;
+            let deleted = publish::delete(&ctx, &repo.uid, &id).await;
+            if deleted.as_ref().err().is_none_or(|e| e.is::<DeletedIncompletely>()) {
+                audited(&ctx, "publish_mirror.delete", &name, id.clone()).await;
+            }
+            deleted?;
             println!("{id} deleted"); // stdout, not tracing, because the outcome is the CLI's answer
             Ok(())
         }

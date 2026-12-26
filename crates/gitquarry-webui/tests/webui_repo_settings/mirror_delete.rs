@@ -317,3 +317,20 @@ async fn retrying_a_deletion_purges_the_records_left_behind_too() {
     assert_eq!(page.status, StatusCode::OK, "{}", page.body);
     assert_eq!(record_count(&gq, &mirror).await, 0);
 }
+
+#[tokio::test]
+async fn a_deletion_is_audited_when_the_archived_token_stays_in_the_bucket() {
+    let mut gq = Instance::new().await;
+    let mirror = seed(&gq).await;
+    let uid = gq.resolved().await.uid;
+    gq.refuse_deletes(&format!("{REPOS_PREFIX}/{uid}/mirrors/.history/"));
+    let alice = gq.login("alice").await;
+
+    let page = delete_async(&gq, &alice, &mirror, false).await;
+
+    assert_eq!(page.status, StatusCode::INTERNAL_SERVER_ERROR, "{}", page.body);
+    assert!(!exists(&gq, &mirror).await);
+    let audited = deletions_audited(&gq).await;
+    assert_eq!(audited.len(), 1, "{audited:?}");
+    assert_eq!(audited[0].actor, "alice");
+}

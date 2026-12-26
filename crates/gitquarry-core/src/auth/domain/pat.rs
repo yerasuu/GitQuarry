@@ -490,6 +490,19 @@ pub async fn renew(ctx: &AppContext, token_uid: &Uid, days: Option<u32>) -> Resu
     Ok(Renewal::Conflict)
 }
 
+/// In the chain of an error of [`revoke`] that did revoke the token, and
+/// couldn't purge the copies s3db archived of revoked tokens, which hold their
+/// hashes. Look for it with `anyhow::Error::is`: whoever asked has to audit the
+/// revocation all the same.
+#[derive(Debug)]
+pub struct ArchivedTokenKept;
+
+impl std::fmt::Display for ArchivedTokenKept {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("token revoked, but a sealed copy of its hash is still in the bucket")
+    }
+}
+
 /// Revokes `uid` — a no-op if it doesn't exist, isn't owned by `owner_uid`,
 /// and the caller isn't an admin (`caller_is_admin`, same "admin can manage
 /// anything" carve-out `access::can_manage_repo_settings` already applies
@@ -500,9 +513,8 @@ pub async fn renew(ctx: &AppContext, token_uid: &Uid, days: Option<u32>) -> Resu
 ///
 /// # Errors
 ///
-/// A failed delete, with the token still live. A failed purge of the
-/// archived copies, each holding a token's hash, with the token already
-/// revoked.
+/// A failed delete, with the token still live. [`ArchivedTokenKept`], with
+/// the token already revoked.
 pub async fn revoke(ctx: &AppContext, owner_uid: &Uid, uid: &str, caller_is_admin: bool) -> Result<()> {
     let Some(token) = access::get_pat(ctx.backend().as_ref(), &ctx.cipher, uid).await? else {
         return Ok(());
@@ -520,5 +532,5 @@ pub async fn revoke(ctx: &AppContext, owner_uid: &Uid, uid: &str, caller_is_admi
     token_audit::clear(ctx.backend().as_ref(), &ctx.cipher, &token.uid).await;
     forget_deleted_history(ctx.backend().as_ref(), &PersonalAccessToken::COLLECTION)
         .await
-        .context("token revoked, but a sealed copy of its hash is still in the bucket")
+        .context(ArchivedTokenKept)
 }

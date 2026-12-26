@@ -85,6 +85,18 @@ pub async fn list_for_owner(backend: &dyn Backend, cipher: &Cipher, owner: &str)
     access::list_tokens_for_owner(backend, cipher, owner).await
 }
 
+/// In the chain of an error of [`revoke`] that did revoke the token: only its
+/// index entry or an archived copy is still in the bucket. Look for it with
+/// `anyhow::Error::is`: whoever asked has to audit the revocation all the same.
+#[derive(Debug)]
+pub struct RevokedIncompletely;
+
+impl std::fmt::Display for RevokedIncompletely {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the token is revoked, but something of it is still in the bucket")
+    }
+}
+
 /// `Ok(false)` if `uid` doesn't exist or isn't owned by `owner` — never
 /// lets one user revoke another's token by guessing a uid. Deletes the
 /// token object first (fail-closed: [`access::resolve_by_token`] stops
@@ -98,7 +110,8 @@ pub async fn list_for_owner(backend: &dyn Backend, cipher: &Cipher, owner: &str)
 /// A failed delete means the token is still live, so the caller must not
 /// report it revoked. A failed index release after that is still an `Err`,
 /// worded so the owner knows the token itself is already dead; so is a
-/// failed purge of the archived copies, each holding a token's hash.
+/// failed purge of the archived copies, each holding a token's hash. Both
+/// carry [`RevokedIncompletely`].
 pub async fn revoke(backend: &dyn Backend, cipher: &Cipher, owner: &str, uid: &str) -> Result<bool> {
     let Some(token) = access::get_token(backend, cipher, uid).await? else {
         return Ok(false);
@@ -115,12 +128,14 @@ pub async fn revoke(backend: &dyn Backend, cipher: &Cipher, owner: &str, uid: &s
     token
         .release_token_hash(backend, cipher)
         .await
+        .context(RevokedIncompletely)
         .context(UserError::translated(
             gitquarry_i18n::web::federation_tokens::token_hash_left,
         ))?;
     access::remove_owner_index(backend, cipher, owner, &token.uid).await;
     access::history::forget_deleted_history(backend, &AccessToken::COLLECTION)
         .await
+        .context(RevokedIncompletely)
         .context(UserError::translated(
             gitquarry_i18n::web::federation_tokens::token_copy_left,
         ))?;

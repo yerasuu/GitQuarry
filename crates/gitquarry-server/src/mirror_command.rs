@@ -12,7 +12,7 @@ use gitquarry_domain::commands::args::{Args, Shape, shown_on_off};
 use gitquarry_domain::commands::{operator, secret_input};
 use gitquarry_mirror_external::access::{ExternalMirror, RefSyncStatus, SyncPriority};
 use gitquarry_mirror_external::divergence::{MirrorRefName, Side};
-use gitquarry_mirror_external::domain::{self, DeleteConfirmation, RestorableRecords};
+use gitquarry_mirror_external::domain::{self, DeleteConfirmation, DeletedIncompletely, RestorableRecords};
 use gitquarry_mirror_external::force::{self, ForceRestoreRequest, ForcedStatus};
 use gitquarry_mirror_external::notice::SyncNotice;
 use gitquarry_mirror_external::publish::MirrorToken;
@@ -307,7 +307,12 @@ async fn delete(ctx: &AppContext, repo: &ResolvedRepo, name: &str, id: &str, pur
         Err(e) if e.is::<RestorableRecords>() => {
             return Err(e.context("not deleted: add --purge-restorable to delete it with them"));
         }
-        Err(e) => return Err(e),
+        Err(e) => {
+            if let Some(DeletedIncompletely(records)) = e.downcast_ref() {
+                audited(ctx, "mirror.delete", name, records.audit_detail(&display_name, id)).await;
+            }
+            return Err(e);
+        }
     };
     audited(ctx, "mirror.delete", name, records.audit_detail(&display_name, id)).await;
     println!("{display_name} deleted, with {} record(s)", records.total); // stdout, not tracing, because the outcome is the CLI's answer

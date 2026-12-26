@@ -20,7 +20,7 @@ use gitquarry_mirror_external::domain::HostChangedTokenRequired;
 use gitquarry_mirror_external::publish::epoch::EpochBumpRequired;
 use gitquarry_mirror_external::publish::log::{PublishLog, RunOutcome};
 use gitquarry_mirror_external::publish::preview::Preview;
-use gitquarry_mirror_external::publish::{self, PublishMirror, PublishMode};
+use gitquarry_mirror_external::publish::{self, DeletedIncompletely, PublishMirror, PublishMode};
 use maud::{Html, html};
 use report::{render_preview, render_runs};
 use std::collections::BTreeSet;
@@ -149,10 +149,11 @@ pub(super) async fn save_publish_mirror(
             {
                 return Err(AppError::not_found(anyhow::anyhow!("no such publish mirror")));
             }
-            publish::delete(ctx, &resolved.uid, &form.publish_mirror_id)
-                .await
-                .map_err(AppError::from)?;
-            audit("publish_mirror.delete", form.publish_mirror_id.clone()).await;
+            let deleted = publish::delete(ctx, &resolved.uid, &form.publish_mirror_id).await;
+            if deleted.as_ref().err().is_none_or(|e| e.is::<DeletedIncompletely>()) {
+                audit("publish_mirror.delete", form.publish_mirror_id.clone()).await;
+            }
+            deleted.map_err(AppError::from)?;
             Ok((FlashOutcome::Ok(t::removed(locale)), None))
         }
         "publish_mirror_now" => {

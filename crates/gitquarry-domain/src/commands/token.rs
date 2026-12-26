@@ -241,8 +241,11 @@ async fn revoke(ctx: &AppContext, user: &User, uid: &str) -> Result<()> {
         .into_iter()
         .find(|token| token.uid.as_str() == uid)
         .with_context(|| format!("'{}' has no token {uid}", user.username))?;
-    pat::revoke(ctx, &user.uid, uid, false).await?;
-    record(ctx, "pat.revoke", &token).await;
+    let revoked = pat::revoke(ctx, &user.uid, uid, false).await;
+    if revoked.as_ref().err().is_none_or(|e| e.is::<pat::ArchivedTokenKept>()) {
+        record(ctx, "pat.revoke", &token).await;
+    }
+    revoked?;
     println!("token {uid} revoked"); // stdout, not tracing, because the outcome is the CLI's answer
     Ok(())
 }

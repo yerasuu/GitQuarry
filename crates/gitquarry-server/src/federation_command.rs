@@ -16,6 +16,7 @@ use gitquarry_core::storage::{audit, settings};
 use gitquarry_domain::commands::operator;
 use gitquarry_federation::config::Config;
 use gitquarry_federation::domain::peer::{PartlyUnbanned, PartlyUnlinked};
+use gitquarry_federation::domain::token::RevokedIncompletely;
 use gitquarry_federation::entities::{Peer, PeerAccessLevel};
 use gitquarry_federation::sister::{EndNotice, PartlyEnded};
 use gitquarry_federation::{access, domain, instance_client, sister};
@@ -336,9 +337,15 @@ async fn token(ctx: &AppContext, action: &str, args: &Args) -> Result<()> {
         "list" => list_tokens(ctx, username).await,
         _ => {
             let uid = args.values[0].as_str();
-            let revoked = domain::token::revoke(backend, cipher, username, uid).await?;
-            ensure!(revoked, "'{username}' has no federation token {uid}");
-            record(ctx, "federation_token.revoke", uid, Some(format!("owner={username}"))).await;
+            let revoked = domain::token::revoke(backend, cipher, username, uid).await;
+            let is_gone = match &revoked {
+                Ok(revoked) => *revoked,
+                Err(e) => e.is::<RevokedIncompletely>(),
+            };
+            if is_gone {
+                record(ctx, "federation_token.revoke", uid, Some(format!("owner={username}"))).await;
+            }
+            ensure!(revoked?, "'{username}' has no federation token {uid}");
             println!("token {uid} revoked"); // stdout, not tracing, because the outcome is the CLI's answer
             Ok(())
         }

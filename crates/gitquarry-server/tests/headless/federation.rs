@@ -577,7 +577,7 @@ async fn a_node_without_a_ui_links_becomes_a_sister_bans_and_gossips() {
 }
 
 /// The config of a federation that the command alone reads: no module runs.
-fn without_a_module(instance: &Instance, dir: &Path) {
+pub fn without_a_module(instance: &Instance, dir: &Path) {
     write_private(
         dir.join("gitquarry-federation.toml"),
         format!(

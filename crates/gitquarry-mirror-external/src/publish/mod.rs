@@ -443,6 +443,18 @@ pub async fn unforgotten_copies(ctx: &AppContext, uid: &Uid) -> Result<BTreeSet<
     names_with_deleted_history(ctx.backend().as_ref(), &publish_mirrors_collection(uid)).await
 }
 
+/// In the chain of an error of [`delete`] that did delete the mirror. Look for
+/// it with `anyhow::Error::is`: whoever asked has to audit the deletion all the
+/// same.
+#[derive(Debug)]
+pub struct DeletedIncompletely;
+
+impl std::fmt::Display for DeletedIncompletely {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the publish mirror is deleted, but something of it is still in the bucket")
+    }
+}
+
 /// Deletes the mirror and its run log; what it already published stays on
 /// the public remote. The copies s3db archives of a deleted mirror record,
 /// both tokens included, are forgotten too: this mirror's and those any
@@ -455,6 +467,7 @@ pub async fn unforgotten_copies(ctx: &AppContext, uid: &Uid) -> Result<BTreeSet<
 /// copies are still in the bucket after their purge: they hold live
 /// credentials, so the user has to learn the deletion didn't finish. The same
 /// when the bucket keeps the run log; deleting the mirror again retries both.
+/// Every failure after the delete carries [`DeletedIncompletely`].
 pub async fn delete(ctx: &AppContext, uid: &Uid, mirror_id: &str) -> Result<()> {
     let backend = ctx.backend();
     let collection = publish_mirrors_collection(uid);
@@ -464,12 +477,17 @@ pub async fn delete(ctx: &AppContext, uid: &Uid, mirror_id: &str) -> Result<()> 
         .context("couldn't delete the publish mirror, it is still configured")?;
     // Before what may fail below: the mirror is gone whatever happens there,
     // and the sweep would go on visiting the repo for it.
-    crate::domain::refresh_mirrors_enabled_index(ctx, uid).await?;
+    crate::domain::refresh_mirrors_enabled_index(ctx, uid)
+        .await
+        .context(DeletedIncompletely)?;
     let log_deleted = log::delete(ctx, uid, mirror_id).await;
     forget_deleted_history(backend.as_ref(), &collection)
         .await
+        .context(DeletedIncompletely)
         .context("forgetting the deleted publish mirror's archived copies")?;
-    log_deleted.context("the publish mirror is deleted, but its run log is still in the bucket")
+    log_deleted
+        .context(DeletedIncompletely)
+        .context("the publish mirror is deleted, but its run log is still in the bucket")
 }
 
 /// The host gate (`docs/publish-mirror-concept.md` §5): the same instance

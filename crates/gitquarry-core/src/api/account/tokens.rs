@@ -9,6 +9,7 @@ use crate::api::auth::{ApiPrincipal, Level, path_covers};
 use crate::api::cursor::{self, Page, PageRequest};
 use crate::api::error::{ApiError, ErrorCode};
 use crate::api::resource::{Id, IfMatch, Resource, Stamps};
+use crate::api::token_lifetime::kept_after_revoke;
 use crate::api::write::{Mode, WriteRequest, parse};
 use crate::app::AppContext;
 use crate::auth::access;
@@ -221,9 +222,8 @@ pub(in crate::api) async fn revoke_token(
             let current = token_resource(headers, principal, &token);
             if_match.check(&current.etag()?)?;
             if mode == Mode::Apply {
-                pat::revoke(ctx, &token.owner_uid, token.uid.as_str(), false)
-                    .await
-                    .map_err(|e| ApiError::internal(&e))?;
+                let revoked = pat::revoke(ctx, &token.owner_uid, token.uid.as_str(), false).await;
+                let kept = kept_after_revoke(revoked)?;
                 let detail = Some(format!("token={} owner={}", token.uid, token.owner_uid));
                 if token.uid == principal.token().uid {
                     // The trail `record_account` writes to went with the
@@ -239,6 +239,9 @@ pub(in crate::api) async fn revoke_token(
                     .await;
                 } else {
                     audit::record_account(ctx, principal, "pat.revoke", token.uid.as_str(), detail).await;
+                }
+                if let Some(kept) = kept {
+                    return Err(kept);
                 }
             }
             Ok(Json(current).into_response())

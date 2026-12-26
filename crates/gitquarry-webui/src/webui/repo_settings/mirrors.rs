@@ -19,7 +19,9 @@ use gitquarry_mirror_external::access::{
     RefSyncStatus, SyncDirection, SyncPriority,
 };
 use gitquarry_mirror_external::deletion::PendingDeletion;
-use gitquarry_mirror_external::domain::{self, DeleteConfirmation, MirrorRecords, RestorableRecords};
+use gitquarry_mirror_external::domain::{
+    self, DeleteConfirmation, DeletedIncompletely, MirrorRecords, RestorableRecords,
+};
 use gitquarry_mirror_external::force::ForcedOverwrite;
 use gitquarry_mirror_external::release_link::ExternalReleaseLink;
 use maud::{Html, html};
@@ -313,11 +315,25 @@ pub(super) async fn delete_mirror(
     };
     let mirror_id = &form.mirror_id;
     let display_name = mirror.map_or_else(|| mirror_id.clone(), |mirror| mirror.display_name());
+    let audit = async |records: &MirrorRecords| {
+        gitquarry_core::storage::audit::record(
+            ctx.backend().as_ref(),
+            &ctx.cipher,
+            actor,
+            "mirror.delete",
+            name,
+            Some(records.audit_detail(&display_name, mirror_id)),
+        )
+        .await;
+    };
     let records = match domain::delete(ctx, &resolved.uid, mirror_id, confirmation).await {
         Ok(Some(records)) => records,
         // Deleted by someone else between the read above and the delete.
         Ok(None) => return Err(AppError::not_found(anyhow::anyhow!("no such mirror"))),
         Err(e) => {
+            if let Some(DeletedIncompletely(records)) = e.downcast_ref() {
+                audit(records).await;
+            }
             let Some(RestorableRecords(records)) = e.downcast_ref::<RestorableRecords>() else {
                 return Err(AppError::from(e));
             };
@@ -332,15 +348,7 @@ pub(super) async fn delete_mirror(
             ));
         }
     };
-    gitquarry_core::storage::audit::record(
-        ctx.backend().as_ref(),
-        &ctx.cipher,
-        actor,
-        "mirror.delete",
-        name,
-        Some(records.audit_detail(&display_name, mirror_id)),
-    )
-    .await;
+    audit(&records).await;
     Ok((FlashOutcome::Ok(t::mirror_removed(locale, records.total)), None))
 }
 

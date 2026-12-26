@@ -5,7 +5,7 @@ use super::args::{Args, Shape};
 use super::{operator, secret_input};
 use anyhow::{Context, Result, bail, ensure};
 use gitquarry_core::app::{AppContext, ResolvedRepo};
-use gitquarry_core::domain::webhook::{self, Issued, NewWebhook, SecretChoice, WebhookChanges};
+use gitquarry_core::domain::webhook::{self, Issued, NewWebhook, SecretChoice, WebhookChanges, WebhookError};
 use gitquarry_core::storage::audit;
 use gitquarry_core::validate;
 use gitquarry_core::webhooks::delivery::{self, DeliveryId, DeliveryStatus, KEEP_DELIVERIES};
@@ -86,13 +86,17 @@ pub async fn run(rest: &[String]) -> Result<()> {
         "edit" => edit(&ctx, &repo, &name, &id, &mut args).await,
         "rotate-secret" => {
             let own = own_secret(&mut args).await?;
-            let issued = webhook::rotate_secret(&ctx, &repo.uid, &id, choice(own.as_deref())).await?;
+            let rotated = webhook::rotate_secret(&ctx, &repo.uid, &id, choice(own.as_deref())).await;
+            audit_if_kept(&ctx, "webhook.rotate_secret", &name, &rotated).await;
+            let issued = rotated?;
             audited(&ctx, "webhook.rotate_secret", &name, issued.webhook.audit_detail()).await;
             issue(&issued, "has a new secret");
             Ok(())
         }
         "remove" => {
-            let removed = webhook::delete(&ctx, &repo.uid, &id).await?;
+            let removed = webhook::delete(&ctx, &repo.uid, &id).await;
+            audit_if_kept(&ctx, "webhook.delete", &name, &removed).await;
+            let removed = removed?;
             audited(&ctx, "webhook.delete", &name, removed.audit_detail()).await;
             println!("webhook {id} removed"); // stdout, not tracing, because the outcome is the CLI's answer
             Ok(())
@@ -115,6 +119,13 @@ pub async fn run(rest: &[String]) -> Result<()> {
 async fn audited(ctx: &AppContext, action: &str, name: &str, detail: String) {
     let actor = operator::actor();
     audit::record(ctx.backend().as_ref(), &ctx.cipher, &actor, action, name, Some(detail)).await;
+}
+
+/// Audits a change that was made although it ended in an error.
+async fn audit_if_kept<T>(ctx: &AppContext, action: &str, name: &str, outcome: &Result<T, WebhookError>) {
+    if let Err(WebhookError::ArchivedCopyKept { webhook, .. }) = outcome {
+        audited(ctx, action, name, webhook.audit_detail()).await;
+    }
 }
 
 fn parse_events(list: &str) -> Result<BTreeSet<WebhookEvent>> {

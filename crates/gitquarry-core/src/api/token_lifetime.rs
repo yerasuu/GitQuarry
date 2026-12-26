@@ -129,6 +129,26 @@ pub(super) async fn renew(
     Ok(response)
 }
 
+/// What to answer, once it is audited, to a revocation that left something
+/// behind in the bucket; `None` if it left nothing.
+///
+/// # Errors
+///
+/// The token wasn't revoked.
+pub(super) fn kept_after_revoke(revoked: anyhow::Result<()>) -> Result<Option<ApiError>, ApiError> {
+    let Err(e) = revoked else {
+        return Ok(None);
+    };
+    let internal = ApiError::internal(&e);
+    if !e.is::<pat::ArchivedTokenKept>() {
+        return Err(internal);
+    }
+    let kept = "the token was revoked, but the bucket kept a sealed copy of a revoked token's hash";
+    Ok(Some(ApiError::new(ErrorCode::Internal, kept).with_hint(
+        "an operator purges it with `gitquarry fsck --archived-credentials --apply`; the server log says why it stayed",
+    )))
+}
+
 /// `DELETE /_api/v1/tokens/self`: revokes the calling token. Its next use
 /// gets the `invalid_token` an unknown secret gets.
 pub(super) async fn revoke(
@@ -142,9 +162,8 @@ pub(super) async fn revoke(
             parse::<NoFields>(&body)?;
             let token = principal.token();
             if mode == Mode::Apply {
-                pat::revoke(ctx, &principal.user().uid, token.uid.as_str(), false)
-                    .await
-                    .map_err(|e| ApiError::internal(&e))?;
+                let revoked = pat::revoke(ctx, &principal.user().uid, token.uid.as_str(), false).await;
+                let kept = kept_after_revoke(revoked)?;
                 audit::record(
                     ctx.backend().as_ref(),
                     &ctx.cipher,
@@ -154,6 +173,9 @@ pub(super) async fn revoke(
                     Some(format!("token={}", token.uid)),
                 )
                 .await;
+                if let Some(kept) = kept {
+                    return Err(kept);
+                }
             }
             let answer = Revoked {
                 token_uid: &token.uid,

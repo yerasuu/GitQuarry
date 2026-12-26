@@ -87,6 +87,14 @@ pub enum WebhookError {
     NotFound,
     /// Every attempt lost its compare-and-swap; nothing was written.
     Conflict,
+    /// The webhook was deleted, or its secret replaced, but the bucket kept a
+    /// sealed copy s3db had archived of a deleted webhook, secret included.
+    /// Whoever asked has to audit the change all the same.
+    ArchivedCopyKept {
+        /// As deleted, or with its new secret.
+        webhook: Box<Webhook>,
+        error: anyhow::Error,
+    },
     Storage(anyhow::Error),
 }
 
@@ -104,6 +112,11 @@ impl fmt::Display for WebhookError {
             WebhookError::TooMany => write!(f, "a repo can have at most {MAX_WEBHOOKS_PER_REPO} webhooks"),
             WebhookError::NotFound => f.write_str("no such webhook"),
             WebhookError::Conflict => f.write_str("the webhook kept changing concurrently; nothing was saved"),
+            WebhookError::ArchivedCopyKept { error, .. } => write!(
+                f,
+                "done, but a sealed copy of a deleted webhook's secret is still in the bucket: {}",
+                without_contents(error)
+            ),
             WebhookError::Storage(e) => f.write_str(&without_contents(e)),
         }
     }
@@ -113,7 +126,7 @@ impl std::error::Error for WebhookError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             WebhookError::Destination(e) => Some(e),
-            WebhookError::Storage(e) => Some(e.as_ref()),
+            WebhookError::ArchivedCopyKept { error: e, .. } | WebhookError::Storage(e) => Some(e.as_ref()),
             _ => None,
         }
     }
@@ -287,8 +300,9 @@ pub async fn update(
 /// # Errors
 ///
 /// [`WebhookError::Secret`], [`WebhookError::NotFound`],
-/// [`WebhookError::Conflict`], and [`WebhookError::Storage`], also when the
-/// secret was replaced but the purge failed.
+/// [`WebhookError::Conflict`] and [`WebhookError::Storage`], with the secret
+/// unchanged; [`WebhookError::ArchivedCopyKept`], with it replaced. A generated
+/// one is lost then, so it has to be rotated again.
 pub async fn rotate_secret(
     ctx: &AppContext,
     repo_uid: &Uid,
@@ -297,9 +311,12 @@ pub async fn rotate_secret(
 ) -> Result<Issued, WebhookError> {
     let new_secret = secret.resolve()?;
     let stored = modify(ctx, repo_uid, id, |stored| stored.secret.clone_from(&new_secret)).await?;
-    forget_history(ctx, &collection(repo_uid), id)
-        .await
-        .context("secret rotated, but a sealed copy of an older one is still in the bucket")?;
+    if let Err(error) = forget_history(ctx, &collection(repo_uid), id).await {
+        return Err(WebhookError::ArchivedCopyKept {
+            webhook: Box::new(stored.hook),
+            error,
+        });
+    }
     Ok(Issued {
         webhook: stored.hook,
         generated_secret: matches!(secret, SecretChoice::Generate).then_some(stored.secret),
@@ -313,8 +330,9 @@ pub async fn rotate_secret(
 /// # Errors
 ///
 /// [`WebhookError::NotFound`]; [`WebhookError::Storage`] when the delete
-/// failed (the webhook is still there) or the purge did (it is gone, its
-/// archived copy isn't yet: the next delete in the repo retries it).
+/// failed (the webhook is still there); [`WebhookError::ArchivedCopyKept`] when
+/// the purge did (it is gone, its archived copy isn't yet: the next delete in
+/// the repo retries it).
 pub async fn delete(ctx: &AppContext, repo_uid: &Uid, id: &WebhookId) -> Result<Webhook, WebhookError> {
     let hook = get(ctx, repo_uid, id).await?;
     let collection = collection(repo_uid);
@@ -327,10 +345,13 @@ pub async fn delete(ctx: &AppContext, repo_uid: &Uid, id: &WebhookId) -> Result<
         tracing::warn!(target: "gitquarry::webhooks", webhook = %id, error = %without_contents(&e),
             "couldn't delete a deleted webhook's deliveries; the delivery worker will");
     }
-    forget_history(ctx, &collection, id)
-        .await
-        .context("webhook deleted, but a sealed copy of its secret is still in the bucket")?;
-    Ok(hook)
+    match forget_history(ctx, &collection, id).await {
+        Ok(()) => Ok(hook),
+        Err(error) => Err(WebhookError::ArchivedCopyKept {
+            webhook: Box::new(hook),
+            error,
+        }),
+    }
 }
 
 /// Plain `put` archives nothing, so a rotation leaves no older secret by

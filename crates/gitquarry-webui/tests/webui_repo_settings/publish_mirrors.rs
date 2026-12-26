@@ -837,3 +837,28 @@ async fn each_publish_mirror_form_ties_its_labels_to_its_own_controls() {
         }
     }
 }
+
+#[tokio::test]
+async fn a_deletion_is_audited_when_the_archived_tokens_stay_in_the_bucket() {
+    let mut gq = Instance::new().await;
+    let mirror = seed(&gq).await;
+    let uid = gq.resolved().await.uid;
+    gq.refuse_deletes(&format!("repos/{uid}/publish-mirrors/.history/"));
+    let alice = gq.login("alice").await;
+
+    let fields = [
+        ("conf_action", "delete_publish_mirror"),
+        ("publish_mirror_id", mirror.id.as_str()),
+    ];
+    let page = gq.save(&alice, &fields).await;
+
+    assert_eq!(page.status, StatusCode::INTERNAL_SERVER_ERROR, "{}", page.body);
+    assert!(publish::get(&gq.ctx, &uid, &mirror.id).await.unwrap().is_none());
+    let audited = gitquarry_core::storage::audit::list_recent(&gq.ctx.backend(), &gq.ctx.cipher)
+        .await
+        .unwrap();
+    let deleted = |e: &&gitquarry_core::storage::audit::AuditEntry| {
+        e.action == "publish_mirror.delete" && e.actor == "alice" && e.detail.as_deref() == Some(&mirror.id)
+    };
+    assert_eq!(audited.iter().filter(deleted).count(), 1, "{audited:?}");
+}

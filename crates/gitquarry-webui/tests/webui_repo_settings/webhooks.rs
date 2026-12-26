@@ -426,3 +426,34 @@ async fn the_webhook_forms_stack_each_field_under_its_own_label() {
         assert!(page.body.contains(&start), "{name}: {}", page.body);
     }
 }
+
+/// The webhook is gone, or signs with another secret, whatever the bucket kept.
+#[tokio::test]
+async fn a_change_is_audited_when_an_archived_secret_stays_in_the_bucket() {
+    let mut gq = Instance::new().await;
+    let uid = gq.resolved().await.uid;
+    gq.refuse_deletes(&format!("repos/{uid}/webhooks/.history/"));
+    let alice = gq.login("alice").await;
+    gq.save(&alice, &create_fields(URL)).await;
+    let removed = hooks(&gq).await.remove(0);
+    gq.save(&alice, &create_fields("https://93.184.216.34/second")).await;
+    let rotated = hooks(&gq).await.into_iter().find(|hook| hook.id != removed.id).unwrap();
+    let secret = stored_secret(&gq, &rotated).await;
+
+    for (action, audited_as, hook) in [
+        ("delete_webhook", "webhook.delete", &removed),
+        ("rotate_webhook_secret", "webhook.rotate_secret", &rotated),
+    ] {
+        let fields = [("conf_action", action), ("webhook_id", hook.id.as_str())];
+        let page = gq.save(&alice, &fields).await;
+
+        let entries = audited(&gq).await;
+        let of = |e: &&AuditEntry| e.action == audited_as && e.detail == Some(hook.audit_detail());
+        assert_eq!(entries.iter().filter(of).count(), 1, "{action}: {entries:?}");
+        assert!(page.body.contains("--archived-credentials"), "{action}: {}", page.body);
+    }
+    let left = hooks(&gq).await;
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0].id, rotated.id);
+    assert_ne!(stored_secret(&gq, &rotated).await, secret);
+}
