@@ -1492,6 +1492,7 @@ async fn an_archived_repo_takes_no_merge_request_change_and_shows_no_form() {
         }
         assert!(page.body.contains("archived"), "{action}: {}", page.body);
     }
+    assert!(accepted.is_empty(), "not refused: {accepted:?}");
     let shown = async |path: &str| carol.get(&f.app, path).await.body;
     for (page, path) in [
         ("list", "/team/proj?view=merges&status=all"),
@@ -1509,7 +1510,7 @@ async fn an_archived_repo_takes_no_merge_request_change_and_shows_no_form() {
     if form.status != StatusCode::FORBIDDEN {
         accepted.push(format!("the new merge request page: {}", form.status));
     }
-    assert!(accepted.is_empty(), "not refused: {accepted:?}");
+    assert!(accepted.is_empty(), "still offered: {accepted:?}");
 
     let mrs = merge_request::list(&f.ctx, &f.repo, None).await.unwrap().items;
     assert_eq!(mrs.len(), 1);

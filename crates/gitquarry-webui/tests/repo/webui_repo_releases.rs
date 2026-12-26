@@ -680,7 +680,8 @@ async fn an_archived_repo_takes_no_release_change_and_shows_no_form() {
     let alice = Session::login(&r.app, "alice").await;
     gitquarry_test_support::set_archived(&r.ctx, &r.resolved, true).await;
 
-    let mut answers = Vec::new();
+    // First, since before the fix the delete below would leave no release for it.
+    let mut answers = vec![("asset_upload", upload_asset(&r, &alice, "x.bin", b"x").await)];
     for (action, fields) in [
         ("create", vec![("tag", "v2.0"), ("title", "Second")]),
         ("generate_notes", vec![("tag", "v2.0")]),
@@ -693,7 +694,6 @@ async fn an_archived_repo_takes_no_release_change_and_shows_no_form() {
             .await;
         answers.push((action, page));
     }
-    answers.push(("asset_upload", upload_asset(&r, &alice, "x.bin", b"x").await));
     let mut accepted = Vec::new();
     for (action, page) in answers {
         if page.status != StatusCode::FORBIDDEN {
