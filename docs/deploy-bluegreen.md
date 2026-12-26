@@ -86,8 +86,9 @@ Rolling (the default):
    modes pass, each bucket opens with its passphrase, the module sections
    are valid, and so are the modules' own configs where the runtime finds
    them: a module that would refuse to start stops the deploy. It writes
-   nothing; a bucket with no encryption config yet is reported `not initialised` and passes. Any `fail` line (exit 1) refuses
-   the release; its `warn` and `fail` lines are shown, never a secret value.
+   nothing; a bucket with no encryption config yet is reported
+   `not initialised` and passes. Any `fail` line (exit 1) refuses the
+   release; its `warn` and `fail` lines are shown, never a secret value.
    A release older than the command fails this gate too.
 5. **Data revisions.** `gitquarry migrate` (dry run) with the new binary:
    its data revision and the bucket's reader floor; a binary that can't read
@@ -130,15 +131,20 @@ allows it (exit 3), else exits 4. A failure in the watch window after such a
 flip never rolls back on its own (exit 4): the previous release may not
 read what the new one wrote, and the reader floor only records some of
 that. Contract migrations stay the operator's step
-(`gitquarry migrate --contract --apply --previous-release-retired`).
+(`gitquarry migrate --contract --apply --previous-release-retired`, with the
+serving colour and its modules stopped for a minute).
 
 v0.8.0 is such a release, and v0.7.0 enforces the floor. It goes above v0.7.0's
 revision with the first push, LFS upload or release file (the smoke test's own
 push is one), or already when the new colour starts if the instance has
 `[artifacts]`; from then on a failed gate
-exits 4, and only a backup goes back. Take one right before the deploy. Its
-`gitquarry migrate --contract` seals old objects again, which is optional and can
-wait for as long as you like.
+exits 4, and the only way back is a replica that v0.7.0 made and v0.8.0 never
+wrote to. Make one right before the deploy, to a destination of its own, and
+point the scheduled backup elsewhere: the first backup v0.8.0 makes to the same
+destination shuts v0.7.0 out of it too
+([what to do](self-update-concept.md#rollback-blocked-by-the-reader-floor)).
+Its `gitquarry migrate --contract` seals old objects again, which is optional and
+can wait for as long as you like. It needs a stop of its own.
 
 ## Configuration
 

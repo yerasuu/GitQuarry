@@ -566,16 +566,26 @@ Each release's notes start with `compat: rolling` or `compat: stop-the-world`
 Rolling means the new release may start next to the previous one on the same
 bucket and take over its traffic; stop-the-world means every process of the
 previous release (servers, hooks, operator commands) stops first. 0.7.0 is
-stop-the-world against 0.6.1.
+stop-the-world against 0.6.1, and 0.8.0 against 0.7.0.
 
 At startup the server applies only the migrations the previous release
 tolerates (expand). Those that remove what it still uses (contract) wait,
 logged at every start, until you run
 `gitquarry migrate --contract --apply --previous-release-retired` after the
-last process of the previous release is gone. A new stored format is first
-shipped read-only and only written by the release after it, so a rollback by
-one release keeps reading everything. The rule and the classification of
-each migration: [release-compat.md](release-compat.md).
+last process of the previous release is gone. Run it with this release's server
+and modules stopped for a minute too, or it ends incomplete (exit 1); running it
+again goes on from there. The rule and the classification of each migration:
+[release-compat.md](release-compat.md).
+
+After a rolling release, going back one release keeps reading everything. After a
+stop-the-world one it may not: once 0.8.0 has stored a pack, an LFS object, a
+release file or a package, 0.7.0 refuses the bucket. The way back is then a
+replica made by 0.7.0 that 0.8.0 has never written to, so before upgrading make
+one to a destination used for nothing else, and point the backup settings at
+another before 0.8.0 starts. Its first backup to the old destination, scheduled or
+not, ends that way back; restoring a 0.7.0 snapshot into the live bucket isn't one
+either. Steps:
+[Rollback blocked by the reader floor](self-update-concept.md#rollback-blocked-by-the-reader-floor).
 
 
 ## First run (setup wizard)

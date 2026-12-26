@@ -22,6 +22,7 @@ endpoint_url = "https://s3.example.com"
 access_key_id = "..."
 secret_access_key = "..."
 path_style = true
+# allow_insecure_http = true          # needed for an http:// endpoint_url, refused otherwise (see "Plain http endpoints")
 # allow_unconditional_delete = true   # MinIO, R2: see "Endpoints without conditional deletes"
 passphrase = "..."         # mandatory: encrypts everything uploaded
 
@@ -198,7 +199,8 @@ resolves against the directory holding `gitquarry.toml`.
 An on-disk s3db cache (`[buckets.<name>.resilience.cache.backing]` with
 `kind = "disk"` or `"redb"` and a `dir`) is emptied every time the server
 starts and belongs to one server, since each would fill up to the whole
-`max_bytes`: a relative `dir` lands under the user's cache dir
+`max_bytes`. A clean stop deletes it, and the next start what a crash left. A
+relative `dir` lands under the user's cache dir
 (`~/.cache/gitquarry/s3db-cache/<bucket>/<dir>` on Linux), and a second
 server on the same directory refuses to start. Git hooks and the one-shot
 commands (`fsck`, `migrate`, `backup`...) always cache in memory and never
@@ -499,13 +501,26 @@ resolution off, keeps deletion records for 30 days, and forgets a
 `release_trash_retention_days` of 0 (never purge). Set them again after
 upgrading back.
 
+## Plain http endpoints
+
+An `endpoint_url` that starts with `http://` is refused unless
+`allow_insecure_http = true` is set beside it, in the `[buckets.<name>]` of an
+`s3` driver and beside `driver` in each module's file. What is stored is
+encrypted before it is sent, but object names, sizes and the signed requests
+travel in the clear, and whoever is on the way can drop or replay them: keep it
+for a store on the same machine or on a private network. It is `false` by default
+and an `https://` endpoint ignores it.
+
 ## Endpoints without conditional deletes
 
 Removing a token, a user, a group, a package version, a renamed repo's old name
 and much else is a delete that must only succeed if the object is still the one
 that was read, sent as a `DELETE` with `If-Match`. AWS S3 honours it; MinIO
 ignores it and R2 may. There such a delete is refused with an error that names
-the key below, nothing is deleted, and the server logs a warning at startup.
+the key below, nothing is deleted (a revoked token stays active), and the server
+logs a warning at startup. `gitquarry config check` warns while the key is not set
+for a bucket on R2 or on any `endpoint_url`, since only trying tells which ones
+honour it.
 
 `allow_unconditional_delete = true` in the `[buckets.<name>]` of an `s3` or `r2`
 driver (the setup page's "unconditional deletes" box), and beside `driver` in

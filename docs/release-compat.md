@@ -40,7 +40,8 @@ floor, data revisions per release), `gitquarry_core::migrations::compat`,
    they are ordered. The server starts anyway and logs, as `gitquarry
    migrate` does: "N contract migration(s) pending: run
    `gitquarry migrate --contract --apply --previous-release-retired` once
-   no process of the previous release remains".
+   no process of the previous release remains, with this server and its
+   modules stopped".
 4. **The contract step is explicit**: `gitquarry migrate --contract` lists
    every pending migration and what it would change, writing nothing;
    `gitquarry migrate --contract --apply --previous-release-retired` applies
@@ -49,6 +50,10 @@ floor, data revisions per release), `gitquarry_core::migrations::compat`,
    alive (no registry, no lease yet; kb #316), so the flag is the operator's
    statement, after stopping every process of the previous release:
    servers, `pre-receive-hook`s of their mirrors and operator commands.
+   This release's own server and modules have to be stopped too, for a
+   minute before the command: `stored-formats` can't tell what a running
+   one holds in its local spool, and stays incomplete. It then exits 1,
+   and the audit entry says which migration was left.
    It is idempotent (each migration is, and a second run finds them
    stamped, except `stored-formats`, which looks for older formats every
    time) and never stamps a pass that didn't finish, as at startup.
@@ -56,7 +61,8 @@ floor, data revisions per release), `gitquarry_core::migrations::compat`,
    through `raise_reader_floor`, before the write that needs it. A floor
    above `PREVIOUS_RELEASE_REVISION` is itself a contract change: a
    previous release that enforces the floor would refuse to start, and
-   rollback to it stops being possible without a backup.
+   rollback to it stops being possible on that bucket. Nothing lowers the
+   floor: a restore keeps the higher one of the bucket and the backup.
 6. **`.conf/data-version.json` keeps its meaning.** `version` = every
    migration up to it is applied, so it stops below the first waiting one;
    `applied` stays an audit trail; pending contract migrations never block
@@ -78,7 +84,10 @@ The floor of 0.8.0 is raised without that migration too: storing a pack, an LFS
 object or a release file in the new format records floor 4 first, and so does a
 server that starts with `[artifacts]`, whose module writes on its own. Until the
 first of those, 0.7.0 can be started again on the bucket; from then on it refuses
-to, and the way back is a backup taken before.
+to, and the way back is a replica or a copy of the bucket made by 0.7.0. It has
+to be one that 0.8.0 never writes to: its first backup to the same destination,
+the scheduled one included, stores the new format there and raises that floor
+too. See [Rollback blocked by the reader floor](self-update-concept.md#rollback-blocked-by-the-reader-floor).
 
 ## The `compat:` declaration
 

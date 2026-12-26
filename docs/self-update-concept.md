@@ -69,7 +69,8 @@ What is *not* safe during the overlap, and why the gates exist:
   writing — expand migrations are chosen so an old process keeps reading
   and writing correctly after them; contract migrations run only after
   the old release is retired (`gitquarry migrate --contract --apply
-  --previous-release-retired`), as the operator's step.
+  --previous-release-retired`), with the server and its modules stopped,
+  as the operator's step.
 
 ## Release compatibility rule
 
@@ -125,8 +126,8 @@ that window, roll back by hand:
    (printed by `gitquarry migrate` as `at data version X of Y, reader
    floor N`) must not exceed `vX.Y.Z`'s data revision (see the
    [revision table](release-compat.md)). If it does, **stop**: a binary
-   of that release cannot read the bucket; the only way back is
-   restoring a backup — do not start the old binary to "try it".
+   of that release cannot read the bucket. Do not start it to "try it";
+   see [the next section](#rollback-blocked-by-the-reader-floor).
 3. If it is possible, redeploy it: `ssh deploy@host -- --tag vX.Y.Z`
    (the script handles colour installation; the old release stays
    installed, so this is a normal deploy onto the known-good tag).
@@ -135,27 +136,44 @@ that window, roll back by hand:
 ### Rollback blocked by the reader floor
 
 When `min_reader` is above the target release's revision, the bucket
-holds shapes that release cannot decode (e.g. 0.6.1 cannot read a
-`RepoConfig` with `Visibility::Unlisted`). The only supported path back
-is a restore, and it must come *after* confirming this is what you want,
-because a restore overwrites live data newer than the snapshot:
+holds objects that release cannot read, and it stays closed to it for
+good: nothing lowers the floor, `gitquarry restore` included, because a
+restore doesn't delete what was written after the snapshot. Restoring an
+older snapshot into the live bucket is therefore not a way back.
+
+The way back is another bucket: a replica (`gitquarry backup` to a
+`bucket:` or `path:` destination) or a copy of the bucket that the old
+release made before the upgrade, and that the newer release has never
+written to. A single backup of the newer release to that destination,
+scheduled ones included, stores what the old one can't read there and
+raises its floor too. So before upgrading to a release that raises the
+floor, v0.8.0 among them:
+
+1. Make a full backup with the old release to a destination that is used
+   for nothing else: a new bucket or an empty directory, git data, LFS
+   objects, releases and avatars included.
+2. Point the backup settings at another destination before the new
+   release starts, since its first scheduled backup would go there.
+3. Keep the old release's binaries and the config files as they are.
+
+To go back, knowing that everything done since that backup is lost:
 
 1. Stop both colours (`compose stop` on the project, or
-   `deploy.sh`'s runtime adapter `stop blue` and `stop green`).
-2. Confirm the snapshot to restore predates the first write the newer
-   release made. Check the release's tag changelog and the instance's
-   activity; when in doubt, restore the newest snapshot taken *before*
-   the upgrade started.
-3. Restore it with `gitquarry restore` (CLI-only by design; see
-   [operations.md](operations.md) for snapshot vs
-   replica semantics — a replica bucket mount is not a restore). If the
-   snapshot holds git data and repos were pushed to since, `--apply` lists
-   them and refuses; `--overwrite-refs` undoes those pushes.
-4. Lower nothing by hand: `min_reader` comes back with the restored
-   bucket objects.
-5. Start the old release on the restored bucket and run the post-deploy
-   checks; keep the new release uninstalled until you understand what it
-   wrote.
+   `deploy.sh`'s runtime adapter `stop blue` and `stop green`), modules
+   included.
+2. Point `gitquarry.toml` and each module's file, as the old release had
+   them, at the untouched replica. The passphrase is the same.
+3. `gitquarry migrate` of the old release, which writes nothing, has to
+   open it and print a floor no higher than its own revision. If it
+   refuses, a newer release wrote there and it can't be used.
+4. Work on a copy of the replica if you can, to keep it as a way back.
+   Whichever you use stops being a replica: stop the backups that write
+   to it, set its backup destination again, since it has the source's
+   settings, and delete `.conf/replica.json` if it is there (releases
+   from v0.8.0 on mark their replicas; see [operations.md](operations.md)).
+5. Start the old release with an empty mirrors directory and run the
+   post-deploy checks. Keep the bucket the new release wrote until you
+   have recovered from it what you need.
 
 Never start a binary older than the floor against the live bucket "just
 to look": `migrations` guards it, and an old process that did get in
