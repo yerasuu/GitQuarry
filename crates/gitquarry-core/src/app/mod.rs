@@ -362,7 +362,7 @@ impl AppContext {
     /// another process replaced a moment ago. Take one per decision, when it
     /// is made: kept for longer it is one more cache.
     pub fn latest_backend(&self) -> Arc<dyn Backend> {
-        Arc::new(s3db::RequestCache::new(Arc::new(Latest(self.backend()))))
+        Arc::new(s3db::RequestCache::new(Arc::new(Latest::new(self.backend()))))
     }
 
     /// Every repo uid currently indexed as visible

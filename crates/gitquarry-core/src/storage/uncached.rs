@@ -4,8 +4,9 @@ use super::{Backend, Cas, is_stored};
 use anyhow::{Context, Result, bail};
 use async_trait::async_trait;
 use s3db::{AtomicBackend, DeleteOutcome, ListPage, RangeBackend, SpooledBackend};
+use std::collections::HashSet;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use tokio::io::AsyncWrite;
 
 /// A read-only view of a backend whose `get` answers with what the bucket holds now. The cache can
@@ -80,60 +81,90 @@ impl Backend for Uncached {
 /// both go through it. Meant to be used under a `RequestCache`
 /// ([`crate::app::AppContext::latest_backend`]): by itself it downloads an object on every read.
 #[derive(Debug)]
-pub(crate) struct Latest(pub(crate) Arc<dyn Backend>);
+pub(crate) struct Latest {
+    inner: Arc<dyn Backend>,
+    /// Keys whose last write went through here and landed. A cache below downloads such an object
+    /// again as part of the write, so what it has of it is no older than this backend's own reads,
+    /// and a second download would tell nothing new.
+    written: Mutex<HashSet<String>>,
+}
+
+impl Latest {
+    pub(crate) fn new(inner: Arc<dyn Backend>) -> Self {
+        Latest {
+            inner,
+            written: Mutex::default(),
+        }
+    }
+
+    fn written(&self) -> MutexGuard<'_, HashSet<String>> {
+        self.written.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
 
 #[async_trait]
 impl Backend for Latest {
     async fn get(&self, key: &str) -> Result<(Vec<u8>, Option<String>)> {
-        self.0.get_uncached(key).await
+        let is_own_write = self.written().contains(key);
+        match is_own_write {
+            true => self.inner.get(key).await,
+            false => self.inner.get_uncached(key).await,
+        }
     }
 
     async fn get_uncached(&self, key: &str) -> Result<(Vec<u8>, Option<String>)> {
-        self.0.get_uncached(key).await
+        self.inner.get_uncached(key).await
     }
 
     async fn put_cas(&self, key: &str, body: Vec<u8>, expected_etag: Option<&str>) -> Result<Cas> {
-        self.0.put_cas(key, body, expected_etag).await
+        // Forgotten first: after a conflict, an error or a caller that stopped waiting, the bucket
+        // may hold somebody else's.
+        self.written().remove(key);
+        let result = self.inner.put_cas(key, body, expected_etag).await;
+        if matches!(result, Ok(Cas::Ok)) {
+            self.written().insert(key.to_string());
+        }
+        result
     }
 
     async fn delete(&self, key: &str) -> Result<DeleteOutcome> {
-        self.0.delete(key).await
+        self.inner.delete(key).await
     }
 
     async fn delete_many(&self, keys: &[String]) -> Result<DeleteOutcome> {
-        self.0.delete_many(keys).await
+        self.inner.delete_many(keys).await
     }
 
     async fn delete_cas(&self, key: &str, expected_etag: &str) -> Result<Cas> {
-        self.0.delete_cas(key, expected_etag).await
+        self.inner.delete_cas(key, expected_etag).await
     }
 
     async fn list_prefix(&self, prefix: &str) -> Result<Vec<(String, u64)>> {
-        self.0.list_prefix(prefix).await
+        self.inner.list_prefix(prefix).await
     }
 
     async fn list_page(&self, prefix: &str, after: Option<&str>, limit: usize) -> Result<ListPage> {
-        self.0.list_page(prefix, after, limit).await
+        self.inner.list_page(prefix, after, limit).await
     }
 
     async fn get_range(&self, key: &str, offset: u64, len: u64) -> Result<Vec<u8>> {
-        self.0.get_range(key, offset, len).await
+        self.inner.get_range(key, offset, len).await
     }
 
     async fn put_stream(&self, key: &str, source: &Path) -> Result<()> {
-        self.0.put_stream(key, source).await
+        self.inner.put_stream(key, source).await
     }
 
     async fn get_stream(&self, key: &str, dest: &Path) -> Result<()> {
-        self.0.get_stream(key, dest).await
+        self.inner.get_stream(key, dest).await
     }
 
     async fn get_stream_to(&self, key: &str, dest: &mut (dyn AsyncWrite + Send + Unpin)) -> Result<()> {
-        self.0.get_stream_to(key, dest).await
+        self.inner.get_stream_to(key, dest).await
     }
 
     fn evict(&self, key: &str) {
-        self.0.evict(key);
+        self.inner.evict(key);
     }
 
     fn as_any(&self) -> &dyn std::any::Any {
@@ -141,14 +172,14 @@ impl Backend for Latest {
     }
 
     fn as_atomic(&self) -> Option<&dyn AtomicBackend> {
-        self.0.as_atomic()
+        self.inner.as_atomic()
     }
 
     fn as_range(&self) -> Option<&dyn RangeBackend> {
-        self.0.as_range()
+        self.inner.as_range()
     }
 
     fn as_spool(&self) -> Option<&SpooledBackend> {
-        self.0.as_spool()
+        self.inner.as_spool()
     }
 }

@@ -2,6 +2,7 @@
 
 mod bucket_deadline;
 mod copy_slots;
+mod latest_backend;
 mod lease;
 mod manifest_races;
 mod migrations;
