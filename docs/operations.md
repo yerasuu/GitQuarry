@@ -528,6 +528,18 @@ none. Below come the `--top N` largest repos of the selection (default 10).
 Selectors narrow it, so `--inactive-since 365d --usage` shows what idle
 repos hold. With `--json`: `owners` and `top`.
 
+A quota can still be exceeded. A push is refused only if its owner is already
+at the limit, so one that starts below it lands whole. A Git LFS object, a
+release asset, a copied repo and a moved one must fit in what is left, less what
+others in progress are storing, but each server keeps that last figure in its
+own memory: with two servers on one bucket (blue and green during a deploy, for
+instance), uploads that each fit by themselves can go over the limit together,
+by at most what the other server is storing at that moment. Nothing is lost, and
+whatever comes next is refused until there is room again. In the same way, a new
+LFS object sent to both servers at once can be counted twice, which `repos
+reconcile-usage --apply` corrects. Where the limit must hold, send all writes to
+one server.
+
 `repos reconcile-usage` corrects the `lfs_bytes` counter that the quota gate
 sums. Uploads only ever add to it, so an upload counted before it landed, or
 an LFS object removed out of band, leaves drift charged to the owner. For
