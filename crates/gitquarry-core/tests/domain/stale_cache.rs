@@ -235,7 +235,7 @@ async fn refs_changed_a_moment_ago_can_be_created_and_deleted() {
 #[tokio::test]
 async fn a_branch_that_has_just_stopped_being_the_default_can_be_deleted() {
     let w = world().await;
-    repo::set_default_branch(&w.pushed, "feature", Locale::En)
+    let _ = repo::set_default_branch(&w.pushed, "feature", Locale::En)
         .await
         .unwrap();
 
@@ -277,7 +277,7 @@ async fn planning_a_tag_at_a_commit_follows_the_tags_as_they_are_now() {
     w.push().await;
     w.server_reads_refs().await;
     for tag in ["v1", "v2"] {
-        repo::delete_tag(&w.pushed, tag, Locale::En).await.unwrap();
+        let _ = repo::delete_tag(&w.pushed, tag, Locale::En).await.unwrap();
     }
     git(w.work.path(), &["tag", "-d", "v1", "v2"]).await;
     git(w.work.path(), &["tag", "v2/rc1"]).await;
@@ -287,7 +287,7 @@ async fn planning_a_tag_at_a_commit_follows_the_tags_as_they_are_now() {
     assert_eq!(plan.unwrap(), TagPlan::Create(sha.clone()));
 
     w.server_reads_refs().await;
-    repo::delete_tag(&w.pushed, "v2/rc1", Locale::En).await.unwrap();
+    let _ = repo::delete_tag(&w.pushed, "v2/rc1", Locale::En).await.unwrap();
     let plan = release::plan_tag(&w.server, &w.target, "v2", Some(&sha), Locale::En).await;
     assert_eq!(plan.unwrap(), TagPlan::Create(sha));
 }

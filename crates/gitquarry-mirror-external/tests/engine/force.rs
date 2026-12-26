@@ -576,10 +576,8 @@ async fn no_sync_trigger_forces_the_head_branch() {
 /// `f` as a server sees it that has just read the repo's config and refs: its cache goes
 /// on answering with them, whatever another process writes.
 async fn server_of(f: &Fixture) -> (AppContext, ResolvedRepo) {
-    let config = CacheConfig {
-        ttl: Duration::from_secs(60 * 60),
-        ..Default::default()
-    };
+    let mut config = CacheConfig::default();
+    config.ttl = Duration::from_secs(60 * 60);
     let server = AppContext {
         backend: Arc::new(CachedBackend::new(f.ctx.backend(), config)),
         ..ctx(&f._root.path().join("server"))

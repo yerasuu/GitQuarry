@@ -284,7 +284,7 @@ async fn nothing_is_deleted_from_a_bucket_just_marked_as_a_replica() {
     ));
     assert_eq!(server.get(replica_mark::KEY).await.unwrap().1, None);
     let mark = lab.ctx.backend.put_cas(replica_mark::KEY, b"mark".to_vec(), None);
-    mark.await.unwrap();
+    let _ = mark.await.unwrap();
 
     let refused = sweep(&server, &lab.ctx.cipher, Action::Apply, LATER).await;
 

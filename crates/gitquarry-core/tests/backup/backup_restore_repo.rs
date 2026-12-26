@@ -941,7 +941,8 @@ async fn a_redirect_whose_name_another_process_has_just_freed_stays_at_the_repli
     let backup_dir = tempfile::tempdir().unwrap();
     let ctx = gitquarry_test_support::ctx(dir.path());
     let live = ctx.backend();
-    live.put_cas(".conf/encryption.json", b"{\"salt\":\"test\"}".to_vec(), None)
+    let _ = live
+        .put_cas(".conf/encryption.json", b"{\"salt\":\"test\"}".to_vec(), None)
         .await
         .unwrap();
     let owner = OwnerRef::User(account(&ctx, "team", None).await.uid);

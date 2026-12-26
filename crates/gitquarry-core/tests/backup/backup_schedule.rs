@@ -600,7 +600,7 @@ fn settings_change_at(ctx: &AppContext, key: &str, settings: ServerSettings, roo
         let (_, etag) = gitquarry_core::storage::settings::get_settings(backend.as_ref(), &cipher)
             .await
             .unwrap();
-        put_settings(backend.as_ref(), &settings, etag.as_deref(), &cipher)
+        let _ = put_settings(backend.as_ref(), &settings, etag.as_deref(), &cipher)
             .await
             .unwrap();
     };
@@ -635,7 +635,7 @@ async fn a_retention_raised_during_a_run_applies_to_what_it_prunes() {
     };
     save_settings(&ctx, &kept).await;
     let first = schedule::run_once(&ctx, Trigger::Cli, no_kept_objects).await.unwrap();
-    ctx.backend().delete(LFS).await.unwrap();
+    let _ = ctx.backend().delete(LFS).await.unwrap();
     // Notes it as gone, so the next run may delete it.
     let second = schedule::run_once(&ctx, Trigger::Cli, no_kept_objects).await.unwrap();
     put_stream_sealed(&ctx.backend(), &ctx.cipher, SMALL_PACK, &patterned(200)).await;
