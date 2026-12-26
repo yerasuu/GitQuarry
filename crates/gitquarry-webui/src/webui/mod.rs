@@ -200,6 +200,7 @@ use axum::response::Response;
 use axum::routing::{get, post};
 use axum::serve::ListenerExt;
 use gitquarry_core::app::AppContext;
+use gitquarry_core::client_url;
 use std::sync::Arc;
 use tracing::{info, warn};
 
@@ -711,6 +712,16 @@ fn page_routes(ctx: &Arc<AppContext>) -> Router<Arc<AppContext>> {
         "/_remote_pulls/create",
         axum::routing::post(remote_new_merge::handler_create_post),
     )
+    .layer(axum::middleware::from_fn(settle_host))
+}
+
+/// Gives every page's handler a `Host`, which an HTTP/2 request carries only
+/// in `:authority`: the clone URLs and the way back from a preference toggle
+/// are built from it. The machine routes that need one settle it themselves.
+async fn settle_host(mut req: axum::extract::Request, next: axum::middleware::Next) -> Response {
+    let uri = req.uri().clone();
+    client_url::settle_host(req.headers_mut(), &uri);
+    next.run(req).await
 }
 
 /// The whole route table, layers included, with nothing bound yet: the pages

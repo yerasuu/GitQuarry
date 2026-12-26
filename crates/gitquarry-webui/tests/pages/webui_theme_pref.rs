@@ -78,6 +78,25 @@ async fn toggle_sets_the_explicit_pick_and_redirects_to_a_same_host_referer() {
     assert!(set_cookie.contains("HttpOnly"), "{set_cookie}");
 }
 
+/// As in HTTP/2, whose `:authority` is the URI's.
+#[tokio::test]
+async fn toggle_goes_back_to_the_page_without_a_host_header() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = app_with_repo(dir.path()).await;
+
+    for (referer, location) in [
+        ("https://gitquarry.example/acme/proj?view=log", "/acme/proj?view=log"),
+        ("https://evil.example/acme/proj", "/"),
+    ] {
+        let request = Request::post("https://gitquarry.example/_prefs/theme")
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .header(header::REFERER, referer);
+        let response = send(&app, request.body(Body::from("theme=dark")).unwrap()).await;
+        assert_eq!(response.status, StatusCode::SEE_OTHER);
+        assert_eq!(response.headers[header::LOCATION], location, "referer={referer}");
+    }
+}
+
 #[tokio::test]
 async fn toggle_never_follows_a_foreign_or_missing_referer() {
     let dir = tempfile::tempdir().unwrap();

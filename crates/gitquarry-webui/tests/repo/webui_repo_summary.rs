@@ -109,6 +109,28 @@ async fn the_http_clone_url_has_the_scheme_the_client_used() {
     }
 }
 
+/// As in HTTP/2, whose `:authority` is the URI's.
+#[tokio::test]
+async fn clone_urls_take_the_uri_s_host_without_a_host_header() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = Arc::new(test_ctx(dir.path(), "127.0.0.1:2222"));
+    repo_with(&ctx, "acme/web", None).await;
+    let app = gitquarry_webui::webui::router(ctx);
+
+    let html = page_with(&app, "http://git.example.com:8080/acme/web", &[]).await;
+    assert!(
+        html.contains("<code>http://git.example.com:8080/acme/web</code>"),
+        "{html}"
+    );
+    assert!(
+        html.contains("<code>ssh://git.example.com:2222/acme/web</code>"),
+        "{html}"
+    );
+
+    let html = page_with(&app, "http://git.example.com:8080/", &[]).await;
+    assert!(html.contains(">ssh://git.example.com:2222/acme/web</code>"), "{html}");
+}
+
 #[tokio::test]
 async fn language_bar_shows_each_language_with_its_percentage() {
     let dir = tempfile::tempdir().unwrap();
