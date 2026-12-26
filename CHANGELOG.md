@@ -726,6 +726,7 @@ Technical notes: [`tag-changelog/v0.8.0.md`](tag-changelog/v0.8.0.md).
 
 ### Security
 
+- What the federation and artifacts modules ask before they act for somebody (a merge request's comment or merge, a fork from a peer, a package's publish or delete) is answered by the accounts, groups and repositories stored at that moment. For up to 2 seconds after another server or a command took a permission away, the answer was still yes.
 - A commit made through the API goes by the branch protections stored when it lands, not by those from when the request arrived.
 - A push over ssh goes by the key, account, permission and repository stored at that moment. For up to 2 seconds after another server or a command changed them, a push by somebody just removed, or to a repository just deleted, was still taken.
 - Every request that changes something over HTTP (the web UI, the API, a git push, Git LFS uploads) goes by the session, account, token, permissions and settings stored when it arrives. For up to 2 seconds after another server or a command took them away, or up to `resilience.cache.ttl_ms` for what isn't an account, a grant or a repository's settings, it still went by the old ones. Reads keep the cache.

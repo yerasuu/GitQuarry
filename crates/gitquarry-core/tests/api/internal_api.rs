@@ -4,6 +4,8 @@ use axum::body::Bytes;
 use axum::extract::{Query, State};
 use axum::http::StatusCode;
 use axum::response::Response;
+use gitquarry_core::auth::access;
+use gitquarry_core::auth::entities::User;
 use gitquarry_core::storage;
 use gitquarry_core::storage::entities::Visibility;
 use gitquarry_core::storage::{Backend, Cas};
@@ -326,6 +328,57 @@ async fn fork_from_remote_rejects_a_namespace_the_acting_user_doesnt_control() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(json["ok"], false);
     assert!(json["reason"].as_str().unwrap().contains("doesn't control"));
+}
+
+#[tokio::test]
+async fn an_admin_another_process_has_just_demoted_forks_into_nobody_s_namespace() {
+    let dir = tempfile::tempdir().unwrap();
+    let elsewhere = gitquarry_test_support::ctx(dir.path());
+    let ctx = Arc::new(gitquarry_core::app::AppContext {
+        backend: Arc::new(s3db::CachedBackend::new(
+            elsewhere.backend(),
+            s3db::CacheConfig::default(),
+        )),
+        cipher: Arc::clone(&elsewhere.cipher),
+        ..gitquarry_test_support::ctx(&dir.path().join("server"))
+    });
+    let alice = gitquarry_test_support::account(&elsewhere, "alice", None).await;
+    gitquarry_test_support::account(&elsewhere, "mallory", None).await;
+    let set_admin = |is_admin| {
+        let elsewhere = &elsewhere;
+        async move {
+            let backend = elsewhere.backend();
+            let (user, etag) = access::get_user(backend.as_ref(), &elsewhere.cipher, "mallory")
+                .await
+                .unwrap();
+            let user = User {
+                is_admin,
+                ..user.unwrap()
+            };
+            access::put_user(backend.as_ref(), &elsewhere.cipher, &user, etag.as_deref())
+                .await
+                .unwrap()
+        }
+    };
+    assert_eq!(set_admin(true).await, Cas::Ok);
+    access::get_user(ctx.backend().as_ref(), &ctx.cipher, "mallory")
+        .await
+        .unwrap();
+    assert_eq!(set_admin(false).await, Cas::Ok);
+
+    let body = serde_json::json!({
+        "source_git_base_url": "http://127.0.0.1:1",
+        "source_repo_name": "acme/demo",
+        "dest_full_name": "alice/demo",
+        "dest_owner_kind": "user",
+        "dest_owner_uid": alice.uid.as_str(),
+        "description": null,
+        "peer_label": "instance-b",
+        "acting_username": "mallory",
+    });
+    let (_, json) = body_status(handler_fork_from_remote(State(ctx), Bytes::from(body.to_string())).await).await;
+
+    assert!(json["reason"].as_str().unwrap().contains("doesn't control"), "{json}");
 }
 
 /// Federation passes a 404 or 422 on to whoever called it and turns the rest

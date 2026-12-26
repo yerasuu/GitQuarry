@@ -26,7 +26,12 @@ struct Server {
 impl Server {
     async fn start() -> Self {
         let bucket = tempfile::tempdir().unwrap();
-        let ctx = Arc::new(gitquarry_test_support::ctx(bucket.path()));
+        let ctx = gitquarry_test_support::ctx(bucket.path());
+        Self::serve(ctx, bucket).await
+    }
+
+    async fn serve(ctx: AppContext, bucket: tempfile::TempDir) -> Self {
+        let ctx = Arc::new(ctx);
         // run_server only takes an address, so the port is picked first.
         let port = free_port();
         let server_ctx = Arc::clone(&ctx);
@@ -275,4 +280,49 @@ async fn a_package_removal_is_in_the_instance_s_audit_trail() {
         "1.0.0 (the delete then failed)"
     );
     assert_eq!(entries.iter().filter(|e| e.action.starts_with("package.")).count(), 3);
+}
+
+/// A publish or a delete is allowed by this answer alone.
+#[tokio::test]
+async fn a_member_another_process_has_just_removed_may_no_longer_publish() {
+    let bucket = tempfile::tempdir().unwrap();
+    let elsewhere = gitquarry_test_support::ctx(bucket.path());
+    let ctx = AppContext {
+        backend: Arc::new(s3db::CachedBackend::new(
+            elsewhere.backend(),
+            s3db::CacheConfig::default(),
+        )),
+        cipher: Arc::clone(&elsewhere.cipher),
+        ..gitquarry_test_support::ctx(&bucket.path().join("server"))
+    };
+    let server = Server::serve(ctx, bucket).await;
+    let alice = gitquarry_test_support::account(&elsewhere, "alice", None).await;
+    gitquarry_test_support::account(&elsewhere, "bob", None).await;
+    let _ = group::create(&elsewhere, "acme", None, alice.uid.clone(), None, Locale::En)
+        .await
+        .unwrap()
+        .unwrap();
+    let backend = elsewhere.backend();
+    let read = || async {
+        let (acme, etag) = access::get_group(backend.as_ref(), &elsewhere.cipher, "acme")
+            .await
+            .unwrap();
+        (acme.unwrap(), etag)
+    };
+    let (mut acme, etag) = read().await;
+    group::set_member(&elsewhere, &mut acme, "bob", "developer", Locale::En)
+        .await
+        .unwrap();
+    let _ = access::put_group(backend.as_ref(), &elsewhere.cipher, &acme, etag.as_deref())
+        .await
+        .unwrap();
+    assert!(server.decide("bob", "group", acme.uid.as_str(), "developer").await);
+
+    let (mut acme, etag) = read().await;
+    acme.members.clear();
+    let _ = access::put_group(backend.as_ref(), &elsewhere.cipher, &acme, etag.as_deref())
+        .await
+        .unwrap();
+
+    assert!(!server.decide("bob", "group", acme.uid.as_str(), "developer").await);
 }

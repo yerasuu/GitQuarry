@@ -31,6 +31,23 @@ struct Lab {
 impl Lab {
     /// `alice/proj` with the open merge request 1, from `feature` into `main`.
     async fn new(visibility: Visibility) -> Self {
+        Self::served_by(visibility, Arc::clone).await
+    }
+
+    /// [`Self::new`], where core answers through a read cache and [`Self::ctx`] is
+    /// another process on the same bucket.
+    async fn behind_a_cache(visibility: Visibility) -> Self {
+        Self::served_by(visibility, |ctx| {
+            Arc::new(AppContext {
+                backend: Arc::new(s3db::CachedBackend::new(ctx.backend(), s3db::CacheConfig::default())),
+                cipher: Arc::clone(&ctx.cipher),
+                ..gitquarry_test_support::ctx(&ctx.mirrors_root.join("served"))
+            })
+        })
+        .await
+    }
+
+    async fn served_by(visibility: Visibility, serve: impl Fn(&Arc<AppContext>) -> Arc<AppContext>) -> Self {
         let core_dir = tempfile::tempdir().unwrap();
         let ctx = Arc::new(gitquarry_test_support::ctx(core_dir.path()));
         let alice = gitquarry_test_support::account(&ctx, "alice", None).await;
@@ -54,7 +71,7 @@ impl Lab {
         merge_request::create(&ctx, &repo, new, Locale::En).await.unwrap();
 
         let bind = format!("127.0.0.1:{}", free_port());
-        let served = Arc::clone(&ctx);
+        let served = serve(&ctx);
         let core_bind = bind.clone();
         tokio::spawn(async move {
             let accepted = AcceptedTokens::new("unused".to_string(), None);
@@ -172,6 +189,23 @@ async fn a_token_loses_a_deleted_repo_s_merge_requests() {
         let (status, body) = lab.post(path, body).await;
         assert_eq!(status, StatusCode::FORBIDDEN, "POST {path}: {body}");
     }
+}
+
+/// Federation acts on core's answer, and core itself never asks again who may.
+#[tokio::test]
+async fn a_token_does_nothing_in_a_repo_another_process_has_just_deleted() {
+    let lab = Lab::behind_a_cache(Visibility::Private).await;
+    let comment = serde_json::json!({ "repo": REPO, "number": 1, "body": "still here" });
+    let (status, body) = lab.post("/_api/pulls/comment", comment.clone()).await;
+    assert!(status.is_success(), "{status}: {body}");
+
+    lab.delete().await;
+
+    let (status, body) = lab.post("/_api/pulls/comment", comment).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    let merge = serde_json::json!({ "repo": REPO, "number": 1 });
+    let (status, body) = lab.post("/_api/pulls/merge", merge).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
 }
 
 #[tokio::test]

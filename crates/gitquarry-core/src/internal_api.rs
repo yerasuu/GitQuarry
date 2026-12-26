@@ -19,7 +19,7 @@
 //! mirror federation's own `core_client.rs` types rather than importing
 //! them.
 
-use crate::app::{AppContext, ResolvedRepo};
+use crate::app::{AppContext, REQUEST_BACKEND, ResolvedRepo};
 use crate::auth::access;
 use crate::auth::domain::pat::MAX_LIFETIME_DAYS;
 use crate::auth::entities::{Permission, User};
@@ -87,12 +87,27 @@ fn router(ctx: Arc<AppContext>) -> Router {
         .route("/_internal/merge-requests/comment", post(handler_mr_comment))
         .route("/_internal/merge-requests/merge", post(handler_mr_merge))
         .route("/_internal/repos/fork-from-remote", post(handler_fork_from_remote))
+        .layer(axum::middleware::from_fn_with_state(Arc::clone(&ctx), ask_the_bucket))
         // Federation stops waiting for an answer after a while.
         .layer(axum::middleware::from_fn_with_state(
             Arc::clone(&ctx),
             crate::finish_writes::middleware,
         ))
         .with_state(ctx)
+}
+
+/// Answers every `POST` past this process's read cache. Federation asks here
+/// whether an account may, and then acts on it for a peer or a token, so a
+/// grant or a repo that another process took away must already be gone.
+async fn ask_the_bucket(
+    State(ctx): State<Arc<AppContext>>,
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    if request.method().is_safe() {
+        return next.run(request).await;
+    }
+    REQUEST_BACKEND.scope(ctx.latest_backend(), next.run(request)).await
 }
 
 /// A failed merge request operation. 404 and 422 mean the request itself was
@@ -731,7 +746,7 @@ async fn acting_user_controls_namespace(
     dest_owner_kind: &str,
     dest_owner_uid: &Uid,
 ) -> Result<bool> {
-    let backend = ctx.backend();
+    let backend = ctx.latest_backend();
     let Some(acting_user) = access::get_user(backend.as_ref(), &ctx.cipher, acting_username)
         .await?
         .0

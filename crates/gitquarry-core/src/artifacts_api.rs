@@ -118,13 +118,19 @@ async fn handler_namespace_permission(State(ctx): State<Arc<AppContext>>, body: 
     if let Err(e) = validate::validate_owner_uid(uid.as_str()) {
         return json_error(StatusCode::BAD_REQUEST, &e.to_string());
     }
-    let user = match access::get_user(ctx.backend().as_ref(), &ctx.cipher, &request.username).await {
+    // More than a reader's level is asked for a publish or a delete, which must
+    // not rest on a membership that another process has just removed.
+    let backend = match permission(request.require) >= Permission::Developer {
+        true => ctx.latest_backend(),
+        false => ctx.backend(),
+    };
+    let user = match access::get_user(backend.as_ref(), &ctx.cipher, &request.username).await {
         Ok((Some(user), _)) => user,
         Ok((None, _)) => return decision(false),
         Err(e) => return storage_failure("reading the user", &e),
     };
     let owner = owner_ref(request.owner);
-    match access::effective_namespace_permission_for_user(ctx.backend().as_ref(), &ctx.cipher, &user, &owner).await {
+    match access::effective_namespace_permission_for_user(backend.as_ref(), &ctx.cipher, &user, &owner).await {
         Ok(effective) => decision(effective >= Some(permission(request.require))),
         Err(e) => storage_failure("resolving the namespace permission", &e),
     }
