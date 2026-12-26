@@ -955,6 +955,26 @@ pub(crate) fn unique_pack_name(content_hash: &str) -> String {
     format!("pack-{id}")
 }
 
+/// Writes to `idx` an index of the pack at `pack`, for one that came without.
+///
+/// # Errors
+///
+/// `pack` is damaged, of another object format, or needs an object that it
+/// doesn't hold.
+pub(crate) async fn index_pack(pack: &Path, idx: &Path, format: ObjectFormat) -> Result<()> {
+    let format = format!("--object-format={format}");
+    let args = [
+        OsStr::new("index-pack"),
+        OsStr::new("--no-rev-index"),
+        OsStr::new(&format),
+        OsStr::new("-o"),
+        idx.as_os_str(),
+        pack.as_os_str(),
+    ];
+    run(None, &args).await?;
+    Ok(())
+}
+
 /// The ids among `shas` that `git_dir` holds no object for, asked in one
 /// `git cat-file --batch-check` however many there are.
 pub async fn missing_objects<'a>(git_dir: &Path, shas: impl IntoIterator<Item = &'a str>) -> Result<HashSet<String>> {

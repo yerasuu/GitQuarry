@@ -17,6 +17,9 @@
 //! - **The live pack set is a LIST** of `objects/pack/`: the catalog is advisory and nothing writes it yet,
 //!   so a pack becomes live as soon as its `.pack` lands. Packs are immutable, and no name is ever uploaded
 //!   twice (`git::unique_pack_name`), or an upload could land under a name a repack is about to delete.
+//!   Its `.idx` may be missing, before the upload ends or when the bucket kept only the `.pack` of a deleted
+//!   pack: [`RepoStore::download_pack`] then makes it. Leaving such a pack out of the list instead would let a
+//!   repack drop objects that no ref reaches but a mirror's record still needs.
 //! - **A pack belongs to the manifest version it was built against.** It leaves out what that version's refs
 //!   reach, and only a CAS on that version's etag may rely on it. A writer whose CAS conflicts packs again
 //!   against the fresh manifest and uploads again: a repack may have deleted the pack, or what it left out.
@@ -29,6 +32,7 @@
 
 use super::pack_catalog::{PACK_CATALOG_SUFFIX, PackCatalog};
 use super::{REPO_CONFIG_SUFFIX, Remote, list_all_keys};
+use crate::git::{self, ObjectFormat};
 use crate::storage::entities::RepoConfig;
 use crate::storage::uncached::Uncached;
 use crate::storage::{Backend, Cas, all_deleted, cas_retry_backoff, get_json, put_json};
@@ -240,20 +244,53 @@ impl<'a> RepoStore<'a> {
 
     /// Downloads `.idx` and `.pack` to `dest_dir`. `.pack` goes second for
     /// the same reason as [`Self::upload_pack`], but in reverse: both files
-    /// land under their final name only once complete.
+    /// land under their final name only once complete. An `.idx` that isn't in
+    /// the bucket is made from the `.pack`.
     pub(crate) async fn download_pack(&self, base_name: &str, dest_dir: &Path) -> Result<()> {
-        self.remote
-            .download_file(
-                &format!("{PACK_PREFIX}/{base_name}.idx"),
-                &dest_dir.join(format!("{base_name}.idx")),
-            )
-            .await?;
+        let idx = format!("{PACK_PREFIX}/{base_name}.idx");
+        let idx_dest = dest_dir.join(format!("{base_name}.idx"));
+        if self.remote.download_file(&idx, &idx_dest).await.is_err() {
+            // It fails for a missing object too, without saying which it was.
+            if !self.is_stored(&idx).await? {
+                return self.download_unindexed_pack(base_name, dest_dir).await;
+            }
+            // The upload may have ended since.
+            self.remote.download_file(&idx, &idx_dest).await?;
+        }
         self.remote
             .download_file(
                 &format!("{PACK_PREFIX}/{base_name}.pack"),
                 &dest_dir.join(format!("{base_name}.pack")),
             )
             .await?;
+        Ok(())
+    }
+
+    /// [`Self::download_pack`] of a pack without its `.idx` in the bucket.
+    async fn download_unindexed_pack(&self, base_name: &str, dest_dir: &Path) -> Result<()> {
+        let format = base_name
+            .strip_prefix("pack-")
+            .and_then(ObjectFormat::of_oid)
+            .with_context(|| format!("stored pack {base_name} has no .idx and a name of unknown length"))?;
+        // Where git doesn't look, but on the same filesystem, for the renames.
+        let scratch = tempfile::Builder::new()
+            .prefix(".gitquarry-dl-")
+            .tempdir_in(dest_dir)
+            .with_context(|| format!("creating temp directory in {}", dest_dir.display()))?;
+        let [pack, idx] = ["pack", "idx"].map(|ext| scratch.path().join(format!("{base_name}.{ext}")));
+        self.remote
+            .download_file(&format!("{PACK_PREFIX}/{base_name}.pack"), &pack)
+            .await?;
+        git::index_pack(&pack, &idx, format)
+            .await
+            .with_context(|| format!("{base_name} has no .idx in the bucket"))?;
+        for file in [idx, pack] {
+            let dest = dest_dir.join(file.file_name().unwrap_or_default());
+            tokio::fs::rename(&file, &dest)
+                .await
+                .with_context(|| format!("moving temp file -> {}", dest.display()))?;
+        }
+        warn!(repo = %self.remote.prefix, pack = base_name, "pack without its .idx in the bucket, indexed here; the next repack replaces it");
         Ok(())
     }
 

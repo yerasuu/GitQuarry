@@ -408,3 +408,89 @@ async fn an_old_pack_the_bucket_keeps_is_told_and_the_others_go() {
     fresh_copy(&repo, copy.path()).await;
     assert!(git::objects_complete(copy.path(), &head).await.unwrap());
 }
+
+/// The key of the `.idx` of each of the repo's packs.
+async fn indexes(ctx: &AppContext, repo: &ResolvedRepo) -> Vec<String> {
+    let keys = storage::list_all_keys(ctx.backend.as_ref(), &format!("repos/{}/objects/pack/", repo.uid))
+        .await
+        .unwrap();
+    keys.into_iter().filter(|key| key.ends_with(".idx")).collect()
+}
+
+/// As the bucket has a pack while it is uploaded, or one of which it deleted
+/// only the `.idx`.
+#[tokio::test]
+async fn a_repo_with_a_pack_that_has_no_index_is_synced_whole() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = ctx(dir.path());
+    let (repo, _work, head, orphan) = two_packs(&ctx).await;
+    for idx in indexes(&ctx, &repo).await {
+        let _ = ctx.backend.delete(&idx).await.unwrap();
+    }
+
+    let copy = tempfile::tempdir().unwrap();
+    fresh_copy(&repo, copy.path()).await;
+
+    for sha in [&head, &orphan] {
+        assert!(git::objects_complete(copy.path(), sha).await.unwrap());
+    }
+    gitquarry_test_support::git(copy.path(), &["fsck", "--full", "--strict"]).await;
+    let mut names: Vec<_> = std::fs::read_dir(git::objects_pack_dir(copy.path()))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    let packs = repo.remote.list_pack_names().await.unwrap();
+    let expected: Vec<_> = packs
+        .iter()
+        .flat_map(|name| [format!("{name}.idx"), format!("{name}.pack")])
+        .collect();
+    assert_eq!(names, expected);
+}
+
+/// What only that pack holds, and no ref reaches, is as needed as before.
+#[tokio::test]
+async fn a_repack_replaces_a_pack_that_has_no_index_and_keeps_what_it_held() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = ctx(dir.path());
+    let (repo, _work, head, orphan) = two_packs(&ctx).await;
+    for idx in indexes(&ctx, &repo).await {
+        let _ = ctx.backend.delete(&idx).await.unwrap();
+    }
+    let kept = async |_: &dyn Backend, _: &Cipher, _: &Uid| {
+        Ok(vec![KeptObject {
+            sha: orphan.clone(),
+            reason: "test".to_string(),
+        }])
+    };
+
+    let outcome = repack_repo(
+        &ctx.backend,
+        &ctx.cipher,
+        &repo.uid,
+        git::DEFAULT_MAX_PACK_SIZE_BYTES,
+        &ctx.locks,
+        kept,
+    )
+    .await
+    .unwrap();
+
+    assert!(
+        matches!(
+            outcome,
+            RepackOutcome::Repacked {
+                deleted: 2,
+                kept: 1,
+                ..
+            }
+        ),
+        "{outcome:?}"
+    );
+    assert_eq!(repo.remote.list_pack_names().await.unwrap().len(), 1);
+    assert_eq!(indexes(&ctx, &repo).await.len(), 1);
+    let copy = tempfile::tempdir().unwrap();
+    fresh_copy(&repo, copy.path()).await;
+    for sha in [&head, &orphan] {
+        assert!(git::objects_complete(copy.path(), sha).await.unwrap());
+    }
+}
