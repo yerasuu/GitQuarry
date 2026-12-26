@@ -53,7 +53,8 @@ pub async fn run(backend: &Arc<dyn Backend>, cipher: &Arc<Cipher>, mode: Mode) -
             legacy_groups += 1;
         }
         for member_uid in members.keys() {
-            if !indexed(backend.as_ref(), cipher, member_uid, &group.uid).await? {
+            let indexed = access::list_user_group_uids(backend.as_ref(), member_uid).await?;
+            if !indexed.contains(&group.uid) {
                 missing_index += 1;
                 if mode == Mode::Apply
                     && let Err(e) = access::index_user_group(backend.as_ref(), cipher, member_uid, &group.uid).await
@@ -65,13 +66,29 @@ pub async fn run(backend: &Arc<dyn Backend>, cipher: &Arc<Cipher>, mode: Mode) -
         }
         let mut ungranted = 0usize;
         for (user_uid, repo_uid, perm) in scoped_team_grants(group) {
-            if has_left(backend.as_ref(), cipher, group, &repo_uid).await? {
-                info!(group = %group.uid, user = %user_uid, repo = %repo_uid, "a scoped team's repo left its group, no grant made");
-                continue;
+            match has_left(backend.as_ref(), cipher, group, &repo_uid).await {
+                Ok(false) => {}
+                Ok(true) => {
+                    info!(group = %group.uid, user = %user_uid, repo = %repo_uid, "a scoped team's repo left its group, no grant made");
+                    continue;
+                }
+                Err(e) => {
+                    warn!(group = %group.uid, user = %user_uid, repo = %repo_uid, error = %without_contents(&e), "couldn't tell whether a scoped team's repo is still in its group, no grant made");
+                    ungranted += 1;
+                    continue;
+                }
             }
             grants += 1;
-            if mode == Mode::Apply && !grant_repo_permission(backend, cipher, &user_uid, &repo_uid, perm).await? {
-                ungranted += 1;
+            if mode == Mode::Report {
+                continue;
+            }
+            match grant_repo_permission(backend, cipher, &user_uid, &repo_uid, perm).await {
+                Ok(true) => {}
+                Ok(false) => ungranted += 1,
+                Err(e) => {
+                    warn!(group = %group.uid, user = %user_uid, repo = %repo_uid, error = %without_contents(&e), "couldn't make a scoped team's grant");
+                    ungranted += 1;
+                }
             }
         }
         incomplete += ungranted;
@@ -145,6 +162,10 @@ pub fn scoped_team_grants(group: &Group) -> Vec<(Uid, Uid, Permission)> {
 /// nothing. A repo whose config is missing, or has no name in it, is not known
 /// to be: it opens for nobody meanwhile, and folding the group drops the only
 /// record of the grant it needs once the config is put back.
+///
+/// # Errors
+///
+/// The config can't be read. The repo may have left, so no grant can be made.
 async fn has_left(backend: &dyn Backend, cipher: &Cipher, group: &Group, repo_uid: &Uid) -> Result<bool> {
     let Some((config, _etag)) = settings::find_repo_config(backend, repo_uid.as_str(), cipher).await? else {
         return Ok(false);
@@ -166,6 +187,11 @@ async fn has_left(backend: &dyn Backend, cipher: &Cipher, group: &Group, repo_ui
 /// re-run.
 ///
 /// `false` if a concurrent edit to that user won the CAS.
+///
+/// # Errors
+///
+/// The user, or what the groups above the repo already give them, can't be read,
+/// or the user can't be written. No grant is made.
 async fn grant_repo_permission(
     backend: &Arc<dyn Backend>,
     cipher: &Arc<Cipher>,
@@ -215,15 +241,4 @@ async fn inherited(
     };
     let chain = access::ancestor_group_chain(backend, cipher, namespace).await?;
     Ok(chain.iter().filter_map(|group| group.role_of(user_uid)).max())
-}
-
-/// Whether `user_uid` already has a pointer to `group_uid`. One listing per
-/// member is more work than a point read would be, but there's no
-/// "does this pointer exist" accessor and this runs once per bucket over a
-/// member count a group page already renders in full.
-async fn indexed(backend: &dyn Backend, cipher: &Cipher, user_uid: &Uid, group_uid: &Uid) -> Result<bool> {
-    Ok(access::list_groups_for_user(backend, cipher, user_uid)
-        .await?
-        .iter()
-        .any(|g| &g.uid == group_uid))
 }

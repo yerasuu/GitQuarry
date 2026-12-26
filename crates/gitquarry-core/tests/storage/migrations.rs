@@ -632,3 +632,114 @@ async fn an_index_entry_that_cannot_be_written_keeps_its_migration_pending() {
         assert_eq!(version(&backend, &cipher).await, stamped, "{index}");
     }
 }
+
+async fn replace(backend: &Arc<dyn Backend>, key: &str, with: Vec<u8>) -> Vec<u8> {
+    let (held, etag) = backend.get(key).await.unwrap();
+    assert!(etag.is_some(), "{key} is where the record is");
+    let _ = backend.put_cas(key, with, etag.as_deref()).await.unwrap();
+    held
+}
+
+async fn store_repo(backend: &Arc<dyn Backend>, cipher: &Arc<Cipher>, full_name: &str) -> Uid {
+    let uid = Uid::new();
+    let config = RepoConfig {
+        uid: uid.clone(),
+        full_name: full_name.to_string(),
+        ..Default::default()
+    };
+    let _ = settings::put_repo_config(backend.as_ref(), uid.as_str(), &config, None, cipher)
+        .await
+        .unwrap();
+    uid
+}
+
+async fn grants_of_alice(backend: &Arc<dyn Backend>, cipher: &Cipher) -> BTreeMap<Uid, Permission> {
+    let (alice, _etag) = access::get_user(backend.as_ref(), cipher, "alice").await.unwrap();
+    alice.unwrap().repos
+}
+
+/// Whether a repo is still in the group, and what its other groups give there,
+/// is unknown while a record is damaged. A grant made anyway could give access to
+/// a repo that left, or lower the owner of a parent group to the team's tier.
+#[tokio::test]
+async fn a_scoped_grant_waits_for_the_records_that_decide_it() {
+    for damaged in ["repo inside", "repo that left", "parent group", "user"] {
+        let dir = tempfile::tempdir().unwrap();
+        let backend = backend(dir.path());
+        let cipher = cipher();
+        let alice = store_user(&backend, &cipher, "alice").await;
+        let inside = store_repo(&backend, &cipher, "acme/sites/web").await;
+        let left = store_repo(&backend, &cipher, "bob/web").await;
+        store_legacy_group(&backend, &cipher, "acme", &[], Vec::new()).await;
+        let readers = Team {
+            name: "readers".to_string(),
+            members: BTreeSet::from([alice.uid.clone()]),
+            permission: Permission::Reporter,
+            repos: Some(BTreeSet::from([inside.clone(), left.clone()])),
+        };
+        let sites = store_legacy_group(&backend, &cipher, "acme/sites", &[], vec![readers]).await;
+        let granted = BTreeMap::from([(inside.clone(), Permission::Reporter)]);
+        let (key, meanwhile) = match damaged {
+            "repo inside" => (format!("repos/{inside}/.conf/config.json"), Some(BTreeMap::new())),
+            "repo that left" => (format!("repos/{left}/.conf/config.json"), Some(granted.clone())),
+            "parent group" => (".conf/groups/acme.json".to_string(), Some(BTreeMap::new())),
+            _ => (".conf/users/alice.json".to_string(), None),
+        };
+        let good = replace(&backend, &key, b"damaged".to_vec()).await;
+
+        let applied = migrations::run_pending(&backend, &cipher, migrations::Step::Rolling)
+            .await
+            .unwrap_or_else(|e| panic!("a damaged {damaged} stops the start: {e:#}"));
+
+        assert!(applied.last().unwrap().1.incomplete > 0, "{damaged}");
+        assert_eq!(version(&backend, &cipher).await, 0, "{damaged}");
+        let (group, _etag) = access::get_group(backend.as_ref(), &cipher, "acme/sites")
+            .await
+            .unwrap();
+        assert_eq!(group.unwrap().legacy_teams, sites.legacy_teams, "{damaged}");
+        if let Some(meanwhile) = meanwhile {
+            assert_eq!(grants_of_alice(&backend, &cipher).await, meanwhile, "{damaged}");
+        }
+
+        replace(&backend, &key, good).await;
+        migrations::run_pending(&backend, &cipher, migrations::Step::Rolling)
+            .await
+            .unwrap();
+        assert_eq!(version(&backend, &cipher).await, migrations::PREVIOUS_RELEASE_REVISION);
+        assert_eq!(grants_of_alice(&backend, &cipher).await, granted, "{damaged}");
+    }
+}
+
+#[tokio::test]
+async fn a_damaged_group_does_not_keep_the_others_of_its_members_from_migrating() {
+    let dir = tempfile::tempdir().unwrap();
+    let backend = backend(dir.path());
+    let cipher = cipher();
+    let alice = store_user(&backend, &cipher, "alice").await;
+    let broken = store_legacy_group(&backend, &cipher, "broken", &[&alice], Vec::new()).await;
+    access::index_user_group(backend.as_ref(), &cipher, &alice.uid, &broken.uid)
+        .await
+        .unwrap();
+    store_legacy_group(&backend, &cipher, "acme", &[&alice], Vec::new()).await;
+    let good = replace(&backend, ".conf/groups/broken.json", b"damaged".to_vec()).await;
+
+    let applied = migrations::run_pending(&backend, &cipher, migrations::Step::Rolling)
+        .await
+        .unwrap();
+
+    assert_eq!(applied.last().unwrap().1.incomplete, 1);
+    assert_eq!(version(&backend, &cipher).await, 0);
+    let (acme, _etag) = access::get_group(backend.as_ref(), &cipher, "acme").await.unwrap();
+    assert_eq!(acme.unwrap().members.get(&alice.uid), Some(&Permission::Owner));
+
+    replace(&backend, ".conf/groups/broken.json", good).await;
+    migrations::run_pending(&backend, &cipher, migrations::Step::Rolling)
+        .await
+        .unwrap();
+    assert_eq!(version(&backend, &cipher).await, migrations::PREVIOUS_RELEASE_REVISION);
+    let groups = access::list_groups_for_user(backend.as_ref(), &cipher, &alice.uid)
+        .await
+        .unwrap();
+    let names: Vec<_> = groups.iter().map(|group| group.name.as_str()).collect();
+    assert_eq!(names, ["acme", "broken"]);
+}

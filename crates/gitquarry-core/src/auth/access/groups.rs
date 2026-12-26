@@ -146,6 +146,14 @@ pub async fn remove_user_group_index(backend: &dyn Backend, cipher: &Cipher, use
         .await;
 }
 
+/// The uids indexed for `user_uid` by [`add_user_group_index`], stale ones
+/// included. Reads none of those groups, so a damaged one doesn't fail it as it
+/// does [`list_groups_for_user`].
+pub(crate) async fn list_user_group_uids(backend: &dyn Backend, user_uid: &Uid) -> Result<Vec<Uid>> {
+    let names = user_group_index(user_uid).list_names(backend).await?;
+    Ok(names.into_iter().map(Uid::from).collect())
+}
+
 /// The groups `user_uid` is actually a member of, resolved through
 /// [`add_user_group_index`] rather than a bucket-wide group scan. A stale
 /// entry (a lost CAS on the group write, a membership since removed on a
