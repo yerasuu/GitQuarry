@@ -73,7 +73,7 @@ use gitquarry_core::app::{AppContext, ArtifactsLink};
 use gitquarry_core::auth::access;
 use gitquarry_core::auth::entities::{Permission, User};
 use gitquarry_core::auth::username_lookups::Lookup;
-use gitquarry_core::client_url::forwarded_proto;
+use gitquarry_core::client_url;
 use gitquarry_core::storage::entities::OwnerRef;
 use gitquarry_core::validate::validate_package_namespace;
 use gitquarry_wire::artifacts::{
@@ -328,7 +328,7 @@ async fn authenticate(ctx: &Arc<AppContext>, parts: &mut Parts) -> Result<(User,
 /// The registry URL npm clients use for this namespace, which artifacts
 /// writes tarball URLs under: the instance's public URL when it is set,
 /// else the scheme and host this request came in on.
-async fn npm_registry_url(ctx: &AppContext, parts: &Parts, namespace_segment: &str) -> Option<HeaderValue> {
+async fn npm_registry_url(ctx: &AppContext, headers: &HeaderMap, namespace_segment: &str) -> Option<HeaderValue> {
     let public = match gitquarry_core::storage::settings::get_settings(ctx.backend().as_ref(), &ctx.cipher).await {
         Ok((settings, _)) => settings.public_url,
         Err(e) => {
@@ -338,14 +338,7 @@ async fn npm_registry_url(ctx: &AppContext, parts: &Parts, namespace_segment: &s
     };
     let base = match public {
         Some(url) => url.trim_end_matches('/').to_string(),
-        None => {
-            // HTTP/2 carries the host in `:authority`, which lands in the URI.
-            let host = match parts.headers.get(header::HOST) {
-                Some(host) => host.to_str().ok()?,
-                None => parts.uri.authority()?.as_str(),
-            };
-            format!("{}://{host}", forwarded_proto(&parts.headers).unwrap_or("http"))
-        }
+        None => client_url::base_url(headers)?,
     };
     HeaderValue::from_str(&format!("{base}{PREFIX}{namespace_segment}/npm")).ok()
 }
@@ -519,7 +512,8 @@ pub(crate) async fn proxy(axum::extract::State(ctx): State_, req: Request) -> Re
     headers.insert(OWNER_HEADER, owner);
     headers.insert(NAMESPACE_HEADER, namespace);
     if url.is_npm {
-        let Some(registry) = npm_registry_url(&ctx, &parts, url.namespace_segment).await else {
+        client_url::settle_host(&mut parts.headers, &parts.uri);
+        let Some(registry) = npm_registry_url(&ctx, &parts.headers, url.namespace_segment).await else {
             return ApiError::new(ErrorCode::InvalidParameter, "the request names no host")
                 .with_hint("an operator can set the instance's public URL in /_settings/network")
                 .into_response();

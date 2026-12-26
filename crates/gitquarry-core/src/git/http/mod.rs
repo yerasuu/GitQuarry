@@ -288,6 +288,7 @@ async fn handle(
         }
         Kind::LfsBatch => {
             let mut headers = req.headers().clone();
+            client_url::settle_host(&mut headers, req.uri());
             let body = read_capped(req.into_body(), MAX_LFS_BATCH_BYTES, "reading LFS batch body").await?;
             let required = crate::git::lfs::required_permission(&crate::git::lfs::peek_operation(&body));
             let caller = match authorize(

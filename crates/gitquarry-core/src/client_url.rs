@@ -7,7 +7,7 @@
 use crate::app::AppContext;
 use crate::storage::settings::get_settings;
 use anyhow::Result;
-use axum::http::{HeaderMap, HeaderValue, header};
+use axum::http::{HeaderMap, HeaderValue, Uri, header};
 use reqwest::Url;
 
 const FORWARDED_PROTO: &str = "x-forwarded-proto";
@@ -28,10 +28,27 @@ pub fn forwarded_proto(headers: &HeaderMap) -> Option<&'static str> {
 
 /// Scheme and host, with no trailing slash. `http` when the proxy names no
 /// scheme, which is wrong behind one that terminates TLS, unless
-/// [`settle_scheme`] ran on `headers` first. `None` without a `Host`.
+/// [`settle_scheme`] ran on `headers` first. `None` without a `Host`, which
+/// [`settle_host`] adds to an HTTP/2 request.
 pub fn base_url(headers: &HeaderMap) -> Option<String> {
     let host = headers.get(header::HOST)?.to_str().ok()?;
     Some(format!("{}://{host}", forwarded_proto(headers).unwrap_or("http")))
+}
+
+/// Gives `headers` the host that `uri` names if they have no `Host`: HTTP/2
+/// carries it in `:authority`, which lands in the URI, as an absolute request
+/// line does.
+pub fn settle_host(headers: &mut HeaderMap, uri: &Uri) {
+    if headers.contains_key(header::HOST) {
+        return;
+    }
+    let named = uri.authority().map(|authority| {
+        let authority = authority.as_str();
+        authority.rsplit_once('@').map_or(authority, |(_, host)| host)
+    });
+    if let Some(host) = named.and_then(|host| HeaderValue::from_str(host).ok()) {
+        headers.insert(header::HOST, host);
+    }
 }
 
 /// Writes the scheme that [`base_url`] is to use into `headers` when the proxy

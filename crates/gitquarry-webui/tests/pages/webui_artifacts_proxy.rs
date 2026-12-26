@@ -841,3 +841,22 @@ async fn the_npm_registry_url_has_the_scheme_that_faced_the_client() {
         );
     }
 }
+
+/// As in HTTP/2, whose `:authority` is the URI's.
+#[tokio::test]
+async fn the_npm_registry_url_takes_the_uri_s_host_without_a_host_header() {
+    let dir = tempfile::tempdir().unwrap();
+    let (ctx, app, mut rx) = wired(dir.path(), 1 << 20).await;
+    let secret = token(&ctx, &[ApiScope::PackagesRead]).await;
+
+    let request = Request::get("http://packages.example:8080/_packages/alice/npm/left-pad")
+        .header(header::AUTHORIZATION, bearer(&secret))
+        .body(Body::empty())
+        .unwrap();
+    let page = send(&app, request).await;
+    assert_eq!(page.status, StatusCode::CREATED, "{}", page.body);
+    assert_eq!(
+        received(&mut rx).only("x-gitquarry-npm-registry-url"),
+        Some("http://packages.example:8080/_packages/alice/npm")
+    );
+}

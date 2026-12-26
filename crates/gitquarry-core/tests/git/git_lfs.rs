@@ -1087,3 +1087,27 @@ async fn batch_hrefs_have_one_scheme_whatever_the_proxies_send() {
         );
     }
 }
+
+/// A request line may name the host itself, as every HTTP/2 request does.
+#[tokio::test]
+async fn batch_hrefs_take_the_host_of_the_request_line_without_a_host_header() {
+    let server = start().await;
+    let oid = hex_sha256(b"hello");
+    let resp = server.put_object(PUBLIC, Some("alice"), &oid, b"hello".to_vec()).await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body = format!(r#"{{"operation":"download","objects":[{{"oid":"{oid}","size":5}}]}}"#);
+    let mut stream = tokio::net::TcpStream::connect(server.addr).await.unwrap();
+    let request = format!(
+        "POST http://git.example.com:8080/{PUBLIC}/info/lfs/objects/batch HTTP/1.0\r\nContent-Type: {LFS_JSON}\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len()
+    );
+    stream.write_all(request.as_bytes()).await.unwrap();
+    let mut response = String::new();
+    stream.read_to_string(&mut response).await.unwrap();
+    assert!(
+        response.contains(&format!(
+            "\"http://git.example.com:8080/{PUBLIC}/info/lfs/objects/{oid}\""
+        )),
+        "{response}"
+    );
+}

@@ -251,7 +251,7 @@ pub(super) fn required_permission(operation: &str) -> crate::auth::entities::Per
 }
 
 /// `base` is what the `href`s start with, [`crate::client_url::base_url`]'s:
-/// `None` for a request without a `Host`.
+/// `None` for a request that names no host.
 ///
 /// `usage` is the repo owner's, if an upload is asked for and they have a quota:
 /// an object with no room in it, once those before it are in, gets an error and

@@ -74,6 +74,8 @@ pub fn router(ctx: &Arc<AppContext>) -> Router<Arc<AppContext>> {
 /// handler builds one from the request's headers. The reads of a batch get
 /// the batch's, already settled.
 async fn settle_links(State(ctx): State<Arc<AppContext>>, mut request: Request, next: Next) -> Response {
+    let uri = request.uri().clone();
+    client_url::settle_host(request.headers_mut(), &uri);
     match client_url::settle_scheme(&ctx, request.headers_mut()).await {
         Ok(()) => next.run(request).await,
         Err(e) => ApiError::internal(&e).into_response(),

@@ -131,3 +131,19 @@ async fn links_take_the_scheme_of_the_public_url_when_the_proxy_names_none() {
         .await;
     }
 }
+
+/// As in HTTP/2, whose `:authority` is the URI's.
+#[tokio::test]
+async fn links_take_the_uri_s_host_without_a_host_header() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = Env::new(dir.path()).await;
+    env.assert_links("http://git.example.com:8080", "no Host", |path| {
+        Request::get(format!("http://git.example.com:8080{path}"))
+    })
+    .await;
+
+    let request = Request::get(format!("http://git.example.com:8080/_api/v1/repos/{}", env.repo));
+    let (_, viewed) = env.send(request, Body::empty()).await;
+    let ssh = viewed["urls"]["clone_ssh"].as_str().unwrap_or_default();
+    assert!(ssh.starts_with("ssh://git.example.com:"), "{viewed}");
+}
