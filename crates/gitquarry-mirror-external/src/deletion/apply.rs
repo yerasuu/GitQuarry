@@ -326,12 +326,12 @@ impl Applier<'_> {
         // the release is left without a tag and a later tag of that name
         // inherits it. The plan already kept out every tag released when it
         // was made; this catches a release created since.
-        if let Some(tag) = ref_name.strip_prefix("refs/tags/") {
-            if remote.release_is_stored(tag).await.map_err(bucket_failure)? {
-                return Err(Failure::Failed(format!(
-                    "tag '{tag}' has a release here; delete the release first"
-                )));
-            }
+        if let Some(tag) = ref_name.strip_prefix("refs/tags/")
+            && remote.release_is_stored(tag).await.map_err(bucket_failure)?
+        {
+            return Err(Failure::Failed(format!(
+                "tag '{tag}' has a release here; delete the release first"
+            )));
         }
         let max = crate::pulled_refs::MANIFEST_CAS_MAX_RETRIES;
         for attempt in 1..=max {
