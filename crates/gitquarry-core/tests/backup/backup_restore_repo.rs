@@ -933,6 +933,57 @@ async fn a_redirect_that_ended_before_a_backup_does_not_come_back_from_the_repli
     assert_eq!(redirect_at(&live, &ctx, "team/ended").await, None);
 }
 
+/// The server that backs up read who had the name while it was taken, and a
+/// command has just freed it.
+#[tokio::test]
+async fn a_redirect_whose_name_another_process_has_just_freed_stays_at_the_replica() {
+    let dir = tempfile::tempdir().unwrap();
+    let backup_dir = tempfile::tempdir().unwrap();
+    let ctx = gitquarry_test_support::ctx(dir.path());
+    let live = ctx.backend();
+    live.put_cas(".conf/encryption.json", b"{\"salt\":\"test\"}".to_vec(), None)
+        .await
+        .unwrap();
+    let owner = OwnerRef::User(account(&ctx, "team", None).await.uid);
+    let create = async |name: &str| {
+        repo::create(&ctx, name, None, Some(owner.clone()), None, Visibility::Public)
+            .await
+            .unwrap()
+            .expect("the name is free")
+    };
+    let backup = backend(backup_dir.path());
+    let moved = create("team/former").await;
+    repo::rename(
+        &ctx,
+        &moved,
+        "team/former",
+        "team/proj",
+        owner.clone(),
+        None,
+        Locale::En,
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    replicate(&live, &ctx, &backup).await;
+    let taker = create("team/former").await;
+    let server: Arc<dyn Backend> = Arc::new(s3db::CachedBackend::new(
+        Arc::clone(&live),
+        s3db::CacheConfig::default(),
+    ));
+    let held = storage::settings::repo_name_claim(server.as_ref(), &ctx.cipher, "team/former").await;
+    assert_eq!(held.unwrap(), Some(taker.uid.clone()));
+    let config = storage::settings::get_repo_config(server.as_ref(), taker.uid.as_str(), &ctx.cipher).await;
+    assert_eq!(config.unwrap().0.full_name, "team/former");
+    repo::delete(&ctx, &taker, "team/former").await.unwrap();
+    repo::purge(&ctx, &taker, "team/former").await.unwrap();
+
+    let run = replicate(&server, &ctx, &backup).await;
+
+    assert!(run.failures.is_empty(), "{:?}", run.failures);
+    assert_eq!(redirect_at(&backup, &ctx, "team/former").await, Some(moved.uid));
+}
+
 #[tokio::test]
 async fn a_replica_redirect_that_does_not_decrypt_fails_the_run_and_stays() {
     let purged = purged_after_moves().await;

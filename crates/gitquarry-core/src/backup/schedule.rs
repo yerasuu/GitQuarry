@@ -213,6 +213,9 @@ async fn execute(
     // None of it after a failure: what the source no longer has may be what
     // the destination still needs in place of the object that didn't copy,
     // and the snapshots past `backup_keep` may be the last complete ones.
+    //
+    // Each is read again right before it applies: the copy above, or the pass
+    // before it, can take hours, and a retention raised meanwhile is obeyed.
     if run.failures_total > 0 {
         warn!(
             failures = run.failures_total,
@@ -220,7 +223,9 @@ async fn execute(
         );
         return Ok(());
     }
-    if let Some(days) = settings.backup_delete_grace_days.filter(|_| resolved.replica) {
+    if resolved.replica
+        && let Some(days) = settings_now(backend, source.cipher).await?.backup_delete_grace_days
+    {
         let now = unix_secs();
         let outcome = prune::prune_replica(
             backend,
@@ -242,7 +247,7 @@ async fn execute(
         }
         run.note_kept(outcome.kept, outcome.kept_total);
     }
-    if let Some(keep) = settings.backup_keep {
+    if let Some(keep) = settings_now(backend, source.cipher).await?.backup_keep {
         // After the replica's own retention: a copy it still holds spares a snapshot.
         let outcome = prune::prune_snapshots(
             backend,
@@ -255,7 +260,9 @@ async fn execute(
         .await?;
         run.note_kept(outcome.kept, outcome.kept_total);
     }
-    if let Some(months) = settings.backup_audit_keep_months.filter(|_| resolved.replica) {
+    if resolved.replica
+        && let Some(months) = settings_now(backend, source.cipher).await?.backup_audit_keep_months
+    {
         prune::prune_audit_months(&resolved.backend, months).await?;
     }
     Ok(())

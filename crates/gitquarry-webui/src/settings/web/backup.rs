@@ -322,7 +322,7 @@ pub(crate) async fn handler_settings_backup_get(State(ctx): State_, headers: Hea
         return Ok(resp);
     }
     let (settings, _etag) = storage::settings::get_settings(ctx.backend().as_ref(), &ctx.cipher).await?;
-    let on_replica = replica_mark::is_replica(ctx.backend().as_ref()).await?;
+    let on_replica = replica_mark::is_replica_cached(ctx.backend().as_ref()).await?;
     let runs = report::list_recent(ctx.backend().as_ref(), &ctx.cipher, report::LIST_LIMIT).await?;
     let locale = effective_locale(&ctx, &headers).await;
     let content = render_backup_page(&settings, &runs, on_replica, &csrf_field(&headers), None, locale);
@@ -340,7 +340,7 @@ pub(crate) async fn handler_settings_backup_post(
     require_csrf(&headers, &form.csrf)?;
     let locale = effective_locale(&ctx, &headers).await;
     let (current, etag) = storage::settings::get_settings(ctx.backend().as_ref(), &ctx.cipher).await?;
-    let on_replica = replica_mark::is_replica(ctx.backend().as_ref()).await?;
+    let on_replica = replica_mark::is_replica_cached(ctx.backend().as_ref()).await?;
 
     let settings = match build_backup_settings(&ctx, form, current.clone(), locale) {
         Ok(settings) => settings,
@@ -443,7 +443,7 @@ pub(crate) async fn handler_settings_backup_run_post(
 
     let locale = effective_locale(&ctx, &headers).await;
     let (settings, _etag) = storage::settings::get_settings(ctx.backend().as_ref(), &ctx.cipher).await?;
-    let on_replica = replica_mark::is_replica(ctx.backend().as_ref()).await?;
+    let on_replica = replica_mark::is_replica_cached(ctx.backend().as_ref()).await?;
     let runs = report::list_recent(ctx.backend().as_ref(), &ctx.cipher, report::LIST_LIMIT).await?;
     let started = gitquarry_i18n::web::settings::settings_backup_run_started(locale);
     let content = render_backup_page(

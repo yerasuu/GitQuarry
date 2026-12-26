@@ -9,6 +9,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 /// The call an [`Interrupted`] bucket is interrupted at.
 #[derive(Clone, Copy, PartialEq)]
 pub enum Before {
+    /// Of the whole object, not as a file.
+    Get,
     Put,
     /// Conditional or not.
     Delete,
@@ -60,7 +62,7 @@ impl Interrupted {
     async fn reached(&self, call: Before, key: &str) {
         let on_key = match call {
             Before::Upload => key.starts_with(&self.key),
-            Before::Put | Before::Delete => key == self.key,
+            Before::Get | Before::Put | Before::Delete => key == self.key,
         };
         if call == self.call && on_key {
             if self.calls.fetch_add(1, Ordering::SeqCst) < self.skips {
@@ -83,6 +85,7 @@ impl std::fmt::Debug for Interrupted {
 #[async_trait::async_trait]
 impl Backend for Interrupted {
     async fn get(&self, key: &str) -> anyhow::Result<(Vec<u8>, Option<String>)> {
+        self.reached(Before::Get, key).await;
         self.inner.get(key).await
     }
     async fn put_cas(&self, key: &str, body: Vec<u8>, expected_etag: Option<&str>) -> anyhow::Result<Cas> {

@@ -13,7 +13,7 @@
 //! its operator's call.
 
 use crate::crypto::Cipher;
-use crate::storage::Backend;
+use crate::storage::{Backend, is_stored};
 use anyhow::{Context, Result};
 use gitquarry_wire::time::unix_secs;
 use s3db::Singleton;
@@ -50,14 +50,24 @@ pub(crate) async fn set(dest: &dyn Backend, cipher: &Cipher) -> Result<()> {
     Ok(())
 }
 
-/// Whether `backend` is marked as a replica. A mark that doesn't decrypt still
-/// counts: the caller is about to delete, and an unreadable mark is no
-/// permission to.
+/// Whether `backend` is marked as a replica at this moment, which no read cache
+/// answers: a server started on the bucket before its first mark would go on
+/// deleting from it. A mark that doesn't decrypt still counts: the caller is
+/// about to delete, and an unreadable mark is no permission to.
 ///
 /// # Errors
 ///
 /// The bucket couldn't be read. A caller that deletes must not go on then.
 pub async fn is_replica(backend: &dyn Backend) -> Result<bool> {
+    is_stored(backend, KEY).await.context("looking for the replica mark")
+}
+
+/// [`is_replica`] as the read cache has it, for a page that only says so.
+///
+/// # Errors
+///
+/// The bucket couldn't be read.
+pub async fn is_replica_cached(backend: &dyn Backend) -> Result<bool> {
     let (_mark, etag) = backend.get(KEY).await.context("reading the replica mark")?;
     Ok(etag.is_some())
 }

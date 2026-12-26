@@ -272,6 +272,26 @@ async fn nothing_is_deleted_from_a_replica() {
     assert_eq!(lab.left().await, left);
 }
 
+/// The cache still says that there is no mark.
+#[tokio::test]
+async fn nothing_is_deleted_from_a_bucket_just_marked_as_a_replica() {
+    let lab = Lab::new().await;
+    lab.state(Action::Apply, T0).await;
+    let left = lab.left().await;
+    let server: Arc<dyn Backend> = Arc::new(s3db::CachedBackend::new(
+        Arc::clone(&lab.ctx.backend),
+        s3db::CacheConfig::default(),
+    ));
+    assert_eq!(server.get(replica_mark::KEY).await.unwrap().1, None);
+    let mark = lab.ctx.backend.put_cas(replica_mark::KEY, b"mark".to_vec(), None);
+    mark.await.unwrap();
+
+    let refused = sweep(&server, &lab.ctx.cipher, Action::Apply, LATER).await;
+
+    assert!(refused.unwrap_err().to_string().contains(replica_mark::KEY));
+    assert_eq!(lab.left().await, left);
+}
+
 /// The real backend, where `late` is written when the objects of its repo are
 /// listed on their own: after the scan of the bucket, before the delete.
 #[derive(Debug)]

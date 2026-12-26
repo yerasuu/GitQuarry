@@ -17,7 +17,7 @@ use maud::{Html, html};
 /// The replica mark can't be read.
 pub(crate) async fn mirrors_on_replica(ctx: &gitquarry_core::app::AppContext, section: &str) -> anyhow::Result<bool> {
     match section {
-        "settings_mirrors" | "settings_publish" => replica_mark::is_replica(ctx.backend().as_ref()).await,
+        "settings_mirrors" | "settings_publish" => replica_mark::is_replica_cached(ctx.backend().as_ref()).await,
         _ => Ok(false),
     }
 }

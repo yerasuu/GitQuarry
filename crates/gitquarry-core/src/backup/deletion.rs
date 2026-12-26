@@ -10,7 +10,7 @@ use crate::backup::report::BackupRun;
 use crate::crypto::Cipher;
 use crate::storage::entities::RepoConfig;
 use crate::storage::uid::Uid;
-use crate::storage::{Backend, Cas, get_json, settings};
+use crate::storage::{Backend, Cas, get_json, is_stored, settings};
 use anyhow::{Context, Result, bail};
 use gitquarry_wire::time::unix_secs;
 use gitquarry_wire::without_contents;
@@ -146,7 +146,7 @@ pub(crate) async fn release_purged(
 }
 
 async fn release_one(src: &dyn Backend, dest: &dyn Backend, cipher: &Cipher, key: &str, uid: &str) -> Result<()> {
-    if src.get(key).await.context("reading the source object")?.1.is_some() {
+    if is_stored(src, key).await.context("looking for the source object")? {
         return Ok(());
     }
     // Only a convenience for whoever restores the repo there, so it must not

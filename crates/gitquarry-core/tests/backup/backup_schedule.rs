@@ -9,6 +9,7 @@ use gitquarry_core::crypto::{Cipher, CompressionStrategy};
 use gitquarry_core::storage::Backend;
 use gitquarry_core::storage::entities::ServerSettings;
 use gitquarry_core::storage::settings::put_settings;
+use gitquarry_test_support::interrupted::{Before, Interrupted};
 use gitquarry_test_support::{ctx, no_kept_objects};
 use s3db::{CacheConfig, CachedBackend};
 use std::sync::Arc;
@@ -589,6 +590,71 @@ async fn a_grace_period_another_process_has_just_raised_applies_to_the_run() {
 
     assert_eq!(run.outcome, Outcome::Ok, "{:?} {:?}", run.error, run.failures);
     assert!(stored_at(&replica, &[LFS]).await[0].is_some());
+}
+
+/// `ctx`'s bucket as the server that backs it up has it, where another process stores
+/// `settings` right before `key` is copied.
+fn settings_change_at(ctx: &AppContext, key: &str, settings: ServerSettings, root: &std::path::Path) -> AppContext {
+    let (backend, cipher) = (ctx.backend(), Arc::clone(&ctx.cipher));
+    let change = async move {
+        let (_, etag) = gitquarry_core::storage::settings::get_settings(backend.as_ref(), &cipher)
+            .await
+            .unwrap();
+        put_settings(backend.as_ref(), &settings, etag.as_deref(), &cipher)
+            .await
+            .unwrap();
+    };
+    AppContext {
+        backend: Arc::new(Interrupted::new(ctx.backend(), Before::Get, key, change)),
+        ..gitquarry_test_support::ctx(&root.join("server"))
+    }
+}
+
+#[tokio::test]
+async fn a_retention_raised_during_a_run_applies_to_what_it_prunes() {
+    const LFS: &str = "repos/r1/lfs/oid1";
+    let dir = tempfile::tempdir().unwrap();
+    let settings = ServerSettings {
+        backup_delete_grace_days: Some(0),
+        backup_keep: Some(1),
+        backup_audit_keep_months: Some(1),
+        ..Default::default()
+    };
+    let (ctx, replica) = replicated(dir.path(), settings.clone()).await;
+    let months = [".conf/audit/2024-01/a.json", ".conf/audit/2024-02/b.json"];
+    for key in months {
+        put_sealed(&ctx, key, b"entry").await;
+    }
+    put_stream_sealed(&ctx.backend(), &ctx.cipher, LFS, &patterned(200)).await;
+    let kept = ServerSettings {
+        backup_dest: Some(format!("path:{}", replica.display())),
+        backup_delete_grace_days: Some(30),
+        backup_keep: Some(5),
+        backup_audit_keep_months: Some(12),
+        ..settings.clone()
+    };
+    save_settings(&ctx, &kept).await;
+    let first = schedule::run_once(&ctx, Trigger::Cli, no_kept_objects).await.unwrap();
+    ctx.backend().delete(LFS).await.unwrap();
+    // Notes it as gone, so the next run may delete it.
+    let second = schedule::run_once(&ctx, Trigger::Cli, no_kept_objects).await.unwrap();
+    put_stream_sealed(&ctx.backend(), &ctx.cipher, SMALL_PACK, &patterned(200)).await;
+    let low = ServerSettings {
+        backup_dest: kept.backup_dest.clone(),
+        ..settings
+    };
+    save_settings(&ctx, &low).await;
+    let server = settings_change_at(&ctx, SMALL_PACK, kept, dir.path());
+
+    let run = schedule::run_once(&server, Trigger::Manual, no_kept_objects)
+        .await
+        .unwrap();
+
+    assert_eq!(run.outcome, Outcome::Ok, "{:?} {:?}", run.error, run.failures);
+    let snapshots = [first, second].map(|run| format!(".conf/backups/{}/.conf/global.json", run.snapshot_id.unwrap()));
+    let keys = [SMALL_PACK, LFS, months[0], months[1], &snapshots[0], &snapshots[1]];
+    let held: Vec<_> = stored_at(&replica, &keys).await.iter().map(Option::is_some).collect();
+    assert_eq!(held, [true; 6], "{keys:?}");
 }
 
 #[tokio::test]

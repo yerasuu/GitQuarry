@@ -39,10 +39,6 @@ use tracing::{debug, warn};
 /// The replica mark, the repo's config, its list of mirrors or its lease
 /// can't be read.
 pub async fn sync_repo_mirrors(ctx: &AppContext, resolved: &ResolvedRepo, trigger: SyncTrigger) -> Result<()> {
-    if replica_mark::is_replica(ctx.backend().as_ref()).await? {
-        debug!(repo = %resolved.uid, ?trigger, "mirrors not synced: this bucket is a backup's replica");
-        return Ok(());
-    }
     // From the moment the proxy is told to stop routing here, the instance
     // taking over is the one that syncs.
     if ctx.shutdown.is_withdrawn() {
@@ -61,8 +57,13 @@ pub async fn sync_repo_mirrors(ctx: &AppContext, resolved: &ResolvedRepo, trigge
     }
     let mut mirrors = crate::domain::list(ctx, &resolved.uid).await?;
     // Every repo served comes through here and most have no mirror: those
-    // must not pay for a lease.
+    // must not pay for a lease, nor for a look at the replica mark, which no
+    // cache answers.
     if !mirrors.iter().any(|mirror| mirror.enabled) {
+        return Ok(());
+    }
+    if replica_mark::is_replica(ctx.backend().as_ref()).await? {
+        debug!(repo = %resolved.uid, ?trigger, "mirrors not synced: this bucket is a backup's replica");
         return Ok(());
     }
     let Some(lease) = sweep_lease::try_take(ctx, &resolved.uid).await? else {

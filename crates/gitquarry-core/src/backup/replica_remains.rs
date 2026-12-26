@@ -8,7 +8,8 @@ use crate::backup::report::BackupRun;
 use crate::backup::restore_blobs;
 use crate::crypto::Cipher;
 use crate::domain::repo_redirect;
-use crate::storage::{Backend, Cas, settings};
+use crate::storage::uncached::Uncached;
+use crate::storage::{Backend, Cas, is_stored, settings};
 use anyhow::{Context, Result};
 use futures::stream::{self, Stream, TryStreamExt};
 use gitquarry_wire::without_contents;
@@ -103,12 +104,14 @@ pub(super) async fn drop_ended_redirects(
     run: &mut BackupRun,
 ) -> Result<()> {
     let prefix = settings::repo_redirect_prefix();
+    // Another process may have just taken or freed one of the names.
+    let live = Uncached(Arc::clone(src));
     let mut keys = std::pin::pin!(only_at_backup(src, dest, "", &prefix));
     while let Some(key) = keys.try_next().await? {
         let Some(former) = key.strip_prefix(&prefix).and_then(settings::indexed_repo_name) else {
             continue;
         };
-        match drop_if_ended(src.as_ref(), dest.as_ref(), cipher, &key, &former).await {
+        match drop_if_ended(&live, dest.as_ref(), cipher, &key, &former).await {
             Ok(false) => {}
             Ok(true) => info!(
                 former,
@@ -120,13 +123,7 @@ pub(super) async fn drop_ended_redirects(
     Ok(())
 }
 
-async fn drop_if_ended(
-    src: &dyn Backend,
-    dest: &dyn Backend,
-    cipher: &Cipher,
-    key: &str,
-    former: &str,
-) -> Result<bool> {
+async fn drop_if_ended(src: &Uncached, dest: &dyn Backend, cipher: &Cipher, key: &str, former: &str) -> Result<bool> {
     let Some((uid, etag)) = settings::repo_redirect_entry(dest, cipher, former)
         .await
         .context("reading the replica's copy")?
@@ -141,7 +138,7 @@ async fn drop_if_ended(
     }
     // After the check above: a holder that has moved away since left a redirect
     // of its own before it let go of the name.
-    if src.get(key).await.context("reading the source object")?.1.is_some() {
+    if is_stored(src, key).await.context("looking for the source object")? {
         return Ok(false);
     }
     Ok(settings::delete_repo_redirect_at(dest, former, &etag)

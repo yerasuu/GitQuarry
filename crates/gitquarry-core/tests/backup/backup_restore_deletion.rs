@@ -11,6 +11,7 @@ use gitquarry_core::mirror::deleted_repo_sweep;
 use gitquarry_core::storage::entities::{RepoConfig, ServerSettings, Visibility};
 use gitquarry_core::storage::settings;
 use gitquarry_test_support::{backend, ctx, no_kept_objects};
+use s3db::{CacheConfig, CachedBackend};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -293,4 +294,32 @@ async fn a_replica_put_in_service_keeps_the_repos_purged_from_the_original() {
         uid: purged.uid,
     };
     repo::restore(&promoted, &kept).await.unwrap();
+}
+
+/// The server that backs up still has the deletion in its cache when a command
+/// purges the repo.
+#[tokio::test]
+async fn a_replica_does_not_purge_a_repo_that_another_process_has_just_purged() {
+    let dir = tempfile::tempdir().unwrap();
+    let live = ctx(&dir.path().join("live"));
+    let replica = replicated_to(&live, dir.path()).await;
+    let purged = long_deleted(&live, "team/purged").await;
+    backup(&live).await;
+    let server = AppContext {
+        backend: Arc::new(CachedBackend::new(live.backend(), CacheConfig::default())),
+        ..ctx(&dir.path().join("server"))
+    };
+    let deletions = live.backend().list_prefix(".conf/index/repo-deleted/").await.unwrap();
+    assert!(!deletions.is_empty());
+    for (key, _size) in deletions {
+        server.backend().get(&key).await.unwrap();
+    }
+    repo::purge(&live, &purged, "team/purged").await.unwrap();
+
+    backup(&server).await;
+
+    let left = settings::list_deleted_repo_uids(backend(&replica).as_ref())
+        .await
+        .unwrap();
+    assert!(left.is_empty(), "serving the replica would purge {left:?}");
 }
