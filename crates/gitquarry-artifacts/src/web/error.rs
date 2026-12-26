@@ -8,6 +8,7 @@ use crate::error::Refused;
 use crate::storage::cas::Contended;
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
+use gitquarry_config::ConditionalDeleteRefused;
 use gitquarry_wire::artifacts::NO_SUCH_PACKAGE_HINT;
 use gitquarry_wire::without_contents;
 use serde::Serialize;
@@ -196,7 +197,8 @@ impl From<TryAcquireError> for ApiError {
 
 /// A [`Refused`] is the client's to act on and says so; a [`CoreUnavailable`]
 /// is a 502 and a [`Contended`] a 503 to retry. Anything else can quote an S3 key or core's URL, so it is
-/// logged in full and answered with a fixed sentence.
+/// logged in full and answered with a fixed sentence, which for a
+/// [`ConditionalDeleteRefused`] says what an operator has to do.
 impl From<anyhow::Error> for ApiError {
     fn from(err: anyhow::Error) -> Self {
         if let Some(refused) = err.downcast_ref::<Refused>() {
@@ -211,6 +213,11 @@ impl From<anyhow::Error> for ApiError {
             return ApiError::new(ErrorCode::CoreUnavailable, "gitquarry-core request failed");
         }
         tracing::error!(target: "gitquarry_artifacts::web", error = %without_contents(&err), "package request failed");
+        if err.is::<ConditionalDeleteRefused>() {
+            return ApiError::new(ErrorCode::Internal, "the bucket refused the delete").with_hint(
+                "an operator has to set `allow_unconditional_delete` in gitquarry-artifacts.toml, see docs/configuration.md",
+            );
+        }
         ApiError::new(ErrorCode::Internal, "internal error")
     }
 }

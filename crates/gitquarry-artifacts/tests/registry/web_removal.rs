@@ -12,13 +12,14 @@ use gitquarry_artifacts::core_client::CoreClient;
 use gitquarry_artifacts::state::ArtifactsState;
 use gitquarry_artifacts::storage::quota;
 use gitquarry_artifacts::web::router;
+use gitquarry_test_support::fake_s3::FakeS3;
 use gitquarry_wire::artifacts::{
     CALLER_HEADER, NAMESPACE_HEADER, NPM_REGISTRY_URL_HEADER, NamespaceOwner, NamespacePermissionRequest, OWNER_HEADER,
     PackageRemovalReport, PermissionLevel,
 };
 use gitquarry_wire::ipc::{AcceptedTokens, INTERNAL_TOKEN_HEADER};
 use gitquarry_wire::{Uid, WIRE_PROTOCOL_VERSION, WIRE_VERSION_HEADER};
-use s3db::{LocalBackend, LocalEngine, LocalParams};
+use s3db::{Backend, BackendConfig, LocalBackend, LocalEngine, LocalParams};
 use serde_json::{Value, json};
 use sha1::Sha1;
 use sha2::{Digest, Sha512};
@@ -84,9 +85,13 @@ impl Env {
     async fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
         let backend = LocalBackend::new(&LocalParams::new(dir.path().to_string_lossy(), LocalEngine::Redb));
+        Self::over(Arc::new(backend), dir).await
+    }
+
+    async fn over(backend: Arc<dyn Backend>, dir: tempfile::TempDir) -> Self {
         let reports = Reports::default();
         let state = Arc::new(ArtifactsState::new(
-            Arc::new(backend),
+            backend,
             Arc::new(s3db_crypto::Cipher::derive("test passphrase", &[31u8; s3db_crypto::SALT_LEN]).unwrap()),
             CoreClient::new(fake_core(Arc::clone(&reports)).await, TOKEN.to_string()).unwrap(),
             LIMITS,
@@ -237,6 +242,22 @@ async fn npm_unpublish_of_the_whole_package_frees_everything_it_used() {
     };
     assert!(report.removal.package_removed);
     assert_eq!(report.removal.versions, ["1.0.0", "1.1.0"]);
+}
+
+/// As MinIO and R2 do until an operator says otherwise.
+#[tokio::test]
+async fn an_unpublish_the_bucket_refuses_names_the_key_that_allows_it() {
+    let bucket = FakeS3::start().await;
+    let backend = gitquarry_config::open_bucket(&BackendConfig::S3(bucket.params())).unwrap();
+    let env = Env::over(backend, tempfile::tempdir().unwrap()).await;
+    env.publish("1.0.0").await;
+    let doc = env.packument().await;
+
+    let (status, answer) = env.delete(&format!("{PAD}/-rev/{}", rev(&doc)), "max").await;
+
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{answer}");
+    let hint = answer["hint"].as_str().unwrap_or_default();
+    assert!(hint.contains("allow_unconditional_delete"), "{answer}");
 }
 
 #[tokio::test]

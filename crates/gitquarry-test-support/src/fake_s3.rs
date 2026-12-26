@@ -6,7 +6,8 @@ use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{any, get};
-use s3db::S3Params;
+use gitquarry_core::app::AppContext;
+use s3db::{BackendConfig, S3Params};
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
@@ -52,6 +53,15 @@ impl FakeS3 {
         params
     }
 
+    /// `ctx` over this endpoint, opened as a server opens it when its config
+    /// doesn't set `allow_unconditional_delete`.
+    pub fn serve(&self, ctx: AppContext) -> AppContext {
+        AppContext {
+            backend: gitquarry_config::open_bucket(&BackendConfig::S3(self.params())).expect("opening the fake S3"),
+            ..ctx
+        }
+    }
+
     /// The next `PUT` is stored and answered with a 500, as when a proxy loses
     /// the answer on its way back.
     pub fn lose_next_put_reply(&self) {
@@ -81,6 +91,25 @@ async fn list(
     )
 }
 
+/// The object in an `aws-chunked` body, how the SDK sends what it streams from
+/// a file: `<hex size>[;signature]\r\n<data>\r\n` until a size of 0.
+fn without_chunk_framing(body: &[u8]) -> Bytes {
+    let mut object = Vec::with_capacity(body.len());
+    let mut rest = body;
+    while let Some(line_end) = rest.windows(2).position(|pair| pair == b"\r\n") {
+        let line = std::str::from_utf8(&rest[..line_end]).expect("a chunk size line");
+        let size = line.split(';').next().unwrap_or_default();
+        let size = usize::from_str_radix(size, 16).expect("a chunk size");
+        if size == 0 {
+            break;
+        }
+        let data = line_end + 2;
+        object.extend_from_slice(&rest[data..data + size]);
+        rest = &rest[data + size + 2..];
+    }
+    object.into()
+}
+
 async fn object(
     State(objects): State<Arc<Mutex<Objects>>>,
     method: Method,
@@ -99,6 +128,11 @@ async fn object(
             }
             objects.written += 1;
             let etag = format!("\"{}\"", objects.written);
+            let body = if headers.contains_key("x-amz-decoded-content-length") {
+                without_chunk_framing(&body)
+            } else {
+                body
+            };
             objects.by_key.insert(key, (etag.clone(), body));
             if std::mem::take(&mut objects.lose_next_put_reply) {
                 return StatusCode::INTERNAL_SERVER_ERROR.into_response();

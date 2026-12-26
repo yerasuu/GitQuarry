@@ -135,3 +135,7 @@ msg!(
         Locale::En => "internal server error",
     }
 );
+msg!(delete_refused_by_bucket() {
+    Locale::Es => "El bucket ha rechazado el borrado: quien administra la instancia tiene que activar `allow_unconditional_delete` (docs/configuration.md).",
+    Locale::En => "The bucket refused the delete: an operator has to set `allow_unconditional_delete` (docs/configuration.md).",
+});

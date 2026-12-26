@@ -15,6 +15,7 @@ use gitquarry_core::config::Config;
 use gitquarry_core::crypto::bootstrap;
 use gitquarry_core::storage;
 use gitquarry_wire::without_contents;
+use s3db::BackendConfig;
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -38,6 +39,9 @@ that binary starts with. What would stop it from starting is a failure if
 gitquarry.toml enables the module, and a warning if it doesn't or if the file
 or one of its secrets is out of reach from here (another user's, or an env:
 variable only the module's service sets). A module's own bucket isn't opened.
+
+A bucket on an endpoint that may lack conditional deletes is a warning while
+allow_unconditional_delete is not set.
 
 PATH defaults to the usual lookup: $GITQUARRY_CONFIG, ./gitquarry.toml, the
 git root's gitquarry.toml, then the user config dir.
@@ -197,7 +201,8 @@ async fn check(explicit: Option<PathBuf>, report: &mut Report) {
             .map(|s| (&s.internal_token, s.internal_token_previous.as_ref())),
         gitquarry_federation::config::Config::resolve_path(),
         |path| {
-            gitquarry_federation::config::Config::load_from(path).map(|c| (c.internal_token, c.internal_token_previous))
+            gitquarry_federation::config::Config::load_from(path)
+                .map(|c| (c.internal_token, c.internal_token_previous, c.backend))
         },
         report,
     );
@@ -208,7 +213,8 @@ async fn check(explicit: Option<PathBuf>, report: &mut Report) {
             .map(|s| (&s.internal_token, s.internal_token_previous.as_ref())),
         gitquarry_config::tracker::Config::resolve_path(),
         |path| {
-            gitquarry_config::tracker::Config::load_from(path).map(|c| (c.internal_token, c.internal_token_previous))
+            gitquarry_config::tracker::Config::load_from(path)
+                .map(|c| (c.internal_token, c.internal_token_previous, c.backend))
         },
         report,
     );
@@ -219,7 +225,8 @@ async fn check(explicit: Option<PathBuf>, report: &mut Report) {
             .map(|s| (&s.internal_token, s.internal_token_previous.as_ref())),
         gitquarry_config::artifacts::Config::resolve_path(),
         |path| {
-            gitquarry_config::artifacts::Config::load_from(path).map(|c| (c.internal_token, c.internal_token_previous))
+            gitquarry_config::artifacts::Config::load_from(path)
+                .map(|c| (c.internal_token, c.internal_token_previous, c.backend))
         },
         report,
     );
@@ -331,6 +338,27 @@ async fn check_bucket(config: &Config, name: &str, report: &mut Report) {
         ),
         Err(e) => report.line(Status::Fail, &check, without_contents(&e)),
     }
+    if let Ok(bucket) = config.bucket(name) {
+        warn_conditional_deletes(&check, &bucket.backend, report);
+    }
+}
+
+/// Whether the endpoint has conditional deletes is only known by making one,
+/// which this command doesn't: AWS itself has them, any other may not.
+fn warn_conditional_deletes(check: &str, backend: &BackendConfig, report: &mut Report) {
+    let may_lack_them = match backend {
+        BackendConfig::S3(s3) => s3.endpoint_url.is_some() && !s3.allow_unconditional_delete,
+        BackendConfig::R2(r2) => !r2.allow_unconditional_delete,
+        _ => false,
+    };
+    if may_lack_them {
+        report.line(
+            Status::Warn,
+            check,
+            "allow_unconditional_delete is not set: on an endpoint without conditional deletes (MinIO, R2) \
+             revoking a token and deleting a user, a group or a package fail (docs/configuration.md)",
+        );
+    }
 }
 
 /// Why the config a module's binary reads can't be judged from here: that
@@ -359,13 +387,13 @@ fn out_of_reach(path: &Path) -> Option<String> {
 
 /// `section` is the module's `internal_token` and `internal_token_previous`
 /// in `gitquarry.toml`, `None` when its section is absent. `load` reads those
-/// two from the file at `own_path` as the module's binary does at startup, so
+/// two and the bucket from the file at `own_path` as the module's binary does at startup, so
 /// what it refuses is what stops that binary.
 fn check_module(
     module: &str,
     section: Option<(&Secret, Option<&Secret>)>,
     own_path: Result<PathBuf>,
-    load: impl FnOnce(&Path) -> Result<(Secret, Option<Secret>)>,
+    load: impl FnOnce(&Path) -> Result<(Secret, Option<Secret>, BackendConfig)>,
     report: &mut Report,
 ) {
     let state = if section.is_some() { "valid" } else { "absent" };
@@ -382,7 +410,7 @@ fn check_module(
         Ok(path) => return report.line(Status::Ok, &check, format_args!("not found ({})", path.display())),
         Err(e) => return report.line(Status::Ok, &check, format_args!("not found ({e:#})")),
     };
-    let (own_token, own_previous) = match load(&path) {
+    let (own_token, own_previous, backend) = match load(&path) {
         Ok(own) => own,
         Err(e) => {
             if let Some(why) = out_of_reach(&path) {
@@ -396,6 +424,7 @@ fn check_module(
     };
     let shown = path.display();
     warn_unrotated(&check, &shown.to_string(), &own_token, own_previous.as_ref(), report);
+    warn_conditional_deletes(&check, &backend, report);
     match section {
         Some((core, _)) if core.expose() != own_token.expose() => report.line(
             Status::Warn,

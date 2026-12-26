@@ -25,6 +25,7 @@ use gitquarry_core::auth::domain::pat::{
     DEFAULT_LIFETIME_DAYS, GrantError, Lifetime, LifetimeError, MAX_LIFETIME_DAYS,
 };
 use gitquarry_core::auth::entities::{ApiGrant, ApiScope, Permission, PersonalAccessToken, User};
+use gitquarry_core::storage::ConditionalDeleteRefused;
 use gitquarry_core::storage::settings;
 use gitquarry_core::storage::uid::Uid;
 use gitquarry_core::validate::validate_tree_path;
@@ -352,10 +353,15 @@ async fn revoke_token(
         return Ok(t::token_revoked(locale));
     };
     tracing::error!(target: "gitquarry_webui::pat", error = %without_contents(&error), "couldn't revoke a token");
-    Err(match left {
+    let outcome = match left {
         Ok(Some(_)) => t::revoke_failed(locale),
         Ok(None) => t::revoke_copy_left(locale),
         Err(e) => failed(&e, locale),
+    };
+    Err(if error.is::<ConditionalDeleteRefused>() {
+        format!("{outcome} {}", gitquarry_i18n::shared::delete_refused_by_bucket(locale))
+    } else {
+        outcome
     })
 }
 

@@ -2,6 +2,7 @@
 
 mod auth_web_appearance;
 mod auth_web_avatar;
+mod auth_web_delete_refused;
 mod auth_web_favorites;
 mod auth_web_group;
 mod auth_web_groups;

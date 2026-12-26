@@ -2,6 +2,7 @@
 
 use axum::http::{StatusCode, header};
 use axum::response::{Html, IntoResponse, Response};
+use gitquarry_core::storage::ConditionalDeleteRefused;
 use gitquarry_wire::without_contents;
 use tracing::error;
 
@@ -126,7 +127,7 @@ impl AppError {
     /// blindsided by markup on the one path where it can't happen.
     pub(crate) fn into_plain_response(self) -> Response {
         if self.status.is_server_error() {
-            error!(error = %self.error, "UI web request failed");
+            error!(error = %without_contents(&self.error), "UI web request failed");
         }
         let msg = self.client_message(gitquarry_i18n::Locale::DEFAULT);
         (self.status, [(header::CONTENT_TYPE, "text/plain; charset=utf-8")], msg).into_response()
@@ -146,9 +147,13 @@ impl AppError {
     /// happened to bubble up — git's stderr (which quotes `GIT_DIR` paths),
     /// an S3 key, a bucket name, a backend endpoint URL. The full chain
     /// still reaches the operator through the `error!` log next to every
-    /// call of this; the client gets a fixed sentence. A 503 is only ever
-    /// built by [`Self::service_unavailable`], never by that conversion.
+    /// call of this; the client gets a fixed sentence, which for a
+    /// [`ConditionalDeleteRefused`] says what an operator has to do. A 503 is
+    /// only ever built by [`Self::service_unavailable`], never by that conversion.
     fn client_message(&self, locale: gitquarry_i18n::Locale) -> String {
+        if self.error.is::<ConditionalDeleteRefused>() {
+            return gitquarry_i18n::shared::delete_refused_by_bucket(locale);
+        }
         if self.status.is_server_error() && self.status != StatusCode::SERVICE_UNAVAILABLE {
             gitquarry_i18n::shared::internal_error(locale)
         } else {
@@ -160,7 +165,7 @@ impl AppError {
 impl IntoResponse for AppError {
     fn into_response(mut self) -> Response {
         if self.status.is_server_error() {
-            error!(error = %self.error, "UI web request failed");
+            error!(error = %without_contents(&self.error), "UI web request failed");
         }
         // `303` rather than axum's `307` default: the browser has to follow
         // this with a GET, otherwise it would repeat the POST that just

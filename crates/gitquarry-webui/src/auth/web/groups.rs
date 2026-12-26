@@ -29,9 +29,10 @@ use axum::response::{IntoResponse, Redirect, Response};
 use gitquarry_core::auth::access;
 use gitquarry_core::auth::domain;
 use gitquarry_core::auth::entities::{Group, Permission, User};
-use gitquarry_core::storage::Cas;
 use gitquarry_core::storage::uid::Uid;
+use gitquarry_core::storage::{Cas, ConditionalDeleteRefused};
 use gitquarry_core::validate::validate_repo_description;
+use gitquarry_wire::without_contents;
 use maud::{Html, html};
 use std::collections::HashMap;
 
@@ -343,7 +344,12 @@ async fn apply_groups_action(
                 )));
             }
             if let Err(e) = domain::group::delete(ctx, &form.name, locale).await {
-                return Ok(Err(e.to_string()));
+                return Ok(Err(if e.is::<ConditionalDeleteRefused>() {
+                    tracing::error!(target: "gitquarry_webui::groups", error = %without_contents(&e), "couldn't delete a group");
+                    gitquarry_i18n::shared::delete_refused_by_bucket(locale)
+                } else {
+                    e.to_string()
+                }));
             }
             Ok(Ok(Cas::Ok))
         }

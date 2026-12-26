@@ -34,6 +34,7 @@ pub const INDEX_PREFIX: &str = ".conf/index";
 // the encrypted-JSON primitives (`get_json`/`put_json`/etc) now live in the
 // `s3db` crate — re-exported here so every existing call site keeps working
 // unchanged.
+pub use gitquarry_config::ConditionalDeleteRefused;
 pub use s3db::{Backend, Cas, get_json, list_all_keys, put_json};
 
 /// Turns a delete the bucket answered but didn't carry out into an error; the

@@ -14,6 +14,7 @@ use gitquarry_core::auth::entities::{ApiGrant, ApiScope, Permission, User};
 use gitquarry_core::storage::audit;
 use gitquarry_core::storage::entities::Visibility;
 use gitquarry_core::storage::uid::Uid;
+use gitquarry_test_support::fake_s3::FakeS3;
 use gitquarry_test_support::{Page, account, send};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -177,6 +178,29 @@ async fn the_owner_lists_and_views_their_own_tokens_and_never_a_secret() {
     assert_eq!(json(&second)["items"].as_array().unwrap().len(), 1);
     assert_eq!(json(&second)["next_cursor"], Value::Null);
     assert_ne!(json(&first)["items"][0]["uid"], json(&second)["items"][0]["uid"]);
+}
+
+/// On MinIO or R2 as they come: the token stays active, which is no time to
+/// answer with a bare "internal error".
+#[tokio::test]
+async fn a_revocation_the_bucket_refuses_names_the_key_that_allows_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let bucket = FakeS3::start().await;
+    let env = Env {
+        ctx: Arc::new(bucket.serve(gitquarry_test_support::ctx(dir.path()))),
+    };
+    let alice = env.user("alice", false).await;
+    let token = env.api_token(&alice.uid, WRITE, BTreeMap::new(), BTreeMap::new()).await;
+
+    let page = env
+        .call(Method::DELETE, &format!("/_api/v1/tokens/{}", token.uid), &token, None)
+        .await;
+
+    assert_eq!(page.status, StatusCode::INTERNAL_SERVER_ERROR, "{}", page.body);
+    assert_eq!(json(&page)["code"], "internal");
+    let hint = json(&page)["hint"].to_string();
+    assert!(hint.contains("allow_unconditional_delete"), "{}", page.body);
+    assert!(env.exists(&token).await);
 }
 
 #[tokio::test]

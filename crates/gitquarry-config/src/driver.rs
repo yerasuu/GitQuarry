@@ -38,6 +38,22 @@ pub(crate) fn build_driver(config: &BackendConfig) -> Result<Arc<dyn Backend>> {
     }))
 }
 
+/// In the chain of an error of a conditional delete that the endpoint can't
+/// make: nothing was deleted, and it goes on failing until an operator sets
+/// `allow_unconditional_delete`. Look for it with `anyhow::Error::is`, to say so
+/// to whoever asked for the delete.
+#[derive(Debug)]
+pub struct ConditionalDeleteRefused;
+
+impl std::fmt::Display for ConditionalDeleteRefused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(
+            "conditional delete refused: for an endpoint without them (MinIO, R2), see \
+             `allow_unconditional_delete` in docs/configuration.md",
+        )
+    }
+}
+
 #[derive(Debug)]
 struct RemoteDriver {
     inner: Arc<dyn Backend>,
@@ -107,10 +123,7 @@ impl Backend for RemoteDriver {
             Err(refused) if is_permanent(&refused) && self.allow_unconditional_delete => {
                 self.delete_after_a_look(key, expected_etag).await
             }
-            Err(refused) if is_permanent(&refused) => Err(refused).context(
-                "conditional delete refused: for an endpoint without them (MinIO, R2), see \
-                 `allow_unconditional_delete` in docs/configuration.md",
-            ),
+            Err(refused) if is_permanent(&refused) => Err(refused).context(ConditionalDeleteRefused),
             deleted => deleted,
         }
     }

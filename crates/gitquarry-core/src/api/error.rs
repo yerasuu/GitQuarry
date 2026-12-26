@@ -1,5 +1,7 @@
+use crate::storage::ConditionalDeleteRefused;
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
+use gitquarry_wire::without_contents;
 use serde::Serialize;
 use std::borrow::Cow;
 use tracing::error;
@@ -291,9 +293,15 @@ impl ApiError {
 
     /// Logs `err` and answers with a generic message: a storage or
     /// decryption failure can name keys and internals the caller has no
-    /// business seeing.
+    /// business seeing. A [`ConditionalDeleteRefused`] is the exception, since
+    /// retrying never helps and the operator may be the one asking.
     pub fn internal(err: &anyhow::Error) -> Self {
-        error!(error = %err, "api request failed");
+        error!(error = %without_contents(err), "api request failed");
+        if err.is::<ConditionalDeleteRefused>() {
+            return ApiError::new(ErrorCode::Internal, "the bucket refused the delete").with_hint(
+                "an operator has to set `allow_unconditional_delete` for the bucket, see docs/configuration.md",
+            );
+        }
         ApiError::new(ErrorCode::Internal, "internal error")
     }
 

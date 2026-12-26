@@ -305,6 +305,38 @@ fn an_uninitialised_bucket_is_reported_and_left_alone() {
     }
 }
 
+/// The startup log says so too, but by then the deploy is done.
+#[test]
+fn an_endpoint_that_may_lack_conditional_deletes_warns_until_the_key_is_set() {
+    let s = Setup::new();
+    let path = s.path("gitquarry.toml");
+    let bucket = format!(
+        "driver = \"s3\"\nbucket = \"b\"\nregion = \"us-east-1\"\nendpoint_url = \"http://127.0.0.1:9\"\n\
+         allow_insecure_http = true\naccess_key_id = \"id\"\nsecret_access_key = {TOKEN:?}\n\
+         passphrase = {PASSPHRASE:?}\n"
+    );
+    let module = bucket.clone()
+        + &format!(
+            "listen = \"127.0.0.1:2\"\ncore_internal_url = \"http://127.0.0.1:1/_internal\"\n\
+             internal_token = {MODULE_TOKEN:?}\n"
+        );
+    let fast = "[buckets.main.resilience]\nmax_retries = 0\n";
+    for (key, warned) in [("", true), ("allow_unconditional_delete = true\n", false)] {
+        write_private(&path, format!("[buckets.main]\n{bucket}{key}{fast}")).unwrap();
+        write_private(s.path("gitquarry-artifacts.toml"), format!("{module}{key}")).unwrap();
+
+        let out = s.check(&path, |_| {});
+
+        assert_clean(&out);
+        for check in ["bucket main", "artifacts-config"] {
+            let found = stdout_lines(&out)
+                .iter()
+                .any(|l| l.starts_with(&format!("warn {check}: allow_unconditional_delete is not set")));
+            assert_eq!(found, warned, "{check}: {}", text(&out));
+        }
+    }
+}
+
 /// The TOML parser quotes the line it stops at; that line may be a literal
 /// secret, so only its number is reported.
 #[test]
