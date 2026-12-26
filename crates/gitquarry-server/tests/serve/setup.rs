@@ -6,6 +6,7 @@ use gitquarry::setup::{self, Prefill, WizardOutcome};
 use gitquarry_core::auth::access;
 use gitquarry_core::config::{BackendConfig, BucketConfig, LocalEngine, LocalParams, S3Params};
 use gitquarry_core::shutdown::Grace;
+use gitquarry_test_support::fake_s3::FakeS3;
 use gitquarry_test_support::module_process::HeldRequest;
 use gitquarry_wire::shutdown::Signals;
 use std::path::Path;
@@ -294,6 +295,93 @@ async fn a_blank_secret_is_reused_only_for_the_same_destination() {
     assert_eq!(status, 400);
     assert!(
         !html.contains("is empty") && !html.contains("can&#39;t be empty"),
+        "{html}"
+    );
+}
+
+/// A bucket on MinIO at an `http://` endpoint, as set up by hand: submitting the
+/// form as it came must neither ask for the secret again nor refuse the endpoint.
+#[tokio::test]
+async fn resubmitting_the_form_keeps_what_an_http_endpoint_needs() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut params = FakeS3::start().await.params();
+    params.allow_unconditional_delete = true;
+    let endpoint = params.endpoint_url.clone().unwrap();
+    let prefill = Prefill {
+        name: "main".to_string(),
+        bucket_cfg: BucketConfig {
+            backend: BackendConfig::S3(params),
+            passphrase: "hunter2".to_string().into(),
+            resilience: Default::default(),
+        },
+    };
+    let wizard = start(&dir.path().join("gitquarry.toml"), Some(prefill)).await;
+    let html = wizard.get().await;
+    let shown = html.contains(r#"name="s3_allow_unconditional_delete" value="1" checked"#);
+
+    let mut fields = with_admin(&[
+        ("driver", "s3"),
+        ("s3_bucket", "bucket"),
+        ("s3_region", "us-east-1"),
+        ("s3_endpoint_url", &endpoint),
+        ("s3_access_key_id", "id"),
+        ("s3_path_style", "1"),
+        ("s3_allow_unconditional_delete", "1"),
+    ]);
+    fields.retain(|(k, _)| *k != "passphrase");
+    let (status, html) = wizard.post(&fields).await;
+    assert_eq!(status, 200, "{html}");
+    assert!(shown);
+
+    let outcome = wizard.handle.await.unwrap().unwrap();
+    let BackendConfig::S3(kept) = &outcome.bucket_cfg.backend else {
+        panic!("another driver");
+    };
+    assert!(kept.allow_insecure_http && kept.allow_unconditional_delete);
+}
+
+/// The opt-in to plain http is for the endpoint it was written for.
+#[tokio::test]
+async fn an_http_endpoint_other_than_the_stored_one_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut prefill = s3_prefill();
+    let BackendConfig::S3(params) = &mut prefill.bucket_cfg.backend else {
+        panic!("another driver");
+    };
+    params.endpoint_url = Some("http://127.0.0.1:1".to_string());
+    params.allow_insecure_http = true;
+    let wizard = start(&dir.path().join("gitquarry.toml"), Some(prefill)).await;
+    let (status, html) = wizard
+        .post(&with_admin(&[
+            ("driver", "s3"),
+            ("s3_bucket", "my-bucket"),
+            ("s3_region", "us-east-1"),
+            ("s3_endpoint_url", "http://127.0.0.1:2"),
+            ("s3_access_key_id", "AKIA"),
+            ("s3_secret_access_key", "s"),
+            ("s3_path_style", "1"),
+        ]))
+        .await;
+    assert_eq!(status, 400);
+    assert!(html.contains("allow_insecure_http"), "{html}");
+}
+
+#[tokio::test]
+async fn unconditional_deletes_can_be_chosen_in_the_form() {
+    let dir = tempfile::tempdir().unwrap();
+    let wizard = start(&dir.path().join("gitquarry.toml"), None).await;
+    let html = wizard.get().await;
+    for field in ["s3_allow_unconditional_delete", "r2_allow_unconditional_delete"] {
+        assert!(html.contains(&format!(r#"name="{field}" value="1" >"#)), "{html}");
+    }
+
+    // Refused for its missing bucket, so it comes back as it was sent.
+    let (status, html) = wizard
+        .post(&with_admin(&[("driver", "r2"), ("r2_allow_unconditional_delete", "1")]))
+        .await;
+    assert_eq!(status, 400);
+    assert!(
+        html.contains(r#"name="r2_allow_unconditional_delete" value="1" checked"#),
         "{html}"
     );
 }

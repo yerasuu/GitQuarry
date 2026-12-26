@@ -507,8 +507,8 @@ ignores it and R2 may. There such a delete is refused with an error that names
 the key below, nothing is deleted, and the server logs a warning at startup.
 
 `allow_unconditional_delete = true` in the `[buckets.<name>]` of an `s3` or `r2`
-driver, and beside `driver` in `gitquarry-tracker.toml`,
-`gitquarry-artifacts.toml` and `gitquarry-federation.toml`, makes them work: the
+driver (the setup page's "unconditional deletes" box), and beside `driver` in
+`gitquarry-tracker.toml`, `gitquarry-artifacts.toml` and `gitquarry-federation.toml`, makes them work: the
 object is read again and, if it hasn't changed, deleted with a plain request. The
 cost is that a change landing between those two requests is lost although it was
 reported as saved. It is `false` by default and changes nothing on an endpoint

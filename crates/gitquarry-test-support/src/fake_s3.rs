@@ -2,10 +2,10 @@
 
 use axum::Router;
 use axum::body::Bytes;
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use axum::routing::any;
+use axum::routing::{any, get};
 use s3db::S3Params;
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -20,8 +20,8 @@ struct Objects {
     lose_next_put_reply: bool,
 }
 
-/// Objects by key, without listings, range reads or multipart uploads. It serves
-/// until the test's runtime ends.
+/// Objects by key, without range reads or multipart uploads, and with listings of a
+/// single page. It serves until the test's runtime ends.
 pub struct FakeS3 {
     addr: SocketAddr,
     objects: Arc<Mutex<Objects>>,
@@ -31,6 +31,8 @@ impl FakeS3 {
     pub async fn start() -> Self {
         let objects = Arc::<Mutex<Objects>>::default();
         let app = Router::new()
+            .route(&format!("/{BUCKET}"), get(list))
+            .route(&format!("/{BUCKET}/"), get(list))
             .route(&format!("/{BUCKET}/{{*key}}"), any(object))
             .with_state(Arc::clone(&objects));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
@@ -55,6 +57,28 @@ impl FakeS3 {
     pub fn lose_next_put_reply(&self) {
         self.objects.lock().expect("the fake S3 objects").lose_next_put_reply = true;
     }
+}
+
+async fn list(
+    State(objects): State<Arc<Mutex<Objects>>>,
+    Query(query): Query<HashMap<String, String>>,
+) -> impl IntoResponse {
+    let prefix = query.get("prefix").map_or("", String::as_str);
+    let objects = objects.lock().expect("the fake S3 objects");
+    let mut keys: Vec<_> = objects
+        .by_key
+        .iter()
+        .filter(|(key, _)| key.starts_with(prefix))
+        .collect();
+    keys.sort_by_key(|(key, _)| *key);
+    let entries: String = keys
+        .into_iter()
+        .map(|(key, (_etag, body))| format!("<Contents><Key>{key}</Key><Size>{}</Size></Contents>", body.len()))
+        .collect();
+    format!(
+        "<?xml version=\"1.0\"?><ListBucketResult><Name>{BUCKET}</Name><IsTruncated>false</IsTruncated>\
+         {entries}</ListBucketResult>"
+    )
 }
 
 async fn object(
