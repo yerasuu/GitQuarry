@@ -2,6 +2,7 @@
 
 use super::ClientError;
 use super::auth::{Caller, still_authorized};
+use super::credential::Credential;
 use crate::app::{AppContext, Mirror, ResolvedRepo};
 use crate::auth::entities::Permission;
 use crate::mirror::{self, Commands, PushCommands};
@@ -43,6 +44,8 @@ const GZIP_INPUT_STEP: usize = 1024;
 ///
 /// Whether `caller` still may push is asked here, with the mirror held: the
 /// pack, and before it another push of the same repo, may have taken hours.
+/// The hook asks once more before it writes the refs, as git goes over the
+/// pack and the hook uploads it in between.
 pub(super) async fn receive_push(
     ctx: &Arc<AppContext>,
     name: &str,
@@ -54,12 +57,12 @@ pub(super) async fn receive_push(
     if let Err(denial) = still_authorized(ctx, &caller, &resolved.uid, Permission::Developer).await? {
         return Ok(denial.into_git_response());
     }
-    let actor = caller.into_username();
+    let (actor, credential) = caller.into_parts();
     // Snapshot before the push so the post-push block can diff against it —
     // see `events::diff_refs`'s own doc comment for why this process has no
     // other way to learn which refs a push touched.
     let before_refs = crate::events::mirror_refs(&mirror.path).await;
-    let resp = receive_pack_response(ctx, name, &resolved.uid, &mirror, pack, Some(&actor)).await?;
+    let resp = receive_pack_response(ctx, name, &resolved.uid, &mirror, pack, (&actor, &credential)).await?;
     // Taken before the re-sync below, which also brings in what others pushed
     // and would blur the diff.
     let after_refs = crate::events::mirror_refs(&mirror.path).await;
@@ -128,6 +131,7 @@ pub(super) async fn info_refs_response(
         mirror,
         true,
         actor,
+        None,
     )?;
     let stdout = run_stateless_rpc(child, None).await?;
 
@@ -170,6 +174,7 @@ pub(super) fn upload_pack_response(
         &mirror,
         false,
         actor,
+        None,
     )?;
     let stdin = child.stdin.take().context("git stdin")?;
     let stdout = child.stdout.take().context("git stdout")?;
@@ -208,7 +213,7 @@ async fn receive_pack_response(
     repo_uid: &Uid,
     mirror: &Mirror,
     mut pack: tokio::fs::File,
-    actor: Option<&str>,
+    (actor, credential): (&str, &Credential),
 ) -> Result<Response> {
     let child = mirror::spawn_git_subcommand_http(
         ctx,
@@ -216,7 +221,8 @@ async fn receive_pack_response(
         mirror::RepoRef { name, uid: repo_uid },
         mirror,
         false,
-        actor,
+        Some(actor),
+        Some(credential),
     )?;
     observe_commands(mirror, &mut pack).await?;
     let stdout = run_stateless_rpc(child, Some(pack)).await?;

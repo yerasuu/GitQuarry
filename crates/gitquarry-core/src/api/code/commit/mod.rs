@@ -21,7 +21,7 @@ use crate::api::error::{ApiError, ErrorCode};
 use crate::api::repos::{RepoUid, Target, repo};
 use crate::api::resource::{Id, Operation, Resource, Stamps};
 use crate::api::write::{Mode, WriteRequest};
-use crate::app::{AppContext, REQUEST_BACKEND};
+use crate::app::{AppContext, REQUEST_BACKEND, ResolvedRepo};
 use crate::auth::entities::Permission;
 use crate::domain::merge_request::{git_date_now, merger_identity};
 use crate::events::{self, RepoEvent};
@@ -124,6 +124,7 @@ fn refusal(refusal: Refusal, branch: &str) -> ApiError {
     match refusal {
         Refusal::Stale(_) => stale(branch),
         Refusal::Policy(message) => ApiError::new(ErrorCode::Forbidden, message),
+        Refusal::Access(lost) => lost.into(),
     }
 }
 
@@ -241,8 +242,13 @@ async fn run_commit(
             // What this request has read is from before the tree was built: the
             // branch may have been protected since.
             let backend = ctx.latest_backend();
-            let push = PushTarget {
+            let latest = ResolvedRepo {
+                uid: resolved.uid.clone(),
                 remote: REQUEST_BACKEND.sync_scope(Arc::clone(&backend), || ctx.remote_for_uid(&resolved.uid)),
+            };
+            let paths = request.paths().map(str::to_string).collect();
+            let push = PushTarget {
+                remote: principal.guarded(ctx, &latest, Area::Repo, paths).remote,
                 backend,
                 cipher: Arc::clone(&ctx.cipher),
             };

@@ -5,17 +5,23 @@
 //! no protected branch/tag is force-pushed, moved, or deleted by a
 //! non-owner, that no tag with a release is deleted, that no ref moved in S3
 //! since the last sync (avoids stomping a concurrent push from another
-//! host), that git itself will take every ref (`git_refusal`), uploads new packs, and updates `refs.json` with CAS. That part,
-//! [`receive`], also runs in the server's own process for a commit made
-//! through the API, so both land a ref the same way.
+//! host), that git itself will take every ref (`git_refusal`), uploads new
+//! packs, checks again that whoever pushes still may, and updates `refs.json`
+//! with CAS. That part, [`receive`], also runs in the server's own process for
+//! a commit made through the API, so both land a ref the same way.
 
 use super::git_refusal::{self, Landing};
 use super::push_commands;
+use crate::app::FederationLink;
 use crate::auth::access;
 use crate::auth::entities::Permission;
 use crate::crypto::Cipher;
-use crate::storage::remote::{Manifest, Remote, RepoStore};
-use crate::storage::{Backend, Cas};
+use crate::git::http::Credential;
+use crate::storage::entities::RepoConfig;
+use crate::storage::remote::{AccessLost, Manifest, Remote, RepoStore, WriteGuard};
+use crate::storage::uid::Uid;
+use crate::storage::uncached::latest;
+use crate::storage::{Backend, Cas, settings};
 use crate::{config, git};
 use anyhow::{Context, Result};
 use std::collections::BTreeSet;
@@ -61,12 +67,15 @@ pub(crate) enum Refusal {
     Stale(String),
     /// The repo's state or one of its rules refuses it.
     Policy(String),
+    /// Whoever pushes no longer may.
+    Access(AccessLost),
 }
 
 impl Refusal {
-    pub(crate) fn message(&self) -> &str {
+    fn message(&self) -> String {
         match self {
-            Refusal::Stale(message) | Refusal::Policy(message) => message,
+            Refusal::Stale(message) | Refusal::Policy(message) => message.clone(),
+            Refusal::Access(lost) => format!("push rejected: {lost}"),
         }
     }
 }
@@ -108,10 +117,7 @@ pub(crate) struct Repository<'a> {
     pub(crate) landing: Landing,
 }
 
-async fn build_remote(bucket: &str, repo_prefix: String, config_path: &Path) -> Result<PushTarget> {
-    // The server warned about a readable config at startup; this process runs
-    // once per push and would repeat it into gitquarry-hook.log every time.
-    let cfg = config::Config::load_from_quiet(config_path)?;
+async fn build_target(cfg: &config::Config, bucket: &str, repo_prefix: String) -> Result<PushTarget> {
     let bucket_cfg = cfg.bucket(bucket)?;
     let backend = crate::storage::build_backend(bucket_cfg)?.backend;
     let cipher = Arc::new(
@@ -219,6 +225,52 @@ async fn check_protected(
     Ok(None)
 }
 
+/// The refusal of `updates` by the protected branches and tags of `config`, for `actor` as `backend`
+/// has them and the owner of the repo.
+async fn refused_by_protection(
+    backend: &dyn Backend,
+    cipher: &Cipher,
+    git_dir: &Path,
+    config: &RepoConfig,
+    actor: Option<&str>,
+    updates: &[RefUpdate],
+) -> Result<Option<String>> {
+    let branches = touched_refs(updates, "refs/heads/", &config.protected_branches);
+    let tags = touched_refs(updates, "refs/tags/", &config.protected_tags);
+    if branches.is_empty() && tags.is_empty() {
+        return Ok(None);
+    }
+    let allowed = can_push_protected(backend, cipher, config.owner.as_ref(), actor).await?;
+    // Branches allow a fast-forward; tags never move once protected —
+    // there's no such thing as a "fast-forward" re-tag, any change to
+    // an existing one is a rewrite of what that tag meant.
+    if let Some(message) = check_protected(git_dir, &branches, allowed, true, "protected branch").await? {
+        return Ok(Some(message));
+    }
+    check_protected(git_dir, &tags, allowed, false, "protected tag").await
+}
+
+/// Why the repo as the bucket has it now takes `updates` no more. The gates of [`receive`] come before
+/// the upload, which can take hours: meanwhile the repo may be deleted or archived, one of the refs
+/// protected, or `actor` taken out of who may push to a protected one.
+async fn refused_since(
+    target: &PushTarget,
+    git_dir: &Path,
+    actor: Option<&str>,
+    updates: &[RefUpdate],
+) -> Result<Option<Refusal>> {
+    let backend = latest(Arc::clone(&target.backend));
+    let config = settings::find_repo_config(backend.as_ref(), target.remote.repo_uid(), &target.cipher).await?;
+    let Some((config, _etag)) = config.filter(|(config, _etag)| config.deleted_at.is_none()) else {
+        return Ok(Some(Refusal::Access(AccessLost::Repo)));
+    };
+    if config.archived {
+        return Ok(Some(Refusal::Access(AccessLost::Archived)));
+    }
+    let message = refused_by_protection(backend.as_ref(), &target.cipher, git_dir, &config, actor, updates).await?;
+    Ok(message.map(Refusal::Policy))
+}
+
 /// Checks that every newly-introduced commit on a touched
 /// `require_signed_commits` branch (see `storage::entities::RepoConfig`'s
 /// own doc comment) verifies against a registered account that currently
@@ -258,29 +310,86 @@ async fn check_signed_commits(
     Ok(None)
 }
 
-/// Why the push `actor` began over ssh with the key `fingerprint` is refused by
-/// what is stored now. Whether it may was asked before its pack was sent, which
-/// takes as long as the client likes, and nothing before this hook knows when
-/// all of it is in. Over HTTP the server does, and asks again by itself.
-///
-/// `None` also for a repo that is gone, which [`receive`] refuses.
-async fn lost_ssh_access(target: &PushTarget, fingerprint: &str, actor: Option<&str>) -> Result<Option<&'static str>> {
-    let backend = target.backend.as_ref();
-    let user = access::resolve_by_fingerprint(backend, &target.cipher, fingerprint).await?;
-    let Some(user) = user.filter(|user| Some(user.username.as_str()) == actor) else {
-        return Ok(Some(
-            "push rejected: this key no longer belongs to the user who began it",
-        ));
-    };
-    let config = target.remote.find_repo_config().await?;
-    let Some((config, _etag)) = config.filter(|(config, _etag)| config.deleted_at.is_none()) else {
-        return Ok(None);
-    };
-    let permission = access::effective_permission_for_user(backend, &target.cipher, &user, &config.full_name).await?;
-    Ok(
-        (permission < Some(Permission::Developer))
-            .then_some("push rejected: no write permission on this repo any more"),
-    )
+/// What a push was let in by, from the environment the server started git with.
+enum Pusher {
+    SshKey {
+        fingerprint: String,
+        actor: Option<String>,
+    },
+    Http {
+        credential: Credential,
+        federation: Option<FederationLink>,
+    },
+}
+
+impl Pusher {
+    /// `None` when the server didn't say, so there is nothing to check again.
+    fn from_env(cfg: &config::Config, actor: Option<&str>) -> Result<Option<Self>> {
+        if let Ok(fingerprint) = std::env::var("GITQUARRY_SSH_KEY") {
+            let actor = actor.map(str::to_string);
+            return Ok(Some(Pusher::SshKey { fingerprint, actor }));
+        }
+        let Ok(credential) = std::env::var("GITQUARRY_CREDENTIAL") else {
+            return Ok(None);
+        };
+        Ok(Some(Pusher::Http {
+            credential: serde_json::from_str(&credential).context("reading GITQUARRY_CREDENTIAL")?,
+            federation: cfg.federation().map(FederationLink::new).transpose()?,
+        }))
+    }
+
+    /// Whether they still may push to the repo, by what `backend` has, which must not answer from a cache.
+    ///
+    /// # Errors
+    ///
+    /// [`AccessLost`], or a storage failure.
+    async fn check(&self, backend: &dyn Backend, cipher: &Cipher, repo_uid: &Uid) -> Result<()> {
+        match self {
+            Pusher::SshKey { fingerprint, actor } => {
+                check_ssh_key(backend, cipher, fingerprint, actor.as_deref(), repo_uid).await
+            }
+            Pusher::Http { credential, federation } => {
+                credential.check(backend, cipher, federation.as_ref(), repo_uid).await
+            }
+        }
+    }
+}
+
+async fn check_ssh_key(
+    backend: &dyn Backend,
+    cipher: &Cipher,
+    fingerprint: &str,
+    actor: Option<&str>,
+    repo_uid: &Uid,
+) -> Result<()> {
+    let user = access::resolve_by_fingerprint(backend, cipher, fingerprint).await?;
+    let user = user
+        .filter(|user| Some(user.username.as_str()) == actor)
+        .ok_or(AccessLost::Credential)?;
+    let config = settings::find_repo_config(backend, repo_uid.as_str(), cipher).await?;
+    let (config, _etag) = config
+        .filter(|(config, _etag)| config.deleted_at.is_none())
+        .ok_or(AccessLost::Repo)?;
+    let permission = access::effective_permission_for_user(backend, cipher, &user, &config.full_name).await?;
+    if permission < Some(Permission::Developer) {
+        return Err(AccessLost::Permission.into());
+    }
+    if config.archived {
+        return Err(AccessLost::Archived.into());
+    }
+    Ok(())
+}
+
+fn guard(pusher: Pusher, target: &PushTarget, repo_uid: &str) -> WriteGuard {
+    let checked = Arc::new((pusher, Uid::from(repo_uid.to_string())));
+    let (backend, cipher) = (Arc::clone(&target.backend), Arc::clone(&target.cipher));
+    WriteGuard::new(move || {
+        let (checked, backend, cipher) = (Arc::clone(&checked), latest(Arc::clone(&backend)), Arc::clone(&cipher));
+        async move {
+            let (pusher, repo_uid) = checked.as_ref();
+            pusher.check(backend.as_ref(), &cipher, repo_uid).await
+        }
+    })
 }
 
 /// `pre-receive` hook logic: reads the ref updates git hands the hook and
@@ -301,7 +410,10 @@ pub async fn run_pre_receive_hook() -> Result<bool> {
     // git always sets GIT_DIR for hooks (bare repo -> the local mirror).
     let git_dir = std::env::var("GIT_DIR").context("GIT_DIR not set (should come from git)")?;
     let repo_prefix = format!("{}/{repo_uid}", crate::storage::REPOS_PREFIX);
-    let target = build_remote(&bucket, repo_prefix, Path::new(&config_path)).await?;
+    // The server warned about a readable config at startup; this process runs
+    // once per push and would repeat it into gitquarry-hook.log every time.
+    let cfg = config::Config::load_from_quiet(Path::new(&config_path))?;
+    let mut target = build_target(&cfg, &bucket, repo_prefix).await?;
 
     let mut input = String::new();
     tokio::io::stdin()
@@ -310,11 +422,24 @@ pub async fn run_pre_receive_hook() -> Result<bool> {
         .context("reading pre-receive hook stdin")?;
     let updates = parse_hook_input(&input);
     let actor = std::env::var("GITQUARRY_ACTOR").ok();
-    if let Ok(fingerprint) = std::env::var("GITQUARRY_SSH_KEY")
-        && let Some(message) = lost_ssh_access(&target, &fingerprint, actor.as_deref()).await?
-    {
-        tell_client(format_args!("{message}"));
-        return Ok(false);
+    if let Some(pusher) = Pusher::from_env(&cfg, actor.as_deref())? {
+        let over_ssh = matches!(pusher, Pusher::SshKey { .. });
+        let guard = guard(pusher, &target, &repo_uid);
+        target.remote = target.remote.guarded_by(guard);
+        // Whether an ssh push may was asked before its pack was sent, which takes
+        // as long as the client likes, and nothing before this hook knows when all
+        // of it is in. Over HTTP the server does, and has just asked by itself.
+        if over_ssh && let Err(e) = target.remote.check_guard().await {
+            match AccessLost::of(&e) {
+                // `receive` says these in its own words.
+                Some(AccessLost::Repo | AccessLost::Archived) => {}
+                Some(lost) => {
+                    tell_client(format_args!("{}", Refusal::Access(lost).message()));
+                    return Ok(false);
+                }
+                None => return Err(e),
+            }
+        }
     }
     let git_dir = Path::new(&git_dir);
     let repository = Repository {
@@ -471,19 +596,30 @@ struct Landed {
 /// The pack is built and uploaded again on every attempt: the winner may
 /// be a repack, which deletes packs no ref needed when it read them, or
 /// have deleted a ref whose objects the last pack left out.
+///
+/// Whether the push still may land is asked on every attempt, once its pack is uploaded: here for
+/// the repo and its protected refs, and by the remote's guard for whoever pushes.
 async fn land(
-    remote: &Remote,
+    target: &PushTarget,
     git_dir: &Path,
+    actor: Option<&str>,
     (mut manifest, mut etag): (Manifest, Option<String>),
     updates: &[RefUpdate],
     uploaded: &mut BTreeSet<String>,
 ) -> Result<Result<Landed, Refusal>> {
+    let remote = &target.remote;
     let store = remote.store();
     for _ in 1..=MANIFEST_PUT_MAX_ATTEMPTS {
         let new_tips = updates.iter().filter(|u| !is_zero_sha(&u.new)).map(|u| u.new.as_str());
         let uploaded_bytes = upload_new_objects(&store, git_dir, &manifest, new_tips, uploaded).await?;
+        if let Some(refusal) = refused_since(target, git_dir, actor, updates).await? {
+            return Ok(Err(refusal));
+        }
         apply_updates(&mut manifest, updates);
         let stored = store.put_manifest(&manifest, etag.as_deref()).await;
+        if let Some(lost) = stored.as_ref().err().and_then(AccessLost::of) {
+            return Ok(Err(Refusal::Access(lost)));
+        }
         if matches!(stored, Ok(Cas::Ok)) {
             return Ok(Ok(Landed {
                 manifest,
@@ -531,8 +667,9 @@ fn repo_gone() -> Refusal {
 /// no blob is over `lfs_max_blob_size`, that no ref moved in S3 since
 /// `old` was read (avoids stomping a concurrent push from another host),
 /// and that git will take every ref once this returns ([`git_refusal`]);
-/// then uploads new packs, updates `refs.json` with CAS and does the size
-/// and "last push" accounting. `actor` is who pushes, `None` for an anonymous caller.
+/// then uploads new packs, checks once more that the push may land,
+/// updates `refs.json` with CAS and does the size and "last push" accounting.
+/// `actor` is who pushes, `None` for an anonymous caller.
 ///
 /// The one way a ref of a repo moves on behalf of a client: the
 /// `pre-receive` hook calls it for every git push, and the API's commit
@@ -581,25 +718,17 @@ pub(crate) async fn receive(
         return Ok(Err(repo_gone()));
     }
 
-    let branches_touched = touched_refs(updates, "refs/heads/", &repo_config.protected_branches);
-    let tags_touched = touched_refs(updates, "refs/tags/", &repo_config.protected_tags);
-    if !branches_touched.is_empty() || !tags_touched.is_empty() {
-        let allowed = can_push_protected(
-            target.backend.as_ref(),
-            &target.cipher,
-            repo_config.owner.as_ref(),
-            actor,
-        )
-        .await?;
-        // Branches allow a fast-forward; tags never move once protected —
-        // there's no such thing as a "fast-forward" re-tag, any change to
-        // an existing one is a rewrite of what that tag meant.
-        if let Some(msg) = check_protected(git_dir, &branches_touched, allowed, true, "protected branch").await? {
-            return refuse(msg);
-        }
-        if let Some(msg) = check_protected(git_dir, &tags_touched, allowed, false, "protected tag").await? {
-            return refuse(msg);
-        }
+    if let Some(message) = refused_by_protection(
+        target.backend.as_ref(),
+        &target.cipher,
+        git_dir,
+        &repo_config,
+        actor,
+        updates,
+    )
+    .await?
+    {
+        return refuse(message);
     }
 
     // After the protected-ref checks so their message, which names the cause, wins.
@@ -699,7 +828,7 @@ pub(crate) async fn receive(
     }
 
     let mut uploaded = BTreeSet::new();
-    let landed = land(remote, git_dir, (manifest.clone(), etag), updates, &mut uploaded).await;
+    let landed = land(target, git_dir, actor, (manifest.clone(), etag), updates, &mut uploaded).await;
     if store.purged_meanwhile(&uploaded).await {
         return Ok(Err(repo_gone()));
     }

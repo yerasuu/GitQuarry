@@ -135,9 +135,11 @@ impl<'a> RepoStore<'a> {
     }
 
     /// Compare-and-swap of the manifest. `expected_etag = None` means "must
-    /// not exist yet".
+    /// not exist yet". Every ref of a repo is published here, and so this is
+    /// where the remote's [`super::WriteGuard`] is asked.
     pub(crate) async fn put_manifest(&self, manifest: &Manifest, expected_etag: Option<&str>) -> Result<Cas> {
         let remote = self.remote;
+        remote.check_guard().await?;
         put_json(
             remote.backend.as_ref(),
             &remote.key(MANIFEST_SUFFIX),

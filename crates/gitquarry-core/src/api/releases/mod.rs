@@ -40,6 +40,7 @@ use axum::http::request::Parts;
 use serde::{Deserialize, Serialize};
 use std::convert::Infallible;
 use std::fmt::Write;
+use std::sync::Arc;
 
 /// A repo the request may act on, and the permission it acts with: the
 /// lower of the owner's and the token's.
@@ -52,8 +53,13 @@ impl Gate {
     /// Checks the repo and `op`, then the token's path list, so the answer
     /// never says more than the token may know: `not_found` for a repo it
     /// can't read, `forbidden` for the rest.
-    async fn open(ctx: &AppContext, principal: &ApiPrincipal, uid: RepoUid, op: Operation) -> Result<Gate, ApiError> {
-        let (target, permission) = repo(ctx, principal, Area::Repo, uid, op).await?;
+    async fn open(
+        ctx: &Arc<AppContext>,
+        principal: &ApiPrincipal,
+        uid: RepoUid,
+        op: Operation,
+    ) -> Result<Gate, ApiError> {
+        let (mut target, permission) = repo(ctx, principal, Area::Repo, uid, op).await?;
         principal.require_path(&target.resolved.uid, "").map_err(|_| {
             ApiError::new(
                 ErrorCode::Forbidden,
@@ -61,6 +67,9 @@ impl Gate {
             )
             .with_hint("use a token without a path list for this repo")
         })?;
+        if !matches!(op, Operation::Read) {
+            target.resolved = principal.guarded(ctx, &target.resolved, Area::Repo, vec![String::new()]);
+        }
         Ok(Gate { target, permission })
     }
 

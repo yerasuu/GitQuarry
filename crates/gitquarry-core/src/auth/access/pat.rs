@@ -190,15 +190,16 @@ fn has_expired(token: &PersonalAccessToken) -> bool {
         .is_some_and(|at| at.as_str() <= format_unix_secs(unix_secs()).as_str())
 }
 
-/// `token`, once resolved by its secret, as `backend` has it now: `None` if it
-/// was revoked or has expired since.
+/// The token `uid`, once resolved by the secret that hashes to `token_hash`, as
+/// `backend` has it now: `None` if it was revoked or has expired since.
 pub(crate) async fn reread_pat(
     backend: &dyn Backend,
     cipher: &Cipher,
-    token: &PersonalAccessToken,
+    uid: &Uid,
+    token_hash: &str,
 ) -> Result<Option<PersonalAccessToken>> {
-    let stored = get_pat(backend, cipher, token.uid.as_str()).await?;
-    Ok(stored.filter(|stored| stored.token_hash == token.token_hash && !has_expired(stored)))
+    let stored = get_pat(backend, cipher, uid.as_str()).await?;
+    Ok(stored.filter(|stored| stored.token_hash == token_hash && !has_expired(stored)))
 }
 
 /// Best-effort refresh of `token.last_used_at` — called on every successful

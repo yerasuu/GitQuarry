@@ -47,6 +47,7 @@ use axum::http::request::Parts;
 use gitquarry_wire::PartialListing;
 use serde::{Deserialize, Serialize};
 use std::convert::Infallible;
+use std::sync::Arc;
 
 #[derive(Debug, Clone, Copy, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -200,8 +201,13 @@ impl Gate {
     /// Checks the repo, then the token's path list, then `access`, so the
     /// answer never says more than the token may know: `not_found` for a
     /// repo it can't read, `forbidden` for the rest.
-    async fn open(ctx: &AppContext, principal: &ApiPrincipal, uid: RepoUid, access: Access) -> Result<Gate, ApiError> {
-        let (target, permission) = repo(ctx, principal, Area::Repo, uid, Operation::Read).await?;
+    async fn open(
+        ctx: &Arc<AppContext>,
+        principal: &ApiPrincipal,
+        uid: RepoUid,
+        access: Access,
+    ) -> Result<Gate, ApiError> {
+        let (mut target, permission) = repo(ctx, principal, Area::Repo, uid, Operation::Read).await?;
         let uid = &target.resolved.uid;
         require_whole_repo(principal, uid)?;
         let (area, message, hint) = match access {
@@ -221,6 +227,7 @@ impl Gate {
         if principal.ceiling(area, uid) < Some(Permission::Developer) {
             return Err(ApiError::new(ErrorCode::Forbidden, message).with_hint(hint));
         }
+        target.resolved = principal.guarded(ctx, &target.resolved, area, vec![String::new()]);
         Ok(Gate { target, permission })
     }
 

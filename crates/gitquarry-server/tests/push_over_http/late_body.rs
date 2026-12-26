@@ -4,7 +4,7 @@
 
 use super::abandoned_ssh_push::{receive_pack_command, serve_ssh, tools_available};
 use super::refused_refs::push_body;
-use super::{app, repo_with_trunk_and_side};
+use super::{app, new_repo_in, push_trunk_and_side, server_ctx};
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
 use base64::Engine;
@@ -30,7 +30,7 @@ use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
-enum Loss {
+pub(super) enum Loss {
     Nothing,
     Token,
     Password,
@@ -62,22 +62,29 @@ const LFS_LOSSES: [Loss; 9] = [
 /// The oid of `hello`.
 const OID: &str = "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824";
 
-struct World {
-    dir: tempfile::TempDir,
-    server: Arc<AppContext>,
+pub(super) struct World {
+    pub(super) dir: tempfile::TempDir,
+    pub(super) server: Arc<AppContext>,
     /// Another process on the same bucket.
-    elsewhere: Arc<AppContext>,
+    pub(super) elsewhere: Arc<AppContext>,
     /// `alice/proj`, as `elsewhere` has it.
-    proj: Arc<ResolvedRepo>,
-    work: Work,
+    pub(super) proj: Arc<ResolvedRepo>,
+    pub(super) work: Work,
     /// Where alice pushes to.
-    url: String,
+    pub(super) url: String,
 }
 
 /// `alice/proj`, with the branches `trunk` and `side`, that `bob` develops.
 async fn world() -> World {
     let dir = tempfile::tempdir().unwrap();
-    let (server, url, work) = repo_with_trunk_and_side(dir.path()).await;
+    let server = server_ctx(dir.path()).await;
+    world_on(dir, server).await
+}
+
+/// [`world`], served by `server`, which keeps its bucket in `dir`.
+pub(super) async fn world_on(dir: tempfile::TempDir, server: AppContext) -> World {
+    let (server, url) = new_repo_in(server).await;
+    let work = push_trunk_and_side(&url).await;
     let elsewhere = AppContext {
         backend: gitquarry_test_support::files_backend(&dir.path().join("bucket")),
         cipher: Arc::clone(&server.cipher),
@@ -102,7 +109,7 @@ async fn new_bob(ctx: &AppContext, proj: &ResolvedRepo) {
         .unwrap();
 }
 
-async fn lose(ctx: &AppContext, proj: &ResolvedRepo, loss: Loss) {
+pub(super) async fn lose(ctx: &AppContext, proj: &ResolvedRepo, loss: Loss) {
     let (bob, _) = access::get_user(ctx.backend().as_ref(), &ctx.cipher, "bob")
         .await
         .unwrap();
@@ -163,7 +170,12 @@ impl World {
     /// The `Authorization` of bob's request: his password if `loss` is about
     /// it or his account, a new token otherwise.
     async fn authorization(&self, loss: Loss) -> String {
-        let credentials = match loss {
+        format!("Basic {}", BASE64.encode(self.credentials(loss).await))
+    }
+
+    /// `bob:` and the secret of [`Self::authorization`].
+    pub(super) async fn credentials(&self, loss: Loss) -> String {
+        match loss {
             Loss::Password | Loss::Account | Loss::Successor => format!("bob:{PASSWORD}"),
             _ => {
                 let (bob, _) = access::get_user(self.elsewhere.backend().as_ref(), &self.elsewhere.cipher, "bob")
@@ -177,8 +189,7 @@ impl World {
                     .unwrap();
                 format!("bob:{secret}")
             }
-        };
-        format!("Basic {}", BASE64.encode(credentials))
+        }
     }
 
     /// `body` as bob's request for `endpoint`, which loses `loss` before the
@@ -205,7 +216,7 @@ impl World {
         (body, new)
     }
 
-    async fn side(&self) -> String {
+    pub(super) async fn side(&self) -> String {
         self.proj.remote.get_manifest().await.unwrap().0.refs["refs/heads/side"].clone()
     }
 

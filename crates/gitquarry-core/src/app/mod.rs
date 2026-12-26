@@ -15,7 +15,7 @@ use crate::storage::Backend;
 use crate::storage::entities::Visibility;
 use crate::storage::remote::{Manifest, Remote};
 use crate::storage::uid::Uid;
-use crate::storage::uncached::Latest;
+use crate::storage::uncached::latest;
 use anyhow::{Context, Result, bail};
 use gitquarry_wire::without_contents;
 pub use limits::{Attempt, GitRateLimiter, LoginAttempts, SuggestRateLimiter};
@@ -215,6 +215,25 @@ pub struct TrackerLink {
     pub http: reqwest::Client,
 }
 
+impl FederationLink {
+    /// # Errors
+    ///
+    /// The HTTP client can't be built.
+    pub fn new(section: &crate::config::FederationSection) -> Result<Self> {
+        use crate::peer_guard::PeerTransport;
+        Ok(Self {
+            base_url: section.federation_url.clone(),
+            internal_token: section.internal_token.expose().to_owned(),
+            http: gitquarry_wire::ipc::loopback_client().context("building the HTTP client for federation")?,
+            peer_transport: if section.allow_insecure_peers {
+                PeerTransport::AllowInsecure
+            } else {
+                PeerTransport::SecureOnly
+            },
+        })
+    }
+}
+
 impl TrackerLink {
     /// # Errors
     ///
@@ -362,7 +381,7 @@ impl AppContext {
     /// another process replaced a moment ago. Take one per decision, when it
     /// is made: kept for longer it is one more cache.
     pub fn latest_backend(&self) -> Arc<dyn Backend> {
-        Arc::new(s3db::RequestCache::new(Arc::new(Latest::new(self.backend()))))
+        latest(self.backend())
     }
 
     /// Every repo uid currently indexed as visible

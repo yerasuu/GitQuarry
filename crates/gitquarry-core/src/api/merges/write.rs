@@ -451,7 +451,7 @@ struct NoFields {}
 /// Applies `change` to merge request `number`, for the four actions below;
 /// `If-Match` as on `PATCH`.
 async fn change_state(
-    ctx: &AppContext,
+    ctx: &Arc<AppContext>,
     principal: &ApiPrincipal,
     (uid, number, if_match): (RepoUid, MrNumber, IfMatch),
     headers: &HeaderMap,

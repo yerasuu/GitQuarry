@@ -620,6 +620,12 @@ pub async fn run(rest: &[String]) -> Result<()> {
 
     warn_if_deletes_are_refused(backend.as_ref()).await;
 
+    if federation_cfg.as_ref().is_some_and(|f| f.allow_insecure_peers) {
+        warn!(
+            "[federation] allow_insecure_peers = true: core fetches from peers over http:// and at \
+             internal addresses; meant for a lab or test setup only"
+        );
+    }
     // Built before `ctx` (its `federation` field isn't behind interior
     // mutability) but from the same
     // `federation_cfg` the internal API server
@@ -627,22 +633,7 @@ pub async fn run(rest: &[String]) -> Result<()> {
     // available.
     let federation_link = federation_cfg
         .as_ref()
-        .map(|f| -> Result<_> {
-            Ok(gitquarry_core::app::FederationLink {
-                base_url: f.federation_url.clone(),
-                internal_token: f.internal_token.expose().to_owned(),
-                http: gitquarry_wire::ipc::loopback_client().context("building the HTTP client for federation")?,
-                peer_transport: if f.allow_insecure_peers {
-                    warn!(
-                        "[federation] allow_insecure_peers = true: core fetches from peers over http:// and at \
-                         internal addresses; meant for a lab or test setup only"
-                    );
-                    gitquarry_core::peer_guard::PeerTransport::AllowInsecure
-                } else {
-                    gitquarry_core::peer_guard::PeerTransport::SecureOnly
-                },
-            })
-        })
+        .map(gitquarry_core::app::FederationLink::new)
         .transpose()?;
     let tracker_link = tracker_cfg
         .as_ref()

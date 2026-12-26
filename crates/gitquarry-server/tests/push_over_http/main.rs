@@ -6,6 +6,7 @@
 mod abandoned_push;
 mod abandoned_ssh_push;
 mod late_body;
+mod lost_while_storing;
 mod mirror_push;
 mod refreshed_cache;
 mod refused_refs;

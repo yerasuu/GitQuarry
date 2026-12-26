@@ -5,14 +5,15 @@ use crate::api::error::{ApiError, ErrorCode};
 use crate::api::limits;
 use crate::api::resource::{IfMatch, Operation, Resource};
 use crate::api::write::{Mode, WriteRequest, parse};
-use crate::app::{AppContext, ResolvedRepo};
+use crate::app::{AppContext, REQUEST_BACKEND, ResolvedRepo};
 use crate::auth::access::{self, CreatedRepo};
 use crate::auth::entities::Permission;
 use crate::copy_slots::TooManyCopies;
 use crate::domain;
 use crate::owner_quota::OverQuota;
 use crate::storage::Cas;
-use crate::storage::entities::{RepoConfig, Visibility};
+use crate::storage::entities::{OwnerRef, RepoConfig, Visibility};
+use crate::storage::remote::{AccessLost, WriteGuard};
 use crate::storage::settings;
 use crate::storage::uid::Uid;
 use crate::validate;
@@ -229,8 +230,39 @@ pub(in crate::api) async fn fork(
         .map_err(|e| ApiError::internal(&e))
 }
 
+/// What [`run_fork`] asked of the request, asked again once the copy is made.
+fn fork_guard(
+    ctx: &Arc<AppContext>,
+    principal: &ApiPrincipal,
+    source: &Uid,
+    namespace: &str,
+    owner: &OwnerRef,
+) -> WriteGuard {
+    let asked = Arc::new((principal.clone(), source.clone(), namespace.to_string(), owner.clone()));
+    let ctx = Arc::clone(ctx);
+    WriteGuard::new(move || {
+        let (ctx, asked) = (Arc::clone(&ctx), Arc::clone(&asked));
+        REQUEST_BACKEND.scope(ctx.latest_backend(), async move {
+            let (principal, source, namespace, owner) = asked.as_ref();
+            let (principal, _) = principal
+                .check_repo(&ctx, Area::Repo, source, &[String::new()], Permission::Reporter)
+                .await?;
+            let may_write = principal.scope_ceiling(Area::Repo) >= Some(Permission::Developer);
+            if !may_write
+                || domain::repo::fork_owner(&ctx, principal.user(), namespace)
+                    .await?
+                    .as_ref()
+                    != Some(owner)
+            {
+                return Err(AccessLost::Permission.into());
+            }
+            Ok(())
+        })
+    })
+}
+
 async fn run_fork(
-    ctx: &AppContext,
+    ctx: &Arc<AppContext>,
     principal: &ApiPrincipal,
     source: Target,
     headers: &HeaderMap,
@@ -283,6 +315,11 @@ async fn run_fork(
                 let body = repo_resource(ctx, headers, None, &dest, &config, branch, None);
                 return Ok(Json(body).into_response());
             }
+            let guard = fork_guard(ctx, principal, &source_resolved.uid, namespace, &owner);
+            let source_resolved = ResolvedRepo {
+                uid: source_resolved.uid,
+                remote: source_resolved.remote.guarded_by(guard),
+            };
             let forked = domain::repo::fork(
                 ctx,
                 &source_resolved,

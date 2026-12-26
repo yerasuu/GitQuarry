@@ -146,7 +146,7 @@ pub(in crate::api) async fn upload(
 /// hours, so whether the request may is asked again, of a backend that has read
 /// nothing yet.
 async fn store_upload(
-    ctx: &AppContext,
+    ctx: &Arc<AppContext>,
     principal: &ApiPrincipal,
     uid: RepoUid,
     tag: &str,

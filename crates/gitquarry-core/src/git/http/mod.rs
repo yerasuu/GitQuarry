@@ -19,6 +19,7 @@
 //! in [`classify`] instead.
 
 mod auth;
+mod credential;
 mod pack;
 mod route;
 mod unreadable;
@@ -28,6 +29,7 @@ use crate::auth::entities::Permission;
 use crate::client_url;
 use crate::owner_quota::{hold_room, usage};
 use crate::storage::entities::RepoConfig;
+use crate::storage::remote::{AccessLost, Remote, WriteGuard};
 use crate::storage::uid::Uid;
 use crate::validate;
 use anyhow::{Context, Result};
@@ -39,6 +41,7 @@ use axum::extract::{Request, State};
 use axum::http::{Method, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
+pub(crate) use credential::Credential;
 use pack::{
     MAX_PACK_BODY_BYTES, MAX_UPLOAD_PACK_BODY_BYTES, PackBody, info_refs_response, receive_push, spool_body,
     upload_pack_response,
@@ -187,6 +190,22 @@ async fn admit_late_lfs_write(
         admitted => admitted,
     };
     Ok(admitted.map_err(crate::git::lfs::denial_response))
+}
+
+/// The remote of `resolved` for a write of `caller`'s, judged once more right before it is made.
+fn guarded(ctx: &Arc<AppContext>, resolved: &ResolvedRepo, caller: Caller) -> Remote {
+    let (_username, credential) = caller.into_parts();
+    let (ctx, credential, repo_uid) = (Arc::clone(ctx), Arc::new(credential), resolved.uid.clone());
+    let guard = WriteGuard::new(move || {
+        let (ctx, credential, repo_uid) = (Arc::clone(&ctx), Arc::clone(&credential), repo_uid.clone());
+        async move {
+            let backend = ctx.latest_backend();
+            credential
+                .check(backend.as_ref(), &ctx.cipher, ctx.federation.as_ref(), &repo_uid)
+                .await
+        }
+    });
+    resolved.remote.clone().guarded_by(guard)
 }
 
 async fn refuse_late_lfs_write(ctx: &AppContext, caller: &Caller, repo_uid: &Uid) -> Result<Option<Response>> {
@@ -406,7 +425,11 @@ async fn handle(
                         }
                     }
                 };
-                crate::git::lfs::store_object(&resolved.remote, oid, &object).await?;
+                let stored = crate::git::lfs::store_object(&guarded(ctx, &resolved, caller), oid, &object).await;
+                if let Some(lost) = stored.as_ref().err().and_then(AccessLost::of) {
+                    return Ok(crate::git::lfs::denial_response(lost.into()));
+                }
+                stored?;
                 if incoming > 0 {
                     crate::storage::settings::bump_lfs_bytes(
                         ctx.backend().as_ref(),

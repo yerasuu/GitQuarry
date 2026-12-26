@@ -1,4 +1,5 @@
 use crate::storage::ConditionalDeleteRefused;
+use crate::storage::remote::AccessLost;
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use gitquarry_wire::without_contents;
@@ -294,8 +295,13 @@ impl ApiError {
     /// Logs `err` and answers with a generic message: a storage or
     /// decryption failure can name keys and internals the caller has no
     /// business seeing. A [`ConditionalDeleteRefused`] is the exception, since
-    /// retrying never helps and the operator may be the one asking.
+    /// retrying never helps and the operator may be the one asking. So is an
+    /// [`AccessLost`], which is a refusal and no failure: any write can end in
+    /// one, and its message is meant for the caller.
     pub fn internal(err: &anyhow::Error) -> Self {
+        if let Some(lost) = AccessLost::of(err) {
+            return lost.into();
+        }
         error!(error = %without_contents(err), "api request failed");
         if err.is::<ConditionalDeleteRefused>() {
             return ApiError::new(ErrorCode::Internal, "the bucket refused the delete").with_hint(
@@ -315,6 +321,18 @@ impl ApiError {
 
     pub fn hint(&self) -> &str {
         self.hint.as_deref().unwrap_or_else(|| self.code.default_hint())
+    }
+}
+
+impl From<AccessLost> for ApiError {
+    fn from(lost: AccessLost) -> Self {
+        let code = match lost {
+            AccessLost::Credential => ErrorCode::InvalidToken,
+            AccessLost::Repo => return super::repos::no_such_repo(),
+            AccessLost::Permission | AccessLost::Archived => ErrorCode::Forbidden,
+            AccessLost::Unchecked => ErrorCode::Internal,
+        };
+        ApiError::new(code, lost.to_string())
     }
 }
 

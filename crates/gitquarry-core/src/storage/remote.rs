@@ -17,6 +17,7 @@ mod pack_catalog;
 mod release_trash;
 mod repo_store;
 mod unlisted_assets;
+mod write_guard;
 
 pub use pack_catalog::{
     CatalogPack, PACK_CATALOG_FORMAT, PACK_CATALOG_SUFFIX, PackCatalog, PackKind, PackTier, RetiredPack,
@@ -28,6 +29,7 @@ pub use release_trash::{TrashCause, TrashEntry, TrashId, TrashKind, TrashRefusal
 pub(crate) use repo_store::RepoStore;
 pub use repo_store::{MANIFEST_SUFFIX, Manifest};
 pub use unlisted_assets::{UnlistedAsset, UnlistedNote, UnlistedState};
+pub use write_guard::{AccessLost, WriteGuard};
 
 /// Where `RepoConfig` sits under a repo prefix; the entity's own suffix
 /// without its leading `/`.
@@ -201,6 +203,8 @@ pub struct Remote {
     /// the bucket root.
     prefix: String,
     cipher: Arc<Cipher>,
+    /// `None` for this server's own work and an operator's commands.
+    guard: Option<WriteGuard>,
 }
 
 impl Remote {
@@ -209,6 +213,38 @@ impl Remote {
             backend,
             prefix,
             cipher,
+            guard: None,
+        }
+    }
+
+    /// This remote, whose every write that publishes refs, a release or an LFS
+    /// object is only made if `guard` lets it right before. The uploads a write
+    /// refers to go ahead: nothing sees them until then.
+    #[must_use]
+    pub fn guarded_by(self, guard: WriteGuard) -> Self {
+        Remote {
+            guard: Some(guard),
+            ..self
+        }
+    }
+
+    /// This remote for work that is the server's own, though a guarded request
+    /// started it.
+    #[must_use]
+    pub fn unguarded(&self) -> Self {
+        Remote {
+            guard: None,
+            ..self.clone()
+        }
+    }
+
+    /// # Errors
+    ///
+    /// As [`WriteGuard::check`].
+    pub(crate) async fn check_guard(&self) -> Result<()> {
+        match &self.guard {
+            Some(guard) => guard.check().await,
+            None => Ok(()),
         }
     }
 
@@ -346,7 +382,7 @@ impl Remote {
     /// `self.prefix` is the full key prefix (`repos/<uid>`), while `settings`
     /// takes the bare uid and prepends [`super::REPOS_PREFIX`] itself: passed
     /// unstripped, the config would be looked up at a key that never exists.
-    fn repo_uid(&self) -> &str {
+    pub(crate) fn repo_uid(&self) -> &str {
         self.prefix
             .strip_prefix(super::REPOS_PREFIX)
             .and_then(|rest| rest.strip_prefix('/'))
@@ -685,6 +721,7 @@ impl Remote {
     /// the caller to actually hash to it) — same streaming primitive as
     /// [`Self::upload_pack`].
     pub async fn upload_lfs_object(&self, oid: &str, path: &Path) -> Result<()> {
+        self.check_guard().await?;
         self.upload_file(&format!("{LFS_PREFIX}/{oid}"), path).await
     }
 
@@ -709,6 +746,7 @@ impl Remote {
     /// one release per tag, no separate existence check needed) and lets a
     /// caller CAS an edit of an existing release.
     pub async fn put_release(&self, release: &ReleaseMeta, expected_etag: Option<&str>) -> Result<Cas> {
+        self.check_guard().await?;
         put_json(
             self.backend.as_ref(),
             &self.release_key(&release.tag),

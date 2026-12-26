@@ -14,9 +14,11 @@
 
 use super::error::{ApiError, ErrorCode};
 use super::{idempotency, limits};
-use crate::app::AppContext;
+use crate::app::{AppContext, REQUEST_BACKEND, ResolvedRepo};
 use crate::auth::access;
 use crate::auth::entities::{ApiScope, Permission, PersonalAccessToken, User};
+use crate::storage::entities::RepoConfig;
+use crate::storage::remote::{AccessLost, WriteGuard};
 use crate::storage::uid::Uid;
 use crate::validate;
 use anyhow::Result;
@@ -132,7 +134,7 @@ pub(super) fn path_covers(prefix: &str, path: &str) -> bool {
 /// an agent, and an admin's token gets only what its scopes and repos say.
 /// Its `admin:*` scopes reach users, groups and tokens
 /// ([`Self::instance_admin`]), never a repo.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct ApiPrincipal {
     user: User,
     /// Shared with the principal of each read of a batch it runs.
@@ -308,23 +310,98 @@ impl ApiPrincipal {
     /// `invalid_token` when the token was revoked or expired, or its owner
     /// deleted, `internal` on storage failures.
     pub async fn as_stored_now(&self, ctx: &AppContext) -> Result<ApiPrincipal, ApiError> {
-        let backend = ctx.latest_backend();
-        let token = access::reread_pat(backend.as_ref(), &ctx.cipher, &self.token)
+        REQUEST_BACKEND
+            .scope(ctx.latest_backend(), self.reread(ctx))
             .await
             .map_err(|e| ApiError::internal(&e))?
+            .ok_or_else(invalid_token)
+    }
+
+    /// [`Self::as_stored_now`] by the backend in scope; `None` for a principal
+    /// that is one no longer.
+    async fn reread(&self, ctx: &AppContext) -> Result<Option<ApiPrincipal>> {
+        let backend = ctx.backend();
+        let token = access::reread_pat(backend.as_ref(), &ctx.cipher, &self.token.uid, &self.token.token_hash).await?;
+        let (user, _etag) = access::get_user(backend.as_ref(), &ctx.cipher, &self.user.username).await?;
+        Ok(token
             .filter(|token| token.api.is_some())
-            .ok_or_else(invalid_token)?;
-        let (user, _etag) = access::get_user(backend.as_ref(), &ctx.cipher, &self.user.username)
-            .await
-            .map_err(|e| ApiError::internal(&e))?;
-        Ok(ApiPrincipal {
             // Not whoever has taken the name since.
-            user: user
-                .filter(|user| user.uid == self.user.uid)
-                .ok_or_else(invalid_token)?,
-            token: Arc::new(token),
-            request_id: self.request_id.clone(),
-        })
+            .zip(user.filter(|user| user.uid == self.user.uid))
+            .map(|(token, user)| ApiPrincipal {
+                user,
+                token: Arc::new(token),
+                request_id: self.request_id.clone(),
+            }))
+    }
+
+    /// `resolved` for a write of this request that lands in `area` and touches
+    /// `paths` (`""` for the whole repo): each publication asks again whether
+    /// the request may make it, at [`Permission::Developer`]. What it needs
+    /// packed and uploaded first can take hours.
+    pub(super) fn guarded(
+        &self,
+        ctx: &Arc<AppContext>,
+        resolved: &ResolvedRepo,
+        area: Area,
+        paths: Vec<String>,
+    ) -> ResolvedRepo {
+        let (ctx, uid) = (Arc::clone(ctx), resolved.uid.clone());
+        let principal = Arc::new(self.clone());
+        let paths: Arc<[String]> = paths.into();
+        let guard = WriteGuard::new(move || {
+            let (ctx, uid, principal, paths) = (
+                Arc::clone(&ctx),
+                uid.clone(),
+                Arc::clone(&principal),
+                Arc::clone(&paths),
+            );
+            let latest = ctx.latest_backend();
+            REQUEST_BACKEND.scope(
+                latest,
+                async move { principal.check_write(&ctx, area, &uid, &paths).await },
+            )
+        });
+        ResolvedRepo {
+            uid: resolved.uid.clone(),
+            remote: resolved.remote.clone().guarded_by(guard),
+        }
+    }
+
+    async fn check_write(&self, ctx: &AppContext, area: Area, uid: &Uid, paths: &[String]) -> Result<()> {
+        let (_, config) = self.check_repo(ctx, area, uid, paths, Permission::Developer).await?;
+        if config.archived {
+            return Err(AccessLost::Archived.into());
+        }
+        Ok(())
+    }
+
+    /// This principal and the config of the repo `uid`, by the backend in scope,
+    /// if the request still has `needed` in `area` and may touch `paths`.
+    ///
+    /// # Errors
+    ///
+    /// [`AccessLost`], or a storage failure.
+    pub(super) async fn check_repo(
+        &self,
+        ctx: &AppContext,
+        area: Area,
+        uid: &Uid,
+        paths: &[String],
+        needed: Permission,
+    ) -> Result<(ApiPrincipal, RepoConfig)> {
+        let principal = self.reread(ctx).await?.ok_or(AccessLost::Credential)?;
+        let config = ctx.remote_for_uid(uid).find_repo_config().await?;
+        let (config, _etag) = config
+            .filter(|(config, _etag)| config.deleted_at.is_none())
+            .ok_or(AccessLost::Repo)?;
+        let permission = principal.permission_on(ctx, area, uid, &config.full_name).await?;
+        if permission < Some(Permission::Reporter) {
+            return Err(AccessLost::Repo.into());
+        }
+        if permission < Some(needed) || paths.iter().any(|path| principal.require_path(uid, path).is_err()) {
+            return Err(AccessLost::Permission.into());
+        }
+        Ok((principal, config))
     }
 
     /// This principal, for [`super::write::after_body`] to hand the handler.

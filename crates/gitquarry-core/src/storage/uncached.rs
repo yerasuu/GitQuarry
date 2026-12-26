@@ -81,7 +81,7 @@ impl Backend for Uncached {
 /// both go through it. Meant to be used under a `RequestCache`
 /// ([`crate::app::AppContext::latest_backend`]): by itself it downloads an object on every read.
 #[derive(Debug)]
-pub(crate) struct Latest {
+struct Latest {
     inner: Arc<dyn Backend>,
     /// Keys whose last write went through here and landed. A cache below downloads such an object
     /// again as part of the write, so what it has of it is no older than this backend's own reads,
@@ -89,8 +89,14 @@ pub(crate) struct Latest {
     written: Mutex<HashSet<String>>,
 }
 
+/// `backend` as the bucket has it: an object is downloaded the first time it is asked for here, then
+/// remembered by what is returned alone. See [`crate::app::AppContext::latest_backend`].
+pub(crate) fn latest(backend: Arc<dyn Backend>) -> Arc<dyn Backend> {
+    Arc::new(s3db::RequestCache::new(Arc::new(Latest::new(backend))))
+}
+
 impl Latest {
-    pub(crate) fn new(inner: Arc<dyn Backend>) -> Self {
+    fn new(inner: Arc<dyn Backend>) -> Self {
         Latest {
             inner,
             written: Mutex::default(),

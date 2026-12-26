@@ -74,7 +74,9 @@ async fn store_copy(
                 INHERITED_BY_A_COPY.iter().any(|prefix| suffix.starts_with(prefix)) || releases.lists_asset(suffix)
             })
             .await?;
-        dest.remote.put_copied_releases(releases).await
+        dest.remote.put_copied_releases(releases).await?;
+        // The copy may have taken hours, and it is the manifest that shows it.
+        source.remote.check_guard().await
     };
     new_repo::store(ctx, dest, new_config, source_manifest, locale, copy).await
 }
@@ -117,7 +119,8 @@ async fn manifest_to_copy(source: &ResolvedRepo, locale: gitquarry_i18n::Locale)
 /// [`crate::domain::remote_fork::seed_from_remote`], kept in its own
 /// module rather than here since it seeds from a peer-synced mirror instead
 /// of this bucket's own `Remote::copy_contents_to`. The copy takes one of
-/// `acting_username`'s [`crate::copy_slots`], waiting for it if it must.
+/// `acting_username`'s [`crate::copy_slots`], waiting for it if it must. The
+/// guard of `source`'s remote is asked once more when all of it is copied.
 ///
 /// # Errors
 ///
@@ -234,7 +237,7 @@ async fn bump_fork_count(ctx: &AppContext, source_uid: &Uid) {
 /// — creating from an arbitrary repo nobody opted into offering as a
 /// starting point isn't what this is for (use [`fork`] instead). `None` if
 /// `dest_full_name` is already claimed by a live repo, or another create took
-/// it over during the copy. Takes a copy slot, is weighed against `dest_owner`'s
+/// it over during the copy. Takes a copy slot, asks the guard of `source`, is weighed against `dest_owner`'s
 /// quota, and leaves nothing behind when it fails, as [`fork`] does.
 pub async fn create_from_template(
     ctx: &AppContext,

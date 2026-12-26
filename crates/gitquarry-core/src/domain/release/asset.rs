@@ -3,7 +3,7 @@ use super::{WRITE_ATTEMPTS, msg, release_not_found, require_unarchived};
 use crate::app::{AppContext, ResolvedRepo};
 use crate::git;
 use crate::owner_quota::{self, HeldRoom, OverQuota};
-use crate::storage::remote::{AssetMeta, ReleaseMeta, Remote, unique_asset_object};
+use crate::storage::remote::{AccessLost, AssetMeta, ReleaseMeta, Remote, unique_asset_object};
 use crate::storage::{Cas, cas_retry_backoff};
 use anyhow::{Context, Result};
 use axum::body::{Body, Bytes};
@@ -267,11 +267,18 @@ pub async fn add_asset(ctx: &AppContext, resolved: &ResolvedRepo, asset: NewAsse
         object: Some(object.clone()),
     });
     for attempt in 1..=WRITE_ATTEMPTS {
-        // Only a definite conflict proves the metadata never names `object`;
-        // an `Err` may have landed anyway (e.g. a timeout after the write), so
-        // deleting then could strip bytes from a listed asset.
-        if resolved.remote.put_release(&release, Some(&etag)).await? == Cas::Ok {
-            return Ok(Cas::Ok);
+        // Only a definite conflict or a refusal proves the metadata never names
+        // `object`; any other `Err` may have landed anyway (e.g. a timeout after
+        // the write), so deleting then could strip bytes from a listed asset.
+        match resolved.remote.put_release(&release, Some(&etag)).await {
+            Ok(Cas::Ok) => return Ok(Cas::Ok),
+            Ok(Cas::Conflict) => {}
+            Err(e) => {
+                if AccessLost::of(&e).is_some() {
+                    let _ = resolved.remote.delete_asset(tag, &object).await;
+                }
+                return Err(e);
+            }
         }
         if attempt == WRITE_ATTEMPTS {
             break;
@@ -516,7 +523,8 @@ pub fn spawn_source_archives(
 ) {
     let resolved = ResolvedRepo {
         uid: resolved.uid.clone(),
-        remote: resolved.remote.clone(),
+        // Whoever made the release may go: these files are the server's own.
+        remote: resolved.remote.unguarded(),
     };
     let (repo_name, tag, uploaded_by) = (repo_name.to_string(), tag.to_string(), uploaded_by.to_string());
     let owned = Arc::clone(ctx);

@@ -25,6 +25,7 @@ pub(crate) use push_commands::{Commands, PushCommands};
 
 use crate::app::{AppContext, Mirror, ResolvedRepo};
 use crate::git;
+use crate::git::http::Credential;
 use crate::git::remote_output::RemoteFlood;
 use crate::storage::remote::Manifest;
 use anyhow::{Context, Result};
@@ -628,8 +629,8 @@ fn add_hook_env(cmd: &mut Command, git_subcmd: &str) {
 ///
 /// `actor` is passed through as `GITQUARRY_ACTOR`, which the pre-receive hook
 /// reads to decide who may push directly to a protected branch, and
-/// `GITQUARRY_SSH_KEY`, by which it checks once the pack is in that they still
-/// may push at all; git itself hands its own env down to hooks unchanged, so
+/// `GITQUARRY_SSH_KEY`, by which it checks once the pack is in, and again before
+/// it writes the refs, that they still may push at all; git itself hands its own env down to hooks unchanged, so
 /// setting it here is enough for the hook process to see it later.
 ///
 /// A `receive-pack` caller passes the client's bytes through
@@ -687,7 +688,9 @@ pub(crate) fn spawn_git_subcommand(
 /// `POST .../git-upload-pack`/`git-receive-pack` negotiation. stdin/stdout/
 /// stderr are all piped: the caller writes the request body (if any) to
 /// stdin, then reads stdout/stderr to completion — see
-/// `run_stateless_rpc` in `crate::git::http`.
+/// `run_stateless_rpc` in `crate::git::http`. `credential` is what a push was
+/// let in by: its hook gets it as `GITQUARRY_CREDENTIAL`, and checks that it
+/// still counts before it writes the refs.
 pub(crate) fn spawn_git_subcommand_http(
     ctx: &AppContext,
     git_subcmd: &str,
@@ -695,6 +698,7 @@ pub(crate) fn spawn_git_subcommand_http(
     mirror: &Mirror,
     advertise_refs: bool,
     actor: Option<&str>,
+    credential: Option<&Credential>,
 ) -> Result<Child> {
     if git_subcmd == "receive-pack" && !advertise_refs {
         push_commands::forget(&mirror.path)?;
@@ -717,6 +721,10 @@ pub(crate) fn spawn_git_subcommand_http(
         .stderr(Stdio::piped());
     if let Some(actor) = actor {
         cmd.env("GITQUARRY_ACTOR", actor);
+    }
+    if let Some(credential) = credential {
+        let credential = serde_json::to_string(credential).context("handing the hook the push's credential")?;
+        cmd.env("GITQUARRY_CREDENTIAL", credential);
     }
     add_hook_env(&mut cmd, git_subcmd);
     // See `spawn_git_subcommand` for why receive-pack can be killed too.
