@@ -172,6 +172,47 @@ async fn create_then_get_roundtrips_and_numbers_increment() {
     assert_eq!(fetched.status, MrStatus::Open);
 }
 
+/// As a restore of an earlier release left a repo: its counter at a number
+/// taken long ago.
+#[tokio::test]
+async fn create_goes_past_the_numbers_a_rewound_counter_forgot() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = ctx(dir.path());
+    let target = test_target(&ctx).await;
+    put_branch(&target, "main", &"a".repeat(40)).await;
+    put_branch(&target, "feature", &"b".repeat(40)).await;
+    let new = |title| NewMergeRequest {
+        source_repo: &target.uid,
+        source_branch: "feature",
+        target_branch: "main",
+        title,
+        description: "d",
+        author: "alice",
+    };
+    for _ in 0..3 {
+        create(&ctx, &target, new("old"), Locale::En).await.unwrap();
+    }
+    let collection = merge_requests::merges_collection(&target.uid);
+    let backend = ctx.backend();
+    let (_, etag) = collection
+        .get::<serde_json::Value>(backend.as_ref(), &ctx.cipher, "_counter")
+        .await
+        .unwrap();
+    let rewound = serde_json::json!({ "next": 2 });
+    let _ = collection
+        .put(backend.as_ref(), &ctx.cipher, "_counter", &rewound, etag.as_deref())
+        .await
+        .unwrap();
+
+    let first = create(&ctx, &target, new("new"), Locale::En).await.unwrap();
+    let second = create(&ctx, &target, new("new"), Locale::En).await.unwrap();
+
+    assert_eq!((first.number, second.number), (4, 5));
+    let stored = list(&ctx, &target, None).await.unwrap().items;
+    let titles: Vec<_> = stored.iter().map(|mr| (mr.number, mr.title.as_str())).collect();
+    assert_eq!(titles, [(5, "new"), (4, "new"), (3, "old"), (2, "old"), (1, "old")]);
+}
+
 #[tokio::test]
 async fn list_returns_newest_first_and_filters_by_status() {
     let dir = tempfile::tempdir().unwrap();

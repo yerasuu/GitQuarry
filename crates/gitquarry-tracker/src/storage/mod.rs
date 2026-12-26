@@ -11,6 +11,9 @@ pub mod milestones;
 pub(crate) mod scan;
 pub mod thread;
 
+use anyhow::Result;
+use s3db::{Backend, Collection};
+
 /// Byte-identical to `gitquarry_core::storage::REPOS_PREFIX` — a fixed
 /// literal, never going to drift, not worth a shared crate for one string
 /// (`docs/tracker-binary-split-concept.md`'s own reasoning).
@@ -20,6 +23,18 @@ pub const REPOS_PREFIX: &str = "repos";
 /// with thousands of issues would otherwise open thousands of requests to
 /// the bucket from a single page view.
 const READ_CONCURRENCY: usize = 32;
+
+/// How many numbers a create tries. The second is past every one taken when it
+/// was minted, so more than that needs a restore writing entries meanwhile.
+const CREATE_ATTEMPTS: u32 = 3;
+
+/// The highest number an entry of `collection` has, or had if only its thread
+/// is left; `0` for none.
+async fn highest_number(collection: &Collection, backend: &dyn Backend) -> Result<u64> {
+    let names = collection.list_names(backend).await?;
+    let taken = names.iter().filter_map(|name| name.split('/').next()?.parse().ok());
+    Ok(taken.max().unwrap_or(0))
+}
 
 /// Duplicated from `gitquarry_core::storage::cas_retry_backoff` — same
 /// "cheap to duplicate a few lines" reasoning as [`thread`].

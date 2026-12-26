@@ -136,10 +136,11 @@ pub async fn create_with_fields(
     let (priority, kind) = validate_fields(state, target, fields, IssueFields::default(), locale).await?;
     let states = workflow_states(state, target).await?;
     let initial = first_state(&states, false)?;
-    let number = issues::next_issue_number(state.backend.as_ref(), &state.cipher, &target.uid).await?;
     let stamp = now_stamp();
     let mut issue = IssueMeta {
-        number,
+        // Until `create_issue` sets it, one that no text mentions: a mention
+        // of its own number isn't a link.
+        number: u64::MAX,
         title,
         body: body.to_string(),
         author: author.to_string(),
@@ -158,14 +159,11 @@ pub async fn create_with_fields(
     } else {
         None
     };
-    let cas = issues::put_issue(state.backend.as_ref(), &state.cipher, &target.uid, &issue, None).await;
+    let created = issues::create_issue(state.backend.as_ref(), &state.cipher, &target.uid, &mut issue).await;
     if indexed {
-        index::finish(state, target, marker, &[number]).await;
+        index::finish(state, target, marker, &[issue.number]).await;
     }
-    let cas = cas?;
-    if cas != Cas::Ok {
-        bail!("issue number collision — the counter is supposed to guarantee this never happens");
-    }
+    created?;
     state
         .core
         .push_event(&gitquarry_wire::tracker::TrackerEvent {

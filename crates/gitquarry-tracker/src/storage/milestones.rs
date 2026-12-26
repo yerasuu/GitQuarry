@@ -7,8 +7,8 @@
 //! Like issues, milestones never cross the core/federation IPC boundary in
 //! this version — no `gitquarry-wire` detour, the types just live here.
 
-use crate::storage::REPOS_PREFIX;
 use crate::storage::scan::{Undecodable, read_all};
+use crate::storage::{CREATE_ATTEMPTS, REPOS_PREFIX, highest_number};
 use anyhow::{Result, bail};
 use gitquarry_wire::{PartialListing, Uid};
 use s3db::Collection;
@@ -86,10 +86,15 @@ pub fn milestones_collection(uid: &Uid) -> Collection {
 /// own counter (milestone numbers, issue numbers, and PR numbers are all
 /// independent sequences).
 pub async fn next_milestone_number(backend: &dyn Backend, cipher: &Cipher, uid: &Uid) -> Result<u64> {
+    mint(backend, cipher, uid, 1).await
+}
+
+/// [`next_milestone_number`], but not below `at_least`.
+async fn mint(backend: &dyn Backend, cipher: &Cipher, uid: &Uid, at_least: u64) -> Result<u64> {
     let collection = milestones_collection(uid);
     for attempt in 1..=COUNTER_MAX_RETRIES {
         let (counter, etag) = collection.get::<MilestoneCounter>(backend, cipher, COUNTER_KEY).await?;
-        let number = counter.map_or(1, |c| c.next.max(1));
+        let number = counter.map_or(at_least, |c| c.next.max(at_least));
         let updated = MilestoneCounter { next: number + 1 };
         match collection
             .put(backend, cipher, COUNTER_KEY, &updated, etag.as_deref())
@@ -104,6 +109,34 @@ pub async fn next_milestone_number(backend: &dyn Backend, cipher: &Cipher, uid: 
         }
     }
     bail!("too many CAS conflicts minting a milestone number (giving up after {COUNTER_MAX_RETRIES} attempts)")
+}
+
+/// Stores `milestone` as a new milestone and gives it its number, whatever it came
+/// with.
+///
+/// A counter behind the numbers taken, as a restore of an earlier release left
+/// it, is moved past them all: no milestone is replaced and no number given twice.
+///
+/// # Errors
+///
+/// The bucket failed, or every number tried was taken; no milestone was created
+/// in the latter case.
+pub async fn create_milestone(
+    backend: &dyn Backend,
+    cipher: &Cipher,
+    uid: &Uid,
+    milestone: &mut MilestoneMeta,
+) -> Result<()> {
+    milestone.number = next_milestone_number(backend, cipher, uid).await?;
+    for _ in 0..CREATE_ATTEMPTS {
+        if put_milestone(backend, cipher, uid, milestone, None).await? == Cas::Ok {
+            return Ok(());
+        }
+        tracing::warn!(repo = %uid, number = milestone.number, "milestone number already taken; moving the counter past them all");
+        let highest = highest_number(&milestones_collection(uid), backend).await?;
+        milestone.number = mint(backend, cipher, uid, highest + 1).await?;
+    }
+    bail!("milestone number collision: {CREATE_ATTEMPTS} numbers in a row were already taken")
 }
 
 /// Current metadata for `number` and its etag; `None` if no such milestone

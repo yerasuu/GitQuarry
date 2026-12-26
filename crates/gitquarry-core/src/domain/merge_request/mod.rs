@@ -254,11 +254,7 @@ pub async fn import(
 ) -> Result<MergeRequestMeta> {
     let mut mr = preview_create(ctx, target, &new, locale).await?;
     let backend = ctx.backend();
-    mr.number = merge_requests::next_mr_number(backend.as_ref(), &ctx.cipher, &target.uid).await?;
-    let cas = merge_requests::put_merge_request(backend.as_ref(), &ctx.cipher, &target.uid, &mr, None).await?;
-    if cas != Cas::Ok {
-        bail!("MR number collision — the counter is supposed to guarantee this never happens");
-    }
+    merge_requests::create_merge_request(backend.as_ref(), &ctx.cipher, &target.uid, &mut mr).await?;
     crate::events::emit(
         ctx,
         crate::events::RepoEvent::MergeRequest {

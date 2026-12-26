@@ -77,10 +77,9 @@ pub async fn create(
     start_date: &str,
 ) -> Result<MilestoneMeta> {
     let (title, due_date, start_date) = validate_fields(title, description, due_date, start_date, None, Locale::En)?;
-    let number = milestones::next_milestone_number(state.backend.as_ref(), &state.cipher, &target.uid).await?;
     let stamp = now_stamp();
-    let milestone = MilestoneMeta {
-        number,
+    let mut milestone = MilestoneMeta {
+        number: 0,
         title,
         description: description.to_string(),
         due_date,
@@ -91,10 +90,7 @@ pub async fn create(
         created_at: stamp.clone(),
         updated_at: stamp,
     };
-    let cas = milestones::put_milestone(state.backend.as_ref(), &state.cipher, &target.uid, &milestone, None).await?;
-    if cas != Cas::Ok {
-        bail!("milestone number collision — the counter is supposed to guarantee this never happens");
-    }
+    milestones::create_milestone(state.backend.as_ref(), &state.cipher, &target.uid, &mut milestone).await?;
     Ok(milestone)
 }
 

@@ -2,7 +2,7 @@ use crate::common;
 
 use common::{test_state, test_target};
 use gitquarry_tracker::domain::issue::*;
-use gitquarry_tracker::storage::issues::IssueStatus;
+use gitquarry_tracker::storage::issues::{self, IssueStatus};
 use s3db::Cas;
 
 #[tokio::test]
@@ -1028,4 +1028,43 @@ async fn a_comment_the_bucket_keeps_is_not_reported_deleted() {
 
     assert!(deleted.is_err());
     assert_eq!(list_comments(&state, &target, issue.number).await.unwrap().len(), 1);
+}
+
+/// As a restore of an earlier release left a repo: its counter at a number
+/// taken long ago.
+#[tokio::test]
+async fn create_goes_past_the_numbers_a_rewound_counter_forgot() {
+    let dir = tempfile::tempdir().unwrap();
+    let (state, _fake) = test_state(dir.path()).await;
+    let target = test_target();
+    // Two digits, since the bucket lists 10 before 9.
+    for number in 1..=10 {
+        let made = create(&state, &target, &format!("old {number}"), "b", "alice").await;
+        assert_eq!(made.unwrap().number, number);
+    }
+    let collection = issues::issues_collection(&target.uid);
+    let (backend, cipher) = (state.backend.as_ref(), state.cipher.as_ref());
+    let (_, etag) = collection
+        .get::<serde_json::Value>(backend, cipher, "_counter")
+        .await
+        .unwrap();
+    let rewound = serde_json::json!({ "next": 2 });
+    let _ = collection
+        .put(backend, cipher, "_counter", &rewound, etag.as_deref())
+        .await
+        .unwrap();
+
+    let made = futures::future::join_all((0..4).map(|_| create(&state, &target, "new", "b", "alice"))).await;
+
+    let mut numbers: Vec<_> = made.into_iter().map(|made| made.unwrap().number).collect();
+    numbers.sort_unstable();
+    numbers.dedup();
+    assert_eq!(numbers.len(), 4, "{numbers:?}");
+    assert!(numbers[0] > 10, "{numbers:?}");
+    for number in 1..=10 {
+        let kept = get(&state, &target, number).await.unwrap().unwrap();
+        assert_eq!(kept.title, format!("old {number}"));
+    }
+    let next = create(&state, &target, "next", "b", "alice").await.unwrap();
+    assert!(next.number > numbers[3]);
 }

@@ -24,6 +24,7 @@ use gitquarry_wire::{MrList, PartialListing};
 use s3db::Collection;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
+use tracing::warn;
 
 /// [`MrStatus`], [`MergeRequestMeta`], [`MrComment`] and friends live in
 /// `gitquarry-wire`, the crate for types more than one crate needs to
@@ -48,6 +49,11 @@ const COUNTER_KEY: &str = "_counter";
 /// for its own CAS-with-reread loop.
 const COUNTER_MAX_RETRIES: u32 = 8;
 
+/// How many numbers [`create_merge_request`] tries. The second is past every
+/// one taken when it was minted, so more than that needs a restore writing
+/// merge requests meanwhile.
+const CREATE_ATTEMPTS: u32 = 3;
+
 pub fn merges_collection(uid: &Uid) -> Collection {
     Collection::new_owned(format!("{REPOS_PREFIX}/{uid}/merges")).without_history()
 }
@@ -58,10 +64,15 @@ pub fn merges_collection(uid: &Uid) -> Collection {
 /// audit log's keys are timestamp+random specifically to avoid needing a
 /// counter, see `storage::audit`'s own doc comment).
 pub async fn next_mr_number(backend: &dyn Backend, cipher: &Cipher, uid: &Uid) -> Result<u64> {
+    mint(backend, cipher, uid, 1).await
+}
+
+/// [`next_mr_number`], but not below `at_least`.
+async fn mint(backend: &dyn Backend, cipher: &Cipher, uid: &Uid, at_least: u64) -> Result<u64> {
     let collection = merges_collection(uid);
     for attempt in 1..=COUNTER_MAX_RETRIES {
         let (counter, etag) = collection.get::<MrCounter>(backend, cipher, COUNTER_KEY).await?;
-        let number = counter.map_or(1, |c| c.next.max(1));
+        let number = counter.map_or(at_least, |c| c.next.max(at_least));
         let updated = MrCounter { next: number + 1 };
         match collection
             .put(backend, cipher, COUNTER_KEY, &updated, etag.as_deref())
@@ -78,6 +89,41 @@ pub async fn next_mr_number(backend: &dyn Backend, cipher: &Cipher, uid: &Uid) -
     bail!("too many CAS conflicts minting an MR number (giving up after {COUNTER_MAX_RETRIES} attempts)")
 }
 
+/// The highest number an MR of this repo has, or had if only its thread is
+/// left; `0` for none.
+async fn highest_mr_number(backend: &dyn Backend, uid: &Uid) -> Result<u64> {
+    let names = merges_collection(uid).list_names(backend).await?;
+    let taken = names.iter().filter_map(|name| name.split('/').next()?.parse().ok());
+    Ok(taken.max().unwrap_or(0))
+}
+
+/// Stores `mr` as a new MR and gives it its number, whatever it came with.
+///
+/// A counter behind the numbers taken, as a restore of an earlier release left
+/// it, is moved past them all: no MR is replaced and no number given twice.
+///
+/// # Errors
+///
+/// The bucket failed, or every number tried was taken; no MR was created in
+/// the latter case.
+pub async fn create_merge_request(
+    backend: &dyn Backend,
+    cipher: &Cipher,
+    uid: &Uid,
+    mr: &mut MergeRequestMeta,
+) -> Result<()> {
+    mr.number = next_mr_number(backend, cipher, uid).await?;
+    for _ in 0..CREATE_ATTEMPTS {
+        if put_merge_request(backend, cipher, uid, mr, None).await? == Cas::Ok {
+            return Ok(());
+        }
+        warn!(repo = %uid, number = mr.number, "merge request number already taken; moving the counter past them all");
+        let highest = highest_mr_number(backend, uid).await?;
+        mr.number = mint(backend, cipher, uid, highest + 1).await?;
+    }
+    bail!("MR number collision: {CREATE_ATTEMPTS} numbers in a row were already taken")
+}
+
 /// Current metadata for `number` and its etag; `None` if no such MR exists.
 pub async fn get_merge_request(
     backend: &dyn Backend,
@@ -89,9 +135,8 @@ pub async fn get_merge_request(
 }
 
 /// Compare-and-swap write, keyed by `mr.number`. `expected_etag = None`
-/// both creates (the number came from [`next_mr_number`], so a
-/// [`Cas::Conflict`] here would mean a genuine bug, not routine contention)
-/// and lets a caller CAS an edit of an existing MR (status transitions).
+/// both creates (a [`Cas::Conflict`] then means the number is taken, see
+/// [`create_merge_request`]) and lets a caller CAS an edit of an existing MR (status transitions).
 pub async fn put_merge_request(
     backend: &dyn Backend,
     cipher: &Cipher,
