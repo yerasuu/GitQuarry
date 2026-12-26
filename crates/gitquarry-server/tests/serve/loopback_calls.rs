@@ -124,6 +124,20 @@ async fn readyz(web_port: u16) -> reqwest::StatusCode {
     client.get(url).send().await.unwrap().status()
 }
 
+/// The status once ready, or the last one after a minute. A loaded machine can
+/// miss readiness's own check timeout, which answers 503 for calls that did
+/// arrive where they should.
+async fn readyz_once_ready(web_port: u16) -> reqwest::StatusCode {
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        let status = readyz(web_port).await;
+        if status == reqwest::StatusCode::OK || Instant::now() >= deadline {
+            return status;
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+}
+
 impl Drop for Server {
     fn drop(&mut self) {
         let _ = self.0.kill();
@@ -140,7 +154,7 @@ async fn calls_to_the_modules_never_go_through_the_proxy_of_the_environment() {
     let proxy = FakeProxy::start();
     let (_server, web_port) = Server::start(root, &proxy.env()).await;
 
-    let ready = readyz(web_port).await;
+    let ready = readyz_once_ready(web_port).await;
     assert_eq!(proxy.requests(), [""; 0], "the proxy saw core's calls");
     assert_eq!(ready, reqwest::StatusCode::OK);
     let tokens = tokens.lock().unwrap();
