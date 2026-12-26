@@ -296,10 +296,9 @@ and the deploy needs no such analysis: the rule above never lets two run.
 
 Two releases, one process each: not proven, and refused here.
 
-- No module checks the bucket's data revision: `ensure_readable` and the
-  reader floor (release-compat.md, rule 5) are core's only
-  (`gitquarry-core/src/migrations`); `gitquarry-tracker`,
-  `gitquarry-artifacts` and `gitquarry-federation` never call them.
+- The modules check the reader floor (release-compat.md, rule 5) since 0.8.0,
+  and only when they start (`gitquarry_config::open_module_cipher`): one that is
+  running when the floor goes up carries on, and those of 0.7.0 never look.
 - Records are serde structs without `deny_unknown_fields` or a catch-all:
   an older module that rewrites an object a newer one wrote drops the new
   fields with a valid CAS (the same loss release-compat.md lists for

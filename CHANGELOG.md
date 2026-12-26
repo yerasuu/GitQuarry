@@ -260,6 +260,7 @@ Technical notes: [`tag-changelog/v0.8.0.md`](tag-changelog/v0.8.0.md).
 
 - Setting or removing an avatar while another change to the same account lands says so and asks to try again. It told the user it was done, and recorded it in the audit log, with nothing saved.
 - The setup page has a checkbox for `allow_unconditional_delete`, for an endpoint without conditional deletes, and submitting it again for the same endpoint keeps `allow_insecure_http`. It dropped the latter, so an `http://` endpoint allowed in the config was refused.
+- `gitquarry-tracker`, `gitquarry-artifacts` and `gitquarry-federation` refuse to start on a bucket that needs a later release, as the server does, instead of reading and writing data they may not understand.
 - A repository moved back to its old name while another server was still finishing the first move no longer loses that name, which left it unreachable by any.
 - The sweep that purges deleted repositories no longer forgets one that another process deleted while the sweep was looking at it, which then stayed in the bucket for good.
 - Planning the tag of a release (the API's dry run, and creating a release with `target`) asks the bucket whether the tag already has a release. For up to `resilience.cache.ttl_ms` after another server or a command deleted one, its tag was refused another.

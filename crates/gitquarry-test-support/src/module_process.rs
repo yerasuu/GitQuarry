@@ -3,6 +3,8 @@
 //! its SIGTERM drain. Plain std sockets and threads, so a test needs no runtime
 //! of its own for it. [`free_port`] and [`listens`] serve any spawned server.
 
+use gitquarry_core::migrations::CURRENT_DATA_VERSION;
+use s3db::{Backend, Cas, Singleton};
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream, UdpSocket};
 use std::path::{Path, PathBuf};
@@ -12,6 +14,9 @@ use std::time::{Duration, Instant};
 
 /// The `internal_token` of every config [`ModuleProcess::start`] writes.
 pub const TOKEN: &str = "shutdown-test-token";
+
+const PASSPHRASE: &str = "secret";
+const DATA_VERSION: Singleton = Singleton::new(".conf/data-version.json");
 
 /// A loopback port no other caller of this function on the host gets while
 /// this process lives, so it can be picked before its listener starts, or
@@ -147,6 +152,27 @@ impl ModuleProcess {
         }
     }
 
+    /// Asserts that `exe` runs on a bucket whose reader floor is this release's
+    /// data revision, and that with one above it exits before it changes the
+    /// bucket, saying why. `extra` as in [`Self::start`].
+    pub async fn assert_honours_the_reader_floor(exe: &str, config_env: &str, dir: &Path, extra: &str) {
+        const CORE: &str = "http://127.0.0.1:1/_internal";
+        std::fs::create_dir_all(dir.join("bucket")).expect("creating the bucket dir");
+        set_reader_floor(dir, CURRENT_DATA_VERSION).await;
+        drop(Self::start(exe, config_env, dir, CORE, extra));
+
+        let wanted = CURRENT_DATA_VERSION + 1;
+        let before = set_reader_floor(dir, wanted).await;
+        let settings = local_settings(dir, CORE, extra);
+        let mut module = Self::spawn(exe, config_env, dir, free_port(), &settings, &[]);
+        let status = module.wait_exit(Duration::from_secs(300));
+        assert!(!status.success());
+        let log = module.log();
+        assert!(log.contains(&format!("data revision {wanted} or later")), "{log}");
+        let after = contents(crate::files_backend(&dir.join("bucket")).as_ref()).await;
+        assert!(after == before, "the bucket was written to");
+    }
+
     fn start_once(
         exe: &str,
         config_env: &str,
@@ -156,12 +182,8 @@ impl ModuleProcess {
         env: &[(&str, String)],
     ) -> Result<Self, String> {
         let port = free_port();
-        let bucket = dir.join("bucket");
-        std::fs::create_dir_all(&bucket).expect("creating the bucket dir");
-        let settings = format!(
-            "driver = \"local\"\nbucket = {:?}\ncore_internal_url = \"{core_url}\"\n{extra}",
-            bucket.to_string_lossy()
-        );
+        std::fs::create_dir_all(dir.join("bucket")).expect("creating the bucket dir");
+        let settings = local_settings(dir, core_url, extra);
         let mut module = Self::spawn(exe, config_env, dir, port, &settings, env);
         // The module derives its key first: seconds of CPU in a debug build,
         // minutes on a machine running many of them at once.
@@ -188,7 +210,7 @@ impl ModuleProcess {
         crate::private_file::write_private(
             &config,
             format!(
-                "passphrase = \"secret\"\nlisten = \"127.0.0.1:{port}\"\ninternal_token = \"{TOKEN}\"\n{settings}\n"
+                "passphrase = \"{PASSPHRASE}\"\nlisten = \"127.0.0.1:{port}\"\ninternal_token = \"{TOKEN}\"\n{settings}\n"
             ),
         )
         .expect("writing the config");
@@ -297,6 +319,44 @@ impl Drop for ModuleProcess {
             let _ = self.child.wait();
         }
     }
+}
+
+/// The bucket is `dir/bucket`.
+fn local_settings(dir: &Path, core_url: &str, extra: &str) -> String {
+    format!(
+        "driver = \"local\"\nbucket = {:?}\ncore_internal_url = \"{core_url}\"\n{extra}",
+        dir.join("bucket").to_string_lossy()
+    )
+}
+
+/// Leaves the bucket of [`local_settings`] as written by a release that only
+/// `min_reader` and later can read, and returns [`contents`].
+async fn set_reader_floor(dir: &Path, min_reader: u32) -> Vec<(String, Vec<u8>)> {
+    let backend = crate::files_backend(&dir.join("bucket"));
+    let cipher = s3db::bootstrap::get_or_create_cipher(backend.as_ref(), PASSPHRASE)
+        .await
+        .expect("opening the bucket");
+    let (mut stored, etag) = DATA_VERSION
+        .get::<serde_json::Value>(backend.as_ref(), &cipher)
+        .await
+        .expect("reading the data version");
+    stored["min_reader"] = min_reader.into();
+    let put = DATA_VERSION
+        .put(backend.as_ref(), &cipher, &stored, etag.as_deref())
+        .await;
+    assert_eq!(put.expect("writing the data version"), Cas::Ok);
+    contents(backend.as_ref()).await
+}
+
+/// Every object as stored.
+async fn contents(backend: &dyn Backend) -> Vec<(String, Vec<u8>)> {
+    let mut objects = Vec::new();
+    for (key, _size) in backend.list_prefix("").await.expect("listing the bucket") {
+        let (body, _etag) = backend.get(&key).await.expect("reading the bucket");
+        objects.push((key, body));
+    }
+    objects.sort();
+    objects
 }
 
 /// An HTTP request whose body is still being sent: the server has the

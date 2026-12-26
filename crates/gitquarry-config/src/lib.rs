@@ -3,11 +3,13 @@
 //! and the read/parse step, with their error wording, live here, along with
 //! [`Secret`], the type of every secret value in those schemas, and
 //! [`child_command`], the environment every child process starts from, and
-//! [`open_bucket`], the bucket each config names.
+//! [`open_bucket`], the bucket each config names, and [`open_module_cipher`],
+//! which refuses one written by a release this one can't read.
 
 mod bucket;
 mod child_env;
 mod cli;
+mod data_version;
 mod driver;
 mod files_keys;
 mod overrides;
@@ -25,6 +27,7 @@ use tracing::warn;
 pub use bucket::open_bucket;
 pub use child_env::{NETWORK_ENV, child_command, inherit, inherit_env_sources};
 pub use cli::{Parsed, module_args, parse_args};
+pub use data_version::{CURRENT_DATA_VERSION, DATA_VERSION, ReaderFloorError, open_module_cipher};
 pub use overrides::set_cli;
 pub use secret::{Secret, literal_source};
 pub use unknown::{driver_fields, fields, take_unclaimed, take_unclaimed_beside_backend, warn_unknown_keys};

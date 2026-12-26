@@ -89,7 +89,8 @@
 //!   `fsck`). A plain `fsck` on a bucket that claims no repo name skips it,
 //!   because it then only deletes zero-byte placeholders, and the
 //!   `pre-receive-hook` is the server's own binary, already checked when that
-//!   server started.
+//!   server started. The modules open the same bucket on their own and refuse
+//!   it the same way at startup (`gitquarry_config::open_module_cipher`).
 //! - A bucket whose `version` is ahead of this binary's but whose
 //!   `min_reader` is not is *not* refused, only logged: during a rolling
 //!   update the previous release keeps running (and may restart) after the
@@ -142,18 +143,13 @@ use crate::crypto::Cipher;
 use crate::storage::{Backend, Cas};
 use anyhow::{Context, Result};
 use futures::stream::{self, StreamExt};
+use gitquarry_config::DATA_VERSION;
+pub use gitquarry_config::{CURRENT_DATA_VERSION, ReaderFloorError};
 use gitquarry_wire::time::unix_secs;
 use gitquarry_wire::without_contents;
-use s3db::Singleton;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use tracing::{info, warn};
-
-/// The data revision this binary produces and the highest `min_reader` it
-/// can open. Bump it in the same commit that adds a migration to
-/// [`MIGRATIONS`], never on its own, and add the release to the table in
-/// the module docs.
-pub const CURRENT_DATA_VERSION: u32 = 4;
 
 /// The floor recorded when an `Unlisted` repo is stored, which 0.6.1 can't
 /// decode. A floor belongs to the shape that needs it and not to the release
@@ -188,12 +184,6 @@ const FLOOR_CAS_ATTEMPTS: usize = 8;
 
 const CONCURRENT_READS: usize = 16;
 
-/// Deliberately not `.schema.json`, which is `s3db::migrate`'s own
-/// per-collection bookkeeping key — this is the bucket-wide counter, and two
-/// files with the same name meaning different things is exactly the
-/// confusion worth spending a hyphen to avoid.
-const DATA_VERSION: Singleton = Singleton::new(".conf/data-version.json");
-
 /// One entry per migration this bucket has applied — an audit trail, not
 /// something the runner reads back. [`DataVersion::version`] alone decides
 /// what still has to run.
@@ -222,35 +212,6 @@ pub struct DataVersion {
     pub min_reader: u32,
 }
 
-/// [`ensure_readable`]'s refusal: the bucket holds data this binary can't
-/// read. Downcast an `anyhow::Error` to tell it from an unreachable bucket.
-#[derive(Debug)]
-pub struct ReaderFloorError {
-    /// The bucket's [`DataVersion::min_reader`].
-    pub min_reader: u32,
-    /// This binary's [`CURRENT_DATA_VERSION`].
-    pub supported: u32,
-}
-
-impl std::fmt::Display for ReaderFloorError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "this bucket needs a gitquarry binary at data revision {} or later, and this one (gitquarry {}) \
-             reads up to data revision {}: refusing to open it, nothing was written. Run a release at data \
-             revision {} or later. The reader floor in .conf/data-version.json is never lowered: going back \
-             to an older release means restoring a backup taken before it was raised \
-             (see gitquarry_core::migrations).",
-            self.min_reader,
-            env!("CARGO_PKG_VERSION"),
-            self.supported,
-            self.min_reader,
-        )
-    }
-}
-
-impl std::error::Error for ReaderFloorError {}
-
 /// Reads the bucket's data version and refuses it when its reader floor is
 /// above [`CURRENT_DATA_VERSION`]. Call it right after deriving the cipher
 /// and before any other read or write: everything after it may decode
@@ -265,7 +226,7 @@ impl std::error::Error for ReaderFloorError {}
 /// or the cipher's error when `.conf/data-version.json` can't be read.
 pub async fn ensure_readable(backend: &dyn Backend, cipher: &Cipher) -> Result<DataVersion> {
     let stored = stored_version(backend, cipher).await?;
-    check_floor(&stored)?;
+    ReaderFloorError::check(stored.min_reader)?;
     if stored.version > CURRENT_DATA_VERSION {
         warn!(
             bucket_revision = stored.version,
@@ -275,16 +236,6 @@ pub async fn ensure_readable(backend: &dyn Backend, cipher: &Cipher) -> Result<D
         );
     }
     Ok(stored)
-}
-
-fn check_floor(stored: &DataVersion) -> Result<(), ReaderFloorError> {
-    if stored.min_reader > CURRENT_DATA_VERSION {
-        return Err(ReaderFloorError {
-            min_reader: stored.min_reader,
-            supported: CURRENT_DATA_VERSION,
-        });
-    }
-    Ok(())
 }
 
 /// Records that the bucket now holds data only binaries at `revision` or
@@ -487,7 +438,7 @@ pub async fn stored_version(backend: &dyn Backend, cipher: &Cipher) -> Result<Da
 /// migration (or its dry run) ever runs over data this binary can't read.
 pub async fn pending(backend: &dyn Backend, cipher: &Cipher) -> Result<Vec<&'static Migration>> {
     let stored = stored_version(backend, cipher).await?;
-    check_floor(&stored)?;
+    ReaderFloorError::check(stored.min_reader)?;
     Ok(MIGRATIONS.iter().filter(|m| m.version > stored.version).collect())
 }
 
