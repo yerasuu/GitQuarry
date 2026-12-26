@@ -289,7 +289,12 @@ impl Remote {
         if read.1.is_none() && !self.exists().await? {
             return Ok(read);
         }
-        self.reread_manifest(read).await
+        match self.reread_manifest(read).await {
+            Ok(stored) => Ok(stored),
+            Err(e) if self.exists().await? => Err(e),
+            // Purged since `read`, which is no failure to read it.
+            Err(_) => Ok((Manifest::default(), None)),
+        }
     }
 
     /// The manifest's etag alone, without decrypting or decoding the

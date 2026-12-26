@@ -1,7 +1,7 @@
 //! Manifest writes made from the web UI and the API: default branch, tags and branches.
 
 use crate::app::ResolvedRepo;
-use crate::storage::remote::RepoStore;
+use crate::storage::remote::Remote;
 use crate::storage::{self, Cas};
 use anyhow::{Context, Result, bail};
 use std::collections::BTreeSet;
@@ -60,7 +60,7 @@ pub async fn create_tag(
 ) -> Result<Cas> {
     let store = resolved.remote.store();
     let mut uploaded = BTreeSet::new();
-    let created = write_tag(&store, git_dir, tag, sha, locale, &mut uploaded).await;
+    let created = write_tag(&resolved.remote, git_dir, tag, sha, locale, &mut uploaded).await;
     if store.purged_meanwhile(&uploaded).await {
         bail!("{}", gitquarry_i18n::shared::repo::repo_purged_meanwhile(locale));
     }
@@ -70,16 +70,17 @@ pub async fn create_tag(
 /// [`create_tag`] without its last look for a purge. Every pack that may have
 /// reached the bucket is in `uploaded`, also on an error.
 async fn write_tag(
-    store: &RepoStore<'_>,
+    remote: &Remote,
     git_dir: &Path,
     tag: &str,
     sha: &str,
     locale: gitquarry_i18n::Locale,
     uploaded: &mut BTreeSet<String>,
 ) -> Result<Cas> {
+    let store = remote.store();
     let target = format!("refs/tags/{tag}");
     for attempt in 1..=MANIFEST_MAX_ATTEMPTS {
-        let (mut manifest, etag) = store.get_manifest().await?;
+        let (mut manifest, etag) = remote.get_latest_manifest().await?;
         // A manifest written now would bring a purged repo back without a config.
         if etag.is_none() && (store.discard_if_purged(uploaded).await? || attempt > 1) {
             bail!("{}", gitquarry_i18n::shared::repo::repo_purged_meanwhile(locale));
@@ -96,7 +97,7 @@ async fn write_tag(
         if !crate::git::objects_complete(git_dir, sha).await? {
             return Err(crate::domain::release::not_a_commit(sha, locale));
         }
-        crate::mirror::upload_new_objects(store, git_dir, &manifest, [sha], uploaded).await?;
+        crate::mirror::upload_new_objects(&store, git_dir, &manifest, [sha], uploaded).await?;
         manifest.refs.insert(target.clone(), sha.to_string());
         match store.put_manifest(&manifest, etag.as_deref()).await? {
             Cas::Ok => return Ok(Cas::Ok),
@@ -139,7 +140,7 @@ impl std::error::Error for TagHasRelease {}
 /// created between that check and the manifest write makes the write
 /// conflict, and the next round sees it.
 pub async fn delete_tag(resolved: &ResolvedRepo, tag: &str, locale: gitquarry_i18n::Locale) -> Result<Cas> {
-    let (config, _etag) = resolved.remote.get_repo_config().await?;
+    let config = resolved.remote.get_repo_config_uncached().await?;
     if config.protected_tags.contains(tag) {
         bail!(
             "{}",
@@ -148,7 +149,7 @@ pub async fn delete_tag(resolved: &ResolvedRepo, tag: &str, locale: gitquarry_i1
     }
     let target = format!("refs/tags/{tag}");
     for attempt in 1..=MANIFEST_MAX_ATTEMPTS {
-        let (mut manifest, etag) = resolved.remote.store().get_manifest().await?;
+        let (mut manifest, etag) = resolved.remote.get_latest_manifest().await?;
         if manifest.refs.remove(&target).is_none() {
             bail!("{}", gitquarry_i18n::shared::repo::not_a_tag(locale, tag));
         }
@@ -203,7 +204,7 @@ async fn remove_branch(
     only_at: Option<&str>,
     locale: gitquarry_i18n::Locale,
 ) -> Result<Cas> {
-    let (config, _etag) = resolved.remote.get_repo_config().await?;
+    let config = resolved.remote.get_repo_config_uncached().await?;
     if config.protected_branches.contains(branch) {
         bail!(
             "{}",
@@ -212,7 +213,7 @@ async fn remove_branch(
     }
     let target = format!("refs/heads/{branch}");
     for attempt in 1..=MANIFEST_MAX_ATTEMPTS {
-        let (mut manifest, etag) = resolved.remote.store().get_manifest().await?;
+        let (mut manifest, etag) = resolved.remote.get_latest_manifest().await?;
         if manifest.head.as_deref() == Some(target.as_str()) {
             bail!(
                 "{}",

@@ -273,8 +273,7 @@ pub async fn render_release_detail(
         }
     })?;
 
-    let (manifest, _etag) = resolved.remote.get_manifest().await?;
-    let tag_still_exists = manifest.refs.contains_key(&format!("refs/tags/{tag}"));
+    let tag_still_exists = release::tag_exists(resolved, tag).await?;
     // The two source-archive assets `release::generate_source_archives`
     // generates and uploads once, right when the release is created — same
     // stored bytes served on every download, never recomputed on the fly.

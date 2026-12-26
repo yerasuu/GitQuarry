@@ -94,6 +94,12 @@ impl World {
         assert_eq!(cas.unwrap(), Cas::Ok);
     }
 
+    /// Leaves the refs of this moment in the server's cache.
+    async fn server_reads_refs(&self) {
+        let (read, _) = self.target.remote.get_manifest().await.unwrap();
+        self.target.remote.reread_manifest((read, None)).await.unwrap();
+    }
+
     /// A push through the server itself: git moves its mirror's refs.
     async fn push_through_the_server(&self) {
         self.push().await;
@@ -195,6 +201,95 @@ async fn a_tag_just_pushed_can_get_a_release() {
     git(w.work.path(), &["tag", "v3"]).await;
     w.push().await;
     release::generate_notes(server, target, "v3", Locale::En).await.unwrap();
+}
+
+/// Refused by the refs from before, each of these was only possible once the
+/// cache had expired.
+#[tokio::test]
+async fn refs_changed_a_moment_ago_can_be_created_and_deleted() {
+    let w = world().await;
+    let sha = w.stored("refs/heads/feature").await.unwrap();
+
+    git(w.work.path(), &["branch", "late"]).await;
+    w.push().await;
+    let deleted = repo::delete_branch(&w.target, "late", Locale::En).await;
+    assert_eq!(deleted.unwrap(), Cas::Ok);
+    assert_eq!(w.stored("refs/heads/late").await, None);
+
+    git(w.work.path(), &["tag", "v1"]).await;
+    w.push().await;
+    let deleted = repo::delete_tag(&w.target, "v1", Locale::En).await;
+    assert_eq!(deleted.unwrap(), Cas::Ok);
+    assert_eq!(w.stored("refs/tags/v1").await, None);
+
+    w.push().await;
+    w.server_reads_refs().await;
+    let deleted = repo::delete_tag(&w.pushed, "v1", Locale::En).await;
+    assert_eq!(deleted.unwrap(), Cas::Ok);
+    let mirror = w.server.open_mirror(&w.target).await.unwrap();
+    let created = repo::create_tag(&w.target, &mirror.path, "v1", &sha, Locale::En).await;
+    assert_eq!(created.unwrap(), Cas::Ok);
+    assert_eq!(w.stored("refs/tags/v1").await, Some(sha));
+}
+
+#[tokio::test]
+async fn a_branch_that_has_just_stopped_being_the_default_can_be_deleted() {
+    let w = world().await;
+    repo::set_default_branch(&w.pushed, "feature", Locale::En)
+        .await
+        .unwrap();
+
+    let deleted = repo::delete_branch(&w.target, "main", Locale::En).await;
+
+    assert_eq!(deleted.unwrap(), Cas::Ok);
+    assert_eq!(w.stored(HEAD).await, None);
+}
+
+#[tokio::test]
+async fn refs_just_protected_on_another_instance_are_not_deleted() {
+    let w = world().await;
+    git(w.work.path(), &["tag", "v1"]).await;
+    w.push().await;
+    let names = ["refs/tags/v1", "refs/heads/feature"];
+    let before = [w.stored(names[0]).await, w.stored(names[1]).await];
+    w.change_config(|config| {
+        config.protected_tags.insert("v1".to_string());
+        config.protected_branches.insert("feature".to_string());
+    })
+    .await;
+
+    let tag = repo::delete_tag(&w.target, "v1", Locale::En).await;
+    let branch = repo::delete_branch(&w.target, "feature", Locale::En).await;
+
+    for refused in [tag, branch] {
+        let refused = refused.unwrap_err().to_string();
+        assert!(refused.contains("protected"), "{refused}");
+    }
+    assert_eq!([w.stored(names[0]).await, w.stored(names[1]).await], before);
+}
+
+#[tokio::test]
+async fn planning_a_tag_at_a_commit_follows_the_tags_as_they_are_now() {
+    let w = world().await;
+    let sha = w.stored("refs/heads/feature").await.unwrap();
+    git(w.work.path(), &["tag", "v1"]).await;
+    git(w.work.path(), &["tag", "v2"]).await;
+    w.push().await;
+    w.server_reads_refs().await;
+    for tag in ["v1", "v2"] {
+        repo::delete_tag(&w.pushed, tag, Locale::En).await.unwrap();
+    }
+    git(w.work.path(), &["tag", "-d", "v1", "v2"]).await;
+    git(w.work.path(), &["tag", "v2/rc1"]).await;
+    w.push().await;
+
+    let plan = release::plan_tag(&w.server, &w.target, "v1", Some(&sha), Locale::En).await;
+    assert_eq!(plan.unwrap(), TagPlan::Create(sha.clone()));
+
+    w.server_reads_refs().await;
+    repo::delete_tag(&w.pushed, "v2/rc1", Locale::En).await.unwrap();
+    let plan = release::plan_tag(&w.server, &w.target, "v2", Some(&sha), Locale::En).await;
+    assert_eq!(plan.unwrap(), TagPlan::Create(sha));
 }
 
 #[tokio::test]

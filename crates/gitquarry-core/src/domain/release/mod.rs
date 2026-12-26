@@ -86,7 +86,12 @@ pub(crate) fn not_a_commit(target: &str, locale: gitquarry_i18n::Locale) -> anyh
     reject(RejectionKind::Invalid, msg::release_target_not_a_commit(locale, target))
 }
 
-async fn tag_exists(resolved: &ResolvedRepo, tag: &str) -> Result<bool> {
+/// Whether the repo has `tag` now, one just pushed included.
+///
+/// # Errors
+///
+/// The refs can't be read.
+pub async fn tag_exists(resolved: &ResolvedRepo, tag: &str) -> Result<bool> {
     let name = format!("refs/tags/{tag}");
     let (manifest, _etag) = resolved.remote.get_manifest_with([&name]).await?;
     Ok(manifest.refs.contains_key(&name))
@@ -251,7 +256,9 @@ pub async fn plan_tag(
             msg::release_already_exists_for_tag(locale, tag),
         ));
     }
-    let exists = tag_exists(resolved, tag).await?;
+    // Before the mirror is opened, which then has these refs too.
+    let (manifest, _etag) = resolved.remote.get_latest_manifest().await?;
+    let exists = manifest.refs.contains_key(&format!("refs/tags/{tag}"));
     let Some(target) = target else {
         return if exists {
             Ok(TagPlan::Existing)
@@ -264,7 +271,6 @@ pub async fn plan_tag(
         .await?
         .ok_or_else(|| not_a_commit(target, locale))?;
     if !exists {
-        let (manifest, _etag) = resolved.remote.get_manifest().await?;
         check_tag_fits(&manifest, tag, locale)?;
         return Ok(TagPlan::Create(wanted));
     }

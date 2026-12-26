@@ -280,6 +280,29 @@ async fn release_detail_badges_a_signed_asset_by_whether_it_verified() {
     assert!(!row("asset-plain.bin").contains("signature"), "{html}");
 }
 
+/// The push stored the tag from a process of its own, and the server's cache still
+/// has the refs from before.
+#[tokio::test]
+async fn a_release_of_a_tag_just_pushed_is_not_shown_without_it() {
+    let r = repo(&[]).await;
+    let dir = tempfile::tempdir().unwrap();
+    let server = Arc::new(AppContext {
+        backend: Arc::new(s3db::CachedBackend::new(r.ctx.backend(), s3db::CacheConfig::default())),
+        ..ctx(dir.path())
+    });
+    server.remote_for_uid(&r.resolved.uid).get_manifest().await.unwrap();
+    let work = &r._dirs.1;
+    git(work.path(), &["tag", "v1.0"]).await;
+    work.push(&r.resolved, "refs/heads/main").await;
+    put_release(&r, "v1.0", "First release", false, Vec::new()).await;
+
+    let app = gitquarry_webui::webui::router(server);
+    let Page { status, body: html, .. } = get(&app, "/team/proj?view=release&tag=v1.0", "").await;
+
+    assert_eq!(status, StatusCode::OK, "{html}");
+    assert!(!html.contains("no longer exists on this repo"), "{html}");
+}
+
 #[tokio::test]
 async fn release_detail_notes_a_dangling_tag_without_hiding_the_release() {
     // No `v1.0` tag pushed at all — the "dangling" case.
