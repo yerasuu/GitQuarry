@@ -118,7 +118,9 @@ ssh-keygen -t mldsa44-ed25519
 ```
 
 Keep an Ed25519 key registered for the machines with an older OpenSSH, and for a
-return to a GitQuarry before 0.8.0, which can't read the new one.
+return to a GitQuarry before 0.8.0. That one can't read the new type and closes the
+connection when a client offers it, so there the client has to offer the Ed25519
+key first (`IdentityFile` with `IdentitiesOnly yes`).
 `ssh-mldsa87-p384`, the other composite type, is refused: OpenSSH doesn't have it.
 
 **Host key.** The server has two: the Ed25519 one it always had, unchanged in
