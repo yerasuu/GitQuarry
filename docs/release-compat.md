@@ -65,6 +65,8 @@ floor, data revisions per release), `gitquarry_core::migrations::compat`,
    floor: a restore keeps the higher one of the bucket and the backup.
 6. **`.conf/data-version.json` keeps its meaning.** `version` = every
    migration up to it is applied, so it stops below the first waiting one;
+   a restore into a bucket in use keeps the lower one of the bucket and the
+   backup, since it then holds the objects of both;
    `applied` stays an audit trail; pending contract migrations never block
    a start, and `ensure_readable` is unchanged.
 

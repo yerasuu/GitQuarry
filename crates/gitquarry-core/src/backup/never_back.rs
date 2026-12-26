@@ -3,10 +3,10 @@
 //!
 //! - `.conf/data-version.json`: with the reader floor of the backup, a binary
 //!   that can't read the packs still there would open the bucket and serve
-//!   errors ([`migrations::restore_data_version`]).
+//!   errors; with its revision, a migration that the live objects still wait
+//!   for would count as done ([`migrations::restore_data_version`]).
 //! - The counters that number a repo's issues, merge requests, milestones and
-//!   LFS locks: with the old one, every new item is refused until the counter
-//!   passes the numbers already taken.
+//!   LFS locks: the old one would give out numbers already taken.
 
 use crate::crypto::Cipher;
 use crate::migrations::{self, DataVersion};

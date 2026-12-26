@@ -58,7 +58,9 @@
 //!   `group-members`, which has nothing to fold there.
 //! - [`DataVersion::version`] keeps its meaning (every migration up to it is
 //!   applied), so it stops below the first migration that waits.
-//!   `applied` is still only an audit trail.
+//!   `applied` is still only an audit trail. A restore into a bucket in use
+//!   keeps the lower revision of the two ([`restore_data_version`]), or it
+//!   would mark as done what the live objects still wait for.
 //! - A contract migration that only rewrites what earlier releases stored
 //!   (`stored-formats`) runs at startup on a bucket none of them ever wrote to,
 //!   for the same reason: a new instance has nobody to wait for.
@@ -285,19 +287,22 @@ pub async fn raise_reader_floor(backend: &dyn Backend, cipher: &Cipher, revision
     )
 }
 
-/// Stores the data version `held` by a backup as the bucket's, with the higher
-/// reader floor of the two: the objects that raised the live one are still
-/// there. The rest is the backup's, so that the migrations it lacks run again
-/// over the data that comes back with it.
+/// Merges the data version `held` by a backup into the bucket's, which then holds
+/// the objects of both: the higher reader floor of the two, for the objects that
+/// raised the live one, and the lower revision with its `applied`, so that every
+/// migration that either lacks runs over all of them. A bucket with none is at
+/// revision 0.
 ///
 /// # Errors
 ///
 /// The bucket fails, or `.conf/data-version.json` kept changing.
 pub(crate) async fn restore_data_version(backend: &dyn Backend, cipher: &Cipher, mut held: DataVersion) -> Result<()> {
     for _ in 0..FLOOR_CAS_ATTEMPTS {
-        let (live, etag) = DATA_VERSION.get::<DataVersion>(backend, cipher).await?;
+        let (mut live, etag) = DATA_VERSION.get::<DataVersion>(backend, cipher).await?;
         held.min_reader = held.min_reader.max(live.min_reader);
-        if DATA_VERSION.put(backend, cipher, &held, etag.as_deref()).await? == Cas::Ok {
+        live.min_reader = held.min_reader;
+        let merged = if live.version < held.version { &live } else { &held };
+        if DATA_VERSION.put(backend, cipher, merged, etag.as_deref()).await? == Cas::Ok {
             return Ok(());
         }
     }

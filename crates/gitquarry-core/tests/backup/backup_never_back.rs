@@ -7,7 +7,9 @@ use gitquarry_core::backup::report::{BackupRun, Trigger};
 use gitquarry_core::backup::restore_repo::{EntitySource, Mode, restore_repo};
 use gitquarry_core::backup::snapshot;
 use gitquarry_core::crypto::Cipher;
-use gitquarry_core::migrations::{self, READER_FLOOR, STREAM_READER_FLOOR, Step};
+use gitquarry_core::migrations::{
+    self, CURRENT_DATA_VERSION, PREVIOUS_RELEASE_REVISION, READER_FLOOR, STREAM_READER_FLOOR, Step,
+};
 use gitquarry_core::storage::entities::{RepoConfig, Visibility};
 use gitquarry_core::storage::uid::Uid;
 use gitquarry_core::storage::{Backend, lfs_locks, merge_requests, settings};
@@ -128,6 +130,50 @@ async fn a_snapshot_from_before_the_floor_was_raised_does_not_lower_it() {
         data_version(buckets.live.as_ref(), &buckets.cipher).await,
         (0, STREAM_READER_FLOOR)
     );
+}
+
+/// What the live bucket holds and the snapshot doesn't was never migrated.
+#[tokio::test]
+async fn a_snapshot_of_a_migrated_bucket_leaves_what_the_live_one_has_pending() {
+    let migrated = Buckets::new().await;
+    // `stored-formats` refuses a bucket whose data key isn't wrapped.
+    let (_, etag) = migrated.live.get(".conf/encryption.json").await.unwrap();
+    let wrapped = b"{\"salt\":\"test\",\"wrapped_key\":\"test\"}".to_vec();
+    let _ = migrated
+        .live
+        .put_cas(".conf/encryption.json", wrapped, etag.as_deref())
+        .await
+        .unwrap();
+    migrations::run_pending(&migrated.live, &migrated.cipher, Step::Contract)
+        .await
+        .unwrap();
+    let (at, _) = data_version(migrated.live.as_ref(), &migrated.cipher).await;
+    assert_eq!(at, CURRENT_DATA_VERSION);
+    migrated.snapshot().await;
+    let live = Buckets::new().await;
+    migrations::run_pending(&live.live, &live.cipher, Step::Rolling)
+        .await
+        .unwrap();
+    let restored = Buckets {
+        backup: Arc::clone(&migrated.backup),
+        ..live
+    };
+
+    restored.restore_snapshot().await;
+
+    let stored = migrations::stored_version(restored.live.as_ref(), &restored.cipher)
+        .await
+        .unwrap();
+    assert_eq!(
+        (stored.version, stored.min_reader),
+        (PREVIOUS_RELEASE_REVISION, STREAM_READER_FLOOR)
+    );
+    let applied: Vec<_> = stored.applied.iter().map(|migration| migration.version).collect();
+    assert_eq!(applied, [1, 2, 3]);
+    let waiting = migrations::awaiting_contract(restored.live.as_ref(), &restored.cipher)
+        .await
+        .unwrap();
+    assert_eq!(waiting.iter().map(|m| m.name).collect::<Vec<_>>(), ["stored-formats"]);
 }
 
 #[tokio::test]
