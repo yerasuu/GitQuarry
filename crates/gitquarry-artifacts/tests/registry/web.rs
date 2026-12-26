@@ -1511,7 +1511,7 @@ mod npm {
         let widget = serde_json::to_vec(&publish_body("widget", "1.0.0", "latest", b"widget")).unwrap();
         let tool = b"tool".to_vec();
         for (uri, body) in [(TOOL, tool), ("/_packages/npm/widget", widget)] {
-            for (times, expected) in [(1, StatusCode::FORBIDDEN), (2, StatusCode::CREATED)] {
+            for (times, expected) in [(1, StatusCode::FORBIDDEN), (3, StatusCode::CREATED)] {
                 let env = env_with(LIMITS, core_that_says_yes(times).await).await;
 
                 let answer = put_raw(&env, uri, "alice", &alice_ns(), &body).await;
