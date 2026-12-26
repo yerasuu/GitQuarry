@@ -259,7 +259,7 @@ pub(in crate::api) async fn delete_asset(
                         ErrorCode::Internal,
                         "the asset was removed from the release, but the bucket kept its bytes",
                     )
-                    .with_hint("tell whoever runs the instance: the server log says why, and which object it is"));
+                    .with_hint("an operator deletes them with `gitquarry fsck --apply`, run twice at least 24 hours apart; the server log says why they stayed"));
                 }
             }
             Ok(Json(gate.asset(tag, asset)).into_response())

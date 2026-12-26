@@ -57,8 +57,8 @@ msg!(delete_release_confirm(tag: &str) {
     Locale::En => "delete release '{tag}' and all its assets? this cannot be undone.",
 });
 msg!(asset_bytes_kept(filename: &str) {
-    Locale::Es => "'{filename}' ya no está en el lanzamiento, pero su contenido sigue en el bucket. Avisa a quien administra la instancia: el log del servidor dice por qué.",
-    Locale::En => "'{filename}' is no longer in the release, but its bytes are still in the bucket. Tell whoever runs the instance: the server log says why.",
+    Locale::Es => "'{filename}' ya no está en el lanzamiento, pero su contenido sigue en el bucket. Quien administra la instancia lo borra con `gitquarry fsck --apply`, ejecutado dos veces con al menos 24 horas entre ambas; el log del servidor dice por qué se quedó.",
+    Locale::En => "'{filename}' is no longer in the release, but its bytes are still in the bucket. Whoever runs the instance deletes them with `gitquarry fsck --apply`, run twice at least 24 hours apart; the server log says why they stayed.",
 });
 msg!(delete_asset_confirm(filename: &str) {
     Locale::Es => "¿eliminar el archivo '{filename}'? no se puede deshacer.",

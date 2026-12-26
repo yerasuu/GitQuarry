@@ -1407,6 +1407,10 @@ async fn a_deleted_asset_the_bucket_keeps_is_not_answered_as_done() {
         told["message"].as_str().unwrap().contains("the bucket kept its bytes"),
         "{told}"
     );
+    assert!(
+        told["hint"].as_str().unwrap().contains("gitquarry fsck --apply"),
+        "{told}"
+    );
     assert!(!asset_names(&body(&fx.get(release, &bob).await)).contains(&archive));
     let audited = audit::list_recent(&fx.ctx.backend(), &fx.ctx.cipher).await.unwrap();
     let removed = |entry: &&audit::AuditEntry| entry.action == "release.asset.remove";

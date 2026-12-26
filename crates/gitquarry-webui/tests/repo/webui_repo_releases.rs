@@ -653,7 +653,7 @@ async fn a_deleted_asset_the_bucket_keeps_is_not_shown_as_done() {
     let cookies = format!("{}; {}", session.cookie, page.cookie("gq_flash"));
     let html = get(&app, &back, &cookies).await.body;
     assert!(
-        html.contains("flash-err") && html.contains("still in the bucket"),
+        html.contains("flash-err") && html.contains("still in the bucket") && html.contains("gitquarry fsck --apply"),
         "{html}"
     );
     assert!(stored(&r).await.assets.is_empty());
