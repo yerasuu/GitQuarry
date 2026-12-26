@@ -421,6 +421,94 @@ async fn a_dry_run_of_close_or_reopen_answers_as_the_write_does() {
     }
 }
 
+/// A dry run of filing or editing an issue is refused for a label, assignee, milestone,
+/// priority or kind that the repo doesn't have as the write is, and passes what it takes.
+#[tokio::test]
+async fn a_dry_run_checks_the_names_an_issue_is_given_as_the_write_does() {
+    let fx = fixture(true).await;
+    let alice = fx.token("alice", &[ApiScope::TrackerWrite]).await;
+    let resolved = fx.ctx.resolve_repo("alice/proj").await.unwrap().unwrap();
+    let _ = gitquarry_core::domain::repo::set_labels(&fx.ctx, &resolved, "bug:#ff0000")
+        .await
+        .unwrap();
+    let link = fx.ctx.tracker.as_ref().unwrap();
+    for title in ["open", "closed"] {
+        gitquarry_core::tracker_client::create_milestone(link, &fx.repo, title, "", "", "")
+            .await
+            .unwrap();
+    }
+    gitquarry_core::tracker_client::close_milestone(link, &fx.repo, 2)
+        .await
+        .unwrap();
+    let number = fx.file(&alice, "one", "").await;
+
+    for input in [
+        json!({ "title": "two", "priority": "p9" }),
+        json!({ "title": "two", "kind": "nope" }),
+    ] {
+        let dry = fx.post("/issues?dry_run=true", &alice, input.clone()).await;
+        let refused = fx.post("/issues", &alice, input.clone()).await;
+        assert_eq!(refused.status, StatusCode::BAD_REQUEST, "{input}: {}", refused.body);
+        assert_eq!(dry.status, refused.status, "{input}: {}", dry.body);
+        assert_eq!(json(&dry)["error"], json(&refused)["error"], "{input}");
+    }
+
+    let many = |count: usize| (0..count).map(|i| format!("n{i}")).collect::<Vec<_>>();
+    let path = format!("/issues/{number}");
+    let dry_path = format!("{path}?dry_run=true");
+    for (input, status) in [
+        (json!({ "labels": ["bug", "nope"] }), StatusCode::BAD_REQUEST),
+        (json!({ "labels": many(33) }), StatusCode::BAD_REQUEST),
+        (json!({ "assignees": ["nobody"] }), StatusCode::BAD_REQUEST),
+        (json!({ "assignees": ["eve"] }), StatusCode::BAD_REQUEST),
+        (json!({ "assignees": many(17) }), StatusCode::BAD_REQUEST),
+        (json!({ "milestone": 9 }), StatusCode::BAD_REQUEST),
+        (json!({ "milestone": 2 }), StatusCode::BAD_REQUEST),
+        (json!({ "priority": "p9" }), StatusCode::BAD_REQUEST),
+        (json!({ "kind": "nope" }), StatusCode::BAD_REQUEST),
+        (
+            json!({ "labels": [" bug"], "assignees": ["bob"], "milestone": 1 }),
+            StatusCode::OK,
+        ),
+    ] {
+        let dry = fx.patch(&dry_path, &alice, input.clone(), None).await;
+        let written = fx.patch(&path, &alice, input.clone(), None).await;
+        assert_eq!(written.status, status, "{input}: {}", written.body);
+        assert_eq!(dry.status, written.status, "{input}: {}", dry.body);
+        let (dry, written) = (json(&dry), json(&written));
+        for field in ["error", "labels", "assignees", "milestone"] {
+            assert_eq!(dry[field], written[field], "{input}: {field}");
+        }
+    }
+}
+
+/// What an issue already holds is no reason to refuse editing the rest of it.
+#[tokio::test]
+async fn a_dry_run_keeps_what_the_repo_has_since_dropped_as_the_write_does() {
+    let fx = fixture(true).await;
+    let alice = fx.token("alice", &[ApiScope::TrackerWrite]).await;
+    let link = fx.ctx.tracker.as_ref().unwrap();
+    gitquarry_core::tracker_client::create_milestone(link, &fx.repo, "first", "", "", "")
+        .await
+        .unwrap();
+    let number = fx.file(&alice, "one", "").await;
+    let path = format!("/issues/{number}");
+    let input = json!({ "assignees": ["bob"], "milestone": 1 });
+    let set = fx.patch(&path, &alice, input, None).await;
+    assert_eq!(set.status, StatusCode::OK, "{}", set.body);
+    gitquarry_core::tracker_client::close_milestone(link, &fx.repo, 1)
+        .await
+        .unwrap();
+    let _ = gitquarry_core::domain::repo::set_permission(&fx.ctx, &fx.repo, "bob", None, Locale::En)
+        .await
+        .unwrap();
+
+    for path in [format!("{path}?dry_run=true"), path] {
+        let page = fx.patch(&path, &alice, json!({ "title": "renamed" }), None).await;
+        assert_eq!(page.status, StatusCode::OK, "{path}: {}", page.body);
+    }
+}
+
 /// The indentation of the first line makes a Markdown code block.
 #[tokio::test]
 async fn a_comment_keeps_the_indentation_it_starts_with() {

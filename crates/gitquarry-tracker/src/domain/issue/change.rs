@@ -6,7 +6,7 @@
 //! of the issue's other fields with a stale copy.
 
 use super::relations::MAX_ESTIMATE;
-use super::{IssueFields, MAX_ASSIGNEES, MAX_LABELS, move_milestone_counts, validate_fields, workflow_states};
+use super::{IssueFields, move_milestone_counts, validate_fields, workflow_states};
 use crate::domain::DomainError;
 use crate::i18n;
 use crate::state::{TrackerState, TrackerTarget};
@@ -15,6 +15,7 @@ use crate::storage::milestones::{self, MilestoneStatus};
 use anyhow::{Result, bail};
 use gitquarry_i18n::Locale;
 use gitquarry_wire::time::now_stamp;
+use gitquarry_wire::tracker::{MAX_ISSUE_ASSIGNEES, MAX_ISSUE_LABELS};
 use s3db::Cas;
 
 #[derive(Debug, Clone, Copy)]
@@ -86,9 +87,9 @@ pub async fn change(
             Some(found)
         }
         IssueChange::SetAssignees(usernames) => {
-            if usernames.len() > MAX_ASSIGNEES {
+            if usernames.len() > MAX_ISSUE_ASSIGNEES {
                 bail!(DomainError::Invalid(format!(
-                    "too many assignees (max {MAX_ASSIGNEES})"
+                    "too many assignees (max {MAX_ISSUE_ASSIGNEES})"
                 )));
             }
             None
@@ -116,8 +117,10 @@ pub async fn change(
             if issue.labels.iter().any(|n| n == name) {
                 return Ok(Cas::Ok);
             }
-            if issue.labels.len() >= MAX_LABELS {
-                bail!(DomainError::Invalid(format!("too many labels (max {MAX_LABELS})")));
+            if issue.labels.len() >= MAX_ISSUE_LABELS {
+                bail!(DomainError::Invalid(format!(
+                    "too many labels (max {MAX_ISSUE_LABELS})"
+                )));
             }
             issue.labels.push(name.to_string());
         }
@@ -149,8 +152,10 @@ pub async fn change(
             issue.milestone = wanted;
         }
         IssueChange::SetLabels(names) => {
-            if names.len() > MAX_LABELS {
-                bail!(DomainError::Invalid(format!("too many labels (max {MAX_LABELS})")));
+            if names.len() > MAX_ISSUE_LABELS {
+                bail!(DomainError::Invalid(format!(
+                    "too many labels (max {MAX_ISSUE_LABELS})"
+                )));
             }
             if names.iter().any(|name| !issue.labels.contains(name)) {
                 let known = state.core.repo_labels(target.uid.as_str()).await?;

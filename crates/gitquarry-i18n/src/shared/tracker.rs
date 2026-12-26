@@ -49,6 +49,30 @@ msg!(
 );
 
 msg!(
+    /// An issue can't be put on a closed milestone, in a dry run of the API or
+    /// by `gitquarry-tracker`, which has its own copy of this one and of the
+    /// two after it.
+    milestone_closed_to_issues(number: u64) {
+        Locale::Es => "el milestone #{number} esta cerrado: reabrelo para asignarle issues",
+        Locale::En => "milestone #{number} is closed: reopen it to assign issues to it",
+    }
+);
+
+msg!(
+    unknown_priority(id: &str) {
+        Locale::Es => "no existe la prioridad \"{id}\" en este repo",
+        Locale::En => "no such priority \"{id}\" on this repo",
+    }
+);
+
+msg!(
+    unknown_kind(id: &str) {
+        Locale::Es => "no existe el tipo \"{id}\" en este repo",
+        Locale::En => "no such kind \"{id}\" on this repo",
+    }
+);
+
+msg!(
     milestone_closed_to_merge_requests(number: u64) {
         Locale::Es => "el milestone #{number} esta cerrado: reabrelo para asignarle merge requests",
         Locale::En => "milestone #{number} is closed: reopen it to assign merge requests to it",

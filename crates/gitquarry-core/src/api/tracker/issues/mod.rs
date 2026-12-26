@@ -12,6 +12,7 @@
 
 mod batch;
 mod comments;
+mod preview;
 mod read;
 mod timeline;
 mod write;

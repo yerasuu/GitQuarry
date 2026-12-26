@@ -6,6 +6,15 @@ pub struct RepoLabelColor {
     pub color: String,
 }
 
+/// Most labels on one issue. Every label renders on the issue page, and past a
+/// few dozen on one issue they stop sorting anything.
+pub const MAX_ISSUE_LABELS: usize = 32;
+
+/// Most assignees of one issue. Each costs the tracker a round trip to core
+/// before anything is written, so the cap also bounds how many calls one edit
+/// can make.
+pub const MAX_ISSUE_ASSIGNEES: usize = 16;
+
 /// `GET /_internal/repos/issue-fields` (tracker → core): the repo's
 /// effective priorities and kinds, defaults already applied, so neither list
 /// is ever empty.

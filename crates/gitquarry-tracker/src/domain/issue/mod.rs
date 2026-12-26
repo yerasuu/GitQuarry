@@ -13,7 +13,7 @@ use crate::storage::milestones::{self, MilestoneStatus};
 use anyhow::{Context, Result, bail};
 use gitquarry_i18n::Locale;
 use gitquarry_wire::time::now_stamp;
-use gitquarry_wire::tracker::{IssueFieldIdsInUse, WorkflowState};
+use gitquarry_wire::tracker::{IssueFieldIdsInUse, MAX_ISSUE_ASSIGNEES, MAX_ISSUE_LABELS, WorkflowState};
 use s3db::Cas;
 use std::collections::BTreeSet;
 
@@ -68,14 +68,6 @@ fn validate_body(body: &str) -> Result<()> {
     }
     Ok(())
 }
-
-/// Every label renders on the issue page, and past a few dozen on one issue
-/// they stop sorting anything.
-const MAX_LABELS: usize = 32;
-
-/// Each assignee costs a round trip to core (`can_be_assigned`) before anything
-/// is written, so the cap also bounds how many calls one edit can make.
-const MAX_ASSIGNEES: usize = 16;
 
 /// An issue's priority and kind ids, each `None` for unset. Every `Some` id
 /// must be in the repo's effective set (`RepoConfig.issue_priorities`/
@@ -321,8 +313,10 @@ pub async fn edit(
         .map(str::trim)
         .filter(|n| !n.is_empty())
         .collect();
-    if requested_labels.len() > MAX_LABELS {
-        bail!(DomainError::Invalid(format!("too many labels (max {MAX_LABELS})")));
+    if requested_labels.len() > MAX_ISSUE_LABELS {
+        bail!(DomainError::Invalid(format!(
+            "too many labels (max {MAX_ISSUE_LABELS})"
+        )));
     }
     let requested_assignees: Vec<&str> = edit
         .assignees_csv
@@ -330,9 +324,9 @@ pub async fn edit(
         .map(str::trim)
         .filter(|n| !n.is_empty())
         .collect();
-    if requested_assignees.len() > MAX_ASSIGNEES {
+    if requested_assignees.len() > MAX_ISSUE_ASSIGNEES {
         bail!(DomainError::Invalid(format!(
-            "too many assignees (max {MAX_ASSIGNEES})"
+            "too many assignees (max {MAX_ISSUE_ASSIGNEES})"
         )));
     }
     let mut labels = Vec::new();

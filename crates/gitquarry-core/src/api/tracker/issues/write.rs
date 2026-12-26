@@ -1,3 +1,4 @@
+use super::preview::{check_choices, check_edit};
 use super::{IssueNumber, NoFields, Previewed, Writer, answer, edit_conflict, expected_version, invalid, present};
 use crate::api::auth::ApiPrincipal;
 use crate::api::error::{ApiError, ErrorCode};
@@ -119,6 +120,7 @@ pub(super) async fn create_issue(w: Writer<'_>, mode: Mode, input: CreateInput) 
             kind: req.kind,
             ..IssueSummary::default()
         };
+        check_choices(gate, &preview, &IssueSummary::default()).await?;
         return Ok(Json(gate.issue(headers, preview)).into_response());
     }
     let repo_uid = &gate.target.resolved.uid;
@@ -204,7 +206,8 @@ pub(super) async fn edit_issue(
         gate,
         headers,
     } = w;
-    let mut issue = earlier.issue(gate, number, sent.as_deref()).await?;
+    let stored = earlier.issue(gate, number, sent.as_deref()).await?;
+    let mut issue = stored.clone();
     let read = issue.version.take();
     if let Some(title) = input.title {
         issue.title = validate::validate_issue_title(&title).map_err(|e| invalid("title", &e))?;
@@ -233,6 +236,7 @@ pub(super) async fn edit_issue(
     if mode == Mode::DryRun {
         issue.labels = split(&labels_csv);
         issue.assignees = split(&assignees_csv);
+        check_edit(ctx, gate, &issue, &stored).await?;
         earlier.keep(&issue);
         return Ok(Json(gate.issue(headers, issue)).into_response());
     }
@@ -259,7 +263,11 @@ pub(super) async fn edit_issue(
 }
 
 fn split(csv: &str) -> Vec<String> {
-    csv.split(',').filter(|n| !n.is_empty()).map(str::to_string).collect()
+    csv.split(',')
+        .map(str::trim)
+        .filter(|n| !n.is_empty())
+        .map(str::to_string)
+        .collect()
 }
 
 /// Issue `number` as stored now, as a read of it answers.
