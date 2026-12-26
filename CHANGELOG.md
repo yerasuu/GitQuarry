@@ -1266,6 +1266,10 @@ Technical notes: [`tag-changelog/v0.8.0.md`](tag-changelog/v0.8.0.md).
 
 ### Upgrade notes
 
+- From 0.4.x, stop the old server before starting this version, as for any
+  version since 0.5.0, and don't start it on the bucket again. Someone it takes
+  out of a team while the groups are being migrated can keep their access. See
+  [docs/operations.md](docs/operations.md#from-04x).
 - Right before upgrading, back up with 0.7.0 to a destination used for nothing
   else, and point the backup settings at another one before this version starts.
   Left as they were, its backups fail instead of making that replica unreadable

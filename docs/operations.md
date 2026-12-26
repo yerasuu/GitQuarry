@@ -627,6 +627,20 @@ these:
 A replica that 0.8.0 started from an empty destination never needs the flag for
 0.8.0's own data.
 
+### From 0.4.x
+
+Upgrading from 0.4.x to any later version needs the 0.4.x server stopped first,
+every process of it, and it must not be started on the bucket again. The first
+start of the new version turns the teams of each group into direct members and
+permissions (migration `group-members`). If a 0.4.x server that is still running
+takes a member or a repo out of a team limited to some repos right then, that
+person can keep the access: the migration has already copied it to a permission of
+their own on the repo, which nothing takes back. `gitquarry fsck` doesn't list
+these permissions.
+
+If one was running, look at the members in the settings of each repo such a team
+covered, and remove who shouldn't be there.
+
 ## First run (setup wizard)
 
 With no config file anywhere in the resolution order, the first run serves a
