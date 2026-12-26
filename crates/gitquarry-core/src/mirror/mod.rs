@@ -582,6 +582,13 @@ pub(crate) struct RepoRef<'a> {
     pub uid: &'a crate::storage::uid::Uid,
 }
 
+/// Who runs a git command over ssh.
+pub(crate) struct SshActor<'a> {
+    pub username: &'a str,
+    /// Fingerprint of the key the connection was accepted by.
+    pub key: &'a str,
+}
+
 /// What the `pre-receive` hook reads from its environment besides the
 /// `GITQUARRY_*` variables set explicitly: the XDG dirs that
 /// `config::resolve_local_dir` and the cache dir resolution derive the bucket's
@@ -619,12 +626,11 @@ fn add_hook_env(cmd: &mut Command, git_subcmd: &str) {
 /// subprocess re-doing it independently would just add a second, racy
 /// lookup instead of trusting the answer the parent process already has.
 ///
-/// `actor`: the authenticated username, if any — `None` for an anonymous
-/// caller (e.g. an unauthenticated read of a `Public` repo). Passed through
-/// as `GITQUARRY_ACTOR`, which the pre-receive hook reads to decide who may
-/// push directly to a protected branch; git itself hands its own env down
-/// to hooks unchanged, so setting it here is enough for the hook process to
-/// see it later.
+/// `actor` is passed through as `GITQUARRY_ACTOR`, which the pre-receive hook
+/// reads to decide who may push directly to a protected branch, and
+/// `GITQUARRY_SSH_KEY`, by which it checks once the pack is in that they still
+/// may push at all; git itself hands its own env down to hooks unchanged, so
+/// setting it here is enough for the hook process to see it later.
 ///
 /// A `receive-pack` caller passes the client's bytes through
 /// [`PushCommands`] on their way to its stdin.
@@ -635,7 +641,7 @@ pub(crate) fn spawn_git_subcommand(
     mirror: &Mirror,
     protocol_extra: Option<&str>,
     stderr: Stdio,
-    actor: Option<&str>,
+    actor: SshActor<'_>,
 ) -> Result<Child> {
     if git_subcmd == "receive-pack" {
         push_commands::forget(&mirror.path)?;
@@ -651,14 +657,13 @@ pub(crate) fn spawn_git_subcommand(
         .env("GITQUARRY_REPO", repo.name)
         .env("GITQUARRY_REPO_UID", repo.uid.as_str())
         .env("GITQUARRY_CONFIG", &ctx.config_path)
+        .env("GITQUARRY_ACTOR", actor.username)
+        .env("GITQUARRY_SSH_KEY", actor.key)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(stderr);
     if let Some(extra) = protocol_extra {
         cmd.env("GIT_PROTOCOL", extra);
-    }
-    if let Some(actor) = actor {
-        cmd.env("GITQUARRY_ACTOR", actor);
     }
     add_hook_env(&mut cmd, git_subcmd);
     // Killed when the server drops it — at the latest when the process

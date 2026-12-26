@@ -65,6 +65,7 @@ default = ["tracker"]
 tracker = ["gitquarry-webui/tracker", "gitquarry-core/tracker"]
 
 [dev-dependencies]
+futures = { workspace = true }
 gitquarry-test-support = { workspace = true }
 # Seeds tracker data through its own storage code (tests/maintenance/fsck_inherited_data.rs);
 # never a production dependency (see [features] above).

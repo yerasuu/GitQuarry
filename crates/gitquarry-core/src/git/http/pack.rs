@@ -1,7 +1,9 @@
 //! The ref advertisement and the `upload-pack`/`receive-pack` exchanges with `git`.
 
 use super::ClientError;
+use super::auth::{Caller, still_authorized};
 use crate::app::{AppContext, Mirror, ResolvedRepo};
+use crate::auth::entities::Permission;
 use crate::mirror::{self, Commands, PushCommands};
 use crate::storage::uid::Uid;
 use anyhow::{Context, Result, bail};
@@ -38,19 +40,26 @@ const GZIP_INPUT_STEP: usize = 1024;
 /// it. Meant to run to its end even if the client leaves, as over ssh: the
 /// `pre-receive` hook outlives `receive-pack`, so a push cut there could still
 /// land, with no push event and nothing updated.
+///
+/// Whether `caller` still may push is asked here, with the mirror held: the
+/// pack, and before it another push of the same repo, may have taken hours.
 pub(super) async fn receive_push(
     ctx: &Arc<AppContext>,
     name: &str,
     resolved: &ResolvedRepo,
     pack: tokio::fs::File,
-    actor: Option<String>,
+    caller: Caller,
 ) -> Result<Response> {
     let mirror = ctx.open_mirror(resolved).await?;
+    if let Err(denial) = still_authorized(ctx, &caller, &resolved.uid, Permission::Developer).await? {
+        return Ok(denial.into_git_response());
+    }
+    let actor = caller.into_username();
     // Snapshot before the push so the post-push block can diff against it —
     // see `events::diff_refs`'s own doc comment for why this process has no
     // other way to learn which refs a push touched.
     let before_refs = crate::events::mirror_refs(&mirror.path).await;
-    let resp = receive_pack_response(ctx, name, &resolved.uid, &mirror, pack, actor.as_deref()).await?;
+    let resp = receive_pack_response(ctx, name, &resolved.uid, &mirror, pack, Some(&actor)).await?;
     // Taken before the re-sync below, which also brings in what others pushed
     // and would blur the diff.
     let after_refs = crate::events::mirror_refs(&mirror.path).await;
@@ -82,7 +91,7 @@ pub(super) async fn receive_push(
             let event = crate::events::RepoEvent::Push {
                 repo_uid: resolved.uid.clone(),
                 refs,
-                pusher: actor,
+                pusher: Some(actor),
             };
             ctx.shutdown
                 .spawn(async move { crate::events::emit(&event_ctx, event) });

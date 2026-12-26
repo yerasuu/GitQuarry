@@ -12,6 +12,7 @@
 use super::git_refusal::{self, Landing};
 use super::push_commands;
 use crate::auth::access;
+use crate::auth::entities::Permission;
 use crate::crypto::Cipher;
 use crate::storage::remote::{Manifest, Remote, RepoStore};
 use crate::storage::{Backend, Cas};
@@ -257,6 +258,31 @@ async fn check_signed_commits(
     Ok(None)
 }
 
+/// Why the push `actor` began over ssh with the key `fingerprint` is refused by
+/// what is stored now. Whether it may was asked before its pack was sent, which
+/// takes as long as the client likes, and nothing before this hook knows when
+/// all of it is in. Over HTTP the server does, and asks again by itself.
+///
+/// `None` also for a repo that is gone, which [`receive`] refuses.
+async fn lost_ssh_access(target: &PushTarget, fingerprint: &str, actor: Option<&str>) -> Result<Option<&'static str>> {
+    let backend = target.backend.as_ref();
+    let user = access::resolve_by_fingerprint(backend, &target.cipher, fingerprint).await?;
+    let Some(user) = user.filter(|user| Some(user.username.as_str()) == actor) else {
+        return Ok(Some(
+            "push rejected: this key no longer belongs to the user who began it",
+        ));
+    };
+    let config = target.remote.find_repo_config().await?;
+    let Some((config, _etag)) = config.filter(|(config, _etag)| config.deleted_at.is_none()) else {
+        return Ok(None);
+    };
+    let permission = access::effective_permission_for_user(backend, &target.cipher, &user, &config.full_name).await?;
+    Ok(
+        (permission < Some(Permission::Developer))
+            .then_some("push rejected: no write permission on this repo any more"),
+    )
+}
+
 /// `pre-receive` hook logic: reads the ref updates git hands the hook and
 /// [`receive`]s them. Returns true if the push is accepted.
 pub async fn run_pre_receive_hook() -> Result<bool> {
@@ -284,6 +310,12 @@ pub async fn run_pre_receive_hook() -> Result<bool> {
         .context("reading pre-receive hook stdin")?;
     let updates = parse_hook_input(&input);
     let actor = std::env::var("GITQUARRY_ACTOR").ok();
+    if let Ok(fingerprint) = std::env::var("GITQUARRY_SSH_KEY")
+        && let Some(message) = lost_ssh_access(&target, &fingerprint, actor.as_deref()).await?
+    {
+        tell_client(format_args!("{message}"));
+        return Ok(false);
+    }
     let git_dir = Path::new(&git_dir);
     let repository = Repository {
         mirror: git_dir,

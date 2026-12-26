@@ -542,7 +542,10 @@ impl ConnHandler {
             &mirror,
             None,
             Stdio::piped(),
-            Some(&username),
+            crate::mirror::SshActor {
+                username: &username,
+                key: fingerprint,
+            },
         )?;
         let stdin = child.stdin.take().context("git stdin")?;
         let stdout = child.stdout.take().context("git stdout")?;

@@ -26,10 +26,11 @@ mod unreadable;
 use crate::app::{AppContext, ResolvedRepo};
 use crate::auth::entities::Permission;
 use crate::storage::entities::RepoConfig;
+use crate::storage::uid::Uid;
 use crate::validate;
 use anyhow::{Context, Result};
 pub(crate) use auth::client_key;
-use auth::{Authz, authorize, too_many_requests};
+use auth::{Authz, Caller, authorize, still_authorized, too_many_requests};
 pub(in crate::git) use auth::{Denial, NEEDS_TOKEN, TOKEN_UNCHECKED};
 use axum::body::Bytes;
 use axum::extract::{Request, State};
@@ -170,6 +171,18 @@ async fn read_capped(body: axum::body::Body, limit: usize, what: &'static str) -
     })
 }
 
+const NO_CREDENTIAL: &str = "authorize() granted Developer without a credential";
+
+/// The answer to an LFS write whose body is in and which `caller` may no longer
+/// make. An archived repo is refused here too: no hook runs for LFS.
+async fn refuse_late_lfs_write(ctx: &AppContext, caller: &Caller, repo_uid: &Uid) -> Result<Option<Response>> {
+    let denial = match still_authorized(ctx, caller, repo_uid, Permission::Developer).await? {
+        Ok(config) => config.archived.then_some(Denial::Forbidden),
+        Err(denial) => Some(denial),
+    };
+    Ok(denial.map(crate::git::lfs::denial_response))
+}
+
 async fn handle(
     ctx: &Arc<AppContext>,
     name: &str,
@@ -190,7 +203,7 @@ async fn handle(
             } else {
                 Permission::Reporter
             };
-            let actor = match authorize(
+            let caller = match authorize(
                 ctx,
                 req.headers(),
                 &client_key,
@@ -201,9 +214,10 @@ async fn handle(
             )
             .await?
             {
-                Authz::Allowed(actor) => actor,
+                Authz::Allowed(caller) => caller,
                 Authz::Denied(reason) => return Ok(reason.into_git_response()),
             };
+            let actor = caller.as_ref().map(Caller::username);
             // A push opens with `GET info/refs?service=git-receive-pack`, so
             // that advertisement belongs to the push as much as the POST
             // after it does and gets the same treatment below.
@@ -213,7 +227,7 @@ async fn handle(
             // "read-heavy scraping is the actual threat model here" scoping
             // that doc comment describes.
             if !is_push {
-                let under_limit = match &actor {
+                let under_limit = match actor {
                     Some(username) => ctx.git_rate_limiter.check_authenticated(username),
                     None => ctx.git_rate_limiter.check_anonymous(&client_key),
                 };
@@ -238,14 +252,15 @@ async fn handle(
                 Kind::InfoRefs => {
                     let mirror = ctx.open_mirror_read(&resolved).await?;
                     let git_subcmd = advertised.context("info/refs without a parsed service")?;
-                    info_refs_response(ctx, name, &resolved.uid, &mirror, git_subcmd, actor.as_deref()).await
+                    info_refs_response(ctx, name, &resolved.uid, &mirror, git_subcmd, actor).await
                 }
                 Kind::UploadPack => {
                     let body = PackBody::from_request(req, MAX_UPLOAD_PACK_BODY_BYTES)?;
                     let mirror = ctx.open_mirror_read(&resolved).await?;
-                    upload_pack_response(ctx, name, &resolved.uid, mirror, body, actor.as_deref())
+                    upload_pack_response(ctx, name, &resolved.uid, mirror, body, actor)
                 }
                 Kind::ReceivePack => {
+                    let caller = caller.context(NO_CREDENTIAL)?;
                     // Spooled before the exclusive lock is taken, so a slow
                     // uploader holds up nobody else's push, fetch or page
                     // view of this repo while its pack trickles in.
@@ -253,7 +268,7 @@ async fn handle(
                     let shutdown = ctx.shutdown.clone();
                     let (ctx, name) = (Arc::clone(ctx), name.to_string());
                     shutdown
-                        .run_to_end(async move { receive_push(&ctx, &name, &resolved, pack, actor).await })
+                        .run_to_end(async move { receive_push(&ctx, &name, &resolved, pack, caller).await })
                         .await?
                 }
                 Kind::LfsBatch | Kind::LfsObject | Kind::LfsLocks | Kind::LfsLocksVerify | Kind::LfsLockUnlock => {
@@ -265,7 +280,7 @@ async fn handle(
             let headers = req.headers().clone();
             let body = read_capped(req.into_body(), MAX_LFS_BATCH_BYTES, "reading LFS batch body").await?;
             let required = crate::git::lfs::required_permission(&crate::git::lfs::peek_operation(&body));
-            let actor = match authorize(
+            if let Authz::Denied(reason) = authorize(
                 ctx,
                 &headers,
                 &client_key,
@@ -276,10 +291,8 @@ async fn handle(
             )
             .await?
             {
-                Authz::Allowed(actor) => actor,
-                Authz::Denied(reason) => return Ok(crate::git::lfs::denial_response(reason)),
-            };
-            let _ = actor; // not attributed anywhere for LFS (no git hook runs for this path)
+                return Ok(crate::git::lfs::denial_response(reason));
+            }
             crate::git::lfs::batch_response(&resolved.remote, name, &headers, body).await
         }
         Kind::LfsObject => {
@@ -290,7 +303,7 @@ async fn handle(
             } else {
                 Permission::Reporter
             };
-            let actor = match authorize(
+            let caller = match authorize(
                 ctx,
                 req.headers(),
                 &client_key,
@@ -301,10 +314,9 @@ async fn handle(
             )
             .await?
             {
-                Authz::Allowed(actor) => actor,
+                Authz::Allowed(caller) => caller,
                 Authz::Denied(reason) => return Ok(crate::git::lfs::denial_response(reason)),
             };
-            let _ = actor;
             validate::validate_lfs_oid(oid).map_err(|_| ClientError::BadRequest("invalid LFS oid"))?;
             if is_upload {
                 // The pre-receive hook already blocks pushes to an archived
@@ -324,8 +336,15 @@ async fn handle(
                 {
                     return Ok(crate::git::lfs::denial_response(Denial::Forbidden));
                 }
-                let (resp, written) =
-                    crate::git::lfs::upload_object(&resolved.remote, &ctx.lfs_limits, oid, req).await?;
+                let caller = caller.context(NO_CREDENTIAL)?;
+                let object = match crate::git::lfs::spool_object(&ctx.lfs_limits, oid, req).await? {
+                    Ok(object) => object,
+                    Err(refused) => return Ok(refused),
+                };
+                if let Some(refused) = refuse_late_lfs_write(ctx, &caller, &resolved.uid).await? {
+                    return Ok(refused);
+                }
+                let written = crate::git::lfs::store_object(&resolved.remote, oid, &object).await?;
                 if written > 0 {
                     crate::storage::settings::bump_lfs_bytes(
                         ctx.backend().as_ref(),
@@ -335,7 +354,7 @@ async fn handle(
                     )
                     .await;
                 }
-                Ok(resp)
+                Ok(StatusCode::OK.into_response())
             } else {
                 crate::git::lfs::download_object(&resolved.remote, &ctx.lfs_limits, oid).await
             }
@@ -348,7 +367,7 @@ async fn handle(
                 Permission::Reporter
             };
             let headers = req.headers().clone();
-            let actor = match authorize(
+            let caller = match authorize(
                 ctx,
                 &headers,
                 &client_key,
@@ -359,7 +378,7 @@ async fn handle(
             )
             .await?
             {
-                Authz::Allowed(actor) => actor,
+                Authz::Allowed(caller) => caller,
                 Authz::Denied(reason) => return Ok(crate::git::lfs::denial_response(reason)),
             };
             let backend = ctx.backend();
@@ -370,16 +389,20 @@ async fn handle(
                 if config.archived {
                     return Ok(crate::git::lfs::denial_response(Denial::Forbidden));
                 }
-                let owner = actor.context("authorize() granted Developer without a credential")?;
+                let caller = caller.context(NO_CREDENTIAL)?;
                 let body = read_capped(req.into_body(), MAX_LFS_BATCH_BYTES, "reading LFS lock create body").await?;
-                crate::git::lfs::create_lock_response(&backend, &ctx.cipher, &resolved.uid, &owner, body).await
+                if let Some(refused) = refuse_late_lfs_write(ctx, &caller, &resolved.uid).await? {
+                    return Ok(refused);
+                }
+                let owner = caller.username();
+                crate::git::lfs::create_lock_response(&backend, &ctx.cipher, &resolved.uid, owner, body).await
             } else {
                 let query = req.uri().query().unwrap_or("");
                 crate::git::lfs::list_locks_response(&backend, &ctx.cipher, &resolved.uid, query).await
             }
         }
         Kind::LfsLocksVerify => {
-            let actor = match authorize(
+            let caller = match authorize(
                 ctx,
                 req.headers(),
                 &client_key,
@@ -390,15 +413,16 @@ async fn handle(
             )
             .await?
             {
-                Authz::Allowed(actor) => actor,
+                Authz::Allowed(caller) => caller,
                 Authz::Denied(reason) => return Ok(crate::git::lfs::denial_response(reason)),
             };
+            let actor = caller.as_ref().map(Caller::username);
             let backend = ctx.backend();
-            crate::git::lfs::verify_locks_response(&backend, &ctx.cipher, &resolved.uid, actor.as_deref()).await
+            crate::git::lfs::verify_locks_response(&backend, &ctx.cipher, &resolved.uid, actor).await
         }
         Kind::LfsLockUnlock => {
             let id = oid.context("missing lock id")?;
-            let actor = match authorize(
+            let caller = match authorize(
                 ctx,
                 req.headers(),
                 &client_key,
@@ -409,16 +433,20 @@ async fn handle(
             )
             .await?
             {
-                Authz::Allowed(actor) => actor,
+                Authz::Allowed(caller) => caller,
                 Authz::Denied(reason) => return Ok(crate::git::lfs::denial_response(reason)),
             };
             if config.archived {
                 return Ok(crate::git::lfs::denial_response(Denial::Forbidden));
             }
-            let requester = actor.context("authorize() granted Developer without a credential")?;
+            let caller = caller.context(NO_CREDENTIAL)?;
             let backend = ctx.backend();
             let body = read_capped(req.into_body(), MAX_LFS_BATCH_BYTES, "reading LFS unlock body").await?;
-            crate::git::lfs::unlock_response(&backend, &ctx.cipher, &resolved.uid, id, &requester, body).await
+            if let Some(refused) = refuse_late_lfs_write(ctx, &caller, &resolved.uid).await? {
+                return Ok(refused);
+            }
+            let requester = caller.username();
+            crate::git::lfs::unlock_response(&backend, &ctx.cipher, &resolved.uid, id, requester, body).await
         }
     }
 }

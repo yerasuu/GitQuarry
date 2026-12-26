@@ -300,26 +300,28 @@ pub(super) async fn batch_response(
 /// Lowercase hex, no new dependency for what's a two-line loop — `hex` is
 /// only in this binary transitively (via other crates' internals), not a
 /// direct dependency this module can rely on staying available.
-/// `PUT .../info/lfs/objects/<oid>`: streams the request body into a scratch
+/// The body of a `PUT .../info/lfs/objects/<oid>`, all of it in a scratch
+/// tempfile and known to hash to that oid.
+pub(super) struct SpooledObject {
+    file: tempfile::TempPath,
+    size: u64,
+}
+
+/// First half of `PUT .../info/lfs/objects/<oid>`: streams the request body into a scratch
 /// tempfile while hashing it, rejects on a sha256 mismatch against `oid`
 /// (the integrity guarantee — the batch's declared `size` is never checked
-/// against the actual byte count), then
-/// uploads via [`Remote::upload_lfs_object`]. The `u64` half of the return
-/// is how many bytes actually got written to storage — `0` on every
-/// early-return error path, and for an object already stored whole, which is
-/// never overwritten: a second upload cut short would damage it — so the
-/// caller (`git::http`) can bump `RepoConfig::lfs_bytes` without this module
-/// needing an `AppContext`/uid of its own.
+/// against the actual byte count). Nothing is stored before [`store_object`], so that the
+/// caller can check in between that the sender still may. The inner `Err` is the answer
+/// to a body that is refused.
 ///
 /// Past [`LfsLimits`]' `max_object_bytes` the answer is 413: up front when
 /// `Content-Length` already says so, otherwise as soon as the streamed body
 /// crosses it, with the partial spool deleted.
-pub(super) async fn upload_object(
-    remote: &Remote,
+pub(super) async fn spool_object(
     limits: &LfsLimits,
     oid: &str,
     req: Request,
-) -> Result<(Response, u64)> {
+) -> Result<Result<SpooledObject, Response>> {
     let max = limits.max_object_bytes;
     let too_large = || {
         error_response(
@@ -333,7 +335,7 @@ pub(super) async fn upload_object(
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.parse::<u64>().ok());
     if declared.is_some_and(|len| len > max) {
-        return Ok((too_large(), 0));
+        return Ok(Err(too_large()));
     }
     let tmp = tempfile::Builder::new()
         .prefix(".gitquarry-lfs-")
@@ -350,7 +352,7 @@ pub(super) async fn upload_object(
         hasher.update(&chunk);
         written += chunk.len() as u64;
         if written > max {
-            return Ok((too_large(), 0));
+            return Ok(Err(too_large()));
         }
         file.write_all(&chunk).await.context("writing LFS temp file")?;
     }
@@ -359,20 +361,29 @@ pub(super) async fn upload_object(
 
     let digest = hex::encode(&hasher.finalize());
     if digest != oid {
-        return Ok((
-            error_response(
-                StatusCode::UNPROCESSABLE_ENTITY,
-                format!("content doesn't match the declared oid (computed {digest})"),
-            ),
-            0,
-        ));
+        return Ok(Err(error_response(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            format!("content doesn't match the declared oid (computed {digest})"),
+        )));
     }
+    Ok(Ok(SpooledObject {
+        file: tmp,
+        size: written,
+    }))
+}
 
-    if remote.holds_lfs_object(oid, written).await? {
-        return Ok((StatusCode::OK.into_response(), 0));
+/// Second half of `PUT .../info/lfs/objects/<oid>`: uploads via
+/// [`Remote::upload_lfs_object`]. Returns how many bytes actually got written
+/// to storage — `0` for an object already stored whole, which is never
+/// overwritten: a second upload cut short would damage it — so the
+/// caller (`git::http`) can bump `RepoConfig::lfs_bytes` without this module
+/// needing an `AppContext`/uid of its own.
+pub(super) async fn store_object(remote: &Remote, oid: &str, object: &SpooledObject) -> Result<u64> {
+    if remote.holds_lfs_object(oid, object.size).await? {
+        return Ok(0);
     }
-    remote.upload_lfs_object(oid, &tmp).await?;
-    Ok((StatusCode::OK.into_response(), written))
+    remote.upload_lfs_object(oid, &object.file).await?;
+    Ok(object.size)
 }
 
 /// `GET .../info/lfs/objects/<oid>`: downloads (decrypts) to a scratch

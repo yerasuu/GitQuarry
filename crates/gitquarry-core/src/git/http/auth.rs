@@ -3,9 +3,11 @@
 use super::route::Kind;
 use crate::app::{AppContext, Attempt};
 use crate::auth::access;
-use crate::auth::entities::{Permission, User};
-use crate::storage::entities::Visibility;
+use crate::auth::entities::{Permission, PersonalAccessToken, User};
+use crate::crypto::Cipher;
+use crate::storage::entities::{RepoConfig, Visibility};
 use crate::storage::uid::Uid;
+use crate::storage::{Backend, settings};
 use anyhow::{Context, Result};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
@@ -38,9 +40,9 @@ pub(crate) fn client_key(ctx: &AppContext, headers: &HeaderMap, socket_ip: std::
         .map_or_else(|| socket_ip.to_string(), str::to_string)
 }
 
-#[derive(Debug)]
 pub(super) enum Authz {
-    Allowed(Option<String>),
+    /// `None` for a read that needs no credential, whether or not one was sent.
+    Allowed(Option<Caller>),
     Denied(Denial),
 }
 
@@ -124,62 +126,161 @@ pub(super) async fn authorize(
     if required == Permission::Reporter && visibility.is_readable_by_link() {
         return Ok(Authz::Allowed(None));
     }
-    let credential = match authenticate(ctx, headers, client, repo_uid).await? {
-        Ok(credential) => credential,
+    let caller = match authenticate(ctx, headers, client, repo_uid).await? {
+        Ok(caller) => caller,
         Err(denial) => return Ok(Authz::Denied(denial)),
     };
-    let (username, perm) = match credential {
-        Credential::Password(user) => {
-            let perm = access::effective_permission_for_user(ctx.backend().as_ref(), &ctx.cipher, &user, name).await?;
-            (user.username, perm)
-        }
-        Credential::Token { username, write } => {
-            let Some(user) = access::get_user(ctx.backend().as_ref(), &ctx.cipher, &username)
-                .await?
-                .0
-            else {
-                return Ok(Authz::Denied(Denial::Forbidden));
-            };
-            let mut perm =
-                access::effective_permission_for_user(ctx.backend().as_ref(), &ctx.cipher, &user, name).await?;
-            // `write: false` caps at read-only regardless of the owner's
-            // real tier — never higher just because the token happens to
-            // belong to an admin. `write: true` is capped only at the
-            // owner's own real permission, never artificially raised.
-            if !write {
-                perm = perm.map(|p| p.min(Permission::Reporter));
-            }
-            (username, perm)
-        }
-        Credential::Pat { username, ceiling } => {
-            let Some(user) = access::get_user(ctx.backend().as_ref(), &ctx.cipher, &username)
-                .await?
-                .0
-            else {
-                return Ok(Authz::Denied(Denial::Forbidden));
-            };
-            // Same "never exceed the owner's real permission" capping as
-            // `Token` above — here the cap is the token's own per-repo
-            // `Permission` ceiling instead of a plain read/write bool.
-            let perm = access::effective_permission_for_user(ctx.backend().as_ref(), &ctx.cipher, &user, name)
-                .await?
-                .map(|p| p.min(ceiling));
-            (username, perm)
-        }
-    };
-    match perm {
-        Some(p) if p >= required => Ok(Authz::Allowed(Some(username))),
-        Some(p) if p >= Permission::Reporter => Ok(Authz::Denied(Denial::Forbidden)),
+    let perm = caller.permission_on(ctx.backend().as_ref(), &ctx.cipher, name).await?;
+    Ok(match refusal(perm, required, visibility) {
+        None => Authz::Allowed(Some(caller)),
+        Some(denial) => Authz::Denied(denial),
+    })
+}
+
+fn refusal(held: Option<Permission>, required: Permission, visibility: Visibility) -> Option<Denial> {
+    match held {
+        Some(p) if p >= required => None,
+        Some(p) if p >= Permission::Reporter => Some(Denial::Forbidden),
         // Anyone can already see that a repo readable by link exists.
-        _ if visibility.is_readable_by_link() => Ok(Authz::Denied(Denial::Forbidden)),
-        _ => Ok(Authz::Denied(Denial::NotFound)),
+        _ if visibility.is_readable_by_link() => Some(Denial::Forbidden),
+        _ => Some(Denial::NotFound),
     }
 }
 
-pub(super) enum Credential {
-    Password(Box<User>),
-    Token { username: String, write: bool },
-    Pat { username: String, ceiling: Permission },
+/// [`authorize`] once more for a write whose body is in: by the credential,
+/// the account, the grants and the repo stored now, past every cache. The
+/// sender decides how long a body takes, and what let `caller` through may have
+/// been taken away meanwhile. Neither the password nor a rate limit is checked
+/// again.
+///
+/// Returns the repo's config, for what else the write depends on.
+pub(super) async fn still_authorized(
+    ctx: &AppContext,
+    caller: &Caller,
+    repo_uid: &Uid,
+    required: Permission,
+) -> Result<Result<RepoConfig, Denial>> {
+    let backend = ctx.latest_backend();
+    let caller = match caller.as_stored_in(ctx, backend.as_ref(), repo_uid).await? {
+        Ok(caller) => caller,
+        Err(denial) => return Ok(Err(denial)),
+    };
+    let config = settings::find_repo_config(backend.as_ref(), repo_uid.as_str(), &ctx.cipher).await?;
+    let Some((config, _etag)) = config.filter(|(config, _etag)| config.deleted_at.is_none()) else {
+        return Ok(Err(Denial::NotFound));
+    };
+    // By the name it has now: a repo renamed meanwhile is still the same one.
+    let perm = caller
+        .permission_on(backend.as_ref(), &ctx.cipher, &config.full_name)
+        .await?;
+    Ok(match refusal(perm, required, config.visibility) {
+        None => Ok(config),
+        Some(denial) => Err(denial),
+    })
+}
+
+/// Who sent a request, and what they proved it with.
+pub(super) struct Caller {
+    user: Box<User>,
+    proof: Proof,
+}
+
+enum Proof {
+    Password,
+    FederationToken {
+        secret: String,
+        write: bool,
+    },
+    Pat {
+        token: Box<PersonalAccessToken>,
+        ceiling: Permission,
+    },
+}
+
+impl Caller {
+    pub(super) fn username(&self) -> &str {
+        &self.user.username
+    }
+
+    pub(super) fn into_username(self) -> String {
+        self.user.username
+    }
+
+    /// The user's own permission on the repo called `name`, capped at what the
+    /// token gives: never higher just because it happens to belong to an admin.
+    async fn permission_on(&self, backend: &dyn Backend, cipher: &Cipher, name: &str) -> Result<Option<Permission>> {
+        let held = access::effective_permission_for_user(backend, cipher, &self.user, name).await?;
+        Ok(match &self.proof {
+            Proof::Password | Proof::FederationToken { write: true, .. } => held,
+            Proof::FederationToken { write: false, .. } => held.map(|p| p.min(Permission::Reporter)),
+            Proof::Pat { ceiling, .. } => held.map(|p| p.min(*ceiling)),
+        })
+    }
+
+    /// This caller by the account and the token `backend` has, or why they are
+    /// no longer let in.
+    async fn as_stored_in(
+        &self,
+        ctx: &AppContext,
+        backend: &dyn Backend,
+        repo_uid: &Uid,
+    ) -> Result<Result<Caller, Denial>> {
+        let (user, _etag) = access::get_user(backend, &ctx.cipher, &self.user.username).await?;
+        // Not whoever has taken the name since.
+        let Some(user) = user.filter(|user| user.uid == self.user.uid) else {
+            return Ok(Err(Denial::Unauthorized));
+        };
+        let proof = match &self.proof {
+            Proof::Password if user.password_hash != self.user.password_hash => None,
+            Proof::Password if user.totp_enabled => return Ok(Err(Denial::NeedsToken)),
+            Proof::Password => Some(Proof::Password),
+            Proof::FederationToken { secret, .. } => {
+                let Some(federation) = &ctx.federation else {
+                    return Ok(Err(Denial::Unauthorized));
+                };
+                match crate::auth::federation_token::resolve_token(federation, secret, repo_uid).await {
+                    Ok(now) => {
+                        (now.ok && now.username.as_ref() == Some(&user.username)).then(|| Proof::FederationToken {
+                            secret: secret.clone(),
+                            write: now.write.unwrap_or(false),
+                        })
+                    }
+                    Err(e) => {
+                        warn_federation_unavailable(&e);
+                        return Ok(Err(Denial::Unavailable));
+                    }
+                }
+            }
+            Proof::Pat { token, .. } => access::reread_pat(backend, &ctx.cipher, token)
+                .await?
+                .and_then(|token| {
+                    Some(Proof::Pat {
+                        ceiling: git_ceiling(&token, repo_uid)?,
+                        token: Box::new(token),
+                    })
+                }),
+        };
+        Ok(proof
+            .map(|proof| Caller {
+                user: Box::new(user),
+                proof,
+            })
+            .ok_or(Denial::Unauthorized))
+    }
+}
+
+/// What `token` gives its owner on the repo `repo_uid` over git, if anything.
+/// An API token is never a git credential (decision #144), so it is refused
+/// like any other secret that isn't one.
+fn git_ceiling(token: &PersonalAccessToken, repo_uid: &Uid) -> Option<Permission> {
+    match token.api {
+        Some(_) => None,
+        None => token.scopes.get(repo_uid).copied(),
+    }
+}
+
+fn warn_federation_unavailable(e: &anyhow::Error) {
+    tracing::warn!(target: "gitquarry::http", error = %format!("{e:#}"), "couldn't ask federation about a git credential");
 }
 
 pub(super) fn basic_credentials(headers: &HeaderMap) -> Option<(String, String)> {
@@ -250,7 +351,7 @@ pub(super) async fn authenticate(
     headers: &HeaderMap,
     client: &str,
     repo_uid: &Uid,
-) -> Result<Result<Credential, Denial>> {
+) -> Result<Result<Caller, Denial>> {
     let Some((username, password)) = basic_credentials(headers) else {
         return Ok(Err(Denial::Unauthorized));
     };
@@ -270,8 +371,8 @@ pub(super) async fn authenticate(
     if is_token && ctx.git_rate_limiter.token_guesses_spent(client) {
         return Ok(Err(Denial::TooManyAttempts));
     }
-    if let Some(cred) = resolve_local_pat(ctx, presented, repo_uid).await? {
-        return Ok(Ok(cred));
+    if let Some(caller) = resolve_local_pat(ctx, presented, repo_uid).await? {
+        return Ok(Ok(caller));
     }
     if let Some(federation) = ctx.federation.as_ref().filter(|_| !is_local_token) {
         match crate::auth::federation_token::resolve_token(federation, presented.secret, repo_uid).await {
@@ -280,14 +381,22 @@ pub(super) async fn authenticate(
                     && let Some(resolved_username) = outcome.username
                     && presented.belongs_to(&resolved_username)
                 {
-                    return Ok(Ok(Credential::Token {
-                        username: resolved_username,
+                    let (user, _etag) =
+                        access::get_user(ctx.backend().as_ref(), &ctx.cipher, &resolved_username).await?;
+                    let proof = Proof::FederationToken {
+                        secret: presented.secret.to_string(),
                         write: outcome.write.unwrap_or(false),
-                    }));
+                    };
+                    return Ok(user
+                        .map(|user| Caller {
+                            user: Box::new(user),
+                            proof,
+                        })
+                        .ok_or(Denial::Forbidden));
                 }
             }
             Err(e) => {
-                tracing::warn!(target: "gitquarry::http", error = %format!("{e:#}"), "couldn't ask federation about a git credential");
+                warn_federation_unavailable(&e);
                 // Tried as a password it would count against the client, and
                 // the 401 would make git forget a token that may be good.
                 // Anything else is a username: passwords don't need federation.
@@ -319,7 +428,10 @@ pub(super) async fn authenticate(
     if user.totp_enabled {
         return Ok(Err(Denial::NeedsToken));
     }
-    Ok(Ok(Credential::Password(Box::new(user))))
+    Ok(Ok(Caller {
+        user: Box::new(user),
+        proof: Proof::Password,
+    }))
 }
 
 /// Tries what Basic auth presented as a local personal access token secret —
@@ -329,19 +441,14 @@ pub(super) async fn authenticate(
 /// `repo_uid` outside the token's `scopes`, or another user's token) —
 /// deliberately not distinguished from "not a PAT at all": the caller answers
 /// every one of them alike.
-async fn resolve_local_pat(ctx: &AppContext, presented: Presented<'_>, repo_uid: &Uid) -> Result<Option<Credential>> {
+async fn resolve_local_pat(ctx: &AppContext, presented: Presented<'_>, repo_uid: &Uid) -> Result<Option<Caller>> {
     if !presented.secret.starts_with("gqpat_") {
         return Ok(None);
     }
     let Some(token) = access::resolve_by_secret(ctx.backend().as_ref(), &ctx.cipher, presented.secret).await? else {
         return Ok(None);
     };
-    // An API token is never a git credential (decision #144), so it is
-    // refused like any other secret that isn't one.
-    if token.api.is_some() {
-        return Ok(None);
-    }
-    let Some(&ceiling) = token.scopes.get(repo_uid) else {
+    let Some(ceiling) = git_ceiling(&token, repo_uid) else {
         return Ok(None);
     };
     let Some(user) = access::resolve_user_uid(ctx.backend().as_ref(), &ctx.cipher, &token.owner_uid).await? else {
@@ -351,9 +458,12 @@ async fn resolve_local_pat(ctx: &AppContext, presented: Presented<'_>, repo_uid:
         return Ok(None);
     }
     access::touch_pat_last_used(ctx.backend().as_ref(), &ctx.cipher, &token).await;
-    Ok(Some(Credential::Pat {
-        username: user.username,
-        ceiling,
+    Ok(Some(Caller {
+        user: Box::new(user),
+        proof: Proof::Pat {
+            token: Box::new(token),
+            ceiling,
+        },
     }))
 }
 

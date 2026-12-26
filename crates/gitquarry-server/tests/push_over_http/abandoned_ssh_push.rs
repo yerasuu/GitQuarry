@@ -18,16 +18,16 @@ use std::time::Duration;
 use tokio::io::AsyncWriteExt;
 use tokio::process::{Child, Command};
 
-fn tools_available() -> bool {
+pub(super) fn tools_available() -> bool {
     ["ssh", "ssh-keygen"]
         .iter()
         .all(|tool| std::process::Command::new(tool).arg("-V").output().is_ok())
 }
 
-/// Gives alice an ssh key, whose path it returns, and serves `ctx` over ssh on
-/// the port it returns.
-async fn serve_ssh(root: &Path, ctx: &Arc<AppContext>) -> (PathBuf, u16) {
-    let key = root.join("alice-key");
+/// Gives `username` an ssh key, whose path it returns, and serves `ctx` over ssh
+/// on the port it returns.
+pub(super) async fn serve_ssh(root: &Path, ctx: &Arc<AppContext>, username: &str) -> (PathBuf, u16) {
+    let key = root.join(format!("{username}-key"));
     let made = std::process::Command::new("ssh-keygen")
         .args(["-q", "-t", "ed25519", "-N", "", "-f"])
         .arg(&key)
@@ -35,7 +35,9 @@ async fn serve_ssh(root: &Path, ctx: &Arc<AppContext>) -> (PathBuf, u16) {
         .unwrap();
     assert!(made.success());
     let public = std::fs::read_to_string(key.with_extension("pub")).unwrap();
-    let _ = user::add_pubkey(ctx, "alice", public.trim(), Locale::En).await.unwrap();
+    let _ = user::add_pubkey(ctx, username, public.trim(), Locale::En)
+        .await
+        .unwrap();
 
     let port = free_port();
     let served = Arc::clone(ctx);
@@ -55,8 +57,16 @@ async fn serve_ssh(root: &Path, ctx: &Arc<AppContext>) -> (PathBuf, u16) {
 
 /// The `ssh` a `git push` to `repo` runs, for the test to kill.
 fn receive_pack(key: &Path, port: u16, repo: &str) -> Child {
-    Command::new("ssh")
-        .args(["-F", "/dev/null", "-i"])
+    receive_pack_command(key, port, repo)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap()
+}
+
+pub(super) fn receive_pack_command(key: &Path, port: u16, repo: &str) -> Command {
+    let mut ssh = Command::new("ssh");
+    ssh.args(["-F", "/dev/null", "-i"])
         .arg(key)
         .args(["-p", &port.to_string()])
         .args([
@@ -70,11 +80,8 @@ fn receive_pack(key: &Path, port: u16, repo: &str) -> Child {
         .args(["-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null"])
         .args(["git@127.0.0.1", &format!("git-receive-pack '{repo}'")])
         .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .kill_on_drop(true)
-        .spawn()
-        .unwrap()
+        .kill_on_drop(true);
+    ssh
 }
 
 /// Returns once the server has seen the connection close.
@@ -100,7 +107,7 @@ async fn a_push_over_ssh_whose_client_left_is_announced_and_indexed() {
     let new = work.commit(&[("b.rs", "fn b() {}\n")], "second").await;
     // Its objects first, since `push_body` holds none.
     git(work.path(), &["push", "-q", &url, "trunk:refs/heads/next"]).await;
-    let (key, port) = serve_ssh(dir.path(), &ctx).await;
+    let (key, port) = serve_ssh(dir.path(), &ctx, "alice").await;
     let mirror = mirror_path(&ctx).await;
     let gate = stall_hook(&mirror);
     let pushes = watch_pushes(&ctx);
@@ -137,7 +144,7 @@ async fn a_repo_whose_first_push_left_while_it_was_created_is_whole() {
             ..base
         });
         gitquarry_test_support::user(&ctx, "alice", false).await;
-        let (key, port) = serve_ssh(dir.path(), &ctx).await;
+        let (key, port) = serve_ssh(dir.path(), &ctx, "alice").await;
 
         held.arm(suffix);
         let mut client = receive_pack(&key, port, "alice/fresh");

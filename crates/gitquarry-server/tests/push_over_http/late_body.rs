@@ -1,0 +1,424 @@
+//! Pushes and Git LFS writes whose body is slow to arrive, with what lets them
+//! through taken away by another process meanwhile: they are judged by what is
+//! stored once the body is in.
+
+use super::abandoned_ssh_push::{receive_pack_command, serve_ssh, tools_available};
+use super::refused_refs::push_body;
+use super::{app, repo_with_trunk_and_side};
+use axum::body::Body;
+use axum::http::{Request, StatusCode, header};
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD as BASE64;
+use gitquarry_core::app::{AppContext, FederationLink, ResolvedRepo};
+use gitquarry_core::auth::access;
+use gitquarry_core::auth::domain::pat::{self, Lifetime};
+use gitquarry_core::auth::domain::user as accounts;
+use gitquarry_core::auth::entities::Permission;
+use gitquarry_core::domain::repo;
+use gitquarry_core::storage::lfs_locks::{CreatedLock, create_lock, list_locks};
+use gitquarry_core::storage::settings;
+use gitquarry_i18n::Locale;
+use gitquarry_test_support::{PASSWORD, Page, Work, git, send};
+use std::collections::BTreeMap;
+use std::convert::Infallible;
+use std::process::Stdio;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Loss {
+    Nothing,
+    Token,
+    Password,
+    Key,
+    Account,
+    /// The account deleted, and another one made under its name with the same
+    /// password and grant.
+    Successor,
+    Grant,
+    /// The repo renamed, which takes nothing away.
+    Name,
+    /// The repo archived, which the hook of a push looks at by itself.
+    Archived,
+    Repo,
+}
+
+const LFS_LOSSES: [Loss; 9] = [
+    Loss::Nothing,
+    Loss::Name,
+    Loss::Token,
+    Loss::Password,
+    Loss::Account,
+    Loss::Successor,
+    Loss::Grant,
+    Loss::Archived,
+    Loss::Repo,
+];
+
+/// The oid of `hello`.
+const OID: &str = "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824";
+
+struct World {
+    dir: tempfile::TempDir,
+    server: Arc<AppContext>,
+    /// Another process on the same bucket.
+    elsewhere: Arc<AppContext>,
+    /// `alice/proj`, as `elsewhere` has it.
+    proj: Arc<ResolvedRepo>,
+    work: Work,
+    /// Where alice pushes to.
+    url: String,
+}
+
+/// `alice/proj`, with the branches `trunk` and `side`, that `bob` develops.
+async fn world() -> World {
+    let dir = tempfile::tempdir().unwrap();
+    let (server, url, work) = repo_with_trunk_and_side(dir.path()).await;
+    let elsewhere = AppContext {
+        backend: gitquarry_test_support::files_backend(&dir.path().join("bucket")),
+        cipher: Arc::clone(&server.cipher),
+        ..gitquarry_test_support::ctx(&dir.path().join("elsewhere"))
+    };
+    let proj = elsewhere.resolve_repo("alice/proj").await.unwrap().unwrap();
+    new_bob(&elsewhere, &proj).await;
+    World {
+        dir,
+        server,
+        elsewhere: Arc::new(elsewhere),
+        proj: Arc::new(proj),
+        work,
+        url,
+    }
+}
+
+async fn new_bob(ctx: &AppContext, proj: &ResolvedRepo) {
+    gitquarry_test_support::user(ctx, "bob", false).await;
+    let _ = repo::set_permission(ctx, &proj.uid, "bob", Some(Permission::Developer), Locale::En)
+        .await
+        .unwrap();
+}
+
+async fn lose(ctx: &AppContext, proj: &ResolvedRepo, loss: Loss) {
+    let (bob, _) = access::get_user(ctx.backend().as_ref(), &ctx.cipher, "bob")
+        .await
+        .unwrap();
+    let bob = bob.unwrap();
+    match loss {
+        Loss::Nothing => {}
+        Loss::Token => {
+            let tokens = access::list_tokens_for_owner(ctx.backend().as_ref(), &ctx.cipher, &bob.uid)
+                .await
+                .unwrap();
+            assert_eq!(tokens.len(), 1);
+            pat::revoke(ctx, &bob.uid, tokens[0].uid.as_str(), false).await.unwrap();
+        }
+        Loss::Password => {
+            let _ = accounts::set_password(ctx, "bob", Some("another long password"), Locale::En)
+                .await
+                .unwrap();
+        }
+        Loss::Key => {
+            let fingerprint = access::key_fingerprint(&bob.pubkeys[0]).unwrap();
+            let _ = accounts::remove_pubkey(ctx, "bob", &fingerprint, Locale::En)
+                .await
+                .unwrap();
+        }
+        Loss::Account => accounts::delete(ctx, "bob").await.unwrap(),
+        Loss::Successor => {
+            accounts::delete(ctx, "bob").await.unwrap();
+            new_bob(ctx, proj).await;
+        }
+        Loss::Grant => {
+            let _ = repo::set_permission(ctx, &proj.uid, "bob", None, Locale::En)
+                .await
+                .unwrap();
+        }
+        Loss::Name => {
+            let owner = repo::resolve_owner_ref(ctx, "alice").await.unwrap().unwrap();
+            let renamed = repo::rename(ctx, proj, "alice/proj", "alice/renamed", owner, None, Locale::En).await;
+            assert_eq!(renamed.unwrap().as_deref(), Some("alice/renamed"));
+        }
+        Loss::Archived => {
+            let (mut config, etag) = proj.remote.get_repo_config().await.unwrap();
+            config.archived = true;
+            let _ = settings::put_repo_config(
+                ctx.backend().as_ref(),
+                proj.uid.as_str(),
+                &config,
+                etag.as_deref(),
+                &ctx.cipher,
+            )
+            .await
+            .unwrap();
+        }
+        Loss::Repo => repo::delete(ctx, proj, "alice/proj").await.unwrap(),
+    }
+}
+
+impl World {
+    /// The `Authorization` of bob's request: his password if `loss` is about
+    /// it or his account, a new token otherwise.
+    async fn authorization(&self, loss: Loss) -> String {
+        let credentials = match loss {
+            Loss::Password | Loss::Account | Loss::Successor => format!("bob:{PASSWORD}"),
+            _ => {
+                let (bob, _) = access::get_user(self.elsewhere.backend().as_ref(), &self.elsewhere.cipher, "bob")
+                    .await
+                    .unwrap();
+                let repos = BTreeMap::from([(self.proj.uid.clone(), Permission::Owner)]);
+                let owner = bob.unwrap().uid;
+                let (_, secret) = pat::create(&self.elsewhere, &owner, "git", repos, Lifetime::Default)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                format!("bob:{secret}")
+            }
+        };
+        format!("Basic {}", BASE64.encode(credentials))
+    }
+
+    /// `body` as bob's request for `endpoint`, which loses `loss` before the
+    /// first byte of it gets to the server.
+    async fn send_as_bob(&self, method: &str, endpoint: &str, body: impl Into<Vec<u8>>, loss: Loss) -> Page {
+        let (elsewhere, proj) = (Arc::clone(&self.elsewhere), Arc::clone(&self.proj));
+        let request = Request::builder()
+            .method(method)
+            .uri(format!("/alice/proj/{endpoint}"))
+            .header(header::AUTHORIZATION, self.authorization(loss).await)
+            .body(late(body, async move { lose(&elsewhere, &proj, loss).await }))
+            .unwrap();
+        send(&app(Arc::clone(&self.server)), request).await
+    }
+
+    /// What `git push` sends to move `side` to a new commit, whose objects are
+    /// on the server already, and that commit.
+    async fn push_to_side(&self) -> (Vec<u8>, String) {
+        let old = git(self.work.path(), &["rev-parse", "side"]).await;
+        git(self.work.path(), &["switch", "-q", "side"]).await;
+        let new = self.work.commit(&[("a.txt", "two\n")], "second").await;
+        git(self.work.path(), &["push", "-q", &self.url, "side:refs/heads/next"]).await;
+        let body = push_body(&self.work, &[format!("{old} {new} refs/heads/side")]);
+        (body, new)
+    }
+
+    async fn side(&self) -> String {
+        self.proj.remote.get_manifest().await.unwrap().0.refs["refs/heads/side"].clone()
+    }
+
+    async fn locks(&self) -> usize {
+        let elsewhere = &self.elsewhere;
+        let locks = list_locks(&elsewhere.backend(), &elsewhere.cipher, &self.proj.uid).await;
+        locks.unwrap().len()
+    }
+}
+
+/// `body`, sent once `first` is over. In a task of its own, as another process
+/// has none of the request's caches.
+fn late(body: impl Into<Vec<u8>>, first: impl Future<Output = ()> + Send + 'static) -> Body {
+    let body = body.into();
+    Body::from_stream(futures::stream::once(async move {
+        tokio::spawn(first).await.unwrap();
+        Ok::<_, Infallible>(body)
+    }))
+}
+
+fn assert_judged(page: &Page, loss: Loss, landed: bool) {
+    let expected = match loss {
+        Loss::Nothing | Loss::Name => {
+            return assert!(
+                page.status.is_success() && landed,
+                "{loss:?}: {}: {}",
+                page.status,
+                page.body
+            );
+        }
+        Loss::Token | Loss::Password | Loss::Key | Loss::Account | Loss::Successor => StatusCode::UNAUTHORIZED,
+        Loss::Archived => StatusCode::FORBIDDEN,
+        Loss::Grant | Loss::Repo => StatusCode::NOT_FOUND,
+    };
+    assert!(!landed, "{loss:?}: done all the same, {}", page.status);
+    assert_eq!(page.status, expected, "{loss:?}: {}", page.body);
+}
+
+#[tokio::test]
+async fn a_push_is_judged_when_its_pack_is_in() {
+    for loss in [
+        Loss::Nothing,
+        Loss::Name,
+        Loss::Token,
+        Loss::Password,
+        Loss::Account,
+        Loss::Successor,
+        Loss::Grant,
+        Loss::Repo,
+    ] {
+        let w = world().await;
+        let (body, new) = w.push_to_side().await;
+
+        let page = w.send_as_bob("POST", "git-receive-pack", body, loss).await;
+
+        assert_judged(&page, loss, w.side().await == new);
+    }
+}
+
+/// Another push may keep the repo's mirror for as long as its client likes.
+#[tokio::test]
+async fn a_push_is_judged_when_its_turn_comes() {
+    let w = world().await;
+    let (body, new) = w.push_to_side().await;
+    let served = w.server.resolve_repo("alice/proj").await.unwrap().unwrap();
+    let other_push = w.server.open_mirror(&served).await.unwrap();
+
+    let first = w.send_as_bob("POST", "git-receive-pack", body, Loss::Nothing);
+    let then = async {
+        // The time to receive the pack and wait for the mirror, which nothing
+        // here can see.
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        lose(&w.elsewhere, &w.proj, Loss::Grant).await;
+        drop(other_push);
+    };
+    let (page, ()) = tokio::join!(first, then);
+
+    assert_judged(&page, Loss::Grant, w.side().await == new);
+}
+
+#[tokio::test]
+async fn an_lfs_object_is_judged_when_all_of_it_is_in() {
+    for loss in LFS_LOSSES {
+        let w = world().await;
+
+        let page = w
+            .send_as_bob("PUT", &format!("info/lfs/objects/{OID}"), "hello", loss)
+            .await;
+
+        let stored = w.proj.remote.lfs_object_exists(OID).await.unwrap();
+        assert_judged(&page, loss, stored);
+    }
+}
+
+#[tokio::test]
+async fn an_lfs_lock_is_judged_when_its_body_is_in() {
+    for loss in LFS_LOSSES {
+        let w = world().await;
+
+        let page = w
+            .send_as_bob("POST", "info/lfs/locks", r#"{"path":"a.psd"}"#, loss)
+            .await;
+
+        assert_judged(&page, loss, w.locks().await == 1);
+    }
+}
+
+#[tokio::test]
+async fn an_lfs_unlock_is_judged_when_its_body_is_in() {
+    for loss in LFS_LOSSES {
+        let w = world().await;
+        let made = create_lock(
+            w.elsewhere.backend().as_ref(),
+            &w.elsewhere.cipher,
+            &w.proj.uid,
+            "a.psd".to_string(),
+            "alice".to_string(),
+            "2026-01-01T00:00:00Z".to_string(),
+        )
+        .await
+        .unwrap();
+        let CreatedLock::Created(lock) = made else {
+            panic!("the lock was there");
+        };
+
+        let endpoint = format!("info/lfs/locks/{}/unlock", lock.id);
+        let page = w.send_as_bob("POST", &endpoint, r#"{"force":true}"#, loss).await;
+
+        assert_judged(&page, loss, w.locks().await == 0);
+    }
+}
+
+/// Federation keeps its own tokens, so it is asked about them again.
+#[tokio::test]
+async fn a_federation_token_revoked_before_the_body_is_in_writes_nothing() {
+    for revoked in [false, true] {
+        let w = world().await;
+        let live = Arc::new(AtomicBool::new(true));
+        let answers = Arc::clone(&live);
+        let federation = axum::Router::new().fallback(move || {
+            let ok = answers.load(Ordering::SeqCst);
+            async move { axum::Json(serde_json::json!({"ok": ok, "username": "bob", "write": true})) }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base_url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, federation).await.unwrap() });
+        let server = AppContext {
+            backend: Arc::clone(&w.server.backend),
+            cipher: Arc::clone(&w.server.cipher),
+            federation: Some(FederationLink {
+                base_url,
+                internal_token: "unused".to_string(),
+                http: gitquarry_wire::ipc::loopback_client().unwrap(),
+                peer_transport: gitquarry_core::peer_guard::PeerTransport::SecureOnly,
+            }),
+            ..gitquarry_test_support::ctx(&w.dir.path().join("federated"))
+        };
+        let token = BASE64.encode(format!("token_{}:", "ab".repeat(20)));
+        let request = Request::post("/alice/proj/info/lfs/locks")
+            .header(header::AUTHORIZATION, format!("Basic {token}"))
+            .body(late(r#"{"path":"a.psd"}"#, async move {
+                live.store(!revoked, Ordering::SeqCst)
+            }))
+            .unwrap();
+
+        let page = send(&app(Arc::new(server)), request).await;
+
+        let loss = if revoked { Loss::Token } else { Loss::Nothing };
+        assert_judged(&page, loss, w.locks().await == 1);
+    }
+}
+
+/// Skipped (not failed) without `ssh`/`ssh-keygen` on `PATH`.
+#[tokio::test]
+async fn a_push_over_ssh_is_judged_when_its_pack_is_in() {
+    if !tools_available() {
+        return;
+    }
+    for loss in [
+        Loss::Nothing,
+        Loss::Name,
+        Loss::Key,
+        Loss::Account,
+        Loss::Successor,
+        Loss::Grant,
+        Loss::Repo,
+    ] {
+        let w = world().await;
+        let (body, new) = w.push_to_side().await;
+        let (key, port) = serve_ssh(w.dir.path(), &w.server, "bob").await;
+        let mut client = receive_pack_command(&key, port, "alice/proj")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut stdout = client.stdout.take().unwrap();
+        // The refs, which only somebody who may push is told.
+        stdout.read_exact(&mut [0; 4]).await.unwrap();
+
+        lose(&w.elsewhere, &w.proj, loss).await;
+        let mut stdin = client.stdin.take().unwrap();
+        stdin.write_all(&body).await.unwrap();
+        stdin.flush().await.unwrap();
+        let mut report = Vec::new();
+        stdout.read_to_end(&mut report).await.unwrap();
+        let told = client.wait_with_output().await.unwrap();
+
+        let landed = w.side().await == new;
+        let stderr = String::from_utf8_lossy(&told.stderr);
+        let report = String::from_utf8_lossy(&report);
+        let accepted = matches!(loss, Loss::Nothing | Loss::Name);
+        assert_eq!(landed, accepted, "{loss:?}: {report}\n{stderr}");
+        assert_eq!(report.contains("ok refs/heads/side"), accepted, "{loss:?}: {report}");
+        if !accepted {
+            assert!(!stderr.trim().is_empty(), "{loss:?}: refused without saying why");
+        }
+    }
+}
