@@ -1,11 +1,12 @@
 //! Local directories a long-running server must own alone. Two servers on
 //! one mirrors dir race on `git init`, pack downloads and `update-ref` under
 //! locks that only exist in each process (`gitquarry_core::app::Locks`), and
-//! either one's eviction sweep deletes a mirror the other is serving; two on
-//! one on-disk s3db cache wipe each other's files at startup and serve bytes
-//! the other wrote under their own etag. During a blue/green handover both
-//! colours run at once, so each needs its own directories, and this turns a
-//! shared one into a startup error instead of silent corruption.
+//! either one's eviction sweep deletes a mirror the other is serving. Two on
+//! one on-disk s3db cache don't share files, since s3db gives each process a
+//! subdirectory, but each fills up to `max_bytes`, so the directory outgrows
+//! the limit set for it. During a blue/green handover both colours run at
+//! once, so each needs its own directories, and this turns a shared one into
+//! a startup error.
 //!
 //! The lock is `flock(2)` through [`std::fs::File::try_lock`]
 //! (<https://doc.rust-lang.org/std/fs/struct.File.html#method.try_lock>):

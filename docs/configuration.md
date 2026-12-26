@@ -197,11 +197,12 @@ resolves against the directory holding `gitquarry.toml`.
 
 An on-disk s3db cache (`[buckets.<name>.resilience.cache.backing]` with
 `kind = "disk"` or `"redb"` and a `dir`) is emptied every time the server
-starts and belongs to one server: a relative `dir` lands under the user's
-cache dir (`~/.cache/gitquarry/s3db-cache/<bucket>/<dir>` on Linux), and a
-second server on the same directory refuses to start. Git hooks and the
-one-shot commands (`fsck`, `migrate`, `backup`...) always cache in memory and
-never touch it.
+starts and belongs to one server, since each would fill up to the whole
+`max_bytes`: a relative `dir` lands under the user's cache dir
+(`~/.cache/gitquarry/s3db-cache/<bucket>/<dir>` on Linux), and a second
+server on the same directory refuses to start. Git hooks and the one-shot
+commands (`fsck`, `migrate`, `backup`...) always cache in memory and never
+touch it.
 
 `resilience.cache.ttl_ms` (milliseconds, 30 s by default) is how long the server
 may miss a change another process made in the bucket. Users, groups, tokens,
