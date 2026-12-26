@@ -457,6 +457,48 @@ async fn batch_hrefs_follow_the_host_and_forwarded_proto_headers() {
     );
 }
 
+/// git-lfs may not send to `http://` the credentials it has for `https://`.
+#[tokio::test]
+async fn batch_hrefs_take_the_scheme_of_the_public_url_when_the_proxy_names_none() {
+    let server = start().await;
+    let (mut stored, etag) = settings::get_settings(server.ctx.backend().as_ref(), &server.ctx.cipher)
+        .await
+        .unwrap();
+    stored.public_url = Some("https://git.example.com".to_string());
+    let _ = settings::put_settings(
+        server.ctx.backend().as_ref(),
+        &stored,
+        etag.as_deref(),
+        &server.ctx.cipher,
+    )
+    .await
+    .unwrap();
+    let oid = "a".repeat(64);
+    let body = format!(r#"{{"operation":"upload","objects":[{{"oid":"{oid}","size":5}}]}}"#);
+
+    for (host, proto, base) in [
+        ("git.example.com", None, "https://git.example.com"),
+        ("Git.Example.com:443", None, "https://Git.Example.com:443"),
+        ("git.example.com", Some("http"), "http://git.example.com"),
+        // Reached past the proxy, where nothing speaks TLS.
+        ("192.168.1.5:8080", None, "http://192.168.1.5:8080"),
+        ("git.example.com:8080", None, "http://git.example.com:8080"),
+    ] {
+        let mut request = server
+            .post(PRIVATE, "objects/batch", Some("alice"), body.clone())
+            .header(header::HOST, host);
+        if let Some(proto) = proto {
+            request = request.header("x-forwarded-proto", proto);
+        }
+        let answer = json(request.send().await.unwrap()).await;
+        assert_eq!(
+            answer["objects"][0]["actions"]["upload"]["href"],
+            format!("{base}/{PRIVATE}/info/lfs/objects/{oid}"),
+            "{host} {proto:?}"
+        );
+    }
+}
+
 /// HTTP/1.1 clients always send `Host`, so this speaks raw HTTP/1.0 to
 /// reach the "no Host header" path: the batch can't build an `href` and
 /// must refuse rather than hand out a relative or guessed URL.

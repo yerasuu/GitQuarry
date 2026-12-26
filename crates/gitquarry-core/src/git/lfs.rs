@@ -14,12 +14,13 @@
 //! `Remote`. Wired into [`super::http`], which owns routing/auth for both
 //! this and plain git-smart-HTTP.
 
-use crate::app::{Locks, ResolvedRepo};
+use crate::app::{AppContext, Locks, ResolvedRepo};
 use crate::crypto::Cipher;
 use crate::owner_quota::{OverQuota, Usage};
 use crate::storage::Backend;
 use crate::storage::lfs_locks::{self, CreatedLock, LfsLock};
 use crate::storage::remote::Remote;
+use crate::storage::settings::get_settings;
 use crate::storage::uid::Uid;
 use crate::validate;
 use anyhow::{Context, Result};
@@ -30,6 +31,7 @@ use axum::response::{IntoResponse, Response};
 use futures::stream::{self, StreamExt};
 use gitquarry_wire::hex;
 use gitquarry_wire::time::unix_secs;
+use reqwest::Url;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::sync::Arc;
@@ -256,11 +258,8 @@ pub(super) fn required_permission(operation: &str) -> crate::auth::entities::Per
 /// reverse proxy (same assumption `oidc_redirect_base_url` makes explicit
 /// for a different flow), and forwarding those headers is the standard way
 /// such a proxy tells the origin what the client actually sees. Falls back
-/// to `http://<host>` if the proxy doesn't forward the header — wrong
-/// findable only by a client hitting this server directly over plain HTTP
-/// through a proxy that terminates TLS without adding the header, at which
-/// point the mismatch is visible immediately (LFS actions simply fail),
-/// not a silent security issue.
+/// to `http://<host>` if the proxy doesn't forward the header, which is wrong
+/// behind one that terminates TLS; [`transfer_base_url`] corrects it for LFS.
 pub(crate) fn base_url(headers: &HeaderMap) -> Option<String> {
     let host = headers.get(header::HOST)?.to_str().ok()?;
     let scheme = headers
@@ -270,6 +269,38 @@ pub(crate) fn base_url(headers: &HeaderMap) -> Option<String> {
     Some(format!("{scheme}://{host}"))
 }
 
+/// [`base_url`] for the `href`s of a batch, with the scheme of the instance's
+/// `public_url` if the proxy names none: git-lfs may not send to `http://` the
+/// credentials it has for `https://`. Only when the request came to that same
+/// host and port, as the server may also be reached past the proxy, without TLS.
+///
+/// # Errors
+///
+/// A failed read of the settings.
+pub(super) async fn transfer_base_url(ctx: &AppContext, headers: &HeaderMap) -> Result<Option<String>> {
+    let Some(base) = base_url(headers) else {
+        return Ok(None);
+    };
+    if headers.contains_key("x-forwarded-proto") {
+        return Ok(Some(base));
+    }
+    let (settings, _) = get_settings(ctx.backend().as_ref(), &ctx.cipher).await?;
+    let public = settings.public_url.and_then(|url| Url::parse(url.trim()).ok());
+    let host = base.trim_start_matches("http://");
+    Ok(Some(match public {
+        Some(public) if is_at(&public, host) => format!("{}://{host}", public.scheme()),
+        _ => base,
+    }))
+}
+
+/// Whether a request for `url` carries `host` in its `Host`, which leaves out
+/// the scheme's default port or not.
+fn is_at(url: &Url, host: &str) -> bool {
+    Url::parse(&format!("{}://{host}", url.scheme())).is_ok_and(|asked| asked.origin() == url.origin())
+}
+
+/// `base` is [`transfer_base_url`]'s, `None` for a request without a `Host`.
+///
 /// `usage` is the repo owner's, if an upload is asked for and they have a quota:
 /// an object with no room in it, once those before it are in, gets an error and
 /// no upload. git-lfs shows that at once, whereas a `PUT` that is refused it
@@ -281,7 +312,7 @@ pub(super) async fn batch_response(
     limits: &LfsLimits,
     repo: &ResolvedRepo,
     repo_path: &str,
-    headers: &HeaderMap,
+    base: Option<&str>,
     body: Bytes,
     actor: Option<&str>,
     mut usage: Option<Usage>,
@@ -295,7 +326,7 @@ pub(super) async fn batch_response(
             ));
         }
     };
-    let Some(base) = base_url(headers) else {
+    let Some(base) = base else {
         return Ok(error_response(StatusCode::UNPROCESSABLE_ENTITY, "missing Host header"));
     };
     let is_upload = req.operation == "upload";

@@ -765,6 +765,7 @@ Technical notes: [`tag-changelog/v0.8.0.md`](tag-changelog/v0.8.0.md).
 - A Git LFS upload to an archived repository is refused at once, saying that it is archived. The server offered to take each object and then refused it with a 403, which git-lfs tried again.
 - A Git LFS object that is sent again while the server is still storing it no longer gets a 507 when the owner's storage quota is nearly full. The room that the first upload had reserved counted against the second.
 - Sending a Git LFS object that the repository already has no longer gets a 507 when its owner is over the storage quota, since it adds nothing.
+- Behind a proxy that terminates TLS and sends no `X-Forwarded-Proto`, the addresses for Git LFS transfers start with `https://` if the instance's public URL does and the request came to its host. They started with `http://`, for which git-lfs may not use the credentials it has.
 
 ### Security
 

@@ -313,7 +313,8 @@ async fn handle(
                 _ => None,
             };
             let actor = caller.as_ref().map(Caller::username);
-            crate::git::lfs::batch_response(&ctx.lfs_limits, &resolved, name, &headers, body, actor, usage).await
+            let base = crate::git::lfs::transfer_base_url(ctx, &headers).await?;
+            crate::git::lfs::batch_response(&ctx.lfs_limits, &resolved, name, base.as_deref(), body, actor, usage).await
         }
         Kind::LfsObject => {
             let oid = oid.context("missing LFS oid")?;

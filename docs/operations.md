@@ -298,7 +298,20 @@ the next sync every release looks new and is copied to the side that lacks it,
 which is the safe side, and a deletion made before the loss is not propagated.
 
 The web UI ships no TLS of its own. Put it behind a reverse proxy for anything
-that is not localhost.
+that is not localhost. The proxy must pass the `Host` that the client asked for
+and set `X-Forwarded-Proto` to the scheme it used; in nginx:
+
+```nginx
+proxy_set_header Host              $http_host;
+proxy_set_header X-Forwarded-Proto $scheme;
+```
+
+The addresses that git-lfs transfers objects to are built from both. Without
+`X-Forwarded-Proto` they take the scheme of the instance's public URL
+(`/_settings/network` or `gitquarry settings network --public-url`) if the
+request came to its host and port, and are `http://` otherwise: git-lfs may then
+not send the credentials it has for `https://`, and the transfer fails. The
+links in the API's answers are always `http://` without the header.
 
 ## Benchmarking a large repo
 
