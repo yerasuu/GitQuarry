@@ -15,7 +15,8 @@
 //! written — a bad credential or passphrase re-shows the form with an error
 //! instead of leaving a broken config on disk. Once it succeeds, the admin
 //! user is seeded into the bucket, `gitquarry.toml` is written if it didn't
-//! already exist, and this temporary server hands off to normal startup in
+//! already exist (one that did is the operator's, never touched: the page says
+//! which edits aren't in it), and this temporary server hands off to normal startup in
 //! the same process: no restart, no separate `gitquarry init` step.
 //!
 //! The wizard answers before any account exists, and a submit picks the
@@ -44,6 +45,7 @@ use gitquarry_wire::shutdown::Signals;
 use gitquarry_wire::without_contents;
 use s3db::SpooledBackend;
 use serde::Deserialize;
+use std::collections::BTreeSet;
 use std::future::IntoFuture;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -323,7 +325,14 @@ async fn handler_post(State(state): State_, Form(form): Form<WizardForm>) -> Res
             .into_response();
     }
     match try_setup(&state, &form).await {
-        Ok(outcome) => {
+        Ok((outcome, unsaved)) => {
+            if !unsaved.is_empty() {
+                warn!(
+                    path = %state.config_path.display(),
+                    keys = unsaved.join(", "),
+                    "the setup page's edits aren't in the config file: they are lost at the next restart unless added there"
+                );
+            }
             // Hand off the result, which closes the wizard, only once startup can
             // actually proceed — everything that can fail already happened
             // inside `try_setup` above, so there's nothing left here that
@@ -336,7 +345,7 @@ async fn handler_post(State(state): State_, Form(form): Form<WizardForm>) -> Res
             Html(layout(
                 "done",
                 "",
-                "<p>Configuration saved. Starting the server...</p>",
+                &done_message(state.prefill.is_some(), &unsaved),
                 "",
                 "",
                 "",
@@ -360,7 +369,42 @@ async fn handler_post(State(state): State_, Form(form): Form<WizardForm>) -> Res
     }
 }
 
-async fn try_setup(state: &WizardState, form: &WizardForm) -> Result<WizardOutcome> {
+fn done_message(prefilled: bool, unsaved: &[String]) -> String {
+    if !prefilled {
+        return "<p>Configuration saved. Starting the server...</p>".to_string();
+    }
+    if unsaved.is_empty() {
+        return "<p>Setup done. Starting the server...</p>".to_string();
+    }
+    let keys: Vec<_> = unsaved.iter().map(|key| format!("<code>{}</code>", esc(key))).collect();
+    format!(
+        "<p class=\"flash flash-err\">What you changed here isn't in <code>gitquarry.toml</code>: the server uses it \
+         only until it restarts. To keep it, edit these in the file's <code>[buckets]</code> entry: {}.</p>\
+         <p>Setup done. Starting the server...</p>",
+        keys.join(", ")
+    )
+}
+
+/// The keys of the stored entry that `name` and `submitted` give another value,
+/// add or leave out, `name` being the entry's own. Never their values: some are
+/// secrets.
+fn unsaved_keys(stored: &Prefill, name: &str, submitted: &BucketConfig) -> Result<Vec<String>> {
+    let table = |cfg: &BucketConfig| toml::Table::try_from(&cfg.backend).context("comparing with the stored config");
+    let (old, new) = (table(&stored.bucket_cfg)?, table(submitted)?);
+    let keys: BTreeSet<&String> = old.keys().chain(new.keys()).collect();
+    let mut unsaved = Vec::new();
+    if name != stored.name {
+        unsaved.push("name".to_string());
+    }
+    unsaved.extend(keys.into_iter().filter(|key| old.get(*key) != new.get(*key)).cloned());
+    if submitted.passphrase.expose() != stored.bucket_cfg.passphrase.expose() {
+        unsaved.push("passphrase".to_string());
+    }
+    Ok(unsaved)
+}
+
+/// With the outcome, the [`unsaved_keys`] of a prefilled run.
+async fn try_setup(state: &WizardState, form: &WizardForm) -> Result<(WizardOutcome, Vec<String>)> {
     let name = form.name.trim().to_string();
     ensure!(!name.is_empty(), "entry name can't be empty");
 
@@ -393,6 +437,10 @@ async fn try_setup(state: &WizardState, form: &WizardForm) -> Result<WizardOutco
         passphrase: passphrase.into(),
         resilience: Default::default(),
     };
+    let unsaved = match &state.prefill {
+        Some(stored) => unsaved_keys(stored, &name, &bucket_cfg)?,
+        None => Vec::new(),
+    };
 
     // Written to `gitquarry.toml` as-is, keeping its portable default; the
     // live backend gets the resolved directory `Config::load_from` would give
@@ -424,13 +472,14 @@ async fn try_setup(state: &WizardState, form: &WizardForm) -> Result<WizardOutco
         config::Config::write_new(&state.config_path, &name, &bucket_cfg)?;
     }
 
-    Ok(WizardOutcome {
+    let outcome = WizardOutcome {
         bucket: name,
         bucket_cfg: live_cfg,
         backend,
         spool: built.spool,
         cipher,
-    })
+    };
+    Ok((outcome, unsaved))
 }
 
 /// Builds the right [`BackendConfig`] variant for `form.driver`, validating
@@ -742,8 +791,9 @@ fn render_form(error: Option<&str>, prefilled: bool, v: &FieldValues, token: &st
         .unwrap_or_default();
     let intro = if prefilled {
         r#"<p class="muted">This bucket's config already connects fine, but nobody has created an
-admin user for the web UI yet — everything below is filled in from <code>gitquarry.toml</code>,
-edit anything that needs it. Secrets are never shown: leave them blank to keep the stored ones.
+admin user for the web UI yet — everything below is filled in from <code>gitquarry.toml</code>.
+This page never writes to <code>gitquarry.toml</code>: anything you change here is used only until
+the server restarts, so change it in the file too. Secrets are never shown: leave them blank to keep the stored ones.
 Only the admin user at the bottom is new.</p>"#
     } else {
         r#"<p class="muted">Couldn't find a config. Fill this out once: the entry name, the

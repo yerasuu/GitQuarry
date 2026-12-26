@@ -588,6 +588,11 @@ server logs at startup (`/_setup?token=…`); the token is new on every start.
 Keep the first boot off the public network anyway, or bind `--web-bind` to
 loopback until the admin exists.
 
+The wizard also opens, filled in, when the config exists but its bucket has no
+user yet. It never writes to a file that exists: what is changed on the page
+holds until the server restarts, and the page and the log name the keys to
+change in `gitquarry.toml` to keep it.
+
 ## Running without the web UI
 
 `[web] enabled = false` in `gitquarry.toml` (or `--set web.enabled=false`, or

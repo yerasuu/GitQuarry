@@ -258,6 +258,7 @@ Technical notes: [`tag-changelog/v0.8.0.md`](tag-changelog/v0.8.0.md).
 
 ### Fixed
 
+- The setup page that opens filled in from an existing `gitquarry.toml` says that it never writes to that file. What is changed on it holds only until the server restarts, and after the submit the page and the log name the keys to change in the file. It invited to edit them and answered "Configuration saved", so they were lost at the next restart.
 - Setting or removing an avatar while another change to the same account lands says so and asks to try again. It told the user it was done, and recorded it in the audit log, with nothing saved.
 - The setup page has a checkbox for `allow_unconditional_delete`, for an endpoint without conditional deletes, and submitting it again for the same endpoint keeps `allow_insecure_http`. It dropped the latter, so an `http://` endpoint allowed in the config was refused.
 - `gitquarry-tracker`, `gitquarry-artifacts` and `gitquarry-federation` refuse to start on a bucket that needs a later release, as the server does, instead of reading and writing data they may not understand.

@@ -168,6 +168,17 @@ fn s3_prefill() -> Prefill {
     }
 }
 
+fn local_prefill(bucket: &Path) -> Prefill {
+    Prefill {
+        name: "main".to_string(),
+        bucket_cfg: BucketConfig {
+            backend: BackendConfig::Local(LocalParams::new(bucket.to_string_lossy(), LocalEngine::Redb)),
+            passphrase: "hunter2".to_string().into(),
+            resilience: Default::default(),
+        },
+    }
+}
+
 #[tokio::test]
 async fn the_root_sends_to_setup_and_the_form_posts_back_there() {
     let dir = tempfile::tempdir().unwrap();
@@ -687,4 +698,56 @@ async fn a_refused_submit_keeps_what_was_typed_except_the_passwords() {
     assert!(html.contains(r#"value="typed&quot;@example.com""#), "{html}");
     assert!(html.contains(r#"<option value="r2" selected>"#), "{html}");
     assert!(html.contains(r#"name="s3_path_style" value="1" checked"#), "{html}");
+}
+
+/// The file of a prefilled wizard is the operator's, comments and unknown keys
+/// included: the page must not claim to have saved what it only applied.
+#[tokio::test]
+async fn an_edit_to_a_prefilled_config_is_reported_as_not_saved() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("gitquarry.toml");
+    let written = "# by hand\n[buckets.main]\nfuture_key = 1\n";
+    std::fs::write(&config, written).unwrap();
+    let (stored, edited) = (dir.path().join("stored"), dir.path().join("edited"));
+    std::fs::create_dir(&edited).unwrap();
+    let wizard = start(&config, Some(local_prefill(&stored))).await;
+    let html = wizard.get().await;
+    assert!(html.contains("never writes to <code>gitquarry.toml</code>"), "{html}");
+
+    let edited = edited.to_string_lossy();
+    let mut fields = with_admin(&[("driver", "local"), ("local_bucket", &edited)]);
+    for (name, value) in &mut fields {
+        if *name == "passphrase" {
+            *value = "typed passphrase";
+        }
+    }
+    let (status, html) = wizard.post(&fields).await;
+    assert_eq!(status, 200, "{html}");
+    assert!(!html.contains("Configuration saved"), "{html}");
+    assert!(html.contains("until it restarts"), "{html}");
+    for key in ["bucket", "passphrase"] {
+        assert!(html.contains(&format!("<code>{key}</code>")), "{key}: {html}");
+    }
+    for same in ["name", "driver", "engine"] {
+        assert!(!html.contains(&format!("<code>{same}</code>")), "{same}: {html}");
+    }
+    assert!(!html.contains("typed passphrase"), "{html}");
+
+    wizard.handle.await.unwrap().unwrap();
+    assert_eq!(std::fs::read_to_string(&config).unwrap(), written);
+}
+
+#[tokio::test]
+async fn a_prefilled_config_left_as_it_was_gets_no_warning() {
+    let dir = tempfile::tempdir().unwrap();
+    let bucket = dir.path().join("bucket");
+    std::fs::create_dir(&bucket).unwrap();
+    let wizard = start(&dir.path().join("gitquarry.toml"), Some(local_prefill(&bucket))).await;
+    let bucket = bucket.to_string_lossy();
+    let mut fields = with_admin(&[("driver", "local"), ("local_bucket", &bucket)]);
+    fields.retain(|(k, _)| *k != "passphrase");
+    let (status, html) = wizard.post(&fields).await;
+    assert_eq!(status, 200, "{html}");
+    assert!(!html.contains("Configuration saved"), "{html}");
+    assert!(!html.contains("until it restarts"), "{html}");
 }
