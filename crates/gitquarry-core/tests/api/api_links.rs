@@ -8,6 +8,7 @@ use gitquarry_core::app::AppContext;
 use gitquarry_core::auth::domain::pat::{self, Lifetime};
 use gitquarry_core::auth::entities::{ApiGrant, ApiScope, Permission};
 use gitquarry_core::storage::entities::Visibility;
+use gitquarry_core::storage::settings;
 use gitquarry_core::storage::uid::Uid;
 use gitquarry_test_support::{account, send};
 use serde_json::Value;
@@ -95,6 +96,37 @@ async fn links_have_the_scheme_that_faced_the_client() {
             Request::get(path)
                 .header(header::HOST, "git.example.com")
                 .header("x-forwarded-proto", proto)
+        })
+        .await;
+    }
+}
+
+#[tokio::test]
+async fn links_take_the_scheme_of_the_public_url_when_the_proxy_names_none() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = Env::new(dir.path()).await;
+    let (mut stored, etag) = settings::get_settings(env.ctx.backend().as_ref(), &env.ctx.cipher)
+        .await
+        .unwrap();
+    stored.public_url = Some("https://git.example.com".to_string());
+    let _ = settings::put_settings(env.ctx.backend().as_ref(), &stored, etag.as_deref(), &env.ctx.cipher)
+        .await
+        .unwrap();
+
+    for (host, proto, base) in [
+        ("git.example.com", None, "https://git.example.com"),
+        ("git.example.com:443", None, "https://git.example.com:443"),
+        ("git.example.com", Some("http"), "http://git.example.com"),
+        // Reached past the proxy, where nothing speaks TLS.
+        ("192.168.1.5:8080", None, "http://192.168.1.5:8080"),
+        ("git.example.com:8080", None, "http://git.example.com:8080"),
+    ] {
+        env.assert_links(base, &format!("{host} {proto:?}"), |path| {
+            let request = Request::get(path).header(header::HOST, host);
+            match proto {
+                Some(proto) => request.header("x-forwarded-proto", proto),
+                None => request,
+            }
         })
         .await;
     }

@@ -38,7 +38,11 @@ mod whoami;
 pub mod write;
 
 use crate::app::AppContext;
+use crate::client_url;
 use axum::Router;
+use axum::extract::{Request, State};
+use axum::middleware::Next;
+use axum::response::{IntoResponse, Response};
 use axum::routing::any;
 use error::{ApiError, ErrorCode};
 use std::sync::Arc;
@@ -59,10 +63,21 @@ pub fn router(ctx: &Arc<AppContext>) -> Router<Arc<AppContext>> {
             router.route(&path, route.methods(ctx).fallback(method_not_allowed))
         })
         .route("/_api/v1/{*rest}", any(not_found))
+        .layer(axum::middleware::from_fn_with_state(Arc::clone(ctx), settle_links))
         .layer(axum::middleware::from_fn_with_state(
             Arc::clone(ctx),
             limits::middleware,
         ))
+}
+
+/// Settles the address that the links of an answer start with before any
+/// handler builds one from the request's headers. The reads of a batch get
+/// the batch's, already settled.
+async fn settle_links(State(ctx): State<Arc<AppContext>>, mut request: Request, next: Next) -> Response {
+    match client_url::settle_scheme(&ctx, request.headers_mut()).await {
+        Ok(()) => next.run(request).await,
+        Err(e) => ApiError::internal(&e).into_response(),
+    }
 }
 
 /// Whether `path` is the batch's, which runs only reads.

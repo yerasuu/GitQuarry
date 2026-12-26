@@ -416,8 +416,8 @@ Tarball URLs are built from the public URL set in `/_settings/network` or with
 ways; a transfer that moves no byte for 5 minutes is cut, and errors are JSON
 `{"code", "message", "hint"}`.
 
-The addresses of Git LFS transfers follow the request's `Host` and
-`X-Forwarded-Proto`; without the latter they take the scheme of the public URL,
+The addresses of Git LFS transfers and the links in the API's answers follow the
+request's `Host` and `X-Forwarded-Proto`; without the latter they take the scheme of the public URL,
 if the request came to its host. See
 [operations.md](operations.md) for what a reverse proxy must send.
 

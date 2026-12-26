@@ -767,6 +767,7 @@ Technical notes: [`tag-changelog/v0.8.0.md`](tag-changelog/v0.8.0.md).
 - A Git LFS object that is sent again while the server is still storing it no longer gets a 507 when the owner's storage quota is nearly full. The room that the first upload had reserved counted against the second.
 - Sending a Git LFS object that the repository already has no longer gets a 507 when its owner is over the storage quota, since it adds nothing.
 - Behind a proxy that terminates TLS and sends no `X-Forwarded-Proto`, the addresses for Git LFS transfers start with `https://` if the instance's public URL does and the request came to its host. They started with `http://`, for which git-lfs may not use the credentials it has.
+- The links in the API's answers (`url`, `urls`, those of search hits and of `GET /_api/v1`) start with `https://` in that same case, a proxy that sends no `X-Forwarded-Proto` and a request to the host of an `https://` public URL. They always started with `http://` without the header. The `ETag` of an answer covers its links, so one kept from before no longer matches.
 - Behind a chain of proxies that sends `X-Forwarded-Proto: https, http`, the addresses for Git LFS transfers, the links in the API's answers and the npm registry's tarball URLs start with `https://`, the scheme the client used. The first two started with `https, http://`, which is no address, and the tarball URLs with `http://`.
 
 ### Security

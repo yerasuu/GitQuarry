@@ -14,14 +14,12 @@
 //! `Remote`. Wired into [`super::http`], which owns routing/auth for both
 //! this and plain git-smart-HTTP.
 
-use crate::app::{AppContext, Locks, ResolvedRepo};
-use crate::client_url::{base_url, forwarded_proto};
+use crate::app::{Locks, ResolvedRepo};
 use crate::crypto::Cipher;
 use crate::owner_quota::{OverQuota, Usage};
 use crate::storage::Backend;
 use crate::storage::lfs_locks::{self, CreatedLock, LfsLock};
 use crate::storage::remote::Remote;
-use crate::storage::settings::get_settings;
 use crate::storage::uid::Uid;
 use crate::validate;
 use anyhow::{Context, Result};
@@ -32,7 +30,6 @@ use axum::response::{IntoResponse, Response};
 use futures::stream::{self, StreamExt};
 use gitquarry_wire::hex;
 use gitquarry_wire::time::unix_secs;
-use reqwest::Url;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::sync::Arc;
@@ -253,37 +250,8 @@ pub(super) fn required_permission(operation: &str) -> crate::auth::entities::Per
     }
 }
 
-/// [`base_url`] for the `href`s of a batch, with the scheme of the instance's
-/// `public_url` if the proxy names none: git-lfs may not send to `http://` the
-/// credentials it has for `https://`. Only when the request came to that same
-/// host and port, as the server may also be reached past the proxy, without TLS.
-///
-/// # Errors
-///
-/// A failed read of the settings.
-pub(super) async fn transfer_base_url(ctx: &AppContext, headers: &HeaderMap) -> Result<Option<String>> {
-    let Some(base) = base_url(headers) else {
-        return Ok(None);
-    };
-    if forwarded_proto(headers).is_some() {
-        return Ok(Some(base));
-    }
-    let (settings, _) = get_settings(ctx.backend().as_ref(), &ctx.cipher).await?;
-    let public = settings.public_url.and_then(|url| Url::parse(url.trim()).ok());
-    let host = base.trim_start_matches("http://");
-    Ok(Some(match public {
-        Some(public) if is_at(&public, host) => format!("{}://{host}", public.scheme()),
-        _ => base,
-    }))
-}
-
-/// Whether a request for `url` carries `host` in its `Host`, which leaves out
-/// the scheme's default port or not.
-fn is_at(url: &Url, host: &str) -> bool {
-    Url::parse(&format!("{}://{host}", url.scheme())).is_ok_and(|asked| asked.origin() == url.origin())
-}
-
-/// `base` is [`transfer_base_url`]'s, `None` for a request without a `Host`.
+/// `base` is what the `href`s start with, [`crate::client_url::base_url`]'s:
+/// `None` for a request without a `Host`.
 ///
 /// `usage` is the repo owner's, if an upload is asked for and they have a quota:
 /// an object with no room in it, once those before it are in, gets an error and

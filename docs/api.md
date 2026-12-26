@@ -190,7 +190,7 @@ Every resource answer starts with the same fields:
 | Field | Meaning |
 | --- | --- |
 | `uid` | The resource's id (a merge request's is its number, a release's its tag, a commit's its sha); `null` only in a dry run of a create, fork or commit |
-| `url` | Its absolute API URL, from the request's `Host` |
+| `url` | Its absolute API URL, from the request's `Host`, with the scheme the client used (see [operations.md](operations.md) for what a proxy must send) |
 | `created_at`, `updated_at` | RFC 3339 UTC, `null` where not recorded (a repo made before 0.7.0, a release's `updated_at`) |
 | `permission` | The lower of the token owner's permission and the token's ceiling; `null` when the token doesn't name the repo |
 | `can` | What this token may do on it: `read`, `write` (commit, merge requests, releases), `admin` (settings). Merging isn't in it: a merge request's `can_merge` says so |

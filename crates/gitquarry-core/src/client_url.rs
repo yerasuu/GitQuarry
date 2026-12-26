@@ -4,7 +4,13 @@
 //! The server speaks no TLS, so the scheme is always what the reverse proxy in
 //! front of it says in `X-Forwarded-Proto`.
 
-use axum::http::{HeaderMap, header};
+use crate::app::AppContext;
+use crate::storage::settings::get_settings;
+use anyhow::Result;
+use axum::http::{HeaderMap, HeaderValue, header};
+use reqwest::Url;
+
+const FORWARDED_PROTO: &str = "x-forwarded-proto";
 
 /// The scheme the client used, by `X-Forwarded-Proto`: that of the first hop
 /// if each proxy of a chain added its own (`https, http`), since that one faced
@@ -13,7 +19,7 @@ use axum::http::{HeaderMap, header};
 ///
 /// A client can forge it. That only changes what the same client is answered.
 pub fn forwarded_proto(headers: &HeaderMap) -> Option<&'static str> {
-    let sent = headers.get("x-forwarded-proto")?.to_str().ok()?;
+    let sent = headers.get(FORWARDED_PROTO)?.to_str().ok()?;
     let first = sent.split(',').next()?.trim();
     ["https", "http"]
         .into_iter()
@@ -21,9 +27,42 @@ pub fn forwarded_proto(headers: &HeaderMap) -> Option<&'static str> {
 }
 
 /// Scheme and host, with no trailing slash. `http` when the proxy names no
-/// scheme, which is wrong behind one that terminates TLS. `None` without a
-/// `Host`.
+/// scheme, which is wrong behind one that terminates TLS, unless
+/// [`settle_scheme`] ran on `headers` first. `None` without a `Host`.
 pub fn base_url(headers: &HeaderMap) -> Option<String> {
     let host = headers.get(header::HOST)?.to_str().ok()?;
     Some(format!("{}://{host}", forwarded_proto(headers).unwrap_or("http")))
+}
+
+/// Writes the scheme that [`base_url`] is to use into `headers` when the proxy
+/// names none: that of the instance's `public_url`, as a client may not follow
+/// to `http://` with the credentials it has for `https://`. Only when the
+/// request came to that same host and port, as the server may also be reached
+/// past the proxy, without TLS; `http` otherwise.
+///
+/// # Errors
+///
+/// A failed read of the settings. Guessing `http` instead would change the
+/// `ETag` of every API resource, which covers its links.
+pub(crate) async fn settle_scheme(ctx: &AppContext, headers: &mut HeaderMap) -> Result<()> {
+    if forwarded_proto(headers).is_some() {
+        return Ok(());
+    }
+    let Some(host) = headers.get(header::HOST).and_then(|host| host.to_str().ok()) else {
+        return Ok(());
+    };
+    let (settings, _) = get_settings(ctx.backend().as_ref(), &ctx.cipher).await?;
+    let is_https = settings
+        .public_url
+        .and_then(|url| Url::parse(url.trim()).ok())
+        .is_some_and(|public| public.scheme() == "https" && is_at(&public, host));
+    let scheme = if is_https { "https" } else { "http" };
+    headers.insert(FORWARDED_PROTO, HeaderValue::from_static(scheme));
+    Ok(())
+}
+
+/// Whether a request for `url` carries `host` in its `Host`, which leaves out
+/// the scheme's default port or not.
+fn is_at(url: &Url, host: &str) -> bool {
+    Url::parse(&format!("{}://{host}", url.scheme())).is_ok_and(|asked| asked.origin() == url.origin())
 }

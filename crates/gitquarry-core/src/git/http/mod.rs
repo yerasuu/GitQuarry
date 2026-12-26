@@ -25,6 +25,7 @@ mod unreadable;
 
 use crate::app::{AppContext, REQUEST_BACKEND, ResolvedRepo};
 use crate::auth::entities::Permission;
+use crate::client_url;
 use crate::owner_quota::{hold_room, usage};
 use crate::storage::entities::RepoConfig;
 use crate::storage::uid::Uid;
@@ -286,7 +287,7 @@ async fn handle(
             }
         }
         Kind::LfsBatch => {
-            let headers = req.headers().clone();
+            let mut headers = req.headers().clone();
             let body = read_capped(req.into_body(), MAX_LFS_BATCH_BYTES, "reading LFS batch body").await?;
             let required = crate::git::lfs::required_permission(&crate::git::lfs::peek_operation(&body));
             let caller = match authorize(
@@ -313,7 +314,8 @@ async fn handle(
                 _ => None,
             };
             let actor = caller.as_ref().map(Caller::username);
-            let base = crate::git::lfs::transfer_base_url(ctx, &headers).await?;
+            client_url::settle_scheme(ctx, &mut headers).await?;
+            let base = client_url::base_url(&headers);
             crate::git::lfs::batch_response(&ctx.lfs_limits, &resolved, name, base.as_deref(), body, actor, usage).await
         }
         Kind::LfsObject => {
