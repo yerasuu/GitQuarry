@@ -171,6 +171,7 @@ pub(crate) async fn handler_new_post(
     let refusal = match created {
         Ok(Some(_)) => return Ok(Redirect::to(&location).into_response()),
         Ok(None) => "a repo with that name already exists.".to_string(),
+        Err(e) if e.is::<AccessLost>() => return Err(e.into()),
         Err(e) if from_template => super::fork::copy_refusal(&e, locale).unwrap_or_else(|| e.to_string()),
         Err(e) => return Err(e.into()),
     };
