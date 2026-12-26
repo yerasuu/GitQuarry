@@ -180,8 +180,17 @@ async fn a_merge_reads_no_object_twice_for_the_same_decision() {
         let repo = format!("repos/{}", w.proj.uid);
         let refs = format!("{repo}/refs.json");
         let landed = calls.iter().position(|call| *call == Call::Put(refs.clone())).unwrap();
+        // Whether they still may is another decision, made once the pack is stored.
+        let stored = calls
+            .iter()
+            .position(|call| matches!(call, Call::Put(key) if key.ends_with(".idx")))
+            .unwrap();
+        for call in &calls[stored..landed] {
+            let again = calls[stored..landed].iter().filter(|other| *other == call).count();
+            assert_eq!(again, 1, "{client:?} asked twice whether they still may: {calls:#?}");
+        }
         let mut reads: HashMap<&str, usize> = HashMap::new();
-        for call in &calls[..landed] {
+        for call in &calls[..stored] {
             match call {
                 Call::Get(key) => *reads.entry(key).or_default() += 1,
                 // The cache reads an object back once it is written.

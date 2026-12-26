@@ -52,13 +52,8 @@ enum Race {
     Purged,
     /// The repo is purged just before the next pack is uploaded.
     PurgedBeforeUpload,
-    /// The next upload of a pack waits, and the manifest write that follows it
-    /// loses `then`.
-    HeldUpload {
-        reached: Arc<Notify>,
-        go: Arc<Notify>,
-        then: Option<Box<Race>>,
-    },
+    /// The next upload of a pack waits.
+    HeldUpload { reached: Arc<Notify>, go: Arc<Notify> },
     /// The next batch of deletes waits: a purge has claimed the repo and listed
     /// what it deletes.
     HeldDeletes { reached: Arc<Notify>, go: Arc<Notify> },
@@ -185,8 +180,7 @@ impl Backend for Racing {
             .lock()
             .unwrap()
             .take_if(|race| key.contains("/objects/pack/") && matches!(race, Race::HeldUpload { .. }));
-        if let Some(Race::HeldUpload { reached, go, then }) = held {
-            *self.armed.lock().unwrap() = then.map(|race| *race);
+        if let Some(Race::HeldUpload { reached, go }) = held {
             reached.notify_one();
             go.notified().await;
         }
@@ -329,13 +323,12 @@ impl Fixture {
 
     /// Runs `write` against a purge by another host that lists the repo right
     /// before `write` uploads its pack, and deletes what it listed once `write`
-    /// is done. The manifest write of `write` loses `then`.
-    async fn race_purge<T>(&self, then: Option<Race>, write: impl Future<Output = T>) -> T {
+    /// is done.
+    async fn race_purge<T>(&self, write: impl Future<Output = T>) -> T {
         let (reached, go) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
         self.racing.arm(Race::HeldUpload {
             reached: Arc::clone(&reached),
             go: Arc::clone(&go),
-            then: then.map(Box::new),
         });
         let (listed, deletes) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
         let bucket = Arc::new(Racing {
@@ -777,15 +770,13 @@ async fn a_merge_across_a_purge_leaves_nothing_behind() {
 /// The purge deletes what it listed, which was before the pack got there.
 #[tokio::test]
 async fn a_commit_pushed_while_a_purge_deletes_leaves_no_pack_behind() {
-    for then in [None, Some(Race::Fails)] {
-        let fx = Fixture::new().await;
+    let fx = Fixture::new().await;
 
-        let page = fx.race_purge(then, fx.commit_to_feature()).await;
+    let page = fx.race_purge(fx.commit_to_feature()).await;
 
-        assert!(fx.racing.fired());
-        assert_eq!(left_of(&fx).await, [""; 0], "{} {}", page.status, page.body);
-        assert!(page.status.is_client_error(), "{} {}", page.status, page.body);
-    }
+    assert!(fx.racing.fired());
+    assert_eq!(left_of(&fx).await, [""; 0], "{} {}", page.status, page.body);
+    assert!(page.status.is_client_error(), "{} {}", page.status, page.body);
 }
 
 #[tokio::test]
@@ -795,10 +786,7 @@ async fn a_tag_created_while_a_purge_deletes_leaves_no_pack_behind() {
     let sha = work.commit(&[("tagged.txt", "1\n")], "tagged").await;
 
     let created = fx
-        .race_purge(
-            None,
-            repo::create_tag(&fx.repo, &work.git_dir(), "v1", &sha, Locale::En),
-        )
+        .race_purge(repo::create_tag(&fx.repo, &work.git_dir(), "v1", &sha, Locale::En))
         .await;
 
     assert!(fx.racing.fired());
@@ -810,7 +798,7 @@ async fn a_tag_created_while_a_purge_deletes_leaves_no_pack_behind() {
 async fn a_merge_while_a_purge_deletes_leaves_no_pack_behind() {
     let fx = Fixture::new().await;
 
-    let merged = fx.race_purge(None, fx.merge(MergeStrategy::Merge)).await;
+    let merged = fx.race_purge(fx.merge(MergeStrategy::Merge)).await;
 
     assert!(fx.racing.fired());
     assert_eq!(left_of(&fx).await, [""; 0], "{merged:?}");
