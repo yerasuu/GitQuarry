@@ -28,7 +28,22 @@ use std::collections::BTreeSet;
 /// A bucket error, a delete the bucket refused, or archived copies still
 /// listed after the purge, such as one a concurrent deletion added.
 pub async fn forget_deleted_history(backend: &dyn Backend, collection: &Collection) -> Result<()> {
-    let live: BTreeSet<String> = collection.list_names(backend).await?.into_iter().collect();
+    forget_deleted_history_except(backend, collection, BTreeSet::new()).await
+}
+
+/// [`forget_deleted_history`], leaving the copies of the names in `kept`, which
+/// are no error either.
+///
+/// # Errors
+///
+/// As [`forget_deleted_history`].
+pub async fn forget_deleted_history_except(
+    backend: &dyn Backend,
+    collection: &Collection,
+    kept: BTreeSet<String>,
+) -> Result<()> {
+    let mut live = kept;
+    live.extend(collection.list_names(backend).await?);
     for name in &deleted_with_history(backend, collection, &live).await? {
         for version in collection.list_versions(backend, name).await? {
             collection.forget_history_version(backend, name, &version).await?;

@@ -275,7 +275,7 @@ pub async fn run(rest: &[String]) -> Result<()> {
         return inherited_data::run(&backend, &std::sync::Arc::new(cipher)).await;
     }
     if archived_credentials {
-        return archived_credentials::run(backend.as_ref(), apply).await;
+        return archived_credentials::run(backend.as_ref(), bucket_cfg.passphrase.expose(), apply).await;
     }
 
     let repos = storage::remote::list_repo_paths(backend.as_ref()).await?;

@@ -4,6 +4,7 @@
 //! `--apply` forgets, and what it must leave alone.
 
 use gitquarry_core::config::{BackendConfig, LocalEngine, LocalParams};
+use gitquarry_core::crypto::bootstrap::get_or_create_cipher;
 use gitquarry_core::storage::{Backend, list_all_keys};
 use gitquarry_test_support::{backend, cipher};
 use s3db::Collection;
@@ -50,6 +51,7 @@ async fn put_and_delete(b: &dyn Backend, prefix: &str, name: &str) {
 /// and the history of a deleted entry in a collection that holds no
 /// credentials.
 async fn plant(b: &dyn Backend) {
+    get_or_create_cipher(b, "hunter2").await.unwrap();
     for (prefix, name) in DELETED {
         put_and_delete(b, prefix, name).await;
     }
@@ -248,4 +250,32 @@ async fn apply_fails_when_a_copy_survives_the_purge() {
 
     assert_eq!(out.status.code(), Some(1), "{text}");
     assert!(text.contains("still in the bucket after the purge"), "{text}");
+}
+
+/// Only the copy still names the entry, so forgetting it alone would leave the
+/// entry for good (#1233).
+#[tokio::test]
+async fn a_federation_token_s_index_entry_goes_with_its_copy() {
+    use gitquarry_federation::{domain::token, entities::AccessToken};
+    use s3db::Entity;
+    let dir = tempfile::tempdir().unwrap();
+    let bucket = bucket(dir.path());
+    let hash = {
+        let b = backend(&bucket);
+        let cipher = get_or_create_cipher(b.as_ref(), "hunter2").await.unwrap();
+        let repos = std::collections::BTreeSet::from([gitquarry_wire::Uid::new()]);
+        let created = token::create(b.as_ref(), &cipher, "alice", "ci", repos, false, None).await;
+        let (token, _) = created.unwrap().unwrap();
+        AccessToken::delete(b.as_ref(), &cipher, token.uid.as_str())
+            .await
+            .unwrap();
+        token.token_hash
+    };
+    let entries = async || keys(&bucket).await.iter().filter(|key| key.contains(&hash)).count();
+    assert_eq!(entries().await, 1);
+
+    let (out, text) = fsck(&config(dir.path(), &bucket, "redb"), &["--apply"]);
+
+    assert!(out.status.success(), "{text}");
+    assert_eq!(entries().await, 0);
 }

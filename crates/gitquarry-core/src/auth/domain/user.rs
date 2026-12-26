@@ -380,7 +380,7 @@ async fn revoke_federation_tokens(ctx: &AppContext, username: &str, revoked: &mu
     let Some(federation) = &ctx.federation else {
         let backend = ctx.backend();
         federation_token::revoke_stored_tokens_of(backend.as_ref(), &ctx.cipher, username, revoked).await?;
-        return Ok(federation_token::forget_revoked_tokens(backend.as_ref()).await);
+        return Ok(federation_token::forget_revoked_tokens(backend.as_ref(), &ctx.cipher).await);
     };
     let copies = federation_token::revoke_tokens_of(federation, username, revoked).await?;
     Ok(match copies {

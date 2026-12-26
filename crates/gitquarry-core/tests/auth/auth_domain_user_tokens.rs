@@ -5,11 +5,12 @@ use super::auth_domain_user_delete::{with_federation, with_federation_at};
 use gitquarry_core::app::AppContext;
 use gitquarry_core::auth::access;
 use gitquarry_core::auth::domain::user::{self, NewUser};
-use gitquarry_core::storage::Cas;
+use gitquarry_core::storage::{Cas, list_all_keys};
 use gitquarry_i18n::Locale;
 use gitquarry_test_support::undeletable::refusing_deletes;
 use gitquarry_wire::Uid;
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
 async fn token_of(ctx: &AppContext, owner: &str) -> (Uid, String) {
     let repos = BTreeSet::from([Uid::new()]);
@@ -122,4 +123,66 @@ async fn a_creation_refused_for_the_name_leaves_its_holders_tokens() {
     assert_eq!(created.unwrap(), None);
     assert!(resolves(&ctx, &secret).await);
     assert_eq!(revoked, Vec::<Uid>::new());
+}
+
+/// Every key of the bucket that names `hash`, as an index entry does.
+async fn keys_naming(ctx: &AppContext, hash: &str) -> Vec<String> {
+    let mut keys = list_all_keys(ctx.backend().as_ref(), ".conf/").await.unwrap();
+    keys.retain(|key| key.contains(hash));
+    keys
+}
+
+/// The entry opens nothing without its token, so it is no reason to keep the
+/// account, and the next purge releases it (#1233).
+async fn assert_deleted_over_an_index_entry_that_stays(calm: AppContext, refusing: AppContext) {
+    gitquarry_test_support::account(&calm, "alice", None).await;
+    let mut left = Vec::new();
+    for _ in 0..2 {
+        left.push(token_of(&calm, "alice").await.1);
+    }
+
+    let error = user::delete(&refusing, "alice").await.unwrap_err();
+
+    assert!(error.is::<user::ArchivedCredentialsKept>(), "{error:#}");
+    assert_no_alice(&calm).await;
+    for secret in &left {
+        assert!(!resolves(&calm, secret).await);
+        let hash = gitquarry_federation::access::hash_token(secret);
+        assert_eq!(keys_naming(&calm, &hash).await.len(), 1);
+    }
+
+    gitquarry_test_support::account(&calm, "bob", None).await;
+    user::delete(&calm, "bob").await.unwrap();
+
+    for secret in &left {
+        let hash = gitquarry_federation::access::hash_token(secret);
+        assert_eq!(keys_naming(&calm, &hash).await, Vec::<String>::new());
+    }
+    let copies = list_all_keys(calm.backend().as_ref(), ".conf/tokens/.history/").await;
+    assert_eq!(copies.unwrap(), Vec::<String>::new());
+}
+
+fn refusing_index_deletes(calm: &AppContext, root: &std::path::Path) -> AppContext {
+    let same_bucket = AppContext {
+        backend: Arc::clone(&calm.backend),
+        ..gitquarry_test_support::ctx(root)
+    };
+    refusing_deletes(same_bucket, ".conf/tokens.index/")
+}
+
+#[tokio::test]
+async fn an_index_entry_that_stays_does_not_keep_the_account_with_federation_off() {
+    let dir = tempfile::tempdir().unwrap();
+    let calm = gitquarry_test_support::ctx(dir.path());
+    let refusing = refusing_index_deletes(&calm, &dir.path().join("other"));
+    assert_deleted_over_an_index_entry_that_stays(calm, refusing).await;
+}
+
+#[tokio::test]
+async fn an_index_entry_that_stays_does_not_keep_the_account_with_federation_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let calm = gitquarry_test_support::ctx(dir.path());
+    let refusing = with_federation(refusing_index_deletes(&calm, &dir.path().join("other"))).await;
+    let calm = with_federation(calm).await;
+    assert_deleted_over_an_index_entry_that_stays(calm, refusing).await;
 }

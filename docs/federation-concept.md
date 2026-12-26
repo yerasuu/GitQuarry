@@ -603,7 +603,9 @@ can act as them on chosen repos:
   account first revokes all its tokens (core calls `tokens/revoke-owner`; if
   federation is unreachable the account is not deleted). Its answer names the
   tokens it revoked, also when it fails, and core audits them if the account
-  stays. A sealed copy it can't purge doesn't stop the deletion. Creating an
+  stays. A sealed copy it can't purge or an index entry it can't release doesn't
+  stop the deletion; the entry is released by a later purge, which finds it by
+  the copy. Creating an
   account does the same first, for tokens an earlier account left under the
   name, and creates nothing if they can't be revoked. Federation also logs each
   token as it revokes it, and goes on when core stops waiting for the answer.

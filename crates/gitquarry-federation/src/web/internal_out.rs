@@ -329,7 +329,7 @@ struct RevokeOwnerResponse {
     /// The uids of the tokens revoked now, for core to audit.
     tokens: Vec<Uid>,
     /// The bucket keeps an archived copy of a revoked token, of this owner or
-    /// of another.
+    /// of another, and maybe its index entry.
     copies_kept: bool,
 }
 
@@ -359,7 +359,7 @@ async fn revoke_owner(state: Arc<FederationState>, req: RevokeOwnerRequest) -> R
     let status = match token::revoke_all_for_owner(backend, &state.cipher, &req.owner, &mut tokens).await {
         Ok(()) => {
             // Also with nothing revoked now, to retry a purge that failed before.
-            if let Err(e) = token::forget_revoked(backend).await {
+            if let Err(e) = token::forget_revoked(backend, &state.cipher).await {
                 tracing::warn!(target: "gitquarry_federation::tokens", owner = %req.owner, error = %without_contents(&e), "archived copies of revoked tokens not purged");
                 copies_kept = true;
             }

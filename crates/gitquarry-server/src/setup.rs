@@ -671,7 +671,7 @@ async fn seed_admin_user(
         access::release_namespace(backend, username).await;
         return Err(e.context("admin not created: couldn't revoke the federation tokens left under the name"));
     }
-    if let Err(e) = federation_token::forget_revoked_tokens(backend).await {
+    if let Err(e) = federation_token::forget_revoked_tokens(backend, cipher).await {
         warn!(username, error = %without_contents(&e), "archived copies of revoked federation tokens not purged");
     }
     let password_hash = pw::hash_password(password)?;

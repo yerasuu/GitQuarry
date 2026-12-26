@@ -3,12 +3,13 @@
 //! doc comment describes.
 
 use crate::access;
+use crate::access::history::{forget_deleted_history_except, names_with_deleted_history};
 use crate::entities::{AccessToken, AccessTokenIndexes};
 use crate::user_error::UserError;
 use anyhow::{Context, Result};
-use gitquarry_wire::Uid;
 use gitquarry_wire::time::{format_unix_secs, unix_secs};
-use s3db::{Backend, Cas, Cipher, Entity, txn};
+use gitquarry_wire::{Uid, without_contents};
+use s3db::{Backend, Cas, Cipher, Entity, ErrorKind, txn};
 use std::collections::BTreeSet;
 
 /// What a new token may do besides reading; see [`AccessToken::write`] and
@@ -86,14 +87,15 @@ pub async fn list_for_owner(backend: &dyn Backend, cipher: &Cipher, owner: &str)
 }
 
 /// In the chain of an error of [`revoke`] that did revoke the token: only its
-/// index entry or an archived copy is still in the bucket. Look for it with
+/// index entry, or an archived copy of it or of another revoked token, is still
+/// in the bucket. Look for it with
 /// `anyhow::Error::is`: whoever asked has to audit the revocation all the same.
 #[derive(Debug)]
 pub struct RevokedIncompletely;
 
 impl std::fmt::Display for RevokedIncompletely {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("the token is revoked, but something of it is still in the bucket")
+        f.write_str("the token is revoked, but its index entry, or a sealed copy of it or of another revoked token, is still in the bucket")
     }
 }
 
@@ -120,7 +122,7 @@ pub async fn revoke(backend: &dyn Backend, cipher: &Cipher, owner: &str, uid: &s
         return Ok(false);
     }
     delete_with_indexes(backend, cipher, &token).await?;
-    forget_revoked(backend)
+    forget_revoked(backend, cipher)
         .await
         .context(RevokedIncompletely)
         .context(UserError::translated(
@@ -141,6 +143,7 @@ async fn delete_with_indexes(backend: &dyn Backend, cipher: &Cipher, token: &Acc
         .context(UserError::translated(
             gitquarry_i18n::web::federation_tokens::token_still_active,
         ))?;
+    access::remove_owner_index(backend, cipher, &token.owner, &token.uid).await;
     token
         .release_token_hash(backend, cipher)
         .await
@@ -148,34 +151,65 @@ async fn delete_with_indexes(backend: &dyn Backend, cipher: &Cipher, token: &Acc
         .context(UserError::translated(
             gitquarry_i18n::web::federation_tokens::token_hash_left,
         ))?;
-    access::remove_owner_index(backend, cipher, &token.owner, &token.uid).await;
     Ok(())
 }
 
 /// Forgets the copies s3db archived of revoked tokens, whoever owned them, each
-/// holding a token's hash.
+/// holding a token's hash. First it releases the index entry of each, which a
+/// revocation may have left: once its token is gone, the copy is all that says
+/// which entry that is, so a copy stays for as long as its entry does.
 ///
 /// # Errors
 ///
-/// Some of them are still in the bucket.
-pub async fn forget_revoked(backend: &dyn Backend) -> Result<()> {
-    access::history::forget_deleted_history(backend, &AccessToken::COLLECTION).await
+/// Some of them, copies or index entries, are still in the bucket.
+pub async fn forget_revoked(backend: &dyn Backend, cipher: &Cipher) -> Result<()> {
+    let mut unreleased = BTreeSet::new();
+    for uid in names_with_deleted_history(backend, &AccessToken::COLLECTION).await? {
+        if let Err(e) = release_hashes_of(backend, cipher, &uid).await {
+            tracing::warn!(target: "gitquarry_federation::tokens", uid, error = %without_contents(&e), "index entry of a revoked federation token not released");
+            unreleased.insert(uid);
+        }
+    }
+    let left = unreleased.len();
+    forget_deleted_history_except(backend, &AccessToken::COLLECTION, unreleased).await?;
+    anyhow::ensure!(
+        left == 0,
+        "the index entries of {left} revoked federation token(s) may still be there: their archived copies stay \
+         until the next purge releases them"
+    );
+    Ok(())
+}
+
+/// Releases the index entry that each archived copy of the deleted token `uid`
+/// names. A copy that can't be opened names none, now or on any later try.
+async fn release_hashes_of(backend: &dyn Backend, cipher: &Cipher, uid: &str) -> Result<()> {
+    let tokens = &AccessToken::COLLECTION;
+    for version in tokens.list_versions(backend, uid).await? {
+        match tokens.get_version::<AccessToken>(backend, cipher, uid, &version).await {
+            Ok(Some(token)) => {
+                token.release_token_hash(backend, cipher).await?;
+            }
+            Ok(None) => {}
+            Err(e) if ErrorKind::of(&e) == ErrorKind::Corrupt => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
 }
 
 /// Revokes every token `owner` holds, adding each to `revoked`, also when it
 /// fails: no retry finds them again, and somebody has to audit them. Each is
-/// also logged as it goes, for when `revoked` never reaches core. The
-/// archived copies are left to [`forget_revoked`]: they open nothing, so one
-/// that can't be purged is no reason to stop. Core calls this
-/// before deleting that account: a token names its owner by username, so
+/// also logged as it goes, for when `revoked` never reaches core. The index
+/// entries it can't release and the archived copies are left to
+/// [`forget_revoked`]: they open nothing, so they are no reason to stop. Core
+/// calls this before deleting that account or creating it: a token names its owner by username, so
 /// the next account created under the name would otherwise inherit it.
 /// Scans the whole collection rather than the owner index, which is
 /// best-effort and may be missing an entry.
 ///
 /// # Errors
 ///
-/// Listing or revoking failed, so some of `owner`'s tokens may still be live;
-/// or one is revoked and its index entry isn't released.
+/// Listing or revoking failed, so some of `owner`'s tokens may still be live.
 pub async fn revoke_all_for_owner(
     backend: &dyn Backend,
     cipher: &Cipher,
@@ -190,11 +224,13 @@ pub async fn revoke_all_for_owner(
             continue;
         }
         let deleted = delete_with_indexes(backend, cipher, &token).await;
-        if deleted.as_ref().err().is_none_or(|e| e.is::<RevokedIncompletely>()) {
+        let is_gone = deleted.as_ref().err().is_none_or(|e| e.is::<RevokedIncompletely>());
+        if is_gone {
             tracing::info!(target: "gitquarry_federation::tokens", owner, uid = %token.uid, "federation token revoked on core's request");
             revoked.push(token.uid);
+        } else {
+            deleted?;
         }
-        deleted?;
     }
     Ok(())
 }

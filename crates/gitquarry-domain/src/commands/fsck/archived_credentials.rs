@@ -11,6 +11,8 @@
 
 use anyhow::{Context, Result, bail};
 use gitquarry_core::auth::entities::{PersonalAccessToken, User};
+use gitquarry_core::auth::federation_token::forget_revoked_tokens;
+use gitquarry_core::crypto::bootstrap::open_cipher;
 use gitquarry_core::storage::history::{count_deleted_history, forget_deleted_history};
 use gitquarry_core::storage::{Backend, REPOS_PREFIX, list_all_keys};
 use gitquarry_wire::without_contents;
@@ -38,7 +40,7 @@ struct Swept {
     copies: usize,
 }
 
-pub(super) async fn run(backend: &dyn Backend, apply: bool) -> Result<()> {
+pub(super) async fn run(backend: &dyn Backend, passphrase: &str, apply: bool) -> Result<()> {
     let found = scan(backend).await?;
     let total: usize = found.iter().map(|swept| swept.copies).sum();
     info!("total: {total} archived copies of deleted entries");
@@ -54,7 +56,7 @@ pub(super) async fn run(backend: &dyn Backend, apply: bool) -> Result<()> {
     for swept in found.iter().filter(|swept| swept.copies > 0) {
         // Keep going: the re-count below reports every collection still
         // holding copies, not just the first that failed.
-        if let Err(e) = forget_deleted_history(backend, &swept.collection).await {
+        if let Err(e) = purge(backend, passphrase, &swept.collection).await {
             warn!(collection = %swept.collection.prefix, "purge failed: {}", without_contents(&e));
         }
     }
@@ -66,6 +68,15 @@ pub(super) async fn run(backend: &dyn Backend, apply: bool) -> Result<()> {
     }
     info!("verified: {total} archived copies forgotten, none left");
     Ok(())
+}
+
+/// The copies of federation tokens go with the index entries only they name.
+async fn purge(backend: &dyn Backend, passphrase: &str, collection: &Collection) -> Result<()> {
+    if collection.prefix != FEDERATION_TOKENS {
+        return forget_deleted_history(backend, collection).await;
+    }
+    let cipher = open_cipher(backend, passphrase).await?;
+    forget_revoked_tokens(backend, &cipher).await
 }
 
 /// Counts every credential collection and logs one line per collection, or

@@ -7,12 +7,13 @@
 
 use crate::app::FederationLink;
 use crate::storage::INDEX_PREFIX;
-use crate::storage::history::forget_deleted_history;
+use crate::storage::history::{forget_deleted_history_except, names_with_deleted_history};
 use anyhow::Context;
-use gitquarry_wire::Uid;
 use gitquarry_wire::ipc::SignedRequestBuilderExt;
-use s3db::{Backend, Cipher, Collection, Entity};
+use gitquarry_wire::{Uid, without_contents};
+use s3db::{Backend, Cipher, Collection, Entity, ErrorKind};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 
 #[derive(Serialize)]
 struct TokenResolveRequest<'a> {
@@ -153,13 +154,14 @@ struct StoredToken {
 /// [`revoke_tokens_of`] for a server without federation: its tokens stay in
 /// the bucket both share, and would work again once it is turned back on.
 /// Same steps as `gitquarry_federation::domain::token::revoke_all_for_owner`,
-/// with the archived copies left to [`forget_revoked_tokens`]. Adds to `revoked`
+/// with the archived copies, and the index entries it can't release, left to
+/// [`forget_revoked_tokens`]. Adds to `revoked`
 /// every token it deletes, also when it fails.
 ///
 /// # Errors
 ///
 /// The tokens couldn't be listed, read or deleted, so some of `owner`'s may
-/// still be there; or one is deleted and its index entry isn't.
+/// still be there.
 pub async fn revoke_stored_tokens_of(
     backend: &dyn Backend,
     cipher: &Cipher,
@@ -176,7 +178,8 @@ pub async fn revoke_stored_tokens_of(
         }
         StoredToken::COLLECTION.delete(backend, cipher, &uid).await?;
         revoked.push(token.uid.clone());
-        token.release_token_hash(backend, cipher).await?;
+        // Found again by the archived copy.
+        let _ = token.release_token_hash(backend, cipher).await;
         // Only a listing hint, as in federation itself.
         let _ = by_owner.delete(backend, cipher, &uid).await;
     }
@@ -184,11 +187,44 @@ pub async fn revoke_stored_tokens_of(
 }
 
 /// Forgets the copies s3db archived of revoked federation tokens, whoever owned
-/// them, each holding a token's hash.
+/// them, each holding a token's hash. First it releases the index entry of each, which a
+/// revocation may have left: once its token is gone, the copy is all that says
+/// which entry that is, so a copy stays for as long as its entry does.
 ///
 /// # Errors
 ///
-/// Some of them are still in the bucket.
-pub async fn forget_revoked_tokens(backend: &dyn Backend) -> anyhow::Result<()> {
-    forget_deleted_history(backend, &StoredToken::COLLECTION).await
+/// Some of them, copies or index entries, are still in the bucket.
+pub async fn forget_revoked_tokens(backend: &dyn Backend, cipher: &Cipher) -> anyhow::Result<()> {
+    let mut unreleased = BTreeSet::new();
+    for uid in names_with_deleted_history(backend, &StoredToken::COLLECTION).await? {
+        if let Err(e) = release_hashes_of(backend, cipher, &uid).await {
+            tracing::warn!(target: "gitquarry_core::federation_token", uid, error = %without_contents(&e), "index entry of a revoked federation token not released");
+            unreleased.insert(uid);
+        }
+    }
+    let left = unreleased.len();
+    forget_deleted_history_except(backend, &StoredToken::COLLECTION, unreleased).await?;
+    anyhow::ensure!(
+        left == 0,
+        "the index entries of {left} revoked federation token(s) may still be there: their archived copies stay \
+         until the next purge releases them"
+    );
+    Ok(())
+}
+
+/// Releases the index entry that each archived copy of the deleted token `uid`
+/// names. A copy that can't be opened names none, now or on any later try.
+async fn release_hashes_of(backend: &dyn Backend, cipher: &Cipher, uid: &str) -> anyhow::Result<()> {
+    let tokens = &StoredToken::COLLECTION;
+    for version in tokens.list_versions(backend, uid).await? {
+        match tokens.get_version::<StoredToken>(backend, cipher, uid, &version).await {
+            Ok(Some(token)) => {
+                token.release_token_hash(backend, cipher).await?;
+            }
+            Ok(None) => {}
+            Err(e) if ErrorKind::of(&e) == ErrorKind::Corrupt => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
 }
