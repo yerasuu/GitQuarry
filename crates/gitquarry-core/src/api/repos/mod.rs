@@ -165,6 +165,7 @@ impl Target {
 /// [`repo`] answers a malformed uid exactly as a missing repo, and only
 /// after the token is authenticated, whatever order a handler lists its
 /// extractors in.
+#[derive(Clone)]
 pub(in crate::api) struct RepoUid(Option<Uid>);
 
 impl<S: Send + Sync> FromRequestParts<S> for RepoUid {

@@ -15,9 +15,12 @@ mod openapi;
 mod schemas;
 mod table;
 
+use super::write::after_body;
 use crate::app::AppContext;
 use crate::auth::entities::{ApiScope, Permission};
+use axum::extract::DefaultBodyLimit;
 use axum::handler::Handler;
+use axum::middleware::from_fn_with_state;
 use axum::routing::{MethodFilter, MethodRouter, on};
 use std::sync::Arc;
 
@@ -83,10 +86,10 @@ impl Route {
 
     /// The methods of this route as one axum [`MethodRouter`], without a
     /// fallback.
-    pub(super) fn methods(self) -> MethodRouter<Arc<AppContext>> {
+    pub(super) fn methods(self, ctx: &Arc<AppContext>) -> MethodRouter<Arc<AppContext>> {
         self.ops
             .into_iter()
-            .fold(MethodRouter::new(), |methods, op| methods.merge(op.handler))
+            .fold(MethodRouter::new(), |methods, op| methods.merge(op.layered(ctx)))
     }
 }
 
@@ -253,6 +256,8 @@ struct Op {
     /// A `POST` that only reads, and so takes no `dry_run` or
     /// `Idempotency-Key`.
     reads: bool,
+    /// A body cap in bytes other than axum's default one.
+    body_limit: Option<usize>,
 }
 
 impl Op {
@@ -273,6 +278,7 @@ impl Op {
             answer,
             if_match: false,
             reads: false,
+            body_limit: None,
         }
     }
 
@@ -316,11 +322,24 @@ impl Op {
         Op { if_match: true, ..self }
     }
 
-    /// A body cap other than axum's default one.
     fn body_limit(self, bytes: usize) -> Op {
         Op {
-            handler: self.handler.layer(axum::extract::DefaultBodyLimit::max(bytes)),
+            body_limit: Some(bytes),
             ..self
+        }
+    }
+
+    /// The handler behind what its entry asks for.
+    fn layered(self, ctx: &Arc<AppContext>) -> MethodRouter<Arc<AppContext>> {
+        let waits = self.writes() && !matches!(self.body, Body::Binary);
+        let handler = match waits {
+            true => self.handler.layer(from_fn_with_state(Arc::clone(ctx), after_body)),
+            false => self.handler,
+        };
+        // Outside the other, which reads the body under it.
+        match self.body_limit {
+            Some(bytes) => handler.layer(DefaultBodyLimit::max(bytes)),
+            None => handler,
         }
     }
 

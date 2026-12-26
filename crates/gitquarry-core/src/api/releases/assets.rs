@@ -5,7 +5,7 @@ use crate::api::limits::Streamed;
 use crate::api::repos::RepoUid;
 use crate::api::resource::Operation;
 use crate::api::write::{Mode, StreamedWrite, WriteRequest, parse};
-use crate::app::AppContext;
+use crate::app::{AppContext, REQUEST_BACKEND};
 use crate::domain::release::{self, NewAsset, Rejection, RejectionKind, Spool};
 use crate::storage::Cas;
 use crate::validate;
@@ -66,7 +66,7 @@ pub(in crate::api) async fn upload(
     write: StreamedWrite,
     body: Body,
 ) -> Result<Response, ApiError> {
-    let gate = Gate::open(&ctx, &principal, uid, Operation::Write).await?;
+    let gate = Gate::open(&ctx, &principal, uid.clone(), Operation::Write).await?;
     let tag = tag.get()?;
     let name =
         validate::validate_asset_filename(&query(&uri, "name").unwrap_or_default()).map_err(|e| invalid("name", &e))?;
@@ -125,7 +125,26 @@ pub(in crate::api) async fn upload(
     }
     let spooled = spool.finish().await.map_err(|e| ApiError::internal(&e))?;
 
-    let (ctx, principal, gate, tag, name, spooled) = (&ctx, &principal, &gate, &tag, &name, &spooled);
+    let latest = ctx.latest_backend();
+    let store = store_upload(&ctx, &principal, uid, &tag, &name, &spooled, write);
+    REQUEST_BACKEND.scope(latest, store).await
+}
+
+/// The rest of [`upload`] once `spooled` holds the whole file. That can take
+/// hours, so whether the request may is asked again, of a backend that has read
+/// nothing yet.
+async fn store_upload(
+    ctx: &AppContext,
+    principal: &ApiPrincipal,
+    uid: RepoUid,
+    tag: &str,
+    name: &str,
+    spooled: &release::SpooledAsset,
+    write: StreamedWrite,
+) -> Result<Response, ApiError> {
+    let principal = &principal.as_stored_now(ctx).await?;
+    let gate = &Gate::open(ctx, principal, uid, Operation::Write).await?;
+    let resolved = &gate.target.resolved;
     let response = write
         .run(ctx, principal, &spooled.sha256, |_mode| async move {
             let _room = release::hold_asset_room(ctx, resolved, spooled.size, Locale::DEFAULT)
@@ -147,7 +166,7 @@ pub(in crate::api) async fn upload(
                 .map_err(|e| domain_error(&e))?
             {
                 Cas::Ok => {
-                    gate.record(ctx, principal, "release.asset.add", tag, Some(name.clone()))
+                    gate.record(ctx, principal, "release.asset.add", tag, Some(name.to_string()))
                         .await
                 }
                 Cas::Conflict => return Err(edit_conflict()),

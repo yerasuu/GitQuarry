@@ -14,13 +14,15 @@ use super::auth::ApiPrincipal;
 use super::error::{ApiError, ErrorCode};
 use super::idempotency;
 use crate::app::AppContext;
-use axum::body::Bytes;
-use axum::extract::{FromRequest, FromRequestParts, Request};
+use axum::body::{Body, Bytes, HttpBody};
+use axum::extract::{FromRequest, FromRequestParts, Request, State};
 use axum::http::request::Parts;
 use axum::http::{Method, StatusCode, Uri};
+use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use serde::de::DeserializeOwned;
 use std::future::Future;
+use std::sync::Arc;
 
 /// Whether a write happens or is only described.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -112,8 +114,44 @@ pub fn parse<T: DeserializeOwned>(body: &Bytes) -> Result<T, ApiError> {
     })
 }
 
-/// The body is read under axum's `DefaultBodyLimit`, the same cap every
-/// other body extractor on the router has.
+/// The body, read under axum's `DefaultBodyLimit`, the same cap every other
+/// body extractor on the router has.
+async fn read_body<S: Send + Sync>(request: Request, state: &S) -> Result<Bytes, ApiError> {
+    Bytes::from_request(request, state).await.map_err(|rejection| {
+        if rejection.status() == StatusCode::PAYLOAD_TOO_LARGE {
+            ApiError::new(ErrorCode::RequestTooLarge, "the request body is too large")
+        } else {
+            ApiError::new(ErrorCode::InvalidParameter, "the request body could not be read")
+        }
+    })
+}
+
+/// Holds a write back until its body is in, so that its handler decides by
+/// what is stored then: the token, the account and the grants of when the
+/// request began may be long gone, as the sender takes as long as it likes.
+/// Only a request with a valid token gets its body read.
+///
+/// Not for a [`StreamedWrite`], whose handler reads the body and has to check
+/// again after it.
+pub(super) async fn after_body(State(ctx): State<Arc<AppContext>>, request: Request, next: Next) -> Response {
+    match with_body(&ctx, request).await {
+        Ok(request) => next.run(request).await,
+        Err(refusal) => refusal.into_response(),
+    }
+}
+
+async fn with_body(ctx: &Arc<AppContext>, request: Request) -> Result<Request, ApiError> {
+    // Nothing to wait for: the handler authenticates it, once.
+    if request.body().is_end_stream() {
+        return Ok(request);
+    }
+    let (mut parts, body) = request.into_parts();
+    let principal = ApiPrincipal::from_request_parts(&mut parts, ctx).await?;
+    let body = read_body(Request::from_parts(parts.clone(), body), ctx).await?;
+    parts.extensions.insert(principal.admitted());
+    Ok(Request::from_parts(parts, Body::from(body)))
+}
+
 impl<S: Send + Sync> FromRequest<S> for WriteRequest {
     type Rejection = ApiError;
 
@@ -126,13 +164,7 @@ impl<S: Send + Sync> FromRequest<S> for WriteRequest {
             .transpose()?;
         let method = request.method().clone();
         let uri = request.uri().clone();
-        let body = Bytes::from_request(request, state).await.map_err(|rejection| {
-            if rejection.status() == StatusCode::PAYLOAD_TOO_LARGE {
-                ApiError::new(ErrorCode::RequestTooLarge, "the request body is too large")
-            } else {
-                ApiError::new(ErrorCode::InvalidParameter, "the request body could not be read")
-            }
-        })?;
+        let body = read_body(request, state).await?;
         let idempotent = key.map(|key| Idempotent {
             fingerprint: idempotency::fingerprint(&method, &uri, &body),
             key,

@@ -298,7 +298,47 @@ impl ApiPrincipal {
             request_id: None,
         }))
     }
+
+    /// This principal by the token and the account stored now, past every
+    /// cache: what authenticated a request before its body arrived may have
+    /// been taken away since, and the sender decides how long that takes.
+    ///
+    /// # Errors
+    ///
+    /// `invalid_token` when the token was revoked or expired, or its owner
+    /// deleted, `internal` on storage failures.
+    pub(super) async fn as_stored_now(&self, ctx: &AppContext) -> Result<ApiPrincipal, ApiError> {
+        let backend = ctx.latest_backend();
+        let token = access::reread_pat(backend.as_ref(), &ctx.cipher, &self.token)
+            .await
+            .map_err(|e| ApiError::internal(&e))?
+            .filter(|token| token.api.is_some())
+            .ok_or_else(invalid_token)?;
+        let (user, _etag) = access::get_user(backend.as_ref(), &ctx.cipher, &self.user.username)
+            .await
+            .map_err(|e| ApiError::internal(&e))?;
+        Ok(ApiPrincipal {
+            // Not whoever has taken the name since.
+            user: user
+                .filter(|user| user.uid == self.user.uid)
+                .ok_or_else(invalid_token)?,
+            token: Arc::new(token),
+            request_id: self.request_id.clone(),
+        })
+    }
+
+    /// This principal, for [`super::write::after_body`] to hand the handler.
+    pub(super) fn admitted(self) -> Admitted {
+        Admitted(Arc::new(self))
+    }
 }
+
+/// Who sent a write whose body has just arrived, put in the request's
+/// extensions once it was authenticated and counted against its token's rate:
+/// the handler's own [`ApiPrincipal`] is then
+/// [`ApiPrincipal::as_stored_now`] and counts nothing.
+#[derive(Clone)]
+pub(super) struct Admitted(Arc<ApiPrincipal>);
 
 /// A principal already authenticated by the batch a sub-request belongs
 /// to, put in the sub-request's extensions in place of a credential. Only
@@ -365,6 +405,9 @@ impl FromRequestParts<Arc<AppContext>> for ApiPrincipal {
                 request_id: None,
             };
             return admit(ctx, parts, principal);
+        }
+        if let Some(Admitted(principal)) = parts.extensions.get::<Admitted>().cloned() {
+            return principal.as_stored_now(ctx).await;
         }
         let client = limits::client(ctx, &parts.headers, &parts.extensions);
         if ctx.api_limits.failures(&client).exceeded() {

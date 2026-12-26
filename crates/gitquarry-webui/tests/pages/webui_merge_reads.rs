@@ -194,8 +194,9 @@ async fn a_merge_reads_no_object_twice_for_the_same_decision() {
             let allowed = match key {
                 // Who may, then under the repo's lock what is required.
                 _ if key == format!("{repo}/.conf/config.json") => 2,
-                // A token's owner again once the request's body is in.
+                // The token and its owner again once the request's body is in.
                 ".conf/users/alice.json" if matches!(client, Client::Api) => 2,
+                _ if key.starts_with(".conf/pat/") && matches!(client, Client::Api) => 2,
                 _ => 1,
             };
             assert!(times <= allowed, "{client:?} read {key} {times} times: {calls:#?}");

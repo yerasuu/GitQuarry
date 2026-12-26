@@ -56,7 +56,7 @@ pub fn router(ctx: &Arc<AppContext>) -> Router<Arc<AppContext>> {
         .into_iter()
         .fold(Router::new(), |router, route| {
             let path = format!("{PREFIX}{}", route.path);
-            router.route(&path, route.methods().fallback(method_not_allowed))
+            router.route(&path, route.methods(ctx).fallback(method_not_allowed))
         })
         .route("/_api/v1/{*rest}", any(not_found))
         .layer(axum::middleware::from_fn_with_state(

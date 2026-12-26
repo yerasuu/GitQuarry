@@ -2,6 +2,7 @@
 
 mod search_web;
 mod webui_api;
+mod webui_api_late_body;
 mod webui_artifacts_proxy;
 mod webui_audit;
 mod webui_board_toolbar;

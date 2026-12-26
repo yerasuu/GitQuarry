@@ -66,11 +66,7 @@ pub(in crate::api) async fn merge(
 ) -> Result<Response, ApiError> {
     let gate = Gate::open(&ctx, &principal, uid, Access::Merge).await?;
     let number = number.get()?;
-    if !gate.can_merge(&ctx, &principal).await?
-        || !mrs::may_merge_now(&ctx, principal.user(), &gate.target.full_name)
-            .await
-            .map_err(|e| ApiError::internal(&e))?
-    {
+    if !gate.can_merge(&ctx, &principal).await? {
         return Err(
             ApiError::new(ErrorCode::Forbidden, "merging needs developer on this repo")
                 .with_hint("the token's owner has a lower permission there"),

@@ -1,7 +1,5 @@
 use super::rejection::{RejectionKind, reject};
-use crate::app::AppContext;
-use crate::auth::access;
-use crate::auth::entities::{Permission, User};
+use crate::auth::entities::Permission;
 use crate::storage::merge_requests::{MergeRequestMeta, MrStatus};
 use anyhow::Result;
 use gitquarry_wire::time::now_stamp;
@@ -19,27 +17,6 @@ pub fn may_manage(author: &str, actor: &str, permission: Option<Permission>) -> 
 /// needs only read access, landing it is a write to the target branch.
 pub fn may_merge(permission: Option<Permission>) -> bool {
     permission >= Some(Permission::Developer)
-}
-
-/// [`may_merge`] by the account `user` has in the bucket now, for the merge
-/// itself: past the read cache, where a grant that another process revoked is
-/// still good for a while. An account deleted since, or a new one under its
-/// name, may not.
-///
-/// The groups and the repo come from [`AppContext::backend`], which in a
-/// request that writes reads the bucket already. Not so the account: a token's
-/// is read before the request's body has arrived, which can take long.
-///
-/// # Errors
-///
-/// When the account or the repo's group chain can't be read.
-pub async fn may_merge_now(ctx: &AppContext, user: &User, full_name: &str) -> Result<bool> {
-    let (stored, _etag) = access::get_user(ctx.latest_backend().as_ref(), &ctx.cipher, &user.username).await?;
-    let Some(stored) = stored.filter(|stored| stored.uid == user.uid) else {
-        return Ok(false);
-    };
-    let held = access::effective_permission_for_user(ctx.backend().as_ref(), &ctx.cipher, &stored, full_name).await?;
-    Ok(may_merge(held))
 }
 
 /// A status or draft change a manager makes by hand.
