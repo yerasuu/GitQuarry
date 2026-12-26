@@ -86,10 +86,10 @@ The floor of 0.8.0 is raised without that migration too: storing a pack, an LFS
 object or a release file in the new format records floor 4 first, and so does a
 server that starts with `[artifacts]`, whose module writes on its own. Until the
 first of those, 0.7.0 can be started again on the bucket; from then on it refuses
-to, and the way back is a replica or a copy of the bucket made by 0.7.0. It has
-to be one that 0.8.0 never writes to: its first backup to the same destination,
-the scheduled one included, stores the new format there and raises that floor
-too. See [Rollback blocked by the reader floor](self-update-concept.md#rollback-blocked-by-the-reader-floor).
+to, and the way back is a replica or a copy of the bucket made by 0.7.0. A backup
+of 0.8.0 to that replica, a scheduled one included, would raise its floor too, so
+it fails with nothing written there unless it is run with
+`gitquarry backup --raise-replica-floor`. See [Rollback blocked by the reader floor](self-update-concept.md#rollback-blocked-by-the-reader-floor).
 
 ## The `compat:` declaration
 

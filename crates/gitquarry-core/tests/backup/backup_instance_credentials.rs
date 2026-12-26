@@ -6,6 +6,7 @@
 use gitquarry_core::backup::inventory::{Class, Selection};
 use gitquarry_core::backup::prune::prune_replica;
 use gitquarry_core::backup::replica;
+use gitquarry_core::backup::replica_floor::ReplicaFloor;
 use gitquarry_core::backup::report::{BackupRun, Trigger};
 use gitquarry_core::backup::restore_repo::Mode;
 use gitquarry_core::backup::snapshot;
@@ -52,9 +53,17 @@ fn on(engine: &str, root: &Path) -> Arc<dyn Backend> {
 
 async fn replicate(src: &Arc<dyn Backend>, dest: &Arc<dyn Backend>) -> BackupRun {
     let mut run = BackupRun::starting("path:/tmp/replica", Trigger::Cli);
-    replica::sync(src, &cipher(), dest, Selection::default(), 2, &mut run)
-        .await
-        .unwrap();
+    replica::sync(
+        src,
+        &cipher(),
+        dest,
+        Selection::default(),
+        2,
+        ReplicaFloor::Keep,
+        &mut run,
+    )
+    .await
+    .unwrap();
     assert_eq!(run.failures_total, 0, "{:?}", run.failures);
     run
 }
@@ -136,9 +145,17 @@ async fn a_secret_only_under_the_listed_key_is_reported_not_skipped() {
     let _ = src.delete(SECRET).await.unwrap();
     let mut run = BackupRun::starting("path:/tmp/replica", Trigger::Cli);
 
-    replica::sync(&src, &cipher(), &dest, Selection::default(), 2, &mut run)
-        .await
-        .unwrap();
+    replica::sync(
+        &src,
+        &cipher(),
+        &dest,
+        Selection::default(),
+        2,
+        ReplicaFloor::Keep,
+        &mut run,
+    )
+    .await
+    .unwrap();
 
     assert_eq!(run.failures_total, 1, "{:?}", run.failures);
 }

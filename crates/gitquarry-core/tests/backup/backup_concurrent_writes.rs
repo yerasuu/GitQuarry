@@ -4,8 +4,10 @@
 
 use gitquarry_core::backup::dest::Source;
 use gitquarry_core::backup::inventory::{Class, Selection};
+use gitquarry_core::backup::replica_floor::ReplicaFloor;
 use gitquarry_core::backup::report::{BackupRun, Outcome, Trigger};
-use gitquarry_core::backup::{replica, schedule, snapshot};
+use gitquarry_core::backup::schedule::{self, Overrides};
+use gitquarry_core::backup::{replica, snapshot};
 use gitquarry_core::crypto::{Cipher, CompressionStrategy};
 use gitquarry_core::storage::entities::ServerSettings;
 use gitquarry_core::storage::remote::Manifest;
@@ -206,9 +208,17 @@ async fn buckets() -> Buckets {
 
 async fn replicate(from: &Arc<dyn Backend>, to: &Arc<dyn Backend>) -> BackupRun {
     let mut run = BackupRun::starting("path:/tmp/replica", Trigger::Cli);
-    replica::sync(from, &cipher(), to, Selection::default(), 1, &mut run)
-        .await
-        .unwrap();
+    replica::sync(
+        from,
+        &cipher(),
+        to,
+        Selection::default(),
+        1,
+        ReplicaFloor::Keep,
+        &mut run,
+    )
+    .await
+    .unwrap();
     run.finish();
     run
 }
@@ -519,9 +529,17 @@ async fn retention_never_deletes_a_pack_while_its_replacement_fails_to_copy() {
             cipher: &cipher(),
             config_path: Path::new("/nonexistent/gitquarry.toml"),
         };
-        schedule::run_for(&source, Trigger::Cli, Some(&dest), None, None, no_kept_objects)
-            .await
-            .unwrap()
+        schedule::run_for(
+            &source,
+            Trigger::Cli,
+            Overrides {
+                dest: Some(&dest),
+                ..Overrides::default()
+            },
+            no_kept_objects,
+        )
+        .await
+        .unwrap()
     };
     let run = back_up(&live).await;
     assert_eq!(run.outcome, Outcome::Ok, "{:?}", run.failures);

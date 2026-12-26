@@ -69,7 +69,7 @@ use crate::backup::deletion;
 use crate::backup::heads::{self, Broken, Copied, Destination};
 use crate::backup::inventory::{self, Class, Selection};
 use crate::backup::pager::KeyPages;
-use crate::backup::replica_mark;
+use crate::backup::replica_floor::{self, ReplicaFloor};
 use crate::backup::replica_remains;
 use crate::backup::report::BackupRun;
 use crate::backup::restore_blobs;
@@ -157,27 +157,30 @@ pub async fn ensure_same_data_key(src: &dyn Backend, dest: &dyn Backend) -> Resu
 /// Copies every selected object from `src` to `dest` at its own key,
 /// recording what happened in `run`. See the module doc for the skip rule
 /// and for why nothing but an index entry is ever deleted. `cipher` is the one both buckets are
-/// sealed under. `dest` is marked as a replica ([`replica_mark`]), so it must
+/// sealed under. `dest` is marked as a replica ([`super::replica_mark`]), so it must
 /// never be the live bucket.
 ///
+/// `floor` is for a `dest` whose reader floor is below the source's. By default
+/// nothing is written to it; see [`super::replica_floor`].
+///
 /// `Err` only for a failure that makes the whole run meaningless (a listing
-/// that fails, a destination that can't be marked); a single object's failure is counted in `run` and the pass
-/// continues — one unreadable pack must not cost the other ten thousand.
+/// that fails, a destination that can't be marked or that `floor` protects); a
+/// single object's failure is counted in `run` and the pass continues — one unreadable pack must not cost the other ten thousand.
 pub async fn sync(
     src: &Arc<dyn Backend>,
     cipher: &Arc<Cipher>,
     dest: &Arc<dyn Backend>,
     selection: Selection,
     concurrency: usize,
+    floor: ReplicaFloor,
     run: &mut BackupRun,
 ) -> Result<()> {
     ensure_same_data_key(src.as_ref(), dest.as_ref()).await?;
-    // Before any copy: a run cut half-way may already have carried a deleted
-    // repo and its `repo-deleted` entry over.
-    replica_mark::set(dest.as_ref(), cipher).await?;
-
     let batch = concurrency.max(1) * 4;
     let heads = heads::read(src, Some(dest), |class| selection.includes(class), batch, run).await?;
+    // Before any copy: a run cut half-way may already have carried a deleted
+    // repo and its `repo-deleted` entry over, which the mark is for.
+    let ceiling = replica_floor::admit(src, cipher, dest.as_ref(), floor).await?;
     let mut broken = Broken::default();
 
     // The whole bucket, not a list of known prefixes: a prefix nobody
@@ -207,7 +210,16 @@ pub async fn sync(
         if let Some(work) = plan(&src_key, src_size, dest_size, selection, run) {
             pending.push(work);
             if pending.len() >= batch {
-                run_batch(src, cipher, dest, std::mem::take(&mut pending), &mut broken, run).await;
+                run_batch(
+                    src,
+                    cipher,
+                    dest,
+                    std::mem::take(&mut pending),
+                    ceiling,
+                    &mut broken,
+                    run,
+                )
+                .await;
             }
         }
 
@@ -218,7 +230,7 @@ pub async fn sync(
     }
 
     if !pending.is_empty() {
-        run_batch(src, cipher, dest, pending, &mut broken, run).await;
+        run_batch(src, cipher, dest, pending, ceiling, &mut broken, run).await;
     }
 
     let lost_blobs = Arc::new(broken.take_package_blobs());
@@ -309,6 +321,7 @@ async fn run_batch(
     cipher: &Arc<Cipher>,
     dest: &Arc<dyn Backend>,
     batch: Vec<Work>,
+    ceiling: u32,
     broken: &mut Broken,
     run: &mut BackupRun,
 ) {
@@ -318,7 +331,7 @@ async fn run_batch(
         let cipher = Arc::clone(cipher);
         let dest = Arc::clone(dest);
         async move {
-            let outcome = copy_object(src.as_ref(), &cipher, dest.as_ref(), &work).await;
+            let outcome = copy_object(src.as_ref(), &cipher, dest.as_ref(), &work, ceiling).await;
             (work, outcome)
         }
     }))
@@ -344,11 +357,35 @@ async fn run_batch(
     }
 }
 
-async fn copy_object(src: &dyn Backend, cipher: &Cipher, dest: &dyn Backend, work: &Work) -> Result<Copied> {
-    if work.key == migrations::DATA_VERSION_KEY && keeps_its_floor(src, cipher, dest).await? {
-        let held = migrations::stored_version(src, cipher).await?;
-        migrations::restore_data_version(dest, cipher, held).await?;
-        return Ok(Copied::Written(work.size));
+/// `ceiling` is the highest reader floor the run may leave at `dest`
+/// ([`replica_floor::admit`]).
+async fn copy_object(
+    src: &dyn Backend,
+    cipher: &Cipher,
+    dest: &dyn Backend,
+    work: &Work,
+    ceiling: u32,
+) -> Result<Copied> {
+    // One that can't be read has no floor to keep, and the copy repairs it.
+    if work.key == migrations::DATA_VERSION_KEY
+        && let Some(at_dest) = replica_floor::held(dest, cipher).await?
+    {
+        let at_source = migrations::stored_version(src, cipher)
+            .await
+            .context("reading the source object")?;
+        // The source is an older copy of the bucket then: the replica still holds
+        // the packs that raised its floor, since nothing is deleted from it.
+        if at_dest > at_source.min_reader {
+            migrations::restore_data_version(dest, cipher, at_source).await?;
+            return Ok(Copied::Written(work.size));
+        }
+        if at_source.min_reader > ceiling {
+            bail!(
+                "withheld, the live bucket's reader floor rose to {} during the run and the replica keeps its own; the \
+                 next run says what to do",
+                at_source.min_reader
+            );
+        }
     }
     // The small path reads the destination's copy too, which stays big when the
     // source's is a pack that got truncated.
@@ -356,23 +393,6 @@ async fn copy_object(src: &dyn Backend, cipher: &Cipher, dest: &dyn Backend, wor
         return copy_small(src, cipher, dest, work).await;
     }
     copy_streaming(src, cipher, dest, work).await
-}
-
-/// Whether the replica's reader floor is above the source's, which is then an
-/// older copy of the bucket: the replica still holds the packs that raised it,
-/// since nothing is deleted from it. A replica's data version that can't be read
-/// has no floor to keep, and the copy repairs it.
-async fn keeps_its_floor(src: &dyn Backend, cipher: &Cipher, dest: &dyn Backend) -> Result<bool> {
-    dest.get(migrations::DATA_VERSION_KEY)
-        .await
-        .context("reading the replica's data version")?;
-    let Ok(at_dest) = migrations::stored_version(dest, cipher).await else {
-        return Ok(false);
-    };
-    let at_source = migrations::stored_version(src, cipher)
-        .await
-        .context("reading the source object")?;
-    Ok(at_dest.min_reader > at_source.min_reader)
 }
 
 /// Whether `key` has to open before it is stored; see the module doc. An

@@ -3,6 +3,7 @@
 
 use gitquarry_core::backup::inventory::{Class, Selection};
 use gitquarry_core::backup::replica;
+use gitquarry_core::backup::replica_floor::ReplicaFloor;
 use gitquarry_core::backup::report::{BackupRun, Trigger};
 use gitquarry_core::backup::restore_repo::{EntitySource, Mode, restore_repo};
 use gitquarry_core::backup::snapshot;
@@ -13,6 +14,7 @@ use gitquarry_core::migrations::{
 use gitquarry_core::storage::entities::{RepoConfig, Visibility};
 use gitquarry_core::storage::uid::Uid;
 use gitquarry_core::storage::{Backend, lfs_locks, merge_requests, settings};
+use gitquarry_test_support::interrupted::{Before, Interrupted};
 use gitquarry_test_support::{backend, cipher};
 use gitquarry_tracker::storage::{issues, milestones};
 use std::sync::Arc;
@@ -59,6 +61,7 @@ impl Buckets {
             &self.backup,
             Selection::default(),
             2,
+            ReplicaFloor::Keep,
             &mut run,
         )
         .await
@@ -228,6 +231,55 @@ async fn a_replica_of_an_older_source_keeps_its_floor() {
 
     let (_, floor) = data_version(buckets.backup.as_ref(), &buckets.cipher).await;
     assert_eq!(floor, STREAM_READER_FLOOR);
+}
+
+/// A push that lands while a replica of the previous release is written.
+#[tokio::test]
+async fn a_floor_raised_during_the_run_stays_out_of_a_replica_that_keeps_its_own() {
+    let buckets = Buckets::new().await;
+    buckets.raise_floor(READER_FLOOR).await;
+    let (config, _) = buckets.live.get(".conf/encryption.json").await.unwrap();
+    let _ = buckets
+        .backup
+        .put_cas(".conf/encryption.json", config, None)
+        .await
+        .unwrap();
+    migrations::raise_reader_floor(buckets.backup.as_ref(), &buckets.cipher, READER_FLOOR)
+        .await
+        .unwrap();
+    let (live, cipher) = (Arc::clone(&buckets.live), Arc::clone(&buckets.cipher));
+    let push = async move {
+        migrations::raise_reader_floor(live.as_ref(), &cipher, STREAM_READER_FLOOR)
+            .await
+            .unwrap();
+    };
+    let pushed_to = Arc::new(Interrupted::new(
+        Arc::clone(&buckets.live),
+        Before::Get,
+        DATA_VERSION,
+        push,
+    ));
+    let src: Arc<dyn Backend> = pushed_to.clone();
+
+    let mut run = BackupRun::starting("test", Trigger::Cli);
+    let (backup, cipher) = (&buckets.backup, &buckets.cipher);
+    replica::sync(
+        &src,
+        cipher,
+        backup,
+        Selection::default(),
+        2,
+        ReplicaFloor::Keep,
+        &mut run,
+    )
+    .await
+    .unwrap();
+
+    assert!(pushed_to.happened().await);
+    assert_eq!(run.failures_total, 1, "{run:?}");
+    assert!(run.failures[0].contains(DATA_VERSION), "{run:?}");
+    let (_, floor) = data_version(backup.as_ref(), cipher).await;
+    assert_eq!(floor, READER_FLOOR);
 }
 
 #[tokio::test]

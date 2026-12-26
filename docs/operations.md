@@ -151,7 +151,7 @@ shorter than the unready phase; the blue/green compose file has the labels.
 | `gitquarry config check [--config PATH]` | Validate the config without starting or writing anything: resolve every secret source and check file modes, open each bucket with its passphrase (one not initialised yet is reported, not created), validate `[federation]`, `[tracker]` and `[artifacts]` and hold the modules' own configs, when found, to the rules their binaries start with (one its binary would refuse is a `fail` if `gitquarry.toml` enables the module; a `warn` if it doesn't, or if the file or a secret in it is out of reach from here; a module's bucket isn't opened), and print the `[webhooks]` destination policy. One `ok`/`warn`/`fail` line per check, secret sources by kind only (`literal`, `env:NAME`, `file:PATH`); exit 0 nothing failed, 1 a check failed, 2 bad arguments. The deploy script's config gate |
 | `gitquarry rotate internal-token --out FILE` | Write a new 256-bit module `internal_token` (URL-safe base64) to FILE, created 0600 and never overwritten, and print the three phases that roll it out with `internal_token_previous` ([secret-rotation.md](secret-rotation.md)). Never prints the token or edits a config; exit 0 written, 1 not written, 2 bad arguments |
 | `gitquarry release-compat <tag-changelog/vX.Y.Z.md>` | Print `rolling` or `stop-the-world` as a release declares it; exit 0 valid, 1 invalid, 2 unreadable |
-| `gitquarry backup [--dest DEST] [--minimal \| --with-derived] [--snapshot-blobs]` | Replicate the bucket and snapshot its config to the backup destination |
+| `gitquarry backup [--dest DEST] [--minimal \| --with-derived] [--snapshot-blobs] [--raise-replica-floor]` | Replicate the bucket and snapshot its config to the backup destination. Refused if it would shut an older release out of the replica there, unless `--raise-replica-floor` is given ([Upgrades and compatibility](#upgrades-and-compatibility)) |
 | `gitquarry restore --list` / `restore <snapshot-id> [--apply [--overwrite-refs \| --keep-refs]]` | List snapshots, or write one back over the live data. If the snapshot holds git data, `--apply` is refused, with nothing written, while the branches, tags or default branch of any live repo aren't the snapshot's, and lists those repos; `--overwrite-refs` restores all the same and undoes what was pushed, moved or deleted since, and `--keep-refs` leaves the git data of those repos as it is and restores everything else |
 | `gitquarry restore --repo UID [<snapshot-id>] [--apply [--overwrite-refs]]` | Bring one repo back from the replica and a snapshot. `--apply` is refused, with nothing written, if the live repo's branches, tags or default branch aren't the backup's; `--overwrite-refs` restores all the same and undoes what was pushed, moved or deleted since |
 | `gitquarry recreate-repo-config <uid> [--name NAMESPACE/NAME] [--apply]` | Give a repo whose `config.json` is missing (`gitquarry fsck` lists them by uid) a new one: private and with no owner. Refs, packs and the rest are not touched, unlike `restore --repo`, which also takes the refs back to the backup. Refuses a repo that has a config or doesn't exist (no `refs.json`). The name comes from the name index; `--name` is for a repo the index has no name for. Protected branches and tags, required reviewers, archived state, fork link and deletion mark of the lost config are gone: set them again. Grants live on users and groups, so accounts with one of their own, the namespace's owner included, still reach the repo; the output lists them. Without `--apply` nothing is written; audited as `repo.recreate_config` |
@@ -607,13 +607,25 @@ again goes on from there. The rule and the classification of each migration:
 After a rolling release, going back one release keeps reading everything. After a
 stop-the-world one it may not: once 0.8.0 has stored a pack, an LFS object, a
 release file or a package, 0.7.0 refuses the bucket. The way back is then a
-replica made by 0.7.0 that 0.8.0 has never written to, so before upgrading make
-one to a destination used for nothing else, and point the backup settings at
-another before 0.8.0 starts. Its first backup to the old destination, scheduled or
-not, ends that way back; restoring a 0.7.0 snapshot into the live bucket isn't one
-either. Steps:
+replica made by 0.7.0, so before upgrading make one to a destination used for
+nothing else, and point the backup settings at another before 0.8.0 starts.
+Restoring a 0.7.0 snapshot into the live bucket isn't a way back. Steps:
 [Rollback blocked by the reader floor](self-update-concept.md#rollback-blocked-by-the-reader-floor).
 
+If the settings still name the old replica, 0.8.0 doesn't end that way back on its
+own: a backup, scheduled or not, that would raise the replica's reader floor fails
+with nothing written there. The server logs it as `scheduled backup failed`,
+`/_settings/backup` shows it, and there is no new backup until you do one of
+these:
+
+- set another backup destination, which keeps the replica as it is;
+- run `gitquarry backup --raise-replica-floor` once, with `--dest` if the replica
+  isn't the configured destination, when going back is ruled out. 0.7.0 can't open
+  the replica from then on, and the next backups, scheduled ones included, need no
+  flag. No setting does this.
+
+A replica that 0.8.0 started from an empty destination never needs the flag for
+0.8.0's own data.
 
 ## First run (setup wizard)
 

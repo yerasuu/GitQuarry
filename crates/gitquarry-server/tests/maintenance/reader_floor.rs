@@ -1,11 +1,14 @@
 //! The real binary against a bucket whose reader floor is above or at its
 //! own data revision: the server and `gitquarry migrate` refuse the first
-//! without writing, and start on the second as they always did.
+//! without writing, and start on the second as they always did. `gitquarry
+//! backup` treats a replica below the bucket's floor as the way back it may be.
 
 use gitquarry_core::auth::access;
 use gitquarry_core::auth::entities::User;
 use gitquarry_core::crypto::bootstrap;
-use gitquarry_core::migrations::{CURRENT_DATA_VERSION, DataVersion};
+use gitquarry_core::migrations::{
+    self, CURRENT_DATA_VERSION, DataVersion, PREVIOUS_RELEASE_REVISION, STREAM_READER_FLOOR,
+};
 use gitquarry_core::storage::uid::Uid;
 use gitquarry_core::storage::{Backend, list_all_keys};
 use gitquarry_test_support::backend;
@@ -217,4 +220,50 @@ async fn a_repo_config_that_cannot_be_read_does_not_stop_the_start() {
         comes_up(dir.path(), &config).await,
         "one damaged repo stopped the start"
     );
+}
+
+#[tokio::test]
+async fn a_backup_raises_a_replicas_floor_only_when_told_to() {
+    let dir = tempfile::tempdir().unwrap();
+    let (config, live) = bucket_with_floor(dir.path(), STREAM_READER_FLOOR).await;
+    let replica = dir.path().join("replica");
+    std::fs::create_dir(&replica).unwrap();
+    let before = {
+        let replica = backend(&replica);
+        let (_, key) = live.iter().find(|(key, _)| key == ".conf/encryption.json").unwrap();
+        let _ = replica
+            .put_cas(".conf/encryption.json", key.clone(), None)
+            .await
+            .unwrap();
+        let cipher = bootstrap::open_cipher(replica.as_ref(), PASSPHRASE).await.unwrap();
+        migrations::raise_reader_floor(replica.as_ref(), &cipher, PREVIOUS_RELEASE_REVISION)
+            .await
+            .unwrap();
+        contents(&replica).await
+    };
+    let dest = format!("path:{}", replica.display());
+    let backup = |flag: Option<&str>| {
+        Command::new(env!("CARGO_BIN_EXE_gitquarry"))
+            .args(["backup", "--dest", &dest])
+            .args(flag)
+            .env("GITQUARRY_CONFIG", &config)
+            .env("NO_COLOR", "1")
+            .output()
+            .unwrap()
+    };
+
+    let refused = backup(None);
+    let log = String::from_utf8_lossy(&refused.stderr);
+    assert!(!refused.status.success(), "{log}");
+    assert!(log.contains("--raise-replica-floor"), "{log}");
+    assert_eq!(contents(&backend(&replica)).await, before);
+
+    for flag in [Some("--raise-replica-floor"), None] {
+        let out = backup(flag);
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    }
+    let replica = backend(&replica);
+    let cipher = bootstrap::open_cipher(replica.as_ref(), PASSPHRASE).await.unwrap();
+    let stored = migrations::stored_version(replica.as_ref(), &cipher).await.unwrap();
+    assert_eq!(stored.min_reader, STREAM_READER_FLOOR);
 }

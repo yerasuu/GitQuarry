@@ -10,9 +10,10 @@ use gitquarry_artifacts::storage::reclaim::Removals;
 use gitquarry_core::backup::dest::Source;
 use gitquarry_core::backup::inventory::Selection;
 use gitquarry_core::backup::replica;
+use gitquarry_core::backup::replica_floor::ReplicaFloor;
 use gitquarry_core::backup::report::{BackupRun, Outcome, Trigger};
 use gitquarry_core::backup::restore_repo::Mode;
-use gitquarry_core::backup::schedule;
+use gitquarry_core::backup::schedule::{self, Overrides};
 use gitquarry_core::backup::snapshot::{self, DEFAULT_CLASSES, RestoreReport};
 use gitquarry_core::migrations::{self, STREAM_READER_FLOOR};
 use gitquarry_core::storage::Backend;
@@ -94,9 +95,17 @@ impl Instance {
         .unwrap();
 
         let mut run = BackupRun::starting("path:/tmp/replica", Trigger::Cli);
-        replica::sync(&live, &cipher(), &backup, Selection::default(), 2, &mut run)
-            .await
-            .unwrap();
+        replica::sync(
+            &live,
+            &cipher(),
+            &backup,
+            Selection::default(),
+            2,
+            ReplicaFloor::Keep,
+            &mut run,
+        )
+        .await
+        .unwrap();
         snapshot::capture(
             &live,
             &cipher(),
@@ -353,9 +362,17 @@ async fn a_replica_blob_that_does_not_verify_is_a_failure_and_is_not_written() {
 
 async fn replicate(live: &Arc<dyn Backend>, replica: &Arc<dyn Backend>) -> BackupRun {
     let mut run = BackupRun::starting("path:/tmp/replica", Trigger::Cli);
-    replica::sync(live, &cipher(), replica, Selection::default(), 2, &mut run)
-        .await
-        .unwrap();
+    replica::sync(
+        live,
+        &cipher(),
+        replica,
+        Selection::default(),
+        2,
+        ReplicaFloor::Keep,
+        &mut run,
+    )
+    .await
+    .unwrap();
     run.finish();
     run
 }
@@ -434,7 +451,7 @@ async fn a_version_only_the_replica_holds_without_its_file_is_reported() {
         lfs: false,
         ..Selection::default()
     };
-    replica::sync(live, &cipher(), backup, without_files, 2, &mut run)
+    replica::sync(live, &cipher(), backup, without_files, 2, ReplicaFloor::Keep, &mut run)
         .await
         .unwrap();
     assert!(run.incomplete_versions.is_empty(), "{:?}", run.incomplete_versions);
@@ -464,9 +481,17 @@ async fn back_up(live: &Arc<dyn Backend>, dest: &str) -> BackupRun {
         cipher: &cipher(),
         config_path: Path::new("/nonexistent/gitquarry.toml"),
     };
-    schedule::run_for(&source, Trigger::Cli, Some(dest), None, None, no_kept_objects)
-        .await
-        .unwrap()
+    schedule::run_for(
+        &source,
+        Trigger::Cli,
+        Overrides {
+            dest: Some(dest),
+            ..Overrides::default()
+        },
+        no_kept_objects,
+    )
+    .await
+    .unwrap()
 }
 
 /// No listing shows a blob that isn't there, and the version is still published,

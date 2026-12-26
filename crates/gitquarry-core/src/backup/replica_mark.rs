@@ -30,24 +30,46 @@ struct ReplicaMark {
     /// Unix seconds of the first backup that marked the bucket.
     #[serde(default)]
     marked_at: u64,
+    /// The data revision of the release whose backup found the bucket empty. `0`
+    /// if it already held a replica, which an older release may have made.
+    #[serde(default)]
+    started_by: u32,
 }
 
-/// Marks `dest` as a replica. A bucket already marked is left as it is.
+/// Marks `dest` as a replica started by the release at data revision
+/// `started_by`, `0` if that isn't known. A bucket already marked is left as it is.
 ///
 /// # Errors
 ///
 /// The mark couldn't be read or written.
-pub(crate) async fn set(dest: &dyn Backend, cipher: &Cipher) -> Result<()> {
+pub(crate) async fn set(dest: &dyn Backend, cipher: &Cipher, started_by: u32) -> Result<()> {
     if is_replica(dest).await? {
         return Ok(());
     }
-    let mark = ReplicaMark { marked_at: unix_secs() };
+    let mark = ReplicaMark {
+        marked_at: unix_secs(),
+        started_by,
+    };
     // A `Conflict` is another backup that marked it first.
     let _ = MARK
         .put(dest, cipher, &mark, None)
         .await
         .context("marking the destination as a replica")?;
     Ok(())
+}
+
+/// The data revision of the release that started the replica at `dest`: no older
+/// one has ever written to it. `0` if that isn't known.
+///
+/// # Errors
+///
+/// The mark couldn't be read.
+pub(super) async fn started_by(dest: &dyn Backend, cipher: &Cipher) -> Result<u32> {
+    let (mark, _etag) = MARK
+        .get::<ReplicaMark>(dest, cipher)
+        .await
+        .context("reading the replica mark")?;
+    Ok(mark.started_by)
 }
 
 /// Whether `backend` is marked as a replica at this moment, which no read cache

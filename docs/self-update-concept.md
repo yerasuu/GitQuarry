@@ -143,17 +143,18 @@ older snapshot into the live bucket is therefore not a way back.
 
 The way back is another bucket: a replica (`gitquarry backup` to a
 `bucket:` or `path:` destination) or a copy of the bucket that the old
-release made before the upgrade, and that the newer release has never
-written to. A single backup of the newer release to that destination,
-scheduled ones included, stores what the old one can't read there and
-raises its floor too. So before upgrading to a release that raises the
-floor, v0.8.0 among them:
+release made before the upgrade and can still open. From v0.8.0 on, a
+backup that would raise the floor of such a replica, scheduled ones
+included, fails and writes nothing there; only `gitquarry backup
+--raise-replica-floor`, by hand, gives it up. Backups to it then stop
+until you act, so before upgrading to a release that raises the floor,
+v0.8.0 among them:
 
 1. Make a full backup with the old release to a destination that is used
    for nothing else: a new bucket or an empty directory, git data, LFS
    objects, releases and avatars included.
 2. Point the backup settings at another destination before the new
-   release starts, since its first scheduled backup would go there.
+   release starts, so that its scheduled backups go on.
 3. Keep the old release's binaries and the config files as they are.
 
 To go back, knowing that everything done since that backup is lost:
@@ -165,7 +166,7 @@ To go back, knowing that everything done since that backup is lost:
    them, at the untouched replica. The passphrase is the same.
 3. `gitquarry migrate` of the old release, which writes nothing, has to
    open it and print a floor no higher than its own revision. If it
-   refuses, a newer release wrote there and it can't be used.
+   refuses, a newer release raised the floor there and it can't be used.
 4. Work on a copy of the replica if you can, to keep it as a way back.
    Whichever you use stops being a replica: stop the backups that write
    to it, set its backup destination again, since it has the source's

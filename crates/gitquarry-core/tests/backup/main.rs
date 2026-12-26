@@ -7,6 +7,7 @@ mod backup_inventory;
 mod backup_never_back;
 mod backup_prune;
 mod backup_replica;
+mod backup_replica_floor;
 mod backup_report;
 mod backup_restore_blobs;
 mod backup_restore_deletion;

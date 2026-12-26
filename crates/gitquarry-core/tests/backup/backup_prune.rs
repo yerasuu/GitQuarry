@@ -1,6 +1,7 @@
 use gitquarry_core::backup::inventory::Selection;
 use gitquarry_core::backup::prune;
 use gitquarry_core::backup::replica;
+use gitquarry_core::backup::replica_floor::ReplicaFloor;
 use gitquarry_core::backup::report::{BackupRun, Trigger};
 use gitquarry_core::backup::restore_repo::Mode;
 use gitquarry_core::backup::snapshot::{self, Blobs, DEFAULT_CLASSES};
@@ -47,7 +48,7 @@ async fn synced_pair(
     put_sealed(&src, &c, "repos/r1/objects/pack/pack-gone.pack", b"doomed").await;
 
     let mut run = BackupRun::starting("path:dest", Trigger::Cli);
-    replica::sync(&src, &c, &dest, Selection::default(), 2, &mut run)
+    replica::sync(&src, &c, &dest, Selection::default(), 2, ReplicaFloor::Keep, &mut run)
         .await
         .unwrap();
     // Now it's only at the destination -- a repack replaced it, say.

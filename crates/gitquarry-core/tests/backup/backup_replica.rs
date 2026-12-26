@@ -1,5 +1,6 @@
 use gitquarry_core::backup::inventory::Selection;
 use gitquarry_core::backup::replica;
+use gitquarry_core::backup::replica_floor::ReplicaFloor;
 use gitquarry_core::backup::report::{BackupRun, Trigger};
 use gitquarry_core::crypto::CompressionStrategy;
 use gitquarry_core::storage::Backend;
@@ -118,9 +119,17 @@ async fn every_selected_object_lands_at_the_same_key() {
     put_sealed(&src, "artifacts/quota/charges/abcd/user-1.json", b"{}").await;
 
     let mut run = fresh_run();
-    replica::sync(&src, &cipher(), &dest, Selection::default(), 4, &mut run)
-        .await
-        .unwrap();
+    replica::sync(
+        &src,
+        &cipher(),
+        &dest,
+        Selection::default(),
+        4,
+        ReplicaFloor::Keep,
+        &mut run,
+    )
+    .await
+    .unwrap();
     run.finish();
 
     for key in [
@@ -158,9 +167,17 @@ async fn derived_data_is_left_out_by_default_and_included_on_request() {
     put_sealed(&src, "repos/r1/search-index/term.json", b"idx").await;
 
     let mut run = fresh_run();
-    replica::sync(&src, &cipher(), &dest, Selection::default(), 2, &mut run)
-        .await
-        .unwrap();
+    replica::sync(
+        &src,
+        &cipher(),
+        &dest,
+        Selection::default(),
+        2,
+        ReplicaFloor::Keep,
+        &mut run,
+    )
+    .await
+    .unwrap();
     assert!(read(&dest, "repos/r1/search-index/term.json").await.is_none());
 
     let with_derived = Selection {
@@ -168,7 +185,7 @@ async fn derived_data_is_left_out_by_default_and_included_on_request() {
         ..Selection::default()
     };
     let mut run = fresh_run();
-    replica::sync(&src, &cipher(), &dest, with_derived, 2, &mut run)
+    replica::sync(&src, &cipher(), &dest, with_derived, 2, ReplicaFloor::Keep, &mut run)
         .await
         .unwrap();
     assert!(read(&dest, "repos/r1/search-index/term.json").await.is_some());
@@ -185,9 +202,17 @@ async fn the_backup_systems_own_output_is_never_copied() {
     put(&src, ".conf/txn/t1.json", b"txn").await;
 
     let mut run = fresh_run();
-    replica::sync(&src, &cipher(), &dest, Selection::default(), 2, &mut run)
-        .await
-        .unwrap();
+    replica::sync(
+        &src,
+        &cipher(),
+        &dest,
+        Selection::default(),
+        2,
+        ReplicaFloor::Keep,
+        &mut run,
+    )
+    .await
+    .unwrap();
 
     assert!(read(&dest, ".conf/backup-runs/00001-aaaa.json").await.is_none());
     assert!(read(&dest, ".conf/backups/old/repos/r1/refs.json").await.is_none());
@@ -203,16 +228,32 @@ async fn an_unchanged_immutable_object_is_skipped_on_the_second_run() {
     put_sealed(&src, "repos/r1/objects/pack/pack-aa.pack", b"packdata").await;
 
     let mut first = fresh_run();
-    replica::sync(&src, &cipher(), &dest, Selection::default(), 2, &mut first)
-        .await
-        .unwrap();
+    replica::sync(
+        &src,
+        &cipher(),
+        &dest,
+        Selection::default(),
+        2,
+        ReplicaFloor::Keep,
+        &mut first,
+    )
+    .await
+    .unwrap();
     assert_eq!(first.classes["git"].copied, 1);
     assert_eq!(first.classes["git"].skipped, 0);
 
     let mut second = fresh_run();
-    replica::sync(&src, &cipher(), &dest, Selection::default(), 2, &mut second)
-        .await
-        .unwrap();
+    replica::sync(
+        &src,
+        &cipher(),
+        &dest,
+        Selection::default(),
+        2,
+        ReplicaFloor::Keep,
+        &mut second,
+    )
+    .await
+    .unwrap();
     assert_eq!(second.classes["git"].copied, 0);
     assert_eq!(second.classes["git"].skipped, 1);
 }
@@ -228,9 +269,17 @@ async fn a_mutable_object_rewritten_to_the_same_length_is_still_replicated() {
     put_sealed(&src, "repos/r1/refs.json", b"aaaa").await;
 
     let mut run = fresh_run();
-    replica::sync(&src, &cipher(), &dest, Selection::default(), 2, &mut run)
-        .await
-        .unwrap();
+    replica::sync(
+        &src,
+        &cipher(),
+        &dest,
+        Selection::default(),
+        2,
+        ReplicaFloor::Keep,
+        &mut run,
+    )
+    .await
+    .unwrap();
     assert_eq!(
         read(&dest, "repos/r1/refs.json").await,
         read(&src, "repos/r1/refs.json").await
@@ -238,9 +287,17 @@ async fn a_mutable_object_rewritten_to_the_same_length_is_still_replicated() {
 
     put_sealed(&src, "repos/r1/refs.json", b"bbbb").await;
     let mut run = fresh_run();
-    replica::sync(&src, &cipher(), &dest, Selection::default(), 2, &mut run)
-        .await
-        .unwrap();
+    replica::sync(
+        &src,
+        &cipher(),
+        &dest,
+        Selection::default(),
+        2,
+        ReplicaFloor::Keep,
+        &mut run,
+    )
+    .await
+    .unwrap();
     assert_eq!(
         read(&dest, "repos/r1/refs.json").await,
         read(&src, "repos/r1/refs.json").await
@@ -257,17 +314,33 @@ async fn an_unchanged_mutable_object_is_read_but_not_rewritten() {
     put_sealed(&src, ".conf/users/alice.json", b"alice").await;
 
     let mut first = fresh_run();
-    replica::sync(&src, &cipher(), &dest, Selection::default(), 2, &mut first)
-        .await
-        .unwrap();
+    replica::sync(
+        &src,
+        &cipher(),
+        &dest,
+        Selection::default(),
+        2,
+        ReplicaFloor::Keep,
+        &mut first,
+    )
+    .await
+    .unwrap();
     assert_eq!(first.classes["entities"].copied, 1);
 
     // Byte-identical: counted as skipped even though it's a mutable class,
     // because the small-object path compares content rather than size.
     let mut second = fresh_run();
-    replica::sync(&src, &cipher(), &dest, Selection::default(), 2, &mut second)
-        .await
-        .unwrap();
+    replica::sync(
+        &src,
+        &cipher(),
+        &dest,
+        Selection::default(),
+        2,
+        ReplicaFloor::Keep,
+        &mut second,
+    )
+    .await
+    .unwrap();
     assert_eq!(second.classes["entities"].copied, 0);
     assert_eq!(second.classes["entities"].skipped, 1);
 }
@@ -286,9 +359,17 @@ async fn destination_only_keys_are_never_deleted() {
     put_sealed(&src, "repos/r1/objects/pack/pack-new.pack", b"current").await;
 
     let mut run = fresh_run();
-    replica::sync(&src, &cipher(), &dest, Selection::default(), 2, &mut run)
-        .await
-        .unwrap();
+    replica::sync(
+        &src,
+        &cipher(),
+        &dest,
+        Selection::default(),
+        2,
+        ReplicaFloor::Keep,
+        &mut run,
+    )
+    .await
+    .unwrap();
 
     assert!(read(&dest, "repos/r1/objects/pack/pack-old.pack").await.is_some());
     assert!(read(&dest, "repos/gone/refs.json").await.is_some());
@@ -304,9 +385,17 @@ async fn unclassified_keys_are_copied_and_reported() {
     put(&src, "brand-new-feature/thing.json", b"data").await;
 
     let mut run = fresh_run();
-    replica::sync(&src, &cipher(), &dest, Selection::default(), 2, &mut run)
-        .await
-        .unwrap();
+    replica::sync(
+        &src,
+        &cipher(),
+        &dest,
+        Selection::default(),
+        2,
+        ReplicaFloor::Keep,
+        &mut run,
+    )
+    .await
+    .unwrap();
 
     assert!(read(&dest, "brand-new-feature/thing.json").await.is_some());
     assert_eq!(run.unknown_keys, vec!["brand-new-feature/thing.json".to_string()]);
@@ -324,17 +413,33 @@ async fn a_large_object_streams_through_and_is_size_checked() {
     put_sealed(&src, "repos/r1/lfs/bigoid", &big).await;
 
     let mut run = fresh_run();
-    replica::sync(&src, &cipher(), &dest, Selection::default(), 2, &mut run)
-        .await
-        .unwrap();
+    replica::sync(
+        &src,
+        &cipher(),
+        &dest,
+        Selection::default(),
+        2,
+        ReplicaFloor::Keep,
+        &mut run,
+    )
+    .await
+    .unwrap();
     assert!(read(&dest, "repos/r1/lfs/bigoid").await == read(&src, "repos/r1/lfs/bigoid").await);
     assert_eq!(run.classes["lfs"].copied, 1);
 
     // Second run: present, same size, immutable -> skipped without a read.
     let mut second = fresh_run();
-    replica::sync(&src, &cipher(), &dest, Selection::default(), 2, &mut second)
-        .await
-        .unwrap();
+    replica::sync(
+        &src,
+        &cipher(),
+        &dest,
+        Selection::default(),
+        2,
+        ReplicaFloor::Keep,
+        &mut second,
+    )
+    .await
+    .unwrap();
     assert_eq!(second.classes["lfs"].skipped, 1);
     assert_eq!(second.classes["lfs"].copied, 0);
 }
@@ -353,9 +458,17 @@ async fn a_run_spanning_more_than_one_listing_page_copies_everything() {
     }
 
     let mut run = fresh_run();
-    replica::sync(&src, &cipher(), &dest, Selection::default(), 3, &mut run)
-        .await
-        .unwrap();
+    replica::sync(
+        &src,
+        &cipher(),
+        &dest,
+        Selection::default(),
+        3,
+        ReplicaFloor::Keep,
+        &mut run,
+    )
+    .await
+    .unwrap();
     assert_eq!(run.classes["lfs"].copied, 40);
     for i in 0..40 {
         let key = format!("repos/r1/lfs/oid{i:03}");

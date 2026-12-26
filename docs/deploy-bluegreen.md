@@ -138,10 +138,10 @@ v0.8.0 is such a release, and v0.7.0 enforces the floor. It goes above v0.7.0's
 revision with the first push, LFS upload or release file (the smoke test's own
 push is one), or already when the new colour starts if the instance has
 `[artifacts]`; from then on a failed gate
-exits 4, and the only way back is a replica that v0.7.0 made and v0.8.0 never
-wrote to. Make one right before the deploy, to a destination of its own, and
-point the scheduled backup elsewhere: the first backup v0.8.0 makes to the same
-destination shuts v0.7.0 out of it too
+exits 4, and the only way back is a replica that v0.7.0 made and can still open.
+Make one right before the deploy, to a destination of its own, and point the
+scheduled backup elsewhere: v0.8.0 refuses to back up to a replica that this
+would shut v0.7.0 out of, unless told to with `--raise-replica-floor`
 ([what to do](self-update-concept.md#rollback-blocked-by-the-reader-floor)).
 Its `gitquarry migrate --contract` seals old objects again, which is optional and
 can wait for as long as you like. It needs a stop of its own.

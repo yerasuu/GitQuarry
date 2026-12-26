@@ -31,6 +31,7 @@ mod never_back;
 pub(crate) mod pager;
 pub mod prune;
 pub mod replica;
+pub mod replica_floor;
 pub mod replica_mark;
 mod replica_remains;
 pub mod report;

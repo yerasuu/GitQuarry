@@ -3,7 +3,7 @@ use gitquarry_core::backup::dest::Source;
 use gitquarry_core::backup::inventory::{Class, Selection};
 use gitquarry_core::backup::report::{self, Outcome, Trigger};
 use gitquarry_core::backup::restore_repo::Mode;
-use gitquarry_core::backup::schedule::{self, DEFAULT_INTERVAL, MIN_INTERVAL};
+use gitquarry_core::backup::schedule::{self, DEFAULT_INTERVAL, MIN_INTERVAL, Overrides};
 use gitquarry_core::backup::snapshot::{self, Blobs};
 use gitquarry_core::crypto::{Cipher, CompressionStrategy};
 use gitquarry_core::storage::Backend;
@@ -406,9 +406,17 @@ async fn the_cli_flag_overrides_the_setting_for_one_run() {
         config_path: &ctx.config_path,
     };
 
-    let on = schedule::run_for(&source, Trigger::Cli, None, None, Some(Blobs::Capture), no_kept_objects)
-        .await
-        .unwrap();
+    let on = schedule::run_for(
+        &source,
+        Trigger::Cli,
+        Overrides {
+            blobs: Some(Blobs::Capture),
+            ..Overrides::default()
+        },
+        no_kept_objects,
+    )
+    .await
+    .unwrap();
     assert_eq!(on.outcome, Outcome::Ok, "run failed: {:?}", on.failures);
     let pack = blobs()[0].0;
     let on_id = on.snapshot_id.expect("a snapshot");
@@ -416,9 +424,17 @@ async fn the_cli_flag_overrides_the_setting_for_one_run() {
 
     std::thread::sleep(Duration::from_millis(2));
     self_backup_with_blobs(&ctx, Some(true)).await;
-    let off = schedule::run_for(&source, Trigger::Cli, None, None, Some(Blobs::Skip), no_kept_objects)
-        .await
-        .unwrap();
+    let off = schedule::run_for(
+        &source,
+        Trigger::Cli,
+        Overrides {
+            blobs: Some(Blobs::Skip),
+            ..Overrides::default()
+        },
+        no_kept_objects,
+    )
+    .await
+    .unwrap();
     let off_id = off.snapshot_id.expect("a snapshot");
     assert!(!exists(&backend, &format!(".conf/backups/{off_id}/{pack}")).await);
 }

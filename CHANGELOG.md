@@ -17,7 +17,7 @@ Technical notes: [`tag-changelog/v0.8.0.md`](tag-changelog/v0.8.0.md).
 
 ### Breaking
 
-- Not a rolling update: stop every 0.7.0 process, modules and hooks included, before starting this version. Packs, LFS objects, release files and package files are stored in a format that 0.7.0 can't read, so from the first push, upload or release (or from the first start, with `[artifacts]` on) 0.7.0 refuses to open the bucket. The only way back is a replica, or a copy of the bucket, made by 0.7.0 that this version has never written to. See the upgrade notes. A snapshot made by this version can't be restored by 0.7.0 either.
+- Not a rolling update: stop every 0.7.0 process, modules and hooks included, before starting this version. Packs, LFS objects, release files and package files are stored in a format that 0.7.0 can't read, so from the first push, upload or release (or from the first start, with `[artifacts]` on) 0.7.0 refuses to open the bucket. The only way back is a replica, or a copy of the bucket, made by 0.7.0 that 0.7.0 can still open. See the upgrade notes. A snapshot made by this version can't be restored by 0.7.0 either.
 - What earlier versions stored stays readable and is never rewritten on its own. `gitquarry migrate --contract --apply --previous-release-retired` seals it again in the new format, which also stops whoever can write to the bucket from splicing two versions of one object. It is optional, and a run without `--apply` counts what it would rewrite. Stop the server and its modules, and wait a minute, before running it. An object over 64 MiB goes through the temp dir, which needs room for twice the largest one. Run it again after restoring a backup of an earlier version: it seals what that brought back.
 - On a store that can't delete on condition (MinIO and Cloudflare R2 among them), deleting anything that another process could have changed meanwhile fails with an error naming `allow_unconditional_delete`, and the server warns of it at startup. Set `allow_unconditional_delete = true` next to the bucket's other keys, in the files of the modules too, to go back to deleting without the condition. See [docs/configuration.md](docs/configuration.md).
 - The keys `base_backoff`, `circuit_breaker.open_duration` and `cache.ttl` under `resilience` are now `base_backoff_ms`, `circuit_breaker.open_duration_ms` and `cache.ttl_ms`. The former names work with a warning at startup; a file that has both names is refused.
@@ -49,6 +49,7 @@ Technical notes: [`tag-changelog/v0.8.0.md`](tag-changelog/v0.8.0.md).
   bucket's name or path. Set it to the name other instances linked this one
   under (until now the bucket's), or have them delete it and link it again
   under the new one; confirmed sisters are not affected.
+- A backup to a replica that 0.7.0 made, scheduled ones included, fails with nothing written there once the live bucket holds what 0.7.0 can't read: it would shut 0.7.0 out of the replica too, which may be the only way back. The error, in the log and at `/_settings/backup`, names the ways out: another destination, or `gitquarry backup --raise-replica-floor` once, by hand, to give the way back up. **There are no new backups there until you choose one.** A new destination, and a replica that this version started, need nothing.
 - `gitquarry restore --repo UID --apply` refuses, with nothing written, when the live repo's branches, tags or default branch aren't the backup's, and lists them. The new `--overwrite-refs` restores all the same, which undoes what was pushed, moved or deleted since the backup. A repository that is gone or whose `refs.json` is damaged is restored as before.
 - `gitquarry restore SNAPSHOT --apply` refuses in the same way when the snapshot holds git data (`backup_snapshot_blobs`, or `gitquarry backup --snapshot-blobs`) and any live repo's branches, tags or default branch aren't the snapshot's: it lists those repos and writes nothing. `--overwrite-refs` restores all the same. Repositories that are gone or whose `refs.json` is damaged don't stop it, and a snapshot without git data restores as before. A push that lands while the restore runs is no longer overwritten: that repository keeps its live refs and is listed as a failure.
 
@@ -1267,8 +1268,8 @@ Technical notes: [`tag-changelog/v0.8.0.md`](tag-changelog/v0.8.0.md).
 
 - Right before upgrading, back up with 0.7.0 to a destination used for nothing
   else, and point the backup settings at another one before this version starts.
-  Its first backup to the same destination, scheduled backups included, makes
-  that replica unreadable for 0.7.0, and with it the only way back. Restoring a
+  Left as they were, its backups fail instead of making that replica unreadable
+  for 0.7.0, scheduled ones included. Restoring a
   0.7.0 snapshot into the upgraded bucket isn't a way back either: 0.7.0 goes on
   refusing the bucket. Steps in
   [docs/self-update-concept.md](docs/self-update-concept.md#rollback-blocked-by-the-reader-floor).

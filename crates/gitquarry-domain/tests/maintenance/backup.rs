@@ -4,6 +4,7 @@
 //! is refused instead of one flag silently winning.
 
 use gitquarry_core::backup::inventory::Selection;
+use gitquarry_core::backup::replica_floor::ReplicaFloor;
 use gitquarry_core::backup::snapshot::Blobs;
 use gitquarry_domain::commands::backup::parse_args;
 
@@ -75,4 +76,12 @@ fn snapshot_blobs_is_an_override_only_when_given() {
     let parsed = parse_args(&args(&["--snapshot-blobs", "--minimal"])).unwrap().unwrap();
     assert_eq!(parsed.snapshot_blobs, Some(Blobs::Capture));
     assert_eq!(parsed.selection, Some(Selection::minimal()));
+}
+
+#[test]
+fn a_replica_keeps_its_floor_unless_the_flag_is_given() {
+    let parsed = parse_args(&args(&[])).unwrap().unwrap();
+    assert_eq!(parsed.replica_floor, ReplicaFloor::Keep);
+    let parsed = parse_args(&args(&["--raise-replica-floor"])).unwrap().unwrap();
+    assert_eq!(parsed.replica_floor, ReplicaFloor::Raise);
 }

@@ -4,9 +4,10 @@ use gitquarry_core::app::{AppContext, ResolvedRepo};
 use gitquarry_core::backup::dest::Source;
 use gitquarry_core::backup::inventory::Selection;
 use gitquarry_core::backup::replica;
+use gitquarry_core::backup::replica_floor::ReplicaFloor;
 use gitquarry_core::backup::report::{BackupRun, Outcome, Trigger};
 use gitquarry_core::backup::restore_repo::{EntitySource, Mode, RefsDiffer, RepoRestoreReport, restore_repo};
-use gitquarry_core::backup::schedule;
+use gitquarry_core::backup::schedule::{self, Overrides};
 use gitquarry_core::backup::snapshot::{self, SnapshotManifest};
 use gitquarry_core::crypto::{Cipher, CompressionStrategy};
 use gitquarry_core::domain::repo;
@@ -65,9 +66,17 @@ async fn a_purged_repo_comes_back_from_the_replica_and_a_snapshot() {
         config_path: &ctx.config_path,
     };
     let dest = format!("path:{}", backup_dir.path().display());
-    let run = schedule::run_for(&source, Trigger::Cli, Some(&dest), None, None, no_kept_objects)
-        .await
-        .unwrap();
+    let run = schedule::run_for(
+        &source,
+        Trigger::Cli,
+        Overrides {
+            dest: Some(&dest),
+            ..Overrides::default()
+        },
+        no_kept_objects,
+    )
+    .await
+    .unwrap();
     assert_eq!(run.outcome, Outcome::Ok, "backup failed: {:?}", run.error);
     let snapshot_id = run.snapshot_id.clone().expect("the run took a snapshot");
 
@@ -217,9 +226,17 @@ async fn purged_repo_with(content: &str) -> Purged {
         config_path: &ctx.config_path,
     };
     let dest = format!("path:{}", backup_dir.path().display());
-    let run = schedule::run_for(&source, Trigger::Cli, Some(&dest), None, None, no_kept_objects)
-        .await
-        .unwrap();
+    let run = schedule::run_for(
+        &source,
+        Trigger::Cli,
+        Overrides {
+            dest: Some(&dest),
+            ..Overrides::default()
+        },
+        no_kept_objects,
+    )
+    .await
+    .unwrap();
     assert_eq!(run.outcome, Outcome::Ok, "backup failed: {:?}", run.error);
     repo::purge(&ctx, &resolved, "team/proj").await.unwrap();
     Purged {
@@ -794,9 +811,17 @@ async fn purged_after_moves() -> Purged {
         config_path: &ctx.config_path,
     };
     let dest = format!("path:{}", backup_dir.path().display());
-    let run = schedule::run_for(&source, Trigger::Cli, Some(&dest), None, None, no_kept_objects)
-        .await
-        .unwrap();
+    let run = schedule::run_for(
+        &source,
+        Trigger::Cli,
+        Overrides {
+            dest: Some(&dest),
+            ..Overrides::default()
+        },
+        no_kept_objects,
+    )
+    .await
+    .unwrap();
     assert_eq!(run.outcome, Outcome::Ok, "backup failed: {:?}", run.error);
 
     repo::delete(&ctx, &resolved, "team/proj").await.unwrap();
@@ -871,9 +896,17 @@ async fn redirect_at(backend: &Arc<dyn Backend>, ctx: &AppContext, former: &str)
 
 async fn replicate(live: &Arc<dyn Backend>, ctx: &AppContext, backup: &Arc<dyn Backend>) -> BackupRun {
     let mut run = BackupRun::starting("path:/tmp/replica", Trigger::Cli);
-    replica::sync(live, &ctx.cipher, backup, Selection::default(), 2, &mut run)
-        .await
-        .unwrap();
+    replica::sync(
+        live,
+        &ctx.cipher,
+        backup,
+        Selection::default(),
+        2,
+        ReplicaFloor::Keep,
+        &mut run,
+    )
+    .await
+    .unwrap();
     run
 }
 

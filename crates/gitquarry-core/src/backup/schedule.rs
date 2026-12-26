@@ -10,6 +10,7 @@
 use crate::app::AppContext;
 use crate::backup::dest::{self, Dest, Source};
 use crate::backup::inventory::{Class, Selection};
+use crate::backup::replica_floor::ReplicaFloor;
 use crate::backup::report::{self, BackupRun, Outcome, Trigger};
 use crate::backup::{prune, replica, replica_mark, snapshot, source_gaps};
 use crate::crypto::Cipher;
@@ -80,23 +81,28 @@ pub async fn run_once(ctx: &AppContext, trigger: Trigger, kept_objects: ReadKept
         cipher: &ctx.cipher,
         config_path: &ctx.config_path,
     };
-    run_for(&source, trigger, None, None, None, kept_objects).await
+    run_for(&source, trigger, Overrides::default(), kept_objects).await
+}
+
+/// What one run does other than the instance's settings say, without editing them:
+/// the flags of `gitquarry backup`. `None` follows the settings.
+#[derive(Debug, Default)]
+pub struct Overrides<'a> {
+    pub dest: Option<&'a str>,
+    pub selection: Option<Selection>,
+    pub blobs: Option<snapshot::Blobs>,
+    /// No setting asks for [`ReplicaFloor::Raise`]: a schedule would then do it
+    /// to a replica nobody meant to give up.
+    pub replica_floor: ReplicaFloor,
 }
 
 /// [`run_once`] without an [`AppContext`] — what `gitquarry backup` uses,
 /// since an operator command has a backend, a cipher and a config path but
 /// none of the rest of a running server (mirrors dir, ssh bind, event bus).
-///
-/// `dest_override`, `selection_override` and `blobs_override` are the CLI's
-/// own flags: a one-off backup somewhere other than the configured
-/// destination, or of other classes, without editing the instance's
-/// settings to get it.
 pub async fn run_for(
     source: &Source<'_>,
     trigger: Trigger,
-    dest_override: Option<&str>,
-    selection_override: Option<Selection>,
-    blobs_override: Option<snapshot::Blobs>,
+    overrides: Overrides<'_>,
     kept_objects: ReadKeptObjects,
 ) -> Result<BackupRun> {
     let backend = source.backend;
@@ -104,21 +110,13 @@ pub async fn run_for(
         .await
         .context("reading the instance settings")?;
 
-    let configured = dest_override.unwrap_or(settings.backup_dest.as_deref().unwrap_or_default());
+    let configured = overrides
+        .dest
+        .unwrap_or(settings.backup_dest.as_deref().unwrap_or_default());
     let mut run = BackupRun::starting(configured, trigger);
     report::save(backend.as_ref(), source.cipher, &run).await?;
 
-    if let Err(e) = execute(
-        source,
-        &settings,
-        dest_override,
-        selection_override,
-        blobs_override,
-        kept_objects,
-        &mut run,
-    )
-    .await
-    {
+    if let Err(e) = execute(source, &settings, overrides, kept_objects, &mut run).await {
         run.fail(without_contents(&e));
     } else {
         run.finish();
@@ -144,13 +142,12 @@ async fn settings_now(backend: &Arc<dyn Backend>, cipher: &Cipher) -> Result<Ser
 async fn execute(
     source: &Source<'_>,
     settings: &ServerSettings,
-    dest_override: Option<&str>,
-    selection_override: Option<Selection>,
-    blobs_override: Option<snapshot::Blobs>,
+    overrides: Overrides<'_>,
     kept_objects: ReadKeptObjects,
     run: &mut BackupRun,
 ) -> Result<()> {
-    let configured = dest_override
+    let configured = overrides
+        .dest
         .or(settings.backup_dest.as_deref())
         .map(str::trim)
         .filter(|raw| !raw.is_empty())
@@ -159,7 +156,9 @@ async fn execute(
 
     let backend = source.backend;
     let resolved = dest::resolve(&target, source).await?;
-    let selection = selection_override.unwrap_or_else(|| Selection::from_settings(settings));
+    let selection = overrides
+        .selection
+        .unwrap_or_else(|| Selection::from_settings(settings));
     let concurrency = settings
         .backup_concurrency
         .map(|n| n as usize)
@@ -174,12 +173,23 @@ async fn execute(
         // data before it has an encryption config can never be given one.
         replica::ensure_same_data_key(backend.as_ref(), resolved.backend.as_ref()).await?;
         resolved.verify_openable().await?;
-        replica::sync(backend, source.cipher, &resolved.backend, selection, concurrency, run).await?;
+        replica::sync(
+            backend,
+            source.cipher,
+            &resolved.backend,
+            selection,
+            concurrency,
+            overrides.replica_floor,
+            run,
+        )
+        .await?;
     }
 
     // The snapshot half: only worth taking when one of the classes it
     // captures is in scope at all.
-    let blobs = blobs_override.unwrap_or_else(|| snapshot::Blobs::from_settings(settings));
+    let blobs = overrides
+        .blobs
+        .unwrap_or_else(|| snapshot::Blobs::from_settings(settings));
     let classes = snapshot::classes(&selection, blobs);
     if settings.backup_snapshot.unwrap_or(true) && !classes.is_empty() {
         // The snapshot id is the run's own id: one identifier for both

@@ -9,6 +9,7 @@ use gitquarry_core::auth::domain::user;
 use gitquarry_core::backup::inventory::Selection;
 use gitquarry_core::backup::prune::{self, PruneOutcome};
 use gitquarry_core::backup::replica;
+use gitquarry_core::backup::replica_floor::ReplicaFloor;
 use gitquarry_core::backup::report::{BackupRun, Trigger};
 use gitquarry_core::backup::snapshot::{self, Blobs};
 use gitquarry_core::crypto::{Cipher, CompressionStrategy};
@@ -97,6 +98,7 @@ impl Lab {
             &self.replica,
             Selection::default(),
             2,
+            ReplicaFloor::Keep,
             &mut run,
         )
         .await
