@@ -151,7 +151,7 @@ pub async fn run(rest: &[String]) -> Result<()> {
         };
         bail!(
             "migration {} ({}) is incomplete and stays pending: {} item(s) were left alone (changed concurrently, \
-             unreadable{still_running}). What was rewritten stays so; run the same command again",
+             unreadable or not writable{still_running}). What was rewritten stays so; run the same command again",
             migration.version,
             migration.name,
             outcome.incomplete

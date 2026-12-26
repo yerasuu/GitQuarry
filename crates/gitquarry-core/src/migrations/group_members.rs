@@ -97,8 +97,19 @@ pub async fn run(backend: &Arc<dyn Backend>, cipher: &Arc<Cipher>, mode: Mode) -
         if !has_legacy || ungranted > 0 {
             continue;
         }
-        if mode == Mode::Apply && !fold_members(backend, cipher, group).await? {
-            incomplete += 1;
+        if mode == Mode::Report {
+            continue;
+        }
+        match fold_members(backend, cipher, group).await {
+            Ok(true) => {}
+            Ok(false) => incomplete += 1,
+            // Not fatal even when the bucket refuses writes: the legacy fields
+            // go on granting what they did, and a bucket already migrated
+            // starts in that state too.
+            Err(e) => {
+                warn!(group = %group.uid, error = %without_contents(&e), "couldn't fold a group's owners and teams into its members");
+                incomplete += 1;
+            }
         }
     }
 
@@ -122,6 +133,10 @@ pub async fn run(backend: &Arc<dyn Backend>, cipher: &Arc<Cipher>, mode: Mode) -
 /// Re-reads the group instead of writing the copy the caller already has:
 /// the listing that produced it is a bulk read with no etag, and folding is
 /// a pure function of whatever the current record says.
+///
+/// # Errors
+///
+/// The group can't be read again, or can't be written.
 async fn fold_members(backend: &Arc<dyn Backend>, cipher: &Arc<Cipher>, group: &Group) -> Result<bool> {
     let (fresh, etag) = access::get_group(backend.as_ref(), cipher, &group.name).await?;
     let Some(mut fresh) = fresh else {

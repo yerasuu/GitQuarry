@@ -362,6 +362,8 @@ enum Fault {
     /// It loses its CAS to another writer.
     Loses,
     Fails,
+    /// Not a write: every read after the first one fails.
+    FailsReadAgain,
 }
 
 /// The bucket, where the first write under `prefix` meets `fault`.
@@ -382,22 +384,27 @@ impl FaultyOnce {
             armed: AtomicBool::new(true),
         })
     }
+
+    fn is_first(&self, key: &str) -> bool {
+        key.starts_with(&self.prefix) && self.armed.swap(false, Ordering::SeqCst)
+    }
 }
 
 #[async_trait::async_trait]
 impl Backend for FaultyOnce {
     async fn get(&self, key: &str) -> anyhow::Result<(Vec<u8>, Option<String>)> {
+        if matches!(self.fault, Fault::FailsReadAgain) && key.starts_with(&self.prefix) && !self.is_first(key) {
+            anyhow::bail!("the store is having a bad day");
+        }
         self.inner.get(key).await
     }
 
     async fn put_cas(&self, key: &str, body: Vec<u8>, expected_etag: Option<&str>) -> anyhow::Result<Cas> {
-        if key.starts_with(&self.prefix) && self.armed.swap(false, Ordering::SeqCst) {
-            return match self.fault {
-                Fault::Loses => Ok(Cas::Conflict),
-                Fault::Fails => anyhow::bail!("the store is having a bad day"),
-            };
+        match self.fault {
+            Fault::Loses if self.is_first(key) => Ok(Cas::Conflict),
+            Fault::Fails if self.is_first(key) => anyhow::bail!("the store is having a bad day"),
+            _ => self.inner.put_cas(key, body, expected_etag).await,
         }
-        self.inner.put_cas(key, body, expected_etag).await
     }
 
     async fn delete(&self, key: &str) -> anyhow::Result<s3db::DeleteOutcome> {
@@ -742,4 +749,39 @@ async fn a_damaged_group_does_not_keep_the_others_of_its_members_from_migrating(
         .unwrap();
     let names: Vec<_> = groups.iter().map(|group| group.name.as_str()).collect();
     assert_eq!(names, ["acme", "broken"]);
+}
+
+#[tokio::test]
+async fn a_group_that_cannot_be_folded_keeps_its_access_and_its_migration_pending() {
+    for fault in [Fault::Fails, Fault::FailsReadAgain] {
+        let dir = tempfile::tempdir().unwrap();
+        let backend = backend(dir.path());
+        let cipher = cipher();
+        let alice = store_user(&backend, &cipher, "alice").await;
+        let acme = store_legacy_group(&backend, &cipher, "acme", &[&alice], Vec::new()).await;
+        store_legacy_group(&backend, &cipher, "other", &[&alice], Vec::new()).await;
+        let stored = async |name: &str| {
+            let (group, _etag) = access::get_group(backend.as_ref(), &cipher, name).await.unwrap();
+            group.unwrap()
+        };
+
+        let faulty = FaultyOnce::over(&backend, ".conf/groups/acme", fault);
+        let applied = migrations::run_pending(&faulty, &cipher, migrations::Step::Rolling)
+            .await
+            .unwrap_or_else(|e| panic!("{fault:?} stops the start: {e:#}"));
+
+        assert_eq!(applied.last().unwrap().1.incomplete, 1, "{fault:?}");
+        assert_eq!(version(&backend, &cipher).await, 0, "{fault:?}");
+        assert_eq!(stored("acme").await, acme, "{fault:?}");
+        assert_eq!(acme.role_of(&alice.uid), Some(Permission::Owner));
+        assert!(stored("other").await.legacy_owners.is_empty(), "{fault:?}");
+
+        migrations::run_pending(&backend, &cipher, migrations::Step::Rolling)
+            .await
+            .unwrap();
+        assert_eq!(version(&backend, &cipher).await, migrations::PREVIOUS_RELEASE_REVISION);
+        let folded = stored("acme").await;
+        assert!(folded.legacy_owners.is_empty(), "{fault:?}");
+        assert_eq!(folded.members, BTreeMap::from([(alice.uid.clone(), Permission::Owner)]));
+    }
 }
