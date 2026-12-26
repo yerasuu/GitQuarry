@@ -3,6 +3,7 @@ use axum::http::StatusCode;
 use gitquarry_core::auth::entities::Permission;
 use gitquarry_core::auth::username_lookups::MISSES_PER_MINUTE;
 use gitquarry_core::crypto::CompressionStrategy;
+use gitquarry_i18n::Locale;
 
 const REFUSED: &str = "too many usernames";
 
@@ -234,4 +235,38 @@ async fn perm_grid_says_that_a_granted_user_cannot_be_read() {
         "{html}"
     );
     row_for(&html, "carol");
+}
+
+/// Another server took the grant away, or closed the account, and this one still has both
+/// as they were in its cache.
+#[tokio::test]
+async fn a_maintainer_another_process_has_just_demoted_changes_nothing() {
+    for close_account in [false, true] {
+        let mut gq = Instance::new().await;
+        gq.user_with_perm("mallory", Permission::Maintainer).await;
+        gq.user("dave", false).await;
+        let elsewhere = gq.behind_a_cache();
+        let mallory = gq.login("mallory").await;
+        let page = gq.get(&format!("/{REPO}"), Some(&mallory)).await;
+        assert_eq!(page.status, StatusCode::OK);
+        let uid = gq.resolved().await.uid;
+        if close_account {
+            gitquarry_core::auth::domain::user::delete(&elsewhere, "mallory")
+                .await
+                .unwrap();
+        } else {
+            let _ = gitquarry_core::domain::repo::set_permission(&elsewhere, &uid, "mallory", None, Locale::En)
+                .await
+                .unwrap();
+        }
+
+        let fields = [("conf_action", "set_perm"), ("username", "dave"), ("perm", "reporter")];
+        let saved = gq.save(&mallory, &fields).await;
+
+        assert_ne!(saved.status, StatusCode::OK, "{}", saved.body);
+        let (dave, _) = gitquarry_core::auth::access::get_user(elsewhere.backend().as_ref(), &elsewhere.cipher, "dave")
+            .await
+            .unwrap();
+        assert!(dave.unwrap().repos.is_empty(), "close_account: {close_account}");
+    }
 }

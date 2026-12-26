@@ -71,6 +71,22 @@ impl Instance {
         self.app = gitquarry_webui::webui::router(Arc::clone(&self.ctx));
     }
 
+    /// From here on the server reads the bucket through a cache, and answers with what is in
+    /// it whatever the returned context, another process on the same bucket, writes.
+    pub fn behind_a_cache(&mut self) -> AppContext {
+        let same_bucket = |backend, dir: &str| AppContext {
+            backend,
+            cipher: Arc::clone(&self.ctx.cipher),
+            ..gitquarry_test_support::ctx(&self._dir.path().join(dir))
+        };
+        let bucket = Arc::clone(&self.ctx.backend);
+        let cached = s3db::CachedBackend::new(Arc::clone(&bucket), s3db::CacheConfig::default());
+        let elsewhere = same_bucket(bucket, "elsewhere");
+        self.ctx = Arc::new(same_bucket(Arc::new(cached), "server"));
+        self.app = gitquarry_webui::webui::router(Arc::clone(&self.ctx));
+        elsewhere
+    }
+
     pub async fn user(&self, username: &str, is_admin: bool) {
         gitquarry_test_support::user(&self.ctx, username, is_admin).await;
     }

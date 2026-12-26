@@ -827,13 +827,20 @@ pub async fn run_server(bind_addr: &str, ctx: Arc<AppContext>) -> Result<()> {
 /// `RequestCache`'s own doc comment lays out — a stale hint surviving past
 /// its request could let a revoked permission stay "live" too long, and
 /// gitquarry runs multiple instances against the same bucket regardless.
+///
+/// A request that writes reads past the process's own cache too: the session,
+/// the account, its grants and the settings that decide whether it may, which
+/// another process may have just taken away.
 async fn request_cache_middleware(
     State(ctx): State_,
     req: axum::extract::Request,
     next: axum::middleware::Next,
 ) -> Response {
     let cached: std::sync::Arc<dyn gitquarry_core::storage::Backend> =
-        std::sync::Arc::new(s3db::RequestCache::new(std::sync::Arc::clone(&ctx.backend)));
+        match gitquarry_core::finish_writes::only_reads(&req) {
+            true => std::sync::Arc::new(s3db::RequestCache::new(std::sync::Arc::clone(&ctx.backend))),
+            false => ctx.latest_backend(),
+        };
     // Computed once, up front, rather than lazily like `CURRENT_USER_MEMO`:
     // `AppError::into_response` (the one caller that actually needs this
     // task-local, see its own doc comment) has no `HeaderMap` to resolve it

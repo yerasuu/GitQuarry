@@ -34,9 +34,9 @@ pub async fn middleware(State(ctx): State<Arc<AppContext>>, request: Request, ne
     }
 }
 
-/// Two `POST`s only read, and are costly enough that whoever stops waiting for
-/// one should stop it.
-fn only_reads(request: &Request) -> bool {
+/// Whether `request` changes nothing. Two `POST`s only read, and are costly
+/// enough that whoever stops waiting for one should stop it.
+pub fn only_reads(request: &Request) -> bool {
     let path = request.uri().path();
     request.method().is_safe() || git::http::is_fetch(path) || api::is_batch(path)
 }
