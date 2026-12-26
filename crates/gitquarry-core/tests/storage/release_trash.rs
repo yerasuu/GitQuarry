@@ -314,6 +314,7 @@ async fn removing_an_asset_keeps_the_object_its_trash_record_lists() {
         uid: Uid::from("trash-uid".to_string()),
         remote: remote.clone(),
     };
+    gitquarry_test_support::repo_config(backend.as_ref(), &cipher(), &repo.uid, "team/proj").await;
 
     let removed = remove_asset(&repo, "v1", "app.bin", Locale::En).await.unwrap();
 
@@ -333,15 +334,19 @@ fn a_removed_asset_the_bucket_keeps_is_told_and_logged() {
         .enable_all()
         .build()
         .unwrap();
-    let remote = remote(&Undeletable::over(
-        backend(bucket_dir.path()),
-        &format!("{PREFIX}/releases/"),
-    ));
+    let backend = Undeletable::over(backend(bucket_dir.path()), &format!("{PREFIX}/releases/"));
+    let remote = remote(&backend);
     let object = runtime.block_on(add_asset(&remote, "v1", "app.bin", b"bytes", dir.path()));
     let repo = ResolvedRepo {
         uid: Uid::from("trash-uid".to_string()),
         remote: remote.clone(),
     };
+    runtime.block_on(gitquarry_test_support::repo_config(
+        backend.as_ref(),
+        &cipher(),
+        &repo.uid,
+        "team/proj",
+    ));
 
     let logged = gitquarry_test_support::warnings(|| {
         let removed = runtime.block_on(remove_asset(&repo, "v1", "app.bin", Locale::En));

@@ -13,12 +13,11 @@ use gitquarry_i18n::Locale;
 use gitquarry_test_support::{GpgHome, ctx};
 use std::sync::Arc;
 
-fn test_resolved(ctx: &AppContext) -> ResolvedRepo {
+async fn test_resolved(ctx: &AppContext) -> ResolvedRepo {
     let remote = Remote::new(ctx.backend(), "repos/team/proj".to_string(), Arc::clone(&ctx.cipher));
-    ResolvedRepo {
-        uid: Uid::from("team/proj".to_string()),
-        remote,
-    }
+    let uid = Uid::from("team/proj".to_string());
+    gitquarry_test_support::repo_config(ctx.backend().as_ref(), &ctx.cipher, &uid, "team/proj").await;
+    ResolvedRepo { uid, remote }
 }
 
 async fn put_tag(resolved: &ResolvedRepo, tag: &str) {
@@ -89,7 +88,7 @@ fn sign(key: &TestKey, data: &[u8]) -> String {
 async fn unsigned_asset_is_never_marked_verified() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = ctx(dir.path());
-    let resolved = test_resolved(&ctx);
+    let resolved = test_resolved(&ctx).await;
     put_tag(&resolved, "v1.0").await;
     let _ = create(
         &ctx,
@@ -137,7 +136,7 @@ async fn signed_asset_verifies_against_the_uploaders_own_stored_key() {
     }
     let dir = tempfile::tempdir().unwrap();
     let ctx = ctx(dir.path());
-    let resolved = test_resolved(&ctx);
+    let resolved = test_resolved(&ctx).await;
     gitquarry_test_support::user(&ctx, "alice", false).await;
     let key = generate_key();
     let _ = user::add_gpg_key(&ctx, "alice", &key.armored_public, Locale::En)
@@ -193,7 +192,7 @@ async fn signed_asset_by_an_unrelated_key_is_not_verified() {
     }
     let dir = tempfile::tempdir().unwrap();
     let ctx = ctx(dir.path());
-    let resolved = test_resolved(&ctx);
+    let resolved = test_resolved(&ctx).await;
     gitquarry_test_support::user(&ctx, "alice", false).await;
     // Alice only has `other`'s key on file — not the one that actually
     // signed the asset below.

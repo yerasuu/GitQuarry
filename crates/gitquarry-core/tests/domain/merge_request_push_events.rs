@@ -16,8 +16,9 @@ const MAIN: &str = "1111111111111111111111111111111111111111";
 const OLD: &str = "2222222222222222222222222222222222222222";
 const NEW: &str = "3333333333333333333333333333333333333333";
 
-fn repo(ctx: &AppContext, uid: &str) -> ResolvedRepo {
-    let uid = Uid::from(uid.to_string());
+async fn repo(ctx: &AppContext, name: &str) -> ResolvedRepo {
+    let uid = Uid::from(name.to_string());
+    gitquarry_test_support::repo_config(ctx.backend().as_ref(), &ctx.cipher, &uid, name).await;
     ResolvedRepo {
         remote: ctx.remote_for_uid(&uid),
         uid,
@@ -101,7 +102,7 @@ async fn settle(seen: &Mutex<Vec<RepoEvent>>, count: usize) -> Vec<RepoEvent> {
 async fn a_push_to_an_open_merge_requests_source_raises_one_update_and_skips_closed_ones() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = Arc::new(ctx(dir.path()));
-    let target = repo(&ctx, "team/proj");
+    let target = repo(&ctx, "team/proj").await;
     put_branches(&target, &[("main", MAIN), ("feature", OLD), ("stale", OLD)]).await;
     let open = open_mr(&ctx, &target, &target, "feature").await;
     let closed = open_mr(&ctx, &target, &target, "stale").await;
@@ -140,11 +141,10 @@ async fn a_push_to_an_open_merge_requests_source_raises_one_update_and_skips_clo
 async fn a_push_to_a_forks_branch_updates_the_merge_request_on_its_parent() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = Arc::new(ctx(dir.path()));
-    let target = repo(&ctx, "team/proj");
-    let fork = repo(&ctx, "bob/proj");
+    let target = repo(&ctx, "team/proj").await;
+    let fork = repo(&ctx, "bob/proj").await;
     put_branches(&target, &[("main", MAIN)]).await;
     put_branches(&fork, &[("main", MAIN), ("feature", OLD)]).await;
-    gitquarry_test_support::repo_config(ctx.backend().as_ref(), &ctx.cipher, &fork.uid, "bob/proj").await;
     let (mut config, etag) = fork.remote.get_repo_config().await.unwrap();
     config.forked_from = Some(target.uid.clone());
     let _ = settings::put_repo_config(
@@ -270,7 +270,7 @@ async fn merging_into_a_branch_updates_the_open_merge_requests_from_it() {
 async fn a_damaged_merge_request_costs_only_its_own_event() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = Arc::new(ctx(dir.path()));
-    let target = repo(&ctx, "team/proj");
+    let target = repo(&ctx, "team/proj").await;
     put_branches(&target, &[("main", MAIN), ("next", MAIN), ("feature", OLD)]).await;
     let open = open_mr(&ctx, &target, &target, "feature").await;
     let damaged = open_mr_into(&ctx, &target, &target, "feature", "next").await;

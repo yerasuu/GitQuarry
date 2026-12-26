@@ -200,6 +200,7 @@ async fn labels_and_users_need_their_query_parameter() {
 
 async fn seed_merge_request(server: &Server) -> Uid {
     let uid = Uid::from("team/proj".to_string());
+    gitquarry_test_support::repo_config(server.ctx.backend().as_ref(), &server.ctx.cipher, &uid, "team/proj").await;
     let remote = server.ctx.remote_for_uid(&uid);
     let mut manifest = Manifest::default();
     manifest.refs.insert("refs/heads/main".to_string(), "a".repeat(40));
