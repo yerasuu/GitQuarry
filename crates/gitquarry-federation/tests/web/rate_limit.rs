@@ -1,5 +1,5 @@
 use gitquarry_federation::rate_limit::*;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 #[test]
 fn allows_up_to_max_then_blocks_within_the_window() {
@@ -38,17 +38,30 @@ fn a_zero_max_blocks_immediately() {
 
 #[test]
 fn evicting_idle_keys_never_resets_a_key_still_at_its_ceiling() {
-    let limiter = PeerRateLimiter::default();
-    let window = Duration::from_millis(200);
-    assert!(limiter.check_public("idle", 1, 1, window));
-    std::thread::sleep(Duration::from_millis(120));
-    assert!(limiter.check_public("busy", 1, 1, window));
-    std::thread::sleep(Duration::from_millis(100));
-    // Past one window since the first sweep, so this call sweeps: "idle"
-    // has expired and goes, "busy" is still inside its window and stays.
-    assert!(limiter.check_public("other", 1, 1, window));
-    assert!(!limiter.check_public("busy", 1, 1, window));
-    assert!(limiter.check_public("idle", 1, 1, window));
+    let open = Duration::from_secs(3600);
+    let mut gap = Duration::from_millis(50);
+    loop {
+        let limiter = PeerRateLimiter::default();
+        assert!(limiter.check_public("idle", 1, 1, open));
+        let after_idle = Instant::now();
+        std::thread::sleep(gap);
+        let before_busy = Instant::now();
+        assert!(limiter.check_public("busy", 1, 1, open));
+
+        // One window since the first sweep, so this call sweeps: "idle" has
+        // expired and goes, "busy" is still inside its window and stays.
+        let window = after_idle.elapsed();
+        assert!(limiter.check_public("other", 1, 1, window));
+        // Stalled for longer than the gap, "busy" may have expired too and the
+        // sweep be right to drop it: that round proves nothing.
+        if before_busy.elapsed() < window {
+            assert!(!limiter.check_public("busy", 1, 1, open));
+            // Only the sweep can have forgotten a request this window still holds.
+            assert!(limiter.check_public("idle", 1, 1, open));
+            return;
+        }
+        gap *= 2;
+    }
 }
 
 #[test]
