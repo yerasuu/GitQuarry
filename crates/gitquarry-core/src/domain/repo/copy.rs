@@ -79,6 +79,23 @@ async fn store_copy(
     new_repo::store(ctx, dest, new_config, source_manifest, locale, copy).await
 }
 
+/// The config of `source` that a copy starts from, past every cache: the copy
+/// takes its visibility, which another process may have just closed.
+///
+/// # Errors
+///
+/// The repo is deleted, or its config can't be read.
+async fn config_to_copy(source: &ResolvedRepo, locale: gitquarry_i18n::Locale) -> Result<RepoConfig> {
+    let config = source.remote.get_repo_config_uncached().await?;
+    if config.deleted_at.is_some() {
+        bail!(
+            "{}",
+            gitquarry_i18n::shared::repo::repo_is_deleted(locale, &config.full_name)
+        );
+    }
+    Ok(config)
+}
+
 /// The manifest a copy of `source` gets, read before its objects are listed
 /// (see `Remote::copy_contents_to`).
 async fn manifest_to_copy(source: &ResolvedRepo, locale: gitquarry_i18n::Locale) -> Result<Manifest> {
@@ -122,7 +139,7 @@ pub async fn fork(
     // Before the source is read: what a wait for the slot leaves stale could be
     // its visibility.
     let _slot = ctx.copy_slots.take(acting_username).await?;
-    let (source_config, _etag) = source.remote.get_repo_config().await?;
+    let source_config = config_to_copy(source, locale).await?;
     let releases = source.remote.published_releases().await?;
     let _room = hold_copy_room(ctx, &source_config, &releases, &dest_owner).await?;
     let manifest = manifest_to_copy(source, locale).await?;
@@ -232,7 +249,7 @@ pub async fn create_from_template(
         return Ok(None);
     };
     let _slot = ctx.copy_slots.take(acting_username).await?;
-    let (source_config, _etag) = source.remote.get_repo_config().await?;
+    let source_config = config_to_copy(source, locale).await?;
     if !source_config.is_template {
         bail!("{}", gitquarry_i18n::shared::repo::repo_not_a_template(locale));
     }

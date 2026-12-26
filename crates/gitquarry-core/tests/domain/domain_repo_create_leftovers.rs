@@ -462,3 +462,46 @@ async fn a_fork_right_after_a_push_has_what_was_pushed() {
     let (manifest, _) = fork.remote.get_manifest().await.unwrap();
     assert_eq!(manifest.refs.get("refs/heads/main"), Some(&sha));
 }
+
+/// Whoever hides a repo must not see it published by a fork that another
+/// instance makes a moment later.
+#[tokio::test]
+async fn a_copy_is_no_more_visible_than_its_source_is_now() {
+    for how in [How::Fork, How::Template] {
+        let lab = Lab::new().await;
+        let show = |visibility| {
+            let lab = &lab;
+            async move {
+                let (mut config, etag) = lab.source.remote.get_repo_config().await.unwrap();
+                config.visibility = visibility;
+                let backend = lab.healthy.backend();
+                let uid = lab.source.uid.as_str();
+                settings::put_repo_config(backend.as_ref(), uid, &config, etag.as_deref(), &lab.healthy.cipher)
+                    .await
+                    .unwrap()
+            }
+        };
+        assert_eq!(show(Visibility::Public).await, Cas::Ok);
+        let cached = lab.cached();
+        cached.remote_for_uid(&lab.source.uid).get_repo_config().await.unwrap();
+        assert_eq!(show(Visibility::Private).await, Cas::Ok);
+
+        let copy = lab.make(&cached, how).await.unwrap().unwrap();
+
+        let (config, _) = copy.remote.get_repo_config().await.unwrap();
+        assert_eq!(config.visibility, Visibility::Private, "{how:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_repo_another_process_has_just_deleted_is_not_copied() {
+    for how in [How::Fork, How::Template] {
+        let lab = Lab::new().await;
+        let cached = lab.cached();
+        cached.remote_for_uid(&lab.source.uid).get_repo_config().await.unwrap();
+        repo::delete(&lab.healthy, &lab.source, "team/proj").await.unwrap();
+
+        assert!(lab.make(&cached, how).await.is_err(), "{how:?}");
+        assert!(lab.healthy.resolve_repo(NAME).await.unwrap().is_none(), "{how:?}");
+    }
+}
