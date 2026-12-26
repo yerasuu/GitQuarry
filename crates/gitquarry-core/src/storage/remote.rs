@@ -1,5 +1,5 @@
 use super::uncached::Uncached;
-use super::{Backend, Cas, get_json, list_all_keys, put_json};
+use super::{Backend, Cas, all_deleted, get_json, list_all_keys, put_json};
 use crate::crypto::Cipher;
 use crate::maintenance::lfs::plaintext_len;
 use crate::migrations;
@@ -951,12 +951,20 @@ impl Remote {
         self.download_file(username, dest).await
     }
 
-    /// Best-effort, like [`Self::delete_asset`] — call only after
-    /// `User::avatar_content_type` has already been cleared, same
-    /// metadata-first ordering.
-    pub async fn delete_avatar(&self, username: &str) {
-        let key = self.key(username);
-        let _ = self.backend.delete(&key).await;
+    /// Call only after `User::avatar_content_type` has already been cleared,
+    /// the same metadata-first ordering as [`Self::delete_asset`]. One that
+    /// isn't there counts as deleted.
+    ///
+    /// # Errors
+    ///
+    /// The image is still in the bucket, which is also logged here: it is the
+    /// user's data, so whoever asked for the delete has to be told.
+    pub async fn delete_avatar(&self, username: &str) -> Result<()> {
+        let deleted = self.backend.delete(&self.key(username)).await.and_then(all_deleted);
+        if let Err(e) = &deleted {
+            warn!(username, error = %without_contents(e), "avatar image not deleted from the bucket");
+        }
+        deleted
     }
 }
 

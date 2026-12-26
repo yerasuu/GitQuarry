@@ -8,6 +8,7 @@ use gitquarry_core::auth::access;
 use gitquarry_core::auth::domain;
 use gitquarry_core::auth::entities::{Permission, User};
 use gitquarry_core::crypto::CompressionStrategy;
+use gitquarry_test_support::undeletable::refusing_deletes;
 use gitquarry_test_support::{Session, avatar, avatar_owners, ctx, post_form, send};
 use std::sync::Arc;
 
@@ -391,4 +392,37 @@ async fn deleting_a_user_on_the_page_deletes_their_avatar() {
 
     assert_eq!(page.status, StatusCode::OK, "{}", page.body);
     assert_eq!(avatar_owners(ctx.backend().as_ref()).await, ["carol"]);
+}
+
+#[tokio::test]
+async fn a_deleted_user_whose_avatar_the_bucket_keeps_is_not_shown_as_done() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = refusing_deletes(ctx(dir.path()), "avatars/");
+    let ctx = Arc::new(ctx);
+    gitquarry_test_support::user(&ctx, "carol", true).await;
+    gitquarry_test_support::user(&ctx, "alice", false).await;
+    avatar(&ctx, "alice").await;
+    let app = gitquarry_webui::webui::router(Arc::clone(&ctx));
+    let carol = Session::login(&app, "carol").await;
+
+    let fields = [("user_action", "delete_user"), ("username", "alice")];
+    let page = carol.post(&app, "/_users", &fields).await;
+
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    assert!(
+        page.body.contains("flash-err") && page.body.contains("avatar image"),
+        "{}",
+        page.body
+    );
+    let (alice, _etag) = access::get_user(ctx.backend().as_ref(), &ctx.cipher, "alice")
+        .await
+        .unwrap();
+    assert!(alice.is_none());
+    let audited = gitquarry_core::storage::audit::list_recent(&ctx.backend(), &ctx.cipher)
+        .await
+        .unwrap();
+    assert!(
+        audited.iter().any(|entry| entry.action == "user.delete_user"),
+        "{audited:?}"
+    );
 }

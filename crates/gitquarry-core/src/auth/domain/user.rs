@@ -22,6 +22,18 @@ use s3db::Entity;
 use s3db::txn::{self, TxnOp};
 use std::collections::BTreeMap;
 
+/// In the chain of an error of [`delete`] or [`remove_avatar`] that did the
+/// rest: only the avatar image is still in the bucket. Look for it with
+/// `anyhow::Error::is`, to tell it from a change that wasn't made.
+#[derive(Debug)]
+pub struct AvatarImageKept;
+
+impl std::fmt::Display for AvatarImageKept {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the avatar image is still in the bucket")
+    }
+}
+
 /// Creates a new user: bundles the namespace reservation (shared with
 /// [`crate::auth::entities::Group`] names), the pubkey/email claims if given,
 /// and the user object write itself into one create-only [`txn::run`]
@@ -185,7 +197,7 @@ pub async fn create(ctx: &AppContext, new_user: NewUser<'_>) -> Result<Option<Ca
 
 /// Revokes the user's federation tokens, deletes the user object (the one
 /// authoritative, fail-closed step — every lookup path stops finding them
-/// the instant it happens), then, best-effort, deletes their avatar image and
+/// the instant it happens), then deletes their avatar image and, best-effort,
 /// releases every index entry that pointed at them. Last, it forgets the
 /// copies s3db archived of user records that earlier versions deleted. A no-op
 /// if `username` doesn't exist, or if a concurrent call deletes it first: that
@@ -199,7 +211,8 @@ pub async fn create(ctx: &AppContext, new_user: NewUser<'_>) -> Result<Option<Ca
 /// edits, with nothing else touched. A failed purge of the archived copies,
 /// with the user already deleted: each copy holds the password hash, TOTP
 /// seed and recovery-code hashes, so the admin has to learn the deletion
-/// didn't finish.
+/// didn't finish. [`AvatarImageKept`], for the same reason, with all the rest
+/// done.
 pub async fn delete(ctx: &AppContext, username: &str) -> Result<()> {
     const MAX_ATTEMPTS: u32 = 5;
     let (Some(mut user), Some(mut etag)) = access::get_user(ctx.backend().as_ref(), &ctx.cipher, username).await?
@@ -236,7 +249,7 @@ pub async fn delete(ctx: &AppContext, username: &str) -> Result<()> {
     // Before the name is released: the next account to take it may store its own
     // image under it. Asked for even without an `avatar_content_type`, since an
     // upload that lost its write of the record leaves the image behind.
-    ctx.avatar_remote().delete_avatar(username).await;
+    let image = ctx.avatar_remote().delete_avatar(username).await;
     let _ = user.release_uid(ctx.backend().as_ref(), &ctx.cipher).await;
     for pubkey in &user.pubkeys {
         if let Ok(fp) = access::key_fingerprint(pubkey) {
@@ -257,7 +270,8 @@ pub async fn delete(ctx: &AppContext, username: &str) -> Result<()> {
     invalidate_cached_signatures(ctx).await;
     forget_deleted_history(ctx.backend().as_ref(), &User::COLLECTION)
         .await
-        .context("user deleted, but a sealed copy of deleted credentials is still in the bucket")
+        .context("user deleted, but a sealed copy of deleted credentials is still in the bucket")?;
+    image.context(AvatarImageKept)
 }
 
 /// Marks every cached commit-signature verdict stale, so the next render
@@ -1148,15 +1162,23 @@ pub async fn set_avatar(
 
 /// Self-service revert to the generated identicon. The metadata flip
 /// (`avatar_content_type = None`) is what actually stops the avatar from
-/// being served/shown — the blob delete is best-effort afterward, same
-/// "metadata first, blob cleanup can't corrupt anything if lost" ordering
+/// being served/shown — the blob is deleted afterward, same "metadata first,
+/// blob cleanup can't corrupt anything if lost" ordering
 /// `Remote::delete_asset` uses.
+///
+/// # Errors
+///
+/// The account couldn't be read or written, with nothing changed; or
+/// [`AvatarImageKept`], with the avatar already removed from it.
 pub async fn remove_avatar(ctx: &AppContext, username: &str, locale: gitquarry_i18n::Locale) -> Result<Cas> {
     let (mut user, etag) = require_user(ctx, username, locale).await?;
     user.avatar_content_type = None;
     let cas = access::put_user(ctx.backend().as_ref(), &ctx.cipher, &user, etag.as_deref()).await?;
     if cas == Cas::Ok {
-        ctx.avatar_remote().delete_avatar(username).await;
+        ctx.avatar_remote()
+            .delete_avatar(username)
+            .await
+            .context(AvatarImageKept)?;
     }
     Ok(cas)
 }

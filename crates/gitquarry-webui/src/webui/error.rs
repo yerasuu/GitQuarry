@@ -135,6 +135,11 @@ impl AppError {
 }
 
 impl AppError {
+    /// Whether an `E` is in the chain of the error, as `anyhow::Error::is` tells.
+    pub(crate) fn is<E: std::fmt::Display + std::fmt::Debug + Send + Sync + 'static>(&self) -> bool {
+        self.error.is::<E>()
+    }
+
     /// What the client is actually told, as opposed to what gets logged.
     ///
     /// A 4xx/503 message was written by this codebase for the person

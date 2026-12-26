@@ -274,3 +274,45 @@ async fn the_avatar_is_deleted_before_the_name_is_free() {
 
     assert_eq!(*left.lock().unwrap(), Some(Vec::new()));
 }
+
+/// Still the account's data, so whoever deleted it has to know, and so has the
+/// log. The account is gone all the same.
+#[test]
+fn an_avatar_the_bucket_keeps_is_told_and_logged() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = refusing_deletes(gitquarry_test_support::ctx(dir.path()), "avatars/");
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        account(&ctx, "alice", Some("alice@example.com")).await;
+        account(&ctx, "bob", None).await;
+        avatar(&ctx, "alice").await;
+        avatar(&ctx, "bob").await;
+    });
+
+    let logged = gitquarry_test_support::warnings(|| {
+        runtime.block_on(async {
+            let error = user::delete(&ctx, "alice").await.unwrap_err();
+            assert!(format!("{error:#}").contains("avatar"), "{error:#}");
+            user::remove_avatar(&ctx, "bob", Locale::En).await.unwrap_err();
+        });
+    });
+
+    for name in ["alice", "bob"] {
+        assert!(logged.contains(&format!("username=\"{name}\"")), "{logged}");
+    }
+    runtime.block_on(async {
+        let backend = ctx.backend();
+        let (user, _etag) = access::get_user(backend.as_ref(), &ctx.cipher, "alice").await.unwrap();
+        assert!(user.is_none());
+        assert!(
+            !access::namespace_reserved(backend.as_ref(), &ctx.cipher, "alice")
+                .await
+                .unwrap()
+        );
+        let (bob, _etag) = access::get_user(backend.as_ref(), &ctx.cipher, "bob").await.unwrap();
+        assert_eq!(bob.unwrap().avatar_content_type, None);
+    });
+}

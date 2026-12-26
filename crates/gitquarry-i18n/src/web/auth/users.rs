@@ -150,6 +150,10 @@ msg!(delete_user_confirm(username: &str) {
     Locale::Es => "¿eliminar la cuenta de '{username}'? no se puede deshacer.",
     Locale::En => "delete '{username}''s account? this cannot be undone.",
 });
+msg!(avatar_image_kept(username: &str) {
+    Locale::Es => "'{username}' se ha eliminado, pero la imagen de su avatar sigue en el bucket. `gitquarry fsck --apply` la borra; el log del servidor dice por qué se quedó.",
+    Locale::En => "'{username}' was deleted, but their avatar image is still in the bucket. `gitquarry fsck --apply` deletes it; the server log says why it stayed.",
+});
 msg!(remove_repo_perm_confirm(username: &str) {
     Locale::Es => "¿quitar este acceso a repo de '{username}'?",
     Locale::En => "remove this repo access from '{username}'?",

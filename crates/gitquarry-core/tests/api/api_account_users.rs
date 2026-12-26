@@ -622,3 +622,27 @@ async fn a_user_that_cannot_be_decrypted_fails_the_whole_list() {
 
     assert_eq!(page.status, StatusCode::INTERNAL_SERVER_ERROR, "{}", page.body);
 }
+
+/// The account is gone, so the audit trail says so, but not all of its data is.
+#[tokio::test]
+async fn a_deleted_user_whose_avatar_the_bucket_keeps_is_not_answered_as_done() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx =
+        gitquarry_test_support::undeletable::refusing_deletes(gitquarry_test_support::ctx(dir.path()), "avatars/");
+    let env = Env { ctx: Arc::new(ctx) };
+    let alice = env.user("alice", true).await;
+    let carol = env.user("carol", false).await;
+    avatar(&env.ctx, "carol").await;
+    let admin = env.token(&alice, &[ApiScope::AdminWrite]).await;
+
+    let page = env.call(Method::DELETE, &user_uri(&carol), &admin, None).await;
+
+    refused(&page, StatusCode::INTERNAL_SERVER_ERROR, "internal");
+    let told = json(&page);
+    assert!(told["message"].as_str().unwrap().contains("avatar"), "{told}");
+    assert!(told["hint"].as_str().unwrap().contains("fsck"), "{told}");
+    assert!(env.stored("carol").await.is_none());
+    let audited = audit::list_recent(&env.ctx.backend(), &env.ctx.cipher).await.unwrap();
+    let deleted = |entry: &&audit::AuditEntry| entry.action == "user.delete_user" && entry.target == "carol";
+    assert_eq!(audited.iter().filter(deleted).count(), 1);
+}

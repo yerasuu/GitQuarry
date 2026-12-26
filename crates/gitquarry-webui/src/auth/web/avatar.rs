@@ -405,8 +405,11 @@ pub(crate) async fn handler_avatar_delete_post(
     require_csrf(&headers, &form.csrf)?;
     let locale = effective_locale(&ctx, &headers).await;
 
-    let saved = domain::user::remove_avatar(&ctx, &me.username, locale).await?;
-    require_saved(saved, &headers, locale)?;
+    let removed = domain::user::remove_avatar(&ctx, &me.username, locale).await;
+    let image_kept = matches!(&removed, Err(e) if e.is::<domain::user::AvatarImageKept>());
+    if !image_kept {
+        require_saved(removed?, &headers, locale)?;
+    }
 
     gitquarry_core::storage::audit::record(
         ctx.backend().as_ref(),
@@ -417,6 +420,13 @@ pub(crate) async fn handler_avatar_delete_post(
         None,
     )
     .await;
+    if image_kept {
+        return Err(AppError::flash_back(
+            &headers,
+            "/_account/profile",
+            anyhow::anyhow!("{}", gitquarry_i18n::web::auth::avatar::image_kept(locale)),
+        ));
+    }
     Ok(Redirect::to("/_account/profile").into_response())
 }
 

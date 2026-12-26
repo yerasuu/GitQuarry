@@ -20,7 +20,7 @@ use axum::http::HeaderMap;
 use axum::response::{IntoResponse, Response};
 use gitquarry_core::auth::access;
 use gitquarry_core::auth::domain;
-use gitquarry_core::auth::domain::user::AlreadyClaimed;
+use gitquarry_core::auth::domain::user::{AlreadyClaimed, AvatarImageKept};
 use gitquarry_core::auth::entities::{Permission, User};
 use gitquarry_core::storage::Cas;
 use gitquarry_core::storage::settings;
@@ -177,7 +177,25 @@ pub(crate) async fn handler_users_post(
         _ => None,
     };
 
-    let action_result = apply_users_action(&ctx, &form, locale).await?;
+    let action_result = match apply_users_action(&ctx, &form, locale).await {
+        Err(e) if e.is::<AvatarImageKept>() => {
+            // The user is gone all the same, and the audit log has to say so.
+            gitquarry_core::storage::audit::record(
+                ctx.backend().as_ref(),
+                &ctx.cipher,
+                &actor,
+                "user.delete_user",
+                &form.username,
+                None,
+            )
+            .await;
+            Err(gitquarry_i18n::web::auth::users::avatar_image_kept(
+                locale,
+                &form.username,
+            ))
+        }
+        applied => applied?,
+    };
     let is_async = headers.contains_key(crate::webui::ASYNC_HEADER);
 
     // Async is different from the plain fallback below: neither target a

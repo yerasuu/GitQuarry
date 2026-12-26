@@ -9,7 +9,8 @@ use gitquarry_core::auth::domain::user::set_avatar;
 use gitquarry_core::storage::{Backend, Cas};
 use gitquarry_i18n::Locale;
 use gitquarry_test_support::interrupted::{Before, Interrupted};
-use gitquarry_test_support::{Session, ctx, post_form, send, user};
+use gitquarry_test_support::undeletable::refusing_deletes;
+use gitquarry_test_support::{Session, avatar, ctx, post_form, send, user};
 use std::sync::Arc;
 
 /// The page at `uri` for `session`, which must render.
@@ -190,7 +191,7 @@ async fn an_unreadable_avatar_answers_exactly_like_an_unknown_user() {
 
     ctx.backend().put_stream("avatars/alice", &source).await.unwrap();
     let corrupt = Session::get_as(&app, "/_avatar/alice", None).await;
-    ctx.avatar_remote().delete_avatar("alice").await;
+    ctx.avatar_remote().delete_avatar("alice").await.unwrap();
     let missing = Session::get_as(&app, "/_avatar/alice", None).await;
     for page in [corrupt, missing] {
         assert_eq!(page.status, unknown.status);
@@ -344,4 +345,33 @@ async fn an_avatar_that_lost_to_another_change_is_not_told_as_saved() {
 #[tokio::test]
 async fn an_avatar_removal_that_lost_to_another_change_is_not_told_as_done() {
     a_conflicting_avatar_change("/_account/profile/delete", false).await;
+}
+
+/// The account has no avatar any more, but its image is still stored.
+#[tokio::test]
+async fn an_avatar_removal_whose_image_the_bucket_keeps_says_so() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = Arc::new(refusing_deletes(ctx(dir.path()), "avatars/"));
+    user(&ctx, "alice", false).await;
+    avatar(&ctx, "alice").await;
+    let app = gitquarry_webui::webui::router(Arc::clone(&ctx));
+    let session = Session::login(&app, "alice").await;
+
+    let response = session.post(&app, "/_account/profile/delete", &[]).await;
+
+    assert_eq!(response.location(), "/_account/profile");
+    let cookies = format!("{}; {}", session.cookie, response.cookie("gq_flash"));
+    let html = Session::get_as(&app, "/_account/profile", Some(&cookies)).await.body;
+    assert!(html.contains("flash-err") && html.contains("its image"), "{html}");
+    let (user, _etag) = access::get_user(ctx.backend().as_ref(), &ctx.cipher, "alice")
+        .await
+        .unwrap();
+    assert_eq!(user.unwrap().avatar_content_type, None);
+    let audited = gitquarry_core::storage::audit::list_recent(&ctx.backend(), &ctx.cipher)
+        .await
+        .unwrap();
+    assert!(
+        audited.iter().any(|entry| entry.action == "avatar.remove"),
+        "{audited:?}"
+    );
 }
