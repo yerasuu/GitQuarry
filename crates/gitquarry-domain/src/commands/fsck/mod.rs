@@ -27,8 +27,8 @@
 //! group's team may have been given by mistake, see `team_grants`; the
 //! accounts that hold a private GPG key, which it removes, see `gpg_private_keys`; and the users
 //! and groups that lost the reservation of their name, addresses or keys, which
-//! `--apply` makes again, see `reservations`; and the avatar images of users that
-//! don't exist, which it deletes, see `orphan_avatars`; and the bytes of release
+//! `--apply` makes again, see `reservations`; and the avatar images that no
+//! user has in use, which it deletes, see `orphan_avatars`; and the bytes of release
 //! assets that no release lists, which it deletes a day after it first saw them,
 //! see `unlisted_assets`.
 //!
@@ -126,10 +126,11 @@ two accounts have, or that a repo took as its name, is only reported, and while
 a user's record can't be read no email or key is reserved, since it may be
 theirs: --apply exits 1 for each it had to leave.
 
-And it lists the avatar images of users that don't exist, which versions up to
-0.7 left in the bucket when they deleted a user. --apply deletes them, except on
-a backup's replica, and never one of a user whose record is there, readable or
-not.
+And it lists the avatar images that no user has in use: those of users that
+don't exist, which versions up to 0.7 left in the bucket when they deleted a
+user, and those that a user replaced or removed and the bucket kept. --apply
+deletes them, except on a backup's replica, and never one of a user whose record
+can't be read. A user uploading an avatar at that moment may have to try again.
 
 It also lists the bytes of release assets that neither a release nor its trash
 lists: the bucket kept them when the asset was deleted, or the server was killed
@@ -380,7 +381,7 @@ pub async fn run(rest: &[String]) -> Result<()> {
     if !apply {
         info!(
             "(dry-run -- run again with --apply to delete the placeholders, put back or release the former names, \
-             remove the redirects, leases, sister secrets, private GPG keys, avatar images of no user and, 24 hours \
+             remove the redirects, leases, sister secrets, private GPG keys, unused avatar images and, 24 hours \
              after a first --apply, release assets in no release, and restore the lost reservations)"
         );
         return Ok(());
