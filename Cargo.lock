@@ -1800,6 +1800,7 @@ dependencies = [
  "gitquarry-gpg",
  "gitquarry-i18n",
  "gitquarry-test-support",
+ "gitquarry-tracker",
  "gitquarry-wire",
  "hmac 0.13.0",
  "http-body-util",

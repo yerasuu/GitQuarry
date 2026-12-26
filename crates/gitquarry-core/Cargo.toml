@@ -108,6 +108,9 @@ gitquarry-federation = { workspace = true }
 # tests/backup/backup_restore_blobs.rs publishes and downloads real packages, so a
 # change to that crate's keys or records breaks the test, not a restore.
 gitquarry-artifacts = { workspace = true }
+# tests/backup/backup_never_back.rs numbers real issues and milestones, for the
+# same reason.
+gitquarry-tracker = { workspace = true }
 # tests/webhooks_delivery.rs captures every log line to check none carries a
 # webhook secret.
 tracing-subscriber = { workspace = true, features = ["fmt"] }

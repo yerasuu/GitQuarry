@@ -40,6 +40,7 @@
 
 use crate::backup::authenticate;
 use crate::backup::inventory::{self, Class};
+use crate::backup::never_back::{self, Sealed};
 use crate::backup::pager::KeyPages;
 use crate::backup::replica::DEFAULT_CONCURRENCY;
 use crate::backup::restore_redirects::{self, Held};
@@ -357,6 +358,10 @@ pub async fn restore_repo(
                         snapshot::restore_one(backup.as_ref(), cipher, live, cipher, &key, &live_key, size).await
                     }
                     (true, None) => snapshot::verify_one(backup.as_ref(), cipher, &key, size).await,
+                    (false, Some(live)) if never_back::applies_to(&live_key) => {
+                        let [from, to] = [backup.as_ref(), live].map(|backend| Sealed { backend, cipher });
+                        never_back::restore(from, &live_key, to, &live_key).await.map(|()| size)
+                    }
                     (false, dest) => copy_raw(backup.as_ref(), dest, cipher, &live_key, size).await,
                 };
                 Ok::<_, anyhow::Error>((live_key, outcome))

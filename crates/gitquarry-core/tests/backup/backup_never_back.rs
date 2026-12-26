@@ -1,16 +1,18 @@
-//! What a restore, or a replica of an older source, never takes back.
+//! What a restore, or a replica of an older source, never takes back: the
+//! bucket's reader floor and the counters that number a repo's items.
 
 use gitquarry_core::backup::inventory::{Class, Selection};
 use gitquarry_core::backup::replica;
 use gitquarry_core::backup::report::{BackupRun, Trigger};
-use gitquarry_core::backup::restore_repo::{Mode, restore_repo};
+use gitquarry_core::backup::restore_repo::{EntitySource, Mode, restore_repo};
 use gitquarry_core::backup::snapshot;
 use gitquarry_core::crypto::Cipher;
 use gitquarry_core::migrations::{self, READER_FLOOR, STREAM_READER_FLOOR, Step};
 use gitquarry_core::storage::entities::{RepoConfig, Visibility};
 use gitquarry_core::storage::uid::Uid;
-use gitquarry_core::storage::{Backend, settings};
+use gitquarry_core::storage::{Backend, lfs_locks, merge_requests, settings};
 use gitquarry_test_support::{backend, cipher};
+use gitquarry_tracker::storage::{issues, milestones};
 use std::sync::Arc;
 
 const DATA_VERSION: &str = ".conf/data-version.json";
@@ -87,6 +89,17 @@ impl Buckets {
             .await
             .unwrap();
         uid
+    }
+
+    /// The next issue, milestone, merge request and lock numbers.
+    async fn mint(&self, uid: &Uid) -> [u64; 4] {
+        let (live, cipher) = (self.live.as_ref(), &self.cipher);
+        [
+            issues::next_issue_number(live, cipher, uid).await.unwrap(),
+            milestones::next_milestone_number(live, cipher, uid).await.unwrap(),
+            merge_requests::next_mr_number(live, cipher, uid).await.unwrap(),
+            lfs_locks::next_lock_id(live, cipher, uid).await.unwrap(),
+        ]
     }
 }
 
@@ -169,4 +182,57 @@ async fn a_replica_of_an_older_source_keeps_its_floor() {
 
     let (_, floor) = data_version(buckets.backup.as_ref(), &buckets.cipher).await;
     assert_eq!(floor, STREAM_READER_FLOOR);
+}
+
+#[tokio::test]
+async fn numbers_taken_since_the_snapshot_are_not_given_again() {
+    let buckets = Buckets::new().await;
+    let uid = buckets.repo().await;
+    assert_eq!(buckets.mint(&uid).await, [1; 4]);
+    buckets.snapshot().await;
+    assert_eq!(buckets.mint(&uid).await, [2; 4]);
+    assert_eq!(buckets.mint(&uid).await, [3; 4]);
+
+    buckets.restore_snapshot().await;
+
+    assert_eq!(buckets.mint(&uid).await, [4; 4]);
+}
+
+#[tokio::test]
+async fn restoring_one_repo_does_not_rewind_its_numbers_either() {
+    for from_snapshot in [true, false] {
+        let buckets = Buckets::new().await;
+        let uid = buckets.repo().await;
+        assert_eq!(buckets.mint(&uid).await, [1; 4]);
+        buckets.replicate().await;
+        if from_snapshot {
+            buckets.snapshot().await;
+        }
+        assert_eq!(buckets.mint(&uid).await, [2; 4]);
+
+        let (backup, live) = (&buckets.backup, &buckets.live);
+        let report = restore_repo(backup, live, &buckets.cipher, &uid, None, Mode::Apply)
+            .await
+            .unwrap();
+
+        assert!(report.failures.is_empty(), "{report:?}");
+        assert_eq!(report.entities_from != EntitySource::Replica, from_snapshot);
+        assert_eq!(buckets.mint(&uid).await, [3; 4], "from a snapshot: {from_snapshot}");
+    }
+}
+
+/// A purged repo has none of its own left.
+#[tokio::test]
+async fn a_repo_that_is_gone_gets_its_numbers_back() {
+    let buckets = Buckets::new().await;
+    let uid = buckets.repo().await;
+    assert_eq!(buckets.mint(&uid).await, [1; 4]);
+    buckets.snapshot().await;
+    for (key, _) in buckets.live.list_prefix(&format!("repos/{uid}/")).await.unwrap() {
+        let _ = buckets.live.delete(&key).await.unwrap();
+    }
+
+    buckets.restore_snapshot().await;
+
+    assert_eq!(buckets.mint(&uid).await, [2; 4]);
 }

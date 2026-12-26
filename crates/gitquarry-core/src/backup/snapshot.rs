@@ -801,7 +801,7 @@ pub(crate) async fn verify_one(
 /// a failure for this key; nothing is written for it.
 ///
 /// A stream raises the live bucket's reader floor first, as an upload does.
-/// The floor never goes back to the snapshot's ([`never_back`]).
+/// Neither the floor nor a counter goes back to the snapshot's ([`never_back`]).
 pub(crate) async fn restore_one(
     snapshot: &dyn Backend,
     snapshot_cipher: &Cipher,
@@ -820,7 +820,7 @@ pub(crate) async fn restore_one(
             backend: dest,
             cipher: dest_cipher,
         };
-        never_back::restore(from, snapshot_key, live).await?;
+        never_back::restore(from, snapshot_key, live, live_key).await?;
         return Ok(size);
     }
     let Some(sealed) = fetch(snapshot, snapshot_key, size)
