@@ -357,13 +357,15 @@ async fn an_unindexed_grant_is_indexed_and_a_second_run_changes_nothing() {
     assert_eq!(rerun.changed, 0);
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 enum Fault {
     /// It loses its CAS to another writer.
     Loses,
     Fails,
     /// Not a write: every read after the first one fails.
     FailsReadAgain,
+    /// Not a write: another process stores this record right after the first read.
+    ChangesOnceRead(Vec<u8>),
 }
 
 /// The bucket, where the first write under `prefix` meets `fault`.
@@ -396,7 +398,13 @@ impl Backend for FaultyOnce {
         if matches!(self.fault, Fault::FailsReadAgain) && key.starts_with(&self.prefix) && !self.is_first(key) {
             anyhow::bail!("the store is having a bad day");
         }
-        self.inner.get(key).await
+        let read = self.inner.get(key).await?;
+        if let Fault::ChangesOnceRead(record) = &self.fault
+            && self.is_first(key)
+        {
+            replace(&self.inner, key, record.clone()).await;
+        }
+        Ok(read)
     }
 
     async fn put_cas(&self, key: &str, body: Vec<u8>, expected_etag: Option<&str>) -> anyhow::Result<Cas> {
@@ -772,7 +780,7 @@ async fn a_group_that_cannot_be_folded_keeps_its_access_and_its_migration_pendin
             group.unwrap()
         };
 
-        let faulty = FaultyOnce::over(&backend, ".conf/groups/acme", fault);
+        let faulty = FaultyOnce::over(&backend, ".conf/groups/acme", fault.clone());
         let applied = migrations::run_pending(&faulty, &cipher, migrations::Step::Rolling)
             .await
             .unwrap_or_else(|e| panic!("{fault:?} stops the start: {e:#}"));
@@ -790,5 +798,74 @@ async fn a_group_that_cannot_be_folded_keeps_its_access_and_its_migration_pendin
         let folded = stored("acme").await;
         assert!(folded.legacy_owners.is_empty(), "{fault:?}");
         assert_eq!(folded.members, BTreeMap::from([(alice.uid.clone(), Permission::Owner)]));
+    }
+}
+
+/// A process of an older release still edits teams while the migration runs.
+#[tokio::test]
+async fn a_scoped_team_changed_after_the_listing_is_not_folded_without_its_grants() {
+    for change in ["member", "repo", "team"] {
+        let dir = tempfile::tempdir().unwrap();
+        let backend = backend(dir.path());
+        let cipher = cipher();
+        let alice = store_user(&backend, &cipher, "alice").await;
+        let bob = store_user(&backend, &cipher, "bob").await;
+        let web = store_repo(&backend, &cipher, "acme/web").await;
+        let api = store_repo(&backend, &cipher, "acme/api").await;
+        let team = |name: &str, member: &User, repo: &Uid| Team {
+            name: name.to_string(),
+            members: BTreeSet::from([member.uid.clone()]),
+            permission: Permission::Developer,
+            repos: Some(BTreeSet::from([repo.clone()])),
+        };
+        let listed = store_legacy_group(&backend, &cipher, "acme", &[], vec![team("web", &bob, &web)]).await;
+
+        let mut changed = listed.clone();
+        let (gains, on) = match change {
+            "member" => {
+                changed.legacy_teams[0].members.insert(alice.uid.clone());
+                (&alice, &web)
+            }
+            "repo" => {
+                changed.legacy_teams[0].repos.as_mut().unwrap().insert(api.clone());
+                (&bob, &api)
+            }
+            _ => {
+                changed.legacy_teams.push(team("api", &alice, &api));
+                (&alice, &api)
+            }
+        };
+        let key = ".conf/groups/acme.json";
+        let (sealed, etag) = backend.get(key).await.unwrap();
+        let _ = access::put_group(backend.as_ref(), &cipher, &changed, etag.as_deref())
+            .await
+            .unwrap();
+        let sealed_change = replace(&backend, key, sealed).await;
+
+        let raced = FaultyOnce::over(&backend, key, Fault::ChangesOnceRead(sealed_change));
+        let applied = migrations::run_pending(&raced, &cipher, migrations::Step::Rolling)
+            .await
+            .unwrap();
+
+        assert_eq!(applied.last().unwrap().1.incomplete, 1, "{change}");
+        assert_eq!(version(&backend, &cipher).await, 0, "{change}");
+        let (kept, _etag) = access::get_group(backend.as_ref(), &cipher, "acme").await.unwrap();
+        assert_eq!(kept.unwrap(), changed, "{change}");
+
+        migrations::run_pending(&backend, &cipher, migrations::Step::Rolling)
+            .await
+            .unwrap();
+        assert_eq!(version(&backend, &cipher).await, migrations::PREVIOUS_RELEASE_REVISION);
+        let (user, _etag) = access::get_user(backend.as_ref(), &cipher, &gains.username)
+            .await
+            .unwrap();
+        assert_eq!(user.unwrap().repos.get(on), Some(&Permission::Developer), "{change}");
+        let (folded, _etag) = access::get_group(backend.as_ref(), &cipher, "acme").await.unwrap();
+        let folded = folded.unwrap();
+        assert!(folded.legacy_teams.is_empty(), "{change}");
+        assert!(
+            folded.members.is_empty(),
+            "{change}: a scoped team grants nothing group-wide"
+        );
     }
 }

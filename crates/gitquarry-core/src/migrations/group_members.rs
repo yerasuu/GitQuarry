@@ -123,9 +123,9 @@ pub async fn run(backend: &Arc<dyn Backend>, cipher: &Arc<Cipher>, mode: Mode) -
 }
 
 /// Rewrites one group with its legacy membership folded in. `false` if a
-/// concurrent edit won the CAS — the group's legacy fields are then still
-/// intact and still granting, so the caller reports it as incomplete and the
-/// next pass picks it up.
+/// concurrent edit won the CAS, or changed the teams since `group` was listed —
+/// the group's legacy fields are then still intact and still granting, so the
+/// caller reports it as incomplete and the next pass picks it up.
 ///
 /// Re-reads the group instead of writing the copy the caller already has:
 /// the listing that produced it is a bulk read with no etag, and folding is
@@ -143,6 +143,12 @@ async fn fold_members(backend: &Arc<dyn Backend>, cipher: &Arc<Cipher>, group: &
     };
     if fresh.legacy_owners.is_empty() && fresh.legacy_teams.is_empty() {
         return Ok(true);
+    }
+    // The scoped teams' grants were made from `group`: clearing teams that
+    // aren't those would drop the only record of a grant nobody made.
+    if fresh.legacy_teams != group.legacy_teams {
+        warn!(group = %group.uid, "a group's teams changed while they were being migrated, left for the next pass");
+        return Ok(false);
     }
     fresh.members = fresh.effective_members();
     fresh.legacy_owners.clear();
