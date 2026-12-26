@@ -23,6 +23,7 @@ use crate::app::{AppContext, REQUEST_BACKEND, ResolvedRepo};
 use crate::auth::access;
 use crate::auth::domain::pat::MAX_LIFETIME_DAYS;
 use crate::auth::entities::{Permission, User};
+use crate::auth::federation_token::TokenInUse;
 use crate::copy_slots::TooManyCopies;
 use crate::crypto::Cipher;
 use crate::domain::merge_request;
@@ -32,6 +33,7 @@ use crate::storage;
 use crate::storage::Backend;
 use crate::storage::entities::{OwnerRef, Visibility};
 use crate::storage::merge_requests;
+use crate::storage::remote::{AccessLost, WriteGuard};
 use crate::storage::thread::TailLimit;
 use crate::storage::uid::Uid;
 use crate::validate;
@@ -120,7 +122,10 @@ fn merge_request_error(what: &'static str, error: &anyhow::Error) -> Response {
             json_error(StatusCode::NOT_FOUND, refused.peer_message())
         }
         Some(refused) => json_error(StatusCode::UNPROCESSABLE_ENTITY, refused.peer_message()),
-        None => internal_failure(what, error),
+        None => match AccessLost::of(error) {
+            Some(lost) => json_error(StatusCode::UNPROCESSABLE_ENTITY, &lost.to_string()),
+            None => internal_failure(what, error),
+        },
     }
 }
 
@@ -629,6 +634,45 @@ struct MergeMergeRequestBody {
     merged_by: String,
     #[serde(default)]
     strategy: gitquarry_wire::MergeStrategy,
+    /// The token federation let the request in by; none from one that predates
+    /// this field.
+    #[serde(default)]
+    token: Option<TokenInUse>,
+}
+
+/// `target` for a merge federation asks for, which lands only if its account,
+/// its token and the repo still allow it then: git may take long over it.
+fn guarded_merge(ctx: &Arc<AppContext>, target: ResolvedRepo, by: &str, token: Option<TokenInUse>) -> ResolvedRepo {
+    let asked = Arc::new((by.to_string(), token, target.uid.clone()));
+    let ctx = Arc::clone(ctx);
+    let guard = WriteGuard::new(move || {
+        let (ctx, asked) = (Arc::clone(&ctx), Arc::clone(&asked));
+        REQUEST_BACKEND.scope(ctx.latest_backend(), async move {
+            let (by, token, uid) = asked.as_ref();
+            let backend = ctx.backend();
+            if let Some(token) = token
+                && !token.is_live(backend.as_ref(), &ctx.cipher).await?
+            {
+                return Err(AccessLost::Credential.into());
+            }
+            let config = ctx.remote_for_uid(uid).find_repo_config().await?;
+            let (config, _etag) = config
+                .filter(|(config, _etag)| config.deleted_at.is_none())
+                .ok_or(AccessLost::Repo)?;
+            let held = access::effective_permission_for(backend.as_ref(), &ctx.cipher, by, &config.full_name).await?;
+            if !merge_request::may_merge(held) {
+                return Err(AccessLost::Permission.into());
+            }
+            if config.archived {
+                return Err(AccessLost::Archived.into());
+            }
+            Ok(())
+        })
+    });
+    ResolvedRepo {
+        uid: target.uid,
+        remote: target.remote.guarded_by(guard),
+    }
 }
 
 /// Mirrors federation's own `core_client::MergeResult` (an `untagged` enum)
@@ -656,6 +700,7 @@ pub async fn handler_mr_merge(State(ctx): State<Arc<AppContext>>, body: Bytes) -
         Ok(target) => target,
         Err(resp) => return *resp,
     };
+    let target = guarded_merge(&ctx, target, &req.merged_by, req.token);
     match merge_request::merge(&ctx, &target, req.number, &req.merged_by, req.strategy, Locale::DEFAULT).await {
         Ok(merge_request::MergeOutcome::Merged(sha)) => {
             audit_federated(&ctx, &req.merged_by, "merge_request.merge", &req.repo, req.number).await;
@@ -711,7 +756,7 @@ fn fork_rejected(reason: impl Into<String>) -> Response {
 /// What the user who asked for the fork is told. A fetch failure carries
 /// git's command line and stderr, the peer's address and local paths, so
 /// only this server being busy (with fetches or with copies), the repo being
-/// empty and the owner's quota are passed on as they are.
+/// empty, the owner's quota and a lost namespace are passed on as they are.
 fn fork_failure_reason(peer: &str, repo: &str, error: &anyhow::Error) -> String {
     if let Some(busy) = error
         .chain()
@@ -727,6 +772,9 @@ fn fork_failure_reason(peer: &str, repo: &str, error: &anyhow::Error) -> String 
     }
     if let Some(over_quota) = error.downcast_ref::<OverQuota>() {
         return over_quota.to_string();
+    }
+    if let Some(lost) = AccessLost::of(error) {
+        return lost.to_string();
     }
     tracing::warn!(target: "gitquarry::internal_api", peer, repo, error = %without_contents(error), "couldn't fork from a peer");
     "couldn't copy the repo from the peer, try again later".to_string()
@@ -789,7 +837,7 @@ pub async fn handler_fork_from_remote(State(ctx): State<Arc<AppContext>>, body: 
     }
 }
 
-async fn fork_from_remote(ctx: &AppContext, req: ForkFromRemoteRequest) -> Response {
+async fn fork_from_remote(ctx: &Arc<AppContext>, req: ForkFromRemoteRequest) -> Response {
     match acting_user_controls_namespace(ctx, &req.acting_username, &req.dest_owner_kind, &req.dest_owner_uid).await {
         Ok(true) => {}
         Ok(false) => {
@@ -802,6 +850,22 @@ async fn fork_from_remote(ctx: &AppContext, req: ForkFromRemoteRequest) -> Respo
         "group" => OwnerRef::Group(req.dest_owner_uid.clone()),
         _ => return json_error(StatusCode::BAD_REQUEST, "invalid dest_owner_kind"),
     };
+    let asked = Arc::new((
+        req.acting_username.clone(),
+        req.dest_owner_kind.clone(),
+        req.dest_owner_uid.clone(),
+    ));
+    let guard_ctx = Arc::clone(ctx);
+    let guard = WriteGuard::new(move || {
+        let (ctx, asked) = (Arc::clone(&guard_ctx), Arc::clone(&asked));
+        async move {
+            let (username, kind, uid) = asked.as_ref();
+            match acting_user_controls_namespace(&ctx, username, kind, uid).await? {
+                true => Ok(()),
+                false => Err(AccessLost::Permission.into()),
+            }
+        }
+    });
     let seed = SeedFromRemote {
         source_git_base_url: &req.source_git_base_url,
         source_repo_name: &req.source_repo_name,
@@ -810,6 +874,7 @@ async fn fork_from_remote(ctx: &AppContext, req: ForkFromRemoteRequest) -> Respo
         description: req.description,
         peer_label: &req.peer_label,
         acting_username: &req.acting_username,
+        guard: Some(guard),
     };
     match seed_from_remote(ctx, seed, Locale::DEFAULT).await {
         Ok(Some(resolved)) => json_response(

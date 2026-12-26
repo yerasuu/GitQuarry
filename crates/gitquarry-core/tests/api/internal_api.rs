@@ -5,7 +5,7 @@ use axum::extract::{Query, State};
 use axum::http::StatusCode;
 use axum::response::Response;
 use gitquarry_core::auth::access;
-use gitquarry_core::auth::entities::User;
+use gitquarry_core::auth::entities::{Permission, User};
 use gitquarry_core::storage;
 use gitquarry_core::storage::entities::Visibility;
 use gitquarry_core::storage::{Backend, Cas};
@@ -449,7 +449,6 @@ async fn an_archived_repo_takes_no_merge_request_change_from_a_peer() {
 /// access; whoever merges from another instance gets neither.
 #[tokio::test]
 async fn a_peer_is_not_told_whose_approval_a_merge_is_missing() {
-    use gitquarry_core::auth::entities::Permission;
     use gitquarry_core::domain::{merge_request, repo};
     use gitquarry_i18n::Locale;
 
@@ -922,6 +921,88 @@ async fn repo_with_a_merge_request(
     (ctx, target)
 }
 
+async fn grant_bob(
+    ctx: &gitquarry_core::app::AppContext,
+    target: &gitquarry_core::app::ResolvedRepo,
+    permission: Option<Permission>,
+) {
+    let locale = gitquarry_i18n::Locale::En;
+    let _ = gitquarry_core::domain::repo::set_permission(ctx, &target.uid, "bob", permission, locale)
+        .await
+        .unwrap();
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Loss {
+    Nothing,
+    Token,
+    Account,
+    Grant,
+}
+
+/// Federation has let the merge in, and core stores the pack it needs while
+/// another process takes away what let it in.
+#[tokio::test]
+async fn a_peer_s_merge_lands_only_if_it_still_may_once_its_pack_is_stored() {
+    use gitquarry_federation::domain::token;
+
+    for loss in [Loss::Nothing, Loss::Token, Loss::Account, Loss::Grant] {
+        let dir = tempfile::tempdir().unwrap();
+        let (elsewhere, target) = repo_with_a_merge_request(&dir.path().join("elsewhere")).await;
+        gitquarry_test_support::account(&elsewhere, "bob", None).await;
+        grant_bob(&elsewhere, &target, Some(Permission::Developer)).await;
+        let (backend, cipher) = (elsewhere.backend(), &elsewhere.cipher);
+        let ceiling = token::Ceiling {
+            write: true,
+            merge: true,
+        };
+        let repos = [target.uid.clone()].into();
+        let created = token::create(backend.as_ref(), cipher, "bob", "peer", repos, ceiling, Some(1)).await;
+        let (token, _secret) = created.unwrap().unwrap();
+        let main = target.remote.get_manifest().await.unwrap().0.refs["refs/heads/main"].clone();
+        let held = gitquarry_test_support::leaving_client::HeldWrite::over(elsewhere.backend());
+        let server = Arc::new(gitquarry_core::app::AppContext {
+            backend: Arc::new(s3db::CachedBackend::new(held.clone(), s3db::CacheConfig::default())),
+            cipher: Arc::clone(cipher),
+            ..gitquarry_test_support::ctx(&dir.path().join("server"))
+        });
+        let body = serde_json::json!({
+            "repo": "acme/demo", "number": 1, "merged_by": "bob",
+            "token": {"uid": token.uid, "token_hash": token.token_hash, "expires_at": token.expires_at},
+        });
+        held.arm(".idx");
+        let mut merge = std::pin::pin!(handler_mr_merge(State(server), Bytes::from(body.to_string())));
+        tokio::select! {
+            answer = &mut merge => panic!("answered before its pack was stored: {}", answer.status()),
+            () = held.reached() => {}
+        }
+        match loss {
+            Loss::Nothing => {}
+            Loss::Token => assert!(
+                token::revoke(backend.as_ref(), cipher, "bob", token.uid.as_str())
+                    .await
+                    .unwrap()
+            ),
+            Loss::Account => gitquarry_core::auth::domain::user::delete(&elsewhere, "bob")
+                .await
+                .unwrap(),
+            Loss::Grant => grant_bob(&elsewhere, &target, None).await,
+        }
+        held.let_go();
+        let (status, json) = body_status(merge.await).await;
+
+        let landed = target.remote.get_manifest().await.unwrap().0.refs["refs/heads/main"] != main;
+        assert_eq!(landed, loss == Loss::Nothing, "{loss:?}: {status}: {json}");
+        if !landed {
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{loss:?}: {json}");
+            assert!(
+                json["error"].as_str().unwrap().contains("nothing was written"),
+                "{json}"
+            );
+        }
+    }
+}
+
 async fn detail(ctx: &Arc<gitquarry_core::app::AppContext>) -> gitquarry_wire::MrDetail {
     let resp = handler_mr_detail(State(Arc::clone(ctx)), query(&[("repo", "acme/demo"), ("number", "1")])).await;
     let (status, json) = body_status(resp).await;
@@ -1203,7 +1284,9 @@ async fn a_peer_s_comment_or_description_over_64_kib_is_refused() {
 #[tokio::test]
 async fn what_a_peer_s_token_writes_is_audited_under_its_account() {
     let dir = tempfile::tempdir().unwrap();
-    let (ctx, _target) = repo_with_a_merge_request(dir.path()).await;
+    let (ctx, target) = repo_with_a_merge_request(dir.path()).await;
+    gitquarry_test_support::account(&ctx, "bob", None).await;
+    grant_bob(&ctx, &target, Some(Permission::Developer)).await;
     let bytes = |json: serde_json::Value| Bytes::from(serde_json::to_vec(&json).unwrap());
     let comment = async |number: u64| {
         let form = serde_json::json!({ "repo": "acme/demo", "number": number, "author": "bob", "body": "hi" });

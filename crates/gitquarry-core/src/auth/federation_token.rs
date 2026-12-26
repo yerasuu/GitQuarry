@@ -10,6 +10,7 @@ use crate::storage::INDEX_PREFIX;
 use crate::storage::history::{forget_deleted_history_except, names_with_deleted_history};
 use anyhow::Context;
 use gitquarry_wire::ipc::SignedRequestBuilderExt;
+use gitquarry_wire::time::{format_unix_secs, unix_secs};
 use gitquarry_wire::{Uid, without_contents};
 use s3db::{Backend, Cipher, Collection, Entity, ErrorKind};
 use serde::{Deserialize, Serialize};
@@ -149,6 +150,28 @@ struct StoredToken {
     #[serde(default)]
     #[entity(index)]
     token_hash: String,
+}
+
+/// A federation token as the request it let in names it to core, to tell later
+/// whether it still counts.
+#[derive(Deserialize)]
+pub(crate) struct TokenInUse {
+    uid: Uid,
+    token_hash: String,
+    #[serde(default)]
+    expires_at: Option<String>,
+}
+
+impl TokenInUse {
+    /// Whether `backend` still has it and it hasn't expired.
+    pub(crate) async fn is_live(&self, backend: &dyn Backend, cipher: &Cipher) -> anyhow::Result<bool> {
+        let now = format_unix_secs(unix_secs());
+        if self.expires_at.as_ref().is_some_and(|at| *at <= now) {
+            return Ok(false);
+        }
+        let (stored, _etag) = StoredToken::get(backend, cipher, self.uid.as_str()).await?;
+        Ok(stored.is_some_and(|stored| stored.token_hash == self.token_hash))
+    }
 }
 
 /// [`revoke_tokens_of`] for a server without federation: its tokens stay in

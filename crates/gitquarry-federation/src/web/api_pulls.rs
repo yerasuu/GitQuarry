@@ -76,7 +76,7 @@ async fn authorize(
     headers: &HeaderMap,
     repo: &str,
     action: Action,
-) -> Result<String, Box<Response>> {
+) -> Result<(String, AccessToken), Box<Response>> {
     let Some(secret) = bearer_token(headers) else {
         return Err(Box::new(json_error(
             StatusCode::UNAUTHORIZED,
@@ -121,7 +121,7 @@ async fn authorize(
         Err(e) => return Err(Box::new(upstream_error(StatusCode::BAD_GATEWAY, "authorization", &e))),
     }
     access::touch_token_last_used(state.backend.as_ref(), &state.cipher, &token).await;
-    Ok(owner)
+    Ok((owner, token))
 }
 
 /// A `Public` repo needs no token at all — same visibility bypass core's
@@ -224,7 +224,7 @@ pub(crate) async fn handler_create_post(State(state): State_, headers: HeaderMap
         return json_error(StatusCode::BAD_REQUEST, "invalid JSON body");
     };
     let owner = match authorize(&state, &headers, &form.repo, Action::Propose).await {
-        Ok(owner) => owner,
+        Ok((owner, _token)) => owner,
         Err(resp) => return *resp,
     };
     let source_repo = match form.source_repo.trim() {
@@ -271,7 +271,7 @@ pub(crate) async fn handler_comment_post(State(state): State_, headers: HeaderMa
         return json_error(StatusCode::BAD_REQUEST, "invalid JSON body");
     };
     let owner = match authorize(&state, &headers, &form.repo, Action::Propose).await {
-        Ok(owner) => owner,
+        Ok((owner, _token)) => owner,
         Err(resp) => return *resp,
     };
     match state
@@ -296,13 +296,13 @@ pub(crate) async fn handler_merge_post(State(state): State_, headers: HeaderMap,
     let Ok(form) = serde_json::from_slice::<MergeBody>(&body) else {
         return json_error(StatusCode::BAD_REQUEST, "invalid JSON body");
     };
-    let owner = match authorize(&state, &headers, &form.repo, Action::Merge).await {
-        Ok(owner) => owner,
+    let (owner, token) = match authorize(&state, &headers, &form.repo, Action::Merge).await {
+        Ok(allowed) => allowed,
         Err(resp) => return *resp,
     };
     match state
         .core
-        .merge_merge_request(&form.repo, form.number, &owner, form.strategy)
+        .merge_merge_request(&form.repo, form.number, &owner, form.strategy, &token)
         .await
     {
         Ok(outcome) => json_response(StatusCode::OK, &outcome),

@@ -83,6 +83,7 @@ async fn seed_from_remote_copies_a_real_repo_from_a_real_remote() {
             description: Some("forked description".to_string()),
             peer_label: "instance-b",
             acting_username: "alice",
+            guard: None,
         },
         gitquarry_i18n::Locale::En,
     )

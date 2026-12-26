@@ -15,7 +15,7 @@ use crate::app::{AppContext, ResolvedRepo};
 use crate::auth::access;
 use crate::owner_quota::{self, OverQuota};
 use crate::storage::entities::{OwnerRef, PeerOrigin, RepoConfig, Visibility};
-use crate::storage::remote::Manifest;
+use crate::storage::remote::{Manifest, WriteGuard};
 use anyhow::{Context, Result};
 use gitquarry_wire::time::unix_secs;
 
@@ -28,6 +28,8 @@ pub struct SeedFromRemote<'a> {
     pub peer_label: &'a str,
     /// Whose [`crate::copy_slots`] the fork counts against.
     pub acting_username: &'a str,
+    /// Asked once all of it is fetched and stored, before the repo exists.
+    pub guard: Option<WriteGuard>,
 }
 
 /// The source has no refs, so there is nothing to copy: a fork of it would be
@@ -71,6 +73,7 @@ pub async fn seed_from_remote(
         description,
         peer_label,
         acting_username,
+        guard,
     } = seed;
     // From before the fetch: a second try would otherwise fetch and pack the
     // same repo again beside the first.
@@ -163,9 +166,15 @@ pub async fn seed_from_remote(
         issue_priorities: Vec::new(),
         issue_kinds: Vec::new(),
     };
-    let upload = dest
-        .remote
-        .upload_pack(&pack.base_name, &pack.pack_path, &pack.idx_path);
+    let upload = async {
+        dest.remote
+            .upload_pack(&pack.base_name, &pack.pack_path, &pack.idx_path)
+            .await?;
+        match guard {
+            Some(guard) => guard.check().await,
+            None => Ok(()),
+        }
+    };
     let stored = super::new_repo::store(ctx, &dest, &new_config, &manifest, locale, upload).await?;
     Ok(stored.then_some(dest))
 }

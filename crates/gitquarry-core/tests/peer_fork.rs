@@ -130,6 +130,7 @@ impl Peer {
             description: None,
             peer_label: PEER,
             acting_username: "alice",
+            guard: None,
         };
         seed_from_remote(ctx, seed, Locale::En).await
     }
@@ -293,6 +294,28 @@ async fn an_empty_repo_is_not_forked() {
     };
 
     assert!(err.to_string().contains("empty"), "{err:#}");
+    assert!(ctx.resolve_repo("alice/demo").await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn a_fork_whose_account_is_deleted_during_the_fetch_does_not_appear() {
+    let dir = tempfile::tempdir().unwrap();
+    let peer = Peer::start(&dir.path().join("b")).await;
+    peer.commit("hello\n").await;
+    let ctx = Arc::new(lab_peers(&dir.path().join("a")));
+    let alice = account(&ctx, "alice", None).await;
+    let body = fork_request(&peer.url, &alice.uid);
+
+    peer.verdict.send_replace(Verdict::Hold);
+    let call = tokio::spawn(handler_fork_from_remote(State(Arc::clone(&ctx)), body));
+    peer.asked.notified().await;
+    gitquarry_core::auth::domain::user::delete(&ctx, "alice").await.unwrap();
+    peer.verdict.send_replace(Verdict::Serve);
+
+    let answer = call.await.unwrap();
+    let answer = axum::body::to_bytes(answer.into_body(), usize::MAX).await.unwrap();
+    let answer = String::from_utf8_lossy(&answer);
+    assert!(answer.contains("nothing was written"), "{answer}");
     assert!(ctx.resolve_repo("alice/demo").await.unwrap().is_none());
 }
 

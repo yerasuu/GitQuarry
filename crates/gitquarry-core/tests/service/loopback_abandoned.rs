@@ -2,7 +2,9 @@
 //! do, once core has started on it: what it asked for is still finished.
 
 use gitquarry_core::app::AppContext;
+use gitquarry_core::auth::entities::Permission;
 use gitquarry_core::domain::merge_request;
+use gitquarry_core::domain::repo::set_permission;
 use gitquarry_core::events::{MergeRequestAction, RepoEvent};
 use gitquarry_core::storage::audit;
 use gitquarry_core::storage::merge_requests::MrStatus;
@@ -59,6 +61,10 @@ async fn a_peer_s_merge_is_finished_after_federation_gave_up() {
     let dir = tempfile::tempdir().unwrap();
     let (held, ctx) = held_ctx(dir.path());
     let target = repo(&ctx, "acme/demo").await;
+    account(&ctx, "bob", None).await;
+    let _ = set_permission(&ctx, &target.uid, "bob", Some(Permission::Developer), Locale::En)
+        .await
+        .unwrap();
     let work = Work::new().await;
     work.commit(&[("f.txt", "one\n")], "first").await;
     git(work.path(), &["switch", "-q", "-c", "feature"]).await;
@@ -86,7 +92,7 @@ async fn a_peer_s_merge_is_finished_after_federation_gave_up() {
     .await;
     let url = format!("http://{bind}/_internal/merge-requests/merge");
 
-    let merge = json!({ "repo": "acme/demo", "number": 1, "merged_by": "bob@peer" });
+    let merge = json!({ "repo": "acme/demo", "number": 1, "merged_by": "bob" });
     // The stamp of the last push, the first write after the branch has moved.
     give_up(&ctx, &held, &url, &merge, "/config.json").await;
 

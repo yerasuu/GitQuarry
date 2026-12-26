@@ -5,6 +5,7 @@
 //! `X-Internal-Token` header, matching the middleware
 //! `gitquarry-core`'s `internal_api` module enforces.
 
+use crate::entities::AccessToken;
 use anyhow::{Context, Result, bail};
 use axum::http::{HeaderMap, StatusCode};
 use gitquarry_wire::ipc::{FORK_REQUEST_TIMEOUT, LOOPBACK_REQUEST_TIMEOUT, SignedRequestBuilderExt};
@@ -375,13 +376,22 @@ impl CoreClient {
         number: u64,
         merged_by: &str,
         strategy: gitquarry_wire::MergeStrategy,
+        token: &AccessToken,
     ) -> Result<MergeResult> {
+        /// Core looks for it again right before the merge lands.
+        #[derive(Serialize)]
+        struct Token<'a> {
+            uid: &'a Uid,
+            token_hash: &'a str,
+            expires_at: Option<&'a str>,
+        }
         #[derive(Serialize)]
         struct Req<'a> {
             repo: &'a str,
             number: u64,
             merged_by: &'a str,
             strategy: gitquarry_wire::MergeStrategy,
+            token: Token<'a>,
         }
         self.post_json(
             &["merge-requests", "merge"],
@@ -390,6 +400,11 @@ impl CoreClient {
                 number,
                 merged_by,
                 strategy,
+                token: Token {
+                    uid: &token.uid,
+                    token_hash: &token.token_hash,
+                    expires_at: token.expires_at.as_deref(),
+                },
             },
         )
         .await
