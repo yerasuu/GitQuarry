@@ -111,15 +111,23 @@ async fn pass_repo(inner: &Arc<Inner>, uid: &Uid, now: u64, sends: &mut JoinSet<
             continue;
         };
         let collection = record::deliveries(uid, &hook_id);
-        let (Some(mut delivery), Some(etag)) = collection
+        let mut found = collection
             .get::<Delivery>(backend.as_ref(), &ctx.cipher, id.as_str())
-            .await?
-        else {
-            queue::drop_pointer(ctx, uid, &hook_id, &id).await;
+            .await?;
+        if !matches!(&found, (Some(delivery), _) if delivery.status == DeliveryStatus::Pending) {
+            // Past the read cache, which may hold it as it was before another
+            // process redelivered it. One read as pending needs no such care: the
+            // claim below is conditional.
+            found = collection
+                .get::<Delivery>(ctx.latest_backend().as_ref(), &ctx.cipher, id.as_str())
+                .await?;
+        }
+        let (Some(mut delivery), Some(etag)) = found else {
+            queue::retire_pointer(ctx, uid, &hook_id, &id).await;
             continue;
         };
         if delivery.status != DeliveryStatus::Pending {
-            queue::drop_pointer(ctx, uid, &hook_id, &id).await;
+            queue::retire_pointer(ctx, uid, &hook_id, &id).await;
             continue;
         }
         let due_at = delivery.next_attempt_at_ms.max(delivery.claimed_until_ms);
@@ -145,7 +153,7 @@ async fn pass_repo(inner: &Arc<Inner>, uid: &Uid, now: u64, sends: &mut JoinSet<
         let Some(stored) = stored else {
             let key = collection.key(id.as_str())?;
             crate::storage::all_deleted(backend.delete(&key).await?)?;
-            queue::drop_pointer(ctx, uid, &hook_id, &id).await;
+            queue::retire_pointer(ctx, uid, &hook_id, &id).await;
             continue;
         };
         // A redelivery was asked for by hand, whatever the webhook subscribes to.
@@ -166,7 +174,7 @@ async fn pass_repo(inner: &Arc<Inner>, uid: &Uid, now: u64, sends: &mut JoinSet<
                 .await?
                 == Cas::Ok
             {
-                queue::drop_pointer(ctx, uid, &hook_id, &id).await;
+                queue::retire_pointer(ctx, uid, &hook_id, &id).await;
             } else {
                 next = now;
             }
@@ -302,11 +310,11 @@ async fn settle(
                 *at = (*at).min(delivery.next_attempt_at_ms);
             }
             DeliveryStatus::Succeeded => {
-                queue::drop_pointer(ctx, uid, hook_id, id).await;
+                queue::retire_pointer(ctx, uid, hook_id, id).await;
                 account(inner, uid, hook_id, Verdict::Succeeded).await?;
             }
             DeliveryStatus::Failed => {
-                queue::drop_pointer(ctx, uid, hook_id, id).await;
+                queue::retire_pointer(ctx, uid, hook_id, id).await;
                 account(inner, uid, hook_id, Verdict::Failed).await?;
             }
         }

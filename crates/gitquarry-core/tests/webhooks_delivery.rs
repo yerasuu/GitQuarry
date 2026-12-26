@@ -17,6 +17,7 @@ use gitquarry_core::webhooks::delivery::{
     MAX_PAYLOAD_BYTES, RedeliverError, retry_delay,
 };
 use gitquarry_core::webhooks::{DestinationPolicy, Resolver, WebhookEvent, WebhookId};
+use gitquarry_test_support::interrupted::{Before, Interrupted};
 use hmac::{Hmac, KeyInit, Mac};
 use sha2::Sha256;
 use std::collections::{BTreeSet, HashMap};
@@ -828,6 +829,83 @@ async fn a_webhook_another_process_disabled_or_deleted_receives_nothing_more() {
     assert_eq!(engine.poll().await.unwrap(), 0, "deleted");
 
     assert_eq!(rx.count(), sent);
+}
+
+/// The worker's cache still has the delivery as failed, and its queue entry is
+/// the only thing that would ever send it.
+#[tokio::test]
+async fn a_redelivery_asked_for_in_another_process_is_sent_despite_the_cache() {
+    let s = setup().await;
+    let rx = Receiver::start(|_| Reply::Status(200)).await;
+    let uid = &s.repo.uid;
+    let id = hook(&s.ctx, uid, rx.port(), &[WebhookEvent::Push], &s.resolver).await;
+    let dir = tempfile::tempdir().unwrap();
+    let engine = engine_with_the_webhook_cached(&s, dir.path()).await;
+    let url = format!("http://receiver.invalid:{}/hook", rx.port());
+    let set_active = async |active| {
+        let changes = WebhookChanges {
+            url: &url,
+            events: BTreeSet::from([WebhookEvent::Push]),
+            active,
+        };
+        webhook::update(&s.ctx, uid, &id, changes, s.resolver.as_ref())
+            .await
+            .unwrap();
+    };
+    set_active(false).await;
+    assert_eq!(engine.poll().await.unwrap(), 0);
+    set_active(true).await;
+    let listed = summaries(&s.ctx, uid, &id).await;
+    let failed = listed.iter().find(|d| d.status == DeliveryStatus::Failed).unwrap();
+
+    delivery::redeliver(&s.ctx, uid, &id, &failed.id).await.unwrap();
+    s.clock.advance(Duration::from_secs(5));
+
+    assert_eq!(engine.poll().await.unwrap(), 1);
+    assert_eq!(rx.count(), 2);
+}
+
+/// Its entry is still queued then, so the redelivery adds none, and the worker
+/// is about to delete that one.
+#[tokio::test]
+async fn a_redelivery_asked_for_as_the_delivery_leaves_the_queue_is_sent() {
+    let s = setup().await;
+    let rx = Receiver::start(|_| Reply::Status(200)).await;
+    let uid = &s.repo.uid;
+    let id = hook(&s.ctx, uid, rx.port(), &[WebhookEvent::Push], &s.resolver).await;
+    s.engine.enqueue(&push(uid)).await.unwrap();
+    let delivery_id = summaries(&s.ctx, uid, &id).await.remove(0).id;
+    let queued = keys(&s.ctx, &format!("repos/{uid}/webhook-queue/")).await;
+    assert_eq!(queued.len(), 1, "{queued:?}");
+    let redelivery = {
+        let (ctx, uid, id, delivery_id) = (Arc::clone(&s.ctx), uid.clone(), id.clone(), delivery_id.clone());
+        async move {
+            delivery::redeliver(&ctx, &uid, &id, &delivery_id).await.unwrap();
+        }
+    };
+    let bucket = Arc::new(Interrupted::new(
+        s.ctx.backend(),
+        Before::Delete,
+        queued[0].as_str(),
+        redelivery,
+    ));
+    let dir = tempfile::tempdir().unwrap();
+    let worker = AppContext {
+        webhooks: policy(),
+        backend: bucket.clone(),
+        ..gitquarry_test_support::ctx(dir.path())
+    };
+    let engine = Engine::new(Arc::new(worker), s.resolver.clone(), s.clock.clone());
+    engine.recover().await.unwrap();
+
+    assert_eq!(engine.poll().await.unwrap(), 1);
+    assert!(bucket.happened().await);
+    s.clock.advance(Duration::from_secs(5));
+    assert_eq!(drain(&engine, &s.clock).await, 1);
+
+    assert_eq!(rx.count(), 2);
+    let sent = summaries(&s.ctx, uid, &id).await.remove(0);
+    assert_eq!((sent.status, sent.redelivery), (DeliveryStatus::Succeeded, true));
 }
 
 #[tokio::test]

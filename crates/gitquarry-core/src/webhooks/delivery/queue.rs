@@ -1,4 +1,4 @@
-use super::record::{self, Delivery, DeliveryId};
+use super::record::{self, Delivery, DeliveryId, DeliveryStatus};
 use super::{HOOKS_CACHE_TTL, Inner, KEEP_DELIVERIES, payload};
 use crate::app::AppContext;
 use crate::domain::webhook;
@@ -174,9 +174,37 @@ pub(super) async fn enqueue_pointer(
     Ok(())
 }
 
+/// Takes a delivery with no attempts left off the queue, unless it is
+/// redelivered meanwhile: a redelivery that finds the pointer still there adds
+/// none, so the record is read again, past the read cache, once the pointer is
+/// gone.
+pub(super) async fn retire_pointer(ctx: &AppContext, repo_uid: &Uid, webhook_id: &WebhookId, id: &DeliveryId) {
+    drop_pointer(ctx, repo_uid, webhook_id, id).await;
+    let latest = record::deliveries(repo_uid, webhook_id)
+        .get::<Delivery>(ctx.latest_backend().as_ref(), &ctx.cipher, id.as_str())
+        .await;
+    match latest {
+        Ok((Some(delivery), _)) if delivery.status == DeliveryStatus::Pending => {}
+        Ok(_) => return,
+        // Queued again just in case: a later pass drops it if it is over.
+        Err(e) => {
+            tracing::warn!(target: "gitquarry::webhooks", repo = %repo_uid, delivery = %id,
+                error = %without_contents(&e), "couldn't tell whether a webhook delivery was asked for again");
+        }
+    }
+    let requeued = async {
+        enqueue_pointer(ctx, repo_uid, webhook_id, id).await?;
+        mark_repo(ctx, repo_uid).await
+    };
+    if let Err(e) = requeued.await {
+        tracing::error!(target: "gitquarry::webhooks", repo = %repo_uid, delivery = %id,
+            error = %without_contents(&e), "a webhook delivery may be pending and couldn't be queued again");
+    }
+}
+
 /// Raw deletes, never `Collection::delete`: a pointer holds nothing worth
 /// archiving, and a tombstone per finished delivery would grow forever.
-pub(super) async fn drop_pointer(ctx: &AppContext, repo_uid: &Uid, webhook_id: &WebhookId, id: &DeliveryId) {
+async fn drop_pointer(ctx: &AppContext, repo_uid: &Uid, webhook_id: &WebhookId, id: &DeliveryId) {
     let key = record::queue(repo_uid).key(&record::queue_name(webhook_id, id));
     let deleted = match key {
         Ok(key) => ctx.backend().delete(&key).await.map(|_| ()),
