@@ -26,7 +26,7 @@ static HOOKS_GENERATION: AtomicU64 = AtomicU64::new(0);
 /// recovery sweep; same reason for being process-wide.
 pub(super) static REQUEUES: AtomicU64 = AtomicU64::new(0);
 
-/// Repos whose subscriptions are cached; past this the cache starts over.
+/// Repos whose subscriptions are cached; past this the oldest goes.
 const MAX_CACHED_REPOS: usize = 4096;
 
 pub(crate) fn hooks_changed() {
@@ -40,6 +40,10 @@ pub(super) struct Subscriptions {
 }
 
 impl Subscriptions {
+    fn is_current(&self, generation: u64) -> bool {
+        self.generation == generation && self.fetched.elapsed() < HOOKS_CACHE_TTL
+    }
+
     fn subscribed(&self, kind: WebhookEvent) -> Vec<WebhookId> {
         self.hooks
             .iter()
@@ -57,8 +61,7 @@ async fn subscribed(inner: &Inner, repo_uid: &Uid, kind: WebhookEvent) -> anyhow
     {
         let cache = inner.hooks.read().unwrap_or_else(PoisonError::into_inner);
         if let Some(cached) = cache.get(repo_uid)
-            && cached.generation == generation
-            && cached.fetched.elapsed() < HOOKS_CACHE_TTL
+            && cached.is_current(generation)
         {
             return Ok(cached.subscribed(kind));
         }
@@ -78,8 +81,17 @@ async fn subscribed(inner: &Inner, repo_uid: &Uid, kind: WebhookEvent) -> anyhow
     };
     let ids = entry.subscribed(kind);
     let mut cache = inner.hooks.write().unwrap_or_else(PoisonError::into_inner);
-    if cache.len() >= MAX_CACHED_REPOS {
-        cache.clear();
+    if cache.len() >= MAX_CACHED_REPOS && !cache.contains_key(repo_uid) {
+        // Not `generation`: a webhook may have changed during the listing, and
+        // what others cached since is the newest there is.
+        let latest = HOOKS_GENERATION.load(Ordering::Acquire);
+        cache.retain(|_, cached| cached.is_current(latest));
+        if cache.len() >= MAX_CACHED_REPOS {
+            let oldest = cache.iter().min_by_key(|(_, cached)| cached.fetched);
+            if let Some(oldest) = oldest.map(|(uid, _)| uid.clone()) {
+                cache.remove(&oldest);
+            }
+        }
     }
     cache.insert(repo_uid.clone(), entry);
     Ok(ids)
