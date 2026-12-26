@@ -899,13 +899,18 @@ pub async fn run(rest: &[String]) -> Result<()> {
     // point serving just the other. The signal is how `docker stop`/`podman
     // stop` (SIGTERM) and Ctrl-C (SIGINT) ask for a clean exit; the drain
     // must fit inside the runtime's stop timeout, or it SIGKILLs first.
-    tokio::select! {
-        ended = &mut ssh_server => return server_ended("the ssh:// server", ended),
-        ended = &mut web_server => return server_ended("the HTTP server", ended),
-        () = signals.recv() => {}
+    let served = async {
+        tokio::select! {
+            ended = &mut ssh_server => return server_ended("the ssh:// server", ended),
+            ended = &mut web_server => return server_ended("the HTTP server", ended),
+            () = signals.recv() => {}
+        }
+        crate::shutdown::withdraw(&ctx.shutdown, shutdown_unready, &mut signals).await?;
+        crate::shutdown::drain(&ctx.shutdown, shutdown_grace, &mut signals).await
     }
-    crate::shutdown::withdraw(&ctx.shutdown, shutdown_unready, &mut signals).await?;
-    crate::shutdown::drain(&ctx.shutdown, shutdown_grace, &mut signals).await
+    .await;
+    ctx.events.close();
+    served
 }
 
 const INIT_THEN_ADMIN: &str = "run `gitquarry init` and `gitquarry admin create NAME`";

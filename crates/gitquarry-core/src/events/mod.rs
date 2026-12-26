@@ -167,6 +167,16 @@ impl EventBus {
     pub fn register(&self, consumer: Consumer) {
         self.consumers.lock().expect("event bus mutex poisoned").push(consumer);
     }
+
+    /// Drops every consumer: later events reach nobody. Consumers hold the
+    /// [`AppContext`] that holds this bus, so without this the context, and
+    /// the backend whose drop deletes its cache directory, outlive the server.
+    pub fn close(&self) {
+        // Dropped after the lock is released: a consumer's drop may free the
+        // last context, bus included.
+        let consumers = std::mem::take(&mut *self.consumers.lock().expect("event bus mutex poisoned"));
+        drop(consumers);
+    }
 }
 
 pub fn emit(ctx: &AppContext, event: RepoEvent) {

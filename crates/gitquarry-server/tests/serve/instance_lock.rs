@@ -230,6 +230,23 @@ async fn each_instance_keeps_its_own_disk_cache() {
     assert_eq!(caches_in(&cache_of("blue")), blue_cache, "blue's cache was emptied");
 }
 
+/// A cache of its own per start, of up to `max_bytes`: one left behind by each
+/// stop would stay for good, unless the next server uses the same directory.
+#[tokio::test]
+async fn a_clean_stop_deletes_the_disk_cache() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    let cache = root.join("s3db");
+    seed(root, &format!("{DISK_CACHE}dir = {:?}\n", cache.to_string_lossy())).await;
+
+    let mut server = Server::start(root, "blue", &root.join("mirrors")).await;
+    assert_eq!(caches_in(&cache).len(), 1, "{}", server.log());
+    server.signal("-TERM");
+    let status = server.wait_exit(Duration::from_secs(30)).await;
+    assert!(status.success(), "{status}:\n{}", server.log());
+    assert_eq!(caches_in(&cache), Vec::<u64>::new(), "{}", server.log());
+}
+
 /// Two instances pointed at one absolute cache dir: the second one refuses
 /// instead of emptying the first one's cache.
 #[tokio::test]
