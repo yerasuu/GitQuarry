@@ -9,7 +9,7 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
-use gitquarry_core::app::{AppContext, FederationLink, ResolvedRepo};
+use gitquarry_core::app::{AppContext, FederationLink, REQUEST_BACKEND, ResolvedRepo};
 use gitquarry_core::auth::access;
 use gitquarry_core::auth::domain::pat::{self, Lifetime};
 use gitquarry_core::auth::domain::user as accounts;
@@ -387,6 +387,91 @@ async fn an_lfs_object_goes_by_the_quota_of_when_it_is_in() {
 
     assert_over_quota(&page);
     assert!(!w.holds("hello").await);
+}
+
+impl World {
+    /// `request`, with the scope `webui::router` gives one that may change
+    /// something.
+    async fn send_past_caches(&self, request: Request<Body>) -> Page {
+        let app = app(Arc::clone(&self.server));
+        REQUEST_BACKEND
+            .scope(self.server.latest_backend(), send(&app, request))
+            .await
+    }
+
+    /// bob's upload of `content`, whose headers say it is `declared` bytes
+    /// long, and whether any of its body was read.
+    async fn upload_declaring(&self, content: &'static str, declared: usize) -> (Page, bool) {
+        let read = Arc::new(AtomicBool::new(false));
+        let reading = Arc::clone(&read);
+        let request = Request::put(format!("/alice/proj/info/lfs/objects/{}", oid(content)))
+            .header(header::AUTHORIZATION, self.authorization(Loss::Nothing).await)
+            .header(header::CONTENT_LENGTH, declared)
+            .body(late(content, async move { reading.store(true, Ordering::SeqCst) }))
+            .unwrap();
+        let page = self.send_past_caches(request).await;
+        (page, read.load(Ordering::SeqCst))
+    }
+}
+
+#[tokio::test]
+async fn an_lfs_object_that_says_it_does_not_fit_is_refused_unread() {
+    let w = world().await;
+    leave_room(&w.elsewhere, 4).await;
+    let (refused, read) = w.upload_declaring("hello", 5).await;
+    assert_over_quota(&refused);
+    assert!(!read, "received before it was refused");
+    assert!(!w.holds("hello").await);
+
+    leave_room(&w.elsewhere, 5).await;
+    let (fits, _) = w.upload_declaring("hello", 5).await;
+    assert_eq!(fits.status, StatusCode::OK, "{}", fits.body);
+    let (stored_already, _) = w.upload_declaring("hello", 5).await;
+    assert_eq!(stored_already.status, StatusCode::OK, "{}", stored_already.body);
+}
+
+#[tokio::test]
+async fn an_lfs_object_longer_than_it_says_is_still_weighed_whole() {
+    let w = world().await;
+    leave_room(&w.elsewhere, 4).await;
+
+    let (page, read) = w.upload_declaring("hello", 1).await;
+
+    assert_over_quota(&page);
+    assert!(read);
+    assert!(!w.holds("hello").await);
+}
+
+/// git-lfs shows an object's error and goes on with the others, while it sends
+/// an upload that is refused again, eight times.
+#[tokio::test]
+async fn an_lfs_batch_offers_no_upload_for_what_does_not_fit() {
+    let w = world().await;
+    assert_eq!(w.upload("hello").await.status, StatusCode::OK);
+    leave_room(&w.elsewhere, 12).await;
+    let asked = [("hello", 5), ("one..", 5), ("large", 8), ("two..", 5), ("three", 5)];
+    let objects = asked.map(|(content, size)| serde_json::json!({"oid": oid(content), "size": size}));
+    let request = Request::post("/alice/proj/info/lfs/objects/batch")
+        .header(header::HOST, "gitquarry.example")
+        .header(header::AUTHORIZATION, w.authorization(Loss::Nothing).await)
+        .body(Body::from(
+            serde_json::json!({"operation": "upload", "objects": objects}).to_string(),
+        ))
+        .unwrap();
+
+    let page = w.send_past_caches(request).await;
+
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    let answer: serde_json::Value = serde_json::from_str(&page.body).unwrap();
+    let offered = |i: usize| answer["objects"][i]["actions"]["upload"].is_object();
+    assert_eq!([0, 1, 2, 3, 4].map(offered), [false, true, false, true, false]);
+    assert!(answer["objects"][0]["error"].is_null(), "stored already");
+    for refused in [2, 4] {
+        let error = &answer["objects"][refused]["error"];
+        assert_eq!(error["code"], 507);
+        let message = error["message"].as_str().unwrap();
+        assert!(message.contains("storage quota"), "{message}");
+    }
 }
 
 #[tokio::test]

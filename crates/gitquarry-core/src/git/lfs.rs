@@ -15,7 +15,7 @@
 //! this and plain git-smart-HTTP.
 
 use crate::crypto::Cipher;
-use crate::owner_quota::OverQuota;
+use crate::owner_quota::{OverQuota, Usage};
 use crate::storage::Backend;
 use crate::storage::lfs_locks::{self, CreatedLock, LfsLock};
 use crate::storage::remote::Remote;
@@ -181,14 +181,19 @@ pub(super) fn denial_response(reason: super::http::Denial) -> Response {
     }
 }
 
-/// The answer to an upload the owner has no room for. 507 is the status the LFS
-/// spec has for it; git-lfs takes a 403 for an expired credential.
+/// The status the LFS spec has for an upload the owner has no room for; git-lfs
+/// takes a 403 for an expired credential.
+const OVER_QUOTA: StatusCode = StatusCode::INSUFFICIENT_STORAGE;
+
 pub(super) fn over_quota_response(over: &OverQuota) -> Response {
-    let message = format!(
+    error_response(OVER_QUOTA, over_quota_message(over))
+}
+
+fn over_quota_message(over: &OverQuota) -> String {
+    format!(
         "the object doesn't fit in the owner's storage quota ({} of {} bytes taken, uploads in progress included), free up space or ask an admin to raise the limit",
         over.used, over.limit
-    );
-    error_response(StatusCode::INSUFFICIENT_STORAGE, message)
+    )
 }
 
 fn unauthorized(message: &str) -> Response {
@@ -234,11 +239,16 @@ pub(crate) fn base_url(headers: &HeaderMap) -> Option<String> {
     Some(format!("{scheme}://{host}"))
 }
 
+/// `usage` is the repo owner's, if an upload is asked for and they have a quota:
+/// an object with no room in it, once those before it are in, gets an error and
+/// no upload. git-lfs shows that at once, whereas a `PUT` that is refused it
+/// repeats. Only a forecast, by the sizes the client claims.
 pub(super) async fn batch_response(
     remote: &Remote,
     repo_path: &str,
     headers: &HeaderMap,
     body: Bytes,
+    mut usage: Option<Usage>,
 ) -> Result<Response> {
     let req: BatchRequest = match serde_json::from_slice(&body) {
         Ok(r) => r,
@@ -275,7 +285,13 @@ pub(super) async fn batch_response(
         } else {
             remote.lfs_object_exists(&obj.oid).await?
         };
-        let actions = if is_upload {
+        let over = match &mut usage {
+            Some(usage) if is_upload && !exists => usage.add(obj.size).err(),
+            _ => None,
+        };
+        let actions = if over.is_some() {
+            None
+        } else if is_upload {
             // Already stored: nothing to do, matches the spec's "omit the
             // upload action when the object already exists" convention.
             (!exists).then_some(Actions {
@@ -290,10 +306,16 @@ pub(super) async fn batch_response(
         } else {
             None
         };
-        let error = (!is_upload && !exists).then_some(ObjectError {
-            code: 404,
-            message: "object doesn't exist".to_string(),
-        });
+        let error = match over {
+            Some(over) => Some(ObjectError {
+                code: OVER_QUOTA.as_u16(),
+                message: over_quota_message(&over),
+            }),
+            None => (!is_upload && !exists).then_some(ObjectError {
+                code: 404,
+                message: "object doesn't exist".to_string(),
+            }),
+        };
         objects.push(BatchObjectResp {
             oid: obj.oid,
             size: obj.size,
@@ -318,6 +340,17 @@ pub(super) struct SpooledObject {
     size: u64,
 }
 
+impl SpooledObject {
+    pub(super) fn size(&self) -> u64 {
+        self.size
+    }
+}
+
+/// The size an upload says it has, before any of it arrives.
+pub(super) fn declared_len(headers: &HeaderMap) -> Option<u64> {
+    headers.get(header::CONTENT_LENGTH)?.to_str().ok()?.parse().ok()
+}
+
 /// First half of `PUT .../info/lfs/objects/<oid>`: streams the request body into a scratch
 /// tempfile while hashing it, rejects on a sha256 mismatch against `oid`
 /// (the integrity guarantee — the batch's declared `size` is never checked
@@ -340,12 +373,7 @@ pub(super) async fn spool_object(
             format!("object larger than this server's {max}-byte LFS limit"),
         )
     };
-    let declared = req
-        .headers()
-        .get(header::CONTENT_LENGTH)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.parse::<u64>().ok());
-    if declared.is_some_and(|len| len > max) {
+    if declared_len(req.headers()).is_some_and(|len| len > max) {
         return Ok(Err(too_large()));
     }
     let tmp = tempfile::Builder::new()
@@ -383,11 +411,12 @@ pub(super) async fn spool_object(
     }))
 }
 
-/// What storing `object` adds to the repo: nothing if it already has it whole.
-pub(super) async fn missing_bytes(remote: &Remote, oid: &str, object: &SpooledObject) -> Result<u64> {
-    Ok(match remote.holds_lfs_object(oid, object.size).await? {
+/// What storing the `size` bytes of `oid` adds to the repo: nothing if it
+/// already has it whole.
+pub(super) async fn missing_bytes(remote: &Remote, oid: &str, size: u64) -> Result<u64> {
+    Ok(match remote.holds_lfs_object(oid, size).await? {
         true => 0,
-        false => object.size,
+        false => size,
     })
 }
 

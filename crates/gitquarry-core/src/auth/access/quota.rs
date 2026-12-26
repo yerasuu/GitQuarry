@@ -40,8 +40,7 @@ pub async fn quota_limit(backend: &dyn Backend, cipher: &Cipher, owner: &OwnerRe
 /// `None` if the push/upload may proceed (no owner, no limit set, or still
 /// under it); `Some(used, limit)` in bytes if `owner` is already at or over
 /// their configured quota — the caller renders that pair into whatever
-/// error shape its own transport needs (`mirror::hook` prints plain text,
-/// `git::http` answers an LFS upload with a 507).
+/// error shape its own transport needs.
 pub async fn check_quota(
     backend: &dyn Backend,
     cipher: &Cipher,

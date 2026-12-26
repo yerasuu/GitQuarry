@@ -25,7 +25,7 @@ mod unreadable;
 
 use crate::app::{AppContext, REQUEST_BACKEND, ResolvedRepo};
 use crate::auth::entities::Permission;
-use crate::owner_quota::{OverQuota, hold_room};
+use crate::owner_quota::{hold_room, usage};
 use crate::storage::entities::RepoConfig;
 use crate::storage::uid::Uid;
 use crate::validate;
@@ -302,7 +302,11 @@ async fn handle(
             {
                 return Ok(crate::git::lfs::denial_response(reason));
             }
-            crate::git::lfs::batch_response(&resolved.remote, name, &headers, body).await
+            let usage = match &config.owner {
+                Some(owner) if required == Permission::Developer => usage(ctx, owner).await?,
+                _ => None,
+            };
+            crate::git::lfs::batch_response(&resolved.remote, name, &headers, body, usage).await
         }
         Kind::LfsObject => {
             let oid = oid.context("missing LFS oid")?;
@@ -339,16 +343,20 @@ async fn handle(
                 // Same reasoning as the archived check above, for the
                 // owner's storage quota — `mirror::hook` covers ordinary
                 // pushes, LFS uploads need their own gate. Only spares
-                // receiving what can't fit: the size is weighed further down.
-                if let Some((used, limit)) =
-                    crate::auth::access::check_quota(ctx.backend().as_ref(), &ctx.cipher, config.owner.as_ref()).await?
+                // receiving what can't fit: what does arrive is weighed
+                // further down. It holds no room, or whoever claims a large
+                // size and sends nothing would keep others out.
+                if let Some(owner) = &config.owner
+                    && let Some(mut usage) = usage(ctx, owner).await?
                 {
-                    let incoming = 0;
-                    return Ok(crate::git::lfs::over_quota_response(&OverQuota {
-                        incoming,
-                        used,
-                        limit,
-                    }));
+                    let incoming = match crate::git::lfs::declared_len(req.headers()) {
+                        Some(len) => crate::git::lfs::missing_bytes(&resolved.remote, oid, len).await?,
+                        // Not known yet, but a full quota has no room for any.
+                        None => 1,
+                    };
+                    if let Err(over) = usage.add(incoming) {
+                        return Ok(crate::git::lfs::over_quota_response(&over));
+                    }
                 }
                 let caller = caller.context(NO_CREDENTIAL)?;
                 let object = match crate::git::lfs::spool_object(&ctx.lfs_limits, oid, req).await? {
@@ -363,7 +371,7 @@ async fn handle(
                 let _room = match config.owner {
                     None => None,
                     Some(owner) => {
-                        let incoming = crate::git::lfs::missing_bytes(&resolved.remote, oid, &object);
+                        let incoming = crate::git::lfs::missing_bytes(&resolved.remote, oid, object.size());
                         let held = REQUEST_BACKEND
                             .scope(ctx.latest_backend(), hold_room(ctx, &owner, incoming))
                             .await;

@@ -51,6 +51,12 @@ pub struct IncomingBytes {
 }
 
 impl IncomingBytes {
+    fn held(&self, owner: &OwnerRef) -> u64 {
+        let (OwnerRef::User(owner) | OwnerRef::Group(owner)) = owner;
+        let by_owner = self.by_owner.lock().unwrap_or_else(PoisonError::into_inner);
+        by_owner.get(owner).copied().unwrap_or_default()
+    }
+
     /// Holds `bytes` for `owner` and answers how many others already held.
     fn hold(&self, owner: &OwnerRef, bytes: u64) -> (HeldRoom<'_>, u64) {
         let (OwnerRef::User(owner) | OwnerRef::Group(owner)) = owner;
@@ -68,6 +74,49 @@ impl IncomingBytes {
         };
         (room, others)
     }
+}
+
+/// What an owner with a limit has taken of it: stored, plus held for what is on
+/// its way.
+#[derive(Debug)]
+pub(crate) struct Usage {
+    used: u64,
+    limit: u64,
+}
+
+impl Usage {
+    /// Counts `incoming` bytes more, if they fit.
+    ///
+    /// # Errors
+    ///
+    /// [`OverQuota`], and nothing more is counted.
+    pub(crate) fn add(&mut self, incoming: u64) -> Result<(), OverQuota> {
+        let Usage { used, limit } = *self;
+        let total = used.saturating_add(incoming);
+        if total > limit {
+            return Err(OverQuota { incoming, used, limit });
+        }
+        self.used = total;
+        Ok(())
+    }
+}
+
+/// `owner`'s usage now, `None` if they have no limit. Holds nothing, so only
+/// for refusing early: what stores something takes [`hold_room`] first.
+///
+/// # Errors
+///
+/// A failed read of the limit or the usage.
+pub(crate) async fn usage(ctx: &AppContext, owner: &OwnerRef) -> Result<Option<Usage>> {
+    let backend = ctx.backend();
+    let Some(limit) = access::quota_limit(backend.as_ref(), &ctx.cipher, owner).await? else {
+        return Ok(None);
+    };
+    let stored = sum_owner_repo_bytes(backend.as_ref(), &ctx.cipher, owner).await?;
+    // Read after the sum, unlike in `hold_room`: what is stored in between is
+    // missed, which `hold_room` makes up for, and never refused as counted twice.
+    let used = stored.saturating_add(ctx.incoming_bytes.held(owner));
+    Ok(Some(Usage { used, limit }))
 }
 
 /// Room for one repo, release asset or LFS object in its owner's quota, until
@@ -116,8 +165,6 @@ pub(crate) async fn hold_room<'a>(
     let (room, others) = ctx.incoming_bytes.hold(owner, incoming);
     let stored = sum_owner_repo_bytes(backend.as_ref(), &ctx.cipher, owner).await?;
     let used = stored.saturating_add(others);
-    if used.saturating_add(incoming) > limit {
-        return Err(OverQuota { incoming, used, limit }.into());
-    }
+    Usage { used, limit }.add(incoming)?;
     Ok(Some(room))
 }
