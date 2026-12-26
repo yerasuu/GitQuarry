@@ -14,7 +14,7 @@
 //! `Remote`. Wired into [`super::http`], which owns routing/auth for both
 //! this and plain git-smart-HTTP.
 
-use crate::app::Locks;
+use crate::app::{Locks, ResolvedRepo};
 use crate::crypto::Cipher;
 use crate::owner_quota::{OverQuota, Usage};
 use crate::storage::Backend;
@@ -68,8 +68,20 @@ impl LfsLimits {
     /// counted, or two uploads of a new one would each find it missing and count
     /// it. Uploads through another process over the same bucket aren't seen.
     pub(super) async fn lock_object(&self, repo: &Uid, oid: &str) -> OwnedRwLockWriteGuard<()> {
-        self.storing.lock(&format!("{repo}/{oid}")).await
+        self.storing.lock(&storing_key(repo, oid)).await
     }
+
+    /// Whether an upload of `oid` to `repo` is being stored, its bytes already
+    /// among those held for the owner. To be asked once the bucket has answered
+    /// that it lacks the object: the other way round, one stored in between would
+    /// look neither stored nor on its way.
+    pub(super) fn is_storing(&self, repo: &Uid, oid: &str) -> bool {
+        self.storing.is_taken(&storing_key(repo, oid))
+    }
+}
+
+fn storing_key(repo: &Uid, oid: &str) -> String {
+    format!("{repo}/{oid}")
 }
 
 impl Default for LfsLimits {
@@ -266,7 +278,8 @@ pub(crate) fn base_url(headers: &HeaderMap) -> Option<String> {
 /// `actor` is `None` for a read that needs no credential, and only its actions
 /// say that they need none either.
 pub(super) async fn batch_response(
-    remote: &Remote,
+    limits: &LfsLimits,
+    repo: &ResolvedRepo,
     repo_path: &str,
     headers: &HeaderMap,
     body: Bytes,
@@ -304,12 +317,12 @@ pub(super) async fn batch_response(
         }
         let href = format!("{base}/{repo_path}/info/lfs/objects/{}", obj.oid);
         let exists = if is_upload {
-            remote.holds_lfs_object(&obj.oid, obj.size).await?
+            repo.remote.holds_lfs_object(&obj.oid, obj.size).await?
         } else {
-            remote.lfs_object_exists(&obj.oid).await?
+            repo.remote.lfs_object_exists(&obj.oid).await?
         };
         let over = match &mut usage {
-            Some(usage) if is_upload && !exists => usage.add(obj.size).err(),
+            Some(usage) if is_upload && !exists && !limits.is_storing(&repo.uid, &obj.oid) => usage.add(obj.size).err(),
             _ => None,
         };
         let actions = if over.is_some() {

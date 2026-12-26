@@ -38,6 +38,12 @@ impl Locks {
         self.entry(repo).read_owned().await
     }
 
+    /// Whether [`Self::lock`] would have to wait right now.
+    pub(crate) fn is_taken(&self, repo: &str) -> bool {
+        let map = self.inner.lock().expect("locks mutex poisoned");
+        map.get(repo).is_some_and(|lock| lock.try_write().is_err())
+    }
+
     fn entry(&self, repo: &str) -> Arc<AsyncRwLock<()>> {
         // The sync Mutex only protects the HashMap; it's never held across
         // an await, so it can't deadlock with the async one.

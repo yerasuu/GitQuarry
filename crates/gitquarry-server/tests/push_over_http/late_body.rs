@@ -18,6 +18,7 @@ use gitquarry_core::domain::{release, repo};
 use gitquarry_core::storage::lfs_locks::{CreatedLock, create_lock, list_locks};
 use gitquarry_core::storage::settings;
 use gitquarry_i18n::Locale;
+use gitquarry_test_support::leaving_client::HeldWrite;
 use gitquarry_test_support::{PASSWORD, Page, Work, git, send};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -472,6 +473,71 @@ async fn the_same_lfs_object_sent_several_times_at_once_is_counted_once() {
         let (config, _) = w.proj.remote.get_repo_config().await.unwrap();
         assert_eq!(config.lfs_bytes, 5, "limited: {limited}");
     }
+}
+
+/// The room that an object holds while it is stored isn't taken from another
+/// upload of it, nor from what a batch asks for next to it.
+#[tokio::test]
+async fn an_lfs_object_sent_again_while_it_is_stored_has_its_room_already() {
+    let w = world().await;
+    let held = HeldWrite::over(gitquarry_test_support::files_backend(&w.dir.path().join("bucket")));
+    let ctx = AppContext {
+        backend: held.clone(),
+        config_path: w.server.config_path.clone(),
+        cipher: Arc::clone(&w.server.cipher),
+        ..gitquarry_test_support::ctx(&w.dir.path().join("held"))
+    };
+    let w = World {
+        server: Arc::new(ctx),
+        ..w
+    };
+    leave_room(&w.elsewhere, 12).await;
+    held.arm(OID);
+    let ask = async {
+        held.reached().await;
+        let objects = [("hello", 5), ("seven..", 7), ("one..", 5)]
+            .map(|(content, size)| serde_json::json!({"oid": oid(content), "size": size}));
+        let batch = Request::post("/alice/proj/info/lfs/objects/batch")
+            .header(header::HOST, "gitquarry.example")
+            .header(header::AUTHORIZATION, w.authorization(Loss::Nothing).await)
+            .body(Body::from(
+                serde_json::json!({"operation": "upload", "objects": objects}).to_string(),
+            ))
+            .unwrap();
+        let batch = w.send_past_caches(batch).await;
+        leave_room(&w.elsewhere, 5).await;
+        let other = w.upload_declaring("one..", 5).await;
+        // Let go only once the second upload is being read or is refused.
+        let read = Arc::new(tokio::sync::Notify::new());
+        let reading = Arc::clone(&read);
+        let again = Request::put(format!("/alice/proj/info/lfs/objects/{OID}"))
+            .header(header::AUTHORIZATION, w.authorization(Loss::Nothing).await)
+            .header(header::CONTENT_LENGTH, 5)
+            .body(late("hello", async move { reading.notify_one() }))
+            .unwrap();
+        let mut again = std::pin::pin!(w.send_past_caches(again));
+        let refused = tokio::select! {
+            page = &mut again => Some(page),
+            () = read.notified() => None,
+        };
+        held.let_go();
+        let again = match refused {
+            Some(page) => page,
+            None => again.await,
+        };
+        (batch, other, again)
+    };
+
+    let (first, (batch, (other, _), again)) = tokio::join!(w.upload("hello"), ask);
+
+    assert_eq!(first.status, StatusCode::OK, "{}", first.body);
+    let answer: serde_json::Value = serde_json::from_str(&batch.body).unwrap();
+    let offered = [0, 1, 2].map(|i: usize| answer["objects"][i]["actions"]["upload"].is_object());
+    assert_eq!(offered, [true, true, false], "{}", batch.body);
+    assert_over_quota(&other);
+    assert_eq!(again.status, StatusCode::OK, "{}", again.body);
+    let (config, _) = w.proj.remote.get_repo_config().await.unwrap();
+    assert_eq!(config.lfs_bytes, 5);
 }
 
 /// git-lfs shows an object's error and goes on with the others, while it sends

@@ -313,7 +313,7 @@ async fn handle(
                 _ => None,
             };
             let actor = caller.as_ref().map(Caller::username);
-            crate::git::lfs::batch_response(&resolved.remote, name, &headers, body, actor, usage).await
+            crate::git::lfs::batch_response(&ctx.lfs_limits, &resolved, name, &headers, body, actor, usage).await
         }
         Kind::LfsObject => {
             let oid = oid.context("missing LFS oid")?;
@@ -361,7 +361,10 @@ async fn handle(
                         // Not known yet, but a full quota has no room for any.
                         None => 1,
                     };
-                    if let Err(over) = usage.add(incoming) {
+                    // Its room is held already, so it fits if the other upload does.
+                    if !ctx.lfs_limits.is_storing(&resolved.uid, oid)
+                        && let Err(over) = usage.add(incoming)
+                    {
                         return Ok(crate::git::lfs::over_quota_response(&over));
                     }
                 }
