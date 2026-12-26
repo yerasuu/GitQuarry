@@ -397,7 +397,9 @@ async fn prepare(
     if !writable {
         return Err(ForceRefused::DirectionForbids.into());
     }
-    let (config, _etag) = resolved.remote.get_repo_config().await?;
+    // Past the cache, as everything that guards the overwrite: another process
+    // may have just protected the ref, or made it the default branch.
+    let config = resolved.remote.get_repo_config_uncached().await?;
     let protected = match (
         ref_name.strip_prefix("refs/heads/"),
         ref_name.strip_prefix("refs/tags/"),
@@ -409,7 +411,7 @@ async fn prepare(
     if protected {
         return Err(ForceRefused::Protected.into());
     }
-    let is_head = resolved.remote.get_manifest().await?.0.head.as_deref() == Some(ref_name);
+    let is_head = resolved.remote.get_manifest_uncached().await?.head.as_deref() == Some(ref_name);
     if record::applied_since(ctx, &resolved.uid, &mirror.id, FORCE_CAP_WINDOW).await? >= MAX_FORCES_PER_WINDOW {
         return Err(ForceRefused::Capped {
             cap: MAX_FORCES_PER_WINDOW,
@@ -444,7 +446,7 @@ async fn prepare(
         return Err(ForceRefused::NotDiverged.into());
     }
     if request.direction == ForceDirection::RemoteWins {
-        let gate = gitquarry_core::mirror::policy::InboundGate::load(ctx, resolved).await?;
+        let gate = gitquarry_core::mirror::policy::InboundGate::load_latest(ctx, resolved).await?;
         if let Some(reason) = gate.check(ctx, git_dir, ref_name, Some(local), remote).await? {
             return Err(ForceRefused::Policy(reason).into());
         }

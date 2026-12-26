@@ -22,6 +22,7 @@
 use crate::app::{AppContext, ResolvedRepo};
 use crate::git;
 use crate::storage::entities::RepoConfig;
+use crate::storage::remote::Manifest;
 use anyhow::{Context, Result};
 use std::path::Path;
 use std::sync::Arc;
@@ -43,6 +44,23 @@ impl InboundGate {
     pub async fn load(ctx: &AppContext, resolved: &ResolvedRepo) -> Result<Self> {
         let (config, _) = resolved.remote.get_repo_config().await?;
         let (manifest, _) = resolved.remote.get_manifest().await?;
+        Self::of(ctx, config, manifest).await
+    }
+
+    /// [`Self::load`] past the read cache, for an update that overwrites
+    /// history: another process may have just archived the repo or protected
+    /// the ref.
+    ///
+    /// # Errors
+    ///
+    /// The repo has no config or no manifest, or the bucket can't be read.
+    pub async fn load_latest(ctx: &AppContext, resolved: &ResolvedRepo) -> Result<Self> {
+        let config = resolved.remote.get_repo_config_uncached().await?;
+        let manifest = resolved.remote.get_manifest_uncached().await?;
+        Self::of(ctx, config, manifest).await
+    }
+
+    async fn of(ctx: &AppContext, config: RepoConfig, manifest: Manifest) -> Result<Self> {
         let over_quota =
             crate::auth::access::check_quota(ctx.backend().as_ref(), &ctx.cipher, config.owner.as_ref()).await?;
         Ok(InboundGate {

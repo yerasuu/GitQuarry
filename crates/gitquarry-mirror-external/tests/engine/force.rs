@@ -6,19 +6,23 @@
 
 use gitquarry_core::app::{AppContext, ResolvedRepo};
 use gitquarry_core::events::RepoEvent;
+use gitquarry_core::storage::Cas;
 use gitquarry_core::storage::audit::AuditEntry;
+use gitquarry_core::storage::entities::RepoConfig;
 use gitquarry_mirror_external::access::{ExternalMirror, OnDiverge, RefSyncStatus};
 use gitquarry_mirror_external::divergence::{DiffLimits, DivergenceRefused, MirrorRefName, Pins, Side};
 use gitquarry_mirror_external::domain;
 use gitquarry_mirror_external::engine::{SyncTrigger, sync_mirror_once};
 use gitquarry_mirror_external::force::{
-    AUDIT_REF_FORCE, AUDIT_REF_FORCE_RESTORED, ForceConfirmation, ForceDirection, ForceRefused, ForceRequest,
-    ForceRestoreRefused, ForceRestoreRequest, ForcedOverwrite, ForcedStatus, apply_force, list_forced, preview_force,
-    remote_recovery_command, restore_overwritten, restore_points,
+    AUDIT_REF_FORCE, AUDIT_REF_FORCE_RESTORED, ForceConfirmation, ForceDirection, ForcePreview, ForceRefused,
+    ForceRequest, ForceRestoreRefused, ForceRestoreRequest, ForcedOverwrite, ForcedStatus, apply_force, list_forced,
+    preview_force, remote_recovery_command, restore_overwritten, restore_points,
 };
 use gitquarry_test_support::{Work, ctx, git};
+use s3db::{CacheConfig, CachedBackend};
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 const MAIN: &str = "refs/heads/main";
 const TOKEN: &str = "ghp_SENTINEL_FORCE_TOKEN";
@@ -140,10 +144,7 @@ impl Fixture {
         MAIN.parse().unwrap()
     }
 
-    async fn preview(
-        &self,
-        direction: ForceDirection,
-    ) -> anyhow::Result<gitquarry_mirror_external::force::ForcePreview> {
+    async fn preview(&self, direction: ForceDirection) -> anyhow::Result<ForcePreview> {
         let name = Self::ref_name();
         preview_force(
             &self.ctx,
@@ -235,8 +236,15 @@ impl Fixture {
     }
 
     async fn protect_main(&self) {
+        self.change_config(|config| {
+            config.protected_branches.insert("main".to_string());
+        })
+        .await;
+    }
+
+    async fn change_config(&self, change: impl FnOnce(&mut RepoConfig)) {
         let (mut config, etag) = self.repo.remote.get_repo_config().await.unwrap();
-        config.protected_branches.insert("main".to_string());
+        change(&mut config);
         let _ = gitquarry_core::storage::settings::put_repo_config(
             self.ctx.backend().as_ref(),
             self.repo.uid.as_str(),
@@ -563,4 +571,106 @@ async fn no_sync_trigger_forces_the_head_branch() {
         f.stored_mirror().await.ref_status.get(MAIN),
         Some(&RefSyncStatus::Diverged)
     );
+}
+
+/// `f` as a server sees it that has just read the repo's config and refs: its cache goes
+/// on answering with them, whatever another process writes.
+async fn server_of(f: &Fixture) -> (AppContext, ResolvedRepo) {
+    let config = CacheConfig {
+        ttl: Duration::from_secs(60 * 60),
+        ..Default::default()
+    };
+    let server = AppContext {
+        backend: Arc::new(CachedBackend::new(f.ctx.backend(), config)),
+        ..ctx(&f._root.path().join("server"))
+    };
+    let repo = server.resolve_repo("alice/forced").await.unwrap().unwrap();
+    repo.remote.get_repo_config().await.unwrap();
+    repo.remote.get_manifest().await.unwrap();
+    (server, repo)
+}
+
+/// What a preview and a force of the fixture's divergence by that server answer, the
+/// default branch not confirmed.
+async fn forced_by_server(
+    f: &Fixture,
+    (server, repo): &(AppContext, ResolvedRepo),
+    direction: ForceDirection,
+) -> (anyhow::Result<ForcePreview>, anyhow::Result<ForcedOverwrite>) {
+    let name = Fixture::ref_name();
+    let request = |pins| ForceRequest {
+        ref_name: &name,
+        direction,
+        pins,
+        limits: DiffLimits::default(),
+    };
+    let pins = Pins {
+        local: &f.local,
+        remote: &f.remote,
+    };
+    let confirmation = ForceConfirmation {
+        typed_ref_name: MAIN,
+        confirm_head: false,
+    };
+    (
+        preview_force(server, repo, &f.mirror, &request(None)).await,
+        apply_force(server, repo, &f.mirror, &request(Some(pins)), confirmation, "alice").await,
+    )
+}
+
+/// Points `HEAD` at `branch`, created where `main` is.
+async fn make_default(f: &Fixture, branch: &str) {
+    let (mut manifest, etag) = f.repo.remote.get_manifest().await.unwrap();
+    manifest.refs.insert(branch.to_string(), f.local.clone());
+    manifest.head = Some(branch.to_string());
+    let cas = f.repo.remote.put_manifest(&manifest, etag.as_deref()).await;
+    assert_eq!(cas.unwrap(), Cas::Ok);
+}
+
+#[tokio::test]
+async fn a_branch_another_process_has_just_protected_is_not_forced() {
+    for direction in [ForceDirection::LocalWins, ForceDirection::RemoteWins] {
+        let f = Fixture::new().await;
+        make_default(&f, "refs/heads/other").await;
+        let server = server_of(&f).await;
+        f.protect_main().await;
+
+        let (preview, forced) = forced_by_server(&f, &server, direction).await;
+
+        assert_eq!(force_refused(preview), ForceRefused::Protected);
+        assert_eq!(force_refused(forced), ForceRefused::Protected);
+        assert_eq!(f.remote_main().await, f.remote);
+        assert_eq!(f.local_main().await.as_deref(), Some(f.local.as_str()));
+        assert!(f.records().await.is_empty());
+    }
+}
+
+#[tokio::test]
+async fn a_branch_another_process_has_just_made_the_default_needs_its_confirmation() {
+    let f = Fixture::new().await;
+    make_default(&f, "refs/heads/other").await;
+    let server = server_of(&f).await;
+    make_default(&f, MAIN).await;
+
+    let (preview, forced) = forced_by_server(&f, &server, ForceDirection::LocalWins).await;
+
+    assert!(preview.unwrap().is_head);
+    assert_eq!(force_refused(forced), ForceRefused::HeadNeedsConfirmation);
+    assert_eq!(f.remote_main().await, f.remote);
+    assert!(f.records().await.is_empty());
+}
+
+/// What the repo's push policy is asked goes by the same config.
+#[tokio::test]
+async fn a_repo_another_process_has_just_archived_is_not_overwritten() {
+    let f = Fixture::new().await;
+    make_default(&f, "refs/heads/other").await;
+    let server = server_of(&f).await;
+    f.change_config(|config| config.archived = true).await;
+
+    let (preview, forced) = forced_by_server(&f, &server, ForceDirection::RemoteWins).await;
+
+    assert!(matches!(force_refused(preview), ForceRefused::Policy(_)));
+    assert!(matches!(force_refused(forced), ForceRefused::Policy(_)));
+    assert_eq!(f.local_main().await.as_deref(), Some(f.local.as_str()));
 }
