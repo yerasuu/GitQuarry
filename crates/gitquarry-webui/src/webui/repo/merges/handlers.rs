@@ -716,7 +716,12 @@ async fn require_developer_permission(
     repo_name: &str,
     locale: Locale,
 ) -> Result<(), AppError> {
-    if !domain::merge_request::may_merge_now(ctx, me, repo_name).await? {
+    // As stored now: a form's account, grants and groups are read past the
+    // cache, and once its body has arrived.
+    let perm =
+        gitquarry_core::auth::access::effective_permission_for_user(ctx.backend().as_ref(), &ctx.cipher, me, repo_name)
+            .await?;
+    if !domain::merge_request::may_merge(perm) {
         return Err(AppError::forbidden(anyhow::anyhow!(
             "{}",
             gitquarry_i18n::shared::repo::write_permission_required(locale)

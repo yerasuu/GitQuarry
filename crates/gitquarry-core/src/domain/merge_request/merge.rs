@@ -1,7 +1,7 @@
 use super::diff::fetch_source_ref;
 use super::rejection::{RejectionKind, reject, reject_naming};
 use super::review::{CountedReviews, ReviewSummary, counted_reviews, list_reviews};
-use super::{branch_exists, event_head, get, not_found, refresh, source_fork, tracker_push};
+use super::{branch_exists, event_head, not_found, refresh, source_fork, tracker_push};
 use crate::app::{AppContext, ResolvedRepo};
 use crate::auth::access;
 use crate::git;
@@ -557,12 +557,12 @@ pub async fn merge_and_delete_source(
     delete_source: bool,
     locale: gitquarry_i18n::Locale,
 ) -> Result<(MergeOutcome, bool)> {
-    let source_branch = get(ctx, target, number)
-        .await?
-        .filter(|mr| mr.source_repo == target.uid)
-        .map(|mr| mr.source_branch);
-    let (outcome, head_sha) = land(ctx, target, number, merged_by, strategy, locale).await?;
-    let deleted = match (&outcome, source_branch) {
+    let Landed {
+        outcome,
+        head_sha,
+        own_branch,
+    } = land(ctx, target, number, merged_by, strategy, locale).await?;
+    let deleted = match (&outcome, own_branch) {
         (MergeOutcome::Merged(_), Some(branch)) if delete_source => matches!(
             crate::domain::repo::delete_branch_at(target, &branch, &head_sha, locale).await,
             Ok(Cas::Ok)
@@ -678,12 +678,19 @@ pub async fn merge(
     strategy: MergeStrategy,
     locale: gitquarry_i18n::Locale,
 ) -> Result<MergeOutcome> {
-    let (outcome, _head_sha) = land(ctx, target, number, merged_by, strategy, locale).await?;
-    Ok(outcome)
+    Ok(land(ctx, target, number, merged_by, strategy, locale).await?.outcome)
 }
 
-/// [`merge`], along with the source's head that it merged or found in
-/// conflict.
+/// What came of a [`merge`], and of what.
+struct Landed {
+    outcome: MergeOutcome,
+    /// The source's head that was merged or found in conflict.
+    head_sha: String,
+    /// The source branch, unless it is a fork's.
+    own_branch: Option<String>,
+}
+
+/// [`merge`], along with what it merged.
 async fn land(
     ctx: &AppContext,
     target: &ResolvedRepo,
@@ -691,7 +698,7 @@ async fn land(
     merged_by: &str,
     strategy: MergeStrategy,
     locale: gitquarry_i18n::Locale,
-) -> Result<(MergeOutcome, String)> {
+) -> Result<Landed> {
     let backend = ctx.backend();
     refresh(ctx, target, number).await?;
     let mirror = ctx.open_mirror(target).await?;
@@ -706,6 +713,7 @@ async fn land(
         head_sha,
         repo_config,
     } = ready(ctx, target, git_dir, number, &strategy, locale).await?;
+    let own_branch = (mr.source_repo == target.uid).then(|| mr.source_branch.clone());
 
     // Fast-forward builds nothing, so it needs no merger identity to stamp,
     // no signing key, and can't conflict: the branch moves to commits that
@@ -733,7 +741,13 @@ async fn land(
         )
         .await?
         {
-            MergeOutcome::Conflict(paths) => return Ok((MergeOutcome::Conflict(paths), head_sha)),
+            outcome @ MergeOutcome::Conflict(_) => {
+                return Ok(Landed {
+                    outcome,
+                    head_sha,
+                    own_branch,
+                });
+            }
             MergeOutcome::Merged(sha) => sha,
         }
     };
@@ -816,7 +830,11 @@ async fn land(
 
     record_merged(ctx, target, (mr, mr_etag), &merge_sha, merged_by).await?;
 
-    Ok((MergeOutcome::Merged(merge_sha), head_sha))
+    Ok(Landed {
+        outcome: MergeOutcome::Merged(merge_sha),
+        head_sha,
+        own_branch,
+    })
 }
 
 /// Marks `mr` as merged at `merge_sha`, on top of whatever edit got in since

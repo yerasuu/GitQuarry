@@ -30,6 +30,7 @@ mod webui_locale_pref;
 mod webui_markdown;
 mod webui_markdown_mentions;
 mod webui_merge_abandoned;
+mod webui_merge_reads;
 mod webui_page_chrome;
 mod webui_private_source_name;
 mod webui_routes;
