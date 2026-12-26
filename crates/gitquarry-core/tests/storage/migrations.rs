@@ -694,11 +694,18 @@ async fn a_scoped_grant_waits_for_the_records_that_decide_it() {
         };
         let good = replace(&backend, &key, b"damaged".to_vec()).await;
 
+        let planned = migrations::plan(&backend, &cipher, migrations::Step::Rolling)
+            .await
+            .unwrap();
+        if meanwhile.is_some() {
+            assert_eq!(grants_of_alice(&backend, &cipher).await, BTreeMap::new(), "{damaged}");
+        }
         let applied = migrations::run_pending(&backend, &cipher, migrations::Step::Rolling)
             .await
             .unwrap_or_else(|e| panic!("a damaged {damaged} stops the start: {e:#}"));
 
         assert!(applied.last().unwrap().1.incomplete > 0, "{damaged}");
+        assert_eq!(planned[0].1, applied[0].1, "the dry run with a damaged {damaged}");
         assert_eq!(version(&backend, &cipher).await, 0, "{damaged}");
         let (group, _etag) = access::get_group(backend.as_ref(), &cipher, "acme/sites")
             .await

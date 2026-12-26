@@ -79,14 +79,11 @@ pub async fn run(backend: &Arc<dyn Backend>, cipher: &Arc<Cipher>, mode: Mode) -
                 }
             }
             grants += 1;
-            if mode == Mode::Report {
-                continue;
-            }
-            match grant_repo_permission(backend, cipher, &user_uid, &repo_uid, perm).await {
+            match grant_repo_permission(backend, cipher, &user_uid, &repo_uid, perm, &mode).await {
                 Ok(true) => {}
                 Ok(false) => ungranted += 1,
                 Err(e) => {
-                    warn!(group = %group.uid, user = %user_uid, repo = %repo_uid, error = %without_contents(&e), "couldn't make a scoped team's grant");
+                    warn!(group = %group.uid, user = %user_uid, repo = %repo_uid, error = %without_contents(&e), "a scoped team's grant can't be made");
                     ungranted += 1;
                 }
             }
@@ -201,7 +198,8 @@ async fn has_left(backend: &dyn Backend, cipher: &Cipher, group: &Group, repo_ui
 /// saw as `Reporter` keeps the higher tier. That's also what makes it safe to
 /// re-run.
 ///
-/// `false` if a concurrent edit to that user won the CAS.
+/// `false` if a concurrent edit to that user won the CAS. [`Mode::Report`] writes
+/// nothing, but fails on the same unreadable records.
 ///
 /// # Errors
 ///
@@ -213,6 +211,7 @@ async fn grant_repo_permission(
     user_uid: &Uid,
     repo_uid: &Uid,
     perm: Permission,
+    mode: &Mode,
 ) -> Result<bool> {
     let Some(user) = access::resolve_user_uid(backend.as_ref(), cipher, user_uid).await? else {
         // A team member whose account is gone: nothing to grant, and the
@@ -227,6 +226,9 @@ async fn grant_repo_permission(
     // An explicit grant wins over the group chain's, even a higher one, so
     // writing this would take access away from who already has more.
     if inherited(backend.as_ref(), cipher, user_uid, repo_uid).await? >= Some(perm) {
+        return Ok(true);
+    }
+    if *mode == Mode::Report {
         return Ok(true);
     }
     stored.repos.insert(repo_uid.clone(), perm);
