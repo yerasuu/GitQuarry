@@ -594,6 +594,7 @@ impl Remote {
             Ok(Cas::Conflict) => TrashStatus::Trashed,
             // Nothing was written, so a purge may have the record again.
             Err(e) if AccessLost::of(e).is_some() => TrashStatus::Trashed,
+            // Any other failure may have landed: a purge would delete live objects.
             Err(_) => return restored,
         };
         let (_, etag) = self.get_record(id).await?;
