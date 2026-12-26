@@ -8,7 +8,7 @@ license.workspace = true
 
 [dependencies]
 gitquarry-auth-crypto = { workspace = true }
-gitquarry-core = { workspace = true, features = ["default"] }
+gitquarry-core = { workspace = true }
 gitquarry-wire = { workspace = true }
 gitquarry-gpg = { workspace = true }
 gitquarry-i18n = { workspace = true }

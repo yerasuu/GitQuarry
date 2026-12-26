@@ -52,6 +52,7 @@ jobs:
       - run: cargo clippy --workspace --all-targets --all-features -- -D warnings
       # `--all-features` never builds the web UI without its default `tracker`.
       - run: cargo check -p gitquarry-webui --no-default-features
+      - run: cargo check -p gitquarry --no-default-features
       - run: cargo test --workspace --all-features
 
   practices:
