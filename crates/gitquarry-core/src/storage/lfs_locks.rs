@@ -164,7 +164,7 @@ pub enum CreatedLock {
 ///
 /// The lock record is written before its path claim, so a claim always
 /// points at a record that existed: a claim whose record is gone (a crash
-/// mid-unlock) is stale and gets taken over by CAS against its own etag,
+/// mid-unlock, a restore) is stale and gets taken over by CAS against its own etag,
 /// while a live one is returned as [`CreatedLock::Held`] and this call's
 /// own record is removed again.
 pub async fn create_lock(
@@ -193,7 +193,10 @@ pub async fn create_lock(
         let (claim, etag) = claims.get::<PathClaim>(backend, cipher, &claim_name).await?;
         if let Some(claim) = claim {
             match get_lock(backend, cipher, uid, claim.id).await?.0 {
-                Some(held) if held.path == lock.path => {
+                // A stale claim can name the id this lock was just given. It is
+                // still written again below: whoever read it before this record
+                // was stored goes on to take it over by the etag it had.
+                Some(held) if claim.id != lock.id && held.path == lock.path => {
                     delete_lock_record(backend, cipher, uid, lock.id).await?;
                     return Ok(CreatedLock::Held(held));
                 }

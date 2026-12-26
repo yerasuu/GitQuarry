@@ -213,6 +213,32 @@ async fn a_lock_goes_past_the_ids_a_rewound_counter_forgot() {
     }
 }
 
+/// A restore can bring a path's claim back without the lock it names, whose id
+/// is then given out again, to that same path here.
+#[tokio::test]
+async fn a_lock_whose_id_a_stale_claim_already_names_gets_its_path() {
+    let dir = tempfile::tempdir().unwrap();
+    let bucket = backend(dir.path());
+    let (cipher, uid) = (cipher(), Uid::new());
+    let lost = granted(bucket.as_ref(), &cipher, &uid, "alice").await;
+    let key = claim_key(bucket.as_ref(), &uid).await;
+    for (record, _size) in bucket.list_prefix(&format!("repos/{uid}/lfs-locks/")).await.unwrap() {
+        let _ = bucket.delete(&record).await.unwrap();
+    }
+    let (stale, seen) = bucket.get(&key).await.unwrap();
+
+    let bobs = granted(bucket.as_ref(), &cipher, &uid, "bob").await;
+
+    assert_eq!(bobs.id, lost.id);
+    let CreatedLock::Held(held) = lock(bucket.as_ref(), &cipher, &uid, "carol").await else {
+        panic!("carol got a path bob holds");
+    };
+    assert_eq!((held.id, held.owner.as_str()), (bobs.id, "bob"));
+    // Somebody who read the claim while it was stale must not take it over now.
+    let overtaken = bucket.put_cas(&key, stale, seen.as_deref()).await.unwrap();
+    assert_eq!(overtaken, Cas::Conflict);
+}
+
 /// Whoever still has the id of a lock released long ago must not be able to
 /// release somebody else's with it.
 #[tokio::test]
