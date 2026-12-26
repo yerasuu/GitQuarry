@@ -10,8 +10,9 @@ use gitquarry_core::domain::merge_request::{
 use gitquarry_core::domain::release::{self, TagPlan};
 use gitquarry_core::domain::repo;
 use gitquarry_core::storage::Cas;
-use gitquarry_core::storage::entities::Visibility;
+use gitquarry_core::storage::entities::{RepoConfig, Visibility};
 use gitquarry_core::storage::merge_requests::{MergeRequestMeta, MergeStrategy};
+use gitquarry_core::storage::settings::put_repo_config;
 use gitquarry_i18n::Locale;
 use gitquarry_test_support::{Work, ctx, git};
 use std::sync::Arc;
@@ -80,6 +81,17 @@ impl World {
 
     async fn push(&self) {
         self.work.push(&self.pushed, HEAD).await;
+    }
+
+    /// Changes the repo's settings behind the server's back, once its cache has
+    /// the ones from before.
+    async fn change_config(&self, change: impl FnOnce(&mut RepoConfig)) {
+        self.target.remote.get_repo_config().await.unwrap();
+        let (mut config, etag) = self.pushed.remote.get_repo_config().await.unwrap();
+        change(&mut config);
+        let (backend, uid) = (self.hook.backend(), self.pushed.uid.as_str());
+        let cas = put_repo_config(backend.as_ref(), uid, &config, etag.as_deref(), &self.hook.cipher).await;
+        assert_eq!(cas.unwrap(), Cas::Ok);
     }
 
     /// A push through the server itself: git moves its mirror's refs.
@@ -264,6 +276,31 @@ async fn a_merge_request_closed_on_another_instance_does_not_merge() {
         Some(RejectionKind::WrongStatus),
         "{refused:#}"
     );
+    assert_eq!(w.stored(HEAD).await, main);
+}
+
+#[tokio::test]
+async fn a_reviewer_just_required_on_another_instance_holds_the_merge_back() {
+    let w = world().await;
+    let mr = w.open(&w.pushed, "feature", "main").await;
+    let main = w.stored(HEAD).await;
+    w.change_config(|config| {
+        config.required_reviewers.insert("carol".to_string());
+    })
+    .await;
+
+    let strategy = MergeStrategy::Merge;
+    let previewed = preview_merge(&w.server, &w.target, mr.number, &strategy, Locale::En).await;
+    let merged = merge(&w.server, &w.target, mr.number, "bob", strategy, Locale::En).await;
+
+    for refused in [previewed.err(), merged.err()] {
+        let refused = refused.expect("carol hasn't approved it");
+        assert_eq!(
+            Rejection::of(&refused).map(Rejection::kind),
+            Some(RejectionKind::Blocked),
+            "{refused:#}"
+        );
+    }
     assert_eq!(w.stored(HEAD).await, main);
 }
 

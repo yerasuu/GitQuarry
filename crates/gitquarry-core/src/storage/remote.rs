@@ -1,3 +1,4 @@
+use super::uncached::Uncached;
 use super::{Backend, Cas, get_json, list_all_keys, put_json};
 use crate::crypto::Cipher;
 use crate::maintenance::lfs::plaintext_len;
@@ -314,6 +315,21 @@ impl Remote {
     /// is one, never a default config.
     pub async fn get_repo_config(&self) -> Result<(super::entities::RepoConfig, Option<String>)> {
         super::settings::get_repo_config(self.backend.as_ref(), self.repo_uid(), &self.cipher).await
+    }
+
+    /// [`Self::get_repo_config`] as the bucket holds it at this moment, past the
+    /// backend's caches, for a decision that can't be taken back: another
+    /// process may have just protected a branch or asked for a reviewer.
+    ///
+    /// Without an etag, so no write can be based on it.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::get_repo_config`].
+    pub async fn get_repo_config_uncached(&self) -> Result<super::entities::RepoConfig> {
+        let bucket = Uncached(Arc::clone(&self.backend));
+        let (config, _etag) = super::settings::get_repo_config(&bucket, self.repo_uid(), &self.cipher).await?;
+        Ok(config)
     }
 
     /// [`Self::get_repo_config`] with `None` for a repo that has none, which a

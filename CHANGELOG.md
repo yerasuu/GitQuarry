@@ -276,6 +276,7 @@ Technical notes: [`tag-changelog/v0.8.0.md`](tag-changelog/v0.8.0.md).
 - A sync of an external mirror that settles conflicts by itself ("on divergence") no longer overwrites again a branch or tag that a command or another server restored, protected or made the default up to 30 seconds before.
 - A backup uses the settings stored when it starts. For up to 30 seconds after a command or another server changed them it still ran a schedule just turned off, or deleted by a grace period just raised.
 - A dry run of closing or reopening an issue through the API (also in a batch) previews the workflow `state` the write would leave, and refuses to close a closed issue or reopen an open one as the write does.
+- Merging a merge request, and its dry run, goes by the required reviewers stored at that moment. For up to 2 seconds after a command or another server changed them it could still merge without one just required.
 - A server that opened a repository while `gitquarry repack` was running on it no longer keeps the deleted packs in its local copy until the next push.
 - Dragging a card between board columns updates both columns' counters and the over-limit mark, without reloading.
 - Failed badges and code inside error messages are readable in the dark theme.
