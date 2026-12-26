@@ -8,7 +8,7 @@ use axum::http::HeaderMap;
 use axum::response::Html;
 use gitquarry_core::app::AppContext;
 use gitquarry_core::storage::entities::Visibility;
-use gitquarry_core::{domain, storage};
+use gitquarry_core::{client_url, domain, storage};
 use gitquarry_wire::time::unix_secs;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -198,11 +198,7 @@ pub(crate) async fn handler_index(
     // `super::summary::render_clone_urls` uses for a single repo's own clone table,
     // just inlined here instead of reused: that helper renders a whole
     // `<h3>+table>`, not a bare string, so there's nothing smaller to call.
-    let ssh_host = headers
-        .get(axum::http::header::HOST)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|h| h.split(':').next())
-        .unwrap_or("<host>");
+    let ssh_host = client_url::host_name(&headers).unwrap_or_else(|| "<host>".to_string());
     let ssh_port = ctx.ssh_bind.rsplit_once(':').map(|(_, p)| p).unwrap_or(&ctx.ssh_bind);
     let now_unix = unix_secs();
 

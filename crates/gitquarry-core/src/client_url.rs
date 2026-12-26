@@ -7,6 +7,7 @@
 use crate::app::AppContext;
 use crate::storage::settings::get_settings;
 use anyhow::Result;
+use axum::http::uri::Authority;
 use axum::http::{HeaderMap, HeaderValue, Uri, header};
 use reqwest::Url;
 
@@ -33,6 +34,14 @@ pub fn forwarded_proto(headers: &HeaderMap) -> Option<&'static str> {
 pub fn base_url(headers: &HeaderMap) -> Option<String> {
     let host = headers.get(header::HOST)?.to_str().ok()?;
     Some(format!("{}://{host}", forwarded_proto(headers).unwrap_or("http")))
+}
+
+/// The host alone, with no port, for the address of another port of this
+/// server. An IPv6 one keeps its brackets. `None` without a `Host`, as in
+/// [`base_url`], or with one that is no authority.
+pub fn host_name(headers: &HeaderMap) -> Option<String> {
+    let authority: Authority = headers.get(header::HOST)?.to_str().ok()?.parse().ok()?;
+    Some(authority.host().to_string())
 }
 
 /// Gives `headers` the host that `uri` names if they have no `Host`: HTTP/2

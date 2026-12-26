@@ -771,6 +771,7 @@ Technical notes: [`tag-changelog/v0.8.0.md`](tag-changelog/v0.8.0.md).
 - A request that names its host only in the request line, as HTTP/2 does (`:authority`), gets absolute links from the API and can transfer Git LFS objects. The links were `null` and Git LFS got a 422, `missing Host header`.
 - The http clone URL on a repository's page starts with `https://` behind a proxy that terminates TLS, by the same rules as the API's links: `X-Forwarded-Proto`, else the instance's public URL if the request came to its host. It always started with `http://`.
 - The clone URLs on the web pages name the host, and the theme and density toggles go back to the page they were used on, when the request names its host only in the request line, as HTTP/2 does (`:authority`). The URLs had `<host>` in its place and the toggles went to the front page.
+- The ssh clone URL on the web pages keeps an IPv6 host whole (`ssh://[::1]:2222/…`). It was cut at the first colon.
 - Behind a chain of proxies that sends `X-Forwarded-Proto: https, http`, the addresses for Git LFS transfers, the links in the API's answers and the npm registry's tarball URLs start with `https://`, the scheme the client used. The first two started with `https, http://`, which is no address, and the tarball URLs with `http://`.
 
 ### Security

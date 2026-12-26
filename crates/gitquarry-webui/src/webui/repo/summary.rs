@@ -36,11 +36,7 @@ pub(super) async fn render_clone_urls(ctx: &AppContext, repo_name: &str, headers
     let mut addressed = headers.clone();
     client_url::settle_scheme(ctx, &mut addressed).await?;
     let http_base = client_url::base_url(&addressed).unwrap_or_else(|| "http://<host>".to_string());
-    let host = headers
-        .get(axum::http::header::HOST)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|h| h.split(':').next())
-        .unwrap_or("<host>");
+    let host = client_url::host_name(headers).unwrap_or_else(|| "<host>".to_string());
     let ssh_port = ctx.ssh_bind.rsplit_once(':').map(|(_, p)| p).unwrap_or(&ctx.ssh_bind);
     Ok(html! {
         h3 { (t::clone_heading(locale)) }

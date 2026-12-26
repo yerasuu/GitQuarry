@@ -27,9 +27,8 @@ use crate::storage::remote::Remote;
 use crate::storage::uid::Uid;
 use crate::validate;
 use axum::extract::{FromRequestParts, RawPathParams};
+use axum::http::HeaderMap;
 use axum::http::request::Parts;
-use axum::http::uri::Authority;
-use axum::http::{HeaderMap, header};
 use gitquarry_wire::time::format_unix_secs;
 use serde::Serialize;
 use std::convert::Infallible;
@@ -102,14 +101,10 @@ fn path(uid: &Uid) -> String {
 
 fn urls(ctx: &AppContext, headers: &HeaderMap, full_name: &str) -> Urls {
     let web = client_url::base_url(headers).map(|base| format!("{base}/{full_name}"));
-    let clone_ssh = headers
-        .get(header::HOST)
-        .and_then(|h| h.to_str().ok())
-        .and_then(|h| h.parse::<Authority>().ok())
-        .map(|authority| {
-            let port = ctx.ssh_bind.rsplit_once(':').map_or(ctx.ssh_bind.as_str(), |(_, p)| p);
-            format!("ssh://{}:{port}/{full_name}", authority.host())
-        });
+    let clone_ssh = client_url::host_name(headers).map(|host| {
+        let port = ctx.ssh_bind.rsplit_once(':').map_or(ctx.ssh_bind.as_str(), |(_, p)| p);
+        format!("ssh://{host}:{port}/{full_name}")
+    });
     Urls {
         clone_http: web.clone(),
         web,

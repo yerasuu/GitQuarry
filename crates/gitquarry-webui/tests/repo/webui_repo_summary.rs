@@ -132,6 +132,24 @@ async fn clone_urls_take_the_uri_s_host_without_a_host_header() {
 }
 
 #[tokio::test]
+async fn the_ssh_clone_url_keeps_an_ipv6_host_whole() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = Arc::new(test_ctx(dir.path(), "[::]:2222"));
+    repo_with(&ctx, "acme/web", None).await;
+    let app = gitquarry_webui::webui::router(ctx);
+
+    for host in ["[::1]:8080", "[::1]"] {
+        for uri in ["/acme/web", "/"] {
+            let html = page_with(&app, uri, &[("host", host)]).await;
+            assert!(
+                html.contains(">ssh://[::1]:2222/acme/web</code>"),
+                "{host} {uri}: {html}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
 async fn language_bar_shows_each_language_with_its_percentage() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = Arc::new(test_ctx(dir.path(), "127.0.0.1:2222"));
