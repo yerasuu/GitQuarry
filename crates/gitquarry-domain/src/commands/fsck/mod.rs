@@ -27,7 +27,8 @@
 //! group's team may have been given by mistake, see `team_grants`; the
 //! accounts that hold a private GPG key, which it removes, see `gpg_private_keys`; and the users
 //! and groups that lost the reservation of their name, addresses or keys, which
-//! `--apply` makes again, see `reservations`.
+//! `--apply` makes again, see `reservations`; and the avatar images of users that
+//! don't exist, which it deletes, see `orphan_avatars`.
 //!
 //! `--archived-credentials` runs a different check instead, see
 //! `archived_credentials`. `--unfinished-repos` is another one, see
@@ -41,6 +42,7 @@ mod gpg_private_keys;
 mod inherited_data;
 mod leases;
 mod names;
+mod orphan_avatars;
 mod redirects;
 mod reservations;
 mod sister_secrets;
@@ -56,6 +58,7 @@ use gitquarry_core::{config, storage};
 use gpg_private_keys::GpgPrivateKeys;
 use leases::OrphanLeases;
 use names::FormerNames;
+use orphan_avatars::OrphanAvatars;
 use redirects::EndedRedirects;
 use reservations::LostReservations;
 use sister_secrets::SisterSecrets;
@@ -118,6 +121,11 @@ take them. --apply reserves them again, except on a backup's replica. One that
 two accounts have, or that a repo took as its name, is only reported, and while
 a user's record can't be read no email or key is reserved, since it may be
 theirs: --apply exits 1 for each it had to leave.
+
+And it lists the avatar images of users that don't exist, which versions up to
+0.7 left in the bucket when they deleted a user. --apply deletes them, except on
+a backup's replica, and never one of a user whose record is there, readable or
+not.
 
 With --archived-credentials it scans nothing of the above and instead counts,
 per collection, the sealed copies the storage archived of deleted users,
@@ -290,6 +298,7 @@ pub async fn run(rest: &[String]) -> Result<()> {
     let gpg_private_keys = GpgPrivateKeys::find(backend.as_ref(), &bucket_cfg).await?;
     let reservations = LostReservations::find(backend.as_ref(), &bucket_cfg).await?;
     let sister_secrets = SisterSecrets::find(backend.as_ref(), &bucket_cfg).await?;
+    let orphan_avatars = OrphanAvatars::find(backend.as_ref(), &bucket_cfg).await?;
 
     if markers.is_empty()
         && unexpected.is_empty()
@@ -303,6 +312,7 @@ pub async fn run(rest: &[String]) -> Result<()> {
         && gpg_private_keys.is_empty()
         && reservations.is_empty()
         && sister_secrets.is_empty()
+        && orphan_avatars.is_empty()
     {
         info!("gitquarry: fsck clean -- {} repo(s) checked, nothing odd.", repos.len());
         return Ok(());
@@ -346,11 +356,13 @@ pub async fn run(rest: &[String]) -> Result<()> {
     gpg_private_keys.report();
     reservations.report();
     sister_secrets.report();
+    orphan_avatars.report();
 
     if !apply {
         info!(
             "(dry-run -- run again with --apply to delete the placeholders, put back or release the former names, \
-             remove the redirects, leases, sister secrets and private GPG keys and restore the lost reservations)"
+             remove the redirects, leases, sister secrets, private GPG keys and avatar images of no user and \
+             restore the lost reservations)"
         );
         return Ok(());
     }
@@ -361,6 +373,7 @@ pub async fn run(rest: &[String]) -> Result<()> {
         && gpg_private_keys.is_empty()
         && reservations.none_lost()
         && sister_secrets.none_orphan()
+        && orphan_avatars.none_orphan()
     {
         info!("nothing --apply can fix (what was found is left untouched).");
         return Ok(());
@@ -377,6 +390,7 @@ pub async fn run(rest: &[String]) -> Result<()> {
     let leases_left = orphan_leases.remove(backend.as_ref()).await?;
     let unreserved = reservations.restore(backend.as_ref()).await?;
     let secrets_left = sister_secrets.delete(backend.as_ref()).await?;
+    let avatars_left = orphan_avatars.delete(backend.as_ref()).await?;
     let may_hold_private_keys = gpg_private_keys.remove(backend.as_ref()).await?;
     if stranded > 0 {
         bail!("{stranded} repo(s) couldn't be put back under a name that opens them, see above");
@@ -395,6 +409,9 @@ pub async fn run(rest: &[String]) -> Result<()> {
     }
     if secrets_left > 0 {
         bail!("{secrets_left} sister secret(s) weren't deleted, see above");
+    }
+    if avatars_left > 0 {
+        bail!("{avatars_left} avatar image(s) weren't deleted, see above");
     }
     if may_hold_private_keys > 0 {
         bail!("{may_hold_private_keys} account(s) may still hold a private GPG key, see above");

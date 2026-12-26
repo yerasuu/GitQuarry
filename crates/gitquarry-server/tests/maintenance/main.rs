@@ -6,6 +6,7 @@ mod fsck_archived_credentials;
 mod fsck_git;
 mod fsck_gpg_private_keys;
 mod fsck_inherited_data;
+mod fsck_orphan_avatars;
 mod fsck_reservations;
 mod fsck_sister_secrets;
 mod fsck_team_grants;
