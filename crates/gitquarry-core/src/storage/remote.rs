@@ -16,6 +16,7 @@ use tracing::warn;
 mod pack_catalog;
 mod release_trash;
 mod repo_store;
+mod unlisted_assets;
 
 pub use pack_catalog::{
     CatalogPack, PACK_CATALOG_FORMAT, PACK_CATALOG_SUFFIX, PackCatalog, PackKind, PackTier, RetiredPack,
@@ -26,6 +27,7 @@ pub(crate) use release_trash::release_bytes;
 pub use release_trash::{TrashCause, TrashEntry, TrashId, TrashKind, TrashRefusal, TrashStatus, TrashedRelease};
 pub(crate) use repo_store::RepoStore;
 pub use repo_store::{MANIFEST_SUFFIX, Manifest};
+pub use unlisted_assets::{UnlistedAsset, UnlistedNote, UnlistedState};
 
 /// Where `RepoConfig` sits under a repo prefix; the entity's own suffix
 /// without its leading `/`.

@@ -295,8 +295,9 @@ fn classify_conf(rest: &str) -> Class {
         // that bucket by being copied: each destination gets its own.
         || rest == "replica.json"
         // Notes on what this bucket itself holds
-        // (`crate::domain::unfinished_creation`).
+        // (`crate::domain::unfinished_creation`, `UnlistedNote`).
         || rest.starts_with("unfinished-creations/")
+        || rest.starts_with("unlisted-assets/")
         // Which server is running what right now (`crate::lease`): true of
         // the bucket it was written in only, and for two minutes.
         || rest.starts_with("leases/")

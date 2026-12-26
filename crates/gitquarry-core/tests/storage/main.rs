@@ -25,3 +25,4 @@ mod storage_remote;
 mod storage_settings;
 mod storage_spool_shared;
 mod stored_formats;
+mod unlisted_assets;

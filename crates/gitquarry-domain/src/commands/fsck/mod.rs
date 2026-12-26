@@ -28,7 +28,9 @@
 //! accounts that hold a private GPG key, which it removes, see `gpg_private_keys`; and the users
 //! and groups that lost the reservation of their name, addresses or keys, which
 //! `--apply` makes again, see `reservations`; and the avatar images of users that
-//! don't exist, which it deletes, see `orphan_avatars`.
+//! don't exist, which it deletes, see `orphan_avatars`; and the bytes of release
+//! assets that no release lists, which it deletes a day after it first saw them,
+//! see `unlisted_assets`.
 //!
 //! `--archived-credentials` runs a different check instead, see
 //! `archived_credentials`. `--unfinished-repos` is another one, see
@@ -49,6 +51,7 @@ mod sister_secrets;
 mod team_grants;
 mod trail;
 mod unfinished_repos;
+mod unlisted_assets;
 
 use anyhow::{Context, Result, bail};
 use gitquarry_core::backup::inventory;
@@ -65,6 +68,7 @@ use sister_secrets::SisterSecrets;
 use std::collections::HashSet;
 use team_grants::TeamGrants;
 use tracing::{info, warn};
+use unlisted_assets::UnlistedAssets;
 
 const REPO_CONFIG_SUFFIX: &str = ".conf/config.json";
 
@@ -126,6 +130,13 @@ And it lists the avatar images of users that don't exist, which versions up to
 0.7 left in the bucket when they deleted a user. --apply deletes them, except on
 a backup's replica, and never one of a user whose record is there, readable or
 not.
+
+It also lists the bytes of release assets that neither a release nor its trash
+lists: the bucket kept them when the asset was deleted, or the server was killed
+during the upload. Another server may still be uploading them, so it takes two
+runs with --apply: the first notes them, and one at least 24 hours later deletes
+those still in no release. Never on a backup's replica, nor in a repo with a
+release or a trash record that can't be read.
 
 With --archived-credentials it scans nothing of the above and instead counts,
 per collection, the sealed copies the storage archived of deleted users,
@@ -272,6 +283,7 @@ pub async fn run(rest: &[String]) -> Result<()> {
     let mut unexpected = Vec::new();
     let mut without_config: Vec<&Uid> = Vec::new();
     let mut half_packs = Vec::new();
+    let mut with_releases = Vec::new();
     for repo in &repos {
         let prefix = format!("{}/{repo}/", storage::REPOS_PREFIX);
         let keys = storage::list_all_keys(backend.as_ref(), &prefix).await?;
@@ -282,6 +294,10 @@ pub async fn run(rest: &[String]) -> Result<()> {
             without_config.push(repo);
         }
         half_packs.extend(unpaired_packs(&keys));
+        let releases = format!("{prefix}releases/");
+        if keys.iter().any(|key| key.starts_with(&releases)) {
+            with_releases.push(repo.as_str());
+        }
         for (key, finding) in scan_repo(keys, &prefix) {
             match finding {
                 Finding::EmptyFolderMarker => markers.push(key),
@@ -299,6 +315,7 @@ pub async fn run(rest: &[String]) -> Result<()> {
     let reservations = LostReservations::find(backend.as_ref(), &bucket_cfg).await?;
     let sister_secrets = SisterSecrets::find(backend.as_ref(), &bucket_cfg).await?;
     let orphan_avatars = OrphanAvatars::find(backend.as_ref(), &bucket_cfg).await?;
+    let unlisted_assets = UnlistedAssets::find(&backend, &bucket_cfg, &with_releases).await?;
 
     if markers.is_empty()
         && unexpected.is_empty()
@@ -313,6 +330,7 @@ pub async fn run(rest: &[String]) -> Result<()> {
         && reservations.is_empty()
         && sister_secrets.is_empty()
         && orphan_avatars.is_empty()
+        && unlisted_assets.is_empty()
     {
         info!("gitquarry: fsck clean -- {} repo(s) checked, nothing odd.", repos.len());
         return Ok(());
@@ -357,12 +375,13 @@ pub async fn run(rest: &[String]) -> Result<()> {
     reservations.report();
     sister_secrets.report();
     orphan_avatars.report();
+    unlisted_assets.report();
 
     if !apply {
         info!(
             "(dry-run -- run again with --apply to delete the placeholders, put back or release the former names, \
-             remove the redirects, leases, sister secrets, private GPG keys and avatar images of no user and \
-             restore the lost reservations)"
+             remove the redirects, leases, sister secrets, private GPG keys, avatar images of no user and, 24 hours \
+             after a first --apply, release assets in no release, and restore the lost reservations)"
         );
         return Ok(());
     }
@@ -374,6 +393,7 @@ pub async fn run(rest: &[String]) -> Result<()> {
         && reservations.none_lost()
         && sister_secrets.none_orphan()
         && orphan_avatars.none_orphan()
+        && unlisted_assets.none_unlisted()
     {
         info!("nothing --apply can fix (what was found is left untouched).");
         return Ok(());
@@ -391,6 +411,7 @@ pub async fn run(rest: &[String]) -> Result<()> {
     let unreserved = reservations.restore(backend.as_ref()).await?;
     let secrets_left = sister_secrets.delete(backend.as_ref()).await?;
     let avatars_left = orphan_avatars.delete(backend.as_ref()).await?;
+    let assets_left = unlisted_assets.delete(&backend).await?;
     let may_hold_private_keys = gpg_private_keys.remove(backend.as_ref()).await?;
     if stranded > 0 {
         bail!("{stranded} repo(s) couldn't be put back under a name that opens them, see above");
@@ -412,6 +433,9 @@ pub async fn run(rest: &[String]) -> Result<()> {
     }
     if avatars_left > 0 {
         bail!("{avatars_left} avatar image(s) weren't deleted, see above");
+    }
+    if assets_left > 0 {
+        bail!("{assets_left} unlisted release asset(s) weren't noted or deleted, see above");
     }
     if may_hold_private_keys > 0 {
         bail!("{may_hold_private_keys} account(s) may still hold a private GPG key, see above");

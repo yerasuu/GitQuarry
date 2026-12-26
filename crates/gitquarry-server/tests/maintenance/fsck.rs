@@ -8,8 +8,9 @@ use gitquarry_core::crypto::bootstrap;
 use gitquarry_core::domain::repo;
 use gitquarry_core::lease;
 use gitquarry_core::storage::entities::{OwnerRef, Visibility};
+use gitquarry_core::storage::remote::{AssetMeta, ReleaseMeta, Remote, TrashCause};
 use gitquarry_core::storage::uid::Uid;
-use gitquarry_core::storage::{list_all_keys, put_json, settings};
+use gitquarry_core::storage::{Cas, list_all_keys, put_json, settings};
 use gitquarry_i18n::Locale;
 use gitquarry_test_support::undeletable::Undeletable;
 use gitquarry_test_support::{account, backend, ctx};
@@ -102,9 +103,7 @@ async fn a_repo_in_full_use_is_reported_clean_and_a_stray_object_is_not() {
         "lfs/0123abcd",
         "lfs-locks/one.json",
         "lfs-lock-paths/YS5wc2Q.json",
-        "releases/v1.0.0/meta.json",
         "releases/v1.0.0/assets/tool.tar.gz",
-        "release-trash/76312e30-1766188800.json",
         "merges/1.json",
         "merges/1/comments/c1.json",
         "merges/1/reviews/r1.json",
@@ -127,6 +126,7 @@ async fn a_repo_in_full_use_is_reported_clean_and_a_stray_object_is_not() {
     ];
     {
         let b = backend(&bucket);
+        let cipher = bootstrap::get_or_create_cipher(b.as_ref(), "hunter2").await.unwrap();
         for key in KNOWN {
             let _ = b.put_cas(key, b"data".to_vec(), None).await.unwrap();
         }
@@ -134,6 +134,31 @@ async fn a_repo_in_full_use_is_reported_clean_and_a_stray_object_is_not() {
             let key = format!("repos/a/{suffix}");
             let _ = b.put_cas(&key, b"data".to_vec(), None).await.unwrap();
         }
+        // Real ones, since fsck reads which assets they list.
+        let remote = Remote::new(b, "repos/a".to_string(), Arc::new(cipher));
+        for tag in ["v1.0.0", "v0.9.0"] {
+            let release = ReleaseMeta {
+                tag: tag.to_string(),
+                assets: vec![AssetMeta {
+                    filename: "tool.tar.gz".to_string(),
+                    size: 4,
+                    sha256: "0".repeat(64),
+                    uploaded_at: "2026-12-01T00:00:00Z".to_string(),
+                    uploaded_by: "alice".to_string(),
+                    signature: None,
+                    signature_verified: false,
+                    object: None,
+                }],
+                ..Default::default()
+            };
+            assert_eq!(remote.put_release(&release, None).await.unwrap(), Cas::Ok);
+        }
+        let cause = TrashCause {
+            deleted_by: "alice",
+            reason: "deleted by hand",
+            origin: "web",
+        };
+        remote.trash_release("v0.9.0", cause).await.unwrap();
     }
     let config = write_config(dir.path(), &bucket);
     let out = fsck(&config, &[]);

@@ -11,6 +11,7 @@ mod fsck_reservations;
 mod fsck_sister_secrets;
 mod fsck_team_grants;
 mod fsck_unfinished_repos;
+mod fsck_unlisted_assets;
 mod migrate;
 mod reader_floor;
 mod recreate_repo_config;
