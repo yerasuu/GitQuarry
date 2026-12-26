@@ -217,8 +217,9 @@ async fn a_push_with_a_federation_token_revoked_while_its_pack_is_stored_does_no
     for revoked in [false, true] {
         let live = Arc::new(AtomicBool::new(true));
         let answers = Arc::clone(&live);
-        let federation = axum::Router::new().fallback(move || {
-            let ok = answers.load(Ordering::SeqCst);
+        let federation = axum::Router::new().fallback(move |asked: String| {
+            // Alice's password is asked about too.
+            let ok = asked.contains("token_") && answers.load(Ordering::SeqCst);
             async move { Json(serde_json::json!({"ok": ok, "username": "bob", "write": true})) }
         });
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

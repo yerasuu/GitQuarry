@@ -117,7 +117,7 @@ async fn a_merge_lands_only_if_it_still_may_once_its_pack_is_stored() {
         let fields = [
             ("repo_uid", w.proj.uid.as_str()),
             ("number", "1"),
-            ("strategy", "merge"),
+            ("strategy", "Merge"),
         ];
         let page = post_while_storing(&w, "carol", "/_merges/merge/alice/proj", &fields, lose(&w, loss)).await;
 

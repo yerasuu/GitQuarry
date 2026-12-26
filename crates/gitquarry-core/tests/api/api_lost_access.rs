@@ -44,6 +44,7 @@ struct World {
     elsewhere: Arc<AppContext>,
     proj: Arc<ResolvedRepo>,
     main: String,
+    topic: String,
     token: String,
     bearer: String,
 }
@@ -66,7 +67,7 @@ async fn world() -> World {
     work.commit(&[("a.txt", "one\n")], "first").await;
     git(work.path(), &["tag", "v1"]).await;
     git(work.path(), &["switch", "-q", "-c", "topic"]).await;
-    work.commit(&[("b.txt", "two\n")], "second").await;
+    let topic = work.commit(&[("b.txt", "two\n")], "second").await;
     git(work.path(), &["switch", "-q", "main"]).await;
     let main = work.commit(&[("c.txt", "three\n")], "third").await;
     work.push(&proj, "refs/heads/main").await;
@@ -96,6 +97,7 @@ async fn world() -> World {
         elsewhere: Arc::new(elsewhere),
         proj: Arc::new(proj),
         main,
+        topic,
         token: token.uid.to_string(),
         bearer: format!("Bearer {secret}"),
     }
@@ -182,15 +184,15 @@ async fn a_commit_lands_only_if_it_still_may_once_its_pack_is_stored() {
     for loss in LOSSES {
         let w = world().await;
         let commit = json!({
-            "branch": "main",
-            "base_sha": w.main,
+            "branch": "topic",
+            "base_sha": w.topic,
             "message": "Change it",
             "changes": [{"op": "put", "path": "d.txt", "content": "four\n"}],
         });
 
         let page = w.post_losing("commits", commit.to_string(), ".idx", loss).await;
 
-        assert_judged(&page, loss, w.reference("refs/heads/main").await.unwrap() != w.main);
+        assert_judged(&page, loss, w.reference("refs/heads/topic").await.unwrap() != w.topic);
     }
 }
 

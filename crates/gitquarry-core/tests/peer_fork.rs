@@ -309,7 +309,15 @@ async fn a_fork_whose_account_is_deleted_during_the_fetch_does_not_appear() {
     peer.verdict.send_replace(Verdict::Hold);
     let call = tokio::spawn(handler_fork_from_remote(State(Arc::clone(&ctx)), body));
     peer.asked.notified().await;
-    gitquarry_core::auth::domain::user::delete(&ctx, "alice").await.unwrap();
+    // One with no federation process to revoke her tokens through.
+    let elsewhere = AppContext {
+        backend: ctx.backend(),
+        cipher: Arc::clone(&ctx.cipher),
+        ..gitquarry_test_support::ctx(&dir.path().join("elsewhere"))
+    };
+    gitquarry_core::auth::domain::user::delete(&elsewhere, "alice")
+        .await
+        .unwrap();
     peer.verdict.send_replace(Verdict::Serve);
 
     let answer = call.await.unwrap();
