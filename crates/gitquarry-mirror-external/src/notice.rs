@@ -87,6 +87,8 @@ pub enum SyncNotice {
     RateLimited {
         until: u64,
     },
+    /// The repo is archived: its releases and merge requests wait.
+    Archived,
     #[serde(other)]
     Unknown,
 }
@@ -107,6 +109,7 @@ impl SyncNotice {
             SyncNotice::ReleaseConflicts { .. } => "release_conflicts",
             SyncNotice::AssetConflicts { .. } => "asset_conflicts",
             SyncNotice::RateLimited { .. } => "rate_limited",
+            SyncNotice::Archived => "archived",
             SyncNotice::Unknown => "unknown",
         }
     }

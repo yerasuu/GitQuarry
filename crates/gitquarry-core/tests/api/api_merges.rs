@@ -1839,3 +1839,177 @@ async fn the_audit_log_names_a_merge_request_with_a_bang() {
         .map(|action| (action.to_string(), target.clone()));
     assert_eq!(entries, expected);
 }
+
+/// Everything stored about merge request `number`, to tell whether a refused
+/// request changed any of it.
+async fn stored(fx: &Fixture, number: u64) -> String {
+    let mr = mrs::get(&fx.ctx, &fx.resolved, number).await.unwrap().unwrap();
+    let comments = mrs::list_comments(&fx.ctx, &fx.resolved, number).await.unwrap();
+    let reviews = mrs::list_reviews(&fx.ctx, &fx.resolved, number).await.unwrap();
+    format!(
+        "{} {} {:?} draft={} comments={} reviews={}",
+        mr.title,
+        mr.description,
+        mr.status,
+        mr.is_draft,
+        comments.len(),
+        reviews.len()
+    )
+}
+
+/// An archived repo is read-only for its merge requests as it is for a push
+/// (#1167): whatever is asked, dry run included, is refused with `forbidden`.
+#[tokio::test]
+async fn an_archived_repo_takes_no_merge_request_change() {
+    let dir = tempfile::tempdir().unwrap();
+    let fx = fixture(dir.path()).await;
+    let bob = fx.token("bob", MERGE).await;
+    let open = fx.open(&bob, "topic-ff").await;
+    let closed = fx.open(&bob, "topic-merge").await;
+    let draft = fx.open(&bob, "topic-squash").await;
+    for (number, action) in [(closed, "close"), (draft, "draft")] {
+        let uri = format!("/_api/v1/repos/:uid/merges/{number}/{action}");
+        assert_eq!(fx.post(&uri, &bob, json!({})).await.status, StatusCode::OK);
+    }
+    let keyed = format!("/_api/v1/repos/:uid/merges/{open}/comments");
+    let said = Some(json!({"body": "before"}));
+    let first = fx.call(Method::POST, &keyed, &bob, said.clone(), Some("said")).await;
+    assert_eq!(first.status, StatusCode::CREATED, "{}", first.body);
+    gitquarry_test_support::set_archived(&fx.ctx, &fx.resolved, true).await;
+
+    let mr = |number: u64, tail: &str| format!("/_api/v1/repos/:uid/merges/{number}{tail}");
+    let new = json!({"source_branch": "topic-rebase", "target_branch": "main", "title": "New"});
+    let review = json!({"verdict": "commented", "body": "ok", "head_sha": fx.tips["topic-ff"]});
+    // The merge goes last: before the fix it would change what the rest act on.
+    let requests = [
+        (Method::POST, "/_api/v1/repos/:uid/merges".to_string(), new),
+        (Method::POST, mr(open, "/comments"), json!({"body": "hi"})),
+        (Method::POST, mr(open, "/reviews"), review),
+        (Method::PATCH, mr(open, ""), json!({"title": "Renamed"})),
+        (Method::POST, mr(closed, "/reopen"), json!({})),
+        (Method::POST, mr(draft, "/ready"), json!({})),
+        (Method::POST, mr(open, "/draft"), json!({})),
+        (Method::POST, mr(open, "/ready"), json!({})),
+        (Method::POST, mr(closed, "/close"), json!({})),
+        (Method::POST, mr(open, "/merge"), json!({})),
+    ];
+    let mut before = Vec::new();
+    for number in [open, closed, draft] {
+        before.push(stored(&fx, number).await);
+    }
+    let main = fx.branch("main").await;
+    let mut accepted = Vec::new();
+    for dry_run in ["?dry_run=true", ""] {
+        for (method, uri, body) in &requests {
+            let uri = format!("{uri}{dry_run}");
+            let page = fx.call(method.clone(), &uri, &bob, Some(body.clone()), None).await;
+            if page.status != StatusCode::FORBIDDEN {
+                accepted.push(format!("{method} {uri}: {}", page.status));
+                continue;
+            }
+            assert_eq!(code(&page), "forbidden", "{uri}: {}", page.body);
+            assert!(page.body.contains("archived"), "{uri}: {}", page.body);
+        }
+    }
+    assert!(accepted.is_empty(), "not refused: {accepted:?}");
+    let mut after = Vec::new();
+    for number in [open, closed, draft] {
+        after.push(stored(&fx, number).await);
+    }
+    assert_eq!(after, before);
+    assert_eq!(fx.branch("main").await, main);
+
+    let replayed = fx.call(Method::POST, &keyed, &bob, said, Some("said")).await;
+    assert_eq!(replayed.status, StatusCode::CREATED, "{}", replayed.body);
+    let view = fx.view(open, &bob).await;
+    assert_eq!(view["can_merge"], false, "{view}");
+
+    gitquarry_test_support::set_archived(&fx.ctx, &fx.resolved, false).await;
+    let page = fx.post(&mr(open, "/merge"), &bob, json!({})).await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+}
+
+/// The API's gate may have read the config before the repo was archived, and
+/// federation and the mirrors never go through it: the domain refuses too.
+#[tokio::test]
+async fn the_domain_refuses_merge_request_changes_on_an_archived_repo() {
+    use gitquarry_core::storage::merge_requests::{MrStatus, ReviewVerdict};
+    let dir = tempfile::tempdir().unwrap();
+    let fx = fixture(dir.path()).await;
+    let bob = fx.token("bob", WRITE).await;
+    let number = fx.open(&bob, "topic-ff").await;
+    let (ctx, repo) = (&fx.ctx, &fx.resolved);
+    let (id, _) = mrs::add_comment(ctx, repo, number, "bob", "first", Locale::En)
+        .await
+        .unwrap();
+    let before = stored(&fx, number).await;
+    gitquarry_test_support::set_archived(ctx, repo, true).await;
+
+    let new = mrs::NewMergeRequest {
+        source_repo: &repo.uid,
+        source_branch: "topic-rebase",
+        target_branch: "main",
+        title: "New",
+        description: "d",
+        author: "bob",
+    };
+    let review = mrs::NewReview {
+        author: "carol",
+        verdict: ReviewVerdict::Approved,
+        body: "",
+        seen_head: Some(&fx.tips["topic-ff"]),
+    };
+    let edit = mrs::MrMetadataEdit {
+        title: "Renamed",
+        description: "",
+        labels_csv: "",
+        assignees_csv: "",
+        reviewers_csv: "",
+        milestone: None,
+    };
+    let strategy = gitquarry_core::storage::merge_requests::MergeStrategy::Merge;
+    let en = Locale::En;
+    let results = [
+        ("create", mrs::create(ctx, repo, new, en).await.err()),
+        (
+            "comment",
+            mrs::add_comment(ctx, repo, number, "bob", "hi", en).await.err(),
+        ),
+        (
+            "comment edit",
+            mrs::edit_comment(ctx, repo, number, &id, "bob", "changed", en)
+                .await
+                .err(),
+        ),
+        (
+            "comment delete",
+            mrs::delete_comment(ctx, repo, number, &id, "bob", false, en)
+                .await
+                .err(),
+        ),
+        ("review", mrs::add_review(ctx, repo, number, review, en).await.err()),
+        (
+            "edit",
+            mrs::edit_metadata(ctx, repo, number, edit, "bob", en).await.err(),
+        ),
+        ("close", mrs::close(ctx, repo, number, None, en).await.err()),
+        ("reopen", mrs::reopen(ctx, repo, number, None, en).await.err()),
+        ("draft", mrs::mark_draft(ctx, repo, number, en).await.err()),
+        ("ready", mrs::mark_ready(ctx, repo, number, en).await.err()),
+        ("merge", mrs::merge(ctx, repo, number, "bob", strategy, en).await.err()),
+        (
+            "merged elsewhere",
+            mrs::mark_merged_externally(ctx, repo, number, &fx.tips["topic-ff"], None)
+                .await
+                .err(),
+        ),
+    ];
+    let accepted: Vec<_> = results
+        .iter()
+        .filter(|(_, err)| !err.as_ref().is_some_and(|e| e.to_string().contains("archiv")))
+        .collect();
+    assert!(accepted.is_empty(), "not refused: {accepted:?}");
+    assert_eq!(stored(&fx, number).await, before);
+    let mr = mrs::get(ctx, repo, number).await.unwrap().unwrap();
+    assert_eq!(mr.status, MrStatus::Open);
+}

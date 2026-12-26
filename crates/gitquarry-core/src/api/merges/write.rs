@@ -93,6 +93,7 @@ pub(in crate::api) async fn create(
     let response = write
         .run(ctx, principal, |mode, body| async move {
             let body: CreateBody = parse(&body)?;
+            gate.target.require_unarchived()?;
             branch("source_branch", &body.source_branch)?;
             branch("target_branch", &body.target_branch)?;
             let title = body.title.as_deref().unwrap_or_default().trim();
@@ -182,6 +183,7 @@ pub(in crate::api) async fn comment(
     let response = write
         .run(ctx, principal, |mode, body| async move {
             let input: CommentInput = parse(&body)?;
+            gate.target.require_unarchived()?;
             let body = validate::trim_blank_lines(&input.body);
             if body.is_empty() {
                 return Err(ApiError::new(ErrorCode::InvalidParameter, "`body` must not be empty"));
@@ -263,6 +265,7 @@ pub(in crate::api) async fn review(
     let response = write
         .run(ctx, principal, |mode, body| async move {
             let input: ReviewInput = parse(&body)?;
+            gate.target.require_unarchived()?;
             let body = validate::trim_blank_lines(&input.body);
             text("body", body)?;
             if let Some(sha) = input.head_sha.as_deref() {
@@ -398,6 +401,7 @@ pub(in crate::api) async fn edit(
     let response = write
         .run(ctx, principal, |mode, body| async move {
             let input: EditInput = parse(&body)?;
+            gate.target.require_unarchived()?;
             let current = manageable(ctx, principal, gate, number).await?;
             unchanged(ctx, principal, gate, number, headers, &if_match).await?;
             let title = input.title.unwrap_or(current.title);
@@ -460,6 +464,7 @@ async fn change_state(
     let response = write
         .run(ctx, principal, |mode, body| async move {
             parse::<NoFields>(&body)?;
+            gate.target.require_unarchived()?;
             let mut mr = manageable(ctx, principal, gate, number).await?;
             unchanged(ctx, principal, gate, number, headers, &if_match).await?;
             change.apply(&mut mr, Locale::DEFAULT).map_err(|e| domain_error(&e))?;

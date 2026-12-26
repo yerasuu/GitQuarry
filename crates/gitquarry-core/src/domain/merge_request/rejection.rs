@@ -25,6 +25,8 @@ pub enum RejectionKind {
     Blocked,
     /// A concurrent write landed first; nothing of this one was applied.
     Raced,
+    /// The repo is archived, so none of its merge requests changes.
+    Archived,
 }
 
 /// A refusal with its [`RejectionKind`]. `Display` is the localized

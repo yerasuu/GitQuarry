@@ -27,7 +27,7 @@ pub(super) use write::{create, delete, edit};
 use super::audit;
 use super::auth::{ApiPrincipal, Area};
 use super::error::{ApiError, ErrorCode};
-use super::repos::{RepoUid, Target, repo};
+use super::repos::{RepoUid, Target, archived, repo};
 use super::resource::{Id, Operation, Resource, Stamps};
 use crate::app::AppContext;
 use crate::auth::entities::Permission;
@@ -305,6 +305,7 @@ fn domain_error(e: &anyhow::Error) -> ApiError {
             .with_hint(format!("an asset holds at most {} bytes", release::MAX_ASSET_BYTES)),
         RejectionKind::OverQuota => ApiError::new(ErrorCode::Forbidden, message)
             .with_hint("free space: delete assets, purge the release trash, or ask an admin for a larger quota"),
+        RejectionKind::Archived => archived(),
     }
 }
 

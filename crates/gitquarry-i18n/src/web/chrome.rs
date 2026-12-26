@@ -79,8 +79,8 @@ msg!(archived_notice() {
     Locale::En => "archived",
 });
 msg!(archived_notice_detail() {
-    Locale::Es => "rechaza pushes, se mantiene de solo lectura",
-    Locale::En => "rejects pushes, stays read-only",
+    Locale::Es => "de solo lectura: no admite pushes ni cambios en releases o merge requests",
+    Locale::En => "read-only: takes no pushes and no changes to releases or merge requests",
 });
 msg!(owner_label() { Locale::Es => "propietario", Locale::En => "owner" });
 

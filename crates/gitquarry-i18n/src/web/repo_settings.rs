@@ -188,8 +188,8 @@ msg!(visibility_unlisted_hint() {
     Locale::En => "Unlisted is not secret: a repo's name can be guessed, and anyone who knows it can read and clone the repo without signing in. It only keeps the repo off the index, search, profiles and federation. To restrict reading, choose private.",
 });
 msg!(archived_checkbox_hint() {
-    Locale::Es => "rechaza pushes, se mantiene visible/clonable",
-    Locale::En => "rejects pushes, stays visible/clonable",
+    Locale::Es => "rechaza pushes y cambios en releases y merge requests, se mantiene visible/clonable",
+    Locale::En => "rejects pushes and changes to releases and merge requests, stays visible/clonable",
 });
 msg!(field_label_is_template() { Locale::Es => "plantilla", Locale::En => "template" });
 msg!(is_template_checkbox_hint() {
@@ -357,6 +357,10 @@ msg!(notice_asset_conflicts(list: &str) {
 msg!(notice_rate_limited(until: &str) {
     Locale::Es => "el límite de peticiones de la forja aplaza la sincronización hasta {until}",
     Locale::En => "the forge's rate limit postpones the sync until {until}",
+});
+msg!(notice_archived() {
+    Locale::Es => "el repo está archivado: sus releases y merge requests no se sincronizan hasta desarchivarlo",
+    Locale::En => "the repo is archived: its releases and merge requests aren't synced until it is unarchived",
 });
 msg!(notice_and_more(list: &str, more: usize) {
     Locale::Es => "{list} y {more} más",

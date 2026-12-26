@@ -135,6 +135,17 @@ impl Target {
         &self.config
     }
 
+    /// Refuses a change to what an archived repo holds. Asked inside
+    /// `WriteRequest::run`, so a retry of a write that landed before the repo
+    /// was archived still gets its stored answer.
+    ///
+    /// # Errors
+    ///
+    /// [`archived`].
+    pub(in crate::api) fn require_unarchived(&self) -> Result<(), ApiError> {
+        if self.config.archived { Err(archived()) } else { Ok(()) }
+    }
+
     /// The repo as `GET /repos/{uid}` answers it, at `permission`.
     pub(in crate::api) async fn resource(
         &self,
@@ -153,6 +164,11 @@ impl Target {
             Some(permission),
         ))
     }
+}
+
+/// The one answer for a write to an archived repo.
+pub(in crate::api) fn archived() -> ApiError {
+    ApiError::new(ErrorCode::Forbidden, "the repo is archived").with_hint("unarchive it in its settings first")
 }
 
 /// The `{uid}` segment of a repo resource path, `None` when it isn't a uid

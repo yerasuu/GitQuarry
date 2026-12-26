@@ -67,6 +67,19 @@ pub(crate) async fn require_writable_repo(
     Ok(())
 }
 
+/// Refuses, with 403, a change to a release or a merge request of the archived
+/// repo `config` is of. Called after [`require_writable_repo`], so only whoever
+/// can see the repo hears that it is archived.
+pub(crate) fn require_unarchived(config: &RepoConfig, locale: gitquarry_i18n::Locale) -> Result<(), AppError> {
+    if config.archived {
+        return Err(AppError::forbidden(anyhow::anyhow!(
+            "{}",
+            gitquarry_i18n::shared::repo::repo_is_archived(locale)
+        )));
+    }
+    Ok(())
+}
+
 /// `true` if the current request may see this repo *named in a listing*
 /// someone else put together (a public favorites list): a soft-deleted one
 /// never, not even to an admin; `Public` always; `Limited` needs *a* session, no specific grant on this repo; `Private`

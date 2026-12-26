@@ -42,6 +42,7 @@ pub(super) fn text(notice: &SyncNotice, locale: Locale) -> Option<String> {
         SyncNotice::RateLimited { until } => {
             t::notice_rate_limited(locale, &gitquarry_core::storage::audit::format_unix_secs(*until))
         }
+        SyncNotice::Archived => t::notice_archived(locale),
         SyncNotice::Unknown => return None,
     })
 }

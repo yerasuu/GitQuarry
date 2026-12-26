@@ -34,7 +34,7 @@ pub(super) use write::{close, comment, create, draft, edit, ready, reopen, revie
 
 use super::auth::{ApiPrincipal, Area};
 use super::error::{ApiError, ErrorCode};
-use super::repos::{RepoUid, Target, repo};
+use super::repos::{RepoUid, Target, archived, repo};
 use super::resource::{Id, Operation, Resource, Stamps};
 use crate::app::AppContext;
 use crate::auth::entities::Permission;
@@ -348,6 +348,7 @@ fn domain_error(e: &anyhow::Error) -> ApiError {
             .with_hint("view the merge request again and review its current `head_sha`"),
         RejectionKind::Blocked => ApiError::new(ErrorCode::MergeBlocked, message),
         RejectionKind::Raced => edit_conflict(),
+        RejectionKind::Archived => archived(),
     }
 }
 

@@ -74,6 +74,7 @@ pub(in crate::api) async fn create(
     let response = write
         .run(ctx, principal, |mode, body| async move {
             let input: CreateInput = parse(&body)?;
+            gate.target.require_unarchived()?;
             let tag = input.tag.trim();
             validate::validate_tag_name(tag).map_err(|e| invalid("tag", &e))?;
             let target = input.target.as_deref().map(str::trim).filter(|t| !t.is_empty());
@@ -221,6 +222,7 @@ pub(in crate::api) async fn edit(
     let response = write
         .run(ctx, principal, |mode, body| async move {
             let input: EditInput = parse(&body)?;
+            gate.target.require_unarchived()?;
             let title = input.title.as_deref().map(title).transpose()?;
             if let Some(raw) = input.notes.as_deref() {
                 notes(raw)?;
@@ -280,15 +282,14 @@ pub(in crate::api) async fn delete(
     let response = write
         .run(ctx, principal, |mode, body| async move {
             parse::<NoFields>(&body)?;
+            gate.target.require_unarchived()?;
             unchanged(gate, tag, headers, &if_match).await?;
             let resolved = &gate.target.resolved;
             let release = release::get(resolved, tag, true, Locale::DEFAULT)
                 .await
                 .map_err(|e| domain_error(&e))?;
             if mode == Mode::Apply {
-                release::delete(resolved, tag)
-                    .await
-                    .map_err(|e| ApiError::internal(&e))?;
+                release::delete(resolved, tag).await.map_err(|e| domain_error(&e))?;
                 gate.record(ctx, principal, "release.delete", tag, None).await;
             }
             Ok(Json(gate.answer(headers, release)).into_response())

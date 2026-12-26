@@ -356,8 +356,10 @@ pub(super) async fn view_resource(
     .map_err(internal)?;
 
     let can_write = principal.ceiling(Area::Repo, &target.uid) >= Some(Permission::Developer);
-    let can_manage = can_write && mrs::may_manage(&mr.author, &principal.user().username, Some(gate.permission));
-    let can_merge = gate.can_merge(ctx, principal).await?;
+    let archived = gate.target.config.archived;
+    let can_manage =
+        !archived && can_write && mrs::may_manage(&mr.author, &principal.user().username, Some(gate.permission));
+    let can_merge = !archived && gate.can_merge(ctx, principal).await?;
     let (id, stamps) = gate.identity(&mr);
     let reviews_total = reviews.len();
     let comments_total = head.total;

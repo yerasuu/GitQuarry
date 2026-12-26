@@ -613,6 +613,7 @@ async fn render_repo_view(
             render_merge_detail(ctx, &resolved, &name, &mirror.path, number, params, headers, locale).await?
         }
         "new_merge" => {
+            super::require_unarchived(&config, locale)?;
             let refs = git::list_refs(&mirror.path).await?;
             let ref_names: Vec<&str> = refs.iter().filter_map(|r| r.strip_prefix("refs/heads/")).collect();
             let template = read_repo_template(&resolved, &mirror.path, "MERGE_REQUEST_TEMPLATE.md").await;

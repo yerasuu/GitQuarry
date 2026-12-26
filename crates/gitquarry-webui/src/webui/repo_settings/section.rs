@@ -311,7 +311,7 @@ pub(crate) fn render_settings_section(
                 csrf,
                 locale,
             ))
-            (super::release_trash::render_release_trash(repo_name, release_trash, csrf, locale))
+            (super::release_trash::render_release_trash(repo_name, release_trash, config.archived, csrf, locale))
         },
         "settings_publish" => super::publish_mirrors::render_publish_mirrors_section(
             repo_name,

@@ -109,6 +109,23 @@ fn release_not_found(tag: &str, locale: gitquarry_i18n::Locale) -> anyhow::Error
     reject(RejectionKind::NotFound, msg::release_not_found(locale, tag))
 }
 
+/// Refuses a change to the releases of an archived repo. Every write of the
+/// module asks it; a caller that writes a release some other way (a restore
+/// from the trash) must too.
+///
+/// # Errors
+///
+/// [`RejectionKind::Archived`], or the repo's config can't be read.
+pub async fn require_unarchived(resolved: &ResolvedRepo, locale: gitquarry_i18n::Locale) -> Result<()> {
+    if resolved.remote.get_repo_config_uncached().await?.archived {
+        return Err(reject(
+            RejectionKind::Archived,
+            gitquarry_i18n::shared::repo::repo_is_archived(locale),
+        ));
+    }
+    Ok(())
+}
+
 /// Every release of the repo, newest first (`created_at`, then tag, so the
 /// order is total and a listing can resume after any one of them). A draft
 /// is left out unless `with_drafts`: it exists only for whoever could
@@ -239,6 +256,7 @@ pub enum TagPlan {
 ///
 /// # Errors
 ///
+/// [`RejectionKind::Archived`] for an archived repo,
 /// [`RejectionKind::AlreadyExists`] for a tag that has a release,
 /// [`RejectionKind::Invalid`] for a missing tag without a `target`, a
 /// `target` that names no commit, a tag at another commit than it, or a new
@@ -250,6 +268,7 @@ pub async fn plan_tag(
     target: Option<&str>,
     locale: gitquarry_i18n::Locale,
 ) -> Result<TagPlan> {
+    require_unarchived(resolved, locale).await?;
     if resolved.remote.release_is_stored(tag).await? {
         return Err(reject(
             RejectionKind::AlreadyExists,
@@ -300,6 +319,7 @@ pub async fn create(
     created_by: &str,
     locale: gitquarry_i18n::Locale,
 ) -> Result<Cas> {
+    require_unarchived(resolved, locale).await?;
     check_text(title, notes, locale)?;
     if !tag_exists(resolved, tag).await? {
         return Err(not_a_tag(tag, locale));
@@ -361,6 +381,7 @@ async fn edited(
     edit: &ReleaseEdit<'_>,
     locale: gitquarry_i18n::Locale,
 ) -> Result<(ReleaseMeta, String)> {
+    require_unarchived(resolved, locale).await?;
     let (mut release, etag) = resolved.remote.get_release(tag).await?;
     let Some(etag) = etag else {
         return Err(release_not_found(tag, locale));
@@ -449,6 +470,11 @@ pub async fn edit(
 
 /// Best-effort, irreversible — same convention as [`crate::domain::repo::delete`].
 /// Takes the release's assets with it; the tag stays.
+///
+/// # Errors
+///
+/// [`RejectionKind::Archived`], or the bucket failed.
 pub async fn delete(resolved: &ResolvedRepo, tag: &str) -> Result<()> {
+    require_unarchived(resolved, gitquarry_i18n::Locale::DEFAULT).await?;
     resolved.remote.delete_release(tag).await
 }

@@ -13,6 +13,7 @@ use crate::webui::PreEscaped;
 use crate::webui::{AppError, repo_link};
 use anyhow::Result;
 use gitquarry_core::app::{AppContext, ResolvedRepo};
+use gitquarry_core::domain::release;
 use gitquarry_core::storage::Cas;
 use gitquarry_core::storage::remote::{TrashEntry, TrashId, TrashKind, TrashRefusal, TrashStatus};
 use gitquarry_i18n::Locale;
@@ -63,6 +64,12 @@ pub(super) async fn save_release_trash(
         return Ok(FlashOutcome::Invalid(t::refused_no_record(locale)));
     };
     let tag = entry.record.meta.tag.as_str();
+    if !purging && let Err(e) = release::require_unarchived(resolved, locale).await {
+        return match release::Rejection::of(&e) {
+            Some(refused) => Ok(FlashOutcome::Invalid(refused.to_string())),
+            None => Err(AppError::from(e)),
+        };
+    }
     let outcome = if purging {
         resolved.remote.purge_trashed(&id).await.map(|()| Cas::Ok)
     } else {
@@ -128,8 +135,15 @@ fn cause_text(entry: &TrashEntry) -> String {
 }
 
 /// The trash of the whole repo: a restored record is only history, kept
-/// until it is purged, so it gets no button either.
-pub(super) fn render_release_trash(repo_name: &str, entries: &[TrashEntry], csrf: &str, locale: Locale) -> Html {
+/// until it is purged, so it gets no button either. Nothing is restored into an
+/// `archived` repo.
+pub(super) fn render_release_trash(
+    repo_name: &str,
+    entries: &[TrashEntry],
+    archived: bool,
+    csrf: &str,
+    locale: Locale,
+) -> Html {
     let action_url = repo_link(repo_name, "settings", "").to_string();
     crate::webui::settings_section(
         &t::heading(locale),
@@ -158,7 +172,7 @@ pub(super) fn render_release_trash(repo_name: &str, entries: &[TrashEntry], csrf
                                 td { (cause_text(entry)) }
                                 td { (status_text(entry.record.status, locale)) }
                                 td {
-                                    @if entry.record.status == TrashStatus::Trashed && entry.record.kind != TrashKind::Unknown {
+                                    @if !archived && entry.record.status == TrashStatus::Trashed && entry.record.kind != TrashKind::Unknown {
                                         (restore_form(&action_url, csrf, &entry.id, locale))
                                     }
                                     @if matches!(entry.record.status, TrashStatus::Trashed | TrashStatus::Restored) {

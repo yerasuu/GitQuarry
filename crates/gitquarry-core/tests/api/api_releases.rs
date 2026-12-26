@@ -1416,3 +1416,145 @@ async fn a_deleted_asset_the_bucket_keeps_is_not_answered_as_done() {
     let removed = |entry: &&audit::AuditEntry| entry.action == "release.asset.remove";
     assert_eq!(audited.iter().filter(removed).count(), 1, "{audited:?}");
 }
+
+/// An archived repo is read-only for its releases as it is for a push
+/// (#1167): whatever is asked, dry run included, is refused with `forbidden`,
+/// and what was already answered under a key is answered again.
+#[tokio::test]
+async fn an_archived_repo_takes_no_release_change() {
+    let dir = tempfile::tempdir().unwrap();
+    let fx = fixture(dir.path()).await;
+    let bob = fx.token("bob", WRITE).await;
+    fx.release_v1(&bob).await;
+    let releases = "/_api/v1/repos/:uid/releases";
+    let upload = format!("{releases}/v1.0/assets?name=tool.bin");
+    let first = fx.upload_keyed(&upload, &bob, b"tool".to_vec(), Some("tool")).await;
+    assert_eq!(first.status, StatusCode::CREATED, "{}", first.body);
+    let before = fx.get(&format!("{releases}/v1.0"), &bob).await.body;
+    let objects = fx.asset_objects().await;
+    gitquarry_test_support::set_archived(&fx.ctx, &fx.resolved, true).await;
+
+    let new = json!({"tag": "v2.0", "target": fx.main, "title": "Second"});
+    let mut accepted = Vec::new();
+    for dry_run in [true, false] {
+        let query = if dry_run { "?dry_run=true" } else { "" };
+        let more = if dry_run { "&dry_run=true" } else { "" };
+        let v1 = format!("{releases}/v1.0{query}");
+        let answers = [
+            (
+                "create",
+                fx.post(&format!("{releases}{query}"), &bob, new.clone()).await,
+            ),
+            (
+                "edit",
+                fx.call(Method::PATCH, &v1, &bob, Some(json!({"title": "Renamed"})), None)
+                    .await,
+            ),
+            (
+                "upload",
+                fx.upload(&format!("{releases}/v1.0/assets?name=x.bin{more}"), &bob, b"x".to_vec())
+                    .await,
+            ),
+            (
+                "asset delete",
+                fx.call(
+                    Method::DELETE,
+                    &format!("{releases}/v1.0/assets/tool.bin{query}"),
+                    &bob,
+                    None,
+                    None,
+                )
+                .await,
+            ),
+            ("delete", fx.call(Method::DELETE, &v1, &bob, None, None).await),
+        ];
+        for (what, page) in answers {
+            if page.status != StatusCode::FORBIDDEN {
+                accepted.push(format!("{what} (dry run: {dry_run}): {}", page.status));
+                continue;
+            }
+            assert_eq!(code(&page), "forbidden", "{what}: {}", page.body);
+            assert!(page.body.contains("archived"), "{what}: {}", page.body);
+        }
+    }
+    assert!(accepted.is_empty(), "not refused: {accepted:?}");
+    assert_eq!(fx.tag("v2.0").await, None);
+    assert_eq!(fx.asset_objects().await, objects);
+    assert_eq!(fx.get(&format!("{releases}/v1.0"), &bob).await.body, before);
+
+    let replayed = fx.upload_keyed(&upload, &bob, b"tool".to_vec(), Some("tool")).await;
+    assert_eq!(replayed.status, StatusCode::CREATED, "{}", replayed.body);
+
+    gitquarry_test_support::set_archived(&fx.ctx, &fx.resolved, false).await;
+    let page = fx.post(releases, &bob, new).await;
+    assert_eq!(page.status, StatusCode::CREATED, "{}", page.body);
+}
+
+/// The API's gate may have read the config before the repo was archived, so
+/// the domain refuses too.
+#[tokio::test]
+async fn the_domain_refuses_release_changes_on_an_archived_repo() {
+    use gitquarry_core::domain::release::{self, NewAsset, ReleaseEdit};
+    let dir = tempfile::tempdir().unwrap();
+    let fx = fixture(dir.path()).await;
+    let bob = fx.token("bob", WRITE).await;
+    fx.release_v1(&bob).await;
+    let page = fx
+        .upload(
+            "/_api/v1/repos/:uid/releases/v1.0/assets?name=tool.bin",
+            &bob,
+            b"tool".to_vec(),
+        )
+        .await;
+    assert_eq!(page.status, StatusCode::CREATED, "{}", page.body);
+    let (ctx, repo) = (&fx.ctx, &fx.resolved);
+    gitquarry_test_support::set_archived(ctx, repo, true).await;
+
+    let file = dir.path().join("x.bin");
+    std::fs::write(&file, b"x").unwrap();
+    let en = Locale::En;
+    let asset = NewAsset {
+        tag: "v1.0",
+        filename: "x.bin",
+        source: &file,
+        size: 1,
+        sha256: &hex(&Sha256::digest(b"x")),
+        uploaded_by: "bob",
+        signature: None,
+        locale: en,
+    };
+    let edit = ReleaseEdit {
+        title: Some("Renamed"),
+        ..Default::default()
+    };
+    let results = [
+        (
+            "plan",
+            release::plan_tag(ctx, repo, "v2.0", Some(&fx.main), en).await.err(),
+        ),
+        (
+            "create",
+            release::create(ctx, repo, "v1.0", "t", "n", false, false, "bob", en)
+                .await
+                .err(),
+        ),
+        ("update", release::update(repo, "v1.0", &edit, en).await.err()),
+        (
+            "edit",
+            release::edit(repo, "v1.0", "t", "n", false, false, en).await.err(),
+        ),
+        ("add asset", release::add_asset(ctx, repo, asset).await.err()),
+        (
+            "remove asset",
+            release::remove_asset(repo, "v1.0", "tool.bin", en).await.err(),
+        ),
+        ("delete", release::delete(repo, "v1.0").await.err()),
+    ];
+    let accepted: Vec<_> = results
+        .iter()
+        .filter(|(_, err)| !err.as_ref().is_some_and(|e| e.to_string().contains("archiv")))
+        .collect();
+    assert!(accepted.is_empty(), "not refused: {accepted:?}");
+    let (stored, _) = repo.remote.get_release("v1.0").await.unwrap();
+    assert_eq!((stored.title.as_str(), stored.assets.len()), ("First", 3));
+}

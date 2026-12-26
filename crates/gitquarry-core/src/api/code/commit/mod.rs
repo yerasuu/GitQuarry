@@ -164,10 +164,7 @@ async fn run_commit(
             for path in request.paths() {
                 principal.require_path(&target.resolved.uid, path)?;
             }
-            if target.config.archived {
-                return Err(ApiError::new(ErrorCode::Forbidden, "the repo is archived")
-                    .with_hint("unarchive it in its settings first"));
-            }
+            target.require_unarchived()?;
             let resolved = &target.resolved;
             let mirror = ctx.open_mirror(resolved).await.map_err(|e| ApiError::internal(&e))?;
             let git_dir = mirror.path.as_path();

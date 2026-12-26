@@ -45,7 +45,7 @@ pub(crate) mod tags;
 pub(crate) mod tree;
 
 use access::listable_repo;
-pub(crate) use access::{can_list_repo, can_view_repo, require_writable_repo};
+pub(crate) use access::{can_list_repo, can_view_repo, require_unarchived, require_writable_repo};
 pub(crate) use home::{handler_index, relative_time_ago, visible_searchable_repos};
 pub(crate) use page::handler_repo;
 pub(crate) use params::{require_filename, require_number, require_sha, require_tag};

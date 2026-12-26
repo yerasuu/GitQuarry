@@ -407,6 +407,44 @@ async fn a_refused_merge_request_is_told_apart_from_a_failure() {
     assert_eq!(status, StatusCode::NOT_FOUND);
 }
 
+/// Federation opens, comments on and merges through here, never through the
+/// public API's gate, and an archived repo takes none of it (#1167).
+#[tokio::test]
+async fn an_archived_repo_takes_no_merge_request_change_from_a_peer() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = Arc::new(gitquarry_test_support::ctx(dir.path()));
+    let target = gitquarry_test_support::repo(&ctx, "acme/demo").await;
+    let work = gitquarry_test_support::Work::new().await;
+    work.commit(&[("f.txt", "one\n")], "first").await;
+    gitquarry_test_support::git(work.path(), &["switch", "-q", "-c", "feature"]).await;
+    work.commit(&[("f.txt", "two\n")], "second").await;
+    work.push(&target, "refs/heads/main").await;
+    let bytes = |json: serde_json::Value| Bytes::from(serde_json::to_vec(&json).unwrap());
+    let create = bytes(serde_json::json!({
+        "repo": "acme/demo", "source_repo": "acme/demo", "source_branch": "feature",
+        "target_branch": "main", "title": "t", "description": "d", "author": "alice"
+    }));
+    let (status, json) = body_status(handler_mr_create(State(Arc::clone(&ctx)), create.clone()).await).await;
+    assert!(status.is_success(), "{json}");
+    gitquarry_test_support::set_archived(&ctx, &target, true).await;
+
+    let comment = bytes(serde_json::json!({ "repo": "acme/demo", "number": 1, "author": "alice", "body": "hi" }));
+    let merge = bytes(serde_json::json!({ "repo": "acme/demo", "number": 1, "merged_by": "alice" }));
+    let answers = [
+        ("create", handler_mr_create(State(Arc::clone(&ctx)), create).await),
+        ("comment", handler_mr_comment(State(Arc::clone(&ctx)), comment).await),
+        ("merge", handler_mr_merge(State(Arc::clone(&ctx)), merge).await),
+    ];
+    let mut accepted = Vec::new();
+    for (what, answer) in answers {
+        let (status, json) = body_status(answer).await;
+        if status != StatusCode::UNPROCESSABLE_ENTITY || !json["error"].as_str().unwrap().contains("archiv") {
+            accepted.push(format!("{what}: {status}"));
+        }
+    }
+    assert!(accepted.is_empty(), "not refused: {accepted:?}");
+}
+
 /// What this repo's own members read names who must approve and who lost
 /// access; whoever merges from another instance gets neither.
 #[tokio::test]

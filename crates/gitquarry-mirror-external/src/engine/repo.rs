@@ -160,7 +160,18 @@ async fn sync_phases(
     // MR records but never moves or deletes a git ref, so it is not one
     // of the phases `SyncTrigger::PreServe` excludes.
     let mut rate_limited = false;
-    if mirror.sync_merge_requests
+    let syncs_releases = mirror.sync_releases && trigger.may_change_history_or_delete();
+    let paused = if mirror.sync_merge_requests || syncs_releases {
+        archived_pause(resolved, mirror).await
+    } else {
+        None
+    };
+    let runs = paused.is_none();
+    if let Some(outcome) = paused {
+        failure.get_or_insert(outcome);
+    }
+    if runs
+        && mirror.sync_merge_requests
         && let Err(e) = crate::mr_sync::sync_merge_requests_once(ctx, resolved, mirror, trigger).await
     {
         let limit = limited_until(&e);
@@ -172,7 +183,7 @@ async fn sync_phases(
         // this one rather than a second, separate problem.
         failure.get_or_insert((error, limit.map(SyncNotice::rate_limited)));
     }
-    if mirror.sync_releases && trigger.may_change_history_or_delete() && !rate_limited {
+    if runs && syncs_releases && !rate_limited {
         match crate::releases::sync_releases_once(ctx, resolved, mirror, trigger, deletions_spent).await {
             Ok(report) => {
                 if let Some(outcome) = report.outcome() {
@@ -198,6 +209,28 @@ async fn sync_phases(
     };
     record_sync_outcome(ctx, &resolved.uid, &mirror.id, failure.clone(), notice).await;
     failure
+}
+
+/// Why the merge requests and releases of `resolved` aren't synced now, if they
+/// aren't: an archived repo takes no change to either. Both ways wait, and so do
+/// their cursors and links, so the first sync after unarchiving carries on. A
+/// config that can't be read stops them too, since nothing says they may run.
+async fn archived_pause(
+    resolved: &ResolvedRepo,
+    mirror: &access::ExternalMirror,
+) -> Option<(String, Option<SyncNotice>)> {
+    match resolved.remote.get_repo_config_uncached().await {
+        Ok(config) if config.archived => Some((
+            "the repo is archived: its releases and merge requests aren't synced".to_string(),
+            Some(SyncNotice::Archived),
+        )),
+        Ok(_) => None,
+        Err(e) => {
+            let error = redacted(&e, mirror);
+            warn!(repo = %resolved.uid, mirror = %mirror.id, label = ?mirror.label, %error, "couldn't read whether the repo is archived");
+            Some((error, None))
+        }
+    }
 }
 
 /// The order [`sync_repo_mirrors`] syncs one repo's mirrors in: highest

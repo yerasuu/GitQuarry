@@ -198,3 +198,45 @@ async fn an_id_that_is_not_a_record_name_is_refused() {
         assert!(done.body.contains("not valid"), "{bad}: {}", done.body);
     }
 }
+
+/// A restore puts a release back, which an archived repo takes from nobody
+/// (#1167); a purge only touches the trash.
+#[tokio::test]
+async fn an_archived_repo_restores_nothing_and_still_purges() {
+    let gq = Instance::new().await;
+    let id = trash(&gq, "v1.0").await;
+    gitquarry_test_support::set_archived(&gq.ctx, &gq.resolved().await, true).await;
+
+    let alice = gq.login("alice").await;
+    let restore = [("conf_action", "restore_release_trash"), ("trash_id", id.as_str())];
+    let refused = gq.save(&alice, &restore).await;
+    assert_eq!(status(&gq, &id).await, Some(TrashStatus::Trashed), "{}", refused.body);
+    assert!(refused.body.contains("unarchive it first"), "{}", refused.body);
+    assert!(
+        gq.resolved()
+            .await
+            .remote
+            .get_release("v1.0")
+            .await
+            .unwrap()
+            .1
+            .is_none()
+    );
+    let html = page(&gq).await;
+    assert!(!html.contains(r#"value="restore_release_trash""#), "{html}");
+    assert!(html.contains(r#"value="purge_release_trash""#), "{html}");
+
+    gitquarry_test_support::set_archived(&gq.ctx, &gq.resolved().await, false).await;
+    let done = gq.save(&alice, &restore).await;
+    assert!(done.body.contains("v1.0 restored."), "{}", done.body);
+
+    let id = gq.resolved().await.remote.trash_release("v1.0", CAUSE).await.unwrap();
+    gitquarry_test_support::set_archived(&gq.ctx, &gq.resolved().await, true).await;
+    let purge = [
+        ("conf_action", "purge_release_trash"),
+        ("trash_id", id.as_str()),
+        ("trash_confirm", id.as_str()),
+    ];
+    let purged = gq.save(&alice, &purge).await;
+    assert_eq!(status(&gq, &id).await, None, "{}", purged.body);
+}

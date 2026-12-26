@@ -1,5 +1,5 @@
 use super::rejection::{RejectionKind, reject};
-use super::{get, not_found, source_head};
+use super::{get, not_found, require_unarchived, source_head};
 use crate::app::{AppContext, ResolvedRepo};
 use crate::auth::access;
 use crate::auth::entities::User;
@@ -24,7 +24,7 @@ pub struct NewReview<'a> {
 
 /// Records a review of `number`, bound to the source head it was made on.
 ///
-/// `Err` if `number` doesn't exist, if the author is the MR's own author
+/// `Err` if the repo is archived, if `number` doesn't exist, if the author is the MR's own author
 /// submitting anything but the neutral [`ReviewVerdict::Commented`] — you
 /// don't get to approve your own work — or if `seen_head` is no longer the
 /// source head. That last one is a rejection rather than recording the
@@ -61,6 +61,7 @@ pub async fn preview_review(
     new: &NewReview<'_>,
     locale: gitquarry_i18n::Locale,
 ) -> Result<MrReview> {
+    require_unarchived(target, locale).await?;
     let mr = get(ctx, target, number)
         .await?
         .ok_or_else(|| not_found(number, locale))?;

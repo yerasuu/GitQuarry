@@ -76,6 +76,7 @@ pub(in crate::api) async fn merge(
     let response = write
         .run(ctx, principal, |mode, body| async move {
             let input: MergeInput = parse(&body)?;
+            gate.target.require_unarchived()?;
             unchanged(ctx, principal, gate, number, headers, &if_match).await?;
             let resolved = &gate.target.resolved;
             let username = principal.user().username.as_str();

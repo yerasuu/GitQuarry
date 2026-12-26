@@ -103,7 +103,12 @@ pub async fn preview_deletions(ctx: &AppContext, uid: &Uid, mirror_id: &str) -> 
         remote: repo,
     };
     let spent = u32::try_from(spent).unwrap_or(u32::MAX);
-    let releases = releases::preview_deletions(ctx, &resolved, &mirror, spent, &pending).await?;
+    // A sync deletes no release of an archived repo.
+    let releases = if config.archived {
+        ReleaseDeletionPreview::default()
+    } else {
+        releases::preview_deletions(ctx, &resolved, &mirror, spent, &pending).await?
+    };
     Ok(DeletionPreview {
         plan,
         releases,

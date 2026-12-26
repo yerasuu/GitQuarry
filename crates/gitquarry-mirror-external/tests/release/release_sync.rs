@@ -717,3 +717,28 @@ async fn sync_now_syncs_releases_even_when_a_branch_diverged() {
     assert_eq!(w.stored().await.last_error, Some(error.to_string()));
     assert_eq!(w.fake.releases().len(), 1, "the diverged branch held the releases back");
 }
+
+/// An archived repo takes no release change, from a mirror either (#1167):
+/// both ways wait, the mirror says why, and they carry on once it is
+/// unarchived.
+#[tokio::test]
+async fn an_archived_repo_syncs_no_release_until_it_is_unarchived() {
+    let w = world(&[]).await;
+    w.local_release("v1", "One", false).await;
+    w.sweep().await;
+    let id = w.fake.releases()[0].body["id"].as_u64().unwrap();
+    w.forge().update_release(id, &fields("Forge edit")).await.unwrap();
+    gitquarry_test_support::set_archived(&w.ctx, &w.repo, true).await;
+    w.sweep().await;
+    assert_eq!(w.local_title("v1").await.as_deref(), Some("One"));
+    let told = w.stored().await.last_error.unwrap_or_default();
+    assert!(told.contains("archived"), "{told}");
+    let now = engine::sync_one_mirror_now(&w.ctx, &w.repo, &w.mirror).await;
+    assert!(now.unwrap_err().to_string().contains("archived"));
+    assert_eq!(w.local_title("v1").await.as_deref(), Some("One"));
+
+    gitquarry_test_support::set_archived(&w.ctx, &w.repo, false).await;
+    w.sweep().await;
+    assert_eq!(w.local_title("v1").await.as_deref(), Some("Forge edit"));
+    assert_eq!(w.stored().await.last_error, None);
+}

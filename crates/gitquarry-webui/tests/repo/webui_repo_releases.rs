@@ -665,3 +665,61 @@ async fn a_deleted_asset_the_bucket_keeps_is_not_shown_as_done() {
         "{audited:?}"
     );
 }
+
+/// An archived repo is read-only for its releases as it is for a push
+/// (#1167): every form answers `403` and the pages offer none of them, but
+/// whoever could publish a draft still sees it.
+#[tokio::test]
+async fn an_archived_repo_takes_no_release_change_and_shows_no_form() {
+    let r = repo(&["v1.0", "v2.0"]).await;
+    put_release(&r, "v1.0", "Unpublished", true, vec![asset("tool.bin", "a", None)]).await;
+    gitquarry_test_support::user(&r.ctx, "alice", false).await;
+    let _ = user::set_repo_perm(&r.ctx, "alice", "team/proj", Some(Permission::Developer), Locale::En)
+        .await
+        .unwrap();
+    let alice = Session::login(&r.app, "alice").await;
+    gitquarry_test_support::set_archived(&r.ctx, &r.resolved, true).await;
+
+    let mut answers = Vec::new();
+    for (action, fields) in [
+        ("create", vec![("tag", "v2.0"), ("title", "Second")]),
+        ("generate_notes", vec![("tag", "v2.0")]),
+        ("edit", vec![("tag", "v1.0"), ("title", "Renamed")]),
+        ("asset_delete", vec![("tag", "v1.0"), ("filename", "tool.bin")]),
+        ("delete", vec![("tag", "v1.0")]),
+    ] {
+        let page = alice
+            .post(&r.app, &format!("/_releases/{action}/team/proj"), &fields)
+            .await;
+        answers.push((action, page));
+    }
+    answers.push(("asset_upload", upload_asset(&r, &alice, "x.bin", b"x").await));
+    let mut accepted = Vec::new();
+    for (action, page) in answers {
+        if page.status != StatusCode::FORBIDDEN {
+            accepted.push(format!("{action}: {}", page.status));
+            continue;
+        }
+        assert!(page.body.contains("archived"), "{action}: {}", page.body);
+    }
+    for path in ["/team/proj?view=releases", "/team/proj?view=release&tag=v1.0"] {
+        let html = get(&r.app, path, &alice.cookie).await.body;
+        if !html.contains("Unpublished") {
+            accepted.push(format!("{path} doesn't show the draft"));
+        }
+        if html.contains(r#"action="/_releases/"#) {
+            accepted.push(format!("{path} still offers a form"));
+        }
+    }
+    assert!(accepted.is_empty(), "not refused: {accepted:?}");
+    let (stored, _) = r.resolved.remote.get_release("v1.0").await.unwrap();
+    assert_eq!((stored.title.as_str(), stored.assets.len()), ("Unpublished", 1));
+    assert_eq!(r.resolved.remote.list_release_tags().await.unwrap(), ["v1.0"]);
+
+    gitquarry_test_support::set_archived(&r.ctx, &r.resolved, false).await;
+    let html = get(&r.app, "/team/proj?view=releases", &alice.cookie).await.body;
+    assert!(html.contains(r#"action="/_releases/create/"#), "{html}");
+    let fields = [("tag", "v1.0"), ("title", "Renamed")];
+    let edited = alice.post(&r.app, "/_releases/edit/team/proj", &fields).await;
+    assert_eq!(edited.status, StatusCode::SEE_OTHER, "{}", edited.body);
+}

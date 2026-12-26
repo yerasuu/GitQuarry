@@ -92,9 +92,21 @@ pub(in crate::api) async fn upload(
     }
     let resolved = &gate.target.resolved;
     if let Err(e) = release::check_new_asset(resolved, &tag, &name, Locale::DEFAULT).await {
-        // A retry of an upload that landed finds its own asset; the key's
-        // stored answer, not this early check, decides what it gets back.
-        let retry = write.keyed() && Rejection::of(&e).is_some_and(|r| r.kind() == RejectionKind::AlreadyExists);
+        // A retry of an upload that landed finds its own asset, or the repo
+        // archived since; the key's stored answer, not this early check,
+        // decides what it gets back.
+        let retry = write.keyed()
+            && match Rejection::of(&e).map(Rejection::kind) {
+                Some(RejectionKind::AlreadyExists) => true,
+                Some(RejectionKind::Archived) => write.mode() == Mode::Apply,
+                Some(
+                    RejectionKind::NotFound
+                    | RejectionKind::Invalid
+                    | RejectionKind::TooLarge
+                    | RejectionKind::OverQuota,
+                )
+                | None => false,
+            };
         if !retry {
             return Err(domain_error(&e));
         }
@@ -242,6 +254,7 @@ pub(in crate::api) async fn delete_asset(
     let response = write
         .run(ctx, principal, |mode, body| async move {
             parse::<NoFields>(&body)?;
+            gate.target.require_unarchived()?;
             let resolved = &gate.target.resolved;
             let asset = release::find_asset(resolved, tag, name, Locale::DEFAULT)
                 .await

@@ -288,6 +288,14 @@ msg!(
 );
 
 msg!(
+    /// A change to a release or a merge request of an archived repo.
+    repo_is_archived() {
+        Locale::Es => "el repo está archivado y es de solo lectura: desarchívalo primero",
+        Locale::En => "the repo is archived and read-only: unarchive it first",
+    }
+);
+
+msg!(
     /// `webui::repo::require_writable_repo`: a write, or a copy, of a
     /// soft-deleted repo. Only for someone who may know it exists (an admin);
     /// everyone else gets [`repo_not_found`].

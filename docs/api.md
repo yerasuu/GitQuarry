@@ -550,7 +550,7 @@ when `gitquarry-artifacts` does.
 |---|---|---|
 | `unauthenticated` | 401 | No bearer credential was sent. |
 | `invalid_token` | 401 | Malformed, unknown, revoked or expired token, or its owner is gone. |
-| `forbidden` | 403 | The token's scopes, ceiling, paths or owner's permission don't allow it. |
+| `forbidden` | 403 | The token's scopes, ceiling, paths or owner's permission don't allow it, or the repo is archived and the request changes its code, releases or merge requests. |
 | `not_found` | 404 | No such endpoint, repo, revision, path, merge request, release, package, user, group or token for this token. |
 | `method_not_allowed` | 405 | The endpoint doesn't take that method. |
 | `invalid_cursor` | 400 | A `cursor` this server did not issue for this listing. |

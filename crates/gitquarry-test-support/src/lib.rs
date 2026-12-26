@@ -186,6 +186,22 @@ pub async fn repo_config(backend: &dyn Backend, cipher: &Cipher, uid: &Uid, full
     assert_eq!(stored, Cas::Ok, "{full_name} already has a config");
 }
 
+/// Archives the repo, or unarchives it, as saving its settings does.
+pub async fn set_archived(ctx: &AppContext, resolved: &ResolvedRepo, archived: bool) {
+    let (config, etag) = resolved.remote.get_repo_config().await.expect("reading the config");
+    let config = RepoConfig { archived, ..config };
+    let stored = settings::put_repo_config(
+        ctx.backend().as_ref(),
+        resolved.uid.as_str(),
+        &config,
+        etag.as_deref(),
+        &ctx.cipher,
+    )
+    .await
+    .expect("writing the repo's config");
+    assert_eq!(stored, Cas::Ok, "the config changed meanwhile");
+}
+
 /// Creates the account in `ctx`'s bucket as with federation off: the fake one of
 /// most tests can't revoke tokens, and a creation refuses to go on without that.
 async fn create_account(ctx: &AppContext, new_user: NewUser<'_>) -> anyhow::Result<Option<Cas>> {

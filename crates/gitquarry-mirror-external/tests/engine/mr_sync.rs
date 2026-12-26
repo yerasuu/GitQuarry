@@ -894,3 +894,55 @@ async fn sync_now_asks_for_no_releases_once_the_mr_pass_was_rate_limited() {
         "the limited forge was asked again"
     );
 }
+
+/// An archived repo takes no merge request change, from a mirror either
+/// (#1167): both ways wait, and carry on once it is unarchived.
+#[tokio::test]
+async fn an_archived_repo_syncs_no_merge_request_until_it_is_unarchived() {
+    let mut external = FakeMr::open(7, "feature", "external title", "alice", T0);
+    let w = world(SyncDirection::Bidirectional, with_mr(external.clone())).await;
+    w.sweep().await;
+    let number = w.local_mrs().await[0].number;
+    let comment = MrComment {
+        author: "bob".to_string(),
+        body: "said here".to_string(),
+        created_at: T0.to_string(),
+        ..Default::default()
+    };
+    w.add_local_comment(number, comment).await;
+    external.state = "closed";
+    external.updated_at = T1.to_string();
+    {
+        let mut gl = w.gitlab.write().unwrap();
+        gl.mrs = vec![external, FakeMr::open(8, "feature", "second", "alice", T1)];
+        gl.notes.entry(7).or_default().push(FakeNote {
+            id: 90,
+            author: "alice".to_string(),
+            body: "said there".to_string(),
+        });
+    }
+    gitquarry_test_support::set_archived(&w.ctx, &w.repo, true).await;
+    w.sweep().await;
+
+    let local = w.local_mrs().await;
+    assert_eq!(local.len(), 1, "a merge request was imported");
+    assert_eq!(local[0].status, MrStatus::Open);
+    let comments = async || {
+        merge_request::list_comments(&w.ctx, &w.repo, number)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|(_, c)| c.body)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(comments().await, ["said here"]);
+    assert_eq!(w.remote_note_bodies(7), ["said there"]);
+
+    gitquarry_test_support::set_archived(&w.ctx, &w.repo, false).await;
+    w.sweep().await;
+    let local = w.local_mrs().await;
+    assert_eq!(local.len(), 2);
+    let first = local.iter().find(|mr| mr.number == number).unwrap();
+    assert_eq!(first.status, MrStatus::Closed);
+    assert_eq!(comments().await.len(), 2);
+}

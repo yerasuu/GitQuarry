@@ -1,5 +1,5 @@
 use super::rejection::{RejectionKind, reject};
-use super::{WRITE_ATTEMPTS, msg, release_not_found};
+use super::{WRITE_ATTEMPTS, msg, release_not_found, require_unarchived};
 use crate::app::{AppContext, ResolvedRepo};
 use crate::git;
 use crate::owner_quota::{self, HeldRoom, OverQuota};
@@ -116,6 +116,7 @@ pub struct NewAsset<'a> {
 ///
 /// # Errors
 ///
+/// [`RejectionKind::Archived`] if the repo is archived,
 /// [`RejectionKind::NotFound`] if `tag` has no release,
 /// [`RejectionKind::AlreadyExists`] if it already has an asset by that
 /// name.
@@ -125,6 +126,7 @@ pub async fn check_new_asset(
     filename: &str,
     locale: gitquarry_i18n::Locale,
 ) -> Result<(ReleaseMeta, String)> {
+    require_unarchived(resolved, locale).await?;
     let (release, etag) = resolved.remote.get_release(tag).await?;
     let Some(etag) = etag else {
         return Err(release_not_found(tag, locale));
@@ -331,7 +333,7 @@ impl std::fmt::Display for AssetBytesKept {
 /// references (same ordering
 /// [`crate::storage::remote::Remote::delete_pack`]'s doc comment
 /// describes). A blob the release's trash also lists stays, for its restore.
-/// Refused as [`find_asset`] refuses, checked again on each of
+/// Refused on an archived repo and as [`find_asset`] refuses, checked again on each of
 /// up to [`WRITE_ATTEMPTS`] re-reads after a lost CAS, as [`add_asset`]
 /// retries.
 ///
@@ -345,6 +347,7 @@ pub async fn remove_asset(
     filename: &str,
     locale: gitquarry_i18n::Locale,
 ) -> Result<Cas> {
+    require_unarchived(resolved, locale).await?;
     for attempt in 1..=WRITE_ATTEMPTS {
         let (mut release, etag) = resolved.remote.get_release(tag).await?;
         if etag.is_none() {

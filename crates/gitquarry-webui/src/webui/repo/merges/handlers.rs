@@ -5,7 +5,7 @@
 use crate::auth::web::login;
 use crate::validate::{require_comment, require_merge_branches};
 use crate::webui::repo::bulk::BulkForm;
-use crate::webui::repo::require_writable_repo;
+use crate::webui::repo::{require_unarchived, require_writable_repo};
 use crate::webui::{
     ASYNC_HEADER, AppError, State_, csrf_field, effective_locale, layout_for_viewer, repo_link, require_csrf,
     require_login, url_encode,
@@ -17,6 +17,7 @@ use gitquarry_core::app::{AppContext, ResolvedRepo};
 use gitquarry_core::auth::entities::{Permission, User};
 use gitquarry_core::domain;
 use gitquarry_core::storage::Cas;
+use gitquarry_core::storage::entities::RepoConfig;
 use gitquarry_core::storage::merge_requests::{CommentAnchor, DiffSide, MergeStrategy, ReviewVerdict};
 use gitquarry_core::validate;
 use gitquarry_i18n::Locale;
@@ -40,7 +41,7 @@ async fn resolve_repo_by_name(
     headers: &HeaderMap,
     repo: &str,
     locale: Locale,
-) -> Result<(ResolvedRepo, String), AppError> {
+) -> Result<(ResolvedRepo, String, RepoConfig), AppError> {
     let name = validate::sanitize_path(repo).map_err(AppError::bad_request)?;
     let not_found = || {
         AppError::not_found(anyhow::anyhow!(
@@ -53,7 +54,7 @@ async fn resolve_repo_by_name(
     };
     let (config, _etag) = resolved.remote.get_repo_config().await?;
     require_writable_repo(ctx, headers, &name, &config, locale).await?;
-    Ok((resolved, name))
+    Ok((resolved, name, config))
 }
 
 /// [`resolve_repo_by_name`] plus a check that the name still names the same
@@ -66,6 +67,9 @@ async fn resolve_repo_by_name(
 /// resolves to *something else entirely*. Treated the same as the repo
 /// simply not existing any more from that page's point of view, rather than
 /// silently acting on whatever now holds the name.
+///
+/// Refuses an archived repo too: it is the target whose merge requests change,
+/// while the source of a new one may be archived.
 async fn resolve_target(
     ctx: &AppContext,
     headers: &HeaderMap,
@@ -73,13 +77,14 @@ async fn resolve_target(
     expected_uid: &str,
     locale: Locale,
 ) -> Result<(ResolvedRepo, String), AppError> {
-    let (resolved, name) = resolve_repo_by_name(ctx, headers, repo, locale).await?;
+    let (resolved, name, config) = resolve_repo_by_name(ctx, headers, repo, locale).await?;
     if resolved.uid.as_str() != expected_uid {
         return Err(AppError::not_found(anyhow::anyhow!(
             "{}",
             gitquarry_i18n::shared::repo::repo_not_found(locale, &name)
         )));
     }
+    require_unarchived(&config, locale)?;
     Ok((resolved, name))
 }
 
@@ -238,7 +243,7 @@ pub(crate) async fn handler_create_post(
     } else {
         // Freely typed, not a page snapshot -- there's no prior uid to check
         // it against, unlike every other `resolve_target` call in this file.
-        let (source_resolved, _) = resolve_repo_by_name(&ctx, &headers, form.source_repo.trim(), locale).await?;
+        let (source_resolved, _, _) = resolve_repo_by_name(&ctx, &headers, form.source_repo.trim(), locale).await?;
         source_resolved.uid
     };
 

@@ -50,7 +50,7 @@ impl Fixture {
         )
         .unwrap();
         let ctx = instance(dir.path()).await;
-        let repo = ctx.create_repo(REPO).await.unwrap().unwrap();
+        let repo = gitquarry_test_support::repo(&ctx, REPO).await;
         let mut ids = Vec::new();
         for tag in tags {
             let release = ReleaseMeta {
@@ -299,4 +299,30 @@ async fn purge_older_than_takes_only_what_is_old_enough() {
         "--apply",
     ]);
     assert!(gq.state().await.0.is_empty());
+}
+
+/// A restore puts a release back, which an archived repo takes from nobody
+/// (#1167), the operator included; a dry run says so too.
+#[tokio::test]
+async fn an_archived_repo_restores_no_release() {
+    let (gq, ids) = Fixture::new(&["v1"]).await;
+    let set_archived = async |archived| {
+        let ctx = instance(gq.dir.path()).await;
+        let repo = ctx.resolve_repo(REPO).await.unwrap().unwrap();
+        gitquarry_test_support::set_archived(&ctx, &repo, archived).await;
+    };
+    set_archived(true).await;
+    let restore = ["mirror", "restore", "--repo", REPO, "--release", "v1"];
+    let apply = [&restore[..], &["--apply"]].concat();
+    for args in [&restore[..], &apply] {
+        let err = gq.fail(args);
+        assert!(err.contains("archiv"), "{err}");
+    }
+    let (trash, live, _) = gq.state().await;
+    assert_eq!(trash, vec![(ids[0].clone(), TrashStatus::Trashed)]);
+    assert!(live.is_empty());
+
+    set_archived(false).await;
+    gq.run(&apply);
+    assert_eq!(gq.state().await.1, ["v1"]);
 }

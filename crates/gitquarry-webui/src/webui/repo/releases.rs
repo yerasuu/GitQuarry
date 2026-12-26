@@ -97,8 +97,10 @@ pub async fn render_releases_list_with_prefill(
     prefill: Option<&ReleaseFormPrefill>,
     error: Option<&str>,
 ) -> Result<String, AppError> {
-    let can_write = can_write_releases(ctx, headers, repo_name).await?;
-    let releases = release::list(resolved, can_write).await?;
+    let may_write = can_write_releases(ctx, headers, repo_name).await?;
+    // Whoever could publish a draft still sees it in an archived repo.
+    let releases = release::list(resolved, may_write).await?;
+    let can_write = may_write && !resolved.remote.get_repo_config().await?.0.archived;
     let locale = effective_locale(ctx, headers).await;
     // Suggestions for the tag field, the same affordance the new-merge form
     // gives its branch fields. A release can only ever name a tag that
@@ -262,11 +264,11 @@ pub async fn render_release_detail(
     headers: &HeaderMap,
     locale: gitquarry_i18n::Locale,
 ) -> Result<String, AppError> {
-    let can_write = can_write_releases(ctx, headers, repo_name).await?;
+    let may_write = can_write_releases(ctx, headers, repo_name).await?;
     // A draft 404s for anyone who couldn't have published it, same
     // "not found, not forbidden" tolerance `webui::repo::mod`'s own
     // private-repo gate uses.
-    let release = release::get(resolved, tag, can_write, locale).await.map_err(|e| {
+    let release = release::get(resolved, tag, may_write, locale).await.map_err(|e| {
         if release::Rejection::of(&e).is_some() {
             AppError::not_found(e)
         } else {
@@ -274,6 +276,7 @@ pub async fn render_release_detail(
         }
     })?;
 
+    let can_write = may_write && !resolved.remote.get_repo_config().await?.0.archived;
     let tag_still_exists = release::tag_exists(resolved, tag).await?;
     // The two source-archive assets `release::generate_source_archives`
     // generates and uploads once, right when the release is created — same
@@ -348,7 +351,8 @@ pub async fn render_release_detail(
     .into_string())
 }
 
-/// Resolves `repo` and checks `me` has at least `Write` on it. Everything
+/// Resolves `repo` and checks `me` has at least `Write` on it and that it isn't
+/// archived. Everything
 /// past login (which stays inline in each handler — it returns a bare
 /// `Response`, not an [`AppError`], see `webui::fork`'s identical shape)
 /// funnels through here, since every release mutation needs the same
@@ -383,6 +387,7 @@ async fn require_write_target(
             gitquarry_i18n::shared::repo::write_permission_required(locale)
         )));
     }
+    super::require_unarchived(&config, locale)?;
     Ok((resolved, name))
 }
 

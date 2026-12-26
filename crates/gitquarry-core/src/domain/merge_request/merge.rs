@@ -1,7 +1,7 @@
 use super::diff::fetch_source_ref;
 use super::rejection::{RejectionKind, reject, reject_naming};
 use super::review::{CountedReviews, ReviewSummary, counted_reviews, list_reviews};
-use super::{branch_exists, event_head, not_found, refresh, source_fork, tracker_push};
+use super::{archived, branch_exists, event_head, not_found, refresh, require_unarchived, source_fork, tracker_push};
 use crate::app::{AppContext, ResolvedRepo};
 use crate::auth::access;
 use crate::git;
@@ -420,6 +420,9 @@ async fn ready(
     // code that isn't the code being merged.
     let reviews = list_reviews(ctx, target, number).await?;
     let repo_config = target.remote.get_repo_config_uncached().await?;
+    if repo_config.archived {
+        return Err(archived(locale));
+    }
     let reviews = counted_reviews(
         ctx.latest_backend().as_ref(),
         &ctx.cipher,
@@ -888,6 +891,11 @@ async fn record_merged(
 /// Idempotent: already-`Merged` is a no-op success, not an error, since a
 /// later sync tick re-observing the same upstream merge is the expected
 /// steady state, not a bug.
+///
+/// # Errors
+///
+/// The repo is archived, `number` doesn't exist, or the merge request can't be
+/// read or changed meanwhile.
 pub async fn mark_merged_externally(
     ctx: &AppContext,
     target: &ResolvedRepo,
@@ -895,6 +903,7 @@ pub async fn mark_merged_externally(
     merge_commit_sha: &str,
     merged_by: Option<&str>,
 ) -> Result<()> {
+    require_unarchived(target, gitquarry_i18n::Locale::DEFAULT).await?;
     let backend = ctx.backend();
     let (mr, etag) = merge_requests::get_merge_request(backend.as_ref(), &ctx.cipher, &target.uid, number).await?;
     let Some(mut mr) = mr else {

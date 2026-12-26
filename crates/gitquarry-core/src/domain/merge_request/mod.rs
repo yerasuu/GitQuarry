@@ -163,7 +163,8 @@ async fn resolve_title_and_description(
 /// The merge request [`create`] would store for `new`, after every check
 /// it runs, with `number` 0: none is minted and nothing is written.
 ///
-/// `Err` if `new.source_repo` isn't the target itself or one of its live forks
+/// `Err` if the target is archived (the source may be), if `new.source_repo`
+/// isn't the target itself or one of its live forks
 /// (`RepoConfig::forked_from` pointing back at `target.uid`), if source and
 /// target are the same branch of the same repo, or if
 /// `source_branch`/`target_branch` aren't actual branches on their
@@ -174,6 +175,7 @@ pub async fn preview_create(
     new: &NewMergeRequest<'_>,
     locale: gitquarry_i18n::Locale,
 ) -> Result<MergeRequestMeta> {
+    require_unarchived(target, locale).await?;
     let fork_remote;
     let source_remote = if new.source_repo == &target.uid {
         &target.remote
@@ -305,13 +307,29 @@ pub async fn search(
     Ok(mrs)
 }
 
+fn archived(locale: gitquarry_i18n::Locale) -> anyhow::Error {
+    reject(
+        RejectionKind::Archived,
+        gitquarry_i18n::shared::repo::repo_is_archived(locale),
+    )
+}
+
+/// Refuses a change to the merge requests of an archived `target`. Asked here
+/// besides at each edge because federation and the mirrors only pass by here.
+async fn require_unarchived(target: &ResolvedRepo, locale: gitquarry_i18n::Locale) -> Result<()> {
+    if target.remote.get_repo_config_uncached().await?.archived {
+        return Err(archived(locale));
+    }
+    Ok(())
+}
+
 fn not_found(number: u64, locale: gitquarry_i18n::Locale) -> anyhow::Error {
     reject(RejectionKind::NotFound, msg::merge_request_not_found(locale, number))
 }
 
 /// Applies `change` to `number` in one get/CAS-put; closing and reopening
 /// also emit their event, naming `actor` as who acted. `Err` if `number`
-/// doesn't exist or [`StateChange::apply`] refuses it.
+/// doesn't exist, the repo is archived or [`StateChange::apply`] refuses it.
 pub async fn change_state(
     ctx: &AppContext,
     target: &ResolvedRepo,
@@ -320,6 +338,7 @@ pub async fn change_state(
     actor: Option<&str>,
     locale: gitquarry_i18n::Locale,
 ) -> Result<Cas> {
+    require_unarchived(target, locale).await?;
     let backend = ctx.backend();
     let (mr, etag) = merge_requests::get_merge_request(backend.as_ref(), &ctx.cipher, &target.uid, number).await?;
     let mut mr = mr.ok_or_else(|| not_found(number, locale))?;
@@ -480,7 +499,10 @@ async fn edited(
 ) -> Result<Edited> {
     let title =
         crate::validate::validate_issue_title(edit.title).map_err(|e| reject(RejectionKind::Invalid, e.to_string()))?;
-    let (config, _etag) = target.remote.get_repo_config().await?;
+    let config = target.remote.get_repo_config_uncached().await?;
+    if config.archived {
+        return Err(archived(locale));
+    }
     let known_labels: BTreeSet<&str> = config.labels.iter().map(|l| l.name.as_str()).collect();
     let mut labels = Vec::new();
     for name in edit.labels_csv.split(',').map(str::trim).filter(|n| !n.is_empty()) {
@@ -553,7 +575,7 @@ async fn edited(
     })
 }
 
-/// `Err` if `number` doesn't exist — a comment can't be left on an MR that
+/// `Err` if the repo is archived or `number` doesn't exist — a comment can't be left on an MR that
 /// was never created (or was, somewhere else, but not on this repo).
 /// Gives the comment as stored with its key, as [`list_comments`] does.
 pub async fn add_comment(
@@ -597,6 +619,7 @@ async fn add_comment_anchored(
     anchor: Option<CommentAnchor>,
     locale: gitquarry_i18n::Locale,
 ) -> Result<(String, MrComment)> {
+    require_unarchived(target, locale).await?;
     if get(ctx, target, number).await?.is_none() {
         return Err(not_found(number, locale));
     }
@@ -656,8 +679,8 @@ pub async fn visit_readable_comments(
     merge_requests::visit_readable_mr_comments(ctx.backend().as_ref(), &ctx.cipher, &target.uid, number, visit).await
 }
 
-/// `Err` if `comment_id` doesn't exist or `actor` isn't the comment's own
-/// author — same author-only bar as `domain::issue::edit_comment`, no
+/// `Err` if the repo is archived, `comment_id` doesn't exist or `actor` isn't
+/// the comment's own author — same author-only bar as `domain::issue::edit_comment`, no
 /// `Developer`+ override.
 pub async fn edit_comment(
     ctx: &AppContext,
@@ -668,6 +691,7 @@ pub async fn edit_comment(
     body: &str,
     locale: gitquarry_i18n::Locale,
 ) -> Result<Cas> {
+    require_unarchived(target, locale).await?;
     let backend = ctx.backend();
     let (comment, etag) =
         merge_requests::get_mr_comment(backend.as_ref(), &ctx.cipher, &target.uid, number, comment_id).await?;
@@ -702,6 +726,7 @@ pub async fn delete_comment(
     is_moderator: bool,
     locale: gitquarry_i18n::Locale,
 ) -> Result<()> {
+    require_unarchived(target, locale).await?;
     let backend = ctx.backend();
     let (comment, _etag) =
         merge_requests::get_mr_comment(backend.as_ref(), &ctx.cipher, &target.uid, number, comment_id).await?;

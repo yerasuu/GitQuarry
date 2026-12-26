@@ -1436,3 +1436,127 @@ async fn a_thread_of_wide_tables_cannot_grow_the_page_without_bound() {
     assert!(html.contains("<pre>|a|a"));
     assert!(html.contains("<pre>the **review**\n&lt;b&gt;</pre>"));
 }
+
+/// An archived repo is read-only for its merge requests as it is for a push
+/// (#1167): every form answers `403`, and the pages offer none of them.
+#[tokio::test]
+async fn an_archived_repo_takes_no_merge_request_change_and_shows_no_form() {
+    use gitquarry_core::storage::merge_requests::MrStatus;
+    let f = fixture().await;
+    open_mr(&f).await;
+    let (comment, _) = merge_request::add_comment(&f.ctx, &f.repo, 1, "carol", "said before", Locale::En)
+        .await
+        .unwrap();
+    add_user(&f.ctx, "carol", Some(Permission::Developer)).await;
+    let carol = login(&f.app, "carol").await;
+    let head = feature_head(&f).await;
+    gitquarry_test_support::set_archived(&f.ctx, &f.repo, true).await;
+
+    let requests: [(&str, Vec<(&str, &str)>); 13] = [
+        (
+            "create",
+            vec![
+                ("source_branch", "feature"),
+                ("target_branch", "main"),
+                ("title", "New"),
+            ],
+        ),
+        ("bulk", vec![("numbers", "1"), ("action", "close")]),
+        ("bulk", vec![("numbers", "1"), ("action", "reopen")]),
+        ("comment", vec![("number", "1"), ("body", "hi")]),
+        (
+            "comment_edit",
+            vec![("number", "1"), ("comment_id", &comment), ("body", "changed")],
+        ),
+        ("comment_delete", vec![("number", "1"), ("comment_id", &comment)]),
+        (
+            "review",
+            vec![("number", "1"), ("verdict", "approved"), ("head_sha", &head)],
+        ),
+        ("edit_metadata", vec![("number", "1"), ("title", "Renamed")]),
+        ("mark_draft", vec![("number", "1")]),
+        ("mark_ready", vec![("number", "1")]),
+        ("close", vec![("number", "1")]),
+        ("reopen", vec![("number", "1")]),
+        ("merge", vec![("number", "1"), ("strategy", "Merge")]),
+    ];
+    let mut accepted = Vec::new();
+    for (action, mut fields) in requests {
+        fields.push(("repo_uid", f.repo.uid.as_str()));
+        let page = carol
+            .post(&f.app, &format!("/_merges/{action}/team/proj"), &fields)
+            .await;
+        if page.status != StatusCode::FORBIDDEN {
+            accepted.push(format!("{action}: {}", page.status));
+            continue;
+        }
+        assert!(page.body.contains("archived"), "{action}: {}", page.body);
+    }
+    let shown = async |path: &str| carol.get(&f.app, path).await.body;
+    for (page, path) in [
+        ("list", "/team/proj?view=merges&status=all"),
+        ("detail", "/team/proj?view=merge&number=1"),
+    ] {
+        let html = shown(path).await;
+        assert!(html.contains("Add widget"), "{html}");
+        for control in [r#"action="/_merges/"#, "view=new_merge", "anchor_line="] {
+            if html.contains(control) {
+                accepted.push(format!("the {page} page still offers {control}"));
+            }
+        }
+    }
+    let form = carol.get(&f.app, "/team/proj?view=new_merge").await;
+    if form.status != StatusCode::FORBIDDEN {
+        accepted.push(format!("the new merge request page: {}", form.status));
+    }
+    assert!(accepted.is_empty(), "not refused: {accepted:?}");
+
+    let mrs = merge_request::list(&f.ctx, &f.repo, None).await.unwrap().items;
+    assert_eq!(mrs.len(), 1);
+    assert_eq!((mrs[0].title.as_str(), mrs[0].status), ("Add widget", MrStatus::Open));
+    let comments = merge_request::list_comments(&f.ctx, &f.repo, 1).await.unwrap();
+    assert_eq!(comments.len(), 1);
+    assert_eq!(comments[0].1.body, "said before");
+
+    gitquarry_test_support::set_archived(&f.ctx, &f.repo, false).await;
+    assert!(
+        shown("/team/proj?view=merge&number=1")
+            .await
+            .contains(r#"action="/_merges/merge/"#)
+    );
+    let fields = [("repo_uid", f.repo.uid.as_str()), ("number", "1")];
+    let closed = carol.post(&f.app, "/_merges/close/team/proj", &fields).await;
+    assert_eq!(closed.status, StatusCode::SEE_OTHER, "{}", closed.body);
+}
+
+/// Only the target takes the merge request: a contribution from a fork its
+/// owner archived is still welcome.
+#[tokio::test]
+async fn an_archived_fork_can_still_be_the_source_of_a_merge_request() {
+    let f = fixture().await;
+    let fork = gitquarry_test_support::repo(&f.ctx, "carol/proj").await;
+    let (mut config, etag) = fork.remote.get_repo_config().await.unwrap();
+    config.forked_from = Some(f.repo.uid.clone());
+    config.archived = true;
+    let _ = gitquarry_core::storage::settings::put_repo_config(
+        f.ctx.backend().as_ref(),
+        fork.uid.as_str(),
+        &config,
+        etag.as_deref(),
+        &f.ctx.cipher,
+    )
+    .await
+    .unwrap();
+    f.work.push(&fork, "refs/heads/main").await;
+    add_user(&f.ctx, "carol", None).await;
+    let carol = login(&f.app, "carol").await;
+    let fields = [
+        ("repo_uid", f.repo.uid.as_str()),
+        ("source_repo", "carol/proj"),
+        ("source_branch", "feature"),
+        ("target_branch", "main"),
+        ("title", "From the fork"),
+    ];
+    let page = carol.post(&f.app, "/_merges/create/team/proj", &fields).await;
+    assert_eq!(page.status, StatusCode::SEE_OTHER, "{}", page.body);
+}

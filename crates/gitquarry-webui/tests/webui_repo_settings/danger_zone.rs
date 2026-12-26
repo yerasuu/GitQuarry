@@ -40,6 +40,24 @@ async fn a_deleted_repo_shows_restore_and_purge_instead() {
     assert!(html.contains(r#"placeholder="alice/proj""#), "{html}");
 }
 
+/// Archived means read-only for what is in the repo (#1167), not for the repo
+/// itself: its owner still unarchives and deletes it.
+#[tokio::test]
+async fn an_archived_repo_can_be_unarchived_and_deleted() {
+    let gq = Instance::new().await;
+    let alice = gq.login("alice").await;
+    for archived in ["1", "", "1"] {
+        let saved = gq.save(&alice, &[("archived", archived)]).await;
+        assert_eq!(saved.status, StatusCode::OK, "{}", saved.body);
+        assert_eq!(gq.config().await.archived, archived == "1");
+    }
+    let deleted = gq
+        .save(&alice, &[("conf_action", "delete_repo"), ("confirm_name", REPO)])
+        .await;
+    assert_eq!(deleted.status, StatusCode::SEE_OTHER, "{}", deleted.body);
+    assert!(gq.config().await.deleted_at.is_some());
+}
+
 async fn purge_actions(gq: &Instance) -> Vec<String> {
     gitquarry_core::storage::audit::list_recent(&gq.ctx.backend(), &gq.ctx.cipher)
         .await

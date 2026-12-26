@@ -12,9 +12,11 @@
 use super::command::{ACTOR, open};
 use anyhow::{Context, Result, bail};
 use gitquarry_core::app::AppContext;
+use gitquarry_core::domain::release;
 use gitquarry_core::storage::Cas;
 use gitquarry_core::storage::audit::format_unix_secs;
 use gitquarry_core::storage::remote::{TrashEntry, TrashId, TrashKind, TrashRefusal, TrashStatus};
+use gitquarry_i18n::Locale;
 use gitquarry_wire::time::unix_secs;
 
 pub(crate) const USAGE: &str = "\
@@ -32,7 +34,8 @@ list shows every record: id, state, what it holds, who deleted it and when,
 and the cause. 'restoring' and 'purging' mean an operation holds the record.
 
 restore puts a record back: the whole release, or the one asset. It refuses
-when the tag has a live release again or the asset's file name is taken.
+when the tag has a live release again or the asset's file name is taken, and
+on an archived repo.
 --release TAG picks the record of that tag when only one can be restored,
 else lists the ids. Audited as release.trash.restore.
 
@@ -191,6 +194,7 @@ pub(crate) async fn run(rest: &[String]) -> Result<()> {
             }
         }
         Sub::Restore { target, apply } => {
+            release::require_unarchived(&resolved, Locale::En).await?;
             let entry = pick_for_restore(remote.list_release_trash(None).await?, target)?;
             let verb = if apply { "restoring" } else { "would restore" };
             println!("{verb}: {}", render(&entry)); // stdout, not tracing, because the outcome is the CLI's answer

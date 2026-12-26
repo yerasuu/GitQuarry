@@ -373,12 +373,13 @@ pub(super) async fn render_merges_list(
         mrs.iter().map(|mr| mr.author.clone()),
     )
     .await?;
-    let logged_in = login::current_user(ctx, headers).await.is_some();
+    let archived = target.remote.get_repo_config().await?.0.archived;
+    let can_open = !archived && login::current_user(ctx, headers).await.is_some();
     // Same `Developer`+ bar `can_merge` already gates a single MR's merge
     // button on — a bulk selection can span MRs opened by different
     // authors, so this checks the one thing true (or not) for the whole
     // batch, same reasoning `issues::require_developer_permission` uses.
-    let can_bulk_manage = can_merge(ctx, headers, repo_name).await?;
+    let can_bulk_manage = !archived && can_merge(ctx, headers, repo_name).await?;
     let narrowed = q.is_some() || status != "open";
     let no_matches_hint = if narrowed {
         t::no_matches_hint(locale)
@@ -397,7 +398,7 @@ pub(super) async fn render_merges_list(
                 input name="q" value=(q.unwrap_or("")) placeholder=(t::search_merges_placeholder(locale));
                 button type="submit" { (t::search_button(locale)) }
             }
-            @if logged_in {
+            @if can_open {
                 a class="btn" href=(format!("/{}?view=new_merge", url_encode(repo_name))) { (t::new_merge_button(locale)) }
             }
         }
@@ -635,9 +636,10 @@ pub(super) async fn render_merge_detail(
         )));
     };
     let repo_uid = &target.uid;
-    let can_manage = can_manage(ctx, headers, repo_name, &mr.author).await?;
-    let can_merge = can_merge(ctx, headers, repo_name).await?;
     let (target_config, _etag) = target.remote.get_repo_config().await?;
+    let archived = target_config.archived;
+    let can_manage = !archived && can_manage(ctx, headers, repo_name, &mr.author).await?;
+    let can_merge = !archived && can_merge(ctx, headers, repo_name).await?;
     let label_colors: std::collections::HashMap<&str, &str> = target_config
         .labels
         .iter()
@@ -676,7 +678,12 @@ pub(super) async fn render_merge_detail(
         d.head_sha.as_deref(),
     )
     .await?;
-    let viewer = login::current_user(ctx, headers).await.map(|u| u.username);
+    // Only the forms ask who is looking, and an archived repo gets none.
+    let viewer = if archived {
+        None
+    } else {
+        login::current_user(ctx, headers).await.map(|u| u.username)
+    };
     let logged_in = viewer.is_some();
     let diff_view = effective_diff_view(headers);
     let return_to = repo_link(repo_name, "merge", "").number(mr.number).to_string();

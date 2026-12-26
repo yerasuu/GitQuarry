@@ -260,6 +260,7 @@ Technical notes: [`tag-changelog/v0.8.0.md`](tag-changelog/v0.8.0.md).
   a repo with many issues no longer transfers all of them.
 - The list of public repositories that other instances ask for reads up to 16 of them from the bucket at once. One after another, an instance with many on a slow bucket ran out of time and answered an error.
 - `/_api/repos` with a federation token reads the token's owner once and their groups a few times at most, and two objects for each repository the token names, instead of five or more: about 520 reads for a token with 256 repositories of one group, where it took 1280. Every permission is still checked on each request.
+- An archived repository is read-only for its releases and merge requests too, not only for pushes, API commits and LFS uploads: creating, editing or deleting a release or its files, restoring one from the release trash, and opening, editing, commenting on, reviewing, closing, reopening or merging a merge request are refused with a 403 by the web and the API, and the pages no longer offer those forms. External mirrors stop syncing the repository's releases and merge requests, in both directions, and say so in the mirrors tab; they carry on once it is unarchived. Reading, unarchiving, deleting the repository and purging its release trash work as before.
 
 ### Fixed
 
