@@ -6,7 +6,7 @@
 
 use gitquarry_core::app::{AppContext, ResolvedRepo};
 use gitquarry_core::domain::repo;
-use gitquarry_core::domain::webhook::{self, NewWebhook, SecretChoice};
+use gitquarry_core::domain::webhook::{self, NewWebhook, SecretChoice, WebhookChanges};
 use gitquarry_core::events::{self, IssueAction, MergeRequestAction, RefUpdate, RepoEvent};
 use gitquarry_core::storage::entities::{OwnerRef, Visibility};
 use gitquarry_core::storage::merge_requests::ReviewVerdict;
@@ -708,6 +708,88 @@ async fn twenty_failed_deliveries_disable_the_webhook_with_an_audit_entry() {
         "a disabled webhook gets nothing new"
     );
     assert_eq!(rx.connections.load(Ordering::SeqCst), 0);
+}
+
+/// An engine whose read cache holds the webhook as it is now, while `s.ctx`
+/// goes on writing to the bucket behind it.
+async fn engine_with_the_webhook_cached(s: &Setup, dir: &Path) -> Engine {
+    let uid = &s.repo.uid;
+    let cached = AppContext {
+        webhooks: policy(),
+        backend: Arc::new(s3db::CachedBackend::new(s.ctx.backend(), s3db::CacheConfig::default())),
+        ..gitquarry_test_support::ctx(dir)
+    };
+    let engine = Engine::new(Arc::new(cached), s.resolver.clone(), s.clock.clone());
+    assert_eq!(engine.enqueue(&push(uid)).await.unwrap(), 1);
+    assert_eq!(engine.poll().await.unwrap(), 1);
+    assert_eq!(
+        engine.enqueue(&push(uid)).await.unwrap(),
+        1,
+        "queued for the old webhook"
+    );
+    engine
+}
+
+#[tokio::test]
+async fn a_webhook_another_process_repointed_is_sent_to_its_new_url_at_once() {
+    let s = setup().await;
+    let (old, new) = (
+        Receiver::start(|_| Reply::Status(200)).await,
+        Receiver::start(|_| Reply::Status(200)).await,
+    );
+    let uid = &s.repo.uid;
+    let id = hook(&s.ctx, uid, old.port(), &[WebhookEvent::Push], &s.resolver).await;
+    let dir = tempfile::tempdir().unwrap();
+    let engine = engine_with_the_webhook_cached(&s, dir.path()).await;
+
+    let changes = WebhookChanges {
+        url: &format!("http://receiver.invalid:{}/hook", new.port()),
+        events: BTreeSet::from([WebhookEvent::Push]),
+        active: true,
+    };
+    webhook::update(&s.ctx, uid, &id, changes, s.resolver.as_ref())
+        .await
+        .unwrap();
+    assert_eq!(engine.poll().await.unwrap(), 1);
+
+    assert_eq!((old.count(), new.count()), (1, 1));
+}
+
+#[tokio::test]
+async fn a_webhook_another_process_disabled_or_deleted_receives_nothing_more() {
+    let s = setup().await;
+    let rx = Receiver::start(|_| Reply::Status(200)).await;
+    let uid = &s.repo.uid;
+    let id = hook(&s.ctx, uid, rx.port(), &[WebhookEvent::Push], &s.resolver).await;
+    let dir = tempfile::tempdir().unwrap();
+    let engine = engine_with_the_webhook_cached(&s, dir.path()).await;
+
+    let changes = WebhookChanges {
+        url: &format!("http://receiver.invalid:{}/hook", rx.port()),
+        events: BTreeSet::from([WebhookEvent::Push]),
+        active: false,
+    };
+    webhook::update(&s.ctx, uid, &id, changes, s.resolver.as_ref())
+        .await
+        .unwrap();
+    assert_eq!(engine.poll().await.unwrap(), 0, "disabled");
+    let refused = summaries(&s.ctx, uid, &id).await;
+    let inactive = Some(DeliveryFailure::WebhookInactive);
+    assert_eq!(refused.iter().filter(|d| d.last_error == inactive).count(), 1);
+
+    // Only the webhook: a deletion cut short leaves its queued deliveries.
+    let id = hook(&s.ctx, uid, rx.port(), &[WebhookEvent::Push], &s.resolver).await;
+    let engine = engine_with_the_webhook_cached(&s, dir.path()).await;
+    let sent = rx.count();
+    let stored = keys(&s.ctx, &format!("repos/{uid}/")).await;
+    let hook_key = stored
+        .iter()
+        .find(|key| key.ends_with(&format!("/{id}.json")))
+        .expect("the webhook's own object");
+    let _ = s.ctx.backend().delete(hook_key).await.unwrap();
+    assert_eq!(engine.poll().await.unwrap(), 0, "deleted");
+
+    assert_eq!(rx.count(), sent);
 }
 
 #[tokio::test]

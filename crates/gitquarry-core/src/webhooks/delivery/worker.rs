@@ -133,8 +133,10 @@ async fn pass_repo(inner: &Arc<Inner>, uid: &Uid, now: u64, sends: &mut JoinSet<
         let stored = match hooks.entry(hook_id.to_string()) {
             Entry::Occupied(entry) => entry.into_mut(),
             Entry::Vacant(entry) => {
+                // Past the read cache: a webhook that another process has just
+                // deleted, disabled or repointed must not be sent to as it was.
                 let (stored, _) = webhook::collection(uid)
-                    .get::<StoredWebhook>(backend.as_ref(), &ctx.cipher, hook_id.as_str())
+                    .get::<StoredWebhook>(ctx.latest_backend().as_ref(), &ctx.cipher, hook_id.as_str())
                     .await?;
                 entry.insert(stored)
             }

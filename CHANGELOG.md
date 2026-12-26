@@ -734,6 +734,7 @@ Technical notes: [`tag-changelog/v0.8.0.md`](tag-changelog/v0.8.0.md).
 
 ### Security
 
+- A webhook that another server or a command has just deleted, disabled, pointed at another address or given a new secret is delivered to as it is stored now, or not at all. For up to `resilience.cache.ttl_ms` (30 seconds by default), payloads still went to its old address.
 - A fork, or a repository made from a template, takes the visibility its source has when the copy starts, and a source just deleted is not copied. A repository another server had just made private could be copied into a public one.
 - What the federation and artifacts modules ask before they act for somebody (a merge request's comment or merge, a fork from a peer, a package's publish or delete) is answered by the accounts, groups and repositories stored at that moment. For up to 2 seconds after another server or a command took a permission away, the answer was still yes.
 - A commit made through the API goes by the branch protections stored when it lands, not by those from when the request arrived.
