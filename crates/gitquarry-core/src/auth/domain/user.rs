@@ -13,6 +13,7 @@ use crate::auth::federation_token::{self, ArchivedCopies};
 use crate::auth::username_lookups::Lookup;
 use crate::crypto::Cipher;
 use crate::storage::history::forget_deleted_history;
+use crate::storage::remote::unique_avatar_object;
 use crate::storage::settings;
 use crate::storage::uid::Uid;
 use crate::storage::{Backend, Cas, is_stored};
@@ -182,6 +183,7 @@ pub async fn create(ctx: &AppContext, new_user: NewUser<'_>, revoked: &mut Vec<U
         locale_default: String::new(),
         storage_quota_bytes: None,
         avatar_content_type: None,
+        avatar_object: None,
         secondary_emails: Default::default(),
         saved_filters: Default::default(),
     };
@@ -333,10 +335,11 @@ async fn delete_and_revoke(ctx: &AppContext, username: &str, revoked: &mut Vec<U
             _ => return Ok(()),
         }
     }
-    // Before the name is released: the next account to take it may store its own
-    // image under it. Asked for even without an `avatar_content_type`, since an
-    // upload that lost its write of the record leaves the image behind.
-    let image = ctx.avatar_remote().delete_avatar(username).await;
+    // Before the name is released: a server of an earlier version stores the
+    // image of the next account to take it under the name alone. Asked for even
+    // without an `avatar_content_type`, since there an upload that lost its write
+    // of the record leaves the image behind.
+    let image = ctx.avatar_remote().delete_avatar(user.avatar_object_name()).await;
     let _ = user.release_uid(ctx.backend().as_ref(), &ctx.cipher).await;
     for pubkey in &user.pubkeys {
         if let Ok(fp) = access::key_fingerprint(pubkey) {
@@ -1260,10 +1263,10 @@ pub async fn remove_secondary_email(
 /// Stores `content_type` (already sniffed/validated by the caller via
 /// `validate::sniff_avatar_content_type`) as `username`'s avatar mime and
 /// uploads the already-written `source` file to the avatar blob store. The
-/// blob upload happens before the metadata write, same ordering
-/// `domain::release::add_asset` uses for release assets: a `Cas::Conflict`
-/// here just leaves an unreferenced blob overwritten again on retry, never a
-/// `User` pointing at a blob that was never actually uploaded.
+/// blob upload happens before the metadata write, to an object of its own, as
+/// `domain::release::add_asset` does for release assets: on `Cas::Conflict` the
+/// image in use is untouched and the new one is deleted, and a `User` never
+/// points at a blob that wasn't uploaded.
 pub async fn set_avatar(
     ctx: &AppContext,
     username: &str,
@@ -1272,9 +1275,21 @@ pub async fn set_avatar(
     locale: gitquarry_i18n::Locale,
 ) -> Result<Cas> {
     let (mut user, etag) = require_user(ctx, username, locale).await?;
-    ctx.avatar_remote().upload_avatar(username, source).await?;
+    let avatars = ctx.avatar_remote();
+    let replaced = user.avatar_object_name().to_string();
+    let object = unique_avatar_object(username);
+    avatars.upload_avatar(&object, source).await?;
     user.avatar_content_type = Some(content_type.to_string());
-    access::put_user(ctx.backend().as_ref(), &ctx.cipher, &user, etag.as_deref()).await
+    user.avatar_object = Some(object.clone());
+    // An `Err` may have landed anyway, so then neither image can be deleted.
+    let cas = access::put_user(ctx.backend().as_ref(), &ctx.cipher, &user, etag.as_deref()).await?;
+    let unused = match cas {
+        Cas::Ok => &replaced,
+        Cas::Conflict => &object,
+    };
+    // One that stays is in the log, and `gitquarry fsck` deletes it.
+    let _ = avatars.delete_avatar(unused).await;
+    Ok(cas)
 }
 
 /// Self-service revert to the generated identicon. The metadata flip
@@ -1289,11 +1304,13 @@ pub async fn set_avatar(
 /// [`AvatarImageKept`], with the avatar already removed from it.
 pub async fn remove_avatar(ctx: &AppContext, username: &str, locale: gitquarry_i18n::Locale) -> Result<Cas> {
     let (mut user, etag) = require_user(ctx, username, locale).await?;
+    let object = user.avatar_object_name().to_string();
     user.avatar_content_type = None;
+    user.avatar_object = None;
     let cas = access::put_user(ctx.backend().as_ref(), &ctx.cipher, &user, etag.as_deref()).await?;
     if cas == Cas::Ok {
         ctx.avatar_remote()
-            .delete_avatar(username)
+            .delete_avatar(&object)
             .await
             .context(AvatarImageKept)?;
     }

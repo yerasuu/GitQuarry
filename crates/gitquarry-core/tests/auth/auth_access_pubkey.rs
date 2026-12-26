@@ -65,6 +65,7 @@ async fn a_claimed_fingerprint_resolves_only_while_the_user_still_holds_that_key
         locale_default: String::new(),
         storage_quota_bytes: None,
         avatar_content_type: None,
+        avatar_object: None,
         secondary_emails: Default::default(),
         saved_filters: Default::default(),
     };

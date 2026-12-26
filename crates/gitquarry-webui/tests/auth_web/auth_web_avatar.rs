@@ -189,9 +189,13 @@ async fn an_unreadable_avatar_answers_exactly_like_an_unknown_user() {
     let unknown = Session::get_as(&app, "/_avatar/nobody", None).await;
     assert_eq!(unknown.status, StatusCode::NOT_FOUND);
 
-    ctx.backend().put_stream("avatars/alice", &source).await.unwrap();
+    let stored = stored_images(&ctx).await.remove(0);
+    ctx.backend().put_stream(&stored, &source).await.unwrap();
     let corrupt = Session::get_as(&app, "/_avatar/alice", None).await;
-    ctx.avatar_remote().delete_avatar("alice").await.unwrap();
+    ctx.avatar_remote()
+        .delete_avatar(stored.strip_prefix("avatars/").unwrap())
+        .await
+        .unwrap();
     let missing = Session::get_as(&app, "/_avatar/alice", None).await;
     for page in [corrupt, missing] {
         assert_eq!(page.status, unknown.status);
@@ -374,4 +378,97 @@ async fn an_avatar_removal_whose_image_the_bucket_keeps_says_so() {
         audited.iter().any(|entry| entry.action == "avatar.remove"),
         "{audited:?}"
     );
+}
+
+async fn stored_images(ctx: &AppContext) -> Vec<String> {
+    let stored = ctx.backend().list_prefix("avatars/").await.unwrap();
+    stored.into_iter().map(|(key, _size)| key).collect()
+}
+
+/// Uploads a second image while another request changes the account, over a
+/// `first` one or none: what is stored and served has to stay as it was.
+async fn an_upload_that_loses(first: Option<&str>) {
+    let dir = tempfile::tempdir().unwrap();
+    let seeded = ctx(dir.path());
+    user(&seeded, "alice", false).await;
+    let source = dir.path().join("upload");
+    if let Some(first) = first {
+        std::fs::write(&source, first).unwrap();
+        let set = set_avatar(&seeded, "alice", "image/png", &source, Locale::DEFAULT).await;
+        assert_eq!(set.unwrap(), Cas::Ok);
+    }
+    let before = stored_images(&seeded).await;
+    assert_eq!(before.len(), usize::from(first.is_some()));
+
+    let (backend, cipher) = (Arc::clone(&seeded.backend), Arc::clone(&seeded.cipher));
+    let racing = Interrupted::new(
+        Arc::clone(&seeded.backend),
+        Before::Put,
+        ".conf/users/alice.json",
+        async move {
+            let (user, etag) = access::get_user(backend.as_ref(), &cipher, "alice").await.unwrap();
+            let mut user = user.unwrap();
+            user.theme_default = "dark".to_string();
+            let put = access::put_user(backend.as_ref(), &cipher, &user, etag.as_deref()).await;
+            assert_eq!(put.unwrap(), Cas::Ok);
+        },
+    );
+    let ctx = Arc::new(AppContext {
+        backend: Arc::new(racing),
+        ..seeded
+    });
+    std::fs::write(&source, "second").unwrap();
+    let set = set_avatar(&ctx, "alice", "image/webp", &source, Locale::DEFAULT).await;
+    assert_eq!(set.unwrap(), Cas::Conflict);
+
+    let app = gitquarry_webui::webui::router(Arc::clone(&ctx));
+    let image = Session::get_as(&app, "/_avatar/alice", None).await;
+    match first {
+        Some(first) => assert_eq!(image.body, first),
+        None => assert_eq!(image.status, StatusCode::NOT_FOUND),
+    }
+    assert_eq!(stored_images(&ctx).await, before);
+}
+
+#[tokio::test]
+async fn an_upload_that_lost_to_another_change_does_not_replace_the_image() {
+    an_upload_that_loses(Some("first")).await;
+}
+
+#[tokio::test]
+async fn an_upload_that_lost_to_another_change_leaves_no_image_behind() {
+    an_upload_that_loses(None).await;
+}
+
+#[tokio::test]
+async fn a_new_avatar_and_a_removal_delete_the_image_they_replace() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = Arc::new(ctx(dir.path()));
+    user(&ctx, "alice", false).await;
+    let app = gitquarry_webui::webui::router(Arc::clone(&ctx));
+    let source = dir.path().join("upload");
+    // As 0.7.0 stored it: named after the user, whose record doesn't say.
+    std::fs::write(&source, "earlier version").unwrap();
+    ctx.avatar_remote().upload_avatar("alice", &source).await.unwrap();
+    let backend = ctx.backend();
+    let (alice, etag) = access::get_user(backend.as_ref(), &ctx.cipher, "alice").await.unwrap();
+    let mut alice = alice.unwrap();
+    alice.avatar_content_type = Some("image/png".to_string());
+    let put = access::put_user(backend.as_ref(), &ctx.cipher, &alice, etag.as_deref()).await;
+    assert_eq!(put.unwrap(), Cas::Ok);
+    let image = Session::get_as(&app, "/_avatar/alice", None).await;
+    assert_eq!(image.body, "earlier version");
+
+    for bytes in ["second", "third"] {
+        std::fs::write(&source, bytes).unwrap();
+        let set = set_avatar(&ctx, "alice", "image/webp", &source, Locale::DEFAULT).await;
+        assert_eq!(set.unwrap(), Cas::Ok);
+        let image = Session::get_as(&app, "/_avatar/alice", None).await;
+        assert_eq!(image.body, bytes);
+        assert_eq!(image.headers[header::CONTENT_TYPE], "image/webp");
+        assert_eq!(stored_images(&ctx).await.len(), 1);
+    }
+    let removed = gitquarry_core::auth::domain::user::remove_avatar(&ctx, "alice", Locale::DEFAULT).await;
+    assert_eq!(removed.unwrap(), Cas::Ok);
+    assert!(stored_images(&ctx).await.is_empty());
 }

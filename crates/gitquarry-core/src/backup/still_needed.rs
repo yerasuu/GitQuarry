@@ -53,12 +53,15 @@ enum Witness<'a> {
     Epoch(&'a str),
 }
 
+const AVATARS: &str = "avatars/";
+
 /// `None` when nothing but its own absence says anything about `key`.
 fn witness(key: &str) -> Option<Witness<'_>> {
     if is_blob(key) {
         return Some(Witness::Versions);
     }
-    if let Some(username) = key.strip_prefix("avatars/") {
+    if let Some(object) = key.strip_prefix(AVATARS) {
+        let username = object.rsplit_once('/').map_or(object, |(_id, username)| username);
         return Some(Witness::User(username));
     }
     let (uid, tail) = key.strip_prefix("repos/")?.split_once('/')?;
@@ -133,8 +136,13 @@ async fn ask(
             let (user, _etag) = access::get_user(src.as_ref(), cipher, username)
                 .await
                 .with_context(|| format!("reading user {username}"))?;
-            user.and_then(|user| user.avatar_content_type)
-                .map(|_| format!("user {username} still has an avatar"))
+            // Only the image in use: an upload deletes the one it replaces.
+            let in_use = user
+                .filter(|user| user.avatar_content_type.is_some())
+                .map(|user| format!("{AVATARS}{}", user.avatar_object_name()))
+                .filter(|key| keys.contains(&key.as_str()))
+                .map(|key| (key, format!("user {username} still has an avatar")));
+            return Ok(in_use.into_iter().collect());
         }
         Witness::Repo(repo) => stands(src.as_ref(), repo)
             .await?

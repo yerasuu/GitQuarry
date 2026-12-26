@@ -247,12 +247,18 @@ pub struct User {
     /// user never uploaded one, in which case the UI falls back to a
     /// generated identicon instead. Set only by
     /// `auth::domain::user::set_avatar`/`remove_avatar`; the actual image
-    /// bytes live in the bucket under `avatars/<username>`
+    /// bytes live in the bucket under [`Self::avatar_object_name`]
     /// ([`crate::app::AppContext::avatar_remote`]), not in this entity —
     /// same "small JSON entity, large blob on `Remote`" split release assets
     /// use.
     #[serde(default)]
     pub avatar_content_type: Option<String>,
+    /// The object that holds the image, a new one for each upload, so that one
+    /// whose write of this record loses can't replace the image in use. `None`
+    /// for an avatar stored before this field existed, whose object is named
+    /// after the user.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub avatar_object: Option<String>,
     /// Issue-list filters this user saved, at most
     /// `auth::domain::user::MAX_SAVED_FILTERS` across all repos. Only the
     /// query string is kept, so an old record without the field loads as
@@ -272,6 +278,13 @@ pub struct SavedFilter {
 }
 
 impl User {
+    /// What [`crate::storage::remote::Remote::download_avatar`] and
+    /// `delete_avatar` must be given for this user, whether or not there is an
+    /// avatar ([`Self::avatar_content_type`] tells).
+    pub fn avatar_object_name(&self) -> &str {
+        self.avatar_object.as_deref().unwrap_or(&self.username)
+    }
+
     /// Fingerprints of this user's pubkeys. A pubkey string that fails to
     /// parse is skipped rather than erroring the whole user out — it just
     /// can't match anything, same as if it weren't there.

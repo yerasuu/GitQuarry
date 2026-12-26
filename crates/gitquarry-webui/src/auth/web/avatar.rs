@@ -458,10 +458,10 @@ fn require_saved(saved: Cas, headers: &HeaderMap, locale: gitquarry_i18n::Locale
     }
 }
 
-async fn read_avatar(ctx: &AppContext, username: &str) -> anyhow::Result<Vec<u8>> {
+async fn read_avatar(ctx: &AppContext, object: &str) -> anyhow::Result<Vec<u8>> {
     let tmp_dir = tempfile::tempdir()?;
     let tmp_path = tmp_dir.path().join("avatar");
-    ctx.avatar_remote().download_avatar(username, &tmp_path).await?;
+    ctx.avatar_remote().download_avatar(object, &tmp_path).await?;
     Ok(tokio::fs::read(&tmp_path).await?)
 }
 
@@ -474,15 +474,15 @@ async fn read_avatar(ctx: &AppContext, username: &str) -> anyhow::Result<Vec<u8>
 /// accounts exist. The last one is logged, since only there is something wrong.
 pub(crate) async fn handler_avatar_get(State(ctx): State_, Path(username): Path<String>) -> Result<Response, AppError> {
     let no_avatar = || AppError::not_found(anyhow::anyhow!("no such avatar"));
-    let Some(content_type) = access::get_user(ctx.backend().as_ref(), &ctx.cipher, &username)
-        .await?
-        .0
-        .and_then(|user| user.avatar_content_type)
-    else {
+    let (user, _etag) = access::get_user(ctx.backend().as_ref(), &ctx.cipher, &username).await?;
+    let Some((user, content_type)) = user.and_then(|mut user| {
+        let content_type = user.avatar_content_type.take()?;
+        Some((user, content_type))
+    }) else {
         return Err(no_avatar());
     };
 
-    let bytes = read_avatar(&ctx, &username).await.map_err(|error| {
+    let bytes = read_avatar(&ctx, user.avatar_object_name()).await.map_err(|error| {
         tracing::error!(target: "gitquarry_webui::avatar", username, error = %without_contents(&error), "couldn't read a stored avatar");
         no_avatar()
     })?;

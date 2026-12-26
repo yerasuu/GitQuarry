@@ -263,6 +263,7 @@ Technical notes: [`tag-changelog/v0.8.0.md`](tag-changelog/v0.8.0.md).
 
 ### Fixed
 
+- Uploading an avatar while another change to the same account lands no longer replaces the image in use, nor leaves one stored that no account shows. The upload was refused, but its image was already in the place of the other.
 - Submitting the setup page filled in from an existing `gitquarry.toml` keeps the `resilience` settings of its bucket, the on-disk cache included. The server ran with the defaults until its next restart.
 - The setup page that opens filled in from an existing `gitquarry.toml` says that it never writes to that file. What is changed on it holds only until the server restarts, and after the submit the page and the log name the keys to change in the file. It invited to edit them and answered "Configuration saved", so they were lost at the next restart.
 - A server that stops cleanly deletes its on-disk read cache (`resilience.cache.backing`). It stayed on disk, up to `max_bytes`, until another start on the same directory.

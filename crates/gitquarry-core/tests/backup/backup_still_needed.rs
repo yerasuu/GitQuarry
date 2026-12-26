@@ -4,6 +4,7 @@
 
 use futures::future::BoxFuture;
 use gitquarry_core::app::{AppContext, ResolvedRepo};
+use gitquarry_core::auth::access;
 use gitquarry_core::auth::domain::user;
 use gitquarry_core::backup::inventory::Selection;
 use gitquarry_core::backup::prune::{self, PruneOutcome};
@@ -417,25 +418,60 @@ async fn a_release_that_is_not_readable_keeps_the_release_files_of_its_repo() {
 
 #[tokio::test]
 async fn an_avatar_is_kept_while_its_user_has_one() {
-    const AVATAR: &str = "avatars/alice";
     let locale = gitquarry_i18n::Locale::En;
     let lab = Lab::new().await;
     gitquarry_test_support::user(&lab.ctx, "alice", false).await;
     let picture = tempfile::NamedTempFile::new().unwrap();
     std::fs::write(picture.path(), b"png").unwrap();
-    let _ = user::set_avatar(&lab.ctx, "alice", "image/png", picture.path(), locale)
-        .await
-        .unwrap();
+    let upload = async || {
+        let _ = user::set_avatar(&lab.ctx, "alice", "image/png", picture.path(), locale)
+            .await
+            .unwrap();
+        avatar_key(&lab, "alice").await
+    };
+    let replaced = upload().await;
+    lab.copy().await;
+    let avatar = upload().await;
+    lab.copy().await;
+    lab.lose(&[&avatar]).await;
+
+    let outcome = lab.back_up_past_grace().await;
+    assert_kept(&outcome, &avatar, "user alice still has an avatar");
+    assert!(lab.at_replica(&avatar).await);
+    assert!(!lab.at_replica(&replaced).await);
+
+    let _ = user::remove_avatar(&lab.ctx, "alice", locale).await.unwrap();
+    lab.back_up_past_grace().await;
+    assert!(!lab.at_replica(&avatar).await);
+}
+
+/// The only image `username` has stored.
+async fn avatar_key(lab: &Lab, username: &str) -> String {
+    let mut stored = lab.live.list_prefix("avatars/").await.unwrap();
+    assert_eq!(stored.len(), 1, "{stored:?}");
+    let (key, _size) = stored.remove(0);
+    assert!(key.ends_with(&format!("/{username}")), "{key}");
+    key
+}
+
+/// As 0.7.0 stored it: named after the user, whose record doesn't say.
+#[tokio::test]
+async fn an_avatar_of_an_earlier_version_is_kept_while_its_user_has_one() {
+    const AVATAR: &str = "avatars/alice";
+    let lab = Lab::new().await;
+    gitquarry_test_support::user(&lab.ctx, "alice", false).await;
+    let (backend, cipher) = (lab.live.as_ref(), &lab.ctx.cipher);
+    let (user, etag) = access::get_user(backend, cipher, "alice").await.unwrap();
+    let mut user = user.unwrap();
+    user.avatar_content_type = Some("image/png".to_string());
+    let _ = access::put_user(backend, cipher, &user, etag.as_deref()).await.unwrap();
+    lab.put(AVATAR, b"png").await;
     lab.copy().await;
     lab.lose(&[AVATAR]).await;
 
     let outcome = lab.back_up_past_grace().await;
     assert_kept(&outcome, AVATAR, "user alice still has an avatar");
     assert!(lab.at_replica(AVATAR).await);
-
-    let _ = user::remove_avatar(&lab.ctx, "alice", locale).await.unwrap();
-    lab.back_up_past_grace().await;
-    assert!(!lab.at_replica(AVATAR).await);
 }
 
 #[tokio::test]
@@ -731,7 +767,6 @@ async fn a_branch_another_process_has_just_written_keeps_its_pack() {
 
 #[tokio::test]
 async fn a_file_another_process_has_just_listed_in_a_record_is_kept() {
-    const AVATAR: &str = "avatars/alice";
     let lab = Lab::new().await;
     let (repo, _) = pushed_repo(&lab, "alice/repo").await;
     gitquarry_test_support::user(&lab.ctx, "alice", false).await;
@@ -760,12 +795,13 @@ async fn a_file_another_process_has_just_listed_in_a_record_is_kept() {
     let _ = user::set_avatar(&lab.ctx, "alice", "image/png", picture.path(), locale)
         .await
         .unwrap();
+    let avatar = avatar_key(&lab, "alice").await;
     lab.copy().await;
-    lab.lose(&[NAMED, &file, AVATAR]).await;
+    lab.lose(&[NAMED, &file, &avatar]).await;
     lab.prune(&server, START).await;
     let outcome = lab.prune(&server, START + GRACE).await;
 
     assert_kept(&outcome, NAMED, "still names it");
     assert_kept(&outcome, &file, "release v1 still lists it");
-    assert_kept(&outcome, AVATAR, "user alice still has an avatar");
+    assert_kept(&outcome, &avatar, "user alice still has an avatar");
 }

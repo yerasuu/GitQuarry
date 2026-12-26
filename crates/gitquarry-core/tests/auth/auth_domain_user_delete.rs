@@ -7,7 +7,7 @@ use gitquarry_core::app::AppContext;
 use gitquarry_core::auth::access;
 use gitquarry_core::auth::domain::user;
 use gitquarry_core::auth::entities::User;
-use gitquarry_core::storage::list_all_keys;
+use gitquarry_core::storage::{Cas, list_all_keys};
 use gitquarry_i18n::Locale;
 use gitquarry_test_support::interrupted::{Before, Interrupted};
 use gitquarry_test_support::undeletable::refusing_deletes;
@@ -425,4 +425,54 @@ async fn an_older_federation_still_decides_whether_a_user_is_deleted() {
             .unwrap();
         assert_eq!(user.is_none(), is_deleted);
     }
+}
+
+/// The record says nothing of where its image is, which is named after the user.
+#[tokio::test]
+async fn deleting_a_user_deletes_the_avatar_an_earlier_version_stored() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = gitquarry_test_support::ctx(dir.path());
+    account(&ctx, "alice", None).await;
+    let picture = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(picture.path(), b"png").unwrap();
+    ctx.avatar_remote()
+        .upload_avatar("alice", picture.path())
+        .await
+        .unwrap();
+    let backend = ctx.backend();
+    let (alice, etag) = access::get_user(backend.as_ref(), &ctx.cipher, "alice").await.unwrap();
+    let mut alice = alice.unwrap();
+    alice.avatar_content_type = Some("image/png".to_string());
+    let put = access::put_user(backend.as_ref(), &ctx.cipher, &alice, etag.as_deref()).await;
+    assert_eq!(put.unwrap(), Cas::Ok);
+
+    user::delete(&ctx, "alice").await.unwrap();
+
+    assert!(avatar_owners(backend.as_ref()).await.is_empty());
+}
+
+/// The image to delete is that of the record deleted, not of the one read first.
+#[tokio::test]
+async fn deleting_a_user_deletes_the_avatar_uploaded_meanwhile() {
+    let dir = tempfile::tempdir().unwrap();
+    let calm = Arc::new(gitquarry_test_support::ctx(dir.path()));
+    account(&calm, "alice", None).await;
+    avatar(&calm, "alice").await;
+    let uploading = Arc::clone(&calm);
+    let bucket = Arc::new(Interrupted::new(
+        calm.backend(),
+        Before::Delete,
+        ".conf/users/alice.json",
+        async move { avatar(&uploading, "alice").await },
+    ));
+    let ctx = AppContext {
+        backend: Arc::clone(&bucket) as _,
+        cipher: Arc::clone(&calm.cipher),
+        ..gitquarry_test_support::ctx(&dir.path().join("busy"))
+    };
+
+    user::delete(&ctx, "alice").await.unwrap();
+
+    assert!(bucket.happened().await);
+    assert!(avatar_owners(calm.backend().as_ref()).await.is_empty());
 }

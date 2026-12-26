@@ -106,6 +106,15 @@ pub fn unique_asset_object(filename: &str) -> String {
     format!("{:032x}-{filename}", rand::random::<u128>())
 }
 
+/// A fresh object name for an avatar of `username`, random for the same reason
+/// as [`unique_asset_object`]. The name goes last and after a `/`, which no
+/// username has: that tells it from the object of an earlier version, named
+/// after the user alone, and the `files` engine couldn't keep a directory
+/// named like that file.
+pub fn unique_avatar_object(username: &str) -> String {
+    format!("{:032x}/{username}", rand::random::<u128>())
+}
+
 /// [`Remote::list_release_tags`] over `prefix`, the repo's `releases/` with
 /// its trailing `/`. Free of a [`Remote`] so the quota sum, which holds only
 /// a borrowed backend, can list releases too.
@@ -951,27 +960,28 @@ impl Remote {
         }
     }
 
-    /// Uploads `username`'s avatar image (already sniffed/validated by the
+    /// Uploads an avatar image as `object` (already sniffed/validated by the
     /// caller — see `validate::sniff_avatar_content_type`). Only meaningful
     /// on the [`crate::app::AppContext::avatar_remote`] instance, whose
     /// `prefix` is already the top-level `avatars/` (an avatar belongs to
     /// the account, not any one repo, so it isn't nested under
     /// [`crate::app::AppContext::remote_for_uid`]'s per-repo prefix the way
-    /// LFS objects/release assets are). Re-upload overwrites in place — no
-    /// CAS, no history, same contract [`Self::delete_asset`] has.
-    pub async fn upload_avatar(&self, username: &str, source: &Path) -> Result<()> {
-        self.upload_file(username, source).await
+    /// LFS objects/release assets are). `object` must come from
+    /// [`unique_avatar_object`], so it never overwrites an image in use.
+    pub async fn upload_avatar(&self, object: &str, source: &Path) -> Result<()> {
+        self.upload_file(object, source).await
     }
 
-    /// Downloads `username`'s avatar to `dest`. `Err` if none was ever
-    /// uploaded — callers only reach this once `User::avatar_content_type`
-    /// is `Some`, so a missing blob at that point is a genuine inconsistency
-    /// worth surfacing, not a routine "no avatar" case to swallow.
-    pub async fn download_avatar(&self, username: &str, dest: &Path) -> Result<()> {
-        self.download_file(username, dest).await
+    /// Downloads the avatar `object` ([`crate::auth::entities::User::avatar_object_name`])
+    /// to `dest`. `Err` if none was ever uploaded — callers only reach this once
+    /// `User::avatar_content_type` is `Some`, so a missing blob at that point is
+    /// a genuine inconsistency worth surfacing, not a routine "no avatar" case
+    /// to swallow.
+    pub async fn download_avatar(&self, object: &str, dest: &Path) -> Result<()> {
+        self.download_file(object, dest).await
     }
 
-    /// Call only after `User::avatar_content_type` has already been cleared,
+    /// Call only after the stored `User` no longer names `object`, or never did,
     /// the same metadata-first ordering as [`Self::delete_asset`]. One that
     /// isn't there counts as deleted.
     ///
@@ -979,10 +989,11 @@ impl Remote {
     ///
     /// The image is still in the bucket, which is also logged here: it is the
     /// user's data, so whoever asked for the delete has to be told.
-    pub async fn delete_avatar(&self, username: &str) -> Result<()> {
-        let deleted = self.backend.delete(&self.key(username)).await.and_then(all_deleted);
+    pub async fn delete_avatar(&self, object: &str) -> Result<()> {
+        let deleted = self.backend.delete(&self.key(object)).await.and_then(all_deleted);
         if let Err(e) = &deleted {
-            warn!(username, error = %without_contents(e), "avatar image not deleted from the bucket");
+            let username = object.rsplit_once('/').map_or(object, |(_id, username)| username);
+            warn!(username, object, error = %without_contents(e), "avatar image not deleted from the bucket");
         }
         deleted
     }
