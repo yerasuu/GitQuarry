@@ -120,6 +120,8 @@ struct BatchResponse {
 struct BatchObjectResp {
     oid: String,
     size: u64,
+    /// `true` tells the client to send the action without credentials of its own;
+    /// left out, it looks for them as it did for the batch.
     #[serde(skip_serializing_if = "Option::is_none")]
     authenticated: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -256,11 +258,15 @@ pub(crate) fn base_url(headers: &HeaderMap) -> Option<String> {
 /// an object with no room in it, once those before it are in, gets an error and
 /// no upload. git-lfs shows that at once, whereas a `PUT` that is refused it
 /// repeats. Only a forecast, by the sizes the client claims.
+///
+/// `actor` is `None` for a read that needs no credential, and only its actions
+/// say that they need none either.
 pub(super) async fn batch_response(
     remote: &Remote,
     repo_path: &str,
     headers: &HeaderMap,
     body: Bytes,
+    actor: Option<&str>,
     mut usage: Option<Usage>,
 ) -> Result<Response> {
     let req: BatchRequest = match serde_json::from_slice(&body) {
@@ -332,7 +338,7 @@ pub(super) async fn batch_response(
         objects.push(BatchObjectResp {
             oid: obj.oid,
             size: obj.size,
-            authenticated: Some(true),
+            authenticated: (actor.is_none() && actions.is_some()).then_some(true),
             actions,
             error,
         });

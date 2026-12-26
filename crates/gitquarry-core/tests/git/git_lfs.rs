@@ -899,3 +899,91 @@ async fn an_object_already_stored_whole_is_never_overwritten() {
     assert_eq!(server.ctx.backend().get(&key).await.unwrap().1, first);
     assert_eq!(server.repo_config(PRIVATE).await.lfs_bytes, 5);
 }
+
+/// Sends the `method` request of `object`'s only action as git-lfs does: with
+/// `authenticated` it adds nothing to the headers the action gives, otherwise
+/// it looks for credentials, of which this client has `who`'s.
+async fn follow(
+    server: &Server,
+    object: &serde_json::Value,
+    method: reqwest::Method,
+    who: Option<&str>,
+    body: Vec<u8>,
+) -> reqwest::Response {
+    let name = if method == reqwest::Method::PUT {
+        "upload"
+    } else {
+        "download"
+    };
+    let action = &object["actions"][name];
+    let mut request = server
+        .client
+        .request(method, action["href"].as_str().unwrap())
+        .body(body);
+    for (name, value) in action["header"].as_object().into_iter().flatten() {
+        request = request.header(name, value.as_str().unwrap());
+    }
+    let who = if object["authenticated"] == true { None } else { who };
+    authed(request, who).send().await.unwrap()
+}
+
+#[tokio::test]
+async fn the_actions_of_a_batch_work_for_a_client_that_adds_credentials_only_when_told_to() {
+    let server = start().await;
+    let bytes = b"hello".to_vec();
+    let oid = hex_sha256(&bytes);
+    for (repo, reader) in [(PRIVATE, Some("carol")), (PUBLIC, None)] {
+        let offered = json(server.batch(repo, Some("alice"), "upload", &oid, 5).await).await;
+        let put = follow(
+            &server,
+            &offered["objects"][0],
+            reqwest::Method::PUT,
+            Some("alice"),
+            bytes.clone(),
+        )
+        .await;
+        assert_eq!(put.status(), StatusCode::OK, "{repo}");
+
+        let offered = json(server.batch(repo, reader, "download", &oid, 5).await).await;
+        let got = follow(
+            &server,
+            &offered["objects"][0],
+            reqwest::Method::GET,
+            reader,
+            Vec::new(),
+        )
+        .await;
+        assert_eq!(got.status(), StatusCode::OK, "{repo}");
+        assert_eq!(got.bytes().await.unwrap().as_ref(), bytes.as_slice());
+    }
+}
+
+/// Without `authenticated` git-lfs may ask its user for credentials.
+#[tokio::test]
+async fn only_the_download_of_what_anyone_may_read_says_it_needs_no_credential() {
+    let server = start().await;
+    let bytes = b"hello".to_vec();
+    let oid = hex_sha256(&bytes);
+    let missing = "a".repeat(64);
+    for repo in [PRIVATE, PUBLIC] {
+        let put = server.put_object(repo, Some("alice"), &oid, bytes.clone()).await;
+        assert_eq!(put.status(), StatusCode::OK);
+    }
+    for (repo, who, operation, oid, expected) in [
+        (PUBLIC, None, "download", &oid, Some(true)),
+        (PUBLIC, Some("carol"), "download", &oid, Some(true)),
+        (PUBLIC, None, "download", &missing, None),
+        (PUBLIC, Some("alice"), "upload", &missing, None),
+        (PUBLIC, Some("alice"), "upload", &oid, None),
+        (PRIVATE, Some("carol"), "download", &oid, None),
+        (PRIVATE, Some("alice"), "upload", &missing, None),
+    ] {
+        let answer = json(server.batch(repo, who, operation, oid, 5).await).await;
+        let object = &answer["objects"][0];
+        assert_eq!(
+            object["authenticated"].as_bool(),
+            expected,
+            "{repo} {who:?} {operation} {oid}"
+        );
+    }
+}

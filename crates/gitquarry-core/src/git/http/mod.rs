@@ -289,7 +289,7 @@ async fn handle(
             let headers = req.headers().clone();
             let body = read_capped(req.into_body(), MAX_LFS_BATCH_BYTES, "reading LFS batch body").await?;
             let required = crate::git::lfs::required_permission(&crate::git::lfs::peek_operation(&body));
-            if let Authz::Denied(reason) = authorize(
+            let caller = match authorize(
                 ctx,
                 &headers,
                 &client_key,
@@ -300,13 +300,15 @@ async fn handle(
             )
             .await?
             {
-                return Ok(crate::git::lfs::denial_response(reason));
-            }
+                Authz::Allowed(caller) => caller,
+                Authz::Denied(reason) => return Ok(crate::git::lfs::denial_response(reason)),
+            };
             let usage = match &config.owner {
                 Some(owner) if required == Permission::Developer => usage(ctx, owner).await?,
                 _ => None,
             };
-            crate::git::lfs::batch_response(&resolved.remote, name, &headers, body, usage).await
+            let actor = caller.as_ref().map(Caller::username);
+            crate::git::lfs::batch_response(&resolved.remote, name, &headers, body, actor, usage).await
         }
         Kind::LfsObject => {
             let oid = oid.context("missing LFS oid")?;
