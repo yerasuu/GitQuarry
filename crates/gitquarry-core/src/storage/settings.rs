@@ -414,7 +414,7 @@ pub(crate) async fn release_unused_repo_name(
 ) -> Result<()> {
     // The claim before the config: a move that stores this name after the
     // config is read rewrites the claim (`confirm_repo_name`), and then
-    // this etag no longer deletes it.
+    // this etag no longer deletes it. A cached config breaks that order.
     let (pointer, etag) = REPO_NAME_INDEX
         .resolve::<RepoUidPointer>(backend, cipher, full_name)
         .await?;
@@ -424,7 +424,7 @@ pub(crate) async fn release_unused_repo_name(
     if pointer.uid != *uid {
         return Ok(());
     }
-    let (config, _) = get_repo_config(backend, uid.as_str(), cipher).await?;
+    let config = repo_config_uncached(backend, cipher, uid).await?;
     if config.full_name != full_name {
         let _ = backend.delete_cas(&REPO_NAME_INDEX.key(full_name)?, &etag).await?;
     }
@@ -453,7 +453,7 @@ pub(crate) async fn retire_repo_name(backend: &dyn Backend, cipher: &Cipher, ful
     if pointer.uid != *uid {
         return Ok(());
     }
-    let (config, _) = get_repo_config(backend, uid.as_str(), cipher).await?;
+    let config = repo_config_uncached(backend, cipher, uid).await?;
     if config.full_name != full_name {
         put_repo_redirect(backend, cipher, full_name, uid).await?;
         let _ = backend.delete_cas(&REPO_NAME_INDEX.key(full_name)?, &etag).await?;

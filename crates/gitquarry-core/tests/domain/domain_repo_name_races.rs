@@ -7,6 +7,7 @@ use gitquarry_core::storage::entities::{OwnerRef, RepoConfig, Visibility};
 use gitquarry_core::storage::{Backend, Cas, settings};
 use gitquarry_i18n::Locale;
 use gitquarry_test_support::ctx;
+use gitquarry_test_support::interrupted::{Before, Interrupted};
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -14,6 +15,8 @@ use tokio::sync::{Barrier, Notify};
 
 const OLD: &str = "alice/old";
 const NEW: &str = "alice/new";
+
+const OLD_CLAIM: &str = ".conf/index/repo-name/YWxpY2Uvb2xk.json";
 
 /// What happens around the repo config's reads and writes.
 #[derive(Debug)]
@@ -452,4 +455,42 @@ async fn a_backfill_that_fails_to_write_frees_the_slug() {
 
     lab.assert_called("alice/legacy name").await;
     assert_eq!(lab.named("alice/legacy-name").await, None);
+}
+
+/// The repo goes back to its old name while the move that left it is releasing
+/// that name, by a process whose cached config still says it is unused.
+#[tokio::test]
+async fn a_name_the_repo_took_back_from_another_process_is_not_released() {
+    let lab = Lab::new(OLD).await;
+    let elsewhere = AppContext {
+        backend: lab.healthy.backend(),
+        ..ctx(&lab.dir.path().join("elsewhere"))
+    };
+    let repo = ResolvedRepo {
+        uid: lab.repo.uid.clone(),
+        remote: elsewhere.remote_for_uid(&lab.repo.uid),
+    };
+    let racing = Arc::new(Interrupted::new(
+        lab.healthy.backend(),
+        Before::Get,
+        OLD_CLAIM,
+        async move {
+            repo::rename(&elsewhere, &repo, NEW, OLD, alice(), None, Locale::En)
+                .await
+                .unwrap()
+                .unwrap();
+        },
+    ));
+    let server = AppContext {
+        backend: Arc::new(s3db::CachedBackend::new(racing.clone(), s3db::CacheConfig::default())),
+        ..ctx(&lab.dir.path().join("server"))
+    };
+
+    let _ = lab.rename(&server).await;
+
+    assert!(racing.happened().await);
+    let (config, _) = lab.repo.remote.get_repo_config().await.unwrap();
+    assert_eq!(config.full_name, OLD);
+    let found = lab.healthy.resolve_repo(OLD).await.unwrap();
+    assert_eq!(found.map(|found| found.uid), Some(lab.repo.uid.clone()));
 }

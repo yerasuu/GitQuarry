@@ -256,6 +256,7 @@ Technical notes: [`tag-changelog/v0.8.0.md`](tag-changelog/v0.8.0.md).
 
 ### Fixed
 
+- A repository moved back to its old name while another server was still finishing the first move no longer loses that name, which left it unreachable by any.
 - The sweep that purges deleted repositories no longer forgets one that another process deleted while the sweep was looking at it, which then stayed in the bucket for good.
 - Planning the tag of a release (the API's dry run, and creating a release with `target`) asks the bucket whether the tag already has a release. For up to `resilience.cache.ttl_ms` after another server or a command deleted one, its tag was refused another.
 - The dry run of creating or editing an issue through the API (also in a batch) refuses a label, assignee, milestone, priority or kind that the repository doesn't have, a closed milestone and too many labels or assignees, with the message the write gives. It previewed them as accepted.
