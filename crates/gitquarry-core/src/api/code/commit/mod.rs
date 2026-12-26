@@ -21,7 +21,7 @@ use crate::api::error::{ApiError, ErrorCode};
 use crate::api::repos::{RepoUid, Target, repo};
 use crate::api::resource::{Id, Operation, Resource, Stamps};
 use crate::api::write::{Mode, WriteRequest};
-use crate::app::AppContext;
+use crate::app::{AppContext, REQUEST_BACKEND};
 use crate::auth::entities::Permission;
 use crate::domain::merge_request::{git_date_now, merger_identity};
 use crate::events::{self, RepoEvent};
@@ -241,9 +241,12 @@ async fn run_commit(
             } else {
                 request.base_sha.clone()
             };
+            // What this request has read is from before the tree was built: the
+            // branch may have been protected since.
+            let backend = ctx.latest_backend();
             let push = PushTarget {
-                remote: resolved.remote.clone(),
-                backend: ctx.backend(),
+                remote: REQUEST_BACKEND.sync_scope(Arc::clone(&backend), || ctx.remote_for_uid(&resolved.uid)),
+                backend,
                 cipher: Arc::clone(&ctx.cipher),
             };
             let update = RefUpdate {

@@ -15,6 +15,7 @@ use gitquarry_core::events::RepoEvent;
 use gitquarry_core::storage::entities::Visibility;
 use gitquarry_core::storage::uid::Uid;
 use gitquarry_i18n::Locale;
+use gitquarry_test_support::interrupted::{Before, Interrupted};
 use gitquarry_test_support::{Page, Work, account, git, send};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -761,4 +762,38 @@ async fn the_locks_of_a_check_that_outlived_its_request_are_not_removed() {
     assert!(kept, "a lock was taken from a git still at work");
     assert!(!early, "the mirror was opened while a git was at work in it");
     open.await.unwrap();
+}
+
+/// The instance's signing key is read once the tree is built, after everything the
+/// request checks by itself.
+#[tokio::test]
+async fn a_branch_another_process_protects_during_a_commit_does_not_get_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut fx = fixture(dir.path()).await;
+    let bob = fx.token("bob").await;
+    let elsewhere = Arc::clone(&fx.ctx);
+    let resolved = elsewhere.resolve_repo("alice/proj").await.unwrap().unwrap();
+    let racing = Arc::new(Interrupted::new(
+        elsewhere.backend(),
+        Before::Get,
+        ".conf/signing_key.json",
+        async move {
+            let _ = gitquarry_core::domain::repo::set_protected_branches(&elsewhere, &resolved, "feature", Locale::En)
+                .await
+                .unwrap();
+        },
+    ));
+    let base = fx.branch("feature").await.unwrap();
+    fx.ctx = Arc::new(AppContext {
+        backend: Arc::new(s3db::CachedBackend::new(racing.clone(), s3db::CacheConfig::default())),
+        cipher: Arc::clone(&fx.ctx.cipher),
+        ..gitquarry_test_support::ctx(&dir.path().join("server"))
+    });
+    let page = fx
+        .commit(&bob, body("feature", &base, json!([put("late.txt", "late\n")])))
+        .await;
+
+    assert!(racing.happened().await);
+    assert_eq!(page.status, StatusCode::FORBIDDEN, "{}", page.body);
+    assert_eq!(fx.branch("feature").await, Some(base));
 }
