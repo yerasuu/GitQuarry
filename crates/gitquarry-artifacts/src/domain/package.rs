@@ -12,6 +12,7 @@ use crate::storage::reclaim::{self, Removals};
 use crate::storage::{quota, record};
 use crate::validate::validate_filename;
 use anyhow::Result;
+use futures::future::BoxFuture;
 use gitquarry_wire::artifacts::NamespaceOwner;
 use gitquarry_wire::time::unix_secs;
 use gitquarry_wire::without_contents;
@@ -34,6 +35,9 @@ pub struct NewPackageVersion<'a> {
     pub files: Vec<NewPackageFile<'a>>,
     pub format_metadata: serde_json::Value,
     pub uploaded_by: &'a str,
+    /// Whether the publisher still may, asked when every blob is stored and
+    /// right before the version is: its error stops the publish.
+    pub guard: Option<BoxFuture<'a, Result<()>>>,
 }
 
 /// Unix seconds, hand-rolled rather than reusing `gitquarry-core`'s own
@@ -97,7 +101,8 @@ fn now_stamp() -> String {
 /// before any blob is stored;
 /// [`Refused::PackageOwnedElsewhere`] if another namespace owns the name;
 /// [`Refused::PackageBeingDeleted`] once a delete of it has started; an
-/// invalid identifier or owner uid; or a storage failure.
+/// invalid identifier or owner uid; what `new.guard` answers; or a storage
+/// failure.
 pub async fn publish_version(
     backend: &dyn Backend,
     cipher: &Cipher,
@@ -218,6 +223,9 @@ pub async fn publish_version(
         }
         slot = true;
         store_blobs(backend, cipher, new.owner, &blobs, &mut charged).await?;
+        if let Some(guard) = new.guard {
+            guard.await?;
+        }
         let put = package::put_package_version(backend, cipher, format, name, &version_meta, None).await;
         removals.published(format, name, new.version)?;
         match put? {

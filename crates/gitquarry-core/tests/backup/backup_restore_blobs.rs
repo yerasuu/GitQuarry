@@ -89,6 +89,7 @@ impl Instance {
                     .collect(),
                 format_metadata: serde_json::json!({ "name": NAME, "files": ["small.bin"] }),
                 uploaded_by: "alice",
+                guard: None,
             },
         )
         .await

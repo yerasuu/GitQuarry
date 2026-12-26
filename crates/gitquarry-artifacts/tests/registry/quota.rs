@@ -84,6 +84,7 @@ async fn publish_with(
             files,
             format_metadata,
             uploaded_by: "alice",
+            guard: None,
         },
     )
     .await?;

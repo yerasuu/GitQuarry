@@ -54,6 +54,7 @@ async fn publish_version_stores_files_as_content_addressed_blobs() {
             }],
             format_metadata: serde_json::json!({"name": "left-pad"}),
             uploaded_by: "alice",
+            guard: None,
         },
     )
     .await
@@ -87,6 +88,7 @@ async fn publish_version_rejects_republishing_the_same_version() {
             }],
             format_metadata: serde_json::json!({}),
             uploaded_by: "alice",
+            guard: None,
         }
     }
     package::publish_version(
@@ -149,6 +151,7 @@ async fn of_concurrent_publishes_of_one_version_exactly_one_wins() {
                     }],
                     format_metadata: serde_json::json!({}),
                     uploaded_by: "alice",
+                    guard: None,
                 },
             )
             .await;
@@ -217,6 +220,7 @@ async fn publishing_into_an_existing_package_keeps_its_entry() {
             }],
             format_metadata: serde_json::json!({}),
             uploaded_by: "alice",
+            guard: None,
         },
     )
     .await
@@ -254,6 +258,7 @@ async fn publishing_into_another_namespaces_package_is_refused() {
                 }],
                 format_metadata: serde_json::json!({}),
                 uploaded_by: "alice",
+                guard: None,
             },
         )
     };
@@ -309,6 +314,7 @@ async fn a_file_over_max_blob_bytes_is_refused_and_nothing_is_stored() {
             ],
             format_metadata: serde_json::json!({}),
             uploaded_by: "alice",
+            guard: None,
         },
     )
     .await
@@ -350,6 +356,7 @@ async fn publish_padded(
             }],
             format_metadata: serde_json::json!({ "readme": "r".repeat(padding) }),
             uploaded_by: "alice",
+            guard: None,
         },
     )
     .await
@@ -451,6 +458,7 @@ async fn publish_capped(
             }],
             format_metadata: serde_json::json!({}),
             uploaded_by: "alice",
+            guard: None,
         },
     )
     .await

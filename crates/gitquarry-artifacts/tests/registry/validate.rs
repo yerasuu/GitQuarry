@@ -287,6 +287,7 @@ async fn publish_refuses_a_bad_filename_before_uploading_any_blob() {
         ],
         format_metadata: serde_json::json!({}),
         uploaded_by: "alice",
+        guard: None,
     };
     assert!(
         domain::publish_version(

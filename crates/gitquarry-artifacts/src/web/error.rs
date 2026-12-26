@@ -151,6 +151,7 @@ impl ApiError {
             Refused::PackageOwnedElsewhere => ErrorCode::PackageNameTaken,
             Refused::PackageBeingDeleted => ErrorCode::PackageDeleting,
             Refused::NoSuchPackage => ErrorCode::NotFound,
+            Refused::AccessLost => ErrorCode::Forbidden,
             Refused::DigestMismatch => ErrorCode::IntegrityMismatch,
         };
         let error = ApiError::new(code, refused.to_string());

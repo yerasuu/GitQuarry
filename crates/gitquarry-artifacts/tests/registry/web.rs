@@ -92,12 +92,13 @@ async fn handler_namespace_permission(
 }
 
 async fn fake_core() -> String {
+    core_answering(post(handler_namespace_permission)).await
+}
+
+async fn core_answering(namespace_permission: axum::routing::MethodRouter) -> String {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let app = Router::new().route(
-        "/_internal/artifacts/namespace-permission",
-        post(handler_namespace_permission),
-    );
+    let app = Router::new().route("/_internal/artifacts/namespace-permission", namespace_permission);
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     format!("http://{addr}/_internal")
 }
@@ -284,6 +285,35 @@ async fn raw_publish_then_download_round_trips() {
     assert_eq!(head.status, StatusCode::OK);
     assert_eq!(head.headers[header::CONTENT_LENGTH], "10");
     assert!(head.body.is_empty());
+}
+
+/// Core lets alice publish until a blob of the package is in the bucket.
+#[tokio::test]
+async fn a_publish_is_refused_when_its_caller_loses_the_namespace_while_its_blobs_are_stored() {
+    let bucket = Arc::new(std::sync::OnceLock::<Arc<ArtifactsState>>::new());
+    let stored = Arc::clone(&bucket);
+    let core = core_answering(post(move || {
+        let stored = Arc::clone(&stored);
+        async move {
+            let state = stored.get().unwrap();
+            let keys = s3db::list_all_keys(state.backend.as_ref(), "").await.unwrap();
+            let ok = !keys.iter().any(|key| key.contains("/blobs/"));
+            axum::Json(serde_json::json!({ "ok": ok }))
+        }
+    }))
+    .await;
+    let env = env_with(LIMITS, core).await;
+    assert!(bucket.set(Arc::clone(&env.state)).is_ok());
+
+    let published = put_raw(&env, TOOL, "alice", &alice_ns(), b"tool bytes").await;
+
+    assert_eq!(published.status, StatusCode::FORBIDDEN, "{:?}", published.body);
+    assert_eq!(published.code(), "forbidden");
+    let keys = s3db::list_all_keys(env.state.backend.as_ref(), "").await.unwrap();
+    assert!(
+        !keys.iter().any(|key| key.contains("1.0.0")),
+        "published all the same: {keys:?}"
+    );
 }
 
 #[tokio::test]
@@ -1596,6 +1626,7 @@ mod npm {
                     }],
                     format_metadata: json!({ "name": "@alice/squat", "version": "1.0.0" }),
                     uploaded_by: "bob",
+                    guard: None,
                 },
             )
             .await

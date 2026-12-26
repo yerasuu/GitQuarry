@@ -89,6 +89,7 @@ pub(crate) async fn handler_put(
                 }],
                 format_metadata: serde_json::Value::Null,
                 uploaded_by: &username,
+                guard: Some(Box::pin(caller.still_publishes(&state, &username))),
             },
         )
         .await?;

@@ -109,6 +109,21 @@ impl Caller {
         }
     }
 
+    /// [`Self::authorize`] for [`PUBLISH`], as the guard of a publish whose
+    /// blobs took a while to store.
+    ///
+    /// # Errors
+    ///
+    /// [`Refused::AccessLost`], or core can't be asked.
+    pub(crate) async fn still_publishes(&self, state: &ArtifactsState, username: &str) -> anyhow::Result<()> {
+        let request = self.permission_request(username, PUBLISH);
+        if state.core.namespace_permission(&request).await? {
+            Ok(())
+        } else {
+            Err(Refused::AccessLost.into())
+        }
+    }
+
     /// [`Self::authorize`] for [`DELETE`], except that a caller who can't
     /// even read the namespace gets the 404 of a package that doesn't exist.
     pub(crate) async fn authorize_delete(&self, state: &ArtifactsState) -> Result<&str, ApiError> {
@@ -134,11 +149,15 @@ impl Caller {
     }
 
     async fn holds(&self, state: &ArtifactsState, username: &str, level: PermissionLevel) -> Result<bool, ApiError> {
-        let request = NamespacePermissionRequest {
+        let request = self.permission_request(username, level);
+        Ok(state.core.namespace_permission(&request).await?)
+    }
+
+    fn permission_request(&self, username: &str, level: PermissionLevel) -> NamespacePermissionRequest {
+        NamespacePermissionRequest {
             username: username.to_string(),
             owner: self.owner.clone(),
             require: level,
-        };
-        Ok(state.core.namespace_permission(&request).await?)
+        }
     }
 }

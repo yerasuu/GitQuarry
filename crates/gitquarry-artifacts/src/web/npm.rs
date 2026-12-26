@@ -364,6 +364,7 @@ pub(crate) async fn handler_publish(
                 }],
                 format_metadata: Value::Object(prepared.manifest),
                 uploaded_by: &username,
+                guard: Some(Box::pin(caller.still_publishes(&state, &username))),
             },
         )
         .await?;

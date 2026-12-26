@@ -70,6 +70,7 @@ impl Bucket {
             }],
             format_metadata: serde_json::json!({ "readme": "é", "weight": 1.5, "count": -300 }),
             uploaded_by: "alice",
+            guard: None,
         };
         package::publish_version(
             self.backend.as_ref(),

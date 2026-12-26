@@ -26,6 +26,9 @@ pub enum Refused {
     /// The package name is already taken by another namespace (or by an
     /// entry that records no owner): names are unique per format.
     PackageOwnedElsewhere,
+    /// Whoever publishes lost their permission over the namespace while the
+    /// publish was being stored; no version was.
+    AccessLost,
     /// What a delete names doesn't exist in the namespace it goes through;
     /// the same whether the package, the version or neither does.
     NoSuchPackage,
@@ -70,6 +73,7 @@ impl Refused {
             | Refused::PackageOwnedElsewhere
             | Refused::PackageBeingDeleted => StatusCode::CONFLICT,
             Refused::NoSuchPackage => StatusCode::NOT_FOUND,
+            Refused::AccessLost => StatusCode::FORBIDDEN,
             Refused::DigestMismatch => StatusCode::BAD_REQUEST,
         }
     }
@@ -89,6 +93,9 @@ impl fmt::Display for Refused {
             }
             Refused::PackageOwnedElsewhere => f.write_str("this package name is already taken by another namespace"),
             Refused::NoSuchPackage => f.write_str(NO_SUCH_PACKAGE),
+            Refused::AccessLost => {
+                f.write_str("nothing was published: the permission for it was taken away while it was being stored")
+            }
             Refused::PackageBeingDeleted => f.write_str("this package is being deleted"),
             Refused::PackumentTooLarge { max_bytes } => {
                 write!(f, "this package's metadata is larger than the {max_bytes}-byte limit")
