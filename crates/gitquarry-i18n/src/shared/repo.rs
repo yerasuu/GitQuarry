@@ -296,6 +296,40 @@ msg!(
 );
 
 msg!(
+    /// `webui::error`: a write that took a while found its repo deleted, or
+    /// out of the actor's sight, right before publishing.
+    write_lost_repo() {
+        Locale::Es => "no se ha escrito nada: el repo ya no existe",
+        Locale::En => "nothing was written: the repo no longer exists",
+    }
+);
+
+msg!(
+    /// `webui::error`: the same, for a session or an account that ended.
+    write_lost_session() {
+        Locale::Es => "no se ha escrito nada: tu sesión terminó antes de acabar",
+        Locale::En => "nothing was written: your session ended before it finished",
+    }
+);
+
+msg!(
+    /// `webui::error`: the same, for a repo archived meanwhile.
+    write_lost_to_archive() {
+        Locale::Es => "no se ha escrito nada: el repo se ha archivado mientras tanto",
+        Locale::En => "nothing was written: the repo was archived in the meantime",
+    }
+);
+
+msg!(
+    /// `webui::error`: the same, for a permission taken away meanwhile, or one
+    /// that couldn't be read again.
+    write_lost_permission() {
+        Locale::Es => "no se ha escrito nada: no se ha podido confirmar que sigas teniendo permiso",
+        Locale::En => "nothing was written: your permission could not be confirmed again",
+    }
+);
+
+msg!(
     /// `webui::repo::require_writable_repo`: a write, or a copy, of a
     /// soft-deleted repo. Only for someone who may know it exists (an admin);
     /// everyone else gets [`repo_not_found`].

@@ -10,7 +10,7 @@
 
 use crate::auth::web::login;
 use crate::webui::PreEscaped;
-use crate::webui::guards::by_what_is_stored_now;
+use crate::webui::guards::{Needs, by_what_is_stored_now, guarded};
 use crate::webui::page_chrome::{HeaderExtras, header_bar};
 use crate::webui::{
     AppError, State_, csrf_field, effective_density, effective_locale, effective_theme, layout, markdown, non_empty,
@@ -24,9 +24,11 @@ use gitquarry_core::auth::entities::{Permission, User};
 use gitquarry_core::domain::release;
 use gitquarry_core::git;
 use gitquarry_core::storage::Cas;
+use gitquarry_core::storage::remote::AccessLost;
 use gitquarry_core::validate;
 use gitquarry_i18n::web::repo::releases as t;
 use maud::{Html, html};
+use std::sync::Arc;
 
 /// `true` if the current session has at least `Write` on `repo_name` — what
 /// gates showing the create/edit/delete/upload forms at all. The actual
@@ -358,7 +360,7 @@ pub async fn render_release_detail(
 /// funnels through here, since every release mutation needs the same
 /// resolve-then-authorize step.
 async fn require_write_target(
-    ctx: &AppContext,
+    ctx: &Arc<AppContext>,
     headers: &HeaderMap,
     me: &User,
     repo: &str,
@@ -388,7 +390,7 @@ async fn require_write_target(
         )));
     }
     super::require_unarchived(&config, locale)?;
-    Ok((resolved, name))
+    Ok((guarded(ctx, headers, me, resolved, Needs::Write), name))
 }
 
 /// `GET` on a `/_releases/*` mutation target: what a reload or a back
@@ -498,6 +500,7 @@ pub(crate) async fn handler_create_post(
     .await
     {
         Ok(cas) => cas,
+        Err(e) if e.is::<AccessLost>() => return Err(e.into()),
         Err(e) => fail!(e.to_string()),
     };
     if cas == Cas::Conflict {
@@ -785,7 +788,7 @@ pub(crate) async fn handler_upload_asset_post(
 /// The rest of [`handler_upload_asset_post`] once the whole form is in, which
 /// can take hours: whose session it is and what they may do is asked here.
 async fn store_upload(
-    ctx: &AppContext,
+    ctx: &Arc<AppContext>,
     headers: &HeaderMap,
     repo: &str,
     form: AssetForm,

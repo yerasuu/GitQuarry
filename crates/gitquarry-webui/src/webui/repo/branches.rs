@@ -4,6 +4,7 @@
 //! hidden form field, not a path segment. No create route — unlike a tag, a
 //! branch only ever comes into existence via a real push.
 
+use crate::webui::guards::{Needs, guarded};
 use crate::webui::{AppError, State_, effective_locale, repo_link, require_csrf, require_login, url_encode};
 use axum::extract::{Form, Path, State};
 use axum::http::HeaderMap;
@@ -14,12 +15,13 @@ use gitquarry_core::domain;
 use gitquarry_core::git;
 use gitquarry_core::storage::Cas;
 use gitquarry_core::validate;
+use std::sync::Arc;
 
 /// Same gate and same "the actual mutation stays re-checked here" reasoning
 /// as [`super::tags::require_write_target`], duplicated rather than shared
 /// for the same reason that one gives.
 async fn require_write_target(
-    ctx: &AppContext,
+    ctx: &Arc<AppContext>,
     headers: &HeaderMap,
     me: &User,
     repo: &str,
@@ -48,7 +50,7 @@ async fn require_write_target(
             gitquarry_i18n::shared::repo::write_permission_required(locale)
         )));
     }
-    Ok((resolved, name))
+    Ok((guarded(ctx, headers, me, resolved, Needs::Write), name))
 }
 
 #[derive(serde::Deserialize)]

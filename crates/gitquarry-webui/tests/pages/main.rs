@@ -29,6 +29,7 @@ mod webui_index_cache;
 mod webui_language_tag;
 mod webui_late_upload;
 mod webui_locale_pref;
+mod webui_lost_access;
 mod webui_markdown;
 mod webui_markdown_mentions;
 mod webui_merge_abandoned;

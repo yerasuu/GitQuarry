@@ -16,12 +16,17 @@ use super::{
 use crate::auth::web::login;
 use crate::settings::web::require_admin;
 use crate::webui::PreEscaped;
+use crate::webui::guards::session_guard;
 use axum::extract::{Form, State};
 use axum::http::HeaderMap;
 use axum::response::{IntoResponse, Redirect, Response};
+use gitquarry_core::app::{AppContext, ResolvedRepo};
 use gitquarry_core::auth::access;
+use gitquarry_core::auth::entities::User;
 use gitquarry_core::domain;
-use gitquarry_core::storage::entities::Visibility;
+use gitquarry_core::storage::entities::{OwnerRef, Visibility};
+use gitquarry_core::storage::remote::{AccessLost, WriteGuard};
+use gitquarry_core::storage::uid::Uid;
 use maud::{Html, html};
 use std::sync::Arc;
 
@@ -110,7 +115,11 @@ pub(crate) async fn handler_new_post(
             let refusal = gitquarry_i18n::shared::repo::repo_is_deleted(locale, template);
             return Ok(error_page(&ctx, &headers, &me.username, &group_names, &refusal).await);
         }
-        Some(source)
+        let guard = template_guard(&ctx, &headers, &me, &source.uid, namespace, &owner);
+        Some(ResolvedRepo {
+            uid: source.uid,
+            remote: source.remote.guarded_by(guard),
+        })
     };
     let from_template = source.is_some();
     let visibility = match form.visibility.as_str() {
@@ -167,6 +176,36 @@ pub(crate) async fn handler_new_post(
     };
     let group_names = access::list_group_names(ctx.backend().as_ref()).await?;
     Ok(error_page(&ctx, &headers, &me.username, &group_names, &refusal).await)
+}
+
+/// Whether `me` may still create a repo for `owner` out of `source`: asked once
+/// the template is copied, before the new repo shows it.
+fn template_guard(
+    ctx: &Arc<AppContext>,
+    headers: &HeaderMap,
+    me: &User,
+    source: &Uid,
+    namespace: &str,
+    owner: &OwnerRef,
+) -> WriteGuard {
+    let asked = Arc::new((headers.clone(), source.clone(), namespace.to_string(), owner.clone()));
+    session_guard(ctx, headers, me, move |ctx, _me| {
+        let asked = Arc::clone(&asked);
+        async move {
+            let (headers, source, namespace, owner) = asked.as_ref();
+            if require_admin(&ctx, headers, "").await.is_some() {
+                return Err(AccessLost::Permission.into());
+            }
+            let config = ctx.remote_for_uid(source).find_repo_config().await?;
+            if config.is_none_or(|(config, _etag)| config.deleted_at.is_some()) {
+                return Err(AccessLost::Repo.into());
+            }
+            if domain::repo::resolve_owner_ref(&ctx, namespace).await?.as_ref() != Some(owner) {
+                return Err(AccessLost::Permission.into());
+            }
+            Ok(())
+        }
+    })
 }
 
 async fn no_session_page(ctx: &gitquarry_core::app::AppContext, headers: &HeaderMap) -> Response {

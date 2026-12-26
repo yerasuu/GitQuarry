@@ -1,0 +1,217 @@
+//! A write of the web UI whose upload takes long, with what lets it through
+//! taken away by another process after every check of it: nothing of it is
+//! published.
+
+use super::webui_api_late_body::{World, world};
+use super::webui_late_upload::{Loss, lose, new_carol};
+use axum::http::StatusCode;
+use gitquarry_core::app::AppContext;
+use gitquarry_core::auth::domain::user as accounts;
+use gitquarry_core::domain::{merge_request, repo};
+use gitquarry_core::storage::{Backend, settings};
+use gitquarry_i18n::Locale;
+use gitquarry_test_support::interrupted::{Before, Interrupted};
+use gitquarry_test_support::leaving_client::HeldWrite;
+use gitquarry_test_support::{Page, Session, ctx};
+use std::path::Path;
+use std::sync::Arc;
+
+const LOSSES: [Loss; 5] = [
+    Loss::Nothing,
+    Loss::Session,
+    Loss::Account,
+    Loss::Successor,
+    Loss::Grant,
+];
+
+/// The web UI of a server with its caches over `backend`, which has the bucket of `w`.
+fn app_over(w: &World, dir: &Path, backend: Arc<dyn Backend>) -> axum::Router {
+    gitquarry_webui::webui::router(Arc::new(AppContext {
+        backend: Arc::new(s3db::CachedBackend::new(backend, s3db::CacheConfig::default())),
+        cipher: Arc::clone(&w.elsewhere.cipher),
+        ..ctx(dir)
+    }))
+}
+
+/// `fields` posted by `username`, with `first` done while the pack they need is stored.
+async fn post_while_storing(
+    w: &World,
+    username: &str,
+    path: &str,
+    fields: &[(&str, &str)],
+    first: impl Future<Output = ()>,
+) -> Page {
+    let dir = tempfile::tempdir().unwrap();
+    let held = HeldWrite::over(w.elsewhere.backend());
+    let app = app_over(w, dir.path(), held.clone());
+    let session = Session::login(&app, username).await;
+    held.arm(".idx");
+    let mut post = std::pin::pin!(session.post(&app, path, fields));
+    tokio::select! {
+        page = &mut post => panic!("answered before its pack was stored: {}: {}", page.status, page.body),
+        () = held.reached() => {}
+    }
+    first.await;
+    held.let_go();
+    post.await
+}
+
+/// `fields` posted by carol, who loses `loss` right before the refs are first
+/// looked at, which is after everything she is checked for.
+async fn post_before_refs(w: &Arc<World>, path: &str, fields: &[(&str, &str)], loss: Loss) -> Page {
+    let dir = tempfile::tempdir().unwrap();
+    let world = Arc::clone(w);
+    let racing = Arc::new(Interrupted::new(
+        w.elsewhere.backend(),
+        Before::Get,
+        format!("repos/{}/refs.json", w.proj.uid),
+        async move { lose(&world, loss).await },
+    ));
+    let app = app_over(w, dir.path(), racing.clone());
+    let session = Session::login(&app, "carol").await;
+    let page = session.post(&app, path, fields).await;
+    assert!(racing.happened().await);
+    page
+}
+
+fn assert_judged(page: &Page, loss: Loss, published: bool) {
+    let allowed = loss == Loss::Nothing;
+    assert_eq!(published, allowed, "{loss:?}: {}: {}", page.status, page.body);
+    let expected = if allowed {
+        StatusCode::SEE_OTHER
+    } else {
+        StatusCode::FORBIDDEN
+    };
+    assert_eq!(page.status, expected, "{loss:?}: {}", page.body);
+    assert_eq!(
+        page.body.contains("nothing was written"),
+        !allowed,
+        "{loss:?}: {}",
+        page.body
+    );
+}
+
+async fn reference(w: &World, name: &str) -> Option<String> {
+    let (manifest, _) = w.proj.remote.get_manifest().await.unwrap();
+    manifest.refs.get(name).cloned()
+}
+
+#[tokio::test]
+async fn a_merge_lands_only_if_it_still_may_once_its_pack_is_stored() {
+    for loss in LOSSES {
+        let w = world().await;
+        new_carol(&w).await;
+        let new = merge_request::NewMergeRequest {
+            source_repo: &w.proj.uid,
+            source_branch: "topic",
+            target_branch: "main",
+            title: "Land it",
+            description: "",
+            author: "carol",
+        };
+        merge_request::create(&w.elsewhere, &w.proj, new, Locale::En)
+            .await
+            .unwrap();
+        let main = reference(&w, "refs/heads/main").await;
+
+        let fields = [
+            ("repo_uid", w.proj.uid.as_str()),
+            ("number", "1"),
+            ("strategy", "merge"),
+        ];
+        let page = post_while_storing(&w, "carol", "/_merges/merge/alice/proj", &fields, lose(&w, loss)).await;
+
+        assert_judged(&page, loss, reference(&w, "refs/heads/main").await != main);
+    }
+}
+
+#[tokio::test]
+async fn a_tag_is_made_only_if_it_still_may() {
+    for loss in LOSSES {
+        let w = Arc::new(world().await);
+        new_carol(&w).await;
+
+        let fields = [("tag", "v2"), ("source", "main")];
+        let page = post_before_refs(&w, "/_tags/create/alice/proj", &fields, loss).await;
+
+        assert_judged(&page, loss, reference(&w, "refs/tags/v2").await.is_some());
+    }
+}
+
+#[tokio::test]
+async fn a_branch_is_deleted_only_if_it_still_may_be() {
+    for loss in LOSSES {
+        let w = Arc::new(world().await);
+        new_carol(&w).await;
+
+        let page = post_before_refs(&w, "/_branches/delete/alice/proj", &[("branch", "topic")], loss).await;
+
+        assert_judged(&page, loss, reference(&w, "refs/heads/topic").await.is_none());
+    }
+}
+
+#[tokio::test]
+async fn a_fork_appears_only_if_it_still_may_once_it_is_copied() {
+    for loss in [Loss::Nothing, Loss::Session, Loss::Account, Loss::Successor] {
+        let w = world().await;
+        new_carol(&w).await;
+
+        let fields = [("namespace", "carol"), ("name", "copy")];
+        let page = post_while_storing(&w, "carol", "/_fork/alice/proj", &fields, lose(&w, loss)).await;
+
+        let made = w.elsewhere.resolve_repo("carol/copy").await.unwrap();
+        assert_judged(&page, loss, made.is_some());
+    }
+}
+
+#[tokio::test]
+async fn a_repo_from_a_template_appears_only_if_it_still_may_once_it_is_copied() {
+    for loss in [Loss::Nothing, Loss::Session] {
+        let w = world().await;
+        let (mut config, etag) = w.proj.remote.get_repo_config().await.unwrap();
+        config.is_template = true;
+        let backend = w.elsewhere.backend();
+        let _ = settings::put_repo_config(
+            backend.as_ref(),
+            w.proj.uid.as_str(),
+            &config,
+            etag.as_deref(),
+            &w.elsewhere.cipher,
+        )
+        .await
+        .unwrap();
+        let lose = async {
+            if loss == Loss::Session {
+                let _ = accounts::set_password(&w.elsewhere, "root", Some("another long password"), Locale::En)
+                    .await
+                    .unwrap();
+            }
+        };
+
+        let fields = [("namespace", "alice"), ("name", "made"), ("template", "alice/proj")];
+        let page = post_while_storing(&w, "root", "/_new", &fields, lose).await;
+
+        let made = w.elsewhere.resolve_repo("alice/made").await.unwrap();
+        assert_judged(&page, loss, made.is_some());
+    }
+}
+
+/// A setting that moves a ref, for which carol has to be a maintainer.
+#[tokio::test]
+async fn the_default_branch_changes_only_if_it_still_may() {
+    for loss in [Loss::Nothing, Loss::Session, Loss::Grant] {
+        let w = Arc::new(world().await);
+        new_carol(&w).await;
+        let maintainer = Some(gitquarry_core::auth::entities::Permission::Maintainer);
+        let _ = repo::set_permission(&w.elsewhere, &w.proj.uid, "carol", maintainer, Locale::En)
+            .await
+            .unwrap();
+
+        let fields = [("conf_action", "set_default_branch"), ("branch", "topic")];
+        let _ = post_before_refs(&w, "/alice/proj", &fields, loss).await;
+
+        let (manifest, _) = w.proj.remote.get_manifest().await.unwrap();
+        let changed = manifest.head.as_deref() == Some("refs/heads/topic");
+        assert_eq!(changed, loss == Loss::Nothing, "{loss:?}");
+    }
+}

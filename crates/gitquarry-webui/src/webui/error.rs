@@ -3,6 +3,7 @@
 use axum::http::{StatusCode, header};
 use axum::response::{Html, IntoResponse, Response};
 use gitquarry_core::storage::ConditionalDeleteRefused;
+use gitquarry_core::storage::remote::AccessLost;
 use gitquarry_wire::without_contents;
 use tracing::error;
 
@@ -35,6 +36,29 @@ struct Redirected {
 }
 
 impl AppError {
+    /// The error itself, for a check that answers with one and shows it to nobody.
+    pub(crate) fn into_cause(self) -> anyhow::Error {
+        self.error
+    }
+
+    /// Answer to a write its [`gitquarry_core::storage::remote::WriteGuard`]
+    /// refused, however the handler meant to show an error of that call: the
+    /// request itself was a good one, and there may be no page to go back to.
+    fn access_lost(lost: AccessLost) -> Self {
+        let locale = super::locale_pref::CURRENT_LOCALE
+            .try_with(|locale| *locale)
+            .unwrap_or(gitquarry_i18n::Locale::DEFAULT);
+        use gitquarry_i18n::shared::repo as msg;
+        match lost {
+            AccessLost::Repo => AppError::not_found(anyhow::anyhow!("{}", msg::write_lost_repo(locale))),
+            AccessLost::Credential => AppError::forbidden(anyhow::anyhow!("{}", msg::write_lost_session(locale))),
+            AccessLost::Archived => AppError::forbidden(anyhow::anyhow!("{}", msg::write_lost_to_archive(locale))),
+            AccessLost::Permission | AccessLost::Unchecked => {
+                AppError::forbidden(anyhow::anyhow!("{}", msg::write_lost_permission(locale)))
+            }
+        }
+    }
+
     /// For the log only: it may name bucket keys and paths.
     pub(crate) fn cause(&self) -> &anyhow::Error {
         &self.error
@@ -45,6 +69,9 @@ impl AppError {
     }
 
     pub(crate) fn bad_request(error: anyhow::Error) -> Self {
+        if let Some(lost) = AccessLost::of(&error) {
+            return AppError::access_lost(lost);
+        }
         AppError {
             status: StatusCode::BAD_REQUEST,
             error,
@@ -62,6 +89,9 @@ impl AppError {
     /// handler with nowhere sensible to send them keeps
     /// [`AppError::bad_request`].
     pub(crate) fn flash_back(headers: &axum::http::HeaderMap, to: &str, error: anyhow::Error) -> Self {
+        if let Some(lost) = AccessLost::of(&error) {
+            return AppError::access_lost(lost);
+        }
         let cookie = super::flash::error_cookie(headers, &without_contents(&error));
         AppError {
             status: StatusCode::BAD_REQUEST,
@@ -242,6 +272,9 @@ impl IntoResponse for AppError {
 impl<E: Into<anyhow::Error>> From<E> for AppError {
     fn from(e: E) -> Self {
         let error = e.into();
+        if let Some(lost) = AccessLost::of(&error) {
+            return AppError::access_lost(lost);
+        }
         // Here and not in each view because every one that opens a file or a
         // folder of a repo can be handed a stale link.
         if error.is::<gitquarry_core::git::browse::NoSuchPath>() {

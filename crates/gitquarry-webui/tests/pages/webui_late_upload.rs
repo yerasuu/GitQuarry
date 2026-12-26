@@ -12,7 +12,7 @@ use gitquarry_test_support::{Page, Session, avatar_owners, send, user};
 use std::sync::Arc;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
-enum Loss {
+pub(super) enum Loss {
     Nothing,
     /// Every session of the account closed, by a new password.
     Session,
@@ -23,7 +23,7 @@ enum Loss {
     Grant,
 }
 
-async fn new_carol(w: &World) {
+pub(super) async fn new_carol(w: &World) {
     user(&w.elsewhere, "carol", false).await;
     set_grant(w, Some(Permission::Developer)).await;
 }
@@ -34,7 +34,7 @@ async fn set_grant(w: &World, permission: Option<Permission>) {
         .unwrap();
 }
 
-async fn lose(w: &World, loss: Loss) {
+pub(super) async fn lose(w: &World, loss: Loss) {
     match loss {
         Loss::Nothing => {}
         Loss::Session => {

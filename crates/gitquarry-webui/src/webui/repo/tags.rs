@@ -6,6 +6,7 @@
 //! handler.
 
 use crate::auth::web::login;
+use crate::webui::guards::{Needs, guarded};
 use crate::webui::page_chrome::{HeaderExtras, header_bar};
 use crate::webui::{
     AppError, State_, effective_density, effective_locale, effective_theme, layout, owner_is_linkable, repo_link,
@@ -19,8 +20,10 @@ use gitquarry_core::auth::entities::{Permission, User};
 use gitquarry_core::domain;
 use gitquarry_core::git;
 use gitquarry_core::storage::Cas;
+use gitquarry_core::storage::remote::AccessLost;
 use gitquarry_core::validate;
 use gitquarry_i18n::web::repo::refs as t;
+use std::sync::Arc;
 
 /// Resolves `repo` and checks `me` has at least `Write` on it — same gate
 /// and same "the actual mutation stays re-checked here, not just at the
@@ -28,7 +31,7 @@ use gitquarry_i18n::web::repo::refs as t;
 /// rather than shared since the two live in sibling files with no natural
 /// common parent below `webui::repo`.
 async fn require_write_target(
-    ctx: &AppContext,
+    ctx: &Arc<AppContext>,
     headers: &HeaderMap,
     me: &User,
     repo: &str,
@@ -57,7 +60,7 @@ async fn require_write_target(
             gitquarry_i18n::shared::repo::write_permission_required(locale)
         )));
     }
-    Ok((resolved, name))
+    Ok((guarded(ctx, headers, me, resolved, Needs::Write), name))
 }
 
 #[derive(serde::Deserialize)]
@@ -168,6 +171,7 @@ pub(crate) async fn handler_create_post(
     drop(mirror);
     let cas = match created {
         Ok(cas) => cas,
+        Err(e) if e.is::<AccessLost>() => return Err(e.into()),
         Err(e) => fail!(e.to_string()),
     };
     if cas == Cas::Conflict {

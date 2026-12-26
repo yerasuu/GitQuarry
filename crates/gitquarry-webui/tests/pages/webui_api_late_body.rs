@@ -35,7 +35,7 @@ pub(super) struct World {
     pub(super) app: axum::Router,
 }
 
-/// `alice/proj`, with a release of `v1`, that `bob` maintains.
+/// `alice/proj`, with the branch `topic` ahead of `main` and a release of `v1`, that `bob` maintains.
 pub(super) async fn world() -> World {
     let dir = tempfile::tempdir().unwrap();
     let elsewhere = ctx(&dir.path().join("elsewhere"));
@@ -53,6 +53,9 @@ pub(super) async fn world() -> World {
     let work = Work::new().await;
     work.commit(&[("f.txt", "one\n")], "first").await;
     git(work.path(), &["tag", "v1"]).await;
+    git(work.path(), &["switch", "-q", "-c", "topic"]).await;
+    work.commit(&[("g.txt", "two\n")], "second").await;
+    git(work.path(), &["switch", "-q", "main"]).await;
     work.push(&proj, "refs/heads/main").await;
     let _ = release::create(&elsewhere, &proj, "v1", "One", "", false, false, "bob", Locale::En)
         .await

@@ -21,13 +21,18 @@
 use super::{AppError, State_, effective_locale, layout_for_viewer, require_csrf, require_login, url_encode};
 use crate::auth::web::login;
 use crate::webui::federation_client;
+use crate::webui::guards::session_guard;
 use axum::extract::{Form, Path, State};
 use axum::http::HeaderMap;
 use axum::response::{Html, IntoResponse, Redirect, Response};
+use gitquarry_core::app::{AppContext, ResolvedRepo};
+use gitquarry_core::auth::entities::User;
 use gitquarry_core::copy_slots::TooManyCopies;
 use gitquarry_core::domain;
 use gitquarry_core::owner_quota::OverQuota;
 use gitquarry_core::storage::entities::OwnerRef;
+use gitquarry_core::storage::remote::{AccessLost, WriteGuard};
+use gitquarry_core::storage::uid::Uid;
 use gitquarry_core::validate;
 use maud::html;
 use std::sync::Arc;
@@ -98,6 +103,37 @@ async fn fork_error_page(
     }
     .into_string();
     Ok(Html(layout_for_viewer(ctx, headers, "fork", "", &body, &topnav, locale).await).into_response())
+}
+
+/// Whether `me` still may see `source` and create a repo in `namespace`, owned
+/// by `owner`: asked once the copy is made, before the new repo shows it.
+pub(super) fn copy_guard(
+    ctx: &Arc<AppContext>,
+    headers: &HeaderMap,
+    me: &User,
+    source: &Uid,
+    namespace: &str,
+    owner: &OwnerRef,
+) -> WriteGuard {
+    let asked = Arc::new((headers.clone(), source.clone(), namespace.to_string(), owner.clone()));
+    session_guard(ctx, headers, me, move |ctx, me| {
+        let asked = Arc::clone(&asked);
+        async move {
+            let (headers, source, namespace, owner) = asked.as_ref();
+            let config = ctx.remote_for_uid(source).find_repo_config().await?;
+            let (config, _etag) = config
+                .filter(|(config, _etag)| config.deleted_at.is_none())
+                .ok_or(AccessLost::Repo)?;
+            let seen = super::repo::can_view_repo(&ctx, headers, &config.full_name, &config).await;
+            if !seen.map_err(AppError::into_cause)? {
+                return Err(AccessLost::Repo.into());
+            }
+            if domain::repo::fork_owner(&ctx, &me, namespace).await?.as_ref() != Some(owner) {
+                return Err(AccessLost::Permission.into());
+            }
+            Ok(())
+        }
+    })
 }
 
 /// What to tell whoever asked for a copy that was refused before it started,
@@ -234,6 +270,17 @@ pub(crate) async fn handler_fork_post(
         let msg = gitquarry_i18n::shared::repo::destination_is_same_repo(locale);
         return fork_error_page(&ctx, &headers, &me, &source, namespace, &form.name, &msg).await;
     }
+    let source_resolved = ResolvedRepo {
+        remote: source_resolved.remote.guarded_by(copy_guard(
+            &ctx,
+            &headers,
+            &me,
+            &source_resolved.uid,
+            namespace,
+            &dest_owner,
+        )),
+        uid: source_resolved.uid,
+    };
     let location = format!("/{}", url_encode(&dest));
     // To its end even if this browser leaves: a copy cut half-way leaves
     // objects that nothing removes, and a finished one must be audited.

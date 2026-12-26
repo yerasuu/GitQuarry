@@ -4,8 +4,12 @@ use super::escaping::url_encode;
 use crate::auth::web::login::CURRENT_USER_MEMO;
 use axum::http::HeaderMap;
 use axum::response::{IntoResponse, Redirect, Response};
-use gitquarry_core::app::{AppContext, REQUEST_BACKEND};
+use gitquarry_core::app::{AppContext, REQUEST_BACKEND, ResolvedRepo};
+use gitquarry_core::auth::access;
+use gitquarry_core::auth::entities::{Permission, User};
+use gitquarry_core::storage::remote::{AccessLost, WriteGuard};
 use std::cell::RefCell;
+use std::sync::Arc;
 
 /// `Ok(user)` for any logged-in session, admin or not — shared by every
 /// `/_account/*` self-service section ([`crate::auth::web::security`],
@@ -23,7 +27,7 @@ pub(crate) async fn require_login(
     ctx: &gitquarry_core::app::AppContext,
     headers: &HeaderMap,
     return_to_page: &str,
-) -> Result<gitquarry_core::auth::entities::User, Box<Response>> {
+) -> Result<User, Box<Response>> {
     match crate::auth::web::login::current_user(ctx, headers).await {
         Some(user) => Ok(user),
         None => Err(Box::new(
@@ -39,6 +43,89 @@ pub(crate) async fn require_login(
 pub(crate) async fn by_what_is_stored_now<T>(ctx: &AppContext, work: impl Future<Output = T>) -> T {
     let work = REQUEST_BACKEND.scope(ctx.latest_backend(), work);
     CURRENT_USER_MEMO.scope(RefCell::new(None), work).await
+}
+
+/// What a web request still has to be allowed for its write to be published.
+#[derive(Clone, Copy)]
+pub(crate) enum Needs {
+    /// `Developer`, on a repo that isn't archived.
+    Write,
+    /// The settings tier, archived or not: its actions act on such a repo too.
+    Settings,
+    /// Who may delete the repo or hand it over.
+    Ownership,
+}
+
+/// `resolved` for a write of `me`'s that needs `needs`: each publication asks
+/// again whether their session, account and grants still allow it. Packing and
+/// uploading what it needs first can take hours.
+pub(crate) fn guarded(
+    ctx: &Arc<AppContext>,
+    headers: &HeaderMap,
+    me: &User,
+    resolved: ResolvedRepo,
+    needs: Needs,
+) -> ResolvedRepo {
+    let uid = resolved.uid.clone();
+    let guard = session_guard(ctx, headers, me, move |ctx, me| {
+        let uid = uid.clone();
+        async move {
+            let config = ctx.remote_for_uid(&uid).find_repo_config().await?;
+            let (config, _etag) = config
+                .filter(|(config, _etag)| config.deleted_at.is_none())
+                .ok_or(AccessLost::Repo)?;
+            let (backend, cipher, name) = (ctx.backend(), &ctx.cipher, &config.full_name);
+            let allowed = match needs {
+                Needs::Write => {
+                    access::effective_permission_for_user(backend.as_ref(), cipher, &me, name).await?
+                        >= Some(Permission::Developer)
+                }
+                Needs::Settings => {
+                    access::can_manage_repo_settings_for(backend.as_ref(), cipher, &me.username, name).await?
+                }
+                Needs::Ownership => {
+                    access::can_manage_repo_members_for(backend.as_ref(), cipher, &me.username, name).await?
+                }
+            };
+            if !allowed {
+                return Err(AccessLost::Permission.into());
+            }
+            if matches!(needs, Needs::Write) && config.archived {
+                return Err(AccessLost::Archived.into());
+            }
+            Ok(())
+        }
+    });
+    ResolvedRepo {
+        uid: resolved.uid,
+        remote: resolved.remote.guarded_by(guard),
+    }
+}
+
+/// A guard that `me`'s session still is one, and then that `allowed` holds for
+/// them as they are stored now. Nothing is remembered from the request.
+pub(crate) fn session_guard<F>(
+    ctx: &Arc<AppContext>,
+    headers: &HeaderMap,
+    me: &User,
+    allowed: impl Fn(Arc<AppContext>, User) -> F + Send + Sync + 'static,
+) -> WriteGuard
+where
+    F: Future<Output = anyhow::Result<()>> + Send + 'static,
+{
+    let asked = Arc::new((Arc::clone(ctx), headers.clone(), me.uid.clone(), allowed));
+    WriteGuard::new(move || {
+        let asked = Arc::clone(&asked);
+        async move {
+            let (ctx, headers, uid, allowed) = asked.as_ref();
+            by_what_is_stored_now(ctx, async {
+                let me = crate::auth::web::login::current_user(ctx, headers).await;
+                let me = me.filter(|me| me.uid == *uid).ok_or(AccessLost::Credential)?;
+                allowed(Arc::clone(ctx), me).await
+            })
+            .await
+        }
+    })
 }
 
 /// The `GET` fallback of a POST-only `/_<target>/{*repo}` route: back to the
