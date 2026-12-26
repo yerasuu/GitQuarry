@@ -135,6 +135,8 @@ pub(crate) async fn handler_unpublish_version(
         .await
         .context("the packument parser stopped")??
     };
+    // Again: the sender decides how long the body takes.
+    caller.authorize_delete(&state).await?;
     if remaining.name != name {
         return Err(invalid("the packument names another package"));
     }

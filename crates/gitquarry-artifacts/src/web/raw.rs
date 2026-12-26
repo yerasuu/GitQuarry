@@ -68,6 +68,8 @@ pub(crate) async fn handler_put(
     let username = caller.authorize(&state, PUBLISH).await?.to_string();
     let slot = state.publish_slot()?;
     let spooled = files::spool_body(body, state.limits.max_blob_bytes).await?;
+    // Again: the sender decides how long the body takes.
+    caller.authorize(&state, PUBLISH).await?;
     files::detached(async move {
         let _slot = slot;
         let published = domain::publish_version(

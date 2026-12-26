@@ -23,6 +23,7 @@ use s3db::{Backend, BackendConfig, LocalBackend, LocalEngine, LocalParams};
 use serde_json::{Value, json};
 use sha1::Sha1;
 use sha2::{Digest, Sha512};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use tower::ServiceExt;
 
@@ -44,12 +45,15 @@ fn acme() -> NamespaceOwner {
 
 type Reports = Arc<Mutex<Vec<PackageRemovalReport>>>;
 
-/// In acme, max is a maintainer, dev a developer and guest can't read.
+/// In acme, max is a maintainer, dev a developer and guest can't read. zoe is a
+/// maintainer who is removed from the group once core has been asked about her.
 async fn fake_core(reports: Reports) -> String {
-    let permission = |body: axum::Json<NamespacePermissionRequest>| async move {
+    let removed = Arc::new(AtomicBool::new(false));
+    let permission = move |body: axum::Json<NamespacePermissionRequest>| async move {
         let held = match body.username.as_str() {
             "max" => 4,
             "dev" => 3,
+            "zoe" if !removed.swap(true, Ordering::SeqCst) => 4,
             _ => 0,
         };
         let required = match body.require {
@@ -223,6 +227,21 @@ async fn npm_unpublish_of_one_version_deletes_it_and_moves_latest() {
     assert!(report.complete);
     assert_eq!(report.removal.versions, ["2.0.0"]);
     assert_eq!(report.removal.freed_bytes, Some(before - env.used().await));
+}
+
+#[tokio::test]
+async fn npm_unpublish_of_one_version_is_judged_again_when_its_body_is_in() {
+    let env = Env::new().await;
+    for version in ["1.0.0", "2.0.0"] {
+        env.publish(version).await;
+    }
+    let doc = env.packument().await;
+
+    let uri = format!("{PAD}/-rev/{}", rev(&doc));
+    let (status, answer) = env.put(&uri, "zoe", &without(&doc, &["2.0.0"])).await;
+
+    assert_eq!(env.packument().await, doc, "deleted all the same");
+    assert_eq!(status, StatusCode::NOT_FOUND, "{answer}");
 }
 
 #[tokio::test]

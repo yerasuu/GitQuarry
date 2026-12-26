@@ -307,7 +307,7 @@ impl ApiPrincipal {
     ///
     /// `invalid_token` when the token was revoked or expired, or its owner
     /// deleted, `internal` on storage failures.
-    pub(super) async fn as_stored_now(&self, ctx: &AppContext) -> Result<ApiPrincipal, ApiError> {
+    pub async fn as_stored_now(&self, ctx: &AppContext) -> Result<ApiPrincipal, ApiError> {
         let backend = ctx.latest_backend();
         let token = access::reread_pat(backend.as_ref(), &ctx.cipher, &self.token)
             .await

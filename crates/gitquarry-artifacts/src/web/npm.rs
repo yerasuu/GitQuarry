@@ -343,6 +343,8 @@ pub(crate) async fn handler_publish(
             .context("the publish body parser stopped")?
     };
     let prepared = prepared?;
+    // Again: the sender decides how long the body takes.
+    caller.authorize(&state, PUBLISH).await?;
     files::detached(async move {
         let _slot = slot;
         domain::publish_version(

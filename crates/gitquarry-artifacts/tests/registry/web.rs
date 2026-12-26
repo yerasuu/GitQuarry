@@ -16,6 +16,7 @@ use gitquarry_wire::{WIRE_PROTOCOL_VERSION, WIRE_VERSION_HEADER};
 use s3db::{LocalBackend, LocalEngine, LocalParams};
 use sha2::{Digest, Sha256};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use tower::ServiceExt;
 
 const TOKEN: &str = "internal secret";
@@ -1459,6 +1460,41 @@ mod npm {
         assert_eq!(third.finish(b"3").await.status, StatusCode::CREATED);
         assert_eq!(fourth.finish(b"4").await.status, StatusCode::CREATED);
         assert_eq!(probe(&env, "1.0.1").await.status, StatusCode::CREATED);
+    }
+
+    /// Core as it answers somebody whose permission is taken away after it has
+    /// been asked about `times` times.
+    async fn core_that_says_yes(times: usize) -> String {
+        let asked = Arc::new(AtomicUsize::new(0));
+        let app = Router::new().fallback(move || {
+            let ok = asked.fetch_add(1, Ordering::SeqCst) < times;
+            async move { axum::Json(json!({ "ok": ok })) }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        format!("http://{addr}/_internal")
+    }
+
+    #[tokio::test]
+    async fn a_publish_is_judged_again_when_its_body_is_in() {
+        let widget = serde_json::to_vec(&publish_body("widget", "1.0.0", "latest", b"widget")).unwrap();
+        let tool = b"tool".to_vec();
+        for (uri, body) in [(TOOL, tool), ("/_packages/npm/widget", widget)] {
+            for (times, expected) in [(1, StatusCode::FORBIDDEN), (2, StatusCode::CREATED)] {
+                let env = env_with(LIMITS, core_that_says_yes(times).await).await;
+
+                let answer = put_raw(&env, uri, "alice", &alice_ns(), &body).await;
+
+                assert_eq!(answer.status, expected, "{uri}: {:?}", answer.body);
+                let stored = env.state.backend.list_prefix("").await.unwrap();
+                assert_eq!(
+                    stored.is_empty(),
+                    expected == StatusCode::FORBIDDEN,
+                    "{uri}: {stored:?}"
+                );
+            }
+        }
     }
 
     mod scope {

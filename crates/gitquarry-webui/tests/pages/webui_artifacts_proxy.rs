@@ -6,14 +6,18 @@
 //! them, that a client's own copies never get through, and that nothing is
 //! forwarded at all for a request core refuses.
 
+use super::webui_api_late_body::late;
 use axum::body::{Body, Bytes};
 use axum::extract::State;
 use axum::http::{HeaderMap, Request, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use gitquarry_core::app::{AppContext, ArtifactsLink};
-use gitquarry_core::auth::domain::pat::Lifetime;
+use gitquarry_core::auth::access;
+use gitquarry_core::auth::domain::pat::{self, Lifetime};
+use gitquarry_core::auth::domain::user as accounts;
 use gitquarry_core::auth::entities::{ApiGrant, ApiScope, Permission, User};
 use gitquarry_core::auth::username_lookups::MISSES_PER_MINUTE;
+use gitquarry_i18n::Locale;
 use gitquarry_test_support::{Page, Session, ctx, send, user};
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -148,7 +152,7 @@ async fn token(ctx: &AppContext, scopes: &[ApiScope]) -> String {
         scopes: scopes.iter().copied().collect(),
         paths: BTreeMap::new(),
     };
-    gitquarry_core::auth::domain::pat::create_api(ctx, &alice.uid, "npm", repos, grant, Lifetime::Default)
+    pat::create_api(ctx, &alice.uid, "npm", repos, grant, Lifetime::Default)
         .await
         .unwrap()
         .unwrap()
@@ -256,6 +260,65 @@ async fn a_publish_and_a_download_pass_through_with_core_s_identity() {
     );
     assert_eq!(got.only("x-gitquarry-namespace"), Some("alice"));
     assert!(got.body.is_empty());
+}
+
+/// Artifacts knows nothing of tokens or sessions, so core has to cut off a
+/// publish whose credential was taken away while its file was on its way.
+#[tokio::test]
+async fn a_publish_is_judged_when_all_of_its_body_is_in() {
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum Loss {
+        Nothing,
+        Token,
+        Session,
+        Account,
+    }
+    for (by_token, loss) in [
+        (true, Loss::Nothing),
+        (true, Loss::Token),
+        (true, Loss::Account),
+        (false, Loss::Nothing),
+        (false, Loss::Session),
+        (false, Loss::Account),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let (ctx, app, mut rx) = wired(dir.path(), 1 << 20).await;
+        let request = Request::put("/_packages/alice/raw/tool/1.0.0/tool.bin");
+        let request = if by_token {
+            let secret = token(&ctx, &[ApiScope::PackagesWrite]).await;
+            request.header(header::AUTHORIZATION, bearer(&secret))
+        } else {
+            request.header(header::COOKIE, Session::login(&app, "alice").await.cookie)
+        };
+        let lose = async move {
+            match loss {
+                Loss::Nothing => {}
+                Loss::Token => {
+                    let owner = alice(&ctx).await.uid;
+                    let tokens = access::list_tokens_for_owner(ctx.backend().as_ref(), &ctx.cipher, &owner)
+                        .await
+                        .unwrap();
+                    pat::revoke(&ctx, &owner, tokens[0].uid.as_str(), false).await.unwrap();
+                }
+                Loss::Session => {
+                    let _ = accounts::set_password(&ctx, "alice", Some("another long password"), Locale::En)
+                        .await
+                        .unwrap();
+                }
+                Loss::Account => accounts::delete(&ctx, "alice").await.unwrap(),
+            }
+        };
+
+        let page = send(&app, request.body(late("bytes", lose)).unwrap()).await;
+
+        if loss == Loss::Nothing {
+            assert_eq!(page.status, StatusCode::CREATED, "{}", page.body);
+            assert_eq!(&received(&mut rx).body[..], b"bytes");
+        } else {
+            assert_nothing_forwarded(&mut rx, "a publish by a credential taken away");
+            assert_eq!(page.status, StatusCode::UNAUTHORIZED, "{loss:?}: {}", page.body);
+        }
+    }
 }
 
 #[tokio::test]

@@ -89,5 +89,6 @@ async fn accepts_both_tokens_and_sends_only_the_current_one() {
     while let Ok(token) = seen.try_recv() {
         sent.push(token);
     }
-    assert_eq!(sent, [TOKEN, TOKEN]);
+    // Each publish is asked about before its body and after it.
+    assert_eq!(sent, [TOKEN; 4]);
 }

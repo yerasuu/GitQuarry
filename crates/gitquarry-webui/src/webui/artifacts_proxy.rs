@@ -34,8 +34,8 @@
 //! `packages:read`, publishing and unpublishing `packages:write`; without
 //! them the answer is a 403. The permission that applies is the lower of the
 //! token's and the owner's (kb #197, #233): the token's is checked here, the
-//! owner's by artifacts, which asks core about the namespace. Basic
-//! credentials are not taken: a password sent on every package request would
+//! owner's by artifacts, which asks core about the namespace. Both are checked
+//! again once a publish's body is in. Basic credentials are not taken: a password sent on every package request would
 //! sit in `.npmrc` files, which is what tokens are for.
 //!
 //! Without `Authorization` the browser session counts, with the user's own
@@ -59,6 +59,7 @@
 
 use crate::auth::web::login;
 use crate::webui::State_;
+use crate::webui::guards::by_what_is_stored_now;
 use crate::webui::loopback_url::{self, LoopbackUrlError};
 use axum::body::Body;
 use axum::extract::{FromRequestParts, Request};
@@ -84,6 +85,7 @@ use reqwest::Url;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
+use tokio::sync::oneshot;
 use tokio::time::Instant;
 use tracing::warn;
 
@@ -243,28 +245,83 @@ fn too_large(max: u64) -> Response {
     .into_response()
 }
 
-/// The highest tier the caller's credential lets it use, before the
-/// owner's own permission over the namespace applies.
-enum Ceiling {
+/// What the caller proved who they are with.
+enum Credential {
     /// A browser session: only the user's permission applies.
     Session,
-    /// An API token: its `packages:*` scopes, `None` without one.
-    Token(Option<Permission>),
+    /// An API token, capped at its `packages:*` scopes before the owner's own
+    /// permission over the namespace applies.
+    Token(Box<ApiPrincipal>),
+}
+
+impl Credential {
+    /// # Errors
+    ///
+    /// `forbidden` for a token whose scopes don't reach `needed`.
+    fn require(&self, needed: Permission) -> Result<(), ApiError> {
+        let Credential::Token(principal) = self else {
+            return Ok(());
+        };
+        if principal.packages_ceiling() >= Some(needed) {
+            return Ok(());
+        }
+        let scope = if needed == PUBLISH {
+            "packages:write"
+        } else {
+            "packages:read"
+        };
+        Err(
+            ApiError::new(ErrorCode::Forbidden, format!("this token lacks the {scope} scope"))
+                .with_hint("create an API token with the packages scope this request needs"),
+        )
+    }
+}
+
+/// The credential a publish came in with, to be looked at again once its body
+/// has passed: that takes as long as the sender likes, and artifacts, which
+/// asks about the owner's permission again, knows nothing of tokens or sessions.
+struct Admission {
+    ctx: Arc<AppContext>,
+    headers: HeaderMap,
+    credential: Credential,
+}
+
+impl Admission {
+    /// # Errors
+    ///
+    /// Why the credential no longer publishes, by what is stored now.
+    async fn still_holds(self) -> Result<(), ApiError> {
+        let ctx = &self.ctx;
+        by_what_is_stored_now(ctx, async {
+            match &self.credential {
+                Credential::Session => match login::current_user(ctx, &self.headers).await {
+                    Some(_) => Ok(()),
+                    None => Err(
+                        ApiError::new(ErrorCode::Unauthenticated, "the session ended before the upload did")
+                            .with_hint("log in and publish again"),
+                    ),
+                },
+                Credential::Token(principal) => {
+                    Credential::Token(Box::new(principal.as_stored_now(ctx).await?)).require(PUBLISH)
+                }
+            }
+        })
+        .await
+    }
 }
 
 /// A session is consulted only without `Authorization`, so a token sent by
 /// a client that also holds a cookie is what the request acts as. Anything
 /// else goes through [`ApiPrincipal`], which answers a missing credential
 /// with the 401 a client needs and counts it as a failed one.
-async fn authenticate(ctx: &Arc<AppContext>, parts: &mut Parts) -> Result<(User, Ceiling), ApiError> {
+async fn authenticate(ctx: &Arc<AppContext>, parts: &mut Parts) -> Result<(User, Credential), ApiError> {
     if !parts.headers.contains_key(header::AUTHORIZATION)
         && let Some(user) = login::current_user(ctx, &parts.headers).await
     {
-        return Ok((user, Ceiling::Session));
+        return Ok((user, Credential::Session));
     }
     let principal = ApiPrincipal::from_request_parts(parts, ctx).await?;
-    let ceiling = principal.packages_ceiling();
-    Ok((principal.user().clone(), Ceiling::Token(ceiling)))
+    Ok((principal.user().clone(), Credential::Token(Box::new(principal))))
 }
 
 /// The registry URL npm clients use for this namespace, which artifacts
@@ -422,21 +479,12 @@ pub(crate) async fn proxy(axum::extract::State(ctx): State_, req: Request) -> Re
         return too_large(artifacts.max_request_bytes);
     }
 
-    let (user, ceiling) = match authenticate(&ctx, &mut parts).await {
+    let (user, credential) = match authenticate(&ctx, &mut parts).await {
         Ok(caller) => caller,
         Err(e) => return e.into_response(),
     };
-    if let Ceiling::Token(ceiling) = ceiling
-        && ceiling.is_none_or(|c| c < needed)
-    {
-        let scope = if needed == PUBLISH {
-            "packages:write"
-        } else {
-            "packages:read"
-        };
-        return ApiError::new(ErrorCode::Forbidden, format!("this token lacks the {scope} scope"))
-            .with_hint("create an API token with the packages scope this request needs")
-            .into_response();
+    if let Err(e) = credential.require(needed) {
+        return e.into_response();
     }
     let lookup = visible_owner(&ctx, &user, &namespace);
     // The caller's own namespace gives nothing away, so being over the limit
@@ -481,10 +529,25 @@ pub(crate) async fn proxy(axum::extract::State(ctx): State_, req: Request) -> Re
         };
         headers.insert(NPM_REGISTRY_URL_HEADER, registry);
     }
-    forward(artifacts, parts.method, url.upstream, headers, body).await
+    let admission = Admission {
+        ctx: Arc::clone(&ctx),
+        headers: parts.headers,
+        credential,
+    };
+    forward(artifacts, parts.method, url.upstream, headers, body, admission).await
 }
 
-async fn forward(artifacts: &ArtifactsLink, method: Method, url: Url, headers: HeaderMap, body: Body) -> Response {
+/// A `PUT` whose `admission` no longer holds once its body has passed is cut off
+/// before its end, which artifacts takes for a client that left.
+async fn forward(
+    artifacts: &ArtifactsLink,
+    method: Method,
+    url: Url,
+    headers: HeaderMap,
+    body: Body,
+    admission: Admission,
+) -> Response {
+    let (refuse, mut refusal) = oneshot::channel();
     let activity = Arc::new(Activity::new());
     let over = Arc::new(AtomicBool::new(false));
     let mut request = artifacts
@@ -499,6 +562,12 @@ async fn forward(artifacts: &ArtifactsLink, method: Method, url: Url, headers: H
             Arc::clone(&over),
             Arc::clone(&activity),
         );
+        let last_check = futures::stream::once(async move {
+            let refused = admission.still_holds().await.err()?;
+            let _ = refuse.send(refused);
+            Some(Err(std::io::Error::other("the credential was taken away")))
+        });
+        let stream = stream.chain(last_check.filter_map(std::future::ready));
         request = request.body(reqwest::Body::wrap_stream(stream));
     }
 
@@ -515,6 +584,9 @@ async fn forward(artifacts: &ArtifactsLink, method: Method, url: Url, headers: H
             }
         }
     };
+    if let Ok(refused) = refusal.try_recv() {
+        return refused.into_response();
+    }
     let upstream_response = match sent {
         Ok(response) => response,
         Err(_) if over.load(Ordering::Relaxed) => return too_large(artifacts.max_request_bytes),
