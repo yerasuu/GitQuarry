@@ -57,6 +57,7 @@ async fn apply_pulls(
             ref_name,
             sha,
             expected,
+            ..
         } = pull;
         if let Ok(persisted) = outcome {
             // Logged: the manifest is what every reader goes by, and the next
@@ -385,6 +386,7 @@ pub async fn sync_mirror_once(
                             ref_name,
                             sha,
                             expected: local_sha.map(str::to_string),
+                            unless_head: false,
                         });
                         continue;
                     }
@@ -415,6 +417,7 @@ pub async fn sync_mirror_once(
                             ref_name,
                             sha: to,
                             expected: Some(lease),
+                            unless_head: false,
                         });
                         continue;
                     }

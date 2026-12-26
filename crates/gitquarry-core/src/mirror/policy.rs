@@ -104,54 +104,18 @@ impl InboundGate {
         local_sha: Option<&str>,
         new_sha: &str,
     ) -> Result<Option<String>> {
-        if self.config.deleted_at.is_some() {
-            return Ok(Some("repo is deleted".to_string()));
-        }
-        if self.config.archived {
-            return Ok(Some("repo is archived".to_string()));
+        if let Some(reason) = refuses_update(&self.config, git_dir, ref_name, local_sha, new_sha).await? {
+            return Ok(Some(reason));
         }
         if let Some((used, limit)) = self.over_quota {
             return Ok(Some(format!(
                 "owner is over their storage quota ({used} of {limit} bytes used)"
             )));
         }
-        if let Some(reason) = self.check_protected(git_dir, ref_name, local_sha, new_sha).await? {
-            return Ok(Some(reason));
-        }
         if let Some(reason) = self.check_signed(ctx, git_dir, ref_name, new_sha).await? {
             return Ok(Some(reason));
         }
         self.check_blob_size(git_dir, new_sha).await
-    }
-
-    async fn check_protected(
-        &self,
-        git_dir: &Path,
-        ref_name: &str,
-        local_sha: Option<&str>,
-        new_sha: &str,
-    ) -> Result<Option<String>> {
-        // A ref this repo doesn't have yet is a creation, and creation is
-        // what protection has nothing to protect against — same carve-out
-        // `hook::check_protected` makes for a zero "old" sha.
-        let Some(local_sha) = local_sha else {
-            return Ok(None);
-        };
-        if let Some(short) = ref_name.strip_prefix("refs/heads/")
-            && self.config.protected_branches.contains(short)
-            && !git::is_ancestor(git_dir, local_sha, new_sha).await?
-        {
-            return Ok(Some(format!(
-                "protected branch '{short}': a mirror may only fast-forward it, and this isn't one"
-            )));
-        }
-        if let Some(short) = ref_name.strip_prefix("refs/tags/")
-            && self.config.protected_tags.contains(short)
-            && local_sha != new_sha
-        {
-            return Ok(Some(format!("protected tag '{short}': can't be moved")));
-        }
-        Ok(None)
     }
 
     async fn check_signed(
@@ -192,6 +156,52 @@ impl InboundGate {
             "blob over the repo's {raw_limit} limit without LFS: {path} ({size} bytes)"
         )))
     }
+}
+
+/// The part of [`InboundGate::check`] that depends on the repo's config alone:
+/// `Some(reason)` if a mirror must not move `ref_name` from `local_sha` to
+/// `new_sha` because the repo is deleted or archived, or the ref is protected.
+/// For asking again, with the config as it is then, right before a write that
+/// a long fetch or upload separates from the full check.
+///
+/// # Errors
+///
+/// The ancestry of a protected branch can't be read in `git_dir`, which must
+/// hold both shas.
+pub async fn refuses_update(
+    config: &RepoConfig,
+    git_dir: &Path,
+    ref_name: &str,
+    local_sha: Option<&str>,
+    new_sha: &str,
+) -> Result<Option<String>> {
+    if config.deleted_at.is_some() {
+        return Ok(Some("repo is deleted".to_string()));
+    }
+    if config.archived {
+        return Ok(Some("repo is archived".to_string()));
+    }
+    // A ref this repo doesn't have yet is a creation, and creation is
+    // what protection has nothing to protect against — same carve-out
+    // `hook::check_protected` makes for a zero "old" sha.
+    let Some(local_sha) = local_sha else {
+        return Ok(None);
+    };
+    if let Some(short) = ref_name.strip_prefix("refs/heads/")
+        && config.protected_branches.contains(short)
+        && !git::is_ancestor(git_dir, local_sha, new_sha).await?
+    {
+        return Ok(Some(format!(
+            "protected branch '{short}': a mirror may only fast-forward it, and this isn't one"
+        )));
+    }
+    if let Some(short) = ref_name.strip_prefix("refs/tags/")
+        && config.protected_tags.contains(short)
+        && local_sha != new_sha
+    {
+        return Ok(Some(format!("protected tag '{short}': can't be moved")));
+    }
+    Ok(None)
 }
 
 /// Whether `sha`'s signature proves it came from an account that currently

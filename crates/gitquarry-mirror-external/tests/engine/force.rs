@@ -5,10 +5,11 @@
 //! level applies in a sync are `conflict_policy.rs`'s.
 
 use gitquarry_core::app::{AppContext, ResolvedRepo};
+use gitquarry_core::crypto::Cipher;
 use gitquarry_core::events::RepoEvent;
-use gitquarry_core::storage::Cas;
 use gitquarry_core::storage::audit::AuditEntry;
 use gitquarry_core::storage::entities::RepoConfig;
+use gitquarry_core::storage::{Backend, Cas};
 use gitquarry_mirror_external::access::{ExternalMirror, OnDiverge, RefSyncStatus};
 use gitquarry_mirror_external::divergence::{DiffLimits, DivergenceRefused, MirrorRefName, Pins, Side};
 use gitquarry_mirror_external::domain;
@@ -18,6 +19,7 @@ use gitquarry_mirror_external::force::{
     ForceRequest, ForceRestorePlan, ForceRestoreRefused, ForceRestoreRequest, ForcedOverwrite, ForcedStatus,
     apply_force, list_forced, preview_force, remote_recovery_command, restore_overwritten, restore_points,
 };
+use gitquarry_test_support::interrupted::{Before, Interrupted};
 use gitquarry_test_support::{Work, ctx, git};
 use s3db::{CacheConfig, CachedBackend};
 use std::path::PathBuf;
@@ -243,18 +245,27 @@ impl Fixture {
     }
 
     async fn change_config(&self, change: impl FnOnce(&mut RepoConfig)) {
-        let (mut config, etag) = self.repo.remote.get_repo_config().await.unwrap();
-        change(&mut config);
-        let _ = gitquarry_core::storage::settings::put_repo_config(
-            self.ctx.backend().as_ref(),
-            self.repo.uid.as_str(),
-            &config,
-            etag.as_deref(),
-            &self.ctx.cipher,
-        )
-        .await
-        .unwrap();
+        store_config(self.ctx.backend(), &self.ctx.cipher, &self.repo, change).await;
     }
+}
+
+async fn store_config(
+    backend: Arc<dyn Backend>,
+    cipher: &Cipher,
+    repo: &ResolvedRepo,
+    change: impl FnOnce(&mut RepoConfig),
+) {
+    let (mut config, etag) = repo.remote.get_repo_config().await.unwrap();
+    change(&mut config);
+    let _ = gitquarry_core::storage::settings::put_repo_config(
+        backend.as_ref(),
+        repo.uid.as_str(),
+        &config,
+        etag.as_deref(),
+        cipher,
+    )
+    .await
+    .unwrap();
 }
 
 fn force_refused(result: anyhow::Result<impl std::fmt::Debug>) -> ForceRefused {
@@ -618,10 +629,14 @@ async fn forced_by_server(
 
 /// Points `HEAD` at `branch`, created where `main` is.
 async fn make_default(f: &Fixture, branch: &str) {
-    let (mut manifest, etag) = f.repo.remote.get_manifest().await.unwrap();
-    manifest.refs.insert(branch.to_string(), f.local.clone());
+    point_head(&f.repo, branch, &f.local).await;
+}
+
+async fn point_head(repo: &ResolvedRepo, branch: &str, sha: &str) {
+    let (mut manifest, etag) = repo.remote.get_manifest().await.unwrap();
+    manifest.refs.insert(branch.to_string(), sha.to_string());
     manifest.head = Some(branch.to_string());
-    let cas = f.repo.remote.put_manifest(&manifest, etag.as_deref()).await;
+    let cas = repo.remote.put_manifest(&manifest, etag.as_deref()).await;
     assert_eq!(cas.unwrap(), Cas::Ok);
 }
 
@@ -718,4 +733,88 @@ async fn a_restore_of_a_force_another_process_has_just_made_moves_the_ref_back()
 
     assert!(!plan.already_there);
     assert_eq!(f.local_main().await.as_deref(), Some(f.local.as_str()));
+}
+
+/// The fixture's repo as another process holds it.
+struct Elsewhere {
+    backend: Arc<dyn Backend>,
+    cipher: Arc<Cipher>,
+    repo: ResolvedRepo,
+    local: String,
+}
+
+impl Elsewhere {
+    async fn change_config(self, change: impl FnOnce(&mut RepoConfig)) {
+        store_config(self.backend, &self.cipher, &self.repo, change).await;
+    }
+}
+
+/// Forces `f`'s divergence, the default branch not confirmed, on a server whose upload of
+/// the history to keep or to pull takes as long as `change` to the repo does.
+async fn forced_during<C: Future<Output = ()> + Send + 'static>(
+    f: &Fixture,
+    direction: ForceDirection,
+    change: impl FnOnce(Elsewhere) -> C,
+) -> anyhow::Result<ForcedOverwrite> {
+    make_default(f, "refs/heads/other").await;
+    let elsewhere = Elsewhere {
+        backend: f.ctx.backend(),
+        cipher: Arc::clone(&f.ctx.cipher),
+        repo: f.ctx.resolve_repo("alice/forced").await.unwrap().unwrap(),
+        local: f.local.clone(),
+    };
+    let racing = Arc::new(Interrupted::new(
+        f.ctx.backend(),
+        Before::Upload,
+        format!("repos/{}/objects/pack/", f.repo.uid),
+        change(elsewhere),
+    ));
+    let server = AppContext {
+        backend: racing.clone(),
+        ..ctx(&f._root.path().join("server"))
+    };
+    let repo = server.resolve_repo("alice/forced").await.unwrap().unwrap();
+    let (_preview, forced) = forced_by_server(f, &(server, repo), direction).await;
+    assert!(racing.happened().await);
+    assert_eq!(f.remote_main().await, f.remote);
+    assert_eq!(f.local_main().await.as_deref(), Some(f.local.as_str()));
+    assert!(f.records().await.is_empty());
+    forced
+}
+
+#[tokio::test]
+async fn a_branch_protected_while_a_force_uploads_is_not_overwritten() {
+    for direction in [ForceDirection::LocalWins, ForceDirection::RemoteWins] {
+        let f = Fixture::new().await;
+        let forced = forced_during(&f, direction, |elsewhere| {
+            elsewhere.change_config(|config| {
+                config.protected_branches.insert("main".to_string());
+            })
+        })
+        .await;
+        assert_eq!(force_refused(forced), ForceRefused::Protected);
+    }
+}
+
+#[tokio::test]
+async fn a_branch_made_the_default_while_a_force_uploads_needs_its_confirmation() {
+    for direction in [ForceDirection::LocalWins, ForceDirection::RemoteWins] {
+        let f = Fixture::new().await;
+        let forced = forced_during(&f, direction, |elsewhere| async move {
+            point_head(&elsewhere.repo, MAIN, &elsewhere.local).await;
+        })
+        .await;
+        assert_eq!(force_refused(forced), ForceRefused::HeadNeedsConfirmation);
+    }
+}
+
+#[tokio::test]
+async fn a_repo_archived_while_a_force_uploads_is_not_written_to() {
+    let f = Fixture::new().await;
+    let forced = forced_during(&f, ForceDirection::RemoteWins, |elsewhere| {
+        elsewhere.change_config(|config| config.archived = true)
+    })
+    .await;
+    let error = forced.expect_err("refused").to_string();
+    assert!(error.contains("archived"), "{error}");
 }

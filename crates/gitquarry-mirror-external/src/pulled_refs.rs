@@ -7,7 +7,9 @@ use crate::ref_state::encoded_len;
 use anyhow::{Result, bail};
 use gitquarry_core::app::{AppContext, ResolvedRepo};
 use gitquarry_core::events::{self, RepoEvent};
+use gitquarry_core::mirror::policy::refuses_update;
 use gitquarry_core::storage::Cas;
+use gitquarry_core::storage::entities::RepoConfig;
 use gitquarry_core::storage::remote::Manifest;
 use gitquarry_wire::without_contents;
 use s3db::payload::MAX_OBJECT_BYTES;
@@ -27,6 +29,8 @@ pub(crate) struct PulledRef {
     /// didn't exist. The move only happens while the manifest still agrees:
     /// what landed since was never compared with `sha`.
     pub(crate) expected: Option<String>,
+    /// Not to be moved if it is the branch `HEAD` points at by then.
+    pub(crate) unless_head: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -45,6 +49,8 @@ type Outcome = Result<Persisted, String>;
 /// The bucket is the source of truth: a ref moved only in the served mirror
 /// is undone by the next `AppContext::open_mirror`. The caller must hold the
 /// objects of every sha in `git_dir` and have applied the repo's own policy.
+/// Whether the repo is archived and the ref protected is asked again right before
+/// the write, since fetching and uploading may have taken minutes.
 ///
 /// A ref that can't be written alone is left out and the rest still land: one
 /// that no longer holds its `expected`, one whose name can't coexist with
@@ -104,6 +110,12 @@ async fn write_unsettled(
             // write that landed can still answer `Conflict`.
             if tried && *outcome == Some(Ok(Persisted::AlreadyThere)) {
                 *outcome = Some(Ok(Persisted::Written));
+            }
+            if outcome.is_none() && pull.unless_head && manifest.head.as_ref() == Some(&pull.ref_name) {
+                *outcome = Some(Err(format!(
+                    "'{}' became this repo's default branch; not moved",
+                    pull.ref_name
+                )));
             }
             if outcome.is_none() {
                 manifest.refs.insert(pull.ref_name.clone(), pull.sha.clone());
@@ -166,6 +178,18 @@ async fn write_unsettled(
                 .upload_pack(&pack.base_name, &pack.pack_path, &pack.idx_path)
                 .await?;
             uploaded.insert(pack.base_name);
+        }
+        let refused = match resolved.remote.get_repo_config_uncached().await {
+            Ok(config) => settle_refused(&config, git_dir, pulled, settled).await,
+            Err(e) => Err(e),
+        };
+        if !matches!(refused, Ok(false)) {
+            // A purge marks the config deleted, then deletes it.
+            if resolved.remote.discard_if_purged(&uploaded).await? {
+                bail!("the repo is gone, nothing was pulled");
+            }
+            refused?;
+            continue;
         }
         match resolved.remote.put_manifest(&manifest, etag.as_deref()).await? {
             Cas::Ok => {
@@ -321,6 +345,25 @@ async fn settle_incomplete(git_dir: &Path, pulled: &[PulledRef], settled: &mut [
                 "the history of '{}' at {} is incomplete here; not pulled",
                 pull.ref_name, pull.sha
             )));
+            found = true;
+        }
+    }
+    Ok(found)
+}
+
+/// Fails each unsettled ref that the repo's `config` no longer lets a mirror move: it was archived, or
+/// the ref protected, while both sides were being fetched and the pack uploaded. `false` if there is none.
+async fn settle_refused(
+    config: &RepoConfig,
+    git_dir: &Path,
+    pulled: &[PulledRef],
+    settled: &mut [Option<Outcome>],
+) -> Result<bool> {
+    let mut found = false;
+    for (pull, outcome) in pulled.iter().zip(settled).filter(|(_, o)| o.is_none()) {
+        let expected = pull.expected.as_deref();
+        if let Some(reason) = refuses_update(config, git_dir, &pull.ref_name, expected, &pull.sha).await? {
+            *outcome = Some(Err(format!("refused by this repo's own policy: {reason}")));
             found = true;
         }
     }

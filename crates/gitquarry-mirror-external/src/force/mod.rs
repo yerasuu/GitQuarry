@@ -347,12 +347,12 @@ async fn force_pinned(
     };
     let workspace = &prepared.workspace;
     let forced = match side {
-        Side::Remote => force_remote(ctx, resolved, mirror, workspace, &wanted).await,
-        Side::Local => force_local(ctx, resolved, mirror, workspace, &wanted).await,
+        Side::Remote => force_remote(ctx, resolved, mirror, workspace, &wanted, confirm_head).await,
+        Side::Local => force_local(ctx, resolved, mirror, workspace, &wanted, confirm_head).await,
     }
-    .map_err(|e| match e.downcast_ref::<DivergenceRefused>() {
-        Some(_) => e,
-        None => anyhow::anyhow!(crate::git_remote::redact_secrets(
+    .map_err(|e| match e.is::<DivergenceRefused>() || e.is::<ForceRefused>() {
+        true => e,
+        false => anyhow::anyhow!(crate::git_remote::redact_secrets(
             &without_contents(&e),
             &[mirror.token.expose()]
         )),
@@ -383,6 +383,38 @@ struct Prepared {
     is_head: bool,
 }
 
+/// Whether `ref_name` is the branch `HEAD` points at. Read past the cache, as
+/// everything that guards the overwrite: another process may have just
+/// protected the ref, or made it the default branch.
+///
+/// # Errors
+///
+/// [`ForceRefused::Protected`]; the repo's config or refs can't be read.
+async fn unprotected_is_head(resolved: &ResolvedRepo, ref_name: &str) -> Result<bool> {
+    let config = resolved.remote.get_repo_config_uncached().await?;
+    let protected = match (
+        ref_name.strip_prefix("refs/heads/"),
+        ref_name.strip_prefix("refs/tags/"),
+    ) {
+        (Some(branch), _) => config.protected_branches.contains(branch),
+        (_, Some(tag)) => config.protected_tags.contains(tag),
+        (None, None) => false,
+    };
+    if protected {
+        return Err(ForceRefused::Protected.into());
+    }
+    Ok(resolved.remote.get_manifest_uncached().await?.head.as_deref() == Some(ref_name))
+}
+
+/// [`prepare`]'s checks of the ref itself once more, right before the
+/// overwrite: fetching and storing the histories in between can take minutes.
+async fn still_allowed(resolved: &ResolvedRepo, ref_name: &str, confirm_head: bool) -> Result<()> {
+    if unprotected_is_head(resolved, ref_name).await? && !confirm_head {
+        return Err(ForceRefused::HeadNeedsConfirmation.into());
+    }
+    Ok(())
+}
+
 async fn prepare(
     ctx: &AppContext,
     resolved: &ResolvedRepo,
@@ -397,21 +429,7 @@ async fn prepare(
     if !writable {
         return Err(ForceRefused::DirectionForbids.into());
     }
-    // Past the cache, as everything that guards the overwrite: another process
-    // may have just protected the ref, or made it the default branch.
-    let config = resolved.remote.get_repo_config_uncached().await?;
-    let protected = match (
-        ref_name.strip_prefix("refs/heads/"),
-        ref_name.strip_prefix("refs/tags/"),
-    ) {
-        (Some(branch), _) => config.protected_branches.contains(branch),
-        (_, Some(tag)) => config.protected_tags.contains(tag),
-        (None, None) => false,
-    };
-    if protected {
-        return Err(ForceRefused::Protected.into());
-    }
-    let is_head = resolved.remote.get_manifest_uncached().await?.head.as_deref() == Some(ref_name);
+    let is_head = unprotected_is_head(resolved, ref_name).await?;
     if record::applied_since(ctx, &resolved.uid, &mirror.id, FORCE_CAP_WINDOW).await? >= MAX_FORCES_PER_WINDOW {
         return Err(ForceRefused::Capped {
             cap: MAX_FORCES_PER_WINDOW,
@@ -467,12 +485,18 @@ async fn force_remote(
     mirror: &ExternalMirror,
     workspace: &Workspace,
     wanted: &ForcedOverwrite,
+    confirm_head: bool,
 ) -> Result<ForcedOverwrite> {
     let ref_name = &wanted.ref_name;
     let (name, record) = record::record_forced(ctx, &resolved.uid, &mirror.id, wanted).await?;
     // A pack nothing references if the push then fails: it costs storage
     // until the next `gitquarry repack`, which drops it, and nothing else.
-    if let Err(e) = keep_objects(ctx, resolved, workspace.git_dir(), &wanted.overwritten_sha).await {
+    let kept = keep_objects(ctx, resolved, workspace.git_dir(), &wanted.overwritten_sha).await;
+    let ready = match kept {
+        Ok(()) => still_allowed(resolved, ref_name, confirm_head).await,
+        Err(e) => Err(e),
+    };
+    if let Err(e) = ready {
         discard_record(ctx, resolved, mirror, &name).await;
         return Err(e);
     }
@@ -596,6 +620,7 @@ async fn force_local(
     mirror: &ExternalMirror,
     workspace: &Workspace,
     wanted: &ForcedOverwrite,
+    confirm_head: bool,
 ) -> Result<ForcedOverwrite> {
     let ref_name = &wanted.ref_name;
     let (name, record) = record::record_forced(ctx, &resolved.uid, &mirror.id, wanted).await?;
@@ -603,6 +628,7 @@ async fn force_local(
         ref_name: ref_name.clone(),
         sha: wanted.written_sha.clone(),
         expected: Some(wanted.overwritten_sha.clone()),
+        unless_head: !confirm_head,
     };
     let persisted = persist_pulled_refs(ctx, resolved, workspace.git_dir(), &[moved], None)
         .await
@@ -621,7 +647,7 @@ async fn force_local(
     };
     // Without its record a repack drops the overwritten history, so the record
     // only goes once the manifest shows that this force didn't land.
-    let now = match resolved.remote.get_manifest().await {
+    let now = match resolved.remote.get_latest_manifest().await {
         Ok((manifest, _etag)) => manifest.refs.get(ref_name).cloned(),
         Err(e) => {
             warn!(repo = %resolved.uid, mirror = %mirror.id, ref_name, error = %without_contents(&e), "couldn't tell whether a force landed, its record is kept");
@@ -633,6 +659,8 @@ async fn force_local(
     }
     discard_record(ctx, resolved, mirror, &name).await;
     if now.as_deref() == Some(wanted.overwritten_sha.as_str()) {
+        // Which of these it was, for a caller that asks for the confirmation.
+        still_allowed(resolved, ref_name, confirm_head).await?;
         Err(anyhow::anyhow!(error))
     } else {
         Err(DivergenceRefused::Moved(Side::Local).into())
