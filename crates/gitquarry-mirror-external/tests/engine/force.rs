@@ -15,8 +15,8 @@ use gitquarry_mirror_external::domain;
 use gitquarry_mirror_external::engine::{SyncTrigger, sync_mirror_once};
 use gitquarry_mirror_external::force::{
     AUDIT_REF_FORCE, AUDIT_REF_FORCE_RESTORED, ForceConfirmation, ForceDirection, ForcePreview, ForceRefused,
-    ForceRequest, ForceRestoreRefused, ForceRestoreRequest, ForcedOverwrite, ForcedStatus, apply_force, list_forced,
-    preview_force, remote_recovery_command, restore_overwritten, restore_points,
+    ForceRequest, ForceRestorePlan, ForceRestoreRefused, ForceRestoreRequest, ForcedOverwrite, ForcedStatus,
+    apply_force, list_forced, preview_force, remote_recovery_command, restore_overwritten, restore_points,
 };
 use gitquarry_test_support::{Work, ctx, git};
 use s3db::{CacheConfig, CachedBackend};
@@ -670,5 +670,52 @@ async fn a_repo_another_process_has_just_archived_is_not_overwritten() {
 
     assert!(matches!(force_refused(preview), ForceRefused::Policy(_)));
     assert!(matches!(force_refused(forced), ForceRefused::Policy(_)));
+    assert_eq!(f.local_main().await.as_deref(), Some(f.local.as_str()));
+}
+
+/// Undoes, on that server, a force of the fixture's divergence that `RemoteWins` made.
+async fn restored_by_server(
+    f: &Fixture,
+    (server, repo): &(AppContext, ResolvedRepo),
+) -> anyhow::Result<ForceRestorePlan> {
+    let request = ForceRestoreRequest {
+        side: Side::Local,
+        ref_name: MAIN,
+        overwritten_sha: &f.local,
+    };
+    restore_overwritten(server, repo, &f.mirror, request, "alice").await
+}
+
+#[tokio::test]
+async fn a_restore_does_not_move_a_ref_another_process_has_just_protected() {
+    for archive in [false, true] {
+        let f = Fixture::new().await;
+        f.apply(ForceDirection::RemoteWins).await.unwrap();
+        let server = server_of(&f).await;
+        match archive {
+            true => f.change_config(|config| config.archived = true).await,
+            false => f.protect_main().await,
+        }
+
+        let refused = restored_by_server(&f, &server).await.expect_err("refused");
+
+        let refused = refused.downcast_ref::<ForceRestoreRefused>();
+        assert!(matches!(refused, Some(ForceRestoreRefused::Policy(_))), "{refused:?}");
+        assert_eq!(f.local_main().await.as_deref(), Some(f.remote.as_str()));
+        assert_eq!(f.records().await[0].status, ForcedStatus::Applied);
+    }
+}
+
+/// Taken for already restored, the record would be settled and the next repack would drop
+/// the history that only it keeps.
+#[tokio::test]
+async fn a_restore_of_a_force_another_process_has_just_made_moves_the_ref_back() {
+    let f = Fixture::new().await;
+    let server = server_of(&f).await;
+    f.apply(ForceDirection::RemoteWins).await.unwrap();
+
+    let plan = restored_by_server(&f, &server).await.unwrap();
+
+    assert!(!plan.already_there);
     assert_eq!(f.local_main().await.as_deref(), Some(f.local.as_str()));
 }

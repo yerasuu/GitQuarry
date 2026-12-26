@@ -22,7 +22,6 @@
 use crate::app::{AppContext, ResolvedRepo};
 use crate::git;
 use crate::storage::entities::RepoConfig;
-use crate::storage::remote::Manifest;
 use anyhow::{Context, Result};
 use std::path::Path;
 use std::sync::Arc;
@@ -41,26 +40,16 @@ pub struct InboundGate {
 impl InboundGate {
     /// Reads the repo config, manifest and quota state — call once before a
     /// sweep, then [`Self::check`] per ref.
-    pub async fn load(ctx: &AppContext, resolved: &ResolvedRepo) -> Result<Self> {
-        let (config, _) = resolved.remote.get_repo_config().await?;
-        let (manifest, _) = resolved.remote.get_manifest().await?;
-        Self::of(ctx, config, manifest).await
-    }
-
-    /// [`Self::load`] past the read cache, for an update that overwrites
-    /// history: another process may have just archived the repo or protected
-    /// the ref.
+    ///
+    /// The config and the manifest are read past the read cache: another
+    /// process may have just archived the repo or protected a ref.
     ///
     /// # Errors
     ///
-    /// The repo has no config or no manifest, or the bucket can't be read.
-    pub async fn load_latest(ctx: &AppContext, resolved: &ResolvedRepo) -> Result<Self> {
+    /// The repo has no config, or the bucket can't be read.
+    pub async fn load(ctx: &AppContext, resolved: &ResolvedRepo) -> Result<Self> {
         let config = resolved.remote.get_repo_config_uncached().await?;
-        let manifest = resolved.remote.get_manifest_uncached().await?;
-        Self::of(ctx, config, manifest).await
-    }
-
-    async fn of(ctx: &AppContext, config: RepoConfig, manifest: Manifest) -> Result<Self> {
+        let (manifest, _etag) = resolved.remote.get_latest_manifest().await?;
         let over_quota =
             crate::auth::access::check_quota(ctx.backend().as_ref(), &ctx.cipher, config.owner.as_ref()).await?;
         Ok(InboundGate {
@@ -178,7 +167,7 @@ impl InboundGate {
         if !self.config.require_signed_commits.contains(short) {
             return Ok(None);
         }
-        let backend = ctx.backend();
+        let backend = ctx.latest_backend();
         for sha in git::new_commit_shas(git_dir, new_sha, &self.have_tips).await? {
             if !commit_signature_authorized(&backend, &ctx.cipher, git_dir, &self.config.full_name, &sha).await? {
                 return Ok(Some(format!(

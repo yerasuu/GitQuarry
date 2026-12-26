@@ -280,7 +280,7 @@ impl Remote {
     /// # Errors
     ///
     /// As [`Self::get_manifest_with`].
-    pub(crate) async fn get_latest_manifest(&self) -> Result<(Manifest, Option<String>)> {
+    pub async fn get_latest_manifest(&self) -> Result<(Manifest, Option<String>)> {
         let read = self.get_manifest().await?;
         self.reread_if_stored(read).await
     }

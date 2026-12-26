@@ -213,9 +213,11 @@ async fn prepare(
     let ref_name = ref_name.to_string();
     let local_mirror = ctx.open_mirror(resolved).await?;
     let sha = &record.expected_sha;
+    // Past the cache: a ref read as already there when it isn't would settle the
+    // record, and with it the history that only the record keeps.
     let current = match record.side {
         DeletionSide::Local => {
-            let (mut manifest, _etag) = resolved.remote.get_manifest().await?;
+            let (mut manifest, _etag) = resolved.remote.get_latest_manifest().await?;
             let current = manifest.refs.remove(&ref_name);
             if current.is_none() {
                 refuse_nested(&manifest, &ref_name)?;
@@ -258,7 +260,7 @@ async fn find_record(
     mirror: &ExternalMirror,
     request: RestoreRequest<'_>,
 ) -> Result<(String, PendingDeletion)> {
-    pending::list_named(ctx.backend().as_ref(), &ctx.cipher, &resolved.uid, &mirror.id)
+    pending::list_named(ctx.latest_backend().as_ref(), &ctx.cipher, &resolved.uid, &mirror.id)
         .await?
         .into_iter()
         .rev()
@@ -304,7 +306,7 @@ fn refuse_nested(manifest: &Manifest, ref_name: &str) -> Result<(), RestoreRefus
 /// it was purged meanwhile, or is damaged and needs all its refs back.
 async fn recreate_local(resolved: &ResolvedRepo, bare_repo: &std::path::Path, ref_name: &str, sha: &str) -> Result<()> {
     for attempt in 1..=RESTORE_MAX_RETRIES {
-        let (mut manifest, etag) = resolved.remote.get_manifest().await?;
+        let (mut manifest, etag) = resolved.remote.get_latest_manifest().await?;
         if etag.is_none() {
             bail!("the repo was purged or lost its list of refs, '{ref_name}' was not restored");
         }

@@ -782,3 +782,67 @@ async fn scheduled_backup(server: &AppContext) -> BackupRun {
     assert_eq!(run.outcome, Outcome::Ok, "{:?} {:?}", run.error, run.failures);
     run
 }
+
+/// `f` as a server sees it that has just read the repo's config and refs: its cache goes
+/// on answering with them, whatever another process writes.
+async fn server_of(f: &Fixture) -> (AppContext, ResolvedRepo) {
+    let mut cache = CacheConfig::default();
+    cache.ttl = Duration::from_secs(60 * 60);
+    let server = AppContext {
+        backend: Arc::new(CachedBackend::new(f.ctx.backend(), cache)),
+        ..ctx(&f.root.path().join("server"))
+    };
+    let repo = server.resolve_repo(REPO).await.unwrap().unwrap();
+    repo.remote.get_repo_config().await.unwrap();
+    repo.remote.get_manifest().await.unwrap();
+    (server, repo)
+}
+
+const DELETED_BRANCH: RestoreRequest<'static> = RestoreRequest {
+    side: DeletionSide::Local,
+    ref_name: BRANCH,
+    expected_sha: None,
+    new_name: None,
+};
+
+#[tokio::test]
+async fn a_ref_is_not_restored_into_a_repo_another_process_has_just_archived() {
+    let h = history().await;
+    let f = Fixture::new(&h, SyncDirection::Bidirectional).await;
+    f.deleted_on_the_forge(&[BRANCH]).await;
+    let (server, repo) = server_of(&f).await;
+    let (mut config, etag) = f.repo.remote.get_repo_config().await.unwrap();
+    config.archived = true;
+    let uid = f.repo.uid.as_str();
+    let _ = gitquarry_core::storage::settings::put_repo_config(
+        f.ctx.backend().as_ref(),
+        uid,
+        &config,
+        etag.as_deref(),
+        &f.ctx.cipher,
+    )
+    .await
+    .unwrap();
+
+    let restored = restore_deleted_ref(&server, &repo, &f.mirror().await, DELETED_BRANCH, "alice").await;
+
+    assert!(matches!(refused(restored), RestoreRefused::Policy(_)));
+    assert_eq!(f.local(BRANCH).await, None);
+}
+
+/// Taken for already there, the record would be settled and the next repack would drop the
+/// history that only it keeps.
+#[tokio::test]
+async fn a_ref_another_process_has_just_deleted_is_restored() {
+    let h = history().await;
+    let f = Fixture::new(&h, SyncDirection::Bidirectional).await;
+    let (server, repo) = server_of(&f).await;
+    f.deleted_on_the_forge(&[BRANCH]).await;
+
+    let plan = restore_deleted_ref(&server, &repo, &f.mirror().await, DELETED_BRANCH, "alice")
+        .await
+        .unwrap();
+
+    assert!(!plan.already_there);
+    assert_eq!(f.local(BRANCH).await, Some(h.b));
+}

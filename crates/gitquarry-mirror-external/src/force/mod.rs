@@ -446,7 +446,7 @@ async fn prepare(
         return Err(ForceRefused::NotDiverged.into());
     }
     if request.direction == ForceDirection::RemoteWins {
-        let gate = gitquarry_core::mirror::policy::InboundGate::load_latest(ctx, resolved).await?;
+        let gate = gitquarry_core::mirror::policy::InboundGate::load(ctx, resolved).await?;
         if let Some(reason) = gate.check(ctx, git_dir, ref_name, Some(local), remote).await? {
             return Err(ForceRefused::Policy(reason).into());
         }

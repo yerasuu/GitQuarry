@@ -127,7 +127,7 @@ async fn restore_unredacted(
     request: ForceRestoreRequest<'_>,
     actor: &str,
 ) -> Result<ForceRestorePlan> {
-    let (name, record) = record::list_named(ctx.backend().as_ref(), &ctx.cipher, &resolved.uid, &mirror.id)
+    let (name, record) = record::list_named(ctx.latest_backend().as_ref(), &ctx.cipher, &resolved.uid, &mirror.id)
         .await?
         .into_iter()
         .rev()
@@ -139,8 +139,16 @@ async fn restore_unredacted(
         })
         .ok_or(ForceRestoreRefused::NoRecord)?;
     let served = ctx.open_mirror(resolved).await?;
+    // Past the cache: a ref read as already restored when it isn't would settle
+    // the record, and with it the history that only the record keeps.
     let current = match record.side {
-        Side::Local => resolved.remote.get_manifest().await?.0.refs.remove(&record.ref_name),
+        Side::Local => resolved
+            .remote
+            .get_latest_manifest()
+            .await?
+            .0
+            .refs
+            .remove(&record.ref_name),
         Side::Remote => remote_sha(ctx, mirror, &record.ref_name).await?,
     };
     let already_there = current.as_deref() == Some(record.overwritten_sha.as_str());
@@ -243,7 +251,7 @@ async fn restore_local(
         return Err(ForceRestoreRefused::Policy(reason).into());
     }
     for attempt in 1..=RESTORE_MAX_RETRIES {
-        let (mut manifest, etag) = resolved.remote.get_manifest().await?;
+        let (mut manifest, etag) = resolved.remote.get_latest_manifest().await?;
         let current = manifest.refs.get(ref_name).cloned();
         if current.as_deref() != Some(forced.as_str()) {
             return Err(ForceRestoreRefused::Moved { sha: current }.into());
