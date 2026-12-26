@@ -11,6 +11,7 @@
 //! blob, and that restore already takes the repo's LFS objects from the
 //! replica.
 
+use crate::backup::restore_repo;
 use crate::crypto::Cipher;
 use crate::storage::{Backend, Cas, get_json};
 use crate::validate::validate_lfs_oid;
@@ -226,6 +227,7 @@ impl BlobRestore<'_> {
         if self.dry_run {
             return Ok(Outcome::Copied(bytes));
         }
+        restore_repo::inherit_reader_floor(self.backup, self.live, self.live_cipher).await?;
         if bytes <= INLINE_MAX_BYTES {
             let body = tokio::fs::read(&sealed).await.context("reading the replica's blob")?;
             return match self

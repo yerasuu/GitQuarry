@@ -74,6 +74,7 @@ use crate::backup::replica_remains;
 use crate::backup::report::BackupRun;
 use crate::backup::restore_blobs;
 use crate::crypto::Cipher;
+use crate::migrations;
 use crate::storage::Backend;
 use anyhow::{Context, Result, anyhow, bail};
 use futures::stream::{self, StreamExt};
@@ -344,12 +345,34 @@ async fn run_batch(
 }
 
 async fn copy_object(src: &dyn Backend, cipher: &Cipher, dest: &dyn Backend, work: &Work) -> Result<Copied> {
+    if work.key == migrations::DATA_VERSION_KEY && keeps_its_floor(src, cipher, dest).await? {
+        let held = migrations::stored_version(src, cipher).await?;
+        migrations::restore_data_version(dest, cipher, held).await?;
+        return Ok(Copied::Written(work.size));
+    }
     // The small path reads the destination's copy too, which stays big when the
     // source's is a pack that got truncated.
     if work.size.max(work.dest_size.unwrap_or(0)) <= INLINE_MAX_BYTES {
         return copy_small(src, cipher, dest, work).await;
     }
     copy_streaming(src, cipher, dest, work).await
+}
+
+/// Whether the replica's reader floor is above the source's, which is then an
+/// older copy of the bucket: the replica still holds the packs that raised it,
+/// since nothing is deleted from it. A replica's data version that can't be read
+/// has no floor to keep, and the copy repairs it.
+async fn keeps_its_floor(src: &dyn Backend, cipher: &Cipher, dest: &dyn Backend) -> Result<bool> {
+    dest.get(migrations::DATA_VERSION_KEY)
+        .await
+        .context("reading the replica's data version")?;
+    let Ok(at_dest) = migrations::stored_version(dest, cipher).await else {
+        return Ok(false);
+    };
+    let at_source = migrations::stored_version(src, cipher)
+        .await
+        .context("reading the source object")?;
+    Ok(at_dest.min_reader > at_source.min_reader)
 }
 
 /// Whether `key` has to open before it is stored; see the module doc. An

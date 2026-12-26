@@ -17,7 +17,10 @@ pub const CURRENT_DATA_VERSION: u32 = 4;
 /// per-collection bookkeeping key — this is the bucket-wide counter, and two
 /// files with the same name meaning different things is exactly the
 /// confusion worth spending a hyphen to avoid.
-pub const DATA_VERSION: Singleton = Singleton::new(".conf/data-version.json");
+pub const DATA_VERSION: Singleton = Singleton::new(DATA_VERSION_KEY);
+
+/// Where [`DATA_VERSION`] is, for whoever copies a bucket object by object.
+pub const DATA_VERSION_KEY: &str = ".conf/data-version.json";
 
 /// The bucket holds data this binary can't read. Downcast an `anyhow::Error`
 /// to tell it from an unreachable bucket.
@@ -51,8 +54,8 @@ impl std::fmt::Display for ReaderFloorError {
             "this bucket needs a gitquarry binary at data revision {} or later, and this one (gitquarry {}) \
              reads up to data revision {}: refusing to open it, nothing was written. Run a release at data \
              revision {} or later. The reader floor in .conf/data-version.json is never lowered: going back \
-             to an older release means restoring a backup taken before it was raised \
-             (see gitquarry_core::migrations).",
+             to an older release means opening with it a replica or copy of the bucket made before the floor \
+             was raised (see \"Rollback blocked by the reader floor\" in docs/self-update-concept.md).",
             self.min_reader,
             env!("CARGO_PKG_VERSION"),
             self.supported,

@@ -97,9 +97,10 @@
 //!   new one applied its additive migrations, and refusing it there would
 //!   turn every migration into a stop-the-world one.
 //! - The floor is only ever raised ([`raise_reader_floor`], CAS, keeps the
-//!   maximum) and never lowered, except by `gitquarry restore` putting back
-//!   a snapshot (which carries its own `.conf/data-version.json`) taken
-//!   before it was raised. It is raised lazily, by the write that first
+//!   maximum) and never lowered, not even by `gitquarry restore`: a snapshot
+//!   carries its own `.conf/data-version.json`, but what was written after it
+//!   stays in the bucket, so the higher floor of the two is kept
+//!   ([`restore_data_version`]). It is raised lazily, by the write that first
 //!   stores a shape older readers can't decode
 //!   (`storage::settings::put_repo_config` for an `Unlisted` repo, before
 //!   the config itself is written; `storage::remote` before the first pack,
@@ -120,7 +121,8 @@
 //! operator and the deploy script: `gitquarry migrate` prints it, and
 //! rolling back to release R is safe only while R's data revision (table
 //! below) is at least the bucket's `min_reader`. Below the floor the only
-//! way back is a backup taken before the floor was raised.
+//! way back is another bucket: a replica or a copy made before the floor was
+//! raised and not written to since.
 //!
 //! Data revisions per release (revision = [`CURRENT_DATA_VERSION`] of that
 //! release's binary):
@@ -144,6 +146,7 @@ use crate::storage::{Backend, Cas};
 use anyhow::{Context, Result};
 use futures::stream::{self, StreamExt};
 use gitquarry_config::DATA_VERSION;
+pub(crate) use gitquarry_config::DATA_VERSION_KEY;
 pub use gitquarry_config::{CURRENT_DATA_VERSION, ReaderFloorError};
 use gitquarry_wire::time::unix_secs;
 use gitquarry_wire::without_contents;
@@ -279,6 +282,27 @@ pub async fn raise_reader_floor(backend: &dyn Backend, cipher: &Cipher, revision
     anyhow::bail!(
         "couldn't raise the reader floor to {revision}: .conf/data-version.json kept changing concurrently \
          ({FLOOR_CAS_ATTEMPTS} attempts)"
+    )
+}
+
+/// Stores the data version `held` by a backup as the bucket's, with the higher
+/// reader floor of the two: the objects that raised the live one are still
+/// there. The rest is the backup's, so that the migrations it lacks run again
+/// over the data that comes back with it.
+///
+/// # Errors
+///
+/// The bucket fails, or `.conf/data-version.json` kept changing.
+pub(crate) async fn restore_data_version(backend: &dyn Backend, cipher: &Cipher, mut held: DataVersion) -> Result<()> {
+    for _ in 0..FLOOR_CAS_ATTEMPTS {
+        let (live, etag) = DATA_VERSION.get::<DataVersion>(backend, cipher).await?;
+        held.min_reader = held.min_reader.max(live.min_reader);
+        if DATA_VERSION.put(backend, cipher, &held, etag.as_deref()).await? == Cas::Ok {
+            return Ok(());
+        }
+    }
+    anyhow::bail!(
+        "couldn't restore .conf/data-version.json: it kept changing concurrently ({FLOOR_CAS_ATTEMPTS} attempts)"
     )
 }
 

@@ -45,6 +45,7 @@ use crate::backup::replica::DEFAULT_CONCURRENCY;
 use crate::backup::restore_redirects::{self, Held};
 use crate::backup::{restore_blobs, restore_missing, snapshot};
 use crate::crypto::Cipher;
+use crate::migrations;
 use crate::storage::entities::RepoConfig;
 use crate::storage::remote::{MANIFEST_SUFFIX, Manifest, PACK_CATALOG_SUFFIX, PackCatalog};
 use crate::storage::uid::Uid;
@@ -202,7 +203,8 @@ impl RepoKeys {
 /// the backup holds no config for the repo, or its config or `refs.json`
 /// doesn't decrypt under `cipher`, or its `packs.json` doesn't decrypt or is
 /// of a format this binary doesn't read. A decrypt failure is never worked
-/// around. In [`Mode::Apply`] and [`Mode::ApplyKeepRefs`], also a [`RefsDiffer`].
+/// around. In [`Mode::Apply`] and [`Mode::ApplyKeepRefs`], also a [`RefsDiffer`],
+/// and a replica whose reader floor is above this binary's data revision.
 /// After writing started: a failed listing, a failure clearing
 /// `deleted_at`, or a live `refs.json` that changed since the restore began,
 /// which is then left as it is. A single object's failure, including a replica object that
@@ -275,6 +277,10 @@ pub async fn restore_repo(
         redirects: Vec::new(),
         redirect_failures: Vec::new(),
     };
+
+    if !dry_run {
+        inherit_reader_floor(backup.as_ref(), live.as_ref(), cipher).await?;
+    }
 
     let mut restored_idx: HashSet<String> = HashSet::new();
     // The copies overlap, and a `.pack` may only follow its own `.idx`.
@@ -528,6 +534,21 @@ async fn restore_lfs(
         live.put_stream(key, &sealed).await.context("writing the live object")?;
     }
     Ok(Some(bytes))
+}
+
+/// The live bucket may never have held what the replica gives back, so it needs
+/// the replica's reader floor too. To be called before anything of the replica is
+/// written to it.
+///
+/// # Errors
+///
+/// The replica's data version can't be read or asks for a later release, or the
+/// live one can't be written.
+pub(super) async fn inherit_reader_floor(replica: &dyn Backend, live: &dyn Backend, cipher: &Cipher) -> Result<()> {
+    let held = migrations::stored_version(replica, cipher)
+        .await
+        .context("reading the replica's data version")?;
+    migrations::raise_reader_floor(live, cipher, held.min_reader).await
 }
 
 /// The replica's `packs.json`, sealed as it stands, or `None` when the repo

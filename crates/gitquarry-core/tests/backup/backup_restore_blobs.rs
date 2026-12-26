@@ -14,6 +14,7 @@ use gitquarry_core::backup::report::{BackupRun, Outcome, Trigger};
 use gitquarry_core::backup::restore_repo::Mode;
 use gitquarry_core::backup::schedule;
 use gitquarry_core::backup::snapshot::{self, DEFAULT_CLASSES, RestoreReport};
+use gitquarry_core::migrations::{self, STREAM_READER_FLOOR};
 use gitquarry_core::storage::Backend;
 use gitquarry_core::storage::entities::ServerSettings;
 use gitquarry_core::storage::settings::put_settings;
@@ -551,4 +552,21 @@ async fn a_published_version_that_does_not_decrypt_is_listed_fails_the_copy_and_
     assert_eq!(run.broken_versions_total, 1);
     assert!(run.broken_versions[0].starts_with(&unread), "{:?}", run.broken_versions);
     assert_eq!(raw(live, RECORD).await.as_deref(), Some(&b"damaged"[..]));
+}
+
+/// The blobs come from the replica as they are, which may be newer than the
+/// snapshot, whose records and floor they come with.
+#[tokio::test]
+async fn blobs_bring_the_reader_floor_of_the_replica_they_come_from() {
+    let instance = Instance::lost().await;
+    migrations::raise_reader_floor(instance.backup.as_ref(), &cipher(), STREAM_READER_FLOOR)
+        .await
+        .unwrap();
+
+    instance.restore(false).await;
+
+    let stored = migrations::stored_version(instance.live.as_ref(), &cipher())
+        .await
+        .unwrap();
+    assert_eq!(stored.min_reader, STREAM_READER_FLOOR);
 }

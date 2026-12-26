@@ -4,6 +4,7 @@ mod backup_concurrent_writes;
 mod backup_dest;
 mod backup_instance_credentials;
 mod backup_inventory;
+mod backup_never_back;
 mod backup_prune;
 mod backup_replica;
 mod backup_report;

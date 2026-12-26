@@ -35,6 +35,7 @@
 use crate::backup::deletion::{self, RestoredDeletion};
 use crate::backup::heads::{self, Broken, Copied, Destination};
 use crate::backup::inventory::{self, Class, Selection, is_package_version};
+use crate::backup::never_back::{self, Sealed};
 use crate::backup::pager::{KeyPages, PAGE_SIZE};
 use crate::backup::report::BackupRun;
 use crate::backup::restore_blobs::{BlobReport, BlobRestore, stored};
@@ -799,9 +800,8 @@ pub(crate) async fn verify_one(
 /// envelope the copy is in (see [`reseal_body`]). A copy that doesn't open is
 /// a failure for this key; nothing is written for it.
 ///
-/// A stream raises the live bucket's reader floor first, as an upload does. The
-/// one a snapshot carries may be lower, and is restored before any stream: a
-/// listing has `.conf/` first.
+/// A stream raises the live bucket's reader floor first, as an upload does.
+/// The floor never goes back to the snapshot's ([`never_back`]).
 pub(crate) async fn restore_one(
     snapshot: &dyn Backend,
     snapshot_cipher: &Cipher,
@@ -811,6 +811,18 @@ pub(crate) async fn restore_one(
     live_key: &str,
     size: u64,
 ) -> Result<u64> {
+    if never_back::applies_to(live_key) {
+        let from = Sealed {
+            backend: snapshot,
+            cipher: snapshot_cipher,
+        };
+        let live = Sealed {
+            backend: dest,
+            cipher: dest_cipher,
+        };
+        never_back::restore(from, snapshot_key, live).await?;
+        return Ok(size);
+    }
     let Some(sealed) = fetch(snapshot, snapshot_key, size)
         .await
         .context("reading the snapshot object")?
