@@ -73,6 +73,7 @@ use gitquarry_core::app::{AppContext, ArtifactsLink};
 use gitquarry_core::auth::access;
 use gitquarry_core::auth::entities::{Permission, User};
 use gitquarry_core::auth::username_lookups::Lookup;
+use gitquarry_core::client_url::forwarded_proto;
 use gitquarry_core::storage::entities::OwnerRef;
 use gitquarry_core::validate::validate_package_namespace;
 use gitquarry_wire::artifacts::{
@@ -343,11 +344,7 @@ async fn npm_registry_url(ctx: &AppContext, parts: &Parts, namespace_segment: &s
                 Some(host) => host.to_str().ok()?,
                 None => parts.uri.authority()?.as_str(),
             };
-            let https = parts
-                .headers
-                .get("x-forwarded-proto")
-                .is_some_and(|proto| proto.as_bytes().eq_ignore_ascii_case(b"https"));
-            format!("{}://{host}", if https { "https" } else { "http" })
+            format!("{}://{host}", forwarded_proto(&parts.headers).unwrap_or("http"))
         }
     };
     HeaderValue::from_str(&format!("{base}{PREFIX}{namespace_segment}/npm")).ok()

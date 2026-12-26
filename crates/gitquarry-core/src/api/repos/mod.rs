@@ -21,7 +21,7 @@ use super::error::{ApiError, ErrorCode};
 use super::resource::{Id, Operation, Resource, Stamps};
 use crate::app::{AppContext, ResolvedRepo};
 use crate::auth::entities::Permission;
-use crate::git::lfs;
+use crate::client_url;
 use crate::storage::entities::{RepoConfig, Visibility};
 use crate::storage::remote::Remote;
 use crate::storage::uid::Uid;
@@ -101,7 +101,7 @@ fn path(uid: &Uid) -> String {
 }
 
 fn urls(ctx: &AppContext, headers: &HeaderMap, full_name: &str) -> Urls {
-    let web = lfs::base_url(headers).map(|base| format!("{base}/{full_name}"));
+    let web = client_url::base_url(headers).map(|base| format!("{base}/{full_name}"));
     let clone_ssh = headers
         .get(header::HOST)
         .and_then(|h| h.to_str().ok())

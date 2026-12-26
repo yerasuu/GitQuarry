@@ -28,8 +28,8 @@ use super::resource::{Operation, Resource};
 use super::revision::RevisionRequest;
 use crate::app::AppContext;
 use crate::auth::entities::Permission;
+use crate::client_url;
 use crate::domain::merge_request::StatusFilter;
-use crate::git::lfs;
 use crate::storage::entities::RepoConfig;
 use crate::storage::search_index;
 use crate::storage::uid::Uid;
@@ -189,7 +189,7 @@ impl RepoRef {
     fn of(headers: &HeaderMap, target: &Target) -> RepoRef {
         let uid = target.resolved.uid.clone();
         RepoRef {
-            url: lfs::base_url(headers).map(|base| format!("{base}{}/repos/{uid}", super::PREFIX)),
+            url: client_url::base_url(headers).map(|base| format!("{base}{}/repos/{uid}", super::PREFIX)),
             uid,
             full_name: target.full_name.clone(),
         }

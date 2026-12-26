@@ -9,6 +9,7 @@ mod api_code;
 mod api_commit;
 mod api_error_codes;
 mod api_limits;
+mod api_links;
 mod api_merges;
 mod api_openapi;
 mod api_packages;

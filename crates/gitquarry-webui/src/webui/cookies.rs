@@ -5,6 +5,7 @@
 //! `Cipher` the process already has.
 
 use axum::http::HeaderMap;
+use gitquarry_core::client_url::forwarded_proto;
 
 pub(crate) fn get_cookie(headers: &HeaderMap, name: &str) -> Option<String> {
     let raw = headers.get(axum::http::header::COOKIE)?.to_str().ok()?;
@@ -22,13 +23,7 @@ pub(crate) fn get_cookie(headers: &HeaderMap, name: &str) -> Option<String> {
 /// is fine for this one decision: the worst a forged `https` does is make
 /// the sender's *own* cookie refuse to travel over plain HTTP.
 pub(crate) fn is_https(headers: &HeaderMap) -> bool {
-    headers
-        .get("x-forwarded-proto")
-        .and_then(|v| v.to_str().ok())
-        // A proxy chain may append: `https, http`. The first hop is the one
-        // that faced the client.
-        .and_then(|v| v.split(',').next())
-        .is_some_and(|proto| proto.trim().eq_ignore_ascii_case("https"))
+    forwarded_proto(headers) == Some("https")
 }
 
 /// Builds a `Set-Cookie` header value. `HttpOnly` (never readable from JS)

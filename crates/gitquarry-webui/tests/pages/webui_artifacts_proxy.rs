@@ -818,3 +818,26 @@ async fn naming_many_unknown_namespaces_ends_in_one_answer_for_every_name() {
     // The caller's own packages stay reachable.
     assert_eq!(get("alice").await.status, StatusCode::CREATED);
 }
+
+#[tokio::test]
+async fn the_npm_registry_url_has_the_scheme_that_faced_the_client() {
+    let dir = tempfile::tempdir().unwrap();
+    let (ctx, app, mut rx) = wired(dir.path(), 1 << 20).await;
+    let secret = token(&ctx, &[ApiScope::PackagesRead]).await;
+
+    for (proto, scheme) in [("https, http", "https"), ("http, https", "http"), ("HTTPS", "https")] {
+        let request = Request::get("/_packages/alice/npm/left-pad")
+            .header(header::HOST, "packages.example")
+            .header("x-forwarded-proto", proto)
+            .header(header::AUTHORIZATION, bearer(&secret))
+            .body(Body::empty())
+            .unwrap();
+        let page = send(&app, request).await;
+        assert_eq!(page.status, StatusCode::CREATED, "{}", page.body);
+        assert_eq!(
+            received(&mut rx).only("x-gitquarry-npm-registry-url"),
+            Some(format!("{scheme}://packages.example/_packages/alice/npm").as_str()),
+            "{proto}"
+        );
+    }
+}

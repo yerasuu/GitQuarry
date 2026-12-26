@@ -11,7 +11,7 @@
 
 use super::error::{ApiError, ErrorCode};
 use crate::auth::entities::Permission;
-use crate::git::lfs;
+use crate::client_url;
 use crate::storage::uid::Uid;
 use axum::extract::FromRequestParts;
 use axum::http::request::Parts;
@@ -108,7 +108,7 @@ impl<T: Serialize> Resource<T> {
     ) -> Self {
         let (uid, url) = match id {
             Some((uid, path)) => {
-                let url = lfs::base_url(headers).map(|base| format!("{base}{}{path}", super::PREFIX));
+                let url = client_url::base_url(headers).map(|base| format!("{base}{}{path}", super::PREFIX));
                 (Some(uid), url)
             }
             None => (None, None),

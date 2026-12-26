@@ -11,6 +11,7 @@ pub mod app;
 pub mod artifacts_api;
 pub mod auth;
 pub mod backup;
+pub mod client_url;
 pub mod config;
 pub mod copy_slots;
 pub mod crypto;

@@ -7,7 +7,7 @@ use super::{openapi, routes};
 use crate::api::PREFIX;
 use crate::api::auth::ApiPrincipal;
 use crate::api::limits::Streamed;
-use crate::git::lfs;
+use crate::client_url;
 use axum::Json;
 use axum::http::HeaderMap;
 use axum::response::{IntoResponse, Response};
@@ -38,7 +38,7 @@ struct Operation {
 /// `GET /_api/v1`: every route of the table, absolute from the request's
 /// own `Host` as resource `url`s are, relative without one.
 pub(super) async fn index(_principal: ApiPrincipal, headers: HeaderMap) -> Response {
-    let base = format!("{}{PREFIX}", lfs::base_url(&headers).unwrap_or_default());
+    let base = format!("{}{PREFIX}", client_url::base_url(&headers).unwrap_or_default());
     let resources = routes()
         .into_iter()
         .map(|route| Entry {

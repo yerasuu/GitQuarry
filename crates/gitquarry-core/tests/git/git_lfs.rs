@@ -1057,3 +1057,33 @@ async fn an_archived_repo_offers_no_upload_and_still_gives_what_it_has() {
     let offered = json(server.batch(PRIVATE, Some("carol"), "download", &oid, 5).await).await;
     assert!(offered["objects"][0]["actions"]["download"].is_object());
 }
+
+/// Each proxy of a chain may add the scheme it was reached with, the one that
+/// faced the client first.
+#[tokio::test]
+async fn batch_hrefs_have_one_scheme_whatever_the_proxies_send() {
+    let server = start().await;
+    let oid = "a".repeat(64);
+    let body = format!(r#"{{"operation":"upload","objects":[{{"oid":"{oid}","size":5}}]}}"#);
+
+    for (proto, scheme) in [
+        ("https, http", "https"),
+        ("http,https", "http"),
+        ("HTTPS", "https"),
+        ("https://evil.example/?", "http"),
+        ("", "http"),
+    ] {
+        let resp = server
+            .post(PRIVATE, "objects/batch", Some("alice"), body.clone())
+            .header(header::HOST, "gitquarry.example")
+            .header("x-forwarded-proto", proto)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            json(resp).await["objects"][0]["actions"]["upload"]["href"],
+            format!("{scheme}://gitquarry.example/{PRIVATE}/info/lfs/objects/{oid}"),
+            "{proto:?}"
+        );
+    }
+}

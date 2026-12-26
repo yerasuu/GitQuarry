@@ -1,0 +1,101 @@
+//! The absolute URLs in the answers of `/_api/v1`, through `api::router`:
+//! they start with the address the client reached the instance at.
+
+use axum::body::Body;
+use axum::http::{HeaderMap, Request, StatusCode, header};
+use gitquarry_core::api;
+use gitquarry_core::app::AppContext;
+use gitquarry_core::auth::domain::pat::{self, Lifetime};
+use gitquarry_core::auth::entities::{ApiGrant, ApiScope, Permission};
+use gitquarry_core::storage::entities::Visibility;
+use gitquarry_core::storage::uid::Uid;
+use gitquarry_test_support::{account, send};
+use serde_json::Value;
+use std::collections::BTreeMap;
+use std::path::Path;
+use std::sync::Arc;
+
+struct Env {
+    ctx: Arc<AppContext>,
+    repo: Uid,
+    bearer: String,
+}
+
+impl Env {
+    /// `alice/proj` and a token of alice's that reads it.
+    async fn new(dir: &Path) -> Env {
+        let ctx = Arc::new(gitquarry_test_support::ctx(dir));
+        let alice = account(&ctx, "alice", None).await;
+        let repo = gitquarry_core::domain::repo::create(&ctx, "alice/proj", None, None, None, Visibility::Private)
+            .await
+            .unwrap()
+            .unwrap()
+            .uid;
+        let grant = ApiGrant {
+            scopes: [ApiScope::RepoRead].into(),
+            paths: BTreeMap::new(),
+        };
+        let repos = BTreeMap::from([(repo.clone(), Permission::Owner)]);
+        let secret = pat::create_api(&ctx, &alice.uid, "agent", repos, grant, Lifetime::Default)
+            .await
+            .unwrap()
+            .unwrap()
+            .1;
+        Env {
+            ctx,
+            repo,
+            bearer: format!("Bearer {secret}"),
+        }
+    }
+
+    /// The answer to `request`, which gets the token.
+    async fn send(&self, request: axum::http::request::Builder, body: Body) -> (HeaderMap, Value) {
+        let app = axum::Router::new()
+            .merge(api::router(&self.ctx))
+            .with_state(Arc::clone(&self.ctx));
+        let request = request.header(header::AUTHORIZATION, &self.bearer).body(body).unwrap();
+        let page = send(&app, request).await;
+        assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+        (page.headers, serde_json::from_str(&page.body).unwrap())
+    }
+
+    /// Asserts that every kind of link starts with `base` when `address`
+    /// makes a request for a path: a repo's, a search hit's, a batched
+    /// read's and the index's.
+    async fn assert_links(&self, base: &str, what: &str, address: impl Fn(&str) -> axum::http::request::Builder) {
+        let repo = format!("/_api/v1/repos/{}", self.repo);
+        let (_, viewed) = self.send(address(&repo), Body::empty()).await;
+        assert_eq!(viewed["url"], format!("{base}{repo}"), "{what}");
+        assert_eq!(viewed["urls"]["web"], format!("{base}/alice/proj"), "{what}");
+        assert_eq!(viewed["urls"]["clone_http"], format!("{base}/alice/proj"), "{what}");
+
+        let (_, found) = self
+            .send(address("/_api/v1/search?type=repos&q=proj"), Body::empty())
+            .await;
+        assert_eq!(found["items"][0]["url"], format!("{base}{repo}"), "{what}: {found}");
+
+        let reads = format!(r#"{{"requests":[{{"id":"a","path":"{repo}"}}]}}"#);
+        let batch = address("/_api/v1/batch")
+            .method("POST")
+            .header(header::CONTENT_TYPE, "application/json");
+        let (_, batched) = self.send(batch, Body::from(reads)).await;
+        assert_eq!(batched["responses"][0]["body"], viewed, "{what}");
+
+        let (_, index) = self.send(address("/_api/v1"), Body::empty()).await;
+        assert_eq!(index["openapi"], format!("{base}/_api/v1/openapi.json"), "{what}");
+    }
+}
+
+#[tokio::test]
+async fn links_have_the_scheme_that_faced_the_client() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = Env::new(dir.path()).await;
+    for (proto, scheme) in [("https, http", "https"), ("http, https", "http"), ("HTTPS", "https")] {
+        env.assert_links(&format!("{scheme}://git.example.com"), proto, |path| {
+            Request::get(path)
+                .header(header::HOST, "git.example.com")
+                .header("x-forwarded-proto", proto)
+        })
+        .await;
+    }
+}

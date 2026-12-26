@@ -306,6 +306,8 @@ proxy_set_header Host              $http_host;
 proxy_set_header X-Forwarded-Proto $scheme;
 ```
 
+If a chain of proxies sends several schemes (`https, http`), the first counts.
+
 The addresses that git-lfs transfers objects to are built from both. Without
 `X-Forwarded-Proto` they take the scheme of the instance's public URL
 (`/_settings/network` or `gitquarry settings network --public-url`) if the

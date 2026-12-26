@@ -15,6 +15,7 @@
 //! this and plain git-smart-HTTP.
 
 use crate::app::{AppContext, Locks, ResolvedRepo};
+use crate::client_url::{base_url, forwarded_proto};
 use crate::crypto::Cipher;
 use crate::owner_quota::{OverQuota, Usage};
 use crate::storage::Backend;
@@ -252,23 +253,6 @@ pub(super) fn required_permission(operation: &str) -> crate::auth::entities::Per
     }
 }
 
-/// Base URL (scheme+host, no trailing slash) LFS action `href`s and the
-/// `/_api/v1` repo `urls` are built against — derived from the request's own `Host` + `X-Forwarded-Proto`
-/// headers, not a config field: this server is always meant to run behind a
-/// reverse proxy (same assumption `oidc_redirect_base_url` makes explicit
-/// for a different flow), and forwarding those headers is the standard way
-/// such a proxy tells the origin what the client actually sees. Falls back
-/// to `http://<host>` if the proxy doesn't forward the header, which is wrong
-/// behind one that terminates TLS; [`transfer_base_url`] corrects it for LFS.
-pub(crate) fn base_url(headers: &HeaderMap) -> Option<String> {
-    let host = headers.get(header::HOST)?.to_str().ok()?;
-    let scheme = headers
-        .get("x-forwarded-proto")
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("http");
-    Some(format!("{scheme}://{host}"))
-}
-
 /// [`base_url`] for the `href`s of a batch, with the scheme of the instance's
 /// `public_url` if the proxy names none: git-lfs may not send to `http://` the
 /// credentials it has for `https://`. Only when the request came to that same
@@ -281,7 +265,7 @@ pub(super) async fn transfer_base_url(ctx: &AppContext, headers: &HeaderMap) -> 
     let Some(base) = base_url(headers) else {
         return Ok(None);
     };
-    if headers.contains_key("x-forwarded-proto") {
+    if forwarded_proto(headers).is_some() {
         return Ok(Some(base));
     }
     let (settings, _) = get_settings(ctx.backend().as_ref(), &ctx.cipher).await?;
