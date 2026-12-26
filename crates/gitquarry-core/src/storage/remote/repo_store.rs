@@ -82,11 +82,25 @@ impl<'a> RepoStore<'a> {
     /// which can still answer with the one from before a push: that push's
     /// hook wrote it from another process.
     ///
+    /// The cache keeps the one it had, which is what the served mirror was
+    /// synced to: given a newer one while a push is running, the sync after
+    /// that push would take the mirror back to it.
+    ///
     /// # Errors
     ///
     /// The repo has no manifest, or it can't be read.
     pub(crate) async fn get_manifest_uncached(&self) -> Result<Manifest> {
         self.get_uncached(MANIFEST_SUFFIX).await
+    }
+
+    /// The manifest as the bucket holds it now, with its etag, or `None` for a
+    /// repo that has none. The backend's caches take it in.
+    pub(crate) async fn find_latest_manifest(&self) -> Result<Option<(Manifest, String)>> {
+        let key = self.remote.key(MANIFEST_SUFFIX);
+        let (sealed, Some(etag)) = self.remote.backend.get_uncached(&key).await? else {
+            return Ok(None);
+        };
+        Ok(Some((self.open(&key, &sealed)?, etag)))
     }
 
     async fn get_uncached<T: DeserializeOwned>(&self, suffix: &str) -> Result<T> {
@@ -95,10 +109,14 @@ impl<'a> RepoStore<'a> {
         if etag.is_none() {
             bail!("{key} doesn't exist");
         }
+        self.open(&key, &sealed)
+    }
+
+    fn open<T: DeserializeOwned>(&self, key: &str, sealed: &[u8]) -> Result<T> {
         let plain = self
             .remote
             .cipher
-            .open(&key, &sealed)
+            .open(key, sealed)
             .with_context(|| format!("decrypting {key}"))?;
         rmp_serde::from_slice(&plain).with_context(|| format!("{key} is invalid"))
     }

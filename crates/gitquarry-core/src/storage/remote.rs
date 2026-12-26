@@ -235,23 +235,18 @@ impl Remote {
         self.store().get_manifest_uncached().await
     }
 
-    /// The bucket's manifest and its etag, for a caller that can't go on with
-    /// `read`, which came through the cache. Later reads through this cache
+    /// [`Self::get_manifest_uncached`] with its etag, for a caller that can't go
+    /// on with what it read through the cache. Later reads through this cache
     /// don't answer with the outdated one any more either.
     ///
     /// # Errors
     ///
-    /// The repo has no manifest in the bucket, or the bucket couldn't be read
-    /// or asked to write.
-    pub async fn reread_manifest(&self, read: (Manifest, Option<String>)) -> Result<(Manifest, Option<String>)> {
-        let stored = self.get_manifest_uncached().await?;
-        if stored == read.0 {
-            return Ok(read);
-        }
-        // Only a read through the cache gives the etag. The bucket has moved past
-        // this one, so the write conflicts, which is what makes the cache forget it.
-        let _ = self.put_manifest(&stored, read.1.as_deref()).await?;
-        self.get_manifest().await
+    /// As [`Self::get_manifest_uncached`].
+    pub async fn reread_manifest(&self) -> Result<(Manifest, Option<String>)> {
+        let Some((manifest, etag)) = self.store().find_latest_manifest().await? else {
+            anyhow::bail!("{} doesn't exist", self.key(MANIFEST_SUFFIX));
+        };
+        Ok((manifest, Some(etag)))
     }
 
     /// [`Self::get_manifest`], but never without one of `refs` because of the
@@ -260,7 +255,7 @@ impl Remote {
     ///
     /// # Errors
     ///
-    /// As [`Self::get_manifest`] and [`Self::reread_manifest`]. A repo without a
+    /// As [`Self::get_manifest`] and [`Self::get_latest_manifest`]. A repo without a
     /// manifest is not one.
     pub(crate) async fn get_manifest_with<'a>(
         &self,
@@ -270,7 +265,7 @@ impl Remote {
         if refs.into_iter().all(|name| read.0.refs.contains_key(name)) {
             return Ok(read);
         }
-        self.reread_if_stored(read).await
+        self.get_latest_manifest().await
     }
 
     /// The manifest as the bucket holds it now, with its etag, for a decision
@@ -279,22 +274,12 @@ impl Remote {
     ///
     /// # Errors
     ///
-    /// As [`Self::get_manifest_with`].
+    /// As [`Self::get_manifest`]: a repo without a manifest is not one.
     pub async fn get_latest_manifest(&self) -> Result<(Manifest, Option<String>)> {
-        let read = self.get_manifest().await?;
-        self.reread_if_stored(read).await
-    }
-
-    async fn reread_if_stored(&self, read: (Manifest, Option<String>)) -> Result<(Manifest, Option<String>)> {
-        if read.1.is_none() && !self.exists().await? {
-            return Ok(read);
-        }
-        match self.reread_manifest(read).await {
-            Ok(stored) => Ok(stored),
-            Err(e) if self.exists().await? => Err(e),
-            // Purged since `read`, which is no failure to read it.
-            Err(_) => Ok((Manifest::default(), None)),
-        }
+        Ok(match self.store().find_latest_manifest().await? {
+            Some((manifest, etag)) => (manifest, Some(etag)),
+            None => (Manifest::default(), None),
+        })
     }
 
     /// The manifest's etag alone, without decrypting or decoding the

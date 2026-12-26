@@ -96,8 +96,7 @@ impl World {
 
     /// Leaves the refs of this moment in the server's cache.
     async fn server_reads_refs(&self) {
-        let (read, _) = self.target.remote.get_manifest().await.unwrap();
-        self.target.remote.reread_manifest((read, None)).await.unwrap();
+        self.target.remote.reread_manifest().await.unwrap();
     }
 
     /// A push through the server itself: git moves its mirror's refs.
@@ -522,6 +521,23 @@ async fn the_hints_find_a_target_branch_just_pushed() {
     let mr = w.open(&w.pushed, "feature", "next").await;
 
     assert_eq!(hints(&w, &mr).await, (None, true));
+}
+
+/// Looking at the bucket while a push runs, as the external mirror does before
+/// each one, must not leave the cache ahead of what the served mirror was
+/// synced to: the next sync would undo the push in it.
+#[tokio::test]
+async fn an_uncached_look_before_a_push_doesnt_take_the_served_mirror_back() {
+    let w = world().await;
+    w.work.commit(&[("f.txt", "first\n")], "first").await;
+    w.push_through_the_server().await;
+    w.target.remote.get_manifest_uncached().await.unwrap();
+    let last = w.work.commit(&[("f.txt", "second\n")], "second").await;
+    w.push_through_the_server().await;
+
+    let mirror = w.server.open_mirror_read(&w.target).await.unwrap();
+    let served = git(&mirror.path, &["rev-parse", "refs/heads/feature"]).await;
+    assert_eq!(served, last);
 }
 
 #[tokio::test]

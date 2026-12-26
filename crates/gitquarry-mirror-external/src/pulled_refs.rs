@@ -242,7 +242,7 @@ async fn refresh_if_moved(
         .zip(settled)
         .any(|(pull, outcome)| outcome.is_none() && matches!(settle_against(&read.0.refs, pull), Some(Err(_))));
     match moved {
-        true => resolved.remote.reread_manifest(read).await,
+        true => resolved.remote.reread_manifest().await,
         false => Ok(read),
     }
 }
