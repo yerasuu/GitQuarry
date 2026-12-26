@@ -19,6 +19,7 @@ use gitquarry_core::storage::audit;
 use gitquarry_core::storage::entities::Visibility;
 use gitquarry_core::storage::uid::Uid;
 use gitquarry_test_support::{Page, account, avatar, avatar_owners, send};
+use s3db::Entity;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -645,4 +646,37 @@ async fn a_deleted_user_whose_avatar_the_bucket_keeps_is_not_answered_as_done() 
     let audited = audit::list_recent(&env.ctx.backend(), &env.ctx.cipher).await.unwrap();
     let deleted = |entry: &&audit::AuditEntry| entry.action == "user.delete_user" && entry.target == "carol";
     assert_eq!(audited.iter().filter(deleted).count(), 1);
+}
+
+/// A copy of credentials that an earlier version archived can't be purged. The
+/// account is gone all the same, and the audit trail has to say who deleted it.
+#[tokio::test]
+async fn a_deleted_user_is_audited_when_archived_credentials_stay_in_the_bucket() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = gitquarry_test_support::undeletable::refusing_deletes(
+        gitquarry_test_support::ctx(dir.path()),
+        ".conf/users/.history/",
+    );
+    let env = Env { ctx: Arc::new(ctx) };
+    let alice = env.user("alice", true).await;
+    let carol = env.user("carol", false).await;
+    env.user("old", false).await;
+    User::delete(env.ctx.backend().as_ref(), &env.ctx.cipher, "old")
+        .await
+        .unwrap();
+    let admin = env.token(&alice, &[ApiScope::AdminWrite]).await;
+
+    let page = env.call(Method::DELETE, &user_uri(&carol), &admin, None).await;
+
+    refused(&page, StatusCode::INTERNAL_SERVER_ERROR, "internal");
+    assert!(env.stored("carol").await.is_none());
+    let audited = audit::list_recent(&env.ctx.backend(), &env.ctx.cipher).await.unwrap();
+    let deleted = |entry: &&audit::AuditEntry| entry.action == "user.delete_user" && entry.target == "carol";
+    assert_eq!(audited.iter().filter(deleted).count(), 1, "{audited:?}");
+    let told = json(&page);
+    assert!(told["message"].as_str().unwrap().contains("credentials"), "{told}");
+    assert!(
+        told["hint"].as_str().unwrap().contains("--archived-credentials"),
+        "{told}"
+    );
 }

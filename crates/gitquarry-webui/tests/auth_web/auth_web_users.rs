@@ -10,6 +10,7 @@ use gitquarry_core::auth::entities::{Permission, User};
 use gitquarry_core::crypto::CompressionStrategy;
 use gitquarry_test_support::undeletable::refusing_deletes;
 use gitquarry_test_support::{Session, avatar, avatar_owners, ctx, post_form, send};
+use s3db::Entity;
 use std::sync::Arc;
 
 async fn setup(root: &std::path::Path) -> (Arc<AppContext>, axum::Router, Session) {
@@ -424,5 +425,41 @@ async fn a_deleted_user_whose_avatar_the_bucket_keeps_is_not_shown_as_done() {
     assert!(
         audited.iter().any(|entry| entry.action == "user.delete_user"),
         "{audited:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_deleted_user_is_audited_when_archived_credentials_stay_in_the_bucket() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = Arc::new(refusing_deletes(ctx(dir.path()), ".conf/users/.history/"));
+    for (name, is_admin) in [("carol", true), ("alice", false), ("old", false)] {
+        gitquarry_test_support::user(&ctx, name, is_admin).await;
+    }
+    // As an earlier version deleted it, with its record archived.
+    User::delete(ctx.backend().as_ref(), &ctx.cipher, "old").await.unwrap();
+    let app = gitquarry_webui::webui::router(Arc::clone(&ctx));
+    let carol = Session::login(&app, "carol").await;
+
+    let fields = [("user_action", "delete_user"), ("username", "alice")];
+    let page = carol.post(&app, "/_users", &fields).await;
+
+    let (alice, _etag) = access::get_user(ctx.backend().as_ref(), &ctx.cipher, "alice")
+        .await
+        .unwrap();
+    assert!(alice.is_none());
+    let audited = gitquarry_core::storage::audit::list_recent(&ctx.backend(), &ctx.cipher)
+        .await
+        .unwrap();
+    assert!(
+        audited
+            .iter()
+            .any(|entry| entry.action == "user.delete_user" && entry.target == "alice" && entry.actor == "carol"),
+        "{audited:?}"
+    );
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    assert!(
+        page.body.contains("flash-err") && page.body.contains("--archived-credentials"),
+        "{}",
+        page.body
     );
 }

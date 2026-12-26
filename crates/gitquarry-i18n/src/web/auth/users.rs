@@ -150,6 +150,10 @@ msg!(delete_user_confirm(username: &str) {
     Locale::Es => "¿eliminar la cuenta de '{username}'? no se puede deshacer.",
     Locale::En => "delete '{username}''s account? this cannot be undone.",
 });
+msg!(archived_credentials_kept(username: &str) {
+    Locale::Es => "'{username}' se ha eliminado, pero en el bucket sigue una copia cifrada de credenciales eliminadas. `gitquarry fsck --archived-credentials --apply` la borra; el log del servidor dice por qué se quedó.",
+    Locale::En => "'{username}' was deleted, but a sealed copy of deleted credentials is still in the bucket. `gitquarry fsck --archived-credentials --apply` purges it; the server log says why it stayed.",
+});
 msg!(avatar_image_kept(username: &str) {
     Locale::Es => "'{username}' se ha eliminado, pero la imagen de su avatar sigue en el bucket. `gitquarry fsck --apply` la borra; el log del servidor dice por qué se quedó.",
     Locale::En => "'{username}' was deleted, but their avatar image is still in the bucket. `gitquarry fsck --apply` deletes it; the server log says why it stayed.",

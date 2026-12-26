@@ -524,24 +524,36 @@ pub(in crate::api) async fn delete_user(
             let answer = user_resource(headers, principal, &target, Some(&target.uid));
             if_match.check(&answer.etag()?)?;
             if mode == Mode::Apply {
-                let deleted = user::delete(ctx, &target.username).await;
-                let image_kept = matches!(&deleted, Err(e) if e.is::<user::AvatarImageKept>());
-                if !image_kept {
-                    deleted.map_err(|e| ApiError::internal(&e))?;
-                }
+                let kept = match user::delete(ctx, &target.username).await {
+                    Ok(()) => None,
+                    Err(e) => Some(kept_after_delete(&e).ok_or_else(|| ApiError::internal(&e))?),
+                };
                 audit::record_account(ctx, principal, "user.delete_user", &target.username, None).await;
-                if image_kept {
-                    return Err(ApiError::new(
-                        ErrorCode::Internal,
-                        "the user was deleted, but the bucket kept their avatar image",
-                    )
-                    .with_hint(
-                        "an operator deletes it with `gitquarry fsck --apply`; the server log says why it stayed",
-                    ));
+                if let Some(kept) = kept {
+                    return Err(kept);
                 }
             }
             Ok(Json(answer).into_response())
         })
         .await;
     Ok(response)
+}
+
+/// The answer to a delete that left something behind in the bucket, `None` if
+/// the user wasn't deleted.
+fn kept_after_delete(e: &anyhow::Error) -> Option<ApiError> {
+    let (message, hint) = if e.is::<user::AvatarImageKept>() {
+        (
+            "the user was deleted, but the bucket kept their avatar image",
+            "an operator deletes it with `gitquarry fsck --apply`; the server log says why it stayed",
+        )
+    } else if e.is::<user::ArchivedCredentialsKept>() {
+        (
+            "the user was deleted, but the bucket kept a sealed copy of deleted credentials",
+            "an operator purges it with `gitquarry fsck --archived-credentials --apply`; the server log says why it stayed",
+        )
+    } else {
+        return None;
+    };
+    Some(ApiError::new(ErrorCode::Internal, message).with_hint(hint))
 }

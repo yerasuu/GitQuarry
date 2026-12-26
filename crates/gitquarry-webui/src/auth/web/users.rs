@@ -20,7 +20,7 @@ use axum::http::HeaderMap;
 use axum::response::{IntoResponse, Response};
 use gitquarry_core::auth::access;
 use gitquarry_core::auth::domain;
-use gitquarry_core::auth::domain::user::{AlreadyClaimed, AvatarImageKept};
+use gitquarry_core::auth::domain::user::{AlreadyClaimed, ArchivedCredentialsKept, AvatarImageKept};
 use gitquarry_core::auth::entities::{Permission, User};
 use gitquarry_core::storage::Cas;
 use gitquarry_core::storage::settings;
@@ -155,6 +155,23 @@ pub struct UsersForm {
     pub storage_quota: String,
 }
 
+/// What to tell of a delete that left something behind in the bucket, `None` if
+/// the user wasn't deleted. Creating a user can fail with the same errors, when
+/// it deletes again the account it had just made: that isn't a deletion anybody
+/// asked for.
+fn kept_after_delete(e: &AppError, form: &UsersForm, locale: gitquarry_i18n::Locale) -> Option<String> {
+    use gitquarry_i18n::web::auth::users as t;
+    if form.action != "delete_user" {
+        None
+    } else if e.is::<AvatarImageKept>() {
+        Some(t::avatar_image_kept(locale, &form.username))
+    } else if e.is::<ArchivedCredentialsKept>() {
+        Some(t::archived_credentials_kept(locale, &form.username))
+    } else {
+        None
+    }
+}
+
 pub(crate) async fn handler_users_post(
     State(ctx): State_,
     headers: HeaderMap,
@@ -178,7 +195,10 @@ pub(crate) async fn handler_users_post(
     };
 
     let action_result = match apply_users_action(&ctx, &form, locale).await {
-        Err(e) if e.is::<AvatarImageKept>() => {
+        Err(e) => {
+            let Some(kept) = kept_after_delete(&e, &form, locale) else {
+                return Err(e);
+            };
             // The user is gone all the same, and the audit log has to say so.
             gitquarry_core::storage::audit::record(
                 ctx.backend().as_ref(),
@@ -189,12 +209,9 @@ pub(crate) async fn handler_users_post(
                 None,
             )
             .await;
-            Err(gitquarry_i18n::web::auth::users::avatar_image_kept(
-                locale,
-                &form.username,
-            ))
+            Err(kept)
         }
-        applied => applied?,
+        Ok(applied) => applied,
     };
     let is_async = headers.contains_key(crate::webui::ASYNC_HEADER);
 

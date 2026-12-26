@@ -18,9 +18,11 @@ use crate::storage::uid::Uid;
 use crate::storage::{Backend, Cas};
 use anyhow::{Context, Result, bail};
 use gitquarry_auth_crypto::{password, totp};
+use gitquarry_wire::without_contents;
 use s3db::Entity;
 use s3db::txn::{self, TxnOp};
 use std::collections::BTreeMap;
+use tracing::warn;
 
 /// In the chain of an error of [`delete`] or [`remove_avatar`] that did the
 /// rest: only the avatar image is still in the bucket. Look for it with
@@ -31,6 +33,19 @@ pub struct AvatarImageKept;
 impl std::fmt::Display for AvatarImageKept {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("the avatar image is still in the bucket")
+    }
+}
+
+/// In the chain of an error of [`delete`] that did delete the user, and
+/// couldn't purge the copies s3db archived of deleted accounts, which hold
+/// their credentials. Look for it as for [`AvatarImageKept`]: whoever asked has
+/// to audit the deletion all the same.
+#[derive(Debug)]
+pub struct ArchivedCredentialsKept;
+
+impl std::fmt::Display for ArchivedCredentialsKept {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("user deleted, but a sealed copy of deleted credentials is still in the bucket")
     }
 }
 
@@ -208,11 +223,11 @@ pub async fn create(ctx: &AppContext, new_user: NewUser<'_>) -> Result<Option<Ca
 /// The federation tokens couldn't be revoked, by federation or, with it off,
 /// in the bucket. The user is left in place so the delete can be retried. A
 /// failed delete of the user object, or one that kept losing to concurrent
-/// edits, with nothing else touched. A failed purge of the archived copies,
+/// edits, with nothing else touched. [`ArchivedCredentialsKept`], logged here,
 /// with the user already deleted: each copy holds the password hash, TOTP
 /// seed and recovery-code hashes, so the admin has to learn the deletion
 /// didn't finish. [`AvatarImageKept`], for the same reason, with all the rest
-/// done.
+/// done; if both stay, only the log tells of the image.
 pub async fn delete(ctx: &AppContext, username: &str) -> Result<()> {
     const MAX_ATTEMPTS: u32 = 5;
     let (Some(mut user), Some(mut etag)) = access::get_user(ctx.backend().as_ref(), &ctx.cipher, username).await?
@@ -268,9 +283,10 @@ pub async fn delete(ctx: &AppContext, username: &str) -> Result<()> {
     // that no longer exists, and its emails are free for someone else to
     // claim — both change what a cached verdict should say.
     invalidate_cached_signatures(ctx).await;
-    forget_deleted_history(ctx.backend().as_ref(), &User::COLLECTION)
-        .await
-        .context("user deleted, but a sealed copy of deleted credentials is still in the bucket")?;
+    if let Err(e) = forget_deleted_history(ctx.backend().as_ref(), &User::COLLECTION).await {
+        warn!(username, error = %without_contents(&e), "archived credentials of deleted users not purged");
+        return Err(e.context(ArchivedCredentialsKept));
+    }
     image.context(AvatarImageKept)
 }
 
