@@ -23,6 +23,13 @@ fn git_data_classifies_as_git() {
     assert_eq!(classify("repos/abc123/objects/pack/pack-deadbeef.idx"), Class::Git);
 }
 
+/// Without it, a replica put in service could take a deleted record for a
+/// newer one.
+#[test]
+fn the_record_of_what_a_migration_sealed_again_is_carried() {
+    assert_eq!(classify(".conf/reencrypted/00000001766714400000.json"), Class::Entities);
+}
+
 /// The catalog is git data, and mutable: skipping it on a same-size match
 /// would leave the replica with a catalog that misses the newest packs.
 #[test]

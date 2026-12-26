@@ -31,9 +31,13 @@ pass that left items behind. Contract migrations it leaves are listed.
 --apply it also needs --previous-release-retired: your statement that no
 process of the previous release is left on this bucket (server, hook,
 operator command), since one would keep writing what the contract
-migrations remove.
+migrations remove. Stop this release's server and modules too, and wait a
+minute: a running one may hold writes the step can't account for, and the
+step then stays incomplete.
 
-Without --apply nothing is written. Refuses a bucket whose reader floor is
+Without --apply nothing is written. Exits 1 if a migration is left
+incomplete: it stays pending, and running the same command again goes on
+with it. Refuses a bucket whose reader floor is
 above this binary's data revision, with or without --apply.";
 
 pub async fn run(rest: &[String]) -> Result<()> {
@@ -105,14 +109,26 @@ pub async fn run(rest: &[String]) -> Result<()> {
     // step happens on every ordinary startup and would bury the trail.
     // Recorded even when nothing was pending: the act of running the contract
     // step is what the trail is for, not the number of objects it changed.
+    let unfinished = outcomes.iter().find(|(_, outcome)| apply && outcome.incomplete > 0);
     if apply && step == Step::Contract {
+        let detail = match unfinished {
+            // The run stops at the first one.
+            Some((migration, outcome)) => format!(
+                "contract step incomplete: {} migration(s) applied; {} ({}) left {} item(s) and stays pending",
+                outcomes.len() - 1,
+                migration.version,
+                migration.name,
+                outcome.incomplete
+            ),
+            None => format!("contract step: {} migration(s) applied", outcomes.len()),
+        };
         gitquarry_core::storage::audit::record(
             backend.as_ref(),
             &cipher,
             &super::operator::actor(),
             "instance.migrate",
             &bucket,
-            Some(format!("contract step: {} migration(s) applied", outcomes.len())),
+            Some(detail),
         )
         .await;
     }
@@ -126,12 +142,25 @@ pub async fn run(rest: &[String]) -> Result<()> {
             summary => summary,
         };
         info!("gitquarry: {} ({}): {summary}", migration.version, migration.name);
-        if outcome.incomplete > 0 {
+        if !apply && outcome.incomplete > 0 {
             warn!(
-                "gitquarry: warning: {} item(s) were left alone (changed concurrently, or unreadable) -- run again.",
+                "gitquarry: warning: {} item(s) would be left alone (unreadable).",
                 outcome.incomplete
             );
         }
+    }
+    if let Some((migration, outcome)) = unfinished {
+        let still_running = match step {
+            Step::Contract => ", or held by a process still running: stop the server and its modules and wait a minute",
+            Step::Rolling => "",
+        };
+        bail!(
+            "migration {} ({}) is incomplete and stays pending: {} item(s) were left alone (changed concurrently, \
+             unreadable{still_running}). What was rewritten stays so; run the same command again",
+            migration.version,
+            migration.name,
+            outcome.incomplete
+        );
     }
 
     match (apply, step) {
@@ -140,7 +169,8 @@ pub async fn run(rest: &[String]) -> Result<()> {
             info!("(dry-run -- run again with --apply, or just restart the server, to write the changes)")
         }
         (false, Step::Contract) => info!(
-            "(dry-run -- once no process of the previous release is left, run `{}` to write the changes)",
+            "(dry-run -- once no process of the previous release is left, stop the server and its modules, wait a \
+             minute and run `{}` to write the changes)",
             migrations::CONTRACT_COMMAND
         ),
     }
@@ -153,7 +183,7 @@ fn report_waiting(waiting: usize, step: Step) {
     if waiting > 0 && step == Step::Rolling {
         warn!(
             "gitquarry: {waiting} contract migration(s) pending: run `{}` once no process of the previous release \
-             remains",
+             remains, with the server and its modules stopped",
             migrations::CONTRACT_COMMAND
         );
     }

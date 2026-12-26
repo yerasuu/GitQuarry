@@ -19,7 +19,8 @@ use crate::crypto::Cipher;
 use crate::storage::Backend;
 use anyhow::{Context, Result};
 use gitquarry_wire::without_contents;
-use s3db::compat::{ApplyOptions, CheckOptions, Step, StepOutcome, apply, check};
+use s3db::compat::{ApplyOptions, CheckOptions, Step, StepOutcome, Unmigrated, apply, check};
+use std::path::Path;
 use std::sync::Arc;
 use tempfile::TempPath;
 use tokio::fs::File;
@@ -73,20 +74,43 @@ async fn report(backend: &dyn Backend, cipher: &Cipher) -> Result<Outcome> {
         .await
         .context("looking for what older releases stored")?;
     let mut outcome = Outcome::clean();
-    let mut parts = Vec::new();
+    // One entry per step: s3db has a finding for each collection and kind of object.
+    let mut counts = [0; STEPS.len()];
     for finding in &found.findings {
-        let Some(step) = finding.fixed_by.filter(|step| STEPS.contains(step)) else {
+        let Some(at) = finding
+            .fixed_by
+            .and_then(|step| STEPS.iter().position(|ours| *ours == step))
+        else {
             continue;
         };
+        counts[at] += finding.count;
         outcome.changed += usize::try_from(finding.count).unwrap_or(usize::MAX);
-        parts.push(format!("{}: {}", step.name(), finding.count));
     }
     for blocker in found.blockers() {
         warn!(issue = ?blocker.issue, count = blocker.count, examples = ?blocker.examples, advice = blocker.advice,
             "this has to be settled before anything is rewritten");
     }
-    outcome.summary = parts.join(", ");
+    outcome.summary = STEPS
+        .iter()
+        .zip(counts)
+        .filter(|(_, count)| *count > 0)
+        .map(|(step, count)| format!("{}: {count}", step.name()))
+        .collect::<Vec<_>>()
+        .join(", ");
     Ok(outcome)
+}
+
+/// Why `left` wasn't rewritten, for an operator: some of s3db's reasons are
+/// about calls and options of its own.
+fn why_left(left: &Unmigrated) -> &str {
+    if Path::new(&left.key).is_absolute() {
+        "a file of the local spool, where a running process may hold writes that haven't reached the bucket: stop \
+         the server and its modules, wait a minute and run this again"
+    } else if left.reason.contains("::") || left.reason.contains(" step ") {
+        "changed or deleted meanwhile"
+    } else {
+        &left.reason
+    }
 }
 
 /// As stored; `0` if there is nothing at `key`.
@@ -172,7 +196,7 @@ async fn rewrite(backend: &dyn Backend, cipher: &Cipher) -> Result<Outcome> {
         warn!(
             step = left.step.name(),
             key = left.key,
-            reason = left.reason,
+            reason = why_left(left),
             "left as an older release stored it"
         );
         outcome.incomplete += 1;

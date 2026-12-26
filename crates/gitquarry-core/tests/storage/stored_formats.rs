@@ -9,7 +9,7 @@ use gitquarry_core::storage::Backend;
 use gitquarry_core::storage::remote::Remote;
 use gitquarry_core::storage::uid::Uid;
 use gitquarry_test_support::backend;
-use s3db_crypto::{Cipher, CipherAlgorithm, SealedLayout};
+use s3db_crypto::{Cipher, CipherAlgorithm, CompressionStrategy, SealedLayout};
 use std::sync::Arc;
 
 const KEY: [u8; 32] = [1; 32];
@@ -268,4 +268,56 @@ async fn an_object_counts_its_own_size_in_either_format() {
 
     assert_eq!((ours.bytes, theirs.bytes), (size, size));
     assert!(bucket.remote().lfs_object_exists(OID).await.unwrap());
+}
+
+/// s3db has a finding for each collection, all for the same step.
+#[tokio::test]
+async fn the_dry_run_names_each_step_once() {
+    let bucket = Bucket::new();
+    bucket.uploaded_by_the_previous_release().await;
+    for key in [
+        ".conf/users/.deleted/one.json",
+        ".conf/users/.deleted/two.json",
+        ".conf/groups/.deleted/three.json",
+    ] {
+        let tombstone = serde_json::json!({ "deleted_at_ms": 1, "purge_state": "Purged", "restore_etag": null });
+        let record = rmp_serde::to_vec_named(&tombstone).unwrap();
+        let sealed = bucket.cipher.seal(key, &record, CompressionStrategy::None).unwrap();
+        let _ = bucket.backend.put_cas(key, sealed, None).await.unwrap();
+    }
+
+    let planned = migrations::plan(&bucket.backend, &bucket.cipher, Step::Contract)
+        .await
+        .unwrap();
+
+    let summary = &planned.last().unwrap().1.summary;
+    assert_eq!(summary.matches("move-tombstones").count(), 1, "{summary}");
+}
+
+/// The spool of a server that is still up can hide a write in the older format,
+/// and only stopping it tells.
+#[test]
+fn a_running_server_leaves_it_pending_and_the_log_says_to_stop_it() {
+    let logged = gitquarry_test_support::warnings(|| {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let bucket = Bucket::new();
+            bucket.uploaded_by_the_previous_release().await;
+            let spool = bucket.dir.path().join("spool");
+            let server = s3db::SpooledBackend::new(Arc::clone(&bucket.backend), &spool);
+            let _ = server.put_cas("avatars/one", b"x".to_vec(), None).await.unwrap();
+            let command: Arc<dyn Backend> = Arc::new(s3db::SpooledBackend::new(Arc::clone(&bucket.backend), &spool));
+
+            let applied = migrations::run_pending(&command, &bucket.cipher, Step::Contract)
+                .await
+                .unwrap();
+
+            assert_eq!(applied.last().unwrap().1.incomplete, 1, "{applied:?}");
+            assert_eq!(bucket.revision().await.0, PREVIOUS_RELEASE_REVISION);
+        });
+    });
+    assert!(logged.contains("stop the server and its modules"), "{logged}");
 }

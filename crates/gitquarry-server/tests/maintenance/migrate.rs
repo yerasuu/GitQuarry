@@ -118,6 +118,53 @@ async fn the_contract_step_lists_then_applies_once() {
     assert!(log.contains("nothing pending"), "{log}");
 }
 
+/// What an operator reads after a contract step that stopped halfway, and what
+/// the audit trail keeps of it.
+#[tokio::test]
+async fn an_incomplete_contract_step_fails_and_says_so_everywhere() {
+    let dir = tempfile::tempdir().unwrap();
+    let (config, bucket) = started_bucket(dir.path()).await;
+    {
+        let backend = gitquarry_test_support::backend(&bucket);
+        let _ = backend
+            .put_cas(".conf/groups/damaged.json", b"not a sealed record".to_vec(), None)
+            .await
+            .unwrap();
+    }
+
+    let out = migrate(&config, &["--contract"]);
+    assert!(out.status.success(), "{}", log_of(&out));
+    let log = log_of(&out);
+    assert!(log.contains("stop the server and its modules"), "{log}");
+
+    let out = migrate(&config, &["--contract", "--apply", "--previous-release-retired"]);
+    let log = log_of(&out);
+    assert_eq!(out.status.code(), Some(1), "{log}");
+    for line in [
+        "migration 1 (group-members) is incomplete and stays pending: 1 item(s) were left alone",
+        "stop the server and its modules",
+    ] {
+        assert!(log.contains(line), "missing {line:?} in:\n{log}");
+    }
+
+    let backend = gitquarry_test_support::backend(&bucket);
+    let cipher = gitquarry_core::crypto::bootstrap::get_or_create_cipher(backend.as_ref(), "hunter2")
+        .await
+        .unwrap();
+    let entries = gitquarry_core::storage::audit::list_recent(&backend, &cipher)
+        .await
+        .unwrap();
+    let details: Vec<_> = entries
+        .iter()
+        .filter(|e| e.action == "instance.migrate")
+        .filter_map(|e| e.detail.as_deref())
+        .collect();
+    assert_eq!(
+        details,
+        ["contract step incomplete: 0 migration(s) applied; 1 (group-members) left 1 item(s) and stays pending"]
+    );
+}
+
 /// A contract apply lands in the audit trail as `instance.migrate`, naming
 /// the actor from `GITQUARRY_ACTOR` (a deploy wrapper names its driver); a
 /// rolling apply, which every ordinary startup runs, records nothing.

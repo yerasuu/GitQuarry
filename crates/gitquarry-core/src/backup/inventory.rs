@@ -256,7 +256,11 @@ fn classify_conf(rest: &str) -> Class {
     ) {
         return Class::Entities;
     }
-    if rest.starts_with("users/")
+    // s3db's record of the objects it sealed again, by the bytes stored: a
+    // delete that was interrupted needs it to tell the object it was for, also
+    // in a replica, which holds those same bytes.
+    if rest.starts_with("reencrypted/")
+        || rest.starts_with("users/")
         || rest.starts_with("groups/")
         || rest.starts_with("pat/")
         || rest.starts_with("passkeys/")

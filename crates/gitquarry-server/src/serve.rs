@@ -613,7 +613,7 @@ pub async fn run(rest: &[String]) -> Result<()> {
         warn!(
             migrations = names.join(", "),
             "{} contract migration(s) pending: run `{CONTRACT_COMMAND}` once no process of the previous release \
-             remains",
+             remains, with this server and its modules stopped",
             waiting.len()
         );
     }
