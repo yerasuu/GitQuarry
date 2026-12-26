@@ -7,6 +7,7 @@
 //! client's own copies of those headers, its cookies, a path that climbs
 //! out of `/_api/*`, or a mutation whose CSRF token core never checked.
 
+use super::webui_api_late_body::late;
 use axum::body::{Body, Bytes};
 use axum::extract::{ConnectInfo, State};
 use axum::http::{HeaderMap, Request, StatusCode, header};
@@ -536,6 +537,44 @@ async fn a_peers_mutation_is_forwarded_only_with_this_session_s_csrf_token() {
         "the form must ride through byte-for-byte"
     );
     assert_eq!(got.header("content-type"), Some("application/x-www-form-urlencoded"));
+}
+
+/// Federation takes core's word for who asks, so core has to ask itself once
+/// the form is in.
+#[tokio::test]
+async fn a_form_for_federation_is_judged_when_all_of_it_is_in() {
+    for path in ["/_peers", "/_account/tokens"] {
+        for closed in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let (ctx, app, mut rx) = wired(dir.path()).await;
+            user(&ctx, "alice", true).await;
+            let Session { cookie, csrf } = Session::login(&app, "alice").await;
+            let close_sessions = async move {
+                if closed {
+                    let locale = gitquarry_i18n::Locale::En;
+                    let _ =
+                        gitquarry_core::auth::domain::user::set_password(&ctx, "alice", Some("another one"), locale)
+                            .await
+                            .unwrap();
+                }
+            };
+            let request = Request::post(path)
+                .header(header::COOKIE, cookie)
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .body(late(format!("action=create&csrf={csrf}"), close_sessions))
+                .unwrap();
+
+            let page = send(&app, request).await;
+
+            if closed {
+                assert_nothing_forwarded(&mut rx, path);
+                assert!(page.location().starts_with("/_login"), "{path}: {}", page.status);
+            } else {
+                assert_eq!(page.status, StatusCode::CREATED, "{path}: {}", page.body);
+                assert_eq!(received(&mut rx).header("x-gitquarry-user"), Some("alice"));
+            }
+        }
+    }
 }
 
 /// Federation's credential storage is keyed by uid, so `/_account/tokens`

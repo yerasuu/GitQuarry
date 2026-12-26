@@ -1,8 +1,11 @@
-//! Shared auth guard: "is anyone logged in".
+//! Shared auth guard: "is anyone logged in", and what makes it ask again.
 
 use super::escaping::url_encode;
+use crate::auth::web::login::CURRENT_USER_MEMO;
 use axum::http::HeaderMap;
 use axum::response::{IntoResponse, Redirect, Response};
+use gitquarry_core::app::{AppContext, REQUEST_BACKEND};
+use std::cell::RefCell;
 
 /// `Ok(user)` for any logged-in session, admin or not — shared by every
 /// `/_account/*` self-service section ([`crate::auth::web::security`],
@@ -27,6 +30,15 @@ pub(crate) async fn require_login(
             Redirect::to(&format!("/_login?return_to={}", url_encode(return_to_page))).into_response(),
         )),
     }
+}
+
+/// Runs `work` with nothing remembered of what the request has read so far, the
+/// session's account included. For what comes after a body: its sender decides
+/// how long it takes, and what let the request in may have been taken away
+/// meanwhile. `work` has to check all of it itself, [`require_login`] first.
+pub(crate) async fn by_what_is_stored_now<T>(ctx: &AppContext, work: impl Future<Output = T>) -> T {
+    let work = REQUEST_BACKEND.scope(ctx.latest_backend(), work);
+    CURRENT_USER_MEMO.scope(RefCell::new(None), work).await
 }
 
 /// The `GET` fallback of a POST-only `/_<target>/{*repo}` route: back to the

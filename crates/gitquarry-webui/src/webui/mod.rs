@@ -138,7 +138,7 @@ pub(crate) mod escaping;
 pub(crate) mod federation_client;
 mod federation_proxy;
 mod flash;
-mod guards;
+pub(crate) mod guards;
 mod locale_pref;
 mod loopback_url;
 mod page_chrome;
@@ -358,6 +358,8 @@ fn tracker_routes(router: Router<Arc<AppContext>>, ctx: &Arc<AppContext>) -> Rou
 /// repo's issues again, so without this one between two listings undoes
 /// whatever the tracker keeps to answer the second. A request with no
 /// session passes: its handler turns it away before calling the tracker.
+///
+/// The form is still to come, so the handler asks again whose session it is.
 #[cfg(feature = "tracker")]
 async fn limit_tracker_writes(
     State(ctx): State_,
@@ -369,7 +371,7 @@ async fn limit_tracker_writes(
     {
         return AppError::over_rate_limit(effective_locale(&ctx, req.headers()).await);
     }
-    next.run(req).await
+    guards::by_what_is_stored_now(&ctx, next.run(req)).await
 }
 
 /// What a program calls rather than a browser: the APIs, packages, raw

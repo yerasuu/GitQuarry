@@ -8,6 +8,7 @@
 
 use super::login;
 use crate::webui::PreEscaped;
+use crate::webui::guards::by_what_is_stored_now;
 use crate::webui::{
     AppError, State_, account_settings_page, csrf_field, effective_locale, federation_ui_active, field,
     layout_for_viewer, require_csrf, require_login, settings_section,
@@ -306,10 +307,9 @@ pub(crate) async fn handler_avatar_upload_post(
     // The session lives in the request headers, so this guard needs nothing
     // from the body — unlike `require_csrf` below, whose token is itself a
     // multipart field and so can only be checked once the body is parsed.
-    let me = match require_login(&ctx, &headers, "/_account/profile").await {
-        Ok(u) => u,
-        Err(resp) => return Ok(*resp),
-    };
+    if let Err(resp) = require_login(&ctx, &headers, "/_account/profile").await {
+        return Ok(*resp);
+    }
     let mut csrf = String::new();
     let mut uploaded: Option<Vec<u8>> = None;
 
@@ -347,8 +347,23 @@ pub(crate) async fn handler_avatar_upload_post(
             _ => {}
         }
     }
+    by_what_is_stored_now(&ctx, store_avatar(&ctx, &headers, &csrf, uploaded, locale)).await
+}
 
-    require_csrf(&headers, &csrf)?;
+/// The rest of [`handler_avatar_upload_post`] once the whole form is in, for
+/// whoever the session is of by then.
+async fn store_avatar(
+    ctx: &AppContext,
+    headers: &HeaderMap,
+    csrf: &str,
+    uploaded: Option<Vec<u8>>,
+    locale: gitquarry_i18n::Locale,
+) -> Result<Response, AppError> {
+    let me = match require_login(ctx, headers, "/_account/profile").await {
+        Ok(u) => u,
+        Err(resp) => return Ok(*resp),
+    };
+    require_csrf(headers, csrf)?;
 
     let buf = uploaded.ok_or_else(|| {
         AppError::bad_request(anyhow::anyhow!(
@@ -370,10 +385,10 @@ pub(crate) async fn handler_avatar_upload_post(
         .into_temp_path();
     tokio::fs::write(&tmp, &buf).await?;
 
-    let saved = domain::user::set_avatar(&ctx, &me.username, content_type, &tmp, locale)
+    let saved = domain::user::set_avatar(ctx, &me.username, content_type, &tmp, locale)
         .await
         .map_err(AppError::bad_request)?;
-    require_saved(saved, &headers, locale)?;
+    require_saved(saved, headers, locale)?;
 
     gitquarry_core::storage::audit::record(
         ctx.backend().as_ref(),

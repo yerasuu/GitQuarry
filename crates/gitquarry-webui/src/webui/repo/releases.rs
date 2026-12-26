@@ -10,6 +10,7 @@
 
 use crate::auth::web::login;
 use crate::webui::PreEscaped;
+use crate::webui::guards::by_what_is_stored_now;
 use crate::webui::page_chrome::{HeaderExtras, header_bar};
 use crate::webui::{
     AppError, State_, csrf_field, effective_density, effective_locale, effective_theme, layout, markdown, non_empty,
@@ -709,15 +710,22 @@ async fn read_text_field(
     String::from_utf8(bytes).map_err(|e| AppError::bad_request(anyhow::anyhow!("{e}")))
 }
 
-/// `POST /_releases/asset_upload/{repo}`: multipart upload. Every text field (
-/// `tag`/`csrf`) is read first, the `file` field's bytes are streamed into a
-/// [`release::Spool`] — never fully buffered in memory. Login/CSRF/
+/// What the upload form sends, its file already in a scratch file.
+#[derive(Default)]
+struct AssetForm {
+    tag: String,
+    csrf: String,
+    signature: String,
+    file: Option<(String, release::SpooledAsset)>,
+}
+
+/// `POST /_releases/asset_upload/{repo}`: multipart upload. The `file` field's
+/// bytes are streamed into a [`release::Spool`], never fully buffered in memory.
 /// A session is required *before* the body is touched: an anonymous client
 /// could otherwise make the server write [`release::MAX_ASSET_BYTES`] to disk
 /// per request just by opening one, and the cap bounds a single upload, not
-/// how many an attacker may start. CSRF and the write-permission check stay
-/// after the drain — `csrf` is a body field, and multipart fields can only
-/// be read in the order the client sent them.
+/// how many an attacker may start. Whether the upload is taken is only decided
+/// after the drain, by [`store_upload`].
 pub(crate) async fn handler_upload_asset_post(
     State(ctx): State_,
     Path(repo): Path<String>,
@@ -728,14 +736,10 @@ pub(crate) async fn handler_upload_asset_post(
     // Headers alone answer "is anyone logged in", so this doesn't have to
     // wait for the body — and it must not: everything below writes the
     // uploaded bytes to disk.
-    let me = match require_login(&ctx, &headers, &format!("/{}", url_encode(&repo))).await {
-        Ok(u) => u,
-        Err(resp) => return Ok(*resp),
-    };
-    let mut tag = String::new();
-    let mut csrf = String::new();
-    let mut signature = String::new();
-    let mut uploaded: Option<(String, release::SpooledAsset)> = None;
+    if let Err(resp) = require_login(&ctx, &headers, &format!("/{}", url_encode(&repo))).await {
+        return Ok(*resp);
+    }
+    let mut form = AssetForm::default();
 
     while let Some(mut field) = multipart.next_field().await.map_err(|e| {
         AppError::bad_request(anyhow::anyhow!(
@@ -744,9 +748,9 @@ pub(crate) async fn handler_upload_asset_post(
         ))
     })? {
         match field.name() {
-            Some("tag") => tag = read_text_field(field, locale).await?,
-            Some("csrf") => csrf = read_text_field(field, locale).await?,
-            Some("signature") => signature = read_text_field(field, locale).await?,
+            Some("tag") => form.tag = read_text_field(field, locale).await?,
+            Some("csrf") => form.csrf = read_text_field(field, locale).await?,
+            Some("signature") => form.signature = read_text_field(field, locale).await?,
             Some("file") => {
                 let filename = validate::validate_asset_filename(field.file_name().unwrap_or(""))
                     .map_err(AppError::bad_request)?;
@@ -765,16 +769,37 @@ pub(crate) async fn handler_upload_asset_post(
                         }
                     })?;
                 }
-                uploaded = Some((filename, spool.finish().await?));
+                form.file = Some((filename, spool.finish().await?));
             }
             _ => {}
         }
     }
+    by_what_is_stored_now(&ctx, store_upload(&ctx, &headers, &repo, form, locale)).await
+}
 
-    require_csrf(&headers, &csrf)?;
-    let (resolved, name) = require_write_target(&ctx, &headers, &me, &repo, locale).await?;
+/// The rest of [`handler_upload_asset_post`] once the whole form is in, which
+/// can take hours: whose session it is and what they may do is asked here.
+async fn store_upload(
+    ctx: &AppContext,
+    headers: &HeaderMap,
+    repo: &str,
+    form: AssetForm,
+    locale: gitquarry_i18n::Locale,
+) -> Result<Response, AppError> {
+    let me = match require_login(ctx, headers, &format!("/{}", url_encode(repo))).await {
+        Ok(u) => u,
+        Err(resp) => return Ok(*resp),
+    };
+    let AssetForm {
+        tag,
+        csrf,
+        signature,
+        file,
+    } = form;
+    require_csrf(headers, &csrf)?;
+    let (resolved, name) = require_write_target(ctx, headers, &me, repo, locale).await?;
 
-    let (filename, spooled) = uploaded.ok_or_else(|| {
+    let (filename, spooled) = file.ok_or_else(|| {
         AppError::bad_request(anyhow::anyhow!(
             "{}",
             gitquarry_i18n::shared::release::missing_file_to_upload(locale)
@@ -783,7 +808,7 @@ pub(crate) async fn handler_upload_asset_post(
     let tag = tag.trim();
     validate::validate_rev(tag).map_err(AppError::bad_request)?;
     let signature = non_empty(validate::normalize_newlines(&signature).into_owned());
-    let _room = release::hold_asset_room(&ctx, &resolved, spooled.size, locale)
+    let _room = release::hold_asset_room(ctx, &resolved, spooled.size, locale)
         .await
         .map_err(|e| {
             if release::Rejection::of(&e).is_some() {
@@ -793,7 +818,7 @@ pub(crate) async fn handler_upload_asset_post(
             }
         })?;
     let cas = release::add_asset(
-        &ctx,
+        ctx,
         &resolved,
         release::NewAsset {
             tag,

@@ -2,7 +2,7 @@
 //! through taken away by another process meanwhile: it is judged by what is
 //! stored once the body is in.
 
-use axum::body::Body;
+use axum::body::{Body, Bytes};
 use axum::http::{Request, StatusCode, header};
 use gitquarry_core::app::{AppContext, ResolvedRepo};
 use gitquarry_core::auth::access;
@@ -27,16 +27,16 @@ enum Loss {
 
 const LOSSES: [Loss; 4] = [Loss::Nothing, Loss::Token, Loss::Account, Loss::Grant];
 
-struct World {
+pub(super) struct World {
     _dir: tempfile::TempDir,
     /// Another process on the same bucket.
-    elsewhere: Arc<AppContext>,
-    proj: Arc<ResolvedRepo>,
-    app: axum::Router,
+    pub(super) elsewhere: Arc<AppContext>,
+    pub(super) proj: Arc<ResolvedRepo>,
+    pub(super) app: axum::Router,
 }
 
 /// `alice/proj`, with a release of `v1`, that `bob` maintains.
-async fn world() -> World {
+pub(super) async fn world() -> World {
     let dir = tempfile::tempdir().unwrap();
     let elsewhere = ctx(&dir.path().join("elsewhere"));
     account(&elsewhere, "alice", None).await;
@@ -116,10 +116,10 @@ impl World {
 
 /// `body`, sent once `first` is over. In a task of its own, or the other process
 /// would write through the request's caches.
-fn late(body: &'static str, first: impl Future<Output = ()> + Send + 'static) -> Body {
+pub(super) fn late(body: impl Into<Bytes> + Send + 'static, first: impl Future<Output = ()> + Send + 'static) -> Body {
     Body::from_stream(futures::stream::once(async move {
         tokio::spawn(first).await.unwrap();
-        Ok::<_, Infallible>(body)
+        Ok::<_, Infallible>(body.into())
     }))
 }
 

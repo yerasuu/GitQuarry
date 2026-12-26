@@ -28,7 +28,7 @@
 //! router requires it (its own `web` module doc comment explains why: core
 //! is the only legitimate caller of any route on that port).
 
-use super::guards::require_login;
+use super::guards::{by_what_is_stored_now, require_login};
 use super::loopback_url::{self, LoopbackUrlError};
 use super::{
     AppError, State_, account_settings_page, admin_header, csrf_field, effective_locale, federation_ui_active,
@@ -445,6 +445,26 @@ async fn capped_body(req: Request) -> Result<Bytes, Box<Response>> {
         .map_err(|_| Box::new((StatusCode::PAYLOAD_TOO_LARGE, "request body too large").into_response()))
 }
 
+/// `page` with the form of `req` in memory, judged by what is stored once all of
+/// it is in. The caller has checked the session already, so that nobody else's
+/// body is read; `page` checks it again.
+async fn once_its_form_is_in(
+    ctx: Arc<AppContext>,
+    req: Request,
+    page: impl AsyncFnOnce(State_, Request) -> Result<Response, AppError>,
+) -> Result<Response, AppError> {
+    if req.method().is_safe() {
+        return page(State(ctx), req).await;
+    }
+    let (parts, body) = req.into_parts();
+    let body = match capped_body(Request::new(body)).await {
+        Ok(body) => body,
+        Err(resp) => return Ok(*resp),
+    };
+    let req = Request::from_parts(parts, body.into());
+    by_what_is_stored_now(&ctx, page(State(Arc::clone(&ctx)), req)).await
+}
+
 pub(crate) async fn proxy_public(State(ctx): State_, req: Request) -> Response {
     let Some(federation) = &ctx.federation else {
         return federation_unavailable();
@@ -492,6 +512,13 @@ pub(crate) async fn proxy_public(State(ctx): State_, req: Request) -> Response {
 /// embeds a token core's own `require_csrf` will accept on the follow-up
 /// POST).
 pub(crate) async fn proxy_peers(State(ctx): State_, req: Request) -> Result<Response, AppError> {
+    if let Some(resp) = require_admin_or_federation_moderator(&ctx, req.headers(), "/_peers").await {
+        return Ok(resp);
+    }
+    once_its_form_is_in(ctx, req, peers_page).await
+}
+
+async fn peers_page(State(ctx): State_, req: Request) -> Result<Response, AppError> {
     let headers = req.headers().clone();
     if let Some(resp) = require_admin_or_federation_moderator(&ctx, &headers, "/_peers").await {
         return Ok(resp);
@@ -551,6 +578,13 @@ pub(crate) async fn proxy_peers(State(ctx): State_, req: Request) -> Result<Resp
 /// storage is keyed by uid, not username (see `gitquarry-federation`'s own
 /// `access::peer_tokens` doc comment).
 pub(crate) async fn proxy_tokens(State(ctx): State_, req: Request) -> Result<Response, AppError> {
+    if let Err(resp) = require_login(&ctx, req.headers(), "/_account/tokens").await {
+        return Ok(*resp);
+    }
+    once_its_form_is_in(ctx, req, tokens_page).await
+}
+
+async fn tokens_page(State(ctx): State_, req: Request) -> Result<Response, AppError> {
     let headers = req.headers().clone();
     let user = match require_login(&ctx, &headers, "/_account/tokens").await {
         Ok(u) => u,
