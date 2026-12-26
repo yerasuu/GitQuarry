@@ -451,7 +451,9 @@ pub struct DeletedIncompletely;
 
 impl std::fmt::Display for DeletedIncompletely {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("the publish mirror is deleted, but something of it is still in the bucket")
+        f.write_str(
+            "the publish mirror is deleted, but something of it, or of one deleted before, is still in the bucket",
+        )
     }
 }
 
@@ -484,7 +486,10 @@ pub async fn delete(ctx: &AppContext, uid: &Uid, mirror_id: &str) -> Result<()> 
     forget_deleted_history(backend.as_ref(), &collection)
         .await
         .context(DeletedIncompletely)
-        .context("forgetting the deleted publish mirror's archived copies")?;
+        .context(
+            "the publish mirror is deleted, but a sealed copy of its tokens, or of those of one deleted before, \
+             is still in the bucket",
+        )?;
     log_deleted
         .context(DeletedIncompletely)
         .context("the publish mirror is deleted, but its run log is still in the bucket")

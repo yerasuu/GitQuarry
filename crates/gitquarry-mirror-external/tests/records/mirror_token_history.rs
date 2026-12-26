@@ -10,6 +10,7 @@ use gitquarry_mirror_external::access::{self, ExternalMirror};
 use gitquarry_mirror_external::domain::{self, DeleteConfirmation};
 use gitquarry_mirror_external::publish::{self, MirrorToken, PublishMirror};
 use gitquarry_test_support::ctx;
+use gitquarry_test_support::undeletable::refusing_deletes;
 
 const OLD_TOKEN: &str = "ghp_old-token-336-must-vanish";
 const NEW_TOKEN: &str = "ghp_new-token-336";
@@ -198,4 +199,48 @@ async fn replacing_a_publish_mirrors_tokens_leaves_no_copy_of_the_old_ones() {
         keys_holding(&ctx, &uid, "publish-mirrors", OLD_TOKEN).await,
         Vec::<String>::new()
     );
+}
+
+/// The purge is of every deleted mirror's copies, so what stays may be of one
+/// deleted before.
+#[tokio::test]
+async fn a_copy_left_in_the_bucket_is_not_said_to_be_of_the_mirror_just_deleted() {
+    let root = tempfile::tempdir().unwrap();
+    let plain = ctx(root.path());
+    let uid = plain.create_repo("alice/mirrored").await.unwrap().unwrap().uid;
+    let (old, old_publish) = (external(&plain, &uid).await, publish_mirror(&plain, &uid).await);
+    access::delete_external_mirror(plain.backend().as_ref(), &plain.cipher, &uid, &old.id)
+        .await
+        .unwrap();
+    s3db::Collection::new_owned(format!("{REPOS_PREFIX}/{uid}/publish-mirrors"))
+        .without_history()
+        .delete(plain.backend().as_ref(), &plain.cipher, &old_publish.id)
+        .await
+        .unwrap();
+    let (mirror, publish) = (external(&plain, &uid).await, publish_mirror(&plain, &uid).await);
+
+    let ctx = refusing_deletes(plain, &format!("{REPOS_PREFIX}/{uid}/mirrors/.history/{}/", old.id));
+    let external = domain::delete(&ctx, &uid, &mirror.id, DeleteConfirmation::Unconfirmed).await;
+    let ctx = refusing_deletes(
+        ctx,
+        &format!("{REPOS_PREFIX}/{uid}/publish-mirrors/.history/{}/", old_publish.id),
+    );
+    let published = publish::delete(&ctx, &uid, &publish.id).await;
+
+    let external = external.unwrap_err();
+    assert!(external.is::<domain::DeletedIncompletely>(), "{external:#}");
+    let published = published.unwrap_err();
+    assert!(published.is::<publish::DeletedIncompletely>(), "{published:#}");
+    for error in [external, published] {
+        for said in error
+            .chain()
+            .map(ToString::to_string)
+            .filter(|said| said.contains("deleted"))
+        {
+            assert!(
+                said.contains("deleted before") || said.contains("deleted entr"),
+                "{said}"
+            );
+        }
+    }
 }
