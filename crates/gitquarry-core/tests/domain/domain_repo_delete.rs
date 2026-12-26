@@ -242,6 +242,51 @@ async fn restore_is_refused_while_a_purge_claims_the_repo() {
     assert!(!resolved.remote.exists().await.unwrap());
 }
 
+/// The index is what gets a deleted repo purged, so one off it stays for good.
+#[tokio::test]
+async fn a_repo_deleted_a_moment_ago_by_another_process_stays_in_the_sweeps_index() {
+    let dir = tempfile::tempdir().unwrap();
+    let elsewhere = gitquarry_test_support::ctx(dir.path());
+    let ctx = Arc::new(gitquarry_core::app::AppContext {
+        backend: Arc::new(s3db::CachedBackend::new(
+            elsewhere.backend(),
+            s3db::CacheConfig::default(),
+        )),
+        cipher: Arc::clone(&elsewhere.cipher),
+        ..gitquarry_test_support::ctx(&dir.path().join("server"))
+    });
+    let deleted = repo::create(&elsewhere, "team/deleted", None, None, None, Visibility::Public)
+        .await
+        .unwrap()
+        .unwrap();
+    // What the sweep drops from the index, which tells that it has ended.
+    let live = repo::create(&elsewhere, "team/live", None, None, None, Visibility::Public)
+        .await
+        .unwrap()
+        .unwrap();
+    ctx.remote_for_uid(&deleted.uid).get_repo_config().await.unwrap();
+    repo::delete(&elsewhere, &deleted, "team/deleted").await.unwrap();
+    storage::settings::set_deleted_index(elsewhere.backend().as_ref(), &elsewhere.cipher, &live.uid, true).await;
+
+    let sweep = tokio::spawn(deleted_repo_sweep::run_periodic_sweep(Arc::clone(&ctx)));
+    let index = || async {
+        storage::settings::list_deleted_repo_uids(elsewhere.backend().as_ref())
+            .await
+            .unwrap()
+    };
+    let ended = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        while index().await.contains(&live.uid) {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        // The sweep may take the other one after this one.
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    })
+    .await;
+    sweep.abort();
+    ended.expect("the sweep never looked at the index");
+    assert_eq!(index().await, std::slice::from_ref(&deleted.uid));
+}
+
 #[tokio::test]
 async fn sweep_purges_only_repos_past_their_grace_window() {
     let dir = tempfile::tempdir().unwrap();

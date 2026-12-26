@@ -49,11 +49,10 @@ async fn sweep_once(ctx: &AppContext) -> Result<()> {
         return Ok(());
     }
     for uid in storage::settings::list_deleted_repo_uids(backend.as_ref()).await? {
-        let resolved = ResolvedRepo {
-            remote: ctx.remote_for_uid(&uid),
-            uid: uid.clone(),
-        };
-        let found = match resolved.remote.find_repo_config().await {
+        // Past the caches: a config from before another process deleted the repo
+        // would take it off the index, and nothing would ever purge it.
+        let latest = ctx.latest_backend();
+        let found = match storage::settings::find_repo_config(latest.as_ref(), uid.as_str(), &ctx.cipher).await {
             Ok(found) => found,
             Err(e) => {
                 warn!(%uid, error = %e, "deleted-repo sweep: couldn't read config");
@@ -74,6 +73,10 @@ async fn sweep_once(ctx: &AppContext) -> Result<()> {
         if domain::repo::grace_seconds_remaining(deleted_at) > 0 {
             continue;
         }
+        let resolved = ResolvedRepo {
+            remote: ctx.remote_for_uid(&uid),
+            uid: uid.clone(),
+        };
         // At the etag whose grace was just checked: a repo restored and
         // deleted again since has a fresh grace window, and the next tick
         // judges that one.
