@@ -499,7 +499,9 @@ pub struct ArchivedTokenKept;
 
 impl std::fmt::Display for ArchivedTokenKept {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("token revoked, but a sealed copy of its hash is still in the bucket")
+        f.write_str(
+            "token revoked, but a sealed copy of its hash, or of another revoked token's, is still in the bucket",
+        )
     }
 }
 

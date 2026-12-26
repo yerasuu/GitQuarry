@@ -640,5 +640,8 @@ async fn a_failed_revocation_is_reported_only_if_the_token_is_gone() {
             .unwrap();
         assert_eq!(left.is_empty(), is_reported, "{kept}: {html}");
         assert_eq!(note.is_some(), is_reported, "{kept}: {html}");
+        // The purge is of every revoked token's copies.
+        let says_whose = html.contains("or of another revoked token");
+        assert_eq!(says_whose, is_reported, "{kept}: {html}");
     }
 }

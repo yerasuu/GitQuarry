@@ -74,8 +74,8 @@ msg!(revoke_failed() {
     Locale::En => "couldn't delete the token, it is still active.",
 });
 msg!(revoke_copy_left() {
-    Locale::Es => "token revocado, pero en el bucket queda una copia sellada de su hash.",
-    Locale::En => "token revoked, but a sealed copy of its hash is still in the bucket.",
+    Locale::Es => "token revocado, pero en el bucket queda una copia sellada de su hash o del de otro token revocado.",
+    Locale::En => "token revoked, but a sealed copy of its hash, or of another revoked token's, is still in the bucket.",
 });
 msg!(invalid_entry(entry: &str) {
     Locale::Es => "entrada no válida: {entry}",

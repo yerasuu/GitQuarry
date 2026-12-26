@@ -137,14 +137,14 @@ msg!(token_hash_left() {
     Locale::En => "token revoked, but releasing its hash index failed",
 });
 msg!(token_copy_left() {
-    Locale::Es => "token revocado, pero en el bucket queda una copia sellada de su hash",
-    Locale::En => "token revoked, but a sealed copy of its hash is still in the bucket",
+    Locale::Es => "token revocado, pero en el bucket queda una copia sellada de su hash o del de otro token revocado",
+    Locale::En => "token revoked, but a sealed copy of its hash, or of another revoked token's, is still in the bucket",
 });
 msg!(credential_still_linked() {
     Locale::Es => "no se ha podido borrar la credencial, sigue enlazada",
     Locale::En => "couldn't delete the credential, it is still linked",
 });
 msg!(credential_copy_left() {
-    Locale::Es => "credencial desenlazada, pero en el bucket queda una copia sellada de su secreto",
-    Locale::En => "credential unlinked, but a sealed copy of its secret is still in the bucket",
+    Locale::Es => "credencial desenlazada, pero en el bucket queda una copia sellada de su secreto o del de otra ya desenlazada",
+    Locale::En => "credential unlinked, but a sealed copy of its secret, or of another unlinked one's, is still in the bucket",
 });

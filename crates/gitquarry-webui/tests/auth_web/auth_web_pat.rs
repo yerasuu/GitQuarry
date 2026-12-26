@@ -701,3 +701,39 @@ async fn creating_and_revoking_a_token_is_audited() {
         assert!(!detail.contains(&secret));
     }
 }
+
+/// The purge is of every revoked token's copies, so what stays may be of one
+/// revoked before.
+#[tokio::test]
+async fn a_copy_left_in_the_bucket_is_not_said_to_be_of_the_token_just_revoked() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = gitquarry_test_support::undeletable::refusing_deletes(ctx(dir.path()), ".conf/pat/.history/");
+    user(&ctx, "alice", false).await;
+    let ctx = Arc::new(ctx);
+    let app = gitquarry_webui::webui::router(Arc::clone(&ctx));
+    let alice = Session::login(&app, "alice").await;
+    let owner = gitquarry_core::auth::access::get_user(ctx.backend().as_ref(), &ctx.cipher, "alice")
+        .await
+        .unwrap()
+        .0
+        .unwrap()
+        .uid;
+    let (token, _) = gitquarry_core::auth::domain::pat::create(
+        &ctx,
+        &owner,
+        "ci",
+        std::collections::BTreeMap::from([(
+            gitquarry_core::storage::uid::Uid::new(),
+            gitquarry_core::auth::entities::Permission::Reporter,
+        )]),
+        gitquarry_core::auth::domain::pat::Lifetime::Default,
+    )
+    .await
+    .unwrap()
+    .unwrap();
+
+    let revoke = [("pat_action", "revoke"), ("uid", token.uid.as_str())];
+    let html = alice.post(&app, "/_account/pat", &revoke).await.body;
+
+    assert!(html.contains("or of another revoked token's"), "{html}");
+}
