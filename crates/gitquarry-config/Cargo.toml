@@ -10,6 +10,7 @@ license.workspace = true
 anyhow = { workspace = true }
 async-trait = { workspace = true }
 dirs = { workspace = true }
+gitquarry-wire = { workspace = true }
 s3db = { workspace = true, features = ["streaming"] }
 serde = { workspace = true }
 serde_json = { workspace = true }

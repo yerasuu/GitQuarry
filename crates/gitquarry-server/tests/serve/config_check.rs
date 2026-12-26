@@ -9,6 +9,10 @@ const PASSPHRASE: &str = "passphrase-marker-5b1e9c";
 const WRONG_PASSPHRASE: &str = "wrong-marker-77c2d4";
 const TOKEN: &str = "token-marker-a90f31";
 const MODULE_TOKEN: &str = "module-token-marker-3e6b08";
+/// What the config of `gitquarry-tracker` and `gitquarry-artifacts` needs
+/// besides its two secrets.
+const MODULE_BASE: &str = "driver = \"local\"\nbucket = \"/nonexistent\"\nlisten = \"127.0.0.1:2\"\n\
+                           core_internal_url = \"http://127.0.0.1:1/_internal\"\n";
 const TOKEN_VAR: &str = "GQ_CONFIG_CHECK_TEST_TOKEN";
 
 /// A temp dir holding an empty `files` bucket (the engine whose layout shows
@@ -135,7 +139,11 @@ fn a_good_config_reports_every_check_ok() {
     );
     let config = s.config(&format!("file:{}", secret.display()), &tracker);
     let module = s.path("gitquarry-tracker.toml");
-    write_private(&module, format!("internal_token = {MODULE_TOKEN:?}\n")).unwrap();
+    write_private(
+        &module,
+        format!("{MODULE_BASE}passphrase = {PASSPHRASE:?}\ninternal_token = {MODULE_TOKEN:?}\n"),
+    )
+    .unwrap();
 
     let out = s.check(&config, |cmd| {
         cmd.env(TOKEN_VAR, TOKEN);
@@ -186,7 +194,10 @@ fn a_previous_token_is_reported_and_one_equal_to_the_current_warns() {
     let module = s.path("gitquarry-tracker.toml");
     write_private(
         &module,
-        format!("internal_token = {TOKEN:?}\ninternal_token_previous = {TOKEN:?}\n"),
+        format!(
+            "{MODULE_BASE}passphrase = {PASSPHRASE:?}\ninternal_token = {TOKEN:?}\n\
+             internal_token_previous = {TOKEN:?}\n"
+        ),
     )
     .unwrap();
 
@@ -469,15 +480,15 @@ fn the_federation_module_config_is_held_to_its_own_startup_rules() {
         "driver = \"local\"\nbucket = \"/nonexistent\"\npassphrase = {PASSPHRASE:?}\ninstance_name = \"acme\"\n\
          listen = \"127.0.0.1:2\"\ncore_internal_url = \"http://127.0.0.1:1/_internal\"\ninternal_token = {TOKEN:?}\n"
     );
-    let check_with = |text: &str| {
+    let check_with = |text: &str, status: i32| {
         write_private(&module, text).unwrap();
         let out = s.check(&config, |_| {});
-        assert_eq!(out.status.code(), Some(0), "{}", self::text(&out));
+        assert_eq!(out.status.code(), Some(status), "{}", self::text(&out));
         assert_clean(&out);
         out
     };
 
-    let out = check_with(&good);
+    let out = check_with(&good, 0);
     assert_has(
         &out,
         &format!(
@@ -497,15 +508,85 @@ fn the_federation_module_config_is_held_to_its_own_startup_rules() {
             "own_web_base_url",
         ),
     ] {
-        let out = check_with(&bad);
-        let warned: Vec<String> = stdout_lines(&out)
-            .into_iter()
-            .filter(|l| l.starts_with("warn federation-config: "))
-            .collect();
+        let out = check_with(&bad, 1);
+        let fails = fail_lines(&out);
         assert!(
-            warned.len() == 1 && warned[0].contains(named),
+            fails.len() == 1 && fails[0].starts_with("fail federation-config: ") && fails[0].contains(named),
             "{named}: {}",
             self::text(&out)
+        );
+    }
+}
+
+/// Core and the module are deployed together: a module that can't start is a
+/// failed deploy even though core would come up.
+#[test]
+fn an_enabled_tracker_or_artifacts_that_would_not_start_fails() {
+    for module in ["tracker", "artifacts"] {
+        let s = Setup::new();
+        s.initialise();
+        let section = format!(
+            "\n[{module}]\ninternal_bind = \"127.0.0.1:1\"\ninternal_token = {TOKEN:?}\n\
+             {module}_url = \"http://127.0.0.1:2\"\n"
+        );
+        let config = s.config(PASSPHRASE, &section);
+        let file = s.path(&format!("gitquarry-{module}.toml"));
+        let good = format!("{MODULE_BASE}passphrase = {PASSPHRASE:?}\ninternal_token = {TOKEN:?}\n");
+        for (bad, named) in [
+            (
+                good.replace(&format!("passphrase = {PASSPHRASE:?}\n"), ""),
+                "passphrase",
+            ),
+            (good.replace(PASSPHRASE, ""), "passphrase"),
+            (
+                good.replace(&format!("internal_token = {TOKEN:?}\n"), ""),
+                "internal_token",
+            ),
+            (good.replace("bucket = \"/nonexistent\"\n", ""), "bucket"),
+            (good.replace("127.0.0.1:2", "0.0.0.0:2"), "listen"),
+        ] {
+            write_private(&file, &bad).unwrap();
+            let out = s.check(&config, |_| {});
+            assert_eq!(out.status.code(), Some(1), "{module}, {named}: {}", text(&out));
+            assert_clean(&out);
+            let fails = fail_lines(&out);
+            assert!(
+                fails.len() == 1
+                    && fails[0].starts_with(&format!("fail {module}-config: "))
+                    && fails[0].contains(named),
+                "{module}, {named}: {}",
+                text(&out)
+            );
+        }
+
+        write_private(&file, &good).unwrap();
+        let out = s.check(&config, |_| {});
+        assert_eq!(out.status.code(), Some(0), "{module}: {}", text(&out));
+
+        // Its service unit may be the only place that sets the variable.
+        write_private(
+            &file,
+            good.replace(&format!("{PASSPHRASE:?}"), &format!("\"env:{TOKEN_VAR}\"")),
+        )
+        .unwrap();
+        let out = s.check(&config, |_| {});
+        assert_eq!(out.status.code(), Some(0), "{module}: {}", text(&out));
+        assert!(
+            stdout_lines(&out)
+                .iter()
+                .any(|l| l.starts_with(&format!("warn {module}-config: ")) && l.contains(TOKEN_VAR)),
+            "{module}: {}",
+            text(&out)
+        );
+
+        // The same file with the module off is no reason to stop a deploy.
+        write_private(&file, good.replace(PASSPHRASE, "")).unwrap();
+        let out = s.check(&s.config(PASSPHRASE, ""), |_| {});
+        assert_eq!(out.status.code(), Some(0), "{module}: {}", text(&out));
+        assert!(
+            text(&out).contains(&format!("warn {module}-config: ")),
+            "{}",
+            text(&out)
         );
     }
 }

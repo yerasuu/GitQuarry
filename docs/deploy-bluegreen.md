@@ -84,8 +84,9 @@ Rolling (the default):
 4. **Config check.** `gitquarry config check` with the new binary and the
    instance's config: every `env:`/`file:` secret source resolves, file
    modes pass, each bucket opens with its passphrase, the module sections
-   are valid. It writes nothing; a bucket with no encryption config yet is
-   reported `not initialised` and passes. Any `fail` line (exit 1) refuses
+   are valid, and so are the modules' own configs where the runtime finds
+   them: a module that would refuse to start stops the deploy. It writes
+   nothing; a bucket with no encryption config yet is reported `not initialised` and passes. Any `fail` line (exit 1) refuses
    the release; its `warn` and `fail` lines are shown, never a secret value.
    A release older than the command fails this gate too.
 5. **Data revisions.** `gitquarry migrate` (dry run) with the new binary:

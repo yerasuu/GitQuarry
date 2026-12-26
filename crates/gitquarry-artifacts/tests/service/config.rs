@@ -1,4 +1,4 @@
-use gitquarry_artifacts::config::Config;
+use gitquarry_artifacts::config::{Config, Limits};
 use gitquarry_test_support::warnings;
 
 fn write_config(dir: &std::path::Path, contents: &str) -> std::path::PathBuf {
@@ -73,11 +73,11 @@ fn load_from_applies_limit_defaults_and_overrides() {
     assert_eq!(config.max_blob_bytes, 256 << 20);
     assert_eq!(config.quota_bytes, 10 << 30);
     assert_eq!(config.max_versions_per_package, 1000);
-    assert_eq!(config.limits().max_versions_per_package, 1000);
-    assert_eq!(config.limits().max_packument_bytes, 64 << 20);
-    assert_eq!(config.limits().max_concurrent_downloads, 16);
-    assert_eq!(config.limits().max_concurrent_publishes, 4);
-    assert_eq!(config.limits().download_idle_timeout_secs, 60);
+    assert_eq!(Limits::from(&config).max_versions_per_package, 1000);
+    assert_eq!(Limits::from(&config).max_packument_bytes, 64 << 20);
+    assert_eq!(Limits::from(&config).max_concurrent_downloads, 16);
+    assert_eq!(Limits::from(&config).max_concurrent_publishes, 4);
+    assert_eq!(Limits::from(&config).download_idle_timeout_secs, 60);
     assert_eq!(config.core_timeout_secs, 10);
     assert_eq!(config.core_connect_timeout_secs, 3);
     let config = load(&format!(
@@ -85,9 +85,9 @@ fn load_from_applies_limit_defaults_and_overrides() {
     ))
     .unwrap();
     assert_eq!(config.max_blob_bytes, 1 << 20);
-    assert_eq!(config.limits().max_concurrent_downloads, 1);
-    assert_eq!(config.limits().max_concurrent_publishes, 1024);
-    assert_eq!(config.limits().download_idle_timeout_secs, 3600);
+    assert_eq!(Limits::from(&config).max_concurrent_downloads, 1);
+    assert_eq!(Limits::from(&config).max_concurrent_publishes, 1024);
+    assert_eq!(Limits::from(&config).download_idle_timeout_secs, 3600);
 }
 
 #[test]

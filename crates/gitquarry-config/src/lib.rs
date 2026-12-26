@@ -1,11 +1,13 @@
 //! Where each gitquarry binary finds its TOML config file, and how it reads
-//! one. Each binary keeps its own schema and validation; only the lookup
-//! and the read/parse step, with their error wording, live here, along with
-//! [`Secret`], the type of every secret value in those schemas, and
+//! one. The lookup and the read/parse step, with their error wording, live
+//! here, along with the schemas of the two modules the server doesn't link
+//! ([`tracker`] and [`artifacts`]; the other binaries keep theirs),
+//! [`Secret`], the type of every secret value in those schemas,
 //! [`child_command`], the environment every child process starts from, and
 //! [`open_bucket`], the bucket each config names, and [`open_module_cipher`],
 //! which refuses one written by a release this one can't read.
 
+pub mod artifacts;
 mod bucket;
 mod child_env;
 mod cli;
@@ -15,6 +17,7 @@ mod files_keys;
 mod overrides;
 mod perms;
 mod secret;
+pub mod tracker;
 mod unknown;
 
 use anyhow::{Context, Result, anyhow, bail};

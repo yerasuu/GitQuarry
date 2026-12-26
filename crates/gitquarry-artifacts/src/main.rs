@@ -5,7 +5,7 @@
 //! loopback API (`web::run_server`) until shutdown.
 
 use anyhow::{Context, Result};
-use gitquarry_artifacts::config::Config;
+use gitquarry_artifacts::config::{Config, Limits};
 use gitquarry_artifacts::core_client::CoreClient;
 use gitquarry_artifacts::state::ArtifactsState;
 use gitquarry_artifacts::web;
@@ -69,7 +69,7 @@ async fn run() -> Result<()> {
         backend,
         Arc::new(cipher),
         core,
-        config.limits(),
+        Limits::from(&config),
         config.accepted_tokens(),
     ));
 

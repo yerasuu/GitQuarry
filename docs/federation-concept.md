@@ -150,8 +150,8 @@ background; only a peer with nothing to show is waited for, at most 3 s. At most
 8 peers are asked at once, for at most 30 s per round.
 
 `gitquarry config check` validates core's `[federation]` section and, when it
-finds the module's own config, warns about whatever in it would stop
-`gitquarry-federation` from starting.
+finds the module's own config, fails on whatever in it would stop
+`gitquarry-federation` from starting (a warning while `[federation]` is absent).
 
 ## 4. Roles and who may do what
 

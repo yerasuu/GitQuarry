@@ -246,8 +246,13 @@ Technical notes: [`tag-changelog/v0.8.0.md`](tag-changelog/v0.8.0.md).
   it out needs the right to manage the source namespace.
 - Webhook payloads leave out `head_sha` and `merge_commit_sha` when they
   aren't known.
-- `gitquarry config check` holds `gitquarry-federation.toml` to every rule that
-  binary applies at startup, and warns about the one it breaks.
+- `gitquarry config check`, and with it the deploy, fails when `gitquarry.toml`
+  enables a module whose own config would stop it from starting, such as a
+  `gitquarry-federation.toml` without `instance_name` or a
+  `gitquarry-tracker.toml` without `passphrase`. Each file is held to every
+  rule its binary applies at startup. It is a warning when the module isn't
+  enabled, and when the file or one of its secrets can't be read from where the
+  check runs.
 - A mirror sweep writes all the branches and tags it pulls with one pack and
   one manifest update instead of one of each per ref, so pulling many new tags
   uploads far less. If that write fails, none of them is pulled in that run.

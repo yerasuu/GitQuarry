@@ -1768,6 +1768,7 @@ dependencies = [
  "async-trait",
  "dirs",
  "gitquarry-test-support",
+ "gitquarry-wire",
  "s3db",
  "serde",
  "serde_json",

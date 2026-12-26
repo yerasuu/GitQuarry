@@ -10,12 +10,11 @@
 //! failed, 2 on bad arguments.
 
 use anyhow::{Context, Result};
-use gitquarry_config::{ConfigFile, Secret};
+use gitquarry_config::Secret;
 use gitquarry_core::config::Config;
 use gitquarry_core::crypto::bootstrap;
 use gitquarry_core::storage;
 use gitquarry_wire::without_contents;
-use serde::Deserialize;
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -31,8 +30,14 @@ Validates the configuration without starting the server or writing to any
 bucket: resolves every secret source (env:, file:) and checks file modes as
 startup does, opens each bucket with its passphrase (an uninitialised bucket
 is reported, not created), validates [federation], [tracker] and
-[artifacts], reading the module binaries' own config files when found (what
-would stop gitquarry-federation from starting is a warning), and reports the [webhooks] destination policy and the [mirrors] asset ranges.
+[artifacts], and reports the [webhooks] destination policy and the [mirrors]
+asset ranges.
+
+The config file of each module binary is read too, when found, under the rules
+that binary starts with. What would stop it from starting is a failure if
+gitquarry.toml enables the module, and a warning if it doesn't or if the file
+or one of its secrets is out of reach from here (another user's, or an env:
+variable only the module's service sets). A module's own bucket isn't opened.
 
 PATH defaults to the usual lookup: $GITQUARRY_CONFIG, ./gitquarry.toml, the
 git root's gitquarry.toml, then the user config dir.
@@ -45,25 +50,6 @@ nothing failed, 1 when a check failed, 2 on bad arguments.";
 /// resolved on any table with a `driver` key (see `gitquarry_config`).
 const SECRET_KEYS: [&str; 3] = ["passphrase", "internal_token", "internal_token_previous"];
 const BACKEND_SECRET_KEYS: [&str; 2] = ["access_key_id", "secret_access_key"];
-
-/// The config files the module binaries read, named as in each module
-/// crate's `config.rs`. Of those crates only federation's is linked, for its
-/// config rules ([`load_module`]).
-const FEDERATION_FILE: ConfigFile = ConfigFile {
-    env_var: "GITQUARRY_FEDERATION_CONFIG",
-    local_name: "gitquarry-federation.toml",
-    global_name: "gitquarry-federation.toml",
-};
-const TRACKER_FILE: ConfigFile = ConfigFile {
-    env_var: "GITQUARRY_TRACKER_CONFIG",
-    local_name: "gitquarry-tracker.toml",
-    global_name: "gitquarry-tracker.toml",
-};
-const ARTIFACTS_FILE: ConfigFile = ConfigFile {
-    env_var: "GITQUARRY_ARTIFACTS_CONFIG",
-    local_name: "gitquarry-artifacts.toml",
-    global_name: "gitquarry-artifacts.toml",
-};
 
 #[derive(Clone, Copy)]
 enum Status {
@@ -204,32 +190,39 @@ async fn check(explicit: Option<PathBuf>, report: &mut Report) {
         check_bucket(&config, name, report).await;
     }
 
-    let modules = [
-        (
-            "federation",
-            FEDERATION_FILE,
-            config
-                .federation()
-                .map(|s| (&s.internal_token, s.internal_token_previous.as_ref())),
-        ),
-        (
-            "tracker",
-            TRACKER_FILE,
-            config
-                .tracker()
-                .map(|s| (&s.internal_token, s.internal_token_previous.as_ref())),
-        ),
-        (
-            "artifacts",
-            ARTIFACTS_FILE,
-            config
-                .artifacts()
-                .map(|s| (&s.internal_token, s.internal_token_previous.as_ref())),
-        ),
-    ];
-    for (module, file, section) in modules {
-        check_module(module, &file, section, report);
-    }
+    check_module(
+        "federation",
+        config
+            .federation()
+            .map(|s| (&s.internal_token, s.internal_token_previous.as_ref())),
+        gitquarry_federation::config::Config::resolve_path(),
+        |path| {
+            gitquarry_federation::config::Config::load_from(path).map(|c| (c.internal_token, c.internal_token_previous))
+        },
+        report,
+    );
+    check_module(
+        "tracker",
+        config
+            .tracker()
+            .map(|s| (&s.internal_token, s.internal_token_previous.as_ref())),
+        gitquarry_config::tracker::Config::resolve_path(),
+        |path| {
+            gitquarry_config::tracker::Config::load_from(path).map(|c| (c.internal_token, c.internal_token_previous))
+        },
+        report,
+    );
+    check_module(
+        "artifacts",
+        config
+            .artifacts()
+            .map(|s| (&s.internal_token, s.internal_token_previous.as_ref())),
+        gitquarry_config::artifacts::Config::resolve_path(),
+        |path| {
+            gitquarry_config::artifacts::Config::load_from(path).map(|c| (c.internal_token, c.internal_token_previous))
+        },
+        report,
+    );
 
     let state = if raw.contains_key("webhooks") {
         "valid"
@@ -340,34 +333,41 @@ async fn check_bucket(config: &Config, name: &str, report: &mut Report) {
     }
 }
 
-/// The keys of a module's own config this command reads. A module's file
-/// is informational: whatever is wrong with it is a warning, since that
-/// binary validates it on its own start.
-#[derive(Deserialize)]
-struct ModuleConfig {
-    internal_token: Option<Secret>,
-    internal_token_previous: Option<Secret>,
-}
-
-/// The two tokens in a module's own config, read as its binary would.
-///
-/// `gitquarry-federation` refuses to start on far more than a file that
-/// doesn't parse (an address off loopback, a key it doesn't know), so its own
-/// loader is what reads the file.
-fn load_module(module: &str, file: &ConfigFile, path: &Path) -> Result<ModuleConfig> {
-    if module != "federation" {
-        return file.load(path, "the module's own config");
-    }
-    let config = gitquarry_federation::config::Config::load_from(path)?;
-    Ok(ModuleConfig {
-        internal_token: Some(config.internal_token),
-        internal_token_previous: config.internal_token_previous,
+/// Why the config a module's binary reads can't be judged from here: that
+/// binary may run as another user, or get its `env:` secrets from its own
+/// service unit. `None` when nothing stands in the way.
+fn out_of_reach(path: &Path) -> Option<String> {
+    let denied = |e: &std::io::Error| e.kind() == std::io::ErrorKind::PermissionDenied;
+    let text = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(e) => return denied(&e).then(|| "this user may not read it".to_owned()),
+    };
+    let table = gitquarry_config::parse_table(&text).ok()?;
+    SECRET_KEYS.iter().chain(&BACKEND_SECRET_KEYS).find_map(|key| {
+        let source = table.get(*key)?.as_str()?;
+        if let Some(name) = source.strip_prefix("env:") {
+            return std::env::var_os(name)
+                .is_none()
+                .then(|| format!("`{key}` comes from `{name}`, which is not set in this environment"));
+        }
+        let file = source.strip_prefix("file:")?;
+        std::fs::File::open(file)
+            .is_err_and(|e| denied(&e))
+            .then(|| format!("this user may not read {file}, the source of `{key}`"))
     })
 }
 
 /// `section` is the module's `internal_token` and `internal_token_previous`
-/// in `gitquarry.toml`, `None` when its section is absent.
-fn check_module(module: &str, file: &ConfigFile, section: Option<(&Secret, Option<&Secret>)>, report: &mut Report) {
+/// in `gitquarry.toml`, `None` when its section is absent. `load` reads those
+/// two from the file at `own_path` as the module's binary does at startup, so
+/// what it refuses is what stops that binary.
+fn check_module(
+    module: &str,
+    section: Option<(&Secret, Option<&Secret>)>,
+    own_path: Result<PathBuf>,
+    load: impl FnOnce(&Path) -> Result<(Secret, Option<Secret>)>,
+    report: &mut Report,
+) {
     let state = if section.is_some() { "valid" } else { "absent" };
     report.line(Status::Ok, module, format_args!("[{module}] {state}"));
     if let Some((current, previous)) = section {
@@ -375,34 +375,39 @@ fn check_module(module: &str, file: &ConfigFile, section: Option<(&Secret, Optio
     }
 
     let check = format!("{module}-config");
-    let path = match file.resolve_path() {
-        Ok(path) if path.is_file() => path,
+    let path = match own_path {
+        // Not `is_file`: a file behind a directory this user may not enter
+        // reads as absent there.
+        Ok(path) if path.try_exists().unwrap_or(true) => path,
         Ok(path) => return report.line(Status::Ok, &check, format_args!("not found ({})", path.display())),
         Err(e) => return report.line(Status::Ok, &check, format_args!("not found ({e:#})")),
     };
-    let own = match load_module(module, file, &path) {
+    let (own_token, own_previous) = match load(&path) {
         Ok(own) => own,
-        Err(e) => return report.line(Status::Warn, &check, format_args!("{e:#}")),
+        Err(e) => {
+            if let Some(why) = out_of_reach(&path) {
+                let detail = format_args!("{} couldn't be checked from here: {why}", path.display());
+                return report.line(Status::Warn, &check, detail);
+            }
+            // A module core doesn't call may be half set up, or long gone.
+            let status = if section.is_some() { Status::Fail } else { Status::Warn };
+            return report.line(status, &check, format_args!("{e:#}"));
+        }
     };
-    if let Some(own_token) = &own.internal_token {
-        let file = path.display().to_string();
-        warn_unrotated(&check, &file, own_token, own.internal_token_previous.as_ref(), report);
-    }
-    match (section.map(|(current, _)| current), own.internal_token) {
-        (Some(core), Some(own)) if core.expose() != own.expose() => report.line(
+    let shown = path.display();
+    warn_unrotated(&check, &shown.to_string(), &own_token, own_previous.as_ref(), report);
+    match section {
+        Some((core, _)) if core.expose() != own_token.expose() => report.line(
             Status::Warn,
             &check,
-            format_args!(
-                "{}: internal_token differs from [{module}].internal_token in gitquarry.toml",
-                path.display()
-            ),
+            format_args!("{shown}: internal_token differs from [{module}].internal_token in gitquarry.toml"),
         ),
-        (Some(_), Some(_)) => report.line(
+        Some(_) => report.line(
             Status::Ok,
             &check,
-            format_args!("{}: internal_token matches [{module}]", path.display()),
+            format_args!("{shown}: internal_token matches [{module}]"),
         ),
-        _ => report.line(Status::Ok, &check, format_args!("{}: loads", path.display())),
+        None => report.line(Status::Ok, &check, format_args!("{shown}: loads")),
     }
 }
 
