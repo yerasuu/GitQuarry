@@ -149,6 +149,10 @@ impl Backend for ByKey {
         self.of(key).get_range(key, offset, len).await
     }
 
+    async fn hides_nested_keys(&self) -> anyhow::Result<bool> {
+        self.whole.hides_nested_keys().await
+    }
+
     async fn put_stream(&self, key: &str, source: &Path) -> anyhow::Result<()> {
         self.of(key).put_stream(key, source).await
     }

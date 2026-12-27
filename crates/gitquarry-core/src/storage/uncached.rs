@@ -63,6 +63,10 @@ impl Backend for Uncached {
         self.0.get_range(key, offset, len).await
     }
 
+    async fn hides_nested_keys(&self) -> Result<bool> {
+        self.0.hides_nested_keys().await
+    }
+
     async fn put_stream(&self, key: &str, _source: &Path) -> Result<()> {
         bail!("read-only view of the bucket: {key} not written")
     }
@@ -155,6 +159,10 @@ impl Backend for Latest {
 
     async fn get_range(&self, key: &str, offset: u64, len: u64) -> Result<Vec<u8>> {
         self.inner.get_range(key, offset, len).await
+    }
+
+    async fn hides_nested_keys(&self) -> Result<bool> {
+        self.inner.hides_nested_keys().await
     }
 
     async fn put_stream(&self, key: &str, source: &Path) -> Result<()> {

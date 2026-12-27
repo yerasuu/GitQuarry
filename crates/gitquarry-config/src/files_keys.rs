@@ -65,6 +65,10 @@ impl Backend for CollapsedKeys {
         self.0.list_page(prefix, after, limit).await
     }
 
+    async fn hides_nested_keys(&self) -> Result<bool> {
+        self.0.hides_nested_keys().await
+    }
+
     async fn put_stream(&self, key: &str, source: &Path) -> Result<()> {
         self.0.put_stream(&collapsed(key), source).await
     }
