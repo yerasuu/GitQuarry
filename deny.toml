@@ -4,7 +4,6 @@
 # its reason.
 
 [graph]
-# s3db comes from our own git forge, not crates.io.
 all-features = true
 
 [licenses]
@@ -25,16 +24,14 @@ allow = [
   "MIT-0",
   "CDLA-Permissive-2.0",
 ]
-# Everything vendored in-tree is ours; s3db is our own git dependency.
+# Everything vendored in-tree is ours.
 confidence-threshold = 0.9
 
 [sources]
 unknown-registry = "deny"
 unknown-git = "deny"
 allow-org = { github = [], gitlab = [] }
-allow-git = [
-  "https://git.yerasuu.com/yerasuu/s3db",
-]
+allow-git = []
 
 [advisories]
 version = 2

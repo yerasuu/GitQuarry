@@ -183,7 +183,7 @@ Errors are `{"code", "message", "hint"}`; the codes are listed in
 | Anonymous reads of public packages | Not done: needs package visibility |
 | Deleting: `DELETE /_api/v1/packages/...` (#205) and `npm unpublish`, quota refund, blob reclaim | Done |
 | The rest of `/_api/v1/packages` (list, versions, usage) | Decided (#205), not implemented; same platform and `packages:*` scopes as the delete |
-| Halving a download's temporary disk (#234) | Not done: needs an s3db reader/writer variant of `Backend::get_stream` and `Cipher::open_stream`, tagged in s3db and repinned here |
+| Halving a download's temporary disk (#234) | Not done: needs an s3db reader/writer variant of `Backend::get_stream` and `Cipher::open_stream`, released in s3db first |
 | CI artifacts handoff | Not done: `gitquarry-ci` is not on `develop` (`feature/cicd` is parked), so no job uploads artifacts here |
 | Other ecosystems (Docker/OCI, Maven, PyPI, Helm, NuGet), package visibility, federation read-only browsing | Not designed beyond a sketch; each would be a new format next to `raw` and `npm` |
 

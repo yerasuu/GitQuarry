@@ -69,7 +69,7 @@ More: volumes, shutdown timing, modules and blue/green in [docs/docker.md](docs/
 
 ### From source
 
-Needs Rust 1.98+, network access to the `s3db` dependency (or a release's vendor archive, see [rebuilding a release](docs/release-signing.md#rebuilding-a-release)), and `git`, `ssh-keygen` and `gpg` on `PATH` at runtime.
+Needs Rust 1.98+, network access to crates.io (or a release's vendor archive, see [rebuilding a release](docs/release-signing.md#rebuilding-a-release)), and `git`, `ssh-keygen` and `gpg` on `PATH` at runtime.
 
 ```bash
 cargo build --release -p gitquarry && ./target/release/gitquarry --bucket mybucket
@@ -113,7 +113,7 @@ flowchart LR
     core -.->|"mirrors"| forge["GitHub, GitLab, Codeberg"]
 ```
 
-Every object is sealed with XChaCha20Poly1305 before it is uploaded, with the object's S3 key as associated data, so an object moved to another key fails to open. The key comes from the mandatory `passphrase` through Argon2id with a random per-bucket salt. A wrong passphrase fails once at startup, and a decrypt failure is a hard error, never a fallback to plaintext. Storage is [`s3db`](https://git.yerasuu.com/yerasuu/s3db), a separate project pinned by tag; git packs, LFS objects and release files are stored directly rather than through `s3db`, and refs are updated with compare-and-swap. Details in [docs/architecture.md](docs/architecture.md) and [docs/post-quantum.md](docs/post-quantum.md).
+Every object is sealed with XChaCha20Poly1305 before it is uploaded, with the object's S3 key as associated data, so an object moved to another key fails to open. The key comes from the mandatory `passphrase` through Argon2id with a random per-bucket salt. A wrong passphrase fails once at startup, and a decrypt failure is a hard error, never a fallback to plaintext. Storage is [`s3db`](https://git.yerasuu.com/yerasuu/s3db), a separate project published on crates.io; git packs, LFS objects and release files are stored directly rather than through `s3db`, and refs are updated with compare-and-swap. Details in [docs/architecture.md](docs/architecture.md) and [docs/post-quantum.md](docs/post-quantum.md).
 
 ## Capabilities and limits
 

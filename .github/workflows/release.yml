@@ -19,8 +19,8 @@ name: release
 #   login, then smoke-tested (scripts/smoke-image.sh).
 #
 # Every build is offline, from the dependency sources the `vendor` job writes
-# once; the release publishes them, so a tag can be rebuilt when neither
-# git.yerasuu.com nor crates.io is reachable. `reproducible` builds the
+# once; the release publishes them, so a tag can be rebuilt when crates.io
+# is not reachable. `reproducible` builds the
 # binaries a second time on another runner and fails on a different sha256.
 #
 # Order on a tag: verify -> vendor -> preflight -> image (per arch, pushed by digest) ->
@@ -106,11 +106,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # git.yerasuu.com refuses GitHub's runners (403), so the `s3db`
-      # dependency comes from its public GitHub mirror; Cargo.lock pins the
-      # commit, and cargo fetches through the git CLI.
-      - name: Fetch s3db from its mirror
-        run: git config --global url."https://github.com/yerasuu/s3db".insteadOf https://git.yerasuu.com/yerasuu/s3db
       - name: Vendor the dependencies
         env:
           VERSION: ${{ needs.verify.outputs.version }}

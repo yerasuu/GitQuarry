@@ -47,7 +47,7 @@ Core serves git over ssh and smart-HTTP by running the real `git upload-pack` an
 | `gitquarry-test-support` | Shared fixtures for the integration tests (dev-only) |
 
 The storage engine is [`s3db`](https://git.yerasuu.com/yerasuu/s3db), a
-separate project consumed as a tag-pinned git dependency.
+separate project used from crates.io.
 
 `develop` and `master` carry the core, external mirroring and the optional
 federation, tracker and artifacts modules. The remaining optional module

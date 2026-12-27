@@ -251,9 +251,6 @@ For the image's binaries, copy them out first:
 
 ## Build notes and security
 
-- The image build fetches the `s3db` dependency named in `Cargo.toml` from its
-  own host over HTTPS, anonymously. If that host is down, CI and the release
-  fail; mirroring `s3db` is a later hardening.
 - Workflows use `pull_request` (never `pull_request_target`) and grant no
   token permission by default (`permissions: {}` in `release.yml`); each job
   names what it needs: `id-token` and `attestations: write` on `merge`,

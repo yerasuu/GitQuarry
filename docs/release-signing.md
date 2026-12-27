@@ -163,7 +163,7 @@ scripts/deploy/verify-release.sh --release-dir DIR --tag vX.Y.Z \
 
 A release carries `gitquarry-X.Y.Z-vendor.tar.gz`: every dependency source
 `Cargo.lock` pins, `s3db` included. With it and a checkout of the tag, a build
-needs neither `git.yerasuu.com` nor crates.io. In the `rust:` image the
+doesn't need crates.io. In the `rust:` image the
 builder stage of `deploy/Dockerfile` names (the toolchain, C
 compiler and libc are all part of the sha256):
 
