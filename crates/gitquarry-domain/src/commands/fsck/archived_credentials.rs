@@ -13,7 +13,7 @@ use anyhow::{Context, Result, bail};
 use gitquarry_core::auth::entities::{PersonalAccessToken, User};
 use gitquarry_core::auth::federation_token::forget_revoked_tokens;
 use gitquarry_core::crypto::bootstrap::open_cipher;
-use gitquarry_core::storage::history::{count_deleted_history, forget_deleted_history};
+use gitquarry_core::storage::history::{deleted_history, forget_deleted_history};
 use gitquarry_core::storage::{Backend, REPOS_PREFIX, list_all_keys};
 use gitquarry_wire::without_contents;
 use s3db::{Collection, Entity};
@@ -38,22 +38,34 @@ struct Swept {
     label: &'static str,
     collection: Collection,
     copies: usize,
+    /// Records of when a copy was archived, left without it.
+    lone_times: usize,
+}
+
+impl Swept {
+    fn is_clean(&self) -> bool {
+        self.copies == 0 && self.lone_times == 0
+    }
 }
 
 pub(super) async fn run(backend: &dyn Backend, passphrase: &str, apply: bool) -> Result<()> {
     let found = scan(backend).await?;
     let total: usize = found.iter().map(|swept| swept.copies).sum();
-    info!("total: {total} archived copies of deleted entries");
-    if total == 0 {
+    let lone_times: usize = found.iter().map(|swept| swept.lone_times).sum();
+    info!(
+        "total: {total} archived copies of deleted entries{}",
+        and_times(lone_times)
+    );
+    if total == 0 && lone_times == 0 {
         info!("nothing to purge, nothing was changed");
         return Ok(());
     }
     if !apply {
-        info!("dry run: nothing was changed; run again with --apply to forget these copies");
+        info!("dry run: nothing was changed; run again with --apply to forget these");
         return Ok(());
     }
 
-    for swept in found.iter().filter(|swept| swept.copies > 0) {
+    for swept in found.iter().filter(|swept| !swept.is_clean()) {
         // Keep going: the re-count below reports every collection still
         // holding copies, not just the first that failed.
         if let Err(e) = purge(backend, passphrase, &swept.collection).await {
@@ -62,11 +74,16 @@ pub(super) async fn run(backend: &dyn Backend, passphrase: &str, apply: bool) ->
     }
 
     info!("re-counting after the purge:");
-    let left: usize = scan(backend).await?.iter().map(|swept| swept.copies).sum();
-    if left > 0 {
-        bail!("{left} archived copies of deleted entries are still in the bucket after the purge");
+    let found = scan(backend).await?;
+    if !found.iter().all(Swept::is_clean) {
+        let copies: usize = found.iter().map(|swept| swept.copies).sum();
+        let times = and_times(found.iter().map(|swept| swept.lone_times).sum());
+        bail!("{copies} archived copies of deleted entries{times} are still in the bucket after the purge");
     }
-    info!("verified: {total} archived copies forgotten, none left");
+    info!(
+        "verified: {total} archived copies forgotten{}, none left",
+        and_times(lone_times)
+    );
     Ok(())
 }
 
@@ -112,7 +129,7 @@ async fn scan(backend: &dyn Backend) -> Result<Vec<Swept>> {
         let mut any = false;
         for prefix in scopes_with_history(keys, root, sub) {
             let swept = count(backend, label, Collection::new_owned(prefix).without_history()).await?;
-            if swept.copies > 0 {
+            if !swept.is_clean() {
                 report(&swept);
                 any = true;
             }
@@ -127,21 +144,33 @@ async fn scan(backend: &dyn Backend) -> Result<Vec<Swept>> {
 }
 
 async fn count(backend: &dyn Backend, label: &'static str, collection: Collection) -> Result<Swept> {
-    let copies = count_deleted_history(backend, &collection)
+    let history = deleted_history(backend, &collection)
         .await
         .with_context(|| format!("counting archived copies under {}/.history/", collection.prefix))?;
     Ok(Swept {
         label,
         collection,
-        copies,
+        copies: history.copies.len(),
+        lone_times: history.lone_times.len(),
     })
 }
 
 fn report(swept: &Swept) {
     info!(
-        "{} {}: {} archived copies of deleted entries",
-        swept.label, swept.collection.prefix, swept.copies
+        "{} {}: {} archived copies of deleted entries{}",
+        swept.label,
+        swept.collection.prefix,
+        swept.copies,
+        and_times(swept.lone_times)
     );
+}
+
+/// They hold no secret, so they are told apart from the copies, which do.
+fn and_times(lone_times: usize) -> String {
+    match lone_times {
+        0 => String::new(),
+        n => format!(" and {n} records of when a copy already gone was archived"),
+    }
 }
 
 /// The `<root>/<id>[/<sub>]` collection prefixes that have anything under

@@ -244,3 +244,45 @@ async fn a_copy_left_in_the_bucket_is_not_said_to_be_of_the_mirror_just_deleted(
         }
     }
 }
+
+/// The page would offer to delete again a mirror that has nothing left but the
+/// time its copy was archived at, which holds no token (#1274).
+#[tokio::test]
+async fn a_time_without_its_copy_is_no_unfinished_deletion() {
+    let root = tempfile::tempdir().unwrap();
+    let ctx = ctx(root.path());
+    let uid = ctx.create_repo("alice/mirrored").await.unwrap().unwrap().uid;
+    let (old, old_publish) = (external(&ctx, &uid).await, publish_mirror(&ctx, &uid).await);
+    let mut times = Vec::new();
+    for (collection, id) in [("mirrors", &old.id), ("publish-mirrors", &old_publish.id)] {
+        let prefix = format!("{REPOS_PREFIX}/{uid}/{collection}");
+        s3db::Collection::new_owned(prefix.clone())
+            .without_history()
+            .delete(ctx.backend().as_ref(), &ctx.cipher, id)
+            .await
+            .unwrap();
+        for key in list_all_keys(ctx.backend().as_ref(), &format!("{prefix}/.history/"))
+            .await
+            .unwrap()
+        {
+            if key.ends_with(".meta.json") {
+                times.push(key);
+            } else {
+                assert_eq!(ctx.backend().delete(&key).await.unwrap().confirmed, 1);
+            }
+        }
+    }
+    assert_eq!(times.len(), 2);
+
+    assert!(domain::unfinished_deletions(&ctx, &uid).await.unwrap().is_empty());
+    assert!(publish::unforgotten_copies(&ctx, &uid).await.unwrap().is_empty());
+
+    let (mirror, publish) = (external(&ctx, &uid).await, publish_mirror(&ctx, &uid).await);
+    domain::delete(&ctx, &uid, &mirror.id, DeleteConfirmation::Unconfirmed)
+        .await
+        .unwrap();
+    publish::delete(&ctx, &uid, &publish.id).await.unwrap();
+    for time in times {
+        assert!(list_all_keys(ctx.backend().as_ref(), &time).await.unwrap().is_empty());
+    }
+}

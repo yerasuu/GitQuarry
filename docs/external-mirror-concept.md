@@ -863,11 +863,11 @@ removed mirror object, forge token included, under
 `domain::delete`, `gitquarry_core::storage::history::forget_deleted_history`
 (shared with user deletion and token revocation, #338) forgets the history of
 every name there that is no longer a live mirror
-(`Collection::forget_history_version`), so a copy an earlier deletion left,
+(`Collection::forget_deleted_history`), so a copy an earlier deletion left,
 before #336 or by a purge that failed, goes with the next deletion in the
 repo. `publish::delete` does the same under `repos/<uid>/publish-mirrors/`
 for both of a publish mirror's tokens. The history is listed again
-afterwards, since s3db's forget doesn't report a refused delete, and a copy
+afterwards, since a concurrent deletion may have archived another, and a copy
 still there fails the deletion with the mirror already gone. The tombstone
 under `.deleted/` keeps only dates and an etag, no token. Editing a mirror,
 its token included, writes with plain `put`, which archives nothing, so a

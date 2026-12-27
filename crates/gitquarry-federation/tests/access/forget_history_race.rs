@@ -2,8 +2,9 @@
 //! request, or a failed one, gets in its way: never something that breaks the
 //! next.
 
+use gitquarry_federation::access;
 use gitquarry_federation::domain::token::{create, forget_revoked, revoke};
-use gitquarry_federation::entities::AccessToken;
+use gitquarry_federation::entities::{AccessToken, Peer};
 use gitquarry_test_support::interrupted::{Before, Interrupted};
 use gitquarry_test_support::undeletable::Undeletable;
 use gitquarry_test_support::{backend, cipher};
@@ -36,6 +37,44 @@ async fn archive_of(bucket: &Arc<dyn Backend>, token: &AccessToken) -> String {
     format!("{HISTORY}{uid}/{}", etag.unwrap())
 }
 
+/// The first revocation goes through while the second is between archiving the
+/// token and dating the copy, so the time is written for a copy already gone.
+#[tokio::test]
+async fn revoking_a_token_twice_at_once_does_not_break_later_revocations() {
+    let dir = tempfile::tempdir().unwrap();
+    let bucket = backend(dir.path());
+    let (twice, later) = (mint(&bucket, "alice").await, mint(&bucket, "alice").await);
+    let first = {
+        let (bucket, twice) = (Arc::clone(&bucket), Arc::clone(&twice));
+        async move { assert!(revoked(bucket.as_ref(), &twice).await.unwrap()) }
+    };
+    let time = format!("{}.meta.json", archive_of(&bucket, &twice).await);
+    let raced = Interrupted::new(Arc::clone(&bucket), Before::Put, time, first);
+
+    revoked(&raced, &twice).await.unwrap();
+
+    assert!(raced.happened().await);
+    assert!(revoked(bucket.as_ref(), &later).await.unwrap());
+    assert_eq!(keys(&bucket, HISTORY).await, Vec::<String>::new());
+}
+
+/// The time holds nothing of the token, so the revocation it stays behind is
+/// complete, and the next one clears it.
+#[tokio::test]
+async fn a_time_the_bucket_keeps_does_not_break_later_revocations() {
+    let dir = tempfile::tempdir().unwrap();
+    let bucket = backend(dir.path());
+    let (first, later) = (mint(&bucket, "alice").await, mint(&bucket, "alice").await);
+    let time = format!("{}.meta.json", archive_of(&bucket, &first).await);
+    let refusing = Undeletable::over(Arc::clone(&bucket), &time);
+
+    assert!(revoked(refusing.as_ref(), &first).await.unwrap());
+    assert_eq!(keys(&bucket, HISTORY).await, [time]);
+
+    assert!(revoked(bucket.as_ref(), &later).await.unwrap());
+    assert_eq!(keys(&bucket, HISTORY).await, Vec::<String>::new());
+}
+
 /// The purge has already listed the copies when the other token is deleted, and
 /// that revocation can't release its index entry: only the copy names it.
 #[tokio::test]
@@ -64,4 +103,34 @@ async fn a_purge_keeps_the_copy_of_a_token_revoked_meanwhile() {
 
     assert_eq!(keys(&bucket, INDEX).await, Vec::<String>::new());
     assert_eq!(keys(&bucket, HISTORY).await, Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn a_time_the_bucket_keeps_does_not_break_later_unlinks() {
+    let dir = tempfile::tempdir().unwrap();
+    let bucket = backend(dir.path());
+    let user = Uid::new();
+    let root = format!(".conf/peer-tokens/{user}");
+    for peer in ["acme", "other"] {
+        let peer = Peer {
+            name: peer.to_string(),
+            ..Default::default()
+        };
+        access::set_peer_credential(bucket.as_ref(), &cipher(), &user, &peer, "token_a", "")
+            .await
+            .unwrap();
+    }
+    let (_, etag) = bucket.get(&format!("{root}/acme.json")).await.unwrap();
+    let time = format!("{root}/.history/acme/{}.meta.json", etag.unwrap());
+    let refusing = Undeletable::over(Arc::clone(&bucket), &time);
+
+    access::delete_peer_credential(refusing.as_ref(), &cipher(), &user, "acme")
+        .await
+        .unwrap();
+    assert_eq!(keys(&bucket, &format!("{root}/.history/")).await, [time]);
+
+    access::delete_peer_credential(bucket.as_ref(), &cipher(), &user, "other")
+        .await
+        .unwrap();
+    assert_eq!(keys(&bucket, &format!("{root}/.history/")).await, Vec::<String>::new());
 }

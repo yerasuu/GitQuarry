@@ -279,3 +279,43 @@ async fn a_federation_token_s_index_entry_goes_with_its_copy() {
     assert!(out.status.success(), "{text}");
     assert_eq!(entries().await, 0);
 }
+
+/// What revocations of an earlier version left, which kept every later one in
+/// the collection from ending (#1274).
+#[tokio::test]
+async fn times_without_their_copy_are_reported_and_swept() {
+    let dir = tempfile::tempdir().unwrap();
+    let bucket = bucket(dir.path());
+    plant(backend(&bucket).as_ref()).await;
+    let b = backend(&bucket);
+    for key in list_all_keys(b.as_ref(), "").await.unwrap() {
+        if is_swept(&key) && !key.ends_with(".meta.json") {
+            assert_eq!(b.delete(&key).await.unwrap().confirmed, 1);
+        }
+    }
+    drop(b);
+    let config = config(dir.path(), &bucket, "redb");
+    let before = keys(&bucket).await;
+    assert_eq!(before.iter().filter(|key| is_swept(key)).count(), DELETED.len());
+
+    let (out, text) = fsck(&config, &[]);
+
+    assert!(out.status.success(), "{text}");
+    for line in [
+        ".conf/pat: 0 archived copies of deleted entries and 1 records of when",
+        ".conf/tokens: 0 archived copies of deleted entries and 1 records of when",
+        "repos/r-demo/mirrors: 0 archived copies of deleted entries and 1 records of when",
+        "total: 0 archived copies of deleted entries and 7 records of when",
+        "dry run: nothing was changed; run again with --apply",
+    ] {
+        assert!(text.contains(line), "missing {line:?} in:\n{text}");
+    }
+    assert_eq!(keys(&bucket).await, before);
+
+    let (out, text) = fsck(&config, &["--apply"]);
+
+    assert!(out.status.success(), "{text}");
+    assert!(text.contains("none left"), "{text}");
+    let kept: Vec<String> = before.into_iter().filter(|key| !is_swept(key)).collect();
+    assert_eq!(keys(&bucket).await, kept);
+}

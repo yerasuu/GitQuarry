@@ -36,7 +36,7 @@ use crate::validate::{
 use anyhow::{Context, Result, bail};
 use gitquarry_core::app::AppContext;
 use gitquarry_core::storage::Backend;
-use gitquarry_core::storage::history::{forget_deleted_history, names_with_deleted_history};
+use gitquarry_core::storage::history::forget_deleted_history;
 use gitquarry_core::storage::uid::Uid;
 use gitquarry_core::storage::{Cas, REPOS_PREFIX};
 use s3db::Collection;
@@ -440,7 +440,9 @@ pub async fn orphaned_logs(ctx: &AppContext, uid: &Uid) -> Result<Vec<String>> {
 ///
 /// A bucket error.
 pub async fn unforgotten_copies(ctx: &AppContext, uid: &Uid) -> Result<BTreeSet<String>> {
-    names_with_deleted_history(ctx.backend().as_ref(), &publish_mirrors_collection(uid)).await
+    let collection = publish_mirrors_collection(uid);
+    let deleted = collection.list_deleted_names(ctx.backend().as_ref()).await?;
+    Ok(deleted.into_iter().collect())
 }
 
 /// In the chain of an error of [`delete`] that did delete the mirror. Look for
