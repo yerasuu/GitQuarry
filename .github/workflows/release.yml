@@ -603,9 +603,9 @@ jobs:
           set -eu
           # The CHANGELOG section of this version is the body; without one
           # GitHub generates it.
-          awk -v v="${TAG#v}" 'index($0, "## [" v "]") == 1 { p = 1; next } /^## \[/ { p = 0 } p' CHANGELOG.md > notes.md
+          scripts/release-notes.sh "$TAG" CHANGELOG.md \
+            "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$TAG/CHANGELOG.md" > notes.md
           if [ -s notes.md ]; then
-            printf '\nTechnical notes: the attached `technical-notes-%s.md`.\n' "$TAG" >> notes.md
             notes="--notes-file notes.md"
           else
             notes="--generate-notes"

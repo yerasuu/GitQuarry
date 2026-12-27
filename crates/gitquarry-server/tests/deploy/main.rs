@@ -6,4 +6,5 @@ mod deploy_runner;
 mod deploy_script;
 mod deploy_smoke;
 mod record_deploy;
+mod release_notes;
 mod runtime_compose;
