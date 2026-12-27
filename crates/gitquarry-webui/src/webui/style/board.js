@@ -6,7 +6,9 @@
 // holding a `.board-cards` list of `[data-card-id]` cards, and `.board-columns[data-move-url]` with
 // the repo in `data-repo`; the CSRF token is the one the card forms already carry. A drop POSTs the same
 // form fields the select form sends, plus `position`; on a refusal the card
-// goes back where it was and the page reloads to show the real state.
+// goes back where it was and the page reloads to show the real state. A drag
+// that ends without a drop puts the card back too, since `dragover` has
+// already moved it.
 (function () {
   "use strict";
   const board = document.querySelector(".board-columns[data-move-url]");
@@ -16,6 +18,13 @@
 
   let dragged = null;
   let origin = null;
+  let dropped = false;
+
+  // `next` may have been dragged away by a later move meanwhile.
+  function putBack(card, from) {
+    const next = from.next && from.next.parentElement === from.list ? from.next : null;
+    from.list.insertBefore(card, next);
+  }
 
   function cardsOf(column) {
     return Array.from(column.querySelectorAll(".board-cards > [data-card-id]"));
@@ -34,6 +43,7 @@
     const card = event.target.closest && event.target.closest("[data-card-id]");
     if (!card) return;
     dragged = card;
+    dropped = false;
     origin = { column: card.closest(".board-column"), list: card.parentElement, next: card.nextElementSibling };
     event.dataTransfer.effectAllowed = "move";
     event.dataTransfer.setData("text/plain", card.dataset.cardId);
@@ -62,6 +72,8 @@
     badge.textContent = limit ? count + " / " + limit : String(count);
     const over = limit && count > Number(limit);
     badge.classList.toggle("danger", Boolean(over));
+    if (over) badge.title = column.dataset.wipOverTitle;
+    else badge.removeAttribute("title");
     column.classList.toggle("wip-over", Boolean(over));
   }
 
@@ -74,7 +86,10 @@
     const column = event.target.closest && event.target.closest(".board-column");
     if (!dragged || !column) return;
     event.preventDefault();
+    dropped = true;
     const card = dragged;
+    // `dragend` fires before the answer arrives and clears `origin`.
+    const from = origin;
     const position = cardsOf(column).indexOf(card);
     const body = new URLSearchParams({
       repo: board.dataset.repo,
@@ -90,18 +105,21 @@
       headers: { "x-gq-async": "1" },
     }).then(function (response) {
       if (!response.ok) throw new Error(String(response.status));
-      if (origin.column !== column) {
-        adjustTotal(origin.column, -1);
+      if (from.column !== column) {
+        adjustTotal(from.column, -1);
         adjustTotal(column, 1);
       }
     }).catch(function () {
-      origin.list.insertBefore(card, origin.next);
+      putBack(card, from);
       window.location.reload();
     });
   });
 
   board.addEventListener("dragend", function () {
-    if (dragged) dragged.classList.remove("dragging");
+    if (dragged) {
+      dragged.classList.remove("dragging");
+      if (!dropped) putBack(dragged, origin);
+    }
     board.querySelectorAll(".drop-target").forEach(function (c) { c.classList.remove("drop-target"); });
     dragged = null;
     origin = null;

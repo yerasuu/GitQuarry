@@ -124,3 +124,21 @@ async fn a_column_menu_opens_above_the_cards() {
     let cards = html.find(r#"<div class="board-cards">"#).unwrap();
     assert!(menu < cards, "{html}");
 }
+
+/// `board.js` marks a column over its limit without a reload, so the page has to
+/// hand it the wording the server would have used.
+#[tokio::test]
+async fn a_limited_column_carries_the_over_limit_title_for_the_drag_script() {
+    let f = tracker_fixture(&[]).await;
+    two_columns(&f).await;
+    let _ = board::set_column_settings(&f.tracker, &f.target, 1, None, Some(1), Locale::En)
+        .await
+        .unwrap();
+    let html = page_as(&f, "dev", Permission::Developer).await;
+    assert_eq!(
+        html.matches(r#"data-wip-over-title="this column is over its WIP limit""#)
+            .count(),
+        1,
+        "{html}"
+    );
+}

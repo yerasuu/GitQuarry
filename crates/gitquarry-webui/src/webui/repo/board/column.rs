@@ -33,7 +33,8 @@ pub(super) fn render_column(
     let over = column.wip_limit.is_some_and(|limit| count > limit as usize);
     html! {
         section class=(if over { "board-column wip-over" } else { "board-column" })
-            data-column-index=(column_index) data-card-total=(count) data-wip-limit=[column.wip_limit] {
+            data-column-index=(column_index) data-card-total=(count) data-wip-limit=[column.wip_limit]
+            data-wip-over-title=[column.wip_limit.map(|_| t::wip_over_limit_title(locale))] {
             h3 class="board-column-name" {
                 (column.name) " "
                 @match column.wip_limit {
