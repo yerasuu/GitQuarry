@@ -991,7 +991,7 @@ pub fn resolve_local_dir(name: &str, local_dir: &Path, config_path: &Path) -> Pa
 fn resolve_cache_dir(name: &str, backing: &mut s3db::CacheBacking) {
     let dir = match backing {
         s3db::CacheBacking::Memory => return,
-        s3db::CacheBacking::Disk { dir } | s3db::CacheBacking::Redb { dir } => dir,
+        s3db::CacheBacking::Disk { dir, .. } | s3db::CacheBacking::Redb { dir, .. } => dir,
         _ => return,
     };
     if dir.is_relative() {

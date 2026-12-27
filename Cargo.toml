@@ -110,10 +110,8 @@ rustix = { version = "1.1.7", default-features = false }
 # so this adds no second TLS stack; `prefer-post-quantum` is named here so
 # X25519MLKEM768 stays first even if the SDK stops enabling it for us.
 rustls = { version = "0.23.49", default-features = false, features = ["std", "aws-lc-rs", "prefer-post-quantum"] }
-# Its own project. On its development branch until 0.8.0 is tagged there;
-# Cargo.lock pins the commit, so a rebuild still resolves the same engine.
-s3db = { git = "https://git.yerasuu.com/yerasuu/s3db", branch = "develop" }
-s3db-crypto = { git = "https://git.yerasuu.com/yerasuu/s3db", branch = "develop" }
+s3db = "0.8.0"
+s3db-crypto = "0.8.0"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 sha1 = "0.11.0"

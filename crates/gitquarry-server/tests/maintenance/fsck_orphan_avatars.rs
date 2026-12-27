@@ -174,31 +174,22 @@ async fn no_avatar_is_deleted_from_a_replica() {
     assert_eq!(images(&instance(ctx(dir.path())).await).await, ["avatars/gone"]);
 }
 
-/// As MinIO and R2 do until an operator says otherwise. The delete is
-/// conditional because the name can be signed up again, and given an avatar,
-/// while fsck runs.
+/// As on MinIO or R2. The delete is conditional because the name can be signed up
+/// again, and given an avatar, while fsck runs.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_bucket_without_conditional_deletes_keeps_them_and_the_key_is_named() {
+async fn a_bucket_without_conditional_deletes_loses_them_too() {
     let dir = tempfile::tempdir().unwrap();
     let endpoint = FakeS3::start().await;
     let ctx = instance(endpoint.serve(ctx(dir.path()))).await;
     put(&ctx, "avatars/gone").await;
-    let bucket = remote(&endpoint);
-    let run = async |bucket: String| {
-        let dir = dir.path().to_path_buf();
-        tokio::task::spawn_blocking(move || fsck(&dir, &bucket, &["--apply"]))
-            .await
-            .unwrap()
-    };
+    let (run_in, bucket) = (dir.path().to_path_buf(), remote(&endpoint));
 
-    let (ok, out) = run(bucket.clone()).await;
-    assert!(!ok && out.contains("allow_unconditional_delete"), "{out}");
-    assert!(out.contains("1 avatar image(s) weren't deleted"), "{out}");
-    assert_eq!(images(&ctx).await, ["avatars/gone"]);
+    let ran = tokio::task::spawn_blocking(move || [(); 2].map(|()| fsck(&run_in, &bucket, &["--apply"])));
+    let [(ok, out), (ok_again, out_again)] = ran.await.unwrap();
 
-    let (ok, out) = run(bucket + "allow_unconditional_delete = true\n").await;
     assert!(ok && out.contains("1 avatar image(s) deleted"), "{out}");
     assert!(images(&ctx).await.is_empty());
+    assert!(ok_again && !out_again.contains("avatars/gone"), "{out_again}");
 }
 
 /// Its image is stored before the record that names it, so fsck finds it unused.
@@ -210,7 +201,7 @@ async fn an_upload_under_way_never_ends_up_naming_an_image_fsck_deleted() {
     account(&calm, "alice", None).await;
     avatar(&calm, "alice").await;
     let in_use = images(&calm).await;
-    let bucket = remote(&endpoint) + "allow_unconditional_delete = true\n";
+    let bucket = remote(&endpoint);
     let run_in = dir.path().to_path_buf();
     let interrupted = Arc::new(Interrupted::new(
         Arc::clone(&calm.backend),

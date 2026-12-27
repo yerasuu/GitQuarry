@@ -215,12 +215,12 @@ fn a_relative_cache_dir_lands_under_the_buckets_own_cache_dir() {
         dir = "/var/cache/gq/other"
     "#;
     let config = load(toml).unwrap();
-    let s3db::CacheBacking::Disk { dir } = &config.bucket("main").unwrap().resilience.cache.backing else {
+    let s3db::CacheBacking::Disk { dir, .. } = &config.bucket("main").unwrap().resilience.cache.backing else {
         panic!("not a disk backing");
     };
     assert!(dir.is_absolute(), "{}", dir.display());
     assert!(dir.ends_with("gitquarry/s3db-cache/main/s3db"), "{}", dir.display());
-    let s3db::CacheBacking::Redb { dir } = &config.bucket("other").unwrap().resilience.cache.backing else {
+    let s3db::CacheBacking::Redb { dir, .. } = &config.bucket("other").unwrap().resilience.cache.backing else {
         panic!("not a redb backing");
     };
     assert_eq!(dir, std::path::Path::new("/var/cache/gq/other"));
@@ -1103,21 +1103,18 @@ fn a_resilience_key_under_both_names_stops_the_load() {
     assert!(error.contains("buckets.main.resilience.cache.ttl_ms"), "{error}");
 }
 
+/// MinIO and R2 needed it before v0.8.0, and s3db now refuses it as it does any key it
+/// doesn't know.
 #[test]
-fn unconditional_deletes_are_off_unless_asked_for() {
-    let allowed = |extra: &str| {
-        let config = load(&format!(
-            "[buckets.main]\ndriver = \"s3\"\nbucket = \"b\"\naccess_key_id = \"id\"\n\
-             secret_access_key = \"secret\"\npassphrase = \"hunter2\"\n{extra}"
-        ))
-        .unwrap();
-        match &config.bucket("main").unwrap().backend {
-            BackendConfig::S3(s3) => s3.allow_unconditional_delete,
-            other => panic!("{other:?}"),
-        }
-    };
-    assert!(!allowed(""));
-    assert!(allowed("allow_unconditional_delete = true\n"));
+fn a_leftover_allow_unconditional_delete_warns_and_the_config_loads() {
+    let toml = "[buckets.main]\ndriver = \"s3\"\nbucket = \"b\"\naccess_key_id = \"id\"\n\
+         secret_access_key = \"secret\"\npassphrase = \"hunter2\"\nallow_unconditional_delete = true\n";
+
+    let logs = warnings(|| drop(load(toml).unwrap()));
+
+    assert!(logs.contains("buckets.main.allow_unconditional_delete"), "{logs}");
+    assert!(logs.contains("config key without effect"), "{logs}");
+    assert_eq!(unknown_keys(toml), [""; 0]);
 }
 
 /// The keys the examples leave out.
@@ -1155,7 +1152,6 @@ fn a_key_that_is_only_read_in_some_setups_is_known() {
         access_key_id = "AKIA"
         secret_access_key = "secret"
         allow_insecure_http = true
-        allow_unconditional_delete = true
         passphrase = "hunter2"
         [tracker]
         internal_bind = "127.0.0.1:3"

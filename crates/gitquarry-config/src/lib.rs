@@ -31,7 +31,6 @@ pub use bucket::open_bucket;
 pub use child_env::{NETWORK_ENV, child_command, inherit, inherit_env_sources};
 pub use cli::{Parsed, module_args, parse_args};
 pub use data_version::{CURRENT_DATA_VERSION, DATA_VERSION, DATA_VERSION_KEY, ReaderFloorError, open_module_cipher};
-pub use driver::ConditionalDeleteRefused;
 pub use overrides::set_cli;
 pub use secret::{Secret, literal_source};
 pub use unknown::{driver_fields, fields, take_unclaimed, take_unclaimed_beside_backend, warn_unknown_keys};
@@ -178,6 +177,9 @@ fn absolutize(path: PathBuf) -> PathBuf {
 /// other bit logs one warning. A file whose secrets are all sources is not
 /// checked. Modes are the target's when a path is a symlink.
 ///
+/// `allow_unconditional_delete` beside a `driver` is left out, with a warning:
+/// the builds before v0.8.0 needed it on MinIO and R2, and `s3db` refuses it now.
+///
 /// # Errors
 ///
 /// `couldn't read config <path> (<read_hint>)` when the file can't be read,
@@ -240,6 +242,17 @@ fn load<T: DeserializeOwned>(
     let mut table = parse_table(&text).with_context(invalid)?;
     if let Some(env_var) = overrides {
         overrides::apply(&mut table, env_var).with_context(invalid)?;
+    }
+    let retired = unknown::take_retired(&mut table, "");
+    if readable == Readable::Warn {
+        for key in retired {
+            warn!(
+                path = %path.display(),
+                key,
+                "config key without effect, remove it: a delete takes only the version that was read, whether or not \
+                 the endpoint has conditional deletes"
+            );
+        }
     }
     prepare(&mut table)?;
     let (config, literal_seen) = secret::scoped(readable, || {

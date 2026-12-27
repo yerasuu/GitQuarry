@@ -167,7 +167,7 @@ async fn rewrite(backend: &dyn Backend, cipher: &Cipher) -> Result<Outcome> {
     let mut parts = Vec::new();
     for (step, ended) in &done.steps {
         match ended {
-            StepOutcome::Done { changed } => {
+            StepOutcome::Done { changed, .. } => {
                 outcome.changed += usize::try_from(*changed).unwrap_or(usize::MAX);
                 if *changed > 0 {
                     parts.push(format!("{}: {changed}", step.name()));

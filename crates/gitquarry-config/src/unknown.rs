@@ -51,6 +51,25 @@ pub fn take_unclaimed(table: &mut Table, prefix: &str, known: &[&str], unknown: 
     });
 }
 
+/// Moves `allow_unconditional_delete` out of every table, at any depth, that has a
+/// `driver` key, and returns where each was, in full: a config written while it was
+/// needed on MinIO and R2 has to keep starting every binary, also the one that refuses
+/// keys it doesn't know. `prefix` is the dotted path of `table` plus a trailing dot, or
+/// empty at the root.
+pub(crate) fn take_retired(table: &mut Table, prefix: &str) -> Vec<String> {
+    const KEY: &str = "allow_unconditional_delete";
+    let mut found = Vec::new();
+    if table.contains_key("driver") && table.remove(KEY).is_some() {
+        found.push(format!("{prefix}{KEY}"));
+    }
+    for (name, value) in table.iter_mut() {
+        if let Value::Table(inner) = value {
+            found.extend(take_retired(inner, &format!("{prefix}{name}.")));
+        }
+    }
+    found
+}
+
 /// The keys `T`, a struct with a derived `Deserialize`, reads. Asked of serde
 /// rather than listed here, so a key added to the config can't be missed. A
 /// struct with a flattened field has no such list and gives none.

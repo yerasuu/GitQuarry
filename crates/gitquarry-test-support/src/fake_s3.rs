@@ -2,7 +2,7 @@
 
 use axum::Router;
 use axum::body::Bytes;
-use axum::extract::{Path, Query, State};
+use axum::extract::{DefaultBodyLimit, Path, Query, State};
 use axum::http::{HeaderMap, Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{any, get};
@@ -32,9 +32,10 @@ impl FakeS3 {
     pub async fn start() -> Self {
         let objects = Arc::<Mutex<Objects>>::default();
         let app = Router::new()
-            .route(&format!("/{BUCKET}"), get(list))
-            .route(&format!("/{BUCKET}/"), get(list))
+            .route(&format!("/{BUCKET}"), get(list).post(delete_many))
+            .route(&format!("/{BUCKET}/"), get(list).post(delete_many))
             .route(&format!("/{BUCKET}/{{*key}}"), any(object))
+            .layer(DefaultBodyLimit::disable())
             .with_state(Arc::clone(&objects));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
@@ -53,13 +54,19 @@ impl FakeS3 {
         params
     }
 
-    /// `ctx` over this endpoint, opened as a server opens it when its config
-    /// doesn't set `allow_unconditional_delete`.
+    /// `ctx` over this endpoint, opened as a server opens it.
     pub fn serve(&self, ctx: AppContext) -> AppContext {
         AppContext {
             backend: gitquarry_config::open_bucket(&BackendConfig::S3(self.params())).expect("opening the fake S3"),
             ..ctx
         }
+    }
+
+    /// The object at `key` as the bucket holds it, also where a driver of `s3db`
+    /// reads nothing.
+    pub fn stored(&self, key: &str) -> Option<Bytes> {
+        let objects = self.objects.lock().expect("the fake S3 objects");
+        objects.by_key.get(key).map(|(_, body)| body.clone())
     }
 
     /// The next `PUT` is stored and answered with a 500, as when a proxy loses
@@ -89,6 +96,21 @@ async fn list(
         "<?xml version=\"1.0\"?><ListBucketResult><Name>{BUCKET}</Name><IsTruncated>false</IsTruncated>\
          {entries}</ListBucketResult>"
     )
+}
+
+/// `DeleteObjects`, for keys that need no escaping.
+async fn delete_many(State(objects): State<Arc<Mutex<Objects>>>, body: String) -> String {
+    let mut objects = objects.lock().expect("the fake S3 objects");
+    let deleted: String = body
+        .split("<Key>")
+        .skip(1)
+        .filter_map(|rest| rest.split_once("</Key>"))
+        .map(|(key, _)| {
+            objects.by_key.remove(key);
+            format!("<Deleted><Key>{key}</Key></Deleted>")
+        })
+        .collect();
+    format!("<?xml version=\"1.0\"?><DeleteResult>{deleted}</DeleteResult>")
 }
 
 /// The object in an `aws-chunked` body, how the SDK sends what it streams from

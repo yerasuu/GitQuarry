@@ -24,6 +24,8 @@ fn spool_files(spool: &Path) -> Vec<std::path::PathBuf> {
     std::fs::read_dir(spool)
         .unwrap()
         .map(|entry| entry.unwrap().path())
+        // Next to the queues there is an `order` directory, shared by them all.
+        .filter(|path| path.is_file())
         .collect()
 }
 

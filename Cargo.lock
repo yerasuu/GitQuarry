@@ -1501,17 +1501,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "fs4"
-version = "1.1.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "77ef21c1191fc66f6f0b6d38ce4b22d589e42980abb4e27bb6c94e4ff4076d5a"
-dependencies = [
- "rustix",
- "tokio",
- "windows-sys 0.101.0",
-]
-
-[[package]]
 name = "futures"
 version = "0.3.34"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4041,8 +4030,9 @@ checksum = "9774ba4a74de5f7b1c1451ed6cd5285a32eddb5cccb8cc655a4e50009e06477f"
 
 [[package]]
 name = "s3db"
-version = "0.7.1"
-source = "git+https://git.yerasuu.com/yerasuu/s3db?branch=develop#8dd4a69e60e17184fc988aee6cbee81a5903c975"
+version = "0.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c3d915bd1c32611bb3610488adf9b3316866845d764bcfa8eb3b74eee491b5d8"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -4050,7 +4040,6 @@ dependencies = [
  "aws-smithy-runtime-api",
  "base64 0.23.1",
  "bytes",
- "fs4",
  "futures",
  "getrandom 0.4.4",
  "hmac 0.13.0",
@@ -4072,8 +4061,9 @@ dependencies = [
 
 [[package]]
 name = "s3db-crypto"
-version = "0.7.1"
-source = "git+https://git.yerasuu.com/yerasuu/s3db?branch=develop#8dd4a69e60e17184fc988aee6cbee81a5903c975"
+version = "0.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3ee91b7f8ef9ef49541af2338109bbe6f21371573bcee32a39d6abc10f0e87ea"
 dependencies = [
  "aes-gcm",
  "anyhow",
@@ -4090,8 +4080,9 @@ dependencies = [
 
 [[package]]
 name = "s3db-macros"
-version = "0.7.1"
-source = "git+https://git.yerasuu.com/yerasuu/s3db?branch=develop#8dd4a69e60e17184fc988aee6cbee81a5903c975"
+version = "0.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a9ab1c9592848da72176f7406b517165bc84852352c02adffb73e4f8a86d0caf"
 dependencies = [
  "proc-macro2",
  "quote",

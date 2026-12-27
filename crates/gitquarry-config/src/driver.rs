@@ -2,7 +2,7 @@
 //! opens a bucket.
 
 use crate::files_keys::CollapsedKeys;
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use s3db::backend::is_permanent;
 use s3db::{AtomicBackend, Backend, BackendConfig, Cas, DeleteOutcome, ListPage, LocalEngine, RangeBackend};
 use std::path::Path;
@@ -10,71 +10,43 @@ use std::sync::Arc;
 use tokio::io::AsyncWrite;
 
 /// Builds the driver `config` names, as `s3db::build_backend`, with
-/// `allow_unconditional_delete` covering every conditional delete.
+/// [`Backend::delete_cas`] working on every endpoint.
 ///
-/// `s3db` applies that key to entries only and keeps refusing a direct
-/// [`Backend::delete_cas`], which is how a claim, a package version or a group
-/// is removed here: on an endpoint without conditional deletes those would
-/// fail for good whatever the operator chose. An `s3`/`r2` driver is wrapped;
-/// a `local` one still answers `as_any` as the `s3db` type it is.
+/// `s3db` 0.8.0 fails a direct one where the endpoint ignores the condition
+/// (MinIO, R2), which is how a claim, a package version or a group is removed
+/// here. An `s3`/`r2` driver is wrapped; a `local` one still answers `as_any` as
+/// the `s3db` type it is.
 ///
 /// # Errors
 ///
 /// Parameters the driver can't be built with, such as a malformed endpoint.
 pub(crate) fn build_driver(config: &BackendConfig) -> Result<Arc<dyn Backend>> {
     let driver = s3db::build_backend(config)?;
-    let allow_unconditional_delete = match config {
-        BackendConfig::S3(s3) => s3.allow_unconditional_delete,
-        BackendConfig::R2(r2) => r2.allow_unconditional_delete,
+    Ok(match config {
+        BackendConfig::S3(_) | BackendConfig::R2(_) => Arc::new(RemoteDriver(driver)),
         #[allow(deprecated)] // still what a directory without `engine` is on
-        BackendConfig::Local(local) if local.engine == LocalEngine::Files => {
-            return Ok(Arc::new(CollapsedKeys(driver)));
-        }
-        _ => return Ok(driver),
-    };
-    Ok(Arc::new(RemoteDriver {
-        inner: driver,
-        allow_unconditional_delete,
-    }))
+        BackendConfig::Local(local) if local.engine == LocalEngine::Files => Arc::new(CollapsedKeys(driver)),
+        _ => driver,
+    })
 }
 
-/// In the chain of an error of a conditional delete that the endpoint can't
-/// make: nothing was deleted, and it goes on failing until an operator sets
-/// `allow_unconditional_delete`. Look for it with `anyhow::Error::is`, to say so
-/// to whoever asked for the delete.
-#[derive(Debug)]
-pub struct ConditionalDeleteRefused;
+/// What the `s3` and `r2` drivers of `s3db` take for no object: reads don't find
+/// it, listings leave it out and a create replaces it, in any process on 0.8.0 or
+/// later. `s3db` leaves it itself in place of the entries it deletes on an endpoint
+/// without conditional deletes, but 0.8.0 has no public call that does.
+///
+/// A copy of `BODY` in its `s3/marker.rs`, and part of what is stored: a byte off
+/// and the object reads as a damaged one. 0.8.1 is to offer the delete itself; this
+/// constant and [`RemoteDriver::delete_cas`] go then, and what they left stays valid.
+const DELETED_MARKER: &[u8] = b"s3db deleted object\n";
 
-impl std::fmt::Display for ConditionalDeleteRefused {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(
-            "conditional delete refused: for an endpoint without them (MinIO, R2), see \
-             `allow_unconditional_delete` in docs/configuration.md",
-        )
-    }
-}
+/// Where `s3db` keeps records under keys that are never used again. It asks for a
+/// conditional delete of those too, and takes the refusal as the sign to delete them
+/// its own way. With a marker instead they would stay in the bucket for good.
+const RECORDS_OF_S3DB: [&str; 4] = ["/.deleted/", "/.expiry/", "/.expiry-at/", "/.history/"];
 
 #[derive(Debug)]
-struct RemoteDriver {
-    inner: Arc<dyn Backend>,
-    allow_unconditional_delete: bool,
-}
-
-impl RemoteDriver {
-    /// A write that lands between the read and the delete is deleted with the
-    /// version that was asked for: what `allow_unconditional_delete` accepts.
-    async fn delete_after_a_look(&self, key: &str, expected_etag: &str) -> Result<Cas> {
-        let (_, etag) = self.inner.get_uncached(key).await?;
-        if etag.as_deref() != Some(expected_etag) {
-            return Ok(Cas::Conflict);
-        }
-        let outcome = self.inner.delete(key).await?;
-        if outcome.confirmed < outcome.attempted {
-            bail!("the bucket didn't confirm the delete of {key}");
-        }
-        Ok(Cas::Ok)
-    }
-}
+struct RemoteDriver(Arc<dyn Backend>);
 
 #[async_trait::async_trait]
 impl Backend for RemoteDriver {
@@ -83,72 +55,83 @@ impl Backend for RemoteDriver {
     }
 
     fn as_atomic(&self) -> Option<&dyn AtomicBackend> {
-        self.inner.as_atomic()
+        self.0.as_atomic()
     }
 
     fn as_range(&self) -> Option<&dyn RangeBackend> {
-        self.inner.as_range()
+        self.0.as_range()
     }
 
     fn as_spool(&self) -> Option<&s3db::SpooledBackend> {
-        self.inner.as_spool()
+        self.0.as_spool()
     }
 
     fn evict(&self, key: &str) {
-        self.inner.evict(key);
+        self.0.evict(key);
     }
 
     async fn get(&self, key: &str) -> Result<(Vec<u8>, Option<String>)> {
-        self.inner.get(key).await
+        self.0.get(key).await
     }
 
     async fn get_uncached(&self, key: &str) -> Result<(Vec<u8>, Option<String>)> {
-        self.inner.get_uncached(key).await
+        self.0.get_uncached(key).await
     }
 
     async fn get_range(&self, key: &str, offset: u64, len: u64) -> Result<Vec<u8>> {
-        self.inner.get_range(key, offset, len).await
+        self.0.get_range(key, offset, len).await
     }
 
     async fn put_cas(&self, key: &str, body: Vec<u8>, expected_etag: Option<&str>) -> Result<Cas> {
-        self.inner.put_cas(key, body, expected_etag).await
+        self.0.put_cas(key, body, expected_etag).await
     }
 
     async fn delete(&self, key: &str) -> Result<DeleteOutcome> {
-        self.inner.delete(key).await
+        self.0.delete(key).await
     }
 
+    /// Where the endpoint can't delete on condition, writes [`DELETED_MARKER`] over the
+    /// version read, on condition. A plain delete after a look would take whatever was
+    /// written in between.
+    ///
+    /// Any permanent error counts as such an endpoint, since nothing tells them apart and
+    /// the marker is right on all of them. It also covers credentials that may write but
+    /// not delete, as `s3db` does for its entries.
     async fn delete_cas(&self, key: &str, expected_etag: &str) -> Result<Cas> {
-        match self.inner.delete_cas(key, expected_etag).await {
-            Err(refused) if is_permanent(&refused) && self.allow_unconditional_delete => {
-                self.delete_after_a_look(key, expected_etag).await
+        match self.0.delete_cas(key, expected_etag).await {
+            Err(e) if is_permanent(&e) && !RECORDS_OF_S3DB.iter().any(|dir| key.contains(dir)) => {
+                let marked = self.0.put_cas(key, DELETED_MARKER.to_vec(), Some(expected_etag));
+                marked.await.with_context(|| format!("deleting {key}"))
             }
-            Err(refused) if is_permanent(&refused) => Err(refused).context(ConditionalDeleteRefused),
             deleted => deleted,
         }
     }
 
     async fn delete_many(&self, keys: &[String]) -> Result<DeleteOutcome> {
-        self.inner.delete_many(keys).await
+        self.0.delete_many(keys).await
     }
 
     async fn list_prefix(&self, prefix: &str) -> Result<Vec<(String, u64)>> {
-        self.inner.list_prefix(prefix).await
+        self.0.list_prefix(prefix).await
     }
 
     async fn list_page(&self, prefix: &str, after: Option<&str>, limit: usize) -> Result<ListPage> {
-        self.inner.list_page(prefix, after, limit).await
+        self.0.list_page(prefix, after, limit).await
+    }
+
+    async fn hides_nested_keys(&self) -> Result<bool> {
+        self.0.hides_nested_keys().await
     }
 
     async fn put_stream(&self, key: &str, source: &Path) -> Result<()> {
-        self.inner.put_stream(key, source).await
+        self.0.put_stream(key, source).await
     }
 
     async fn get_stream(&self, key: &str, dest: &Path) -> Result<()> {
-        self.inner.get_stream(key, dest).await
+        self.0.get_stream(key, dest).await
     }
 
     async fn get_stream_to(&self, key: &str, dest: &mut (dyn AsyncWrite + Send + Unpin)) -> Result<()> {
-        self.inner.get_stream_to(key, dest).await
+        self.0.get_stream_to(key, dest).await
     }
 }

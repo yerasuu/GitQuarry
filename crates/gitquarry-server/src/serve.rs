@@ -290,7 +290,9 @@ pub async fn run(rest: &[String]) -> Result<()> {
         // Before the backend, which starts a cache in there.
         _cache_lock = match &bucket_cfg.resilience.cache.backing {
             s3db::CacheBacking::Memory => None,
-            s3db::CacheBacking::Disk { dir } | s3db::CacheBacking::Redb { dir } => Some(InstanceLock::cache(dir)?),
+            s3db::CacheBacking::Disk { dir, .. } | s3db::CacheBacking::Redb { dir, .. } => {
+                Some(InstanceLock::cache(dir)?)
+            }
             other => bail!("cache backing {other:?} isn't supported"),
         };
         let storage::BucketBackend { backend, spool } = storage::build_server_backend(&bucket_cfg)?;
@@ -618,8 +620,6 @@ pub async fn run(rest: &[String]) -> Result<()> {
         );
     }
 
-    warn_if_deletes_are_refused(backend.as_ref()).await;
-
     if federation_cfg.as_ref().is_some_and(|f| f.allow_insecure_peers) {
         warn!(
             "[federation] allow_insecure_peers = true: core fetches from peers over http:// and at \
@@ -905,17 +905,6 @@ pub async fn run(rest: &[String]) -> Result<()> {
 }
 
 const INIT_THEN_ADMIN: &str = "run `gitquarry init` and `gitquarry admin create NAME`";
-
-/// Says at startup what would otherwise only show when someone revokes a token:
-/// an endpoint without conditional deletes refuses it. Asks with a delete of a
-/// key that never exists, which any other endpoint answers without effect.
-async fn warn_if_deletes_are_refused(backend: &dyn storage::Backend) {
-    if let Err(e) = backend.delete_cas(".conf/no-such-object", "0").await
-        && s3db::backend::is_permanent(&e)
-    {
-        warn!(error = %without_contents(&e), "the bucket refuses to delete tokens, users, groups and more");
-    }
-}
 
 /// The end of a first start that would otherwise open the setup wizard, a page
 /// of the web UI like the rest.

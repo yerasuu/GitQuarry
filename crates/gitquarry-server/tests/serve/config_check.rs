@@ -305,9 +305,9 @@ fn an_uninitialised_bucket_is_reported_and_left_alone() {
     }
 }
 
-/// The startup log says so too, but by then the deploy is done.
+/// The binaries before v0.8.0 needed it on MinIO and R2, so a deploy may still have it.
 #[test]
-fn an_endpoint_that_may_lack_conditional_deletes_warns_until_the_key_is_set() {
+fn a_leftover_allow_unconditional_delete_only_warns() {
     let s = Setup::new();
     let path = s.path("gitquarry.toml");
     let bucket = format!(
@@ -321,20 +321,27 @@ fn an_endpoint_that_may_lack_conditional_deletes_warns_until_the_key_is_set() {
              internal_token = {MODULE_TOKEN:?}\n"
         );
     let fast = "[buckets.main.resilience]\nmax_retries = 0\n";
-    for (key, warned) in [("", true), ("allow_unconditional_delete = true\n", false)] {
-        write_private(&path, format!("[buckets.main]\n{bucket}{key}{fast}")).unwrap();
-        write_private(s.path("gitquarry-artifacts.toml"), format!("{module}{key}")).unwrap();
+    let key = "allow_unconditional_delete = true\n";
+    write_private(&path, format!("[buckets.main]\n{bucket}{key}{fast}")).unwrap();
+    write_private(s.path("gitquarry-artifacts.toml"), format!("{module}{key}")).unwrap();
 
-        let out = s.check(&path, |_| {});
+    let out = s.check(&path, |_| {});
 
-        assert_clean(&out);
-        for check in ["bucket main", "artifacts-config"] {
-            let found = stdout_lines(&out)
-                .iter()
-                .any(|l| l.starts_with(&format!("warn {check}: allow_unconditional_delete is not set")));
-            assert_eq!(found, warned, "{check}: {}", text(&out));
-        }
-    }
+    assert_clean(&out);
+    let warned: Vec<_> = stdout_lines(&out)
+        .into_iter()
+        .filter(|line| line.contains("config key without effect"))
+        .collect();
+    assert!(warned.iter().all(|line| line.starts_with("warn ")), "{}", text(&out));
+    assert!(
+        warned
+            .iter()
+            .any(|line| line.contains("buckets.main.allow_unconditional_delete")),
+        "{}",
+        text(&out)
+    );
+    let module = s.path("gitquarry-artifacts.toml");
+    assert_has(&out, &format!("ok artifacts-config: {}: loads", module.display()));
 }
 
 /// The TOML parser quotes the line it stops at; that line may be a literal

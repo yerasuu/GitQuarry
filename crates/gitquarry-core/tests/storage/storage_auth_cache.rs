@@ -151,11 +151,7 @@ async fn a_batch_or_a_bulk_delete_is_seen_at_once_by_its_own_process() {
     for key in KEYS {
         let _ = backend.put_cas(key, b"old".to_vec(), None).await.unwrap();
         let (_, expected_etag) = backend.get(key).await.unwrap();
-        ops.push(BatchOp::Put {
-            key: key.to_string(),
-            body: b"new".to_vec(),
-            expected_etag,
-        });
+        ops.push(BatchOp::put(key.to_string(), b"new".to_vec(), expected_etag));
     }
 
     let atomic = backend.as_atomic().expect("redb commits batches");

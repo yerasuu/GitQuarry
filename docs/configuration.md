@@ -23,7 +23,6 @@ access_key_id = "..."
 secret_access_key = "..."
 path_style = true
 # allow_insecure_http = true          # needed for an http:// endpoint_url, refused otherwise (see "Plain http endpoints")
-# allow_unconditional_delete = true   # MinIO, R2: see "Endpoints without conditional deletes"
 passphrase = "..."         # mandatory: encrypts everything uploaded
 
 # [web]
@@ -521,16 +520,20 @@ and an `https://` endpoint ignores it.
 Removing a token, a user, a group, a package version, a renamed repo's old name
 and much else is a delete that must only succeed if the object is still the one
 that was read, sent as a `DELETE` with `If-Match`. AWS S3 honours it; MinIO
-ignores it and R2 may. There such a delete is refused with an error that names
-the key below, nothing is deleted (a revoked token stays active), and the server
-logs a warning at startup. `gitquarry config check` warns while the key is not set
-for a bucket on R2 or on any `endpoint_url`, since only trying tells which ones
-honour it.
+ignores it and R2 may. There the object is replaced instead, on the condition
+that it hasn't changed, by a marker: the 20 bytes `s3db deleted object` and a line
+feed. GitQuarry takes a marker for no object: it isn't read, listed, backed up or
+copied to a replica, and creating the object again replaces it. There is nothing to
+configure.
 
-`allow_unconditional_delete = true` in the `[buckets.<name>]` of an `s3` or `r2`
-driver (the setup page's "unconditional deletes" box), and beside `driver` in
-`gitquarry-tracker.toml`, `gitquarry-artifacts.toml` and `gitquarry-federation.toml`, makes them work: the
-object is read again and, if it hasn't changed, deleted with a plain request. The
-cost is that a change landing between those two requests is lost although it was
-reported as saved. It is `false` by default and changes nothing on an endpoint
-that honours the condition.
+- A marker stays in the bucket until its object is created or deleted again. To
+  remove them, stop every process that uses the bucket, modules included, and
+  delete the objects with exactly that content.
+- GitQuarry 0.7.0 and earlier take a marker for a damaged object, and so does any
+  version that opens as a `local` bucket the files a raw copy (`mc mirror`,
+  `rclone`) made. Remove them first, in that copy or before going back.
+- Credentials that may write but not delete get markers on any endpoint.
+
+A config with `allow_unconditional_delete`, which builds before the 0.8.0 release
+needed on those endpoints, still loads: the key has no effect and is logged as a
+warning at startup and by `gitquarry config check`. Remove it.

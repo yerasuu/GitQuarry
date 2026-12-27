@@ -263,9 +263,9 @@ async fn npm_unpublish_of_the_whole_package_frees_everything_it_used() {
     assert_eq!(report.removal.versions, ["1.0.0", "1.1.0"]);
 }
 
-/// As MinIO and R2 do until an operator says otherwise.
+/// As on MinIO or R2. The version comes back, over whatever the delete left at its keys.
 #[tokio::test]
-async fn an_unpublish_the_bucket_refuses_names_the_key_that_allows_it() {
+async fn a_package_is_unpublished_on_a_bucket_without_conditional_deletes() {
     let bucket = FakeS3::start().await;
     let backend = gitquarry_config::open_bucket(&BackendConfig::S3(bucket.params())).unwrap();
     let env = Env::over(backend, tempfile::tempdir().unwrap()).await;
@@ -274,9 +274,12 @@ async fn an_unpublish_the_bucket_refuses_names_the_key_that_allows_it() {
 
     let (status, answer) = env.delete(&format!("{PAD}/-rev/{}", rev(&doc)), "max").await;
 
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{answer}");
-    let hint = answer["hint"].as_str().unwrap_or_default();
-    assert!(hint.contains("allow_unconditional_delete"), "{answer}");
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let (status, _) = env.send(Method::GET, PAD, Some("dev"), Vec::new()).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(env.used().await, 0);
+    env.publish("2.0.0").await;
+    assert!(env.packument().await["versions"]["2.0.0"].is_object());
 }
 
 #[tokio::test]

@@ -1,4 +1,3 @@
-use crate::storage::ConditionalDeleteRefused;
 use crate::storage::remote::AccessLost;
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
@@ -294,20 +293,14 @@ impl ApiError {
 
     /// Logs `err` and answers with a generic message: a storage or
     /// decryption failure can name keys and internals the caller has no
-    /// business seeing. A [`ConditionalDeleteRefused`] is the exception, since
-    /// retrying never helps and the operator may be the one asking. So is an
-    /// [`AccessLost`], which is a refusal and no failure: any write can end in
-    /// one, and its message is meant for the caller.
+    /// business seeing. An [`AccessLost`] is the exception, being a refusal and
+    /// no failure: any write can end in one, and its message is meant for the
+    /// caller.
     pub fn internal(err: &anyhow::Error) -> Self {
         if let Some(lost) = AccessLost::of(err) {
             return lost.into();
         }
         error!(error = %without_contents(err), "api request failed");
-        if err.is::<ConditionalDeleteRefused>() {
-            return ApiError::new(ErrorCode::Internal, "the bucket refused the delete").with_hint(
-                "an operator has to set `allow_unconditional_delete` for the bucket, see docs/configuration.md",
-            );
-        }
         ApiError::new(ErrorCode::Internal, "internal error")
     }
 

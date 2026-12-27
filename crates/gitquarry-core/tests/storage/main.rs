@@ -24,5 +24,6 @@ mod storage_pack_catalog;
 mod storage_remote;
 mod storage_settings;
 mod storage_spool_shared;
+mod storage_unconditional_endpoint;
 mod stored_formats;
 mod unlisted_assets;

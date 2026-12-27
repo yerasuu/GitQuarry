@@ -706,7 +706,11 @@ async fn a_spooled_manifest_write_does_not_outlive_a_repack() {
 
     // Past the minimum age s3db adopts another process's spool file at.
     for file in std::fs::read_dir(spool.path()).unwrap() {
-        let file = std::fs::File::options().write(true).open(file.unwrap().path()).unwrap();
+        let path = file.unwrap().path();
+        if path.is_dir() {
+            continue;
+        }
+        let file = std::fs::File::options().write(true).open(path).unwrap();
         file.set_modified(SystemTime::now() - Duration::from_secs(600)).unwrap();
     }
     let started = s3db::SpooledBackend::new(fx.racing.inner.clone(), spool.path());

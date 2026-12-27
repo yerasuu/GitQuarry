@@ -195,6 +195,12 @@ fn a_misspelt_key_stops_the_load_and_is_named() {
     assert!(load("engine = \"redb\"").is_ok(), "a storage key is known");
 }
 
+/// This binary refuses keys it doesn't know, and MinIO and R2 needed this one before v0.8.0.
+#[test]
+fn a_leftover_allow_unconditional_delete_does_not_stop_the_load() {
+    load("allow_unconditional_delete = true").unwrap();
+}
+
 #[test]
 fn an_unknown_key_s_value_is_never_quoted() {
     let err = format!("{:#}", load("internal_tokn = \"hunter2\"").unwrap_err());

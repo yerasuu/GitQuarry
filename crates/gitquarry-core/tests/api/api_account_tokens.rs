@@ -181,10 +181,9 @@ async fn the_owner_lists_and_views_their_own_tokens_and_never_a_secret() {
     assert_ne!(json(&first)["items"][0]["uid"], json(&second)["items"][0]["uid"]);
 }
 
-/// On MinIO or R2 as they come: the token stays active, which is no time to
-/// answer with a bare "internal error".
+/// As on MinIO or R2.
 #[tokio::test]
-async fn a_revocation_the_bucket_refuses_names_the_key_that_allows_it() {
+async fn a_token_is_revoked_on_a_bucket_without_conditional_deletes() {
     let dir = tempfile::tempdir().unwrap();
     let bucket = FakeS3::start().await;
     let env = Env {
@@ -192,16 +191,14 @@ async fn a_revocation_the_bucket_refuses_names_the_key_that_allows_it() {
     };
     let alice = env.user("alice", false).await;
     let token = env.api_token(&alice.uid, WRITE, BTreeMap::new(), BTreeMap::new()).await;
+    let uri = format!("/_api/v1/tokens/{}", token.uid);
 
-    let page = env
-        .call(Method::DELETE, &format!("/_api/v1/tokens/{}", token.uid), &token, None)
-        .await;
+    let page = env.call(Method::DELETE, &uri, &token, None).await;
 
-    assert_eq!(page.status, StatusCode::INTERNAL_SERVER_ERROR, "{}", page.body);
-    assert_eq!(json(&page)["code"], "internal");
-    let hint = json(&page)["hint"].to_string();
-    assert!(hint.contains("allow_unconditional_delete"), "{}", page.body);
-    assert!(env.exists(&token).await);
+    assert!(page.status.is_success(), "{}", page.body);
+    assert!(!env.exists(&token).await);
+    let page = env.call(Method::DELETE, &uri, &token, None).await;
+    assert_eq!(page.status, StatusCode::UNAUTHORIZED, "{}", page.body);
 }
 
 #[tokio::test]

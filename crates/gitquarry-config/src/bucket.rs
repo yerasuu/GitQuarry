@@ -37,8 +37,8 @@ struct DeadlineBackend {
 /// The driver of `cfg`, where a call that a remote bucket doesn't answer fails
 /// instead of waiting for good. An upload is given the time its size needs, and
 /// a download goes on for as long as it keeps moving. Every binary opens its
-/// bucket here: s3db's own `build_backend` only bounds connecting, and applies
-/// `allow_unconditional_delete` to entries but not to [`Backend::delete_cas`].
+/// bucket here: s3db's own `build_backend` only bounds connecting, and its
+/// [`Backend::delete_cas`] fails on MinIO and R2.
 ///
 /// A local driver answers `as_any` as the `s3db` type it is, to be told apart
 /// by it, and has no deadline: a local disk has no peer that can go silent.
@@ -138,6 +138,11 @@ impl Backend for DeadlineBackend {
             self.inner.list_page(prefix, after, limit),
         )
         .await
+    }
+
+    async fn hides_nested_keys(&self) -> Result<bool> {
+        let probe = self.inner.hides_nested_keys();
+        within(CALL_LIMIT, "looking into how it lists", "nested keys", probe).await
     }
 
     async fn put_stream(&self, key: &str, source: &Path) -> Result<()> {

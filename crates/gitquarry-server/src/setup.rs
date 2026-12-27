@@ -275,8 +275,6 @@ struct WizardForm {
     #[serde(default)]
     s3_path_style: String,
     #[serde(default)]
-    s3_allow_unconditional_delete: String,
-    #[serde(default)]
     r2_bucket: String,
     #[serde(default)]
     r2_account_id: String,
@@ -284,8 +282,6 @@ struct WizardForm {
     r2_access_key_id: String,
     #[serde(default)]
     r2_secret_access_key: String,
-    #[serde(default)]
-    r2_allow_unconditional_delete: String,
     #[serde(default)]
     local_bucket: String,
     /// Blank on a pre-filled run keeps the stored passphrase — see
@@ -585,7 +581,6 @@ fn backend_config_from_form(form: &WizardForm, existing: Option<&BackendConfig>)
             params.region = non_empty(form.s3_region.clone());
             params.endpoint_url = non_empty(form.s3_endpoint_url.clone());
             params.path_style = form.s3_path_style == "1";
-            params.allow_unconditional_delete = form.s3_allow_unconditional_delete == "1";
             Ok(BackendConfig::S3(params))
         }
         "r2" => {
@@ -596,8 +591,7 @@ fn backend_config_from_form(form: &WizardForm, existing: Option<&BackendConfig>)
             let access_key_id = form.r2_access_key_id.trim().to_string();
             let secret_access_key = form.r2_secret_access_key.trim().to_string();
             ensure!(!access_key_id.is_empty(), "r2: access key id is empty");
-            let mut params = R2Params::new(bucket, account_id, access_key_id, secret_access_key.into());
-            params.allow_unconditional_delete = form.r2_allow_unconditional_delete == "1";
+            let params = R2Params::new(bucket, account_id, access_key_id, secret_access_key.into());
             Ok(BackendConfig::R2(params))
         }
         "local" => {
@@ -730,11 +724,9 @@ struct FieldValues {
     s3_endpoint_url: String,
     s3_access_key_id: String,
     s3_path_style: bool,
-    s3_allow_unconditional_delete: bool,
     r2_bucket: String,
     r2_account_id: String,
     r2_access_key_id: String,
-    r2_allow_unconditional_delete: bool,
     local_bucket: String,
     admin_username: String,
     admin_email: String,
@@ -750,11 +742,9 @@ impl FieldValues {
             s3_endpoint_url: String::new(),
             s3_access_key_id: String::new(),
             s3_path_style: false,
-            s3_allow_unconditional_delete: false,
             r2_bucket: String::new(),
             r2_account_id: String::new(),
             r2_access_key_id: String::new(),
-            r2_allow_unconditional_delete: false,
             local_bucket: String::new(),
             admin_username: String::new(),
             admin_email: String::new(),
@@ -774,14 +764,12 @@ impl From<&Prefill> for FieldValues {
                 v.s3_endpoint_url = s.endpoint_url.clone().unwrap_or_default();
                 v.s3_access_key_id = s.access_key_id.clone();
                 v.s3_path_style = s.path_style;
-                v.s3_allow_unconditional_delete = s.allow_unconditional_delete;
             }
             BackendConfig::R2(r) => {
                 v.driver = "r2";
                 v.r2_bucket = r.bucket.clone();
                 v.r2_account_id = r.account_id.clone();
                 v.r2_access_key_id = r.access_key_id.clone();
-                v.r2_allow_unconditional_delete = r.allow_unconditional_delete;
             }
             BackendConfig::Local(l) => {
                 v.driver = "local";
@@ -807,11 +795,9 @@ impl From<&WizardForm> for FieldValues {
             s3_endpoint_url: form.s3_endpoint_url.clone(),
             s3_access_key_id: form.s3_access_key_id.clone(),
             s3_path_style: form.s3_path_style == "1",
-            s3_allow_unconditional_delete: form.s3_allow_unconditional_delete == "1",
             r2_bucket: form.r2_bucket.clone(),
             r2_account_id: form.r2_account_id.clone(),
             r2_access_key_id: form.r2_access_key_id.clone(),
-            r2_allow_unconditional_delete: form.r2_allow_unconditional_delete == "1",
             local_bucket: form.local_bucket.clone(),
             admin_username: form.admin_username.clone(),
             admin_email: form.admin_email.clone(),
@@ -883,7 +869,6 @@ shared between sections.</p>
 <tr><td>access key id</td><td><input name="s3_access_key_id" size="40" value="{s3_access_key_id}"></td></tr>
 <tr><td>secret access key</td><td><input type="password" name="s3_secret_access_key" size="40"{keep_hint}></td></tr>
 <tr><td>path-style</td><td><label><input type="checkbox" name="s3_path_style" value="1" {s3_path_style_checked}> needed for some S3-compatible providers</label></td></tr>
-<tr><td>unconditional deletes</td><td><label><input type="checkbox" name="s3_allow_unconditional_delete" value="1" {s3_unconditional_checked}> needed where a delete is refused for want of conditional deletes (MinIO); a change made at the same moment can be lost</label></td></tr>
 </table>
 
 <h4>driver: r2</h4>
@@ -892,7 +877,6 @@ shared between sections.</p>
 <tr><td>account id</td><td><input name="r2_account_id" size="40" value="{r2_account_id}"></td></tr>
 <tr><td>access key id</td><td><input name="r2_access_key_id" size="40" value="{r2_access_key_id}"></td></tr>
 <tr><td>secret access key</td><td><input type="password" name="r2_secret_access_key" size="40"{keep_hint}></td></tr>
-<tr><td>unconditional deletes</td><td><label><input type="checkbox" name="r2_allow_unconditional_delete" value="1" {r2_unconditional_checked}> needed where a delete is refused for want of conditional deletes (R2 may be one); a change made at the same moment can be lost</label></td></tr>
 </table>
 
 <h4>driver: local</h4>
@@ -923,11 +907,9 @@ shared between sections.</p>
         s3_endpoint_url = val(&v.s3_endpoint_url),
         s3_access_key_id = val(&v.s3_access_key_id),
         s3_path_style_checked = checked(v.s3_path_style),
-        s3_unconditional_checked = checked(v.s3_allow_unconditional_delete),
         r2_bucket = val(&v.r2_bucket),
         r2_account_id = val(&v.r2_account_id),
         r2_access_key_id = val(&v.r2_access_key_id),
-        r2_unconditional_checked = checked(v.r2_allow_unconditional_delete),
         local_bucket = val(&v.local_bucket),
         admin_username = typed(&v.admin_username),
         admin_email = typed(&v.admin_email),
