@@ -607,9 +607,14 @@ again goes on from there. The rule and the classification of each migration:
 After a rolling release, going back one release keeps reading everything. After a
 stop-the-world one it may not: once 0.8.0 has stored a pack, an LFS object, a
 release file or a package, 0.7.0 refuses the bucket. The way back is then a
-replica made by 0.7.0, so before upgrading make one to a destination used for
+replica made by 0.7.0, so before upgrading stop 0.7.0, make one with
+`gitquarry backup --with-derived --dest bucket:NAME` to a destination used for
 nothing else, and point the backup settings at another before 0.8.0 starts.
-Restoring a 0.7.0 snapshot into the live bucket isn't a way back. Steps:
+With modules, that replica can't be a `path:` directory or a `redb` bucket. A
+replica made without `--with-derived` needs `gitquarry backfill-repo-index
+--apply` before 0.7.0 starts on it, or `/_readyz` answers 200 and no repo is
+found. Publish mirrors that 0.8.0 published to stop after going back. Restoring a
+0.7.0 snapshot into the live bucket isn't a way back. Steps:
 [Rollback blocked by the reader floor](self-update-concept.md#rollback-blocked-by-the-reader-floor).
 
 If the settings still name the old replica, 0.8.0 doesn't end that way back on its
@@ -688,8 +693,11 @@ creates it private unless `push_create_visibility` says otherwise. A token
 created then with `--scope repo:admin --repo alice/<repo>:owner` creates the
 other repos through the API, as alice is an admin.
 
-A bucket on the `redb` engine opens in one process only: stop the server before
-running a command on it.
+A bucket on the `redb` engine can be open in several processes of one machine at
+once (server, modules, hooks, commands), which write one at a time, so a command
+runs beside the server. Where the filesystem has no byte-range locks it opens in
+one process only: stop the server before running a command on it. So does every
+`redb` bucket on 0.7.0.
 
 What the pages set, the commands above or the API do: `gitquarry settings`,
 `user`, `repo`, `mirror`, `publish-mirror`, `webhook` and `federation` on the

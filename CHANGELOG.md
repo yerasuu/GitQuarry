@@ -1272,10 +1272,14 @@ Technical notes: [`tag-changelog/v0.8.0.md`](tag-changelog/v0.8.0.md).
   version since 0.5.0, and don't start it on the bucket again. Someone it takes
   out of a team while the groups are being migrated can keep their access. See
   [docs/operations.md](docs/operations.md#from-04x).
-- Right before upgrading, back up with 0.7.0 to a destination used for nothing
-  else, and point the backup settings at another one before this version starts.
-  Left as they were, its backups fail instead of making that replica unreadable
-  for 0.7.0, scheduled ones included. Restoring a
+- Right before upgrading, stop 0.7.0 and its modules and back up with its
+  `gitquarry backup --with-derived --dest bucket:NAME` to a destination used for
+  nothing else (with modules, not a `path:` directory or a `redb` bucket), then
+  point the backup settings at another one before this version starts. A replica
+  made without `--with-derived` needs `gitquarry backfill-repo-index --apply`
+  before 0.7.0 starts on it, or it finds no repository. Left as they were, its
+  backups fail instead of making that replica unreadable for 0.7.0, scheduled
+  ones included. Restoring a
   0.7.0 snapshot into the upgraded bucket isn't a way back either: 0.7.0 goes on
   refusing the bucket. Steps in
   [docs/self-update-concept.md](docs/self-update-concept.md#rollback-blocked-by-the-reader-floor).
