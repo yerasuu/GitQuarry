@@ -7,7 +7,7 @@
 //! standing in for the forge, both sides holding every object of [`History`]
 //! so only the refs differ between cases.
 
-use crate::force_repack_race::{Twist, Twisted};
+use crate::force_repack_race::{DIES_BEFORE_ANSWERING, GOES_AWAY_BEFORE_ANSWERING, Twist, Twisted};
 use gitquarry_core::app::{AppContext, ResolvedRepo};
 use gitquarry_core::storage::Backend;
 use gitquarry_core::storage::audit::AuditEntry;
@@ -236,9 +236,14 @@ impl Fixture {
 
     /// Makes the forge run `script` (sh) before it applies any push.
     fn pre_receive(&self, script: &str) {
+        self.hook("pre-receive", &format!("#!/bin/sh\n{script}\n"));
+    }
+
+    /// Makes `script` the forge's hook `name`.
+    fn hook(&self, name: &str, script: &str) {
         use std::os::unix::fs::PermissionsExt;
-        let hook = self.target.join("hooks").join("pre-receive");
-        std::fs::write(&hook, format!("#!/bin/sh\n{script}\n")).unwrap();
+        let hook = self.target.join("hooks").join(name);
+        std::fs::write(&hook, script).unwrap();
         std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
 
@@ -260,6 +265,11 @@ impl Fixture {
         let mut applied = self.queue().await;
         applied.retain(|e| e.status == PendingStatus::Applied);
         applied
+    }
+
+    /// The commits those records can bring back.
+    async fn applied_shas(&self) -> Vec<String> {
+        self.applied().await.into_iter().map(|r| r.expected_sha).collect()
     }
 
     async fn queue(&self) -> Vec<PendingDeletion> {
@@ -1172,8 +1182,7 @@ async fn a_deletion_here_that_may_land_later_keeps_its_record() {
     bucket.heal();
     let recovered = spool.recover_pending().await.unwrap();
     assert_eq!(recovered.still_pending, 0);
-    let recorded: Vec<_> = f.applied().await.into_iter().map(|r| r.expected_sha).collect();
-    assert_eq!(recorded, [h.b]);
+    assert_eq!(f.applied_shas().await, [h.b]);
 }
 
 #[tokio::test]
@@ -1192,4 +1201,73 @@ async fn a_deletion_here_whose_answer_was_lost_is_applied() {
     assert_eq!(report.deletions_applied, [DELETED_THERE]);
     assert_eq!(f.local(DELETED_THERE).await, None);
     assert_eq!(f.applied().await.len(), 1);
+}
+
+#[tokio::test]
+async fn a_deletion_on_the_forge_whose_answer_was_lost_is_applied() {
+    let h = history().await;
+    let case = Case::new(&h, RefDeletionMode::Auto).with(DELETED_HERE, &h.b, None, Some(&h.b));
+    let f = Fixture::new(&h, case).await;
+    f.hook("reference-transaction", DIES_BEFORE_ANSWERING);
+
+    let report = f.sync().await;
+
+    assert_eq!(f.remote(DELETED_HERE).await, None);
+    assert_eq!(report.deletions_applied, [DELETED_HERE]);
+    assert_eq!(f.applied_shas().await, [h.b]);
+    assert_eq!(f.audited(AUDIT_DELETION_APPLIED).await.len(), 1);
+}
+
+#[tokio::test]
+async fn a_deletion_on_a_forge_that_goes_away_keeps_its_record() {
+    let h = history().await;
+    let case = Case::new(&h, RefDeletionMode::Auto).with(DELETED_HERE, &h.b, None, Some(&h.b));
+    let f = Fixture::new(&h, case).await;
+    f.hook("reference-transaction", GOES_AWAY_BEFORE_ANSWERING);
+
+    let report = f.sync().await;
+
+    assert!(report.deletions_applied.is_empty(), "{report:?}");
+    std::fs::rename(f.target.join("HEAD.away"), f.target.join("HEAD")).unwrap();
+    assert_eq!(f.remote(DELETED_HERE).await, None);
+    assert_eq!(f.applied_shas().await, [h.b]);
+}
+
+/// The deletion landed unanswered, and somebody pushed another commit under
+/// that name before the forge was asked about it.
+#[tokio::test]
+async fn a_deletion_on_the_forge_of_a_ref_since_pushed_again_keeps_its_record() {
+    let h = history().await;
+    let case = Case::new(&h, RefDeletionMode::Auto).with(DELETED_HERE, &h.b, None, Some(&h.b));
+    let f = Fixture::new(&h, case).await;
+    // Written by hand: `git update-ref` would run this hook again.
+    f.hook(
+        "reference-transaction",
+        &format!(
+            "#!/bin/sh\nif [ \"$1\" = committed ]; then echo {} >{DELETED_HERE}; kill -9 $PPID; fi\n",
+            h.c
+        ),
+    );
+
+    let report = f.sync().await;
+
+    assert!(report.deletions_applied.is_empty(), "{report:?}");
+    assert_eq!(f.remote(DELETED_HERE).await, Some(h.c));
+    assert_eq!(f.applied_shas().await, [h.b]);
+}
+
+#[tokio::test]
+async fn a_deletion_the_forge_did_not_make_leaves_no_record() {
+    for script in ["exit 1", "kill -9 $PPID"] {
+        let h = history().await;
+        let case = Case::new(&h, RefDeletionMode::Auto).with(DELETED_HERE, &h.b, None, Some(&h.b));
+        let f = Fixture::new(&h, case).await;
+        f.pre_receive(script);
+
+        let report = f.sync().await;
+
+        assert_eq!(report.errors.len(), 1, "{script}: {report:?}");
+        assert_eq!(f.remote(DELETED_HERE).await, Some(h.b), "{script}");
+        assert!(f.applied().await.is_empty(), "{script}");
+    }
 }

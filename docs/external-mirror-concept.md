@@ -734,7 +734,12 @@ same.
       `mirror.deletion.applied` with actor `mirror:<id>` (`Auto`) or the
       approving user (`Confirm`), target the repo's `full_name`, detail
       `<mirror id>: <side> <ref> at <sha>`.
-   4. Not landed: the applied record is taken back. A lost lease (git's
+   4. A push that failed may have landed with only its answer lost, so the
+      forge's refs are listed again: without the ref there, it landed (3). If
+      they can't be listed, or the push got no per-ref answer and the ref is at
+      another sha, nobody can tell: the applied record stays, the ref is an
+      `Error` and no later remote deletion of the run is tried.
+   5. Not landed: the applied record is taken back. A lost lease (git's
       `stale info`, or the forge's ref transaction failing because the ref
       moved during the push) or a manifest no longer at the sha leaves the ref
       `Diverged` with reason `DeleteConflict`; the next run sees the conflict.

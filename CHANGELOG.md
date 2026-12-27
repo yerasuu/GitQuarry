@@ -267,6 +267,7 @@ Technical notes: [`tag-changelog/v0.8.0.md`](tag-changelog/v0.8.0.md).
 ### Fixed
 
 - A forced sync of an external mirror that overwrites a branch or tag here, or a deletion that it brings here, and that is reported as failed because the bucket didn't take the write, no longer lands minutes later without the record that keeps the old commits restorable: `gitquarry repack` could then delete them. If the bucket can't tell whether it will land, the record stays.
+- A branch or tag that an external mirror deletes on the forge, when the forge's answer is lost, no longer goes without the record that keeps its commits restorable: `gitquarry repack` could then delete them. The forge is asked again; if the ref is gone the deletion counts as made, and if the forge can't tell, the record stays.
 - A member removed from a group while a data migration was turning its old teams into permissions (`gitquarry migrate --apply`, or a server starting) no longer keeps access to that team's repositories.
 - A server or `gitquarry migrate --apply` no longer stops with an error when a running server raises the bucket's reader floor at the moment a data migration is recorded as done.
 - `gitquarry fsck --git` checks a repository again when a push or a repack changed it during the check. It reported healthy ones as broken.

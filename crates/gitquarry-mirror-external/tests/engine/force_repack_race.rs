@@ -32,11 +32,11 @@ const TOPIC: &str = "refs/heads/topic";
 
 /// Kills the forge's `receive-pack` once it has moved the ref and before it
 /// says so.
-const DIES_BEFORE_ANSWERING: &str = "#!/bin/sh\nif [ \"$1\" = committed ]; then kill -9 $PPID; fi\n";
+pub(crate) const DIES_BEFORE_ANSWERING: &str = "#!/bin/sh\nif [ \"$1\" = committed ]; then kill -9 $PPID; fi\n";
 
 /// The same, and the forge then answers nothing at all: without its `HEAD` the
 /// directory is no repository.
-const GOES_AWAY_BEFORE_ANSWERING: &str =
+pub(crate) const GOES_AWAY_BEFORE_ANSWERING: &str =
     "#!/bin/sh\nif [ \"$1\" = committed ]; then mv HEAD HEAD.away && kill -9 $PPID; fi\n";
 
 /// What happens once, to the first operation it applies to.

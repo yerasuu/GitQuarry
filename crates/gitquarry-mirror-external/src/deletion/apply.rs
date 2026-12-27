@@ -56,8 +56,21 @@ enum Failure {
     /// The forge couldn't be reached at all. Further pushes to it this run
     /// would only fail the same way, so no other remote deletion is tried.
     Transport(String),
-    /// The bucket failed, and the deletion here may have landed or still land.
+    /// The bucket failed, or the forge went away, and the deletion may have
+    /// landed or still land. Its record stays; a forge gets no further push
+    /// this run, as in [`Self::Transport`].
     Unknown(String),
+}
+
+impl Failure {
+    /// The same error, for a deletion that may have landed all the same.
+    fn into_unknown(self) -> Self {
+        match self {
+            Self::Conflict(error) | Self::Failed(error) | Self::Transport(error) | Self::Unknown(error) => {
+                Self::Unknown(error)
+            }
+        }
+    }
 }
 
 /// The run-wide inputs every deletion needs.
@@ -207,7 +220,11 @@ pub(crate) async fn run_deletions(
                 warn!(repo = %resolved.uid, mirror = %mirror.id, ref_name, %error, "deletion lost its lease, not applied");
                 run.reasons.insert(ref_name.clone(), RefStatusReason::DeleteConflict);
             }
-            Err(Failure::Failed(error) | Failure::Unknown(error)) => run.failed.push((ref_name.clone(), error)),
+            Err(Failure::Failed(error)) => run.failed.push((ref_name.clone(), error)),
+            Err(Failure::Unknown(error)) => {
+                forge_unreachable |= candidate.side == DeletionSide::Remote;
+                run.failed.push((ref_name.clone(), error));
+            }
             Err(Failure::Transport(error)) => {
                 forge_unreachable = true;
                 run.failed.push((ref_name.clone(), error));
@@ -273,6 +290,10 @@ impl Applier<'_> {
 
     /// `git push --atomic --force-with-lease=<ref>:<expected> <url> :<ref>`:
     /// the forge deletes the ref only if it still holds the planned sha.
+    ///
+    /// The push can fail after the forge deleted the ref, when only its answer
+    /// is lost, so the forge is asked again before the deletion counts as not
+    /// made: without its record a repack drops the commits.
     async fn delete_remote(&self, candidate: &DeletionCandidate) -> Result<(), Failure> {
         let mirror = self.mirror;
         if !mirror.direction.allows_push() {
@@ -296,20 +317,38 @@ impl Applier<'_> {
                 "'{ref_name}' became protected or this repo's default branch; not deleted on the forge"
             )));
         }
-        crate::git_remote::push_atomic_with_leases(
+        let token = mirror.token.expose();
+        let pushed = crate::git_remote::push_atomic_with_leases(
             self.bare_repo,
             &mirror.remote_url,
-            mirror.token.expose(),
+            token,
             &[(ref_name.clone(), candidate.expected_sha.clone())],
             &[format!(":{ref_name}")],
             self.ctx.mirror_pack_memory,
         )
-        .await
-        .map_err(|e| {
-            let error = without_contents(&e);
-            let redacted = crate::git_remote::redact_secrets(&error, &[mirror.token.expose()]);
-            classify_push_error(&error, redacted)
-        })
+        .await;
+        let Err(e) = pushed else {
+            return Ok(());
+        };
+        let error = without_contents(&e);
+        let failure = classify_push_error(&error, crate::git_remote::redact_secrets(&error, &[token]));
+        let now = match crate::git_remote::ls_remote_refs(&mirror.remote_url, token).await {
+            Ok(mut refs) => refs.remove(ref_name),
+            Err(unread) => {
+                let unread = crate::git_remote::redact_secrets(&without_contents(&unread), &[token]);
+                warn!(repo = %self.resolved.uid, mirror = %mirror.id, ref_name, error = %unread, "couldn't tell whether a deletion landed on the forge, its record is kept");
+                return Err(failure.into_unknown());
+            }
+        };
+        match now {
+            None => Ok(()),
+            // Without an answer to the push, another sha may be a ref pushed
+            // again after this deletion landed.
+            Some(sha) if sha != candidate.expected_sha && matches!(failure, Failure::Transport(_)) => {
+                Err(failure.into_unknown())
+            }
+            Some(_not_deleted) => Err(failure),
+        }
     }
 
     /// Removes the ref from the manifest by compare-and-swap, only while it
