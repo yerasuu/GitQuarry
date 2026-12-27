@@ -6,11 +6,12 @@
 use gitquarry_core::migrations::CURRENT_DATA_VERSION;
 use s3db::{Backend, Cas, Singleton};
 use std::io::{Read, Write};
-use std::net::{TcpListener, TcpStream, UdpSocket};
+use std::net::{SocketAddr, TcpListener, TcpStream, UdpSocket};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicU16, Ordering};
 use std::time::{Duration, Instant};
+use tokio::net::TcpSocket;
 
 /// The `internal_token` of every config [`ModuleProcess::start`] writes.
 pub const TOKEN: &str = "shutdown-test-token";
@@ -37,11 +38,22 @@ pub fn free_port() -> u16 {
         let Ok(claim) = UdpSocket::bind(("127.0.0.1", port)) else {
             continue;
         };
-        if TcpListener::bind(("127.0.0.1", port)).is_ok() {
+        if nobody_listens(port) {
             std::mem::forget(claim);
             return port;
         }
     }
+}
+
+/// Binds without listening. A child another thread forks meanwhile holds a copy
+/// of the socket until it execs, and a listening copy would keep the port's
+/// server from binding while answering its readiness probe.
+fn nobody_listens(port: u16) -> bool {
+    let probe = TcpSocket::new_v4().and_then(|socket| {
+        socket.set_reuseaddr(true)?;
+        socket.bind(SocketAddr::from(([127, 0, 0, 1], port)))
+    });
+    probe.is_ok()
 }
 
 /// Whether process `pid` is the one listening on `port`. A successful connect

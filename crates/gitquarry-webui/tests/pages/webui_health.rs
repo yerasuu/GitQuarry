@@ -3,7 +3,6 @@
 
 use axum::http::{StatusCode, header};
 use gitquarry_core::app::AppContext;
-use gitquarry_test_support::module_process::free_port;
 use gitquarry_test_support::{Session, ctx};
 use std::sync::Arc;
 
@@ -65,15 +64,7 @@ async fn metrics_zero_lockouts_still_shows_the_gauge() {
 /// started.
 async fn serving(ctx: AppContext) -> Arc<AppContext> {
     let ctx = Arc::new(ctx);
-    let port = free_port();
-    tokio::spawn({
-        let ctx = Arc::clone(&ctx);
-        async move { gitquarry_core::git::ssh::run_server(&format!("127.0.0.1:{port}"), ctx).await }
-    });
-    while tokio::net::TcpStream::connect(("127.0.0.1", port)).await.is_err() {
-        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-    }
-    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    gitquarry_test_support::ssh_server(Arc::clone(&ctx)).await;
     ctx
 }
 

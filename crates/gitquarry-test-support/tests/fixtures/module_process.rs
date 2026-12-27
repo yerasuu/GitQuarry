@@ -4,10 +4,13 @@
 
 #![cfg(target_os = "linux")]
 
-use gitquarry_test_support::module_process::ModuleProcess;
+use gitquarry_test_support::module_process::{ModuleProcess, free_port};
 use gitquarry_test_support::private_file::write_private;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 /// Takes the port of every config written to `dir` before its module can, and
@@ -89,4 +92,32 @@ fn a_script_still_open_for_writing_is_launched_once_it_is_closed() {
     });
 
     start(&exe, dir.path());
+}
+
+/// Other tests of a process spawn children all the time, and each holds the
+/// parent's descriptors until it execs.
+#[test]
+fn a_port_free_port_hands_out_can_be_listened_on_while_processes_are_spawned() {
+    let done = Arc::new(AtomicBool::new(false));
+    let spawners: Vec<_> = (0..8)
+        .map(|_| {
+            let done = Arc::clone(&done);
+            std::thread::spawn(move || {
+                while !done.load(Ordering::Relaxed) {
+                    Command::new("true").status().unwrap();
+                }
+            })
+        })
+        .collect();
+
+    // Every port picked keeps a descriptor open, so stay well under the usual limit of 1024.
+    let taken = (0..400)
+        .filter(|_| std::net::TcpListener::bind(("127.0.0.1", free_port())).is_err())
+        .count();
+
+    done.store(true, Ordering::Relaxed);
+    for spawner in spawners {
+        spawner.join().unwrap();
+    }
+    assert_eq!(taken, 0, "ports still held after free_port returned them");
 }

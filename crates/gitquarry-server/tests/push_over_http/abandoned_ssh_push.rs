@@ -8,9 +8,8 @@ use gitquarry_core::app::AppContext;
 use gitquarry_core::auth::domain::user;
 use gitquarry_core::storage::entities::Visibility;
 use gitquarry_i18n::Locale;
-use gitquarry_test_support::git;
 use gitquarry_test_support::leaving_client::HeldWrite;
-use gitquarry_test_support::module_process::free_port;
+use gitquarry_test_support::{git, ssh_server};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
@@ -39,19 +38,7 @@ pub(super) async fn serve_ssh(root: &Path, ctx: &Arc<AppContext>, username: &str
         .await
         .unwrap();
 
-    let port = free_port();
-    let served = Arc::clone(ctx);
-    tokio::spawn(async move {
-        gitquarry_core::git::ssh::run_server(&format!("127.0.0.1:{port}"), served)
-            .await
-            .unwrap();
-    });
-    let listening = tokio::time::timeout(Duration::from_secs(30), async {
-        while tokio::net::TcpStream::connect(("127.0.0.1", port)).await.is_err() {
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    });
-    listening.await.expect("the ssh server never listened");
+    let port = ssh_server(Arc::clone(ctx)).await;
     (key, port)
 }
 
