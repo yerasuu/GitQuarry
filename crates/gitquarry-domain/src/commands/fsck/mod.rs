@@ -30,7 +30,8 @@
 //! `--apply` makes again, see `reservations`; and the avatar images that no
 //! user has in use, which it deletes, see `orphan_avatars`; and the bytes of release
 //! assets that no release lists, which it deletes a day after it first saw them,
-//! see `unlisted_assets`.
+//! see `unlisted_assets`; and the index entries of access tokens that no longer
+//! exist, which it deletes, see `token_entries`.
 //!
 //! `--archived-credentials` runs a different check instead, see
 //! `archived_credentials`. `--unfinished-repos` is another one, see
@@ -49,6 +50,7 @@ mod redirects;
 mod reservations;
 mod sister_secrets;
 mod team_grants;
+mod token_entries;
 mod trail;
 mod unfinished_repos;
 mod unlisted_assets;
@@ -67,6 +69,7 @@ use reservations::LostReservations;
 use sister_secrets::SisterSecrets;
 use std::collections::HashSet;
 use team_grants::TeamGrants;
+use token_entries::TokenEntries;
 use tracing::{info, warn};
 use unlisted_assets::UnlistedAssets;
 
@@ -138,6 +141,13 @@ during the upload. Another server may still be uploading them, so it takes two
 runs with --apply: the first notes them, and one at least 24 hours later deletes
 those still in no release. Never on a backup's replica, nor in a repo with a
 release or a trash record that can't be read.
+
+And it lists the index entries of personal and federation access tokens that
+don't exist any more, which revocations by earlier versions could leave. They
+open nothing. --apply deletes them, except on a backup's replica, and never one
+of a token that exists or is being created. Don't run it with --apply while a
+backup is being restored into the bucket: that brings the entries back before
+their tokens.
 
 With --archived-credentials it scans nothing of the above and instead counts,
 per collection, the sealed copies the storage archived of deleted users,
@@ -317,6 +327,7 @@ pub async fn run(rest: &[String]) -> Result<()> {
     let sister_secrets = SisterSecrets::find(backend.as_ref(), &bucket_cfg).await?;
     let orphan_avatars = OrphanAvatars::find(backend.as_ref(), &bucket_cfg).await?;
     let unlisted_assets = UnlistedAssets::find(&backend, &bucket_cfg, &with_releases).await?;
+    let token_entries = TokenEntries::find(backend.as_ref(), &bucket_cfg).await?;
 
     if markers.is_empty()
         && unexpected.is_empty()
@@ -332,6 +343,7 @@ pub async fn run(rest: &[String]) -> Result<()> {
         && sister_secrets.is_empty()
         && orphan_avatars.is_empty()
         && unlisted_assets.is_empty()
+        && token_entries.is_empty()
     {
         info!("gitquarry: fsck clean -- {} repo(s) checked, nothing odd.", repos.len());
         return Ok(());
@@ -377,12 +389,14 @@ pub async fn run(rest: &[String]) -> Result<()> {
     sister_secrets.report();
     orphan_avatars.report();
     unlisted_assets.report();
+    token_entries.report();
 
     if !apply {
         info!(
             "(dry-run -- run again with --apply to delete the placeholders, put back or release the former names, \
-             remove the redirects, leases, sister secrets, private GPG keys, unused avatar images and, 24 hours \
-             after a first --apply, release assets in no release, and restore the lost reservations)"
+             remove the redirects, leases, sister secrets, private GPG keys, unused avatar images, index entries of \
+             revoked tokens and, 24 hours after a first --apply, release assets in no release, and restore the lost \
+             reservations)"
         );
         return Ok(());
     }
@@ -395,6 +409,7 @@ pub async fn run(rest: &[String]) -> Result<()> {
         && sister_secrets.none_orphan()
         && orphan_avatars.none_orphan()
         && unlisted_assets.none_unlisted()
+        && token_entries.none_orphan()
     {
         info!("nothing --apply can fix (what was found is left untouched).");
         return Ok(());
@@ -413,6 +428,7 @@ pub async fn run(rest: &[String]) -> Result<()> {
     let secrets_left = sister_secrets.delete(backend.as_ref()).await?;
     let avatars_left = orphan_avatars.delete(backend.as_ref()).await?;
     let assets_left = unlisted_assets.delete(&backend).await?;
+    let entries_left = token_entries.delete(backend.as_ref()).await?;
     let may_hold_private_keys = gpg_private_keys.remove(backend.as_ref()).await?;
     if stranded > 0 {
         bail!("{stranded} repo(s) couldn't be put back under a name that opens them, see above");
@@ -437,6 +453,9 @@ pub async fn run(rest: &[String]) -> Result<()> {
     }
     if assets_left > 0 {
         bail!("{assets_left} unlisted release asset(s) weren't noted or deleted, see above");
+    }
+    if entries_left > 0 {
+        bail!("{entries_left} index entr(y/ies) of revoked tokens weren't deleted, see above");
     }
     if may_hold_private_keys > 0 {
         bail!("{may_hold_private_keys} account(s) may still hold a private GPG key, see above");

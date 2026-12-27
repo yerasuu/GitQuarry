@@ -12,6 +12,9 @@ pub enum Before {
     /// Of the whole object, not as a file.
     Get,
     Put,
+    /// To any key that starts with the one given: the uid of what is being
+    /// created isn't known beforehand.
+    PutUnder,
     /// Conditional or not.
     Delete,
     /// Of a file, to any key that starts with the one given: a pack's name isn't
@@ -61,7 +64,7 @@ impl Interrupted {
 
     async fn reached(&self, call: Before, key: &str) {
         let on_key = match call {
-            Before::Upload => key.starts_with(&self.key),
+            Before::Upload | Before::PutUnder => key.starts_with(&self.key),
             Before::Get | Before::Put | Before::Delete => key == self.key,
         };
         if call == self.call && on_key {
@@ -90,6 +93,7 @@ impl Backend for Interrupted {
     }
     async fn put_cas(&self, key: &str, body: Vec<u8>, expected_etag: Option<&str>) -> anyhow::Result<Cas> {
         self.reached(Before::Put, key).await;
+        self.reached(Before::PutUnder, key).await;
         self.inner.put_cas(key, body, expected_etag).await
     }
     async fn delete(&self, key: &str) -> anyhow::Result<s3db::DeleteOutcome> {
