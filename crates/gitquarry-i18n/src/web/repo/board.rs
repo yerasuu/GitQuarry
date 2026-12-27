@@ -19,17 +19,12 @@ msg!(card_kind_issue() { Locale::Es => "issue", Locale::En => "issue" });
 msg!(card_kind_merge_request() { Locale::Es => "merge request", Locale::En => "merge request" });
 msg!(card_value_label() { Locale::Es => "valor", Locale::En => "value" });
 msg!(card_value_placeholder() {
-    Locale::Es => "numero de issue/PR, o texto de la nota",
-    Locale::En => "issue/PR number, or the note's text",
+    Locale::Es => "numero de issue o merge request, o texto de la nota",
+    Locale::En => "issue or merge request number, or the note's text",
 });
 msg!(add_card_button() { Locale::Es => "agregar tarjeta", Locale::En => "add card" });
 msg!(remove_card_button() { Locale::Es => "quitar", Locale::En => "remove" });
 msg!(move_button() { Locale::Es => "mover", Locale::En => "move" });
-msg!(move_to_column_option(target: usize) {
-    Locale::Es => "columna {target}",
-    Locale::En => "column {target}",
-});
-
 msg!(column_settings_summary() { Locale::Es => "ajustes de la columna", Locale::En => "column settings" });
 msg!(bound_state_label() { Locale::Es => "estado del issue", Locale::En => "issue state" });
 msg!(bound_state_none() { Locale::Es => "(ninguno)", Locale::En => "(none)" });

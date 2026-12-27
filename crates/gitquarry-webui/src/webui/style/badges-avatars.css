@@ -5,6 +5,12 @@
    explains why permission tiers didn't: no styler equivalent for a
    graduated-grayscale severity scale). */
 .decoration { color: var(--accent); font-size: 0.9em; border: 1px solid var(--accent); border-radius: 999px; padding: 0 0.5em; margin-left: 0.3em; }
+/* A label's colour is whatever its repo chose, so the text is pulled towards the
+   theme's foreground to stay readable on either background. */
+.decoration[data-label-color] {
+  color: color-mix(in srgb, var(--label-color) 45%, var(--fg));
+  border-color: var(--label-color);
+}
 /* Permission-tier pills: same shape as `.decoration`, escalating grayscale
    weight low tier to high (guest faintest, maintainer boldest gray) rather
    than a rainbow of hues — `owner` uses `styler`'s `.badge.accent` instead

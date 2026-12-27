@@ -313,7 +313,7 @@ fn card_menu(page: &BoardPage<'_>, card_id: u64, name: &str, place: Place<'_>) -
                         select name="to_column" aria-label=(t::move_to_column_label(locale)) {
                             @for i in 0..page.column_names.len() {
                                 @if i != place.column {
-                                    option value=(i) { (t::move_to_column_option(locale, i + 1)) }
+                                    option value=(i) { (page.column_names[i]) }
                                 }
                             }
                         }

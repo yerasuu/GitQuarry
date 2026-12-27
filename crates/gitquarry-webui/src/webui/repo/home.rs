@@ -385,9 +385,9 @@ pub(crate) async fn handler_index(
     let all_topics: std::collections::BTreeSet<String> = repos.iter().flat_map(|r| r.topics.iter().cloned()).collect();
     let body = maud::html! {
         div class="stats-strip" {
-            div class="stat" { div class="n" { (repo_count) } div class="l" { "repositories" } }
-            div class="stat" { div class="n" { (ns_count) } div class="l" { "namespaces" } }
-            div class="stat" { div class="n" { (user_count) } div class="l" { "users" } }
+            div class="stat" { div class="n" { (repo_count) } div class="l" { (if repo_count == 1 { "repository" } else { "repositories" }) } }
+            div class="stat" { div class="n" { (ns_count) } div class="l" { (if ns_count == 1 { "namespace" } else { "namespaces" }) } }
+            div class="stat" { div class="n" { (user_count) } div class="l" { (if user_count == 1 { "user" } else { "users" }) } }
             div class="stat" { div class="n" { "v" (env!("CARGO_PKG_VERSION")) } div class="l" { "server" } }
         }
         div class="repo-layout" {

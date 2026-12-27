@@ -192,3 +192,14 @@ async fn shared_tab_lists_individually_granted_repos() {
     let empty = gq.get("/_repos?tab=shared", Some(&bob)).await;
     assert!(content(&empty).contains("nobody granted you access"), "{}", empty.body);
 }
+
+#[tokio::test]
+async fn the_front_page_counts_one_of_something_in_the_singular() {
+    let gq = Instance::new().await;
+    gq.user("alice").await;
+    gitquarry_test_support::repo(&gq.ctx, "alice/one").await;
+    let body = Session::get_as(&gq.app, "/", None).await.body;
+    for label in [">repository<", ">user<"] {
+        assert!(body.contains(label), "{label}: {body}");
+    }
+}

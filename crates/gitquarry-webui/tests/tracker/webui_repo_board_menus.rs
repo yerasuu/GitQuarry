@@ -142,3 +142,11 @@ async fn a_limited_column_carries_the_over_limit_title_for_the_drag_script() {
         "{html}"
     );
 }
+
+#[tokio::test]
+async fn the_move_menu_names_the_destination_columns() {
+    let f = tracker_fixture(&[]).await;
+    two_columns(&f).await;
+    let html = page_as(&f, "dev", Permission::Developer).await;
+    assert!(html.contains(r#"<option value="1">B</option>"#), "{html}");
+}

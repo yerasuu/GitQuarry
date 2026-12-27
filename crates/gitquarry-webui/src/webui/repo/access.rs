@@ -72,10 +72,7 @@ pub(crate) async fn require_writable_repo(
 /// can see the repo hears that it is archived.
 pub(crate) fn require_unarchived(config: &RepoConfig, locale: gitquarry_i18n::Locale) -> Result<(), AppError> {
     if config.archived {
-        return Err(AppError::forbidden(anyhow::anyhow!(
-            "{}",
-            gitquarry_i18n::shared::repo::repo_is_archived(locale)
-        )));
+        return Err(AppError::archived(locale));
     }
     Ok(())
 }

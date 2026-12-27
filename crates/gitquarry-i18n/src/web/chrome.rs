@@ -55,12 +55,15 @@ msg!(error_title_not_found() { Locale::Es => "No hemos encontrado esa pagina", L
 msg!(error_title_problem() { Locale::Es => "Algo ha salido mal", Locale::En => "Something went wrong" });
 msg!(error_title_bad_request() { Locale::Es => "Esa peticion no es valida", Locale::En => "That request wasn't valid" });
 msg!(error_title_forbidden() { Locale::Es => "No tienes acceso a esto", Locale::En => "You don't have access to this" });
+msg!(error_title_archived() { Locale::Es => "Este repositorio esta archivado", Locale::En => "This repository is archived" });
 msg!(error_title_rate_limited() { Locale::Es => "Demasiados intentos", Locale::En => "Too many attempts" });
 msg!(too_many_requests() { Locale::Es => "demasiadas peticiones seguidas, espera un minuto y vuelve a intentarlo", Locale::En => "too many requests in a row, wait a minute and try again" });
 msg!(error_title_unavailable() { Locale::Es => "Servicio no disponible ahora", Locale::En => "Service unavailable right now" });
 msg!(error_hint_not_found() { Locale::Es => "Puede que el enlace este mal escrito, que el repositorio se haya movido o que no tengas permiso para verlo.", Locale::En => "The link may be mistyped, the repository may have moved, or you may not have permission to see it." });
 msg!(error_hint_bad_request() { Locale::Es => "Revisa lo que has escrito y vuelve a intentarlo.", Locale::En => "Check what you entered and try again." });
 msg!(error_hint_forbidden() { Locale::Es => "Si crees que deberias tenerlo, inicia sesion o pide acceso a quien administra el repositorio.", Locale::En => "If you think you should, sign in or ask whoever administers the repository for access." });
+msg!(error_hint_forbidden_signed_in() { Locale::Es => "Si crees que deberias tenerlo, pide acceso a quien administra el repositorio.", Locale::En => "If you think you should, ask whoever administers the repository for access." });
+msg!(error_hint_archived() { Locale::Es => "Es de solo lectura hasta que quien lo administra lo desarchive.", Locale::En => "It is read-only until someone who manages it unarchives it." });
 msg!(error_hint_rate_limited() { Locale::Es => "Espera un par de minutos y vuelve a intentarlo.", Locale::En => "Wait a couple of minutes and try again." });
 msg!(error_hint_unavailable() { Locale::Es => "Vuelve a intentarlo en unos instantes.", Locale::En => "Try again in a moment." });
 msg!(error_hint_problem() { Locale::Es => "El fallo ya esta registrado en el servidor. Si se repite, avisa a quien administra esta instancia.", Locale::En => "The failure is logged on the server. If it keeps happening, tell whoever runs this instance." });

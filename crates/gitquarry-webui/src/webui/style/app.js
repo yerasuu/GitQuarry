@@ -413,8 +413,7 @@ document.addEventListener("click", (event) => {
 // here is not subject to that directive. Re-run on every inserted subtree
 // so a `data-async` fragment swap gets painted too.
 function paintLabelColor(el) {
-  el.style.borderColor = el.dataset.labelColor;
-  el.style.color = el.dataset.labelColor;
+  el.style.setProperty("--label-color", el.dataset.labelColor);
 }
 document.querySelectorAll("[data-label-color]").forEach(paintLabelColor);
 // The swatch beside a label in the issue sidebar's picker is a filled dot of

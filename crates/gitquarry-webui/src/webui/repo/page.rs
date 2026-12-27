@@ -113,7 +113,15 @@ pub(crate) async fn handler_repo(
         let refused = if matches!(view, "settings_webhooks" | "settings_reviewers") {
             repo_settings::require_repo_authority(&ctx, &headers, &name, None).await?
         } else {
-            require_admin(&ctx, &headers, &format!("/{raw_repo}?view={view}")).await
+            let refused = require_admin(&ctx, &headers, &format!("/{raw_repo}?view={view}")).await;
+            // "Not an admin" misleads whoever also lacks the repo's own tier.
+            if refused.is_some() && login::current_user(&ctx, &headers).await.is_some() {
+                repo_settings::require_repo_authority(&ctx, &headers, &name, None)
+                    .await?
+                    .or(refused)
+            } else {
+                refused
+            }
         };
         if let Some(resp) = refused {
             if !can_view_repo(&ctx, &headers, &name, &config).await? {

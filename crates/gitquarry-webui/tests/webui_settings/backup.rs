@@ -142,6 +142,34 @@ async fn an_unparseable_interval_is_refused_and_nothing_is_stored() {
 }
 
 #[tokio::test]
+async fn a_refused_submit_keeps_what_was_typed() {
+    let gq = Instance::new().await;
+    let root = gq.login("root").await;
+    let page = gq
+        .post(
+            "/_settings/backup",
+            &root,
+            &[
+                ("backup_dest", "bucket:typed"),
+                ("interval", "every tuesday"),
+                ("keep", "many"),
+                ("enabled", "1"),
+            ],
+        )
+        .await;
+    assert_eq!(page.status, StatusCode::OK);
+    for kept in [
+        r#"name="backup_dest" value="bucket:typed""#,
+        r#"name="interval" value="every tuesday""#,
+        r#"name="keep" value="many""#,
+        r#"name="enabled" value="1" checked"#,
+        r#"name="class_git" value="1">"#,
+    ] {
+        assert!(page.body.contains(kept), "{kept}: {}", page.body);
+    }
+}
+
+#[tokio::test]
 async fn blobs_in_the_snapshot_are_off_until_ticked_and_then_stored() {
     let html = backup_page(&ServerSettings::default(), &[]).await;
     assert!(html.contains(r#"name="snapshot_blobs" value="1">"#), "{html}");

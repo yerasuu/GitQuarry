@@ -323,6 +323,13 @@ Technical notes: [`tag-changelog/v0.8.0.md`](tag-changelog/v0.8.0.md).
 - The dry run of an issue batch (`POST /_api/v1/repos/{uid}/issues/batch?dry_run=true`) checks each operation against what the ones before it would leave. It checked them all against the stored issues, so closing an issue twice, or editing it twice with the same `if_match`, previewed two successes and the batch then refused the second.
 - A server that opened a repository while `gitquarry repack` was running on it no longer keeps the deleted packs in its local copy until the next push.
 - Dragging a card between board columns updates both columns' counters and the over-limit mark, without reloading. A move the server refuses, or a drag cancelled halfway, puts the card back where it was.
+- The "move to column" list of a card names the columns instead of numbering them.
+- Error pages keep your own header when you are signed in, and a change refused because a repository is archived says so instead of "You don't have access to this".
+- Somebody without a high enough permission on a repository is told that on its settings, not that they are no admin.
+- The repository settings no longer mention `git://`, and say that permissions apply to HTTP, the web and the API as well as ssh.
+- A refused save of the backup settings keeps what you typed.
+- Dark label colours are readable on the dark theme.
+- The front page says "1 repository", "1 user" and "1 namespace".
 - Failed badges and code inside error messages are readable in the dark theme.
 - Adding an issue comment through the API (`POST /_api/v1/repos/{uid}/issues/{number}/comments`, or a `comment` of the batch) answers its `id` and `etag`, also as the `ETag` header, and adding a merge request comment answers its `id`. They were `null`, so editing a comment just added took listing them. In a dry run they still are. Core and `gitquarry-tracker` must be of the same version, as they already must for this release.
 - The preview of a snapshot publish mirror counts the one commit it would publish (none when unchanged or for a tag), not the whole history, and no longer reports commits that collapse.

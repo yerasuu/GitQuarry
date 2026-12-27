@@ -161,8 +161,8 @@ msg!(repo_conf_heading() { Locale::Es => "ajustes del repo", Locale::En => "repo
 // the path itself stays untranslated (a literal S3 key, not language-bound).
 msg!(repo_conf_prose_prefix() { Locale::Es => "Se guarda en ", Locale::En => "Stored in " });
 msg!(repo_conf_prose_suffix() {
-    Locale::Es => " dentro del bucket. Privado: oculto y no servido por git:// ni la interfaz web (404); ssh:// no cambia, ya requiere una clave autorizada por repo (ver abajo).",
-    Locale::En => " inside the bucket. Private: hidden and not served over git:// and the web UI (404); ssh:// doesn't change, it already requires a key authorized per repo (see below).",
+    Locale::Es => " dentro del bucket. Privado: solo quien tiene permiso sobre el lo ve y lo lee, por la web, HTTP y ssh://; para los demas no existe (404).",
+    Locale::En => " inside the bucket. Private: only those with a permission on it see and read it, over the web, HTTP and ssh://; to everyone else it doesn't exist (404).",
 });
 msg!(field_label_description() { Locale::Es => "descripcion", Locale::En => "description" });
 msg!(field_label_owner() { Locale::Es => "propietario", Locale::En => "owner" });
@@ -231,7 +231,7 @@ msg!(
 msg!(confirm_label() { Locale::Es => "confirmar", Locale::En => "confirm" });
 msg!(move_button() { Locale::Es => "mover", Locale::En => "move" });
 
-msg!(perm_grid_heading() { Locale::Es => "permisos ssh:// por usuario", Locale::En => "ssh:// permissions by user" });
+msg!(perm_grid_heading() { Locale::Es => "permisos por usuario", Locale::En => "permissions by user" });
 msg!(
     /// `count` users with a permission of their own on the repo can't be read.
     unreadable_grants_warning(count: usize) {
@@ -250,10 +250,9 @@ msg!(perm_grid_prose_2() {
     Locale::En => " default if they have one (editable in ",
 });
 msg!(perm_grid_prose_3() {
-    Locale::Es => "), si no, sin acceso. git:// y la web no tienen identidad — esto no las gobierna, solo ",
-    Locale::En => "), otherwise no access. git:// and the web don't have an identity — this doesn't govern them, only ",
+    Locale::Es => "), si no, sin acceso. Valen para ssh://, git por HTTP, la web y la API.",
+    Locale::En => "), otherwise no access. They apply to ssh://, git over HTTP, the web UI and the API.",
 });
-msg!(perm_grid_prose_4() { Locale::Es => " arriba.", Locale::En => " above." });
 msg!(no_explicit_permissions_hint() {
     Locale::Es => "(sin permisos explicitos en este repo todavia)",
     Locale::En => "(no explicit permissions on this repo yet)",

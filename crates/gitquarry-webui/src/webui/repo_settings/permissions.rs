@@ -127,7 +127,6 @@ pub fn render_perm_grid(
         p class="muted" {
             (t::perm_grid_prose_1(locale)) code { "*" } (t::perm_grid_prose_2(locale))
             a href="/_users" { "/_users" } (t::perm_grid_prose_3(locale))
-            code { "visibility" } (t::perm_grid_prose_4(locale))
         }
         (render_perm_grid_fragment(repo_name, granted, csrf, locale))
         }

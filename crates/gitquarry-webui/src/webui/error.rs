@@ -1,7 +1,11 @@
 //! The handler error type every fallible route returns.
 
-use axum::http::{StatusCode, header};
+use crate::auth::web::login;
+use crate::webui::guards::by_what_is_stored_now;
+use axum::body::Body;
+use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{Html, IntoResponse, Response};
+use gitquarry_core::app::AppContext;
 use gitquarry_core::domain::{merge_request, release};
 use gitquarry_core::storage::remote::AccessLost;
 use gitquarry_wire::without_contents;
@@ -24,6 +28,19 @@ pub(crate) struct AppError {
     status: StatusCode,
     error: anyhow::Error,
     redirect: Option<Redirected>,
+    /// The refusal is the repo being archived, which the error page words
+    /// differently from a lack of access.
+    archived: bool,
+}
+
+/// What the error page says, kept on the response so that
+/// [`add_viewer_chrome`] can render it again under the viewer's own header:
+/// the conversion into a response has no `HeaderMap` to find them with.
+#[derive(Clone)]
+struct ErrorPage {
+    status: StatusCode,
+    message: String,
+    archived: bool,
 }
 
 /// Where a rejected mutation sends the browser instead of rendering the
@@ -61,10 +78,20 @@ impl AppError {
         match lost {
             AccessLost::Repo => AppError::not_found(anyhow::anyhow!("{}", msg::write_lost_repo(locale))),
             AccessLost::Credential => AppError::forbidden(anyhow::anyhow!("{}", msg::write_lost_session(locale))),
-            AccessLost::Archived => AppError::forbidden(anyhow::anyhow!("{}", msg::repo_is_archived(locale))),
+            AccessLost::Archived => AppError::archived(locale),
             AccessLost::Permission | AccessLost::Unchecked => {
                 AppError::forbidden(anyhow::anyhow!("{}", msg::write_lost_permission(locale)))
             }
+        }
+    }
+
+    /// A 403 for a change to an archived repo. Only for a viewer who may see
+    /// the repo, since both the message and the page say it is there.
+    pub(crate) fn archived(locale: gitquarry_i18n::Locale) -> Self {
+        let message = gitquarry_i18n::shared::repo::repo_is_archived(locale);
+        AppError {
+            archived: true,
+            ..AppError::forbidden(anyhow::anyhow!("{message}"))
         }
     }
 
@@ -85,6 +112,7 @@ impl AppError {
             status: StatusCode::BAD_REQUEST,
             error,
             redirect: None,
+            archived: false,
         }
     }
 
@@ -109,6 +137,7 @@ impl AppError {
                 location: to.to_string(),
                 cookie,
             }),
+            archived: false,
         }
     }
 
@@ -117,6 +146,7 @@ impl AppError {
             status: StatusCode::NOT_FOUND,
             error,
             redirect: None,
+            archived: false,
         }
     }
 
@@ -125,6 +155,7 @@ impl AppError {
             status: StatusCode::TOO_MANY_REQUESTS,
             error,
             redirect: None,
+            archived: false,
         }
     }
 
@@ -145,6 +176,7 @@ impl AppError {
             status: StatusCode::FORBIDDEN,
             error,
             redirect: None,
+            archived: false,
         }
     }
 
@@ -156,6 +188,7 @@ impl AppError {
             status: StatusCode::SERVICE_UNAVAILABLE,
             error,
             redirect: None,
+            archived: false,
         }
     }
 
@@ -234,13 +267,30 @@ impl IntoResponse for AppError {
         let locale = super::locale_pref::CURRENT_LOCALE
             .try_with(|locale| *locale)
             .unwrap_or(gitquarry_i18n::Locale::DEFAULT);
-        let msg = self.client_message(locale);
+        let page = ErrorPage {
+            status: self.status,
+            message: self.client_message(locale),
+            archived: self.archived,
+        };
+        let mut response = (self.status, Html(page.render("", false, locale))).into_response();
+        response.extensions_mut().insert(page);
+        response
+    }
+}
+
+impl ErrorPage {
+    fn render(&self, topnav_auth: &str, signed_in: bool, locale: gitquarry_i18n::Locale) -> String {
         use gitquarry_i18n::web::chrome as c;
         let (title, hint) = match self.status {
+            _ if self.archived => (c::error_title_archived(locale), c::error_hint_archived(locale)),
             StatusCode::NOT_FOUND => (c::error_title_not_found(locale), c::error_hint_not_found(locale)),
             StatusCode::BAD_REQUEST | StatusCode::UNPROCESSABLE_ENTITY => {
                 (c::error_title_bad_request(locale), c::error_hint_bad_request(locale))
             }
+            StatusCode::FORBIDDEN if signed_in => (
+                c::error_title_forbidden(locale),
+                c::error_hint_forbidden_signed_in(locale),
+            ),
             StatusCode::FORBIDDEN | StatusCode::UNAUTHORIZED => {
                 (c::error_title_forbidden(locale), c::error_hint_forbidden(locale))
             }
@@ -248,7 +298,7 @@ impl IntoResponse for AppError {
             StatusCode::SERVICE_UNAVAILABLE => (c::error_title_unavailable(locale), c::error_hint_unavailable(locale)),
             _ => (c::error_title_problem(locale), c::error_hint_problem(locale)),
         };
-        let offer_sign_in = matches!(self.status, StatusCode::FORBIDDEN | StatusCode::UNAUTHORIZED);
+        let offer_sign_in = !signed_in && matches!(self.status, StatusCode::FORBIDDEN | StatusCode::UNAUTHORIZED);
         // The message stays in the flash box so its wording and escaping are
         // the one every other error already gets; the heading, the hint and
         // the way out are what a bare red bar never offered.
@@ -257,7 +307,7 @@ impl IntoResponse for AppError {
                 p class="error-code" { (self.status.as_u16()) }
                 h1 { (title) }
                 p class="error-hint" { (hint) }
-                (crate::webui::PreEscaped(super::flash::render_flash(Some(super::flash::Flash::Err(&msg)), locale)))
+                (crate::webui::PreEscaped(super::flash::render_flash(Some(super::flash::Flash::Err(&self.message)), locale)))
                 p class="error-actions" {
                     a class="btn" href="/" { (c::error_go_home(locale)) }
                     @if offer_sign_in {
@@ -269,9 +319,29 @@ impl IntoResponse for AppError {
         }
         .into_string();
         let (theme, density) = CURRENT_APPEARANCE.try_with(|a| *a).unwrap_or(("", ""));
-        let body = super::page_chrome::layout("error", "", &page, "", theme, density, locale);
-        (self.status, Html(body)).into_response()
+        super::page_chrome::layout("error", "", &page, topnav_auth, theme, density, locale)
     }
+}
+
+/// Gives an error page the header the viewer gets everywhere else. Depends on
+/// nothing but who is asking, so it can't tell a repo they may not see from
+/// one that isn't there.
+pub(crate) async fn add_viewer_chrome(ctx: &AppContext, headers: &HeaderMap, mut response: Response) -> Response {
+    let Some(page) = response.extensions_mut().remove::<ErrorPage>() else {
+        return response;
+    };
+    let locale = super::locale_pref::CURRENT_LOCALE
+        .try_with(|locale| *locale)
+        .unwrap_or(gitquarry_i18n::Locale::DEFAULT);
+    // Read afresh: the refusal may be that the session has just been revoked.
+    let (topnav_auth, signed_in) = by_what_is_stored_now(ctx, async {
+        let signed_in = login::current_user(ctx, headers).await.is_some();
+        (login::topnav(ctx, headers).await, signed_in)
+    })
+    .await;
+    response.headers_mut().remove(header::CONTENT_LENGTH);
+    *response.body_mut() = Body::from(page.render(&topnav_auth, signed_in, locale));
+    response
 }
 
 impl<E: Into<anyhow::Error>> From<E> for AppError {
@@ -296,6 +366,7 @@ impl<E: Into<anyhow::Error>> From<E> for AppError {
             status: StatusCode::INTERNAL_SERVER_ERROR,
             error,
             redirect: None,
+            archived: false,
         }
     }
 }

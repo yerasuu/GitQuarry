@@ -16,6 +16,7 @@ mod webui_deleted_repo;
 mod webui_density_pref;
 mod webui_disabled;
 mod webui_error;
+mod webui_error_chrome;
 mod webui_escaping;
 mod webui_export;
 mod webui_favicon;

@@ -859,6 +859,7 @@ async fn request_cache_middleware(
     // task-local, see its own doc comment) has no `HeaderMap` to resolve it
     // from later, so it has to already be sitting in scope by the time any
     // handler further down the stack can fail.
+    let headers = req.headers().clone();
     let locale = locale_pref::effective_locale(&ctx, req.headers()).await;
     let csrf = csrf::csrf_field(req.headers());
     let appearance = (
@@ -877,7 +878,9 @@ async fn request_cache_middleware(
                     appearance,
                     crate::auth::web::login::CURRENT_USER_MEMO.scope(
                         std::cell::RefCell::new(None),
-                        gitquarry_core::app::REQUEST_BACKEND.scope(cached, next.run(req)),
+                        gitquarry_core::app::REQUEST_BACKEND.scope(cached, async {
+                            error::add_viewer_chrome(&ctx, &headers, next.run(req).await).await
+                        }),
                     ),
                 ),
             ),

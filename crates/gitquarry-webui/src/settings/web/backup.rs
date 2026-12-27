@@ -22,7 +22,9 @@ use maud::{Html, html};
 use std::sync::Arc;
 use tracing::warn;
 
-#[derive(serde::Deserialize)]
+/// The fields as typed, which is also what the form is drawn from: a refused
+/// submit shows them again instead of what is stored.
+#[derive(Clone, serde::Deserialize)]
 pub(crate) struct BackupForm {
     #[serde(default)]
     backup_dest: String,
@@ -66,6 +68,32 @@ pub(crate) struct BackupForm {
 pub(crate) struct BackupRunForm {
     #[serde(default)]
     csrf: String,
+}
+
+impl BackupForm {
+    fn stored(settings: &ServerSettings) -> Self {
+        let selection = Selection::from_settings(settings);
+        let tick = |on: bool| on.then(|| "1".to_string());
+        BackupForm {
+            backup_dest: field(&settings.backup_dest).to_string(),
+            enabled: tick(settings.backup_enabled),
+            interval: field(&settings.backup_interval).to_string(),
+            snapshot: tick(settings.backup_snapshot.unwrap_or(true)),
+            snapshot_blobs: tick(settings.backup_snapshot_blobs.unwrap_or(false)),
+            class_git: tick(selection.git),
+            class_lfs: tick(selection.lfs),
+            class_releases: tick(selection.releases),
+            class_avatars: tick(selection.avatars),
+            class_entities: tick(selection.entities),
+            class_audit: tick(selection.audit),
+            class_derived: tick(selection.derived),
+            keep: num_field(settings.backup_keep),
+            audit_keep_months: num_field(settings.backup_audit_keep_months),
+            delete_grace_days: num_field(settings.backup_delete_grace_days),
+            concurrency: num_field(settings.backup_concurrency),
+            csrf: String::new(),
+        }
+    }
 }
 
 fn checked(field: &Option<String>) -> bool {
@@ -130,7 +158,7 @@ fn trigger_label(trigger: Trigger) -> &'static str {
 }
 
 fn render_backup_page(
-    settings: &ServerSettings,
+    form: &BackupForm,
     runs: &[BackupRun],
     on_replica: bool,
     csrf: &str,
@@ -138,7 +166,6 @@ fn render_backup_page(
     locale: gitquarry_i18n::Locale,
 ) -> Html {
     use gitquarry_i18n::web::settings as t;
-    let selection = Selection::from_settings(settings);
     let now = unix_secs();
     html! {
         div id="backup-body" {
@@ -152,49 +179,49 @@ fn render_backup_page(
                     (PreEscaped(csrf))
                     div class="field" {
                         label { (t::settings_backup_dest_label(locale)) }
-                        input name="backup_dest" value=(field(&settings.backup_dest))
+                        input name="backup_dest" value=(form.backup_dest)
                             placeholder=(t::settings_backup_dest_placeholder(locale));
                         p class="muted" { (t::settings_backup_dest_hint(locale)) }
                     }
                     div class="field" {
                         label {
-                            input type="checkbox" name="enabled" value="1" checked[settings.backup_enabled];
+                            input type="checkbox" name="enabled" value="1" checked[checked(&form.enabled)];
                             " " (t::settings_backup_enabled_hint(locale))
                         }
                     }
                     div class="field" {
                         label { (t::settings_backup_interval_label(locale)) }
-                        input name="interval" value=(field(&settings.backup_interval))
+                        input name="interval" value=(form.interval)
                             placeholder=(t::settings_backup_interval_placeholder(locale));
                     }
                     div class="field" {
                         label {
                             input type="checkbox" name="snapshot" value="1"
-                                checked[settings.backup_snapshot.unwrap_or(true)];
+                                checked[checked(&form.snapshot)];
                             " " (t::settings_backup_snapshot_hint(locale))
                         }
                     }
                     div class="field" {
                         label {
                             input type="checkbox" name="snapshot_blobs" value="1"
-                                checked[settings.backup_snapshot_blobs.unwrap_or(false)];
+                                checked[checked(&form.snapshot_blobs)];
                             " " (t::settings_backup_snapshot_blobs_hint(locale))
                         }
                     }
 
                     h4 { (t::settings_backup_classes_heading(locale)) }
                     @for (name, on, hint) in [
-                        ("class_git", selection.git, t::settings_backup_class_git_hint(locale)),
-                        ("class_lfs", selection.lfs, t::settings_backup_class_lfs_hint(locale)),
-                        ("class_releases", selection.releases, t::settings_backup_class_releases_hint(locale)),
-                        ("class_avatars", selection.avatars, t::settings_backup_class_avatars_hint(locale)),
-                        ("class_entities", selection.entities, t::settings_backup_class_entities_hint(locale)),
-                        ("class_audit", selection.audit, t::settings_backup_class_audit_hint(locale)),
-                        ("class_derived", selection.derived, t::settings_backup_class_derived_hint(locale)),
+                        ("class_git", &form.class_git, t::settings_backup_class_git_hint(locale)),
+                        ("class_lfs", &form.class_lfs, t::settings_backup_class_lfs_hint(locale)),
+                        ("class_releases", &form.class_releases, t::settings_backup_class_releases_hint(locale)),
+                        ("class_avatars", &form.class_avatars, t::settings_backup_class_avatars_hint(locale)),
+                        ("class_entities", &form.class_entities, t::settings_backup_class_entities_hint(locale)),
+                        ("class_audit", &form.class_audit, t::settings_backup_class_audit_hint(locale)),
+                        ("class_derived", &form.class_derived, t::settings_backup_class_derived_hint(locale)),
                     ] {
                         div class="field" {
                             label {
-                                input type="checkbox" name=(name) value="1" checked[on];
+                                input type="checkbox" name=(name) value="1" checked[checked(on)];
                                 " " (hint)
                             }
                         }
@@ -203,23 +230,23 @@ fn render_backup_page(
                     h4 { (t::settings_backup_retention_heading(locale)) }
                     div class="field" {
                         label { (t::settings_backup_keep_label(locale)) }
-                        input name="keep" value=(num_field(settings.backup_keep))
+                        input name="keep" value=(form.keep)
                             placeholder=(t::settings_backup_keep_placeholder(locale));
                     }
                     div class="field" {
                         label { (t::settings_backup_audit_keep_label(locale)) }
-                        input name="audit_keep_months" value=(num_field(settings.backup_audit_keep_months))
+                        input name="audit_keep_months" value=(form.audit_keep_months)
                             placeholder=(t::settings_backup_audit_keep_placeholder(locale));
                     }
                     div class="field" {
                         label { (t::settings_backup_delete_grace_label(locale)) }
-                        input name="delete_grace_days" value=(num_field(settings.backup_delete_grace_days))
+                        input name="delete_grace_days" value=(form.delete_grace_days)
                             placeholder=(t::settings_backup_delete_grace_placeholder(locale));
                         p class="muted" { (t::settings_backup_delete_grace_hint(locale)) }
                     }
                     div class="field" {
                         label { (t::settings_backup_concurrency_label(locale)) }
-                        input name="concurrency" value=(num_field(settings.backup_concurrency))
+                        input name="concurrency" value=(form.concurrency)
                             placeholder=(t::settings_backup_concurrency_placeholder(locale));
                     }
                     p { button type="submit" { (t::settings_save_button(locale)) } }
@@ -325,7 +352,14 @@ pub(crate) async fn handler_settings_backup_get(State(ctx): State_, headers: Hea
     let on_replica = replica_mark::is_replica_cached(ctx.backend().as_ref()).await?;
     let runs = report::list_recent(ctx.backend().as_ref(), &ctx.cipher, report::LIST_LIMIT).await?;
     let locale = effective_locale(&ctx, &headers).await;
-    let content = render_backup_page(&settings, &runs, on_replica, &csrf_field(&headers), None, locale);
+    let content = render_backup_page(
+        &BackupForm::stored(&settings),
+        &runs,
+        on_replica,
+        &csrf_field(&headers),
+        None,
+        locale,
+    );
     Ok(render_page(&ctx, &headers, "backup", content, locale).await)
 }
 
@@ -342,12 +376,13 @@ pub(crate) async fn handler_settings_backup_post(
     let (current, etag) = storage::settings::get_settings(ctx.backend().as_ref(), &ctx.cipher).await?;
     let on_replica = replica_mark::is_replica_cached(ctx.backend().as_ref()).await?;
 
-    let settings = match build_backup_settings(&ctx, form, current.clone(), locale) {
+    let settings = match build_backup_settings(&ctx, form.clone(), current.clone(), locale) {
         Ok(settings) => settings,
         Err(message) => {
+            let runs = report::list_recent(ctx.backend().as_ref(), &ctx.cipher, report::LIST_LIMIT).await?;
             let content = render_backup_page(
-                &current,
-                &[],
+                &form,
+                &runs,
                 on_replica,
                 &csrf_field(&headers),
                 Some(Flash::Err(&message)),
@@ -373,7 +408,11 @@ pub(crate) async fn handler_settings_backup_post(
     let notice = gitquarry_i18n::shared::saved_to_bucket(locale);
     let flash = saved.as_ref().map_or_else(|e| Flash::Err(e), |()| Flash::Ok(&notice));
     let runs = report::list_recent(ctx.backend().as_ref(), &ctx.cipher, report::LIST_LIMIT).await?;
-    let content = render_backup_page(&settings, &runs, on_replica, &csrf_field(&headers), Some(flash), locale);
+    let shown = match &saved {
+        Ok(()) => BackupForm::stored(&settings),
+        Err(_) => form,
+    };
+    let content = render_backup_page(&shown, &runs, on_replica, &csrf_field(&headers), Some(flash), locale);
     if is_async(&headers) {
         return Ok(axum::response::Html(content.into_string()).into_response());
     }
@@ -447,7 +486,7 @@ pub(crate) async fn handler_settings_backup_run_post(
     let runs = report::list_recent(ctx.backend().as_ref(), &ctx.cipher, report::LIST_LIMIT).await?;
     let started = gitquarry_i18n::web::settings::settings_backup_run_started(locale);
     let content = render_backup_page(
-        &settings,
+        &BackupForm::stored(&settings),
         &runs,
         on_replica,
         &csrf_field(&headers),
