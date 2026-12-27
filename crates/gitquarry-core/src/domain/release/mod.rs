@@ -23,6 +23,7 @@ pub use rejection::{Rejection, RejectionKind};
 use crate::app::{AppContext, ResolvedRepo};
 use crate::auth::entities::Permission;
 use crate::git;
+use crate::storage::entities::RepoConfig;
 use crate::storage::remote::{Manifest, ReleaseMeta};
 use crate::storage::{Cas, cas_retry_backoff};
 use anyhow::{Context, Result};
@@ -109,15 +110,21 @@ fn release_not_found(tag: &str, locale: gitquarry_i18n::Locale) -> anyhow::Error
     reject(RejectionKind::NotFound, msg::release_not_found(locale, tag))
 }
 
-/// Refuses a change to the releases of an archived repo. Every write of the
-/// module asks it; a caller that writes a release some other way (a restore
-/// from the trash) must too.
+/// Refuses a change to the releases or the refs of an archived repo. Every
+/// write of the module asks it; a caller that writes a release some other way
+/// (a restore from the trash) must too.
 ///
 /// # Errors
 ///
 /// [`RejectionKind::Archived`], or the repo's config can't be read.
 pub async fn require_unarchived(resolved: &ResolvedRepo, locale: gitquarry_i18n::Locale) -> Result<()> {
-    if resolved.remote.get_repo_config_uncached().await?.archived {
+    refuse_archived(&resolved.remote.get_repo_config_uncached().await?, locale)
+}
+
+/// [`require_unarchived`] for a caller that has just read the repo's `config`
+/// past the cache.
+pub(crate) fn refuse_archived(config: &RepoConfig, locale: gitquarry_i18n::Locale) -> Result<()> {
+    if config.archived {
         return Err(reject(
             RejectionKind::Archived,
             gitquarry_i18n::shared::repo::repo_is_archived(locale),

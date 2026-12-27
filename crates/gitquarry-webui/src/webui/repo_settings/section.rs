@@ -228,6 +228,7 @@ pub(crate) fn render_settings_section(
     let content = match active {
         "settings_default_branch" => super::default_branch::render_default_branch_form(
             repo_name,
+            config.archived,
             manifest,
             csrf,
             retry_for("set_default_branch"),

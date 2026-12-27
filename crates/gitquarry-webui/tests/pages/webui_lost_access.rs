@@ -223,11 +223,13 @@ async fn the_default_branch_changes_only_if_it_still_may() {
             .unwrap();
 
         let fields = [("conf_action", "set_default_branch"), ("branch", "topic")];
-        let _ = post_before_refs(&w, "/alice/proj", &fields, loss).await;
+        let page = post_before_refs(&w, "/alice/proj", &fields, loss).await;
 
         let (manifest, _) = w.proj.remote.get_manifest().await.unwrap();
         let changed = manifest.head.as_deref() == Some("refs/heads/topic");
         assert_eq!(changed, loss == Loss::Nothing, "{loss:?}");
+        let refused = page.status == StatusCode::FORBIDDEN && page.body.contains("nothing was written");
+        assert_eq!(refused, !changed, "{loss:?}: {}: {}", page.status, page.body);
     }
 }
 
@@ -249,30 +251,49 @@ async fn archive(w: &World) {
 /// The answer is the one for a repo that was archived from the start.
 #[tokio::test]
 async fn a_repo_archived_during_a_write_refuses_it_as_one_archived_before() {
-    let mut answers = Vec::new();
-    for before in [true, false] {
+    let writes: [(&str, &[(&str, &str)]); 4] = [
+        ("/_tags/create/alice/proj", &[("tag", "v2"), ("source", "main")]),
+        ("/_tags/delete/alice/proj", &[("tag", "bare")]),
+        ("/_branches/delete/alice/proj", &[("branch", "topic")]),
+        (
+            "/alice/proj",
+            &[("conf_action", "set_default_branch"), ("branch", "topic")],
+        ),
+    ];
+    for (path, fields) in writes {
         let w = Arc::new(world().await);
         new_carol(&w).await;
-        if before {
-            archive(&w).await;
-        }
+        let maintainer = Some(gitquarry_core::auth::entities::Permission::Maintainer);
+        let _ = repo::set_permission(&w.elsewhere, &w.proj.uid, "carol", maintainer, Locale::En)
+            .await
+            .unwrap();
+        // `v1` has a release, which keeps it by itself.
+        let (mut stored, etag) = w.proj.remote.get_manifest().await.unwrap();
+        let main = stored.refs["refs/heads/main"].clone();
+        stored.refs.insert("refs/tags/bare".to_string(), main);
+        let _ = w.proj.remote.put_manifest(&stored, etag.as_deref()).await.unwrap();
         let world = Arc::clone(&w);
         let refs = format!("repos/{}/refs.json", w.proj.uid);
-        let fields = [("tag", "v2"), ("source", "main")];
-        let page = post_until(
+        let during = post_until(
             &w,
             (Before::Get, refs),
-            "/_tags/create/alice/proj",
-            &fields,
+            path,
+            fields,
             async move { archive(&world).await },
         )
         .await;
+        let dir = tempfile::tempdir().unwrap();
+        let app = app_over(&w, dir.path(), w.elsewhere.backend());
+        let after = Session::login(&app, "carol").await.post(&app, path, fields).await;
 
-        assert_eq!(reference(&w, "refs/tags/v2").await, None, "{}", page.body);
-        assert_eq!(page.status, StatusCode::FORBIDDEN, "{}", page.body);
-        answers.push(page.body.contains("the repo is archived and read-only"));
+        for page in [during, after] {
+            assert_eq!(page.status, StatusCode::FORBIDDEN, "{path}: {}", page.body);
+            let told = page.body.contains("the repo is archived and read-only");
+            assert!(told, "{path}: {}", page.body);
+        }
+        let (left, _) = w.proj.remote.get_manifest().await.unwrap();
+        assert_eq!((left.refs, left.head), (stored.refs, stored.head), "{path}");
     }
-    assert_eq!(answers, [true, true]);
 }
 
 /// A record left `Restoring` could not be purged.

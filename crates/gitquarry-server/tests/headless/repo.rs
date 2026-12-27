@@ -110,6 +110,31 @@ async fn every_setting_is_changed_alone_shown_and_audited() {
     assert!(entries.iter().all(|(_, target, _)| target == "alice/proj"));
 }
 
+/// The default branch is part of what is archived; the settings are not.
+#[tokio::test]
+async fn an_archived_repo_keeps_its_default_branch_until_it_is_unarchived() {
+    let dir = tempfile::tempdir().unwrap();
+    let instance = with_alice(dir.path()).await;
+    instance.ok(&["repo", "create", "alice/proj"], "");
+    let ctx = instance.ctx().await;
+    let repo = ctx.resolve_repo("alice/proj").await.unwrap().unwrap();
+    let work = Work::new().await;
+    work.commit(&[("README", "hello\n")], "first").await;
+    git(work.path(), &["branch", "next"]).await;
+    work.push(&repo, "refs/heads/main").await;
+    let set = |setting, value| ["repo", "set", "alice/proj", setting, value];
+    instance.ok(&set("archived", "on"), "");
+
+    let error = instance.refused(&set("default-branch", "next"), "");
+    assert!(error.contains("archived and read-only"), "{error}");
+    assert_eq!(shown(&instance, "alice/proj")["default-branch"], "main");
+    instance.ok(&set("description", "Kept for reference"), "");
+
+    instance.ok(&set("archived", "off"), "");
+    instance.ok(&set("default-branch", "next"), "");
+    assert_eq!(shown(&instance, "alice/proj")["default-branch"], "next");
+}
+
 #[tokio::test]
 async fn a_setting_the_tab_would_refuse_changes_nothing() {
     let dir = tempfile::tempdir().unwrap();

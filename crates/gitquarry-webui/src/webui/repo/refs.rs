@@ -141,18 +141,25 @@ pub(super) fn branch_table(
     }
 }
 
-/// `tag_prefill`/`error`: a rejected create-tag submit (bad rev, no such
-/// source, tag already exists, ...) re-renders this same page with the
-/// typed tag name/source still filled in and the reason shown above the
-/// form, instead of losing it to the generic error page — `None`/`None`
-/// for the plain GET landing.
-pub async fn render_refs(
+/// A create-tag submit that was rejected (bad rev, no such source, tag already
+/// exists, ...), as it was typed, and why.
+pub(super) struct RejectedTag<'a> {
+    pub(super) tag: &'a str,
+    pub(super) source: &'a str,
+    pub(super) error: &'a str,
+}
+
+/// `rejected` re-renders this same page with what was typed still filled in and
+/// the reason shown above the form, instead of losing it to the generic error
+/// page; `None` for the plain GET landing. An `archived` repo gets none of the
+/// forms that change a ref.
+pub(super) async fn render_refs(
     ctx: &AppContext,
     bare_repo: &FsPath,
     repo_name: &str,
+    archived: bool,
     headers: &HeaderMap,
-    tag_prefill: Option<(&str, &str)>,
-    error: Option<&str>,
+    rejected: Option<RejectedTag<'_>>,
     locale: Locale,
 ) -> Result<String, AppError> {
     let refs = git::browse::list_refs_detailed(bare_repo, "refs/").await?;
@@ -170,7 +177,7 @@ pub async fn render_refs(
     // just below (comparing two tags is a real use case), this dropdown
     // has no reason to offer existing tags as a source.
     let branch_names: Vec<&str> = branches.iter().map(short_name).collect();
-    let can_write = can_write_refs(ctx, headers, repo_name).await?;
+    let can_write = !archived && can_write_refs(ctx, headers, repo_name).await?;
 
     Ok(html! {
         h3 { (icons::branch()) " " (t::branches_heading(locale)) }
@@ -178,10 +185,10 @@ pub async fn render_refs(
         h3 { (icons::tag()) " " (t::tags_heading(locale)) }
         (tag_table(repo_name, &tags, can_write, headers, locale))
         @if can_write {
-            @let (tag_value, source_value) = tag_prefill.unwrap_or(("", ""));
+            @let (tag_value, source_value) = rejected.as_ref().map_or(("", ""), |r| (r.tag, r.source));
             h4 { (t::create_tag_heading(locale)) }
-            @if let Some(msg) = error {
-                p class="alert alert-err" { (msg) }
+            @if let Some(rejected) = &rejected {
+                p class="alert alert-err" { (rejected.error) }
             }
             form method="post" action=(format!("/_tags/create/{}", url_encode(repo_name))) {
                 (PreEscaped(csrf_field(headers)))

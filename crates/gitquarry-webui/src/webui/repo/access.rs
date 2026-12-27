@@ -67,8 +67,8 @@ pub(crate) async fn require_writable_repo(
     Ok(())
 }
 
-/// Refuses, with 403, a change to a release or a merge request of the archived
-/// repo `config` is of. Called after [`require_writable_repo`], so only whoever
+/// Refuses, with 403, a change to a ref, a release or a merge request of the
+/// archived repo `config` is of. Called after [`require_writable_repo`], so only whoever
 /// can see the repo hears that it is archived.
 pub(crate) fn require_unarchived(config: &RepoConfig, locale: gitquarry_i18n::Locale) -> Result<(), AppError> {
     if config.archived {

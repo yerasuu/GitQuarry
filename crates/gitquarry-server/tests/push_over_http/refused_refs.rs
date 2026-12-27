@@ -389,3 +389,23 @@ async fn a_mirror_that_is_behind_follows_a_branch_replaced_by_a_nested_one() {
     let refs = git(&mirror, &["for-each-ref", "--format=%(refname)"]).await;
     assert_eq!(refs, "refs/heads/side/x\nrefs/heads/trunk");
 }
+
+/// What `git push`, and so any tool over it, can do to the refs of an archived repo.
+#[tokio::test]
+async fn an_archived_repo_takes_no_new_tag_and_loses_no_ref() {
+    let dir = tempfile::tempdir().unwrap();
+    let (ctx, url, work) = repo_with_trunk_and_side(dir.path()).await;
+    git(work.path(), &["push", "-q", &url, "HEAD:refs/tags/kept"]).await;
+    let resolved = ctx.resolve_repo("alice/proj").await.unwrap().unwrap();
+    gitquarry_test_support::set_archived(&ctx, &resolved, true).await;
+
+    for refspec in [
+        "HEAD:refs/tags/new",
+        "HEAD:refs/heads/new",
+        ":refs/tags/kept",
+        ":refs/heads/side",
+    ] {
+        let stderr = assert_refused(dir.path(), &ctx, &work, &[&url, refspec]).await;
+        assert!(stderr.contains("archived"), "{refspec}:\n{stderr}");
+    }
+}

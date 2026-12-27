@@ -4,7 +4,7 @@
 
 use crate::auth::web::login;
 use crate::validate::{require_comment, require_merge_branches};
-use crate::webui::guards::{Needs, guarded};
+use crate::webui::guards::{Tier, guarded};
 use crate::webui::repo::bulk::BulkForm;
 use crate::webui::repo::{require_unarchived, require_writable_repo};
 use crate::webui::{
@@ -268,6 +268,7 @@ pub(crate) async fn handler_create_post(
     };
     let mr = match domain::merge_request::create(&ctx, &resolved, new, locale).await {
         Ok(mr) => mr,
+        Err(e) if AppError::lost_access(&e).is_some() => return Err(e.into()),
         Err(e) => fail!(e.to_string()),
     };
 
@@ -765,7 +766,7 @@ pub(crate) async fn handler_merge_post(
     let locale = effective_locale(&ctx, &headers).await;
     let (resolved, name) = resolve_target(&ctx, &headers, &repo, &form.repo_uid, locale).await?;
     require_developer_permission(&ctx, &me, &name, locale).await?;
-    let resolved = guarded(&ctx, &headers, &me, resolved, Needs::WRITE);
+    let resolved = guarded(&ctx, &headers, &me, resolved, Tier::Developer);
 
     let (outcome, deleted) = domain::merge_request::merge_and_delete_source(
         &ctx,

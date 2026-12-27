@@ -451,3 +451,42 @@ async fn set_labels_rejects_a_malformed_entry_and_keeps_the_stored_labels() {
     }
     assert_eq!(repo.remote.get_repo_config().await.unwrap().0.labels.len(), 1);
 }
+
+/// Whoever calls these without having looked at the config: an operator's
+/// command, or a request the repo was archived under.
+#[tokio::test]
+async fn an_archived_repo_keeps_its_refs_and_default_branch() {
+    use gitquarry_i18n::Locale;
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = gitquarry_test_support::ctx(dir.path());
+    let resolved = gitquarry_test_support::repo(&ctx, "team/proj").await;
+    let work = Work::new().await;
+    let sha = work.commit(&[("f.txt", "1\n")], "first").await;
+    gitquarry_test_support::git(work.path(), &["branch", "side"]).await;
+    gitquarry_test_support::git(work.path(), &["tag", "v1"]).await;
+    work.push(&resolved, "refs/heads/main").await;
+    let (before, _) = resolved.remote.get_manifest().await.unwrap();
+    gitquarry_test_support::set_archived(&ctx, &resolved, true).await;
+
+    let git_dir = work.path().join(".git");
+    let results = [
+        (
+            "default branch",
+            set_default_branch(&resolved, "side", Locale::En).await,
+        ),
+        (
+            "create tag",
+            create_tag(&resolved, &git_dir, "v2", &sha, Locale::En).await,
+        ),
+        ("delete tag", delete_tag(&resolved, "v1", Locale::En).await),
+        ("delete branch", delete_branch(&resolved, "side", Locale::En).await),
+    ];
+    let told = gitquarry_i18n::shared::repo::repo_is_archived(Locale::En);
+    let accepted: Vec<_> = results
+        .iter()
+        .filter(|(_, result)| !result.as_ref().is_err_and(|e| e.to_string() == told))
+        .collect();
+    assert!(accepted.is_empty(), "not refused: {accepted:?}");
+    let (after, _) = resolved.remote.get_manifest().await.unwrap();
+    assert_eq!((after.refs, after.head), (before.refs, before.head));
+}

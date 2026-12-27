@@ -6,7 +6,7 @@ use super::required_reviewers::fetch_reviewers_without_grant;
 use super::section::{mirrors_on_replica, render_settings_section, section_for_action};
 use super::{FlashOutcome, Namespaces, PageChrome, RepoConfForm, RepoState};
 use crate::auth::web::login;
-use crate::webui::guards::{Needs, Tier, guarded};
+use crate::webui::guards::{Tier, guarded};
 use crate::webui::repo_link;
 use crate::webui::{
     AppError, Flash, State_, csrf_field, effective_density, effective_locale, effective_theme, layout,
@@ -20,21 +20,22 @@ use gitquarry_core::domain::issue_fields::IssueField;
 use gitquarry_core::validate;
 use gitquarry_wire::without_contents;
 
-/// What `form`'s action still needs when it writes refs or a release for
+/// Who may still send `form` when its action writes refs or a release for
 /// whoever sent it, `None` for any other. A sync of a mirror writes them as
 /// well, but on the server's own account: the next sweep would do the same.
-fn publishing_needs(form: &RepoConfForm) -> Option<Needs> {
-    let even_archived = match form.action.as_str() {
-        "set_default_branch" => true,
-        "restore_deletion" | "apply_mirror_force" | "restore_mirror_force" | "restore_release_trash" => false,
-        _ => return None,
-    };
-    let tier = if needs_owner_tier(form) {
-        Tier::Ownership
-    } else {
-        Tier::Settings
-    };
-    Some(Needs { tier, even_archived })
+fn publishing_tier(form: &RepoConfForm) -> Option<Tier> {
+    match form.action.as_str() {
+        "set_default_branch"
+        | "restore_deletion"
+        | "apply_mirror_force"
+        | "restore_mirror_force"
+        | "restore_release_trash" => Some(if needs_owner_tier(form) {
+            Tier::Ownership
+        } else {
+            Tier::Settings
+        }),
+        _ => None,
+    }
 }
 
 pub(crate) async fn handler_repo_conf_post(
@@ -62,8 +63,8 @@ pub(crate) async fn handler_repo_conf_post(
     let Some(resolved) = ctx.resolve_repo(&name).await? else {
         return Err(not_found());
     };
-    let resolved = match (&me, publishing_needs(&form)) {
-        (Some(me), Some(needs)) => guarded(&ctx, &headers, me, resolved, needs),
+    let resolved = match (&me, publishing_tier(&form)) {
+        (Some(me), Some(tier)) => guarded(&ctx, &headers, me, resolved, tier),
         _ => resolved,
     };
     let (config, _etag) = resolved.remote.get_repo_config().await?;
@@ -145,6 +146,7 @@ pub(crate) async fn handler_repo_conf_post(
         },
         "set_perm" => super::permissions::save_perm(&ctx, &resolved, &name, &form, me.as_ref(), locale).await?,
         "set_default_branch" => {
+            crate::webui::repo::require_unarchived(&config, locale)?;
             super::default_branch::save_default_branch(&ctx, &resolved, &name, &form, actor, locale).await?
         }
         "set_protected_branches" => {

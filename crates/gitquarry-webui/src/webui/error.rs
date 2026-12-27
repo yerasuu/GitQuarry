@@ -2,6 +2,7 @@
 
 use axum::http::{StatusCode, header};
 use axum::response::{Html, IntoResponse, Response};
+use gitquarry_core::domain::{merge_request, release};
 use gitquarry_core::storage::remote::AccessLost;
 use gitquarry_wire::without_contents;
 use tracing::error;
@@ -40,6 +41,15 @@ impl AppError {
         self.error
     }
 
+    /// What was taken away, if that is why a write was refused, so that one a
+    /// repo was archived under answers as one to a repo already archived,
+    /// whichever check of the domain caught it.
+    pub(crate) fn lost_access(error: &anyhow::Error) -> Option<AccessLost> {
+        let archived = release::Rejection::of(error).is_some_and(|r| r.kind() == release::RejectionKind::Archived)
+            || merge_request::Rejection::of(error).is_some_and(|r| r.kind() == merge_request::RejectionKind::Archived);
+        AccessLost::of(error).or(archived.then_some(AccessLost::Archived))
+    }
+
     /// Answer to a write its [`gitquarry_core::storage::remote::WriteGuard`]
     /// refused, however the handler meant to show an error of that call: the
     /// request itself was a good one, and there may be no page to go back to.
@@ -68,7 +78,7 @@ impl AppError {
     }
 
     pub(crate) fn bad_request(error: anyhow::Error) -> Self {
-        if let Some(lost) = AccessLost::of(&error) {
+        if let Some(lost) = AppError::lost_access(&error) {
             return AppError::access_lost(lost);
         }
         AppError {
@@ -88,7 +98,7 @@ impl AppError {
     /// handler with nowhere sensible to send them keeps
     /// [`AppError::bad_request`].
     pub(crate) fn flash_back(headers: &axum::http::HeaderMap, to: &str, error: anyhow::Error) -> Self {
-        if let Some(lost) = AccessLost::of(&error) {
+        if let Some(lost) = AppError::lost_access(&error) {
             return AppError::access_lost(lost);
         }
         let cookie = super::flash::error_cookie(headers, &without_contents(&error));
@@ -267,7 +277,7 @@ impl IntoResponse for AppError {
 impl<E: Into<anyhow::Error>> From<E> for AppError {
     fn from(e: E) -> Self {
         let error = e.into();
-        if let Some(lost) = AccessLost::of(&error) {
+        if let Some(lost) = AppError::lost_access(&error) {
             return AppError::access_lost(lost);
         }
         // Here and not in each view because every one that opens a file or a

@@ -188,8 +188,8 @@ msg!(visibility_unlisted_hint() {
     Locale::En => "Unlisted is not secret: a repo's name can be guessed, and anyone who knows it can read and clone the repo without signing in. It only keeps the repo off the index, search, profiles and federation. To restrict reading, choose private.",
 });
 msg!(archived_checkbox_hint() {
-    Locale::Es => "rechaza pushes y cambios en releases y merge requests, se mantiene visible/clonable",
-    Locale::En => "rejects pushes and changes to releases and merge requests, stays visible/clonable",
+    Locale::Es => "rechaza pushes y cambios en ramas, etiquetas, releases y merge requests, se mantiene visible/clonable",
+    Locale::En => "rejects pushes and changes to branches, tags, releases and merge requests, stays visible/clonable",
 });
 msg!(field_label_is_template() { Locale::Es => "plantilla", Locale::En => "template" });
 msg!(is_template_checkbox_hint() {

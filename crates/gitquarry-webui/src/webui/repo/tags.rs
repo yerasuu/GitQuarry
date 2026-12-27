@@ -6,7 +6,7 @@
 //! handler.
 
 use crate::auth::web::login;
-use crate::webui::guards::{Needs, guarded};
+use crate::webui::guards::{Tier, guarded};
 use crate::webui::page_chrome::{HeaderExtras, header_bar};
 use crate::webui::{
     AppError, State_, effective_density, effective_locale, effective_theme, layout, owner_is_linkable, repo_link,
@@ -20,7 +20,6 @@ use gitquarry_core::auth::entities::{Permission, User};
 use gitquarry_core::domain;
 use gitquarry_core::git;
 use gitquarry_core::storage::Cas;
-use gitquarry_core::storage::remote::AccessLost;
 use gitquarry_core::validate;
 use gitquarry_i18n::web::repo::refs as t;
 use std::sync::Arc;
@@ -60,7 +59,8 @@ async fn require_write_target(
             gitquarry_i18n::shared::repo::write_permission_required(locale)
         )));
     }
-    Ok((guarded(ctx, headers, me, resolved, Needs::WRITE), name))
+    super::require_unarchived(&config, locale)?;
+    Ok((guarded(ctx, headers, me, resolved, Tier::Developer), name))
 }
 
 #[derive(serde::Deserialize)]
@@ -101,19 +101,23 @@ pub(crate) async fn handler_create_post(
     // still filled in, instead of losing them to the generic error page.
     macro_rules! fail {
         ($msg:expr) => {{
+            let (config, _etag) = resolved.remote.get_repo_config().await?;
             let error_mirror = ctx.open_mirror_read(&resolved).await?;
             let body = super::refs::render_refs(
                 &ctx,
                 &error_mirror.path,
                 &name,
+                config.archived,
                 &headers,
-                Some((tag, source)),
-                Some(&$msg),
+                Some(super::refs::RejectedTag {
+                    tag,
+                    source,
+                    error: &$msg,
+                }),
                 locale,
             )
             .await?;
             drop(error_mirror);
-            let (config, _etag) = resolved.remote.get_repo_config().await?;
             let topnav = login::topnav(&ctx, &headers).await;
             let density = effective_density(&ctx, &headers).await;
             let header = header_bar(
@@ -171,7 +175,7 @@ pub(crate) async fn handler_create_post(
     drop(mirror);
     let cas = match created {
         Ok(cas) => cas,
-        Err(e) if e.is::<AccessLost>() => return Err(e.into()),
+        Err(e) if AppError::lost_access(&e).is_some() => return Err(e.into()),
         Err(e) => fail!(e.to_string()),
     };
     if cas == Cas::Conflict {

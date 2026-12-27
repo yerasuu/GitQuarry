@@ -219,3 +219,43 @@ async fn commit_refuses_the_default_branch_and_a_stale_base() {
         .await;
     empty.exits(2);
 }
+
+/// The two ways `gq` makes a ref: a branch by a commit, a tag by a release.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_archived_repo_gets_no_branch_and_no_tag() {
+    let server = Server::start().await;
+    let file = server.home.path().join("new.md");
+    std::fs::write(&file, "new\n").unwrap();
+    let put = format!("new.md={}", file.display());
+    let commit = [
+        "code",
+        "commit",
+        "-R",
+        REPO,
+        "--branch",
+        "docs",
+        "--create-branch",
+        "--put",
+        &put,
+        "-m",
+        "Add docs",
+    ];
+    let release = ["release", "create", "-R", REPO, "v1.0", "--target", "main"];
+    let archived = |value| ["repo", "edit", REPO, "--archived", value];
+    server.gq(&archived("true")).await.ok();
+
+    for args in [&commit[..], &release] {
+        let run = server.gq(args).await;
+        run.exits(3);
+        assert!(run.stderr.contains("the repo is archived"), "{args:?}: {}", run.stderr);
+    }
+    let repo = server.ctx.resolve_repo(REPO).await.unwrap().unwrap();
+    let (manifest, _) = repo.remote.get_manifest().await.unwrap();
+    assert!(!manifest.refs.contains_key("refs/heads/docs"), "{:?}", manifest.refs);
+    assert!(!manifest.refs.contains_key("refs/tags/v1.0"), "{:?}", manifest.refs);
+
+    server.gq(&archived("false")).await.ok();
+    for args in [&commit[..], &release] {
+        server.gq(args).await.ok();
+    }
+}

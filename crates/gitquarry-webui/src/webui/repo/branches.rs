@@ -4,7 +4,7 @@
 //! hidden form field, not a path segment. No create route — unlike a tag, a
 //! branch only ever comes into existence via a real push.
 
-use crate::webui::guards::{Needs, guarded};
+use crate::webui::guards::{Tier, guarded};
 use crate::webui::{AppError, State_, effective_locale, repo_link, require_csrf, require_login, url_encode};
 use axum::extract::{Form, Path, State};
 use axum::http::HeaderMap;
@@ -50,7 +50,8 @@ async fn require_write_target(
             gitquarry_i18n::shared::repo::write_permission_required(locale)
         )));
     }
-    Ok((guarded(ctx, headers, me, resolved, Needs::WRITE), name))
+    super::require_unarchived(&config, locale)?;
+    Ok((guarded(ctx, headers, me, resolved, Tier::Developer), name))
 }
 
 #[derive(serde::Deserialize)]

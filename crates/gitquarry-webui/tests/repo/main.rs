@@ -5,6 +5,7 @@ mod webui_fork_namespace;
 mod webui_lfs_abandoned;
 mod webui_raw_link;
 mod webui_repo;
+mod webui_repo_archived_refs;
 mod webui_repo_commit;
 mod webui_repo_components;
 mod webui_repo_config_missing;

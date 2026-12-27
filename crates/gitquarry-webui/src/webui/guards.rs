@@ -55,31 +55,16 @@ pub(crate) enum Tier {
     Ownership,
 }
 
-/// What a web request still has to be allowed for its write to be published.
-#[derive(Clone, Copy)]
-pub(crate) struct Needs {
-    pub(crate) tier: Tier,
-    /// Whether an archived repo takes the write, as it does a setting.
-    pub(crate) even_archived: bool,
-}
-
-impl Needs {
-    /// Of a change to what the repo holds.
-    pub(crate) const WRITE: Needs = Needs {
-        tier: Tier::Developer,
-        even_archived: false,
-    };
-}
-
-/// `resolved` for a write of `me`'s that needs `needs`: each publication asks
-/// again whether their session, account and grants still allow it. Packing and
-/// uploading what it needs first can take hours.
+/// `resolved` for a write of `me`'s to what the repo holds, which takes `tier`:
+/// each publication asks again whether their session, account and grants still
+/// allow it and the repo isn't archived. Packing and uploading what it needs
+/// first can take hours.
 pub(crate) fn guarded(
     ctx: &Arc<AppContext>,
     headers: &HeaderMap,
     me: &User,
     resolved: ResolvedRepo,
-    needs: Needs,
+    tier: Tier,
 ) -> ResolvedRepo {
     let uid = resolved.uid.clone();
     let guard = session_guard(ctx, headers, me, move |ctx, me| {
@@ -90,7 +75,7 @@ pub(crate) fn guarded(
                 .filter(|(config, _etag)| config.deleted_at.is_none())
                 .ok_or(AccessLost::Repo)?;
             let (backend, cipher, name) = (ctx.backend(), &ctx.cipher, &config.full_name);
-            let allowed = match needs.tier {
+            let allowed = match tier {
                 Tier::Developer => {
                     access::effective_permission_for_user(backend.as_ref(), cipher, &me, name).await?
                         >= Some(Permission::Developer)
@@ -105,7 +90,7 @@ pub(crate) fn guarded(
             if !allowed {
                 return Err(AccessLost::Permission.into());
             }
-            if config.archived && !needs.even_archived {
+            if config.archived {
                 return Err(AccessLost::Archived.into());
             }
             Ok(())

@@ -28,6 +28,7 @@ pub(super) async fn save_default_branch(
     ctx.keep_unsaved_refs(resolved).await;
     let cas = match domain::repo::set_default_branch(resolved, branch, locale).await {
         Ok(cas) => cas,
+        Err(e) if AppError::lost_access(&e).is_some() => return Err(e.into()),
         Err(e) => return Ok(FlashOutcome::Invalid(e.to_string())),
     };
     Ok(match cas {
@@ -47,8 +48,11 @@ pub(super) async fn save_default_branch(
     })
 }
 
+/// An `archived` repo keeps its default branch, so it gets no form: only which
+/// one it is.
 pub fn render_default_branch_form(
     repo_name: &str,
+    archived: bool,
     manifest: &Manifest,
     csrf: &str,
     retry: Option<&RepoConfForm>,
@@ -61,6 +65,17 @@ pub fn render_default_branch_form(
         .collect();
     if branches.is_empty() {
         return html! {};
+    }
+    if archived {
+        let head = manifest.head.as_deref().and_then(|r| r.strip_prefix("refs/heads/"));
+        return settings_section(
+            &gitquarry_i18n::web::repo_settings::default_branch_heading(locale),
+            None,
+            html! {
+                @if let Some(head) = head { p { code { (head) } } }
+                p class="muted" { (gitquarry_i18n::shared::repo::repo_is_archived(locale)) }
+            },
+        );
     }
     let retry_branch = retry.map(|f| f.branch.trim());
     html! {

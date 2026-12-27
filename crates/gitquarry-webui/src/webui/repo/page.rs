@@ -543,7 +543,7 @@ async fn render_repo_view(
         "about" => render_about(ctx, &resolved, &mirror.path, &name, rev, &config, headers, &languages).await?,
         "summary" => render_summary(ctx, &mirror.path, &name, rev, headers).await?,
         "activity" => render_activity(ctx, &mirror.path, &name, rev, locale).await?,
-        "refs" => render_refs(ctx, &mirror.path, &name, headers, None, None, locale).await?,
+        "refs" => render_refs(ctx, &mirror.path, &name, config.archived, headers, None, locale).await?,
         "tree" => {
             render_tree(
                 ctx,

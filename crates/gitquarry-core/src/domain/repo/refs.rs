@@ -1,6 +1,7 @@
 //! Manifest writes made from the web UI and the API: default branch, tags and branches.
 
 use crate::app::ResolvedRepo;
+use crate::domain::release::{refuse_archived, require_unarchived};
 use crate::storage::remote::Remote;
 use crate::storage::{self, Cas};
 use anyhow::{Context, Result, bail};
@@ -17,8 +18,10 @@ const MANIFEST_MAX_ATTEMPTS: u32 = 4;
 /// `RepoConfig` at all), the same field `mirror::sync_bare_repo_from_s3`
 /// sets a mirror's actual `HEAD` symref from — `git clone`/`ls-remote` over
 /// any transport see the new default too, not just the web UI. `Err` if
-/// `branch` isn't one of the repo's actual branches.
+/// `branch` isn't one of the repo's actual branches, or the repo is archived
+/// ([`crate::domain::release::RejectionKind::Archived`]).
 pub async fn set_default_branch(resolved: &ResolvedRepo, branch: &str, locale: gitquarry_i18n::Locale) -> Result<Cas> {
+    require_unarchived(resolved, locale).await?;
     let target = format!("refs/heads/{branch}");
     for attempt in 1..=MANIFEST_MAX_ATTEMPTS {
         let (mut manifest, etag) = resolved.remote.get_manifest_with([&target]).await?;
@@ -47,10 +50,11 @@ pub async fn set_default_branch(resolved: &ResolvedRepo, branch: &str, locale: g
 ///
 /// # Errors
 ///
-/// A [`crate::domain::release::Rejection`] when another tag's name leaves no
-/// room for `tag` (no mirror could hold both, so none would sync again), or
-/// when `git_dir` lacks `sha` or part of its history. Or the repo was purged
-/// meanwhile, and nothing of the tag stays in the bucket.
+/// A [`crate::domain::release::Rejection`] when the repo is archived, when
+/// another tag's name leaves no room for `tag` (no mirror could hold both, so
+/// none would sync again), or when `git_dir` lacks `sha` or part of its
+/// history. Or the repo was purged meanwhile, and nothing of the tag stays in
+/// the bucket.
 pub async fn create_tag(
     resolved: &ResolvedRepo,
     git_dir: &Path,
@@ -58,6 +62,7 @@ pub async fn create_tag(
     sha: &str,
     locale: gitquarry_i18n::Locale,
 ) -> Result<Cas> {
+    require_unarchived(resolved, locale).await?;
     let store = resolved.remote.store();
     let mut uploaded = BTreeSet::new();
     let created = write_tag(&resolved.remote, git_dir, tag, sha, locale, &mut uploaded).await;
@@ -135,12 +140,14 @@ impl std::error::Error for TagHasRelease {}
 ///
 /// # Errors
 ///
+/// [`crate::domain::release::RejectionKind::Archived`] if the repo is archived.
 /// [`TagHasRelease`] while the tag has a release; the pre-receive hook
 /// refuses `git push :refs/tags/<tag>` for the same reason. A release
 /// created between that check and the manifest write makes the write
 /// conflict, and the next round sees it.
 pub async fn delete_tag(resolved: &ResolvedRepo, tag: &str, locale: gitquarry_i18n::Locale) -> Result<Cas> {
     let config = resolved.remote.get_repo_config_uncached().await?;
+    refuse_archived(&config, locale)?;
     if config.protected_tags.contains(tag) {
         bail!(
             "{}",
@@ -178,7 +185,8 @@ pub async fn delete_tag(resolved: &ResolvedRepo, tag: &str, locale: gitquarry_i1
 /// `Err` if `branch` is protected (same unconditional bar [`delete_tag`]
 /// applies, see [`gitquarry_i18n::shared::repo::protected_branch_cannot_be_deleted`]'s
 /// own doc comment on why no owner bypass), is the repo's current default
-/// branch, or doesn't currently exist.
+/// branch, or doesn't currently exist, or if the repo is archived
+/// ([`crate::domain::release::RejectionKind::Archived`]).
 pub async fn delete_branch(resolved: &ResolvedRepo, branch: &str, locale: gitquarry_i18n::Locale) -> Result<Cas> {
     remove_branch(resolved, branch, None, locale).await
 }
@@ -205,6 +213,7 @@ async fn remove_branch(
     locale: gitquarry_i18n::Locale,
 ) -> Result<Cas> {
     let config = resolved.remote.get_repo_config_uncached().await?;
+    refuse_archived(&config, locale)?;
     if config.protected_branches.contains(branch) {
         bail!(
             "{}",
