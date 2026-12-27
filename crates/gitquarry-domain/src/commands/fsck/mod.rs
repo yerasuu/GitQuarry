@@ -180,9 +180,9 @@ for --repo NAME or, without it, every repo. Report only, nothing is written
 or deleted; exit 1 if any repo has problems or can't be rebuilt. Each repo is
 downloaded whole under --tmp-dir (default: the system temp dir, often a tmpfs;
 make sure it has room for the largest repo) and git gets --timeout seconds
-(default 900) per repo before it is killed. The result only means something
-while nobody pushes: a ref update or repack during the check can show a
-healthy repo as broken.";
+(default 900) per repo before it is killed. It can run beside the server: a
+repo that looks broken but changed during its check (a push, a repack) is
+checked again, and reported if it never stays still.";
 
 const DEFAULT_GIT_TIMEOUT_SECS: u64 = 900;
 

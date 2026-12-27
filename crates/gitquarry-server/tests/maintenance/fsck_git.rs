@@ -4,14 +4,14 @@
 
 use gitquarry_core::app::AppContext;
 use gitquarry_core::crypto::bootstrap;
-use gitquarry_test_support::{Work, ctx};
+use gitquarry_test_support::{Work, ctx, files_backend};
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::Arc;
 
 const PASSPHRASE: &str = "hunter2";
 
-/// Dropped before the binary runs: redb holds an exclusive lock.
 async fn instance(dir: &Path) -> AppContext {
     let base = ctx(dir);
     let cipher = bootstrap::get_or_create_cipher(base.backend.as_ref(), PASSPHRASE)
@@ -24,11 +24,15 @@ async fn instance(dir: &Path) -> AppContext {
 }
 
 fn config(dir: &Path) -> PathBuf {
+    config_on(dir, "redb")
+}
+
+fn config_on(dir: &Path, engine: &str) -> PathBuf {
     let config = dir.join("gitquarry.toml");
     gitquarry_test_support::private_file::write_private(
         &config,
         format!(
-            "[buckets.main]\ndriver = \"local\"\nengine = \"redb\"\nbucket = {:?}\npassphrase = {PASSPHRASE:?}\n",
+            "[buckets.main]\ndriver = \"local\"\nengine = {engine:?}\nbucket = {:?}\npassphrase = {PASSPHRASE:?}\n",
             dir.join("bucket").to_string_lossy()
         ),
     )
@@ -137,4 +141,54 @@ async fn honours_tmp_dir_and_a_generous_timeout() {
     let out = fsck(&config, &["--tmp-dir", &tmp, "--timeout", "120"]);
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     assert_eq!(std::fs::read_dir(&scratch).unwrap().count(), 0, "temp copy left behind");
+}
+
+/// A repack beside the check swaps the packs under it, and the rebuild then
+/// lacks objects the bucket never lost. The `git` first in PATH stands in for
+/// it: the pack is missing until the rebuild's first ref update.
+#[tokio::test]
+async fn a_repo_whose_packs_change_during_the_check_is_checked_again() {
+    let dir = tempfile::tempdir().unwrap();
+    // The `files` engine keeps each pack in its own file, which a script can move.
+    let config = config_on(dir.path(), "files");
+    let bucket = dir.path().join("bucket");
+    std::fs::create_dir(&bucket).unwrap();
+    let base = ctx(&dir.path().join("instance"));
+    let backend = files_backend(&bucket);
+    let cipher = bootstrap::get_or_create_cipher(backend.as_ref(), PASSPHRASE)
+        .await
+        .unwrap();
+    let ctx = AppContext {
+        backend,
+        cipher: Arc::new(cipher),
+        ..base
+    };
+    let repo = ctx.create_repo("alice/good").await.unwrap().unwrap();
+    let work = Work::new().await;
+    work.commit(&[("f.txt", "one\n")], "one").await;
+    work.push(&repo, "refs/heads/main").await;
+
+    let packs = bucket.join(format!("repos/{}/objects/pack", repo.uid));
+    let away = dir.path().join("away");
+    std::fs::rename(&packs, &away).unwrap();
+    let bin = dir.path().join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    let path = std::env::var("PATH").unwrap();
+    let script = format!(
+        "#!/bin/sh\ncase \" $* \" in *' update-ref '*)\n  [ -d {away:?} ] && rmdir {packs:?} 2>/dev/null\n  \
+         [ -d {away:?} ] && mv {away:?} {packs:?} ;;\nesac\nPATH={path:?} exec git \"$@\"\n"
+    );
+    std::fs::write(bin.join("git"), script).unwrap();
+    std::fs::set_permissions(bin.join("git"), std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let out = Command::new(env!("CARGO_BIN_EXE_gitquarry"))
+        .args(["fsck", "--git"])
+        .env("GITQUARRY_CONFIG", &config)
+        .env("PATH", format!("{}:{path}", bin.display()))
+        .output()
+        .unwrap();
+
+    let log = String::from_utf8_lossy(&out.stderr);
+    assert!(!away.exists(), "the packs never came back: {log}");
+    assert!(out.status.success(), "{log}");
 }
