@@ -161,6 +161,17 @@ impl<'a> RepoStore<'a> {
         self.fence_writers_if(|_| true).await.map(|_| ())
     }
 
+    /// The manifest as the bucket holds it once no write tried before this call can land any more.
+    /// One that failed may still be in a spool, which would deliver it later.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::fence_writers`]: such a write may then still land.
+    pub(crate) async fn settle_manifest(&self) -> Result<Manifest> {
+        self.fence_writers().await?;
+        self.get_manifest_uncached().await
+    }
+
     /// [`Self::fence_writers`] while the repo has `tag`; `false`, writing nothing, once it doesn't.
     /// For whoever has just stored something that a delete of the tag looks for: a delete that
     /// looked too early conflicts with this write and looks again.

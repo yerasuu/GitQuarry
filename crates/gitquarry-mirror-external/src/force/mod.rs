@@ -646,9 +646,9 @@ async fn force_local(
         Some(Ok(Persisted::AlreadyThere)) | None => (format!("'{ref_name}' was not moved by this force"), false),
     };
     // Without its record a repack drops the overwritten history, so the record
-    // only goes once the manifest shows that this force didn't land.
-    let now = match resolved.remote.get_latest_manifest().await {
-        Ok((manifest, _etag)) => manifest.refs.get(ref_name).cloned(),
+    // only goes once the manifest shows that this force didn't land, nor will.
+    let now = match resolved.remote.settle_manifest().await {
+        Ok(manifest) => manifest.refs.get(ref_name).cloned(),
         Err(e) => {
             warn!(repo = %resolved.uid, mirror = %mirror.id, ref_name, error = %without_contents(&e), "couldn't tell whether a force landed, its record is kept");
             return Err(anyhow::anyhow!(error));

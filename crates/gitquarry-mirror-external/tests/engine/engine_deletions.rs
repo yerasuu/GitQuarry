@@ -7,7 +7,9 @@
 //! standing in for the forge, both sides holding every object of [`History`]
 //! so only the refs differ between cases.
 
+use crate::force_repack_race::{Twist, Twisted};
 use gitquarry_core::app::{AppContext, ResolvedRepo};
+use gitquarry_core::storage::Backend;
 use gitquarry_core::storage::audit::AuditEntry;
 use gitquarry_core::storage::entities::RepoConfig;
 use gitquarry_mirror_external::access::{
@@ -21,7 +23,7 @@ use gitquarry_mirror_external::domain;
 use gitquarry_mirror_external::engine::{SyncReport, SyncTrigger, sync_mirror_once, sync_repo_mirrors};
 use gitquarry_mirror_external::force::{ForcedOverwrite, list_forced};
 use gitquarry_test_support::{Work, ctx, git};
-use s3db::{CacheConfig, CachedBackend, Collection};
+use s3db::{CacheConfig, CachedBackend, Collection, SpooledBackend};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -1124,4 +1126,70 @@ async fn a_mirror_or_repo_another_process_has_just_turned_off_is_not_synced() {
 
         assert_eq!(f.stored().await.last_error, None, "delete_repo: {delete_repo}");
     }
+}
+
+/// One run of a mirror that deletes [`DELETED_THERE`] here, in a server whose
+/// bucket does `twist` and which has a spool. The run's report, and that server's parts.
+async fn deleted_behind(f: &Fixture, twist: Twist) -> (SyncReport, Arc<Twisted>, Arc<SpooledBackend>) {
+    let bucket = Twisted::new(f.ctx.backend(), twist);
+    let spool = Arc::new(SpooledBackend::new(
+        Arc::clone(&bucket) as Arc<dyn Backend>,
+        f._root.path().join("spool"),
+    ));
+    let server = AppContext {
+        backend: Arc::clone(&spool) as Arc<dyn Backend>,
+        ..ctx(&f._root.path().join("server"))
+    };
+    let repo = server.resolve_repo(REPO).await.unwrap().unwrap();
+    let report = synced_by_server(f, &(server, repo)).await;
+    (report, bucket, spool)
+}
+
+#[tokio::test]
+async fn a_deletion_here_that_failed_never_lands_later() {
+    let h = history().await;
+    let case = Case::new(&h, RefDeletionMode::Auto).with(DELETED_THERE, &h.b, Some(&h.b), None);
+    let f = Fixture::new(&h, case).await;
+
+    let (report, _bucket, spool) = deleted_behind(&f, Twist::Fails).await;
+
+    assert!(report.deletions_applied.is_empty(), "{report:?}");
+    assert!(f.applied().await.is_empty());
+    let recovered = spool.recover_pending().await.unwrap();
+    assert_eq!((recovered.resolved, recovered.still_pending), (1, 0));
+    assert_eq!(f.local(DELETED_THERE).await, Some(h.b));
+}
+
+#[tokio::test]
+async fn a_deletion_here_that_may_land_later_keeps_its_record() {
+    let h = history().await;
+    let case = Case::new(&h, RefDeletionMode::Auto).with(DELETED_THERE, &h.b, Some(&h.b), None);
+    let f = Fixture::new(&h, case).await;
+
+    let (report, bucket, spool) = deleted_behind(&f, Twist::KeepsFailing).await;
+
+    assert!(report.deletions_applied.is_empty(), "{report:?}");
+    bucket.heal();
+    let recovered = spool.recover_pending().await.unwrap();
+    assert_eq!(recovered.still_pending, 0);
+    let recorded: Vec<_> = f.applied().await.into_iter().map(|r| r.expected_sha).collect();
+    assert_eq!(recorded, [h.b]);
+}
+
+#[tokio::test]
+async fn a_deletion_here_whose_answer_was_lost_is_applied() {
+    let h = history().await;
+    let case = Case::new(&h, RefDeletionMode::Auto).with(DELETED_THERE, &h.b, Some(&h.b), None);
+    let f = Fixture::new(&h, case).await;
+    let server = AppContext {
+        backend: Twisted::new(f.ctx.backend(), Twist::LandsThenFails),
+        ..ctx(&f._root.path().join("server"))
+    };
+    let repo = server.resolve_repo(REPO).await.unwrap().unwrap();
+
+    let report = synced_by_server(&f, &(server, repo)).await;
+
+    assert_eq!(report.deletions_applied, [DELETED_THERE]);
+    assert_eq!(f.local(DELETED_THERE).await, None);
+    assert_eq!(f.applied().await.len(), 1);
 }

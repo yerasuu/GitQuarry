@@ -1,7 +1,8 @@
 //! A forced sync and a repack of the same repo by another process: the
 //! overwritten commit must stay restorable, also when the repack runs while
 //! the force uploads that commit's pack, or when the bucket's or the
-//! forge's answer to the force is lost. And a purge of the repo meanwhile, which
+//! forge's answer to the force is lost, or the bucket gets the force later from
+//! s3db's spool. And a purge of the repo meanwhile, which
 //! the force must leave nothing behind of. A backend or a hook of the forge
 //! brings each case about on demand, not by timing.
 
@@ -20,6 +21,7 @@ use gitquarry_mirror_external::force::{
     restore_overwritten, restore_points,
 };
 use gitquarry_test_support::{Work, ctx, git};
+use s3db::SpooledBackend;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -39,7 +41,7 @@ const GOES_AWAY_BEFORE_ANSWERING: &str =
 
 /// What happens once, to the first operation it applies to.
 #[derive(Debug, Clone, Copy, PartialEq)]
-enum Twist {
+pub(crate) enum Twist {
     /// A pack upload waits: `reached` is notified, then `resume` lets it go on.
     PauseBeforeThePack,
     PauseAfterTheIndex,
@@ -51,11 +53,15 @@ enum Twist {
     LandsAsConflict,
     /// A `refs.json` write lands, and then reports a failure.
     LandsThenFails,
+    /// A `refs.json` write fails without landing.
+    Fails,
+    /// The same for every one of them, until [`Twisted::heal`].
+    KeepsFailing,
 }
 
 /// The real backend with a [`Twist`].
 #[derive(Debug)]
-struct Twisted {
+pub(crate) struct Twisted {
     inner: Arc<dyn Backend>,
     twist: Twist,
     done: AtomicBool,
@@ -64,6 +70,21 @@ struct Twisted {
 }
 
 impl Twisted {
+    pub(crate) fn new(inner: Arc<dyn Backend>, twist: Twist) -> Arc<Self> {
+        Arc::new(Self {
+            inner,
+            twist,
+            done: AtomicBool::new(false),
+            reached: Notify::new(),
+            resume: Notify::new(),
+        })
+    }
+
+    /// Ends [`Twist::KeepsFailing`].
+    pub(crate) fn heal(&self) {
+        self.done.store(true, Ordering::SeqCst);
+    }
+
     /// Whether `twist` is to happen now: it is this backend's, for the first time.
     fn springs(&self, twist: Twist) -> bool {
         self.twist == twist && !self.done.swap(true, Ordering::SeqCst)
@@ -82,6 +103,11 @@ impl Backend for Twisted {
     }
 
     async fn put_cas(&self, key: &str, body: Vec<u8>, expected_etag: Option<&str>) -> anyhow::Result<Cas> {
+        if key.ends_with(MANIFEST_SUFFIX)
+            && (self.springs(Twist::Fails) || (self.twist == Twist::KeepsFailing && !self.done.load(Ordering::SeqCst)))
+        {
+            anyhow::bail!("the write of {key} was not taken");
+        }
         let answer = self.inner.put_cas(key, body, expected_etag).await?;
         if !key.ends_with(MANIFEST_SUFFIX) {
             return Ok(answer);
@@ -230,13 +256,14 @@ impl Fixture {
     }
 
     fn twisted(&self, twist: Twist) -> Arc<Twisted> {
-        Arc::new(Twisted {
-            inner: Arc::clone(&self.ctx.backend),
-            twist,
-            done: AtomicBool::new(false),
-            reached: Notify::new(),
-            resume: Notify::new(),
-        })
+        Twisted::new(Arc::clone(&self.ctx.backend), twist)
+    }
+
+    /// `backend` behind a spool, as a remote driver has it: a write that failed
+    /// is sent again by `recover_pending`.
+    fn spooled(&self, backend: &Arc<Twisted>) -> Arc<SpooledBackend> {
+        let backend = Arc::clone(backend) as Arc<dyn Backend>;
+        Arc::new(SpooledBackend::new(backend, self.root.path().join("spool")))
     }
 
     /// Forces `main` from another process, which sees the bucket through
@@ -415,6 +442,41 @@ async fn a_force_here_whose_answer_was_lost_keeps_the_overwritten_history() {
         f.repack().await;
         f.assert_restorable(Side::Local).await;
     }
+}
+
+/// The spool must not deliver later a force that was given up as failed, whose
+/// record is gone.
+#[tokio::test]
+async fn a_force_here_that_failed_never_lands_later() {
+    let f = Fixture::new().await;
+    let backend = f.twisted(Twist::Fails);
+    let spool = f.spooled(&backend);
+
+    f.force(spool.clone(), ForceDirection::RemoteWins).await.unwrap_err();
+
+    assert!(backend.done.load(Ordering::SeqCst));
+    let points = restore_points(f.ctx.backend.as_ref(), &f.ctx.cipher, &f.repo.uid)
+        .await
+        .unwrap();
+    assert!(points.is_empty(), "{points:?}");
+    let report = spool.recover_pending().await.unwrap();
+    assert_eq!((report.resolved, report.still_pending), (1, 0));
+    assert_eq!(f.local_main().await, f.local);
+}
+
+#[tokio::test]
+async fn a_force_here_that_may_land_later_keeps_the_overwritten_history() {
+    let f = Fixture::new().await;
+    let backend = f.twisted(Twist::KeepsFailing);
+    let spool = f.spooled(&backend);
+
+    f.force(spool.clone(), ForceDirection::RemoteWins).await.unwrap_err();
+
+    backend.heal();
+    let report = spool.recover_pending().await.unwrap();
+    assert_eq!(report.still_pending, 0);
+    f.repack().await;
+    f.assert_restorable(Side::Local).await;
 }
 
 #[tokio::test]

@@ -56,6 +56,8 @@ enum Failure {
     /// The forge couldn't be reached at all. Further pushes to it this run
     /// would only fail the same way, so no other remote deletion is tried.
     Transport(String),
+    /// The bucket failed, and the deletion here may have landed or still land.
+    Unknown(String),
 }
 
 /// The run-wide inputs every deletion needs.
@@ -205,7 +207,7 @@ pub(crate) async fn run_deletions(
                 warn!(repo = %resolved.uid, mirror = %mirror.id, ref_name, %error, "deletion lost its lease, not applied");
                 run.reasons.insert(ref_name.clone(), RefStatusReason::DeleteConflict);
             }
-            Err(Failure::Failed(error)) => run.failed.push((ref_name.clone(), error)),
+            Err(Failure::Failed(error) | Failure::Unknown(error)) => run.failed.push((ref_name.clone(), error)),
             Err(Failure::Transport(error)) => {
                 forge_unreachable = true;
                 run.failed.push((ref_name.clone(), error));
@@ -218,7 +220,7 @@ pub(crate) async fn run_deletions(
 impl Applier<'_> {
     /// Records the deletion, applies it, and only then forgets the ref and
     /// audits it. The record comes first so a deletion that lands is never
-    /// without what restores it; one that doesn't land takes its record back.
+    /// without what restores it; one that can't land takes its record back.
     async fn apply(
         &self,
         candidate: &DeletionCandidate,
@@ -239,6 +241,9 @@ impl Applier<'_> {
             DeletionSide::Local => self.delete_local(candidate).await,
         };
         if let Err(failure) = deleted {
+            if matches!(failure, Failure::Unknown(_)) {
+                return Err(failure);
+            }
             if let Err(e) = discard_applied(ctx, uid, &mirror.id, &record).await {
                 warn!(repo = %uid, mirror = %mirror.id, record, error = %without_contents(&e), "couldn't discard the record of a deletion that wasn't applied");
             }
@@ -346,11 +351,18 @@ impl Applier<'_> {
                 )));
             }
             manifest.refs.remove(ref_name);
-            match remote
-                .put_manifest(&manifest, etag.as_deref())
-                .await
-                .map_err(bucket_failure)?
-            {
+            let written = match remote.put_manifest(&manifest, etag.as_deref()).await {
+                Ok(written) => written,
+                Err(e) => match remote.settle_manifest().await {
+                    Ok(now) if !now.refs.contains_key(ref_name) => Cas::Ok,
+                    Ok(_still_there) => return Err(bucket_failure(e)),
+                    Err(unsettled) => {
+                        warn!(repo = %self.resolved.uid, ref_name, error = %without_contents(&unsettled), "couldn't tell whether a deletion landed, its record is kept");
+                        return Err(Failure::Unknown(without_contents(&e)));
+                    }
+                },
+            };
+            match written {
                 Cas::Ok => {
                     // Best-effort: the manifest is what every reader goes
                     // by, and the next `open_mirror` drops from the bare

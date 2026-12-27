@@ -265,6 +265,7 @@ Technical notes: [`tag-changelog/v0.8.0.md`](tag-changelog/v0.8.0.md).
 
 ### Fixed
 
+- A forced sync of an external mirror that overwrites a branch or tag here, or a deletion that it brings here, and that is reported as failed because the bucket didn't take the write, no longer lands minutes later without the record that keeps the old commits restorable: `gitquarry repack` could then delete them. If the bucket can't tell whether it will land, the record stays.
 - Uploading an avatar while another change to the same account lands no longer replaces the image in use, nor leaves one stored that no account shows. The upload was refused, but its image was already in the place of the other.
 - Submitting the setup page filled in from an existing `gitquarry.toml` keeps the `resilience` settings of its bucket, the on-disk cache included. The server ran with the defaults until its next restart.
 - The setup page that opens filled in from an existing `gitquarry.toml` says that it never writes to that file. What is changed on it holds only until the server restarts, and after the submit the page and the log name the keys to change in the file. It invited to edit them and answered "Configuration saved", so they were lost at the next restart.

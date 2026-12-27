@@ -343,6 +343,19 @@ impl Remote {
         self.store().put_manifest(manifest, expected_etag).await
     }
 
+    /// The manifest once no [`Self::put_manifest`] tried before this call can land
+    /// any more, for a caller that is about to undo what it did for one that
+    /// failed. Until then the spool may still deliver that write, minutes later.
+    ///
+    /// Writes the manifest again as it is, so it conflicts with the writers under way.
+    ///
+    /// # Errors
+    ///
+    /// The repo has no manifest, or the bucket failed: the write may still land.
+    pub async fn settle_manifest(&self) -> Result<Manifest> {
+        self.store().settle_manifest().await
+    }
+
     /// Current repo settings (description/owner/visibility/archived) and
     /// their etag.
     ///
