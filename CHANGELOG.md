@@ -786,6 +786,7 @@ Technical notes: [`tag-changelog/v0.8.0.md`](tag-changelog/v0.8.0.md).
 - The clone URLs on the web pages name the host, and the theme and density toggles go back to the page they were used on, when the request names its host only in the request line, as HTTP/2 does (`:authority`). The URLs had `<host>` in its place and the toggles went to the front page.
 - The ssh clone URL on the web pages keeps an IPv6 host whole (`ssh://[::1]:2222/…`). It was cut at the first colon.
 - Behind a chain of proxies that sends `X-Forwarded-Proto: https, http`, the addresses for Git LFS transfers, the links in the API's answers and the npm registry's tarball URLs start with `https://`, the scheme the client used. The first two started with `https, http://`, which is no address, and the tarball URLs with `http://`.
+- A release keeps its two source archives when the repository is archived right after publishing it. They are made in the background, and the server refused to add them, which only its log said.
 
 ### Security
 

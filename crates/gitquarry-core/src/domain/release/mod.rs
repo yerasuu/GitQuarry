@@ -111,8 +111,9 @@ fn release_not_found(tag: &str, locale: gitquarry_i18n::Locale) -> anyhow::Error
 }
 
 /// Refuses a change to the releases or the refs of an archived repo. Every
-/// write of the module asks it; a caller that writes a release some other way
-/// (a restore from the trash) must too.
+/// write of the module asks it, except the source archives that a release
+/// published before is still owed; a caller that writes a release some other
+/// way (a restore from the trash) must too.
 ///
 /// # Errors
 ///

@@ -127,6 +127,16 @@ pub async fn check_new_asset(
     locale: gitquarry_i18n::Locale,
 ) -> Result<(ReleaseMeta, String)> {
     require_unarchived(resolved, locale).await?;
+    release_without(resolved, tag, filename, locale).await
+}
+
+/// [`check_new_asset`] on a repo that may be archived.
+async fn release_without(
+    resolved: &ResolvedRepo,
+    tag: &str,
+    filename: &str,
+    locale: gitquarry_i18n::Locale,
+) -> Result<(ReleaseMeta, String)> {
     let (release, etag) = resolved.remote.get_release(tag).await?;
     let Some(etag) = etag else {
         return Err(release_not_found(tag, locale));
@@ -229,6 +239,24 @@ pub async fn hold_asset_room<'a>(
 /// reason to refuse it. `Cas::Conflict` only once every attempt lost; the
 /// caller surfaces that as "reload and retry".
 pub async fn add_asset(ctx: &AppContext, resolved: &ResolvedRepo, asset: NewAsset<'_>) -> Result<Cas> {
+    let (tag, filename, locale) = (asset.tag, asset.filename, asset.locale);
+    attach(ctx, resolved, asset, || {
+        check_new_asset(resolved, tag, filename, locale)
+    })
+    .await
+}
+
+/// [`add_asset`], with `current` to read the release that takes the asset, or
+/// refuse it, before each attempt.
+async fn attach<F>(
+    ctx: &AppContext,
+    resolved: &ResolvedRepo,
+    asset: NewAsset<'_>,
+    current: impl Fn() -> F,
+) -> Result<Cas>
+where
+    F: Future<Output = Result<(ReleaseMeta, String)>>,
+{
     let NewAsset {
         tag,
         filename,
@@ -237,9 +265,9 @@ pub async fn add_asset(ctx: &AppContext, resolved: &ResolvedRepo, asset: NewAsse
         sha256,
         uploaded_by,
         signature,
-        locale,
+        locale: _,
     } = asset;
-    let (mut release, mut etag) = check_new_asset(resolved, tag, filename, locale).await?;
+    let (mut release, mut etag) = current().await?;
     let signature_verified = match signature {
         Some(sig) => {
             let (uploader, _etag) =
@@ -284,7 +312,7 @@ pub async fn add_asset(ctx: &AppContext, resolved: &ResolvedRepo, asset: NewAsse
             break;
         }
         cas_retry_backoff(attempt).await;
-        let (mut fresh, fresh_etag) = match check_new_asset(resolved, tag, filename, locale).await {
+        let (mut fresh, fresh_etag) = match current().await {
             Ok(fresh) => fresh,
             Err(e) => {
                 // Refused already, and `delete_asset` logs what stays.
@@ -455,6 +483,9 @@ pub async fn download_asset(
 /// report to; the release itself already exists either way, just without
 /// these two assets, same as if nobody had ever uploaded them.
 ///
+/// An archived repo gets them too: it was live when the release was published,
+/// and they are part of it.
+///
 /// `tar.gz` and `zip` come from one `git archive` decode via
 /// [`git::browse::archive_pair`], not two — `git` only ever walks this tree
 /// and decompresses its blobs once, with the zip re-derived in-process from
@@ -487,20 +518,19 @@ pub async fn generate_source_archives(
             .tempfile()?
             .into_temp_path();
         tokio::fs::write(&tmp, &bytes).await?;
-        let added = add_asset(
-            ctx,
-            resolved,
-            NewAsset {
-                tag,
-                filename: &filename,
-                source: &tmp,
-                size,
-                sha256: &sha256,
-                uploaded_by,
-                signature: None,
-                locale,
-            },
-        )
+        let asset = NewAsset {
+            tag,
+            filename: &filename,
+            source: &tmp,
+            size,
+            sha256: &sha256,
+            uploaded_by,
+            signature: None,
+            locale,
+        };
+        let added = attach(ctx, resolved, asset, || {
+            release_without(resolved, tag, &filename, locale)
+        })
         .await?;
         if added == Cas::Conflict {
             anyhow::bail!("{filename} wasn't added to the release, which kept changing");

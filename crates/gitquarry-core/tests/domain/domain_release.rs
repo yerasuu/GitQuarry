@@ -762,3 +762,34 @@ async fn a_release_reads_the_mirror_under_its_lock() {
     let archives = generate_source_archives(&ctx, &resolved, "team/proj", "v2.0", "alice", Locale::En);
     assert_reads_under_the_lock(&ctx, &resolved, archives).await;
 }
+
+/// They belong to a release published before the repo was archived, and are
+/// made in the background after its author was told that it was published.
+#[tokio::test]
+async fn a_release_gets_its_source_archives_though_its_repo_is_archived_right_after() {
+    use gitquarry_i18n::Locale;
+    let dir = tempfile::tempdir().unwrap();
+    let (resolved, ctx) = setup_two_tags(dir.path()).await;
+    let _ = create(
+        &ctx,
+        &resolved,
+        "v2.0",
+        "Second",
+        "notes",
+        false,
+        false,
+        "alice",
+        Locale::En,
+    )
+    .await
+    .unwrap();
+    gitquarry_test_support::set_archived(&ctx, &resolved, true).await;
+
+    generate_source_archives(&ctx, &resolved, "team/proj", "v2.0", "alice", Locale::En)
+        .await
+        .unwrap();
+
+    let (release, _etag) = resolved.remote.get_release("v2.0").await.unwrap();
+    let names: Vec<&str> = release.assets.iter().map(|a| a.filename.as_str()).collect();
+    assert_eq!(names, ["proj-v2.0.tar.gz", "proj-v2.0.zip"]);
+}
