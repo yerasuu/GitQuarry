@@ -7,6 +7,7 @@ mod lease;
 mod manifest_races;
 mod migrations;
 mod migrations_compat;
+mod migrations_live_writes;
 mod migrations_phases;
 mod migrations_reader_floor;
 mod release_data;

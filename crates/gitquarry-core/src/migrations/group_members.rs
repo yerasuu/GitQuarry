@@ -22,18 +22,21 @@
 //! Idempotent, as every migration here must be (see [`super`]): a group with
 //! no legacy fields left is skipped, an index entry that already exists is a
 //! no-op write, and a per-repo grant is only ever *raised*, so re-running
-//! after an interrupted pass can't undo anything.
+//! after an interrupted pass can't undo anything. The one grant a pass lowers is
+//! its own, when the membership behind it went away while it ran.
 
 use super::{Mode, Outcome};
 use crate::auth::access;
 use crate::auth::entities::{Group, Permission};
 use crate::crypto::Cipher;
 use crate::storage::uid::Uid;
-use crate::storage::{Backend, Cas, settings};
-use anyhow::Result;
+use crate::storage::{Backend, Cas, cas_retry_backoff, settings};
+use anyhow::{Result, bail};
 use gitquarry_wire::without_contents;
 use std::sync::Arc;
 use tracing::{info, warn};
+
+const TAKE_BACK_ATTEMPTS: u32 = 8;
 
 pub async fn run(backend: &Arc<dyn Backend>, cipher: &Arc<Cipher>, mode: Mode) -> Result<Outcome> {
     let names = access::list_group_names(backend.as_ref()).await?;
@@ -65,6 +68,7 @@ pub async fn run(backend: &Arc<dyn Backend>, cipher: &Arc<Cipher>, mode: Mode) -
             }
         }
         let mut ungranted = 0usize;
+        let mut raised = Vec::new();
         for (user_uid, repo_uid, perm) in scoped_team_grants(group) {
             match has_left(backend.as_ref(), cipher, group, &repo_uid).await {
                 Ok(false) => {}
@@ -80,8 +84,14 @@ pub async fn run(backend: &Arc<dyn Backend>, cipher: &Arc<Cipher>, mode: Mode) -
             }
             grants += 1;
             match grant_repo_permission(backend, cipher, &user_uid, &repo_uid, perm, &mode).await {
-                Ok(true) => {}
-                Ok(false) => ungranted += 1,
+                Ok(Grant::Unneeded) => {}
+                Ok(Grant::Raised { previous }) => raised.push(Raised {
+                    user_uid,
+                    repo_uid,
+                    given: perm,
+                    previous,
+                }),
+                Ok(Grant::Lost) => ungranted += 1,
                 Err(e) => {
                     warn!(group = %group.uid, user = %user_uid, repo = %repo_uid, error = %without_contents(&e), "a scoped team's grant can't be made");
                     ungranted += 1;
@@ -91,15 +101,18 @@ pub async fn run(backend: &Arc<dyn Backend>, cipher: &Arc<Cipher>, mode: Mode) -
         incomplete += ungranted;
         // Folding clears `legacy_teams`, the only record of a grant that still
         // has to be made: the next pass would find nothing left to do.
-        if !has_legacy || ungranted > 0 {
+        if !has_legacy || mode == Mode::Report {
             continue;
         }
-        if mode == Mode::Report {
+        if ungranted > 0 {
+            incomplete += take_back_outdated(backend.as_ref(), cipher, &group.name, raised).await;
             continue;
         }
         match fold_members(backend, cipher, group).await {
             Ok(true) => {}
-            Ok(false) => incomplete += 1,
+            Ok(false) => {
+                incomplete += 1 + take_back_outdated(backend.as_ref(), cipher, &group.name, raised).await;
+            }
             // Not fatal even when the bucket refuses writes: the legacy fields
             // go on granting what they did, and a bucket already migrated
             // starts in that state too.
@@ -125,7 +138,8 @@ pub async fn run(backend: &Arc<dyn Backend>, cipher: &Arc<Cipher>, mode: Mode) -
 /// Rewrites one group with its legacy membership folded in. `false` if a
 /// concurrent edit won the CAS, or changed the teams since `group` was listed —
 /// the group's legacy fields are then still intact and still granting, so the
-/// caller reports it as incomplete and the next pass picks it up.
+/// caller reports it as incomplete and the next pass picks it up. So if the group
+/// was deleted, and with it the reason for the grants just made.
 ///
 /// Re-reads the group instead of writing the copy the caller already has:
 /// the listing that produced it is a bulk read with no etag, and folding is
@@ -137,9 +151,7 @@ pub async fn run(backend: &Arc<dyn Backend>, cipher: &Arc<Cipher>, mode: Mode) -
 async fn fold_members(backend: &Arc<dyn Backend>, cipher: &Arc<Cipher>, group: &Group) -> Result<bool> {
     let (fresh, etag) = access::get_group(backend.as_ref(), cipher, &group.name).await?;
     let Some(mut fresh) = fresh else {
-        // Deleted between the listing and now: nothing left to migrate, and
-        // not a failure either.
-        return Ok(true);
+        return Ok(false);
     };
     if fresh.legacy_owners.is_empty() && fresh.legacy_teams.is_empty() {
         return Ok(true);
@@ -157,6 +169,88 @@ async fn fold_members(backend: &Arc<dyn Backend>, cipher: &Arc<Cipher>, group: &
         access::put_group(backend.as_ref(), cipher, &fresh, etag.as_deref()).await?,
         Cas::Ok
     ))
+}
+
+/// A grant this pass wrote, and what it replaced.
+struct Raised {
+    user_uid: Uid,
+    repo_uid: Uid,
+    given: Permission,
+    previous: Option<Permission>,
+}
+
+/// Puts back what each of `raised` replaced, unless a scoped team of the group as
+/// it is now still gives it: whoever was removed meanwhile would keep the access
+/// for good. Another instance's pass may count on the others.
+///
+/// Returns how many may still be there without a reason, each logged for the
+/// operator: nothing else would remove them.
+async fn take_back_outdated(backend: &dyn Backend, cipher: &Cipher, group: &str, raised: Vec<Raised>) -> usize {
+    let fresh = match access::get_group(backend, cipher, group).await {
+        Ok((fresh, _etag)) => fresh,
+        Err(e) => {
+            for Raised { user_uid, repo_uid, .. } in &raised {
+                warn!(group, user = %user_uid, repo = %repo_uid, error = %without_contents(&e), "couldn't tell whether a grant just made is still due, review it");
+            }
+            return raised.len();
+        }
+    };
+    // Folded by another instance, from the grants it found in place.
+    if fresh
+        .as_ref()
+        .is_some_and(|group| group.legacy_owners.is_empty() && group.legacy_teams.is_empty())
+    {
+        return 0;
+    }
+    let current = fresh.as_ref().map(scoped_team_grants).unwrap_or_default();
+    let mut left = 0;
+    // Last first: two teams may have raised one grant in turn.
+    for grant in raised.into_iter().rev() {
+        let is_current = current
+            .iter()
+            .any(|(user, repo, perm)| (user, repo, perm) == (&grant.user_uid, &grant.repo_uid, &grant.given));
+        if !is_current && let Err(e) = take_back(backend, cipher, &grant).await {
+            warn!(group, user = %grant.user_uid, repo = %grant.repo_uid, error = %without_contents(&e), "a grant whose group membership ended during the migration is still there, remove it");
+            left += 1;
+        }
+    }
+    left
+}
+
+/// One changed since is left alone: whoever changed it decided what it should be.
+///
+/// # Errors
+///
+/// The bucket failed, or the user's record kept changing.
+async fn take_back(backend: &dyn Backend, cipher: &Cipher, grant: &Raised) -> Result<()> {
+    let Raised {
+        user_uid,
+        repo_uid,
+        given,
+        previous,
+    } = grant;
+    for attempt in 1..=TAKE_BACK_ATTEMPTS {
+        let Some(user) = access::resolve_user_uid(backend, cipher, user_uid).await? else {
+            return Ok(());
+        };
+        let (stored, etag) = access::get_user(backend, cipher, &user.username).await?;
+        let Some(mut stored) = stored.filter(|user| user.repos.get(repo_uid) == Some(given)) else {
+            return Ok(());
+        };
+        match previous {
+            Some(previous) => stored.repos.insert(repo_uid.clone(), *previous),
+            None => stored.repos.remove(repo_uid),
+        };
+        if access::put_user(backend, cipher, &stored, etag.as_deref()).await? == Cas::Ok {
+            if previous.is_none() {
+                access::remove_repo_permission_index(backend, cipher, repo_uid, user_uid).await;
+            }
+            info!(user = %user_uid, repo = %repo_uid, "took back a grant whose group membership ended meanwhile");
+            return Ok(());
+        }
+        cas_retry_backoff(attempt).await;
+    }
+    bail!("the user's record kept changing for {TAKE_BACK_ATTEMPTS} attempts")
 }
 
 /// The `(user, repo, tier)` triples a group's subset-scoped legacy teams
@@ -198,14 +292,24 @@ async fn has_left(backend: &dyn Backend, cipher: &Cipher, group: &Group, repo_ui
     Ok(!access::ancestor_group_names(namespace).contains(&group.name))
 }
 
+/// What became of one user's grant.
+enum Grant {
+    Raised {
+        previous: Option<Permission>,
+    },
+    /// They have as much already, or are gone, or nothing is to be written.
+    Unneeded,
+    /// A concurrent edit to the user won the CAS.
+    Lost,
+}
+
 /// Raises `user_uid`'s explicit grant on `repo_uid` to at least `perm`, never
 /// lowering one they already hold: this migration only ever preserves
 /// access, so a user separately granted `Maintainer` on a repo their old team
 /// saw as `Reporter` keeps the higher tier. That's also what makes it safe to
 /// re-run.
 ///
-/// `false` if a concurrent edit to that user won the CAS. [`Mode::Report`] writes
-/// nothing, but fails on the same unreadable records.
+/// [`Mode::Report`] writes nothing, but fails on the same unreadable records.
 ///
 /// # Errors
 ///
@@ -218,34 +322,36 @@ async fn grant_repo_permission(
     repo_uid: &Uid,
     perm: Permission,
     mode: &Mode,
-) -> Result<bool> {
+) -> Result<Grant> {
     let Some(user) = access::resolve_user_uid(backend.as_ref(), cipher, user_uid).await? else {
         // A team member whose account is gone: nothing to grant, and the
         // group rewrite drops the orphaned uid anyway.
-        return Ok(true);
+        return Ok(Grant::Unneeded);
     };
     let (stored, etag) = access::get_user(backend.as_ref(), cipher, &user.username).await?;
-    let Some(mut stored) = stored else { return Ok(true) };
+    let Some(mut stored) = stored else {
+        return Ok(Grant::Unneeded);
+    };
     if stored.repos.get(repo_uid).copied() >= Some(perm) {
-        return Ok(true);
+        return Ok(Grant::Unneeded);
     }
     // An explicit grant wins over the group chain's, even a higher one, so
     // writing this would take access away from who already has more.
     if inherited(backend.as_ref(), cipher, user_uid, repo_uid).await? >= Some(perm) {
-        return Ok(true);
+        return Ok(Grant::Unneeded);
     }
     if *mode == Mode::Report {
-        return Ok(true);
+        return Ok(Grant::Unneeded);
     }
-    stored.repos.insert(repo_uid.clone(), perm);
+    let previous = stored.repos.insert(repo_uid.clone(), perm);
     if !matches!(
         access::put_user(backend.as_ref(), cipher, &stored, etag.as_deref()).await?,
         Cas::Ok
     ) {
-        return Ok(false);
+        return Ok(Grant::Lost);
     }
     access::add_repo_permission_index(backend.as_ref(), cipher, repo_uid, user_uid).await;
-    Ok(true)
+    Ok(Grant::Raised { previous })
 }
 
 /// The highest group-wide tier `user_uid` holds on `repo_uid` through the

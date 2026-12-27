@@ -184,7 +184,7 @@ const BORN_CURRENT_REVISION: u32 = 4;
 pub const PREVIOUS_RELEASE_REVISION: u32 = 3;
 const _: () = assert!(PREVIOUS_RELEASE_REVISION <= CURRENT_DATA_VERSION);
 
-/// Bound on [`raise_reader_floor`]'s CAS retries. Every conflict means
+/// Bound on the CAS retries of `.conf/data-version.json`. Every conflict means
 /// another writer landed first; this many in a row is a bucket under a write
 /// storm worth reporting, not one to spin on.
 const FLOOR_CAS_ATTEMPTS: usize = 8;
@@ -627,33 +627,28 @@ where
 }
 
 /// Records `migration` as applied. A CAS conflict means another instance
-/// stamped it (or an unrelated concurrent write landed): re-read, and treat
-/// "already at or past this version" as success rather than retrying a write
-/// whose effect is already there.
+/// stamped it, or a live server raised the reader floor in the same object:
+/// re-read, and keep what it wrote.
 async fn stamp(backend: &dyn Backend, cipher: &Cipher, migration: &Migration) -> Result<()> {
-    let (mut state, etag) = DATA_VERSION.get::<DataVersion>(backend, cipher).await?;
-    if state.version >= migration.version {
-        return Ok(());
-    }
-    state.version = migration.version;
-    state.applied.push(AppliedMigration {
-        version: migration.version,
-        name: migration.name.to_string(),
-        at: crate::storage::audit::format_unix_secs(unix_secs()),
-    });
-    match DATA_VERSION.put(backend, cipher, &state, etag.as_deref()).await? {
-        Cas::Ok => Ok(()),
-        Cas::Conflict => {
-            let stored = stored_version(backend, cipher).await?.version;
-            if stored >= migration.version {
-                return Ok(());
-            }
-            anyhow::bail!(
-                "couldn't record data migration {} ({}): {} was written concurrently and is still at version {stored}",
-                migration.version,
-                migration.name,
-                ".conf/data-version.json",
-            )
+    for _ in 0..FLOOR_CAS_ATTEMPTS {
+        let (mut state, etag) = DATA_VERSION.get::<DataVersion>(backend, cipher).await?;
+        if state.version >= migration.version {
+            return Ok(());
+        }
+        state.version = migration.version;
+        state.applied.push(AppliedMigration {
+            version: migration.version,
+            name: migration.name.to_string(),
+            at: crate::storage::audit::format_unix_secs(unix_secs()),
+        });
+        if DATA_VERSION.put(backend, cipher, &state, etag.as_deref()).await? == Cas::Ok {
+            return Ok(());
         }
     }
+    anyhow::bail!(
+        "couldn't record data migration {} ({}): .conf/data-version.json kept changing concurrently \
+         ({FLOOR_CAS_ATTEMPTS} attempts)",
+        migration.version,
+        migration.name,
+    )
 }
