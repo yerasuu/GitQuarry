@@ -64,11 +64,8 @@ pub(super) async fn save_release_trash(
         return Ok(FlashOutcome::Invalid(t::refused_no_record(locale)));
     };
     let tag = entry.record.meta.tag.as_str();
-    if !purging && let Err(e) = release::require_unarchived(resolved, locale).await {
-        return match release::Rejection::of(&e) {
-            Some(refused) => Ok(FlashOutcome::Invalid(refused.to_string())),
-            None => Err(AppError::from(e)),
-        };
+    if !purging {
+        release::require_unarchived(resolved, locale).await?;
     }
     let outcome = if purging {
         resolved.remote.purge_trashed(&id).await.map(|()| Cas::Ok)

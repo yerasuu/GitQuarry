@@ -211,6 +211,7 @@ async fn an_archived_repo_restores_nothing_and_still_purges() {
     let restore = [("conf_action", "restore_release_trash"), ("trash_id", id.as_str())];
     let refused = gq.save(&alice, &restore).await;
     assert_eq!(status(&gq, &id).await, Some(TrashStatus::Trashed), "{}", refused.body);
+    assert_eq!(refused.status, StatusCode::FORBIDDEN, "{}", refused.body);
     assert!(refused.body.contains("unarchive it first"), "{}", refused.body);
     assert!(
         gq.resolved()
