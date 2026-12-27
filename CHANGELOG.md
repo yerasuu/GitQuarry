@@ -11,7 +11,7 @@ modules, functions, constants, deploy steps — is in
 [`tag-changelog/vX.Y.Z.md`](tag-changelog/), which is also what `/_changelog`
 serves for the running version.
 
-## [0.8.0] — unreleased
+## [0.8.0] — 2026-12-27
 
 Technical notes: [`tag-changelog/v0.8.0.md`](tag-changelog/v0.8.0.md).
 
@@ -20,6 +20,7 @@ Technical notes: [`tag-changelog/v0.8.0.md`](tag-changelog/v0.8.0.md).
 - Not a rolling update: stop every 0.7.0 process, modules and hooks included, before starting this version. Packs, LFS objects, release files and package files are stored in a format that 0.7.0 can't read, so from the first push, upload or release (or from the first start, with `[artifacts]` on) 0.7.0 refuses to open the bucket. The only way back is a replica, or a copy of the bucket, made by 0.7.0 that 0.7.0 can still open. See the upgrade notes. A snapshot made by this version can't be restored by 0.7.0 either.
 - What earlier versions stored stays readable and is never rewritten on its own. `gitquarry migrate --contract --apply --previous-release-retired` seals it again in the new format, which also stops whoever can write to the bucket from splicing two versions of one object. It is optional, and a run without `--apply` counts what it would rewrite. Stop the server and its modules, and wait a minute, before running it. An object over 64 MiB goes through the temp dir, which needs room for twice the largest one. Run it again after restoring a backup of an earlier version: it seals what that brought back.
 - On a store that can't delete on condition (MinIO and Cloudflare R2 among them), what is deleted leaves an object of 20 bytes, `s3db deleted object`, at its key until something is created there again. This version takes it for no object, but 0.7.0 and tools that copy the bucket as it is don't: remove those objects before going back to 0.7.0 or opening such a copy as a `local` bucket. A delete no longer loses a change made meanwhile. See [docs/configuration.md](docs/configuration.md#endpoints-without-conditional-deletes).
+- On MinIO, names that put `.json/` inside the path of what is stored are refused. A package whose name ends in `.json`, such as `tsconfig.json`, `@scope/pkg.json` or a raw package `data.json`, takes no new version: publishing answers 500 (`internal`). Nor can a subgroup be created under a group whose name ends in `.json`, and a ban from a sister instance with such a name isn't taken. What is already stored can still be read, overwritten and deleted, but not restored once deleted. Publish under another name. AWS S3 and RustFS are not affected.
 - The keys `base_backoff`, `circuit_breaker.open_duration` and `cache.ttl` under `resilience` are now `base_backoff_ms`, `circuit_breaker.open_duration_ms` and `cache.ttl_ms`. The former names work with a warning at startup; a file that has both names is refused.
 - An on-disk read cache (`resilience.cache.backing`) lives in a directory of its own for each process and is deleted with it. Delete by hand, once, the files that earlier versions left in `cache.dir`.
 - With `allow_push_create = true`, an ssh push to a repo that doesn't exist creates it private, no longer public. The new `push_create_visibility` (`private`, `limited`, `unlisted` or `public`; `private` by default) chooses it: set `push_create_visibility = "public"`, or `GITQUARRY__PUSH_CREATE_VISIBILITY=public`, to go back. Instances that don't set `allow_push_create` still refuse such a push. Repos that exist keep their visibility: review those that pushes created as public.
@@ -1295,6 +1296,11 @@ Technical notes: [`tag-changelog/v0.8.0.md`](tag-changelog/v0.8.0.md).
   0.7.0 snapshot into the upgraded bucket isn't a way back either: 0.7.0 goes on
   refusing the bucket. Steps in
   [docs/self-update-concept.md](docs/self-update-concept.md#rollback-blocked-by-the-reader-floor).
+- On MinIO, check before upgrading for packages and groups whose names end in
+  `.json`: this version refuses new versions and subgroups under them (see
+  Breaking).
+- Upgrade the server and its modules together, all stopped first: there is no
+  rolling update to this version.
 - The first sync of each external mirror with `deletions` on after upgrading
   deletes nothing, on the forge or here, releases included. It runs when the
   server starts. A branch or tag missing here may have been deleted, or pulled
