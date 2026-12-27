@@ -39,6 +39,9 @@ async fn main() {
     // itself uses, so both processes log at the same level out of the box.
     tracing_subscriber::fmt()
         .with_writer(std::io::stderr)
+        // With nobody left to read stderr, reporting a failed write there panics
+        // whatever task was logging, the one that handles SIGTERM included.
+        .log_internal_errors(false)
         .with_env_filter(EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")))
         .init();
     gitquarry_wire::tls::install_crypto_provider();

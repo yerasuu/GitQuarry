@@ -130,6 +130,9 @@ async fn main() -> ExitCode {
     } else {
         tracing_subscriber::fmt()
             .with_writer(std::io::stderr)
+            // With nobody left to read stderr, reporting a failed write there panics
+            // whatever task was logging, the one that handles SIGTERM included.
+            .log_internal_errors(false)
             .with_env_filter(env_filter())
             .init();
     }

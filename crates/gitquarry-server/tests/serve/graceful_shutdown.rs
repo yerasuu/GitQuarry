@@ -26,6 +26,7 @@ const STARTUP: Duration = Duration::from_secs(300);
 
 const PASSPHRASE: &str = "hunter2";
 const REPO: &str = "alice/proj";
+const LOG: &str = "server.log";
 
 fn tools_available() -> bool {
     ["ssh", "ssh-keygen"]
@@ -108,7 +109,8 @@ impl Server {
         // re-pick and relaunch instead of failing the test.
         let mut last = String::new();
         for attempt in 0..4 {
-            match Self::start_once(root, grace_secs, unready_secs).await {
+            let log = std::fs::File::create(root.join(LOG)).unwrap();
+            match Self::start_once(root, grace_secs, unready_secs, log.into()).await {
                 Ok(server) => return server,
                 Err(log) => {
                     last = log;
@@ -119,10 +121,17 @@ impl Server {
         panic!("the server never came up on any port:\n{last}");
     }
 
-    async fn start_once(root: &Path, grace_secs: u64, unready_secs: u64) -> Result<Self, String> {
+    /// A server that loses whatever read its stderr once it is up, as when the
+    /// log collector it was piped to dies.
+    async fn start_then_lose_the_log_reader(root: &Path) -> Self {
+        let mut server = Self::start_once(root, 30, 0, Stdio::piped()).await.unwrap();
+        drop(server.child.stderr.take());
+        server
+    }
+
+    async fn start_once(root: &Path, grace_secs: u64, unready_secs: u64, stderr: Stdio) -> Result<Self, String> {
         let web_port = free_port();
         let ssh_port = free_port();
-        let log = root.join("server.log");
         let child = Command::new(env!("CARGO_BIN_EXE_gitquarry"))
             .arg("--web-bind")
             .arg(format!("127.0.0.1:{web_port}"))
@@ -140,14 +149,14 @@ impl Server {
             .env("NO_COLOR", "1")
             .env("RUST_LOG", "info")
             .stdout(Stdio::null())
-            .stderr(std::fs::File::create(&log).unwrap())
+            .stderr(stderr)
             .spawn()
             .unwrap();
         let mut server = Server {
             child,
             web_port,
             ssh_port,
-            log,
+            log: root.join(LOG),
         };
         let deadline = Instant::now() + STARTUP;
         while !(server.listens(web_port) && server.listens(ssh_port)) {
@@ -669,4 +678,22 @@ async fn a_second_signal_during_the_unready_phase_exits_without_waiting() {
     assert!(!status.success());
     assert!(server.log().contains("second shutdown signal"), "{}", server.log());
     assert_no_process_left(dir.path());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_nobody_reads_the_log_of_still_drains() {
+    if !tools_available() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    seed(dir.path()).await;
+    let mut server = Server::start_then_lose_the_log_reader(dir.path()).await;
+    let held = hold_upload_pack(server.web_port).await;
+
+    server.signal();
+    server.wait_refusing().await;
+
+    assert!(release_upload_pack(held).await.ends_with(b"0\r\n\r\n"));
+    let status = server.wait_exit(Duration::from_secs(10)).await;
+    assert!(status.success(), "{status}");
 }

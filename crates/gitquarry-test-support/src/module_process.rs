@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 pub const TOKEN: &str = "shutdown-test-token";
 
 const PASSPHRASE: &str = "secret";
+const LOG: &str = "module.log";
 const DATA_VERSION: Singleton = Singleton::new(".conf/data-version.json");
 
 /// A loopback port no other caller of this function on the host gets while
@@ -137,7 +138,7 @@ impl ModuleProcess {
              access_key_id = \"k\"\nsecret_access_key = \"s\"\npath_style = true\nallow_insecure_http = true\n\
              core_internal_url = \"http://127.0.0.1:1/_internal\"\n{extra}"
         );
-        let module = Self::spawn(exe, config_env, dir, free_port(), &settings, &[]);
+        let module = Self::spawn(exe, config_env, dir, free_port(), &settings, &[], log_file(dir));
         let deadline = Instant::now() + Duration::from_secs(60);
         loop {
             if let Ok((connection, _)) = endpoint.accept() {
@@ -164,13 +165,29 @@ impl ModuleProcess {
         let wanted = CURRENT_DATA_VERSION + 1;
         let before = set_reader_floor(dir, wanted).await;
         let settings = local_settings(dir, CORE, extra);
-        let mut module = Self::spawn(exe, config_env, dir, free_port(), &settings, &[]);
+        let mut module = Self::spawn(exe, config_env, dir, free_port(), &settings, &[], log_file(dir));
         let status = module.wait_exit(Duration::from_secs(300));
         assert!(!status.success());
         let log = module.log();
         assert!(log.contains(&format!("data revision {wanted} or later")), "{log}");
         let after = contents(crate::files_backend(&dir.join("bucket")).as_ref()).await;
         assert!(after == before, "the bucket was written to");
+    }
+
+    /// Asserts that `exe` drains and exits with status 0 on a SIGTERM after
+    /// whatever read its stderr is gone, as when the log collector it was
+    /// piped to dies. `extra` as in [`Self::start`].
+    pub fn assert_stops_without_a_log_reader(exe: &str, config_env: &str, dir: &Path, extra: &str) {
+        std::fs::create_dir_all(dir.join("bucket")).expect("creating the bucket dir");
+        let settings = local_settings(dir, "http://127.0.0.1:1/_internal", extra);
+        let mut module = Self::spawn(exe, config_env, dir, free_port(), &settings, &[], Stdio::piped());
+        module.wait_listening().expect("starting the module");
+        drop(module.child.stderr.take());
+
+        module.sigterm();
+
+        let status = module.wait_exit(Duration::from_secs(10));
+        assert!(status.success(), "{status}");
     }
 
     fn start_once(
@@ -184,28 +201,38 @@ impl ModuleProcess {
         let port = free_port();
         std::fs::create_dir_all(dir.join("bucket")).expect("creating the bucket dir");
         let settings = local_settings(dir, core_url, extra);
-        let mut module = Self::spawn(exe, config_env, dir, port, &settings, env);
-        // The module derives its key first: seconds of CPU in a debug build,
-        // minutes on a machine running many of them at once.
-        let deadline = Instant::now() + Duration::from_secs(300);
-        while !module.is_listening() {
-            if let Some(status) = module.child.try_wait().expect("polling the module") {
-                // Died at startup — most likely the port was claimed
-                // between the pick and the child's bind.
-                return Err(format!("the module exited ({status}) at startup:\n{}", module.log()));
-            }
-            assert!(
-                Instant::now() < deadline,
-                "the module never listened:\n{}",
-                module.log()
-            );
-            std::thread::sleep(Duration::from_millis(50));
-        }
+        let mut module = Self::spawn(exe, config_env, dir, port, &settings, env, log_file(dir));
+        module.wait_listening()?;
         Ok(module)
     }
 
+    /// `Err` with the log when the process exits instead.
+    fn wait_listening(&mut self) -> Result<(), String> {
+        // The module derives its key first: seconds of CPU in a debug build,
+        // minutes on a machine running many of them at once.
+        let deadline = Instant::now() + Duration::from_secs(300);
+        while !self.is_listening() {
+            if let Some(status) = self.child.try_wait().expect("polling the module") {
+                // Died at startup — most likely the port was claimed
+                // between the pick and the child's bind.
+                return Err(format!("the module exited ({status}) at startup:\n{}", self.log()));
+            }
+            assert!(Instant::now() < deadline, "the module never listened:\n{}", self.log());
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        Ok(())
+    }
+
     /// Runs `exe` on a config of `settings` plus what every module needs.
-    fn spawn(exe: &str, config_env: &str, dir: &Path, port: u16, settings: &str, env: &[(&str, String)]) -> Self {
+    fn spawn(
+        exe: &str,
+        config_env: &str,
+        dir: &Path,
+        port: u16,
+        settings: &str,
+        env: &[(&str, String)],
+        stderr: Stdio,
+    ) -> Self {
         let config = dir.join("module.toml");
         crate::private_file::write_private(
             &config,
@@ -214,7 +241,6 @@ impl ModuleProcess {
             ),
         )
         .expect("writing the config");
-        let log = dir.join("module.log");
         let mut command = Command::new(exe);
         command
             .env(config_env, &config)
@@ -222,7 +248,7 @@ impl ModuleProcess {
             .env("RUST_LOG", "info")
             .envs(env.iter().map(|(name, value)| (name, value)))
             .stdout(Stdio::null())
-            .stderr(std::fs::File::create(&log).expect("creating the log"));
+            .stderr(stderr);
         // Linux refuses to exec a file open for writing, and a child another
         // test forks holds the descriptor of an `exe` just written until it
         // execs.
@@ -235,7 +261,11 @@ impl ModuleProcess {
                 spawned => break spawned.expect("spawning the module"),
             }
         };
-        ModuleProcess { child, port, log }
+        ModuleProcess {
+            child,
+            port,
+            log: dir.join(LOG),
+        }
     }
 
     pub fn pid(&self) -> u32 {
@@ -330,6 +360,11 @@ impl Drop for ModuleProcess {
             let _ = self.child.wait();
         }
     }
+}
+
+/// What [`ModuleProcess::log`] reads, emptied.
+fn log_file(dir: &Path) -> Stdio {
+    std::fs::File::create(dir.join(LOG)).expect("creating the log").into()
 }
 
 /// The bucket is `dir/bucket`.

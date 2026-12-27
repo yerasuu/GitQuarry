@@ -94,6 +94,12 @@ fn a_second_signal_exits_at_once() {
     ModuleProcess::assert_no_process_left(dir.path());
 }
 
+#[test]
+fn a_module_nobody_reads_the_log_of_stops_on_a_signal() {
+    let dir = tempfile::tempdir().unwrap();
+    ModuleProcess::assert_stops_without_a_log_reader(EXE, CONFIG_ENV, dir.path(), "");
+}
+
 /// The bucket takes the connection and never answers.
 #[test]
 fn a_module_that_waits_for_its_bucket_stops_on_a_signal() {
