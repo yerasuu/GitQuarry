@@ -7,14 +7,13 @@
 
 use crate::app::FederationLink;
 use crate::storage::INDEX_PREFIX;
-use crate::storage::history::{forget_deleted_history_except, names_with_deleted_history};
+use crate::storage::history::deleted_history;
 use anyhow::Context;
 use gitquarry_wire::ipc::SignedRequestBuilderExt;
 use gitquarry_wire::time::{format_unix_secs, unix_secs};
 use gitquarry_wire::{Uid, without_contents};
 use s3db::{Backend, Cipher, Collection, Entity, ErrorKind};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
 
 #[derive(Serialize)]
 struct TokenResolveRequest<'a> {
@@ -212,42 +211,49 @@ pub async fn revoke_stored_tokens_of(
 /// Forgets the copies s3db archived of revoked federation tokens, whoever owned
 /// them, each holding a token's hash. First it releases the index entry of each, which a
 /// revocation may have left: once its token is gone, the copy is all that says
-/// which entry that is, so a copy stays for as long as its entry does.
+/// which entry that is, so a copy stays for as long as its entry does. One that
+/// another revocation archives meanwhile is left to that one's own purge.
 ///
 /// # Errors
 ///
 /// Some of them, copies or index entries, are still in the bucket.
 pub async fn forget_revoked_tokens(backend: &dyn Backend, cipher: &Cipher) -> anyhow::Result<()> {
-    let mut unreleased = BTreeSet::new();
-    for uid in names_with_deleted_history(backend, &StoredToken::COLLECTION).await? {
-        if let Err(e) = release_hashes_of(backend, cipher, &uid).await {
-            tracing::warn!(target: "gitquarry_core::federation_token", uid, error = %without_contents(&e), "index entry of a revoked federation token not released");
-            unreleased.insert(uid);
+    let tokens = &StoredToken::COLLECTION;
+    let history = deleted_history(backend, tokens).await?;
+    let mut released = Vec::with_capacity(history.copies.len() + history.lone_times.len());
+    // A time too: its copy may have been archived since the listing.
+    for (uid, version) in history.copies.iter().chain(&history.lone_times) {
+        match release_hash_of(backend, cipher, uid, version).await {
+            Ok(()) => released.push((uid, version)),
+            Err(e) => {
+                tracing::warn!(target: "gitquarry_core::federation_token", uid, error = %without_contents(&e), "index entry of a revoked federation token not released");
+            }
         }
     }
-    let left = unreleased.len();
-    forget_deleted_history_except(backend, &StoredToken::COLLECTION, unreleased).await?;
+    // Only those: listed anew, they could include a copy whose index entry
+    // nobody has released, and nothing else would name that entry.
+    for (uid, version) in released {
+        tokens.forget_history_version(backend, uid, version).await?;
+    }
+    let left = tokens.list_deleted_names(backend).await?.len();
     anyhow::ensure!(
         left == 0,
-        "the index entries of {left} revoked federation token(s) may still be there: their archived copies stay \
-         until the next purge releases them"
+        "archived copies of {left} revoked federation token(s), and maybe their index entries, are still there: the \
+         next purge retries"
     );
     Ok(())
 }
 
-/// Releases the index entry that each archived copy of the deleted token `uid`
-/// names. A copy that can't be opened names none, now or on any later try.
-async fn release_hashes_of(backend: &dyn Backend, cipher: &Cipher, uid: &str) -> anyhow::Result<()> {
-    let tokens = &StoredToken::COLLECTION;
-    for version in tokens.list_versions(backend, uid).await? {
-        match tokens.get_version::<StoredToken>(backend, cipher, uid, &version).await {
-            Ok(Some(token)) => {
-                token.release_token_hash(backend, cipher).await?;
-            }
-            Ok(None) => {}
-            Err(e) if ErrorKind::of(&e) == ErrorKind::Corrupt => {}
-            Err(e) => return Err(e),
-        }
+/// Releases the index entry that an archived copy of a deleted token names. A
+/// copy that can't be opened names none, now or on any later try.
+async fn release_hash_of(backend: &dyn Backend, cipher: &Cipher, uid: &str, version: &str) -> anyhow::Result<()> {
+    match StoredToken::COLLECTION
+        .get_version::<StoredToken>(backend, cipher, uid, version)
+        .await
+    {
+        Ok(Some(token)) => token.release_token_hash(backend, cipher).await.map(drop),
+        Ok(None) => Ok(()),
+        Err(e) if ErrorKind::of(&e) == ErrorKind::Corrupt => Ok(()),
+        Err(e) => Err(e),
     }
-    Ok(())
 }

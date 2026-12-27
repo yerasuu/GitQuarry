@@ -22,4 +22,5 @@ mod auth_domain_user_filters;
 mod auth_domain_user_gpg_keys;
 mod auth_domain_user_tokens;
 mod auth_domain_user_totp;
+mod auth_forget_history_race;
 mod auth_reservations_race;

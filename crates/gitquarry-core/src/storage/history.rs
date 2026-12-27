@@ -107,3 +107,54 @@ async fn deleted_with_history(
         .map(str::to_string)
         .collect())
 }
+
+/// The name of an entry and one of its archived versions, as
+/// [`Collection::forget_history_version`] takes them.
+pub type ArchivedVersion = (String, String);
+
+/// What `.history/` holds of the names that are no longer a live entry.
+#[derive(Debug, Default)]
+pub struct DeletedHistory {
+    /// The sealed copies.
+    pub copies: BTreeSet<ArchivedVersion>,
+    /// The versions with only the record of when they were archived left, which
+    /// a purge that failed halfway or raced another deletion leaves behind.
+    pub lone_times: BTreeSet<ArchivedVersion>,
+}
+
+/// Lists what [`forget_deleted_history`] would forget, and changes nothing.
+/// Reads keys only, never a copy, so it needs no cipher and reveals nothing of
+/// what the copies hold.
+///
+/// # Errors
+///
+/// A bucket error while listing the collection or its `.history/`.
+pub async fn deleted_history(backend: &dyn Backend, collection: &Collection) -> Result<DeletedHistory> {
+    let root = format!("{}/.history/", collection.prefix);
+    let mut found = DeletedHistory::default();
+    for key in list_all_keys(backend, &root).await? {
+        let Some((name, file)) = key.strip_prefix(&root).and_then(|rest| rest.rsplit_once('/')) else {
+            continue;
+        };
+        // Not a key s3db wrote, and it would refuse to forget it.
+        if collection.key(name).is_err() {
+            continue;
+        }
+        // s3db uses the second on a store that refuses a key as long as the first.
+        let dated = file.strip_suffix(".meta.json").or_else(|| file.strip_suffix(".time"));
+        if let Some(version) = dated {
+            found.lone_times.insert((name.to_string(), version.to_string()));
+        } else if let Some(version) = file.strip_suffix(".json") {
+            found.copies.insert((name.to_string(), version.to_string()));
+        }
+    }
+    if found.copies.is_empty() && found.lone_times.is_empty() {
+        return Ok(found);
+    }
+    // Listed last: a deletion archives its copy while the entry is still live.
+    let live: BTreeSet<String> = collection.list_names(backend).await?.into_iter().collect();
+    found.copies.retain(|(name, _)| !live.contains(name));
+    let DeletedHistory { copies, lone_times } = &mut found;
+    lone_times.retain(|time| !live.contains(&time.0) && !copies.contains(time));
+    Ok(found)
+}
