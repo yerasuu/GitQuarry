@@ -13,7 +13,7 @@
 
 use crate::app::AppContext;
 use crate::storage::audit::format_unix_secs;
-use crate::storage::history::forget_deleted_history;
+use crate::storage::history::{forget_deleted_history, forget_history_of};
 use crate::storage::uid::Uid;
 use crate::storage::{Cas, REPOS_PREFIX, cas_retry_backoff};
 use crate::webhooks::delivery;
@@ -360,11 +360,7 @@ pub async fn delete(ctx: &AppContext, repo_uid: &Uid, id: &WebhookId) -> Result<
 /// recreated under a deleted id would otherwise keep while live.
 async fn forget_history(ctx: &AppContext, collection: &Collection, id: &WebhookId) -> anyhow::Result<()> {
     let backend = ctx.backend();
-    for version in collection.list_versions(backend.as_ref(), id.as_str()).await? {
-        collection
-            .forget_history_version(backend.as_ref(), id.as_str(), &version)
-            .await?;
-    }
+    forget_history_of(backend.as_ref(), collection, id.as_str()).await?;
     forget_deleted_history(backend.as_ref(), collection).await
 }
 

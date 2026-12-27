@@ -156,6 +156,10 @@ pub async fn set_peer_credential(
             .put(backend, cipher, &peer.name, &credential, etag.as_deref())
             .await?;
         if cas == Cas::Ok {
+            // Of one unlinked before. Best-effort: unlinking this one retries it.
+            if let Err(e) = super::history::forget_history_of(backend, &collection, &peer.name).await {
+                tracing::warn!(target: "gitquarry_federation::peer_tokens", peer = %peer.name, error = %without_contents(&e), "archived copies of an unlinked credential not purged");
+            }
             return Ok(());
         }
     }
@@ -276,11 +280,14 @@ pub async fn delete_peer_credential(
         .context(UserError::translated(
             gitquarry_i18n::web::federation_tokens::credential_still_linked,
         ))?;
-    super::history::forget_deleted_history(backend, &collection)
-        .await
-        .context(UserError::translated(
-            gitquarry_i18n::web::federation_tokens::credential_copy_left,
-        ))?;
+    let purged = async {
+        // Apart from the rest: the user may have linked the peer again by now.
+        super::history::forget_history_of(backend, &collection, peer_name).await?;
+        super::history::forget_deleted_history(backend, &collection).await
+    };
+    purged.await.context(UserError::translated(
+        gitquarry_i18n::web::federation_tokens::credential_copy_left,
+    ))?;
     if *user_uid == Uid::default() {
         delete_single_slash_secret(backend, peer_name)
             .await

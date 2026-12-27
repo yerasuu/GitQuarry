@@ -21,7 +21,7 @@ use std::collections::BTreeSet;
 /// all, is cleaned by the next deletion in the collection: a second delete
 /// of an entry already gone is usually a no-op or a 404, so that entry's
 /// own deletion can't be retried. The history of a name that is live again
-/// (deleted, then created anew) is left until that name is deleted again.
+/// (deleted, then created anew) is left to [`forget_history_of`].
 ///
 /// # Errors
 ///
@@ -38,6 +38,20 @@ pub async fn forget_deleted_history(backend: &dyn Backend, collection: &Collecti
             left.len(),
             collection.prefix
         );
+    }
+    Ok(())
+}
+
+/// Forgets every archived version of `name`, a live entry or not, with the same
+/// contract as [`forget_deleted_history`], which leaves those of a name that is
+/// live again: here they are all copies of what was deleted under it before.
+///
+/// # Errors
+///
+/// A bucket error or a delete it refused: some of the copies may be left.
+pub async fn forget_history_of(backend: &dyn Backend, collection: &Collection, name: &str) -> Result<()> {
+    for version in collection.list_versions(backend, name).await? {
+        collection.forget_history_version(backend, name, &version).await?;
     }
     Ok(())
 }

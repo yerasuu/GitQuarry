@@ -12,7 +12,7 @@ use crate::auth::entities::{Permission, SavedFilter, User, UserIndexes};
 use crate::auth::federation_token::{self, ArchivedCopies};
 use crate::auth::username_lookups::Lookup;
 use crate::crypto::Cipher;
-use crate::storage::history::forget_deleted_history;
+use crate::storage::history::{forget_deleted_history, forget_history_of};
 use crate::storage::remote::unique_avatar_object;
 use crate::storage::settings;
 use crate::storage::uid::Uid;
@@ -218,6 +218,10 @@ pub async fn create(ctx: &AppContext, new_user: NewUser<'_>, revoked: &mut Vec<U
     if cas == Cas::Conflict {
         return Ok(None);
     }
+    // Of whoever had the name before. Best-effort: deleting this account retries it.
+    if let Err(e) = forget_history_of(ctx.backend().as_ref(), &User::COLLECTION, username).await {
+        warn!(username, error = %without_contents(&e), "archived copies of a deleted user of this name not purged");
+    }
     let _ = user.claim_uid(ctx.backend().as_ref(), &ctx.cipher).await;
     for repo_uid in user.repos.keys() {
         access::add_repo_permission_index(ctx.backend().as_ref(), &ctx.cipher, repo_uid, &user.uid).await;
@@ -358,9 +362,14 @@ async fn delete_and_revoke(ctx: &AppContext, username: &str, revoked: &mut Vec<U
     // that no longer exists, and its emails are free for someone else to
     // claim — both change what a cached verdict should say.
     invalidate_cached_signatures(ctx).await;
+    // Apart from the rest: the name is free, and may be another account's by now.
+    let name_purged = forget_history_of(ctx.backend().as_ref(), &User::COLLECTION, username).await;
     let users_purged = forget_deleted_history(ctx.backend().as_ref(), &User::COLLECTION).await;
     let mut kept = None;
-    for e in [tokens_purged, users_purged].into_iter().filter_map(Result::err) {
+    for e in [tokens_purged, name_purged, users_purged]
+        .into_iter()
+        .filter_map(Result::err)
+    {
         warn!(username, error = %without_contents(&e), "archived copies of deleted credentials not purged");
         kept = Some(e);
     }

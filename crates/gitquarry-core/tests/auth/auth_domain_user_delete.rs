@@ -7,10 +7,10 @@ use gitquarry_core::app::AppContext;
 use gitquarry_core::auth::access;
 use gitquarry_core::auth::domain::user;
 use gitquarry_core::auth::entities::User;
-use gitquarry_core::storage::{Cas, list_all_keys};
+use gitquarry_core::storage::{Backend, Cas, list_all_keys};
 use gitquarry_i18n::Locale;
 use gitquarry_test_support::interrupted::{Before, Interrupted};
-use gitquarry_test_support::undeletable::refusing_deletes;
+use gitquarry_test_support::undeletable::{Undeletable, refusing_deletes};
 use gitquarry_test_support::{account, avatar, avatar_owners};
 use s3db::Entity;
 use std::sync::{Arc, Mutex};
@@ -78,6 +78,61 @@ async fn deleting_a_user_purges_the_copy_an_earlier_deletion_left() {
         1,
         "a live user is left alone"
     );
+}
+
+/// The purge of deleted users leaves out the names in use (#1280).
+#[tokio::test]
+async fn a_new_account_does_not_keep_the_copy_of_the_one_that_had_its_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = gitquarry_test_support::ctx(dir.path());
+    let (password_hash, _) = user_with_credentials(&ctx, "alice").await;
+    User::delete(ctx.backend().as_ref(), &ctx.cipher, "alice")
+        .await
+        .unwrap();
+    access::release_namespace(ctx.backend().as_ref(), "alice").await;
+    assert_eq!(keys_holding(&ctx, &password_hash).await.len(), 1);
+
+    account(&ctx, "alice", None).await;
+
+    assert_eq!(keys_holding(&ctx, &password_hash).await, Vec::<String>::new());
+}
+
+/// The name is taken again before the purge, by an account that couldn't delete
+/// the copy itself (#1280).
+#[tokio::test]
+async fn deleting_a_user_purges_their_copies_also_when_the_name_is_taken_at_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let calm = gitquarry_test_support::ctx(dir.path());
+    let (password_hash, _) = user_with_credentials(&calm, "alice").await;
+    User::delete(calm.backend().as_ref(), &calm.cipher, "alice")
+        .await
+        .unwrap();
+    access::release_namespace(calm.backend().as_ref(), "alice").await;
+    let refusing = AppContext {
+        backend: Undeletable::over(Arc::clone(&calm.backend), ".conf/users/.history/"),
+        ..gitquarry_test_support::ctx(&dir.path().join("refusing"))
+    };
+    account(&refusing, "alice", None).await;
+    assert_eq!(keys_holding(&calm, &password_hash).await.len(), 1);
+    let raced = Arc::new(Interrupted::new(
+        Arc::clone(&calm.backend),
+        Before::Put,
+        ".conf/index/signing-epoch.json",
+        async move { drop(account(&refusing, "alice", None).await) },
+    ));
+    let ctx = AppContext {
+        backend: Arc::clone(&raced) as Arc<dyn Backend>,
+        ..gitquarry_test_support::ctx(&dir.path().join("raced"))
+    };
+
+    user::delete(&ctx, "alice").await.unwrap();
+
+    assert!(raced.happened().await);
+    let (again, _etag) = access::get_user(calm.backend().as_ref(), &calm.cipher, "alice")
+        .await
+        .unwrap();
+    assert!(again.is_some());
+    assert_eq!(keys_holding(&calm, &password_hash).await, Vec::<String>::new());
 }
 
 async fn serve_federation(state: std::sync::Arc<gitquarry_federation::state::FederationState>) -> String {

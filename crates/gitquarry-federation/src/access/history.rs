@@ -36,6 +36,20 @@ pub(crate) async fn forget_deleted_history(backend: &dyn Backend, collection: &C
     Ok(())
 }
 
+/// Forgets every archived version of `name`, a live entry or not, with the same
+/// contract as [`forget_deleted_history`], which leaves those of a name that is
+/// live again: here they are all copies of what was deleted under it before.
+///
+/// # Errors
+///
+/// A bucket error or a delete it refused: some of the copies may be left.
+pub(crate) async fn forget_history_of(backend: &dyn Backend, collection: &Collection, name: &str) -> Result<()> {
+    for version in collection.list_versions(backend, name).await? {
+        collection.forget_history_version(backend, name, &version).await?;
+    }
+    Ok(())
+}
+
 /// The name of an entry and one of its archived versions, as
 /// [`Collection::forget_history_version`] takes them.
 pub(crate) type ArchivedVersion = (String, String);
