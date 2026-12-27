@@ -84,6 +84,40 @@ async fn a_time_the_bucket_keeps_does_not_break_later_revocations() {
     assert_eq!(history(&calm).await, Vec::<String>::new());
 }
 
+/// Only the archived copy names the entry, so it stays until a later purge has
+/// deleted both (#1237).
+#[tokio::test]
+async fn an_index_entry_the_bucket_keeps_goes_with_the_next_revocation() {
+    let dir = tempfile::tempdir().unwrap();
+    let calm = ctx(dir.path());
+    let owner = account(&calm, "alice", None).await.uid;
+    let (first, later) = (mint(&calm, &owner).await, mint(&calm, &owner).await);
+    let refusing = AppContext {
+        backend: Undeletable::over(Arc::clone(&calm.backend), ".conf/pat.index/"),
+        ..ctx(&dir.path().join("refusing"))
+    };
+
+    let error = pat::revoke(&refusing, &owner, &first, false).await.unwrap_err();
+
+    assert!(error.is::<pat::ArchivedTokenKept>(), "{error:#}");
+    let (gone, _) = PersonalAccessToken::get(calm.backend().as_ref(), &calm.cipher, &first)
+        .await
+        .unwrap();
+    assert!(gone.is_none());
+    let entries = async || {
+        list_all_keys(calm.backend().as_ref(), ".conf/pat.index/")
+            .await
+            .unwrap()
+            .len()
+    };
+    assert_eq!(entries().await, 2);
+
+    pat::revoke(&calm, &owner, &later, false).await.unwrap();
+
+    assert_eq!(entries().await, 0);
+    assert_eq!(history(&calm).await, Vec::<String>::new());
+}
+
 /// A federation token with its index entry, as federation stores them. Returns
 /// the key of the entry.
 async fn store_token(bucket: &Arc<dyn Backend>, uid: &str, owner: &str) -> String {

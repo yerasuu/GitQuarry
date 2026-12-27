@@ -9,15 +9,15 @@
 use crate::app::AppContext;
 use crate::auth::access;
 use crate::auth::entities::{ApiGrant, Permission, PersonalAccessToken, PersonalAccessTokenIndexes};
+use crate::auth::revoked_tokens::{self, HashedToken};
 use crate::storage::Cas;
 use crate::storage::audit::format_unix_secs;
-use crate::storage::history::forget_deleted_history;
 use crate::storage::token_audit;
 use crate::storage::uid::Uid;
 use crate::validate;
 use anyhow::{Context, Result};
 use gitquarry_wire::time::unix_secs;
-use s3db::{Entity, txn};
+use s3db::{Backend, Cipher, Entity, txn};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
@@ -492,7 +492,7 @@ pub async fn renew(ctx: &AppContext, token_uid: &Uid, days: Option<u32>) -> Resu
 
 /// In the chain of an error of [`revoke`] that did revoke the token, and
 /// couldn't purge the copies s3db archived of revoked tokens, which hold their
-/// hashes. Look for it with `anyhow::Error::is`: whoever asked has to audit the
+/// hashes and stay for as long as the index entry of theirs does. Look for it with `anyhow::Error::is`: whoever asked has to audit the
 /// revocation all the same.
 #[derive(Debug)]
 pub struct ArchivedTokenKept;
@@ -509,9 +509,8 @@ impl std::fmt::Display for ArchivedTokenKept {
 /// and the caller isn't an admin (`caller_is_admin`, same "admin can manage
 /// anything" carve-out `access::can_manage_repo_settings` already applies
 /// elsewhere — otherwise there'd be no way to clean up an orphaned token
-/// after its owner account is deleted). Last, it forgets the copies s3db
-/// archived of revoked tokens: this one's and those any earlier revocation
-/// left behind.
+/// after its owner account is deleted). Last, [`forget_revoked`]
+/// purges this token and those any earlier revocation left behind.
 ///
 /// # Errors
 ///
@@ -528,11 +527,33 @@ pub async fn revoke(ctx: &AppContext, owner_uid: &Uid, uid: &str, caller_is_admi
         .delete(ctx.backend().as_ref(), &ctx.cipher, uid)
         .await
         .context("couldn't delete the token, it is still active")?;
+    // Found again by the archived copy.
     let _ = token.release_token_hash(ctx.backend().as_ref(), &ctx.cipher).await;
     access::remove_owner_index(ctx.backend().as_ref(), &ctx.cipher, &token.owner_uid, &token.uid).await;
     access::clear_created_repos(ctx.backend().as_ref(), &ctx.cipher, &token.uid).await;
     token_audit::clear(ctx.backend().as_ref(), &ctx.cipher, &token.uid).await;
-    forget_deleted_history(ctx.backend().as_ref(), &PersonalAccessToken::COLLECTION)
+    forget_revoked(ctx.backend().as_ref(), &ctx.cipher)
         .await
         .context(ArchivedTokenKept)
+}
+
+impl HashedToken for PersonalAccessToken {
+    fn hash(&self) -> &str {
+        &self.token_hash
+    }
+
+    async fn release_hash(&self, backend: &dyn Backend, cipher: &Cipher) -> Result<bool> {
+        self.release_token_hash(backend, cipher).await
+    }
+}
+
+/// Purges what is left of revoked tokens, whoever owned them: their archived
+/// copies, each holding a token's hash, and the index entries that only those
+/// copies still name.
+///
+/// # Errors
+///
+/// Some of them, copies or index entries, are still in the bucket.
+pub async fn forget_revoked(backend: &dyn Backend, cipher: &Cipher) -> Result<()> {
+    revoked_tokens::forget_revoked::<PersonalAccessToken>(backend, cipher).await
 }

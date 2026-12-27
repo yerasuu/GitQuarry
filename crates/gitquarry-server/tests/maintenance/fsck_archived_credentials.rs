@@ -5,7 +5,7 @@
 
 use gitquarry_core::config::{BackendConfig, LocalEngine, LocalParams};
 use gitquarry_core::crypto::bootstrap::get_or_create_cipher;
-use gitquarry_core::storage::{Backend, list_all_keys};
+use gitquarry_core::storage::{Backend, list_all_keys, put_json};
 use gitquarry_test_support::{backend, cipher};
 use s3db::Collection;
 use std::collections::BTreeMap;
@@ -253,26 +253,26 @@ async fn apply_fails_when_a_copy_survives_the_purge() {
 }
 
 /// Only the copy still names the entry, so forgetting it alone would leave the
-/// entry for good (#1233).
+/// entry for good (#1233, #1237).
 #[tokio::test]
-async fn a_federation_token_s_index_entry_goes_with_its_copy() {
-    use gitquarry_federation::{domain::token, entities::AccessToken};
-    use s3db::Entity;
+async fn a_token_s_index_entry_goes_with_its_copy() {
     let dir = tempfile::tempdir().unwrap();
     let bucket = bucket(dir.path());
-    let hash = {
+    {
         let b = backend(&bucket);
         let cipher = get_or_create_cipher(b.as_ref(), "hunter2").await.unwrap();
-        let repos = std::collections::BTreeSet::from([gitquarry_wire::Uid::new()]);
-        let created = token::create(b.as_ref(), &cipher, "alice", "ci", repos, false, None).await;
-        let (token, _) = created.unwrap().unwrap();
-        AccessToken::delete(b.as_ref(), &cipher, token.uid.as_str())
-            .await
-            .unwrap();
-        token.token_hash
-    };
-    let entries = async || keys(&bucket).await.iter().filter(|key| key.contains(&hash)).count();
-    assert_eq!(entries().await, 1);
+        for (tokens, uid) in [(".conf/tokens", "fed-gone"), (".conf/pat", "pat-gone")] {
+            let token = serde_json::json!({"uid": uid, "token_hash": uid});
+            let tokens = Collection::new_owned(tokens.to_string());
+            let _ = tokens.put(b.as_ref(), &cipher, uid, &token, None).await.unwrap();
+            let entry = format!("{}.index/token_hash/{uid}.json", tokens.prefix);
+            let pointer = serde_json::json!({"key": uid});
+            let _ = put_json(b.as_ref(), &entry, &pointer, None, &cipher).await.unwrap();
+            tokens.delete(b.as_ref(), &cipher, uid).await.unwrap();
+        }
+    }
+    let entries = async || keys(&bucket).await.iter().filter(|key| key.contains(".index/")).count();
+    assert_eq!(entries().await, 2);
 
     let (out, text) = fsck(&config(dir.path(), &bucket, "redb"), &["--apply"]);
 

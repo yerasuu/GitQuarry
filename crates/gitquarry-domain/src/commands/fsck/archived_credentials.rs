@@ -6,10 +6,11 @@
 //! ones that may be never.
 //!
 //! Every collection here is one whose delete path already calls
-//! `forget_deleted_history`, which is what guarantees it is written with
+//! `forget_deleted_history` or its counterpart for tokens, which is what guarantees it is written with
 //! plain `put` and holds nothing under `.history/` worth keeping.
 
 use anyhow::{Context, Result, bail};
+use gitquarry_core::auth::domain::pat;
 use gitquarry_core::auth::entities::{PersonalAccessToken, User};
 use gitquarry_core::auth::federation_token::forget_revoked_tokens;
 use gitquarry_core::crypto::bootstrap::open_cipher;
@@ -87,13 +88,18 @@ pub(super) async fn run(backend: &dyn Backend, passphrase: &str, apply: bool) ->
     Ok(())
 }
 
-/// The copies of federation tokens go with the index entries only they name.
+/// The copies of tokens go with the index entries only they name.
 async fn purge(backend: &dyn Backend, passphrase: &str, collection: &Collection) -> Result<()> {
-    if collection.prefix != FEDERATION_TOKENS {
+    let is_pat = collection.prefix == PersonalAccessToken::COLLECTION.prefix;
+    if !is_pat && collection.prefix != FEDERATION_TOKENS {
         return forget_deleted_history(backend, collection).await;
     }
     let cipher = open_cipher(backend, passphrase).await?;
-    forget_revoked_tokens(backend, &cipher).await
+    if is_pat {
+        pat::forget_revoked(backend, &cipher).await
+    } else {
+        forget_revoked_tokens(backend, &cipher).await
+    }
 }
 
 /// Counts every credential collection and logs one line per collection, or

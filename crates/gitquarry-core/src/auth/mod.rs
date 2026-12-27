@@ -30,4 +30,5 @@ pub mod domain;
 pub mod entities;
 pub mod federation_token;
 pub mod password;
+mod revoked_tokens;
 pub mod username_lookups;
