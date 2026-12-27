@@ -2,7 +2,8 @@
 //! one mirrors dir per instance. A second server on a mirrors dir another
 //! one holds refuses to start until the holder exits, however it exits; one
 //! on its own dir starts beside it; the pre-receive hook and the one-shot
-//! commands never take the lock.
+//! commands never take the lock, and those commands lose nothing of what the
+//! server writes meanwhile, also on a `redb` bucket, one file for them all.
 
 use gitquarry_core::app::AppContext;
 use gitquarry_core::config::Config;
@@ -14,6 +15,7 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 /// The server derives its key before it serves or fails: seconds of CPU in a
@@ -24,17 +26,19 @@ const PASSPHRASE: &str = "hunter2";
 const REPO: &str = "alice/proj";
 const HELD: &str = "another gitquarry instance is using the mirrors directory";
 
-/// The `files` engine, not `redb`: both colours, the hook and the one-shot
-/// commands open the bucket at once, and redb locks its file to one process.
 /// `extra` is appended to the bucket's section.
 async fn seed(root: &Path, extra: &str) -> PathBuf {
+    seed_on(root, "files", extra).await
+}
+
+async fn seed_on(root: &Path, engine: &str, extra: &str) -> PathBuf {
     let bucket = root.join("bucket");
     std::fs::create_dir(&bucket).unwrap();
     let config_path = root.join("gitquarry.toml");
     gitquarry_test_support::private_file::write_private(
         &config_path,
         format!(
-            "[buckets.main]\ndriver = \"local\"\nengine = \"files\"\nbucket = {:?}\npassphrase = {PASSPHRASE:?}\n{extra}",
+            "[buckets.main]\ndriver = \"local\"\nengine = {engine:?}\nbucket = {:?}\npassphrase = {PASSPHRASE:?}\n{extra}",
             bucket.to_string_lossy()
         ),
     )
@@ -180,15 +184,19 @@ async fn assert_refused(root: &Path, colour: &str, mirrors: &Path) {
     assert!(log.contains(&mirrors.display().to_string()), "no path in:\n{log}");
 }
 
-fn run_command(root: &Path, args: &[&str]) {
-    let out = Command::new(env!("CARGO_BIN_EXE_gitquarry"))
+fn command(root: &Path, args: &[&str]) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_gitquarry"));
+    command
         .args(args)
         .env("GITQUARRY_CONFIG", root.join("gitquarry.toml"))
         .env("XDG_DATA_HOME", root.join("data"))
         .env("XDG_CACHE_HOME", root.join("cache-blue"))
-        .env("NO_COLOR", "1")
-        .output()
-        .unwrap();
+        .env("NO_COLOR", "1");
+    command
+}
+
+fn run_command(root: &Path, args: &[&str]) {
+    let out = command(root, args).output().unwrap();
     assert!(
         out.status.success(),
         "{args:?} failed beside a running server:\n{}",
@@ -318,4 +326,84 @@ async fn a_second_server_on_one_mirrors_dir_refuses_until_the_holder_exits() {
     next.signal("-KILL");
     next.wait_exit(Duration::from_secs(10)).await;
     Server::start(root, "blue", &blue_mirrors).await;
+}
+
+/// Every command that writes, run over and over beside a server that takes
+/// pushes, one of them killed each time wherever it was.
+#[tokio::test(flavor = "multi_thread")]
+async fn no_push_is_lost_to_the_commands_run_beside_the_server() {
+    const PUSHES: usize = 12;
+    for engine in ["redb", "files"] {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        seed_on(root, engine, "").await;
+        let mut server = Server::start(root, "blue", &root.join("mirrors")).await;
+        let url = format!(
+            "http://alice:{}@127.0.0.1:{}/{REPO}",
+            PASSWORD.replace(' ', "%20"),
+            server.web_port
+        );
+        let work = Work::new().await;
+        work.commit(&[("a.txt", "0\n")], "first").await;
+        git(work.path(), &["push", "-q", &url, "main"]).await;
+
+        let stop = Arc::new(AtomicBool::new(false));
+        let commands = tokio::task::spawn_blocking({
+            let (root, stop) = (root.to_path_buf(), Arc::clone(&stop));
+            move || {
+                let mut rounds: u64 = 0;
+                while !stop.load(Ordering::SeqCst) || rounds == 0 {
+                    for args in [
+                        &["migrate", "--apply"][..],
+                        &["fsck", "--apply"],
+                        &["fsck", "--git"],
+                        &["fsck", "--archived-credentials", "--apply"],
+                        &["fsck", "--unfinished-repos", "--apply"],
+                        &["repack", REPO, "--apply"],
+                        &["migrate", "--contract", "--apply", "--previous-release-retired"],
+                    ] {
+                        run_command(&root, args);
+                    }
+                    let token = root.join(format!("token-{rounds}"));
+                    run_command(&root, &["rotate", "internal-token", "--out", token.to_str().unwrap()]);
+                    let mut killed = command(&root, &["repack", REPO, "--apply"])
+                        .stdout(Stdio::null())
+                        .stderr(Stdio::null())
+                        .spawn()
+                        .unwrap();
+                    std::thread::sleep(Duration::from_millis(100 * (rounds % 10 + 1)));
+                    let _ = killed.kill();
+                    killed.wait().unwrap();
+                    rounds += 1;
+                }
+            }
+        });
+        let mut pushed = Vec::new();
+        for n in 0..PUSHES {
+            let branch = format!("beside-{n}");
+            git(work.path(), &["checkout", "-q", "-b", &branch]).await;
+            pushed.push(work.commit(&[("a.txt", &format!("{n}\n"))], &branch).await);
+            git(work.path(), &["push", "-q", &url, &branch]).await;
+        }
+        stop.store(true, Ordering::SeqCst);
+        commands.await.unwrap();
+        server.assert_running();
+
+        run_command(root, &["fsck", "--git"]);
+        server.signal("-TERM");
+        server.wait_exit(Duration::from_secs(30)).await;
+        let next = Server::start(root, "blue", &root.join("mirrors-next")).await;
+        let url = format!(
+            "http://alice:{}@127.0.0.1:{}/{REPO}",
+            PASSWORD.replace(' ', "%20"),
+            next.web_port
+        );
+        let clone = tempfile::tempdir().unwrap();
+        git(clone.path(), &["clone", "-q", "--mirror", &url, "proj"]).await;
+        for (n, sha) in pushed.iter().enumerate() {
+            let branch = format!("refs/heads/beside-{n}");
+            let stored = git(&clone.path().join("proj"), &["rev-parse", &branch]).await;
+            assert_eq!(stored, *sha, "{engine}: {branch}");
+        }
+    }
 }

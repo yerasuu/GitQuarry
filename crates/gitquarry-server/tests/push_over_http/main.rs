@@ -22,16 +22,18 @@ use std::sync::Arc;
 
 const PASSPHRASE: &str = "hunter2";
 
-/// The `files` engine, not `redb`: the hook opens the bucket while the
-/// server still has it open, and redb locks its file to one process.
 async fn server_ctx(root: &Path) -> AppContext {
+    server_ctx_on(root, "files").await
+}
+
+async fn server_ctx_on(root: &Path, engine: &str) -> AppContext {
     let bucket = root.join("bucket");
     std::fs::create_dir(&bucket).unwrap();
     let config_path = root.join("gitquarry.toml");
     gitquarry_test_support::private_file::write_private(
         &config_path,
         format!(
-            "[buckets.main]\ndriver = \"local\"\nengine = \"files\"\nbucket = {:?}\npassphrase = {PASSPHRASE:?}\n",
+            "[buckets.main]\ndriver = \"local\"\nengine = {engine:?}\nbucket = {:?}\npassphrase = {PASSPHRASE:?}\n",
             bucket.to_string_lossy()
         ),
     )
@@ -220,4 +222,37 @@ async fn an_accepted_push_shows_no_tracing_output_to_the_client() {
 
     assert!(out.status.success());
     assert_clean_remote_output(&String::from_utf8_lossy(&out.stderr), dir.path());
+}
+
+/// `redb` is the engine the setup wizard writes for a local bucket: one
+/// database file, which the hook of each push opens while the server holds it.
+#[tokio::test]
+async fn pushes_at_once_into_a_redb_bucket_the_server_holds_open_all_land() {
+    const PUSHES: usize = 4;
+    let dir = tempfile::tempdir().unwrap();
+    let (ctx, url) = new_repo_in(server_ctx_on(dir.path(), "redb").await).await;
+    let work = push_trunk_and_side(&url).await;
+    let mut pushes = Vec::new();
+    for n in 0..PUSHES {
+        let branch = format!("at-once-{n}");
+        git(work.path(), &["branch", "-q", &branch, "trunk"]).await;
+        pushes.push(
+            tokio::process::Command::new("git")
+                .current_dir(work.path())
+                .args(["push", &url, &branch])
+                .output(),
+        );
+    }
+
+    for push in futures::future::join_all(pushes).await {
+        let push = push.unwrap();
+        assert!(
+            push.status.success(),
+            "push failed:\n{}",
+            String::from_utf8_lossy(&push.stderr)
+        );
+    }
+
+    let (_, refs) = branches_in_bucket(&ctx).await;
+    assert_eq!(refs.len(), PUSHES + 2, "{refs:?}");
 }
