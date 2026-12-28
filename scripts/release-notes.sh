@@ -10,7 +10,7 @@ set -euo pipefail
 tag=$1 changelog=$2 url=$3
 
 # Counted in bytes (never fewer than characters), with room for the footer.
-LC_ALL=C awk -v version="${tag#v}" -v tag="$tag" -v url="$url" -v limit=123000 '
+LC_ALL=C awk -v n=0 -v version="${tag#v}" -v tag="$tag" -v url="$url" -v limit=123000 '
   index($0, "## [" version "]") == 1 { inside = 1; next }
   /^## \[/ { inside = 0 }
   !inside { next }
