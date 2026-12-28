@@ -165,9 +165,8 @@ the range, never by feel:
 - What breaks differs per repo: `gitquarry` is a server (CLI flags,
   `gitquarry.toml` keys, ssh/HTTP routes, bucket layout); `s3db`
   is a library (exported API — `cargo semver-checks` answers it).
-- Tag notes are a technical record: terse bullets anchored in code
-  (module, function, route, storage prefix, constant and value),
-  facts read from the tree *at that tag*, no narrative.
+- Tag notes and `CHANGELOG.md` are written for users and operators, never as a technical record: what a reader notices
+  or must do, one short sentence each, no module, function, constant or storage names.
 - One version per workspace (`[workspace.package]`), never a crate
   at a time.
 - Write `tag-changelog/vX.Y.Z.md` first — `webui::changelog`
@@ -175,7 +174,7 @@ the range, never by feel:
   notes doesn't compile — then the bump as its own commit, then
   tag `vX.Y.Z` annotated and signed on `master`, after the
   `develop` -> `master` PR.
-- `CHANGELOG.md` is the other half of the notes: one section per release, newest first, Keep a Changelog headings (`Breaking`/`Added`/`Changed`/`Removed`/`Fixed`/`Security`), worded for operators and users, each version linking its `tag-changelog/vX.Y.Z.md`.
+- `CHANGELOG.md` is the other half of the notes: one section per release, newest first, Keep a Changelog headings (`Breaking`/`Added`/`Changed`/`Removed`/`Fixed`/`Security`), worded the same way, each version linking its `tag-changelog/vX.Y.Z.md`.
   An `s3db` repin alone is a `chore` and earns no version.
 
 ## Security

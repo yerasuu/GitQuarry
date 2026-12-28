@@ -1,22 +1,16 @@
 # Per-tag changelogs
 
 One file per released tag, each listing only what that tag added over the
-previous one. `../CHANGELOG.md` is the other half of the pair: the same
-releases in Keep a Changelog form, worded for whoever runs or uses the
-server. These are the technical record behind each of its entries.
+previous one. They are written like `../CHANGELOG.md`, for whoever runs or
+uses the server, and say the same: the running instance shows them on
+`/_changelog` and each GitHub release attaches its own.
 
-Entries come from the conventional-commit subjects in the tag's own range
-(`git log <previous>..<tag> --no-merges`), grouped by type and with the
-`chore`/`test` noise that never reaches a user left out.
-
-Written technical, for whoever has to work on this: name the module, the
-function, the route, the storage prefix, the constant and its value. State
-what broke and what now guards it. Skip the narrative — a bullet that reads
-like an announcement is one nobody can act on.
-
-Facts are read from the tree *at that tag*, so a thing renamed later keeps
-the name it had then. A shipped file's facts don't change; its wording may
-be rewritten, and was once, when this style replaced the prose one.
+Plain language, one short sentence per change a reader notices or must act
+on, under `Breaking`/`Added`/`Changed`/`Removed`/`Fixed`/`Security`/
+`Upgrade notes`. No module, function, constant or storage prefix names, and no
+purely internal changes: that detail is in the commits and the code at the tag.
+Entries come from the commits in the tag's own range
+(`git log <previous>..<tag> --no-merges`).
 
 From v0.7.0 on, the first line under the title is the release's
 compatibility with the one before it, exactly `compat: rolling` or
