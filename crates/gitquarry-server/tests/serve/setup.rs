@@ -526,6 +526,42 @@ async fn a_local_submit_writes_the_config_seeds_the_admin_and_starts_on_redb() {
     );
 }
 
+/// A new config for a bucket in use: whoever submitted would otherwise try to log
+/// in with an account that isn't there.
+#[tokio::test]
+async fn a_bucket_that_already_has_users_gets_no_admin_and_the_page_says_so() {
+    let dir = tempfile::tempdir().unwrap();
+    let bucket = dir.path().join("bucket");
+    std::fs::create_dir(&bucket).unwrap();
+    let bucket = bucket.to_string_lossy();
+    let mut fields = with_admin(&[("driver", "local"), ("local_bucket", &bucket)]);
+    let first = start(&dir.path().join("first.toml"), None).await;
+    let (status, html) = first.post(&fields).await;
+    assert_eq!(status, 200, "{html}");
+    assert!(!html.contains("wasn't created"), "{html}");
+    // A `redb` bucket is open in one place at a time.
+    drop(first.handle.await.unwrap().unwrap());
+
+    for (name, value) in &mut fields {
+        if *name == "admin_username" {
+            *value = "second";
+        }
+    }
+    let config = dir.path().join("second.toml");
+    let second = start(&config, None).await;
+    let (status, html) = second.post(&fields).await;
+
+    assert_eq!(status, 200, "{html}");
+    assert!(html.contains("The admin user typed here wasn't created"), "{html}");
+    assert!(html.contains("Configuration saved"), "{html}");
+    assert!(config.exists());
+    let outcome = second.handle.await.unwrap().unwrap();
+    assert_eq!(
+        access::list_usernames(outcome.backend.as_ref()).await.unwrap(),
+        ["admin"]
+    );
+}
+
 /// Whoever reaches the port can leave a request half sent, with no token.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_half_sent_request_does_not_hold_the_server_back_once_setup_is_done() {
@@ -718,6 +754,7 @@ async fn an_admin_created_meanwhile_from_elsewhere_is_not_reported_as_this_one()
 
     let (status, html) = wizard.post(&fields).await;
     assert_eq!(status, 200, "{html}");
+    assert!(html.contains("The admin user typed here wasn't created"), "{html}");
     let outcome = wizard.handle.await.unwrap().unwrap();
     let (backend, cipher) = (outcome.backend.as_ref(), &outcome.cipher);
     let (stored, _) = access::get_user(backend, cipher, "admin").await.unwrap();

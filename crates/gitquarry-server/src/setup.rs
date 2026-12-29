@@ -348,7 +348,14 @@ async fn handler_post(State(state): State_, Form(form): Form<WizardForm>) -> Res
 
 async fn submit(state: &WizardState, form: &WizardForm) -> Response {
     match try_setup(state, form).await {
-        Ok((outcome, unsaved)) => {
+        Ok(Finished {
+            outcome,
+            unsaved,
+            admin,
+        }) => {
+            if admin == AdminSeed::BucketHasUsers {
+                warn!("the admin user typed in the setup page wasn't created: the bucket already has users");
+            }
             if !unsaved.is_empty() {
                 warn!(
                     path = %state.config_path.display(),
@@ -368,7 +375,7 @@ async fn submit(state: &WizardState, form: &WizardForm) -> Response {
             Html(layout(
                 "done",
                 "",
-                &done_message(state.prefill.is_some(), &unsaved),
+                &done_message(state.prefill.is_some(), &unsaved, admin),
                 "",
                 "",
                 "",
@@ -392,7 +399,19 @@ async fn submit(state: &WizardState, form: &WizardForm) -> Response {
     }
 }
 
-fn done_message(prefilled: bool, unsaved: &[String]) -> String {
+fn done_message(prefilled: bool, unsaved: &[String], admin: AdminSeed) -> String {
+    let saved = saved_message(prefilled, unsaved);
+    match admin {
+        AdminSeed::Created => saved,
+        AdminSeed::BucketHasUsers => format!(
+            "<p class=\"flash flash-err\">The admin user typed here wasn't created: the bucket already has users, and \
+             none of them was changed. Log in with one of those accounts, or create another admin with \
+             <code>gitquarry admin create</code>.</p>{saved}"
+        ),
+    }
+}
+
+fn saved_message(prefilled: bool, unsaved: &[String]) -> String {
     if !prefilled {
         return "<p>Configuration saved. Starting the server...</p>".to_string();
     }
@@ -441,8 +460,15 @@ fn resilience(state: &WizardState) -> ResilienceConfig {
     resilience
 }
 
-/// With the outcome, the [`unsaved_keys`] of a prefilled run.
-async fn try_setup(state: &WizardState, form: &WizardForm) -> Result<(WizardOutcome, Vec<String>)> {
+/// A submit that succeeded, and what its page has to tell.
+struct Finished {
+    outcome: WizardOutcome,
+    /// The [`unsaved_keys`] of a prefilled run.
+    unsaved: Vec<String>,
+    admin: AdminSeed,
+}
+
+async fn try_setup(state: &WizardState, form: &WizardForm) -> Result<Finished> {
     let name = form.name.trim().to_string();
     ensure!(!name.is_empty(), "entry name can't be empty");
 
@@ -496,7 +522,7 @@ async fn try_setup(state: &WizardState, form: &WizardForm) -> Result<(WizardOutc
         gitquarry_core::crypto::bootstrap::get_or_create_cipher(backend.as_ref(), bucket_cfg.passphrase.expose())
             .await?;
 
-    seed_admin_user(
+    let admin = seed_admin_user(
         backend.as_ref(),
         &cipher,
         &admin_username,
@@ -518,7 +544,11 @@ async fn try_setup(state: &WizardState, form: &WizardForm) -> Result<(WizardOutc
         spool: built.spool,
         cipher,
     };
-    Ok((outcome, unsaved))
+    Ok(Finished {
+        outcome,
+        unsaved,
+        admin,
+    })
 }
 
 /// Builds the right [`BackendConfig`] variant for `form.driver`, validating
@@ -640,6 +670,14 @@ fn backend_config_from_form(form: &WizardForm, existing: Option<&BackendConfig>)
     }
 }
 
+/// What became of the admin typed into the form.
+#[derive(Clone, Copy, PartialEq)]
+enum AdminSeed {
+    Created,
+    /// Nothing was created or changed.
+    BucketHasUsers,
+}
+
 /// Only creates the admin if the bucket has never been used with
 /// gitquarry's web UI before (has no users yet) — pointing the wizard at a
 /// bucket that's already set up shouldn't silently add a second admin or
@@ -661,9 +699,9 @@ async fn seed_admin_user(
     username: &str,
     email: Option<&str>,
     password: &str,
-) -> Result<()> {
+) -> Result<AdminSeed> {
     if !access::list_usernames(backend).await?.is_empty() {
-        return Ok(());
+        return Ok(AdminSeed::BucketHasUsers);
     }
     let password_hash = pw::hash_password(password)?;
     let taken = || gitquarry_i18n::shared::auth::name_already_taken(gitquarry_i18n::Locale::DEFAULT, username);
@@ -675,7 +713,7 @@ async fn seed_admin_user(
         // Another wizard run against the same fresh bucket may have won
         // already: "already set up, leave it" as above.
         if !access::list_usernames(backend).await?.is_empty() {
-            return Ok(());
+            return Ok(AdminSeed::BucketHasUsers);
         }
         // With still no user, a user's reservation is what a run that failed or
         // was cut left behind, and this one goes on with it. If its run is still
@@ -770,7 +808,7 @@ async fn seed_admin_user(
     // and wrongly conclude no one can log in with a password, right
     // after creating an admin who can.
     access::bump_password_login_count(backend, cipher, 1).await;
-    Ok(())
+    Ok(AdminSeed::Created)
 }
 
 /// Every field the form shows a value in, which is all of them but the
