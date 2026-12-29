@@ -53,6 +53,15 @@ pub(super) fn issue_ref_dto(issue: issue::IssueRef) -> IssueRefDto {
         title: issue.title,
         status: status_dto(issue.status),
         kind: issue.kind,
+        child: issue.child.map(|child| IssueChildDto {
+            assignees: child.assignees,
+            estimate: child.estimate,
+            around: child.around.map(|around| IssueChildAroundDto {
+                blocked: around.blocked,
+                closed: around.closed,
+                total: around.total,
+            }),
+        }),
     }
 }
 

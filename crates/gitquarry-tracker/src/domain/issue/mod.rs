@@ -34,7 +34,9 @@ pub use comments::{
 };
 pub use mentions::{MergeRequestMentions, merge_request_mentions};
 pub use moderation::{FlagChange, IssueFlag, MAX_PINNED, set_flag};
-pub use relations::{IssueRef, IssueRefs, IssueRelations, RelationsEdit, edit_relations, relations};
+pub use relations::{
+    ChildAround, ChildDetail, IssueRef, IssueRefs, IssueRelations, RelationsEdit, edit_relations, relations,
+};
 pub use workflow::{close, close_referenced_by_merge_request, reopen, transition};
 
 /// Duplicated from `gitquarry_core::validate::validate_issue_title` — a

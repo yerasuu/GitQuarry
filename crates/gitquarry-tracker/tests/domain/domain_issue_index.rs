@@ -146,7 +146,7 @@ async fn an_indexed_view_reads_the_same_few_objects_however_many_issues_there_ar
         costs.push((relations, mentions));
     }
     assert_eq!(costs[0], costs[1], "40 issues vs 160 issues: {costs:?}");
-    // The issue, its entry, two children, a blocker and a mentioner.
+    // The issue, its entry, two children with theirs, a blocker and a mentioner.
     assert!(costs[0].0 <= 8, "{costs:?}");
     assert!(costs[0].1 <= 3, "{costs:?}");
 }

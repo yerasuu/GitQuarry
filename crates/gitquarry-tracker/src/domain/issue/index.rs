@@ -50,6 +50,9 @@ const RECONCILE_ATTEMPTS: u32 = 8;
 /// Entry writes a rebuild keeps in flight.
 const REBUILD_CONCURRENCY: usize = 16;
 
+/// Entry reads that one view keeps in flight.
+const ENTRY_READ_CONCURRENCY: usize = 16;
+
 /// When each repo's running or last failed rebuild started in this process.
 /// The lock is held only to read, insert or remove one entry.
 static LAST_REBUILD: LazyLock<Mutex<HashMap<Uid, Instant>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
@@ -274,15 +277,36 @@ pub(super) async fn issue_links(
     issue: &IssueMeta,
 ) -> Option<(IssueLinks, BTreeSet<u64>)> {
     let unread = trusted(state, target).await?;
-    match index::get_issue_links(state.backend.as_ref(), &state.cipher, &target.uid, issue.number).await {
-        Ok((links, _etag)) if links.own == own_links(issue) => Some((links, unread)),
+    Some((entry(state, target, issue.number, own_links(issue)).await?, unread))
+}
+
+/// The entries of `issues`, in their order, for a caller that [`issue_links`]
+/// has just answered; `None` as it does, if any of them can't be used.
+pub(super) async fn entries(
+    state: &TrackerState,
+    target: &TrackerTarget,
+    issues: &[&IssueMeta],
+) -> Option<Vec<IssueLinks>> {
+    let facts: Vec<(u64, OwnLinks)> = issues.iter().map(|issue| (issue.number, own_links(issue))).collect();
+    let found: Vec<Option<IssueLinks>> = stream::iter(facts)
+        .map(|(number, own)| entry(state, target, number, own))
+        .buffered(ENTRY_READ_CONCURRENCY)
+        .collect()
+        .await;
+    found.into_iter().collect()
+}
+
+/// `number`'s entry, if it was built from `own`, what the issue says now.
+async fn entry(state: &TrackerState, target: &TrackerTarget, number: u64, own: OwnLinks) -> Option<IssueLinks> {
+    match index::get_issue_links(state.backend.as_ref(), &state.cipher, &target.uid, number).await {
+        Ok((links, _etag)) if links.own == own => Some(links),
         Ok(_) => {
             stale(state, target);
             None
         }
         Err(e) => {
-            tracing::warn!(target: LOG_TARGET, repo = %target.uid, issue = issue.number, error = %without_contents(&e), "reading the issue index failed; scanning");
-            unread_object(state, target, IndexObject::IssueLinks(issue.number), &e).await;
+            tracing::warn!(target: LOG_TARGET, repo = %target.uid, issue = number, error = %without_contents(&e), "reading the issue index failed; scanning");
+            unread_object(state, target, IndexObject::IssueLinks(number), &e).await;
             None
         }
     }

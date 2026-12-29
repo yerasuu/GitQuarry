@@ -18,7 +18,7 @@ use std::collections::{BTreeSet, HashMap};
 mod view;
 
 pub(super) use view::issue_ref;
-pub use view::{IssueRef, IssueRefs, IssueRelations, relations};
+pub use view::{ChildAround, ChildDetail, IssueRef, IssueRefs, IssueRelations, relations};
 
 /// Per list. Every entry is a link on two issue pages and a mirror write
 /// when saved, so the cap bounds both.

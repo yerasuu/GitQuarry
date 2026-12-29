@@ -17,6 +17,10 @@ use std::collections::{BTreeSet, HashMap};
 /// Children shown on an issue page; past this the list says it is partial.
 const MAX_CHILDREN: usize = 100;
 
+/// Issues around the children (their own children and blockers) read for one
+/// issue page. The children past it are shown without a [`ChildAround`].
+const MAX_AROUND_CHILDREN: usize = 200;
+
 /// Another issue as an issue page lists it, with its status derived from
 /// its current workflow state.
 #[derive(Debug)]
@@ -25,6 +29,27 @@ pub struct IssueRef {
     pub title: String,
     pub status: IssueStatus,
     pub kind: Option<String>,
+    /// Only in [`IssueRelations::children`].
+    pub child: Option<ChildDetail>,
+}
+
+/// What the subtask list of an issue page shows of a child besides its link.
+#[derive(Debug)]
+pub struct ChildDetail {
+    pub assignees: Vec<String>,
+    pub estimate: Option<u32>,
+    /// `None` for a child past [`MAX_AROUND_CHILDREN`], about which nothing is
+    /// known rather than that nothing is there.
+    pub around: Option<ChildAround>,
+}
+
+#[derive(Debug)]
+pub struct ChildAround {
+    /// An issue still open blocks it.
+    pub blocked: bool,
+    /// Its own direct children that are closed, out of `total`.
+    pub closed: usize,
+    pub total: usize,
 }
 
 /// A list cut at a fixed size; `partial` says the cut happened.
@@ -61,13 +86,72 @@ pub(in crate::domain::issue) fn issue_ref(issue: &IssueMeta, states: &[WorkflowS
         title: issue.title.clone(),
         status: issue.status(states),
         kind: issue.kind.clone(),
+        child: None,
     }
+}
+
+/// The issues that the row of one child counts.
+#[derive(Default)]
+struct Nested {
+    children: BTreeSet<u64>,
+    blockers: BTreeSet<u64>,
+}
+
+impl Nested {
+    fn around(&self, status: impl Fn(u64) -> Option<IssueStatus>) -> ChildAround {
+        let of = |number: &u64| status(*number);
+        let children: Vec<IssueStatus> = self.children.iter().filter_map(of).collect();
+        ChildAround {
+            blocked: self.blockers.iter().filter_map(of).any(|s| s == IssueStatus::Open),
+            closed: children.iter().filter(|s| **s == IssueStatus::Closed).count(),
+            total: children.len(),
+        }
+    }
+}
+
+/// How many of `nested`, from the first, stay within [`MAX_AROUND_CHILDREN`]
+/// issues between them, and those issues.
+fn within_limit(nested: &[Nested]) -> (usize, BTreeSet<u64>) {
+    let mut named = BTreeSet::new();
+    for (fit, child) in nested.iter().enumerate() {
+        let mut more = named.clone();
+        more.extend(child.children.iter().chain(&child.blockers));
+        if more.len() > MAX_AROUND_CHILDREN {
+            return (fit, named);
+        }
+        named = more;
+    }
+    (nested.len(), named)
+}
+
+/// `children` with their details, `nested` holding one entry for each in the
+/// same order, of which the first `fit` are known.
+fn child_refs(
+    children: &[&IssueMeta],
+    nested: &[Nested],
+    fit: usize,
+    states: &[WorkflowState],
+    status: impl Fn(u64) -> Option<IssueStatus>,
+) -> Vec<IssueRef> {
+    children
+        .iter()
+        .zip(nested)
+        .enumerate()
+        .map(|(i, (child, nested))| IssueRef {
+            child: Some(ChildDetail {
+                assignees: child.assignees.clone(),
+                estimate: child.estimate,
+                around: (i < fit).then(|| nested.around(&status)),
+            }),
+            ..issue_ref(child, states)
+        })
+        .collect()
 }
 
 /// `None` if `number` doesn't exist. With the index trusted this reads the
 /// issue, its entry, the issues the entry names (bounded by the caps above
-/// and by `MAX_DEPENDENCIES` per list) and the parent chain, whatever the
-/// size of the repo. Otherwise, or when an issue the entry names no longer
+/// and by `MAX_DEPENDENCIES` per list), the entries of its children with the
+/// issues those name and the parent chain, whatever the size of the repo. Otherwise, or when an issue the entry names no longer
 /// says what the entry claims, it reads every issue of the repo once, as
 /// the issue list does; a number that no longer reads is left out either
 /// way, and one that can't be parsed is counted.
@@ -151,7 +235,60 @@ async fn by_index(
         return Ok(None);
     }
 
+    let shown: Vec<&IssueMeta> = children.iter().filter_map(|child| fetched.get(child)).collect();
+    let Some(child_links) = index::entries(state, target, &shown).await else {
+        return Ok(None);
+    };
+    let nested: Vec<Nested> = shown
+        .iter()
+        .zip(&child_links)
+        .map(|(child, links)| Nested {
+            children: links.children.clone(),
+            blockers: links
+                .listed_in_blocks
+                .iter()
+                .chain(&child.blocked_by)
+                .copied()
+                .collect(),
+        })
+        .collect();
+    let (fit, named) = within_limit(&nested);
+    let missing: Vec<u64> = named
+        .into_iter()
+        .filter(|other| *other != number && !fetched.contains_key(other) && !unreadable.contains(other))
+        .collect();
+    let found = issues::get_readable_issues(state.backend.as_ref(), &state.cipher, &target.uid, &missing).await?;
+    unreadable.extend(found.unreadable);
+    let further: HashMap<u64, IssueMeta> = found.issues.into_iter().map(|other| (other.number, other)).collect();
+    let known = |other: u64| {
+        if other == number {
+            Some(issue)
+        } else {
+            fetched.get(&other).or_else(|| further.get(&other))
+        }
+    };
+    let says = |other: &u64, claim: &dyn Fn(&IssueMeta) -> bool| {
+        unreadable.contains(other) || known(*other).is_some_and(claim)
+    };
+    let agrees = shown.iter().zip(&child_links).take(fit).all(|(child, links)| {
+        links
+            .children
+            .iter()
+            .all(|c| says(c, &|i| i.parent == Some(child.number)))
+            && links
+                .listed_in_blocks
+                .iter()
+                .all(|b| says(b, &|i| i.blocks.contains(&child.number)))
+    });
+    if !agrees {
+        index::stale(state, target);
+        return Ok(None);
+    }
+
     let states = crate::domain::issue::workflow_states(state, target).await?;
+    let children = child_refs(&shown, &nested, fit, &states, |other| {
+        known(other).map(|other| other.status(&states))
+    });
     let to_ref = |other: &IssueMeta| issue_ref(other, &states);
     let refs = |numbers: &mut dyn Iterator<Item = &u64>| -> Vec<IssueRef> {
         numbers.filter_map(|other| fetched.get(other)).map(to_ref).collect()
@@ -177,7 +314,7 @@ async fn by_index(
     Ok(Some(IssueRelations {
         ancestors,
         children: IssueRefs {
-            issues: refs(&mut children.iter()),
+            issues: children,
             partial: links.children.len() > MAX_CHILDREN,
         },
         blocked_by: refs(&mut blocked_by.iter().filter(|other| **other != number)),
@@ -188,6 +325,31 @@ async fn by_index(
         },
         unreadable: unreadable.len(),
     }))
+}
+
+/// One [`Nested`] for each of `children`, in their order.
+fn nested_by_scan(children: &[&IssueMeta], all: &[IssueMeta]) -> Vec<Nested> {
+    let position: HashMap<u64, usize> = children
+        .iter()
+        .enumerate()
+        .map(|(i, child)| (child.number, i))
+        .collect();
+    let mut nested: Vec<Nested> = children
+        .iter()
+        .map(|child| Nested {
+            children: BTreeSet::new(),
+            blockers: child.blocked_by.iter().copied().collect(),
+        })
+        .collect();
+    for issue in all {
+        if let Some(&at) = issue.parent.and_then(|parent| position.get(&parent)) {
+            nested[at].children.insert(issue.number);
+        }
+        for &at in issue.blocks.iter().filter_map(|blocked| position.get(blocked)) {
+            nested[at].blockers.insert(issue.number);
+        }
+    }
+    nested
 }
 
 async fn by_scan(state: &TrackerState, target: &TrackerTarget, number: u64) -> Result<Option<IssueRelations>> {
@@ -214,10 +376,15 @@ async fn by_scan(state: &TrackerState, target: &TrackerTarget, number: u64) -> R
     ancestors.reverse();
 
     let mut children = all.iter().rev().filter(|other| other.parent == Some(number));
-    let shown = children.by_ref().take(MAX_CHILDREN).map(&to_ref).collect();
+    let shown: Vec<&IssueMeta> = children.by_ref().take(MAX_CHILDREN).collect();
+    let partial = children.next().is_some();
+    let nested = nested_by_scan(&shown, &all);
+    let (fit, _named) = within_limit(&nested);
     let children = IssueRefs {
-        issues: shown,
-        partial: children.next().is_some(),
+        issues: child_refs(&shown, &nested, fit, &states, |other| {
+            by_number.get(&other).map(|other| other.status(&states))
+        }),
+        partial,
     };
 
     let linked = |mirror: Mirror, ours: &[u64]| -> Vec<IssueRef> {

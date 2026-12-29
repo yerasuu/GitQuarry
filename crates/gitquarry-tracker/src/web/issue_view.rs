@@ -49,6 +49,7 @@ fn cut(all: &[IssueMeta], states: &[WorkflowState], request: &IssueViewRequest) 
             title: issue.title.clone(),
             status: gitquarry_wire::tracker::IssueStatus::Open,
             kind: issue.kind.clone(),
+            child: None,
         })
         .collect();
 

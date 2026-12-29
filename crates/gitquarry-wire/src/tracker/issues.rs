@@ -211,6 +211,34 @@ pub struct IssueRefDto {
     /// as unset and so as fitting anywhere in the hierarchy.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kind: Option<String>,
+    /// Only in [`IssueRelationsDto::children`]; an older tracker never sends it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub child: Option<IssueChildDto>,
+}
+
+/// What the subtask list of an issue page shows of a child besides its link.
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+pub struct IssueChildDto {
+    #[serde(default)]
+    pub assignees: Vec<String>,
+    #[serde(default)]
+    pub estimate: Option<u32>,
+    /// `None` when the issue has too many children to look around each one:
+    /// nothing is known then, rather than that nothing is there.
+    #[serde(default)]
+    pub around: Option<IssueChildAroundDto>,
+}
+
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+pub struct IssueChildAroundDto {
+    /// An issue still open blocks it.
+    #[serde(default)]
+    pub blocked: bool,
+    /// Its own direct children that are closed, out of `total`.
+    #[serde(default)]
+    pub closed: usize,
+    #[serde(default)]
+    pub total: usize,
 }
 
 /// A list cut at a fixed size. `partial` says the cut happened, so a page
