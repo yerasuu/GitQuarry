@@ -2,9 +2,10 @@
 //! session of who may do it: a stolen one could otherwise leave itself another
 //! way in, or set the password that confirms everything else.
 
-use super::auth_web_pat_identity::Env;
+use super::auth_web_pat_identity::{Env, email, sign_in_link};
 use gitquarry_core::auth::entities::Permission;
 use gitquarry_core::auth::{access, domain};
+use gitquarry_core::storage::entities::Visibility;
 use gitquarry_i18n::Locale::En;
 use gitquarry_test_support::{PASSWORD, Session};
 use gitquarry_wire::time::unix_secs;
@@ -202,4 +203,39 @@ async fn a_group_role_is_given_only_once_confirmed() {
     submit(&env, &session, "/_groups", &give("other"), PASSWORD).await;
     let other = env.user("other").await.uid;
     assert_eq!(roles().await.get(&other), Some(&Permission::Maintainer));
+}
+
+#[tokio::test]
+async fn a_repo_permission_changes_only_once_confirmed() {
+    let env = admins().await;
+    let _ = gitquarry_core::domain::repo::create(&env.ctx, "acme/site", None, None, None, Visibility::Private)
+        .await
+        .unwrap()
+        .unwrap();
+    let repo = env.ctx.resolve_repo("acme/site").await.unwrap().unwrap().uid;
+    let _ = gitquarry_core::domain::repo::set_permission(&env.ctx, &repo, "other", Some(Permission::Guest), En)
+        .await
+        .unwrap();
+    let before = accounts(&env).await;
+    let set = |username, perm| [("conf_action", "set_perm"), ("username", username), ("perm", perm)];
+
+    for name in ["pass", "code", "key", "oidc", "nothing"] {
+        let session = env.session(name, None).await;
+        for (username, perm) in [("other", "owner"), ("other", "none"), ("oidc", "owner")] {
+            let html = submit(&env, &session, "/acme/site", &set(username, perm), "").await;
+            assert!(html.contains("flash-err"), "{name}: {html}");
+            assert!(html.contains(&format!(r#"value="{perm}" checked"#)), "{name}: {html}");
+            assert_eq!(accounts(&env).await, before, "{name} {username} {perm}");
+        }
+    }
+
+    let oidc = env.session("oidc", None).await;
+    let page = oidc.get(&env.app, "/acme/site?view=settings_permissions").await;
+    let start = sign_in_link(&page.body);
+    let back = env.round_trip(Some(&oidc), &start, &email("oidc"), None).await;
+    assert_eq!(back.location(), "/acme/site?view=settings_permissions");
+
+    let session = env.session("pass", None).await;
+    submit(&env, &session, "/acme/site", &set("other", "developer"), PASSWORD).await;
+    assert_eq!(env.user("other").await.repos.get(&repo), Some(&Permission::Developer));
 }

@@ -4,8 +4,8 @@ use super::authority::{hidden_by_deletion, needs_owner_tier, require_repo_author
 use super::move_repo::MoveTargets;
 use super::required_reviewers::fetch_reviewers_without_grant;
 use super::section::{mirrors_on_replica, render_settings_section, section_for_action};
-use super::{FlashOutcome, Namespaces, PageChrome, RepoConfForm, RepoState};
-use crate::auth::web::login;
+use super::{FlashOutcome, Namespaces, PageChrome, RepoConfForm, RepoState, permissions_url};
+use crate::auth::web::{login, reauth};
 use crate::webui::guards::{Tier, guarded};
 use crate::webui::repo_link;
 use crate::webui::{
@@ -144,7 +144,9 @@ pub(crate) async fn handler_repo_conf_post(
             Err(msg) => FlashOutcome::Invalid(msg),
             Ok(new_name) => return Ok(Redirect::to(&format!("/{}", url_encode(&new_name))).into_response()),
         },
-        "set_perm" => super::permissions::save_perm(&ctx, &resolved, &name, &form, me.as_ref(), locale).await?,
+        "set_perm" => {
+            super::permissions::save_perm(&ctx, &headers, &resolved, &name, &form, me.as_ref(), locale).await?
+        }
         "set_default_branch" => {
             crate::webui::repo::require_unarchived(&config, locale)?;
             super::default_branch::save_default_branch(&ctx, &resolved, &name, &form, actor, locale).await?
@@ -281,6 +283,7 @@ pub(crate) async fn handler_repo_conf_post(
     } else {
         None
     };
+    let confirm = reauth::Control::for_access_change(&ctx, &headers, permissions_url(&name)).await;
     // Async (`data-async-target="#mirrors-section"`, see `crate::webui::ASYNC_HEADER`'s
     // own doc comment): `sync_mirror_now`/`delete_mirror` only ever change
     // this one section, and everything `render_mirrors_section` needs is
@@ -313,8 +316,15 @@ pub(crate) async fn handler_repo_conf_post(
     // regardless of which action fired.
     if is_async && form.action == "set_perm" {
         return Ok(axum::response::Html(
-            super::permissions::render_perm_grid_fragment(&name, &granted.items, &csrf_field(&headers), locale)
-                .into_string(),
+            super::permissions::render_perm_grid_fragment(
+                &name,
+                &granted.items,
+                &csrf_field(&headers),
+                &confirm,
+                None,
+                locale,
+            )
+            .into_string(),
         )
         .into_response());
     }
@@ -375,6 +385,7 @@ pub(crate) async fn handler_repo_conf_post(
                 mirror_force: shown_force.as_ref(),
                 mirror_delete: shown_delete.as_ref(),
                 webhook_secret: shown_secret.as_ref(),
+                confirm: &confirm,
                 retry: retry_form,
                 locale,
             },
@@ -421,6 +432,7 @@ pub(crate) async fn handler_repo_conf_post(
             mirror_force: shown_force.as_ref(),
             mirror_delete: shown_delete.as_ref(),
             webhook_secret: shown_secret.as_ref(),
+            confirm: &confirm,
             retry: retry_form,
             locale,
         },

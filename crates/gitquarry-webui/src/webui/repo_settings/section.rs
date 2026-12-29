@@ -201,6 +201,7 @@ pub(crate) fn render_settings_section(
         mirror_force,
         mirror_delete,
         webhook_secret,
+        confirm,
         retry,
         locale,
     } = chrome;
@@ -293,7 +294,14 @@ pub(crate) fn render_settings_section(
                     gitquarry_i18n::web::repo_settings::unreadable_grants_warning,
                     locale,
                 ))
-                (super::permissions::render_perm_grid(repo_name, &granted.items, csrf, locale))
+                (super::permissions::render_perm_grid(
+                    repo_name,
+                    &granted.items,
+                    csrf,
+                    confirm,
+                    retry_for("set_perm"),
+                    locale,
+                ))
             },
         ),
         "settings_mirrors" => html! {

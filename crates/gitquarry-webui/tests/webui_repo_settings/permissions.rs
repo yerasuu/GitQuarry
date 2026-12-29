@@ -4,6 +4,7 @@ use gitquarry_core::auth::entities::Permission;
 use gitquarry_core::auth::username_lookups::MISSES_PER_MINUTE;
 use gitquarry_core::crypto::CompressionStrategy;
 use gitquarry_i18n::Locale;
+use gitquarry_test_support::PASSWORD;
 
 const REFUSED: &str = "too many usernames";
 
@@ -58,7 +59,12 @@ async fn the_owner_can_grant_a_tier_from_the_grid() {
     let saved = gq
         .save(
             &alice,
-            &[("conf_action", "set_perm"), ("username", "bob"), ("perm", "maintainer")],
+            &[
+                ("conf_action", "set_perm"),
+                ("username", "bob"),
+                ("perm", "maintainer"),
+                ("reauth", PASSWORD),
+            ],
         )
         .await;
     assert_eq!(saved.status, StatusCode::OK, "{}", saved.body);
@@ -102,7 +108,12 @@ async fn a_maintainer_cannot_demote_or_remove_an_owner() {
     let granted = gq
         .save(
             &mallory,
-            &[("conf_action", "set_perm"), ("username", "dave"), ("perm", "developer")],
+            &[
+                ("conf_action", "set_perm"),
+                ("username", "dave"),
+                ("perm", "developer"),
+                ("reauth", PASSWORD),
+            ],
         )
         .await;
     assert_eq!(granted.status, StatusCode::OK, "{}", granted.body);
@@ -140,7 +151,12 @@ async fn naming_many_unknown_users_ends_in_one_answer_for_every_name() {
     }
     let alice = gq.login("alice").await;
     let grant = async |session, name: &str| {
-        let fields = [("conf_action", "set_perm"), ("username", name), ("perm", "reporter")];
+        let fields = [
+            ("conf_action", "set_perm"),
+            ("username", name),
+            ("perm", "reporter"),
+            ("reauth", PASSWORD),
+        ];
         gq.save(session, &fields).await.body
     };
     // Far more than the limit: naming accounts that exist is never counted.
@@ -194,7 +210,12 @@ async fn a_limited_maintainer_cannot_tell_a_privileged_account_from_a_missing_on
         .unwrap();
     let mallory = gq.login("mallory").await;
     let grant = async |name: &str| {
-        let fields = [("conf_action", "set_perm"), ("username", name), ("perm", "reporter")];
+        let fields = [
+            ("conf_action", "set_perm"),
+            ("username", name),
+            ("perm", "reporter"),
+            ("reauth", PASSWORD),
+        ];
         gq.save(&mallory, &fields).await
     };
 
@@ -260,7 +281,12 @@ async fn a_maintainer_another_process_has_just_demoted_changes_nothing() {
                 .unwrap();
         }
 
-        let fields = [("conf_action", "set_perm"), ("username", "dave"), ("perm", "reporter")];
+        let fields = [
+            ("conf_action", "set_perm"),
+            ("username", "dave"),
+            ("perm", "reporter"),
+            ("reauth", PASSWORD),
+        ];
         let saved = gq.save(&mallory, &fields).await;
 
         assert_ne!(saved.status, StatusCode::OK, "{}", saved.body);

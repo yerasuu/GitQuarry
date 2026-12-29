@@ -4,8 +4,10 @@
 //! five [`Permission`] tiers per user.
 
 use super::{FlashOutcome, RepoConfForm};
+use crate::auth::web::reauth;
 use crate::webui::PreEscaped;
 use crate::webui::{AppError, repo_link};
+use axum::http::HeaderMap;
 use gitquarry_core::auth::access;
 use gitquarry_core::auth::domain::user::check_named_user;
 use gitquarry_core::auth::entities::{Permission, User};
@@ -18,8 +20,12 @@ use maud::{Html, html};
 /// unlike `/_users`' `set_repos`, which replaces a user's whole map from a
 /// comma-separated field, this only ever touches the one (user, repo) cell
 /// the submitted row represents.
+///
+/// Whoever does it confirms who they are, also to clear one: that may have been
+/// what kept the user below their default permission.
 pub(super) async fn save_perm(
     ctx: &gitquarry_core::app::AppContext,
+    headers: &HeaderMap,
     resolved: &gitquarry_core::app::ResolvedRepo,
     name: &str,
     form: &RepoConfForm,
@@ -54,6 +60,9 @@ pub(super) async fn save_perm(
                 gitquarry_i18n::shared::repo::insufficient_repo_permission(locale)
             )));
         }
+    }
+    if let Err(message) = reauth::confirm_access_change(ctx, headers, &form.reauth, locale).await {
+        return Ok(FlashOutcome::Invalid(message));
     }
     let cas = match domain::repo::set_permission(ctx, &resolved.uid, &form.username, perm, locale).await {
         Ok(cas) => cas,
@@ -102,6 +111,18 @@ fn permission_tier_label(perm: Permission, locale: gitquarry_i18n::Locale) -> St
     }
 }
 
+/// The value of `perm` for `perm` in the forms of the grid, as [`save_perm`]
+/// reads it.
+fn permission_value(perm: Permission) -> &'static str {
+    match perm {
+        Permission::Guest => "guest",
+        Permission::Reporter => "reporter",
+        Permission::Developer => "developer",
+        Permission::Maintainer => "maintainer",
+        Permission::Owner => "owner",
+    }
+}
+
 /// Per-user ssh:// access for this one repo — independent of `visibility`
 /// (which only gates git:// and the web UI, both identity-less transports).
 /// Each row is its own tiny form (same pattern Pijul Nest's permission grid
@@ -114,10 +135,12 @@ fn permission_tier_label(perm: Permission, locale: gitquarry_i18n::Locale) -> St
 /// directly: this grid only ever needs to *display* the (typically small)
 /// set of people who already have something, not offer a row per bucket
 /// user to toggle.
-pub fn render_perm_grid(
+pub(super) fn render_perm_grid(
     repo_name: &str,
     granted: &[(User, Permission)],
     csrf: &str,
+    confirm: &reauth::Control,
+    retry: Option<&RepoConfForm>,
     locale: gitquarry_i18n::Locale,
 ) -> Html {
     use gitquarry_i18n::web::repo_settings as t;
@@ -128,7 +151,7 @@ pub fn render_perm_grid(
             (t::perm_grid_prose_1(locale)) code { "*" } (t::perm_grid_prose_2(locale))
             a href="/_users" { "/_users" } (t::perm_grid_prose_3(locale))
         }
-        (render_perm_grid_fragment(repo_name, granted, csrf, locale))
+        (render_perm_grid_fragment(repo_name, granted, csrf, confirm, retry, locale))
         }
     }
 }
@@ -136,14 +159,19 @@ pub fn render_perm_grid(
 /// The grid + add-access form alone, wrapped in a stable `id` so `set_perm`
 /// can swap just this fragment (`data-async-target="#perm-grid"`, see
 /// `crate::webui::ASYNC_HEADER`'s own doc comment) instead of re-rendering
-/// the whole settings page.
+/// the whole settings page. `retry` is a refused `set_perm`, shown as it was
+/// filled in: in the row of its user, or in the add-access form.
 pub(super) fn render_perm_grid_fragment(
     repo_name: &str,
     granted: &[(User, Permission)],
     csrf: &str,
+    confirm: &reauth::Control,
+    retry: Option<&RepoConfForm>,
     locale: gitquarry_i18n::Locale,
 ) -> Html {
     use gitquarry_i18n::web::repo_settings as t;
+    let adding = retry.filter(|form| !granted.iter().any(|(user, _)| user.username == form.username));
+    let new_tier = adding.map_or("reporter", |form| form.perm.as_str());
     html! {
         div id="perm-grid" {
         @if granted.is_empty() {
@@ -153,6 +181,9 @@ pub(super) fn render_perm_grid_fragment(
             table class="list" {
                 tr { th { (t::table_header_user(locale)) } th { (t::table_header_access(locale)) } }
                 @for (user, current) in granted {
+                    @let picked = retry
+                        .filter(|form| form.username == user.username)
+                        .map_or(permission_value(*current), |form| form.perm.as_str());
                     tr {
                         td {
                             (crate::webui::identicon::account_avatar(&user.username, user.avatar_content_type.as_deref()))
@@ -171,33 +202,34 @@ pub(super) fn render_perm_grid_fragment(
                                 input type="hidden" name="conf_action" value="set_perm";
                                 input type="hidden" name="username" value=(user.username);
                                 label {
-                                    // Never pre-checked: `granted` only ever
-                                    // lists rows with a real current
+                                    // Checked only in a refused form: `granted`
+                                    // only ever lists rows with a real current
                                     // permission, so "none" is always the
                                     // change, never the starting state.
-                                    input type="radio" name="perm" value="none";
+                                    input type="radio" name="perm" value="none" checked[picked == "none"];
                                     " " (t::radio_none_label(locale))
                                 }
                                 label {
-                                    input type="radio" name="perm" value="guest" checked[*current == Permission::Guest];
+                                    input type="radio" name="perm" value="guest" checked[picked == "guest"];
                                     " " (t::radio_guest_label(locale))
                                 }
                                 label {
-                                    input type="radio" name="perm" value="reporter" checked[*current == Permission::Reporter];
+                                    input type="radio" name="perm" value="reporter" checked[picked == "reporter"];
                                     " " (t::radio_reporter_label(locale))
                                 }
                                 label {
-                                    input type="radio" name="perm" value="developer" checked[*current == Permission::Developer];
+                                    input type="radio" name="perm" value="developer" checked[picked == "developer"];
                                     " " (t::radio_developer_label(locale))
                                 }
                                 label {
-                                    input type="radio" name="perm" value="maintainer" checked[*current == Permission::Maintainer];
+                                    input type="radio" name="perm" value="maintainer" checked[picked == "maintainer"];
                                     " " (t::radio_maintainer_label(locale))
                                 }
                                 label {
-                                    input type="radio" name="perm" value="owner" checked[*current == Permission::Owner];
+                                    input type="radio" name="perm" value="owner" checked[picked == "owner"];
                                     " " (t::radio_owner_label(locale))
                                 }
+                                (confirm.inline(locale))
                                 button type="submit" { (t::save_button(locale)) }
                             }
                         }
@@ -210,12 +242,13 @@ pub(super) fn render_perm_grid_fragment(
         form method="post" action=(repo_link(repo_name, "settings", "").to_string()) data-async data-async-target="#perm-grid" {
             (PreEscaped(csrf))
             input type="hidden" name="conf_action" value="set_perm";
-            input type="text" name="username" required placeholder=(t::username_placeholder(locale));
-            label { input type="radio" name="perm" value="guest"; " " (t::radio_guest_label(locale)) }
-            label { input type="radio" name="perm" value="reporter" checked[true]; " " (t::radio_reporter_label(locale)) }
-            label { input type="radio" name="perm" value="developer"; " " (t::radio_developer_label(locale)) }
-            label { input type="radio" name="perm" value="maintainer"; " " (t::radio_maintainer_label(locale)) }
-            label { input type="radio" name="perm" value="owner"; " " (t::radio_owner_label(locale)) }
+            input type="text" name="username" required value=[adding.map(|form| &form.username)] placeholder=(t::username_placeholder(locale));
+            label { input type="radio" name="perm" value="guest" checked[new_tier == "guest"]; " " (t::radio_guest_label(locale)) }
+            label { input type="radio" name="perm" value="reporter" checked[new_tier == "reporter"]; " " (t::radio_reporter_label(locale)) }
+            label { input type="radio" name="perm" value="developer" checked[new_tier == "developer"]; " " (t::radio_developer_label(locale)) }
+            label { input type="radio" name="perm" value="maintainer" checked[new_tier == "maintainer"]; " " (t::radio_maintainer_label(locale)) }
+            label { input type="radio" name="perm" value="owner" checked[new_tier == "owner"]; " " (t::radio_owner_label(locale)) }
+            (confirm.inline(locale))
             button type="submit" { (t::add_button(locale)) }
         }
         }

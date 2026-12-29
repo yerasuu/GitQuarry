@@ -61,7 +61,8 @@ mod topics;
 mod webhooks;
 mod workflow;
 
-use super::{AppError, Flash};
+use super::{AppError, Flash, repo_link};
+use crate::auth::web::reauth;
 pub(crate) use authority::{hidden_by_deletion, require_repo_authority};
 use gitquarry_core::auth::entities::{Permission, User};
 use gitquarry_core::storage::remote::Manifest;
@@ -83,6 +84,11 @@ pub(crate) use required_reviewers::fetch_reviewers_without_grant;
 pub(crate) use section::{mirrors_on_replica, render_settings_section};
 pub(crate) use submit::handler_repo_conf_post;
 pub(crate) use webhooks::{DeliveryLog, fetch_delivery_log};
+
+/// The page of the permission grid, to come back to from the provider.
+pub(crate) fn permissions_url(repo: &str) -> String {
+    repo_link(repo, "settings_permissions", "").to_string()
+}
 
 /// The control sits inside its `label`, so `.field`'s full-width rule for
 /// direct children doesn't stretch the box.
@@ -158,6 +164,9 @@ pub(crate) struct RepoConfForm {
     /// `*` default, if any, same as any other repo they haven't listed).
     #[serde(default)]
     perm: String,
+    /// Only read by `set_perm`: what `reauth::confirm_access_change` checks.
+    #[serde(default)]
+    reauth: String,
     /// A branch name (no `refs/heads/` prefix) — only read by
     /// `set_default_branch`.
     #[serde(default)]
@@ -498,6 +507,8 @@ pub(crate) struct PageChrome<'a> {
     /// The secret an `add_webhook` or `rotate_webhook_secret` just
     /// generated, shown in that one response only and never again.
     pub(crate) webhook_secret: Option<&'a webhooks::ShownSecret>,
+    /// How the permission grid asks who is there.
+    pub(crate) confirm: &'a reauth::Control,
     /// `Some(&form)` only when the just-submitted action was rejected or
     /// hit a CAS conflict — lets whichever single sub-form actually failed
     /// re-render the user's own typed values instead of the stale stored

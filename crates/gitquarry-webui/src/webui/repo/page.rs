@@ -21,7 +21,7 @@ use super::releases::{render_release_detail, render_releases_list};
 use super::stats::render_stats;
 use super::summary::{render_about, render_clone_urls, render_language_bar, render_summary};
 use super::tree::render_tree;
-use crate::auth::web::login;
+use crate::auth::web::{login, reauth};
 use crate::settings::web::require_admin;
 #[cfg(feature = "tracker")]
 use crate::webui::project_subnav;
@@ -226,6 +226,8 @@ pub(crate) async fn handler_repo(
                 mirror_force: None,
                 mirror_delete: None,
                 webhook_secret: None,
+                confirm: &reauth::Control::for_access_change(&ctx, &headers, repo_settings::permissions_url(&name))
+                    .await,
                 retry: None,
                 locale,
             },
