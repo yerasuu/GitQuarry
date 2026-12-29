@@ -1221,3 +1221,16 @@ async fn the_summary_button_answers_the_page_with_the_form_kept() {
     assert!(html.contains(r#"<option value="write" selected>"#), "{html}");
     assert!(html.contains("no tokens yet"), "{html}");
 }
+
+/// An async submit leaves the reader at the form, below what the answer says.
+#[tokio::test]
+async fn pat_js_brings_the_answer_to_a_submit_into_view() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, _) = app_with_alice(dir.path()).await;
+
+    let script = Session::get_as(&app, "/_assets/pat.js", None).await;
+
+    assert_eq!(script.status, StatusCode::OK);
+    assert!(script.body.contains(r##""#pat-body > .flash, #pat-body > .alert""##));
+    assert!(script.body.contains("scrollIntoView"));
+}

@@ -24,6 +24,16 @@
     });
   }
 
+  // The answer to a submit starts with what it has to say (the outcome, a new
+  // secret), which is above the form the reader sent it from.
+  function reveal() {
+    const message = document.querySelector("#pat-body > .flash, #pat-body > .alert");
+    if (!message) return;
+    message.tabIndex = -1;
+    message.focus({ preventScroll: true });
+    message.scrollIntoView({ block: "start" });
+  }
+
   function filterRepos(box) {
     const needle = box.value.trim().toLowerCase();
     box.closest("fieldset").querySelectorAll("[data-pat-repo]").forEach((row) => {
@@ -103,6 +113,9 @@
   enhance();
   const page = document.getElementById("pat-body");
   if (page) {
-    new MutationObserver(enhance).observe(page.parentElement, { childList: true });
+    new MutationObserver(() => {
+      enhance();
+      reveal();
+    }).observe(page.parentElement, { childList: true });
   }
 })();
