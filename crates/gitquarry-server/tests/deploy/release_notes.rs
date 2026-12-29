@@ -24,9 +24,12 @@ fn notes(changelog: &str) -> String {
 
 #[test]
 fn a_section_that_fits_is_the_whole_body() {
-    let body = notes("## [1.0.0] — 2026-01-01\n\nSummary.\n\n### Fixed\n\n- one\n\n## [0.9.0]\n\n- older\n");
+    let body = notes(
+        "## [1.0.0] — 2026-01-01\n\nRelease notes: [`x`](x.md).\n\nSummary.\n\n### Fixed\n\n- one\n\n## [0.9.0]\n\n- older\n",
+    );
     assert!(body.contains("### Fixed\n\n- one\n"), "{body}");
     assert!(body.contains("Summary."), "{body}");
+    assert!(!body.contains("](x.md)"), "{body}");
     assert!(body.contains("technical-notes-v1.0.0.md"), "{body}");
     assert!(!body.contains("older") && !body.contains(URL), "{body}");
 }

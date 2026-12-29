@@ -14,6 +14,8 @@ LC_ALL=C awk -v n=0 -v version="${tag#v}" -v tag="$tag" -v url="$url" -v limit=1
   index($0, "## [" version "]") == 1 { inside = 1; next }
   /^## \[/ { inside = 0 }
   !inside { next }
+  # A link relative to the repository does not resolve from the release page.
+  /^(Release|Technical) notes: \[/ { next }
   /^### / { name[++n] = substr($0, 5) }
   { part[n] = part[n] $0 "\n"; total += length($0) + 1 }
   END {
