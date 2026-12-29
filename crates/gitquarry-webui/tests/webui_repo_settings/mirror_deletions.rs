@@ -960,6 +960,7 @@ async fn an_archived_repo_restores_no_deleted_ref() {
     let html = page(&gq).await;
     assert!(html.contains("applied deletions"), "{html}");
     assert!(!html.contains(r#"value="restore_deletion""#), "{html}");
+    assert!(!html.contains("retention over"), "{html}");
 }
 
 /// A deletion can still be discarded, which writes to neither side.

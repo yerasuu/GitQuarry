@@ -408,7 +408,7 @@ pub(super) fn render_records(
                                     }
                                 } @else if record.status == ForcedStatus::Restored {
                                     span class="muted" { (t::restored_label(locale, record.restored_by.as_deref().unwrap_or(""))) }
-                                } @else {
+                                } @else if !restorable(mirror, record) {
                                     span class="muted" { (t::expired_label(locale)) }
                                 }
                             }

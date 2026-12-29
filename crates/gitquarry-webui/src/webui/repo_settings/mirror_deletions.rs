@@ -646,7 +646,7 @@ pub(super) fn render_deletions(
                                     }
                                 } @else if record.status == PendingStatus::Restored {
                                     span class="muted" { (t::deletions_restored_label(locale, record.restored_by.as_deref().unwrap_or(""))) }
-                                } @else {
+                                } @else if !restorable(mirror, record) {
                                     span class="muted" { (t::deletions_expired_label(locale)) }
                                 }
                             }

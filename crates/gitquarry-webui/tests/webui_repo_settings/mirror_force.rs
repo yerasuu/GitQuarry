@@ -519,4 +519,5 @@ async fn an_archived_repo_offers_no_force_and_no_restore() {
     assert!(page.body.contains(&latest), "{}", page.body);
     assert!(!page.body.contains(r#"value="preview_mirror_force""#), "{}", page.body);
     assert!(!page.body.contains(r#"value="restore_mirror_force""#), "{}", page.body);
+    assert!(!page.body.contains(">expired<"), "{}", page.body);
 }
