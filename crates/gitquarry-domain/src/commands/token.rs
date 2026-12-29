@@ -36,8 +36,9 @@ it: guest, reporter, developer, maintainer or owner. A git token needs at
 least one, and so do the repo and tracker scopes. --path confines an API
 token to that part of a repo named with --repo.
 
-A token lives 90 days unless told otherwise, and never longer than
-`[api] max_token_lifetime_days`; --no-expiry needs that set to 0.";
+A token lives 90 days unless told otherwise, or 30 with admin:read or
+admin:write, and never longer than `[api] max_token_lifetime_days`;
+--no-expiry needs that set to 0.";
 
 #[derive(Default)]
 struct Args {

@@ -58,8 +58,10 @@ What withholding `repo:merge` does not stop:
 
 ### Lifetime
 
-A token expires after 90 days unless another lifetime is picked: 30 days, a
-custom number of days, the maximum, or (with no maximum) no expiry.
+A token expires after 90 days, or 30 if it carries `admin:read` or
+`admin:write`, unless another lifetime is picked: 30 or 90 days, a custom
+number of days, the maximum, or (with no maximum) no expiry. The shorter
+default is for new tokens only: a renewal gives every token the same one.
 `[api] max_token_lifetime_days` sets the most days a token may be created or
 renewed for, 365 when the key is left out; asking for more is refused and the
 default becomes the maximum when that is lower. Only an explicit `0` lifts the

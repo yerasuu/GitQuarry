@@ -36,17 +36,22 @@ msg!(repos_hint() {
 });
 msg!(expires_days_placeholder() { Locale::Es => "días (a medida)", Locale::En => "days (custom)" });
 msg!(lifetime_label() { Locale::Es => "duración", Locale::En => "lifetime" });
+msg!(lifetime_default(days: u32) { Locale::Es => "por defecto ({days} días)", Locale::En => "default ({days} days)" });
+msg!(lifetime_default_admin(days: u32, admin: u32) {
+    Locale::Es => "por defecto ({days} días, {admin} con scopes de administración)",
+    Locale::En => "default ({days} days, {admin} with admin scopes)",
+});
 msg!(lifetime_days(days: u32) { Locale::Es => "{days} días", Locale::En => "{days} days" });
 msg!(lifetime_max(max: u32) { Locale::Es => "el máximo ({max} días)", Locale::En => "the maximum ({max} days)" });
 msg!(lifetime_no_expiry() { Locale::Es => "sin caducidad", Locale::En => "no expiry" });
 msg!(lifetime_custom() { Locale::Es => "a medida (días al lado)", Locale::En => "custom (days alongside)" });
 msg!(lifetime_hint_max(max: u32) {
-    Locale::Es => "Por defecto 90 días, o el máximo si es menor. Esta instancia no deja que un token viva más de {max} días; renovarlo por la API (/_api/v1/tokens/self/renew) lo alarga dentro de ese máximo. A medida, escribe un número entero de días.",
-    Locale::En => "90 days by default, or the maximum if lower. This instance lets no token live longer than {max} days; renewing it through the API (/_api/v1/tokens/self/renew) extends it within that maximum. For a custom lifetime, write a whole number of days.",
+    Locale::Es => "Por defecto 90 días (30 con admin:read o admin:write), o el máximo si es menor. Esta instancia no deja que un token viva más de {max} días; renovarlo por la API (/_api/v1/tokens/self/renew) lo alarga dentro de ese máximo. A medida, escribe un número entero de días.",
+    Locale::En => "90 days by default (30 with admin:read or admin:write), or the maximum if lower. This instance lets no token live longer than {max} days; renewing it through the API (/_api/v1/tokens/self/renew) extends it within that maximum. For a custom lifetime, write a whole number of days.",
 });
 msg!(lifetime_hint_open() {
-    Locale::Es => "Por defecto 90 días. Esta instancia no fija un máximo, así que un token también puede no caducar nunca. A medida, escribe un número entero de días.",
-    Locale::En => "90 days by default. This instance sets no maximum, so a token may also never expire. For a custom lifetime, write a whole number of days.",
+    Locale::Es => "Por defecto 90 días (30 con admin:read o admin:write). Esta instancia no fija un máximo, así que un token también puede no caducar nunca. A medida, escribe un número entero de días.",
+    Locale::En => "90 days by default (30 with admin:read or admin:write). This instance sets no maximum, so a token may also never expire. For a custom lifetime, write a whole number of days.",
 });
 msg!(create_button() { Locale::Es => "crear token", Locale::En => "create token" });
 msg!(tokens_heading() { Locale::Es => "tus tokens", Locale::En => "your tokens" });
@@ -58,6 +63,18 @@ msg!(api_scopes_label() { Locale::Es => "scopes de la API", Locale::En => "API s
 msg!(api_scopes_hint() {
     Locale::Es => "Solo para tokens de API. Nunca dan más de lo que tú puedes hacer ni más que el permiso puesto a cada repositorio. repo:write hace commits y abre merge requests, pero no los fusiona: para eso hace falta repo:merge (o repo:admin). packages:read y packages:write valen para los paquetes de los namespaces donde tienes permiso, no para repositorios: un token solo con ellos no necesita repositorio. account:read y account:write valen para tu cuenta, tus tokens y tus grupos; admin:read y admin:write para administrar la instancia, y solo mientras eres administrador. Ninguno de los cuatro necesita repositorio.",
     Locale::En => "API tokens only. They never give more than you can do, nor more than the permission set on each repo. repo:write commits and opens merge requests but does not merge them: that takes repo:merge (or repo:admin). packages:read and packages:write cover the packages of the namespaces you have access to, not repos: a token with only those needs no repo. account:read and account:write cover your account, your tokens and your groups; admin:read and admin:write cover instance administration, and only while you are an admin. None of the four needs a repo.",
+});
+msg!(admin_scopes_warning() {
+    Locale::Es => "Con admin:read o admin:write, quien tenga este token llega a todos los usuarios, grupos y tokens de la instancia mientras seas administrador. Dale la duración más corta que te sirva.",
+    Locale::En => "With admin:read or admin:write, whoever holds this token reaches every user, group and token of the instance while you are an admin. Give it the shortest lifetime that works for you.",
+});
+msg!(admin_token_expires(expires: &str) {
+    Locale::Es => "Este token administra la instancia y vale hasta {expires}. Revócalo en cuanto dejes de necesitarlo.",
+    Locale::En => "This token administers the instance and is valid until {expires}. Revoke it as soon as you no longer need it.",
+});
+msg!(admin_token_never_expires() {
+    Locale::Es => "Este token administra la instancia y no caduca nunca. Revócalo en cuanto dejes de necesitarlo.",
+    Locale::En => "This token administers the instance and never expires. Revoke it as soon as you no longer need it.",
 });
 msg!(paths_label() { Locale::Es => "rutas dentro de un repositorio (opcional)", Locale::En => "paths inside a repo (optional)" });
 msg!(paths_placeholder() {

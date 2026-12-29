@@ -29,6 +29,12 @@ const MAX_PATHS_PER_REPO: usize = 64;
 /// operator maximum is lower.
 pub use gitquarry_wire::token_limits::DEFAULT_LIFETIME_DAYS;
 
+/// What [`Lifetime::Default`] gives a new token with an instance
+/// administration scope
+/// ([`ApiScope::is_instance_admin`](crate::auth::entities::ApiScope::is_instance_admin)),
+/// unless the operator maximum is lower. Only a default: a longer lifetime asked for is granted.
+pub const ADMIN_DEFAULT_LIFETIME_DAYS: u32 = 30;
+
 /// The operator maximum when `[api] max_token_lifetime_days` is absent; an
 /// explicit `0` lifts it. A token can only be minted without an expiry by
 /// an operator who opted out, so a leaked one isn't valid forever by
@@ -47,7 +53,9 @@ pub const MAX_LIFETIME_DAYS: u32 = 3650;
 /// keeps the expiry it has, or none.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Lifetime {
-    /// [`DEFAULT_LIFETIME_DAYS`], or the operator maximum when lower.
+    /// [`DEFAULT_LIFETIME_DAYS`], or the operator maximum when lower;
+    /// [`create_api`] shortens it to [`ADMIN_DEFAULT_LIFETIME_DAYS`] for a
+    /// token that administers the instance.
     Default,
     Days(u32),
     /// Only while the operator sets no maximum.
@@ -233,6 +241,12 @@ pub async fn create_api(
             validate::validate_tree_path(path)?;
         }
     }
+    let lifetime = match lifetime {
+        Lifetime::Default if grant.scopes.iter().any(|scope| scope.is_instance_admin()) => {
+            Lifetime::Days(ADMIN_DEFAULT_LIFETIME_DAYS.min(ceiling(ctx.api_limits.max_token_lifetime_days())))
+        }
+        asked => asked,
+    };
     insert(ctx, owner_uid, label, scopes, Some(grant), lifetime).await
 }
 

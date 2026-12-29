@@ -22,7 +22,7 @@ use axum::response::{IntoResponse, Response};
 use gitquarry_core::auth::access;
 use gitquarry_core::auth::domain;
 use gitquarry_core::auth::domain::pat::{
-    DEFAULT_LIFETIME_DAYS, GrantError, Lifetime, LifetimeError, MAX_LIFETIME_DAYS,
+    ADMIN_DEFAULT_LIFETIME_DAYS, DEFAULT_LIFETIME_DAYS, GrantError, Lifetime, LifetimeError, MAX_LIFETIME_DAYS,
 };
 use gitquarry_core::auth::entities::{ApiGrant, ApiScope, Permission, PersonalAccessToken, User};
 use gitquarry_core::storage::settings;
@@ -217,8 +217,8 @@ pub(crate) struct PatForm {
     label: String,
     #[serde(default)]
     scopes: String,
-    /// `30`, `90`, `max`, `never` or `custom` (then `expires_days`); see
-    /// [`requested_lifetime`].
+    /// Empty for the default, or `30`, `90`, `max`, `never` or `custom`
+    /// (then `expires_days`); see [`requested_lifetime`].
     #[serde(default)]
     lifetime: String,
     #[serde(default)]
@@ -291,10 +291,10 @@ pub(crate) async fn handler_pat_post(
     require_csrf(&headers, &form.csrf)?;
     let locale = effective_locale(&ctx, &headers).await;
 
-    let mut pending_secret = None;
+    let mut created = None;
     let outcome = match form.action.as_str() {
-        "create" => create_token(&ctx, &headers, &me, &form, locale).await.map(|secret| {
-            pending_secret = Some(secret);
+        "create" => create_token(&ctx, &headers, &me, &form, locale).await.map(|new| {
+            created = Some(new);
             t::token_created(locale)
         }),
         "revoke" => revoke_token(&ctx, &me, &form.uid, locale).await,
@@ -311,7 +311,7 @@ pub(crate) async fn handler_pat_post(
             Ok(message) => Flash::Ok(message),
             Err(message) => Flash::Err(message),
         }),
-        pending_secret.as_deref(),
+        created.as_ref(),
         ctx.api_limits.max_token_lifetime_days(),
         locale,
     );
@@ -377,13 +377,28 @@ async fn record(ctx: &gitquarry_core::app::AppContext, me: &User, action: &str, 
     .await;
 }
 
+/// A token just made, for the one answer that shows its secret.
+struct NewToken {
+    token: PersonalAccessToken,
+    secret: String,
+}
+
+impl NewToken {
+    fn administers_instance(&self) -> bool {
+        self.token
+            .api
+            .as_ref()
+            .is_some_and(|grant| grant.scopes.iter().any(|scope| scope.is_instance_admin()))
+    }
+}
+
 async fn create_token(
     ctx: &gitquarry_core::app::AppContext,
     headers: &HeaderMap,
     me: &User,
     form: &PatForm,
     locale: Locale,
-) -> Result<String, String> {
+) -> Result<NewToken, String> {
     let scopes = resolve_scopes(ctx, headers, &form.scopes, locale).await?;
     let lifetime = requested_lifetime(form, ctx.api_limits.max_token_lifetime_days(), locale)?;
     let label = form.label.trim();
@@ -403,7 +418,7 @@ async fn create_token(
     match created.map_err(|e| refusal(&e, locale))? {
         Some((token, secret)) => {
             record(ctx, me, "pat.create", &token).await;
-            Ok(secret)
+            Ok(NewToken { token, secret })
         }
         None => Err(t::try_again(locale)),
     }
@@ -450,9 +465,17 @@ fn requested_lifetime(form: &PatForm, max: Option<u32>, locale: Locale) -> Resul
 
 /// The create form's lifetime choice: 30 and 90 days where the maximum
 /// allows them, then the maximum itself or, with none, no expiry, then a
-/// custom number of days. The default lifetime is preselected.
+/// custom number of days. The preselected default is an option of its own, sent
+/// empty: which default applies depends on the scopes ticked, and an explicit
+/// number of days always wins over it.
 fn lifetime_field(max: Option<u32>, locale: Locale) -> Html {
-    let default = max.map_or(DEFAULT_LIFETIME_DAYS, |max| max.min(DEFAULT_LIFETIME_DAYS));
+    let capped = |days: u32| max.map_or(days, |max| max.min(days));
+    let (default, admin) = (capped(DEFAULT_LIFETIME_DAYS), capped(ADMIN_DEFAULT_LIFETIME_DAYS));
+    let default_label = if admin < default {
+        t::lifetime_default_admin(locale, default, admin)
+    } else {
+        t::lifetime_default(locale, default)
+    };
     let presets = [30, DEFAULT_LIFETIME_DAYS];
     let hint = match max {
         Some(max) => t::lifetime_hint_max(locale, max),
@@ -461,14 +484,15 @@ fn lifetime_field(max: Option<u32>, locale: Locale) -> Html {
     html! {
         (field(&t::lifetime_label(locale), Some(&hint), html! {
             select name="lifetime" {
+                option value="" selected { (default_label) }
                 @for days in presets {
                     @if max.is_none_or(|max| days <= max) {
-                        option value=(days) selected[days == default] { (t::lifetime_days(locale, days)) }
+                        option value=(days) { (t::lifetime_days(locale, days)) }
                     }
                 }
                 @match max {
                     Some(max) if !presets.contains(&max) => {
-                        option value="max" selected[max == default] { (t::lifetime_max(locale, max)) }
+                        option value="max" { (t::lifetime_max(locale, max)) }
                     }
                     Some(_) => {}
                     None => { option value="never" { (t::lifetime_no_expiry(locale)) } }
@@ -491,7 +515,7 @@ fn render_pat_page(
     repo_names: &HashMap<Uid, String>,
     csrf: &str,
     message: Option<Flash>,
-    pending_secret: Option<&str>,
+    created: Option<&NewToken>,
     max_lifetime_days: Option<u32>,
     locale: Locale,
 ) -> Html {
@@ -500,9 +524,19 @@ fn render_pat_page(
       div id="pat-body" {
         (PreEscaped(render_flash(message, locale)))
 
-        @if let Some(secret) = pending_secret {
+        @if let Some(new) = created {
             div class="alert alert-warn" { span class="alert-body" { (t::secret_reveal_warning(locale)) } }
-            p { pre { (secret) } " " (copy_button(secret, locale)) }
+            p { pre { (new.secret) } " " (copy_button(&new.secret, locale)) }
+            @if new.administers_instance() {
+                div class="alert alert-warn" {
+                    span class="alert-body" {
+                        @match &new.token.expires_at {
+                            Some(expires) => { (t::admin_token_expires(locale, expires)) }
+                            None => { (t::admin_token_never_expires(locale)) }
+                        }
+                    }
+                }
+            }
         }
 
         (settings_section(&t::tokens_heading(locale), Some(&t::page_intro(locale)), html! {
@@ -584,6 +618,7 @@ fn render_pat_page(
                     textarea name="paths" rows="3" cols="60" placeholder=(t::paths_placeholder(locale)) {}
                 }))
                 (lifetime_field(max_lifetime_days, locale))
+                p class="alert alert-warn wide admin-scopes-warning" { (t::admin_scopes_warning(locale)) }
                 button type="submit" { (t::create_button(locale)) }
             }
         }))

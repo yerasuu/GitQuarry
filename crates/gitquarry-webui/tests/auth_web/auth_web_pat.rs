@@ -497,9 +497,10 @@ async fn without_a_maximum_the_form_offers_no_expiry_and_defaults_to_ninety_days
     let html = pat_page(&app, &session).await;
     assert!(html.contains(r#"<option value="30">30 days</option>"#), "{html}");
     assert!(
-        html.contains(r#"<option value="90" selected>90 days</option>"#),
+        html.contains(r#"<option value="" selected>default (90 days, 30 with admin scopes)</option>"#),
         "{html}"
     );
+    assert!(html.contains(r#"<option value="90">90 days</option>"#), "{html}");
     assert!(html.contains(r#"<option value="never">no expiry</option>"#), "{html}");
     assert!(!html.contains(r#"value="max""#), "{html}");
 
@@ -546,7 +547,11 @@ async fn under_a_maximum_the_form_offers_it_instead_of_no_expiry_and_refuses_mor
     assert!(html.contains(r#"<option value="30">30 days</option>"#), "{html}");
     assert!(!html.contains(r#"<option value="90""#), "{html}");
     assert!(
-        html.contains(r#"<option value="max" selected>the maximum (60 days)</option>"#),
+        html.contains(r#"<option value="" selected>default (60 days, 30 with admin scopes)</option>"#),
+        "{html}"
+    );
+    assert!(
+        html.contains(r#"<option value="max">the maximum (60 days)</option>"#),
         "{html}"
     );
     assert!(!html.contains(r#"value="never""#), "{html}");
@@ -589,9 +594,10 @@ async fn an_absent_maximum_offers_a_year_and_no_token_without_an_expiry() {
 
     let html = pat_page(&app, &session).await;
     assert!(
-        html.contains(r#"<option value="90" selected>90 days</option>"#),
+        html.contains(r#"<option value="" selected>default (90 days, 30 with admin scopes)</option>"#),
         "{html}"
     );
+    assert!(html.contains(r#"<option value="90">90 days</option>"#), "{html}");
     assert!(
         html.contains(r#"<option value="max">the maximum (365 days)</option>"#),
         "{html}"
@@ -615,6 +621,53 @@ async fn an_absent_maximum_offers_a_year_and_no_token_without_an_expiry() {
     let html = session.post(&app, "/_account/pat", &create("max")).await.body;
     assert!(html.contains("flash-ok"), "{html}");
     assert_eq!(expiries(&ctx).await[0].as_deref().unwrap()[..10], day_in(365));
+}
+
+/// The form sends its default as an empty lifetime, so that it can be shorter
+/// for a token that administers the instance; one asked for is still granted.
+#[tokio::test]
+async fn an_admin_token_lives_thirty_days_by_default_and_warns() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, session, ctx) = app_with_max(dir.path(), None).await;
+    assert!(
+        pat_page(&app, &session)
+            .await
+            .contains("whoever holds this token reaches every user")
+    );
+
+    let create = async |scope: &str, lifetime: &str| {
+        let fields = [
+            ("pat_action", "create"),
+            ("label", "ops"),
+            ("kind", "api"),
+            (scope, "1"),
+            ("lifetime", lifetime),
+            ("expires_days", ""),
+        ];
+        let html = session.post(&app, "/_account/pat", &fields).await.body;
+        assert!(html.contains("flash-ok"), "{scope}/{lifetime}: {html}");
+        html
+    };
+    for (scope, lifetime, days) in [
+        ("admin:write", "", 30),
+        ("admin:read", "", 30),
+        ("admin:write", "90", 90),
+        ("admin:write", "max", 365),
+    ] {
+        let html = create(scope, lifetime).await;
+        let warning = format!("administers the instance and is valid until {}", day_in(days));
+        assert!(html.contains(&warning), "{scope}/{lifetime}: {html}");
+    }
+    let html = create("account:write", "").await;
+    assert!(!html.contains("administers the instance"), "{html}");
+
+    let mut stored: Vec<String> = expiries(&ctx)
+        .await
+        .into_iter()
+        .map(|at| at.unwrap()[..10].to_string())
+        .collect();
+    stored.sort();
+    assert_eq!(stored, [30, 30, 90, 90, 365].map(day_in));
 }
 
 /// bob's repos next to alice's session, for tests about what the form tells

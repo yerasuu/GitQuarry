@@ -431,6 +431,12 @@ impl ApiScope {
         ApiScope::AdminWrite,
     ];
 
+    /// Whether the scope reaches every user, group and token of the instance,
+    /// so that a leaked token of an admin is worth more than their own account.
+    pub fn is_instance_admin(self) -> bool {
+        matches!(self, ApiScope::AdminRead | ApiScope::AdminWrite)
+    }
+
     /// Whether the scope is about repos (and so needs the token to name at
     /// least one), as opposed to package namespaces or accounts.
     pub fn is_repo_bound(self) -> bool {

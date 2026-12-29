@@ -78,6 +78,9 @@
 .pat-form .field:nth-of-type(4) { display: grid; grid-template-columns: repeat(auto-fill, minmax(10rem, 1fr)); gap: .3em 1em; }
 .pat-form .field:nth-of-type(4) > label:first-child, .pat-form .field:nth-of-type(4) > .hint { grid-column: 1 / -1; }
 .pat-form .field:nth-of-type(4) > label { display: inline-flex; align-items: center; }
+/* Hidden by what is ticked rather than shown by it, so that a browser without
+   :has() drops the rule and always warns. */
+.pat-form:not(:has(input[name^="admin:"]:checked)) > .admin-scopes-warning { display: none; }
 .mr-top.no-side { grid-template-columns: minmax(0, 1fr); }
 .mr-edit { margin: var(--gap) 0; }
 .mr-edit > form { padding: var(--gap); border: 1px solid var(--border); border-radius: calc(var(--radius) * 2); background: var(--surface, transparent); }

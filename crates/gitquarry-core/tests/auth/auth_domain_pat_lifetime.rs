@@ -7,7 +7,8 @@ use gitquarry_core::app::AppContext;
 use gitquarry_core::auth::access;
 use gitquarry_core::auth::domain;
 use gitquarry_core::auth::domain::pat::{
-    DEFAULT_LIFETIME_DAYS, DEFAULT_MAX_LIFETIME_DAYS, Lifetime, LifetimeError, MAX_LIFETIME_DAYS,
+    ADMIN_DEFAULT_LIFETIME_DAYS, DEFAULT_LIFETIME_DAYS, DEFAULT_MAX_LIFETIME_DAYS, Lifetime, LifetimeError,
+    MAX_LIFETIME_DAYS,
 };
 use gitquarry_core::auth::entities::{ApiGrant, ApiScope, Permission, PersonalAccessToken};
 use gitquarry_core::config::ApiSection;
@@ -16,7 +17,7 @@ use gitquarry_core::storage::entities::Visibility;
 use gitquarry_core::storage::uid::Uid;
 use gitquarry_test_support::account;
 use s3db::Entity;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -95,6 +96,31 @@ async fn a_new_token_expires_after_the_default_lifetime() {
             .unwrap()
             .unwrap();
         assert_eq!(stored.expires_at, token.expires_at);
+    }
+}
+
+/// Only the default is shorter: what an admin token asks for is still granted.
+#[tokio::test]
+async fn an_admin_token_has_a_shorter_default_lifetime() {
+    for (max, default) in [(None, ADMIN_DEFAULT_LIFETIME_DAYS), (Some(7), 7)] {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = with_max(dir.path(), max);
+        let (owner, _) = alice(&ctx).await;
+        let longest = max.unwrap_or(DEFAULT_MAX_LIFETIME_DAYS);
+        for scope in [ApiScope::AdminRead, ApiScope::AdminWrite] {
+            for (lifetime, days) in [(Lifetime::Default, default), (Lifetime::Days(longest), longest)] {
+                let before = now();
+                let grant = ApiGrant {
+                    scopes: BTreeSet::from([scope]),
+                    paths: BTreeMap::new(),
+                };
+                let (token, _) = domain::pat::create_api(&ctx, &owner, "ops", BTreeMap::new(), grant, lifetime)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                expires_in(&token, before, u64::from(days));
+            }
+        }
     }
 }
 
