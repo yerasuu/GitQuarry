@@ -18,6 +18,7 @@
 //! `.conf/peer-tokens//<peer>.json`, and a directory walk drops the empty
 //! segment. Under the listed key none of them opens.
 
+use crate::backup::inventory;
 use crate::storage::Backend;
 use anyhow::{Context, Result};
 use std::collections::VecDeque;
@@ -120,6 +121,37 @@ impl KeyPages {
             self.buf.extend(page.entries);
         }
         Ok(self.buf.pop_front())
+    }
+}
+
+/// Whether nothing is stored in `backend` besides `key`. What `s3db` writes to try
+/// an endpoint out doesn't count: it holds nobody's data, and stays in the bucket
+/// when the credentials can't delete.
+///
+/// # Errors
+///
+/// The listing failed.
+pub(crate) async fn holds_at_most(backend: &dyn Backend, key: &str) -> Result<bool> {
+    let mut after = None;
+    // One object is enough to tell, unless they are all probes.
+    let mut limit = 2;
+    loop {
+        let page = backend
+            .list_page("", after.as_deref(), limit)
+            .await
+            .context("listing the bucket")?;
+        if page
+            .entries
+            .iter()
+            .any(|(found, _)| found != key && !inventory::is_probe(found))
+        {
+            return Ok(false);
+        }
+        let Some(next) = page.next_after else {
+            return Ok(true);
+        };
+        after = Some(next);
+        limit = PAGE_SIZE;
     }
 }
 

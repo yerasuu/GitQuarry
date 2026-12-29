@@ -67,6 +67,28 @@ async fn a_destination_with_a_different_data_key_is_refused() {
     );
 }
 
+/// What `s3db` tries an endpoint out with stays there when the credentials can't delete.
+#[tokio::test]
+async fn probes_left_at_a_destination_dont_hide_the_data_of_somebody_else() {
+    let src_dir = tempfile::tempdir().unwrap();
+    let dest_dir = tempfile::tempdir().unwrap();
+    let src = seeded_source(src_dir.path()).await;
+    let dest = backend(dest_dir.path());
+    for n in 0..5 {
+        put(&dest, &format!(".conf/s3-delete-probe/put-{n}"), b"probe").await;
+    }
+    put(&dest, "repos/other/refs.json", b"someone else's bucket").await;
+
+    let refused = replica::ensure_same_data_key(src.as_ref(), dest.as_ref()).await;
+    assert!(refused.is_err());
+    assert!(read(&dest, ENCRYPTION_KEY).await.is_none());
+
+    let _ = dest.delete("repos/other/refs.json").await.unwrap();
+    replica::ensure_same_data_key(src.as_ref(), dest.as_ref())
+        .await
+        .unwrap();
+}
+
 #[tokio::test]
 async fn a_non_empty_destination_without_an_encryption_config_is_refused() {
     let src_dir = tempfile::tempdir().unwrap();

@@ -9,6 +9,7 @@
 //! to an older one, so its floor follows the source's: [`replica_mark`] records
 //! which release that was.
 
+use crate::backup::pager;
 use crate::backup::replica_mark;
 use crate::crypto::Cipher;
 use crate::migrations::{self, CURRENT_DATA_VERSION, DATA_VERSION_KEY};
@@ -86,11 +87,9 @@ pub(super) async fn admit(
 /// Whether `dest` holds nothing but the encryption config, which every run puts
 /// there first.
 async fn is_new(dest: &dyn Backend) -> Result<bool> {
-    let page = dest.list_page("", None, 2).await.context("listing the destination")?;
-    Ok(page
-        .entries
-        .iter()
-        .all(|(key, _size)| key == s3db::bootstrap::ENCRYPTION_META_KEY))
+    pager::holds_at_most(dest, s3db::bootstrap::ENCRYPTION_META_KEY)
+        .await
+        .context("listing the destination")
 }
 
 /// The replica's reader floor, `None` if its data version can't be read: no

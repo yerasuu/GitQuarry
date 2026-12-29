@@ -69,7 +69,7 @@ use crate::backup::authenticate;
 use crate::backup::deletion;
 use crate::backup::heads::{self, Broken, Copied, Destination};
 use crate::backup::inventory::{self, Class, Selection};
-use crate::backup::pager::KeyPages;
+use crate::backup::pager::{self, KeyPages};
 use crate::backup::replica_floor::{self, ReplicaFloor};
 use crate::backup::replica_remains;
 use crate::backup::report::BackupRun;
@@ -137,8 +137,10 @@ pub async fn ensure_same_data_key(src: &dyn Backend, dest: &dyn Backend) -> Resu
     // No config at the destination. Empty destination: install it. Anything
     // else is some other bucket's data, and writing our config over it would
     // claim it as ours while leaving all of it unreadable.
-    let probe = dest.list_page("", None, 1).await.context("listing the destination")?;
-    if !probe.entries.is_empty() {
+    if !pager::holds_at_most(dest, key)
+        .await
+        .context("listing the destination")?
+    {
         bail!(
             "the destination already holds objects but has no {key}, so it isn't a gitquarry \
              bucket this instance can replicate into. Point the backup at an empty destination, \

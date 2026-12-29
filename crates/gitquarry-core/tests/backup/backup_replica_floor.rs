@@ -127,14 +127,19 @@ async fn a_replica_of_the_previous_release_takes_backups_until_the_floor_rises()
 }
 
 /// The replica this release starts right after the upgrade, before any push. A
-/// first run cut short leaves the encryption config alone there.
+/// first run cut short leaves the encryption config alone there, and credentials
+/// that can't delete leave what `s3db` tried the endpoint out with.
 #[tokio::test]
 async fn a_replica_started_by_this_release_follows_the_floor_of_its_source() {
-    for cut_short in [false, true] {
+    for (cut_short, probes) in [(false, 0), (true, 0), (false, 3), (true, 3)] {
         let root = tempfile::tempdir().unwrap();
         let (ctx, replica) = upgraded(root.path(), ServerSettings::default()).await;
         if cut_short {
             install_key(backend(&replica).as_ref()).await;
+        }
+        for n in 0..probes {
+            let probe = format!(".conf/s3-delete-probe/put-{n}");
+            put(backend(&replica).as_ref(), &probe, b"probe".to_vec()).await;
         }
 
         let run = scheduled(&ctx).await;
