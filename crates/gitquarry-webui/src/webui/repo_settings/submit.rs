@@ -3,7 +3,7 @@
 use super::authority::{Authority, hidden_by_deletion, needs_owner_tier, require_repo_authority};
 use super::move_repo::MoveTargets;
 use super::required_reviewers::fetch_reviewers_without_grant;
-use super::section::{mirrors_on_replica, render_settings_section, section_for_action};
+use super::section::{OpenSections, mirrors_on_replica, render_settings_section, section_for_action};
 use super::{FlashOutcome, FormChrome, Namespaces, PageChrome, RepoConfForm, RepoState, section_url};
 use crate::auth::web::{login, reauth};
 use crate::webui::guards::{Tier, guarded};
@@ -256,6 +256,7 @@ pub(crate) async fn handler_repo_conf_post(
     } else {
         None
     };
+    let open = OpenSections::to(&ctx, me.as_ref(), &name, &config).await?;
     let page = section_url(&name, section_for_action(&form.action), delivery_log.as_ref());
     let confirm = reauth::Control::for_access_change(&ctx, &headers, page).await;
     // Async (`data-async-target="#mirrors-section"`, see `crate::webui::ASYNC_HEADER`'s
@@ -365,6 +366,7 @@ pub(crate) async fn handler_repo_conf_post(
                 webhook_secret: shown_secret.as_ref(),
                 confirm: &confirm,
                 may_purge: is_admin,
+                open,
                 retry: retry_form,
                 locale,
             },
@@ -413,6 +415,7 @@ pub(crate) async fn handler_repo_conf_post(
             webhook_secret: shown_secret.as_ref(),
             confirm: &confirm,
             may_purge: is_admin,
+            open,
             retry: retry_form,
             locale,
         },

@@ -54,6 +54,57 @@ async fn sub_nav_lists_every_section_with_its_own_label() {
     }
 }
 
+/// The addresses the sidebar of `html` links, in order.
+fn sidebar_links(html: &str) -> Vec<String> {
+    let (_, sidebar) = html.split_once(r#"<nav class="settings-sidebar""#).unwrap();
+    let (sidebar, _) = sidebar.split_once("</nav>").unwrap();
+    sidebar
+        .split(r#"href=""#)
+        .skip(1)
+        .map(|link| link.split('"').next().unwrap().to_string())
+        .collect()
+}
+
+/// Each page is asked for as well: what the sidebar links and what the server
+/// opens are decided apart.
+#[tokio::test]
+async fn sub_nav_links_only_what_its_reader_can_open() {
+    let gq = Instance::new().await;
+    gq.user_with_perm("carol", Permission::Owner).await;
+    gq.user_with_perm("maria", Permission::Maintainer).await;
+    let of = |sections: &[&str]| sections.iter().map(|s| settings_url(s)).collect::<Vec<_>>();
+    let everyday = of(&["settings_reviewers", "settings_webhooks"]);
+    let owners = of(&["settings_reviewers", "settings_webhooks", "settings_danger_zone"]);
+
+    for (name, expected) in [("alice", &owners), ("carol", &owners), ("maria", &everyday)] {
+        let session = gq.login(name).await;
+        for url in expected {
+            let page = gq.get(url, Some(&session)).await;
+            assert_eq!(page.status, StatusCode::OK, "{name} {url}: {}", page.body);
+            assert_eq!(&sidebar_links(&page.body), expected, "{name} {url}");
+        }
+        // A save shows the section it was in, which they can't open by itself.
+        let saved = gq
+            .save(&session, &[("conf_action", "set_topics"), ("topics", "rust")])
+            .await;
+        assert_eq!(saved.status, StatusCode::OK, "{name}: {}", saved.body);
+        assert_eq!(&sidebar_links(&saved.body), expected, "{name}");
+    }
+    let root = gq.login("root").await;
+    let html = gq.get(&settings_url("settings"), Some(&root)).await.body;
+    assert_eq!(sidebar_links(&html).len(), 17, "{html}");
+
+    let alice = gq.login("alice").await;
+    let delete = [
+        ("conf_action", "delete_repo"),
+        ("confirm_name", REPO),
+        ("reauth", PASSWORD),
+    ];
+    gq.save(&alice, &delete).await;
+    let html = gq.get(&settings_url("settings"), Some(&alice)).await.body;
+    assert_eq!(sidebar_links(&html), of(&["settings_danger_zone"]));
+}
+
 #[tokio::test]
 async fn each_section_shows_only_its_own_form() {
     let gq = Instance::new().await;

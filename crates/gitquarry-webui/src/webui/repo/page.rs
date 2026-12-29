@@ -249,6 +249,7 @@ pub(crate) async fn handler_repo(
                 )
                 .await,
                 may_purge: me.as_ref().is_none_or(|u| u.is_admin),
+                open: repo_settings::OpenSections::to(&ctx, me.as_ref(), &name, &config).await?,
                 retry: None,
                 locale,
             },

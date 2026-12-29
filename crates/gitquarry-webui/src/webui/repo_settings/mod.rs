@@ -81,7 +81,7 @@ pub(crate) use publish_mirrors::list_publish_mirrors;
 pub(crate) use release_status::{fetch_release_links, render_linked_mirrors};
 pub(crate) use release_trash::fetch_release_trash;
 pub(crate) use required_reviewers::fetch_reviewers_without_grant;
-pub(crate) use section::{mirrors_on_replica, render_settings_section};
+pub(crate) use section::{OpenSections, mirrors_on_replica, render_settings_section};
 pub(crate) use submit::handler_repo_conf_post;
 pub(crate) use webhooks::{DeliveryLog, fetch_delivery_log};
 
@@ -534,6 +534,8 @@ pub(crate) struct PageChrome<'a> {
     pub(crate) confirm: &'a reauth::Control,
     /// Whether to offer purging a deleted repo, which only an admin may do.
     pub(crate) may_purge: bool,
+    /// What the sidebar links.
+    pub(crate) open: OpenSections,
     /// `Some(&form)` only when the just-submitted action was rejected or
     /// hit a CAS conflict — lets whichever single sub-form actually failed
     /// re-render the user's own typed values instead of the stale stored

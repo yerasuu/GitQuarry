@@ -1,9 +1,13 @@
 //! The settings tab: its sidebar and the section `?view=` picks.
 
+use super::authority::hidden_by_deletion;
 use super::{FormChrome, Namespaces, PageChrome, RepoState};
 use crate::webui::PreEscaped;
 use crate::webui::render_flash;
 use crate::webui::repo_link;
+use gitquarry_core::app::AppContext;
+use gitquarry_core::auth::access;
+use gitquarry_core::auth::entities::User;
 use gitquarry_core::backup::replica_mark;
 use gitquarry_core::storage::entities::RepoConfig;
 use maud::{Html, html};
@@ -15,10 +19,53 @@ use maud::{Html, html};
 /// # Errors
 ///
 /// The replica mark can't be read.
-pub(crate) async fn mirrors_on_replica(ctx: &gitquarry_core::app::AppContext, section: &str) -> anyhow::Result<bool> {
+pub(crate) async fn mirrors_on_replica(ctx: &AppContext, section: &str) -> anyhow::Result<bool> {
     match section {
         "settings_mirrors" | "settings_publish" => replica_mark::is_replica_cached(ctx.backend().as_ref()).await,
         _ => Ok(false),
+    }
+}
+
+/// The sections whose page opens to whoever is there, for the sidebar to link
+/// no other. Only a hint: `handler_repo` decides again on every one.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum OpenSections {
+    /// To an admin, or the holder of a bootstrap grant.
+    Every,
+    Only(&'static [&'static str]),
+}
+
+impl OpenSections {
+    /// What `me` may open of the repo at `config`, once they were let in.
+    ///
+    /// # Errors
+    ///
+    /// Their role on the repo can't be read.
+    pub(crate) async fn to(
+        ctx: &AppContext,
+        me: Option<&User>,
+        repo_name: &str,
+        config: &RepoConfig,
+    ) -> anyhow::Result<Self> {
+        let Some(me) = me.filter(|me| !me.is_admin) else {
+            return Ok(Self::Every);
+        };
+        let backend = ctx.backend();
+        let is_owner =
+            access::can_manage_repo_members_for(backend.as_ref(), &ctx.cipher, &me.username, repo_name).await?;
+        Ok(Self::Only(match (is_owner, hidden_by_deletion(config, Some(me))) {
+            (true, true) => &["settings_danger_zone"],
+            (true, false) => &["settings_reviewers", "settings_webhooks", "settings_danger_zone"],
+            (false, true) => &[],
+            (false, false) => &["settings_reviewers", "settings_webhooks"],
+        }))
+    }
+
+    fn has(self, section: &str) -> bool {
+        match self {
+            Self::Every => true,
+            Self::Only(open) => open.contains(&section),
+        }
     }
 }
 
@@ -203,6 +250,7 @@ pub(crate) fn render_settings_section(
         webhook_secret,
         confirm,
         may_purge,
+        open,
         retry,
         locale,
     } = chrome;
@@ -213,10 +261,6 @@ pub(crate) fn render_settings_section(
     // a plain page load.
     let retry_for = |action: &str| retry.filter(|f| f.action == action);
     let sections = settings_sections(repo_name, locale);
-    let tabs: Vec<(&str, String, String)> = sections
-        .iter()
-        .map(|(id, href, label)| (*id, href.clone(), label.clone()))
-        .collect();
     // Normalized once, up front, rather than matched separately by the
     // sub-nav below and the `content` dispatch further down: an
     // unrecognized `section` (a stale bookmark, a typo'd `?view=`) falls
@@ -375,7 +419,7 @@ pub(crate) fn render_settings_section(
         div class="settings-layout" {
             nav class="settings-sidebar" aria-label=(gitquarry_i18n::web::chrome::repo_settings_sidebar_nav_label(locale)) {
                 ul {
-                    @for (id, href, label) in &tabs {
+                    @for (id, href, label) in sections.iter().filter(|(id, _, _)| open.has(id)) {
                         li {
                             a class=[(active == *id).then_some("active")] aria-current=[(active == *id).then_some("page")] href=(href) { (label) }
                         }
