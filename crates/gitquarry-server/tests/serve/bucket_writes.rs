@@ -4,7 +4,6 @@
 use gitquarry_core::auth::access;
 use gitquarry_core::auth::entities::User;
 use gitquarry_core::crypto::bootstrap;
-use gitquarry_core::migrations::{Step, run_pending};
 use gitquarry_core::storage::uid::Uid;
 use gitquarry_test_support::fake_s3::FakeS3;
 use gitquarry_test_support::module_process::{free_port, listens};
@@ -12,12 +11,14 @@ use gitquarry_test_support::private_file;
 use s3db::BackendConfig;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, BufReader};
-use tokio::process::Command;
+use tokio::process::{Child, Command};
 
 const PASSPHRASE: &str = "hunter2";
+const WARNING: &str = "a test write to the bucket failed";
+/// How long the log has to stay silent for the warning not to be coming.
+const WARNING_WAIT: Duration = Duration::from_secs(5);
 
 /// The server derives its key before it serves or fails: seconds of CPU in a
 /// debug build, minutes on a machine running many at once.
@@ -70,8 +71,53 @@ async fn a_new_bucket_that_ignores_conditional_writes_is_refused_saying_so() {
     }
 }
 
-/// Starts the server over a bucket with an admin once `break_writes` is done with it,
-/// expecting a warning that says `cause` and then a server that listens.
+struct Server {
+    process: Child,
+    web: u16,
+    ssh: u16,
+}
+
+impl Server {
+    fn start(dir: &Path, config: &Path) -> Self {
+        let (web, ssh) = (free_port(), free_port());
+        let process = gitquarry(dir, config)
+            .args(["--web-bind", &format!("127.0.0.1:{web}")])
+            .args(["--ssh-bind", &format!("127.0.0.1:{ssh}")])
+            .arg("--mirrors-dir")
+            .arg(dir.join("mirrors"))
+            .spawn()
+            .unwrap();
+        Server { process, web, ssh }
+    }
+
+    /// Everything logged until both listeners are up.
+    async fn serving(&mut self) -> String {
+        let (pid, web, ssh) = (self.process.id().unwrap(), self.web, self.ssh);
+        let mut log = BufReader::new(self.process.stderr.as_mut().unwrap()).lines();
+        let mut seen = String::new();
+        let up = async {
+            while !(listens(pid, web) && listens(pid, ssh)) {
+                match tokio::time::timeout(Duration::from_millis(50), log.next_line()).await {
+                    Ok(Ok(Some(line))) => seen += &format!("{line}\n"),
+                    Ok(_) => panic!("the server stopped: {seen}"),
+                    Err(_) => {}
+                }
+            }
+            // Written from a task of its own, before or after.
+            while !seen.contains(WARNING) {
+                match tokio::time::timeout(WARNING_WAIT, log.next_line()).await {
+                    Ok(Ok(Some(line))) => seen += &format!("{line}\n"),
+                    _ => break,
+                }
+            }
+        };
+        tokio::time::timeout(STARTUP, up).await.unwrap();
+        seen
+    }
+}
+
+/// Serves a bucket with an admin, and again once `break_writes` is done with it,
+/// expecting a warning that says `cause` from that one only.
 async fn serves_and_warns(break_writes: fn(&FakeS3), cause: &str) {
     let dir = tempfile::tempdir().unwrap();
     let endpoint = FakeS3::start().await;
@@ -88,41 +134,19 @@ async fn serves_and_warns(break_writes: fn(&FakeS3), cause: &str) {
             ..Default::default()
         };
         let _ = access::put_user(backend.as_ref(), &cipher, &root, None).await.unwrap();
-        // A pending migration stops the start by itself when it can't be written.
-        let _ = run_pending(&backend, &Arc::new(cipher), Step::Contract).await.unwrap();
     }
+    // It also stores what a server can't start without, such as its ssh host keys.
+    let mut healthy = Server::start(dir.path(), &config);
+    let log = healthy.serving().await;
+    assert!(!log.contains(WARNING), "{log}");
+    healthy.process.kill().await.unwrap();
+
     break_writes(&endpoint);
-
-    let web = free_port();
-    let mut server = gitquarry(dir.path(), &config)
-        .args(["--web-bind", &format!("127.0.0.1:{web}")])
-        .args(["--ssh-bind", &format!("127.0.0.1:{}", free_port())])
-        .arg("--mirrors-dir")
-        .arg(dir.path().join("mirrors"))
-        .spawn()
-        .unwrap();
-    let mut lines = BufReader::new(server.stderr.take().unwrap()).lines();
-    let warning = tokio::time::timeout(STARTUP, async {
-        while let Some(line) = lines.next_line().await.unwrap() {
-            if line.contains("a test write to the bucket failed") {
-                return line;
-            }
-        }
-        panic!("{cause}: the server stopped, or never said that the bucket takes no writes");
-    })
-    .await
-    .unwrap();
-    assert!(warning.contains(cause), "{warning}");
-
-    tokio::time::timeout(STARTUP, async {
-        while !listens(server.id().expect("still running"), web) {
-            assert!(server.try_wait().unwrap().is_none(), "{cause}: the server stopped");
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-    })
-    .await
-    .unwrap();
-    server.kill().await.unwrap();
+    let mut server = Server::start(dir.path(), &config);
+    let log = server.serving().await;
+    let warning = log.lines().find(|line| line.contains(WARNING));
+    assert!(warning.is_some_and(|line| line.contains(cause)), "{log}");
+    assert!(server.process.try_wait().unwrap().is_none(), "{log}");
 }
 
 /// As after an upgrade over a bucket that worked, or seemed to.
