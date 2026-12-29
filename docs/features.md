@@ -72,6 +72,8 @@ The full feature list of GitQuarry as published in 0.7.0. The README carries the
   cross-instance merge requests and fine-grained tokens.
 - **Issues, boards and milestones (optional)** — a separate
   `gitquarry-tracker` process behind the repo pages, enabled by `[tracker]`.
+  An issue page lists its subtasks with their progress, and the issues that
+  block it or are related to it.
 - **Package registry (optional)** — a separate `gitquarry-artifacts` process
   serving raw files and an npm registry at `/_packages/<namespace>/...`, with
   per-owner quotas, deletes (`npm unpublish` or the API) and token scopes,

@@ -138,6 +138,22 @@ Not built:
 - Multiple named boards per repo (today one board per repo: `Board` is one object under `repos/<uid>/board`) (`Board` keyed by name instead of the current single implicit board) with independent column sets.
 - Per-board manage permission (today board management is flat `Developer+` repo-wide) — a `board_managers: Vec<String>` override list, same shape `RepoConfig`'s other override lists already use.
 
+### Subtasks and related issues
+
+The issue page lists the direct children with their progress (closed of all,
+and points when one has an estimate), and offers whoever can edit it two forms:
+file a child (`/_issues/subtasks`, only with the kinds that may hang there) and
+hang an existing issue (`/_issues/subtasks/add`, which writes the child and so
+needs its edit permission too). Closing an issue with open children warns and
+goes ahead; a parent is never closed or reopened by its children.
+
+"Related to" has no effect on either issue. It is not in `IssueMeta`: each link
+is one object, `repos/<uid>/issue-links/related/<a>-<b>` with the lower number
+first, so making one is a single write and a view costs one listing of names.
+At most 50 per issue. Below `Developer` both issues must be the actor's own and
+unlocked. Both histories record it. The links are people's data: backups carry
+them, and a fork doesn't take them.
+
 ### Issue index
 
 Derived, never authoritative: `IssueMeta` is the truth, and the index only
