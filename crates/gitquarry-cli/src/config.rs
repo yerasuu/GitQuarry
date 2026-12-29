@@ -4,10 +4,12 @@
 //! the file's entry for that host. There is deliberately no `--token` flag:
 //! a secret on the command line ends up in shell history and in every
 //! process listing. The file is `$XDG_CONFIG_HOME/gq/hosts.toml` (or
-//! `~/.config/gq/hosts.toml`); it holds tokens, so it is written 0600 in a
-//! 0700 directory and refused when group or others can read it.
+//! `~/.config/gq/hosts.toml`). An entry either holds its token or says the
+//! system keyring does; since it may hold tokens, the file is written 0600 in
+//! a 0700 directory and refused when group or others can read it.
 
 use crate::error::{Error, Result};
+use crate::keyring_store::Item;
 use reqwest::Url;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -53,23 +55,61 @@ struct HostsFile {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct HostEntry {
-    token: Token,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    token: Option<Token>,
+    /// Absent in a file written before `gq` could use the keyring, whose
+    /// tokens are all in the file.
+    #[serde(default, skip_serializing_if = "Place::is_file")]
+    store: Place,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     user: Option<String>,
+}
+
+/// Where a stored token is.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Place {
+    #[default]
+    File,
+    Keyring,
+}
+
+impl Place {
+    fn is_file(&self) -> bool {
+        *self == Place::File
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Place::File => "file",
+            Place::Keyring => "keyring",
+        }
+    }
+}
+
+/// Where `gq auth login` is asked to put the token.
+#[derive(Debug, Clone, Copy, PartialEq, clap::ValueEnum)]
+pub enum StoreChoice {
+    /// The system keyring, or the hosts file when there is none
+    Auto,
+    /// The system keyring, or fail
+    Keyring,
+    /// The hosts file, in plain text; the keyring is not contacted
+    File,
 }
 
 /// Where the token in use came from, for `gq auth status`.
 #[derive(Debug, Clone, Copy)]
 pub enum TokenSource {
     Env,
-    File,
+    Stored(Place),
 }
 
 impl TokenSource {
     pub fn as_str(self) -> &'static str {
         match self {
             TokenSource::Env => "env",
-            TokenSource::File => "file",
+            TokenSource::Stored(place) => place.as_str(),
         }
     }
 }
@@ -191,7 +231,7 @@ fn write_file(path: &Path, file: &HostsFile) -> Result<()> {
     let tmp = dir.join(format!(".hosts.toml.{}.tmp", std::process::id()));
     let written = (|| {
         let mut out = open_private(&tmp)?;
-        out.write_all(b"# Written by gq. Holds API tokens: keep it mode 0600.\n")?;
+        out.write_all(b"# Written by gq. May hold API tokens: keep it mode 0600.\n")?;
         out.write_all(body.as_bytes())?;
         out.sync_all()?;
         std::fs::rename(&tmp, path)
@@ -247,7 +287,8 @@ pub struct Credentials {
 /// # Errors
 ///
 /// `not_logged_in` when no host or no token for it is configured; `config`
-/// for an unreadable or too open file; `usage` for a bad host URL.
+/// for an unreadable or too open file, or a keyring that can't be read;
+/// `usage` for a bad host URL.
 pub fn resolve(flag: Option<&str>, allow_http: bool) -> Result<Credentials> {
     let env_token = token_from_env();
     if let (Some(host), Some(token)) = (flag, env_token.clone()) {
@@ -257,7 +298,8 @@ pub fn resolve(flag: Option<&str>, allow_http: bool) -> Result<Credentials> {
             source: TokenSource::Env,
         });
     }
-    let file = read_file(&file_path()?)?;
+    let path = file_path()?;
+    let file = read_file(&path)?;
     let host = match flag.or(file.default.as_deref()) {
         Some(host) => normalize_host(host, allow_http)?,
         None => {
@@ -272,15 +314,38 @@ pub fn resolve(flag: Option<&str>, allow_http: bool) -> Result<Credentials> {
             source: TokenSource::Env,
         });
     }
-    let entry = file.hosts.get(&host_key(&host)).ok_or_else(|| {
-        Error::not_logged_in(format!("not logged in to {}", host_key(&host)))
+    let key = host_key(&host);
+    let entry = file.hosts.get(&key).ok_or_else(|| {
+        Error::not_logged_in(format!("not logged in to {key}"))
             .with_hint("run `gq auth login --with-token < token-file`, or set GQ_TOKEN")
     })?;
     Ok(Credentials {
-        token: entry.token.clone(),
+        token: stored_token(&path, &key, entry)?,
         host,
-        source: TokenSource::File,
+        source: TokenSource::Stored(entry.store),
     })
+}
+
+fn stored_token(path: &Path, key: &str, entry: &HostEntry) -> Result<Token> {
+    match (entry.store, &entry.token) {
+        (Place::File, Some(token)) => Ok(token.clone()),
+        (Place::Keyring, None) => Item::new(path, key)
+            .load()
+            .map_err(|reason| {
+                Error::config(format!("cannot read the token for {key} from the system keyring: {reason}")).with_hint(
+                    "unlock the keyring, set GQ_TOKEN, or log in again with `gq auth login --with-token --token-store file`",
+                )
+            })?
+            .ok_or_else(|| {
+                Error::not_logged_in(format!("the system keyring no longer holds a token for {key}"))
+                    .with_hint("run `gq auth login --with-token < token-file`, or set GQ_TOKEN")
+            }),
+        (Place::File, None) | (Place::Keyring, Some(_)) => Err(Error::config(format!(
+            "the entry for {key} in {} needs either a token or store = \"keyring\"",
+            path.display()
+        ))
+        .with_hint("log in to it again")),
+    }
 }
 
 /// The host and token of `GQ_HOST` and `GQ_TOKEN` alone, for `gq mcp`: an
@@ -311,15 +376,74 @@ pub fn from_env() -> Result<Credentials> {
     })
 }
 
-/// Stores `token` for `host` and makes it the default host.
-pub fn store(host: &Url, token: Token, user: Option<String>) -> Result<PathBuf> {
+/// What [`store`] did.
+pub struct Stored {
+    pub path: PathBuf,
+    pub place: Place,
+    /// What the user should know: the keyring couldn't be used, or still
+    /// holds the token this login replaced.
+    pub note: Option<String>,
+}
+
+/// Stores `token` for `host` where `choice` says and makes it the default
+/// host. The token `host` had before is removed from wherever it was, so
+/// logging in again is what moves one between the file and the keyring.
+///
+/// # Errors
+///
+/// `config` when the file can't be read or written, or for
+/// [`StoreChoice::Keyring`] with no usable keyring.
+pub fn store(host: &Url, token: Token, user: Option<String>, choice: StoreChoice) -> Result<Stored> {
     let path = file_path()?;
     let mut file = read_file(&path)?;
     let key = host_key(host);
-    file.hosts.insert(key.clone(), HostEntry { token, user });
+    let item = Item::new(&path, &key);
+    let was_in_keyring = file.hosts.get(&key).is_some_and(|entry| entry.store == Place::Keyring);
+
+    let (place, mut note) = if choice == StoreChoice::File {
+        (Place::File, None)
+    } else {
+        match item.save(&token) {
+            Ok(()) => (Place::Keyring, None),
+            Err(reason) if choice == StoreChoice::Keyring => {
+                return Err(Error::config(format!("cannot use the system keyring: {reason}"))
+                    .with_hint("pass --token-store file to keep the token in the hosts file, in plain text"));
+            }
+            Err(reason) => (
+                Place::File,
+                Some(format!(
+                    "the system keyring can't be used ({reason}), so the token is in plain text in {}",
+                    path.display()
+                )),
+            ),
+        }
+    };
+
+    let entry = HostEntry {
+        token: (place == Place::File).then_some(token),
+        store: place,
+        user,
+    };
+    file.hosts.insert(key.clone(), entry);
     file.default = Some(key);
-    write_file(&path, &file)?;
-    Ok(path)
+    if let Err(e) = write_file(&path, &file) {
+        // No entry of the file leads to it, so `logout` could never remove it.
+        if place == Place::Keyring && !was_in_keyring {
+            let _ = item.delete();
+        }
+        return Err(e);
+    }
+    if place == Place::File
+        && was_in_keyring
+        && let Err(reason) = item.delete()
+    {
+        let left = format!("the previous token is still in the system keyring ({reason}); revoke it if unused");
+        note = Some(match note {
+            Some(note) => format!("{note}; {left}"),
+            None => left,
+        });
+    }
+    Ok(Stored { path, place, note })
 }
 
 /// The host `--host`/`GQ_HOST` named, or the file's default, for logout.
@@ -335,12 +459,25 @@ pub fn logout_target(flag: Option<&str>, allow_http: bool) -> Result<Url> {
 }
 
 /// Removes `host`'s token. Whether there was one to remove.
+///
+/// # Errors
+///
+/// `config` when the file or the keyring can't be changed; the entry then
+/// stays, so that logging out again can finish the job.
 pub fn forget(host: &Url) -> Result<bool> {
     let path = file_path()?;
     let mut file = read_file(&path)?;
     let key = host_key(host);
-    if file.hosts.remove(&key).is_none() {
+    let Some(entry) = file.hosts.remove(&key) else {
         return Ok(false);
+    };
+    if entry.store == Place::Keyring {
+        Item::new(&path, &key).delete().map_err(|reason| {
+            Error::config(format!(
+                "cannot remove the token for {key} from the system keyring: {reason}"
+            ))
+            .with_hint("unlock the keyring and log out again")
+        })?;
     }
     if file.default.as_deref() == Some(key.as_str()) {
         file.default = file.hosts.keys().next().cloned();

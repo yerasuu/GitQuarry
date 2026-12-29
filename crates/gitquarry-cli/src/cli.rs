@@ -20,7 +20,8 @@ and nothing ever prompts unless stdin is a terminal.
 
 Server: --host, else GQ_HOST, else the host last logged in to.
 Token:  GQ_TOKEN, else the token `gq auth login --with-token` stored for that host
-        in $XDG_CONFIG_HOME/gq/hosts.toml (~/.config/gq/hosts.toml), mode 0600.
+        in the system keyring, or without one in $XDG_CONFIG_HOME/gq/hosts.toml
+        (~/.config/gq/hosts.toml), mode 0600.
 Repo:   -R/--repo namespace/name, else GQ_REPO.";
 
 const EXAMPLES: &str = "\

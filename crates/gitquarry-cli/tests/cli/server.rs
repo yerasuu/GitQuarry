@@ -251,7 +251,10 @@ impl Server {
 }
 
 /// `gq` with a clean environment: nothing of the developer's own `GQ_*`
-/// or config reaches it, and stdin is never a terminal.
+/// or config reaches it, and stdin is never a terminal. The developer's
+/// keyring doesn't either: logins use the file, and D-Bus is given a dead
+/// address because without one it falls back to `/run/user/UID/bus`, the
+/// real session's.
 pub async fn run_gq(home: &Path, args: &[&str], env: &[(&str, &str)], stdin: Option<&[u8]>) -> Run {
     let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_gq"));
     command
@@ -260,6 +263,11 @@ pub async fn run_gq(home: &Path, args: &[&str], env: &[(&str, &str)], stdin: Opt
         .env("PATH", std::env::var_os("PATH").unwrap_or_default())
         .env("HOME", home)
         .env("XDG_CONFIG_HOME", home.join("config"))
+        .env("GQ_TOKEN_STORE", "file")
+        .env(
+            "DBUS_SESSION_BUS_ADDRESS",
+            format!("unix:path={}", home.join("no-bus").display()),
+        )
         .current_dir(home)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

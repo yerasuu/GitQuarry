@@ -6,6 +6,7 @@ mod client;
 mod commands;
 mod config;
 mod error;
+mod keyring_store;
 mod output;
 mod paging;
 

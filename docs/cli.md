@@ -21,7 +21,7 @@ gq auth status
 
 | Command | What it does |
 | --- | --- |
-| `gq auth login --with-token` / `status` / `logout` | Store (from stdin, checked against `/whoami`), show, forget a token |
+| `gq auth login --with-token` / `status` / `logout` | Store (from stdin, checked against `/whoami`; in the system keyring if there is one), show, forget a token |
 | `gq repo list` / `view` / `create` / `fork` / `edit` | Repos the token names; create needs `repo:admin` and an instance admin |
 | `gq code tree` / `cat` / `log` / `diff` / `search` | Read a repo at any revision; `cat --lines A:B`, `search` is a fixed string |
 | `gq search QUERY [--type repos\|merges\|commits\|code] [--repo NAME] [--namespace NS] [--status S]` | Search across the token's repos (`GET /_api/v1/search`); `--type code` needs `--repo` |
@@ -66,19 +66,46 @@ being forked or starred. A repo created before 0.7.0 answers `null` for
 backfills them.
 
 **Server and token.** The host is `--host`, else `GQ_HOST`, else the host last
-logged in to. The token is `GQ_TOKEN`, else the one stored for that host in
-`$XDG_CONFIG_HOME/gq/hosts.toml` (`~/.config/gq/hosts.toml`):
+logged in to. The token is `GQ_TOKEN`, else the one `gq auth login` stored for
+that host. `--token-store` (or `GQ_TOKEN_STORE`) says where login puts it:
+
+| Value | Where the token goes |
+|---|---|
+| `auto` (default) | The system keyring; the hosts file when there is none, with a note saying why |
+| `keyring` | The system keyring; fails when it can't be used, storing nothing |
+| `file` | The hosts file, in plain text; the keyring isn't contacted for the new token |
+
+The keyring is the Secret Service on Linux (GNOME Keyring, KWallet, KeePassXC),
+the Keychain on macOS and Credential Manager on Windows. Servers and CI rarely
+have one, so `auto` ends in the file there; set `GQ_TOKEN_STORE=file` to skip
+the attempt, and any wait for an unlock prompt. Login prints where the token
+went (`token_store` and `note` with `--json`), and `gq auth status` where the
+one in use came from: `env`, `keyring` or `file`.
+
+The hosts file is `$XDG_CONFIG_HOME/gq/hosts.toml` (`~/.config/gq/hosts.toml`):
 
 ```toml
-# Written by gq. Holds API tokens: keep it mode 0600.
+# Written by gq. May hold API tokens: keep it mode 0600.
 default = "https://git.example.com"
 
 [hosts."https://git.example.com"]
+store = "keyring"
+user = "alice"
+
+[hosts."https://git.internal"]
 token = "gqpat_..."
 user = "alice"
 ```
 
-`gq` writes it 0600 in a 0700 directory and refuses to read it when group or
+A token already in the file stays there and keeps working. To move it to the
+keyring, log in to that host again; with `--token-store file` the same moves it
+back. The previous copy is removed either way. `gq auth logout` removes the
+token from wherever it is, and fails without forgetting the host if the keyring
+is locked or out of reach. Keyring entries belong to one hosts file: move that
+file, or point `XDG_CONFIG_HOME` elsewhere, and you have to log in again. A `gq`
+from before the keyring can't read a file with `store` in it.
+
+`gq` writes the file 0600 in a 0700 directory and refuses to read it when group or
 others can. There is no `--token` flag, so a token never lands in shell
 history or a process listing, and `gq` never prints it (`--verbose` traces
 method, URL and status only). `http://` is refused except to `localhost`,

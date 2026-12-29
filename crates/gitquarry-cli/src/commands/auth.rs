@@ -1,6 +1,6 @@
 use super::Ctx;
 use crate::client::Client;
-use crate::config::{self, Token};
+use crate::config::{self, Place, StoreChoice, Token};
 use crate::error::{Error, Result};
 use crate::output;
 use clap::Subcommand;
@@ -19,6 +19,10 @@ gq can't mint a token itself. Do it on the server's /_account/pat page, where
 server, then pipe it in. It has to be an API token; a git token is refused.
 The token is checked against /_api/v1/whoami before it is stored.
 
+It goes to the system keyring, or to hosts.toml in plain text (mode 0600) when
+there is none, as on most servers and in CI; the output says which. Log in again
+to move a token from the file to the keyring, or back with --token-store file.
+
 What to give it:
   repo:read, tracker:read    look at code, merge requests and issues
   repo:write, tracker:write  change them too, except merging
@@ -35,6 +39,16 @@ Examples:
         /// Read the token from stdin (required: gq never takes a token as an argument)
         #[arg(long)]
         with_token: bool,
+        /// Where to keep the token
+        #[arg(
+            long,
+            value_enum,
+            default_value = "auto",
+            env = "GQ_TOKEN_STORE",
+            hide_env_values = true,
+            value_name = "STORE"
+        )]
+        token_store: StoreChoice,
     },
     /// Show the host, the user and the token in use, and where the token came from
     #[command(after_help = "Examples:\n  gq auth status\n  gq auth status --json")]
@@ -46,13 +60,16 @@ Examples:
 
 pub async fn run(command: Command, ctx: &Ctx) -> Result<()> {
     match command {
-        Command::Login { with_token } => login(with_token, ctx).await,
+        Command::Login {
+            with_token,
+            token_store,
+        } => login(with_token, token_store, ctx).await,
         Command::Status => status(ctx).await,
         Command::Logout => logout(ctx),
     }
 }
 
-async fn login(with_token: bool, ctx: &Ctx) -> Result<()> {
+async fn login(with_token: bool, token_store: StoreChoice, ctx: &Ctx) -> Result<()> {
     if !with_token {
         return Err(Error::usage("gq auth login needs --with-token and the token on stdin")
             .with_hint("gq auth login --host https://git.example.com --with-token < token.txt"));
@@ -86,20 +103,28 @@ async fn login(with_token: bool, ctx: &Ctx) -> Result<()> {
         .pointer("/user/username")
         .and_then(Value::as_str)
         .map(str::to_string);
-    let path = config::store(&host, token, user.clone())?;
+    let stored = config::store(&host, token, user.clone(), token_store)?;
     let body = json!({
         "host": config::host_key(&host),
         "user": user,
-        "config_file": path.display().to_string(),
+        "config_file": stored.path.display().to_string(),
+        "token_store": stored.place.as_str(),
+        "note": stored.note,
     });
     ctx.out.show(&body, |_| {
+        let place = match stored.place {
+            Place::Keyring => "the system keyring".to_string(),
+            Place::File => stored.path.display().to_string(),
+        };
         format!(
-            "Logged in to {} as {} (token stored in {})",
+            "Logged in to {} as {} (token stored in {place})",
             config::host_key(&host),
             user.as_deref().unwrap_or("?"),
-            path.display()
         )
     });
+    if let Some(note) = &stored.note {
+        ctx.out.note(&format!("note: {note}"));
+    }
     if config::env_token_set() {
         ctx.out
             .note("note: GQ_TOKEN is set and takes precedence over the stored token");
