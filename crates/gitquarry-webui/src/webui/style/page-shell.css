@@ -10,6 +10,9 @@ body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helv
              padding: var(--pad-y) var(--pad-x); border: 1px solid var(--accent); border-radius: 0 0 var(--radius-sm) 0; z-index: 10; }
 .skip-link:focus { left: 0; }
 p { line-height: var(--lh); }
+/* Clears the sticky `#topbar` (44px touch targets plus padding on a phone) for
+   whatever the browser or a script scrolls to: anchors, focus, `scrollIntoView`. */
+:root { scroll-padding-top: 4rem; }
 /* Topbar shares the same palette/weight conventions as table.header/table.tabs
    below instead of its own look, so the chrome reads as one page, not two. */
 #topbar { background: var(--bg); border-bottom: 1px solid var(--border); box-shadow: var(--shadow); position: sticky; top: 0; z-index: 5; }
