@@ -9,6 +9,7 @@ use gitquarry_core::storage::entities::Visibility;
 use gitquarry_core::storage::settings;
 use gitquarry_core::storage::uid::Uid;
 use gitquarry_test_support::PASSWORD;
+use gitquarry_test_support::namespaces::group_of;
 
 async fn audit_entries(instance: &Instance) -> Vec<AuditEntry> {
     let ctx = instance.ctx().await;
@@ -280,6 +281,78 @@ async fn token_create_refuses_what_the_account_page_would() {
     }
     let error = create("nobody", &["--scope", "account:read"]);
     assert!(error.contains("no account is called 'nobody'"), "{error}");
+}
+
+/// It names no repo, so it can be made on an instance that has none.
+#[tokio::test]
+async fn a_token_that_only_creates_repos_is_made_without_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let instance = Instance::new(dir.path(), "");
+    instance.ok(&["init"], "");
+    instance.ok(&["admin", "create", "root"], "pw");
+    let ctx = instance.ctx().await;
+    gitquarry_test_support::user(&ctx, "bob", false).await;
+    let backend = ctx.backend();
+    let (bob, _) = access::get_user(backend.as_ref(), &ctx.cipher, "bob").await.unwrap();
+    group_of(&ctx, &bob.unwrap().uid, "team", None).await;
+    let (root, _) = access::get_user(backend.as_ref(), &ctx.cipher, "root").await.unwrap();
+    group_of(&ctx, &root.unwrap().uid, "ops", None).await;
+
+    let args = |rest: &str| {
+        let line = format!("token create --user bob --show {rest}");
+        line.split(' ').map(str::to_string).collect::<Vec<_>>()
+    };
+    let run = |rest: &str| {
+        let args = args(rest);
+        instance.ok(&args.iter().map(String::as_str).collect::<Vec<_>>(), "")
+    };
+    run("--label a --scope repo:create");
+    run("--label b --scope repo:create --create-in team --create-in bob");
+    run("--label c --scope repo:create --scope repo:write --add-created");
+    let list = || instance.ok(&["token", "list", "--user", "bob"], "");
+    let rows = |list: &str| {
+        let row = |line: &str| line.split('\t').map(str::to_string).collect::<Vec<_>>();
+        let mut rows: Vec<_> = list.lines().skip(1).map(row).collect();
+        rows.sort_by(|a, b| a[2].cmp(&b[2]));
+        rows
+    };
+    let table = list();
+    assert!(table.lines().next().unwrap().ends_with("\tcreates_in"), "{table}");
+    let made = rows(&table);
+    assert_eq!((made[0][3].as_str(), made[0][8].as_str()), ("repo:create", "own"));
+    let mut places: Vec<_> = made[1][8].split(',').collect();
+    places.sort_unstable();
+    assert_eq!(places, ["bob", "team"]);
+    assert_eq!(made[2][3], "repo:write,repo:create");
+
+    for (rest, why) in [
+        (
+            "--label d --scope repo:create --create-in ops",
+            "'bob' owns no namespace called 'ops'",
+        ),
+        (
+            "--label d --scope repo:create --create-in none",
+            "'bob' owns no namespace called 'none'",
+        ),
+        (
+            "--label d --scope repo:read --create-in team",
+            "need --scope repo:create",
+        ),
+        ("--label d --add-created", "need --scope repo:create"),
+        ("--label d --scope repo:create --scope repo:write", "at least one repo"),
+        ("--label d --scope repo:create --expires-days 91", "at most 90 days"),
+    ] {
+        let args = args(rest);
+        let error = instance.refused(&args.iter().map(String::as_str).collect::<Vec<_>>(), "");
+        assert!(error.contains(why), "{rest}: {error}");
+    }
+
+    let uid = made[1][0].as_str();
+    let edit = ["token", "edit", uid, "--user", "bob", "--scope", "repo:create"];
+    let error = instance.refused(&edit, "");
+    assert!(error.contains("--yes"), "{error}");
+    instance.ok(&[&edit[..], &["--create-in", "team"]].concat(), "");
+    assert_eq!(rows(&list())[1][8], "team");
 }
 
 #[tokio::test]
