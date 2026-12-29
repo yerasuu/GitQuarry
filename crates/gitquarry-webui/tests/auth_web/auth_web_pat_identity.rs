@@ -11,7 +11,7 @@ use gitquarry_core::auth::domain::pat::{self, Lifetime};
 use gitquarry_core::auth::entities::{ApiGrant, ApiScope, PersonalAccessToken, User};
 use gitquarry_core::auth::{access, domain};
 use gitquarry_core::crypto::CompressionStrategy;
-use gitquarry_core::storage::settings;
+use gitquarry_core::storage::{audit, settings};
 use gitquarry_test_support::authenticator::{Authenticator, Key, UP, UV, live_code};
 use gitquarry_test_support::fake_idp::FakeIdp;
 use gitquarry_test_support::{PASSWORD, Page, Session, account, ctx, send, user};
@@ -394,6 +394,53 @@ async fn a_draft_opens_for_nobody_else() {
     let cookies = format!("{}; {draft}", other.cookie);
     let page = Session::get_as(&env.app, "/_account/pat?resume=1", Some(&cookies)).await;
     assert!(!page.body.contains("packages for ci"), "{}", page.body);
+}
+
+#[tokio::test]
+async fn the_audit_says_what_an_edit_was_confirmed_with() {
+    let env = Env::new().await;
+    let secret = env.set_totp("code", true).await;
+    for (name, by) in [
+        ("pass", "password"),
+        ("code", "2fa"),
+        ("key", "passkey"),
+        ("oidc", "oidc"),
+    ] {
+        let grant = ApiGrant {
+            scopes: BTreeSet::from([ApiScope::PackagesRead]),
+            ..ApiGrant::default()
+        };
+        let owner = env.user(name).await.uid;
+        let made = pat::create_api(&env.ctx, &owner, "agent", BTreeMap::new(), grant, Lifetime::Default).await;
+        let (token, _) = made.unwrap().unwrap();
+        let session = env
+            .session(name, Some(json!({ "how": "oidc", "at": unix_secs() })))
+            .await;
+        let reauth = match name {
+            "pass" => PASSWORD.to_string(),
+            "code" => live_code(&secret),
+            "key" => env.proof(&session, name).await,
+            _ => String::new(),
+        };
+        let wider = [
+            ("pat_action", "edit"),
+            ("uid", token.uid.as_str()),
+            ("label", "agent"),
+            ("packages:write", "1"),
+            ("reauth", reauth.as_str()),
+        ];
+
+        let page = session.post(&env.app, PAT, &wider).await;
+
+        assert!(page.body.contains("flash-ok"), "{name}: {}", page.body);
+        let trail = audit::list_recent(&env.ctx.backend(), &env.ctx.cipher).await.unwrap();
+        let edit = trail
+            .iter()
+            .find(|entry| entry.action == "pat.edit" && entry.target == token.uid.as_str())
+            .unwrap();
+        let detail = edit.detail.as_deref().unwrap();
+        assert!(detail.contains(&format!("widened=true by={by} ")), "{name}: {detail}");
+    }
 }
 
 #[tokio::test]

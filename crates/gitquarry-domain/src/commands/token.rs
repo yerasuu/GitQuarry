@@ -7,7 +7,7 @@ use super::{args, operator};
 use anyhow::{Context, Result, bail, ensure};
 use gitquarry_core::app::AppContext;
 use gitquarry_core::auth::access;
-use gitquarry_core::auth::domain::pat::{self, Edit, EditOutcome, Lifetime, Widening};
+use gitquarry_core::auth::domain::pat::{self, Edit, EditOutcome, EditedBy, Lifetime, Widening};
 use gitquarry_core::auth::entities::{ApiGrant, ApiScope, Permission, PersonalAccessToken, User};
 use gitquarry_core::auth::token_permissions::Permissions;
 use gitquarry_core::storage::entities::Visibility;
@@ -388,6 +388,7 @@ async fn edit(ctx: &AppContext, user: &User, uid: &str, args: Args) -> Result<()
              Add --yes to go on:\n  {}",
             edited.changes().join("\n  ")
         ),
+        EditOutcome::Denied(refused) => return Err(refused.into()),
         EditOutcome::Refused(refused) => return Err(refused.into()),
         EditOutcome::Gone => bail!("'{}' has no token {uid}", user.username),
         EditOutcome::Conflict => bail!("the token kept changing meanwhile; run the command again"),
@@ -396,7 +397,7 @@ async fn edit(ctx: &AppContext, user: &User, uid: &str, args: Args) -> Result<()
         println!("token {uid} was already so"); // stdout, not tracing, because the outcome is the CLI's answer
         return Ok(());
     }
-    record(ctx, "pat.edit", &edited.after, edited.audit_detail()).await;
+    record(ctx, "pat.edit", &edited.after, edited.audit_detail(EditedBy::Operator)).await;
     // stdout, not tracing, because the outcome is the CLI's answer
     println!("token {uid} edited:\n  {}", edited.changes().join("\n  "));
     Ok(())

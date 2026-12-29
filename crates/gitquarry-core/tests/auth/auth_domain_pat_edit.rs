@@ -6,8 +6,8 @@ use gitquarry_core::api::limits::ApiLimits;
 use gitquarry_core::app::AppContext;
 use gitquarry_core::auth::access;
 use gitquarry_core::auth::domain::pat::{
-    self, ADMIN_DEFAULT_LIFETIME_DAYS, Edit, EditError, EditOutcome, Edited, GrantError, Lifetime, LifetimeError,
-    Renewal, RenewalError, SENSITIVE_MAX_LIFETIME_DAYS, Widening,
+    self, ADMIN_DEFAULT_LIFETIME_DAYS, Edit, EditError, EditOutcome, Edited, EditedBy, GrantError, Lifetime,
+    LifetimeError, Renewal, RenewalError, SENSITIVE_MAX_LIFETIME_DAYS, Widening,
 };
 use gitquarry_core::auth::entities::{ApiGrant, ApiScope, Permission, PersonalAccessToken};
 use gitquarry_core::auth::token_permissions::Permissions;
@@ -71,7 +71,7 @@ impl Env {
             .unwrap()
     }
 
-    async fn edit(&self, token: &PersonalAccessToken, change: &Edit, widening: Widening) -> EditOutcome {
+    async fn edit(&self, token: &PersonalAccessToken, change: &Edit, widening: Widening<'_>) -> EditOutcome {
         pat::edit(&self.ctx, &self.owner, token.uid.as_str(), change, widening)
             .await
             .unwrap()
@@ -653,10 +653,10 @@ async fn the_audit_detail_holds_every_field_before_and_after_and_no_hash() {
     };
     let edited = edited(env.edit(&token, &change, Widening::Confirmed).await);
 
-    let detail = edited.audit_detail();
+    let detail = edited.audit_detail(EditedBy::Password);
     let expiry = |token: &PersonalAccessToken| token.expires_at.clone().unwrap();
     for part in [
-        format!("token={} owner={} widened=true", token.uid, env.owner),
+        format!("token={} owner={} widened=true by=password", token.uid, env.owner),
         r#"label: "agent" -> "ci""#.to_string(),
         "scopes: repo:write -> repo:read".to_string(),
         format!(r#"repo {}: developer in {{"src"}} -> none"#, env.one),

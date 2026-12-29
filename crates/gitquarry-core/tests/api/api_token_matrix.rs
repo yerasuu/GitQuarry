@@ -239,6 +239,8 @@ const CASES: &[Case] = &[
     case("list_tokens", "/tokens", ACCOUNT_READ),
     case("get_token", "/tokens/{my_token}", ACCOUNT_READ).or_admin(ADMIN_READ),
     case("get_token", "/tokens/{bobs_token}", NONE).or_admin(ADMIN_READ),
+    // What a token takes from itself, it needs nothing for.
+    case("update_token", "/tokens/{self}", EVERY),
     case("update_token", "/tokens/{my_token}", ACCOUNT_WRITE).or_admin(ADMIN_WRITE),
     case("update_token", "/tokens/{bobs_token}", NONE).or_admin(ADMIN_WRITE),
     case("revoke_token_by_uid", "/tokens/{my_token}", ACCOUNT_WRITE).or_admin(ADMIN_WRITE),

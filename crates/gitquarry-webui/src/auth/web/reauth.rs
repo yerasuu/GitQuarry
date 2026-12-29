@@ -11,6 +11,7 @@ use gitquarry_auth_crypto::totp;
 use gitquarry_core::app::AppContext;
 use gitquarry_core::app::Attempt;
 use gitquarry_core::auth::domain;
+use gitquarry_core::auth::domain::pat::EditedBy;
 use gitquarry_core::auth::entities::User;
 use gitquarry_i18n::Locale;
 use gitquarry_i18n::web::auth::{pat, security};
@@ -21,19 +22,24 @@ use std::borrow::Cow;
 /// The account password or a live code of a finished 2FA enrolment, whichever
 /// the user has handy. A pending enrolment's secret proves nothing: whoever
 /// started it has read it. A code is spent by this, as it is by a sign-in.
-async fn require_reauth(ctx: &AppContext, me: &User, attempt: &str, locale: Locale) -> Result<(), String> {
+async fn require_reauth(
+    ctx: &AppContext,
+    me: &User,
+    attempt: &str,
+    locale: Locale,
+) -> Result<EditedBy<'static>, String> {
     if let Some(hash) = me.password_hash.as_deref()
         && !attempt.is_empty()
         && gitquarry_core::auth::password::verify_password(attempt, hash).await
     {
-        return Ok(());
+        return Ok(EditedBy::Password);
     }
     let secret = me.totp_secret.as_deref().filter(|_| me.totp_enabled);
     let Some(step) = secret.and_then(|s| totp::matching_step(s, attempt)) else {
         return Err(gitquarry_i18n::shared::auth::wrong_password_or_code(locale));
     };
     match domain::user::record_totp_step(ctx, &me.username, step).await {
-        Ok(true) => Ok(()),
+        Ok(true) => Ok(EditedBy::SecondFactor),
         Ok(false) => Err(gitquarry_i18n::shared::auth::code_already_used(locale)),
         Err(e) => {
             tracing::error!(target: "webui::reauth", error = %without_contents(&e), "couldn't spend a 2FA code");
@@ -49,16 +55,21 @@ async fn require_reauth(ctx: &AppContext, me: &User, attempt: &str, locale: Loca
 /// while the login form's own limiter never sees a single attempt. The
 /// same bucket, deliberately, not a second one — guesses made here and at
 /// `/_login` are guesses at the same account and should add up.
-async fn require_reauth_throttled(ctx: &AppContext, me: &User, attempt: &str, locale: Locale) -> Result<(), String> {
+async fn require_reauth_throttled(
+    ctx: &AppContext,
+    me: &User,
+    attempt: &str,
+    locale: Locale,
+) -> Result<EditedBy<'static>, String> {
     // No per-client limit: the caller is already an authenticated session,
     // so the account's own bucket is the one that matters.
     match ctx.login_attempts.begin(None, &me.username) {
         Attempt::After(wait) => tokio::time::sleep(wait).await,
         Attempt::Refused => return Err(gitquarry_i18n::shared::auth::too_many_failed_attempts(locale)),
     }
-    require_reauth(ctx, me, attempt, locale).await?;
+    let by = require_reauth(ctx, me, attempt, locale).await?;
     ctx.login_attempts.succeeded(None, &me.username);
-    Ok(())
+    Ok(by)
 }
 
 /// [`confirm_identity`] in front of a change to what the account is known by: a
@@ -81,6 +92,7 @@ pub(crate) async fn confirm_credential_change(
     let means = Means::of(ctx, me).await;
     confirm_identity(ctx, headers, me, means, attempt.trim(), locale)
         .await
+        .map(drop)
         .map_err(|why| why.message(means, security::reauth_asks, locale))
 }
 
@@ -177,7 +189,7 @@ impl Unconfirmed {
 ///
 /// `attempt` is the form's `reauth` field: the password, a code, or the proof
 /// `passkey.js` got. It is spent here, so call this last, once nothing else
-/// can refuse the form.
+/// can refuse the form. Answers what they confirmed it with, for the audit trail.
 pub(super) async fn confirm_identity(
     ctx: &AppContext,
     headers: &HeaderMap,
@@ -185,7 +197,7 @@ pub(super) async fn confirm_identity(
     means: Means,
     attempt: &str,
     locale: Locale,
-) -> Result<(), Unconfirmed> {
+) -> Result<EditedBy<'static>, Unconfirmed> {
     if means.secret {
         // Not a wrong answer, so it doesn't count towards the lockout.
         if attempt.is_empty() {
@@ -196,13 +208,13 @@ pub(super) async fn confirm_identity(
             .map_err(Unconfirmed::Refused);
     }
     if means.oidc && login::recently_signed_in_by_oidc(ctx, headers) {
-        return Ok(());
+        return Ok(EditedBy::Oidc);
     }
     if !means.passkey || attempt.is_empty() {
         return Err(Unconfirmed::Asks);
     }
     if passkey::spend_proof(ctx, headers, me, attempt) {
-        Ok(())
+        Ok(EditedBy::Passkey)
     } else {
         Err(Unconfirmed::Refused(
             gitquarry_i18n::shared::auth::no_passkey_ceremony_in_progress(locale),

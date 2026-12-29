@@ -9,7 +9,10 @@
 mod edit;
 
 pub(crate) use edit::path_covers;
-pub use edit::{Edit, EditError, EditOutcome, Edited, Widening, covers, edit, plan_edit};
+pub use edit::{
+    Edit, EditError, EditOutcome, Edited, EditedBy, TokenRefusal, Widening, covers, covers_with_groups, edit,
+    plan_edit, preview_edit,
+};
 
 use crate::app::AppContext;
 use crate::auth::access;

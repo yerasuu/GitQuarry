@@ -2,7 +2,8 @@
 //!
 //! A secret may already be copied somewhere its owner doesn't know of, so an
 //! edit that gives it more than it has is told apart from one that doesn't:
-//! [`edit`] writes the first only for a caller that has confirmed who asks.
+//! [`edit`] writes the first only for a caller that has confirmed who asks, or
+//! for another token of the same owner that could do all of it itself.
 
 use super::{
     GrantError, Lifetime, LifetimeError, RenewalError, ceiling, check_grant, expiry_after, extended_expires_at,
@@ -11,7 +12,7 @@ use super::{
 use crate::app::AppContext;
 use crate::auth::access;
 use crate::auth::entities::{ApiGrant, Permission, PersonalAccessToken};
-use crate::auth::token_permissions::Permissions;
+use crate::auth::token_permissions::{Level, Permissions, Reach, Subject};
 use crate::storage::Cas;
 use crate::storage::audit::format_unix_secs;
 use crate::storage::uid::Uid;
@@ -81,6 +82,35 @@ impl From<LifetimeError> for EditError {
     }
 }
 
+/// Who an edit is by, for [`Edited::audit_detail`]: what whoever asked proved
+/// who they are with, or the token that asked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EditedBy<'a> {
+    /// A signed-in session and nothing else, which gives a token no more.
+    Session,
+    Password,
+    SecondFactor,
+    Passkey,
+    Oidc,
+    /// Whoever has the bucket's passphrase.
+    Operator,
+    Token(&'a Uid),
+}
+
+impl fmt::Display for EditedBy<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            EditedBy::Session => f.write_str("session"),
+            EditedBy::Password => f.write_str("password"),
+            EditedBy::SecondFactor => f.write_str("2fa"),
+            EditedBy::Passkey => f.write_str("passkey"),
+            EditedBy::Oidc => f.write_str("oidc"),
+            EditedBy::Operator => f.write_str("operator"),
+            EditedBy::Token(uid) => write!(f, "token:{uid}"),
+        }
+    }
+}
+
 /// A token before and after an [`Edit`], written or not.
 #[derive(Debug)]
 pub struct Edited {
@@ -142,9 +172,9 @@ impl Edited {
     }
 
     /// The `detail` of the `pat.edit` entry every surface writes.
-    pub fn audit_detail(&self) -> String {
+    pub fn audit_detail(&self, by: EditedBy) -> String {
         format!(
-            "token={} owner={} widened={} {}",
+            "token={} owner={} widened={} by={by} {}",
             self.after.uid,
             self.after.owner_uid,
             self.widens(),
@@ -195,22 +225,63 @@ pub(crate) fn path_covers(prefix: &str, path: &str) -> bool {
 /// and namespace it names is one `outer` names, at no lower a ceiling and with
 /// no path left out. Expiry is not looked at.
 ///
-/// The one answer to that question, for an edit that would widen a token and
-/// for a token that renews another.
+/// Like is only compared with like: a group never covers a repo named by itself,
+/// even one that is in it now, since `inner` would keep the repo once it left the
+/// group and `outer` wouldn't. Nor does it cover a group inside it here, which
+/// takes reading the groups: [`covers_with_groups`] does.
 pub fn covers(outer: &PersonalAccessToken, inner: &PersonalAccessToken) -> bool {
+    let within = |(namespace, ceiling)| outer.namespaces.get(namespace) >= Some(ceiling);
+    covers_but_namespaces(outer, inner) && inner.namespaces.iter().all(within)
+}
+
+/// [`covers`], with a group covering those inside it, at whatever depth: for one
+/// token to renew another or give it more. The ceiling that counts over a group is
+/// that of the closest one `outer` names.
+///
+/// # Errors
+///
+/// Storage or decryption failures.
+pub async fn covers_with_groups(
+    ctx: &AppContext,
+    outer: &PersonalAccessToken,
+    inner: &PersonalAccessToken,
+) -> Result<bool> {
+    if !covers_but_namespaces(outer, inner) {
+        return Ok(false);
+    }
+    for (namespace, ceiling) in &inner.namespaces {
+        if ceiling_over(ctx, outer, namespace).await? < Some(*ceiling) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+async fn ceiling_over(ctx: &AppContext, token: &PersonalAccessToken, namespace: &Uid) -> Result<Option<Permission>> {
+    if let Some(&ceiling) = token.namespaces.get(namespace) {
+        return Ok(Some(ceiling));
+    }
+    if token.namespaces.is_empty() {
+        return Ok(None);
+    }
+    let backend = ctx.backend();
+    let Some(group) = access::resolve_group_uid(backend.as_ref(), &ctx.cipher, namespace).await? else {
+        return Ok(None);
+    };
+    let outermost_first = access::ancestor_group_chain(backend.as_ref(), &ctx.cipher, &group.name).await?;
+    let mut closest_first = outermost_first.iter().rev();
+    Ok(closest_first
+        .find_map(|group| token.namespaces.get(&group.uid))
+        .copied())
+}
+
+fn covers_but_namespaces(outer: &PersonalAccessToken, inner: &PersonalAccessToken) -> bool {
     let permitted = match (&outer.api, &inner.api) {
         (None, None) => true,
         (Some(outer), Some(inner)) => outer.permits_all_of(inner),
         (Some(_), None) | (None, Some(_)) => false,
     };
-    permitted && covers_repos(outer, inner) && covers_namespaces(outer, inner)
-}
-
-fn covers_namespaces(outer: &PersonalAccessToken, inner: &PersonalAccessToken) -> bool {
-    inner
-        .namespaces
-        .iter()
-        .all(|(namespace, ceiling)| outer.namespaces.get(namespace) >= Some(ceiling))
+    permitted && covers_repos(outer, inner)
 }
 
 fn covers_repos(outer: &PersonalAccessToken, inner: &PersonalAccessToken) -> bool {
@@ -360,12 +431,88 @@ fn new_expiry(ctx: &AppContext, edited: &Edited, asked: Option<Lifetime>) -> Res
 }
 
 /// Whether [`edit`] may give the token more than it has.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Widening {
+#[derive(Debug, Clone, Copy)]
+pub enum Widening<'a> {
     Refused,
     /// The caller has confirmed that whoever asks is the token's owner, or
     /// the operator.
     Confirmed,
+    /// This token asks, which says nothing of who sends it: it gives no more
+    /// than it could do itself, nor for longer ([`TokenRefusal`]). As it is
+    /// stored now, not as some earlier request read it.
+    ByToken(&'a PersonalAccessToken),
+}
+
+/// Why a token may not give another what an [`Edit`] would.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TokenRefusal {
+    /// It is the very token that asks.
+    Itself,
+    /// Somebody else's token.
+    OtherOwner,
+    /// The one that asks doesn't hold `tokens:write`.
+    NoPermission,
+    /// The edited token would reach something the one that asks doesn't,
+    /// whether or not it already did.
+    Reach,
+    /// It would last past `until`, when the one that asks expires.
+    Outlives { until: String },
+    /// It would last past its own [`PersonalAccessToken::renewable_until`].
+    PastCut { until: String },
+}
+
+impl fmt::Display for TokenRefusal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            TokenRefusal::Itself => write!(f, "a token can't give itself more than it has"),
+            TokenRefusal::OtherOwner => write!(f, "a token can't give more to another user's"),
+            TokenRefusal::NoPermission => write!(f, "this token may not edit the owner's tokens"),
+            TokenRefusal::Reach => write!(
+                f,
+                "a token can't leave another reaching anything it doesn't reach itself"
+            ),
+            TokenRefusal::Outlives { until } => write!(
+                f,
+                "a token can't leave another lasting longer than itself, which is until {until}"
+            ),
+            TokenRefusal::PastCut { until } => write!(
+                f,
+                "an earlier edit left this token until {until} at most, and no token takes it past that"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for TokenRefusal {}
+
+/// Whether `caller` may give another token what `edited` does.
+async fn token_refusal(
+    ctx: &AppContext,
+    caller: &PersonalAccessToken,
+    edited: &Edited,
+) -> Result<Option<TokenRefusal>> {
+    let Edited { before, after } = edited;
+    // Not left to `covers`: `caller` was read before the token was, which may
+    // have been narrowed in between.
+    if caller.uid == after.uid {
+        return Ok(Some(TokenRefusal::Itself));
+    }
+    if caller.owner_uid != after.owner_uid {
+        return Ok(Some(TokenRefusal::OtherOwner));
+    }
+    let edits_tokens = |grant: &ApiGrant| Reach::from(grant).holds(Subject::Tokens, Level::Write);
+    if !caller.api.as_ref().is_some_and(edits_tokens) {
+        return Ok(Some(TokenRefusal::NoPermission));
+    }
+    if !covers_with_groups(ctx, caller, after).await? {
+        return Ok(Some(TokenRefusal::Reach));
+    }
+    let past = |limit: &Option<String>| {
+        let past = lasts_longer(after.expires_at.as_deref(), limit.as_deref());
+        limit.clone().filter(|_| past)
+    };
+    let outlives = past(&caller.expires_at).map(|until| TokenRefusal::Outlives { until });
+    Ok(outlives.or_else(|| past(&before.renewable_until).map(|until| TokenRefusal::PastCut { until })))
 }
 
 /// How [`edit`] ended. Nothing is written unless it is
@@ -376,11 +523,52 @@ pub enum EditOutcome {
     Edited(Box<Edited>),
     /// It would give the token more, with [`Widening::Refused`].
     Widens(Box<Edited>),
+    /// It would give the token more, and the one asking may not.
+    Denied(TokenRefusal),
     Refused(EditError),
     /// `owner_uid` has no such token.
     Gone,
     /// Every attempt lost its race with another write to the token.
     Conflict,
+}
+
+/// How [`edit`] would end if it wrote `token` now, writing nothing.
+///
+/// A token given more reach by another can't be renewed past the expiry of that
+/// other either ([`PersonalAccessToken::renewable_until`]): what a token was
+/// given to do for some days, or had cut to them, would otherwise go on in one
+/// it had passed it all to.
+///
+/// # Errors
+///
+/// Storage or decryption failures.
+pub async fn preview_edit(
+    ctx: &AppContext,
+    token: PersonalAccessToken,
+    change: &Edit,
+    widening: Widening<'_>,
+) -> Result<EditOutcome> {
+    let mut edited = match plan_edit(ctx, token, change) {
+        Ok(edited) => Box::new(edited),
+        Err(refused) => return Ok(EditOutcome::Refused(refused)),
+    };
+    if !edited.widens() {
+        return Ok(EditOutcome::Edited(edited));
+    }
+    match widening {
+        Widening::Refused => return Ok(EditOutcome::Widens(edited)),
+        Widening::Confirmed => {}
+        Widening::ByToken(caller) => {
+            if let Some(refused) = token_refusal(ctx, caller, &edited).await? {
+                return Ok(EditOutcome::Denied(refused));
+            }
+            let cut = edited.after.renewable_until.as_deref();
+            if edited.widens_reach() && lasts_longer(cut, caller.expires_at.as_deref()) {
+                edited.after.renewable_until.clone_from(&caller.expires_at);
+            }
+        }
+    }
+    Ok(EditOutcome::Edited(edited))
 }
 
 /// Applies `change` to the token `token_uid` of `owner_uid`, which is stored by
@@ -401,7 +589,7 @@ pub async fn edit(
     owner_uid: &Uid,
     token_uid: &str,
     change: &Edit,
-    widening: Widening,
+    widening: Widening<'_>,
 ) -> Result<EditOutcome> {
     const MAX_ATTEMPTS: u32 = 5;
     let backend = ctx.backend();
@@ -412,13 +600,10 @@ pub async fn edit(
         if &token.owner_uid != owner_uid {
             return Ok(EditOutcome::Gone);
         }
-        let edited = match plan_edit(ctx, token, change) {
-            Ok(edited) => Box::new(edited),
-            Err(refused) => return Ok(EditOutcome::Refused(refused)),
+        let edited = match preview_edit(ctx, token, change, widening).await? {
+            EditOutcome::Edited(edited) => edited,
+            other => return Ok(other),
         };
-        if widening == Widening::Refused && edited.widens() {
-            return Ok(EditOutcome::Widens(edited));
-        }
         if !edited.is_change() {
             return Ok(EditOutcome::Edited(edited));
         }

@@ -456,7 +456,7 @@ pub enum ApiScope {
     /// their tokens, the groups they may see.
     #[serde(rename = "account:read")]
     AccountRead,
-    /// Changes the owner's own account: preferences, narrowing, revoking and
+    /// Changes the owner's own account: preferences, editing, revoking and
     /// renewing their tokens, the groups they manage; implies [`Self::AccountRead`].
     #[serde(rename = "account:write")]
     AccountWrite,

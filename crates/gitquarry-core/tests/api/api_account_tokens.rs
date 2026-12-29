@@ -2,7 +2,7 @@
 //! them, through `api::router`: the owner's own tokens under `account:*`,
 //! anyone's for an instance admin under `admin:*`, never a secret or hash,
 //! no token renewing one that reaches more than it does, and none giving
-//! itself or another more than it has.
+//! itself more than it has.
 
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode, header};
@@ -643,24 +643,15 @@ async fn an_edit_narrows_each_field_at_once_and_is_audited() {
     }
 }
 
-/// Not even with a token that could do all of it: a bearer token doesn't say
-/// who sends it.
+/// What another token may give it is in `api_token_widening`.
 #[tokio::test]
-async fn no_token_gives_itself_or_another_more_than_it_has() {
+async fn no_token_gives_itself_more_than_it_has() {
     let dir = tempfile::tempdir().unwrap();
     let env = Env::new(dir.path());
     let root = env.user("root", true).await;
     let one = env.repo("root/one").await;
     let two = env.repo("root/two").await;
     let docs = BTreeSet::from(["docs".to_string()]);
-    let all = env
-        .api_token(
-            &root.uid,
-            &ApiScope::ALL,
-            BTreeMap::from([(one.clone(), Permission::Owner), (two.clone(), Permission::Owner)]),
-            BTreeMap::new(),
-        )
-        .await;
     let agent = env
         .api_token(
             &root.uid,
@@ -684,11 +675,9 @@ async fn no_token_gives_itself_or_another_more_than_it_has() {
         serde_json::json!({ "expires_days": 365 }),
         serde_json::json!({ "label": "x", "expires_days": 200 }),
     ] {
-        for caller in [&agent, &all] {
-            for uri in [format!("{uri}?dry_run=true"), uri.clone()] {
-                let page = env.call(Method::PATCH, &uri, caller, Some(&body.to_string())).await;
-                refused(&page, StatusCode::FORBIDDEN, "forbidden");
-            }
+        for uri in [format!("{uri}?dry_run=true"), uri.clone()] {
+            let page = env.call(Method::PATCH, &uri, &agent, Some(&body.to_string())).await;
+            refused(&page, StatusCode::FORBIDDEN, "forbidden");
         }
     }
     let after = env.stored(&agent).await;
@@ -745,11 +734,15 @@ async fn a_token_is_edited_by_its_owner_and_narrowed_by_an_admin() {
         ("root", target.uid.as_str())
     );
 
-    // A token may narrow itself, down to one that can't do it again.
+    // A token may narrow itself, and needs no scope for it.
     let narrow = Some(r#"{"scopes":["account:read"]}"#);
     let page = env.call(Method::PATCH, &uri, &target, narrow).await;
     assert_eq!(page.status, StatusCode::OK, "{}", page.body);
     let page = env.call(Method::PATCH, &uri, &target, rename).await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    let page = env
+        .call(Method::PATCH, &uri, &target, Some(r#"{"scopes":["account:write"]}"#))
+        .await;
     refused(&page, StatusCode::FORBIDDEN, "forbidden");
 }
 

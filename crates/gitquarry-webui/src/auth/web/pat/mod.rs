@@ -34,7 +34,7 @@ use form::{PatForm, Preset, Preview};
 use gitquarry_core::app::AppContext;
 use gitquarry_core::auth::access;
 use gitquarry_core::auth::domain;
-use gitquarry_core::auth::domain::pat::{EditOutcome, Widening};
+use gitquarry_core::auth::domain::pat::{EditOutcome, EditedBy, Widening};
 use gitquarry_core::auth::entities::{ApiGrant, PersonalAccessToken, User};
 use gitquarry_core::storage::settings;
 use gitquarry_core::storage::uid::Uid;
@@ -486,10 +486,11 @@ async fn edit_token(
             .await
             .map_err(|e| failed(&e, locale))
     };
+    let mut by = EditedBy::Session;
     let mut outcome = edit(Widening::Refused).await?;
     if matches!(outcome, EditOutcome::Widens(_)) {
         let means = Means::of(ctx, me).await;
-        reauth::confirm_identity(ctx, headers, me, means, form.reauth.trim(), locale)
+        by = reauth::confirm_identity(ctx, headers, me, means, form.reauth.trim(), locale)
             .await
             .map_err(|why| Failure::unconfirmed(why, means, t::edit_asks_identity, locale))?;
         outcome = edit(Widening::Confirmed).await?;
@@ -497,12 +498,12 @@ async fn edit_token(
     match outcome {
         EditOutcome::Edited(edited) => {
             if edited.is_change() {
-                record(ctx, me, "pat.edit", &edited.after, edited.audit_detail()).await;
+                record(ctx, me, "pat.edit", &edited.after, edited.audit_detail(by)).await;
             }
             Ok(t::token_edited(locale))
         }
         EditOutcome::Refused(refused) => Err(edit_refusal(refused, locale).into()),
         EditOutcome::Gone => Err(t::edit_gone(locale).into()),
-        EditOutcome::Widens(_) | EditOutcome::Conflict => Err(t::try_again(locale).into()),
+        EditOutcome::Widens(_) | EditOutcome::Denied(_) | EditOutcome::Conflict => Err(t::try_again(locale).into()),
     }
 }

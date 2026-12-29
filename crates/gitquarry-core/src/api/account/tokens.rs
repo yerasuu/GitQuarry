@@ -14,7 +14,9 @@ use crate::api::token_lifetime::kept_after_revoke;
 use crate::api::write::{Mode, WriteRequest, parse};
 use crate::app::AppContext;
 use crate::auth::access;
-use crate::auth::domain::pat::{self, Edit, EditError, EditOutcome, Lifetime, Renewal, RenewalError, Widening};
+use crate::auth::domain::pat::{
+    self, Edit, EditError, EditOutcome, Edited, EditedBy, Lifetime, Renewal, RenewalError, TokenRefusal, Widening,
+};
 use crate::auth::entities::{ApiGrant, ApiScope, Permission, PersonalAccessToken};
 use crate::auth::token_permissions::{Level, Permissions, Subject};
 use crate::storage::uid::Uid;
@@ -89,6 +91,15 @@ fn may(principal: &ApiPrincipal, token: &PersonalAccessToken, level: Level) -> b
         || principal.may(Subject::AdminTokens, level)
 }
 
+/// The token the path names, whoever asks.
+async fn named_token(ctx: &AppContext, uids: &PathUids) -> Result<PersonalAccessToken, ApiError> {
+    let uid = uids.get("token_uid").ok_or_else(no_such_token)?;
+    access::get_pat(ctx.backend().as_ref(), &ctx.cipher, uid.as_str())
+        .await
+        .map_err(|e| ApiError::internal(&e))?
+        .ok_or_else(no_such_token)
+}
+
 /// The token the path names, if the request may see it; anything else is
 /// the one [`no_such_token`], so a token can't learn which uids exist.
 async fn visible_token(
@@ -96,11 +107,7 @@ async fn visible_token(
     principal: &ApiPrincipal,
     uids: &PathUids,
 ) -> Result<PersonalAccessToken, ApiError> {
-    let uid = uids.get("token_uid").ok_or_else(no_such_token)?;
-    let token = access::get_pat(ctx.backend().as_ref(), &ctx.cipher, uid.as_str())
-        .await
-        .map_err(|e| ApiError::internal(&e))?
-        .ok_or_else(no_such_token)?;
+    let token = named_token(ctx, uids).await?;
     if may(principal, &token, Level::Read) {
         Ok(token)
     } else {
@@ -302,7 +309,11 @@ pub(in crate::api) async fn renew_token(
     }
     // Keeps a token from extending the life of a wider one.
     let itself = principal.token().uid == token.uid;
-    if !itself && !pat::covers(principal.token(), &token) {
+    let covered = itself
+        || pat::covers_with_groups(&ctx, principal.token(), &token)
+            .await
+            .map_err(|e| ApiError::internal(&e))?;
+    if !covered {
         return Err(forbidden(
             "this token can't renew a token that reaches more than it does",
             "renew it with itself (`POST /tokens/self/renew`) or with a token that covers it",
@@ -366,8 +377,8 @@ struct EditRepo {
 impl EditBody {
     /// # Errors
     ///
-    /// `forbidden` for a repo uid that isn't one, as for any repo the token
-    /// doesn't name, and `invalid_parameter` for one given twice.
+    /// `forbidden` for a repo uid that isn't one, as for any repo the calling
+    /// token doesn't name, and `invalid_parameter` for one given twice.
     fn into_edit(self) -> Result<Edit, ApiError> {
         let mut edit = Edit {
             label: self.label.map(|label| label.trim().to_string()),
@@ -378,7 +389,7 @@ impl EditBody {
         if let Some(repos) = self.repos {
             let mut ceilings = BTreeMap::new();
             for repo in repos {
-                let uid = parse_uid(&repo.repo_uid).ok_or_else(would_widen)?;
+                let uid = parse_uid(&repo.repo_uid).ok_or_else(|| denied(&TokenRefusal::Reach))?;
                 if let Some(paths) = repo.paths {
                     edit.paths.insert(uid.clone(), paths.unwrap_or_default());
                 }
@@ -392,13 +403,25 @@ impl EditBody {
     }
 }
 
-/// A bearer token says nothing about who sends it, so none of them can
-/// confirm an identity, as an edit that gives a secret more needs.
-fn would_widen() -> ApiError {
-    forbidden(
-        "through the API a token can only be given less: no new scope, repo, higher ceiling or path, nor a later expiry",
-        "its owner widens it on /_account/pat, confirming who they are; `POST /tokens/{token_uid}/renew` extends it",
-    )
+/// A bearer token says nothing about who sends it, so what it can't give by
+/// itself takes its owner, confirming who they are.
+fn denied(refused: &TokenRefusal) -> ApiError {
+    let hint = match refused {
+        TokenRefusal::Itself => {
+            "another of your tokens that reaches that far can give it, or you on /_account/pat, confirming who you are"
+        }
+        TokenRefusal::OtherOwner => "an instance admin only gives it less access or less time; its owner gives it more",
+        TokenRefusal::NoPermission => "use a token with `account:write`, or /_account/pat, confirming who you are",
+        TokenRefusal::Reach => {
+            "use a token that has every scope, repo, ceiling and path the other is to have, or /_account/pat, \
+             confirming who you are"
+        }
+        TokenRefusal::Outlives { .. } => {
+            "send an `expires_days` that ends sooner, or give it on /_account/pat, confirming who you are"
+        }
+        TokenRefusal::PastCut { .. } => "its owner extends it on /_account/pat, confirming who they are",
+    };
+    ApiError::new(ErrorCode::Forbidden, refused.to_string()).with_hint(hint)
 }
 
 fn edit_refused(refused: EditError) -> ApiError {
@@ -407,14 +430,14 @@ fn edit_refused(refused: EditError) -> ApiError {
             "this token has expired, and an expired token can't be edited",
             "create a new token (/_account/pat, or `gitquarry token create` on the server)",
         ),
-        // `pat::plan_edit` gives these only to an edit that widens the token.
         EditError::Expiry(
             RenewalError::PastCap { .. }
             | RenewalError::PastCut { .. }
             | RenewalError::NoCreationTime
             | RenewalError::Expired,
         )
-        | EditError::RiskLifetime { .. } => would_widen(),
+        | EditError::RiskLifetime { .. } => ApiError::new(ErrorCode::Forbidden, refused.to_string())
+            .with_hint("send fewer `expires_days`, or create a new token on /_account/pat"),
         EditError::GitToken
         | EditError::Label(_)
         | EditError::Path(_)
@@ -423,11 +446,48 @@ fn edit_refused(refused: EditError) -> ApiError {
     }
 }
 
-/// `PATCH /_api/v1/tokens/{token_uid}`: gives one of the owner's own tokens
-/// another label, less reach or less time, with `account:write`, keeping its
-/// secret; answers it as it is then. An instance admin takes reach and time
-/// from anyone's with `admin:write`, and leaves its label to its owner. Never
-/// more than it has, whatever the calling token holds.
+/// The edit as it ended, or the answer to one that didn't.
+fn landed(outcome: EditOutcome) -> Result<Edited, ApiError> {
+    match outcome {
+        EditOutcome::Edited(edited) => Ok(*edited),
+        EditOutcome::Denied(refused) => Err(denied(&refused)),
+        // Only what `Widening::Refused` answers, which nothing here asks for.
+        EditOutcome::Widens(_) => Err(denied(&TokenRefusal::Reach)),
+        EditOutcome::Refused(refused) => Err(edit_refused(refused)),
+        EditOutcome::Gone => Err(no_such_token()),
+        EditOutcome::Conflict => Err(edit_conflict("token")),
+    }
+}
+
+/// The token to edit, if the request may edit it at all: the calling one, any
+/// of its owner's with `account:write`, and anyone's with an instance admin's
+/// `admin:write`.
+async fn editable_token(
+    ctx: &AppContext,
+    principal: &ApiPrincipal,
+    uids: &PathUids,
+) -> Result<PersonalAccessToken, ApiError> {
+    if uids.get("token_uid").as_ref() == Some(&principal.token().uid) {
+        return named_token(ctx, uids).await;
+    }
+    require_any(principal, Subject::Tokens, Subject::AdminTokens, Level::Write)?;
+    let token = visible_token(ctx, principal, uids).await?;
+    if may(principal, &token, Level::Write) {
+        Ok(token)
+    } else {
+        Err(forbidden(
+            "editing a token needs `account:write`, and another user's an instance admin's `admin:write`",
+            "the token's owner edits it on /_account/pat",
+        ))
+    }
+}
+
+/// `PATCH /_api/v1/tokens/{token_uid}`: changes one of the owner's own tokens
+/// with `account:write`, keeping its secret; answers it as it is then. It gets
+/// more only from another token that reaches all it is left with and lasts as
+/// long ([`TokenRefusal`]). The calling token takes from itself with no
+/// particular scope, as it may revoke itself. An instance admin takes reach and
+/// time from anyone's with `admin:write`, and leaves its label to its owner.
 pub(in crate::api) async fn edit_token(
     State(ctx): State<Arc<AppContext>>,
     principal: ApiPrincipal,
@@ -436,14 +496,7 @@ pub(in crate::api) async fn edit_token(
     headers: HeaderMap,
     write: WriteRequest,
 ) -> Result<Response, ApiError> {
-    require_any(&principal, Subject::Tokens, Subject::AdminTokens, Level::Write)?;
-    let token = visible_token(&ctx, &principal, &uids).await?;
-    if !may(&principal, &token, Level::Write) {
-        return Err(forbidden(
-            "editing a token needs `account:write`, and another user's an instance admin's `admin:write`",
-            "the token's owner edits it on /_account/pat",
-        ));
-    }
+    let token = editable_token(&ctx, &principal, &uids).await?;
     let own = token.owner_uid == principal.user().uid;
     let (ctx, principal, headers) = (&ctx, &principal, &headers);
     let response = write
@@ -456,30 +509,24 @@ pub(in crate::api) async fn edit_token(
                 ));
             }
             if_match.check(&token_resource(headers, principal, &token).etag()?)?;
+            let by = Widening::ByToken(principal.token());
             let edited = match mode {
-                Mode::DryRun => {
-                    let edited = pat::plan_edit(ctx, token, &change).map_err(edit_refused)?;
-                    if edited.widens() {
-                        return Err(would_widen());
+                Mode::DryRun => landed(
+                    pat::preview_edit(ctx, token, &change, by)
+                        .await
+                        .map_err(|e| ApiError::internal(&e))?,
+                )?,
+                Mode::Apply => {
+                    let outcome = pat::edit(ctx, &token.owner_uid, token.uid.as_str(), &change, by)
+                        .await
+                        .map_err(|e| ApiError::internal(&e))?;
+                    let edited = landed(outcome)?;
+                    if edited.is_change() {
+                        let detail = Some(edited.audit_detail(EditedBy::Token(&principal.token().uid)));
+                        audit::record_account(ctx, principal, "pat.edit", token.uid.as_str(), detail).await;
                     }
                     edited
                 }
-                Mode::Apply => match pat::edit(ctx, &token.owner_uid, token.uid.as_str(), &change, Widening::Refused)
-                    .await
-                    .map_err(|e| ApiError::internal(&e))?
-                {
-                    EditOutcome::Edited(edited) => {
-                        if edited.is_change() {
-                            let detail = Some(edited.audit_detail());
-                            audit::record_account(ctx, principal, "pat.edit", token.uid.as_str(), detail).await;
-                        }
-                        *edited
-                    }
-                    EditOutcome::Widens(_) => return Err(would_widen()),
-                    EditOutcome::Refused(refused) => return Err(edit_refused(refused)),
-                    EditOutcome::Gone => return Err(no_such_token()),
-                    EditOutcome::Conflict => return Err(edit_conflict("token")),
-                },
             };
             token_resource(headers, principal, &edited.after).tagged(StatusCode::OK)
         })

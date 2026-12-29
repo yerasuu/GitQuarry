@@ -154,7 +154,7 @@ pub(super) fn account() -> Vec<(&'static str, Value)> {
                     "scopes": {
                         "type": "array",
                         "items": reference("Scope"),
-                        "description": "Every scope it is to keep. Refused for a git token.",
+                        "description": "Every scope it is to have. Refused for a git token.",
                     },
                     "repos": {
                         "type": "array",
@@ -166,13 +166,13 @@ pub(super) fn account() -> Vec<(&'static str, Value)> {
                                 "paths": {
                                     "type": ["array", "null"],
                                     "items": text(),
-                                    "description": "The path list it keeps; the present one when absent, the whole repo when `null`.",
+                                    "description": "The path list it is to have; the present one when absent, the whole repo when `null`.",
                                 },
                             }),
                         ),
-                        "description": "Every repo it is to keep.",
+                        "description": "Every repo it is to have.",
                     },
-                    "expires_days": { "type": "integer", "minimum": 1, "description": "Days from now it expires, no later than it would." },
+                    "expires_days": { "type": "integer", "minimum": 1, "description": "Days from now it expires; later than it would, no later than this token does." },
                 }),
             ),
         ),

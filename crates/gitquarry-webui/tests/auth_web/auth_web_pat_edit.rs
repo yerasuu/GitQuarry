@@ -212,7 +212,7 @@ async fn each_field_is_narrowed_without_a_password() {
     assert!(stored.expires_at < token.expires_at);
     let edits = env.edits().await;
     assert_eq!(edits.len(), 1);
-    assert!(edits[0].contains("widened=false"), "{edits:?}");
+    assert!(edits[0].contains("widened=false by=session "), "{edits:?}");
 }
 
 #[tokio::test]
@@ -261,7 +261,12 @@ async fn giving_more_asks_for_the_password_and_keeps_the_form_until_it_is_right(
         let edits = env.edits().await;
         assert_eq!(edits.len(), before + 1, "{edits:?}");
     }
-    assert!(env.edits().await.iter().all(|detail| detail.contains("widened=true")));
+    assert!(
+        env.edits()
+            .await
+            .iter()
+            .all(|detail| detail.contains("widened=true by=password "))
+    );
 }
 
 /// A session can't be used to guess the password past the limit of the login.

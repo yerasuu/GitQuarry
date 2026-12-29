@@ -92,20 +92,22 @@ Examples:
         #[command(flatten)]
         page: PageArgs,
     },
-    /// Give a token of yours another label, less access or less time; its secret stays (account:write)
+    /// Change a token of yours, giving it no more than this one has; its secret stays (account:write)
     #[command(after_help = "\
 Changes what is given and leaves the rest. Any --repo, or any --scope, takes
 the place of all the token has; --path takes the place of one repo's paths.
-Only less than the token has now: a new scope or repo, a higher tier, a path
-outside its own or a later expiry is refused, whatever this token holds.
-To give a token more, open /_account/pat, which asks who you are; to extend
-it, `gq token renew`. A git token has no scopes or paths, and an expired token
-can't be edited. `gq token view UID` shows what it has. An instance admin with
-admin:write takes access or time from anyone's token, and leaves its label.
+A new scope or repo, a higher tier, another path or a later expiry is refused
+unless this token has all that the other ends up with and expires no sooner.
+No token gives itself more, though it takes from itself with no scope. For the
+rest open /_account/pat, which asks who you are. A git token has no scopes or
+paths, and an expired token can't be edited. `gq token view UID` shows what it
+has. An instance admin with admin:write takes access or time from anyone's
+token, and leaves its label.
 
 Examples:
   gq token edit <uid> --label ci
   gq token edit <uid> --scope repo:read --expires-days 7 --dry-run
+  gq token edit <uid> --repo team/web:developer --repo team/api:reporter
   gq token edit <uid> --repo team/web:reporter --path team/web:docs")]
     Edit {
         /// The token's uid, as `gq token list` shows it
@@ -113,16 +115,16 @@ Examples:
         /// Its new label
         #[arg(long, value_name = "TEXT")]
         label: Option<String>,
-        /// A scope it keeps, such as repo:read; repeat for each one
+        /// A scope it is to have, such as repo:read; repeat for each one
         #[arg(long = "scope", value_name = "SCOPE")]
         scopes: Vec<String>,
-        /// A repo it keeps, by uid or namespace/name, and the most it may do there; repeat for each one
+        /// A repo it is to have, by uid or namespace/name, and the most it may do there; repeat for each one
         #[arg(long = "repo", value_name = "REPO:TIER", value_parser = parse_repo_tier)]
         repos: Vec<(String, Tier)>,
-        /// A path it keeps in a repo, by uid or namespace/name; repeat for each one
+        /// A path it is to have in a repo, by uid or namespace/name; repeat for each one
         #[arg(long = "path", value_name = "REPO:PATH", value_parser = parse_repo_path)]
         paths: Vec<(String, String)>,
-        /// Days from now the token expires, no later than it would
+        /// Days from now the token expires, no later than this one if that is later than it would
         #[arg(long, value_name = "N")]
         expires_days: Option<u32>,
         #[command(flatten)]
@@ -132,7 +134,8 @@ Examples:
     #[command(after_help = "\
 Sets the expiry, it doesn't add to it: fewer days than the token has left
 shorten it. The server refuses more days than its maximum lifetime, and never
-renews past the token's creation plus that maximum. Scopes, repos and paths
+renews past the token's creation plus that maximum, nor past the expiry an edit
+cut it to. Scopes, repos and paths
 never change. An expired token can't renew itself: mint a
 new one on /_account/pat, or with `gitquarry token create` on the server.
 

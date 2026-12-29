@@ -309,7 +309,7 @@ async fn token_edit_changes_what_is_given_and_asks_before_giving_more() {
     let entries = audit_entries(&instance).await;
     let edits: Vec<_> = entries.iter().filter(|e| e.action == "pat.edit").collect();
     assert_eq!(edits.len(), 2);
-    let widened = |entry: &&AuditEntry| entry.detail.as_deref().unwrap().contains("widened=true");
+    let widened = |entry: &&AuditEntry| entry.detail.as_deref().unwrap().contains("widened=true by=operator ");
     assert_eq!(edits.iter().copied().filter(|e| widened(e)).count(), 1);
     assert!(edits.iter().all(|e| e.actor == "operator" && e.target == uid));
 }
