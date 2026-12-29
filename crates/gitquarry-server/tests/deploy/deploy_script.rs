@@ -16,6 +16,11 @@ fn write_mode(path: &Path, text: &str, mode: u32) {
 /// Runs a deploy whose `deploy.conf` has `mode`, and returns its exit code,
 /// its output and what reached `docker`, one argument per line.
 fn deploy(mode: u32, env: &[(&str, &str)]) -> (Option<i32>, String, String) {
+    deploy_with(mode, env, "")
+}
+
+/// As `deploy`, with `extra` lines at the end of `deploy.conf`.
+fn deploy_with(mode: u32, env: &[(&str, &str)], extra: &str) -> (Option<i32>, String, String) {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     let shown = root.display();
@@ -38,7 +43,8 @@ fn deploy(mode: u32, env: &[(&str, &str)]) -> (Option<i32>, String, String) {
              SMOKE_REPO=deploy/canary\n\
              RUNTIME_COMPOSE_FILE={shown}/compose.yml\n\
              RUNTIME_TRAEFIK_FILE={shown}/traefik.yml\n\
-             RUNTIME_HOST=git.example.com\n"
+             RUNTIME_HOST=git.example.com\n\
+             {extra}"
         ),
         mode,
     );
@@ -80,6 +86,29 @@ fn a_config_readable_by_everyone_is_refused() {
         let (code, text, _) = deploy(mode, &[]);
         assert_eq!(code, Some(1), "{mode:o}: {text}");
     }
+}
+
+#[test]
+fn a_bad_external_modules_list_is_refused_before_anything_runs() {
+    let cases = [
+        (
+            "EXTERNAL_MODULES=tracker,ci\n",
+            "EXTERNAL_MODULES may list only tracker, artifacts and federation",
+        ),
+        (
+            "RUNTIME_MODULES=tracker,artifacts\nEXTERNAL_MODULES=artifacts\n",
+            "artifacts is in both RUNTIME_MODULES and EXTERNAL_MODULES",
+        ),
+    ];
+    for (extra, error) in cases {
+        let (code, text, docker) = deploy_with(0o600, &[], extra);
+        assert_eq!(code, Some(2), "{text}");
+        assert!(text.contains(error), "{text}");
+        assert!(docker.is_empty(), "{docker}");
+    }
+    // A valid pair gets as far as the fetch.
+    let (code, text, _) = deploy_with(0o600, &[], "RUNTIME_MODULES=tracker\nEXTERNAL_MODULES=federation\n");
+    assert_eq!(code, Some(1), "{text}");
 }
 
 #[test]

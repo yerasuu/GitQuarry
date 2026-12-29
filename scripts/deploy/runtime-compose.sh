@@ -15,6 +15,8 @@
 #                         Each colour
 #                         runs them on its own image, in its core's network
 #                         namespace; stop-modules/start-modules move them.
+#                         One run outside this adapter goes in deploy.sh's
+#                         EXTERNAL_MODULES instead.
 #
 # The release dir must hold `gitquarry-image.tar`, a `docker save` of
 # `gitquarry:X.Y.Z` (the tag without its `v`). Images are never removed here,

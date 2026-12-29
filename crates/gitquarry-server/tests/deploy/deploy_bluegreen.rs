@@ -123,11 +123,11 @@ start)
     done
     ;;
 stop)
-    stop_pid "$R/$1/tracker.pid"
+    [ -z "${RUNTIME_MODULES:-}" ] || stop_pid "$R/$1/tracker.pid"
     stop_pid "$R/$1/pid"
     ;;
 stop-modules)
-    stop_pid "$R/$1/tracker.pid"
+    [ -z "${RUNTIME_MODULES:-}" ] || stop_pid "$R/$1/tracker.pid"
     ;;
 start-modules)
     start_modules "$1" "$2"
@@ -955,6 +955,47 @@ async fn an_enabled_module_missing_from_runtime_modules_stops_the_deploy_before_
     assert!(!calls.contains("start") && !calls.contains("stop"), "{calls}");
     assert_eq!(f.state("active"), "blue");
     assert!(f.wait_ready(f.ports.blue_web), "blue stopped serving");
+}
+
+/// The tracker blue was bootstrapped with stands for one run outside the
+/// adapter: the config points both colours at it, and the deploy, with no
+/// `RUNTIME_MODULES`, must accept it and leave it running.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_enabled_module_in_external_modules_is_not_required_of_the_adapter() {
+    if !tools_available() {
+        return;
+    }
+    let f = Fixture::new(Instance::Tracker).await;
+    f.bootstrap();
+    f.edit_config(
+        "RUNTIME_MODULES=tracker\n",
+        "RUNTIME_MODULES=\nEXTERNAL_MODULES=tracker,artifacts\n",
+    );
+    // Blue has read its config already. Green's core takes it as written:
+    // the running tracker's port, and an internal one blue does not hold.
+    let config = f.root().join("gitquarry.toml");
+    let moved: String = read(&config)
+        .lines()
+        .map(|line| match line.split_once(" = ") {
+            Some(("internal_bind", _)) => format!("internal_bind = \"127.0.0.1:{}\"\n", f.ports.green_internal),
+            Some(("tracker_url", _)) => format!("tracker_url = \"http://127.0.0.1:{}\"\n", f.ports.blue_module),
+            _ => format!("{line}\n"),
+        })
+        .collect();
+    gitquarry_test_support::private_file::write_private(&config, moved).unwrap();
+
+    let run = f.deploy(&["--tag", "v1.1.0", "--watch-minutes", "0"]);
+
+    assert_eq!(run.code, Some(0), "{}", run.text);
+    assert!(
+        run.text
+            .contains("EXTERNAL_MODULES in deploy.conf lists modules gitquarry.toml does not enable: artifacts"),
+        "{}",
+        run.text
+    );
+    assert_eq!(f.state("active"), "green");
+    assert!(f.module_pid("blue").is_some(), "the external tracker was stopped");
+    assert!(f.module_pid("green").is_none(), "the adapter started a tracker");
 }
 
 /// Waits for the flip to green, then kills green, as a crash inside the

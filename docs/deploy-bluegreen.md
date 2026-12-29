@@ -90,10 +90,10 @@ Rolling (the default):
    `not initialised` and passes. Any `fail` line (exit 1) refuses the
    release; its `warn` and `fail` lines are shown, never a secret value.
    A release older than the command fails this gate too.
-   A module `gitquarry.toml` enables and `RUNTIME_MODULES` leaves out also
-   refuses the release; one listed there and not enabled is a warning. With an
-   adapter other than `runtime-compose.sh` and no `RUNTIME_MODULES` in
-   `deploy.conf`, the first is a warning too.
+   A module `gitquarry.toml` enables and neither `RUNTIME_MODULES` nor
+   `EXTERNAL_MODULES` lists also refuses the release; one listed and not
+   enabled is a warning. With an adapter other than `runtime-compose.sh` and
+   no `RUNTIME_MODULES` in `deploy.conf`, the first is a warning too.
 5. **Data revisions.** `gitquarry migrate` (dry run) with the new binary:
    its data revision and the bucket's reader floor; a binary that can't read
    the bucket fails here. The previous release's revision comes from
@@ -176,6 +176,7 @@ the deploy user.
 | `SMOKE_WEB_UI` | `yes` | `no` for an instance with `[web] enabled = false`: smoke.sh runs with `--no-web-ui` |
 | `SMOKE_SSH_KEY`, `SMOKE_HTTP_TOKEN`, `SMOKE_HTTP_USER`, `SMOKE_HTTP_PASSWORD` | from the environment | smoke.sh's credentials; passed to smoke.sh only |
 | `AUDIT_CMD`, `RUNNER_CMD` | empty | the hooks below |
+| `EXTERNAL_MODULES` | empty | enabled modules that run outside the adapter (see Modules); any of `tracker`, `artifacts`, `federation`, comma-separated, none also in `RUNTIME_MODULES` (exit 2) |
 | `RUNTIME_*` | | exported as they are to the adapter and `FETCH` |
 
 Nothing is printed with `set -x`, no environment is dumped, the smoke
@@ -373,7 +374,13 @@ before the deploy; a failure there is exit 4.
 
 1. `deploy.conf`: `RUNTIME_MODULES=` with the modules the instance runs, any
    of `tracker`, `artifacts` and `federation`, comma-separated (the adapter
-   rejects anything else).
+   rejects anything else). An enabled module that runs outside the adapter (on
+   another host, or as a service of its own) goes in `EXTERNAL_MODULES`
+   instead. No deploy starts, stops, upgrades or rolls back such a module:
+   that is the operator's, including never running two releases of it at once,
+   and both colours must be able to reach it. Do not run it as one of the
+   compose file's module services, which `stop` and `stop-modules` stop
+   whether listed or not.
 2. Their `gitquarry-tracker.toml`, `gitquarry-artifacts.toml` and
    `gitquarry-federation.toml` next to `gitquarry.toml`, as for
    `docker-compose.hub.yml`; `gitquarry.toml` holds the matching sections with the same
@@ -400,6 +407,9 @@ reads the target port per connection stands in for the proxy:
   start, naming neither passphrase;
 - an enabled module that `RUNTIME_MODULES` leaves out stops it at the same
   point, and a listed one that isn't enabled only warns;
+- an enabled module in `EXTERNAL_MODULES` passes that check and is left running
+  through a good deploy (`deploy_script.rs` covers an unknown name and one in
+  both lists);
 - a release whose `/_readyz` answers 503 (a configured tracker that is down)
   is stopped before the flip, the old colour kept serving;
 - a crash in the watch window rolls back to the old colour;

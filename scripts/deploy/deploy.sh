@@ -176,6 +176,7 @@ SMOKE_TIMEOUT=30
 SMOKE_WEB_UI=yes
 AUDIT_CMD=
 RUNNER_CMD=
+EXTERNAL_MODULES=
 
 # Smoke credentials live only in these unexported variables and reach
 # smoke.sh alone; the runtime, fetch and hook commands never inherit them.
@@ -232,6 +233,7 @@ while IFS= read -r cf_text || [ -n "$cf_text" ]; do
     SMOKE_HTTP_PASSWORD) D_SMOKE_HTTP_PASSWORD=$cf_value ;;
     AUDIT_CMD) AUDIT_CMD=$cf_value ;;
     RUNNER_CMD) RUNNER_CMD=$cf_value ;;
+    EXTERNAL_MODULES) EXTERNAL_MODULES=$cf_value ;;
     RUNTIME_*)
         case "$cf_key" in
         *[!A-Z0-9_]*) die_usage "config line $cf_line has an invalid key" ;;
@@ -242,6 +244,21 @@ while IFS= read -r cf_text || [ -n "$cf_text" ]; do
     esac
 done <"$CONFIG"
 [ -n "$WATCH_ARG" ] && WATCH_MINUTES=$WATCH_ARG
+
+set -f
+old_ifs=$IFS
+IFS=,
+for cf_value in $EXTERNAL_MODULES; do
+    case "$cf_value" in
+    tracker | artifacts | federation) ;;
+    *) die_usage "EXTERNAL_MODULES may list only tracker, artifacts and federation" ;;
+    esac
+    case ",${RUNTIME_MODULES:-}," in
+    *",$cf_value,"*) die_usage "$cf_value is in both RUNTIME_MODULES and EXTERNAL_MODULES" ;;
+    esac
+done
+IFS=$old_ifs
+set +f
 
 need_abs() {
     case "$2" in
@@ -337,7 +354,7 @@ deploy: plan for $TAG ($mode), now serving $OLD on $OLD_TAG
   1. fetch $TAG into a fresh temp dir and verify it with verify-release.sh against $SIGNERS
   2. install it through the runtime adapter, keeping every earlier release
   3. read compat from tag-changelog/$TAG.md at the verified commit; refuse stop-the-world without --stop-the-world
-  4. check the configuration with the new binary (gitquarry config check), and RUNTIME_MODULES against it
+  4. check the configuration with the new binary (gitquarry config check), and the modules deploy.conf lists against it
   5. read the data revision and reader floor with the new binary (gitquarry migrate, dry run)
 PLAN
     if [ "$STW" = 1 ]; then
@@ -531,26 +548,35 @@ wait_ready() {
     done
 }
 
-# Holds RUNTIME_MODULES to the module sections `config check` just reported in
-# $WORK/rt.out. A module left out of it is never started, which otherwise only
-# shows once the new colour's /_readyz times out, with the old modules already
-# stopped. One listed without its section is only a warning: core never calls it.
+# Holds RUNTIME_MODULES and EXTERNAL_MODULES to the module sections `config
+# check` just reported in $WORK/rt.out. A module left out of both is taken to
+# be one nobody starts, which otherwise only shows once the new colour's
+# /_readyz times out, with the old modules already stopped. One listed without
+# its section is only a warning: core never calls it.
 check_modules() {
     cm_missing=
     cm_unused=
+    cm_unused_external=
     for cm_module in tracker artifacts federation; do
         cm_listed=0
         case ",${RUNTIME_MODULES:-}," in
         *",$cm_module,"*) cm_listed=1 ;;
         esac
+        cm_external=0
+        case ",$EXTERNAL_MODULES," in
+        *",$cm_module,"*) cm_external=1 ;;
+        esac
         if grep -Fqx "ok $cm_module: [$cm_module] valid" "$WORK/rt.out"; then
-            [ "$cm_listed" = 1 ] || cm_missing="$cm_missing $cm_module"
+            [ "$cm_listed$cm_external" != 00 ] || cm_missing="$cm_missing $cm_module"
         elif grep -Fqx "ok $cm_module: [$cm_module] absent" "$WORK/rt.out"; then
             [ "$cm_listed" = 0 ] || cm_unused="$cm_unused $cm_module"
+            [ "$cm_external" = 0 ] || cm_unused_external="$cm_unused_external $cm_module"
         fi
     done
     [ -z "$cm_unused" ] ||
         say "warning: RUNTIME_MODULES in deploy.conf lists modules gitquarry.toml does not enable:$cm_unused"
+    [ -z "$cm_unused_external" ] ||
+        say "warning: EXTERNAL_MODULES in deploy.conf lists modules gitquarry.toml does not enable:$cm_unused_external"
     [ -n "$cm_missing" ] || return 0
     # Another adapter may start its modules without this key, so leaving it
     # out means "none" only to runtime-compose.sh.
