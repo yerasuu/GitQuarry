@@ -9,7 +9,7 @@ use super::fields::{FieldChoices, IssueField};
 use super::when;
 use crate::webui::PreEscaped;
 use crate::webui::repo::components::{label_pill, unreadable_notice};
-use crate::webui::repo_link;
+use crate::webui::{icons, repo_link};
 use gitquarry_core::storage::entities::RepoConfig;
 use gitquarry_i18n::Locale;
 use gitquarry_i18n::web::repo::issues as t;
@@ -76,8 +76,9 @@ impl Sidebar<'_> {
                 h3 class="sidebar-field-title" { (heading) }
                 @if let Some(picker) = picker {
                     details class="picker" {
-                        summary {
+                        summary title=(t::sidebar_edit_field(self.locale, heading)) {
                             span class="sidebar-field-value" { (value) }
+                            span class="picker-pencil" { (icons::pencil()) }
                             span class="sr-only" { " " (t::sidebar_edit(self.locale)) }
                         }
                         (picker)
@@ -227,7 +228,7 @@ impl Sidebar<'_> {
             self.form(
                 field,
                 html! {
-                    input name=(name) size="24" value=(value) aria-label=(hint) placeholder=(hint);
+                    input type="text" name=(name) size="24" value=(value) aria-label=(hint) placeholder=(hint);
                 },
             )
         })

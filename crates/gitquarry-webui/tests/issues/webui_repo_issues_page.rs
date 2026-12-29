@@ -194,3 +194,19 @@ async fn dates_read_as_elapsed_time_with_the_exact_stamp_on_hover() {
         "{html}"
     );
 }
+
+#[tokio::test]
+async fn only_who_can_edit_sees_that_a_side_field_is_editable() {
+    let f = tracker_fixture(&[]).await;
+    let number = new_issue(&f).await;
+    let (app, alice) = login(&f, "alice", Some(Permission::Developer)).await;
+    let (_, bob) = login(&f, "bob", None).await;
+
+    let html = page(&app, &alice, number, "").await;
+    assert!(html.contains(r#"<summary title="change priority">"#), "{html}");
+    assert!(html.contains(r#"<span class="picker-pencil"><svg"#), "{html}");
+
+    let html = page(&app, &bob, number, "").await;
+    assert!(!html.contains("picker-pencil"), "{html}");
+    assert!(!html.contains(r#"title="change priority""#), "{html}");
+}

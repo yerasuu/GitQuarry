@@ -5,10 +5,9 @@
 //! and uses `currentColor` so it inherits whatever color context it's
 //! dropped into — no new CSS variable needed, keeps the existing palette.
 //!
-//! Every icon here is always paired with visible adjacent text (a repo
-//! name, a badge label, a button's own text) — never icon-only — so each
-//! one is `aria-hidden="true" focusable="false"` rather than carrying its
-//! own accessible name.
+//! Each one is `aria-hidden="true" focusable="false"`: the name comes from
+//! the adjacent text, which a control showing only the icon still has to
+//! carry (`.sr-only`).
 //!
 //! Every shape element below uses an explicit `{}` body, never a bare `;`:
 //! maud only omits the closing tag for `;`-terminated elements, which is
@@ -28,6 +27,21 @@ fn svg(body: Html) -> Html {
             (body)
         }
     }
+}
+
+/// Outline drawing in the style of the editor toolbar's (`style/composer.js`).
+fn stroked(shape: &str) -> Html {
+    svg(html! {
+        path fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" d=(shape) {}
+    })
+}
+
+pub fn pencil() -> Html {
+    stroked("M11 2.5 13.5 5l-8 8-3 .5.5-3zM9.5 4 12 6.5")
+}
+
+pub fn trash() -> Html {
+    stroked("M2.5 4h11M6 4V2.5h4V4M4 4l.7 9.5h6.6L12 4M6.5 7v4M9.5 7v4")
 }
 
 pub fn folder() -> Html {

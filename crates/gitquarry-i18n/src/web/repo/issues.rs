@@ -211,6 +211,7 @@ msg!(delete_comment_confirm() {
 
 msg!(sidebar_label() { Locale::Es => "detalles de la tarea", Locale::En => "task details" });
 msg!(sidebar_edit() { Locale::Es => "cambiar", Locale::En => "change" });
+msg!(sidebar_edit_field(field: &str) { Locale::Es => "cambiar {field}", Locale::En => "change {field}" });
 msg!(sidebar_filter_placeholder() { Locale::Es => "filtrar etiquetas", Locale::En => "filter labels" });
 msg!(sidebar_no_labels_defined() {
     Locale::Es => "(el repo aún no define etiquetas)",

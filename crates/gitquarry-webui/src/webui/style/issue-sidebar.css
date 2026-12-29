@@ -25,10 +25,15 @@ details.dropdown.issue-more summary::after { content: none; }
 .sidebar-dates dt { color: var(--muted); }
 .sidebar-dates dd { margin: 0; }
 /* The value is the control that opens its picker. */
-.picker > summary { display: block; cursor: pointer; list-style: none; border: 1px solid transparent;
+.picker > summary { display: flex; align-items: center; gap: 0.4rem; cursor: pointer; list-style: none; border: 1px solid transparent;
                     border-radius: var(--radius-sm); padding: 0.15rem 0.35rem; margin: 0 -0.35rem; }
 .picker > summary::-webkit-details-marker { display: none; }
-.picker > summary:hover, .picker[open] > summary { border-color: var(--border-strong); background: var(--surface-2); }
+.picker > summary:hover, .picker > summary:focus-visible, .picker[open] > summary { border-color: var(--border-strong);
+                                                                               background: var(--surface-3); }
+.picker > summary .sidebar-field-value { flex: 1; min-width: 0; }
+.picker-pencil { display: flex; color: var(--muted); }
+.picker > summary:hover .picker-pencil, .picker > summary:focus-visible .picker-pencil,
+.picker[open] > summary .picker-pencil { color: var(--accent); }
 .picker-form select, .picker-form input:not([type="checkbox"]) { width: 100%; box-sizing: border-box; }
 .picker-list { list-style: none; margin: 0.3rem 0; padding: 0; max-height: 14rem; overflow-y: auto; }
 .picker-list li { padding: 0.15rem 0; }
