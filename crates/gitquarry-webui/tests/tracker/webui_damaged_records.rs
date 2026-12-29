@@ -71,11 +71,11 @@ async fn an_issue_page_warns_of_a_damaged_comment() {
     for (cookie, warning) in [
         (
             "locale=en",
-            "some comments or changes of this issue are missing: 1 can't be read",
+            "a comment or change of this issue is missing: 1 can't be read",
         ),
         (
             "locale=es",
-            "faltan comentarios o cambios de este issue: 1 no se pueden leer",
+            "falta un comentario o un cambio de este issue: 1 no se puede leer",
         ),
     ] {
         let html = view(&f, &query, Some(cookie)).await;
@@ -119,7 +119,7 @@ const LINKS_MISSING: [(&str, &str); 2] = [
     ),
     (
         "locale=es",
-        "pueden faltar issues relacionados en esta pagina: 1 no se pueden leer",
+        "puede faltar un issue relacionado en esta pagina: 1 no se puede leer",
     ),
 ];
 
@@ -213,12 +213,12 @@ async fn the_board_shows_the_other_cards_beside_a_damaged_issue() {
         (
             "locale=en",
             "#2 (can't be read)",
-            "some issues are missing from this page: 1 can't be read",
+            "an issue is missing from this page: 1 can't be read",
         ),
         (
             "locale=es",
             "#2 (no se puede leer)",
-            "faltan issues en esta pagina: 1 no se pueden leer",
+            "falta un issue en esta pagina: 1 no se puede leer",
         ),
     ] {
         let html = view(&f, "view=board", Some(cookie)).await;

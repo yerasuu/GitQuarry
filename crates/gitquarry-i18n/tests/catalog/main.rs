@@ -8,4 +8,5 @@ mod i18n_shared_oidc;
 mod i18n_shared_release;
 mod i18n_shared_repo;
 mod i18n_shared_settings;
+mod i18n_web_repo_issues;
 mod i18n_web_settings_backup;

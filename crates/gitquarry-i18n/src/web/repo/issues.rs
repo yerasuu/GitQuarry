@@ -20,14 +20,28 @@ msg!(bulk_assignee_placeholder() {
     Locale::Es => "usuario (vacio desasigna)",
     Locale::En => "user (empty unassigns)",
 });
-msg!(bulk_applied(changed: usize, total: usize) {
-    Locale::Es => "aplicado a {changed} de {total} tareas",
-    Locale::En => "applied to {changed} of {total} tasks",
-});
-msg!(bulk_partly_applied(changed: usize, total: usize, failures: &str) {
-    Locale::Es => "aplicado a {changed} de {total} tareas; sin aplicar: {failures}",
-    Locale::En => "applied to {changed} of {total} tasks; not applied: {failures}",
-});
+pub fn bulk_applied(locale: Locale, changed: usize, total: usize) -> String {
+    let (tareas, tasks) = if total == 1 {
+        ("tarea", "task")
+    } else {
+        ("tareas", "tasks")
+    };
+    match locale {
+        Locale::Es => format!("aplicado a {changed} de {total} {tareas}"),
+        Locale::En => format!("applied to {changed} of {total} {tasks}"),
+    }
+}
+pub fn bulk_partly_applied(locale: Locale, changed: usize, total: usize, failures: &str) -> String {
+    let (tareas, tasks) = if total == 1 {
+        ("tarea", "task")
+    } else {
+        ("tareas", "tasks")
+    };
+    match locale {
+        Locale::Es => format!("aplicado a {changed} de {total} {tareas}; sin aplicar: {failures}"),
+        Locale::En => format!("applied to {changed} of {total} {tasks}; not applied: {failures}"),
+    }
+}
 msg!(bulk_label_required() {
     Locale::Es => "elige la etiqueta que poner o quitar",
     Locale::En => "pick the label to add or remove",
@@ -194,7 +208,14 @@ msg!(sidebar_no_labels_defined() {
 msg!(sidebar_relations_none() { Locale::Es => "(sin relaciones)", Locale::En => "(no relations)" });
 msg!(sidebar_edit_relations() { Locale::Es => "editar relaciones", Locale::En => "edit relations" });
 msg!(sidebar_parent() { Locale::Es => "padre", Locale::En => "parent" });
-msg!(sidebar_children_count(count: usize) { Locale::Es => "{count} hijos", Locale::En => "{count} children" });
+pub fn sidebar_children_count(locale: Locale, count: usize) -> String {
+    match (locale, count) {
+        (Locale::Es, 1) => "1 hijo".to_string(),
+        (Locale::En, 1) => "1 child".to_string(),
+        (Locale::Es, _) => format!("{count} hijos"),
+        (Locale::En, _) => format!("{count} children"),
+    }
+}
 msg!(sidebar_blocked_by_count(count: usize) { Locale::Es => "bloqueado por {count}", Locale::En => "blocked by {count}" });
 msg!(sidebar_blocks_count(count: usize) { Locale::Es => "bloquea a {count}", Locale::En => "blocks {count}" });
 msg!(sidebar_related_count(count: usize) { Locale::Es => "relacionada con {count}", Locale::En => "related to {count}" });
@@ -426,28 +447,34 @@ msg!(delete_filter_label(name: &str) {
     Locale::Es => "borrar el filtro {name}",
     Locale::En => "delete filter {name}",
 });
-msg!(
-    /// `count` stored records are damaged and missing from the page.
-    unreadable_issues_warning(count: usize) {
-        Locale::Es => "faltan issues en esta pagina: {count} no se pueden leer porque su registro esta dañado; el log del servidor dice cuales",
-        Locale::En => "some issues are missing from this page: {count} can't be read because the stored record is damaged; the server log says which",
+/// `count` stored records are damaged and missing from the page.
+pub fn unreadable_issues_warning(locale: Locale, count: usize) -> String {
+    match (locale, count) {
+        (Locale::Es, 1) => "falta un issue en esta pagina: 1 no se puede leer porque su registro esta dañado; el log del servidor dice cual".to_string(),
+        (Locale::En, 1) => "an issue is missing from this page: 1 can't be read because the stored record is damaged; the server log says which".to_string(),
+        (Locale::Es, _) => format!("faltan issues en esta pagina: {count} no se pueden leer porque su registro esta dañado; el log del servidor dice cuales"),
+        (Locale::En, _) => format!("some issues are missing from this page: {count} can't be read because the stored record is damaged; the server log says which"),
     }
-);
-msg!(
-    /// `count` issues of the repo are damaged, so links from and to them may be
-    /// missing from the page.
-    unreadable_links_warning(count: usize) {
-        Locale::Es => "pueden faltar issues relacionados en esta pagina: {count} no se pueden leer porque su registro esta dañado; el log del servidor dice cuales",
-        Locale::En => "related issues may be missing from this page: {count} can't be read because the stored record is damaged; the server log says which",
+}
+/// `count` issues of the repo are damaged, so links from and to them may be
+/// missing from the page.
+pub fn unreadable_links_warning(locale: Locale, count: usize) -> String {
+    match (locale, count) {
+        (Locale::Es, 1) => "puede faltar un issue relacionado en esta pagina: 1 no se puede leer porque su registro esta dañado; el log del servidor dice cual".to_string(),
+        (Locale::En, 1) => "related issues may be missing from this page: 1 can't be read because the stored record is damaged; the server log says which".to_string(),
+        (Locale::Es, _) => format!("pueden faltar issues relacionados en esta pagina: {count} no se pueden leer porque su registro esta dañado; el log del servidor dice cuales"),
+        (Locale::En, _) => format!("related issues may be missing from this page: {count} can't be read because the stored record is damaged; the server log says which"),
     }
-);
-msg!(
-    /// `count` stored comments or events of the issue are damaged and missing.
-    unreadable_thread_warning(count: usize) {
-        Locale::Es => "faltan comentarios o cambios de este issue: {count} no se pueden leer porque su registro esta dañado; el log del servidor dice cuales",
-        Locale::En => "some comments or changes of this issue are missing: {count} can't be read because the stored record is damaged; the server log says which",
+}
+/// `count` stored comments or events of the issue are damaged and missing.
+pub fn unreadable_thread_warning(locale: Locale, count: usize) -> String {
+    match (locale, count) {
+        (Locale::Es, 1) => "falta un comentario o un cambio de este issue: 1 no se puede leer porque su registro esta dañado; el log del servidor dice cual".to_string(),
+        (Locale::En, 1) => "a comment or change of this issue is missing: 1 can't be read because the stored record is damaged; the server log says which".to_string(),
+        (Locale::Es, _) => format!("faltan comentarios o cambios de este issue: {count} no se pueden leer porque su registro esta dañado; el log del servidor dice cuales"),
+        (Locale::En, _) => format!("some comments or changes of this issue are missing: {count} can't be read because the stored record is damaged; the server log says which"),
     }
-);
+}
 
 msg!(linked_merges_heading() { Locale::Es => "merge requests", Locale::En => "merge requests" });
 msg!(linked_merge_will_close(closes: &str) {
