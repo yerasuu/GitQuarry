@@ -17,7 +17,9 @@
 .picker-list li[hidden] { display: none; }
 .label-swatch { display: inline-block; width: 0.8em; height: 0.8em; border-radius: 50%; vertical-align: middle; background: var(--muted); }
 @media (max-width: 900px) {
-  .issue-layout { flex-direction: column; gap: 0; }
+  /* `flex-start` would size the stacked columns by their content, and the
+     subtask form's inputs are wider than a phone. */
+  .issue-layout { flex-direction: column; align-items: stretch; gap: 0; }
   .issue-sidebar { flex-basis: auto; width: 100%; }
 }
 
@@ -26,6 +28,7 @@
 .subtask { padding: 0.3rem 0; border-bottom: 1px solid var(--border); overflow-wrap: anywhere; }
 .subtask-form { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem; margin: 0.4rem 0; }
 .subtask-form input[name="title"] { flex: 1 1 14rem; min-width: 0; }
+.subtask-form input, .subtask-form select { max-width: 100%; box-sizing: border-box; }
 
 /* Tasks on the merge request page (`repo::merges::linked_issues`). */
 table.linked-issues td { overflow-wrap: anywhere; vertical-align: middle; }

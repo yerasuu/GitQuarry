@@ -242,3 +242,15 @@ async fn closing_over_open_subtasks_warns_and_is_allowed() {
     close(&f, child).await;
     assert!(!page(&app, &alice, feature).await.contains(notice));
 }
+
+/// The columns stack on a narrow screen, where each takes the page's width
+/// and no wider.
+#[tokio::test]
+async fn the_stacked_issue_columns_take_the_width_of_the_screen() {
+    let f = tracker_fixture(&[]).await;
+    let (app, alice) = login(&f, "alice").await;
+
+    let css = alice.get(&app, "/_assets/style.css").await.body;
+
+    assert!(css.contains(".issue-layout { flex-direction: column; align-items: stretch; gap: 0; }"));
+}
