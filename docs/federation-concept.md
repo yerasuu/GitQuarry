@@ -157,7 +157,7 @@ finds the module's own config, fails on whatever in it would stop
 
 | Action | Gate (enforced in core before proxying) |
 |---|---|
-| `/_peers` (list, link, unlink, access level, ban, unban, rate limit, sister request) | session, CSRF, and `is_admin` or `is_federation_moderator` |
+| `/_peers` (list, link, unlink, access level, ban, unban, rate limit, sister request) | session, CSRF, and `is_admin` or `is_federation_moderator`; all but a ban and a rate limit also ask who is there, as `/_users` does |
 | `/_account/tokens` (own tokens, own peer credentials) | any logged-in user, CSRF; creating a token also asks who is there, as `/_account/pat` does; answered with `Cache-Control: no-store` |
 | `POST /_remote_pulls/comment`, `POST /_remote_pulls/create` | any logged-in user, CSRF |
 | `/_api/*`, `/_federation/*` | none at core; federation applies its own rules (sections 6 to 8, 10) |

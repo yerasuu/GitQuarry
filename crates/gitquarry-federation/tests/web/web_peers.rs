@@ -386,3 +386,89 @@ async fn an_action_on_a_peer_that_is_not_linked_says_so() {
         assert!(html.contains("flash-warn") && html.contains("nobody"), "{form}: {html}");
     }
 }
+
+/// The forms of `html` whose action is `action`.
+fn forms<'a>(html: &'a str, action: &str) -> Vec<&'a str> {
+    let action = format!(r#"name="action" value="{action}""#);
+    html.split("<form ")
+        .skip(1)
+        .map(|form| form.split("</form>").next().unwrap())
+        .filter(|form| form.contains(&action))
+        .collect()
+}
+
+/// Core puts there its control to confirm who is asking, and refuses the form
+/// without it.
+#[tokio::test]
+async fn every_form_that_may_give_access_has_a_place_to_confirm_who_is_there() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = federation_state(dir.path(), "http://127.0.0.1:1");
+    for name in ["plain", "asked", "banned"] {
+        let peer = Peer {
+            name: name.to_string(),
+            web_base_url: format!("https://{name}.example:8080"),
+            git_base_url: format!("ssh://{name}.example:2222"),
+            sister_requested: name == "asked",
+            banned: name == "banned",
+            ..Default::default()
+        };
+        let _ = access::put_peer(state.backend.as_ref(), &state.cipher, &peer, None)
+            .await
+            .unwrap();
+    }
+    let (_, html) = get_page(&state, Some("alice")).await;
+
+    let (block, inline) = (gitquarry_wire::IDENTITY_SLOT, gitquarry_wire::IDENTITY_SLOT_INLINE);
+    assert_eq!(html.matches(block).count(), 1, "{html}");
+    assert!(forms(&html, "add_peer")[0].contains(block), "{html}");
+    for action in [
+        "set_access_level",
+        "unban_peer",
+        "request_sister",
+        "end_sister",
+        "delete_peer",
+    ] {
+        let forms = forms(&html, action);
+        assert!(!forms.is_empty(), "no {action} in {html}");
+        assert!(forms.iter().all(|form| form.contains(inline)), "{action}: {forms:?}");
+    }
+    for action in ["ban_peer", "set_rate_limit"] {
+        let forms = forms(&html, action);
+        assert!(!forms.is_empty(), "no {action} in {html}");
+        assert!(forms.iter().all(|form| !form.contains(inline)), "{action}: {forms:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_form_core_refuses_comes_back_as_typed_and_changes_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = federation_state(dir.path(), "http://127.0.0.1:1");
+    put_peer(&state, "acme").await;
+    put_peer(&state, "other").await;
+
+    let typed = "action=redisplay&of=add_peer&name=new%22one&web_base_url=https%3A%2F%2Fnew.example\
+                 &git_base_url=ssh%3A%2F%2Fgit%40new.example";
+    let html = post(&state, typed).await;
+    let add = forms(&html, "add_peer")[0];
+    for value in ["new&quot;one", "https://new.example", "ssh://git@new.example"] {
+        assert!(add.contains(&format!(r#"value="{value}""#)), "{value}: {add}");
+    }
+    assert!(!stored(&state, "new").await);
+
+    let secret = "action=redisplay&of=add_peer&name=new&web_base_url=https%3A%2F%2Fme%3As3cr3t%40new.example";
+    assert!(!post(&state, secret).await.contains("s3cr3t"));
+
+    let level = "action=redisplay&of=set_access_level&name=acme&access_level=browse_only";
+    let html = post(&state, level).await;
+    let picked = r#"value="browse_only" selected"#;
+    for (row, name) in forms(&html, "set_access_level").iter().zip(["acme", "other"]) {
+        assert!(row.contains(&format!(r#"name="name" value="{name}""#)), "{row}");
+        assert_eq!(row.contains(picked), name == "acme", "{row}");
+    }
+    assert!(!forms(&html, "add_peer")[0].contains(r#"value="acme""#), "{html}");
+    let acme = access::get_peer(state.backend.as_ref(), &state.cipher, "acme")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(acme.access_level, Peer::default().access_level);
+}

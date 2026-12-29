@@ -26,10 +26,13 @@ pub mod token_limits;
 pub mod tracker;
 mod uid;
 
-/// Where federation's token form wants core's control to confirm who is asking,
-/// which only core can check. Everything typed by a user is escaped in that
-/// page, so nobody else can put one there.
+/// Where a form of federation's pages wants core's control to confirm who is
+/// asking, which only core can check. At most one a page. Everything typed by a
+/// user is escaped in those pages, so nobody else can put one there.
 pub const IDENTITY_SLOT: &str = "<!--gitquarry:identity-->";
+
+/// [`IDENTITY_SLOT`] in the forms of a table's rows, any number of them.
+pub const IDENTITY_SLOT_INLINE: &str = "<!--gitquarry:identity-inline-->";
 
 pub use audit::{AUDIT_HEADER, AuditNote, take_audit, with_audit};
 pub use instance::InstanceInfo;

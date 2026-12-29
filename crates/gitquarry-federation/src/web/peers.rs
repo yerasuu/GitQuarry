@@ -1,7 +1,9 @@
 //! `/_peers`: admin/moderator management of linked instances (federation
 //! layer 1) — proxied from core, which already validated
 //! session+CSRF+the admin-or-moderator gate before ever reaching here (see
-//! `web::session`'s own doc comment). Same add/delete-only shape as the
+//! `web::session`'s own doc comment). Core also confirms who asks before any
+//! action but a ban or a rate limit reaches here, with a control it draws at
+//! each [`IDENTITY_SLOT`] and [`IDENTITY_SLOT_INLINE`]. Same add/delete-only shape as the
 //! single-binary predecessor: no edit flow, re-pointing an existing peer at
 //! a different URL isn't something this design calls for.
 
@@ -20,7 +22,7 @@ use gitquarry_i18n::web::federation_peers as t;
 use gitquarry_i18n::web::federation_tokens::no_such_peer;
 use gitquarry_wire::address::shown_url;
 use gitquarry_wire::without_contents;
-use gitquarry_wire::{AuditNote, with_audit};
+use gitquarry_wire::{AuditNote, IDENTITY_SLOT, IDENTITY_SLOT_INLINE, with_audit};
 use serde::Deserialize;
 
 fn parse_access_level(s: &str) -> Option<PeerAccessLevel> {
@@ -66,16 +68,24 @@ fn unauthorized() -> Response {
         .into_response()
 }
 
-/// The page over the peers as stored now, `message` on top. If they can't be
+/// The page over the peers as stored now, `message` on top and, in the form it
+/// is of, what `refused` had typed. If they can't be
 /// read it is a 503 that still says how the action before it went
 /// (`outcome`), never a page claiming there are no peers.
-async fn peers_page(state: &FederationState, headers: &HeaderMap, message: Option<String>, outcome: &str) -> Response {
+async fn peers_page(
+    state: &FederationState,
+    headers: &HeaderMap,
+    message: Option<String>,
+    refused: Option<&PeersForm>,
+    outcome: &str,
+) -> Response {
     let locale = forwarded_locale(headers);
     match access::list_peer_records(state.backend.as_ref(), &state.cipher).await {
         Ok(peers) => Html(render_page(
             &peers,
             &forwarded_csrf(headers),
             message,
+            refused,
             state.peer_transport,
             locale,
         ))
@@ -100,7 +110,7 @@ pub(crate) async fn handler_peers_get(State(state): State_, headers: HeaderMap) 
     if forwarded_user(&headers).is_none() {
         return unauthorized();
     }
-    peers_page(&state, &headers, None, "").await
+    peers_page(&state, &headers, None, None, "").await
 }
 
 #[derive(Deserialize)]
@@ -118,6 +128,9 @@ pub(crate) struct PeersForm {
     reason: String,
     #[serde(default)]
     rate_limit: String,
+    /// The action core refused, for `redisplay`.
+    #[serde(default)]
+    of: String,
 }
 
 pub(crate) async fn handler_peers_post(
@@ -128,6 +141,11 @@ pub(crate) async fn handler_peers_post(
     let Some(actor) = forwarded_user(&headers) else {
         return unauthorized();
     };
+    // Core refused to confirm who asked, and says why itself: only what was
+    // typed comes back.
+    if form.action == "redisplay" {
+        return peers_page(&state, &headers, None, Some(&form), "").await;
+    }
     let locale = forwarded_locale(&headers);
     let name = form.name.trim();
     // What core writes in its audit trail, under the names `gitquarry
@@ -275,7 +293,7 @@ pub(crate) async fn handler_peers_post(
     };
     // Whatever became of it: one that failed half-way may have changed a peer.
     state.forget_peers().await;
-    let page = peers_page(&state, &headers, message, &t::change_saved(locale)).await;
+    let page = peers_page(&state, &headers, message, None, &t::change_saved(locale)).await;
     match &done {
         Some(note) => with_audit(page, note),
         None => page,
@@ -350,6 +368,7 @@ fn access_level_select(csrf: &str, name: &str, current: PeerAccessLevel, locale:
          <input type=\"hidden\" name=\"action\" value=\"set_access_level\">\
          <input type=\"hidden\" name=\"name\" value=\"{name}\">\
          <select name=\"access_level\" aria-label=\"{}\">{options}</select>\
+         {IDENTITY_SLOT_INLINE}\
          <button type=\"submit\">{}</button>\
          </form>",
         escape_html(&t::access_level(locale)),
@@ -382,6 +401,7 @@ fn ban_control(csrf: &str, name: &str, peer: &Peer, ban: Option<&Peer>, locale: 
              <input type=\"hidden\" name=\"csrf\" value=\"{csrf}\">\
              <input type=\"hidden\" name=\"action\" value=\"unban_peer\">\
              <input type=\"hidden\" name=\"name\" value=\"{name}\">\
+             {IDENTITY_SLOT_INLINE}\
              <button type=\"submit\">{}</button></form>",
             escape_html(&t::banned_because(locale, ban.ban_reason.as_deref().unwrap_or(""))),
             text(t::unban_button(locale))
@@ -435,6 +455,7 @@ fn sister_control(csrf: &str, name: &str, peer: &Peer, locale: Locale) -> String
          <input type=\"hidden\" name=\"csrf\" value=\"{csrf}\">\
          <input type=\"hidden\" name=\"action\" value=\"request_sister\">\
          <input type=\"hidden\" name=\"name\" value=\"{name}\">\
+         {IDENTITY_SLOT_INLINE}\
          <button type=\"submit\">{}</button></form>",
         text(t::request_sister_button(locale))
     )
@@ -446,6 +467,7 @@ fn end_sister_control(csrf: &str, name: &str, label: &str) -> String {
          <input type=\"hidden\" name=\"csrf\" value=\"{csrf}\">\
          <input type=\"hidden\" name=\"action\" value=\"end_sister\">\
          <input type=\"hidden\" name=\"name\" value=\"{name}\">\
+         {IDENTITY_SLOT_INLINE}\
          <button type=\"submit\">{}</button></form>",
         text(label.to_string())
     )
@@ -486,6 +508,7 @@ fn delete_control(csrf: &str, name: &str, locale: Locale) -> String {
          <input type=\"hidden\" name=\"csrf\" value=\"{csrf}\">\
          <input type=\"hidden\" name=\"action\" value=\"delete_peer\">\
          <input type=\"hidden\" name=\"name\" value=\"{name}\">\
+         {IDENTITY_SLOT_INLINE}\
          <button type=\"submit\">{}</button></form>",
         text(t::delete_button(locale))
     )
@@ -495,10 +518,23 @@ fn render_page(
     peers: &[Peer],
     csrf: &str,
     message: Option<String>,
+    refused: Option<&PeersForm>,
     transport: PeerTransport,
     locale: Locale,
 ) -> String {
     let csrf = escape_html(csrf);
+    let refused = |action: &str| refused.filter(|form| form.of == action);
+    let adding = refused("add_peer");
+    let typed = |field: fn(&PeersForm) -> &String| adding.map_or_else(String::new, |form| escape_html(field(form)));
+    // One with a credential in it is refused too, and nothing secret comes back.
+    let typed_url = |field: fn(&PeersForm) -> &String| {
+        let kept = |url: &str| !url.contains('@') || shown_url(url) == url.trim();
+        if adding.is_some_and(|form| kept(field(form))) {
+            typed(field)
+        } else {
+            String::new()
+        }
+    };
     let mut rows = String::new();
     if peers.is_empty() {
         rows.push_str(&format!(
@@ -529,7 +565,15 @@ fn render_page(
             escape_html(&shown_url(peer.known_web_url())),
             escape_html(&shown_url(&peer.git_base_url)),
             escape_html(&peer.linked_at),
-            access_level_select(&csrf, &name, peer.access_level, locale),
+            access_level_select(
+                &csrf,
+                &name,
+                refused("set_access_level")
+                    .filter(|form| form.name == peer.name)
+                    .and_then(|form| parse_access_level(&form.access_level))
+                    .unwrap_or(peer.access_level),
+                locale
+            ),
             rate_limit_control(&csrf, &name, peer.rate_limit_override, locale),
             ban_control(&csrf, &name, peer, ban, locale),
             sister_control(&csrf, &name, peer, locale),
@@ -547,9 +591,10 @@ fn render_page(
          <form method=\"post\" action=\"/_peers\">\
          <input type=\"hidden\" name=\"csrf\" value=\"{csrf}\">\
          <input type=\"hidden\" name=\"action\" value=\"add_peer\">\
-         <div class=\"field\"><label for=\"peer-name\">{h_name}</label><input id=\"peer-name\" name=\"name\" size=\"30\"></div>\
-         <div class=\"field\"><label for=\"peer-web_base_url\">{web_field}</label><input id=\"peer-web_base_url\" name=\"web_base_url\" size=\"50\" placeholder=\"https://otherhost:8080\"></div>\
-         <div class=\"field\"><label for=\"peer-git_base_url\">{git_field}</label><input id=\"peer-git_base_url\" name=\"git_base_url\" size=\"50\" placeholder=\"ssh://otherhost:2222\"></div>\
+         <div class=\"field\"><label for=\"peer-name\">{h_name}</label><input id=\"peer-name\" name=\"name\" size=\"30\" value=\"{typed_name}\"></div>\
+         <div class=\"field\"><label for=\"peer-web_base_url\">{web_field}</label><input id=\"peer-web_base_url\" name=\"web_base_url\" size=\"50\" value=\"{typed_web}\" placeholder=\"https://otherhost:8080\"></div>\
+         <div class=\"field\"><label for=\"peer-git_base_url\">{git_field}</label><input id=\"peer-git_base_url\" name=\"git_base_url\" size=\"50\" value=\"{typed_git}\" placeholder=\"ssh://otherhost:2222\"></div>\
+         {IDENTITY_SLOT}\
          <button type=\"submit\">{link}</button></form></section>",
         stored = text(t::stored_under(locale)),
         h_name = text(t::name_header(locale)),
@@ -564,5 +609,8 @@ fn render_page(
         web_field = text(t::web_base_url_field(locale)),
         git_field = text(t::git_base_url_field(locale)),
         link = text(t::link_button(locale)),
+        typed_name = typed(|form| &form.name),
+        typed_web = typed_url(|form| &form.web_base_url),
+        typed_git = typed_url(|form| &form.git_base_url),
     )
 }

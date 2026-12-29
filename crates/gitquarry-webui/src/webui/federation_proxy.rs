@@ -55,6 +55,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 const TOKENS_URL: &str = "/_account/tokens";
+const PEERS_URL: &str = "/_peers";
 const USER_HEADER: &str = "x-gitquarry-user";
 const USER_UID_HEADER: &str = "x-gitquarry-user-uid";
 const CSRF_HEADER: &str = "x-gitquarry-csrf";
@@ -513,8 +514,12 @@ pub(crate) async fn proxy_public(State(ctx): State_, req: Request) -> Response {
 /// permissions) and `X-Gitquarry-Csrf` (so federation's rendered form
 /// embeds a token core's own `require_csrf` will accept on the follow-up
 /// POST).
+///
+/// Federation can't ask who is there, so what may give an instance access is
+/// confirmed here ([`needs_confirmation`]), and what was typed for it goes no
+/// further.
 pub(crate) async fn proxy_peers(State(ctx): State_, req: Request) -> Result<Response, AppError> {
-    if let Some(resp) = require_admin_or_federation_moderator(&ctx, req.headers(), "/_peers").await {
+    if let Some(resp) = require_admin_or_federation_moderator(&ctx, req.headers(), PEERS_URL).await {
         return Ok(resp);
     }
     once_its_form_is_in(ctx, req, peers_page).await
@@ -522,7 +527,7 @@ pub(crate) async fn proxy_peers(State(ctx): State_, req: Request) -> Result<Resp
 
 async fn peers_page(State(ctx): State_, req: Request) -> Result<Response, AppError> {
     let headers = req.headers().clone();
-    if let Some(resp) = require_admin_or_federation_moderator(&ctx, &headers, "/_peers").await {
+    if let Some(resp) = require_admin_or_federation_moderator(&ctx, &headers, PEERS_URL).await {
         return Ok(resp);
     }
     let Some(federation) = &ctx.federation else {
@@ -539,7 +544,7 @@ async fn peers_page(State(ctx): State_, req: Request) -> Result<Response, AppErr
     ];
     extra.extend(content_type_header(&headers));
     let method = reqwest::Method::from_bytes(req.method().as_str().as_bytes()).unwrap_or(reqwest::Method::GET);
-    let body = match capped_body(req).await {
+    let mut body = match capped_body(req).await {
         Ok(body) => body,
         Err(resp) => return Ok(*resp),
     };
@@ -548,6 +553,19 @@ async fn peers_page(State(ctx): State_, req: Request) -> Result<Response, AppErr
         Ok(url) => url,
         Err(e) => return Ok(e.into_response()),
     };
+    if let Some(action) = needs_confirmation(&body) {
+        let locale = effective_locale(&ctx, &headers).await;
+        let (attempt, rest) = split_reauth(&body);
+        if let Err(message) = reauth::confirm_access_change(&ctx, &headers, &attempt, locale).await {
+            let form = redisplay(&rest, &[("of", &action)], &PEER_FIELDS);
+            let Some(answer) = shown_again(federation, url, &extra, form).await else {
+                return Err(AppError::flash_back(&headers, PEERS_URL, anyhow::anyhow!(message)));
+            };
+            let error = render_flash(Some(Flash::Err(&message)), locale);
+            return Ok(refused(peers_frame(&ctx, &headers, answer, &error).await));
+        }
+        body = rest;
+    }
     let request = UserRequest {
         username,
         method,
@@ -557,20 +575,48 @@ async fn peers_page(State(ctx): State_, req: Request) -> Result<Response, AppErr
         audited_as: &["peer."],
     };
     let answer = send_for_user(&ctx, request).await?;
-    Ok(framed(answer, async |content| {
-        let locale = effective_locale(&ctx, &headers).await;
+    Ok(peers_frame(&ctx, &headers, answer, "").await)
+}
+
+/// Federation's page of linked instances inside this site's, with `above` over
+/// it and the control to confirm who is there where it asks for one.
+async fn peers_frame(ctx: &AppContext, headers: &HeaderMap, answer: Response, above: &str) -> Response {
+    framed(answer, async |content| {
+        let locale = effective_locale(ctx, headers).await;
+        let control = reauth::Control::for_access_change(ctx, headers, PEERS_URL).await;
+        let content = content
+            .replacen(
+                gitquarry_wire::IDENTITY_SLOT,
+                &control.field("peer-reauth", locale).into_string(),
+                1,
+            )
+            .replace(
+                gitquarry_wire::IDENTITY_SLOT_INLINE,
+                &control.inline(locale).into_string(),
+            );
         layout_for_viewer(
-            &ctx,
-            &headers,
+            ctx,
+            headers,
             "peers",
-            &admin_header("peers", federation_ui_active(&ctx), locale),
-            content,
-            &login::topnav(&ctx, &headers).await,
+            &admin_header("peers", federation_ui_active(ctx), locale),
+            &format!("{above}{content}"),
+            &login::topnav(ctx, headers).await,
             locale,
         )
         .await
     })
-    .await)
+    .await
+}
+
+/// The first `action` of `body` on `/_peers` that the user has to confirm, if
+/// any: which of several federation reads is not for core to guess. That is all
+/// but those that can only cut an instance off or slow it down. Unlinking a
+/// sister, or ending with one, also lifts the bans that came from it.
+fn needs_confirmation(body: &Bytes) -> Option<String> {
+    form_urlencoded::parse(body)
+        .filter(|(key, _)| key == "action")
+        .map(|(_, action)| action.into_owned())
+        .find(|action| !matches!(action.as_str(), "ban_peer" | "set_rate_limit"))
 }
 
 /// `/_account/tokens`: self-service, no username in the URL — always the
@@ -619,15 +665,12 @@ async fn tokens_page(State(ctx): State_, req: Request) -> Result<Response, AppEr
         let locale = effective_locale(&ctx, &headers).await;
         let (attempt, rest) = split_reauth(&body);
         if let Err(message) = reauth::confirm_credential_change(&ctx, &headers, &user, &attempt, locale).await {
-            let answer = send(federation, method, url, &extra, redisplay(&rest)).await;
-            let is_page = answer.status().is_success() && is_html(&answer);
-            if !is_page {
+            let form = redisplay(&rest, &[], &TOKEN_FIELDS);
+            let Some(answer) = shown_again(federation, url, &extra, form).await else {
                 return Err(AppError::flash_back(&headers, TOKENS_URL, anyhow::anyhow!(message)));
-            }
+            };
             let error = render_flash(Some(Flash::Err(&message)), locale);
-            let mut refusal = tokens_frame(&ctx, &headers, &user, answer, &error).await;
-            *refusal.status_mut() = StatusCode::BAD_REQUEST;
-            return Ok(refusal);
+            return Ok(refused(tokens_frame(&ctx, &headers, &user, answer, &error).await));
         }
         body = rest;
     }
@@ -676,18 +719,41 @@ fn creates_token(body: &Bytes) -> bool {
     form_urlencoded::parse(body).any(|(key, value)| key == "action" && value == "create")
 }
 
-/// The token fields of `body` under an action that only shows them again. Named
-/// one by one, so that neither an `action` that creates nor anything secret
-/// goes along.
-fn redisplay(body: &Bytes) -> Bytes {
+/// The fields of a new token that are shown again when it is refused.
+const TOKEN_FIELDS: [&str; 5] = ["label", "repos", "write", "merge", "expires_days"];
+/// Those of the forms of `/_peers`.
+const PEER_FIELDS: [&str; 4] = ["name", "web_base_url", "git_base_url", "access_level"];
+
+/// The `kept` fields of `body`, and `also`, under an action that only shows them
+/// again. Named one by one, so that neither an `action` that changes something
+/// nor anything secret goes along.
+fn redisplay(body: &Bytes, also: &[(&str, &str)], kept: &[&str]) -> Bytes {
     let mut form = form_urlencoded::Serializer::new(String::new());
-    form.append_pair("action", "redisplay");
+    form.append_pair("action", "redisplay").extend_pairs(also);
     for (key, value) in form_urlencoded::parse(body) {
-        if matches!(&*key, "label" | "repos" | "write" | "merge" | "expires_days") {
+        if kept.contains(&&*key) {
             form.append_pair(&key, &value);
         }
     }
     form.finish().into()
+}
+
+/// Federation's page over `form`, which [`redisplay`] made. `None` if it doesn't
+/// answer with one.
+async fn shown_again(
+    federation: &FederationLink,
+    url: reqwest::Url,
+    headers: &[(&str, String)],
+    form: Bytes,
+) -> Option<Response> {
+    let answer = send(federation, reqwest::Method::POST, url, headers, form).await;
+    (answer.status().is_success() && is_html(&answer)).then_some(answer)
+}
+
+/// `page`, which shows why a change wasn't made, answered as the refusal it is.
+fn refused(mut page: Response) -> Response {
+    *page.status_mut() = StatusCode::BAD_REQUEST;
+    page
 }
 
 /// What was typed to confirm who is there, and the form without it.

@@ -19,7 +19,7 @@ use gitquarry_federation::state::FederationState;
 use gitquarry_i18n::Locale;
 use gitquarry_test_support::module_process::free_port;
 use gitquarry_test_support::private_file::write_private;
-use gitquarry_test_support::{Session, Work, federation_state, git, user};
+use gitquarry_test_support::{PASSWORD, Session, Work, federation_state, git, user};
 use gitquarry_wire::ipc::AcceptedTokens;
 use s3db::Entity;
 use std::net::SocketAddr;
@@ -157,6 +157,7 @@ async fn a_node_without_a_ui_is_linked_browsed_forked_and_proposed_to() {
         ("name", "node-b"),
         ("web_base_url", b_url.as_str()),
         ("git_base_url", b_url.as_str()),
+        ("reauth", PASSWORD),
     ];
     let page = alice.post(&a, "/_peers", &link).await;
     assert_eq!(page.status, StatusCode::OK, "{}", page.body);
@@ -384,6 +385,7 @@ async fn the_merge_requests_of_a_repo_a_node_does_not_list_open_with_its_token_a
         ("name", "node-b"),
         ("web_base_url", b_url.as_str()),
         ("git_base_url", b_url.as_str()),
+        ("reauth", PASSWORD),
     ];
     alice.post(&a, "/_peers", &link).await;
     let merges = |name: &str| format!("/_remote/node-b/{name}?view=merges");
@@ -461,10 +463,15 @@ async fn a_node_without_a_ui_links_becomes_a_sister_bans_and_gossips() {
         ("name", "node-b"),
         ("web_base_url", b_url.as_str()),
         ("git_base_url", b_url.as_str()),
+        ("reauth", PASSWORD),
     ];
     alice.post(&a, "/_peers", &link).await;
     alice
-        .post(&a, "/_peers", &[("action", "request_sister"), ("name", "node-b")])
+        .post(
+            &a,
+            "/_peers",
+            &[("action", "request_sister"), ("name", "node-b"), ("reauth", PASSWORD)],
+        )
         .await;
     let list = b.ok(&["federation", "peer", "list"], "");
     let row = list.lines().find(|line| line.starts_with("node-a\t")).unwrap();

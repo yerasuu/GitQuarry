@@ -673,6 +673,100 @@ async fn a_federation_token_is_created_only_once_its_owner_confirms() {
     );
 }
 
+/// Federation can't ask who is there, and what a peer is let do outlives the
+/// session. Only cutting one off or slowing it down asks nothing.
+#[tokio::test]
+async fn what_may_give_a_peer_access_is_done_only_once_confirmed() {
+    let dir = tempfile::tempdir().unwrap();
+    let (ctx, app, mut rx) = wired(dir.path()).await;
+    user(&ctx, "alice", true).await;
+    let alice = Session::login(&app, "alice").await;
+    let form = |got: &Received| -> Vec<(String, String)> {
+        form_urlencoded::parse(&got.body)
+            .map(|(key, value)| (key.into_owned(), value.into_owned()))
+            .collect()
+    };
+
+    for action in [
+        "add_peer",
+        "set_access_level",
+        "unban_peer",
+        "request_sister",
+        "end_sister",
+        "delete_peer",
+        "of_a_later_release",
+    ] {
+        let sent = [("action", action), ("name", "acme"), ("access_level", "full")];
+        for refused in [
+            &sent[..],
+            &[&sent[..], &[("reauth", "guess")]].concat(),
+            &[&[("action", "ban_peer")], &sent[..]].concat(),
+        ] {
+            let page = alice.post(&app, "/_peers", refused).await;
+            assert_eq!(page.status, StatusCode::SEE_OTHER, "{refused:?}: {}", page.body);
+            assert_eq!(page.location(), "/_peers");
+            page.cookie("gq_flash");
+            // Only asked to show the form again, which this stand-in can't.
+            let got = form(&received(&mut rx));
+            let expected = [
+                ("action", "redisplay"),
+                ("of", action),
+                ("name", "acme"),
+                ("access_level", "full"),
+            ];
+            assert_eq!(got, expected.map(|(key, value)| (key.to_string(), value.to_string())));
+        }
+
+        let confirmed = [&sent[..], &[("reauth", PASSWORD)]].concat();
+        let page = alice.post(&app, "/_peers", &confirmed).await;
+        assert_eq!(page.status, StatusCode::CREATED, "{action}: {}", page.body);
+        let got = form(&received(&mut rx));
+        assert!(got.contains(&("action".to_string(), action.to_string())), "{got:?}");
+        assert!(
+            got.iter().all(|(key, _)| key != "reauth"),
+            "the password reached federation"
+        );
+    }
+    for action in ["ban_peer", "set_rate_limit"] {
+        let page = alice
+            .post(&app, "/_peers", &[("action", action), ("name", "acme")])
+            .await;
+        assert_eq!(page.status, StatusCode::CREATED, "{action}: {}", page.body);
+        received(&mut rx);
+    }
+}
+
+#[tokio::test]
+async fn the_forms_of_a_peer_ask_who_is_there_and_come_back_with_what_was_typed() {
+    let federation = axum::Router::new().fallback(|body: String| async move {
+        let (block, inline) = (gitquarry_wire::IDENTITY_SLOT, gitquarry_wire::IDENTITY_SLOT_INLINE);
+        axum::response::Html(format!(
+            "<form>{block}</form><form>{inline}</form><form>{inline}</form><pre>{body}</pre>"
+        ))
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, federation).await.unwrap() });
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = Arc::new(federated(dir.path(), url));
+    let app = gitquarry_webui::webui::router(Arc::clone(&ctx));
+    user(&ctx, "alice", true).await;
+    let alice = Session::login(&app, "alice").await;
+
+    let shown = alice.get(&app, "/_peers").await;
+    let form = [("action", "add_peer"), ("name", "acme"), ("reauth", "guess")];
+    let refused = alice.post(&app, "/_peers", &form).await;
+    assert_eq!(refused.status, StatusCode::BAD_REQUEST, "{}", refused.body);
+    for page in [&shown, &refused] {
+        assert_eq!(page.body.matches(r#"name="reauth""#).count(), 3, "{}", page.body);
+        assert!(!page.body.contains("<!--gitquarry:"), "{}", page.body);
+    }
+    for text in ["flash-err", "action=redisplay&of=add_peer&name=acme"] {
+        assert!(refused.body.contains(text), "{text}: {}", refused.body);
+    }
+    assert!(!refused.body.contains("guess"), "{}", refused.body);
+}
+
 #[tokio::test]
 async fn a_token_whose_owner_is_not_confirmed_comes_back_with_what_was_typed() {
     let federation = axum::Router::new().fallback(|body: String| async move {
@@ -1337,7 +1431,7 @@ async fn what_federation_did_is_audited_under_the_session_s_user() {
         assert!(response.headers.get(gitquarry_wire::AUDIT_HEADER).is_none());
         assert!(audited(&ctx).await.is_empty(), "GET {path}");
 
-        let body = format!("action=x&csrf={}", alice.csrf);
+        let body = format!("action=ban_peer&csrf={}", alice.csrf);
         let response = post_form(&app, path, Some(&alice.cookie), &body).await;
         assert_eq!(response.status, StatusCode::OK);
         assert!(response.headers.get(gitquarry_wire::AUDIT_HEADER).is_none());
@@ -1362,7 +1456,7 @@ async fn an_action_slower_than_the_loopback_timeout_is_waited_for_and_audited() 
     user(&ctx, "alice", true).await;
     let alice = Session::login(&app, "alice").await;
 
-    let body = format!("action=request_sister&name=acme&csrf={}", alice.csrf);
+    let body = format!("action=request_sister&name=acme&reauth={PASSWORD}&csrf={}", alice.csrf);
     let response = post_form(&app, "/_peers", Some(&alice.cookie), &body).await;
 
     assert_eq!(response.status, StatusCode::OK, "{}", response.body);
@@ -1499,7 +1593,7 @@ async fn no_other_report_reaches_the_audit_trail_or_the_client() {
             .header(header::COOKIE, &alice.cookie)
             .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
             .header(gitquarry_wire::AUDIT_HEADER, "action=peer.ban&target=forged")
-            .body(Body::from(format!("action=x&csrf={}", alice.csrf)))
+            .body(Body::from(format!("action=ban_peer&csrf={}", alice.csrf)))
             .unwrap();
         let response = send(&app, request).await;
         assert_eq!(response.status, StatusCode::OK, "{path} {reports:?}");
