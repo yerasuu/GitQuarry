@@ -20,3 +20,9 @@ async fn the_markdown_tools_are_compact_enough_for_one_row_of_a_field() {
     assert!(css.contains(".composer-toolbar .composer-tool { min-width: 26px;"));
     assert!(css.contains(".composer-toolbar .composer-language { width: 6rem;"));
 }
+
+#[tokio::test]
+async fn a_title_without_spaces_wraps_instead_of_widening_the_page() {
+    let css = stylesheet().await;
+    assert!(css.contains("#content :is(h1, h2, h3, h4), .repo-card-title { overflow-wrap: anywhere; }"));
+}

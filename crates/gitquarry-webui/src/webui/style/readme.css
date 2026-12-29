@@ -79,6 +79,9 @@ a:focus-visible, button:focus-visible, input:focus-visible, select:focus-visible
   outline: 2px solid var(--accent); outline-offset: 1px;
 }
 h3, h2.tracker-title { font-size: 1em; color: var(--fg2); margin: 1.2em 0 0.4em; }
+/* `anywhere`, not `break-word`: only it lowers the min-content width, which is
+   what lets an unbroken title widen the page. */
+#content :is(h1, h2, h3, h4), .repo-card-title { overflow-wrap: anywhere; }
 h4, h3.subhead { font-size: 0.95em; color: var(--accent); margin: 1em 0 0.4em; border-bottom: 1px solid var(--border); padding-bottom: 0.2em; }
 
 /* A task box an editor can toggle is a submit button drawn as a checkbox, so
