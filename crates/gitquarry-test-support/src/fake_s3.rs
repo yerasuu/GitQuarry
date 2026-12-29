@@ -26,6 +26,8 @@ struct Objects {
     lose_put_reply_at: Option<String>,
     refuse_writes_from: Option<String>,
     refuses_writes: bool,
+    refuses_deletes: bool,
+    ignores_put_conditions: bool,
     hides_nested: bool,
     rival: Option<(String, Bytes)>,
     held: Option<(Method, String, Arc<Signals>)>,
@@ -121,6 +123,21 @@ impl FakeS3 {
         self.objects.lock().expect("the fake S3 objects").refuse_writes_from = Some(key.into());
     }
 
+    /// Every write is denied from now on, as with credentials that may only read.
+    pub fn refuse_writes(&self) {
+        self.objects.lock().expect("the fake S3 objects").refuses_writes = true;
+    }
+
+    /// Every delete is denied from now on, as with credentials that may only add.
+    pub fn refuse_deletes(&self) {
+        self.objects.lock().expect("the fake S3 objects").refuses_deletes = true;
+    }
+
+    /// From now on a `PUT` is stored whatever its `If-Match` or `If-None-Match` says.
+    pub fn ignore_put_conditions(&self) {
+        self.objects.lock().expect("the fake S3 objects").ignores_put_conditions = true;
+    }
+
     pub fn accept_writes(&self) {
         self.objects.lock().expect("the fake S3 objects").refuses_writes = false;
     }
@@ -168,7 +185,7 @@ async fn list(
 /// `DeleteObjects`, for keys that need no escaping.
 async fn delete_many(State(objects): State<Arc<Mutex<Objects>>>, body: String) -> Response {
     let mut objects = objects.lock().expect("the fake S3 objects");
-    if objects.refuses_writes {
+    if objects.refuses_writes || objects.refuses_deletes {
         return access_denied();
     }
     let deleted: String = body
@@ -245,12 +262,16 @@ fn answer(objects: &Mutex<Objects>, method: &Method, key: String, headers: &Head
     if objects.refuses_writes && (method == Method::PUT || method == Method::DELETE) {
         return access_denied();
     }
+    if objects.refuses_deletes && method == Method::DELETE {
+        return access_denied();
+    }
     let etag = objects.by_key.get(&key).map(|(etag, _)| etag.clone());
     match *method {
         Method::PUT => {
             let expected = headers.get(header::IF_MATCH).and_then(|value| value.to_str().ok());
             let create = headers.contains_key(header::IF_NONE_MATCH);
-            if (create && etag.is_some()) || (expected.is_some() && expected != etag.as_deref()) {
+            let is_met = !(create && etag.is_some()) && (expected.is_none() || expected == etag.as_deref());
+            if !is_met && !objects.ignores_put_conditions {
                 return StatusCode::PRECONDITION_FAILED.into_response();
             }
             objects.written += 1;

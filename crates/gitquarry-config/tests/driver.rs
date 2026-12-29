@@ -5,7 +5,7 @@ use gitquarry_test_support::fake_s3::FakeS3;
 use s3db::{Backend, BackendConfig, Cas, LocalEngine, LocalParams};
 use std::sync::Arc;
 
-/// What s3db 0.8.0 takes for no object. It is stored, so it can't change.
+/// What s3db takes for no object since 0.8.0. It is stored, so it can't change.
 const MARKER: &[u8] = b"s3db deleted object\n";
 
 /// Over an endpoint that deletes whatever `If-Match` says.
@@ -98,6 +98,44 @@ async fn no_marker_is_left_at_the_records_of_s3db() {
         assert!(backend.delete_cas(key, &etag).await.is_err(), "{key}");
         assert_eq!(endpoint.stored(key).as_deref(), Some(&b"a claim"[..]), "{key}");
     }
+}
+
+/// In `If-Match`, `*` is met by whatever is stored and a list by any of its etags.
+#[tokio::test]
+async fn an_etag_that_names_no_single_version_writes_and_deletes_nothing() {
+    let (endpoint, backend) = remote().await;
+    let etag = stored(backend.as_ref(), "claims/a").await;
+    for expected in ["*", "", "\"*\"", &format!("\"other\", {etag}")] {
+        let written = backend.put_cas("claims/a", b"mine".to_vec(), Some(expected)).await;
+        assert!(written.is_err(), "{expected}");
+        assert!(backend.delete_cas("claims/a", expected).await.is_err(), "{expected}");
+    }
+    assert_eq!(endpoint.stored("claims/a").as_deref(), Some(&b"a claim"[..]));
+}
+
+/// A backup destination whose credentials may only add.
+#[tokio::test]
+async fn credentials_that_cant_delete_still_write_and_leave_markers() {
+    let (endpoint, backend) = remote().await;
+    endpoint.refuse_deletes();
+    let etag = stored(backend.as_ref(), "claims/a").await;
+    assert_eq!(backend.delete_cas("claims/a", &etag).await.unwrap(), Cas::Ok);
+    assert_eq!(endpoint.stored("claims/a").as_deref(), Some(MARKER));
+}
+
+#[tokio::test]
+async fn an_endpoint_that_ignores_conditional_writes_can_only_be_read() {
+    let (endpoint, backend) = remote().await;
+    let _ = stored(backend.as_ref(), "claims/a").await;
+    endpoint.ignore_put_conditions();
+
+    let other = open_bucket(&BackendConfig::S3(endpoint.params())).unwrap();
+    let refused = other.put_cas("claims/a", b"mine".to_vec(), None).await.unwrap_err();
+    assert!(
+        format!("{refused:#}").contains("doesn't honour conditional writes"),
+        "{refused:#}"
+    );
+    assert_eq!(other.get("claims/a").await.unwrap().0, b"a claim");
 }
 
 /// Buckets on this engine hold the instance's own federation secrets under a
