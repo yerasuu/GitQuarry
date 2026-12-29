@@ -52,7 +52,8 @@ approve and cancel decide one queued deletion, the way the settings tab
 does: approve lets a later sync apply it, cancel keeps it from ever being
 applied until the ref or release changes. --expect is the sha (or, for a
 release, the value) the listing shows: a deletion queued again since at
-another one is refused rather than decided unseen. Audited as
+another one is refused rather than decided unseen, and so is approving in an
+archived repo, whose mirrors delete nothing. Audited as
 mirror.deletion.approved or mirror.deletion.cancelled with actor 'operator'.
 
 restore recreates a branch or tag the mirror deleted, at the sha of the

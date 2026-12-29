@@ -17,6 +17,13 @@ fn uid() -> Uid {
     Uid::from("aliceproj".to_string())
 }
 
+/// A bucket under `root` that holds the repo the queue is of.
+async fn instance(root: &std::path::Path) -> AppContext {
+    let ctx = ctx(root);
+    gitquarry_test_support::repo_config(ctx.backend().as_ref(), &ctx.cipher, &uid(), REPO).await;
+    ctx
+}
+
 fn candidate(ref_name: &str, side: DeletionSide, sha: &str) -> DeletionCandidate {
     DeletionCandidate {
         ref_name: ref_name.to_string(),
@@ -60,7 +67,7 @@ fn refused(result: anyhow::Result<()>) -> DecisionRefused {
 #[tokio::test]
 async fn a_queued_plan_round_trips_and_re_planning_it_writes_nothing() {
     let root = tempfile::tempdir().unwrap();
-    let ctx = ctx(root.path());
+    let ctx = instance(root.path()).await;
     let queued = plan(
         DeletionDecision::Queue,
         vec![
@@ -93,7 +100,7 @@ async fn a_queued_plan_round_trips_and_re_planning_it_writes_nothing() {
 #[tokio::test]
 async fn an_approval_survives_re_planning_at_the_same_sha_and_is_audited() {
     let root = tempfile::tempdir().unwrap();
-    let ctx = ctx(root.path());
+    let ctx = instance(root.path()).await;
     let queued = plan(
         DeletionDecision::Queue,
         vec![candidate("refs/heads/gone", DeletionSide::Local, OLD)],
@@ -125,7 +132,7 @@ async fn an_approval_survives_re_planning_at_the_same_sha_and_is_audited() {
 #[tokio::test]
 async fn a_changed_sha_requeues_the_entry_and_refuses_the_old_approval() {
     let root = tempfile::tempdir().unwrap();
-    let ctx = ctx(root.path());
+    let ctx = instance(root.path()).await;
     record(
         &ctx,
         &plan(
@@ -185,7 +192,7 @@ async fn a_changed_sha_requeues_the_entry_and_refuses_the_old_approval() {
 #[tokio::test]
 async fn an_entry_no_longer_planned_is_dropped_but_a_blocked_plan_changes_nothing() {
     let root = tempfile::tempdir().unwrap();
-    let ctx = ctx(root.path());
+    let ctx = instance(root.path()).await;
     let both = vec![
         candidate("refs/heads/a", DeletionSide::Local, OLD),
         candidate("refs/heads/b", DeletionSide::Local, OLD),
@@ -215,7 +222,7 @@ async fn an_entry_no_longer_planned_is_dropped_but_a_blocked_plan_changes_nothin
 #[tokio::test]
 async fn an_auto_plan_keeps_matching_entries_but_queues_nothing_new() {
     let root = tempfile::tempdir().unwrap();
-    let ctx = ctx(root.path());
+    let ctx = instance(root.path()).await;
     let a = candidate("refs/heads/a", DeletionSide::Local, OLD);
     record(&ctx, &plan(DeletionDecision::Queue, vec![a.clone()])).await;
 
@@ -229,7 +236,7 @@ async fn an_auto_plan_keeps_matching_entries_but_queues_nothing_new() {
 #[tokio::test]
 async fn a_cancellation_sticks_until_the_sha_changes() {
     let root = tempfile::tempdir().unwrap();
-    let ctx = ctx(root.path());
+    let ctx = instance(root.path()).await;
     let queued = plan(
         DeletionDecision::Queue,
         vec![candidate("refs/heads/gone", DeletionSide::Remote, OLD)],
@@ -258,7 +265,7 @@ async fn a_cancellation_sticks_until_the_sha_changes() {
 #[tokio::test]
 async fn deciding_an_unknown_entry_is_refused() {
     let root = tempfile::tempdir().unwrap();
-    let ctx = ctx(root.path());
+    let ctx = instance(root.path()).await;
     let missing = pending_ref("refs/heads/never", DeletionSide::Local, OLD);
     assert_eq!(
         refused(approve(&ctx, &uid(), REPO, MIRROR, missing, "alice").await),
@@ -300,7 +307,7 @@ async fn store_applied(ctx: &AppContext, name: &str, ref_name: &str, created_at:
 #[tokio::test]
 async fn an_applied_record_survives_every_re_planning() {
     let root = tempfile::tempdir().unwrap();
-    let ctx = ctx(root.path());
+    let ctx = instance(root.path()).await;
     store_applied(&ctx, "applied-local-gone-1", "refs/heads/gone", "2026-12-01T00:00:00Z").await;
 
     for decision in [DeletionDecision::Nothing, DeletionDecision::Apply] {
@@ -325,7 +332,7 @@ async fn an_applied_record_survives_every_re_planning() {
 #[tokio::test]
 async fn an_approval_the_bucket_keeps_is_not_reported_dropped() {
     let root = tempfile::tempdir().unwrap();
-    let ctx = gitquarry_test_support::undeletable::refusing_deletes(ctx(root.path()), "repos/");
+    let ctx = gitquarry_test_support::undeletable::refusing_deletes(instance(root.path()).await, "repos/");
     let gone = candidate("refs/heads/gone", DeletionSide::Local, OLD);
     record(&ctx, &plan(DeletionDecision::Queue, vec![gone])).await;
     let approved = pending_ref("refs/heads/gone", DeletionSide::Local, OLD);

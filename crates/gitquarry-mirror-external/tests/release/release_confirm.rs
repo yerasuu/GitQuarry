@@ -689,3 +689,28 @@ async fn the_preview_leaves_out_what_a_run_would_not_delete() {
         .count();
     assert_eq!(api_calls, 0, "the preview asked for releases a mirror doesn't sync");
 }
+
+#[tokio::test]
+async fn an_approved_release_deletion_waits_while_the_repo_is_archived() {
+    let w = world(None).await;
+    w.synced(&["v1", "v2"]).await;
+    for tag in ["v1", "v2"] {
+        w.repo.remote.delete_release(tag).await.unwrap();
+    }
+    w.sweep().await;
+    let queue = w.queue().await;
+    assert_eq!(queue.len(), 2, "{queue:?}");
+    w.approve(queue[0].release_target().unwrap()).await.unwrap();
+    gitquarry_test_support::set_archived(&w.ctx, &w.repo, true).await;
+
+    let second = queue[1].release_target().unwrap();
+    assert_eq!(refused(w.approve(second).await), DecisionRefused::Archived);
+    w.sweep().await;
+    assert_eq!(w.fake.releases().len(), 2);
+    w.cancel(second).await.unwrap();
+
+    gitquarry_test_support::set_archived(&w.ctx, &w.repo, false).await;
+    w.sweep().await;
+    let left: Vec<_> = w.fake.releases().into_iter().map(|r| r.tag_name).collect();
+    assert_eq!(left, ["v2"]);
+}

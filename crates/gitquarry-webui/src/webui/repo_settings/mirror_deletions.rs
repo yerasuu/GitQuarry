@@ -193,6 +193,7 @@ fn decision_refused_text(refused: &DecisionRefused, locale: gitquarry_i18n::Loca
         DecisionRefused::NotFound => t::deletions_refused_not_found(locale),
         DecisionRefused::ShaChanged => t::deletions_refused_sha_changed(locale),
         DecisionRefused::Cancelled => t::deletions_refused_cancelled(locale),
+        DecisionRefused::Archived => gitquarry_i18n::shared::repo::repo_is_archived(locale),
         DecisionRefused::ReleaseChanged => t::deletions_refused_release_changed(locale),
     }
 }
@@ -255,6 +256,9 @@ pub(super) async fn save_deletions(
                 return Ok(FlashOutcome::Invalid(t::deletions_nothing_selected(locale)));
             }
             let approving = action == "approve_deletions";
+            if approving {
+                release::require_unarchived(resolved, locale).await?;
+            }
             for entry in &entries {
                 let (uid, id) = (&resolved.uid, &mirror.id);
                 let decided = match entry {
@@ -355,6 +359,7 @@ pub(super) async fn save_deletions(
                 .join(", ");
             let mut texts = release_preview_text(&preview.releases, locale);
             let refs_text = match preview.plan.decision {
+                _ if preview.archived => Some(t::deletions_preview_archived(locale)),
                 DeletionDecision::Nothing if !texts.is_empty() => None,
                 DeletionDecision::Nothing => Some(t::deletions_preview_nothing(locale)),
                 _ if preview.first_run => Some(t::deletions_preview_first_run(locale, &refs)),
@@ -590,7 +595,7 @@ pub(super) fn render_deletions(
                     }
                 }
                 }
-                @if !to_approve.is_empty() {
+                @if !to_approve.is_empty() && !archived {
                     (decision_form(&action_url, csrf, &mirror.id, "approve_deletions", t::deletions_approve_button(locale), &to_approve))
                 }
                 @if !to_discard.is_empty() {

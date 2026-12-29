@@ -688,6 +688,10 @@ msg!(restore_refused_policy(reason: &str) {
     Locale::En => "refused by this repo's policy: {reason}",
 });
 msg!(deletions_preview_nothing() { Locale::Es => "la próxima ejecución no borraría nada.", Locale::En => "the next run would delete nothing." });
+msg!(deletions_preview_archived() {
+    Locale::Es => "el repo está archivado: no se borra nada en ningún lado hasta desarchivarlo.",
+    Locale::En => "the repo is archived: nothing is deleted on either side until it is unarchived.",
+});
 msg!(deletions_preview_first_run(refs: &str) {
     Locale::Es => "la primera ejecución con borrados no borra ni encola nada; la siguiente puede con: {refs}",
     Locale::En => "the first run with deletions on deletes and queues nothing; the one after may: {refs}",

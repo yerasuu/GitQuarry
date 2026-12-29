@@ -189,6 +189,9 @@ pub enum DecisionRefused {
     ShaChanged,
     /// Approving an entry a user already cancelled.
     Cancelled,
+    /// Approving in an archived repo, where no mirror deletes anything on
+    /// either side.
+    Archived,
     /// The release or asset was queued again against another etag, sha256
     /// or forge id since the user saw it.
     ReleaseChanged,
@@ -200,6 +203,7 @@ impl std::fmt::Display for DecisionRefused {
             DecisionRefused::NotFound => "no such pending deletion",
             DecisionRefused::ShaChanged => "the ref changed since this deletion was planned; review it again",
             DecisionRefused::Cancelled => "this deletion was cancelled",
+            DecisionRefused::Archived => "the repo is archived and read-only: unarchive it first",
             DecisionRefused::ReleaseChanged => "the release changed since this deletion was planned; review it again",
         })
     }
@@ -405,12 +409,14 @@ pub async fn record_pending(ctx: &AppContext, uid: &Uid, mirror_id: &str, plan: 
 /// Approves one queued deletion as `actor`, so a later run applies it with
 /// a lease on `entry.expected_sha`. Approving an approved entry again is a
 /// no-op. Audited as [`AUDIT_DELETION_APPROVED`] against `repo` (the repo's
-/// name, the target the settings tab audits under).
+/// name, the target the settings tab audits under). An approval from before the
+/// repo was archived stands, and is applied once it is unarchived.
 ///
 /// # Errors
 ///
-/// [`DecisionRefused`] when there is no such entry, when it was re-planned
-/// at another sha, or when it was cancelled; a bucket error.
+/// [`DecisionRefused`] when the repo is archived, when there is no such entry,
+/// when it was re-planned at another sha, or when it was cancelled; a bucket
+/// error.
 pub async fn approve(
     ctx: &AppContext,
     uid: &Uid,
@@ -496,6 +502,9 @@ pub(super) async fn decide_entry(
         actor,
         to,
     } = decision;
+    if to == PendingStatus::Approved && ctx.remote_for_uid(uid).get_repo_config_uncached().await?.archived {
+        return Err(DecisionRefused::Archived.into());
+    }
     let backend = ctx.backend();
     let collection = pending_collection(uid, mirror_id);
     for attempt in 1..=DECIDE_MAX_RETRIES {

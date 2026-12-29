@@ -961,3 +961,40 @@ async fn an_archived_repo_restores_no_deleted_ref() {
     assert!(html.contains("applied deletions"), "{html}");
     assert!(!html.contains(r#"value="restore_deletion""#), "{html}");
 }
+
+/// A deletion can still be discarded, which writes to neither side.
+#[tokio::test]
+async fn an_archived_repo_approves_no_deletion() {
+    let gq = Instance::new().await;
+    let mirror = seed(&gq, RefDeletionMode::Confirm).await;
+    queue(&gq, &mirror, vec![candidate("refs/heads/old", DeletionSide::Remote)]).await;
+    let entries = entries_of(&page(&gq).await, "approve_deletions");
+    gitquarry_test_support::set_archived(&gq.ctx, &gq.resolved().await, true).await;
+    let root = gq.login("root").await;
+    let decide = |action: &'static str| {
+        [
+            ("conf_action", action),
+            ("mirror_id", mirror.id.as_str()),
+            ("deletion_entries", entries.as_str()),
+        ]
+    };
+
+    let html = page(&gq).await;
+    assert!(!html.contains(r#"value="approve_deletions""#), "{html}");
+    assert!(html.contains(r#"value="discard_deletions""#), "{html}");
+    let refused = gq.save(&root, &decide("approve_deletions")).await;
+    assert_eq!(refused.status, StatusCode::FORBIDDEN, "{}", refused.body);
+    assert!(refused.body.contains("unarchive it first"), "{}", refused.body);
+    assert_eq!(records(&gq, &mirror).await[0].status, PendingStatus::Pending);
+    let preview = [("conf_action", "preview_deletions"), ("mirror_id", mirror.id.as_str())];
+    let previewed = gq.save(&root, &preview).await;
+    assert!(
+        previewed.body.contains("nothing is deleted on either side"),
+        "{}",
+        previewed.body
+    );
+
+    let discarded = gq.save(&root, &decide("discard_deletions")).await;
+    assert_eq!(discarded.status, StatusCode::OK, "{}", discarded.body);
+    assert_eq!(records(&gq, &mirror).await[0].status, PendingStatus::Cancelled);
+}

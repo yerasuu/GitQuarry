@@ -511,6 +511,17 @@ async fn a_queued_release_deletion_is_listed_decided_and_left_out_of_the_repack(
     );
     assert_eq!(f.release_entry().await.status, PendingStatus::Pending);
 
+    let archive = async |archived: bool| {
+        let ctx = instance(f.dir.path(), "mirrors-archive").await;
+        gitquarry_test_support::set_archived(&ctx, &resolve(&ctx).await, archived).await;
+    };
+    archive(true).await;
+    let refused = f.decide("approve", "etag-of-v1");
+    assert!(!refused.status.success());
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(stderr.contains("unarchive it first"), "{stderr}");
+    archive(false).await;
+
     let approved = f.decide("approve", "etag-of-v1");
     assert!(
         approved.status.success(),

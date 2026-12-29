@@ -10,7 +10,7 @@ use gitquarry_core::app::{AppContext, ResolvedRepo};
 use gitquarry_core::storage::remote::Manifest;
 use gitquarry_core::storage::uid::Uid;
 use gitquarry_wire::without_contents;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 #[derive(Debug)]
 pub struct DeletionPreview {
@@ -23,6 +23,9 @@ pub struct DeletionPreview {
     /// queues none of [`Self::plan`]; the one after may
     /// (`ExternalMirror::deletions_ready`).
     pub first_run: bool,
+    /// The repo is archived, so no run deletes anything until it is
+    /// unarchived: the plan is empty and the remote wasn't asked.
+    pub archived: bool,
 }
 
 /// One release, or one asset of it, that a run would delete.
@@ -59,6 +62,19 @@ pub async fn preview_deletions(ctx: &AppContext, uid: &Uid, mirror_id: &str) -> 
 
     let repo = ctx.remote_for_uid(uid);
     let (config, _etag) = repo.get_repo_config().await?;
+    if config.archived {
+        return Ok(DeletionPreview {
+            plan: DeletionPlan {
+                candidates: Vec::new(),
+                decision: DeletionDecision::Nothing,
+                excluded: BTreeMap::new(),
+            },
+            releases: ReleaseDeletionPreview::default(),
+            pending: list_pending(ctx, uid, mirror_id).await?,
+            first_run: false,
+            archived: true,
+        });
+    }
     let (Manifest { refs, head }, _etag) = repo.get_manifest().await?;
     let remote_refs = crate::git_remote::ls_remote_refs(&mirror.remote_url, mirror.token.expose())
         .await
@@ -103,16 +119,12 @@ pub async fn preview_deletions(ctx: &AppContext, uid: &Uid, mirror_id: &str) -> 
         remote: repo,
     };
     let spent = u32::try_from(spent).unwrap_or(u32::MAX);
-    // A sync deletes no release of an archived repo.
-    let releases = if config.archived {
-        ReleaseDeletionPreview::default()
-    } else {
-        releases::preview_deletions(ctx, &resolved, &mirror, spent, &pending).await?
-    };
+    let releases = releases::preview_deletions(ctx, &resolved, &mirror, spent, &pending).await?;
     Ok(DeletionPreview {
         plan,
         releases,
         pending,
         first_run,
+        archived: false,
     })
 }

@@ -147,6 +147,14 @@ async fn a_preview_plans_against_both_sides_and_writes_nothing() {
         .unwrap();
     let held = preview_deletions(&ctx, &repo.uid, &stored.id).await.unwrap();
     assert!(held.first_run);
+
+    // Archived, no run deletes anything, and the forge isn't even asked.
+    gitquarry_test_support::set_archived(&ctx, &repo, true).await;
+    std::fs::remove_dir_all(&target).unwrap();
+    let archived = preview_deletions(&ctx, &repo.uid, &stored.id).await.unwrap();
+    assert!(archived.archived && !archived.first_run);
+    assert_eq!(archived.plan.decision, DeletionDecision::Nothing);
+    assert_eq!(archived.pending.len(), 2);
 }
 
 #[tokio::test]

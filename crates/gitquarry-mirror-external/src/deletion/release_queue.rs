@@ -112,9 +112,10 @@ impl PendingDeletion {
 ///
 /// # Errors
 ///
-/// [`super::DecisionRefused`] when there is no such entry, when it was queued again
-/// at another precondition ([`super::DecisionRefused::ReleaseChanged`]), or when it
-/// was cancelled; a bucket error.
+/// [`super::DecisionRefused`] when the repo is archived, when there is no such
+/// entry, when it was queued again at another precondition
+/// ([`super::DecisionRefused::ReleaseChanged`]), or when it was cancelled; a
+/// bucket error.
 pub async fn approve_release(
     ctx: &AppContext,
     uid: &Uid,
