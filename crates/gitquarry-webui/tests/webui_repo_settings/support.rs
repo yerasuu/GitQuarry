@@ -3,7 +3,7 @@
 
 use axum::body::Body;
 use axum::http::{Request, header};
-use gitquarry_core::app::AppContext;
+use gitquarry_core::app::{AppContext, ResolvedRepo};
 use gitquarry_core::auth::entities::Permission;
 use gitquarry_core::storage::Backend;
 use gitquarry_core::storage::entities::Visibility;
@@ -89,8 +89,14 @@ impl Instance {
         elsewhere
     }
 
-    /// Another process archives the repo right before the next write of its config.
-    pub async fn archived_before_the_next_save(&mut self) -> Arc<Interrupted> {
+    /// Another process does `action` to the repo right before the next write of its config.
+    pub async fn before_the_next_save<F>(
+        &mut self,
+        action: impl FnOnce(AppContext, ResolvedRepo) -> F,
+    ) -> Arc<Interrupted>
+    where
+        F: Future<Output = ()> + Send + 'static,
+    {
         let same_bucket = |backend, dir: &str| AppContext {
             backend,
             cipher: Arc::clone(&self.ctx.cipher),
@@ -100,12 +106,11 @@ impl Instance {
         let elsewhere = same_bucket(Arc::clone(&bucket), "elsewhere");
         let repo = elsewhere.resolve_repo(REPO).await.unwrap().unwrap();
         let config = format!("repos/{}/.conf/config.json", repo.uid);
-        let archiving = Arc::new(Interrupted::new(bucket, Before::Put, config, async move {
-            gitquarry_test_support::set_archived(&elsewhere, &repo, true).await;
-        }));
-        self.ctx = Arc::new(same_bucket(Arc::clone(&archiving) as Arc<dyn Backend>, "server"));
+        let action = action(elsewhere, repo);
+        let interrupted = Arc::new(Interrupted::new(bucket, Before::Put, config, action));
+        self.ctx = Arc::new(same_bucket(Arc::clone(&interrupted) as Arc<dyn Backend>, "server"));
         self.app = gitquarry_webui::webui::router(Arc::clone(&self.ctx));
-        archiving
+        interrupted
     }
 
     pub async fn user(&self, username: &str, is_admin: bool) {

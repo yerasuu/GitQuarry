@@ -879,9 +879,10 @@ fn a_ref_deleted_on_one_side_isnt_reported_as_a_sweep_failure() {
 
 /// Deleting a repo has to stop its refs flowing out to a third party — the
 /// sweep is the only path that can still reach a soft-deleted repo, since
-/// ssh/http turn it away long before the pre-serve hook.
+/// ssh/http turn it away long before the pre-serve hook. Restoring it is enough
+/// to resume, which is why the web confirms who restores.
 #[tokio::test]
-async fn a_deleted_repo_stops_being_mirrored_outward() {
+async fn a_deleted_repo_stops_being_mirrored_outward_until_restored() {
     let root = tempfile::tempdir().unwrap();
     let ctx = Arc::new(ctx(root.path()));
 
@@ -923,6 +924,15 @@ async fn a_deleted_repo_stops_being_mirrored_outward() {
     let (persisted, _) = domain::get(&ctx, &source.uid, &mirror.id).await.unwrap().unwrap();
     assert!(persisted.last_synced.is_empty());
     assert!(persisted.ref_status.is_empty());
+    assert_eq!(persisted.last_error, None);
+
+    gitquarry_core::domain::repo::restore(&ctx, &source).await.unwrap();
+    sync_repo_mirrors(&ctx, &source, SyncTrigger::Sweep).await.unwrap();
+    let (resumed, _) = domain::get(&ctx, &source.uid, &mirror.id).await.unwrap().unwrap();
+    assert!(
+        resumed.last_error.is_some(),
+        "its forge doesn't resolve, so a sync that starts fails"
+    );
 }
 
 /// Highest `sync_priority` first, equal priorities by id whatever their

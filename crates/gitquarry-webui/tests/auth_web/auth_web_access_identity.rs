@@ -342,6 +342,38 @@ async fn no_kind_of_account_unarchives_a_repo_unconfirmed() {
     assert!(!archived().await);
 }
 
+#[tokio::test]
+async fn no_kind_of_account_restores_a_repo_unconfirmed() {
+    let env = admins().await;
+    let _ = gitquarry_core::domain::repo::create(&env.ctx, "acme/site", None, None, None, Visibility::Public)
+        .await
+        .unwrap()
+        .unwrap();
+    let repo = env.ctx.resolve_repo("acme/site").await.unwrap().unwrap();
+    gitquarry_core::domain::repo::delete(&env.ctx, &repo, "acme/site")
+        .await
+        .unwrap();
+    let deleted = async || repo.remote.get_repo_config().await.unwrap().0.deleted_at.is_some();
+    let restore = [("conf_action", "restore_repo")];
+    for name in ["pass", "code", "key", "oidc", "nothing"] {
+        let session = env.session(name, None).await;
+        let html = submit(&env, &session, "/acme/site", &restore, "").await;
+        assert!(html.contains("flash-err"), "{name}: {html}");
+        assert!(deleted().await, "{name}");
+    }
+
+    let oidc = env.session("oidc", None).await;
+    let url = "/acme/site?view=settings_danger_zone";
+    let start = sign_in_link(&oidc.get(&env.app, url).await.body);
+    let back = env.round_trip(Some(&oidc), &start, &email("oidc"), None).await;
+    assert_eq!(back.location(), url);
+
+    let recent = json!({ "how": "oidc", "at": unix_secs() });
+    let oidc = env.session("oidc", Some(recent)).await;
+    submit(&env, &oidc, "/acme/site", &restore, "").await;
+    assert!(!deleted().await);
+}
+
 /// Whoever picks the provider picks who it says is signing in.
 #[tokio::test]
 async fn the_provider_changes_only_once_confirmed() {

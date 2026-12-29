@@ -65,7 +65,7 @@ pub(super) fn section_for_action(action: &str) -> &'static str {
             "settings_webhooks"
         }
         "move_repo" => "settings_move",
-        "delete_repo" | "purge_repo" => "settings_danger_zone",
+        "delete_repo" | "restore_repo" | "purge_repo" => "settings_danger_zone",
         _ => "settings",
     }
 }
@@ -351,10 +351,9 @@ pub(crate) fn render_settings_section(
         "settings_danger_zone" => super::danger_zone::render_delete_repo_form(
             repo_name,
             config.deleted_at,
-            csrf,
             retry_for("delete_repo"),
             retry_for("purge_repo"),
-            locale,
+            forms,
         ),
         // "settings" (general) falls in here too, alongside any unrecognized
         // `?view=` value — same "unknown view, show the first tab" fallback

@@ -9,7 +9,7 @@ use gitquarry_core::auth::entities::Permission;
 use gitquarry_core::domain::{merge_request, repo};
 use gitquarry_core::storage::entities::{OwnerRef, Visibility};
 use gitquarry_i18n::Locale;
-use gitquarry_test_support::{Page, Session, Work, ctx};
+use gitquarry_test_support::{PASSWORD, Page, Session, Work, ctx};
 use std::sync::Arc;
 
 struct Instance {
@@ -307,7 +307,11 @@ async fn an_owner_can_only_restore_a_deleted_repo_from_its_settings() {
     assert_eq!(webhooks.status, StatusCode::NOT_FOUND, "{}", webhooks.body);
 
     let restored = carol
-        .post(&gq.app, "/alice/proj", &[("conf_action", "restore_repo")])
+        .post(
+            &gq.app,
+            "/alice/proj",
+            &[("conf_action", "restore_repo"), ("reauth", PASSWORD)],
+        )
         .await;
     assert_eq!(restored.status, StatusCode::SEE_OTHER, "{}", restored.body);
     for path in ["/alice/proj", "/alice/proj?view=settings_webhooks"] {
@@ -322,7 +326,11 @@ async fn an_admin_restores_a_deleted_repo() {
     gq.delete().await;
     let root = Session::login(&gq.app, "root").await;
     let restored = root
-        .post(&gq.app, "/alice/proj", &[("conf_action", "restore_repo")])
+        .post(
+            &gq.app,
+            "/alice/proj",
+            &[("conf_action", "restore_repo"), ("reauth", PASSWORD)],
+        )
         .await;
     assert_eq!(restored.status, StatusCode::SEE_OTHER, "{}", restored.body);
     let page = Session::get_as(&gq.app, "/alice/proj", None).await;

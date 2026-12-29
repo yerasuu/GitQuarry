@@ -42,6 +42,10 @@ msg!(type_full_name_prefix() { Locale::Es => "Escribe el nombre completo (", Loc
 msg!(to_confirm_suffix() { Locale::Es => ") para confirmar.", Locale::En => ") to confirm." });
 
 msg!(restore_repo_label() { Locale::Es => "restaurar repo", Locale::En => "restore repo" });
+msg!(restore_repo_hint() {
+    Locale::Es => "Restaurar el repo reanuda los mirrors y webhooks que tenía activos.",
+    Locale::En => "Restoring the repo resumes the mirrors and webhooks it had active.",
+});
 pub fn deleted_repo_notice(locale: Locale, days_left: u64) -> String {
     match (locale, days_left) {
         (Locale::Es, 1) => {

@@ -1,10 +1,42 @@
 //! Deleting the repo outright — and, while it's still within its grace
 //! window (`domain::repo::DELETE_GRACE_SECS`), restoring it.
 
-use super::RepoConfForm;
-use crate::webui::PreEscaped;
-use crate::webui::repo_link;
+use super::{FlashOutcome, FormChrome, RepoConfForm};
+use crate::auth::web::reauth;
+use crate::webui::{AppError, PreEscaped, repo_link};
+use axum::http::HeaderMap;
+use gitquarry_core::storage::Cas;
 use maud::{Html, html};
+
+/// Restores the repo, once whoever does it confirms who they are: the mirrors
+/// and webhooks it had resume, and a public one can be read by anyone again.
+/// `Ok(Err(_))` is a refusal, which leaves the repo deleted.
+pub(super) async fn restore_repo(
+    ctx: &gitquarry_core::app::AppContext,
+    headers: &HeaderMap,
+    resolved: &gitquarry_core::app::ResolvedRepo,
+    name: &str,
+    form: &RepoConfForm,
+    actor: &str,
+    locale: gitquarry_i18n::Locale,
+) -> Result<Result<(), FlashOutcome>, AppError> {
+    // Written over this same read, so what was confirmed doesn't undo a later
+    // deletion.
+    let (current, etag) = resolved.remote.get_repo_config().await?;
+    if let Err(message) = reauth::confirm_access_change(ctx, headers, &form.reauth, locale).await {
+        return Ok(Err(FlashOutcome::Invalid(message)));
+    }
+    let Some(etag) = etag else {
+        return Ok(Err(FlashOutcome::Conflict));
+    };
+    match gitquarry_core::domain::repo::restore_over(ctx, resolved, current, &etag).await? {
+        Cas::Conflict => return Ok(Err(FlashOutcome::Conflict)),
+        Cas::Ok => {}
+    }
+    gitquarry_core::storage::audit::record(ctx.backend().as_ref(), &ctx.cipher, actor, "repo.restore", name, None)
+        .await;
+    Ok(Ok(()))
+}
 
 /// `deleted_at` set means `domain::repo::delete` already ran and the repo
 /// is sitting in its grace window — show the restore action instead of the
@@ -16,17 +48,16 @@ use maud::{Html, html};
 /// the failed submit re-renders the page with the modal back to its default
 /// `hidden` state and the mistyped name gone, so the user has to reopen the
 /// modal AND retype the name from scratch just to see what they got wrong.
-pub fn render_delete_repo_form(
+pub(super) fn render_delete_repo_form(
     repo_name: &str,
     deleted_at: Option<u64>,
-    csrf: &str,
     retry_delete: Option<&RepoConfForm>,
     retry_purge: Option<&RepoConfForm>,
-    locale: gitquarry_i18n::Locale,
+    forms: FormChrome<'_>,
 ) -> Html {
     match deleted_at {
-        Some(deleted_at) => render_restore_repo_form(repo_name, deleted_at, csrf, retry_purge, locale),
-        None => render_delete_form(repo_name, csrf, retry_delete, locale),
+        Some(deleted_at) => render_restore_repo_form(repo_name, deleted_at, retry_purge, forms),
+        None => render_delete_form(repo_name, forms.csrf, retry_delete, forms.locale),
     }
 }
 
@@ -88,21 +119,19 @@ fn render_delete_form(
 /// turns that into how long is actually left, rounded up to whole days so
 /// "less than a day left" still reads as `1`, not `0`.
 ///
-/// Also offers "force purge now": this settings tab's GET route is already
-/// admin-gated (`webui::repo`'s `require_admin`, unless no login method is
-/// configured at all, in which case every action here is unrestricted
-/// anyway) — same reasoning `render_delete_repo_form` relies on for showing
-/// its own form unconditionally. The POST side re-checks `User::is_admin`
-/// itself regardless (`require_repo_authority`), so this button existing is
-/// never the only thing standing between a non-admin and an immediate purge.
+/// Also offers "force purge now", labelled as the admins' own: only they open
+/// this tab of a deleted repo, but an owner whose restore was refused gets it
+/// as the answer. The POST side checks `User::is_admin` itself
+/// (`require_repo_authority`), so this button existing is never the only thing
+/// standing between a non-admin and an immediate purge.
 fn render_restore_repo_form(
     repo_name: &str,
     deleted_at: u64,
-    csrf: &str,
     retry: Option<&RepoConfForm>,
-    locale: gitquarry_i18n::Locale,
+    forms: FormChrome<'_>,
 ) -> Html {
     use gitquarry_i18n::web::repo_settings as t;
+    let FormChrome { csrf, confirm, locale } = forms;
     let days_left = gitquarry_core::domain::repo::grace_seconds_remaining(deleted_at).div_ceil(86_400);
     let confirm_name = retry.map_or("", |f| f.confirm_name.as_str());
     html! {
@@ -112,7 +141,9 @@ fn render_restore_repo_form(
         form method="post" action=(repo_link(repo_name, "settings", "").to_string()) {
             (PreEscaped(csrf))
             input type="hidden" name="conf_action" value="restore_repo";
-            button type="submit" { (t::restore_repo_label(locale)) }
+            (confirm.field("restore-reauth", locale))
+            p class="hint" { (t::restore_repo_hint(locale)) }
+            p { button type="submit" { (t::restore_repo_label(locale)) } }
         }
         h3 { (t::force_purge_label(locale)) }
         p class="muted" { (t::force_purge_prose(locale)) }

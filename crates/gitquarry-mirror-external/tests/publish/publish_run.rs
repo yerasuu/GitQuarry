@@ -584,6 +584,11 @@ async fn a_mirror_or_repo_another_process_has_just_turned_off_is_not_published()
         publish_repo_mirrors(&server, &repo).await.unwrap();
 
         assert!(fx.log().await.runs.is_empty(), "{what}");
+        if what == "deleted" {
+            gitquarry_core::domain::repo::restore(&fx.ctx, &fx.repo).await.unwrap();
+            publish_repo_mirrors(&fx.ctx, &fx.repo).await.unwrap();
+            assert!(!fx.log().await.runs.is_empty(), "restoring the repo resumes it");
+        }
     }
 }
 

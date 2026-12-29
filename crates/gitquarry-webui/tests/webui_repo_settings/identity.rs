@@ -3,6 +3,7 @@
 //! or make it public. Each refusal keeps what was typed, except the secrets.
 
 use crate::support::*;
+use gitquarry_core::domain::repo;
 use gitquarry_core::domain::webhook::{self, NewWebhook, SecretChoice};
 use gitquarry_core::webhooks::{SystemResolver, WebhookEvent};
 use gitquarry_mirror_external::access::ExternalMirror;
@@ -27,8 +28,8 @@ async fn state(gq: &Instance) -> String {
         .filter(|e| e.target == REPO)
         .count();
     format!(
-        "{hooks:?} {mirrors:?} {publish:?} {} {} {} {:?} {audited}",
-        config.full_name, config.visibility, config.archived, config.description
+        "{hooks:?} {mirrors:?} {publish:?} {} {} {} {:?} {:?} {audited}",
+        config.full_name, config.visibility, config.archived, config.deleted_at, config.description
     )
 }
 
@@ -243,12 +244,47 @@ async fn a_repo_is_unarchived_only_once_confirmed_and_archived_without() {
 async fn a_repo_archived_during_an_unconfirmed_save_stays_archived() {
     let mut gq = Instance::new().await;
     let alice = gq.login("alice").await;
-    let archiving = gq.archived_before_the_next_save().await;
+    let archiving = gq
+        .before_the_next_save(|ctx, repo| async move { gitquarry_test_support::set_archived(&ctx, &repo, true).await })
+        .await;
     gq.save(&alice, &[("description", "typed before")]).await;
     assert!(archiving.happened().await);
     let config = gq.config().await;
     assert!(config.archived);
     assert_eq!(config.description, None);
+}
+
+/// An owner gets a 404 on a deleted repo's settings, but not as the answer to a
+/// refused restore, or there would be nowhere to confirm it.
+#[tokio::test]
+async fn a_deleted_repo_is_restored_only_once_confirmed() {
+    let gq = Instance::new().await;
+    for name in ["alice", "root"] {
+        let session = gq.login(name).await;
+        repo::delete(&gq.ctx, &gq.resolved().await, REPO).await.unwrap();
+        let restore = [("conf_action", "restore_repo")];
+        only_once_confirmed(&gq, &session, &restore, &[r#"value="restore_repo""#]).await;
+        assert_eq!(gq.config().await.deleted_at, None, "{name}");
+    }
+}
+
+/// What was confirmed was undoing the deletion that was there then.
+#[tokio::test]
+async fn a_repo_deleted_again_during_a_restore_stays_deleted() {
+    let mut gq = Instance::new().await;
+    let alice = gq.login("alice").await;
+    repo::delete(&gq.ctx, &gq.resolved().await, REPO).await.unwrap();
+    let deleting = gq
+        .before_the_next_save(|ctx, resolved| async move {
+            repo::restore(&ctx, &resolved).await.unwrap();
+            repo::delete(&ctx, &resolved, REPO).await.unwrap();
+        })
+        .await;
+    let restore = [("conf_action", "restore_repo"), ("reauth", PASSWORD)];
+    let page = gq.save(&alice, &restore).await;
+    assert!(deleting.happened().await);
+    assert!(page.body.contains("flash-err"), "{}", page.body);
+    assert!(gq.config().await.deleted_at.is_some());
 }
 
 #[tokio::test]

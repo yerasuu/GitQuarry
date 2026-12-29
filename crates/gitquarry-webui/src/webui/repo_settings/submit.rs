@@ -128,17 +128,10 @@ pub(crate) async fn handler_repo_conf_post(
             return Ok(Redirect::to("/").into_response());
         }
         "restore_repo" => {
-            gitquarry_core::domain::repo::restore(&ctx, &resolved).await?;
-            gitquarry_core::storage::audit::record(
-                ctx.backend().as_ref(),
-                &ctx.cipher,
-                actor,
-                "repo.restore",
-                &name,
-                None,
-            )
-            .await;
-            return Ok(Redirect::to(&repo_link(&name, "settings", "").to_string()).into_response());
+            match super::danger_zone::restore_repo(&ctx, &headers, &resolved, &name, &form, actor, locale).await? {
+                Err(refused) => refused,
+                Ok(()) => return Ok(Redirect::to(&repo_link(&name, "settings", "").to_string()).into_response()),
+            }
         }
         "move_repo" => {
             match super::move_repo::move_repo(&ctx, &headers, me.as_ref(), &resolved, &name, &form, locale).await? {
