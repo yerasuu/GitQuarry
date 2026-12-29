@@ -1,0 +1,507 @@
+//! What each of the twelve stored scope names lets a token do, over every
+//! operation of the route table. The table here is the contract: however the
+//! server decides, a token made before keeps this reach and gains nothing.
+
+use ApiScope::{
+    AccountRead, AccountWrite, AdminRead, AdminWrite, PackagesRead, PackagesWrite, RepoAdmin, RepoMerge, RepoRead,
+    RepoWrite, TrackerRead, TrackerWrite,
+};
+use axum::body::Body;
+use axum::extract::FromRequestParts;
+use axum::http::{Request, header};
+use gitquarry_core::api;
+use gitquarry_core::api::auth::{ApiPrincipal, Area};
+use gitquarry_core::api::limits::ApiLimits;
+use gitquarry_core::app::AppContext;
+use gitquarry_core::auth::access;
+use gitquarry_core::auth::domain;
+use gitquarry_core::auth::domain::pat::Lifetime;
+use gitquarry_core::auth::entities::{ApiGrant, ApiScope, Permission};
+use gitquarry_core::config::ApiSection;
+use gitquarry_core::storage::entities::Visibility;
+use gitquarry_core::storage::uid::Uid;
+use gitquarry_i18n::Locale;
+use gitquarry_test_support::{Page, account, send};
+use serde_json::Value;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+use std::sync::Arc;
+
+const EVERY: &[ApiScope] = &ApiScope::ALL;
+const NONE: &[ApiScope] = &[];
+const REPO_READ: &[ApiScope] = &[RepoRead, RepoWrite, RepoMerge, RepoAdmin];
+const REPO_WRITE: &[ApiScope] = &[RepoWrite, RepoAdmin];
+const MERGE: &[ApiScope] = &[RepoMerge, RepoAdmin];
+const REPO_ADMIN: &[ApiScope] = &[RepoAdmin];
+const TRACKER_READ: &[ApiScope] = &[TrackerRead, TrackerWrite];
+const TRACKER_WRITE: &[ApiScope] = &[TrackerWrite];
+const PACKAGES_WRITE: &[ApiScope] = &[PackagesWrite];
+const ACCOUNT_READ: &[ApiScope] = &[AccountRead, AccountWrite];
+const ACCOUNT_WRITE: &[ApiScope] = &[AccountWrite];
+const ADMIN_READ: &[ApiScope] = &[AdminRead, AdminWrite];
+const ADMIN_WRITE: &[ApiScope] = &[AdminWrite];
+
+/// One request, and the scopes that let it through on their own.
+struct Case {
+    operation: &'static str,
+    /// Under `/_api/v1`, with the captures [`Fixture::fill`] knows.
+    path: &'static str,
+    body: &'static str,
+    anyone: &'static [ApiScope],
+    /// Those that do so besides, while the token's owner is an instance admin.
+    admins: &'static [ApiScope],
+    /// Whether every token gets an answer, and only one let through finds the
+    /// repo in it.
+    listed: bool,
+}
+
+const fn case(operation: &'static str, path: &'static str, anyone: &'static [ApiScope]) -> Case {
+    Case {
+        operation,
+        path,
+        body: "",
+        anyone,
+        admins: NONE,
+        listed: false,
+    }
+}
+
+impl Case {
+    const fn body(self, body: &'static str) -> Case {
+        Case { body, ..self }
+    }
+
+    const fn or_admin(self, admins: &'static [ApiScope]) -> Case {
+        Case { admins, ..self }
+    }
+
+    const fn listed(self) -> Case {
+        Case { listed: true, ..self }
+    }
+}
+
+const CASES: &[Case] = &[
+    case("get_index", "", EVERY),
+    case("get_openapi", "/openapi.json", EVERY),
+    case("whoami", "/whoami", EVERY),
+    case("batch", "/batch", EVERY).body(r#"{"requests":[{"id":"a","path":"/_api/v1/whoami"}]}"#),
+    case("list_repos", "/repos", REPO_READ).listed(),
+    case("create_repo", "/repos", NONE)
+        .body(r#"{"name":"fresh"}"#)
+        .or_admin(REPO_ADMIN),
+    case("get_repo", "/repos/{uid}", REPO_READ),
+    case("update_repo", "/repos/{uid}", REPO_ADMIN).body(r#"{"description":"new"}"#),
+    case("fork_repo", "/repos/{uid}/forks", REPO_WRITE).body(r#"{"name":"copy"}"#),
+    case("get_tree", "/repos/{uid}/tree", REPO_READ),
+    case("get_blob", "/repos/{uid}/blob?path=README.md", REPO_READ),
+    case("list_commits", "/repos/{uid}/commits", REPO_READ),
+    case("create_commit", "/repos/{uid}/commits", REPO_WRITE),
+    case("get_diff", "/repos/{uid}/diff?base=main", REPO_READ),
+    case("search_code", "/repos/{uid}/search?q=x", REPO_READ),
+    case("search", "/search?type=repos&q=proj", REPO_READ),
+    case("search", "/search?type=merges&q=x", REPO_READ),
+    case("search", "/search?type=commits&q=x", REPO_READ),
+    case("search", "/search?type=merges&q=x&repo={uid}", REPO_READ),
+    case("search", "/search?type=code&q=x&repo={uid}", REPO_READ),
+    case("list_merge_requests", "/repos/{uid}/merges", REPO_READ),
+    case("create_merge_request", "/repos/{uid}/merges", REPO_WRITE),
+    case("get_merge_request", "/repos/{uid}/merges/1", REPO_READ),
+    case("update_merge_request", "/repos/{uid}/merges/1", REPO_WRITE),
+    case(
+        "list_merge_request_comments",
+        "/repos/{uid}/merges/1/comments",
+        REPO_READ,
+    ),
+    case("comment_merge_request", "/repos/{uid}/merges/1/comments", REPO_WRITE),
+    case("get_merge_request_diff", "/repos/{uid}/merges/1/diff", REPO_READ),
+    case("list_merge_request_reviews", "/repos/{uid}/merges/1/reviews", REPO_READ),
+    case("review_merge_request", "/repos/{uid}/merges/1/reviews", REPO_WRITE),
+    case("merge_merge_request", "/repos/{uid}/merges/1/merge", MERGE),
+    case("close_merge_request", "/repos/{uid}/merges/1/close", REPO_WRITE),
+    case("reopen_merge_request", "/repos/{uid}/merges/1/reopen", REPO_WRITE),
+    case("mark_merge_request_ready", "/repos/{uid}/merges/1/ready", REPO_WRITE),
+    case("mark_merge_request_draft", "/repos/{uid}/merges/1/draft", REPO_WRITE),
+    case("list_releases", "/repos/{uid}/releases", REPO_READ),
+    case("create_release", "/repos/{uid}/releases", REPO_WRITE),
+    case("get_release", "/repos/{uid}/releases/v1", REPO_READ),
+    case("update_release", "/repos/{uid}/releases/v1", REPO_WRITE),
+    case("delete_release", "/repos/{uid}/releases/v1", REPO_WRITE),
+    case(
+        "upload_release_asset",
+        "/repos/{uid}/releases/v1/assets?name=a.txt",
+        REPO_WRITE,
+    ),
+    case(
+        "download_release_asset",
+        "/repos/{uid}/releases/v1/assets/a.txt",
+        REPO_READ,
+    ),
+    case(
+        "delete_release_asset",
+        "/repos/{uid}/releases/v1/assets/a.txt",
+        REPO_WRITE,
+    ),
+    // The instance has no tracker, which only a request let through learns.
+    case("get_tracker", "/repos/{uid}/tracker", TRACKER_READ),
+    case("list_issues", "/repos/{uid}/issues", TRACKER_READ),
+    case("create_issue", "/repos/{uid}/issues", TRACKER_WRITE),
+    case("list_issue_kinds", "/repos/{uid}/issues/kinds", TRACKER_READ),
+    case("batch_issues", "/repos/{uid}/issues/batch", TRACKER_WRITE),
+    case("get_issue", "/repos/{uid}/issues/1", TRACKER_READ),
+    case("update_issue", "/repos/{uid}/issues/1", TRACKER_WRITE),
+    case("close_issue", "/repos/{uid}/issues/1/close", TRACKER_WRITE),
+    case("reopen_issue", "/repos/{uid}/issues/1/reopen", TRACKER_WRITE),
+    case("list_issue_comments", "/repos/{uid}/issues/1/comments", TRACKER_READ),
+    case("comment_issue", "/repos/{uid}/issues/1/comments", TRACKER_WRITE),
+    case("get_issue_timeline", "/repos/{uid}/issues/1/timeline", TRACKER_READ),
+    case("list_related_issues", "/repos/{uid}/issues/1/related", TRACKER_READ),
+    case("edit_related_issues", "/repos/{uid}/issues/1/related", TRACKER_WRITE),
+    case(
+        "update_issue_comment",
+        "/repos/{uid}/issues/1/comments/{comment}",
+        TRACKER_WRITE,
+    ),
+    case(
+        "delete_issue_comment",
+        "/repos/{uid}/issues/1/comments/{comment}",
+        TRACKER_WRITE,
+    ),
+    case("list_milestones", "/repos/{uid}/milestones", TRACKER_READ),
+    case("create_milestone", "/repos/{uid}/milestones", TRACKER_WRITE),
+    case("get_milestone", "/repos/{uid}/milestones/1", TRACKER_READ),
+    case("update_milestone", "/repos/{uid}/milestones/1", TRACKER_WRITE),
+    case("close_milestone", "/repos/{uid}/milestones/1/close", TRACKER_WRITE),
+    case("reopen_milestone", "/repos/{uid}/milestones/1/reopen", TRACKER_WRITE),
+    case("get_board", "/repos/{uid}/board", TRACKER_READ),
+    case("add_board_card", "/repos/{uid}/board/columns/0/cards", TRACKER_WRITE),
+    case("move_board_card", "/repos/{uid}/board/cards/1/move", TRACKER_WRITE),
+    case("remove_board_card", "/repos/{uid}/board/cards/1", TRACKER_WRITE),
+    case("delete_package", "/packages/{me}/npm/pad", PACKAGES_WRITE),
+    case(
+        "delete_package_version",
+        "/packages/{me}/npm/pad/versions/1.0.0",
+        PACKAGES_WRITE,
+    ),
+    case("revoke_token", "/tokens/self", EVERY),
+    case("add_token_repos", "/tokens/self/repos", REPO_ADMIN).body(r#"{"repos":["{uid}"]}"#),
+    case("list_token_audit", "/tokens/self/audit", EVERY),
+    case("renew_token", "/tokens/self/renew", EVERY),
+    case("list_users", "/users", NONE).or_admin(ADMIN_READ),
+    case("list_users", "/users?username=bob", ACCOUNT_READ).or_admin(ADMIN_READ),
+    case("create_user", "/users", NONE)
+        .body(r#"{"username":"carol"}"#)
+        .or_admin(ADMIN_WRITE),
+    case("get_user", "/users/{my_uid}", ACCOUNT_READ).or_admin(ADMIN_READ),
+    case("update_user", "/users/{my_uid}", ACCOUNT_WRITE).body(r#"{"theme":"dark"}"#),
+    case("update_user", "/users/{my_uid}", NONE)
+        .body(r#"{"storage_quota_bytes":1}"#)
+        .or_admin(ADMIN_WRITE),
+    case("update_user", "/users/{bob}", NONE)
+        .body(r#"{"storage_quota_bytes":1}"#)
+        .or_admin(ADMIN_WRITE),
+    case("delete_user", "/users/{bob}", NONE).or_admin(ADMIN_WRITE),
+    case("list_user_tokens", "/users/{my_uid}/tokens", ACCOUNT_READ).or_admin(ADMIN_READ),
+    case("list_user_tokens", "/users/{bob}/tokens", NONE).or_admin(ADMIN_READ),
+    case("list_groups", "/groups", ACCOUNT_READ).or_admin(ADMIN_READ),
+    case("create_group", "/groups", NONE)
+        .body(r#"{"name":"fresh"}"#)
+        .or_admin(ADMIN_WRITE),
+    case("create_group", "/groups", ACCOUNT_WRITE)
+        .body(r#"{"name":"sub","parent":"{group}"}"#)
+        .or_admin(ADMIN_WRITE),
+    case("get_group", "/groups/{group}", ACCOUNT_READ).or_admin(ADMIN_READ),
+    case("update_group", "/groups/{group}", ACCOUNT_WRITE)
+        .body(r#"{"description":"new"}"#)
+        .or_admin(ADMIN_WRITE),
+    case("update_group", "/groups/{group}", NONE)
+        .body(r#"{"storage_quota_bytes":1}"#)
+        .or_admin(ADMIN_WRITE),
+    case("delete_group", "/groups/{group}", NONE).or_admin(ADMIN_WRITE),
+    case("add_group_member", "/groups/{group}/members", ACCOUNT_WRITE)
+        .body(r#"{"user":"{bob}","role":"owner"}"#)
+        .or_admin(ADMIN_WRITE),
+    case("update_group_member", "/groups/{group}/members/{my_uid}", ACCOUNT_WRITE)
+        .body(r#"{"role":"owner"}"#)
+        .or_admin(ADMIN_WRITE),
+    case("remove_group_member", "/groups/{group}/members/{my_uid}", ACCOUNT_WRITE).or_admin(ADMIN_WRITE),
+    // An admin's reach is over anyone's tokens, not over a list of their own.
+    case("list_tokens", "/tokens", ACCOUNT_READ),
+    case("get_token", "/tokens/{my_token}", ACCOUNT_READ).or_admin(ADMIN_READ),
+    case("get_token", "/tokens/{bobs_token}", NONE).or_admin(ADMIN_READ),
+    case("update_token", "/tokens/{my_token}", ACCOUNT_WRITE).or_admin(ADMIN_WRITE),
+    case("update_token", "/tokens/{bobs_token}", NONE).or_admin(ADMIN_WRITE),
+    case("revoke_token_by_uid", "/tokens/{my_token}", ACCOUNT_WRITE).or_admin(ADMIN_WRITE),
+    case("revoke_token_by_uid", "/tokens/{bobs_token}", NONE).or_admin(ADMIN_WRITE),
+    case("renew_token_by_uid", "/tokens/{self}/renew", ACCOUNT_WRITE),
+];
+
+/// Everything the token's owner has, and `bob`, a stranger to it.
+struct Fixture {
+    ctx: Arc<AppContext>,
+    owner: Uid,
+    owner_is_admin: bool,
+    repo: Uid,
+    captures: Vec<(&'static str, String)>,
+}
+
+async fn create_repo(ctx: &AppContext, full_name: &str) -> Uid {
+    gitquarry_core::domain::repo::create(ctx, full_name, None, None, None, Visibility::Private)
+        .await
+        .unwrap()
+        .unwrap()
+        .uid
+}
+
+async fn git_token(ctx: &AppContext, owner: &Uid, repo: &Uid) -> Uid {
+    let repos = BTreeMap::from([(repo.clone(), Permission::Owner)]);
+    domain::pat::create(ctx, owner, "laptop", repos, Lifetime::Default)
+        .await
+        .unwrap()
+        .unwrap()
+        .0
+        .uid
+}
+
+async fn fixture(dir: &Path, owner_is_admin: bool) -> Fixture {
+    let section = ApiSection {
+        requests_per_minute: 1200,
+        ..ApiSection::default()
+    };
+    let ctx = Arc::new(AppContext {
+        api_limits: ApiLimits::new(&section),
+        ..gitquarry_test_support::ctx(dir)
+    });
+    let backend = ctx.backend();
+    let alice = account(&ctx, "alice", None).await.uid;
+    let bob = account(&ctx, "bob", None).await.uid;
+    let (stored, etag) = access::get_user(backend.as_ref(), &ctx.cipher, "alice").await.unwrap();
+    let mut stored = stored.unwrap();
+    stored.is_admin = owner_is_admin;
+    let _ = access::put_user(backend.as_ref(), &ctx.cipher, &stored, etag.as_deref())
+        .await
+        .unwrap();
+    let repo = create_repo(&ctx, "alice/proj").await;
+    let _ = domain::group::create(&ctx, "team", None, alice.clone(), None, Locale::DEFAULT)
+        .await
+        .unwrap()
+        .unwrap();
+    let group = access::get_group(backend.as_ref(), &ctx.cipher, "team")
+        .await
+        .unwrap()
+        .0
+        .unwrap()
+        .uid;
+    let bobs_repo = create_repo(&ctx, "bob/proj").await;
+    let captures = vec![
+        ("{uid}", repo.to_string()),
+        ("{me}", "alice".to_string()),
+        ("{my_uid}", alice.to_string()),
+        ("{my_token}", git_token(&ctx, &alice, &repo).await.to_string()),
+        ("{bob}", bob.to_string()),
+        ("{bobs_token}", git_token(&ctx, &bob, &bobs_repo).await.to_string()),
+        ("{group}", group.to_string()),
+        ("{comment}", "00000000000000000000000000000001-0123abcd".to_string()),
+    ];
+    Fixture {
+        ctx,
+        owner: alice,
+        owner_is_admin,
+        repo,
+        captures,
+    }
+}
+
+impl Fixture {
+    /// The uid and secret of an API token over the repo.
+    async fn token(&self, scopes: &[ApiScope], ceiling: Permission) -> (Uid, String) {
+        let grant = ApiGrant {
+            scopes: scopes.iter().copied().collect(),
+            paths: BTreeMap::new(),
+        };
+        let repos = BTreeMap::from([(self.repo.clone(), ceiling)]);
+        let (token, secret) = domain::pat::create_api(&self.ctx, &self.owner, "agent", repos, grant, Lifetime::Default)
+            .await
+            .unwrap()
+            .unwrap();
+        (token.uid, secret)
+    }
+
+    async fn principal(&self, scopes: &[ApiScope], ceiling: Permission) -> ApiPrincipal {
+        let (_, secret) = self.token(scopes, ceiling).await;
+        let (mut parts, ()) = Request::get("/_api/v1/whoami")
+            .header(header::AUTHORIZATION, format!("Bearer {secret}"))
+            .body(())
+            .unwrap()
+            .into_parts();
+        ApiPrincipal::from_request_parts(&mut parts, &self.ctx).await.unwrap()
+    }
+
+    fn fill(&self, template: &str, token: &Uid) -> String {
+        self.captures
+            .iter()
+            .fold(template.replace("{self}", token.as_str()), |text, (capture, value)| {
+                text.replace(capture, value)
+            })
+    }
+
+    async fn call(&self, method: &str, uri: &str, secret: &str, body: String) -> Page {
+        let app = axum::Router::new()
+            .merge(api::router(&self.ctx))
+            .with_state(Arc::clone(&self.ctx));
+        let request = Request::builder()
+            .method(method)
+            .uri(format!("/_api/v1{uri}"))
+            .header(header::HOST, "gq.example")
+            .header(header::AUTHORIZATION, format!("Bearer {secret}"))
+            .body(Body::from(body))
+            .unwrap();
+        send(&app, request).await
+    }
+
+    /// The method of every documented operation, by its id.
+    async fn operations(&self) -> BTreeMap<String, String> {
+        let (_, secret) = self.token(&[RepoRead], Permission::Reporter).await;
+        let page = self.call("GET", "/openapi.json", &secret, String::new()).await;
+        let spec: Value = serde_json::from_str(&page.body).unwrap();
+        spec["paths"]
+            .as_object()
+            .unwrap()
+            .values()
+            .flat_map(|item| item.as_object().unwrap())
+            .filter_map(|(method, op)| Some((op["operationId"].as_str()?.to_string(), method.to_ascii_uppercase())))
+            .collect()
+    }
+
+    /// Whether the token was let through, whatever became of the request
+    /// afterwards: most name something the fixture doesn't have.
+    fn let_through(&self, case: &Case, page: &Page) -> bool {
+        if case.listed {
+            assert!(page.status.is_success(), "{}: {}", case.operation, page.body);
+            return page.body.contains(self.repo.as_str());
+        }
+        if page.status.is_success() {
+            return true;
+        }
+        let error: Value = serde_json::from_str(&page.body).unwrap();
+        let code = error["code"].as_str().unwrap();
+        let broken = ["internal", "rate_limited", "invalid_token", "method_not_allowed"];
+        assert!(!broken.contains(&code), "{}: {}", case.operation, page.body);
+        // A repo, group or token out of reach is answered as a missing one.
+        let hidden = code == "not_found" && error["message"].as_str().unwrap().ends_with("for this token");
+        code != "forbidden" && !hidden
+    }
+}
+
+/// Every write is a dry run, which is refused as the write itself is.
+async fn walk_every_operation(owner_is_admin: bool) {
+    let dir = tempfile::tempdir().unwrap();
+    let fx = fixture(dir.path(), owner_is_admin).await;
+    let methods = fx.operations().await;
+    let walked: BTreeSet<&str> = CASES.iter().map(|case| case.operation).collect();
+    let documented: BTreeSet<&str> = methods.keys().map(String::as_str).collect();
+    assert_eq!(walked, documented);
+
+    let mut wrong = Vec::new();
+    for scope in ApiScope::ALL {
+        let (token, secret) = fx.token(&[scope], Permission::Owner).await;
+        for case in CASES {
+            let method = &methods[case.operation];
+            let mut uri = fx.fill(case.path, &token);
+            // The batch only reads, and takes no parameter.
+            if method != "GET" && case.operation != "batch" {
+                uri.push(if uri.contains('?') { '&' } else { '?' });
+                uri.push_str("dry_run=true");
+            }
+            let page = fx.call(method, &uri, &secret, fx.fill(case.body, &token)).await;
+            let expected = case.anyone.contains(&scope) || (fx.owner_is_admin && case.admins.contains(&scope));
+            if fx.let_through(case, &page) != expected {
+                wrong.push(format!(
+                    "{} on {} {}: expected {expected}, got {} {}",
+                    scope.as_str(),
+                    case.operation,
+                    case.path,
+                    page.status,
+                    page.body
+                ));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[tokio::test]
+async fn a_users_token_reaches_what_its_scope_always_did() {
+    walk_every_operation(false).await;
+}
+
+#[tokio::test]
+async fn an_admins_token_reaches_what_its_scope_always_did() {
+    walk_every_operation(true).await;
+}
+
+/// The tier `scope` gives in `area` on a repo named at `owner`.
+fn tier(scope: ApiScope, area: Area) -> Option<Permission> {
+    match (scope, area) {
+        (RepoAdmin, Area::Repo | Area::Merge) => Some(Permission::Owner),
+        (RepoWrite, Area::Repo) | (RepoMerge, Area::Merge) | (TrackerWrite, Area::Tracker) => {
+            Some(Permission::Developer)
+        }
+        (RepoRead | RepoMerge, Area::Repo) | (TrackerRead, Area::Tracker) => Some(Permission::Reporter),
+        _ => None,
+    }
+}
+
+fn packages_tier(scope: ApiScope) -> Option<Permission> {
+    match scope {
+        PackagesWrite => Some(Permission::Developer),
+        PackagesRead => Some(Permission::Reporter),
+        _ => None,
+    }
+}
+
+const AREAS: [Area; 3] = [Area::Repo, Area::Merge, Area::Tracker];
+
+#[tokio::test]
+async fn the_repo_ceiling_caps_the_tier_of_each_scope() {
+    let dir = tempfile::tempdir().unwrap();
+    let fx = fixture(dir.path(), false).await;
+    for scope in ApiScope::ALL {
+        for ceiling in [
+            Permission::Guest,
+            Permission::Reporter,
+            Permission::Developer,
+            Permission::Maintainer,
+            Permission::Owner,
+        ] {
+            let alice = fx.principal(&[scope], ceiling).await;
+            for area in AREAS {
+                let expected = tier(scope, area).map(|tier| tier.min(ceiling));
+                assert_eq!(
+                    alice.ceiling(area, &fx.repo),
+                    expected,
+                    "{scope:?} {area:?} {ceiling:?}"
+                );
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn two_scopes_reach_what_the_higher_one_does() {
+    let dir = tempfile::tempdir().unwrap();
+    let fx = fixture(dir.path(), false).await;
+    for (at, first) in ApiScope::ALL.into_iter().enumerate() {
+        for &second in &ApiScope::ALL[at + 1..] {
+            let alice = fx.principal(&[first, second], Permission::Owner).await;
+            for area in AREAS {
+                let expected = tier(first, area).max(tier(second, area));
+                assert_eq!(alice.ceiling(area, &fx.repo), expected, "{first:?} {second:?} {area:?}");
+            }
+            assert_eq!(
+                alice.packages_ceiling(),
+                packages_tier(first).max(packages_tier(second)),
+                "{first:?} {second:?}"
+            );
+        }
+    }
+}

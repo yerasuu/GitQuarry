@@ -21,6 +21,7 @@ mod git_ssh;
 mod git_ssh_auth;
 mod git_ssh_kex;
 mod git_ssh_mldsa;
+mod git_token_matrix;
 mod maintenance_auto;
 mod maintenance_repack;
 mod mirror;

@@ -23,6 +23,7 @@ mod api_scopes;
 mod api_search;
 mod api_token_audit;
 mod api_token_lifetime;
+mod api_token_matrix;
 mod api_tokens;
 mod api_tracker_auth;
 mod api_tracker_batch;
