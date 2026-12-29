@@ -515,6 +515,30 @@ travel in the clear, and whoever is on the way can drop or replay them: keep it
 for a store on the same machine or on a private network. It is `false` by default
 and an `https://` endpoint ignores it.
 
+## What the bucket has to allow
+
+- **Conditional writes.** The server behind an `s3` or `r2` bucket must honour
+  `If-None-Match` and `If-Match` on `PUT`: they are what keeps two pushes, or two
+  servers, from overwriting each other. AWS S3, Cloudflare R2, MinIO and RustFS
+  do. It is checked before the first write of every process and of every bucket it
+  opens, backup destinations included. On a server that ignores either header all
+  writes fail with "this S3 endpoint doesn't honour conditional writes" and nothing
+  is stored; reads go on working. Upgrade that server or move to another.
+- **Read, write, list and delete** on the whole bucket. A policy that names
+  prefixes has to include `.conf/s3-delete-probe/`, where that check and the one for
+  conditional deletes store a small object and delete it: without write access
+  there, no write is made anywhere.
+- Without delete access, each process that writes leaves one or more small objects
+  under `.conf/s3-delete-probe/`, in a backup destination too. They hold no data, no
+  backup copies them and they can be deleted at any time.
+- A server over a bucket or replica that is only to be read needs read and list
+  access alone. It warns at startup that a test write failed, as does any other
+  server whose bucket takes no writes.
+
+A large object is downloaded to the temporary directory (`TMPDIR`) under a name
+like `.gitquarry-download-*` or `.s3db-download-*`. A process that is killed can
+leave one there, sealed as in the bucket: delete it once nothing is running.
+
 ## Endpoints without conditional deletes
 
 Removing a token, a user, a group, a package version, a renamed repo's old name
