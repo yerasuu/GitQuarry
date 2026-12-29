@@ -128,10 +128,11 @@ through the API too:
 | `GET /_api/v1/users/{user_uid}/tokens` | One user's tokens: your own with `account:read`, anyone's for an admin with `admin:read` |
 | `PATCH /_api/v1/tokens/{token_uid}` `{"label", "scopes", "repos", "expires_days"}` | Change one of your own tokens (`account:write`) that has no more than the calling token, and give it no more than that; an admin with `admin:write` gives less access or time to anyone's that the calling token covers (see [Editing a token](#editing-a-token)) |
 | `GET`, `DELETE /_api/v1/tokens/{token_uid}` | One token; revoke it (your own with `account:write`, anyone's for an admin with `admin:write`) |
-| `POST /_api/v1/tokens/{token_uid}/renew` `{"days": N}` | Renew another token of yours (`account:write`), only one that reaches no further than the calling token: no scope that its own don't include (`repo:write` includes `repo:read`), and no repo, higher ceiling or path outside its own. Never past the calling token's expiry: more days than that is `forbidden`, and so is a renewal without `days` of a token that already lasts longer; otherwise the default stops there. After it, no token renews the other past that date, itself included. An expired token is never renewed |
+| `POST /_api/v1/tokens/{token_uid}/renew` `{"days": N}` | Renew another token of yours (`account:write`), only one that reaches no further than the calling token: no scope that its own don't include (`repo:write` includes `repo:read`), and no repo, place, higher ceiling or path outside its own. Never past the calling token's expiry: more days than that is `forbidden`, and so is a renewal without `days` of a token that already lasts longer; otherwise the default stops there. After it, no token renews the other past that date, itself included. An expired token is never renewed |
 
 A token answer has `owner_uid`, `label`, `kind` (`git` or `api`), `scopes`,
-`repos` (`[{repo_uid, ceiling, paths}]`), `expires_at`, `last_used_at` and
+`repos` (`[{repo_uid, ceiling, paths}]`), `namespaces` (`[{uid, ceiling}]`, the
+[places](#groups-and-personal-namespaces) it covers), `expires_at`, `last_used_at` and
 `current`, and never a secret or hash. `scopes`, here and in `whoami`, leaves
 out those that another one in the list includes: a token made with `repo:read`
 and `repo:write` answers `repo:write`. Another user's token is the same
@@ -146,6 +147,28 @@ With `max_token_lifetime_days = 0` (no maximum), each renewal of a token that
 administers nothing is bounded only by the days it asks for, so one that keeps
 renewing never expires: leave the key out, or set a number, to keep a ceiling
 on every token. The other two maxima hold all the same, counted from creation.
+
+### Groups and personal namespaces
+
+A git or API token can cover places as well as repos: groups its owner is a
+member of, and their own personal namespace, up to 32, each with a ceiling of
+`reporter` or more. No page, command or request selects a place yet; what
+follows is how a token that has one behaves.
+
+- It covers every repo in the place, in its subgroups too, those created there
+  or moved in later included. A repo that leaves stops being covered at once.
+- On each repo it has the lower of the ceiling and what its owner can do there at
+  that moment. An owner who leaves the group leaves the token with nothing in it,
+  even on repos they were given one by one: name those repos for that.
+- A place is the group or account itself, not its name. A new group with the name
+  of a deleted one isn't covered, and a repo counts only while it belongs to the
+  group or account whose name it is under.
+- If a place holds another that the token also covers, the closest one's ceiling
+  counts, and it can't be the lower.
+- A repo that is both named and in a place has the higher ceiling of the two. One
+  named for some paths can't be in a place of the same token. If it is moved into
+  one later, the place decides: the whole repo, at the place's ceiling, until it
+  leaves.
 
 ### Editing a token
 
@@ -169,7 +192,9 @@ A bearer token doesn't prove who sends it, so through the API a token edits
 another, even to take from it or only to rename it, when it has every scope,
 repo, ceiling and path the other has, and is `forbidden` otherwise. An API token
 never covers a git token, so neither the API nor `gq` narrows, shortens or
-renames one: do it on `/_account/pat` or with `gitquarry token edit`. Revoking
+renames one: do it on `/_account/pat` or with `gitquarry token edit`. A repo or
+subgroup inside a group the calling token covers counts as its own; a whole group
+never does because its repos are named one by one. Revoking
 doesn't take covering: `account:write` revokes any token of yours, and
 `admin:write` anyone's.
 
@@ -291,13 +316,14 @@ token can't read it. A name the repo had before a move answers a token that
 can read the repo with a `301` to the same lookup of its present name, which
 the body gives too (`{"full_name": "team/new-name"}`); for any other token it
 is the same empty page. Nothing else in `/_api/v1` redirects, since a uid
-survives a move. A uid the token can't see, whether it doesn't name it,
+survives a move. A uid the token can't see, whether it doesn't cover it,
 its owner can't read it, it was deleted, it never existed or it is not a
 uid at all, answers the same `not_found` body; so does a merge request
 `{number}` that is missing or not a number, and a release `{tag}` or asset
 `{name}` that is missing, a draft the token can't publish, or not a valid
 name. A tag or asset name is one path segment: `v1/rc1` is sent as
-`v1%2Frc1`. A repo a token created or forked is not in its scope until
+`v1%2Frc1`. A repo a token created or forked outside its
+[places](#groups-and-personal-namespaces) is not in its scope until
 `POST /tokens/self/repos` adds it, so the token can't look it up by name
 before then: add it by the `uid` the create or fork answered.
 
@@ -308,7 +334,7 @@ Every resource answer starts with the same fields:
 | `uid` | The resource's id (a merge request's is its number, a release's its tag, a commit's its sha); `null` only in a dry run of a create, fork or commit |
 | `url` | Its absolute API URL, from the request's `Host`, with the scheme the client used (see [operations.md](operations.md) for what a proxy must send) |
 | `created_at`, `updated_at` | RFC 3339 UTC, `null` where not recorded (a repo made before 0.7.0, a release's `updated_at`) |
-| `permission` | The lower of the token owner's permission and the token's ceiling; `null` when the token doesn't name the repo |
+| `permission` | The lower of the token owner's permission and the token's ceiling; `null` when the token doesn't cover the repo |
 | `can` | What this token may do on it: `read`, `write` (commit, merge requests, releases), `admin` (settings). Merging isn't in it: a merge request's `can_merge` says so |
 
 A `GET` of a resource answers a strong `ETag`. A `PATCH` or `DELETE` takes
@@ -527,7 +553,7 @@ the issue changed since it was read.
 
 ### Searching across repos
 
-`GET /_api/v1/search?type=&q=` finds `q` in every repo the token names and
+`GET /_api/v1/search?type=&q=` finds `q` in every repo the token covers and
 may read (`repo:read`), in repo uid order, as one page of
 `{type, query, items, next_cursor, budget_exhausted, unreadable}`:
 
