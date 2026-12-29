@@ -70,9 +70,12 @@ pub(crate) async fn handler_edit_post(
         expected_version: tracker_client::expected_version(form.version),
     };
     let back = repo_link(&name, "issue", "").number(form.number).to_string();
+    // A refusal goes back to the form, where `composer.js` offers the text again.
+    let editing = format!("{back}&edit=1");
+    let typed = [("edit_title", req.title.as_str())];
     let ok = tracker_client::edit_issue(tracker, &resolved.uid, form.number, &req)
         .await
-        .map_err(|e| tracker_client::edit_error(&headers, &back, locale, e))?;
+        .map_err(|e| tracker_client::edit_error(&headers, &editing, locale, e).keeping(&headers, &typed))?;
     if !ok {
         return Err(AppError::bad_request(anyhow::anyhow!(
             "{}",

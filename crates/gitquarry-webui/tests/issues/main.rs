@@ -12,6 +12,7 @@ mod webui_repo_issues_fields;
 mod webui_repo_issues_filter;
 mod webui_repo_issues_list;
 mod webui_repo_issues_list_transfer;
+mod webui_repo_issues_page;
 mod webui_repo_issues_pin_lock;
 mod webui_repo_issues_relations;
 mod webui_repo_issues_saved_filters;

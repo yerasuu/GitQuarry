@@ -118,7 +118,7 @@ impl<'a> FieldChoices<'a> {
     /// option first. A `selected` id no longer in the list stays as an extra
     /// option so saving the form unchanged keeps it (tracker accepts an id
     /// the issue already holds). `scope` prefixes the control's id, so the
-    /// edit form and the sidebar picker on one page never share an id.
+    /// new-issue form and the sidebar picker never share an id.
     pub(super) fn select(&self, field: IssueField, scope: &str, selected: Option<&str>, locale: Locale) -> Html {
         let (name, label) = match field {
             IssueField::Priority => ("priority", t::priority_label(locale)),

@@ -59,7 +59,6 @@ msg!(body_label() { Locale::Es => "descripción", Locale::En => "description" })
 msg!(create_issue_button() { Locale::Es => "crear tarea", Locale::En => "create task" });
 
 msg!(opened_by_prefix() { Locale::Es => "abierta por ", Locale::En => "opened by " });
-msg!(opened_by_middle() { Locale::Es => " el ", Locale::En => " on " });
 msg!(closed_by_prefix() { Locale::Es => "cerrada por ", Locale::En => "closed by " });
 msg!(close_button() { Locale::Es => "cerrar", Locale::En => "close" });
 msg!(reopen_button() { Locale::Es => "reabrir", Locale::En => "reopen" });
@@ -81,7 +80,6 @@ msg!(pin_limit_reached(max: usize) {
 msg!(state_label() { Locale::Es => "estado", Locale::En => "state" });
 msg!(move_to_state_button() { Locale::Es => "mover", Locale::En => "move" });
 
-msg!(edit_heading() { Locale::Es => "editar tarea", Locale::En => "edit task" });
 msg!(labels_label() { Locale::Es => "etiquetas", Locale::En => "labels" });
 msg!(labels_placeholder() { Locale::Es => "separadas por comas", Locale::En => "comma-separated" });
 msg!(assignees_label() { Locale::Es => "asignados", Locale::En => "assignees" });
@@ -169,7 +167,6 @@ msg!(close_open_subtasks_confirm(count: &str) {
     Locale::En => "open subtasks: {count}. close this task anyway?",
 });
 msg!(related_label() { Locale::Es => "relacionada con", Locale::En => "related to" });
-msg!(related_heading() { Locale::Es => "tareas relacionadas", Locale::En => "related tasks" });
 msg!(estimate_label() { Locale::Es => "estimación", Locale::En => "estimate" });
 pub fn estimate_points(locale: Locale, points: u32) -> String {
     match (locale, points) {
@@ -203,7 +200,6 @@ msg!(list_partial_hint() {
 });
 msg!(save_button() { Locale::Es => "guardar", Locale::En => "save" });
 
-msg!(comments_heading() { Locale::Es => "comentarios", Locale::En => "comments" });
 msg!(no_comments_hint() { Locale::Es => "(sin comentarios aún)", Locale::En => "(no comments yet)" });
 msg!(comment_button() { Locale::Es => "comentar", Locale::En => "comment" });
 msg!(edit_comment_button() { Locale::Es => "editar", Locale::En => "edit" });
@@ -222,18 +218,6 @@ msg!(sidebar_no_labels_defined() {
 });
 msg!(sidebar_relations_none() { Locale::Es => "(sin relaciones)", Locale::En => "(no relations)" });
 msg!(sidebar_edit_relations() { Locale::Es => "editar relaciones", Locale::En => "edit relations" });
-msg!(sidebar_parent() { Locale::Es => "padre", Locale::En => "parent" });
-pub fn sidebar_children_count(locale: Locale, count: usize) -> String {
-    match (locale, count) {
-        (Locale::Es, 1) => "1 hijo".to_string(),
-        (Locale::En, 1) => "1 child".to_string(),
-        (Locale::Es, _) => format!("{count} hijos"),
-        (Locale::En, _) => format!("{count} children"),
-    }
-}
-msg!(sidebar_blocked_by_count(count: usize) { Locale::Es => "bloqueado por {count}", Locale::En => "blocked by {count}" });
-msg!(sidebar_blocks_count(count: usize) { Locale::Es => "bloquea a {count}", Locale::En => "blocks {count}" });
-msg!(sidebar_related_count(count: usize) { Locale::Es => "relacionada con {count}", Locale::En => "related to {count}" });
 msg!(assignees_picker_hint() {
     Locale::Es => "usuarios separados por comas; vacío para dejar sin asignar",
     Locale::En => "comma-separated usernames; empty for unassigned",
@@ -504,3 +488,73 @@ msg!(linked_merge_closed(closes: &str) {
     Locale::Es => "cerró esta tarea: {closes}",
     Locale::En => "closed this task: {closes}",
 });
+
+msg!(edit_button() { Locale::Es => "editar", Locale::En => "edit" });
+msg!(cancel_link() { Locale::Es => "cancelar", Locale::En => "cancel" });
+msg!(more_actions_label() { Locale::Es => "más acciones", Locale::En => "more actions" });
+msg!(details_toggle() { Locale::Es => "detalles", Locale::En => "details" });
+msg!(dates_heading() { Locale::Es => "fechas", Locale::En => "dates" });
+msg!(created_label() { Locale::Es => "creada", Locale::En => "created" });
+msg!(updated_label() { Locale::Es => "actualizada", Locale::En => "updated" });
+msg!(closed_label() { Locale::Es => "cerrada", Locale::En => "closed" });
+msg!(updated_prefix() { Locale::Es => "actualizada ", Locale::En => "updated " });
+
+msg!(activity_heading() { Locale::Es => "actividad", Locale::En => "activity" });
+msg!(activity_all() { Locale::Es => "todo", Locale::En => "all" });
+msg!(activity_comments(count: usize) { Locale::Es => "comentarios ({count})", Locale::En => "comments ({count})" });
+/// Only for a folded run, so `count` is always more than one.
+pub fn events_run(locale: Locale, count: usize) -> String {
+    match locale {
+        Locale::Es => format!("{count} cambios"),
+        Locale::En => format!("{count} changes"),
+    }
+}
+/// [`events_run`] of one person's changes.
+pub fn events_run_by(locale: Locale, actor: &str, count: usize) -> String {
+    match locale {
+        Locale::Es => format!("{actor} hizo {count} cambios"),
+        Locale::En => format!("{actor} made {count} changes"),
+    }
+}
+
+msg!(time_just_now() { Locale::Es => "ahora mismo", Locale::En => "just now" });
+pub fn time_minutes_ago(locale: Locale, minutes: u64) -> String {
+    match (locale, minutes) {
+        (Locale::Es, 1) => "hace 1 minuto".to_string(),
+        (Locale::En, 1) => "1 minute ago".to_string(),
+        (Locale::Es, _) => format!("hace {minutes} minutos"),
+        (Locale::En, _) => format!("{minutes} minutes ago"),
+    }
+}
+pub fn time_hours_ago(locale: Locale, hours: u64) -> String {
+    match (locale, hours) {
+        (Locale::Es, 1) => "hace 1 hora".to_string(),
+        (Locale::En, 1) => "1 hour ago".to_string(),
+        (Locale::Es, _) => format!("hace {hours} horas"),
+        (Locale::En, _) => format!("{hours} hours ago"),
+    }
+}
+pub fn time_days_ago(locale: Locale, days: u64) -> String {
+    match (locale, days) {
+        (Locale::Es, 1) => "ayer".to_string(),
+        (Locale::En, 1) => "yesterday".to_string(),
+        (Locale::Es, _) => format!("hace {days} días"),
+        (Locale::En, _) => format!("{days} days ago"),
+    }
+}
+pub fn time_months_ago(locale: Locale, months: u64) -> String {
+    match (locale, months) {
+        (Locale::Es, 1) => "hace 1 mes".to_string(),
+        (Locale::En, 1) => "1 month ago".to_string(),
+        (Locale::Es, _) => format!("hace {months} meses"),
+        (Locale::En, _) => format!("{months} months ago"),
+    }
+}
+pub fn time_years_ago(locale: Locale, years: u64) -> String {
+    match (locale, years) {
+        (Locale::Es, 1) => "hace 1 año".to_string(),
+        (Locale::En, 1) => "1 year ago".to_string(),
+        (Locale::Es, _) => format!("hace {years} años"),
+        (Locale::En, _) => format!("{years} years ago"),
+    }
+}

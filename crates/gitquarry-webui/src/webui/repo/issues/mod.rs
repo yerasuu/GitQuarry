@@ -36,9 +36,10 @@ mod shortcuts;
 mod sidebar;
 mod subtasks;
 mod timeline;
+mod when;
 
-pub use detail::render_issue_detail;
 pub(in crate::webui::repo) use detail::render_mentioned_in;
+pub use detail::{IssueView, render_issue_detail};
 pub use list::{IssueListQuery, render_issues_list};
 
 fn tracker_unavailable(locale: Locale) -> AppError {

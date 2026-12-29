@@ -104,14 +104,16 @@ async fn issue_forms_carry_the_composer_hooks_and_script() {
     assert_eq!(new.status, StatusCode::OK, "{}", new.body);
     let detail = session.get(&app, "/team/proj?view=issue&number=1").await;
     assert_eq!(detail.status, StatusCode::OK, "{}", detail.body);
-    for html in [&new.body, &detail.body] {
+    let edit = session.get(&app, "/team/proj?view=issue&number=1&edit=1").await;
+    assert_eq!(edit.status, StatusCode::OK, "{}", edit.body);
+    for html in [&new.body, &detail.body, &edit.body] {
         assert!(html.contains("data-composer"), "{html}");
         assert!(html.contains(r#"name="body""#), "{html}");
         assert!(html.contains("/_assets/composer.js"), "{html}");
     }
     assert!(new.body.contains(r#"id="issue-body""#), "{}", new.body);
     assert!(detail.body.contains(r#"id="comment-body""#), "{}", detail.body);
-    assert!(detail.body.contains(r#"id="issue-edit-body""#), "{}", detail.body);
+    assert!(edit.body.contains(r#"id="issue-edit-body""#), "{}", edit.body);
 }
 
 #[tokio::test]

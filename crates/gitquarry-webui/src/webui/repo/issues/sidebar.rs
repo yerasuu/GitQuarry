@@ -1,17 +1,19 @@
-//! The issue page's right-hand column: each field shown as its current
-//! value, and for whoever can manage the issue a `<details>` picker that
-//! posts just that field to `/_issues/field`. The pickers are plain forms,
-//! so nothing here needs JavaScript; `style/app.js` only adds the label
-//! filter on top.
+//! The issue page's side column: the state, then each field shown as its
+//! current value, which for whoever can manage the issue is the summary of a
+//! `<details>` picker posting just that field to `/_issues/field`. The
+//! pickers are plain forms, so nothing here needs JavaScript; `style/app.js`
+//! only adds the label filter on top. On a narrow screen the fields after
+//! priority fold under a "details" checkbox (`style/issue-sidebar.css`).
 
 use super::fields::{FieldChoices, IssueField};
+use super::when;
 use crate::webui::PreEscaped;
-use crate::webui::repo::components::label_pill;
+use crate::webui::repo::components::{label_pill, unreadable_notice};
 use crate::webui::repo_link;
 use gitquarry_core::storage::entities::RepoConfig;
 use gitquarry_i18n::Locale;
 use gitquarry_i18n::web::repo::issues as t;
-use gitquarry_wire::tracker::{IssueRelationsDto, IssueSummary, MilestoneSummaryDto};
+use gitquarry_wire::tracker::{IssueSummary, MilestoneSummaryDto};
 use maud::{Html, html};
 
 /// The colour a label shows in when the repo no longer defines it.
@@ -19,9 +21,10 @@ const UNKNOWN_LABEL_COLOR: &str = "#999999";
 
 pub(super) struct Sidebar<'a> {
     pub issue: &'a IssueSummary,
-    pub relations: &'a IssueRelationsDto,
     pub config: &'a RepoConfig,
     pub choices: &'a FieldChoices<'a>,
+    /// [`super::render_issue_actions`]'s block.
+    pub state: Html,
     /// What the milestone picker offers: the open ones plus the one the
     /// issue already holds.
     pub milestones: &'a [MilestoneSummaryDto],
@@ -41,13 +44,28 @@ impl Sidebar<'_> {
         let issue = self.issue;
         html! {
             aside class="issue-sidebar" aria-label=(t::sidebar_label(locale)) {
-                (self.section("sidebar-labels", &t::labels_label(locale), self.labels_value(), self.labels_picker()))
+                section class="sidebar-field" id="sidebar-state" {
+                    h3 class="sidebar-field-title" { (t::state_label(locale)) }
+                    (self.state)
+                }
                 (self.section("sidebar-assignees", &t::assignees_label(locale), self.assignees_value(), self.text_picker("assignees", "assignees", &issue.assignees.join(", "), &t::assignees_picker_hint(locale))))
-                (self.section("sidebar-milestone", &t::milestone_label(locale), self.milestone_value(), self.milestone_picker()))
                 (self.section("sidebar-priority", &t::priority_label(locale), self.choice_value(IssueField::Priority, issue.priority.as_deref()), self.choice_picker(IssueField::Priority)))
-                (self.section("sidebar-kind", &t::kind_label(locale), self.choice_value(IssueField::Kind, issue.kind.as_deref()), self.choice_picker(IssueField::Kind)))
-                (self.section("sidebar-estimate", &t::estimate_label(locale), self.plain_value(issue.estimate.map(|p| t::estimate_points(locale, p)).as_deref()), self.estimate_picker()))
-                (self.section("sidebar-relations", &t::relations_heading(locale), self.relations_value(), None))
+                input type="checkbox" id="issue-details-toggle" class="details-toggle-input";
+                label for="issue-details-toggle" class="details-toggle-btn" { (t::details_toggle(locale)) }
+                div class="sidebar-more" {
+                    (self.section("sidebar-kind", &t::kind_label(locale), self.choice_value(IssueField::Kind, issue.kind.as_deref()), self.choice_picker(IssueField::Kind)))
+                    (self.section("sidebar-labels", &t::labels_label(locale), self.labels_value(), self.labels_picker()))
+                    (self.section("sidebar-milestone", &t::milestone_label(locale), self.milestone_value(), self.milestone_picker()))
+                    @if self.can_manage {
+                        (unreadable_notice(
+                            self.unreadable_milestones,
+                            gitquarry_i18n::web::repo::milestones::unreadable_milestones_warning,
+                            locale,
+                        ))
+                    }
+                    (self.section("sidebar-estimate", &t::estimate_label(locale), self.plain_value(issue.estimate.map(|p| t::estimate_points(locale, p)).as_deref()), self.estimate_picker()))
+                    (self.dates())
+                }
             }
         }
     }
@@ -55,17 +73,39 @@ impl Sidebar<'_> {
     fn section(&self, id: &str, heading: &str, value: Html, picker: Option<Html>) -> Html {
         html! {
             section class="sidebar-field" id=(id) {
-                @if id == "sidebar-relations" {
-                    // The relations form below already carries this text as the page's heading.
-                    p class="sidebar-field-title" { (heading) }
-                } @else {
-                    h3 class="sidebar-field-title" { (heading) }
-                }
-                div class="sidebar-field-value" { (value) }
+                h3 class="sidebar-field-title" { (heading) }
                 @if let Some(picker) = picker {
                     details class="picker" {
-                        summary { (t::sidebar_edit(self.locale)) }
+                        summary {
+                            span class="sidebar-field-value" { (value) }
+                            span class="sr-only" { " " (t::sidebar_edit(self.locale)) }
+                        }
                         (picker)
+                    }
+                } @else {
+                    div class="sidebar-field-value" { (value) }
+                }
+            }
+        }
+    }
+
+    fn dates(&self) -> Html {
+        let locale = self.locale;
+        let issue = self.issue;
+        let rows = [
+            (t::created_label(locale), Some(issue.created_at.as_str())),
+            (t::updated_label(locale), Some(issue.updated_at.as_str())),
+            (t::closed_label(locale), issue.closed_at.as_deref()),
+        ];
+        html! {
+            section class="sidebar-field" id="sidebar-dates" {
+                h3 class="sidebar-field-title" { (t::dates_heading(locale)) }
+                dl class="sidebar-dates" {
+                    @for (label, stamp) in rows {
+                        @if let Some(stamp) = stamp.filter(|s| !s.is_empty()) {
+                            dt { (label) }
+                            dd { (when::time(stamp, locale)) }
+                        }
                     }
                 }
             }
@@ -97,12 +137,16 @@ impl Sidebar<'_> {
         }
     }
 
+    fn milestone_link(&self) -> Option<Html> {
+        self.milestone.map(|(number, title)| {
+            html! { a href=(repo_link(self.repo_name, "milestone", "").number(*number).to_string()) { (title) } }
+        })
+    }
+
     fn milestone_value(&self) -> Html {
         match self.milestone {
-            Some((number, title)) => html! {
-                a href=(repo_link(self.repo_name, "milestone", "").number(*number).to_string()) { (title) }
-            },
-            None => self.none(),
+            Some((_, title)) if self.can_manage => html! { (title) },
+            _ => self.milestone_link().unwrap_or_else(|| self.none()),
         }
     }
 
@@ -174,9 +218,7 @@ impl Sidebar<'_> {
             return self.none();
         }
         html! {
-            ul class="sidebar-people" {
-                @for name in &self.issue.assignees { li { (name) } }
-            }
+            @for name in &self.issue.assignees { span class="sidebar-person" { (name) } " " }
         }
     }
 
@@ -193,7 +235,7 @@ impl Sidebar<'_> {
 
     fn milestone_picker(&self) -> Option<Html> {
         self.can_manage.then(|| {
-            self.form(
+            let select = self.form(
                 "milestone",
                 crate::webui::repo::milestones::render_milestone_select(
                     None,
@@ -202,7 +244,11 @@ impl Sidebar<'_> {
                     self.issue.milestone,
                     self.locale,
                 ),
-            )
+            );
+            html! {
+                @if let Some(link) = self.milestone_link() { p { (link) } }
+                (select)
+            }
         })
     }
 
@@ -232,44 +278,5 @@ impl Sidebar<'_> {
                 },
             )
         })
-    }
-
-    /// Counts and the parent, each reading as a link to the full lists the
-    /// page already shows; editing stays on the relations form below.
-    fn relations_value(&self) -> Html {
-        let relations = self.relations;
-        let locale = self.locale;
-        let parent = self.issue.parent;
-        let empty = parent.is_none()
-            && relations.children.issues.is_empty()
-            && relations.blocked_by.is_empty()
-            && relations.blocks.is_empty()
-            && relations.related.is_empty();
-        html! {
-            @if empty {
-                span class="muted" { (t::sidebar_relations_none(locale)) }
-            } @else {
-                ul class="sidebar-relations" {
-                    @if let Some(parent) = parent {
-                        li { (t::sidebar_parent(locale)) ": " a href=(repo_link(self.repo_name, "issue", "").number(parent).to_string()) { "#" (parent) } }
-                    }
-                    @if !relations.children.issues.is_empty() {
-                        li { (t::sidebar_children_count(locale, relations.children.issues.len())) @if relations.children.partial { "+" } }
-                    }
-                    @if !relations.blocked_by.is_empty() {
-                        li { (t::sidebar_blocked_by_count(locale, relations.blocked_by.len())) }
-                    }
-                    @if !relations.blocks.is_empty() {
-                        li { (t::sidebar_blocks_count(locale, relations.blocks.len())) }
-                    }
-                    @if !relations.related.is_empty() {
-                        li { (t::sidebar_related_count(locale, relations.related.len())) }
-                    }
-                }
-            }
-            @if self.can_manage {
-                p { a href="#issue-relations" { (t::sidebar_edit_relations(locale)) } }
-            }
-        }
     }
 }

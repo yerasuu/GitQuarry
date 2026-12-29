@@ -294,5 +294,7 @@ async fn the_stacked_issue_columns_take_the_width_of_the_screen() {
 
     let css = alice.get(&app, "/_assets/style.css").await.body;
 
-    assert!(css.contains(".issue-layout { flex-direction: column; align-items: stretch; gap: 0; }"));
+    assert!(css.contains(
+        r#".issue-layout { grid-template-columns: minmax(0, 1fr); grid-template-areas: "head" "side" "main"; }"#
+    ));
 }

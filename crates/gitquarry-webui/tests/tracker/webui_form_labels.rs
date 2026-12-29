@@ -169,6 +169,7 @@ async fn every_label_on_every_page_names_one_control() {
         "view=new_merge",
         "view=issues",
         "view=issue&number=1",
+        "view=issue&number=1&edit=1",
         "view=new_issue",
         "view=milestones",
         "view=milestone&number=1",

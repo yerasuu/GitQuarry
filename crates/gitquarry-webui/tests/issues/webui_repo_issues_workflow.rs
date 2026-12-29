@@ -56,7 +56,10 @@ async fn a_repo_on_the_default_pair_shows_open_and_no_state_selector() {
     let number = issue(&f).await;
     let (app, alice) = alice(&f).await;
     let html = detail(&app, Some(&alice), number).await;
-    assert!(html.contains(r#"<p class="muted">open</p>"#), "{html}");
+    assert!(
+        html.contains(r#"<p class="issue-state"><span class="badge ok">open</span></p>"#),
+        "{html}"
+    );
     assert!(!html.contains(r#"action="/_issues/transition""#), "{html}");
     assert!(html.contains(r#"action="/_issues/close""#), "{html}");
 }
@@ -69,7 +72,10 @@ async fn the_author_moves_an_issue_through_the_state_selector() {
     let (app, alice) = alice(&f).await;
 
     let html = detail(&app, Some(&alice), number).await;
-    assert!(html.contains(r#"<p class="muted">To do</p>"#), "{html}");
+    assert!(
+        html.contains(r#"<p class="issue-state"><span class="badge ok">To do</span></p>"#),
+        "{html}"
+    );
     assert!(
         html.contains(r#"<option value="todo" selected>To do</option>"#),
         "{html}"
@@ -87,7 +93,10 @@ async fn the_author_moves_an_issue_through_the_state_selector() {
     assert!(page.status.is_redirection(), "{}: {}", page.status, page.body);
     assert_eq!(state_of(&f, number).await, "doing");
     let html = detail(&app, Some(&alice), number).await;
-    assert!(html.contains(r#"<p class="muted">In progress</p>"#), "{html}");
+    assert!(
+        html.contains(r#"<p class="issue-state"><span class="badge ok">In progress</span></p>"#),
+        "{html}"
+    );
 
     // Close still works and lands in the first terminal state.
     alice

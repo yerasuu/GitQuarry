@@ -1,5 +1,6 @@
 //! Comments and events of one issue on a single chronological thread.
 
+use super::when;
 use crate::webui::{repo_link, url_encode};
 use gitquarry_i18n::Locale;
 use gitquarry_i18n::web::repo::issues as t;
@@ -138,15 +139,61 @@ fn user_link(user: &str) -> Html {
     html! { a href=(format!("/_profile/{}", url_encode(user))) { (user) } }
 }
 
-pub(super) fn render_event(event: &IssueEventDto, repo_name: &str, locale: Locale) -> Html {
+/// A comment, or the events that came one after another between two.
+pub(super) enum Group<'a> {
+    Comment(usize, &'a IssueCommentDto),
+    Events(Vec<&'a IssueEventDto>),
+}
+
+pub(super) fn group<'a>(entries: Vec<Entry<'a>>) -> Vec<Group<'a>> {
+    let mut groups = Vec::with_capacity(entries.len());
+    for entry in entries {
+        match (entry, groups.last_mut()) {
+            (Entry::Event(event), Some(Group::Events(run))) => run.push(event),
+            (Entry::Event(event), _) => groups.push(Group::Events(vec![event])),
+            (Entry::Comment(i, comment), _) => groups.push(Group::Comment(i, comment)),
+        }
+    }
+    groups
+}
+
+/// The longest run of events shown unfolded.
+const UNFOLDED_RUN: usize = 3;
+
+/// One line each; a longer run folds under a count, naming who made it when
+/// it was one person.
+pub(super) fn render_events(run: &[&IssueEventDto], repo_name: &str, locale: Locale) -> Html {
+    let lines = html! { @for event in run { (render_event(event, repo_name, locale)) } };
+    let Some(last) = run.last().filter(|_| run.len() > UNFOLDED_RUN) else {
+        return lines;
+    };
+    let actor = last
+        .actor
+        .as_deref()
+        .filter(|actor| run.iter().all(|event| event.actor.as_deref() == Some(*actor)));
     html! {
-        div class="commit-meta issue-event" id=(format!("issue-event-{}", event.id)) {
+        details class="event-run" {
+            summary {
+                @match actor {
+                    Some(actor) => (t::events_run_by(locale, actor, run.len())),
+                    None => (t::events_run(locale, run.len())),
+                }
+                " · " (when::time(&last.created_at, locale))
+            }
+            (lines)
+        }
+    }
+}
+
+fn render_event(event: &IssueEventDto, repo_name: &str, locale: Locale) -> Html {
+    html! {
+        div class="issue-event" id=(format!("issue-event-{}", event.id)) {
             p class="muted" {
                 @match &event.actor {
                     Some(actor) => strong { (user_link(actor)) },
                     None => strong { (t::event_unknown_actor(locale)) },
                 }
-                " " (describe(&event.kind, repo_name, locale)) " — " (event.created_at)
+                " " (describe(&event.kind, repo_name, locale)) " · " (when::time(&event.created_at, locale))
             }
         }
     }

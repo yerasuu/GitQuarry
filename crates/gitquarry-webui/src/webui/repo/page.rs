@@ -10,7 +10,9 @@ use super::board::render_board;
 use super::commit::render_commit;
 use super::compare::render_compare;
 #[cfg(feature = "tracker")]
-use super::issues::{IssueListQuery, NewIssueDraft, render_issue_detail, render_issues_list, render_new_issue_form};
+use super::issues::{
+    IssueListQuery, IssueView, NewIssueDraft, render_issue_detail, render_issues_list, render_new_issue_form,
+};
 use super::log::render_log;
 use super::merges::{NewMergeFormValues, render_merge_detail, render_merges_list, render_new_merge_form};
 #[cfg(feature = "tracker")]
@@ -400,7 +402,8 @@ async fn render_tracker_view_inner(view: &str, a: RepoViewArgs<'_>) -> Result<St
         }
         "issue" => {
             let number = require_number(a.params, a.locale)?;
-            render_issue_detail(a.ctx, a.resolved, a.name, number, a.headers, a.locale).await
+            let view = IssueView::from_params(a.params);
+            render_issue_detail(a.ctx, a.resolved, a.name, number, view, a.headers, a.locale).await
         }
         "new_issue" => {
             let templates = super::issues::templates::load(a.resolved, a.mirror_path).await;

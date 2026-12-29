@@ -73,7 +73,11 @@ async fn the_page_shows_the_breadcrumb_children_and_estimate() {
     assert!(html.contains(&format!("#{} Epic</a>", n[0])), "{html}");
     assert!(html.contains(r#"id="issue-subtasks""#), "{html}");
     assert!(html.contains(&format!("#{} Task</a> (open)", n[2])), "{html}");
-    assert!(html.contains("estimate: 8 points"), "{html}");
+    assert!(
+        html.contains(r#"<span class="sidebar-field-value">8 points</span>"#)
+            || html.contains(r#"<div class="sidebar-field-value">8 points</div>"#),
+        "{html}"
+    );
 }
 
 #[tokio::test]
@@ -104,14 +108,20 @@ async fn the_blocked_banner_follows_the_blockers_state() {
         "{html}"
     );
     let blocker = detail(&f, n[0]).await;
-    assert!(blocker.contains("blocks: <a"), "{blocker}");
+    assert!(
+        blocker.contains(r#"<li class="relation relation-blocks">"#),
+        "{blocker}"
+    );
 
     let _ = issue::close(&f.tracker, &f.target, n[0], "tester", Locale::En)
         .await
         .unwrap();
     let html = detail(&f, n[1]).await;
     assert!(!html.contains(r#"id="issue-blocked""#), "{html}");
-    assert!(html.contains(&format!("#{} Blocker</a> (closed)", n[0])), "{html}");
+    assert!(
+        html.contains(&format!(r#"#{} Blocker</a> <span class="badge">closed</span>"#, n[0])),
+        "{html}"
+    );
 }
 
 async fn login(f: &TrackerFixture, name: &str) -> (axum::Router, Session) {
@@ -378,8 +388,11 @@ async fn the_related_form_saves_only_what_its_reader_changed() {
     let page = save(format!("#{}", n[1]), String::new()).await;
     assert_eq!(page.status, StatusCode::SEE_OTHER, "{}", page.body);
     let html = detail(&f, n[1]).await;
-    assert!(html.contains(r#"id="issue-related-to""#), "{html}");
-    assert!(html.contains(&format!("#{} Mine</a> (open)", n[0])), "{html}");
+    assert!(html.contains(r#"<li class="relation relation-related">"#), "{html}");
+    assert!(
+        html.contains(&format!(r#"#{} Mine</a> <span class="badge ok">open</span>"#, n[0])),
+        "{html}"
+    );
 
     // A page rendered now, saved after another link was made.
     let was = n[1].to_string();

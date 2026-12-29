@@ -45,14 +45,10 @@ async fn the_issue_page_labels_its_forms_and_keeps_its_headings_in_order() {
     let (app, alice) = manager(&f).await;
 
     let html = body(&app, &alice, &format!("view=issue&number={}", created.number)).await;
-    for id in [
-        "issue-edit-title",
-        "issue-edit-body",
-        "issue-edit-labels",
-        "issue-edit-assignees",
-        "comment-body",
-    ] {
-        assert_labelled(&html, id);
+    assert_labelled(&html, "comment-body");
+    let edit = body(&app, &alice, &format!("view=issue&number={}&edit=1", created.number)).await;
+    for id in ["issue-edit-title", "issue-edit-body"] {
+        assert_labelled(&edit, id);
     }
     assert!(html.contains(r#"aria-label="milestone""#), "{html}");
     assert_eq!(html.matches("<h1").count(), 1, "{html}");
@@ -73,10 +69,7 @@ async fn the_issue_page_has_no_duplicated_element_ids() {
     for id in html.split(" id=\"").skip(1).filter_map(|rest| rest.split('"').next()) {
         assert!(seen.insert(id), "id {id} appears twice: {html}");
     }
-    assert!(
-        seen.contains("issue-priority") && seen.contains("picker-priority"),
-        "{html}"
-    );
+    assert!(seen.contains("picker-priority"), "{html}");
     assert_eq!(
         html.matches("<h3 class=\"subhead\" id=\"issue-relations\"").count(),
         1,

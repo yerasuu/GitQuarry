@@ -1,26 +1,75 @@
-/* Issue page: main column plus a right-hand column of field pickers
-   (`repo::issues::sidebar`). Below 900px the column drops under the main
-   one instead of squeezing both. */
-.issue-layout { display: flex; gap: 2rem; align-items: flex-start; }
-.issue-main { flex: 1 1 auto; min-width: 0; }
-.issue-sidebar { flex: 0 0 16rem; width: 16rem; display: flex; flex-direction: column; gap: 0.2rem; }
+/* Issue page: a head across both columns, then the main column and a
+   right-hand column of fields (`repo::issues::sidebar`). The side column
+   comes first in the markup, so stacked it sits above the description. */
+.issue-layout { display: grid; grid-template-columns: minmax(0, 1fr) 16rem;
+                grid-template-areas: "head head" "main side"; column-gap: 2rem; align-items: start; }
+.issue-head { grid-area: head; border-bottom: 1px solid var(--border); margin-bottom: 0.6rem; }
+.issue-main { grid-area: main; min-width: 0; }
+.issue-sidebar { grid-area: side; min-width: 0; }
+.issue-title-row { display: flex; flex-wrap: wrap; align-items: center; gap: 0.6rem; }
+.issue-title-row .tracker-title { flex: 1 1 16rem; min-width: 0; }
+#content .issue-title-input { flex: 1 1 100%; min-width: 0; box-sizing: border-box; margin-top: 1rem; font-size: 1.2em; }
+.issue-head-actions { display: flex; align-items: center; gap: 0.4rem; }
+.issue-more { position: relative; }
+details.dropdown.issue-more summary::after { content: none; }
+.issue-byline { margin: 0.3rem 0 0.6rem; }
+.issue-edit .field { max-width: none; }
+#content .issue-edit textarea, #content .comment-edit textarea { width: 100%; max-width: none; box-sizing: border-box; }
 .sidebar-field { padding: 0.6rem 0; border-bottom: 1px solid var(--border); }
 .sidebar-field-title { margin: 0 0 0.3rem; font-size: var(--fs-sm); font-weight: bold; color: var(--muted);
                        text-transform: uppercase; letter-spacing: 0.04em; border-bottom: none; padding-bottom: 0; }
 .sidebar-field-value { overflow-wrap: anywhere; }
-.sidebar-people, .sidebar-relations { list-style: none; margin: 0; padding: 0; }
-.picker { margin-top: 0.4rem; }
-.picker > summary { cursor: pointer; color: var(--accent); font-size: var(--fs-sm); }
+.issue-state { margin: 0 0 0.4rem; }
+#issue-actions .inline-form { display: inline-block; margin: 0 0.3rem 0.3rem 0; }
+.sidebar-dates { display: grid; grid-template-columns: auto 1fr; gap: 0.1rem 0.6rem; margin: 0; }
+.sidebar-dates dt { color: var(--muted); }
+.sidebar-dates dd { margin: 0; }
+/* The value is the control that opens its picker. */
+.picker > summary { display: block; cursor: pointer; list-style: none; border: 1px solid transparent;
+                    border-radius: var(--radius-sm); padding: 0.15rem 0.35rem; margin: 0 -0.35rem; }
+.picker > summary::-webkit-details-marker { display: none; }
+.picker > summary:hover, .picker[open] > summary { border-color: var(--border-strong); background: var(--surface-2); }
 .picker-form select, .picker-form input:not([type="checkbox"]) { width: 100%; box-sizing: border-box; }
 .picker-list { list-style: none; margin: 0.3rem 0; padding: 0; max-height: 14rem; overflow-y: auto; }
 .picker-list li { padding: 0.15rem 0; }
 .picker-list li[hidden] { display: none; }
 .label-swatch { display: inline-block; width: 0.8em; height: 0.8em; border-radius: 50%; vertical-align: middle; background: var(--muted); }
+.details-toggle-input, .details-toggle-btn { display: none; }
+.relations { list-style: none; margin: 0 0 0.6rem; padding: 0; }
+.relation { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.4rem; padding: 0.3rem 0;
+            border-bottom: 1px solid var(--border); overflow-wrap: anywhere; }
+.relation-kind { flex: 0 0 8rem; color: var(--muted); font-size: var(--fs-sm); }
+.relations-edit > summary, .comment-edit > summary, .event-run > summary { cursor: pointer; }
+.relations-edit > summary { color: var(--accent); }
+.activity-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 1rem; border-bottom: 1px solid var(--border); }
+.activity-head h3.subhead { border-bottom: none; }
+.activity-head a { color: var(--fg2); padding-bottom: 0.2rem; }
+.activity-head a.active { color: var(--fg); border-bottom: 2px solid var(--accent); }
+/* Author, then the actions, on the box's first row; an open editor takes a
+   row of its own and stands in for the text. */
+.comment { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; column-gap: 0.6rem;
+           border: 1px solid var(--border); border-radius: var(--radius); margin: 0.6rem 0; padding: 0 0.6rem; }
+.comment-meta { grid-row: 1; grid-column: 1; margin: 0.4rem 0; color: var(--muted); }
+.comment-meta strong { color: var(--fg); }
+.comment-edit { grid-column: 2; grid-row: 1; }
+.comment-edit[open] { grid-column: 1 / -1; grid-row: 2; }
+.comment-delete { grid-column: 3; grid-row: 1; margin: 0; }
+.comment-body { grid-column: 1 / -1; min-width: 0; border-top: 1px solid var(--border); }
+.comment:has(> .comment-edit[open]) > .comment-body { display: none; }
+.issue-event, .event-run { color: var(--muted); font-size: var(--fs-sm); border-left: 2px solid var(--border);
+                           margin-left: 0.6rem; padding-left: 0.8rem; }
+.issue-event p { margin: 0.2rem 0; }
+.event-run .issue-event { border-left: none; margin-left: 0; }
 @media (max-width: 900px) {
-  /* `flex-start` would size the stacked columns by their content, and the
-     subtask form's inputs are wider than a phone. */
-  .issue-layout { flex-direction: column; align-items: stretch; gap: 0; }
-  .issue-sidebar { flex-basis: auto; width: 100%; }
+  /* A single `minmax(0, …)` track: the subtask form's inputs are wider than a
+     phone and would otherwise size the column. */
+  .issue-layout { grid-template-columns: minmax(0, 1fr); grid-template-areas: "head" "side" "main"; }
+  .issue-sidebar { border: 1px solid var(--border); border-radius: var(--radius); padding: 0 0.6rem; margin-bottom: 0.6rem; }
+  .details-toggle-input { display: block; position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0;
+                          overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
+  .details-toggle-btn { display: flex; align-items: center; min-height: 40px; cursor: pointer; color: var(--accent); }
+  .details-toggle-input:focus-visible + .details-toggle-btn { outline: 2px solid var(--accent); outline-offset: 1px; }
+  .details-toggle-input:not(:checked) ~ .sidebar-more { display: none; }
 }
 
 /* Subtasks on the issue page (`repo::issues::subtasks`). */
