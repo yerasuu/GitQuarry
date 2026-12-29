@@ -931,9 +931,11 @@ pub fn default_mirrors_root(bucket: &str) -> PathBuf {
         .chars()
         .map(|c| if c.is_alphanumeric() || c == '-' { c } else { '_' })
         .collect();
-    dirs::cache_dir()
-        .unwrap_or_else(std::env::temp_dir)
-        .join("gitquarry")
-        .join("mirrors")
-        .join(sanitized)
+    local_cache_dir().join("mirrors").join(sanitized)
+}
+
+/// What this instance keeps on local disk and can lose. A deployment gives each
+/// instance its own, blue and green included, unlike the data dir they share.
+pub fn local_cache_dir() -> PathBuf {
+    dirs::cache_dir().unwrap_or_else(std::env::temp_dir).join("gitquarry")
 }

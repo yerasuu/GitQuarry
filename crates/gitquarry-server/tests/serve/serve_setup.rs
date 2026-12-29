@@ -11,7 +11,8 @@ use gitquarry_test_support::fake_s3::FakeS3;
 use gitquarry_test_support::module_process::{HeldRequest, free_port, listens};
 use s3db::Entity;
 use std::io::{BufRead, BufReader};
-use std::path::Path;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
@@ -60,29 +61,52 @@ async fn wait_for(http: &reqwest::Client, url: &str) -> reqwest::Response {
     panic!("nothing answered at {url}");
 }
 
-/// The one-time token the wizard logs with its URL — the only way to get it,
-/// same as an operator. It is logged after the bind, so it also proves the
-/// port is this server's; `None` if the server ends without logging it.
+/// The line the wizard logs about its link. It comes after the bind, so it
+/// also proves the port is this server's; `None` if the server ends without it.
 /// Keeps draining stderr afterwards so the server never blocks on a full pipe.
-fn setup_token(server: &mut Server) -> Option<String> {
+fn link_line(server: &mut Server) -> Option<String> {
     let stderr = server.0.stderr.take().unwrap();
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         for line in BufReader::new(stderr).lines().map_while(Result::ok) {
-            if let Some((_, rest)) = line.split_once("/_setup?token=") {
-                let _ = tx.send(rest.chars().take_while(char::is_ascii_hexdigit).collect::<String>());
+            if line.contains("it dies with the process") {
+                let _ = tx.send(line);
             }
         }
     });
     rx.recv_timeout(STARTUP).ok()
 }
 
-/// The server on fresh ports, with its web port and setup token. Relaunches
-/// when it ends first: another process can take a port between the pick and
-/// the bind.
+/// The token of the link in `text`.
+fn token_in(text: &str) -> String {
+    let (_, rest) = text.split_once("/_setup?token=").expect("no setup link");
+    rest.chars().take_while(char::is_ascii_hexdigit).collect()
+}
+
+/// Where the wizard on port `web` stores its link.
+fn link_file(mirrors: &Path, web: u16) -> PathBuf {
+    let cache = mirrors.with_file_name("cache");
+    cache.join(format!("gitquarry/setup-link-{web}"))
+}
+
+/// The server on fresh ports, with its web port and the token of the link it
+/// stored, read as its operator would.
 fn start_wizard(config: &Path, mirrors: &Path) -> (Server, u16, String) {
+    let (server, web, line) = launch_wizard(config, mirrors, &[], |_| ());
+    let path = link_file(mirrors, web);
+    assert!(line.contains(&*path.to_string_lossy()), "{line}");
+    let link = std::fs::read_to_string(path).unwrap();
+    (server, web, token_in(&link))
+}
+
+/// Starts the wizard with `env` added, and returns its web port and
+/// [`link_line`]. `before` runs ahead of each launch with that port. Relaunches
+/// when the server ends first: another process can take a port between the pick
+/// and the bind.
+fn launch_wizard(config: &Path, mirrors: &Path, env: &[(&str, &str)], before: impl Fn(u16)) -> (Server, u16, String) {
     for _ in 0..4 {
         let (web, ssh) = (free_port(), free_port());
+        before(web);
         let mut server = Server(
             Command::new(env!("CARGO_BIN_EXE_gitquarry"))
                 .args([
@@ -95,16 +119,66 @@ fn start_wizard(config: &Path, mirrors: &Path) -> (Server, u16, String) {
                 .arg(mirrors)
                 .env("GITQUARRY_CONFIG", config)
                 .env("XDG_DATA_HOME", mirrors.with_file_name("data"))
+                .env("XDG_CACHE_HOME", mirrors.with_file_name("cache"))
+                .env("NO_COLOR", "1")
+                .envs(env.iter().copied())
                 .stdout(Stdio::null())
                 .stderr(Stdio::piped())
                 .spawn()
                 .unwrap(),
         );
-        if let Some(token) = setup_token(&mut server) {
-            return (server, web, token);
+        if let Some(line) = link_line(&mut server) {
+            return (server, web, line);
         }
     }
-    panic!("the wizard never logged its setup URL");
+    panic!("the wizard never logged where its link is");
+}
+
+#[test]
+fn the_log_names_a_private_file_with_the_link_and_never_the_token() {
+    let dir = tempfile::tempdir().unwrap();
+    let mirrors = dir.path().join("mirrors");
+    let (mut server, web, line) = launch_wizard(&dir.path().join("gitquarry.toml"), &mirrors, &[], |_| ());
+    let path = link_file(&mirrors, web);
+
+    assert!(!line.contains("token="), "{line}");
+    let token = token_in(&std::fs::read_to_string(&path).unwrap());
+    assert_eq!(token.len(), 48);
+    assert!(!line.contains(&token), "{line}");
+    assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+
+    server.signal("TERM");
+    server.wait_exit(Duration::from_secs(10));
+    assert!(!path.exists(), "the link outlived the wizard");
+}
+
+#[test]
+fn the_link_is_logged_only_when_asked_to() {
+    let dir = tempfile::tempdir().unwrap();
+    let mirrors = dir.path().join("mirrors");
+    let config = dir.path().join("gitquarry.toml");
+    let print = [("GITQUARRY_PRINT_SETUP_TOKEN", "1")];
+    let (_server, web, line) = launch_wizard(&config, &mirrors, &print, |_| ());
+
+    assert_eq!(token_in(&line).len(), 48, "{line}");
+    assert!(!link_file(&mirrors, web).exists());
+}
+
+/// What a killed wizard left has a dead token.
+#[test]
+fn the_link_of_a_killed_wizard_is_replaced() {
+    let dir = tempfile::tempdir().unwrap();
+    let mirrors = dir.path().join("mirrors");
+    let stale = "http://127.0.0.1:1/_setup?token=00ff";
+    let (_server, web, _line) = launch_wizard(&dir.path().join("gitquarry.toml"), &mirrors, &[], |web| {
+        let path = link_file(&mirrors, web);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, format!("{stale}\n")).unwrap();
+    });
+
+    let path = link_file(&mirrors, web);
+    assert_ne!(token_in(&std::fs::read_to_string(&path).unwrap()), "00ff");
+    assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
 }
 
 /// A bucket with a config and no admin yet starts the wizard pre-filled, which
@@ -123,7 +197,9 @@ async fn a_prefilled_wizard_over_a_local_redb_bucket_completes_and_hands_off() {
         ),
     )
     .unwrap();
-    let (server, web, token) = start_wizard(&config, &dir.path().join("mirrors"));
+    let mirrors = dir.path().join("mirrors");
+    let (server, web, token) = start_wizard(&config, &mirrors);
+    let link = link_file(&mirrors, web);
     let http = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .build()
@@ -165,6 +241,7 @@ async fn a_prefilled_wizard_over_a_local_redb_bucket_completes_and_hands_off() {
             && let Ok(resp) = http.get(format!("{base}/_readyz")).send().await
             && resp.status().as_u16() == 200
         {
+            assert!(!link.exists(), "the setup link outlived the wizard");
             let login = http.get(format!("{base}/_login")).send().await.unwrap();
             assert_eq!(login.status().as_u16(), 200);
             return;

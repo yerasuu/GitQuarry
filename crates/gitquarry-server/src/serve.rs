@@ -23,6 +23,7 @@ use gitquarry_core::mirror::{deleted_repo_sweep, gc};
 use gitquarry_core::shutdown::{Grace, Unready};
 use gitquarry_core::{config, storage};
 use gitquarry_webui::webui;
+use gitquarry_webui::webui::startup_link::{LinkOutput, PRINT_VAR};
 use gitquarry_wire::shutdown::Signals;
 use gitquarry_wire::without_contents;
 use std::path::PathBuf;
@@ -63,6 +64,12 @@ GITQUARRY_SHUTDOWN_UNREADY. Any key of gitquarry.toml can be overridden with
 `--set section.key=value` or GITQUARRY__SECTION__KEY=value (the flag wins);
 the modules do the same with GITQUARRY_TRACKER__, GITQUARRY_ARTIFACTS__ and
 GITQUARRY_FEDERATION__.
+
+Until the first admin exists, the log names a file, readable only by the
+user the server runs as, that holds the one-time link to the setup page.
+GITQUARRY_PRINT_SETUP_TOKEN=1 writes the link itself to the log instead, for
+a container whose files are out of reach: whoever reads that log can then
+take over the instance until the admin exists.
 
 Local mirrors (`--mirrors-dir`) are a cache: a periodic sweep deletes the
 ones not queried within `--mirrors-max-age` (default 3d) and, if the
@@ -136,6 +143,8 @@ struct Args {
     shutdown_grace: Option<Grace>,
     shutdown_unready: Option<Unready>,
     bucket: Option<String>,
+    /// Only [`PRINT_VAR`] sets it.
+    print_startup_link: bool,
 }
 
 impl Args {
@@ -172,6 +181,11 @@ impl Args {
         if self.shutdown_unready.is_none() {
             self.shutdown_unready = parsed("GITQUARRY_SHUTDOWN_UNREADY")?;
         }
+        self.print_startup_link = match var(PRINT_VAR).as_deref() {
+            None | Some("0" | "false") => false,
+            Some("1" | "true") => true,
+            Some(_) => bail!("invalid {PRINT_VAR}: use 1 or 0"),
+        };
         Ok(())
     }
 }
@@ -358,6 +372,7 @@ pub async fn run(rest: &[String]) -> Result<()> {
                 &web_bind,
                 Some(prefill),
                 gitquarry_auth_crypto::random_token(),
+                link_output(args.print_startup_link, setup_link_path(&web_bind)),
                 &mut signals,
                 args.shutdown_grace.or(config_shutdown.0).unwrap_or(Grace::DEFAULT),
             )
@@ -431,6 +446,7 @@ pub async fn run(rest: &[String]) -> Result<()> {
             &web_bind,
             None,
             gitquarry_auth_crypto::random_token(),
+            link_output(args.print_startup_link, setup_link_path(&web_bind)),
             &mut signals,
             args.shutdown_grace.unwrap_or(Grace::DEFAULT),
         )
@@ -904,6 +920,17 @@ pub async fn run(rest: &[String]) -> Result<()> {
     .await;
     ctx.events.close();
     served
+}
+
+/// Named after the port because the wizard runs before anything claims a
+/// directory for this instance, and two on one host may share this one.
+fn setup_link_path(web_bind: &str) -> PathBuf {
+    let port = web_bind.rsplit(':').next().unwrap_or_default().replace('/', "_");
+    gitquarry_core::app::local_cache_dir().join(format!("setup-link-{port}"))
+}
+
+fn link_output(print: bool, path: PathBuf) -> LinkOutput {
+    if print { LinkOutput::Log } else { LinkOutput::File(path) }
 }
 
 const INIT_THEN_ADMIN: &str = "run `gitquarry init` and `gitquarry admin create NAME`";

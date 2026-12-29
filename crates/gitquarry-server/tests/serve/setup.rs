@@ -11,6 +11,7 @@ use gitquarry_core::config::{BackendConfig, BucketConfig, LocalEngine, LocalPara
 use gitquarry_core::shutdown::Grace;
 use gitquarry_test_support::fake_s3::{FakeS3, HeldAnswer};
 use gitquarry_test_support::module_process::HeldRequest;
+use gitquarry_webui::webui::startup_link::LinkOutput;
 use gitquarry_wire::shutdown::Signals;
 use s3db::Entity;
 use std::path::Path;
@@ -22,7 +23,7 @@ use tokio::task::JoinHandle;
 struct Wizard {
     base: String,
     url: String,
-    /// What the server would have logged with the setup URL.
+    /// What the setup link carries.
     token: String,
     http: reqwest::Client,
     handle: JoinHandle<anyhow::Result<WizardOutcome>>,
@@ -57,7 +58,17 @@ async fn start(config_path: &Path, prefill: Option<Prefill>) -> Wizard {
             async move {
                 let mut signals = Signals::register()?;
                 let bind = format!("127.0.0.1:{port}");
-                let outcome = setup::run(&config_path, &bind, prefill, token, &mut signals, Grace::DEFAULT).await?;
+                let output = LinkOutput::Log;
+                let outcome = setup::run(
+                    &config_path,
+                    &bind,
+                    prefill,
+                    token,
+                    output,
+                    &mut signals,
+                    Grace::DEFAULT,
+                )
+                .await?;
                 Ok(outcome.expect("no signal was sent"))
             }
         });
@@ -221,7 +232,7 @@ async fn the_root_sends_to_setup_and_the_form_posts_back_there() {
 /// The wizard answers before any account exists: reaching the port first
 /// must not be enough to read the form or to create the admin.
 #[tokio::test]
-async fn without_the_logged_token_the_wizard_shows_and_writes_nothing() {
+async fn without_the_link_s_token_the_wizard_shows_and_writes_nothing() {
     let dir = tempfile::tempdir().unwrap();
     let config = dir.path().join("gitquarry.toml");
     let bucket = dir.path().join("bucket");

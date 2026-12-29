@@ -21,9 +21,9 @@
 //!
 //! The wizard answers before any account exists, and a submit picks the
 //! storage, writes the config and creates the first admin — so both the GET
-//! and the POST demand the one-time token `run` logs with the setup URL, the
+//! and the POST demand the one-time token of the setup link `run` hands out, the
 //! same way `gitquarry_webui::webui::bootstrap` guards the admin pages once a
-//! config exists. Whoever can read the server's log is the operator; whoever
+//! config exists. Whoever can read the server's files is the operator; whoever
 //! merely reaches the port first is not. The token also rides in the form
 //! body, which a cross-site page can't know, so it doubles as CSRF defence.
 
@@ -42,6 +42,7 @@ use gitquarry_core::crypto::Cipher;
 use gitquarry_core::shutdown::{Grace, Shutdown};
 use gitquarry_core::storage::{self, Backend, Cas, audit, settings};
 use gitquarry_domain::commands::operator;
+use gitquarry_webui::webui::startup_link::{LinkFile, LinkOutput, PRINT_VAR};
 use gitquarry_webui::webui::{esc, layout, non_empty};
 use gitquarry_wire::shutdown::Signals;
 use gitquarry_wire::without_contents;
@@ -106,19 +107,21 @@ const HANDOFF_LIMIT: Duration = Duration::from_secs(5);
 /// `grace` to finish, since one that is cut can leave the bucket with an admin
 /// and no config written.
 ///
-/// `token` gates every request (see the module doc) and is logged with the
-/// setup URL, so it must be unguessable — `gitquarry_auth_crypto::random_token`,
-/// minted per process and never stored — and never empty.
+/// `token` gates every request (see the module doc) and is handed out in the
+/// setup link, so it must be unguessable — `gitquarry_auth_crypto::random_token`,
+/// minted per process — and never empty. The link goes to `link_output`; its
+/// file is gone by the time this returns.
 ///
 /// # Errors
 ///
-/// The wizard couldn't listen or serve, or a second signal asked to exit
-/// without waiting for a submit.
+/// The wizard couldn't listen, serve or write its link, or a second signal
+/// asked to exit without waiting for a submit.
 pub async fn run(
     config_path: &Path,
     web_bind: &str,
     prefill: Option<Prefill>,
     token: String,
+    link_output: LinkOutput,
     signals: &mut Signals,
     grace: Grace,
 ) -> Result<Option<WizardOutcome>> {
@@ -142,21 +145,33 @@ pub async fn run(
     let listener = tokio::net::TcpListener::bind(web_bind)
         .await
         .with_context(|| format!("couldn't listen on {web_bind} for the setup wizard"))?;
-    info!(
-        "{} — open http://{web_bind}{SETUP_PATH}?token={} to {}; \
-         this token dies with the process",
-        if is_prefilled {
-            format!("{} connects but has no admin user yet", config_path.display())
-        } else {
-            format!("couldn't find {}", config_path.display())
-        },
-        state.token,
-        if is_prefilled {
-            "create one"
-        } else {
-            "configure the bucket and the admin user"
+    let reason = if is_prefilled {
+        format!("{} connects but has no admin user yet", config_path.display())
+    } else {
+        format!("couldn't find {}", config_path.display())
+    };
+    let purpose = if is_prefilled {
+        "create one"
+    } else {
+        "configure the bucket and the admin user"
+    };
+    let link = format!("http://{web_bind}{SETUP_PATH}?token={}", state.token);
+    let link_file = match link_output {
+        LinkOutput::File(path) => {
+            let file = LinkFile::create(&path, &link).with_context(|| {
+                format!("couldn't store the setup link (with {PRINT_VAR}=1 it goes to this log instead)")
+            })?;
+            info!(
+                "{reason} — open the link in {} to {purpose}; it dies with the process",
+                file.path().display()
+            );
+            Some(file)
         }
-    );
+        LinkOutput::Log => {
+            info!("{reason} — open {link} to {purpose}; it dies with the process");
+            None
+        }
+    };
 
     let (stop_tx, stop_rx) = oneshot::channel::<()>();
     let server = axum::serve(listener, app)
@@ -189,6 +204,7 @@ pub async fn run(
         }
     };
 
+    drop(link_file);
     let _ = stop_tx.send(());
     tokio::select! {
         served = tokio::time::timeout(HANDOFF_LIMIT, closed(&mut server, &state.submits)) => match served {
@@ -236,8 +252,8 @@ fn token_refused() -> Response {
         Html(layout(
             "setup",
             "",
-            "<p>Open the setup link printed in the server's log: it carries the one-time token this \
-             page needs. The token changes every time the server starts.</p>",
+            "<p>Open the setup link: the server's log names the file that holds it. It carries the one-time \
+             token this page needs, which changes every time the server starts.</p>",
             "",
             "",
             "",

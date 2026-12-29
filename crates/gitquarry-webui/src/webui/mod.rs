@@ -123,6 +123,7 @@ pub(crate) mod repo_label;
 pub(crate) mod repo_new;
 pub(crate) mod repo_settings;
 pub(crate) mod repos;
+pub mod startup_link;
 pub(crate) mod watch;
 
 mod actions;
