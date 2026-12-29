@@ -96,11 +96,15 @@ async fn adding_an_ssh_key_needs_the_account_password() {
     let html = page(&app, &session, "/_account/keys").await;
     assert!(html.contains(r#"name="reauth""#), "{html}");
 
-    for reauth in ["", "not my password"] {
+    for (reauth, refusal) in [
+        ("", "type your current password"),
+        ("not my password", "wrong password or code"),
+    ] {
         let fields = [("keys_action", "add_pubkey"), ("pubkey", PUBKEY), ("reauth", reauth)];
         let response = session.post(&app, "/_account/keys", &fields).await;
         assert_eq!(response.status, StatusCode::OK);
-        assert!(response.body.contains("wrong password or code"));
+        assert!(response.body.contains("flash-err"), "{}", response.body);
+        assert!(response.body.contains(refusal), "{}", response.body);
     }
     assert!(stored_pubkeys(&ctx).await.is_empty());
 
@@ -203,7 +207,11 @@ async fn a_private_gpg_key_pasted_by_mistake_is_neither_stored_nor_echoed() {
     };
     let dir = tempfile::tempdir().unwrap();
     let (ctx, app, session) = app_with_alice(dir.path()).await;
-    let fields = [("keys_action", "add_gpg_key"), ("gpg_key", private.as_str())];
+    let fields = [
+        ("keys_action", "add_gpg_key"),
+        ("gpg_key", private.as_str()),
+        ("reauth", PASSWORD),
+    ];
     let html = session.post(&app, "/_account/keys", &fields).await.body;
     assert!(html.contains("flash-err"), "{html}");
     assert!(html.contains("not an armored OpenPGP public key"), "{html}");
@@ -293,14 +301,24 @@ async fn a_pasted_gpg_key_is_stored_with_lf_line_breaks() {
     let dir = tempfile::tempdir().unwrap();
     let (ctx, app, session) = app_with_alice(dir.path()).await;
     let typed = public.replace('\n', "\r\n");
-    let fields = [("keys_action", "add_gpg_key"), ("gpg_key", typed.as_str())];
+    let fields = [
+        ("keys_action", "add_gpg_key"),
+        ("gpg_key", typed.as_str()),
+        ("reauth", PASSWORD),
+    ];
+    let stored = async || {
+        let (user, _etag) = gitquarry_core::auth::access::get_user(ctx.backend().as_ref(), &ctx.cipher, "alice")
+            .await
+            .unwrap();
+        user.unwrap().gpg_keys
+    };
+
+    // Commits signed with one a stolen session planted would show as alice's.
+    session.post(&app, "/_account/keys", &fields[..2]).await;
+    assert!(stored().await.is_empty());
 
     session.post(&app, "/_account/keys", &fields).await;
-
-    let (user, _etag) = gitquarry_core::auth::access::get_user(ctx.backend().as_ref(), &ctx.cipher, "alice")
-        .await
-        .unwrap();
-    assert_eq!(user.unwrap().gpg_keys[0].armored, public.trim());
+    assert_eq!(stored().await[0].armored, public.trim());
 }
 
 #[tokio::test]

@@ -10,7 +10,7 @@ use gitquarry_core::storage::{Backend, Cas};
 use gitquarry_i18n::Locale;
 use gitquarry_test_support::interrupted::{Before, Interrupted};
 use gitquarry_test_support::undeletable::refusing_deletes;
-use gitquarry_test_support::{Session, avatar, ctx, post_form, send, user};
+use gitquarry_test_support::{PASSWORD, Session, avatar, ctx, post_form, send, user};
 use std::sync::Arc;
 
 /// The page at `uri` for `session`, which must render.
@@ -70,6 +70,7 @@ async fn email_forms_target_their_own_section() {
         ("csrf", session.csrf.as_str()),
         ("email_action", "set_email"),
         ("email", "alice@example.com"),
+        ("reauth", PASSWORD),
     ];
     let body = form_urlencoded::Serializer::new(String::new())
         .extend_pairs(&fields)
@@ -121,6 +122,25 @@ async fn an_email_post_without_the_session_csrf_token_is_refused() {
     let response = Session::get_as(&app, "/_account/profile", None).await;
     assert_eq!(response.status, StatusCode::SEE_OTHER);
     assert_eq!(response.location(), "/_login?return_to=/_account/profile");
+}
+
+/// The address decides who a sign-in through OIDC is, once that is turned on.
+#[tokio::test]
+async fn the_primary_address_changes_only_once_its_owner_confirms() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, session) = app_with_alice(dir.path()).await;
+
+    for (reauth, changed) in [("", false), ("guess", false), (PASSWORD, true)] {
+        let fields = [
+            ("email_action", "set_email"),
+            ("email", "new@example.com"),
+            ("reauth", reauth),
+        ];
+        let html = session.post(&app, "/_account/profile/emails", &fields).await.body;
+        assert_eq!(html.contains("flash-ok"), changed, "{reauth:?}: {html}");
+        let html = page(&app, &session, "/_account/profile").await;
+        assert_eq!(html.contains("new@example.com"), changed, "{reauth:?}: {html}");
+    }
 }
 
 /// Any difference between the two would tell whether an account exists.
@@ -215,13 +235,17 @@ async fn an_email_in_use_is_refused_without_saying_it_is_another_users() {
     let session = Session::login(&app, "alice").await;
 
     for fields in [
-        [("email_action", "set_email"), ("email", "bob@example.com")],
-        [
+        &[
+            ("email_action", "set_email"),
+            ("email", "bob@example.com"),
+            ("reauth", PASSWORD),
+        ][..],
+        &[
             ("email_action", "add_secondary_email"),
             ("secondary_email", "bob@example.com"),
         ],
     ] {
-        let html = session.post(&app, "/_account/profile/emails", &fields).await.body;
+        let html = session.post(&app, "/_account/profile/emails", fields).await.body;
         assert!(html.contains("flash-err"), "{html}");
         assert!(html.contains("check that it is yours"), "{html}");
         assert!(!html.contains("another user"), "{html}");
@@ -238,12 +262,13 @@ async fn changing_the_own_addresses_is_audited() {
 
     for (action, field, email) in [
         ("set_email", "email", "alice@example.com"),
-        // Refused, so not an entry.
+        // Refused, so not entries.
+        ("set_email", "email", "nowhere"),
         ("add_secondary_email", "secondary_email", "nowhere"),
         ("add_secondary_email", "secondary_email", "alice@old.example"),
         ("remove_secondary_email", "secondary_email", "alice@old.example"),
     ] {
-        let fields = [("email_action", action), (field, email)];
+        let fields = [("email_action", action), (field, email), ("reauth", PASSWORD)];
         session.post(&app, "/_account/profile/emails", &fields).await;
     }
 

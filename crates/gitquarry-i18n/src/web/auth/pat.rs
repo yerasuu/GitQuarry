@@ -50,8 +50,8 @@ msg!(asks_confirmation() {
     Locale::En => "confirm it is you first, with the button under \"confirm it is you\".",
 });
 msg!(cannot_confirm() {
-    Locale::Es => "esta cuenta no tiene con qué confirmar tu identidad: pon una contraseña o registra una passkey en «seguridad».",
-    Locale::En => "this account has nothing to confirm it is you with: set a password or register a passkey under \"security\".",
+    Locale::Es => "esta cuenta no tiene con qué confirmar tu identidad: pide a un administrador que le ponga una contraseña.",
+    Locale::En => "this account has nothing to confirm it is you with: ask an administrator to set a password for it.",
 });
 msg!(confirm_with_passkey_button() {
     Locale::Es => "confirmar con una passkey y guardar",

@@ -22,23 +22,94 @@ use crate::webui::{
 use axum::extract::{Form, State};
 use axum::http::HeaderMap;
 use axum::response::{IntoResponse, Response};
+use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64;
 use gitquarry_auth_crypto::totp;
+use gitquarry_core::app::AppContext;
 use gitquarry_core::auth::access;
 use gitquarry_core::auth::domain;
 use gitquarry_core::auth::entities::User;
+use gitquarry_core::crypto::CompressionStrategy;
 use gitquarry_core::storage::Cas;
+use gitquarry_core::storage::uid::Uid;
 use maud::{Html, html};
+use serde::{Deserialize, Serialize};
+
+const SECURITY_URL: &str = "/_account/security";
+/// The AAD an [`Enrolment`] is sealed under.
+const ENROLMENT: &str = "totp-enrolment";
+/// Long enough to install an authenticator app halfway through.
+const ENROLMENT_TTL_SECS: i64 = 900;
+
+/// What a confirmed start of 2FA leaves in the page for its confirm step to
+/// hand back. A pending secret in the store is no proof that its enrolment was
+/// started by the account's owner: a release before this check stored one for
+/// whoever held the session.
+#[derive(Serialize, Deserialize)]
+struct Enrolment {
+    uid: Uid,
+    /// Digest of the session cookie it was started under.
+    session: String,
+    secret: String,
+    exp: u64,
+}
+
+/// An enrolment waiting for its first code.
+struct Pending {
+    secret: String,
+    /// Its [`Enrolment`], sealed.
+    ticket: String,
+}
+
+impl Pending {
+    fn start(ctx: &AppContext, headers: &HeaderMap, me: &User, secret: String) -> anyhow::Result<Self> {
+        let enrolment = Enrolment {
+            uid: me.uid.clone(),
+            session: passkey::session_digest(headers).unwrap_or_default(),
+            secret,
+            exp: login::deadline(ENROLMENT_TTL_SECS),
+        };
+        let sealed = ctx
+            .cipher
+            .seal(ENROLMENT, &serde_json::to_vec(&enrolment)?, CompressionStrategy::None)?;
+        Ok(Pending {
+            secret: enrolment.secret,
+            ticket: B64.encode(sealed),
+        })
+    }
+
+    /// The enrolment `ticket` started, if it was in this session, not too long
+    /// ago, and is still the one stored for `me`.
+    fn resume(ctx: &AppContext, headers: &HeaderMap, me: &User, ticket: &str) -> Option<Self> {
+        let sealed = B64.decode(ticket).ok()?;
+        let plain = ctx.cipher.open(ENROLMENT, &sealed).ok()?;
+        let enrolment: Enrolment = serde_json::from_slice(&plain).ok()?;
+        let live = enrolment.uid == me.uid
+            && Some(&enrolment.session) == passkey::session_digest(headers).as_ref()
+            && me.totp_secret.as_ref() == Some(&enrolment.secret)
+            && !login::expired(enrolment.exp);
+        live.then(|| Pending {
+            secret: enrolment.secret,
+            ticket: ticket.to_string(),
+        })
+    }
+}
 
 pub(crate) async fn handler_security_get(State(ctx): State_, headers: HeaderMap) -> Result<Response, AppError> {
-    let user = match require_login(&ctx, &headers, "/_account/security").await {
+    let user = match require_login(&ctx, &headers, SECURITY_URL).await {
         Ok(u) => u,
         Err(resp) => return Ok(*resp),
     };
     let topnav = login::topnav(&ctx, &headers).await;
     let locale = effective_locale(&ctx, &headers).await;
     let csrf = csrf_field(&headers);
-    let passkeys = passkey::render_section(&ctx, &user, &csrf, locale).await?;
-    let content = render_security_page(&user, &csrf, None, None, None, &passkeys, locale);
+    let passkeys = passkey::render_section(&ctx, &headers, &user, &csrf, locale).await?;
+    let fixed = Fixed {
+        csrf: &csrf,
+        passkeys: &passkeys,
+        confirm: &reauth::Control::of(&ctx, &headers, &user, SECURITY_URL).await,
+    };
+    let content = render_security_page(&user, fixed, None, None, None, locale);
     let body = account_settings_page("security", content, federation_ui_active(&ctx), locale).into_string();
     Ok(
         axum::response::Html(layout_for_viewer(&ctx, &headers, "security", "", &body, &topnav, locale).await)
@@ -69,13 +140,14 @@ pub(crate) struct SecurityForm {
     password_confirm: String,
     #[serde(default)]
     totp_code: String,
-    /// Current password or live TOTP code, proving the session holder is
-    /// the account holder before a credential change — see
-    /// [`require_reauth_for_credential_change`]. Separate from `password`
-    /// (the *new* one being set) and from `totp_code` (which the 2FA forms
-    /// use for their own re-auth).
+    /// What [`reauth::confirm_credential_change`] checks. Separate from
+    /// `password` (the *new* one being set) and from `totp_code` (which the
+    /// forms of an active 2FA use for the same).
     #[serde(default)]
     reauth: String,
+    /// The [`Enrolment`] that `confirm_totp` finishes.
+    #[serde(default)]
+    enrolment: String,
 }
 
 pub(crate) async fn handler_security_post(
@@ -83,7 +155,7 @@ pub(crate) async fn handler_security_post(
     headers: HeaderMap,
     Form(form): Form<SecurityForm>,
 ) -> Result<Response, AppError> {
-    let me = match require_login(&ctx, &headers, "/_account/security").await {
+    let me = match require_login(&ctx, &headers, SECURITY_URL).await {
         Ok(u) => u,
         Err(resp) => return Ok(*resp),
     };
@@ -93,13 +165,19 @@ pub(crate) async fn handler_security_post(
     let csrf = csrf_field(&headers);
     // Nothing below touches passkeys, so the section rendered up front is
     // still current for every re-render of this page.
-    let passkeys = passkey::render_section(&ctx, &me, &csrf, locale).await?;
+    let passkeys = passkey::render_section(&ctx, &headers, &me, &csrf, locale).await?;
 
     // Every action here is scoped to `me.username` (never a form-submitted
     // one, see this module's own doc comment) — same domain::user functions
     // `/_users`' admin actions call, just always targeting the caller's own
     // account.
     //
+    let fixed = Fixed {
+        csrf: &csrf,
+        passkeys: &passkeys,
+        confirm: &reauth::Control::of(&ctx, &headers, &me, SECURITY_URL).await,
+    };
+
     // A rejected action (wrong re-auth password/code, invalid pubkey, weak
     // password, ...) re-renders this same page with `Flash::Err` right here,
     // the same way a successful one re-renders it with `Flash::Ok` below —
@@ -107,8 +185,11 @@ pub(crate) async fn handler_security_post(
     // generic error page over one bad field would be a much worse outcome
     // than just showing the error where the user can retry.
     macro_rules! fail {
-        ($msg:expr) => {{
-            let content = render_security_page(&me, &csrf, Some(Flash::Err(&$msg)), None, None, &passkeys, locale);
+        ($msg:expr) => {
+            fail!($msg, None)
+        };
+        ($msg:expr, $pending:expr) => {{
+            let content = render_security_page(&me, fixed, Some(Flash::Err(&$msg)), $pending, None, locale);
             if headers.contains_key(crate::webui::ASYNC_HEADER) {
                 return Ok(axum::response::Html(content.into_string()).into_response());
             }
@@ -138,15 +219,15 @@ pub(crate) async fn handler_security_post(
         return Ok(axum::response::Redirect::to("/_login").into_response());
     }
 
-    let mut pending_totp_secret = None;
+    let mut pending = None;
     let mut revealed_recovery_codes = None;
     let cas = match form.action.as_str() {
         "set_password" => {
-            if let Err(e) = reauth::require_reauth_for_credential_change(&ctx, &me, form.reauth.trim(), locale).await {
-                fail!(e);
-            }
             if form.password != form.password_confirm {
                 fail!(gitquarry_i18n::web::auth::security::password_mismatch(locale));
+            }
+            if let Err(e) = reauth::confirm_credential_change(&ctx, &headers, &me, &form.reauth, locale).await {
+                fail!(e);
             }
             match domain::user::set_password(&ctx, &me.username, non_empty(form.password.clone()).as_deref(), locale)
                 .await
@@ -155,22 +236,34 @@ pub(crate) async fn handler_security_post(
                 Err(e) => fail!(e.to_string()),
             }
         }
-        "enable_totp" => match domain::user::enable_totp(&ctx, &me.username, locale).await {
-            Ok((cas, secret)) => {
-                pending_totp_secret = Some(secret);
-                cas
+        "enable_totp" => {
+            if let Err(e) = reauth::confirm_credential_change(&ctx, &headers, &me, &form.reauth, locale).await {
+                fail!(e);
             }
-            Err(e) => fail!(e.to_string()),
-        },
-        "confirm_totp" => match domain::user::confirm_totp(&ctx, &me.username, form.totp_code.trim(), locale).await {
-            Ok((cas, codes)) => {
-                revealed_recovery_codes = Some(codes);
-                cas
+            match domain::user::enable_totp(&ctx, &me.username, locale).await {
+                Ok((cas, secret)) => {
+                    if cas == Cas::Ok {
+                        pending = Some(Pending::start(&ctx, &headers, &me, secret)?);
+                    }
+                    cas
+                }
+                Err(e) => fail!(e.to_string()),
             }
-            Err(e) => fail!(e.to_string()),
-        },
+        }
+        "confirm_totp" => {
+            let Some(resumed) = Pending::resume(&ctx, &headers, &me, &form.enrolment) else {
+                fail!(gitquarry_i18n::web::auth::security::enrolment_lost(locale));
+            };
+            match domain::user::confirm_totp(&ctx, &me.username, form.totp_code.trim(), locale).await {
+                Ok((cas, codes)) => {
+                    revealed_recovery_codes = Some(codes);
+                    cas
+                }
+                Err(e) => fail!(e.to_string(), Some(&resumed)),
+            }
+        }
         "disable_totp" => {
-            if let Err(e) = reauth::require_reauth_throttled(&ctx, &me, form.totp_code.trim(), locale).await {
+            if let Err(e) = reauth::confirm_credential_change(&ctx, &headers, &me, &form.totp_code, locale).await {
                 fail!(e);
             }
             match domain::user::disable_totp(&ctx, &me.username, locale).await {
@@ -179,7 +272,7 @@ pub(crate) async fn handler_security_post(
             }
         }
         "regenerate_recovery_codes" => {
-            if let Err(e) = reauth::require_reauth_throttled(&ctx, &me, form.totp_code.trim(), locale).await {
+            if let Err(e) = reauth::confirm_credential_change(&ctx, &headers, &me, &form.totp_code, locale).await {
                 fail!(e);
             }
             match domain::user::regenerate_recovery_codes(&ctx, &me.username, locale).await {
@@ -211,11 +304,10 @@ pub(crate) async fn handler_security_post(
     };
     let content = render_security_page(
         &me,
-        &csrf,
+        fixed,
         Some(flash),
-        pending_totp_secret.as_deref(),
+        pending.as_ref(),
         revealed_recovery_codes.as_deref(),
-        &passkeys,
         locale,
     );
     // Async (`data-async-target="#security-body"`, see `crate::webui::ASYNC_HEADER`'s
@@ -232,28 +324,35 @@ pub(crate) async fn handler_security_post(
     )
 }
 
+/// What every render of the page shows the same, whatever was submitted.
+#[derive(Clone, Copy)]
+struct Fixed<'a> {
+    csrf: &'a str,
+    passkeys: &'a Html,
+    confirm: &'a reauth::Control,
+}
+
 /// All 5 forms below (only 1-3 render at once, depending on 2FA state)
 /// target this one `#security-body` — every action can reveal something
 /// only the *next* render shows (a TOTP secret + QR, a set of recovery
 /// codes) or change which of the three 2FA forms even exists, so a submit
 /// has to refresh the whole wrapper, not just the form that fired it. Same
 /// reasoning `render_appearance_page`'s own doc comment gives.
-pub(crate) fn render_security_page(
+fn render_security_page(
     user: &User,
-    csrf: &str,
+    fixed: Fixed<'_>,
     message: Option<Flash>,
-    pending_totp_secret: Option<&str>,
+    pending: Option<&Pending>,
     revealed_recovery_codes: Option<&[String]>,
-    passkeys: &Html,
     locale: gitquarry_i18n::Locale,
 ) -> Html {
     use gitquarry_i18n::web::auth::security as t;
-    let action_url = "/_account/security";
-    // Only asked for where there is something to re-prove: an account with
-    // neither a password nor a TOTP secret (an OIDC-only user setting a
-    // first password) has no second factor, and demanding one would lock it
-    // out of ever acquiring one.
-    let needs_reauth = user.password_hash.is_some() || user.totp_secret.is_some();
+    let action_url = SECURITY_URL;
+    let Fixed {
+        csrf,
+        passkeys,
+        confirm,
+    } = fixed;
     let has_password = user.password_hash.is_some();
     html! {
       div id="security-body" {
@@ -287,11 +386,7 @@ pub(crate) fn render_security_page(
                 (field(&t::confirm_password_label(locale), None, html! {
                     input type="password" name="password_confirm" size="30" autocomplete="new-password";
                 }))
-                @if needs_reauth {
-                    (field(&t::reauth_label(locale), Some(&t::reauth_hint(locale)), html! {
-                        input type="password" name="reauth" size="30" autocomplete="current-password";
-                    }))
-                }
+                (confirm.field(locale))
                 button type="submit" {
                     (if has_password { t::change_password_button(locale) } else { t::set_password_button(locale) })
                 }
@@ -309,7 +404,7 @@ pub(crate) fn render_security_page(
                     }))
                     button type="submit" { (t::disable_totp_button(locale)) }
                 }
-            } @else if let Some(secret) = pending_totp_secret {
+            } @else if let Some(Pending { secret, ticket }) = pending {
                 @let uri = totp::otpauth_uri("gitquarry", &user.username, secret);
                 p class="muted" { (t::totp_scan_hint(locale)) }
                 @if let Some(svg) = totp::qr_svg(&uri) {
@@ -320,6 +415,7 @@ pub(crate) fn render_security_page(
                 form method="post" action=(action_url) data-async data-async-target="#security-body" {
                     (PreEscaped(csrf))
                     input type="hidden" name="security_action" value="confirm_totp";
+                    input type="hidden" name="enrolment" value=(ticket);
                     (field(&t::totp_confirm_placeholder(locale), None, html! {
                         input name="totp_code" size="10" autocomplete="one-time-code" autofocus;
                     }))
@@ -330,6 +426,7 @@ pub(crate) fn render_security_page(
                 form method="post" action=(action_url) data-async data-async-target="#security-body" {
                     (PreEscaped(csrf))
                     input type="hidden" name="security_action" value="enable_totp";
+                    (confirm.field(locale))
                     button type="submit" { (t::enable_totp_button(locale)) }
                 }
             }

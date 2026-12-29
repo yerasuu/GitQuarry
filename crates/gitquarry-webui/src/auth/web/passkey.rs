@@ -1,7 +1,7 @@
 //! Passkeys (WebAuthn) in the web UI: registering one from
 //! `/_account/security`, removing it again, signing in with one alone from
 //! `/_login`, using one in place of the TOTP code at `/_login_totp`, and
-//! confirming with one who asks for an access token. The ceremonies themselves are
+//! confirming with one who asks for an access token or changes a credential. The ceremonies themselves are
 //! `style/passkey.js` calling `navigator.credentials`; this module hands it
 //! the options, keeps the challenge in a sealed single-use cookie, and has
 //! [`gitquarry_core::auth::domain::passkey`] check and store what comes back.
@@ -227,9 +227,8 @@ fn is_passkey_key(key: &str) -> bool {
 pub(crate) struct RegisterBegin {
     #[serde(default)]
     csrf: String,
-    /// Current password or 2FA code — a passkey signs in on its own, so a
-    /// stolen session must not be able to plant one (same gate as adding
-    /// an SSH key).
+    /// What [`reauth::confirm_credential_change`] checks: a passkey signs in on
+    /// its own, so a stolen session must not be able to plant one.
     #[serde(default)]
     reauth: String,
     /// Which of the form's two buttons was pressed. Absent leaves the
@@ -282,7 +281,7 @@ pub(crate) async fn handler_register_begin(
     };
     let form: RegisterBegin = parse_json(&body, locale)?;
     require_csrf(&headers, &form.csrf)?;
-    reauth::require_reauth_for_credential_change(&ctx, &me, form.reauth.trim(), locale)
+    reauth::confirm_credential_change(&ctx, &headers, &me, &form.reauth, locale)
         .await
         .map_err(|e| AppError::bad_request(anyhow!(e)))?;
 
@@ -387,7 +386,7 @@ async fn register_finish(ctx: &AppContext, headers: &HeaderMap, body: &[u8]) -> 
     )
     .await;
     let csrf = crate::webui::csrf_field(headers);
-    Ok(Html(render_section(ctx, &me, &csrf, locale).await?.into_string()).into_response())
+    Ok(Html(render_section(ctx, headers, &me, &csrf, locale).await?.into_string()).into_response())
 }
 
 #[derive(Deserialize)]
@@ -401,8 +400,7 @@ pub(crate) struct RemoveForm {
 }
 
 /// `POST /_account/passkeys/remove`: a plain form (async from the section's
-/// own remove buttons), gated on the current password like every other
-/// credential change on this page.
+/// own remove buttons), gated like every other credential change on this page.
 pub(crate) async fn handler_remove(
     State(ctx): State_,
     headers: HeaderMap,
@@ -425,16 +423,13 @@ pub(crate) async fn handler_remove(
             AppError::flash_back(&headers, SECURITY_URL, anyhow!(message))
         }
     };
-    // Skipped only for an account with neither a password nor a 2FA
-    // secret, which has nothing to re-prove — the same exception adding a
-    // passkey makes, so such an account can remove what it added.
-    reauth::require_reauth_for_credential_change(&ctx, &me, form.reauth.trim(), locale)
-        .await
-        .map_err(fail)?;
     let not_found = || fail(gitquarry_i18n::shared::auth::passkey_not_found(locale));
     if !is_passkey_key(&form.key) {
         return Err(not_found());
     }
+    reauth::confirm_credential_change(&ctx, &headers, &me, &form.reauth, locale)
+        .await
+        .map_err(fail)?;
     if !domain::passkey::remove(&ctx, &me, &form.key, locale).await? {
         return Err(not_found());
     }
@@ -449,7 +444,7 @@ pub(crate) async fn handler_remove(
     .await;
     if is_async {
         let csrf = crate::webui::csrf_field(&headers);
-        return Ok(Html(render_section(&ctx, &me, &csrf, locale).await?.into_string()).into_response());
+        return Ok(Html(render_section(&ctx, &headers, &me, &csrf, locale).await?.into_string()).into_response());
     }
     Ok(Redirect::to(SECURITY_URL).into_response())
 }
@@ -459,6 +454,7 @@ pub(crate) async fn handler_remove(
 /// rendered hidden field, as every form on that page takes it.
 pub(super) async fn render_section(
     ctx: &AppContext,
+    headers: &HeaderMap,
     user: &User,
     csrf: &str,
     locale: Locale,
@@ -470,9 +466,7 @@ pub(super) async fn render_section(
     } else {
         Vec::new()
     };
-    // Same rule as the rest of the page: only asked for where there is
-    // something to re-prove.
-    let needs_reauth = user.password_hash.is_some() || user.totp_secret.is_some();
+    let confirm = reauth::Control::of(ctx, headers, user, SECURITY_URL).await;
     Ok(html! {
         div id=(SECTION_ID) {
             (settings_section(&t::passkeys_heading(locale), Some(&t::passkeys_purpose(locale)), html! {
@@ -503,10 +497,7 @@ pub(super) async fn render_section(
                                     form method="post" action="/_account/passkeys/remove" class="inline-form" data-async data-async-target=(format!("#{SECTION_ID}")) data-confirm=(t::remove_passkey_confirm(locale, &passkey.label)) {
                                         (PreEscaped(csrf))
                                         input type="hidden" name="key" value=(passkey.key);
-                                        @if needs_reauth {
-                                            input type="password" name="reauth" size="16" autocomplete="current-password"
-                                                placeholder=(t::reauth_placeholder(locale)) aria-label=(t::reauth_label(locale));
-                                        }
+                                        (confirm.inline(locale))
                                         button type="submit" { (t::delete_button(locale)) }
                                     }
                                 }
@@ -521,11 +512,7 @@ pub(super) async fn render_section(
                         (field(&t::passkey_name_label(locale), None, html! {
                             input name="label" size="30" maxlength="64" required placeholder=(t::passkey_name_placeholder(locale));
                         }))
-                        @if needs_reauth {
-                            (field(&t::reauth_label(locale), Some(&t::reauth_hint(locale)), html! {
-                                input type="password" name="reauth" size="30" autocomplete="current-password";
-                            }))
-                        }
+                        (confirm.field(locale))
                         div class="field-error" data-passkey-flash hidden {}
                         button type="submit" name="kind" value="security-key" { (t::add_security_key_button(locale)) }
                         " "
@@ -833,7 +820,7 @@ struct Proof {
     exp: u64,
 }
 
-fn session_digest(headers: &HeaderMap) -> Option<String> {
+pub(super) fn session_digest(headers: &HeaderMap) -> Option<String> {
     get_cookie(headers, login::SESSION_COOKIE).map(|cookie| crate::webui::csrf_token(&cookie))
 }
 

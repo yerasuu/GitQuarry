@@ -53,7 +53,11 @@ The full feature list of GitQuarry as published in 0.7.0. The README carries the
   recovery codes, personal access tokens, GPG keys, groups with direct
   members and nested subgroups, a five-tier permission ladder
   (guest/reporter/developer/maintainer/owner), and public/limited/private/
-  unlisted repo visibility. An unlisted repo is left out of the index,
+  unlisted repo visibility. Setting a password or 2FA, adding a key or a
+  passkey, removing a passkey and changing the primary email in the web ask to
+  confirm who is there: with the password or a 2FA code, or, for an account
+  with neither, with a passkey or a new sign-in through OIDC. An account with
+  none of them gets its first password from an administrator. An unlisted repo is left out of the index,
   search, profiles, group pages and federation, and its pages carry
   `noindex`, but anyone with its URL can read and clone it without signing
   in: its name can be guessed, so it is not a secret. A repo set to unlisted

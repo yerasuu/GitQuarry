@@ -6,7 +6,7 @@
 //! every `<img>` `crate::webui::identicon::account_avatar` renders anywhere
 //! on the site, not just here.
 
-use super::login;
+use super::{login, reauth};
 use crate::webui::PreEscaped;
 use crate::webui::guards::by_what_is_stored_now;
 use crate::webui::{
@@ -37,7 +37,8 @@ pub(crate) async fn handler_account_profile_get(State(ctx): State_, headers: Hea
     };
     let topnav = super::login::topnav(&ctx, &headers).await;
     let locale = effective_locale(&ctx, &headers).await;
-    let content = render_profile_section(&user, &csrf_field(&headers), ctx.oidc.is_none(), None, locale);
+    let confirm = reauth::Control::of(&ctx, &headers, &user, PROFILE_URL).await;
+    let content = render_profile_section(&user, &csrf_field(&headers), ctx.oidc.is_none(), &confirm, None, locale);
     let body = account_settings_page("profile", content, federation_ui_active(&ctx), locale).into_string();
     Ok(Html(layout_for_viewer(&ctx, &headers, "profile", "", &body, &topnav, locale).await).into_response())
 }
@@ -55,6 +56,7 @@ fn render_profile_section(
     user: &User,
     csrf: &str,
     email_self_service: bool,
+    confirm: &reauth::Control,
     message: Option<crate::webui::Flash>,
     locale: gitquarry_i18n::Locale,
 ) -> Markup {
@@ -77,7 +79,7 @@ fn render_profile_section(
             }
         }))
 
-        (settings_section(&t::primary_email_heading(locale), Some(&t::primary_email_purpose(locale)), render_primary_email_section(user, csrf, email_self_service, locale)))
+        (settings_section(&t::primary_email_heading(locale), Some(&t::primary_email_purpose(locale)), render_primary_email_section(user, csrf, email_self_service, confirm, locale)))
 
         (settings_section(&t::secondary_emails_heading(locale), Some(&t::secondary_emails_purpose(locale)), html! {
             (render_secondary_emails_table(user, csrf, locale))
@@ -100,6 +102,7 @@ fn render_primary_email_section(
     user: &User,
     csrf: &str,
     email_self_service: bool,
+    confirm: &reauth::Control,
     locale: gitquarry_i18n::Locale,
 ) -> Markup {
     use gitquarry_i18n::web::auth::security as t;
@@ -112,6 +115,7 @@ fn render_primary_email_section(
                     (field(&t::primary_email_label(locale), Some(&t::primary_email_hint(locale)), html! {
                         input type="email" name="email" size="40" value=(user.email.clone().unwrap_or_default()) autocomplete="email";
                     }))
+                    (confirm.field(locale))
                     button type="submit" { (t::save_email_button(locale)) }
                 }
             } @else {
@@ -156,6 +160,7 @@ fn render_secondary_emails_table(user: &User, csrf: &str, locale: gitquarry_i18n
     }
 }
 
+const PROFILE_URL: &str = "/_account/profile";
 const EMAIL_ACTION_URL: &str = "/_account/profile/emails";
 
 #[derive(serde::Deserialize)]
@@ -170,6 +175,11 @@ pub(crate) struct EmailForm {
     email: String,
     #[serde(default)]
     secondary_email: String,
+    /// What [`reauth::confirm_credential_change`] checks before `set_email`: the
+    /// primary address is who a sign-in through OIDC resolves to, as soon as an
+    /// admin turns that on. An additional one never signs anyone in.
+    #[serde(default)]
+    reauth: String,
 }
 
 /// `POST /_account/profile/emails` — its own route rather than the section's
@@ -189,6 +199,7 @@ pub(crate) async fn handler_emails_post(
     let topnav = login::topnav(&ctx, &headers).await;
     let csrf = csrf_field(&headers);
     let self_service = ctx.oidc.is_none();
+    let confirm = reauth::Control::of(&ctx, &headers, &me, PROFILE_URL).await;
 
     // Async is different from the plain fallback below: the two targets an
     // async submit on this page can hit (`#primary-email-section`,
@@ -212,7 +223,14 @@ pub(crate) async fn handler_emails_post(
                     "",
                     &account_settings_page(
                         "profile",
-                        render_profile_section(&me, &csrf, self_service, Some(crate::webui::Flash::Err(&$msg)), locale),
+                        render_profile_section(
+                            &me,
+                            &csrf,
+                            self_service,
+                            &confirm,
+                            Some(crate::webui::Flash::Err(&$msg)),
+                            locale,
+                        ),
                         federation_ui_active(&ctx),
                         locale,
                     )
@@ -228,6 +246,9 @@ pub(crate) async fn handler_emails_post(
 
     let cas = match form.action.as_str() {
         "set_email" => {
+            if let Err(e) = reauth::confirm_credential_change(&ctx, &headers, &me, &form.reauth, locale).await {
+                fail!(e);
+            }
             match domain::user::set_own_email(
                 &ctx,
                 &me.username,
@@ -271,7 +292,7 @@ pub(crate) async fn handler_emails_post(
     if headers.contains_key(crate::webui::ASYNC_HEADER) {
         if form.action == "set_email" {
             return Ok(axum::response::Html(
-                render_primary_email_section(&me, &csrf, self_service, locale).into_string(),
+                render_primary_email_section(&me, &csrf, self_service, &confirm, locale).into_string(),
             )
             .into_response());
         }
@@ -284,7 +305,14 @@ pub(crate) async fn handler_emails_post(
     let saved = gitquarry_i18n::shared::saved(locale);
     let body = account_settings_page(
         "profile",
-        render_profile_section(&me, &csrf, self_service, Some(crate::webui::Flash::Ok(&saved)), locale),
+        render_profile_section(
+            &me,
+            &csrf,
+            self_service,
+            &confirm,
+            Some(crate::webui::Flash::Ok(&saved)),
+            locale,
+        ),
         federation_ui_active(&ctx),
         locale,
     )

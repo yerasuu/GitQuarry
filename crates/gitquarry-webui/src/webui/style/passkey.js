@@ -22,7 +22,7 @@
 //     and finish against `data-begin-url`/`data-finish-url` with
 //     `data-csrf`; finish answers `{ redirect }` once the session cookie is
 //     set, and the browser goes there.
-//   - `[data-passkey="confirm"]` (inside a form, `/_account/pat`): the same
+//   - `[data-passkey="confirm"]` (inside a form, `/_account/*`): the same
 //     with the form's own `csrf`; finish answers `{ proof }`, which goes in
 //     the form's `reauth` field, and the form is submitted.
 
@@ -32,6 +32,13 @@
   if (!window.PublicKeyCredential || !navigator.credentials) {
     return;
   }
+
+  // A page with several controls loads this once for each, and a second
+  // listener would open a second browser prompt.
+  if (document.documentElement.dataset.passkeyBound) {
+    return;
+  }
+  document.documentElement.dataset.passkeyBound = "1";
 
   function reveal() {
     document.querySelectorAll("[data-passkey][hidden]").forEach((el) => {
@@ -183,6 +190,10 @@
   function confirmForm(scope) {
     clearError(scope);
     const form = scope.closest("form");
+    // Before the prompt: what it answers is good for a minute only.
+    if (!form.reportValidity()) {
+      return;
+    }
     assertion(scope, fieldValue(form, "csrf"))
       .then((body) => {
         scope.querySelector('[name="reauth"]').value = body.proof;

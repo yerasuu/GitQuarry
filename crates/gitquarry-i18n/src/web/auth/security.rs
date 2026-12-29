@@ -126,9 +126,8 @@ msg!(regenerate_recovery_codes_confirm() {
     Locale::En => "regenerate recovery codes? the current ones stop working.",
 });
 
-// Placeholder for the re-auth field in front of a credential change
-// (a new password, a new SSH key) -- see
-// `crate::auth::web::security::require_reauth_for_credential_change`.
+// The re-auth field in front of a credential change (a new password, a new SSH
+// key) -- see `gitquarry_webui::auth::web::reauth`.
 msg!(reauth_placeholder() {
     Locale::Es => "contraseña actual o código 2FA",
     Locale::En => "current password or 2FA code",
@@ -147,6 +146,26 @@ msg!(reauth_label() { Locale::Es => "confirma tu identidad", Locale::En => "conf
 msg!(reauth_hint() {
     Locale::Es => "Tu contraseña actual, o un código 2FA si lo tienes activo.",
     Locale::En => "Your current password, or a 2FA code if you have it enabled.",
+});
+msg!(reauth_asks() {
+    Locale::Es => "falta confirmar que eres tú: escribe tu contraseña actual o un código 2FA en «confirma tu identidad».",
+    Locale::En => "confirm it is you first: type your current password or a 2FA code under \"confirm it is you\".",
+});
+msg!(reauth_recent() {
+    Locale::Es => "Confirmada: acabas de entrar con OIDC.",
+    Locale::En => "Confirmed: you have just signed in with OIDC.",
+});
+msg!(reauth_sign_in_first() {
+    Locale::Es => "Hazlo antes de rellenar el formulario: vale durante 5 minutos.",
+    Locale::En => "Do it before filling in the form: it counts for 5 minutes.",
+});
+msg!(reauth_with_passkey_button() {
+    Locale::Es => "confirmar con una passkey",
+    Locale::En => "confirm with a passkey",
+});
+msg!(enrolment_lost() {
+    Locale::Es => "esa activación ya no vale: empieza otra vez con «activar 2FA».",
+    Locale::En => "that activation is no longer valid: start again with \"activate 2FA\".",
 });
 msg!(new_password_label() { Locale::Es => "contraseña nueva", Locale::En => "new password" });
 msg!(confirm_password_label() { Locale::Es => "repite la contraseña nueva", Locale::En => "repeat the new password" });

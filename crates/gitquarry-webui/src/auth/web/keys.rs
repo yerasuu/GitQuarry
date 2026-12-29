@@ -41,9 +41,10 @@ pub(crate) async fn handler_keys_get(State(ctx): State_, headers: HeaderMap) -> 
     let csrf = csrf_field(&headers);
     let locale = effective_locale(&ctx, &headers).await;
     let topnav = login::topnav(&ctx, &headers).await;
+    let confirm = reauth::Control::of(&ctx, &headers, &me, ACTION_URL).await;
     let body = account_settings_page(
         "keys",
-        render_keys_page(&me, &csrf, None, locale),
+        render_keys_page(&me, &csrf, None, &confirm, locale),
         federation_ui_active(&ctx),
         locale,
     )
@@ -74,13 +75,10 @@ pub(crate) struct KeysForm {
     gpg_key: String,
     #[serde(default)]
     gpg_fingerprint: String,
-    /// Current password or live TOTP code, proving the session holder is
-    /// the account holder — see
-    /// [`reauth::require_reauth_for_credential_change`]. Only the SSH side
-    /// asks for it: an SSH key authenticates future pushes on its own, so a
-    /// stolen cookie must not be able to plant one. A GPG key grants no
-    /// access at all — it only makes already-pushed commits show as
-    /// verified — so gating it would cost friction for nothing.
+    /// What [`reauth::confirm_credential_change`] checks before a key is added.
+    /// An SSH key pushes on its own; a GPG key grants nothing, but whoever
+    /// planted one would go on signing commits that show as this account's.
+    /// Removing either only takes something away.
     #[serde(default)]
     reauth: String,
 }
@@ -98,6 +96,7 @@ pub(crate) async fn handler_keys_post(
     let locale = effective_locale(&ctx, &headers).await;
     let topnav = login::topnav(&ctx, &headers).await;
     let csrf = csrf_field(&headers);
+    let confirm = reauth::Control::of(&ctx, &headers, &me, ACTION_URL).await;
 
     // A rejected action re-renders this same page with `Flash::Err` rather
     // than a generic error page — same reasoning `security`'s own handler
@@ -125,7 +124,7 @@ pub(crate) async fn handler_keys_post(
                     "",
                     &account_settings_page(
                         "keys",
-                        render_keys_page(&me, &csrf, Some(Flash::Err(&$msg)), locale),
+                        render_keys_page(&me, &csrf, Some(Flash::Err(&$msg)), &confirm, locale),
                         federation_ui_active(&ctx),
                         locale,
                     )
@@ -144,11 +143,14 @@ pub(crate) async fn handler_keys_post(
     let gpg_key = normalize_newlines(form.gpg_key.trim());
     let cas = match form.action.as_str() {
         "add_pubkey" => {
-            if let Err(e) = reauth::require_reauth_for_credential_change(&ctx, &me, form.reauth.trim(), locale).await {
+            let pubkey = form.pubkey.trim();
+            match access::key_fingerprint(pubkey) {
+                Ok(valid) => fingerprint = Some(valid),
+                Err(e) => fail!(e.to_string()),
+            }
+            if let Err(e) = reauth::confirm_credential_change(&ctx, &headers, &me, &form.reauth, locale).await {
                 fail!(e);
             }
-            let pubkey = form.pubkey.trim();
-            fingerprint = access::key_fingerprint(pubkey).ok();
             match domain::user::add_pubkey(&ctx, &me.username, pubkey, locale).await {
                 Ok(cas) => cas,
                 Err(e) => fail!(e.to_string()),
@@ -161,10 +163,15 @@ pub(crate) async fn handler_keys_post(
                 Err(e) => fail!(e.to_string()),
             }
         }
-        "add_gpg_key" => match domain::user::add_gpg_key(&ctx, &me.username, &gpg_key, locale).await {
-            Ok(cas) => cas,
-            Err(e) => fail!(e.to_string()),
-        },
+        "add_gpg_key" => {
+            if let Err(e) = reauth::confirm_credential_change(&ctx, &headers, &me, &form.reauth, locale).await {
+                fail!(e);
+            }
+            match domain::user::add_gpg_key(&ctx, &me.username, &gpg_key, locale).await {
+                Ok(cas) => cas,
+                Err(e) => fail!(e.to_string()),
+            }
+        }
         "remove_gpg_key" => {
             fingerprint = Some(form.gpg_fingerprint.clone());
             match domain::user::remove_gpg_key(&ctx, &me.username, &form.gpg_fingerprint, locale).await {
@@ -219,7 +226,7 @@ pub(crate) async fn handler_keys_post(
     let saved_msg = gitquarry_i18n::shared::saved(locale);
     let body = account_settings_page(
         "keys",
-        render_keys_page(&me, &csrf, Some(Flash::Ok(&saved_msg)), locale),
+        render_keys_page(&me, &csrf, Some(Flash::Ok(&saved_msg)), &confirm, locale),
         federation_ui_active(&ctx),
         locale,
     )
@@ -291,12 +298,14 @@ fn render_gpg_keys_table(user: &User, csrf: &str, locale: gitquarry_i18n::Locale
     }
 }
 
-fn render_keys_page(user: &User, csrf: &str, message: Option<Flash>, locale: gitquarry_i18n::Locale) -> Html {
+fn render_keys_page(
+    user: &User,
+    csrf: &str,
+    message: Option<Flash>,
+    confirm: &reauth::Control,
+    locale: gitquarry_i18n::Locale,
+) -> Html {
     use gitquarry_i18n::web::auth::security as t;
-    // Only asked for where there is something to re-prove: an account with
-    // neither a password nor a TOTP secret has no second factor, and
-    // demanding one would lock it out of ever acquiring a key.
-    let needs_reauth = user.password_hash.is_some() || user.totp_secret.is_some();
     html! {
         (PreEscaped(render_flash(message, locale)))
 
@@ -308,11 +317,7 @@ fn render_keys_page(user: &User, csrf: &str, message: Option<Flash>, locale: git
                 (field(&t::add_pubkey_label(locale), Some(&t::add_pubkey_hint(locale)), html! {
                     input name="pubkey" size="60" placeholder=(t::add_pubkey_placeholder(locale));
                 }))
-                @if needs_reauth {
-                    (field(&t::reauth_label(locale), Some(&t::reauth_hint(locale)), html! {
-                        input type="password" name="reauth" size="30" autocomplete="current-password";
-                    }))
-                }
+                (confirm.field(locale))
                 button type="submit" { (t::add_key_button(locale)) }
             }
         }))
@@ -325,6 +330,7 @@ fn render_keys_page(user: &User, csrf: &str, message: Option<Flash>, locale: git
                 (field(&t::add_gpg_key_label(locale), None, html! {
                     textarea name="gpg_key" rows="6" cols="64" placeholder=(t::add_gpg_key_placeholder(locale)) {}
                 }))
+                (confirm.field(locale))
                 button type="submit" { (t::add_gpg_key_button(locale)) }
             }
         }))

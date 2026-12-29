@@ -31,17 +31,17 @@ const CREATE: [(&str, &str); 5] = [
     ("expires_days", "17"),
 ];
 
-struct Env {
+pub(super) struct Env {
     _dir: tempfile::TempDir,
-    ctx: Arc<AppContext>,
-    app: axum::Router,
+    pub(super) ctx: Arc<AppContext>,
+    pub(super) app: axum::Router,
     idp: FakeIdp,
 }
 
 impl Env {
     /// Passkeys and OIDC on, and an account per way to sign in, named after
     /// it: `pass`, `code`, `key` and `oidc`, plus `nothing`.
-    async fn new() -> Env {
+    pub(super) async fn new() -> Env {
         let dir = tempfile::tempdir().unwrap();
         let idp = FakeIdp::start().await;
         let ctx = Arc::new(AppContext {
@@ -73,7 +73,7 @@ impl Env {
         env
     }
 
-    async fn user(&self, name: &str) -> User {
+    pub(super) async fn user(&self, name: &str) -> User {
         access::get_user(self.ctx.backend().as_ref(), &self.ctx.cipher, name)
             .await
             .unwrap()
@@ -81,7 +81,7 @@ impl Env {
             .unwrap()
     }
 
-    async fn set_totp(&self, name: &str, enabled: bool) -> String {
+    pub(super) async fn set_totp(&self, name: &str, enabled: bool) -> String {
         let (user, etag) = access::get_user(self.ctx.backend().as_ref(), &self.ctx.cipher, name)
             .await
             .unwrap();
@@ -110,7 +110,7 @@ impl Env {
             .unwrap();
     }
 
-    fn seal(&self, name: &str, value: &Value) -> String {
+    pub(super) fn seal(&self, name: &str, value: &Value) -> String {
         let sealed = self
             .ctx
             .cipher
@@ -121,7 +121,7 @@ impl Env {
 
     /// A live session of `name`, with `auth` in it if there is any: none is
     /// what a release before the field sealed.
-    async fn session(&self, name: &str, auth: Option<Value>) -> Session {
+    pub(super) async fn session(&self, name: &str, auth: Option<Value>) -> Session {
         let mut session = json!({
             "subject": { "Username": name },
             "exp": unix_secs() + 3600,
@@ -133,7 +133,7 @@ impl Env {
         self.open(self.seal("web-session", &session)).await
     }
 
-    async fn open(&self, cookie: String) -> Session {
+    pub(super) async fn open(&self, cookie: String) -> Session {
         let page = Session::get_as(&self.app, PAT, Some(&cookie)).await;
         assert_eq!(page.status, StatusCode::OK, "{}", page.body);
         Session {
@@ -156,7 +156,13 @@ impl Env {
     }
 
     /// Signs in through the provider from `start`, as `email`.
-    async fn round_trip(&self, session: Option<&Session>, start: &str, email: &str, auth_time: Option<u64>) -> Page {
+    pub(super) async fn round_trip(
+        &self,
+        session: Option<&Session>,
+        start: &str,
+        email: &str,
+        auth_time: Option<u64>,
+    ) -> Page {
         let cookie = session.map(|session| session.cookie.as_str());
         let leaving = Session::get_as(&self.app, start, cookie).await;
         assert_eq!(leaving.status, StatusCode::SEE_OTHER, "{}", leaving.body);
@@ -169,7 +175,7 @@ impl Env {
         Session::get_as(&self.app, &back, Some(&cookies)).await
     }
 
-    async fn post_json(&self, session: &Session, path: &str, cookies: &str, body: &Value) -> Page {
+    pub(super) async fn post_json(&self, session: &Session, path: &str, cookies: &str, body: &Value) -> Page {
         let request = Request::post(path)
             .header(header::CONTENT_TYPE, "application/json")
             .header(header::COOKIE, format!("{}; {cookies}", session.cookie))
@@ -205,7 +211,7 @@ impl Env {
         .await
     }
 
-    async fn proof(&self, session: &Session, name: &str) -> String {
+    pub(super) async fn proof(&self, session: &Session, name: &str) -> String {
         let page = self.answer(session, name, UP | UV).await;
         assert_eq!(page.status, StatusCode::OK, "{}", page.body);
         let answer: Value = serde_json::from_str(&page.body).unwrap();
@@ -213,7 +219,7 @@ impl Env {
     }
 }
 
-fn email(name: &str) -> String {
+pub(super) fn email(name: &str) -> String {
     format!("{name}@example.com")
 }
 
@@ -223,7 +229,7 @@ fn passkey_of(name: &str) -> Authenticator {
 }
 
 /// The link of the refused form, as the browser follows it.
-fn sign_in_link(html: &str) -> String {
+pub(super) fn sign_in_link(html: &str) -> String {
     let start = html
         .find("/_login_oidc?confirm=1")
         .unwrap_or_else(|| panic!("no way to the provider in {html}"));

@@ -157,11 +157,12 @@ impl From<String> for Failure {
 impl Failure {
     /// `asks` words it for an account that types a password or a code.
     fn unconfirmed(why: Unconfirmed, means: Means, asks: fn(Locale) -> String, locale: Locale) -> Self {
-        match why {
-            Unconfirmed::Refused(message) => Failure::Refused(message),
-            Unconfirmed::Asks if means.secret => Failure::Unconfirmed(asks(locale)),
-            Unconfirmed::Asks if means.any() => Failure::Unconfirmed(t::asks_confirmation(locale)),
-            Unconfirmed::Asks => Failure::Refused(t::cannot_confirm(locale)),
+        let answerable = matches!(why, Unconfirmed::Asks) && means.any();
+        let message = why.message(means, asks, locale);
+        if answerable {
+            Failure::Unconfirmed(message)
+        } else {
+            Failure::Refused(message)
         }
     }
 }

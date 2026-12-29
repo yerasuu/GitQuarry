@@ -40,7 +40,11 @@ async fn saved_notices_follow_the_readers_language() {
             "guardado.",
         ),
         ("/_account/keys", &add_key, "guardado."),
-        ("/_account/security", &[("security_action", "enable_totp")], "guardado."),
+        (
+            "/_account/security",
+            &[("security_action", "enable_totp"), ("reauth", PASSWORD)],
+            "guardado.",
+        ),
         ("/_users", &add_user, "guardado en el bucket."),
         ("/team/proj", &[("description", "d")], "guardado en el bucket."),
     ] {

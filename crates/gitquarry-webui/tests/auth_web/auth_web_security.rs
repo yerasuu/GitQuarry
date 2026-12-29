@@ -45,6 +45,21 @@ async fn enable_totp(ctx: &AppContext) {
         .unwrap();
 }
 
+/// Starts 2FA as `alice` and returns the page and the ticket its confirm form
+/// carries.
+async fn start_totp(app: &axum::Router, session: &Session) -> (String, String) {
+    let html = submit(
+        app,
+        session,
+        &[("security_action", "enable_totp"), ("reauth", PASSWORD)],
+    )
+    .await;
+    let marker = r#"name="enrolment" value=""#;
+    let start = html.find(marker).unwrap_or_else(|| panic!("no enrolment in {html}")) + marker.len();
+    let ticket = html[start..].split('"').next().unwrap().to_string();
+    (html, ticket)
+}
+
 async fn submit(app: &axum::Router, session: &Session, fields: &[(&str, &str)]) -> String {
     let page = session.post(app, "/_account/security", fields).await;
     assert_eq!(page.status, StatusCode::OK);
@@ -117,7 +132,7 @@ async fn enabling_totp_shows_the_pending_secret_and_a_confirm_form() {
     let dir = tempfile::tempdir().unwrap();
     let (ctx, app, session) = app_with(dir.path(), false).await;
 
-    let html = submit(&app, &session, &[("security_action", "enable_totp")]).await;
+    let (html, enrolment) = start_totp(&app, &session).await;
     let (user, _etag) = alice(&ctx).await;
     let secret = user.totp_secret.unwrap();
     assert!(html.contains(&format!("<code>{secret}</code>")), "{html}");
@@ -129,10 +144,17 @@ async fn enabling_totp_shows_the_pending_secret_and_a_confirm_form() {
     let html = submit(
         &app,
         &session,
-        &[("security_action", "confirm_totp"), ("totp_code", "not-a-code")],
+        &[
+            ("security_action", "confirm_totp"),
+            ("totp_code", "not-a-code"),
+            ("enrolment", &enrolment),
+        ],
     )
     .await;
     assert!(html.contains("incorrect code"), "{html}");
+    // Still there to be typed again, without starting over.
+    assert!(html.contains(&format!("<code>{secret}</code>")), "{html}");
+    assert!(html.contains(&enrolment), "{html}");
     assert!(!alice(&ctx).await.0.totp_enabled);
 }
 
@@ -327,13 +349,17 @@ async fn changing_how_the_account_signs_in_is_audited() {
     let dir = tempfile::tempdir().unwrap();
     let (ctx, app, session) = app_with(dir.path(), false).await;
 
-    submit(&app, &session, &[("security_action", "enable_totp")]).await;
+    let (_, enrolment) = start_totp(&app, &session).await;
     let secret = alice(&ctx).await.0.totp_secret.unwrap();
     // Refused, so not an entry.
     submit(
         &app,
         &session,
-        &[("security_action", "confirm_totp"), ("totp_code", "nope")],
+        &[
+            ("security_action", "confirm_totp"),
+            ("totp_code", "nope"),
+            ("enrolment", &enrolment),
+        ],
     )
     .await;
     let code = gitquarry_test_support::authenticator::live_code(&secret);
@@ -342,7 +368,11 @@ async fn changing_how_the_account_signs_in_is_audited() {
     submit(
         &app,
         &session,
-        &[("security_action", "confirm_totp"), ("totp_code", &code)],
+        &[
+            ("security_action", "confirm_totp"),
+            ("totp_code", &code),
+            ("enrolment", &enrolment),
+        ],
     )
     .await;
     let _ = domain::user::disable_totp(&ctx, "alice", gitquarry_i18n::Locale::En)
