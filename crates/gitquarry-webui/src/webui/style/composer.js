@@ -478,12 +478,26 @@
       // Rewriting the same text would have it read out again.
       if (status.textContent !== text) status.textContent = text;
       restore.hidden = name !== "draft-older";
-      discard.hidden = !name || name === "draft-failed";
+      discard.hidden = !name || name === "draft-failed" || name === "draft-signed-out";
       line.hidden = !name;
     }
 
-    function save() {
+    function stopTimer() {
       clearTimeout(timer);
+      timer = null;
+    }
+
+    function signedOut() {
+      if (!window.gqDrafts.signedOut()) return false;
+      stopTimer();
+      offered = null;
+      say("draft-signed-out");
+      return true;
+    }
+
+    function save() {
+      stopTimer();
+      if (signedOut()) return;
       // An older draft stays until it is restored or discarded.
       if (offered || sent) return;
       const changed = area.value !== area.defaultValue;
@@ -512,16 +526,20 @@
 
     area.addEventListener("input", function () {
       sent = false;
-      clearTimeout(timer);
+      stopTimer();
       timer = setTimeout(save, DRAFT_DELAY_MS);
     });
     window.addEventListener("pagehide", function () {
       if (timer) save();
     });
+    // Another tab signed out: say it now rather than at the next key.
+    window.addEventListener("storage", signedOut);
+    // A page kept for Back gets no `storage` events meanwhile.
+    window.addEventListener("pageshow", signedOut);
     // On `window`, after every listener that may still cancel the submit.
     window.addEventListener("submit", function (event) {
       if (event.target !== form || event.defaultPrevented) return;
-      clearTimeout(timer);
+      stopTimer();
       sent = true;
       writeDraft(key, null);
     });
@@ -532,12 +550,11 @@
       area.focus();
     });
     discard.addEventListener("click", function () {
-      clearTimeout(timer);
       // Discarding an offered draft leaves what is in the box alone.
       if (!offered) {
         put(area.defaultValue);
-        clearTimeout(timer);
       }
+      stopTimer();
       offered = null;
       writeDraft(key, null);
       say("");
@@ -594,7 +611,8 @@
     root.append(bar, toolbar, panes);
     const render = previewer(area, pane, csrf, label);
     suggestions(area, id, label);
-    drafts(area, form, root, label);
+    // Missing only if `app.js` did not load.
+    if (window.gqDrafts) drafts(area, form, root, label);
     // After `suggestions`, whose list takes Enter first while it is open.
     area.addEventListener("keydown", function (event) {
       if (event.defaultPrevented || event.isComposing) return;

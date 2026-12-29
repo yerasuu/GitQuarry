@@ -52,6 +52,7 @@ fn labels(locale: Locale) -> String {
         "draft-restored": t::composer_draft_restored(locale),
         "draft-older": t::composer_draft_older(locale),
         "draft-failed": t::composer_draft_failed(locale),
+        "draft-signed-out": t::composer_draft_signed_out(locale),
         "draft-restore": t::composer_draft_restore(locale),
         "draft-discard": t::composer_draft_discard(locale),
         "toolbar": t::composer_toolbar(locale),

@@ -166,6 +166,50 @@ document.addEventListener("input", (event) => {
   }
 });
 
+// Changes on every sign-out. A page saves drafts only while it holds the value
+// it was loaded with, so neither this document, other tabs nor a page brought
+// back from the back/forward cache write a text again after the sign-out.
+const SIGN_OUT_KEY = "gq-signed-out";
+
+function storedSignOut() {
+  try {
+    return localStorage.getItem(SIGN_OUT_KEY);
+  } catch (err) {
+    // Storage turned off: there are no drafts to protect either.
+    console.warn("gitquarry: sign-out mark not read", err);
+    return null;
+  }
+}
+
+const signOutAtLoad = storedSignOut();
+
+// What `composer.js`, loaded after this file, asks before it saves.
+window.gqDrafts = {
+  signedOut: () => {
+    const stored = storedSignOut();
+    // Absent once the reader clears the site's data, which is not a sign-out.
+    return stored !== null && stored !== signOutAtLoad;
+  },
+};
+
+// The unsent texts `composer.js` keeps must not stay behind on a shared
+// browser.
+function forgetDraftsOnSignOut() {
+  try {
+    // Before the removal, or another tab could save in between.
+    localStorage.setItem(SIGN_OUT_KEY, `${Date.now()}-${Math.random()}`);
+  } catch (err) {
+    console.warn("gitquarry: sign-out mark not written", err);
+  }
+  try {
+    Object.keys(localStorage)
+      .filter((key) => key.startsWith("gq-draft:"))
+      .forEach((key) => localStorage.removeItem(key));
+  } catch (err) {
+    console.warn("gitquarry: drafts not removed", err);
+  }
+}
+
 document.addEventListener("submit", (event) => {
   const form = event.target;
   if (!(form instanceof HTMLFormElement)) {
@@ -180,12 +224,8 @@ document.addEventListener("submit", (event) => {
     event.preventDefault();
     return;
   }
-  // The unsent texts `composer.js` keeps must not stay behind on a shared
-  // browser.
   if (form.getAttribute("action") === "/_logout") {
-    Object.keys(localStorage)
-      .filter((key) => key.startsWith("gq-draft:"))
-      .forEach((key) => localStorage.removeItem(key));
+    forgetDraftsOnSignOut();
   }
   if (form.hasAttribute("data-live-search")) {
     event.preventDefault();

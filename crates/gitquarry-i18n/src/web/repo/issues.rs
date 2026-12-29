@@ -224,6 +224,10 @@ msg!(composer_draft_failed() {
     Locale::Es => "este navegador no permite guardar el borrador",
     Locale::En => "this browser does not allow saving the draft",
 });
+msg!(composer_draft_signed_out() {
+    Locale::Es => "se ha cerrado la sesión: este texto ya no se guarda como borrador; cópialo si lo necesitas",
+    Locale::En => "you have signed out: this text is no longer saved as a draft; copy it if you need it",
+});
 msg!(composer_draft_restore() {
     Locale::Es => "recuperar borrador",
     Locale::En => "restore draft",
