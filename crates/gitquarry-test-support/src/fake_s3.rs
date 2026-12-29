@@ -19,6 +19,7 @@ struct Objects {
     by_key: HashMap<String, (String, Bytes)>,
     written: u32,
     lose_next_put_reply: bool,
+    hides_nested: bool,
 }
 
 /// Objects by key, without range reads or multipart uploads, and with listings of a
@@ -69,6 +70,11 @@ impl FakeS3 {
         objects.by_key.get(key).map(|(_, body)| body.clone())
     }
 
+    /// From now on an object below the key of another one is left out of the listings, as MinIO does.
+    pub fn hide_nested_keys(&self) {
+        self.objects.lock().expect("the fake S3 objects").hides_nested = true;
+    }
+
     /// The next `PUT` is stored and answered with a 500, as when a proxy loses
     /// the answer on its way back.
     pub fn lose_next_put_reply(&self) {
@@ -82,10 +88,14 @@ async fn list(
 ) -> impl IntoResponse {
     let prefix = query.get("prefix").map_or("", String::as_str);
     let objects = objects.lock().expect("the fake S3 objects");
+    let is_hidden = |key: &str| {
+        key.match_indices('/')
+            .any(|(end, _)| objects.by_key.contains_key(&key[..end]))
+    };
     let mut keys: Vec<_> = objects
         .by_key
         .iter()
-        .filter(|(key, _)| key.starts_with(prefix))
+        .filter(|(key, _)| key.starts_with(prefix) && !(objects.hides_nested && is_hidden(key)))
         .collect();
     keys.sort_by_key(|(key, _)| *key);
     let entries: String = keys

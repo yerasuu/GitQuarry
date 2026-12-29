@@ -15,3 +15,4 @@ mod domain_peer;
 mod domain_peer_credential;
 mod domain_token;
 mod forget_history_race;
+mod nested_names;

@@ -76,10 +76,19 @@ pub(crate) async fn remove_owner_index(backend: &dyn Backend, cipher: &Cipher, o
 /// concurrent fan-out of per-token GETs. A token count per user is expected
 /// to stay small, so no separate cache on top of this.
 pub async fn list_tokens_for_owner(backend: &dyn Backend, cipher: &Cipher, owner: &str) -> Result<Vec<AccessToken>> {
-    let uids = owner_index(owner).list_names(backend).await?;
+    // On MinIO `s3db` refuses to write below a part of a key ending in `.json`, so such
+    // an owner may have no index there and only the tokens themselves tell.
+    let indexed = !owner.ends_with(".json");
+    let uids = if indexed {
+        owner_index(owner).list_names(backend).await?
+    } else {
+        AccessToken::list_keys(backend).await?
+    };
     let mut tokens = Vec::with_capacity(uids.len());
     for uid in uids {
-        if let (Some(token), _) = AccessToken::get(backend, cipher, &uid).await? {
+        if let (Some(token), _) = AccessToken::get(backend, cipher, &uid).await?
+            && token.owner == owner
+        {
             tokens.push(token);
         }
     }
