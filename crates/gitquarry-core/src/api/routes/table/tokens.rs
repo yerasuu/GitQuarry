@@ -59,8 +59,10 @@ pub(super) fn token_routes() -> Vec<Route> {
                 Op::post("renew_token", token_lifetime::renew, Answer::json("TokenRenewed"))
                     .doc(
                         "Renew this token",
-                        "Sets its expiry to `days` from now, within `[api] max_token_lifetime_days` and never \
-                         past its creation plus that maximum. An expired token can't renew itself.",
+                        "Sets its expiry to `days` from now, within the maximum of what it can do and never \
+                         past its creation plus that maximum: `[api] max_admin_token_lifetime_days` with \
+                         `admin:*`, `max_sensitive_token_lifetime_days` with `repo:admin` or `groups:write`, \
+                         `max_token_lifetime_days` otherwise. An expired token can't renew itself.",
                     )
                     .body(Body::Json("TokenRenew")),
             ],

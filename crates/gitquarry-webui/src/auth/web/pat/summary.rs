@@ -103,7 +103,10 @@ impl Reach {
         locale: Locale,
     ) -> Result<Self, String> {
         let plan = plan(ctx, headers, form, locale).await?;
-        let expires_at = plan.lifetime.expires_at(ctx).map_err(|e| refusal(&e.into(), locale))?;
+        let expires_at = plan
+            .lifetime
+            .expires_at(ctx, plan.grant.api.as_ref())
+            .map_err(|e| refusal(&e.into(), locale))?;
         Reach::of(ctx, me, plan.grant, expires_at, locale).await
     }
 

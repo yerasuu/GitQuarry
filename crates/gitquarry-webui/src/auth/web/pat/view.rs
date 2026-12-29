@@ -9,9 +9,11 @@ use super::repos::{RepoChoice, RepoChoices};
 use crate::auth::web::passkey;
 use crate::auth::web::reauth::Means;
 use crate::webui::{PreEscaped, copy_button, field, render_flash, settings_section};
+use gitquarry_core::app::AppContext;
 use gitquarry_core::auth::access;
-use gitquarry_core::auth::domain::pat::{ADMIN_DEFAULT_LIFETIME_DAYS, DEFAULT_LIFETIME_DAYS, MAX_LIFETIME_DAYS};
+use gitquarry_core::auth::domain::pat::{DEFAULT_LIFETIME_DAYS, MAX_LIFETIME_DAYS, RISK_DEFAULT_LIFETIME_DAYS};
 use gitquarry_core::auth::entities::{ApiScope, PersonalAccessToken};
+use gitquarry_core::auth::token_permissions::Risk;
 use gitquarry_core::storage::uid::Uid;
 use gitquarry_i18n::Locale;
 use gitquarry_i18n::web::auth::{pat as t, security as reauth};
@@ -24,6 +26,25 @@ const URL: &str = "/_account/pat";
 /// than one past those filled in.
 const PATH_ROWS: usize = 2;
 
+/// The most days a token may be given, by what it can do.
+#[derive(Clone, Copy)]
+pub(super) struct Maxima {
+    any: Option<u32>,
+    sensitive: u32,
+    admin: u32,
+}
+
+impl Maxima {
+    pub(super) fn of(ctx: &AppContext) -> Self {
+        let max = |risk| ctx.api_limits.max_token_lifetime_days_for(risk);
+        Maxima {
+            any: max(Risk::Normal),
+            sensitive: max(Risk::Sensitive).unwrap_or(MAX_LIFETIME_DAYS),
+            admin: max(Risk::Administration).unwrap_or(MAX_LIFETIME_DAYS),
+        }
+    }
+}
+
 pub(super) struct Page<'a> {
     pub(super) tokens: &'a [PersonalAccessToken],
     pub(super) repo_names: &'a HashMap<Uid, String>,
@@ -32,7 +53,7 @@ pub(super) struct Page<'a> {
     /// What the viewer can confirm who they are with.
     pub(super) means: Means,
     pub(super) csrf: &'a str,
-    pub(super) max_lifetime_days: Option<u32>,
+    pub(super) maxima: Maxima,
     pub(super) shown: Shown<'a>,
     pub(super) locale: Locale,
 }
@@ -100,9 +121,11 @@ fn lifetime_field(form: &PatForm, max: Option<u32>, unset: &str, hint: &str, loc
 
 /// What leaving the lifetime of a new token alone gives it. Which default
 /// applies depends on the scopes ticked.
-fn default_lifetime(max: Option<u32>, locale: Locale) -> String {
-    let capped = |days: u32| max.map_or(days, |max| max.min(days));
-    let (default, admin) = (capped(DEFAULT_LIFETIME_DAYS), capped(ADMIN_DEFAULT_LIFETIME_DAYS));
+fn default_lifetime(maxima: Maxima, locale: Locale) -> String {
+    let default = maxima
+        .any
+        .map_or(DEFAULT_LIFETIME_DAYS, |max| max.min(DEFAULT_LIFETIME_DAYS));
+    let admin = maxima.sensitive.min(RISK_DEFAULT_LIFETIME_DAYS);
     if admin < default {
         t::lifetime_default_admin(locale, default, admin)
     } else {
@@ -210,10 +233,11 @@ impl Page<'_> {
     }
 
     fn create_form(&self) -> Html {
-        let (locale, max) = (self.locale, self.max_lifetime_days);
+        let (locale, maxima) = (self.locale, self.maxima);
+        let max = maxima.any;
         let hint = match max {
-            Some(max) => t::lifetime_hint_max(locale, max),
-            None => t::lifetime_hint_open(locale),
+            Some(max) => t::lifetime_hint_max(locale, max, maxima.sensitive, maxima.admin),
+            None => t::lifetime_hint_open(locale, maxima.sensitive, maxima.admin),
         };
         html! {
             (self.presets())
@@ -221,7 +245,7 @@ impl Page<'_> {
                 (PreEscaped(self.csrf))
                 input type="hidden" name="pat_action" value="create";
                 (self.label())
-                (lifetime_field(self.form, max, &default_lifetime(max, locale), &hint, locale))
+                (lifetime_field(self.form, max, &default_lifetime(maxima, locale), &hint, locale))
                 (self.kinds())
                 (self.scopes())
                 (self.repos())
@@ -241,14 +265,15 @@ impl Page<'_> {
     /// The create form without the choice of a kind, which a token never
     /// changes; a git token has no scopes or paths to show either.
     fn edit_form(&self, editing: &Editing) -> Html {
-        let (locale, max) = (self.locale, self.max_lifetime_days);
+        let (locale, maxima) = (self.locale, self.maxima);
+        let max = maxima.any;
         let kept = match &editing.token.expires_at {
             Some(at) => t::lifetime_kept(locale, at),
             None => t::lifetime_kept_never(locale),
         };
         let hint = match max {
-            Some(max) => t::edit_lifetime_hint_max(locale, max),
-            None => t::edit_lifetime_hint_open(locale),
+            Some(max) => t::edit_lifetime_hint_max(locale, max, maxima.sensitive, maxima.admin),
+            None => t::edit_lifetime_hint_open(locale, maxima.sensitive, maxima.admin),
         };
         let unseen = editing.unseen().count();
         html! {

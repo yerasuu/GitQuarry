@@ -7,8 +7,8 @@
 //! takes from another, or renames it, only if it could do all the other can.
 
 use super::{
-    GrantError, Lifetime, LifetimeError, RenewalError, ceiling, check_grant, expiry_after, extended_expires_at,
-    lifetime_for, risk_max_days,
+    GrantError, Lifetime, LifetimeError, RenewalError, ceiling, check_grant, creation_cap, expiry_after, max_days,
+    risk_max_days, since_creation,
 };
 use crate::app::AppContext;
 use crate::auth::access;
@@ -52,11 +52,6 @@ pub enum EditError {
     Path(String),
     Grant(GrantError),
     Expiry(RenewalError),
-    /// More than `max` days from now, or no expiry, for a token whose
-    /// permissions are above [`Risk::Normal`](crate::auth::token_permissions::Risk::Normal).
-    RiskLifetime {
-        max: u32,
-    },
 }
 
 impl fmt::Display for EditError {
@@ -67,10 +62,6 @@ impl fmt::Display for EditError {
             EditError::Label(why) | EditError::Path(why) => f.write_str(why),
             EditError::Grant(refused) => refused.fmt(f),
             EditError::Expiry(refused) => refused.fmt(f),
-            EditError::RiskLifetime { max } => write!(
-                f,
-                "an edit that gives more to a token with permissions like these leaves it at most {max} days from now"
-            ),
         }
     }
 }
@@ -340,17 +331,19 @@ fn covers_repos(outer: &PersonalAccessToken, inner: &PersonalAccessToken) -> boo
 
 /// What `change` makes of `token` now, writing nothing.
 ///
-/// What a new token couldn't be given, an edited one can't either. More time
-/// is held to the operator's limits on a renewal, while less only has to be a
-/// lifetime the operator allows, and becomes the most the token can be renewed
+/// What a new token couldn't be given, an edited one can't either, so whatever
+/// lifetime is asked for has to be within the maximum of what the token can do
+/// after the edit ([`max_days`]), from now. More time also stops at the
+/// token's creation plus the operator maximum, as a renewal does; less
+/// becomes the most the token can be renewed
 /// for ([`PersonalAccessToken::renewable_until`]), or it would undo the cut by
 /// itself. More than that lifts it. A token that gets more reach
 /// can't outlive a new one: without an expiry, or with one past the operator
 /// maximum, it needs a new expiry in the same edit. One whose permissions are
-/// above [`Risk::Normal`](crate::auth::token_permissions::Risk::Normal) lives
-/// at most what that risk allows from any edit that gives it more: longer is
-/// refused if asked for, and cut to that if not. An edit that only takes
-/// from it leaves its expiry alone.
+/// above [`Risk::Normal`](crate::auth::token_permissions::Risk::Normal) has its
+/// expiry brought forward to its maximum by any edit that gives it more and
+/// asks for none. An edit that only takes
+/// from it and asks for none leaves its expiry alone, even one past the maximum.
 ///
 /// # Errors
 ///
@@ -438,26 +431,19 @@ fn new_expiry(ctx: &AppContext, edited: &Edited, asked: Option<Lifetime>) -> Res
     let Edited { before, after } = edited;
     let max = ctx.api_limits.max_token_lifetime_days();
     let current = before.expires_at.as_deref();
-    let risk_days = risk_max_days(ctx, after.api.as_ref());
     let widens_reach = edited.widens_reach();
     let expiry = match asked {
         Some(asked) => {
-            let days = lifetime_for(ctx, after.api.as_ref(), asked).days(max)?;
+            let days = asked.days_for(ctx, after.api.as_ref())?;
             let wanted = days.map(expiry_after);
-            let extends = lasts_longer(wanted.as_deref(), current);
-            if let Some(max) = risk_days
-                && (widens_reach || extends)
-                && days.is_none_or(|days| days > max)
-            {
-                return Err(EditError::RiskLifetime { max });
-            }
-            if days.is_some() && extends {
-                Some(extended_expires_at(ctx, before, days).map_err(EditError::Expiry)?)
-            } else {
-                wanted
+            match days {
+                Some(days) if lasts_longer(wanted.as_deref(), current) => {
+                    Some(since_creation(before, days, false, max).map_err(EditError::Expiry)?)
+                }
+                _ => wanted,
             }
         }
-        None => risk_days
+        None => risk_max_days(ctx, after.api.as_ref())
             .filter(|_| widens_reach)
             .map(expiry_after)
             .filter(|longest| lasts_longer(current, Some(longest)))
@@ -585,6 +571,21 @@ async fn token_refusal(
     Ok(outlives.or_else(|| past(&before.renewable_until).map(|until| TokenRefusal::PastCut { until })))
 }
 
+/// Why no token may give the edited one the time `edited` does: a renewal would
+/// be refused it, and an edit is no way around that for who confirms nothing.
+fn past_own_maximum(ctx: &AppContext, edited: &Edited) -> Option<RenewalError> {
+    let Edited { before, after } = edited;
+    let expiry = after.expires_at.as_deref();
+    if !lasts_longer(expiry, before.expires_at.as_deref()) {
+        return None;
+    }
+    let max = max_days(ctx, after.api.as_ref())?;
+    match creation_cap(after, max).map(format_unix_secs) {
+        Ok(cap) => lasts_longer(expiry, Some(&cap)).then_some(RenewalError::PastCap { cap, max }),
+        Err(unknown) => Some(unknown),
+    }
+}
+
 /// How [`edit`] ended. Nothing is written unless it is
 /// [`EditOutcome::Edited`], and not even then if nothing changes.
 #[derive(Debug)]
@@ -628,6 +629,9 @@ pub async fn preview_edit(
         Widening::ByToken(caller) => {
             if let Some(refused) = token_refusal(ctx, caller, &edited).await? {
                 return Ok(EditOutcome::Denied(refused));
+            }
+            if let Some(past) = past_own_maximum(ctx, &edited) {
+                return Ok(EditOutcome::Refused(EditError::Expiry(past)));
             }
             if edited.widens() {
                 hold_to(&mut edited.after, caller);

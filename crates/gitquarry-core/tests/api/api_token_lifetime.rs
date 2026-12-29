@@ -60,8 +60,13 @@ impl Env {
 
     /// A `repo:read` token over `alice/proj`, confined to `docs`.
     async fn token(&self, lifetime: Lifetime) -> Token {
+        self.token_with(&[ApiScope::RepoRead], lifetime).await
+    }
+
+    /// [`Self::token`] with `scopes` instead.
+    async fn token_with(&self, scopes: &[ApiScope], lifetime: Lifetime) -> Token {
         let grant = ApiGrant {
-            scopes: [ApiScope::RepoRead].into_iter().collect(),
+            scopes: scopes.iter().copied().collect(),
             paths: BTreeMap::from([(self.proj.clone(), BTreeSet::from(["docs".to_string()]))]),
             ..ApiGrant::default()
         };
@@ -420,18 +425,24 @@ async fn only_the_documented_methods_are_taken() {
     }
 }
 
-/// Moves the token's `created_at` back to `secs`, as if it had been created
-/// then.
-async fn created_at(env: &Env, token: &Token, secs: u64) {
+/// Writes the token back as `change` leaves it, as time or an older release
+/// would have.
+async fn rewrite(env: &Env, token: &Token, change: impl FnOnce(&mut PersonalAccessToken)) {
     let (stored, etag) = PersonalAccessToken::get(env.ctx.backend().as_ref(), &env.ctx.cipher, token.uid.as_str())
         .await
         .unwrap();
     let mut stored = stored.unwrap();
-    stored.created_at = format_unix_secs(secs);
+    change(&mut stored);
     let _ = stored
         .put(env.ctx.backend().as_ref(), &env.ctx.cipher, etag.as_deref())
         .await
         .unwrap();
+}
+
+/// Moves the token's `created_at` back to `secs`, as if it had been created
+/// then.
+async fn created_at(env: &Env, token: &Token, secs: u64) {
+    rewrite(env, token, |stored| stored.created_at = format_unix_secs(secs)).await;
 }
 
 /// Under a maximum of 60 days, no sum of renewals takes a token past its
@@ -594,4 +605,101 @@ async fn a_token_cut_short_does_not_renew_itself_past_the_cut() {
     assert_eq!(page.status, StatusCode::OK, "{}", page.body);
     assert_eq!(json(&page)["expires_at"].as_str(), cut.as_deref());
     assert_eq!(env.stored(&token).await.unwrap().expires_at, cut);
+}
+
+/// The maximum of what the token can do counts from its creation, however
+/// often it renews and also where the operator lifted the general one.
+#[tokio::test]
+async fn a_token_that_administers_something_renews_within_its_own_maximum() {
+    for operator in [None, Some(0)] {
+        let dir = tempfile::tempdir().unwrap();
+        let env = Env::new(dir.path(), operator).await;
+        for (scope, max) in [
+            (ApiScope::AdminRead, 30),
+            (ApiScope::AdminWrite, 30),
+            (ApiScope::RepoAdmin, 90),
+        ] {
+            let before = now();
+            let token = env.token_with(&[scope], Lifetime::Days(5)).await;
+
+            let above = env.renew(&token, &format!(r#"{{"days":{}}}"#, max + 1)).await;
+            assert_eq!(above.status, StatusCode::BAD_REQUEST, "{scope:?}: {}", above.body);
+            let message = json(&above)["message"].as_str().unwrap().to_string();
+            assert!(message.contains(&format!("at most {max} days")), "{message}");
+            let default = env.renew(&token, "{}").await;
+            assert_eq!(default.status, StatusCode::OK, "{scope:?}: {}", default.body);
+            let default = json(&default);
+            expires_in(default["expires_at"].as_str().unwrap(), before, 30);
+            assert_eq!(default["max_lifetime_days"], max, "{scope:?}");
+
+            let created = now() - (max - 10) * 86400;
+            created_at(&env, &token, created).await;
+            let cap = format_unix_secs(created + max * 86400);
+            let past = env.renew(&token, r#"{"days":11}"#).await;
+            assert_eq!(past.status, StatusCode::FORBIDDEN, "{scope:?}: {}", past.body);
+            assert!(past.body.contains(&cap), "{}", past.body);
+            let default = env.renew(&token, "{}").await;
+            assert_eq!(json(&default)["expires_at"], cap.as_str(), "{scope:?}");
+
+            created_at(&env, &token, now() - max * 86400).await;
+            for body in ["{}", r#"{"days":1}"#] {
+                let over = env.renew(&token, body).await;
+                assert_eq!(over.status, StatusCode::FORBIDDEN, "{scope:?} {body}: {}", over.body);
+            }
+        }
+    }
+}
+
+/// One stored before there was a maximum goes on working for as long as it was
+/// given; only a renewal or a chosen lifetime brings it within.
+#[tokio::test]
+async fn a_token_stored_past_its_maximum_keeps_its_expiry_until_it_is_renewed() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = Env::new(dir.path(), None).await;
+    for expires_at in [Some(format_unix_secs(now() + 300 * 86400)), None] {
+        let before = now();
+        let token = env.token_with(&[ApiScope::AdminRead], Lifetime::Default).await;
+        rewrite(&env, &token, |stored| stored.expires_at.clone_from(&expires_at)).await;
+
+        let whoami = env.call(Method::GET, WHOAMI, &token.bearer, None, None).await;
+        assert_eq!(whoami.status, StatusCode::OK, "{}", whoami.body);
+        assert_eq!(env.stored(&token).await.unwrap().expires_at, expires_at);
+        let above = env.renew(&token, r#"{"days":200}"#).await;
+        assert_eq!(above.status, StatusCode::BAD_REQUEST, "{}", above.body);
+        assert_eq!(env.stored(&token).await.unwrap().expires_at, expires_at);
+
+        let renewed = env.renew(&token, "{}").await;
+        assert_eq!(renewed.status, StatusCode::OK, "{}", renewed.body);
+        expires_in(json(&renewed)["expires_at"].as_str().unwrap(), before, 30);
+    }
+}
+
+/// Another token gives it no time a renewal wouldn't, by renewing it or by
+/// editing it, even one that never expires itself.
+#[tokio::test]
+async fn another_token_takes_none_past_its_creation_plus_its_maximum() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = Env::new(dir.path(), Some(0)).await;
+    let scopes = [ApiScope::AccountWrite, ApiScope::RepoAdmin];
+    let caller = env.token_with(&scopes, Lifetime::Default).await;
+    rewrite(&env, &caller, |stored| stored.expires_at = None).await;
+    let other = env.token_with(&[ApiScope::RepoAdmin], Lifetime::Days(5)).await;
+    created_at(&env, &other, now() - 80 * 86400).await;
+    let expires = env.stored(&other).await.unwrap().expires_at;
+
+    let uri = format!("/_api/v1/tokens/{}", other.uid);
+    let (renew, edit) = (Method::POST, Method::PATCH);
+    for (method, uri, body) in [
+        (&renew, format!("{uri}/renew"), r#"{"days":11}"#),
+        (&edit, uri.clone(), r#"{"expires_days":11}"#),
+        (&edit, format!("{uri}?dry_run=true"), r#"{"expires_days":11}"#),
+    ] {
+        let page = env.call(method.clone(), &uri, &caller.bearer, Some(body), None).await;
+        assert_eq!(page.status, StatusCode::FORBIDDEN, "{method} {uri}: {}", page.body);
+        assert_eq!(env.stored(&other).await.unwrap().expires_at, expires);
+    }
+    let within = env
+        .call(edit, &uri, &caller.bearer, Some(r#"{"expires_days":9}"#), None)
+        .await;
+    assert_eq!(within.status, StatusCode::OK, "{}", within.body);
 }

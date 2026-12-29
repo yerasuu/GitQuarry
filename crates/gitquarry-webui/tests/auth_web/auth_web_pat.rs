@@ -653,7 +653,7 @@ async fn an_absent_maximum_offers_a_year_and_no_token_without_an_expiry() {
 }
 
 /// The form sends its default as an empty lifetime, so that it can be shorter
-/// for a token that administers the instance; one asked for is still granted.
+/// for a token that administers something, which gets no more than its maximum.
 #[tokio::test]
 async fn an_admin_token_lives_thirty_days_by_default_and_warns() {
     let dir = tempfile::tempdir().unwrap();
@@ -673,22 +673,26 @@ async fn an_admin_token_lives_thirty_days_by_default_and_warns() {
             ("lifetime", lifetime),
             ("expires_days", ""),
         ];
-        let html = post_pat(&app, &session, &fields).await.body;
-        assert!(html.contains("flash-ok"), "{scope}/{lifetime}: {html}");
-        html
+        post_pat(&app, &session, &fields).await.body
     };
+    for lifetime in ["90", "max"] {
+        let html = create("admin:write", lifetime).await;
+        assert!(html.contains("flash-err"), "{lifetime}: {html}");
+        assert!(html.contains("at most 30 days"), "{lifetime}: {html}");
+    }
+    assert!(expiries(&ctx).await.is_empty());
     for (scope, lifetime, days) in [
         ("admin:write", "", 30),
         ("admin:read", "", 30),
-        ("admin:write", "90", 90),
-        ("admin:write", "max", 365),
+        ("admin:write", "30", 30),
     ] {
         let html = create(scope, lifetime).await;
+        assert!(html.contains("flash-ok"), "{scope}/{lifetime}: {html}");
         let warning = format!("administers the instance and is valid until {}", day_in(days));
         assert!(html.contains(&warning), "{scope}/{lifetime}: {html}");
     }
     let html = create("account:write", "").await;
-    assert!(!html.contains("administers the instance"), "{html}");
+    assert!(!html.contains("administers the instance and is valid"), "{html}");
 
     let mut stored: Vec<String> = expiries(&ctx)
         .await
@@ -696,7 +700,39 @@ async fn an_admin_token_lives_thirty_days_by_default_and_warns() {
         .map(|at| at.unwrap()[..10].to_string())
         .collect();
     stored.sort();
-    assert_eq!(stored, [30, 30, 90, 90, 365].map(day_in));
+    assert_eq!(stored, [30, 30, 30, 90].map(day_in));
+}
+
+#[tokio::test]
+async fn a_token_that_administers_repos_lives_ninety_days_at_most() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, session, ctx) = app_with_max(dir.path(), Some(0)).await;
+    let create = async |lifetime: &str, days: &str| {
+        let fields = [
+            ("pat_action", "create"),
+            ("label", "ops"),
+            ("kind", "api"),
+            ("repo:admin", "1"),
+            ("scopes", "alice/proj:owner"),
+            ("lifetime", lifetime),
+            ("expires_days", days),
+        ];
+        post_pat(&app, &session, &fields).await.body
+    };
+
+    for (lifetime, days) in [("custom", "91"), ("never", "")] {
+        let html = create(lifetime, days).await;
+        assert!(html.contains("at most 90 days"), "{lifetime}: {html}");
+    }
+    assert!(expiries(&ctx).await.is_empty());
+    for lifetime in ["", "90"] {
+        let html = create(lifetime, "").await;
+        assert!(html.contains("flash-ok"), "{lifetime}: {html}");
+    }
+    let mut stored = expiries(&ctx).await;
+    stored.sort();
+    let days = stored.iter().map(|at| &at.as_deref().unwrap()[..10]);
+    assert!(days.eq([day_in(30), day_in(90)]), "{stored:?}");
 }
 
 /// bob's repos next to alice's session, for tests about what the form tells

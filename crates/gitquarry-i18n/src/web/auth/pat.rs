@@ -117,10 +117,13 @@ pub fn edit_past_cap(locale: Locale, cap: &str, max: u32) -> String {
         ),
     }
 }
-msg!(edit_risk_lifetime(max: u32) {
-    Locale::Es => "duración: al darle más, un token con estos permisos dura como mucho {max} días desde hoy.",
-    Locale::En => "lifetime: once given more, a token with these permissions lasts at most {max} days from today.",
-});
+pub fn above_risk_max(locale: Locale, max: u32) -> String {
+    let max = day_count(locale, max);
+    match locale {
+        Locale::Es => format!("duración: un token con estos permisos dura como mucho {max} en esta instancia."),
+        Locale::En => format!("lifetime: a token with permissions like these lives at most {max} on this instance."),
+    }
+}
 msg!(edit_past_cut(until: &str) {
     Locale::Es => "duración: una edición dejó este token hasta el {until} como mucho.",
     Locale::En => "lifetime: an edit left this token until {until} at most.",
@@ -131,14 +134,40 @@ msg!(edit_no_creation_time() {
 });
 msg!(lifetime_kept(at: &str) { Locale::Es => "no cambiarla (hasta {at})", Locale::En => "leave it (until {at})" });
 msg!(lifetime_kept_never() { Locale::Es => "no cambiarla (sin caducidad)", Locale::En => "leave it (no expiry)" });
-msg!(edit_lifetime_hint_max(max: u32) {
-    Locale::Es => "Los días cuentan desde ahora. Ningún token pasa de {max} días desde que se creó. Al darle más a un token que administra la instancia le quedan 30 días como mucho, y 90 si administra repositorios o grupos.",
-    Locale::En => "Days count from now. No token lasts past {max} days from its creation. Giving more to a token that administers the instance leaves it 30 days at most, and 90 if it administers repos or groups.",
-});
-msg!(edit_lifetime_hint_open() {
-    Locale::Es => "Los días cuentan desde ahora. Al darle más a un token que administra la instancia le quedan 30 días como mucho, y 90 si administra repositorios o grupos.",
-    Locale::En => "Days count from now. Giving more to a token that administers the instance leaves it 30 days at most, and 90 if it administers repos or groups.",
-});
+/// What a lifetime chosen for a token that administers something is held to.
+fn risk_maxima(locale: Locale, sensitive: u32, admin: u32) -> String {
+    let (sensitive, admin) = (day_count(locale, sensitive), day_count(locale, admin));
+    match locale {
+        Locale::Es => format!(
+            "Uno que administra repositorios o grupos (repo:admin) dura como mucho {sensitive}, y uno que administra la instancia (admin:read, admin:write), {admin}."
+        ),
+        Locale::En => format!(
+            "One that administers repos or groups (repo:admin) lives at most {sensitive}, and one that administers the instance (admin:read, admin:write), {admin}."
+        ),
+    }
+}
+pub fn edit_lifetime_hint_max(locale: Locale, max: u32, sensitive: u32, admin: u32) -> String {
+    let (max, risky) = (day_count(locale, max), risk_maxima(locale, sensitive, admin));
+    match locale {
+        Locale::Es => format!(
+            "Los días cuentan desde ahora. Ningún token pasa de {max} desde que se creó. {risky} Si le das más a un token que dura más que eso, se acorta."
+        ),
+        Locale::En => format!(
+            "Days count from now. No token lasts past {max} from its creation. {risky} Giving more to a token that lasts longer than that shortens it."
+        ),
+    }
+}
+pub fn edit_lifetime_hint_open(locale: Locale, sensitive: u32, admin: u32) -> String {
+    let risky = risk_maxima(locale, sensitive, admin);
+    match locale {
+        Locale::Es => {
+            format!("Los días cuentan desde ahora. {risky} Si le das más a un token que dura más que eso, se acorta.")
+        }
+        Locale::En => {
+            format!("Days count from now. {risky} Giving more to a token that lasts longer than that shortens it.")
+        }
+    }
+}
 msg!(summary_asks_identity() {
     Locale::Es => "Esto le da más de lo que tiene ahora: para guardarlo tendrás que confirmar tu identidad.",
     Locale::En => "This gives it more than it has now: saving it will ask you to confirm it is you.",
@@ -188,21 +217,28 @@ pub fn lifetime_max(locale: Locale, max: u32) -> String {
 }
 msg!(lifetime_no_expiry() { Locale::Es => "sin caducidad", Locale::En => "no expiry" });
 msg!(lifetime_custom() { Locale::Es => "a medida (días al lado)", Locale::En => "custom (days alongside)" });
-pub fn lifetime_hint_max(locale: Locale, max: u32) -> String {
-    let max = day_count(locale, max);
+pub fn lifetime_hint_max(locale: Locale, max: u32, sensitive: u32, admin: u32) -> String {
+    let (max, risky) = (day_count(locale, max), risk_maxima(locale, sensitive, admin));
     match locale {
         Locale::Es => format!(
-            "Por defecto 90 días (30 con admin:read o admin:write), o el máximo si es menor. Esta instancia no deja que un token viva más de {max}; renovarlo por la API (/_api/v1/tokens/self/renew) lo alarga dentro de ese máximo. A medida, escribe un número entero de días."
+            "Por defecto 90 días (30 con repo:admin, admin:read o admin:write), o el máximo si es menor. Esta instancia no deja que un token viva más de {max}. {risky} Renovarlo por la API (/_api/v1/tokens/self/renew) lo alarga dentro de su máximo, contado desde que se creó. A medida, escribe un número entero de días."
         ),
         Locale::En => format!(
-            "90 days by default (30 with admin:read or admin:write), or the maximum if lower. This instance lets no token live longer than {max}; renewing it through the API (/_api/v1/tokens/self/renew) extends it within that maximum. For a custom lifetime, write a whole number of days."
+            "90 days by default (30 with repo:admin, admin:read or admin:write), or the maximum if lower. This instance lets no token live longer than {max}. {risky} Renewing it through the API (/_api/v1/tokens/self/renew) extends it within its maximum, counted from its creation. For a custom lifetime, write a whole number of days."
         ),
     }
 }
-msg!(lifetime_hint_open() {
-    Locale::Es => "Por defecto 90 días (30 con admin:read o admin:write). Esta instancia no fija un máximo, así que un token también puede no caducar nunca. A medida, escribe un número entero de días.",
-    Locale::En => "90 days by default (30 with admin:read or admin:write). This instance sets no maximum, so a token may also never expire. For a custom lifetime, write a whole number of days.",
-});
+pub fn lifetime_hint_open(locale: Locale, sensitive: u32, admin: u32) -> String {
+    let risky = risk_maxima(locale, sensitive, admin);
+    match locale {
+        Locale::Es => format!(
+            "Por defecto 90 días (30 con repo:admin, admin:read o admin:write). Esta instancia no fija un máximo para los demás, que también pueden no caducar nunca. {risky} A medida, escribe un número entero de días."
+        ),
+        Locale::En => format!(
+            "90 days by default (30 with repo:admin, admin:read or admin:write). This instance sets no maximum for the others, which may also never expire. {risky} For a custom lifetime, write a whole number of days."
+        ),
+    }
+}
 msg!(create_button() { Locale::Es => "crear token", Locale::En => "create token" });
 msg!(tokens_heading() { Locale::Es => "tus tokens", Locale::En => "your tokens" });
 

@@ -39,14 +39,19 @@ const MAX_PATHS_PER_REPO: usize = 64;
 /// operator maximum is lower.
 pub use gitquarry_wire::token_limits::DEFAULT_LIFETIME_DAYS;
 
-/// What [`Lifetime::Default`] gives a new token with an instance
-/// administration scope
-/// ([`ApiScope::is_instance_admin`](crate::auth::entities::ApiScope::is_instance_admin)),
-/// unless the operator maximum is lower. Only a default: a longer lifetime asked for is granted.
-pub const ADMIN_DEFAULT_LIFETIME_DAYS: u32 = 30;
+/// What [`Lifetime::Default`] gives a new or renewed token whose permissions
+/// are above [`Risk::Normal`], unless the maximum of its risk is lower.
+pub const RISK_DEFAULT_LIFETIME_DAYS: u32 = 30;
 
-/// The longest an edit that gives a [`Risk::Sensitive`] token more leaves it.
-pub const SENSITIVE_MAX_LIFETIME_DAYS: u32 = 90;
+/// The maximum of a [`Risk::Sensitive`] token when `[api]
+/// max_sensitive_token_lifetime_days` is absent, unless the operator maximum
+/// is lower.
+pub const DEFAULT_SENSITIVE_MAX_LIFETIME_DAYS: u32 = 90;
+
+/// The maximum of a [`Risk::Administration`] token when `[api]
+/// max_admin_token_lifetime_days` is absent, unless that of a sensitive one is
+/// lower.
+pub const DEFAULT_ADMIN_MAX_LIFETIME_DAYS: u32 = 30;
 
 /// The operator maximum when `[api] max_token_lifetime_days` is absent; an
 /// explicit `0` lifts it. A token can only be minted without an expiry by
@@ -59,19 +64,19 @@ pub const DEFAULT_MAX_LIFETIME_DAYS: u32 = 365;
 /// four-digit year, which the lexicographic expiry check relies on.
 pub const MAX_LIFETIME_DAYS: u32 = 3650;
 
-/// How long a token asked for at creation lives, checked against the
-/// operator maximum (`ApiLimits::max_token_lifetime_days`) by
-/// [`Lifetime::days`]. The maximum applies when a token is created or
-/// renewed, never when one authenticates: a token stored before it was set
-/// keeps the expiry it has, or none.
+/// How long a token asked for at creation lives, checked by
+/// [`Lifetime::days_for`] against the maximum of what it can do
+/// ([`max_days`]). The maximum applies when a token is created, renewed or
+/// given an expiry, never when one authenticates: a token stored before it was
+/// set keeps the expiry it has, or none.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Lifetime {
-    /// [`DEFAULT_LIFETIME_DAYS`], or the operator maximum when lower;
-    /// [`create_api`] shortens it to [`ADMIN_DEFAULT_LIFETIME_DAYS`] for a
-    /// token that administers the instance.
+    /// [`DEFAULT_LIFETIME_DAYS`], or [`RISK_DEFAULT_LIFETIME_DAYS`] above
+    /// [`Risk::Normal`]; the maximum when that is lower.
     Default,
     Days(u32),
-    /// Only while the operator sets no maximum.
+    /// Only while the operator sets no maximum, and never above
+    /// [`Risk::Normal`].
     NoExpiry,
 }
 
@@ -118,6 +123,11 @@ pub enum LifetimeError {
     ExpiryRequired {
         max: u32,
     },
+    /// More days than `max`, or no expiry, for a token whose permissions are
+    /// above [`Risk::Normal`].
+    AboveRiskMax {
+        max: u32,
+    },
 }
 
 impl fmt::Display for LifetimeError {
@@ -130,6 +140,10 @@ impl fmt::Display for LifetimeError {
             LifetimeError::ExpiryRequired { max } => {
                 write!(f, "a token must expire on this instance, within {max} days")
             }
+            LifetimeError::AboveRiskMax { max } => write!(
+                f,
+                "a token with permissions like these lives at most {max} days on this instance"
+            ),
         }
     }
 }
@@ -137,8 +151,9 @@ impl fmt::Display for LifetimeError {
 impl std::error::Error for LifetimeError {}
 
 impl Lifetime {
-    /// The days this lifetime gives under the operator maximum `max`
-    /// (`None`: no maximum); `Ok(None)` is no expiry.
+    /// The days this lifetime gives a token of [`Risk::Normal`], or one of
+    /// federation's, under the operator maximum `max` (`None`: no maximum);
+    /// `Ok(None)` is no expiry.
     ///
     /// # Errors
     ///
@@ -153,25 +168,60 @@ impl Lifetime {
         }
     }
 
-    /// The `expires_at` a token given this lifetime now gets on `ctx`.
+    /// [`Lifetime::days`] for a token with `api` on `ctx`, by the maximum of
+    /// its risk ([`max_days`]).
     ///
     /// # Errors
     ///
-    /// Those of [`Lifetime::days`] under `ctx`'s operator maximum.
-    pub fn expires_at(self, ctx: &AppContext) -> Result<Option<String>, LifetimeError> {
-        Ok(self.days(ctx.api_limits.max_token_lifetime_days())?.map(expiry_after))
+    /// Those of [`Lifetime::days`], and [`LifetimeError::AboveRiskMax`].
+    pub fn days_for(self, ctx: &AppContext, api: Option<&ApiGrant>) -> Result<Option<u32>, LifetimeError> {
+        match self {
+            Lifetime::Default => days_within(ctx, api, None).map(Some),
+            Lifetime::Days(days) => days_within(ctx, api, Some(days)).map(Some),
+            Lifetime::NoExpiry => match risk_max_days(ctx, api) {
+                Some(max) => Err(LifetimeError::AboveRiskMax { max }),
+                None => self.days(ctx.api_limits.max_token_lifetime_days()),
+            },
+        }
+    }
+
+    /// The `expires_at` a token with `api` given this lifetime now gets on
+    /// `ctx`.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Lifetime::days_for`].
+    pub fn expires_at(self, ctx: &AppContext, api: Option<&ApiGrant>) -> Result<Option<String>, LifetimeError> {
+        Ok(self.days_for(ctx, api)?.map(expiry_after))
     }
 }
 
-/// The most days an edit that gives more to a token with `api` leaves it on
-/// `ctx`; `None` where only the operator maximum bounds it.
+/// The most days a token with `api` (`None`: a git one) may be given on `ctx`,
+/// and may renew itself for since it was created; `None` where nothing bounds
+/// it, which is only at [`Risk::Normal`].
+pub fn max_days(ctx: &AppContext, api: Option<&ApiGrant>) -> Option<u32> {
+    let risk = api.map_or(Risk::Normal, ApiGrant::risk);
+    ctx.api_limits.max_token_lifetime_days_for(risk)
+}
+
+/// [`max_days`] of a token whose permissions are above [`Risk::Normal`].
 fn risk_max_days(ctx: &AppContext, api: Option<&ApiGrant>) -> Option<u32> {
-    let days = match api.map_or(Risk::Normal, ApiGrant::risk) {
-        Risk::Normal => return None,
-        Risk::Sensitive => SENSITIVE_MAX_LIFETIME_DAYS,
-        Risk::Administration => ADMIN_DEFAULT_LIFETIME_DAYS,
+    api.filter(|api| api.risk() > Risk::Normal)
+        .and_then(|api| max_days(ctx, Some(api)))
+}
+
+/// `requested` days (`None`: the default) for a token with `api`, within its
+/// maximum.
+fn days_within(ctx: &AppContext, api: Option<&ApiGrant>, requested: Option<u32>) -> Result<u32, LifetimeError> {
+    let Some(max) = risk_max_days(ctx, api) else {
+        return bounded_days(requested, ctx.api_limits.max_token_lifetime_days());
     };
-    Some(days.min(ceiling(ctx.api_limits.max_token_lifetime_days())))
+    match requested {
+        None => Ok(RISK_DEFAULT_LIFETIME_DAYS.min(max)),
+        Some(0) => Err(LifetimeError::ZeroDays),
+        Some(days) if days > max => Err(LifetimeError::AboveRiskMax { max }),
+        Some(days) => Ok(days),
+    }
 }
 
 fn ceiling(max: Option<u32>) -> u32 {
@@ -261,18 +311,6 @@ pub fn check_grant(scopes: &BTreeMap<Uid, Permission>, api: Option<&ApiGrant>) -
     Ok(())
 }
 
-/// `asked`, as a token with `api` gets it on `ctx`: [`Lifetime::Default`] is
-/// shorter for one that administers the instance.
-pub fn lifetime_for(ctx: &AppContext, api: Option<&ApiGrant>, asked: Lifetime) -> Lifetime {
-    let administers = api.is_some_and(ApiGrant::administers_instance);
-    match asked {
-        Lifetime::Default if administers => {
-            Lifetime::Days(ADMIN_DEFAULT_LIFETIME_DAYS.min(ceiling(ctx.api_limits.max_token_lifetime_days())))
-        }
-        asked => asked,
-    }
-}
-
 /// [`create`] for a `/_api/v1` and `/_packages/*` token, which git-smart-HTTP
 /// refuses, stored by permissions whichever way `grant` says them. `grant`
 /// needs at least one scope or permission, `scopes` at least one repo
@@ -294,7 +332,6 @@ pub async fn create_api(
     lifetime: Lifetime,
 ) -> Result<Option<(PersonalAccessToken, String)>> {
     check_grant(&scopes, Some(&grant))?;
-    let lifetime = lifetime_for(ctx, Some(&grant), lifetime);
     insert(ctx, owner_uid, label, scopes, Some(grant), lifetime).await
 }
 
@@ -307,7 +344,7 @@ async fn insert(
     lifetime: Lifetime,
 ) -> Result<Option<(PersonalAccessToken, String)>> {
     access::validate_pat_label(label)?;
-    let expires_at = lifetime.expires_at(ctx)?;
+    let expires_at = lifetime.expires_at(ctx, api.as_ref())?;
 
     let secret = access::generate_secret();
     let now = unix_secs();
@@ -446,13 +483,13 @@ pub async fn add_created_repos(
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RenewalError {
     Lifetime(LifetimeError),
-    /// The renewal would take the token past `cap`: its creation plus the
-    /// operator maximum, which no sum of renewals may pass.
+    /// The renewal would take the token past `cap`: its creation plus its
+    /// maximum ([`max_days`]), which no sum of renewals may pass.
     PastCap {
         cap: String,
         max: u32,
     },
-    /// Under an operator maximum, a token with no readable `created_at`
+    /// Under a maximum, a token with no readable `created_at`
     /// has no cap to measure from, so it is never renewed.
     NoCreationTime,
     /// The renewal would take the token past
@@ -493,11 +530,12 @@ impl fmt::Display for RenewalError {
 impl std::error::Error for RenewalError {}
 
 /// The `expires_at` [`renew`] would give `token` now: `days` from now
-/// (`None`: [`DEFAULT_LIFETIME_DAYS`]), within the operator maximum. Under a
-/// maximum, never later than `token.created_at` plus that maximum, so a
+/// (`None`: [`Lifetime::Default`]), within the maximum of what the token can do
+/// ([`max_days`]). Under a maximum, never later than `token.created_at` plus that maximum, so a
 /// leaked token can't keep itself alive by renewing: an explicit `days`
 /// past that cap is refused, the default is cut to it, and once it is
-/// reached nothing renews. Without a maximum there is no such cap. A token's
+/// reached nothing renews. Without a maximum, which only a token of
+/// [`Risk::Normal`] can be, there is no such cap. A token's
 /// [`PersonalAccessToken::renewable_until`] is a cap of the same kind, with or
 /// without a maximum. An expired token is refused either way.
 ///
@@ -509,7 +547,12 @@ pub fn renewal_expires_at(
     token: &PersonalAccessToken,
     days: Option<u32>,
 ) -> Result<String, RenewalError> {
-    let wanted = extended_expires_at(ctx, token, days)?;
+    if access::has_expired(token) {
+        return Err(RenewalError::Expired);
+    }
+    let api = token.api.as_ref();
+    let within = days_within(ctx, api, days).map_err(RenewalError::Lifetime)?;
+    let wanted = since_creation(token, within, days.is_none(), max_days(ctx, api))?;
     match token.renewable_until.as_deref() {
         Some(until) if wanted.as_str() > until => {
             // A cut already behind leaves nothing to renew.
@@ -553,39 +596,30 @@ pub fn renewal_by_token(
     }
 }
 
-/// [`renewal_expires_at`] for someone who confirmed who they are, whom
-/// [`PersonalAccessToken::renewable_until`] doesn't bind.
-fn extended_expires_at(
-    ctx: &AppContext,
-    token: &PersonalAccessToken,
-    days: Option<u32>,
-) -> Result<String, RenewalError> {
-    if access::has_expired(token) {
-        return Err(RenewalError::Expired);
-    }
-    let max = ctx.api_limits.max_token_lifetime_days();
+/// `days` from now, never past the creation of `token` plus `max` days
+/// (`None`: no such cap): later is cut to it if `cut`, and refused if not.
+fn since_creation(token: &PersonalAccessToken, days: u32, cut: bool, max: Option<u32>) -> Result<String, RenewalError> {
     let now = unix_secs();
-    let wanted = now + u64::from(bounded_days(days, max).map_err(RenewalError::Lifetime)?) * 86400;
+    let wanted = now + u64::from(days) * 86400;
     let Some(max) = max else {
         return Ok(format_unix_secs(wanted));
     };
-    let created = gitquarry_forge_clients::stamp::to_unix(&token.created_at)
-        .and_then(|secs| u64::try_from(secs).ok())
-        .ok_or(RenewalError::NoCreationTime)?;
-    let cap = created + u64::from(max) * 86400;
-    let past_cap = || RenewalError::PastCap {
-        cap: format_unix_secs(cap),
-        max,
-    };
-    let expires = match days {
-        Some(_) if wanted > cap => return Err(past_cap()),
-        Some(_) => wanted,
-        None => wanted.min(cap),
-    };
-    if expires <= now {
-        return Err(past_cap());
+    let cap = creation_cap(token, max)?;
+    if cap <= now || (wanted > cap && !cut) {
+        return Err(RenewalError::PastCap {
+            cap: format_unix_secs(cap),
+            max,
+        });
     }
-    Ok(format_unix_secs(expires))
+    Ok(format_unix_secs(wanted.min(cap)))
+}
+
+/// When `max` days since `token` was created end.
+fn creation_cap(token: &PersonalAccessToken, max: u32) -> Result<u64, RenewalError> {
+    gitquarry_forge_clients::stamp::to_unix(&token.created_at)
+        .and_then(|secs| u64::try_from(secs).ok())
+        .map(|created| created + u64::from(max) * 86400)
+        .ok_or(RenewalError::NoCreationTime)
 }
 
 /// How [`renew`] ended. Nothing is written unless it is

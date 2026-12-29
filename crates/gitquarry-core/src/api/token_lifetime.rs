@@ -19,12 +19,11 @@ use std::sync::Arc;
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RenewBody {
-    /// `pat::DEFAULT_LIFETIME_DAYS`, or the operator maximum when lower,
-    /// when absent.
+    /// `pat::Lifetime::Default` when absent.
     days: Option<u32>,
 }
 
-/// `max_lifetime_days` is `null` when the operator sets no maximum.
+/// `max_lifetime_days` is the token's own (`pat::max_days`), `null` without one.
 #[derive(Serialize)]
 struct Renewed<'a> {
     token_uid: &'a Uid,
@@ -72,8 +71,8 @@ fn token_gone() -> ApiError {
 }
 
 /// `POST /_api/v1/tokens/self/renew` (`{days?}`): sets the calling token's
-/// `expires_at` to `days` from now, bounded by `[api]
-/// max_token_lifetime_days` and, under that maximum, by the token's
+/// `expires_at` to `days` from now, bounded by the maximum of what it can do
+/// (`pat::max_days`) and, under one, by the token's
 /// creation plus it (`pat::renewal_expires_at`). An expired token can't
 /// call it, since it no longer authenticates.
 pub(super) async fn renew(
@@ -114,7 +113,7 @@ pub(super) async fn renew(
                 token_uid: &token.uid,
                 previous_expires_at: previous.as_deref(),
                 expires_at,
-                max_lifetime_days: ctx.api_limits.max_token_lifetime_days(),
+                max_lifetime_days: pat::max_days(ctx, token.api.as_ref()),
             };
             Ok(Json(answer).into_response())
         })

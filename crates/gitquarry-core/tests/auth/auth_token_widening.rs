@@ -5,7 +5,7 @@ use gitquarry_core::app::AppContext;
 use gitquarry_core::auth::access;
 use gitquarry_core::auth::domain::group;
 use gitquarry_core::auth::domain::pat::{
-    self, Edit, EditError, EditOutcome, Edited, Lifetime, Renewal, RenewalError, TokenRefusal, Widening,
+    self, Edit, EditError, EditOutcome, Edited, Lifetime, LifetimeError, Renewal, RenewalError, TokenRefusal, Widening,
 };
 use gitquarry_core::auth::entities::{ApiGrant, ApiScope, Group, Permission, PersonalAccessToken};
 use gitquarry_core::auth::token_permissions::{Level, Permissions, Subject, Within};
@@ -548,12 +548,13 @@ async fn a_token_gives_another_no_longer_than_its_risk_allows() {
     };
 
     let outcome = env.edit(&giver, &target, &run_it(91)).await;
-    let risk = EditError::RiskLifetime { max: 90 };
+    let risk = EditError::Expiry(RenewalError::Lifetime(LifetimeError::AboveRiskMax { max: 90 }));
     assert!(
         matches!(&outcome, EditOutcome::Refused(refused) if *refused == risk),
         "{outcome:?}"
     );
-    env.given(env.edit(&giver, &target, &run_it(90)).await);
+    // Not 90, which ends after the token's creation plus 90 once a second passes.
+    env.given(env.edit(&giver, &target, &run_it(89)).await);
 }
 
 /// Its owner cut the other short: only they undo it.

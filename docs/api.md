@@ -83,24 +83,33 @@ gives it yet, so for now a group's owner manages it on `/_groups`.
 
 ### Lifetime
 
-A token expires after 90 days, or 30 if it carries `admin:read` or
-`admin:write`, unless another lifetime is picked: 30 or 90 days, a custom
-number of days, the maximum, or (with no maximum) no expiry. The shorter
-default is for new tokens; an edit that gives a token more has limits of its own
-(see [Editing a token](#editing-a-token)), and a renewal gives every token the
-same default.
-`[api] max_token_lifetime_days` sets the most days a token may be created or
-renewed for, 365 when the key is left out; asking for more is refused and the
-default becomes the maximum when that is lower. Only an explicit `0` lifts the
-maximum, and only then is "no expiry" offered. A token keeps the expiry it was
-created with: tokens minted before 0.7.0 never expire unless revoked, and a
-maximum (the 365-day default included) does not shorten them.
+How long a token may live depends on the most powerful thing it can do:
+
+| Token with | Default | Maximum | `[api]` key |
+| --- | --- | --- | --- |
+| `admin:read` or `admin:write` | 30 days | 30 days | `max_admin_token_lifetime_days` |
+| `repo:admin` or `groups:write` | 30 days | 90 days | `max_sensitive_token_lifetime_days` |
+| anything else, git tokens included | 90 days | 365 days | `max_token_lifetime_days` |
+
+The maximum holds wherever an expiry is set: creating a token on
+`/_account/pat` or with `gitquarry token create`, renewing it, and editing it.
+Asking for more is refused, and the default becomes the maximum when that is
+lower. No key may be higher than the one below it in the table: the server
+doesn't start with one that is, and one left out is lowered to it. Only
+`max_token_lifetime_days` takes `0`, which lifts that maximum and allows "no
+expiry"; tokens in the first two rows always expire.
+
+A token keeps the expiry it has when a maximum is set or lowered, or an update
+brings one: it goes on working until then, and tokens minted before 0.7.0 never
+expire unless revoked. The maximum reaches it the next time it is renewed, or
+edited to last another time or to get more access. A renewal can then bring its
+expiry forward, and is refused once the maximum has passed since it was created.
 
 A token manages its own lifetime through the API, with no particular scope:
 
 | Request | What it does |
 | --- | --- |
-| `POST /_api/v1/tokens/self/renew` `{"days": N}` | Sets the calling token's expiry to N days from now (default 90, or the maximum if lower); more than the maximum is `invalid_parameter`. Under a maximum, never past the token's creation plus that maximum: more days than that is `forbidden`, the default stops there. Changes nothing else about the token. Answers `{token_uid, previous_expires_at, expires_at, max_lifetime_days}` |
+| `POST /_api/v1/tokens/self/renew` `{"days": N}` | Sets the calling token's expiry to N days from now (the default above if left out); more than its maximum is `invalid_parameter`. Under a maximum, never past the token's creation plus that maximum: more days than that is `forbidden`, the default stops there. Changes nothing else about the token. Answers `{token_uid, previous_expires_at, expires_at, max_lifetime_days}`, the last being its maximum |
 | `DELETE /_api/v1/tokens/self` | Revokes the calling token; its next request gets the same `invalid_token` an unknown secret gets. Answers `{token_uid, label}` |
 
 Both take `?dry_run=true` and `Idempotency-Key` like every write, and are
@@ -133,9 +142,10 @@ it renews, it expires at the latest its maximum after it was created, and a
 token whose stored record has no creation time can't renew at all. Past that
 it answers `forbidden`, and the way on is a new token from `/_account/pat` or
 `gitquarry token create`.
-With `max_token_lifetime_days = 0` (no maximum), each renewal is bounded only
-by the days it asks for, so a token that keeps renewing never expires: leave
-the key out, or set a number, to keep a ceiling on every token.
+With `max_token_lifetime_days = 0` (no maximum), each renewal of a token that
+administers nothing is bounded only by the days it asks for, so one that keeps
+renewing never expires: leave the key out, or set a number, to keep a ceiling
+on every token. The other two maxima hold all the same, counted from creation.
 
 ### Editing a token
 
@@ -170,7 +180,8 @@ To give the other more, all of this must hold too:
   the ones added.
 - The other ends up expiring no later than it does. A token given more access
   or more time can't be renewed past that date either, not even by itself.
-- The other isn't taken past a date an earlier edit or renewal set as its latest.
+- The other isn't taken past a date an earlier edit or renewal set as its latest,
+  nor given time past its creation plus its maximum, as in a renewal.
 - It isn't the same token: none gives itself more.
 
 An instance admin gives another user's token less access or less time through
@@ -183,13 +194,15 @@ the token as `GET` does, and takes `If-Match`, `?dry_run=true` and
 `Idempotency-Key`.
 
 The limits of a new token hold for an edited one. A later expiry never passes
-the token's creation plus the maximum, as in a renewal. A token without an
-expiry, or with one past the maximum, gets a new one in the same edit that
-gives it more access. An edit that gives anything more to a token that can
-administer something leaves it a shorter time, counted from the edit: at most
-30 days with `admin:read` or `admin:write`, and 90 with `repo:admin` or
-`groups:write`. More days than that are refused if you ask for them; if you
-choose no lifetime, a later expiry is brought forward.
+the token's creation plus `max_token_lifetime_days`, as in a renewal. A token
+without an expiry, or with one past that maximum, gets a new one in the same
+edit that gives it more access. More days than the maximum of what the token
+can do after the edit are refused, even if it lasted longer before. For a token
+that can administer something, that maximum (30 or 90 days, see
+[Lifetime](#lifetime)) counts from the edit when its owner confirms who they
+are or the operator makes it; if the edit gives it anything more and chooses no
+lifetime, a later expiry is brought forward to it. An edit that only takes
+access or changes the label leaves the expiry as it is.
 
 An edit that brings the expiry forward also sets the latest the token can be
 renewed until, by itself or by another token: more days than that are

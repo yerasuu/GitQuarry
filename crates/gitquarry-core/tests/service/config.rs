@@ -649,6 +649,59 @@ fn the_token_lifetime_maximum_defaults_to_a_year_and_only_an_explicit_zero_lifts
     );
 }
 
+/// `[api] {keys}`, and the most days it gives a token by how much it can do.
+fn token_maxima(keys: &str) -> anyhow::Result<[Option<u32>; 3]> {
+    use gitquarry_core::auth::token_permissions::Risk;
+    let config = load(&format!("{ONE_BUCKET}\n[api]\n{keys}\n"))?;
+    let limits = gitquarry_core::api::limits::ApiLimits::new(config.api());
+    Ok([Risk::Normal, Risk::Sensitive, Risk::Administration].map(|risk| limits.max_token_lifetime_days_for(risk)))
+}
+
+#[test]
+fn the_maxima_of_riskier_tokens_never_pass_the_general_one_nor_are_lifted() {
+    for (keys, maxima) in [
+        ("", [Some(365), Some(90), Some(30)]),
+        ("max_token_lifetime_days = 0", [None, Some(90), Some(30)]),
+        ("max_token_lifetime_days = 60", [Some(60), Some(60), Some(30)]),
+        ("max_token_lifetime_days = 7", [Some(7), Some(7), Some(7)]),
+        (
+            "max_sensitive_token_lifetime_days = 14",
+            [Some(365), Some(14), Some(14)],
+        ),
+        (
+            "max_sensitive_token_lifetime_days = 200\nmax_admin_token_lifetime_days = 200",
+            [Some(365), Some(200), Some(200)],
+        ),
+        ("max_admin_token_lifetime_days = 1", [Some(365), Some(90), Some(1)]),
+    ] {
+        assert_eq!(token_maxima(keys).unwrap(), maxima, "{keys}");
+    }
+    for (keys, at_fault) in [
+        ("max_sensitive_token_lifetime_days = 0", "max_sensitive"),
+        ("max_admin_token_lifetime_days = 0", "max_admin"),
+        ("max_sensitive_token_lifetime_days = 366", "max_sensitive"),
+        (
+            "max_token_lifetime_days = 60\nmax_sensitive_token_lifetime_days = 61",
+            "max_sensitive",
+        ),
+        (
+            "max_token_lifetime_days = 0\nmax_sensitive_token_lifetime_days = 3651",
+            "max_sensitive",
+        ),
+        ("max_admin_token_lifetime_days = 91", "max_admin"),
+        (
+            "max_sensitive_token_lifetime_days = 14\nmax_admin_token_lifetime_days = 15",
+            "max_admin",
+        ),
+    ] {
+        let refused = token_maxima(keys).unwrap_err().to_string();
+        assert!(
+            refused.contains(at_fault) && refused.contains("out of range"),
+            "{keys}: {refused}"
+        );
+    }
+}
+
 #[test]
 fn the_tracker_internal_bind_may_be_non_loopback_only_with_the_flag() {
     let toml = |bind: &str, extra: &str| {

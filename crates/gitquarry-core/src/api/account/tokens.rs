@@ -343,7 +343,7 @@ pub(in crate::api) async fn renew_token(
                 token_uid: token.uid.clone(),
                 previous_expires_at: previous,
                 expires_at,
-                max_lifetime_days: ctx.api_limits.max_token_lifetime_days(),
+                max_lifetime_days: pat::max_days(ctx, token.api.as_ref()),
             };
             Ok(Json(answer).into_response())
         })
@@ -441,8 +441,7 @@ fn edit_refused(refused: EditError) -> ApiError {
             | RenewalError::PastRenewer { .. }
             | RenewalError::NoCreationTime
             | RenewalError::Expired,
-        )
-        | EditError::RiskLifetime { .. } => ApiError::new(ErrorCode::Forbidden, refused.to_string())
+        ) => ApiError::new(ErrorCode::Forbidden, refused.to_string())
             .with_hint("send fewer `expires_days`, or create a new token on /_account/pat"),
         EditError::GitToken
         | EditError::Label(_)

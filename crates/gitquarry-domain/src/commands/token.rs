@@ -61,17 +61,21 @@ permission gives more than the account itself has.
 directory and all it holds, or one file, from the repo's root and with no
 leading /. Without it the token reaches the whole repo.
 
-A token lives 90 days unless told otherwise, or 30 with admin:read or
-admin:write, and never longer than `[api] max_token_lifetime_days`;
---no-expiry needs that set to 0.
+A token lives 90 days unless told otherwise, or 30 with repo:admin,
+admin:read or admin:write, and never longer than `[api]` allows:
+max_token_lifetime_days (365), max_sensitive_token_lifetime_days (90) with
+repo:admin, and max_admin_token_lifetime_days (30) with admin:read or
+admin:write. --no-expiry needs the first set to 0, and none of those scopes.
 
 `edit` changes what is given and leaves the rest. Any --repo, or any --scope,
 takes the place of all the token has. --path takes the place of a repo's own
-paths, and --whole-repo lifts them. --expires-days counts from now, and never
-goes past the maximum after the token was created. A git token stays one, and
-an expired token can't be edited. An edit gives a token with an admin scope 30
-days at most. An edit that gives the token more than it
-has, or more time, needs --yes: whoever may have copied it gets that too.
+paths, and --whole-repo lifts them. --expires-days counts from now, up to the
+same maxima, and never goes past max_token_lifetime_days after the token was
+created. A token that already lasts longer than its maximum keeps its expiry
+until an edit gives it more, which brings the expiry forward. A git token
+stays one, and an expired token can't be edited. An edit that gives the token
+more than it has, or more time, needs --yes: whoever may have copied it gets
+that too.
 
 Examples (each `create` also takes --out FILE, --copy or --show):
   clone and push

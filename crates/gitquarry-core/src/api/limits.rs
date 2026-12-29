@@ -34,6 +34,8 @@
 
 use super::error::{ApiError, ErrorCode};
 use crate::app::AppContext;
+use crate::auth::domain::pat;
+use crate::auth::token_permissions::Risk;
 use crate::config::ApiSection;
 use crate::copy_slots::{COPY_QUEUE_WAIT, TooManyCopies};
 use axum::body::Body;
@@ -256,6 +258,44 @@ fn full_table(max: u32) -> Quota {
     }
 }
 
+/// The most days a token may live by what it can do, each no longer than the
+/// one before.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct TokenMaxima {
+    /// `None` only when the operator lifted it; the others can't be.
+    any: Option<u32>,
+    pub(crate) sensitive: u32,
+    administration: u32,
+}
+
+impl TokenMaxima {
+    pub(crate) fn of(section: &ApiSection) -> Self {
+        let any = match section.max_token_lifetime_days {
+            None => Some(pat::DEFAULT_MAX_LIFETIME_DAYS),
+            Some(0) => None,
+            Some(days) => Some(days.min(pat::MAX_LIFETIME_DAYS)),
+        };
+        let sensitive = section
+            .max_sensitive_token_lifetime_days
+            .unwrap_or(pat::DEFAULT_SENSITIVE_MAX_LIFETIME_DAYS)
+            .clamp(1, any.unwrap_or(pat::MAX_LIFETIME_DAYS));
+        let administration = section
+            .max_admin_token_lifetime_days
+            .unwrap_or(pat::DEFAULT_ADMIN_MAX_LIFETIME_DAYS)
+            .clamp(1, sensitive);
+        TokenMaxima {
+            any,
+            sensitive,
+            administration,
+        }
+    }
+
+    /// The most days any token may be asked for.
+    pub(crate) fn longest(self) -> u32 {
+        self.any.unwrap_or(pat::MAX_LIFETIME_DAYS)
+    }
+}
+
 /// The API's limits and their counters, one per process, held by
 /// [`crate::app::AppContext::api_limits`].
 #[derive(Debug)]
@@ -265,7 +305,7 @@ pub struct ApiLimits {
     max_page_size: u32,
     max_response_bytes: usize,
     path_required_above_bytes: u64,
-    max_token_lifetime_days: Option<u32>,
+    token_maxima: TokenMaxima,
     by_token: Windows,
     failures_by_client: Windows,
 }
@@ -288,11 +328,7 @@ impl ApiLimits {
             path_required_above_bytes: u64::from(section.path_required_above_mib.min(PATH_REQUIRED_ABOVE_MIB_CEILING))
                 * 1024
                 * 1024,
-            max_token_lifetime_days: match section.max_token_lifetime_days {
-                None => Some(crate::auth::domain::pat::DEFAULT_MAX_LIFETIME_DAYS),
-                Some(0) => None,
-                Some(days) => Some(days.min(crate::auth::domain::pat::MAX_LIFETIME_DAYS)),
-            },
+            token_maxima: TokenMaxima::of(section),
             by_token: Windows::default(),
             failures_by_client: Windows::default(),
         }
@@ -336,7 +372,18 @@ impl ApiLimits {
     /// `None` only when `[api] max_token_lifetime_days` is an explicit `0`;
     /// absent, it is [`crate::auth::domain::pat::DEFAULT_MAX_LIFETIME_DAYS`].
     pub fn max_token_lifetime_days(&self) -> Option<u32> {
-        self.max_token_lifetime_days
+        self.token_maxima.any
+    }
+
+    /// The most days a token whose permissions are of this `risk` may be given:
+    /// [`Self::max_token_lifetime_days`], or the lower maximum of a riskier
+    /// one, which there always is.
+    pub fn max_token_lifetime_days_for(&self, risk: Risk) -> Option<u32> {
+        match risk {
+            Risk::Normal => self.token_maxima.any,
+            Risk::Sensitive => Some(self.token_maxima.sensitive),
+            Risk::Administration => Some(self.token_maxima.administration),
+        }
     }
 
     /// Where `client` stands on failed credentials; checked before a token

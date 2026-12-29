@@ -132,14 +132,16 @@ Examples:
         #[command(flatten)]
         write: WriteArgs,
     },
-    /// Push a token's expiry to N days from now (default 90, or the server's maximum if lower)
+    /// Push a token's expiry to N days from now (default 90, or 30 with repo:admin or admin:*)
     #[command(after_help = "\
 Sets the expiry, it doesn't add to it: fewer days than the token has left
-shorten it. The server refuses more days than its maximum lifetime, and never
-renews past the token's creation plus that maximum, nor past the expiry an edit
-cut it to. Scopes, repos and paths
-never change. An expired token can't renew itself: mint a
-new one on /_account/pat, or with `gitquarry token create` on the server.
+shorten it. The server refuses more days than its maximum for what the token
+can do (30 with admin:read or admin:write, 90 with repo:admin and 365 for the
+rest, unless the operator set others), and never renews past the token's
+creation plus that maximum, nor past the expiry an edit cut it to. The default
+stops at both. Scopes, repos and paths never change. An expired token can't
+renew itself: mint a new one on /_account/pat, or with `gitquarry token create`
+on the server.
 
 With a uid, another token of yours (account:write), and only one that
 reaches no further than this one: no scope, repo, ceiling or path it lacks.

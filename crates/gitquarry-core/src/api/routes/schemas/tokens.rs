@@ -1,6 +1,6 @@
 use super::{count, input, object, page, reference, text, time, time_or_null, uid};
 use crate::api::tokens::MAX_REPOS_PER_REQUEST;
-use crate::auth::domain::pat::{DEFAULT_LIFETIME_DAYS, MAX_REPOS_PER_TOKEN};
+use crate::auth::domain::pat::{DEFAULT_LIFETIME_DAYS, MAX_REPOS_PER_TOKEN, RISK_DEFAULT_LIFETIME_DAYS};
 use serde_json::{Value, json};
 
 pub(super) fn tokens() -> Vec<(&'static str, Value)> {
@@ -12,7 +12,7 @@ pub(super) fn tokens() -> Vec<(&'static str, Value)> {
                 "token_uid": uid(),
                 "previous_expires_at": time_or_null(),
                 "expires_at": time(),
-                "max_lifetime_days": { "type": ["integer", "null"], "minimum": 1, "description": "`null` when the operator sets no maximum." },
+                "max_lifetime_days": { "type": ["integer", "null"], "minimum": 1, "description": "The most days this token may be given, by what it can do; `null` when the operator sets no maximum and it administers nothing." },
             })),
         ),
         (
@@ -22,7 +22,7 @@ pub(super) fn tokens() -> Vec<(&'static str, Value)> {
                 json!({ "days": {
                     "type": "integer",
                     "minimum": 1,
-                    "description": format!("{DEFAULT_LIFETIME_DAYS}, or the operator's maximum when lower, when absent."),
+                    "description": format!("When absent, {DEFAULT_LIFETIME_DAYS}, or {RISK_DEFAULT_LIFETIME_DAYS} for a token with `repo:admin`, `groups:write` or `admin:*`; the token's maximum when lower."),
                 } }),
             ),
         ),

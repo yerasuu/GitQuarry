@@ -282,7 +282,7 @@ async fn an_admin_gives_another_users_token_no_more() {
         .await
         .unwrap();
     let all = env
-        .token(&root.uid, &ApiScope::ALL, &[(one, Permission::Owner)], 60)
+        .token(&root.uid, &ApiScope::ALL, &[(one, Permission::Owner)], 30)
         .await;
     let agent = env
         .token(&env.alice, &[ApiScope::RepoRead], &[(one, Permission::Reporter)], 30)

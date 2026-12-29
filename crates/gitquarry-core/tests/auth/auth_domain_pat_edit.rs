@@ -6,8 +6,8 @@ use gitquarry_core::api::limits::ApiLimits;
 use gitquarry_core::app::AppContext;
 use gitquarry_core::auth::access;
 use gitquarry_core::auth::domain::pat::{
-    self, ADMIN_DEFAULT_LIFETIME_DAYS, Edit, EditError, EditOutcome, Edited, EditedBy, GrantError, Lifetime,
-    LifetimeError, Renewal, RenewalError, SENSITIVE_MAX_LIFETIME_DAYS, Widening,
+    self, DEFAULT_ADMIN_MAX_LIFETIME_DAYS, DEFAULT_SENSITIVE_MAX_LIFETIME_DAYS, Edit, EditError, EditOutcome, Edited,
+    EditedBy, GrantError, Lifetime, LifetimeError, Renewal, RenewalError, Widening,
 };
 use gitquarry_core::auth::entities::{ApiGrant, ApiScope, Permission, PersonalAccessToken};
 use gitquarry_core::auth::token_permissions::Permissions;
@@ -107,6 +107,10 @@ fn paths(paths: &[&str]) -> BTreeSet<String> {
 fn in_days(days: u64) -> String {
     let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs();
     format_unix_secs(now + days * DAY)
+}
+
+fn above_risk_max(max: u32) -> EditError {
+    EditError::Expiry(RenewalError::Lifetime(LifetimeError::AboveRiskMax { max }))
 }
 
 /// To the day: enough to tell 30 from 90.
@@ -468,7 +472,7 @@ async fn a_token_that_becomes_an_admin_one_gets_the_lifetime_of_a_new_one() {
         lifetime,
         ..Edit::default()
     };
-    let default = u64::from(ADMIN_DEFAULT_LIFETIME_DAYS);
+    let default = u64::from(DEFAULT_ADMIN_MAX_LIFETIME_DAYS);
 
     for (had, asked, gets) in [(90, None, default), (7, None, 7), (90, Some(Lifetime::Days(12)), 12)] {
         let (token, _) = env.api(Lifetime::Days(had)).await;
@@ -477,9 +481,7 @@ async fn a_token_that_becomes_an_admin_one_gets_the_lifetime_of_a_new_one() {
         assert_eq!(env.stored(&token).await.expires_at, edited.after.expires_at);
     }
 
-    let too_long = EditError::RiskLifetime {
-        max: ADMIN_DEFAULT_LIFETIME_DAYS,
-    };
+    let too_long = above_risk_max(DEFAULT_ADMIN_MAX_LIFETIME_DAYS);
     let (token, _) = env.api(Lifetime::Days(90)).await;
     let refusal = refused(
         env.edit(&token, &administer(Some(Lifetime::Days(60))), Widening::Confirmed)
@@ -488,7 +490,7 @@ async fn a_token_that_becomes_an_admin_one_gets_the_lifetime_of_a_new_one() {
     assert_eq!(refusal, too_long);
 
     // One that already administers is not extended past them either, and one
-    // made to last longer can still be cut short.
+    // made to last longer is only cut short to within them.
     let lasts = |days| Edit {
         lifetime: Some(Lifetime::Days(days)),
         ..Edit::default()
@@ -497,8 +499,11 @@ async fn a_token_that_becomes_an_admin_one_gets_the_lifetime_of_a_new_one() {
     let refusal = refused(env.edit(&token, &lasts(31), Widening::Confirmed).await);
     assert_eq!(refusal, too_long);
     env.rewrite(&token, |token| token.expires_at = Some(in_days(300))).await;
-    let shorter = edited(env.edit(&token, &lasts(100), Widening::Refused).await);
-    expires_in(&shorter.after, 100);
+    let refusal = refused(env.edit(&token, &lasts(100), Widening::Refused).await);
+    assert_eq!(refusal, too_long);
+    expires_in(&env.stored(&token).await, 300);
+    let shorter = edited(env.edit(&token, &lasts(30), Widening::Refused).await);
+    expires_in(&shorter.after, 30);
 }
 
 /// By itself it only goes back up to where the edit left it. Whoever confirms
@@ -572,7 +577,7 @@ async fn only_a_lifetime_somebody_chose_is_a_cut() {
 async fn a_token_that_gains_a_sensitive_permission_is_held_to_its_maximum() {
     let dir = tempfile::tempdir().unwrap();
     let env = Env::new(dir.path(), 365).await;
-    let max = SENSITIVE_MAX_LIFETIME_DAYS;
+    let max = DEFAULT_SENSITIVE_MAX_LIFETIME_DAYS;
     let change = |scope, lifetime| Edit {
         permissions: Some(Permissions::from(BTreeSet::from([scope]))),
         lifetime,
@@ -595,7 +600,7 @@ async fn a_token_that_gains_a_sensitive_permission_is_held_to_its_maximum() {
     let (token, _) = env.api(Lifetime::Days(200)).await;
     let too_long = run_it(Some(Lifetime::Days(max + 1)));
     let refusal = refused(env.edit(&token, &too_long, Widening::Confirmed).await);
-    assert_eq!(refusal, EditError::RiskLifetime { max });
+    assert_eq!(refusal, above_risk_max(max));
 
     // One that had it for longer already keeps its time until it gets more.
     env.rewrite(&token, |token| {

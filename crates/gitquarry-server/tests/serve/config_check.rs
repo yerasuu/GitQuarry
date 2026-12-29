@@ -758,3 +758,20 @@ fn the_example_configs_of_the_modules_hold_no_unknown_key() {
     }
     assert!(!text(&out).contains("unknown"), "{}", text(&out));
 }
+
+#[test]
+fn it_knows_the_maximum_lifetimes_of_tokens_that_administer_something() {
+    let setup = Setup::new();
+    setup.initialise();
+    let keys = "[api]\nmax_sensitive_token_lifetime_days = 14\nmax_admin_token_lifetime_days";
+    let out = setup.check(&setup.config(PASSPHRASE, &format!("{keys} = 7\n")), |_| {});
+    assert!(out.status.success(), "{}", text(&out));
+
+    let out = setup.check(&setup.config(PASSPHRASE, &format!("{keys} = 15\n")), |_| {});
+    assert!(!out.status.success(), "{}", text(&out));
+    assert!(
+        text(&out).contains("max_admin_token_lifetime_days = 15") && text(&out).contains("use 1 to 14"),
+        "{}",
+        text(&out)
+    );
+}

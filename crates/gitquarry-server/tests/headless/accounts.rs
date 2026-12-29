@@ -253,6 +253,19 @@ async fn token_create_refuses_what_the_account_page_would() {
             &["--repo", "root/hidden:reporter", "--expires-days", "9999"],
             "at most 365 days",
         ),
+        (
+            &[
+                "--repo",
+                "root/hidden:owner",
+                "--scope",
+                "repo:admin",
+                "--expires-days",
+                "91",
+            ],
+            "at most 90 days",
+        ),
+        (&["--scope", "admin:read", "--expires-days", "31"], "at most 30 days"),
+        (&["--scope", "admin:read", "--no-expiry"], "at most 30 days"),
         (&["--repo", "root/hidden:king"], "invalid permission"),
         (
             &["--repo", "root/hidden:reporter", "--path", "root/hidden:docs"],
@@ -317,6 +330,8 @@ async fn token_edit_changes_what_is_given_and_asks_before_giving_more() {
     for (rest, why) in [
         ("--expires-days 9999 --yes", "at most 365 days"),
         ("--no-expiry --yes", "must expire"),
+        ("--scope repo:admin --expires-days 91 --yes", "at most 90 days"),
+        ("--scope admin:write --expires-days 31 --yes", "at most 30 days"),
         ("--repo root/none:reporter", "there is no repo"),
         ("--path root/proj:docs --whole-repo root/proj", "one of them"),
     ] {

@@ -41,11 +41,11 @@ pub(super) async fn plan(
     locale: Locale,
 ) -> Result<Plan, String> {
     let grant = grant(ctx, headers, form, form.is_api(), locale).await?;
-    let max = ctx.api_limits.max_token_lifetime_days();
-    let asked = requested_lifetime(form, max, locale)?;
+    let lifetime = requested_lifetime(form, ctx.api_limits.max_token_lifetime_days(), locale)?;
     pat::check_grant(&grant.repos, grant.api.as_ref()).map_err(|e| refusal(&e, locale))?;
-    let lifetime = pat::lifetime_for(ctx, grant.api.as_ref(), asked);
-    lifetime.days(max).map_err(|e| refusal(&e.into(), locale))?;
+    lifetime
+        .days_for(ctx, grant.api.as_ref())
+        .map_err(|e| refusal(&e.into(), locale))?;
     Ok(Plan { grant, lifetime })
 }
 
@@ -209,6 +209,7 @@ pub(super) fn refusal(error: &anyhow::Error, locale: Locale) -> String {
             LifetimeError::ZeroDays => t::zero_days(locale),
             LifetimeError::AboveMax { requested, max } => t::above_max(locale, max, requested),
             LifetimeError::ExpiryRequired { max } => t::expiry_required(locale, max),
+            LifetimeError::AboveRiskMax { max } => t::above_risk_max(locale, max),
         };
     }
     match error.downcast_ref::<GrantError>() {
@@ -225,7 +226,7 @@ pub(super) fn refusal(error: &anyhow::Error, locale: Locale) -> String {
 /// The lifetime the form asks for. A number in `expires_days` wins
 /// over the `lifetime` choice, since a browser keeps the preselected choice
 /// when only the number was filled in; with neither, the default applies.
-/// The operator maximum is enforced by `domain::pat`, not here.
+/// The maximum of what the token can do is enforced by `domain::pat`, not here.
 pub(super) fn requested_lifetime(form: &PatForm, max: Option<u32>, locale: Locale) -> Result<Lifetime, String> {
     let days = |raw: &str| {
         raw.parse()

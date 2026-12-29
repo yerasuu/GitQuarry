@@ -211,6 +211,8 @@ fn accepted_tokens(current: &Secret, previous: Option<&Secret>) -> AcceptedToken
 /// max_response_bytes = 1048576
 /// path_required_above_mib = 256
 /// max_token_lifetime_days = 365
+/// max_sensitive_token_lifetime_days = 90
+/// max_admin_token_lifetime_days = 30
 /// ```
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -247,6 +249,19 @@ pub struct ApiSection {
     /// Tokens created before it was set keep the expiry they have. Ceiling
     /// [`crate::auth::domain::pat::MAX_LIFETIME_DAYS`].
     pub max_token_lifetime_days: Option<u32>,
+    /// The same for a token with a
+    /// [`Risk::Sensitive`](crate::auth::token_permissions::Risk::Sensitive)
+    /// permission, such as `repo:admin`. Absent is
+    /// [`crate::auth::domain::pat::DEFAULT_SENSITIVE_MAX_LIFETIME_DAYS`], or
+    /// [`Self::max_token_lifetime_days`] when lower, which is its ceiling too.
+    /// No value lifts it: an explicit `0` is refused.
+    pub max_sensitive_token_lifetime_days: Option<u32>,
+    /// The same for a token with a permission over the instance (`admin:read`,
+    /// `admin:write`). Absent is
+    /// [`crate::auth::domain::pat::DEFAULT_ADMIN_MAX_LIFETIME_DAYS`], or the
+    /// maximum of a sensitive one when lower, which is its ceiling too, so that
+    /// no permission added to a token ever gives it more time.
+    pub max_admin_token_lifetime_days: Option<u32>,
 }
 
 impl Default for ApiSection {
@@ -258,6 +273,8 @@ impl Default for ApiSection {
             max_response_bytes: 1024 * 1024,
             path_required_above_mib: 256,
             max_token_lifetime_days: None,
+            max_sensitive_token_lifetime_days: None,
+            max_admin_token_lifetime_days: None,
         }
     }
 }
@@ -265,6 +282,7 @@ impl Default for ApiSection {
 impl ApiSection {
     fn check(&self, path: &Path) -> Result<()> {
         use crate::api::limits;
+        let maxima = limits::TokenMaxima::of(self);
         let keys = [
             (
                 "requests_per_minute",
@@ -296,6 +314,18 @@ impl ApiSection {
                 self.max_token_lifetime_days.unwrap_or(0),
                 0,
                 crate::auth::domain::pat::MAX_LIFETIME_DAYS,
+            ),
+            (
+                "max_sensitive_token_lifetime_days",
+                self.max_sensitive_token_lifetime_days.unwrap_or(1),
+                1,
+                maxima.longest(),
+            ),
+            (
+                "max_admin_token_lifetime_days",
+                self.max_admin_token_lifetime_days.unwrap_or(1),
+                1,
+                maxima.sensitive,
             ),
         ];
         for (key, value, floor, ceiling) in keys {

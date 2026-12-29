@@ -45,7 +45,7 @@ use maud::html;
 use plan::{Plan, plan, refusal};
 use std::collections::{BTreeSet, HashMap};
 use summary::Summary;
-use view::Page;
+use view::{Maxima, Page};
 
 /// The page with the form [`draft`] kept.
 const RESUME_URL: &str = "/_account/pat?resume=1";
@@ -205,7 +205,7 @@ async fn page(
         choices: &choices,
         means: Means::of(ctx, me).await,
         csrf: &csrf_field(headers),
-        max_lifetime_days: ctx.api_limits.max_token_lifetime_days(),
+        maxima: Maxima::of(ctx),
         shown,
         locale,
     };

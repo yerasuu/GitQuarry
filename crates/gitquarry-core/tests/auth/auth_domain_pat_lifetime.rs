@@ -7,8 +7,7 @@ use gitquarry_core::app::AppContext;
 use gitquarry_core::auth::access;
 use gitquarry_core::auth::domain;
 use gitquarry_core::auth::domain::pat::{
-    ADMIN_DEFAULT_LIFETIME_DAYS, DEFAULT_LIFETIME_DAYS, DEFAULT_MAX_LIFETIME_DAYS, Lifetime, LifetimeError,
-    MAX_LIFETIME_DAYS,
+    DEFAULT_LIFETIME_DAYS, DEFAULT_MAX_LIFETIME_DAYS, Lifetime, LifetimeError, MAX_LIFETIME_DAYS,
 };
 use gitquarry_core::auth::entities::{ApiGrant, ApiScope, Permission, PersonalAccessToken};
 use gitquarry_core::config::ApiSection;
@@ -99,28 +98,51 @@ async fn a_new_token_expires_after_the_default_lifetime() {
     }
 }
 
-/// Only the default is shorter: what an admin token asks for is still granted.
+async fn create_with(
+    ctx: &AppContext,
+    owner: &Uid,
+    scopes: &BTreeMap<Uid, Permission>,
+    scope: ApiScope,
+    lifetime: Lifetime,
+) -> anyhow::Result<PersonalAccessToken> {
+    let grant = ApiGrant {
+        scopes: BTreeSet::from([scope]),
+        ..ApiGrant::default()
+    };
+    let made = domain::pat::create_api(ctx, owner, "ops", scopes.clone(), grant, lifetime).await?;
+    Ok(made.unwrap().0)
+}
+
+/// Whatever the operator maximum, lifted too, a token that administers the
+/// instance or a repo gets no more than the maximum of its kind.
 #[tokio::test]
-async fn an_admin_token_has_a_shorter_default_lifetime() {
-    for (max, default) in [(None, ADMIN_DEFAULT_LIFETIME_DAYS), (Some(7), 7)] {
+async fn a_token_that_administers_something_is_held_to_a_shorter_maximum() {
+    for (max, admin, sensitive) in [(None, 30, 90), (Some(0), 30, 90), (Some(60), 30, 60), (Some(7), 7, 7)] {
         let dir = tempfile::tempdir().unwrap();
         let ctx = with_max(dir.path(), max);
-        let (owner, _) = alice(&ctx).await;
-        let longest = max.unwrap_or(DEFAULT_MAX_LIFETIME_DAYS);
-        for scope in [ApiScope::AdminRead, ApiScope::AdminWrite] {
-            for (lifetime, days) in [(Lifetime::Default, default), (Lifetime::Days(longest), longest)] {
+        let (owner, repos) = alice(&ctx).await;
+        for (scope, longest) in [
+            (ApiScope::AdminRead, admin),
+            (ApiScope::AdminWrite, admin),
+            (ApiScope::RepoAdmin, sensitive),
+        ] {
+            for (lifetime, days) in [(Lifetime::Default, longest.min(30)), (Lifetime::Days(longest), longest)] {
                 let before = now();
-                let grant = ApiGrant {
-                    scopes: BTreeSet::from([scope]),
-                    ..ApiGrant::default()
-                };
-                let (token, _) = domain::pat::create_api(&ctx, &owner, "ops", BTreeMap::new(), grant, lifetime)
-                    .await
-                    .unwrap()
-                    .unwrap();
+                let token = create_with(&ctx, &owner, &repos, scope, lifetime).await.unwrap();
                 expires_in(&token, before, u64::from(days));
             }
+            for lifetime in [Lifetime::Days(longest + 1), Lifetime::NoExpiry] {
+                let refused = create_with(&ctx, &owner, &repos, scope, lifetime).await.unwrap_err();
+                assert!(
+                    refused.to_string().contains(&format!("at most {longest} days")),
+                    "{max:?} {scope:?} {lifetime:?}: {refused}"
+                );
+            }
         }
+        let listed = access::list_tokens_for_owner(ctx.backend().as_ref(), &ctx.cipher, &owner)
+            .await
+            .unwrap();
+        assert_eq!(listed.len(), 6, "a refused token is never stored");
     }
 }
 
