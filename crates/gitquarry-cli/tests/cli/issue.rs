@@ -314,6 +314,35 @@ async fn a_parent_is_set_and_cleared_and_the_kinds_are_listed() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn an_issue_is_created_under_a_parent() {
+    let server = Server::start_tracker().await;
+    let top = server
+        .gq(&[
+            "issue", "create", "-R", REPO, "--title", "top", "--kind", "feature", "--json",
+        ])
+        .await;
+    let top = number(&top.ok().json());
+    let create = |kind, parent| {
+        let args = ["issue", "create", "-R", REPO, "--title", "below", "--kind", kind];
+        [&args[..], &["--parent", parent, "--json"]].concat()
+    };
+
+    let dry = server.gq(&[&create("task", &top)[..], &["--dry-run"]].concat()).await;
+    assert_eq!(dry.ok().json()["parent"].to_string(), top);
+    for (kind, parent) in [("epic", top.as_str()), ("task", "99"), ("task", "0")] {
+        let refused = server.gq(&create(kind, parent)).await;
+        assert_eq!(refused.json()["error"]["code"], "invalid_parameter", "{kind} {parent}");
+    }
+    server.gq(&create("task", "none")).await.exits(2);
+    let list = server.gq(&["issue", "list", "-R", REPO, "--json"]).await;
+    assert_eq!(list.ok().json()["items"].as_array().unwrap().len(), 1);
+
+    let filed = server.gq(&create("task", &top)).await;
+    let filed = filed.ok().json();
+    assert_eq!((filed["parent"].to_string(), &filed["kind"]), (top, &"task".into()));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn related_issues_through_the_cli() {
     let server = Server::start_tracker().await;
     for title in ["Login fails", "Audit keys"] {

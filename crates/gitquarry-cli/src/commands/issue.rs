@@ -64,11 +64,14 @@ Example:
     },
     /// File an issue as the token's owner
     #[command(after_help = "\
-Labels, assignees, the milestone and the parent are set with `gq issue edit` afterwards.
+Labels, assignees and the milestone are set with `gq issue edit` afterwards. With --parent the
+issue is filed under that one in the same write; if the parent doesn't exist or its kind doesn't
+have a higher level than the issue's (see `gq issue kinds`), nothing is filed.
 
 Examples:
   gq issue create -R team/api --title \"Login fails on Safari\" --body-file steps.md
-  gq issue create -R team/api --title \"Flaky test\" --kind bug --priority high --dry-run")]
+  gq issue create -R team/api --title \"Flaky test\" --kind bug --priority high --dry-run
+  gq issue create -R team/api --title \"Write the migration\" --kind subtask --parent 7")]
     Create {
         #[command(flatten)]
         repo: RepoArg,
@@ -82,6 +85,9 @@ Examples:
         /// One of the repo's issue kinds
         #[arg(long)]
         kind: Option<String>,
+        /// The number of the issue to file it under
+        #[arg(long, value_name = "NUMBER")]
+        parent: Option<u64>,
         #[command(flatten)]
         write: WriteArgs,
     },
@@ -146,7 +152,7 @@ The input is `{\"operations\": [...]}` or the bare array. Each operation has `op
 close, reopen or comment), `number` (all but create), for an edit an optional `if_match`, and the
 fields its own command takes:
 
-  [{\"op\": \"create\", \"title\": \"Docs: describe the batch\"},
+  [{\"op\": \"create\", \"title\": \"Docs: describe the batch\", \"kind\": \"subtask\", \"parent\": 7},
    {\"op\": \"edit\", \"number\": 12, \"if_match\": \"\\\"MTc\\\"\", \"labels\": [\"bug\"]},
    {\"op\": \"comment\", \"number\": 12, \"body\": \"Fixed in !40\"},
    {\"op\": \"close\", \"number\": 12}]
@@ -333,6 +339,7 @@ pub async fn run(command: Command, ctx: &Ctx) -> Result<()> {
             body,
             priority,
             kind,
+            parent,
             write,
         } => {
             let mut fields = Map::new();
@@ -340,6 +347,7 @@ pub async fn run(command: Command, ctx: &Ctx) -> Result<()> {
             insert(&mut fields, "body", read_body(&body)?.map(Value::from));
             insert(&mut fields, "priority", priority.map(Value::from));
             insert(&mut fields, "kind", kind.map(Value::from));
+            insert(&mut fields, "parent", parent.map(Value::from));
             let url = client.repo_resource(&repo.repo, &["issues"]).await?;
             let answer = client
                 .write(Method::POST, url, Some(&Value::Object(fields)), &write)
