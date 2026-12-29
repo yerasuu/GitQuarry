@@ -433,8 +433,9 @@ pub(in crate::api) async fn create_user(
                 check_namespace(ctx, &body.username, taken()).await?;
                 return Err(taken());
             }
+            // Before the account is read back, which can fail.
+            audit::record_account(ctx, principal, "user.add_user", &body.username, None).await;
             let (user, _) = stored(ctx, &body.username).await?;
-            audit::record_account(ctx, principal, "user.add_user", &user.username, None).await;
             let answer = user_resource(headers, principal, &user, Some(&user.uid));
             Ok((
                 StatusCode::CREATED,
@@ -457,7 +458,8 @@ pub(in crate::api) async fn delete_user(_principal: ApiPrincipal) -> ApiError {
     )
 }
 
-/// Audits what creating `owner` did to their federation tokens; see
+/// Audits what creating `owner` did to their federation tokens, and a creation
+/// that failed with the account there or maybe there; see
 /// [`token_revocations::to_audit`].
 async fn record_revocations(
     ctx: &AppContext,

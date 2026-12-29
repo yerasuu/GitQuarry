@@ -291,6 +291,8 @@ highest over its chain) and its `members`, by username. A group you can't see is
 
 Every write through the API is in the audit log under the token's owner, with
 `by=token:UID` naming the token that made it, and in the token's own trail.
+Creating a user is `user.add_user`; `user.unconfirmed` when the bucket failed
+meanwhile and they may or may not be there.
 
 Packages of the registry, on an instance with `[artifacts]`:
 

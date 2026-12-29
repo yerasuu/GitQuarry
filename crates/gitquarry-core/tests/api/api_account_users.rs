@@ -14,15 +14,18 @@ use gitquarry_core::auth::entities::{ApiGrant, ApiScope, User};
 use gitquarry_core::auth::username_lookups::MISSES_PER_MINUTE;
 use gitquarry_core::crypto::CompressionStrategy;
 use gitquarry_core::domain::repo;
-use gitquarry_core::storage::Cas;
 use gitquarry_core::storage::audit;
 use gitquarry_core::storage::entities::{OwnerRef, Visibility};
 use gitquarry_core::storage::uid::Uid;
+use gitquarry_core::storage::{Backend, Cas};
+use gitquarry_test_support::interrupted::{Before, Interrupted};
+use gitquarry_test_support::undeletable::Undeletable;
 use gitquarry_test_support::{Page, account, send};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 struct Env {
     ctx: Arc<AppContext>,
@@ -728,6 +731,76 @@ async fn the_tokens_an_undone_creation_revoked_are_audited() {
     assert_eq!(env.audited_revocations().await, [token.uid.to_string()]);
     let entries = audit::list_recent(&backend, &env.ctx.cipher).await.unwrap();
     assert!(!entries.iter().any(|e| e.action == "user.add_user"), "{entries:?}");
+}
+
+/// `alice`, an admin, creates `carol` over the bucket `broken` makes of the
+/// calm one; the answer, and what the trail says beside revocations.
+async fn create_over(
+    dir: &Path,
+    broken: impl FnOnce(Arc<AppContext>) -> Arc<dyn Backend>,
+) -> (Page, Env, Vec<(String, String)>) {
+    let calm = Env::new(dir);
+    let alice = calm.user("alice", true).await;
+    let admin = calm.token(&alice, &[ApiScope::AdminWrite]).await;
+    let env = Env {
+        ctx: Arc::new(AppContext {
+            backend: broken(Arc::clone(&calm.ctx)),
+            cipher: Arc::clone(&calm.ctx.cipher),
+            ..gitquarry_test_support::ctx(&dir.join("other"))
+        }),
+    };
+    let body = json!({ "username": "carol" });
+    let page = env.call(Method::POST, "/_api/v1/users", &admin, Some(body)).await;
+    let entries = audit::list_recent(&calm.ctx.backend(), &calm.ctx.cipher).await.unwrap();
+    let trail = entries
+        .into_iter()
+        .filter(|e| e.target == "carol")
+        .map(|e| (format!("{} {}", e.actor, e.action), e.detail.unwrap_or_default()))
+        .collect();
+    (page, calm, trail)
+}
+
+/// The account is there by the time the answer to its write is lost.
+#[tokio::test]
+async fn a_creation_the_bucket_did_not_confirm_is_audited() {
+    let dir = tempfile::tempdir().unwrap();
+    let (page, calm, trail) = create_over(dir.path(), |calm| {
+        Undeletable::unanswered(Arc::clone(&calm.backend), ".conf/users/carol.json")
+    })
+    .await;
+
+    assert_eq!(page.status, StatusCode::INTERNAL_SERVER_ERROR, "{}", page.body);
+    assert!(calm.stored("carol").await.is_some());
+    let [(entry, detail)] = &trail[..] else {
+        panic!("{trail:?}");
+    };
+    assert_eq!(entry, "alice user.unconfirmed");
+    assert!(detail.contains("action=add_user"), "{detail}");
+}
+
+/// Deleted by somebody else before the answer reads it back.
+#[tokio::test]
+async fn a_creation_whose_answer_fails_is_audited() {
+    let dir = tempfile::tempdir().unwrap();
+    let (page, calm, trail) = create_over(dir.path(), |calm| {
+        let created = Arc::new(AtomicBool::new(false));
+        let seen = Arc::clone(&created);
+        let bucket = Interrupted::new(
+            Arc::clone(&calm.backend),
+            Before::PutUnder,
+            ".conf/users.index/uid/",
+            async move { created.store(true, Ordering::SeqCst) },
+        );
+        let delete = async move { domain::user::delete(&calm, "carol").await.unwrap() };
+        let deleted = Interrupted::new(Arc::new(bucket), Before::Get, ".conf/users/carol.json", delete);
+        Arc::new(deleted.when(move || seen.load(Ordering::SeqCst)))
+    })
+    .await;
+
+    assert_eq!(page.status, StatusCode::NOT_FOUND, "{}", page.body);
+    assert!(calm.stored("carol").await.is_none());
+    let entries: Vec<_> = trail.iter().map(|(entry, _)| entry.as_str()).collect();
+    assert_eq!(entries, ["alice user.add_user"]);
 }
 
 #[tokio::test]

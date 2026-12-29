@@ -110,7 +110,9 @@ pub struct NewUser<'a> {
 /// # Errors
 ///
 /// Those tokens couldn't be revoked, by federation or, with it off, in the
-/// bucket; nothing is created then. Or the bucket failed.
+/// bucket; nothing is created then. Or the bucket failed, and the account may
+/// exist all the same: [`StoredUnsettled`] and [`CreationUnconfirmed`], which
+/// [`super::token_revocations::to_audit`] has an entry for.
 pub async fn create(ctx: &AppContext, new_user: NewUser<'_>, revoked: &mut Vec<Uid>) -> Result<Option<Cas>> {
     let NewUser {
         username,
@@ -221,7 +223,9 @@ pub async fn create(ctx: &AppContext, new_user: NewUser<'_>, revoked: &mut Vec<U
         warn!(username, error = %without_contents(&e), "archived copies of revoked federation tokens not purged");
     }
 
-    let cas = txn::run(ctx.backend().as_ref(), &ctx.cipher, ops).await?;
+    let cas = txn::run(ctx.backend().as_ref(), &ctx.cipher, ops)
+        .await
+        .context(CreationUnconfirmed)?;
     if cas == Cas::Conflict {
         return Ok(None);
     }
@@ -435,6 +439,19 @@ pub struct StoredUnsettled(&'static str);
 impl std::fmt::Display for StoredUnsettled {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(self.0)
+    }
+}
+
+/// Context of the error of a creation the bucket gave no good answer to: the
+/// account may be there or not.
+#[derive(Debug, Clone, Copy)]
+pub struct CreationUnconfirmed;
+
+impl std::fmt::Display for CreationUnconfirmed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(
+            "the bucket failed while the user was being created: look whether they are there before trying again",
+        )
     }
 }
 

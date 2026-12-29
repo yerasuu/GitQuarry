@@ -6,12 +6,14 @@ use axum::http::{Request, StatusCode, header};
 use gitquarry_core::app::AppContext;
 use gitquarry_core::auth::access;
 use gitquarry_core::auth::domain;
-use gitquarry_core::auth::entities::{Permission, User};
+use gitquarry_core::auth::entities::{Permission, User, UserIndexes};
 use gitquarry_core::crypto::CompressionStrategy;
-use gitquarry_test_support::undeletable::refusing_deletes;
+use gitquarry_test_support::interrupted::{Before, Interrupted};
+use gitquarry_test_support::undeletable::{Undeletable, refusing_deletes};
 use gitquarry_test_support::{PASSWORD, Session, avatar, avatar_owners, ctx, post_form, send};
 use s3db::Entity;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 async fn setup(root: &std::path::Path) -> (Arc<AppContext>, axum::Router, Session) {
     let ctx = Arc::new(ctx(root));
@@ -362,6 +364,50 @@ async fn creating_a_user_with_an_ssh_key_is_audited_with_its_fingerprint() {
         .unwrap();
     let created = entries.iter().find(|e| e.action == "user.add_user").unwrap();
     assert_eq!(created.detail, Some(access::key_fingerprint(PUBKEY).unwrap()));
+}
+
+/// The claim on the address is made before the account is stored and confirmed
+/// after it, which fails here.
+#[tokio::test]
+async fn a_creation_that_fails_once_the_account_is_stored_is_audited() {
+    let dir = tempfile::tempdir().unwrap();
+    let (calm, _app, carol) = setup(dir.path()).await;
+    let claim = User::EMAIL_INDEX.key("bob@example.com").unwrap();
+    let down = Arc::new(AtomicBool::new(false));
+    let breaks = Arc::clone(&down);
+    let bucket = Interrupted::new(
+        Undeletable::failing_while(Arc::clone(&calm.backend), &claim, down),
+        Before::PutUnder,
+        ".conf/users.index/uid/",
+        async move { breaks.store(true, Ordering::SeqCst) },
+    );
+    let app = gitquarry_webui::webui::router(Arc::new(AppContext {
+        backend: Arc::new(bucket),
+        cipher: Arc::clone(&calm.cipher),
+        ..ctx(&dir.path().join("other"))
+    }));
+    let fields = [
+        ("user_action", "add_user"),
+        ("reauth", PASSWORD),
+        ("username", "bob"),
+        ("email", "bob@example.com"),
+    ];
+
+    let page = carol.post(&app, "/_users", &fields).await;
+
+    assert!(page.body.contains("claim on their email couldn"), "{}", page.body);
+    user(&calm, "bob").await;
+    let entries = gitquarry_core::storage::audit::list_recent(&calm.backend(), &calm.cipher)
+        .await
+        .unwrap();
+    let created: Vec<_> = entries.iter().filter(|e| e.action == "user.add_user").collect();
+    assert_eq!(created.len(), 1, "{entries:?}");
+    assert_eq!(
+        (created[0].actor.as_str(), created[0].target.as_str()),
+        ("carol", "bob")
+    );
+    let detail = created[0].detail.as_deref().unwrap_or_default();
+    assert!(detail.contains("couldn't be confirmed"), "{detail}");
 }
 
 #[tokio::test]
