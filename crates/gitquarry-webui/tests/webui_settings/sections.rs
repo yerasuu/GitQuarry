@@ -3,6 +3,7 @@
 
 use crate::support::*;
 use axum::http::StatusCode;
+use gitquarry_test_support::PASSWORD;
 
 const SECTIONS: [(&str, &str, &str); 6] = [
     ("footer", "/_settings/footer", "footer"),
@@ -205,6 +206,7 @@ async fn a_blank_oidc_secret_is_kept_until_oidc_is_cleared() {
             ("oidc_client_id", id),
             ("oidc_client_secret", secret),
             ("oidc_redirect_base_url", "https://git.example.com"),
+            ("reauth", PASSWORD),
         ]
     };
     gq.post("/_settings/oidc", &root, &fields("one", "top-secret")).await;
@@ -213,7 +215,7 @@ async fn a_blank_oidc_secret_is_kept_until_oidc_is_cleared() {
     let settings = stored().await;
     assert_eq!(settings.oidc_client_id.as_deref(), Some("two"));
     assert_eq!(settings.oidc_client_secret.as_deref(), Some("top-secret"));
-    gq.post("/_settings/oidc", &root, &[]).await;
+    gq.post("/_settings/oidc", &root, &[("reauth", PASSWORD)]).await;
     assert_eq!(stored().await.oidc_client_secret, None);
 }
 
@@ -228,6 +230,7 @@ async fn a_save_is_audited_with_the_names_of_what_changed() {
         ("oidc_client_id", "gitquarry"),
         ("oidc_client_secret", "top-secret"),
         ("oidc_redirect_base_url", "https://git.example.com"),
+        ("reauth", PASSWORD),
     ];
     for (section, fields) in [
         ("footer", &[("source_link", "root/site")][..]),

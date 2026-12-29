@@ -3,11 +3,14 @@
 //! way in, or set the password that confirms everything else.
 
 use super::auth_web_pat_identity::{Env, email, sign_in_link};
+use axum::body::Body;
+use axum::http::{Request, StatusCode, header};
 use gitquarry_core::auth::entities::Permission;
 use gitquarry_core::auth::{access, domain};
 use gitquarry_core::storage::entities::Visibility;
+use gitquarry_core::storage::settings;
 use gitquarry_i18n::Locale::En;
-use gitquarry_test_support::{PASSWORD, Session};
+use gitquarry_test_support::{PASSWORD, Session, send};
 use gitquarry_wire::time::unix_secs;
 use serde_json::{Value, json};
 
@@ -238,4 +241,50 @@ async fn a_repo_permission_changes_only_once_confirmed() {
     let session = env.session("pass", None).await;
     submit(&env, &session, "/acme/site", &set("other", "developer"), PASSWORD).await;
     assert_eq!(env.user("other").await.repos.get(&repo), Some(&Permission::Developer));
+}
+
+/// Whoever picks the provider picks who it says is signing in.
+#[tokio::test]
+async fn the_provider_changes_only_once_confirmed() {
+    let env = admins().await;
+    let fields = [
+        ("oidc_issuer_url", "https://idp.evil.example"),
+        ("oidc_client_id", "gitquarry"),
+        ("oidc_client_secret", "top-secret"),
+        ("oidc_redirect_base_url", "https://git.example.com"),
+    ];
+    let issuer = async || {
+        settings::get_settings(env.ctx.backend().as_ref(), &env.ctx.cipher)
+            .await
+            .unwrap()
+            .0
+            .oidc_issuer_url
+    };
+    for name in ["pass", "code", "key", "oidc", "nothing"] {
+        let session = env.session(name, None).await;
+        let html = submit(&env, &session, "/_settings/oidc", &fields, "").await;
+        assert!(html.contains("flash-err"), "{name}: {html}");
+        assert!(html.contains(r#"value="https://idp.evil.example""#), "{name}: {html}");
+        assert!(!html.contains("top-secret"), "{name}: {html}");
+        assert_eq!(issuer().await, None, "{name}");
+    }
+
+    // A refusal the script shows without redrawing the form, typed secret included.
+    let session = env.session("pass", None).await;
+    let form = form_urlencoded::Serializer::new(String::new())
+        .append_pair("csrf", &session.csrf)
+        .extend_pairs(fields)
+        .finish();
+    let request = Request::post("/_settings/oidc")
+        .header(header::COOKIE, &session.cookie)
+        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+        .header("x-gq-async", "1")
+        .body(Body::from(form))
+        .unwrap();
+    let refused = send(&env.app, request).await;
+    assert_eq!(refused.status, StatusCode::BAD_REQUEST, "{}", refused.body);
+    assert_eq!(issuer().await, None);
+
+    submit(&env, &session, "/_settings/oidc", &fields, PASSWORD).await;
+    assert_eq!(issuer().await.as_deref(), Some("https://idp.evil.example"));
 }

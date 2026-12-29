@@ -1,6 +1,8 @@
-//! `/_settings/oidc`.
+//! `/_settings/oidc`. The admin who saves it confirms who they are: whoever
+//! picks the provider picks who it says is signing in.
 
 use super::{Applies, field, is_async, render_page, require_admin, save, saved_in_bucket_prose};
+use crate::auth::web::reauth;
 use crate::webui::PreEscaped;
 use crate::webui::{
     AppError, Flash, State_, csrf_field, effective_locale, non_empty, render_flash, require_csrf, settings_section,
@@ -25,11 +27,17 @@ pub(crate) struct OidcForm {
     oidc_redirect_base_url: String,
     #[serde(default)]
     csrf: String,
+    /// What [`reauth::confirm_access_change`] checks.
+    #[serde(default)]
+    reauth: String,
 }
+
+const OIDC_URL: &str = "/_settings/oidc";
 
 fn render_oidc_page(
     settings: &ServerSettings,
     csrf: &str,
+    confirm: &reauth::Control,
     message: Option<Flash>,
     locale: gitquarry_i18n::Locale,
 ) -> Html {
@@ -45,7 +53,7 @@ fn render_oidc_page(
                     a href="/_users" { "/_users" } (t::settings_oidc_intro_see(locale)) code { "private" } (t::settings_oidc_intro_private(locale))
                     a href="/_users" { "/_users" } (t::settings_oidc_intro_see_there(locale))
                 }
-                form method="post" action="/_settings/oidc" data-async data-async-target="#oidc-body" data-confirm=(t::settings_oidc_save_confirm(locale)) {
+                form method="post" action=(OIDC_URL) data-async data-async-target="#oidc-body" data-confirm=(t::settings_oidc_save_confirm(locale)) {
                     (PreEscaped(csrf))
                     div class="field" {
                         label { (t::settings_issuer_url_label(locale)) }
@@ -67,6 +75,7 @@ fn render_oidc_page(
                         input name="oidc_redirect_base_url" value=(field(&settings.oidc_redirect_base_url))
                             placeholder=(t::settings_redirect_base_url_placeholder(locale)) size="50";
                     }
+                    (confirm.field(locale))
                     p { button type="submit" { (t::settings_save_button(locale)) } }
                 }
             }))
@@ -75,12 +84,13 @@ fn render_oidc_page(
 }
 
 pub(crate) async fn handler_settings_oidc_get(State(ctx): State_, headers: HeaderMap) -> Result<Response, AppError> {
-    if let Some(resp) = require_admin(&ctx, &headers, "/_settings/oidc").await {
+    if let Some(resp) = require_admin(&ctx, &headers, OIDC_URL).await {
         return Ok(resp);
     }
     let (settings, _etag) = storage::settings::get_settings(ctx.backend().as_ref(), &ctx.cipher).await?;
     let locale = effective_locale(&ctx, &headers).await;
-    let content = render_oidc_page(&settings, &csrf_field(&headers), None, locale);
+    let confirm = reauth::Control::for_access_change(&ctx, &headers, OIDC_URL).await;
+    let content = render_oidc_page(&settings, &csrf_field(&headers), &confirm, None, locale);
     Ok(render_page(&ctx, &headers, "oidc", content, locale).await)
 }
 
@@ -89,7 +99,7 @@ pub(crate) async fn handler_settings_oidc_post(
     headers: HeaderMap,
     Form(form): Form<OidcForm>,
 ) -> Result<Response, AppError> {
-    if let Some(resp) = require_admin(&ctx, &headers, "/_settings/oidc").await {
+    if let Some(resp) = require_admin(&ctx, &headers, OIDC_URL).await {
         return Ok(resp);
     }
     require_csrf(&headers, &form.csrf)?;
@@ -106,10 +116,24 @@ pub(crate) async fn handler_settings_oidc_post(
         redirect_base_url: non_empty(form.oidc_redirect_base_url),
     };
     let changed = change.apply(current.clone());
-    let (settings, saved) = save(&ctx, &headers, "oidc", &current, changed, etag.as_deref(), locale).await?;
+    let unconfirmed = if changed.is_ok() {
+        reauth::confirm_access_change(&ctx, &headers, &form.reauth, locale)
+            .await
+            .err()
+    } else {
+        None
+    };
+    let (settings, saved) = match (unconfirmed, changed) {
+        // The page can't give a typed secret back, so an async form is left as
+        // it is: saved again without it, the secret would stay the former one.
+        (Some(message), _) if is_async(&headers) => return Err(AppError::bad_request(anyhow::anyhow!(message))),
+        (Some(message), Ok(typed)) => (typed, Err(message)),
+        (_, changed) => save(&ctx, &headers, "oidc", &current, changed, etag.as_deref(), locale).await?,
+    };
     let notice = gitquarry_i18n::web::settings::settings_saved_restart(locale);
     let flash = saved.as_ref().map_or_else(|e| Flash::Err(e), |()| Flash::Ok(&notice));
-    let content = render_oidc_page(&settings, &csrf_field(&headers), Some(flash), locale);
+    let confirm = reauth::Control::for_access_change(&ctx, &headers, OIDC_URL).await;
+    let content = render_oidc_page(&settings, &csrf_field(&headers), &confirm, Some(flash), locale);
     if is_async(&headers) {
         return Ok(axum::response::Html(content.into_string()).into_response());
     }
