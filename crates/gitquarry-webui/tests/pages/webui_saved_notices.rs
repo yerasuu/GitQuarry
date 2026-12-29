@@ -26,7 +26,7 @@ async fn spanish_admin() -> (tempfile::TempDir, axum::Router, Session) {
 #[tokio::test]
 async fn saved_notices_follow_the_readers_language() {
     let (_dir, app, session) = spanish_admin().await;
-    let add_user = [("user_action", "add_user"), ("username", "bob")];
+    let add_user = [("user_action", "add_user"), ("username", "bob"), ("reauth", PASSWORD)];
     let add_key = [("keys_action", "add_pubkey"), ("pubkey", PUBKEY), ("reauth", PASSWORD)];
     for (path, fields, notice) in [
         (

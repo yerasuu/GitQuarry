@@ -7,7 +7,7 @@ use gitquarry_core::auth::access;
 use gitquarry_core::storage::audit;
 use gitquarry_test_support::leaving_client::{HeldWrite, Post};
 use gitquarry_test_support::undeletable::refusing_deletes;
-use gitquarry_test_support::{Session, ctx, user};
+use gitquarry_test_support::{PASSWORD, Session, ctx, user};
 use std::sync::Arc;
 
 /// `ctx` over `held`.
@@ -36,7 +36,10 @@ async fn leave(ctx: Arc<AppContext>, held: &HeldWrite, action: &str, suffix: &'s
             ("cookie", &carol.cookie),
             ("content-type", "application/x-www-form-urlencoded"),
         ],
-        body: format!("csrf={}&user_action={action}&username=alice", carol.csrf),
+        body: format!(
+            "csrf={}&user_action={action}&username=alice&reauth={PASSWORD}",
+            carol.csrf
+        ),
     };
 
     held.leave_during(&ctx, app, suffix, post).await;

@@ -5,8 +5,11 @@
 //! settings and per-repo config even though all three are ".conf/*.json-backed
 //! admin forms" — [`crate::settings::web::require_admin`] is the shared gate
 //! all three still go through.
+//!
+//! What gives access or changes how an account is known or signs in is also
+//! confirmed by the admin asking for it ([`super::reauth`]).
 
-use super::login;
+use super::{login, reauth};
 use crate::settings::web::require_admin;
 use crate::webui::PreEscaped;
 use crate::webui::repo::components::unreadable_notice;
@@ -31,6 +34,26 @@ use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 use tokio::task::JoinSet;
 
+const USERS_URL: &str = "/_users";
+
+/// What the forms of the page are drawn with.
+#[derive(Clone, Copy)]
+struct Forms<'a> {
+    csrf: &'a str,
+    confirm: &'a reauth::Control,
+    /// The form just refused, to be shown as it was filled in.
+    typed: Option<&'a UsersForm>,
+    locale: gitquarry_i18n::Locale,
+}
+
+impl<'a> Forms<'a> {
+    /// The refused form, if it is the one of `action` on `username`'s card.
+    fn typed(&self, action: &str, username: &str) -> Option<&'a UsersForm> {
+        self.typed
+            .filter(|form| form.action == action && form.username == username)
+    }
+}
+
 pub(crate) async fn handler_users_get(
     State(ctx): State_,
     Query(params): Query<HashMap<String, String>>,
@@ -47,9 +70,15 @@ pub(crate) async fn handler_users_get(
     let repo_names = repo_uid_to_name_map(&ctx, &users).await;
     let topnav = login::topnav(&ctx, &headers).await;
     let locale = effective_locale(&ctx, &headers).await;
+    let forms = Forms {
+        csrf: &csrf_field(&headers),
+        confirm: &reauth::Control::for_access_change(&ctx, &headers, USERS_URL).await,
+        typed: None,
+        locale,
+    };
     let body = html! {
         (unreadable_notice(unreadable, gitquarry_i18n::web::auth::users::unreadable_users_warning, locale))
-        (render_users_page(&users, &repo_names, &csrf_field(&headers), None, &q, locale))
+        (render_users_page(&users, &repo_names, None, &q, forms))
     }
     .into_string();
     Ok(axum::response::Html(
@@ -154,6 +183,28 @@ pub struct UsersForm {
     /// `set_storage_quota`. Empty clears the limit (unlimited).
     #[serde(default)]
     pub storage_quota: String,
+    /// What [`reauth::confirm_access_change`] checks: the credential of the
+    /// admin, unlike `password`.
+    #[serde(default)]
+    pub reauth: String,
+}
+
+/// Whether the admin has to confirm who they are for `action`. The others give
+/// nobody more than they had. Taking a repo permission away can: it may have
+/// been what kept the user below their default one.
+fn needs_confirmation(action: &str) -> bool {
+    matches!(
+        action,
+        "add_user"
+            | "set_password"
+            | "set_email"
+            | "disable_totp"
+            | "add_pubkey"
+            | "toggle_admin"
+            | "toggle_federation_moderator"
+            | "add_repo_perm"
+            | "remove_repo_perm"
+    )
 }
 
 /// What to tell of a delete that left something behind in the bucket, `None` if
@@ -192,7 +243,17 @@ pub(crate) async fn handler_users_post(
     };
 
     let mut revocations = Vec::new();
-    let applied = apply_users_action(&ctx, &form, locale, &mut revocations).await;
+    let unconfirmed = if needs_confirmation(&form.action) {
+        reauth::confirm_access_change(&ctx, &headers, &form.reauth, locale)
+            .await
+            .err()
+    } else {
+        None
+    };
+    let applied = match unconfirmed {
+        Some(message) => Ok(Err(message)),
+        None => apply_users_action(&ctx, &form, locale, &mut revocations).await,
+    };
     for entry in revocations {
         gitquarry_core::storage::audit::record(
             ctx.backend().as_ref(),
@@ -265,8 +326,16 @@ pub(crate) async fn handler_users_post(
             Flash::Err(&invalid_msg)
         }
     };
-    // `action_result` is `Ok` past this point (both error arms above
-    // already returned). Two targets, by action: everything whose whole
+    let csrf = csrf_field(&headers);
+    let confirm = reauth::Control::for_access_change(&ctx, &headers, USERS_URL).await;
+    let forms = Forms {
+        csrf: &csrf,
+        confirm: &confirm,
+        typed: (!matches!(action_result, Ok(Cas::Ok))).then_some(&form),
+        locale,
+    };
+    // `action_result` is `Ok` on the async path past this point (both error
+    // arms above already returned). Two targets, by action: everything whose whole
     // effect stays contained inside one user's own card (`is_admin`/
     // `is_federation_moderator` badge, pubkey/repo-perm tables, email,
     // password, quota, TOTP button) swaps just that card; `add_user`/
@@ -294,24 +363,18 @@ pub(crate) async fn handler_users_post(
             )));
         };
         let repo_names = repo_uid_to_name_map(&ctx, std::slice::from_ref(&user)).await;
-        return Ok(
-            axum::response::Html(render_user(&user, &repo_names, &csrf_field(&headers), locale).into_string())
-                .into_response(),
-        );
+        return Ok(axum::response::Html(render_user(&user, &repo_names, forms).into_string()).into_response());
     }
     let listed = access::list_all_users(&ctx.backend(), &ctx.cipher).await?;
     let (users, unreadable) = (listed.items, listed.unreadable);
     let repo_names = repo_uid_to_name_map(&ctx, &users).await;
     if is_async && matches!(form.action.as_str(), "add_user" | "delete_user") {
-        return Ok(axum::response::Html(
-            render_users_list(&users, &repo_names, &csrf_field(&headers), locale).into_string(),
-        )
-        .into_response());
+        return Ok(axum::response::Html(render_users_list(&users, &repo_names, forms).into_string()).into_response());
     }
     let topnav = login::topnav(&ctx, &headers).await;
     let body = html! {
         (unreadable_notice(unreadable, gitquarry_i18n::web::auth::users::unreadable_users_warning, locale))
-        (render_users_page(&users, &repo_names, &csrf_field(&headers), Some(flash), "", locale))
+        (render_users_page(&users, &repo_names, Some(flash), "", forms))
     }
     .into_string();
     Ok(axum::response::Html(
@@ -463,10 +526,9 @@ pub(crate) async fn apply_users_action(
         "toggle_federation_moderator" => domain::user::toggle_federation_moderator(ctx, &form.username, locale)
             .await
             .map_err(|e| e.to_string()),
-        // No re-auth check here (unlike the self-service action in
-        // `auth::web::security`) — this admin action IS the account-recovery path
-        // for a user who lost their TOTP device: this app has no other one
-        // (no email-based reset either).
+        // The admin confirms with their own credential, never the user's: this
+        // is the account-recovery path for a user who lost their TOTP device,
+        // and there is no other one (no email-based reset either).
         "disable_totp" => domain::user::disable_totp(ctx, &form.username, locale)
             .await
             .map_err(|e| e.to_string()),
@@ -500,15 +562,21 @@ pub(crate) async fn apply_users_action(
     })
 }
 
-pub(crate) fn render_users_page(
+fn render_users_page(
     users: &[User],
     repo_names: &HashMap<Uid, (String, String)>,
-    csrf: &str,
     message: Option<Flash>,
     q: &str,
-    locale: gitquarry_i18n::Locale,
+    forms: Forms<'_>,
 ) -> Html {
     use gitquarry_i18n::web::auth::users as t;
+    let Forms {
+        csrf,
+        confirm,
+        typed,
+        locale,
+    } = forms;
+    let new = typed.filter(|form| form.action == "add_user");
     html! {
         p class="muted" {
             (t::intro_stored_prefix(locale)) code { ".conf/users/<username>.json" } (t::intro_bucket_and_keys(locale))
@@ -528,7 +596,7 @@ pub(crate) fn render_users_page(
             button type="submit" { (t::users_search_button(locale)) }
         }
 
-        (render_users_list(users, repo_names, csrf, locale))
+        (render_users_list(users, repo_names, forms))
 
         div class="card card-pad add-user-card" {
         h4 { (t::add_user_heading(locale)) }
@@ -537,31 +605,32 @@ pub(crate) fn render_users_page(
             input type="hidden" name="user_action" value="add_user";
             div class="field" {
                 label { (t::username_label(locale)) }
-                input name="username" size="30";
+                input name="username" size="30" value=[new.map(|form| &form.username)];
             }
             div class="field" {
                 label { (t::email_label(locale)) }
-                input name="email" size="30" placeholder=(t::set_email_placeholder(locale));
+                input name="email" size="30" value=[new.map(|form| &form.email)] placeholder=(t::set_email_placeholder(locale));
             }
             div class="field" {
                 label { (t::password_label(locale)) }
-                input type="password" name="password" size="30" placeholder=(t::password_placeholder(locale));
+                input type="password" name="password" size="30" autocomplete="new-password" placeholder=(t::password_placeholder(locale));
             }
             div class="field" {
                 label { (t::admin_label(locale)) }
                 label {
-                    input type="checkbox" name="is_admin" value="1";
+                    input type="checkbox" name="is_admin" value="1" checked[new.is_some_and(|form| form.is_admin == "1")];
                     (t::admin_full_access_checkbox(locale))
                 }
             }
             div class="field wide" {
                 label { (t::pubkey_label(locale)) }
-                textarea name="pubkey" rows="2" cols="60" placeholder=(t::pubkey_optional_placeholder(locale)) {}
+                textarea name="pubkey" rows="2" cols="60" placeholder=(t::pubkey_optional_placeholder(locale)) { (new.map_or("", |form| &form.pubkey)) }
             }
             div class="field wide" {
                 label { (t::repos_label(locale)) }
-                input name="repos" size="60" placeholder="projectA:write,*:read";
+                input name="repos" size="60" value=[new.map(|form| &form.repos)] placeholder="projectA:write,*:read";
             }
+            (confirm.field(locale))
             p class="wide" { button type="submit" { (t::create_button(locale)) } }
         }
         }
@@ -573,32 +642,28 @@ pub(crate) fn render_users_page(
 /// (`data-async-target="#users-list"`, see `crate::webui::ASYNC_HEADER`'s
 /// own doc comment) instead of re-rendering the whole page -- unlike every
 /// other action here, which targets the one card it stays contained in.
-fn render_users_list(
-    users: &[User],
-    repo_names: &HashMap<Uid, (String, String)>,
-    csrf: &str,
-    locale: gitquarry_i18n::Locale,
-) -> Html {
+fn render_users_list(users: &[User], repo_names: &HashMap<Uid, (String, String)>, forms: Forms<'_>) -> Html {
     use gitquarry_i18n::web::auth::users as t;
     html! {
         div id="users-list" {
             @if users.is_empty() {
-                div class="empty-state" { div class="empty-state-title" { (t::users_empty_hint(locale)) } }
+                div class="empty-state" { div class="empty-state-title" { (t::users_empty_hint(forms.locale)) } }
             }
             @for user in users {
-                (render_user(user, repo_names, csrf, locale))
+                (render_user(user, repo_names, forms))
             }
         }
     }
 }
 
-pub fn render_user(
-    user: &User,
-    repo_names: &HashMap<Uid, (String, String)>,
-    csrf: &str,
-    locale: gitquarry_i18n::Locale,
-) -> Html {
+fn render_user(user: &User, repo_names: &HashMap<Uid, (String, String)>, forms: Forms<'_>) -> Html {
     use gitquarry_i18n::web::auth::users as t;
+    let Forms {
+        csrf, confirm, locale, ..
+    } = forms;
+    let typed = |action: &str| forms.typed(action, &user.username);
+    let granting = typed("add_repo_perm");
+    let picked = granting.map_or("developer", |form| form.perm.as_str());
     html! {
         @let card_target = format!("#user-card-{}", user.username);
         div class="card card-pad user-card" id=(format!("user-card-{}", user.username)) {
@@ -618,12 +683,14 @@ pub fn render_user(
                         (PreEscaped(csrf))
                         input type="hidden" name="user_action" value="toggle_admin";
                         input type="hidden" name="username" value=(user.username);
+                        (confirm.inline(locale))
                         button type="submit" { (if user.is_admin { t::remove_admin_button(locale) } else { t::make_admin_button(locale) }) }
                     }
                     form method="post" action="/_users" class="inline-form" data-async data-async-target=(card_target) {
                         (PreEscaped(csrf))
                         input type="hidden" name="user_action" value="toggle_federation_moderator";
                         input type="hidden" name="username" value=(user.username);
+                        (confirm.inline(locale))
                         button type="submit" {
                             (if user.is_federation_moderator { t::remove_federation_moderator_button(locale) } else { t::make_federation_moderator_button(locale) })
                         }
@@ -633,6 +700,7 @@ pub fn render_user(
                             (PreEscaped(csrf))
                             input type="hidden" name="user_action" value="disable_totp";
                             input type="hidden" name="username" value=(user.username);
+                            (confirm.inline(locale))
                             button type="submit" { (t::disable_totp_button(locale)) }
                         }
                     }
@@ -675,11 +743,11 @@ pub fn render_user(
                             tr { td colspan="3" { em { (t::no_repos_hint_before_star(locale)) code { "*" } (t::no_repos_hint_after_star(locale)) } } }
                         }
                         @if let Some(perm) = user.default_permission {
-                            (repo_perm_row(user, "*", "*", perm, csrf, &card_target, locale))
+                            (repo_perm_row(user, "*", "*", perm, &card_target, forms))
                         }
                         @for (repo_uid, perm) in &user.repos {
                             @match repo_names.get(repo_uid) {
-                                Some((name, label)) => (repo_perm_row(user, label, name, *perm, csrf, &card_target, locale)),
+                                Some((name, label)) => (repo_perm_row(user, label, name, *perm, &card_target, forms)),
                                 None => tr { td colspan="3" { em { (gitquarry_i18n::shared::repo::repo_deleted(locale)) } } },
                             }
                         }
@@ -689,21 +757,23 @@ pub fn render_user(
                         (PreEscaped(csrf))
                         input type="hidden" name="user_action" value="add_pubkey";
                         input type="hidden" name="username" value=(user.username);
-                        input name="pubkey" size="60" placeholder=(t::pubkey_key_placeholder(locale));
+                        input name="pubkey" size="60" value=[typed("add_pubkey").map(|form| &form.pubkey)] placeholder=(t::pubkey_key_placeholder(locale));
+                        (confirm.inline(locale))
                         button type="submit" { (t::add_key_button(locale)) }
                     }
                     form method="post" action="/_users" data-async data-async-target=(card_target) {
                         (PreEscaped(csrf))
                         input type="hidden" name="user_action" value="add_repo_perm";
                         input type="hidden" name="username" value=(user.username);
-                        input name="repo" size="30" placeholder=(t::repo_field_placeholder(locale));
+                        input name="repo" size="30" value=[granting.map(|form| &form.repo)] placeholder=(t::repo_field_placeholder(locale));
                         select name="perm" {
-                            option value="guest" { (t::permission_guest_label(locale)) }
-                            option value="reporter" { (t::permission_reporter_label(locale)) }
-                            option value="developer" selected { (t::permission_developer_label(locale)) }
-                            option value="maintainer" { (t::permission_maintainer_label(locale)) }
-                            option value="owner" { (t::permission_owner_label(locale)) }
+                            option value="guest" selected[picked == "guest"] { (t::permission_guest_label(locale)) }
+                            option value="reporter" selected[picked == "reporter"] { (t::permission_reporter_label(locale)) }
+                            option value="developer" selected[picked == "developer"] { (t::permission_developer_label(locale)) }
+                            option value="maintainer" selected[picked == "maintainer"] { (t::permission_maintainer_label(locale)) }
+                            option value="owner" selected[picked == "owner"] { (t::permission_owner_label(locale)) }
                         }
+                        (confirm.inline(locale))
                         button type="submit" { (t::add_update_repo_button(locale)) }
                     }
                 }
@@ -713,16 +783,18 @@ pub fn render_user(
                         (PreEscaped(csrf))
                         input type="hidden" name="user_action" value="set_email";
                         input type="hidden" name="username" value=(user.username);
-                        input type="email" name="email" size="30" value=(user.email.as_deref().unwrap_or(""))
+                        input type="email" name="email" size="30" value=(typed("set_email").map_or(user.email.as_deref().unwrap_or(""), |form| &form.email))
                             placeholder=(t::set_email_placeholder(locale));
+                        (confirm.inline(locale))
                         button type="submit" { (t::set_email_button(locale)) }
                     }
                     form method="post" action="/_users" data-async data-async-target=(card_target) data-confirm=(t::set_password_confirm(locale, &user.username)) {
                         (PreEscaped(csrf))
                         input type="hidden" name="user_action" value="set_password";
                         input type="hidden" name="username" value=(user.username);
-                        input type="password" name="password" size="30"
+                        input type="password" name="password" size="30" autocomplete="new-password"
                             placeholder=(if user.password_hash.is_some() { t::password_no_changes_placeholder(locale) } else { t::password_none_placeholder(locale) });
+                        (confirm.inline(locale))
                         button type="submit" {
                             (if user.password_hash.is_some() { t::change_password_button(locale) } else { t::set_password_button(locale) })
                         }
@@ -731,7 +803,7 @@ pub fn render_user(
                         (PreEscaped(csrf))
                         input type="hidden" name="user_action" value="set_storage_quota";
                         input type="hidden" name="username" value=(user.username);
-                        input name="storage_quota" size="12" placeholder=(t::storage_quota_placeholder(locale));
+                        input name="storage_quota" size="12" value=[typed("set_storage_quota").map(|form| &form.storage_quota)] placeholder=(t::storage_quota_placeholder(locale));
                         @if let Some(bytes) = user.storage_quota_bytes {
                             span class="muted" { (t::storage_quota_current_prefix(locale)) (gitquarry_domain::commands::repack::human_bytes(bytes)) }
                         }
@@ -775,11 +847,13 @@ fn repo_perm_row(
     display: &str,
     field_value: &str,
     perm: Permission,
-    csrf: &str,
     card_target: &str,
-    locale: gitquarry_i18n::Locale,
+    forms: Forms<'_>,
 ) -> Html {
     use gitquarry_i18n::web::auth::users as t;
+    let Forms {
+        csrf, confirm, locale, ..
+    } = forms;
     let perm_label = permission_label(perm, locale);
     html! {
         tr {
@@ -791,6 +865,7 @@ fn repo_perm_row(
                     input type="hidden" name="user_action" value="remove_repo_perm";
                     input type="hidden" name="username" value=(user.username);
                     input type="hidden" name="repo" value=(field_value);
+                    (confirm.inline(locale))
                     button type="submit" { (t::remove_button(locale)) }
                 }
             }

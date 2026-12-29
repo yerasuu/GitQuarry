@@ -1202,9 +1202,7 @@ pub async fn disable_totp(ctx: &AppContext, username: &str, locale: gitquarry_i1
     user.totp_secret = None;
     user.totp_enabled = false;
     user.totp_recovery_codes = Vec::new();
-    // Also a credential change, and this one is reachable by an admin with
-    // no re-auth at all (the break-glass path above) — all the more reason
-    // for whatever sessions existed to stop counting.
+    // Also a credential change, so whatever sessions existed stop counting.
     user.session_epoch = user.session_epoch.wrapping_add(1);
     access::put_user(ctx.backend().as_ref(), &ctx.cipher, &user, etag.as_deref()).await
 }

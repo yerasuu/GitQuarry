@@ -129,8 +129,8 @@ msg!(regenerate_recovery_codes_confirm() {
 // The re-auth field in front of a credential change (a new password, a new SSH
 // key) -- see `gitquarry_webui::auth::web::reauth`.
 msg!(reauth_placeholder() {
-    Locale::Es => "contraseña actual o código 2FA",
-    Locale::En => "current password or 2FA code",
+    Locale::Es => "tu contraseña o código 2FA",
+    Locale::En => "your password or 2FA code",
 });
 
 // Field labels. These pages moved from placeholder-only inputs to real

@@ -1,0 +1,161 @@
+//! What gives somebody access, or changes another account, takes more than the
+//! session of who may do it: a stolen one could otherwise leave itself another
+//! way in, or set the password that confirms everything else.
+
+use super::auth_web_pat_identity::Env;
+use gitquarry_core::auth::entities::Permission;
+use gitquarry_core::auth::{access, domain};
+use gitquarry_i18n::Locale::En;
+use gitquarry_test_support::{PASSWORD, Session};
+use gitquarry_wire::time::unix_secs;
+use serde_json::{Value, json};
+
+const USERS: &str = "/_users";
+const PUBKEY: &str = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIK787z0ABFAXS4w2j6x8H+c/+hhOEFYZwauXxV9nstMy alice@laptop";
+
+/// [`Env`] with each of its accounts an administrator, except `other`, who has
+/// 2FA and a default permission to lose.
+async fn admins() -> Env {
+    let env = Env::new().await;
+    for name in ["pass", "code", "key", "oidc", "nothing"] {
+        let _ = domain::user::toggle_admin(&env.ctx, name, En).await.unwrap();
+    }
+    env.set_totp("other", true).await;
+    let _ = domain::user::set_repo_perm(&env.ctx, "other", "*", Some(Permission::Reporter), En)
+        .await
+        .unwrap();
+    env
+}
+
+/// Every account as it is stored, by name.
+async fn accounts(env: &Env) -> Vec<Value> {
+    let mut users = access::list_all_users(&env.ctx.backend(), &env.ctx.cipher)
+        .await
+        .unwrap()
+        .items;
+    users.sort_by(|a, b| a.username.cmp(&b.username));
+    users.iter().map(|user| serde_json::to_value(user).unwrap()).collect()
+}
+
+async fn submit(env: &Env, session: &Session, path: &str, fields: &[(&str, &str)], reauth: &str) -> String {
+    let fields = [fields, &[("reauth", reauth)]].concat();
+    session.post(&env.app, path, &fields).await.body
+}
+
+#[tokio::test]
+async fn no_kind_of_admin_changes_an_account_unconfirmed() {
+    let env = admins().await;
+    let before = accounts(&env).await;
+    for name in ["pass", "code", "key", "oidc", "nothing"] {
+        let session = env.session(name, None).await;
+        // A guess at a password or a code makes the next one wait.
+        let attempts = match name {
+            "pass" | "code" => &[""][..],
+            _ => &["", "whatever"],
+        };
+        for attempt in attempts {
+            for (action, username, field, value) in [
+                ("add_user", "mallory", "is_admin", "1"),
+                ("set_password", "other", "password", "a brand new passphrase"),
+                ("set_password", name, "password", "a brand new passphrase"),
+                ("set_password", "pass", "password", ""),
+                ("set_email", "other", "email", "mallory@example.com"),
+                ("disable_totp", "other", "", ""),
+                ("add_pubkey", "other", "pubkey", PUBKEY),
+                ("toggle_admin", "other", "", ""),
+                ("toggle_federation_moderator", "other", "", ""),
+                ("remove_repo_perm", "other", "repo", "*"),
+            ] {
+                let fields = [("user_action", action), ("username", username), (field, value)];
+                let html = submit(&env, &session, USERS, &fields, attempt).await;
+                assert!(html.contains("flash-err"), "{name} {action}: {html}");
+                assert_eq!(accounts(&env).await, before, "{name} {action}");
+            }
+            let grant = [
+                ("user_action", "add_repo_perm"),
+                ("username", "other"),
+                ("repo", "*"),
+                ("perm", "owner"),
+            ];
+            let html = submit(&env, &session, USERS, &grant, attempt).await;
+            assert!(html.contains("flash-err"), "{name}: {html}");
+            assert_eq!(accounts(&env).await, before, "{name}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_admin_confirms_an_account_change_with_what_they_sign_in_with() {
+    let env = admins().await;
+    let toggle = [("user_action", "toggle_federation_moderator"), ("username", "other")];
+
+    let pass = env.session("pass", None).await;
+    submit(&env, &pass, USERS, &toggle, PASSWORD).await;
+    assert!(env.user("other").await.is_federation_moderator);
+
+    let key = env.session("key", None).await;
+    let proof = env.proof(&key, "key").await;
+    submit(&env, &key, USERS, &toggle, &proof).await;
+    assert!(!env.user("other").await.is_federation_moderator);
+    submit(&env, &key, USERS, &toggle, &proof).await;
+    assert!(!env.user("other").await.is_federation_moderator, "a proof spent twice");
+
+    let recent = json!({ "how": "oidc", "at": unix_secs() });
+    let oidc = env.session("oidc", Some(recent)).await;
+    submit(&env, &oidc, USERS, &toggle, "").await;
+    assert!(env.user("other").await.is_federation_moderator);
+}
+
+/// The card of `username`, which is the last one or is followed by another.
+fn card<'a>(html: &'a str, username: &str) -> &'a str {
+    let (_, rest) = html
+        .split_once(&format!(r#"id="user-card-{username}""#))
+        .unwrap_or_else(|| panic!("no card of {username} in {html}"));
+    rest.split(r#"id="user-card-"#).next().unwrap()
+}
+
+#[tokio::test]
+async fn a_refused_account_form_keeps_what_was_typed_but_the_passwords() {
+    let env = admins().await;
+    let session = env.session("pass", None).await;
+    for (action, field, typed, kept) in [
+        ("set_email", "email", "new@example.com", r#"value="new@example.com""#),
+        ("add_pubkey", "pubkey", PUBKEY, PUBKEY),
+        ("add_repo_perm", "repo", "acme/site", r#"value="acme/site""#),
+    ] {
+        let fields = [
+            ("user_action", action),
+            ("username", "other"),
+            (field, typed),
+            ("perm", "maintainer"),
+        ];
+        let html = submit(&env, &session, USERS, &fields, "").await;
+        assert!(card(&html, "other").contains(kept), "{action}: {html}");
+        assert!(!card(&html, "oidc").contains(kept), "{action}: {html}");
+        let picked = card(&html, "other").contains(r#"value="maintainer" selected"#);
+        assert_eq!(picked, action == "add_repo_perm", "{action}: {html}");
+    }
+
+    let new = [
+        ("user_action", "add_user"),
+        ("username", "mallory"),
+        ("email", "mallory@example.com"),
+        ("password", "a brand new passphrase"),
+        ("is_admin", "1"),
+        ("pubkey", PUBKEY),
+        ("repos", "*:read"),
+    ];
+    let html = submit(&env, &session, USERS, &new, "not the password").await;
+    for kept in [
+        r#"value="mallory""#,
+        r#"value="mallory@example.com""#,
+        r#"name="is_admin" value="1" checked"#,
+        PUBKEY,
+        r#"value="*:read""#,
+    ] {
+        assert!(html.contains(kept), "{kept}: {html}");
+    }
+    for secret in ["a brand new passphrase", "not the password"] {
+        assert!(!html.contains(secret), "{html}");
+    }
+}

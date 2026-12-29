@@ -1,5 +1,6 @@
 //! Login, account and group pages.
 
+mod auth_web_access_identity;
 mod auth_web_appearance;
 mod auth_web_avatar;
 mod auth_web_credential_identity;

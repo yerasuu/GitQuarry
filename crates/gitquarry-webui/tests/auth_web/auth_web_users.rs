@@ -9,7 +9,7 @@ use gitquarry_core::auth::domain;
 use gitquarry_core::auth::entities::{Permission, User};
 use gitquarry_core::crypto::CompressionStrategy;
 use gitquarry_test_support::undeletable::refusing_deletes;
-use gitquarry_test_support::{Session, avatar, avatar_owners, ctx, post_form, send};
+use gitquarry_test_support::{PASSWORD, Session, avatar, avatar_owners, ctx, post_form, send};
 use s3db::Entity;
 use std::sync::Arc;
 
@@ -199,7 +199,11 @@ async fn a_user_card_offers_totp_disable_only_when_enabled() {
         .post(
             &app,
             "/_users",
-            &[("user_action", "disable_totp"), ("username", "alice")],
+            &[
+                ("user_action", "disable_totp"),
+                ("reauth", PASSWORD),
+                ("username", "alice"),
+            ],
         )
         .await;
     assert!(!user(&ctx, "alice").await.totp_enabled);
@@ -209,7 +213,11 @@ async fn a_user_card_offers_totp_disable_only_when_enabled() {
 async fn toggle_federation_moderator_flips_the_flag_and_nothing_else() {
     let dir = tempfile::tempdir().unwrap();
     let (ctx, app, carol) = setup(dir.path()).await;
-    let fields = [("user_action", "toggle_federation_moderator"), ("username", "alice")];
+    let fields = [
+        ("user_action", "toggle_federation_moderator"),
+        ("reauth", PASSWORD),
+        ("username", "alice"),
+    ];
 
     let page = carol.post(&app, "/_users", &fields).await;
     assert_eq!(page.status, StatusCode::OK);
@@ -230,6 +238,7 @@ async fn a_refused_user_says_what_is_taken_in_the_viewers_language() {
     let (ctx, app, carol) = setup(dir.path()).await;
     let first = [
         ("user_action", "add_user"),
+        ("reauth", PASSWORD),
         ("username", "bob"),
         ("email", "bob@example.com"),
         ("pubkey", KEY),
@@ -272,6 +281,7 @@ async fn a_refused_user_says_what_is_taken_in_the_viewers_language() {
         ] {
             let fields = [
                 ("user_action", action),
+                ("reauth", PASSWORD),
                 ("username", username),
                 ("email", email),
                 ("pubkey", pubkey),
@@ -298,7 +308,12 @@ async fn an_ssh_key_added_or_removed_is_audited_with_its_fingerprint() {
         ("add_pubkey", "pubkey", format!(" {PUBKEY}\n")),
         ("remove_pubkey", "fingerprint", fingerprint.clone()),
     ] {
-        let fields = [("user_action", action), ("username", "alice"), (field, value.as_str())];
+        let fields = [
+            ("user_action", action),
+            ("reauth", PASSWORD),
+            ("username", "alice"),
+            (field, value.as_str()),
+        ];
         carol.post(&app, "/_users", &fields).await;
     }
 
@@ -335,6 +350,7 @@ async fn creating_a_user_with_an_ssh_key_is_audited_with_its_fingerprint() {
     let pubkey = format!(" {PUBKEY}\n");
     let fields = [
         ("user_action", "add_user"),
+        ("reauth", PASSWORD),
         ("username", "bob"),
         ("email", "bob@example.com"),
         ("pubkey", pubkey.as_str()),
@@ -522,7 +538,11 @@ async fn the_tokens_an_undone_creation_revoked_are_audited() {
     let carol = Session::login(&app, "carol").await;
 
     let page = carol
-        .post(&app, "/_users", &[("user_action", "add_user"), ("username", "alice")])
+        .post(
+            &app,
+            "/_users",
+            &[("user_action", "add_user"), ("reauth", PASSWORD), ("username", "alice")],
+        )
         .await;
 
     assert!(page.body.contains("flash-err"), "{}", page.body);
@@ -563,7 +583,7 @@ async fn a_revocation_federation_never_answers_is_audited_as_unconfirmed() {
     let carol = Session::login(&app, "carol").await;
 
     for (action, username) in [("add_user", "bob"), ("delete_user", "alice")] {
-        let fields = [("user_action", action), ("username", username)];
+        let fields = [("user_action", action), ("reauth", PASSWORD), ("username", username)];
         carol.post(&app, "/_users", &fields).await;
     }
 

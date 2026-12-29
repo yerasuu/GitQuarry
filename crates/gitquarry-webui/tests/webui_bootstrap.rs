@@ -281,7 +281,9 @@ async fn the_grant_can_create_the_first_admin() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = Arc::new(gitquarry_test_support::ctx(dir.path()));
     let cookie = exchange_token(&ctx).await;
-    let csrf = get(&ctx, "/_users", Some(&cookie)).await.csrf();
+    let page = get(&ctx, "/_users", Some(&cookie)).await;
+    assert!(!page.body.contains("confirm it is you"), "{}", page.body);
+    let csrf = page.csrf();
     let app = gitquarry_webui::webui::router(Arc::clone(&ctx));
     let fields = [
         ("csrf", csrf.as_str()),

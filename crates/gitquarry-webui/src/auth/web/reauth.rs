@@ -5,7 +5,7 @@
 //! only as strong as its weakest copy.
 
 use super::{login, passkey};
-use crate::webui::{field, url_encode};
+use crate::webui::{bootstrap, field, url_encode};
 use axum::http::HeaderMap;
 use gitquarry_auth_crypto::totp;
 use gitquarry_core::app::AppContext;
@@ -16,6 +16,7 @@ use gitquarry_i18n::Locale;
 use gitquarry_i18n::web::auth::{pat, security};
 use gitquarry_wire::without_contents;
 use maud::{Html, html};
+use std::borrow::Cow;
 
 /// The account password or a live code of a finished 2FA enrolment, whichever
 /// the user has handy. A pending enrolment's secret proves nothing: whoever
@@ -81,6 +82,36 @@ pub(crate) async fn confirm_credential_change(
     confirm_identity(ctx, headers, me, means, attempt.trim(), locale)
         .await
         .map_err(|why| why.message(means, security::reauth_asks, locale))
+}
+
+/// [`confirm_credential_change`] in front of what gives somebody access, or
+/// changes the account of somebody else: a stolen session could otherwise leave
+/// itself another way in, or set the password that confirms everything else.
+/// The one who confirms is whoever is signed in, never the account changed.
+///
+/// The holder of a bootstrap grant has no account to confirm with, and passes.
+///
+/// # Errors
+///
+/// As [`confirm_credential_change`].
+pub(crate) async fn confirm_access_change(
+    ctx: &AppContext,
+    headers: &HeaderMap,
+    attempt: &str,
+    locale: Locale,
+) -> Result<(), String> {
+    if bootstrapping(ctx, headers).await {
+        return Ok(());
+    }
+    let Some(me) = login::current_user(ctx, headers).await else {
+        return Err(gitquarry_i18n::shared::auth::account_no_longer_exists(locale));
+    };
+    confirm_credential_change(ctx, headers, &me, attempt, locale).await
+}
+
+/// Whether the request stands on a bootstrap grant, as the admin pages take it.
+async fn bootstrapping(ctx: &AppContext, headers: &HeaderMap) -> bool {
+    bootstrap::holds_grant(ctx, headers) && !login::login_enforced(ctx).await
 }
 
 /// What an account can confirm who it is with. With a `secret` the other two
@@ -180,32 +211,65 @@ pub(super) async fn confirm_identity(
 }
 
 /// How a page asks its viewer to confirm who they are, before
-/// [`confirm_credential_change`] checks it.
+/// [`confirm_credential_change`] or [`confirm_access_change`] checks it.
 pub(crate) struct Control {
+    /// Unset for the holder of a bootstrap grant, who sees nothing of this.
+    asks: bool,
     means: Means,
     /// Signed in through the provider just now, which is enough.
     recent: bool,
     /// The page to come back to from the provider.
-    page: &'static str,
+    page: Cow<'static, str>,
 }
 
 impl Control {
-    pub(crate) async fn of(ctx: &AppContext, headers: &HeaderMap, me: &User, page: &'static str) -> Self {
+    pub(crate) async fn of(
+        ctx: &AppContext,
+        headers: &HeaderMap,
+        me: &User,
+        page: impl Into<Cow<'static, str>>,
+    ) -> Self {
         let means = Means::of(ctx, me).await;
         Control {
+            asks: true,
             means,
             recent: means.oidc && login::recently_signed_in_by_oidc(ctx, headers),
-            page,
+            page: page.into(),
+        }
+    }
+
+    /// [`Self::of`] whoever is signed in, for [`confirm_access_change`].
+    pub(crate) async fn for_access_change(
+        ctx: &AppContext,
+        headers: &HeaderMap,
+        page: impl Into<Cow<'static, str>>,
+    ) -> Self {
+        let page = page.into();
+        match login::current_user(ctx, headers).await {
+            Some(me) if !bootstrapping(ctx, headers).await => Self::of(ctx, headers, &me, page).await,
+            _ => Control {
+                asks: false,
+                means: Means {
+                    secret: false,
+                    passkey: false,
+                    oidc: false,
+                },
+                recent: false,
+                page,
+            },
         }
     }
 
     fn sign_in_again(&self, locale: Locale) -> Html {
-        let url = format!("/_login_oidc?confirm=1&return_to={}", url_encode(self.page));
+        let url = format!("/_login_oidc?confirm=1&return_to={}", url_encode(&self.page));
         html! { a class="btn secondary" href=(url) { (pat::sign_in_again_button(locale)) } }
     }
 
     /// The `reauth` field of a form, or what takes its place.
     pub(crate) fn field(&self, locale: Locale) -> Html {
+        if !self.asks {
+            return html! {};
+        }
         let (hint, control) = if self.means.secret {
             let input = html! { input type="password" name="reauth" size="30" autocomplete="current-password"; };
             (Some(security::reauth_hint(locale)), input)
@@ -224,6 +288,9 @@ impl Control {
 
     /// [`Self::field`] for the form of one table row.
     pub(crate) fn inline(&self, locale: Locale) -> Html {
+        if !self.asks {
+            return html! {};
+        }
         html! {
             @if self.means.secret {
                 input type="password" name="reauth" size="16" autocomplete="current-password"
