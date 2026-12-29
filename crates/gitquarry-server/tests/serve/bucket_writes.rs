@@ -97,10 +97,13 @@ impl Server {
         let mut seen = String::new();
         let up = async {
             while !(listens(pid, web) && listens(pid, ssh)) {
-                match tokio::time::timeout(Duration::from_millis(50), log.next_line()).await {
-                    Ok(Ok(Some(line))) => seen += &format!("{line}\n"),
-                    Ok(_) => panic!("the server stopped: {seen}"),
-                    Err(_) => {}
+                // Silence is no failure: the listeners may be up without a word.
+                if let Ok(next) = tokio::time::timeout(Duration::from_millis(50), log.next_line()).await {
+                    match next {
+                        Ok(Some(line)) => seen += &format!("{line}\n"),
+                        Ok(None) => panic!("the server stopped: {seen}"),
+                        Err(error) => panic!("couldn't read the server's log: {error}; {seen}"),
+                    }
                 }
             }
             // Written from a task of its own, before or after.
