@@ -649,7 +649,11 @@ async fn tokens_frame(ctx: &AppContext, headers: &HeaderMap, user: &User, answer
     framed(answer, async |content| {
         let locale = effective_locale(ctx, headers).await;
         let control = reauth::Control::of(ctx, headers, user, TOKENS_URL).await;
-        let content = content.replacen(gitquarry_wire::IDENTITY_SLOT, &control.field(locale).into_string(), 1);
+        let content = content.replacen(
+            gitquarry_wire::IDENTITY_SLOT,
+            &control.field("federation-token-reauth", locale).into_string(),
+            1,
+        );
         // XSS-SAFETY: the federation module escapes the fragments it answers.
         let content = maud::Html::from_already_escaped(format!("{above}{content}"));
         layout_for_viewer(

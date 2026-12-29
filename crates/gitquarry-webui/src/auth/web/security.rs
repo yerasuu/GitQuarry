@@ -380,13 +380,13 @@ fn render_security_page(
                 // account this changes, nor which box is the new password —
                 // it offers to fill the current one into all three.
                 input type="hidden" name="username" value=(user.username) autocomplete="username";
-                (field(&t::new_password_label(locale), Some(&t::clear_password_hint(locale)), html! {
-                    input type="password" name="password" size="30" autocomplete="new-password";
+                (field(Some("new-password"), &t::new_password_label(locale), Some(&t::clear_password_hint(locale)), html! {
+                    input type="password" name="password" size="30" autocomplete="new-password" id="new-password";
                 }))
-                (field(&t::confirm_password_label(locale), None, html! {
-                    input type="password" name="password_confirm" size="30" autocomplete="new-password";
+                (field(Some("confirm-password"), &t::confirm_password_label(locale), None, html! {
+                    input type="password" name="password_confirm" size="30" autocomplete="new-password" id="confirm-password";
                 }))
-                (confirm.field(locale))
+                (confirm.field("password-reauth", locale))
                 button type="submit" {
                     (if has_password { t::change_password_button(locale) } else { t::set_password_button(locale) })
                 }
@@ -399,8 +399,8 @@ fn render_security_page(
                 form method="post" action=(action_url) data-async data-async-target="#security-body" data-confirm=(t::disable_totp_confirm(locale)) {
                     (PreEscaped(csrf))
                     input type="hidden" name="security_action" value="disable_totp";
-                    (field(&t::reauth_label(locale), Some(&t::reauth_hint(locale)), html! {
-                        input name="totp_code" size="24" placeholder=(t::totp_disable_placeholder(locale)) autocomplete="one-time-code";
+                    (field(Some("totp-disable-code"), &t::reauth_label(locale), Some(&t::reauth_hint(locale)), html! {
+                        input name="totp_code" size="24" placeholder=(t::totp_disable_placeholder(locale)) autocomplete="one-time-code" id="totp-disable-code";
                     }))
                     button type="submit" { (t::disable_totp_button(locale)) }
                 }
@@ -416,8 +416,8 @@ fn render_security_page(
                     (PreEscaped(csrf))
                     input type="hidden" name="security_action" value="confirm_totp";
                     input type="hidden" name="enrolment" value=(ticket);
-                    (field(&t::totp_confirm_placeholder(locale), None, html! {
-                        input name="totp_code" size="10" autocomplete="one-time-code" autofocus;
+                    (field(Some("totp-confirm-code"), &t::totp_confirm_placeholder(locale), None, html! {
+                        input name="totp_code" size="10" autocomplete="one-time-code" autofocus id="totp-confirm-code";
                     }))
                     button type="submit" { (t::confirm_totp_button(locale)) }
                 }
@@ -426,7 +426,7 @@ fn render_security_page(
                 form method="post" action=(action_url) data-async data-async-target="#security-body" {
                     (PreEscaped(csrf))
                     input type="hidden" name="security_action" value="enable_totp";
-                    (confirm.field(locale))
+                    (confirm.field("totp-enable-reauth", locale))
                     button type="submit" { (t::enable_totp_button(locale)) }
                 }
             }
@@ -445,8 +445,8 @@ fn render_security_page(
                 form method="post" action=(action_url) data-async data-async-target="#security-body" data-confirm=(t::regenerate_recovery_codes_confirm(locale)) {
                     (PreEscaped(csrf))
                     input type="hidden" name="security_action" value="regenerate_recovery_codes";
-                    (field(&t::reauth_label(locale), Some(&t::reauth_hint(locale)), html! {
-                        input name="totp_code" size="24" placeholder=(t::regenerate_recovery_codes_placeholder(locale)) autocomplete="one-time-code";
+                    (field(Some("recovery-totp-code"), &t::reauth_label(locale), Some(&t::reauth_hint(locale)), html! {
+                        input name="totp_code" size="24" placeholder=(t::regenerate_recovery_codes_placeholder(locale)) autocomplete="one-time-code" id="recovery-totp-code";
                     }))
                     button type="submit" { (t::regenerate_recovery_codes_button(locale)) }
                 }

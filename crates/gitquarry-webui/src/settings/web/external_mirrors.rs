@@ -44,9 +44,9 @@ fn render_external_mirrors_page(
                 form method="post" action="/_settings/external-mirrors" data-async data-async-target="#external-mirrors-body" {
                     (PreEscaped(csrf))
                     div class="field" {
-                        label { (t::settings_mirror_hosts_label(locale)) }
+                        label for="settings-mirror-extra-hosts" { (t::settings_mirror_hosts_label(locale)) }
                         textarea name="mirror_extra_hosts" rows="4" cols="50"
-                            placeholder="gitlab.tudominio.com\n*.gitea.interno" { (settings.mirror_extra_hosts.join("\n")) }
+                            placeholder="gitlab.tudominio.com\n*.gitea.interno" id="settings-mirror-extra-hosts" { (settings.mirror_extra_hosts.join("\n")) }
                     }
                     p { button type="submit" { (t::settings_save_button(locale)) } }
                 }

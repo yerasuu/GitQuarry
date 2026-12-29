@@ -47,7 +47,7 @@ table.commit-meta td:first-child { color: var(--muted); padding-right: var(--pad
    width because a full-bleed text input on a wide screen is harder to scan,
    not easier: the eye loses which label a control belongs to. */
 .field { display: flex; flex-direction: column; gap: 0.25em; margin-bottom: var(--gap); max-width: 34rem; }
-.field > label { color: var(--fg2); }
+.field > label, .field > .field-label { color: var(--fg2); }
 .field > .hint { color: var(--muted); font-size: 0.85em; }
 /* A row of controls that belong to one action (a value plus its
    confirmation, or a value plus the re-auth it needs) — stacked on mobile

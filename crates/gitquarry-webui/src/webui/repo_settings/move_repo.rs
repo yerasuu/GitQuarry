@@ -281,12 +281,12 @@ pub(super) fn render_move_repo_form(
             (PreEscaped(csrf))
             input type="hidden" name="conf_action" value="move_repo";
             div class="field" {
-                label { (t::new_namespace_label(locale)) }
-                select name="new_namespace" { (namespace_options(targets, new_namespace)) }
+                label for="move-namespace" { (t::new_namespace_label(locale)) }
+                select name="new_namespace" id="move-namespace" { (namespace_options(targets, new_namespace)) }
             }
             div class="field" {
-                label { (t::new_name_label(locale)) }
-                input name="new_local_name" value=(new_local_name) required size="30" placeholder=(t::new_name_placeholder(locale));
+                label for="move-name" { (t::new_name_label(locale)) }
+                input name="new_local_name" value=(new_local_name) required size="30" placeholder=(t::new_name_placeholder(locale)) id="move-name";
                 span class="hint" { (t::new_name_hint(locale)) }
             }
             div class="field" {
@@ -296,10 +296,10 @@ pub(super) fn render_move_repo_form(
                 }
             }
             div class="field" {
-                label { (t::confirm_label(locale)) }
-                input name="confirm_name" value=(confirm_name) required size="40" placeholder=(repo_name);
+                label for="move-confirm" { (t::confirm_label(locale)) }
+                input name="confirm_name" value=(confirm_name) required size="40" placeholder=(repo_name) id="move-confirm";
             }
-            (confirm.field(locale))
+            (confirm.field("move-reauth", locale))
             p { button type="submit" { (t::move_button(locale)) } }
         }
         }

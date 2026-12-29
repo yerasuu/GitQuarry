@@ -106,10 +106,13 @@ pub(crate) fn settings_section(heading: &str, prose: Option<&str>, body: maud::H
 /// had no CSS rule at all, so it rendered as a bare block and every account
 /// page skipped labels entirely in favour of placeholders — which vanish on
 /// first keystroke, aren't announced as labels, and give no click target.
-pub(crate) fn field(label: &str, hint: Option<&str>, control: maud::Html) -> maud::Html {
+pub(crate) fn field(id: Option<&str>, label: &str, hint: Option<&str>, control: maud::Html) -> maud::Html {
     maud::html! {
         div class="field" {
-            label { (label) }
+            @match id {
+                Some(id) => label for=(id) { (label) },
+                None => span class="field-label" { (label) },
+            }
             (control)
             @if let Some(hint) = hint {
                 span class="hint" { (hint) }

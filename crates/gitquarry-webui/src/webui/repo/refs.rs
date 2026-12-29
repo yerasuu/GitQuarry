@@ -193,12 +193,12 @@ pub(super) async fn render_refs(
             form method="post" action=(format!("/_tags/create/{}", url_encode(repo_name))) {
                 (PreEscaped(csrf_field(headers)))
                 div class="field" {
-                    label { (t::tag_name_label(locale)) }
-                    input name="tag" size="30" value=(tag_value) placeholder=(t::tag_name_placeholder(locale));
+                    label for="new-tag-name" { (t::tag_name_label(locale)) }
+                    input name="tag" size="30" value=(tag_value) placeholder=(t::tag_name_placeholder(locale)) id="new-tag-name";
                 }
                 div class="field" {
-                    label { (t::tag_source_label(locale)) }
-                    select name="source" {
+                    label for="new-tag-source" { (t::tag_source_label(locale)) }
+                    select name="source" id="new-tag-source" {
                         @for name in &branch_names {
                             option value=(name) selected[*name == source_value] { (name) }
                         }

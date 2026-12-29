@@ -604,33 +604,33 @@ fn render_users_page(
             (PreEscaped(csrf))
             input type="hidden" name="user_action" value="add_user";
             div class="field" {
-                label { (t::username_label(locale)) }
-                input name="username" size="30" value=[new.map(|form| &form.username)];
+                label for="new-user-name" { (t::username_label(locale)) }
+                input name="username" size="30" value=[new.map(|form| &form.username)] id="new-user-name";
             }
             div class="field" {
-                label { (t::email_label(locale)) }
-                input name="email" size="30" value=[new.map(|form| &form.email)] placeholder=(t::set_email_placeholder(locale));
+                label for="new-user-email" { (t::email_label(locale)) }
+                input name="email" size="30" value=[new.map(|form| &form.email)] placeholder=(t::set_email_placeholder(locale)) id="new-user-email";
             }
             div class="field" {
-                label { (t::password_label(locale)) }
-                input type="password" name="password" size="30" autocomplete="new-password" placeholder=(t::password_placeholder(locale));
+                label for="new-user-password" { (t::password_label(locale)) }
+                input type="password" name="password" size="30" autocomplete="new-password" placeholder=(t::password_placeholder(locale)) id="new-user-password";
             }
             div class="field" {
-                label { (t::admin_label(locale)) }
+                span class="field-label" { (t::admin_label(locale)) }
                 label {
                     input type="checkbox" name="is_admin" value="1" checked[new.is_some_and(|form| form.is_admin == "1")];
                     (t::admin_full_access_checkbox(locale))
                 }
             }
             div class="field wide" {
-                label { (t::pubkey_label(locale)) }
-                textarea name="pubkey" rows="2" cols="60" placeholder=(t::pubkey_optional_placeholder(locale)) { (new.map_or("", |form| &form.pubkey)) }
+                label for="new-user-pubkey" { (t::pubkey_label(locale)) }
+                textarea name="pubkey" rows="2" cols="60" placeholder=(t::pubkey_optional_placeholder(locale)) id="new-user-pubkey" { (new.map_or("", |form| &form.pubkey)) }
             }
             div class="field wide" {
-                label { (t::repos_label(locale)) }
-                input name="repos" size="60" value=[new.map(|form| &form.repos)] placeholder="projectA:write,*:read";
+                label for="new-user-repos" { (t::repos_label(locale)) }
+                input name="repos" size="60" value=[new.map(|form| &form.repos)] placeholder="projectA:write,*:read" id="new-user-repos";
             }
-            (confirm.field(locale))
+            (confirm.field("new-user-reauth", locale))
             p class="wide" { button type="submit" { (t::create_button(locale)) } }
         }
         }

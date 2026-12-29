@@ -35,9 +35,9 @@ fn render_footer_page(
                 form method="post" action="/_settings/footer" data-async data-async-target="#footer-body" {
                     (PreEscaped(csrf))
                     div class="field" {
-                        label { (t::settings_source_link_label(locale)) }
+                        label for="settings-source-link" { (t::settings_source_link_label(locale)) }
                         input name="source_link" value=(field(&settings.source_link))
-                            placeholder="namespace/name" size="50";
+                            placeholder="namespace/name" size="50" id="settings-source-link";
                     }
                     p { button type="submit" { (t::settings_save_button(locale)) } }
                 }

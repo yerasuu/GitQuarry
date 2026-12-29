@@ -316,7 +316,7 @@ pub(super) fn render_webhooks_section(
                     label for="webhook-new-secret" { (t::field_secret(locale)) }
                     input name="webhook_secret" type="password" autocomplete="new-password" size="40" maxlength=(MAX_SECRET_LEN) placeholder=(t::secret_placeholder(locale)) id="webhook-new-secret";
                 }
-                (confirm.field(locale))
+                (confirm.field("webhook-new-reauth", locale))
                 button type="submit" { (t::add_button(locale)) }
             }
         }))
@@ -340,7 +340,7 @@ fn render_edit_form(action: &str, hook: &Webhook, retry: Option<&RepoConfForm>, 
             }
             (render_event_boxes(|event| retry.map_or(hook.events.contains(&event), |f| !event_field(f, event).is_empty()), locale))
             (super::checkbox("webhook_active", active, &t::field_active(locale)))
-            (confirm.field(locale))
+            (confirm.field(&format!("webhook-{}-reauth", hook.id), locale))
             button type="submit" { (t::save_button(locale)) }
         }
     }

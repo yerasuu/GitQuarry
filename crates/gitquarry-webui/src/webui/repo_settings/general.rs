@@ -112,17 +112,17 @@ pub(super) fn render_repo_conf_form(
         form method="post" action=(repo_link(repo_name, "settings", "").to_string()) data-async data-async-target="#repo-settings-body" data-async-extra-target="#title-bar" data-confirm=(t::save_general_confirm(locale)) {
             (PreEscaped(csrf))
             div class="field" {
-                label { (t::field_label_description(locale)) }
-                input name="description" value=(description) size="60";
+                label for="repo-description" { (t::field_label_description(locale)) }
+                input name="description" value=(description) size="60" id="repo-description";
             }
             div class="field" {
-                label { (t::field_label_owner(locale)) }
+                span class="field-label" { (t::field_label_owner(locale)) }
                 @if current_owner.is_empty() { span class="muted" { (t::owner_option_none(locale)) } } @else { (current_owner) }
                 " " span class="muted" { (t::owner_derived_from_namespace_hint(locale)) }
             }
             div class="field" {
-                label { (t::field_label_visibility(locale)) }
-                select name="visibility" {
+                label for="repo-visibility" { (t::field_label_visibility(locale)) }
+                select name="visibility" id="repo-visibility" {
                     option value="public" selected[visibility == Visibility::Public] { (t::visibility_public_option(locale)) }
                     option value="limited" selected[visibility == Visibility::Limited] { (t::visibility_limited_option(locale)) }
                     option value="private" selected[visibility == Visibility::Private] { (t::visibility_private_option(locale)) }
@@ -142,7 +142,7 @@ pub(super) fn render_repo_conf_form(
                     " " (t::is_template_checkbox_hint(locale))
                 }
             }
-            (confirm.field(locale))
+            (confirm.field("repo-reauth", locale))
             p class="hint" { (t::visibility_confirm_hint(locale)) }
             p { button type="submit" { (t::save_button(locale)) } }
         }

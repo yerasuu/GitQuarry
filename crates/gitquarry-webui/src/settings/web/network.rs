@@ -40,17 +40,17 @@ fn render_network_page(
                 form method="post" action="/_settings/network" data-async data-async-target="#network-body" {
                     (PreEscaped(csrf))
                     div class="field" {
-                        label { (t::settings_web_bind_label(locale)) }
-                        input name="web_bind" value=(field(&settings.web_bind)) placeholder="127.0.0.1:8080";
+                        label for="settings-web-bind" { (t::settings_web_bind_label(locale)) }
+                        input name="web_bind" value=(field(&settings.web_bind)) placeholder="127.0.0.1:8080" id="settings-web-bind";
                     }
                     div class="field" {
-                        label { (t::settings_ssh_bind_label(locale)) }
-                        input name="ssh_bind" value=(field(&settings.ssh_bind)) placeholder="127.0.0.1:2222";
+                        label for="settings-ssh-bind" { (t::settings_ssh_bind_label(locale)) }
+                        input name="ssh_bind" value=(field(&settings.ssh_bind)) placeholder="127.0.0.1:2222" id="settings-ssh-bind";
                     }
                     div class="field" {
-                        label { (t::settings_public_url_label(locale)) }
+                        label for="settings-public-url" { (t::settings_public_url_label(locale)) }
                         input name="public_url" value=(field(&settings.public_url))
-                            placeholder="https://git.example.com" size="50";
+                            placeholder="https://git.example.com" size="50" id="settings-public-url";
                         span class="hint" { (t::settings_public_url_hint(locale)) }
                     }
                     p { button type="submit" { (t::settings_save_button(locale)) } }

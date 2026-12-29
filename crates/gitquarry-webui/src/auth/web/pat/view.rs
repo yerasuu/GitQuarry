@@ -75,8 +75,8 @@ fn shown(value: &str) -> Option<&str> {
 fn lifetime_field(form: &PatForm, max: Option<u32>, unset: &str, hint: &str, locale: Locale) -> Html {
     let presets = [30, DEFAULT_LIFETIME_DAYS];
     html! {
-        (field(&t::lifetime_label(locale), Some(hint), html! {
-            select name="lifetime" {
+        (field(Some("pat-lifetime"), &t::lifetime_label(locale), Some(hint), html! {
+            select name="lifetime" id="pat-lifetime" {
                 option value="" selected[form.lifetime.is_empty()] { (unset) }
                 @for days in presets {
                     @if max.is_none_or(|max| days <= max) {
@@ -286,12 +286,14 @@ impl Page<'_> {
         let (locale, means) = (self.locale, self.means);
         if means.secret {
             return field(
+                Some("pat-reauth"),
                 &reauth::reauth_label(locale),
                 Some(&format!("{hint} {}", reauth::reauth_hint(locale))),
-                html! { input type="password" name="reauth" size="30" autocomplete="current-password"; },
+                html! { input type="password" name="reauth" size="30" autocomplete="current-password" id="pat-reauth"; },
             );
         }
         field(
+            None,
             &reauth::reauth_label(locale),
             Some(hint),
             html! {
@@ -310,10 +312,11 @@ impl Page<'_> {
     fn label(&self) -> Html {
         let locale = self.locale;
         field(
+            Some("pat-label"),
             &t::label_column_header(locale),
             Some(&t::label_hint(locale, access::MAX_PAT_LABEL_LEN)),
             html! {
-                input name="label" size="30" value=[shown(&self.form.label)] placeholder=(t::label_placeholder(locale));
+                input name="label" size="30" value=[shown(&self.form.label)] placeholder=(t::label_placeholder(locale)) id="pat-label";
             },
         )
     }
@@ -407,8 +410,8 @@ impl Page<'_> {
                 }
                 details open[!by_hand.is_empty()] {
                     summary { (t::repos_by_hand(locale)) }
-                    (field(&t::repos_label(locale), Some(&t::repos_hint(locale)), html! {
-                        input name="scopes" size="60" value=[shown(&by_hand)] placeholder=(t::repos_placeholder(locale));
+                    (field(Some("pat-repos-by-hand"), &t::repos_label(locale), Some(&t::repos_hint(locale)), html! {
+                        input name="scopes" size="60" value=[shown(&by_hand)] placeholder=(t::repos_placeholder(locale)) id="pat-repos-by-hand";
                     }))
                 }
             }
@@ -429,8 +432,8 @@ impl Page<'_> {
                 button type="button" class="secondary" data-pat-add-path hidden { (t::path_add(locale)) }
                 details open[!form.paths.trim().is_empty()] {
                     summary { (t::paths_by_hand(locale)) }
-                    (field(&t::paths_label(locale), Some(&t::paths_hint(locale)), html! {
-                        textarea name="paths" rows="3" cols="60" placeholder=(t::paths_placeholder(locale)) { (form.paths) }
+                    (field(Some("pat-paths"), &t::paths_label(locale), Some(&t::paths_hint(locale)), html! {
+                        textarea name="paths" rows="3" cols="60" placeholder=(t::paths_placeholder(locale)) id="pat-paths" { (form.paths) }
                     }))
                 }
             }

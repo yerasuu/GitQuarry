@@ -265,13 +265,15 @@ impl Control {
         html! { a class="btn secondary" href=(url) { (pat::sign_in_again_button(locale)) } }
     }
 
-    /// The `reauth` field of a form, or what takes its place.
-    pub(crate) fn field(&self, locale: Locale) -> Html {
+    /// The `reauth` field of a form, or what takes its place. `id` must be
+    /// unique on the page.
+    pub(crate) fn field(&self, id: &str, locale: Locale) -> Html {
         if !self.asks {
             return html! {};
         }
         let (hint, control) = if self.means.secret {
-            let input = html! { input type="password" name="reauth" size="30" autocomplete="current-password"; };
+            let input =
+                html! { input type="password" name="reauth" size="30" autocomplete="current-password" id=(id); };
             (Some(security::reauth_hint(locale)), input)
         } else if self.recent {
             (None, html! { p class="muted" { (security::reauth_recent(locale)) } })
@@ -283,7 +285,12 @@ impl Control {
             };
             (None, control)
         };
-        field(&security::reauth_label(locale), hint.as_deref(), control)
+        field(
+            self.means.secret.then_some(id),
+            &security::reauth_label(locale),
+            hint.as_deref(),
+            control,
+        )
     }
 
     /// [`Self::field`] for the form of one table row.

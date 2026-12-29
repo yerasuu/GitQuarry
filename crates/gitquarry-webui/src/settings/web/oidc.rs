@@ -56,26 +56,26 @@ fn render_oidc_page(
                 form method="post" action=(OIDC_URL) data-async data-async-target="#oidc-body" data-confirm=(t::settings_oidc_save_confirm(locale)) {
                     (PreEscaped(csrf))
                     div class="field" {
-                        label { (t::settings_issuer_url_label(locale)) }
-                        input name="oidc_issuer_url" value=(field(&settings.oidc_issuer_url)) placeholder="https://idp.example.com" size="50";
+                        label for="settings-oidc-issuer-url" { (t::settings_issuer_url_label(locale)) }
+                        input name="oidc_issuer_url" value=(field(&settings.oidc_issuer_url)) placeholder="https://idp.example.com" size="50" id="settings-oidc-issuer-url";
                     }
                     div class="field" {
-                        label { (t::settings_client_id_label(locale)) }
-                        input name="oidc_client_id" value=(field(&settings.oidc_client_id)) size="50";
+                        label for="settings-oidc-client-id" { (t::settings_client_id_label(locale)) }
+                        input name="oidc_client_id" value=(field(&settings.oidc_client_id)) size="50" id="settings-oidc-client-id";
                     }
                     div class="field" {
-                        label { (t::settings_client_secret_label(locale)) }
+                        label for="settings-oidc-client-secret" { (t::settings_client_secret_label(locale)) }
                         // No `value`: see `handler_settings_oidc_post` on why this one
                         // field is write-only. Blank means "unchanged".
                         input type="password" name="oidc_client_secret" size="50"
-                            placeholder=(if settings.oidc_client_secret.is_some() { t::settings_client_secret_placeholder_unchanged(locale) } else { t::settings_client_secret_placeholder_unset(locale) });
+                            placeholder=(if settings.oidc_client_secret.is_some() { t::settings_client_secret_placeholder_unchanged(locale) } else { t::settings_client_secret_placeholder_unset(locale) }) id="settings-oidc-client-secret";
                     }
                     div class="field" {
-                        label { (t::settings_redirect_base_url_label(locale)) }
+                        label for="settings-oidc-redirect-base-url" { (t::settings_redirect_base_url_label(locale)) }
                         input name="oidc_redirect_base_url" value=(field(&settings.oidc_redirect_base_url))
-                            placeholder=(t::settings_redirect_base_url_placeholder(locale)) size="50";
+                            placeholder=(t::settings_redirect_base_url_placeholder(locale)) size="50" id="settings-oidc-redirect-base-url";
                     }
-                    (confirm.field(locale))
+                    (confirm.field("settings-oidc-reauth", locale))
                     p { button type="submit" { (t::settings_save_button(locale)) } }
                 }
             }))

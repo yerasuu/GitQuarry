@@ -185,7 +185,7 @@ async fn each_field_is_named_after_what_it_takes_and_shows_its_format() {
     ] {
         let html = pat_page(&app, session).await;
         let field = field_of(&html, name);
-        assert!(field.contains(&format!("<label>{label}</label>")), "{field}");
+        assert!(field.contains(&format!(">{label}</label>")), "{field}");
         let (_, hint) = field.split_once(r#"<span class="hint">"#).expect("a hint");
         assert!(hint.contains(format), "{field}");
     }

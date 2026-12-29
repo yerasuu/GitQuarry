@@ -298,8 +298,8 @@ fn render_reviews(
                     input type="hidden" name="verdict" value="commented";
                 } @else {
                     p {
-                        label { (t::review_verdict_label(locale)) " " }
-                        select name="verdict" {
+                        label for="mr-review-verdict" { (t::review_verdict_label(locale)) " " }
+                        select name="verdict" id="mr-review-verdict" {
                             option value="commented" { (t::commented_verdict(locale)) }
                             option value="approved" { (t::approved_verdict(locale)) }
                             option value="changes_requested" { (t::changes_requested_verdict(locale)) }
@@ -549,20 +549,20 @@ pub(crate) fn new_merge_form(
             (PreEscaped(csrf_field(headers)))
             (hidden)
             div class="field wide" {
-                label { (t::source_repo_label(locale)) }
-                input name="source_repo" size="30" placeholder=(t::source_repo_placeholder(locale)) value=(values.source_repo);
+                label for="mr-source-repo" { (t::source_repo_label(locale)) }
+                input name="source_repo" size="30" placeholder=(t::source_repo_placeholder(locale)) value=(values.source_repo) id="mr-source-repo";
             }
             div class="field" {
-                label { (t::source_branch_label(locale)) }
-                input list="merge-refs" name="source_branch" size="30" required value=(values.source_branch);
+                label for="mr-source-branch" { (t::source_branch_label(locale)) }
+                input list="merge-refs" name="source_branch" size="30" required value=(values.source_branch) id="mr-source-branch";
             }
             div class="field" {
-                label { (t::target_branch_label(locale)) }
-                input list="merge-refs" name="target_branch" size="30" required value=(values.target_branch);
+                label for="mr-target-branch" { (t::target_branch_label(locale)) }
+                input list="merge-refs" name="target_branch" size="30" required value=(values.target_branch) id="mr-target-branch";
             }
             div class="field wide" {
-                label { (t::title_label(locale)) }
-                input name="title" size="40" value=(values.title);
+                label for="mr-title" { (t::title_label(locale)) }
+                input name="title" size="40" value=(values.title) id="mr-title";
             }
             div class="field wide" {
                 label for="mr-description" { (t::description_label(locale)) }
@@ -799,8 +799,8 @@ pub(super) async fn render_merge_detail(
                     title,
                     html! {
                         div class="field" {
-                            label { (t::milestone_label(locale)) }
-                            (super::milestones::render_milestone_select(None, &selectable, unreadable, mr.milestone, locale))
+                            label for="mr-edit-milestone" { (t::milestone_label(locale)) }
+                            (super::milestones::render_milestone_select(Some("mr-edit-milestone"), &selectable, unreadable, mr.milestone, locale))
                             (super::components::unreadable_notice(
                                 unreadable,
                                 gitquarry_i18n::web::repo::milestones::unreadable_milestones_warning,
@@ -920,24 +920,24 @@ pub(super) async fn render_merge_detail(
                     input type="hidden" name="number" value=(mr.number);
                                 input type="hidden" name="repo_uid" value=(repo_uid);
                     div class="field wide" {
-                        label { (t::title_label(locale)) }
-                        input name="title" size="40" value=(mr.title);
+                        label for="mr-edit-title" { (t::title_label(locale)) }
+                        input name="title" size="40" value=(mr.title) id="mr-edit-title";
                     }
                     div class="field wide" {
                         label for="mr-edit-description" { (t::description_label(locale)) }
                         (composer::composer_textarea("mr-edit-description", "description", repo_name, &mr.description))
                     }
                     div class="field" {
-                        label { (t::labels_label(locale)) }
-                        input name="labels" size="40" value=(mr.labels.join(", ")) placeholder=(t::labels_placeholder(locale));
+                        label for="mr-edit-labels" { (t::labels_label(locale)) }
+                        input name="labels" size="40" value=(mr.labels.join(", ")) placeholder=(t::labels_placeholder(locale)) id="mr-edit-labels";
                     }
                     div class="field" {
-                        label { (t::assignees_label(locale)) }
-                        input name="assignees" size="40" value=(mr.assignees.join(", ")) placeholder=(t::assignees_placeholder(locale));
+                        label for="mr-edit-assignees" { (t::assignees_label(locale)) }
+                        input name="assignees" size="40" value=(mr.assignees.join(", ")) placeholder=(t::assignees_placeholder(locale)) id="mr-edit-assignees";
                     }
                     div class="field" {
-                        label { (t::reviewers_label(locale)) }
-                        input name="reviewers" size="40" value=(mr.requested_reviewers.join(", ")) placeholder=(t::reviewers_placeholder(locale));
+                        label for="mr-edit-reviewers" { (t::reviewers_label(locale)) }
+                        input name="reviewers" size="40" value=(mr.requested_reviewers.join(", ")) placeholder=(t::reviewers_placeholder(locale)) id="mr-edit-reviewers";
                     }
                     (milestone_field)
                     p class="wide" { button type="submit" { (t::save_button(locale)) } }

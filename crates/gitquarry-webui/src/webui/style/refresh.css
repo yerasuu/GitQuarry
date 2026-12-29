@@ -40,7 +40,7 @@ table.tabs td.tabs-right { padding-right: 0.6em; }
 
 /* Settings and other long forms: every field the same width and rhythm. */
 .field > input, .field > select, .field > textarea { width: 100%; }
-.field > label { font-weight: 600; }
+.field > label, .field > .field-label { font-weight: 600; }
 
 /* Sidebar fork box: a titled group instead of two bare controls and a
    shouting primary button. */

@@ -525,8 +525,8 @@ pub(crate) async fn handler_login_totp_get(State(ctx): State_, headers: HeaderMa
         form method="post" action="/_login_totp" {
             input type="hidden" name="csrf" value=(csrf);
             div class="field" {
-                label { (gitquarry_i18n::web::auth::login::code_label(locale)) }
-                input name="code" size="10" autofocus;
+                label for="login-code" { (gitquarry_i18n::web::auth::login::code_label(locale)) }
+                input name="code" size="10" autofocus id="login-code";
             }
             p { button type="submit" { (gitquarry_i18n::web::auth::login::verify_button(locale)) } }
         }

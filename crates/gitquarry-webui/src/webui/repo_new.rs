@@ -275,8 +275,8 @@ fn render_new_form(
         form method="post" action="/_new" class="form-grid" {
             (PreEscaped(csrf))
             div class="field" {
-                label { (repo_new_namespace_label(locale)) }
-                select name="namespace" {
+                label for="new-repo-namespace" { (repo_new_namespace_label(locale)) }
+                select name="namespace" id="new-repo-namespace" {
                     option value=(username) { (username) (repo_new_me_suffix(locale)) }
                     @for group_name in group_names {
                         option value=(group_name) { (group_name) }
@@ -284,17 +284,17 @@ fn render_new_form(
                 }
             }
             div class="field" {
-                label { (repo_new_name_label(locale)) }
-                input name="name" size="40" placeholder=(repo_new_name_placeholder(locale)) required autofocus;
+                label for="new-repo-name" { (repo_new_name_label(locale)) }
+                input name="name" size="40" placeholder=(repo_new_name_placeholder(locale)) required autofocus id="new-repo-name";
                 span class="hint" { (repo_new_name_hint(locale)) }
             }
             div class="field wide" {
-                label { (repo_new_description_label(locale)) }
-                input name="description" size="60";
+                label for="new-repo-description" { (repo_new_description_label(locale)) }
+                input name="description" size="60" id="new-repo-description";
             }
             div class="field" {
-                label { (repo_new_visibility_label(locale)) }
-                select name="visibility" {
+                label for="new-repo-visibility" { (repo_new_visibility_label(locale)) }
+                select name="visibility" id="new-repo-visibility" {
                     option value="public" { (repo_new_visibility_public(locale)) }
                     option value="limited" { (repo_new_visibility_limited(locale)) }
                     option value="private" { (repo_new_visibility_private(locale)) }
@@ -303,8 +303,8 @@ fn render_new_form(
                 span class="hint" { (repo_new_visibility_unlisted_hint(locale)) }
             }
             div class="field" {
-                label { (repo_new_template_label(locale)) }
-                input name="template" size="40" placeholder=(repo_new_template_placeholder(locale));
+                label for="new-repo-template" { (repo_new_template_label(locale)) }
+                input name="template" size="40" placeholder=(repo_new_template_placeholder(locale)) id="new-repo-template";
             }
             p class="wide" { button type="submit" { (repo_new_create_button(locale)) } }
         }

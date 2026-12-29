@@ -562,7 +562,11 @@ async fn picked_milestone(app: &axum::Router, session: &Session, number: u64) ->
         .get(app, &format!("/team/proj?view=merge&number={number}"))
         .await;
     assert_eq!(page.status, StatusCode::OK, "{}", page.body);
-    let picker = page.body.split(r#"<select name="milestone""#).nth(1).unwrap();
+    let picker = page
+        .body
+        .split(r#"<select id="mr-edit-milestone" name="milestone""#)
+        .nth(1)
+        .unwrap();
     let picker = picker.split("</select>").next().unwrap();
     let selected = picker
         .split("<option value=\"")

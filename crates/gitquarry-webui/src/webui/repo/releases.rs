@@ -167,8 +167,8 @@ pub async fn render_releases_list_with_prefill(
             form method="post" action=(format!("/_releases/create/{}", url_encode(repo_name))) {
                 (PreEscaped(csrf_field(headers)))
                 div class="field" {
-                    label { (t::tag_label(locale)) }
-                    input list="release-tags" name="tag" size="30" value=(prefill.tag) placeholder=(t::tag_placeholder(locale));
+                    label for="release-new-tag" { (t::tag_label(locale)) }
+                    input list="release-tags" name="tag" size="30" value=(prefill.tag) placeholder=(t::tag_placeholder(locale)) id="release-new-tag";
                 }
                 datalist id="release-tags" {
                     @for name in &taggable {
@@ -176,12 +176,12 @@ pub async fn render_releases_list_with_prefill(
                     }
                 }
                 div class="field" {
-                    label { (t::title_label(locale)) }
-                    input name="title" size="40" value=(prefill.title);
+                    label for="release-new-title" { (t::title_label(locale)) }
+                    input name="title" size="40" value=(prefill.title) id="release-new-title";
                 }
                 div class="field" {
-                    label { (t::notes_label(locale)) }
-                    textarea name="notes" rows="4" cols="60" { "\n" (prefill.notes) }
+                    label for="release-new-notes" { (t::notes_label(locale)) }
+                    textarea name="notes" rows="4" cols="60" id="release-new-notes" { "\n" (prefill.notes) }
                     br;
                     button type="submit" formaction=(format!("/_releases/generate_notes/{}", url_encode(repo_name))) { (t::generate_notes_button(locale)) }
                 }
@@ -325,12 +325,12 @@ pub async fn render_release_detail(
                 (PreEscaped(csrf_field(headers)))
                 input type="hidden" name="tag" value=(tag);
                 div class="field" {
-                    label { (t::title_label(locale)) }
-                    input name="title" size="40" value=(release.title);
+                    label for="release-edit-title" { (t::title_label(locale)) }
+                    input name="title" size="40" value=(release.title) id="release-edit-title";
                 }
                 div class="field" {
-                    label { (t::notes_label(locale)) }
-                    textarea name="notes" rows="4" cols="60" { "\n" (release.notes) }
+                    label for="release-edit-notes" { (t::notes_label(locale)) }
+                    textarea name="notes" rows="4" cols="60" id="release-edit-notes" { "\n" (release.notes) }
                 }
                 div class="field" {
                     label { input type="checkbox" name="is_prerelease" value="1" checked[release.is_prerelease]; " " (t::prerelease_checkbox_label(locale)) }

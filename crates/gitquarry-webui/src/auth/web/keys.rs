@@ -314,10 +314,10 @@ fn render_keys_page(
             form method="post" action=(ACTION_URL) data-async data-async-target="#ssh-keys-table" {
                 (PreEscaped(csrf))
                 input type="hidden" name="keys_action" value="add_pubkey";
-                (field(&t::add_pubkey_label(locale), Some(&t::add_pubkey_hint(locale)), html! {
-                    input name="pubkey" size="60" placeholder=(t::add_pubkey_placeholder(locale));
+                (field(Some("new-pubkey"), &t::add_pubkey_label(locale), Some(&t::add_pubkey_hint(locale)), html! {
+                    input name="pubkey" size="60" placeholder=(t::add_pubkey_placeholder(locale)) id="new-pubkey";
                 }))
-                (confirm.field(locale))
+                (confirm.field("pubkey-reauth", locale))
                 button type="submit" { (t::add_key_button(locale)) }
             }
         }))
@@ -327,10 +327,10 @@ fn render_keys_page(
             form method="post" action=(ACTION_URL) data-async data-async-target="#gpg-keys-table" {
                 (PreEscaped(csrf))
                 input type="hidden" name="keys_action" value="add_gpg_key";
-                (field(&t::add_gpg_key_label(locale), None, html! {
-                    textarea name="gpg_key" rows="6" cols="64" placeholder=(t::add_gpg_key_placeholder(locale)) {}
+                (field(Some("new-gpg-key"), &t::add_gpg_key_label(locale), None, html! {
+                    textarea name="gpg_key" rows="6" cols="64" placeholder=(t::add_gpg_key_placeholder(locale)) id="new-gpg-key" {}
                 }))
-                (confirm.field(locale))
+                (confirm.field("gpg-reauth", locale))
                 button type="submit" { (t::add_gpg_key_button(locale)) }
             }
         }))

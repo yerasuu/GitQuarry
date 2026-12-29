@@ -178,9 +178,9 @@ fn render_backup_page(
                 form method="post" action="/_settings/backup" data-async data-async-target="#backup-body" {
                     (PreEscaped(csrf))
                     div class="field" {
-                        label { (t::settings_backup_dest_label(locale)) }
+                        label for="settings-backup-dest" { (t::settings_backup_dest_label(locale)) }
                         input name="backup_dest" value=(form.backup_dest)
-                            placeholder=(t::settings_backup_dest_placeholder(locale));
+                            placeholder=(t::settings_backup_dest_placeholder(locale)) id="settings-backup-dest";
                         p class="muted" { (t::settings_backup_dest_hint(locale)) }
                     }
                     div class="field" {
@@ -190,9 +190,9 @@ fn render_backup_page(
                         }
                     }
                     div class="field" {
-                        label { (t::settings_backup_interval_label(locale)) }
+                        label for="settings-interval" { (t::settings_backup_interval_label(locale)) }
                         input name="interval" value=(form.interval)
-                            placeholder=(t::settings_backup_interval_placeholder(locale));
+                            placeholder=(t::settings_backup_interval_placeholder(locale)) id="settings-interval";
                     }
                     div class="field" {
                         label {
@@ -229,25 +229,25 @@ fn render_backup_page(
 
                     h4 { (t::settings_backup_retention_heading(locale)) }
                     div class="field" {
-                        label { (t::settings_backup_keep_label(locale)) }
+                        label for="settings-keep" { (t::settings_backup_keep_label(locale)) }
                         input name="keep" value=(form.keep)
-                            placeholder=(t::settings_backup_keep_placeholder(locale));
+                            placeholder=(t::settings_backup_keep_placeholder(locale)) id="settings-keep";
                     }
                     div class="field" {
-                        label { (t::settings_backup_audit_keep_label(locale)) }
+                        label for="settings-audit-keep-months" { (t::settings_backup_audit_keep_label(locale)) }
                         input name="audit_keep_months" value=(form.audit_keep_months)
-                            placeholder=(t::settings_backup_audit_keep_placeholder(locale));
+                            placeholder=(t::settings_backup_audit_keep_placeholder(locale)) id="settings-audit-keep-months";
                     }
                     div class="field" {
-                        label { (t::settings_backup_delete_grace_label(locale)) }
+                        label for="settings-delete-grace-days" { (t::settings_backup_delete_grace_label(locale)) }
                         input name="delete_grace_days" value=(form.delete_grace_days)
-                            placeholder=(t::settings_backup_delete_grace_placeholder(locale));
+                            placeholder=(t::settings_backup_delete_grace_placeholder(locale)) id="settings-delete-grace-days";
                         p class="muted" { (t::settings_backup_delete_grace_hint(locale)) }
                     }
                     div class="field" {
-                        label { (t::settings_backup_concurrency_label(locale)) }
+                        label for="settings-concurrency" { (t::settings_backup_concurrency_label(locale)) }
                         input name="concurrency" value=(form.concurrency)
-                            placeholder=(t::settings_backup_concurrency_placeholder(locale));
+                            placeholder=(t::settings_backup_concurrency_placeholder(locale)) id="settings-concurrency";
                     }
                     p { button type="submit" { (t::settings_save_button(locale)) } }
                 }

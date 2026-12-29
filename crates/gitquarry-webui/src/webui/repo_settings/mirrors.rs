@@ -607,7 +607,7 @@ fn render_mirror_form(
                 input type="number" name="sync_priority" min="0" max=(SyncPriority::MAX) value=[number(Some(m.sync_priority.0.into()), |f| &f.sync_priority)] id=(id("sync_priority"));
             }
             p class="hint" { (t::mirror_sync_priority_hint(locale)) }
-            (confirm.field(locale))
+            (confirm.field(&id("reauth"), locale))
             button type="submit" {
                 (if mirror_id.is_empty() { t::add_mirror_button(locale) } else { t::save_mirror_button(locale) })
             }

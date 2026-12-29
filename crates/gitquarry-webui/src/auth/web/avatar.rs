@@ -86,8 +86,8 @@ fn render_profile_section(
             form method="post" action=(EMAIL_ACTION_URL) data-async data-async-target="#secondary-emails-table" {
                 (PreEscaped(csrf))
                 input type="hidden" name="email_action" value="add_secondary_email";
-                (field(&t::secondary_email_column_header(locale), None, html! {
-                    input type="email" name="secondary_email" size="40" placeholder=(t::add_secondary_email_placeholder(locale));
+                (field(Some("secondary-email"), &t::secondary_email_column_header(locale), None, html! {
+                    input type="email" name="secondary_email" size="40" placeholder=(t::add_secondary_email_placeholder(locale)) id="secondary-email";
                 }))
                 button type="submit" { (t::add_secondary_email_button(locale)) }
             }
@@ -112,10 +112,10 @@ fn render_primary_email_section(
                 form method="post" action=(EMAIL_ACTION_URL) data-async data-async-target="#primary-email-section" data-confirm=(t::save_email_confirm(locale)) {
                     (PreEscaped(csrf))
                     input type="hidden" name="email_action" value="set_email";
-                    (field(&t::primary_email_label(locale), Some(&t::primary_email_hint(locale)), html! {
-                        input type="email" name="email" size="40" value=(user.email.clone().unwrap_or_default()) autocomplete="email";
+                    (field(Some("primary-email"), &t::primary_email_label(locale), Some(&t::primary_email_hint(locale)), html! {
+                        input type="email" name="email" size="40" value=(user.email.clone().unwrap_or_default()) autocomplete="email" id="primary-email";
                     }))
-                    (confirm.field(locale))
+                    (confirm.field("primary-email-reauth", locale))
                     button type="submit" { (t::save_email_button(locale)) }
                 }
             } @else {

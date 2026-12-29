@@ -42,22 +42,22 @@ fn render_mirrors_cache_page(
                 form method="post" action="/_settings/mirrors-cache" data-async data-async-target="#mirrors-cache-body" {
                     (PreEscaped(csrf))
                     div class="field" {
-                        label { (t::settings_mirrors_dir_label(locale)) }
+                        label for="settings-mirrors-dir" { (t::settings_mirrors_dir_label(locale)) }
                         input name="mirrors_dir" value=(field(&settings.mirrors_dir))
-                            placeholder=(t::settings_mirrors_dir_placeholder(locale)) size="50";
+                            placeholder=(t::settings_mirrors_dir_placeholder(locale)) size="50" id="settings-mirrors-dir";
                     }
                     div class="field" {
-                        label { (t::settings_mirrors_max_age_label(locale)) }
-                        input name="mirrors_max_age" value=(field(&settings.mirrors_max_age)) placeholder=(t::settings_mirrors_max_age_placeholder(locale));
+                        label for="settings-mirrors-max-age" { (t::settings_mirrors_max_age_label(locale)) }
+                        input name="mirrors_max_age" value=(field(&settings.mirrors_max_age)) placeholder=(t::settings_mirrors_max_age_placeholder(locale)) id="settings-mirrors-max-age";
                     }
                     div class="field" {
-                        label { (t::settings_mirrors_max_size_label(locale)) }
-                        input name="mirrors_max_size" value=(field(&settings.mirrors_max_size)) placeholder=(t::settings_mirrors_max_size_placeholder(locale));
+                        label for="settings-mirrors-max-size" { (t::settings_mirrors_max_size_label(locale)) }
+                        input name="mirrors_max_size" value=(field(&settings.mirrors_max_size)) placeholder=(t::settings_mirrors_max_size_placeholder(locale)) id="settings-mirrors-max-size";
                     }
                     div class="field" {
-                        label { (t::settings_mirrors_large_repo_threshold_label(locale)) }
+                        label for="settings-mirrors-large-repo-threshold" { (t::settings_mirrors_large_repo_threshold_label(locale)) }
                         input name="mirrors_large_repo_threshold" value=(field(&settings.mirrors_large_repo_threshold))
-                            placeholder=(t::settings_mirrors_large_repo_threshold_placeholder(locale));
+                            placeholder=(t::settings_mirrors_large_repo_threshold_placeholder(locale)) id="settings-mirrors-large-repo-threshold";
                     }
                     p { button type="submit" { (t::settings_save_button(locale)) } }
                 }

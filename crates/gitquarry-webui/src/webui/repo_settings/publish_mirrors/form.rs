@@ -271,7 +271,7 @@ pub(super) fn render_form(
                     }
                 }
             }
-            (confirm.field(locale))
+            (confirm.field(&id("reauth"), locale))
             p { button type="submit" { (if existing.is_some() { t::save_button(locale) } else { t::add_button(locale) }) } }
         }
     }

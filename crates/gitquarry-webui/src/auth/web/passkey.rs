@@ -509,10 +509,10 @@ pub(super) async fn render_section(
                     // this form could do.
                     form data-passkey="register" data-begin-url="/_account/passkeys/begin" data-finish-url="/_account/passkeys/finish" data-target=(format!("#{SECTION_ID}")) hidden {
                         (PreEscaped(csrf))
-                        (field(&t::passkey_name_label(locale), None, html! {
-                            input name="label" size="30" maxlength="64" required placeholder=(t::passkey_name_placeholder(locale));
+                        (field(Some("passkey-name"), &t::passkey_name_label(locale), None, html! {
+                            input name="label" size="30" maxlength="64" required placeholder=(t::passkey_name_placeholder(locale)) id="passkey-name";
                         }))
-                        (confirm.field(locale))
+                        (confirm.field("passkey-reauth", locale))
                         div class="field-error" data-passkey-flash hidden {}
                         button type="submit" name="kind" value="security-key" { (t::add_security_key_button(locale)) }
                         " "

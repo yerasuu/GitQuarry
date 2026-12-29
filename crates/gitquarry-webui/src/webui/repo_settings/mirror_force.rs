@@ -359,7 +359,7 @@ pub(super) fn render_panel(
                     (t::type_ref_label(locale, &d.ref_name)) " "
                     input type="text" name="force_confirm_ref" autocomplete="off" required value=[retry.map(|f| &f.force_confirm_ref)];
                 }
-                (confirm.field(locale))
+                (confirm.field(&format!("force-{}-{}-reauth", shown.mirror_id, d.ref_name), locale))
                 button type="submit" class="danger" { (t::confirm_button(locale)) }
             }
         }
