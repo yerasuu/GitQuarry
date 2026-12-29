@@ -10,7 +10,7 @@ use super::form::{
 use super::repos::{RepoChoice, RepoChoices};
 use crate::auth::web::passkey;
 use crate::auth::web::reauth::Means;
-use crate::webui::{PreEscaped, copy_button, field, render_flash, settings_section};
+use crate::webui::{PreEscaped, field, render_flash, secret_field, settings_section};
 use gitquarry_core::app::AppContext;
 use gitquarry_core::auth::access;
 use gitquarry_core::auth::domain::pat::{DEFAULT_LIFETIME_DAYS, MAX_LIFETIME_DAYS, RISK_DEFAULT_LIFETIME_DAYS};
@@ -151,7 +151,7 @@ impl Page<'_> {
 
                 @if let Some(new) = self.shown.created {
                     div class="alert alert-warn" { span class="alert-body" { (t::secret_reveal_warning(locale)) } }
-                    p { pre { (new.secret) } " " (copy_button(&new.secret, locale)) }
+                    (secret_field(&new.secret, locale))
                     @if new.administers_instance() {
                         div class="alert alert-warn" {
                             span class="alert-body" {

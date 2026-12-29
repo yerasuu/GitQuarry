@@ -19,4 +19,4 @@ pub(crate) use settings::{account_settings_page, field, settings_section};
 #[cfg(feature = "tracker")]
 pub(crate) use tabs::project_subnav;
 pub(crate) use tabs::tab_links;
-pub(crate) use widgets::copy_button;
+pub(crate) use widgets::{secret_block, secret_field};

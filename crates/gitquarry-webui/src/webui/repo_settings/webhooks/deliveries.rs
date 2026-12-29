@@ -175,7 +175,7 @@ pub(super) fn render(repo_name: &str, hook: &Webhook, log: &DeliveryLog, forms: 
             p {
                 a href=(repo_link(repo_name, "settings_webhooks", "")) { (t::back_to_webhooks(locale)) }
             }
-            p { code { (hook.target()) } " " (status_cell(hook, locale)) }
+            p { code { (hook.host()) } " " (status_cell(hook, locale)) }
             table class="list" {
                 tr {
                     th { (t::column_time(locale)) }

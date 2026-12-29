@@ -47,6 +47,15 @@ async fn enable_totp(ctx: &AppContext) {
 
 /// Starts 2FA as `alice` and returns the page and the ticket its confirm form
 /// carries.
+/// `secret` is the text of a closed `<details>`, not an attribute, with the
+/// button that copies it beside it.
+fn assert_hidden(html: &str, secret: &str) {
+    assert!(html.contains(&format!("<pre>{secret}</pre></details>")), "{html}");
+    assert!(!html.contains("<details open"), "{html}");
+    assert!(!html.contains(&format!("=\"{secret}")), "{html}");
+    assert!(html.contains("data-secret-copy"), "{html}");
+}
+
 async fn start_totp(app: &axum::Router, session: &Session) -> (String, String) {
     let html = submit(
         app,
@@ -135,7 +144,14 @@ async fn enabling_totp_shows_the_pending_secret_and_a_confirm_form() {
     let (html, enrolment) = start_totp(&app, &session).await;
     let (user, _etag) = alice(&ctx).await;
     let secret = user.totp_secret.unwrap();
-    assert!(html.contains(&format!("<code>{secret}</code>")), "{html}");
+    assert_hidden(&html, &secret);
+    // Neither the QR code nor the `otpauth:` URI is out in the open.
+    assert!(!html.contains(r#"href="otpauth:"#), "{html}");
+    let (before_qr, _) = html.split_once(r#"class="totp-qr""#).expect("a QR code");
+    assert!(before_qr.rfind("<details>") > before_qr.rfind("</details>"), "{html}");
+    let (before_uri, _) = html.split_once("otpauth://").expect("the URI for the script");
+    assert!(before_uri.ends_with("<span data-secret-uri hidden>"), "{html}");
+    assert!(before_uri.rfind("<details>") > before_uri.rfind("</details>"), "{html}");
     assert!(html.contains(r#"value="confirm_totp""#));
     assert!(!html.contains(r#"value="enable_totp""#));
     assert!(!html.contains(r#"value="disable_totp""#));
@@ -153,7 +169,7 @@ async fn enabling_totp_shows_the_pending_secret_and_a_confirm_form() {
     .await;
     assert!(html.contains("incorrect code"), "{html}");
     // Still there to be typed again, without starting over.
-    assert!(html.contains(&format!("<code>{secret}</code>")), "{html}");
+    assert_hidden(&html, &secret);
     assert!(html.contains(&enrolment), "{html}");
     assert!(!alice(&ctx).await.0.totp_enabled);
 }
@@ -223,6 +239,10 @@ async fn recovery_codes_are_shown_once_then_never_again() {
         .lines()
         .collect();
     assert_eq!(codes.len(), 10, "{html}");
+    assert_hidden(&html, &codes.join("\n"));
+    for code in &codes {
+        assert_eq!(html.matches(code).count(), 1, "{html}");
+    }
     assert!(html.contains(r#"value="regenerate_recovery_codes""#));
 
     // Without a fresh reveal, the (never-stored) plaintext just isn't there.

@@ -99,3 +99,19 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--accent); }
                    background: var(--surface); }
 #issue-shortcuts[hidden] { display: none; }
 #issue-shortcuts ul { list-style: none; margin: 0; padding: 0; }
+
+/* Secrets, hidden until asked for. The script's buttons stay away until
+   `app.js` says they can work. */
+.secret { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 8px 0; }
+.secret > details { order: 1; }
+.secret > details[open] { flex-basis: 100%; }
+.secret > details > summary { display: inline-block; list-style: none; cursor: pointer; }
+.secret > details > summary::-webkit-details-marker { display: none; }
+.secret > details > pre { white-space: pre-wrap; overflow-wrap: anywhere; user-select: all; }
+.secret > details:not([open]) .secret-hide,
+.secret > details[open] .secret-show { display: none; }
+.secret > details[open] ~ .secret-mask { display: none; }
+.secret > .secret-mask { font-family: monospace; }
+.secret > .secret-copy { order: 2; }
+html:not(.can-copy) .secret-copy,
+html:not(.has-js) .secret-open { display: none; }

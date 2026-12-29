@@ -410,14 +410,31 @@ fn render_outcome(message: Option<&str>, pending_secret: Option<&str>, locale: L
     let secret_banner = pending_secret
         .map(|s| {
             format!(
-                "<section class=\"card card-pad settings-section\"><h3>{}</h3><p>{}</p><p><code>{}</code></p></section>",
+                "<section class=\"card card-pad settings-section\"><h3>{}</h3><p>{}</p>{}</section>",
                 text(t::new_token_heading(locale)),
                 text(t::shown_once(locale)),
-                escape_html(s)
+                secret_field(s, locale)
             )
         })
         .unwrap_or_default();
     format!("{banner}{secret_banner}")
+}
+
+/// The markup of core's `webui::page_chrome::secret_field`, which this process
+/// can't call: core frames this fragment with the styles and the script that
+/// hide, show and copy it.
+fn secret_field(value: &str, locale: Locale) -> String {
+    format!(
+        "<div class=\"secret\" data-secret><details><summary class=\"btn secondary\">\
+         <span class=\"secret-show\">{show}</span><span class=\"secret-hide\">{hide}</span></summary>\
+         <pre>{value}</pre></details><span class=\"secret-mask\" aria-hidden=\"true\">••••••••••••</span>\
+         <button type=\"button\" class=\"btn secondary secret-copy\" data-secret-copy data-copied-label=\"{copied}\">{copy}</button></div>",
+        show = text(gitquarry_i18n::shared::show_secret(locale)),
+        hide = text(gitquarry_i18n::shared::hide_secret(locale)),
+        value = escape_html(value),
+        copied = text(gitquarry_i18n::shared::copied_label(locale)),
+        copy = text(gitquarry_i18n::shared::copy_button(locale)),
+    )
 }
 
 /// Same "`pub` unconditionally, the module gate is what actually matters"

@@ -19,11 +19,14 @@ saved (see Configuration), the events it is for (`push`, `issue`,
 when, and a secret. Leave the secret field empty and the server generates one
 (32 random bytes, 64 hex digits) and shows it once, on the page that answers
 the create, sent `Cache-Control: no-store`: copy it then, it is never shown
-again. A secret of your own is 16 to 128 printable ASCII characters without
+again. It stays hidden until "show" is pressed; "copy" copies it without
+showing it. A secret of your own is 16 to 128 printable ASCII characters without
 spaces and is never shown back. After that the tab only says the secret is
 configured; "rotate secret" replaces it with a new generated one, shown once
-the same way. The list shows each destination without its query, the events,
-the state and the count of failed deliveries in a row.
+the same way. The list and the deliveries page name each destination by its
+host alone, since the rest of a URL may be a credential. The full URL is hidden
+behind "show" above the edit form, whose URL field keeps the stored one when
+left blank.
 
 Creating, editing, rotating and deleting are audited as `webhook.create`,
 `webhook.update`, `webhook.rotate_secret` and `webhook.delete`, naming the

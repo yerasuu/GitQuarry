@@ -214,12 +214,16 @@ async fn a_created_token_is_shown_once_and_resolves_to_its_owner() {
     let html = post(&state, "action=create&label=peer+A&repos=alice%2Fdemo").await;
     assert!(html.contains("your new token"), "{html}");
     let secret = html
-        .split("<code>")
+        .split("<pre>")
         .nth(1)
-        .and_then(|rest| rest.split("</code>").next())
+        .and_then(|rest| rest.split("</pre>").next())
         .unwrap()
         .to_string();
     assert!(secret.starts_with("token_"));
+    assert!(html.contains(&format!("<pre>{secret}</pre></details>")), "{html}");
+    assert!(!html.contains("<details open"), "{html}");
+    assert_eq!(html.matches(&secret).count(), 1, "{html}");
+    assert!(html.contains("data-secret-copy"), "{html}");
 
     let (owner, token) = access::resolve_by_token(state.backend.as_ref(), &state.cipher, &secret)
         .await
@@ -402,14 +406,7 @@ async fn an_action_that_worked_says_so_and_shows_the_secret_when_the_page_fails(
     assert_eq!(page.status, StatusCode::SERVICE_UNAVAILABLE, "{}", page.body);
     assert_eq!(page.headers["cache-control"], "no-store");
     assert!(page.body.contains("token created."), "{}", page.body);
-    let secret = page
-        .body
-        .split("<code>")
-        .nth(1)
-        .unwrap()
-        .split("</code>")
-        .next()
-        .unwrap();
+    let secret = page.body.split("<pre>").nth(1).unwrap().split("</pre>").next().unwrap();
     assert!(
         access::resolve_by_token(state.backend.as_ref(), &state.cipher, secret)
             .await

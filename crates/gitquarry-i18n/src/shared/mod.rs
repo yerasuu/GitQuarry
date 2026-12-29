@@ -75,7 +75,23 @@ msg!(
 );
 
 msg!(
-    /// `webui::page_chrome::copy_button`'s resting label.
+    /// The button that uncovers a hidden secret.
+    show_secret() {
+        Locale::Es => "mostrar",
+        Locale::En => "show",
+    }
+);
+
+msg!(
+    /// The same button once the secret is uncovered.
+    hide_secret() {
+        Locale::Es => "ocultar",
+        Locale::En => "hide",
+    }
+);
+
+msg!(
+    /// The copy button of a hidden secret, before it is pressed.
     copy_button() {
         Locale::Es => "copiar",
         Locale::En => "copy",
@@ -83,9 +99,9 @@ msg!(
 );
 
 msg!(
-    /// `webui::page_chrome::copy_button`'s label for the brief window right
-    /// after a successful `navigator.clipboard.writeText` (see `app.js`'s
-    /// `[data-copy]` handler) — swapped back to `copy_button` after ~1.2s.
+    /// The copy button's label for the brief window right after a successful
+    /// `navigator.clipboard.writeText` (see `app.js`'s `[data-secret-copy]`
+    /// handler), swapped back to `copy_button` after ~1.2s.
     copied_label() {
         Locale::Es => "copiado",
         Locale::En => "copied",

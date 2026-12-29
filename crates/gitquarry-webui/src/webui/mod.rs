@@ -185,9 +185,9 @@ pub(crate) use page_chrome::project_subnav;
 // same cross-crate reason as `layout` above: `gitquarry-server`'s `serve::run`
 // calls the former once at startup, right after resolving `ServerSettings`.
 pub(crate) use page_chrome::{
-    HeaderExtras, account_settings_page, admin_header, breadcrumbs, copy_button, federation_ui_active, field,
-    header_bar, owner_is_linkable, permission_badge_class, permission_label, repo_title_bar, settings_section,
-    tab_links, topic_badges, tracker_ui_active,
+    HeaderExtras, account_settings_page, admin_header, breadcrumbs, federation_ui_active, field, header_bar,
+    owner_is_linkable, permission_badge_class, permission_label, repo_title_bar, secret_block, secret_field,
+    settings_section, tab_links, topic_badges, tracker_ui_active,
 };
 pub use page_chrome::{init_source_link, resolve_source_link_href};
 pub(crate) use raw_link::{github_raw_link, raw_link};

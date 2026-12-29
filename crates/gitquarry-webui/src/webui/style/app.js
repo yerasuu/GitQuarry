@@ -28,12 +28,10 @@
 // `HttpOnly`, it couldn't anyway). `data-live-search` never needs one -- listing repos
 // has no side effect to protect.
 //
-// A third, unrelated shape: `[data-copy]` (see `page_chrome::copy_button`)
-// -- click writes the attribute's value to the clipboard and briefly swaps
-// the button's own text for `data-copied-label`. Nothing to progressively
-// enhance here (there's no non-JS fallback for "copy to clipboard"), so
-// this one's just additive: the value is already visible as plain text
-// next to the button either way.
+// A third, unrelated shape: `[data-secret-copy]` (see `page_chrome::secret_field`)
+// -- click writes the hidden value to the clipboard, without uncovering it,
+// and briefly swaps the button's own text for `data-copied-label`. Without
+// this file the value is still behind its `<details>`; only copying is lost.
 //
 // A fourth: `[data-toggle-rows]` (`annotated_diff.rs`'s per-hunk collapse)
 // -- click flips `hidden` on every `tr[data-rows-group]` sharing its value
@@ -488,13 +486,22 @@ document.addEventListener("click", (event) => {
   });
 });
 
+// Hidden secrets (`page_chrome::secret_field`): the value is the text of a
+// closed `<details>`. These classes uncover the buttons that need scripts; the
+// clipboard also needs a secure context.
+document.documentElement.classList.add("has-js");
+if (window.isSecureContext && navigator.clipboard) {
+  document.documentElement.classList.add("can-copy");
+}
+
 document.addEventListener("click", (event) => {
-  const btn = event.target.closest("[data-copy]");
+  const btn = event.target.closest("[data-secret-copy]");
   if (!btn) {
     return;
   }
+  const value = btn.closest("[data-secret]").querySelector("details > pre").textContent;
   navigator.clipboard
-    .writeText(btn.dataset.copy)
+    .writeText(value.replace(/\n+$/, ""))
     .then(() => {
       const original = btn.textContent;
       btn.textContent = btn.dataset.copiedLabel || original;
@@ -505,10 +512,55 @@ document.addEventListener("click", (event) => {
       }, 1200);
     })
     .catch((err) => {
-      console.error("gitquarry: clipboard write failed", err);
+      console.error("gitquarry: clipboard write failed", err.name);
       showErrorToast();
     });
 });
+
+document.addEventListener("click", (event) => {
+  const btn = event.target.closest("[data-secret-open]");
+  if (!btn) {
+    return;
+  }
+  const uri = btn.closest("[data-secret]").querySelector("[data-secret-uri]").textContent;
+  if (uri.startsWith("otpauth://")) {
+    window.location.assign(uri);
+  }
+});
+
+const SECRET_SHOWN_MS = 30000;
+const secretTimers = new WeakMap();
+
+// `toggle` doesn't bubble: capturing also covers fragments swapped in later.
+document.addEventListener(
+  "toggle",
+  (event) => {
+    const details = event.target;
+    if (!details.matches("[data-secret] > details")) {
+      return;
+    }
+    clearTimeout(secretTimers.get(details));
+    if (details.open) {
+      secretTimers.set(details, setTimeout(() => (details.open = false), SECRET_SHOWN_MS));
+    }
+  },
+  true,
+);
+
+function hideSecrets() {
+  document.querySelectorAll("[data-secret] > details[open]").forEach((details) => {
+    details.open = false;
+  });
+}
+
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) {
+    hideSecrets();
+  }
+});
+window.addEventListener("blur", hideSecrets);
+// A page restored from the back/forward cache comes back as it was left.
+window.addEventListener("pagehide", hideSecrets);
 
 // Per-hunk diff collapse (`annotated_diff.rs`'s `.hunk-toggle`). Not
 // `styler`'s `collapse.js`: that wraps content in a `<div class="collapse">`,

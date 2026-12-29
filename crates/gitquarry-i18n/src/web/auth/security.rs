@@ -95,6 +95,7 @@ msg!(totp_scan_hint() {
     Locale::Es => "Escanea o copia este secreto en tu app de autenticación y confirma con un código.",
     Locale::En => "Scan or copy this secret into your authenticator app, then confirm with a code.",
 });
+msg!(show_qr_button() { Locale::Es => "mostrar código QR", Locale::En => "show QR code" });
 msg!(totp_open_app_link() {
     Locale::Es => "abrir en la app de autenticación",
     Locale::En => "open in the authenticator app",

@@ -17,7 +17,8 @@ use super::{login, passkey, reauth};
 use crate::webui::PreEscaped;
 use crate::webui::{
     AppError, Flash, State_, account_settings_page, csrf_field, effective_locale, federation_ui_active, field,
-    layout_for_viewer, non_empty, render_flash, require_csrf, require_login, settings_section,
+    layout_for_viewer, non_empty, render_flash, require_csrf, require_login, secret_block, secret_field,
+    settings_section,
 };
 use axum::extract::{Form, State};
 use axum::http::HeaderMap;
@@ -424,11 +425,18 @@ fn render_security_page(
             } @else if let Some(Pending { secret, ticket }) = pending {
                 @let uri = totp::otpauth_uri("gitquarry", &user.username, secret);
                 p class="muted" { (t::totp_scan_hint(locale)) }
-                @if let Some(svg) = totp::qr_svg(&uri) {
-                    div class="totp-qr" { (PreEscaped(svg)) }
-                }
-                p { code { (secret) } }
-                p { a href=(uri) { (t::totp_open_app_link(locale)) } }
+                // The `otpauth:` URI carries the secret, so it is no `href`:
+                // link checkers and extensions read those.
+                (secret_block(&t::show_qr_button(locale), html! {
+                    @if let Some(svg) = totp::qr_svg(&uri) {
+                        div class="totp-qr" { (PreEscaped(svg)) }
+                    }
+                    span data-secret-uri hidden { (uri) }
+                    button type="button" class="btn secondary secret-open" data-secret-open {
+                        (t::totp_open_app_link(locale))
+                    }
+                }, locale))
+                (secret_field(secret, locale))
                 form method="post" action=(action_url) data-async data-async-target="#security-body" {
                     (PreEscaped(csrf))
                     input type="hidden" name="security_action" value="confirm_totp";
@@ -456,7 +464,7 @@ fn render_security_page(
             (settings_section(&t::recovery_codes_heading(locale), None, html! {
                 @if let Some(codes) = revealed_recovery_codes {
                     div class="alert alert-warn" { span class="alert-body" { (t::recovery_codes_reveal_warning(locale)) } }
-                    pre { @for code in codes { (code) "\n" } }
+                    (secret_field(&codes.join("\n"), locale))
                 }
                 p class="muted" { (t::recovery_codes_remaining_hint(locale, user.totp_recovery_codes.len())) }
                 form method="post" action=(action_url) data-async data-async-target="#security-body" data-confirm=(t::regenerate_recovery_codes_confirm(locale)) {

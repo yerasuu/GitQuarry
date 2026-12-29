@@ -12,6 +12,12 @@ msg!(prose() {
 msg!(none_hint() { Locale::Es => "(sin webhooks)", Locale::En => "(no webhooks yet)" });
 msg!(add_heading() { Locale::Es => "nuevo webhook", Locale::En => "new webhook" });
 msg!(field_url() { Locale::Es => "URL", Locale::En => "URL" });
+msg!(field_new_url() { Locale::Es => "nueva URL", Locale::En => "new URL" });
+msg!(url_placeholder() {
+    Locale::Es => "en blanco para conservar la actual",
+    Locale::En => "blank to keep the current one",
+});
+msg!(current_url() { Locale::Es => "URL actual", Locale::En => "current URL" });
 msg!(field_events() { Locale::Es => "eventos", Locale::En => "events" });
 msg!(event_push() { Locale::Es => "push", Locale::En => "push" });
 msg!(event_issue() { Locale::Es => "tareas", Locale::En => "tasks" });

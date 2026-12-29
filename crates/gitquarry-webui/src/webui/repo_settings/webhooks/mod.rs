@@ -14,7 +14,7 @@ pub(crate) use deliveries::{DeliveryLog, fetch_delivery_log};
 use super::{FlashOutcome, FormChrome, RepoConfForm};
 use crate::auth::web::reauth;
 use crate::webui::PreEscaped;
-use crate::webui::{AppError, copy_button, repo_link, settings_section};
+use crate::webui::{AppError, repo_link, secret_field, settings_section};
 use axum::http::HeaderMap;
 use gitquarry_core::domain::webhook::{self, Issued, NewWebhook, SecretChoice, WebhookChanges, WebhookError};
 use gitquarry_core::webhooks::delivery::DISABLED_REASON;
@@ -83,8 +83,23 @@ pub(super) async fn save_webhook(
     };
     match form.action.as_str() {
         "edit_webhook" => {
+            // The form never carries the stored URL: blank keeps it.
+            let kept;
+            let url = match form.webhook_url.trim() {
+                "" => match webhook::get(ctx, uid, &id).await {
+                    Ok(hook) => {
+                        kept = hook.url;
+                        &kept
+                    }
+                    Err(e) => {
+                        confirmed.give_back_if(ctx, wrote_nothing(&e)).await;
+                        return refused(e, locale);
+                    }
+                },
+                typed => typed,
+            };
             let changes = WebhookChanges {
-                url: form.webhook_url.trim(),
+                url,
                 events: events(form),
                 active: !form.webhook_active.is_empty(),
             };
@@ -282,7 +297,8 @@ pub(super) fn render_webhooks_section(
         (settings_section(&t::heading(locale), Some(&t::prose(locale)), html! {
             @if let Some(shown) = shown_secret {
                 div class="alert alert-warn" { span class="alert-body" { (t::secret_reveal_warning(locale)) } }
-                p { code { (shown.id) } " " pre { (shown.secret.expose()) } " " (copy_button(shown.secret.expose(), locale)) }
+                p { code { (shown.id) } }
+                (secret_field(shown.secret.expose(), locale))
             }
             table class="list" {
                 tr {
@@ -298,7 +314,7 @@ pub(super) fn render_webhooks_section(
                 }
                 @for hook in hooks {
                     tr {
-                        td { code { (hook.target()) } }
+                        td { code { (hook.host()) } }
                         td { (hook.events.iter().map(|e| event_label(*e, locale)).collect::<Vec<_>>().join(", ")) }
                         td { (status_cell(hook, locale)) }
                         td { (t::secret_configured(locale)) }
@@ -334,7 +350,7 @@ pub(super) fn render_webhooks_section(
                 input type="hidden" name="conf_action" value="add_webhook";
                 div class="field" {
                     label for="webhook-new-url" { (t::field_url(locale)) }
-                    input name="webhook_url" type="url" size="60" required value=(retry_add.map_or("", |f| f.webhook_url.as_str())) placeholder="https://" id="webhook-new-url";
+                    (url_input("webhook-new-url", retry_add.map_or("", |f| f.webhook_url.as_str()), "https://", true))
                 }
                 (render_event_boxes(|event| retry_add.map_or(event == WebhookEvent::Push, |f| !event_field(f, event).is_empty()), locale))
                 // Never refilled from a retried submit: the secret only ever
@@ -352,24 +368,35 @@ pub(super) fn render_webhooks_section(
 
 fn render_edit_form(action: &str, hook: &Webhook, retry: Option<&RepoConfForm>, forms: FormChrome<'_>) -> Html {
     let FormChrome { csrf, confirm, locale } = forms;
-    let url = retry.map_or(hook.url.as_str(), |f| f.webhook_url.as_str());
     let active = retry.map_or(hook.active, |f| !f.webhook_active.is_empty());
     // One edit form per webhook on the page, so ids carry the webhook's.
     let url_id = format!("webhook-{}-url", hook.id);
     html! {
+        p class="muted" { (t::current_url(locale)) }
+        (secret_field(&hook.url, locale))
         form method="post" action=(action) data-async data-async-target="#repo-settings-body" {
             (PreEscaped(csrf))
             input type="hidden" name="conf_action" value="edit_webhook";
             input type="hidden" name="webhook_id" value=(hook.id);
             div class="field" {
-                label for=(url_id) { (t::field_url(locale)) }
-                input name="webhook_url" type="url" size="60" required value=(url) id=(url_id);
+                label for=(url_id) { (t::field_new_url(locale)) }
+                (url_input(&url_id, retry.map_or("", |f| f.webhook_url.as_str()), &t::url_placeholder(locale), false))
             }
             (render_event_boxes(|event| retry.map_or(hook.events.contains(&event), |f| !event_field(f, event).is_empty()), locale))
             (super::checkbox("webhook_active", active, &t::field_active(locale)))
             (confirm.field(&format!("webhook-{}-reauth", hook.id), locale))
             button type="submit" { (t::save_button(locale)) }
         }
+    }
+}
+
+/// A destination may carry a credential, so one typed into a refused save
+/// comes back masked.
+fn url_input(id: &str, typed: &str, placeholder: &str, required: bool) -> Html {
+    let kind = if typed.is_empty() { "url" } else { "password" };
+    html! {
+        input name="webhook_url" type=(kind) autocomplete="off" size="60" required[required]
+            value=[(!typed.is_empty()).then_some(typed)] placeholder=(placeholder) id=(id);
     }
 }
 

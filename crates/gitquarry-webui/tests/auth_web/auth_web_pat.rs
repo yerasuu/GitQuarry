@@ -114,6 +114,20 @@ async fn create_and_revoke_share_one_async_target() {
     assert!(fragment.contains(r#"value="revoke""#), "{fragment}");
     let secret = revealed_secret(&fragment).to_string();
     assert!(!secret.is_empty());
+    // Written once, behind a closed `<details>`, and in no attribute.
+    assert!(
+        fragment.contains(&format!("<pre>{secret}</pre></details>")),
+        "{fragment}"
+    );
+    assert!(!fragment.contains("<details open"), "{fragment}");
+    assert_eq!(fragment.matches(&secret).count(), 1, "{fragment}");
+    assert!(fragment.contains("data-secret-copy"), "{fragment}");
+    assert!(
+        response.headers[header::CACHE_CONTROL]
+            .to_str()
+            .unwrap()
+            .contains("no-store")
+    );
 
     // Shown once: a later visit lists the token but never its secret.
     let html = pat_page(&app, &session).await;

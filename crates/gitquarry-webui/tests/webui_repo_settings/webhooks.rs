@@ -38,6 +38,12 @@ fn shown_secrets(body: &str) -> Vec<String> {
         .collect()
 }
 
+/// Every mention of `url` is the text of a closed `<details>`.
+fn no_url_in_the_open(body: &str, url: &str) -> bool {
+    let hidden = format!("<pre>{url}</pre></details>");
+    !body.contains("<details open") && body.matches(url).count() == body.matches(&hidden).count()
+}
+
 async fn hooks(gq: &Instance) -> Vec<Webhook> {
     webhook::list(&gq.ctx, &gq.resolved().await.uid).await.unwrap()
 }
@@ -103,11 +109,10 @@ async fn a_generated_secret_shows_once_uncached_and_never_again() {
     assert!(!page.body.contains(&shown[0]));
     assert!(shown_secrets(&page.body).is_empty());
     assert!(page.body.contains("configured"), "{}", page.body);
-    assert!(
-        page.body.contains("<code>93.184.216.34/hooks/in</code>"),
-        "{}",
-        page.body
-    );
+    // The list names the host alone; the rest of the URL may be a credential,
+    // so it is only behind a closed `<details>`.
+    assert!(page.body.contains("<code>93.184.216.34</code>"), "{}", page.body);
+    assert!(no_url_in_the_open(&page.body, URL), "{}", page.body);
 
     // The async form submit gets the same one-time answer.
     let again = save_async(&gq, &alice, &create_fields("https://93.184.216.34/second")).await;
@@ -480,4 +485,45 @@ async fn a_change_is_audited_when_an_archived_secret_stays_in_the_bucket() {
     assert_eq!(left.len(), 1);
     assert_eq!(left[0].id, rotated.id);
     assert_ne!(stored_secret(&gq, &rotated).await, secret);
+}
+
+#[tokio::test]
+async fn an_edit_with_a_blank_url_keeps_the_stored_one() {
+    let gq = Instance::new().await;
+    let alice = gq.login("alice").await;
+    gq.save(&alice, &create_fields(URL)).await;
+    let id = hooks(&gq).await[0].id.to_string();
+
+    let page = gq
+        .save(
+            &alice,
+            &[
+                ("conf_action", "edit_webhook"),
+                ("reauth", PASSWORD),
+                ("webhook_id", &id),
+                ("webhook_url", ""),
+                ("webhook_issue", "1"),
+            ],
+        )
+        .await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    let after = hooks(&gq).await.remove(0);
+    assert_eq!(after.url, URL);
+    assert_eq!(after.events, [WebhookEvent::Issue].into_iter().collect());
+    assert!(
+        page.body.contains(&format!("<pre>{URL}</pre></details>")),
+        "{}",
+        page.body
+    );
+    assert!(no_url_in_the_open(&page.body, URL), "{}", page.body);
+
+    let log = gq
+        .get(
+            &format!("{}&deliveries={id}", settings_url("settings_webhooks")),
+            Some(&alice),
+        )
+        .await;
+    assert_eq!(log.status, StatusCode::OK);
+    assert!(!log.body.contains("query-marker-366"), "{}", log.body);
+    assert!(!log.body.contains("hooks/in"), "{}", log.body);
 }
