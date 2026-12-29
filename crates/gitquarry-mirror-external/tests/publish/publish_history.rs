@@ -16,7 +16,7 @@ use gitquarry_mirror_external::publish::run::publish_mirror_now;
 use gitquarry_mirror_external::publish::{
     self, IdentityMapping, MirrorToken, PublishMirror, PublishMode, UnmappedPolicy,
 };
-use gitquarry_test_support::interrupted::{Before, Interrupted, archived_meanwhile};
+use gitquarry_test_support::interrupted::{Before, Interrupted, archived_meanwhile, deleted_meanwhile};
 use gitquarry_test_support::{Work, ctx, git, set_archived};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -912,4 +912,27 @@ async fn a_confirmed_bump_forces_nothing_while_the_repo_is_archived() {
     let run = fx.publish().await.unwrap();
     assert!(run.forced);
     assert_ne!(fx.public_head().await.as_deref(), Some(old.as_str()));
+}
+
+#[tokio::test]
+async fn a_repo_deleted_while_its_history_is_rewritten_is_not_published() {
+    let fx = Fixture::new().await;
+    start(&fx).await;
+    fx.work.push(&fx.repo, "refs/heads/main").await;
+    let scratch = tempfile::tempdir().unwrap();
+    // The first look is the one that lets the run start.
+    let looks = AtomicUsize::new(0);
+    let (server, repo, deleting) = deleted_meanwhile(&fx.ctx, &fx.repo.uid, scratch.path(), move || {
+        looks.fetch_add(1, Ordering::SeqCst) > 0
+    });
+
+    let refused = publish_mirror_now(&server, &repo, &fx.mirror).await.unwrap_err();
+
+    assert!(deleting.happened().await);
+    assert!(refused.to_string().contains("restore it first"), "{refused:#}");
+    assert_eq!(fx.public_head().await, None);
+
+    gitquarry_core::domain::repo::restore(&fx.ctx, &fx.repo).await.unwrap();
+    fx.publish().await.unwrap();
+    assert!(fx.public_head().await.is_some());
 }

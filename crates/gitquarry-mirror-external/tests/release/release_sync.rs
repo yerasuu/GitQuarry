@@ -15,7 +15,7 @@ use gitquarry_mirror_external::publish::MirrorToken;
 use gitquarry_mirror_external::release_link;
 use gitquarry_mirror_external::releases::{self, ReleaseSide, ReleaseSkip};
 use gitquarry_test_support::fake_github::FakeGitHub;
-use gitquarry_test_support::interrupted::archived_meanwhile;
+use gitquarry_test_support::interrupted::{archived_meanwhile, deleted_meanwhile};
 use gitquarry_test_support::{Work, ctx, git};
 use std::time::Duration;
 
@@ -769,6 +769,34 @@ async fn a_repo_archived_during_the_sweep_publishes_no_further_release() {
     assert_eq!(stored.release_status.get("v2"), None);
 
     gitquarry_test_support::set_archived(&w.ctx, &w.repo, false).await;
+    w.sweep().await;
+    assert_eq!(w.fake.releases().len(), 2);
+    assert_eq!(w.stored().await.last_error, None);
+}
+
+#[tokio::test]
+async fn a_repo_deleted_during_the_sweep_publishes_no_further_release() {
+    let w = world(&[]).await;
+    git(w._work.path(), &["tag", "v2"]).await;
+    w._work.push(&w.repo, "refs/heads/main").await;
+    w.local_release("v1", "One", false).await;
+    w.local_release("v2", "Two", false).await;
+    let scratch = tempfile::tempdir().unwrap();
+    let fake = w.fake.clone();
+    let (server, repo, deleting) =
+        deleted_meanwhile(&w.ctx, &w.repo.uid, scratch.path(), move || !fake.releases().is_empty());
+
+    engine::sync_repo_mirrors(&server, &repo, SyncTrigger::Sweep)
+        .await
+        .unwrap();
+
+    assert!(deleting.happened().await);
+    assert_eq!(w.fake.releases().len(), 1);
+    let stored = w.stored().await;
+    assert_eq!(stored.last_notice, Some(SyncNotice::Deleted));
+    assert_eq!(stored.release_status.get("v2"), None);
+
+    gitquarry_core::domain::repo::restore(&w.ctx, &w.repo).await.unwrap();
     w.sweep().await;
     assert_eq!(w.fake.releases().len(), 2);
     assert_eq!(w.stored().await.last_error, None);

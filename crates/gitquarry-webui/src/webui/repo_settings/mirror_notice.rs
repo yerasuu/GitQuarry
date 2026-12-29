@@ -43,6 +43,7 @@ pub(super) fn text(notice: &SyncNotice, locale: Locale) -> Option<String> {
             t::notice_rate_limited(locale, &gitquarry_core::storage::audit::format_unix_secs(*until))
         }
         SyncNotice::Archived => t::notice_archived(locale),
+        SyncNotice::Deleted => t::notice_deleted(locale),
         SyncNotice::Unknown => return None,
     })
 }

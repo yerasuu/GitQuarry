@@ -395,6 +395,10 @@ msg!(notice_archived() {
     Locale::Es => "el repo está archivado: el mirror no se sincroniza hasta desarchivarlo",
     Locale::En => "the repo is archived: the mirror isn't synced until it is unarchived",
 });
+msg!(notice_deleted() {
+    Locale::Es => "el repo está borrado: el mirror no se sincroniza hasta restaurarlo",
+    Locale::En => "the repo is deleted: the mirror isn't synced until it is restored",
+});
 msg!(notice_and_more(list: &str, more: usize) {
     Locale::Es => "{list} y {more} más",
     Locale::En => "{list} and {more} more",

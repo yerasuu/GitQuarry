@@ -1,17 +1,21 @@
-//! Nothing is written to a remote while the repo is archived: no push, no
-//! deletion, no release and no merge request, whoever asks and however long
-//! ago the run started. A run that starts on an archived repo waits for it to
-//! be unarchived; one under way asks again, past the read cache, right before
-//! each write, and stops at the first one refused. Nothing it left undone is
-//! recorded as a failure of a ref, a release or a merge request, so the first
-//! run after unarchiving carries on from there.
+//! Nothing is written to a remote while the repo is archived or deleted: no
+//! push, no deletion, no release and no merge request, whoever asks and however
+//! long ago the run started. A run that starts on such a repo waits for it to
+//! be unarchived or restored; one under way asks again, past the read cache,
+//! right before each write, and stops at the first one refused. Nothing it left
+//! undone is recorded as a failure of a ref, a release or a merge request, so
+//! the first run afterwards carries on from there.
+//!
+//! The question is asked by uid, so another repo that took the name of a purged
+//! one answers nothing for it.
 //!
 //! What is left is the window between that question and the write itself: a
-//! write already on its way when the repo is archived still lands.
+//! write already on its way when the repo is archived or deleted still lands.
 
 use crate::notice::SyncNotice;
 use anyhow::Result;
 use gitquarry_core::app::ResolvedRepo;
+use gitquarry_core::storage::entities::RepoConfig;
 use gitquarry_forge_clients::{
     Conditional, DeleteOutcome, DownloadedAsset, ForgeApi, MrPatch, NewRemoteMr, ReleaseApi, ReleaseCaps,
     ReleaseFields, RemoteAsset, RemoteComment, RemoteMr, RemoteRelease,
@@ -24,8 +28,10 @@ use tokio::io::AsyncRead;
 #[derive(Debug, PartialEq)]
 pub(crate) enum WritesRefused {
     Archived,
+    /// Soft-deleted, a purge under way included.
+    Deleted,
     /// The repo's config couldn't be read, for this reason, so nothing says
-    /// that it may.
+    /// that it may. A purged repo has none.
     Unread(String),
 }
 
@@ -35,15 +41,42 @@ impl WritesRefused {
     pub(crate) fn of(e: &anyhow::Error) -> Option<&Self> {
         e.chain().find_map(|cause| cause.downcast_ref())
     }
+
+    /// What `config` refuses. Deleted comes first: unarchiving wouldn't help.
+    pub(crate) fn by(config: &RepoConfig) -> Option<Self> {
+        if config.deleted_at.is_some() {
+            Some(Self::Deleted)
+        } else if config.archived {
+            Some(Self::Archived)
+        } else {
+            None
+        }
+    }
+
+    /// What a mirror whose sync waits because of this says.
+    pub(crate) fn outcome(&self) -> (String, Option<SyncNotice>) {
+        match self {
+            Self::Archived => (
+                "the repo is archived: the mirror isn't synced until it is unarchived".to_string(),
+                Some(SyncNotice::Archived),
+            ),
+            Self::Deleted => (
+                "the repo is deleted: the mirror isn't synced until it is restored".to_string(),
+                Some(SyncNotice::Deleted),
+            ),
+            Self::Unread(_) => (self.to_string(), None),
+        }
+    }
 }
 
 impl std::fmt::Display for WritesRefused {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Archived => f.write_str("the repo is archived and read-only: unarchive it first"),
+            Self::Deleted => f.write_str("the repo is deleted: restore it first"),
             Self::Unread(error) => write!(
                 f,
-                "couldn't read whether the repo is archived, so nothing is written to the remote: {error}"
+                "couldn't read whether the repo is archived or deleted, so nothing is written to the remote: {error}"
             ),
         }
     }
@@ -52,32 +85,23 @@ impl std::fmt::Display for WritesRefused {
 impl std::error::Error for WritesRefused {}
 
 /// Whether a remote of `resolved` may be written to now, asked past the read
-/// cache: another process may have just archived it.
+/// cache: another process may have just archived or deleted it.
 pub(crate) async fn allow_writes(resolved: &ResolvedRepo) -> Result<(), WritesRefused> {
     match resolved.remote.get_repo_config_uncached().await {
-        Ok(config) if config.archived => Err(WritesRefused::Archived),
-        Ok(_) => Ok(()),
+        Ok(config) => WritesRefused::by(&config).map_or(Ok(()), Err),
         Err(e) => Err(WritesRefused::Unread(without_contents(&e))),
     }
 }
 
-/// What a mirror whose sync waits for its repo to be unarchived says.
-pub(crate) fn paused() -> (String, Option<SyncNotice>) {
-    (
-        "the repo is archived: the mirror isn't synced until it is unarchived".to_string(),
-        Some(SyncNotice::Archived),
-    )
-}
-
 /// A forge's client whose writes fail with [`WritesRefused`], nothing sent,
-/// while the repo is archived. Reads always go through.
-pub(crate) struct WhileUnarchived<'a, A> {
+/// while the repo is archived or deleted. Reads always go through.
+pub(crate) struct WhileWritable<'a, A> {
     pub(crate) resolved: &'a ResolvedRepo,
     pub(crate) api: A,
 }
 
 #[async_trait::async_trait]
-impl ForgeApi for WhileUnarchived<'_, Box<dyn ForgeApi>> {
+impl ForgeApi for WhileWritable<'_, Box<dyn ForgeApi>> {
     async fn list_merge_requests(&self, since: Option<&str>) -> Result<Vec<RemoteMr>> {
         self.api.list_merge_requests(since).await
     }
@@ -112,7 +136,7 @@ impl ForgeApi for WhileUnarchived<'_, Box<dyn ForgeApi>> {
 }
 
 #[async_trait::async_trait]
-impl ReleaseApi for WhileUnarchived<'_, Box<dyn ReleaseApi>> {
+impl ReleaseApi for WhileWritable<'_, Box<dyn ReleaseApi>> {
     async fn list_releases(&self, etag: Option<&str>) -> Result<Conditional<Vec<RemoteRelease>>> {
         self.api.list_releases(etag).await
     }

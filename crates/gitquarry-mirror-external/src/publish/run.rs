@@ -42,8 +42,8 @@ use tracing::{debug, info, warn};
 /// # Errors
 ///
 /// Whatever stopped the run from publishing: a gate, a public branch moved
-/// by somebody else, the remote, the repo archived meanwhile. The run is
-/// recorded either way. Or the repo is archived already, or another server on
+/// by somebody else, the remote, the repo archived or deleted meanwhile. The run
+/// is recorded either way. Or the repo is archived or deleted already, or another server on
 /// the same bucket kept its mirrors to itself ([`crate::sweep_lease`]), and
 /// then nothing ran.
 pub async fn publish_mirror_now(
@@ -65,8 +65,9 @@ pub async fn publish_mirror_now(
 
 /// The periodic sweep's half: every enabled publish mirror of one repo, one
 /// at a time. A mirror failing is recorded on it and logged, never a reason
-/// to skip the others. While the repo is archived nothing is published and
-/// nothing recorded; the first sweep after unarchiving publishes what is due.
+/// to skip the others. While the repo is archived or deleted nothing is
+/// published and nothing recorded; the first sweep after unarchiving or
+/// restoring it publishes what is due.
 ///
 /// # Errors
 ///

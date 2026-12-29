@@ -15,7 +15,7 @@
 //!   compare-and-swap on the manifest against the local pin, through the
 //!   repo's own push policy (`InboundGate`).
 //!
-//! Nothing is forced in an archived repo, and protected branches and tags are
+//! Nothing is forced in an archived or deleted repo, and protected branches and tags are
 //! never forced, in either direction; neither is a ref outside the mirror's
 //! patterns or a side the mirror's direction can't write. The only other caller is a sync whose mirror sets a
 //! conflict level other than `Manual` (#298, `engine::sync_mirror_once`): it
@@ -155,6 +155,8 @@ pub enum ForceRefused {
     Policy(String),
     /// The repo is archived: neither side is forced, the forge's included.
     Archived,
+    /// The repo is deleted: neither side is forced, the forge's included.
+    Deleted,
 }
 
 impl fmt::Display for ForceRefused {
@@ -170,6 +172,7 @@ impl fmt::Display for ForceRefused {
             Self::Capped { cap } => write!(f, "this mirror already forced {cap} refs in the last 24 hours"),
             Self::Policy(reason) => write!(f, "refused by this repo's own policy: {reason}"),
             Self::Archived => f.write_str("the repo is archived and read-only: unarchive it first"),
+            Self::Deleted => f.write_str("the repo is deleted: restore it first"),
         }
     }
 }
@@ -215,7 +218,7 @@ impl ForcePreview {
 }
 
 /// Every check of a force, without writing anything: the ref in the mirror's
-/// patterns, the direction, the repo not archived, protection, the cap, both
+/// patterns, the direction, the repo not archived nor deleted, protection, the cap, both
 /// sides present and different (and, with pins, unmoved), a branch's two commits diverged
 /// (neither an ancestor of the other), and for
 /// [`ForceDirection::RemoteWins`] the repo's push policy. Fetches the remote
@@ -392,10 +395,13 @@ struct Prepared {
 ///
 /// # Errors
 ///
-/// [`ForceRefused::Archived`] or [`ForceRefused::Protected`]; the repo's config
+/// [`ForceRefused::Deleted`], [`ForceRefused::Archived`] or [`ForceRefused::Protected`]; the repo's config
 /// or refs can't be read.
 async fn unprotected_is_head(resolved: &ResolvedRepo, ref_name: &str) -> Result<bool> {
     let config = resolved.remote.get_repo_config_uncached().await?;
+    if config.deleted_at.is_some() {
+        return Err(ForceRefused::Deleted.into());
+    }
     if config.archived {
         return Err(ForceRefused::Archived.into());
     }

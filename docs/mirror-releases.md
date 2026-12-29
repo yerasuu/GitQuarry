@@ -28,6 +28,9 @@ queued deletion can be approved. A repo archived during a sync gets nothing
 further written to the forge. The first sync after unarchiving carries on, an
 asset whose replacement was cut halfway included.
 
+A deleted repo syncs no release either, and one deleted during a sync gets
+nothing further written to the forge. Restoring it carries on the same way.
+
 ## What syncs, per provider
 
 | Provider | Releases | Assets | Draft | Prerelease |

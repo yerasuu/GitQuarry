@@ -881,3 +881,21 @@ async fn a_ref_restored_on_the_forge_stays_when_this_repo_has_just_lost_it() {
     assert!(f.sync().await.deletions_applied.is_empty());
     assert_eq!(f.remote(BRANCH).await, Some(h.b));
 }
+
+#[tokio::test]
+async fn a_deleted_repo_gets_no_deleted_ref_put_back_on_the_forge() {
+    let h = history().await;
+    let f = Fixture::new(&h, SyncDirection::PushOnly).await;
+    f.deleted_here(&[BRANCH]).await;
+    gitquarry_core::domain::repo::delete(&f.ctx, &f.repo, "").await.unwrap();
+
+    assert_eq!(
+        refused(f.restore(DeletionSide::Remote, BRANCH).await),
+        RestoreRefused::Deleted
+    );
+    assert_eq!(f.remote(BRANCH).await, None);
+
+    gitquarry_core::domain::repo::restore(&f.ctx, &f.repo).await.unwrap();
+    f.restore(DeletionSide::Remote, BRANCH).await.unwrap();
+    assert_eq!(f.remote(BRANCH).await, Some(h.b.clone()));
+}

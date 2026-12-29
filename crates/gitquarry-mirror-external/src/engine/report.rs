@@ -1,6 +1,7 @@
 //! What one mirror's ref sweep did.
 
 use crate::access::RefSyncStatus;
+use crate::archived::WritesRefused;
 use crate::notice::SyncNotice;
 use crate::ref_state::RefChanges;
 use anyhow::Result;
@@ -64,9 +65,26 @@ pub struct SyncReport {
     /// The repo is archived, or was while the run was under way: what it
     /// hadn't written by then waits, with no status of its own.
     pub archived: bool,
+    /// The same for a deleted repo, until it is restored.
+    pub repo_deleted: bool,
 }
 
 impl SyncReport {
+    /// Notes that what is left waits because of `refused`. `false`, nothing
+    /// noted, for a config that couldn't be read, which is a failure.
+    pub(super) fn wait_for(&mut self, refused: &WritesRefused) -> bool {
+        match refused {
+            WritesRefused::Archived => self.archived = true,
+            WritesRefused::Deleted => self.repo_deleted = true,
+            WritesRefused::Unread(_) => return false,
+        }
+        true
+    }
+
+    pub(super) fn waits(&self) -> bool {
+        self.archived || self.repo_deleted
+    }
+
     /// How much of the mirror's per-run deletion cap this run's ref phase
     /// used, for the release phase that shares it.
     pub fn deletions_spent(&self) -> u32 {
@@ -79,15 +97,18 @@ impl SyncReport {
     /// deletions a circuit breaker held back, conflict resolutions the
     /// force cap held back and refs the mirror's record has no room for, after
     /// any ref that failed; deletions waiting for
-    /// approval don't. An archived repo is said before any of it.
+    /// approval don't. An archived or deleted repo is said before any of it.
     pub fn failure_summary(&self) -> Option<String> {
         self.outcome().map(|(text, _)| text)
     }
 
     /// [`Self::failure_summary`] with the notice of one that is no failure.
     pub(crate) fn outcome(&self) -> Option<(String, Option<SyncNotice>)> {
+        if self.repo_deleted {
+            return Some(WritesRefused::Deleted.outcome());
+        }
         if self.archived {
-            return Some(crate::archived::paused());
+            return Some(WritesRefused::Archived.outcome());
         }
         if let Some((ref_name, error)) = self.errors.first() {
             let more = match self.errors.len() {

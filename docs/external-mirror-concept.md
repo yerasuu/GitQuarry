@@ -62,7 +62,7 @@ that follows Track A on mirrors with `sync_releases` on (`releases/`, §9 and
 | `ref_status` | ref name to `InSync` / `Diverged` / `Error(text)`, UI-facing, kept apart from `last_synced` so a failing ref never loses its last good sha |
 | `ref_status_reasons` | ref name to why its status is what it is (`TagMoved`, `NotACommit`, ...), written in the same write as the status (`set_ref_status_with_reason`) |
 | `last_error` | what the last sync didn't do: a failure (credential rejected, host unreachable) or something it held back on purpose; `None` when it recovered |
-| `last_notice` | set when `last_error` is no failure: its kind (diverged, deletions held back by a breaker, synced refs a full record has no room for, release conflicts, rate limit, an archived repo whose mirror waits, ...) and names, which the mirrors tab words in the reader's language and `gitquarry mirror list|show` prints as a code |
+| `last_notice` | set when `last_error` is no failure: its kind (diverged, deletions held back by a breaker, synced refs a full record has no room for, release conflicts, rate limit, an archived or deleted repo whose mirror waits, ...) and names, which the mirrors tab words in the reader's language and `gitquarry mirror list|show` prints as a code |
 | `sync_merge_requests`, `mr_export_failures`, `mr_discovery_cursor` | Track B state (§2.7) |
 | `rate_limited_until` | Unix time the forge's rate limit ends; the MR and release syncs of a sweep or a pre-serve run send it nothing before (`rate_limit.rs`, §9.4) |
 
@@ -98,7 +98,8 @@ Locks: a whole sweep of one repo takes `mirror-sweep/<uid>` first
 (`AppContext::open_mirror`) while it runs, always in that order. Mirrors of one
 repo are synced sequentially, highest `sync_priority` first and equal
 priorities by id (`engine::sort_by_sync_priority`, #298). A soft-deleted repo is skipped (its refs must not
-be pushed to a third party after the owner deleted it). `[V]`
+be pushed to a third party after the owner deleted it), and one deleted while a
+sync runs or waits its turn is noticed before the next write (§8.3). `[V]`
 
 Both the pre-serve hook and the periodic sweep call the same
 `sync_repo_mirrors`, and each passes a `SyncTrigger` saying which of them
@@ -994,10 +995,10 @@ ForceRestoreRequest, actor)` returns a `ForceRestorePlan`; `list_forced`,
 preview showed and the `DiffLimits`. Refusals are typed: `ForceRefused`
 (`NotPreviewed`, `InSync`, `DirectionForbids`, `Protected`,
 `HeadNeedsConfirmation`, `ConfirmationMismatch`, `Capped`, `Policy`,
-`Archived`),
+`Archived`, `Deleted`),
 `divergence::DivergenceRefused` (out of scope, a side missing, a side `Moved`
 since the preview, fetch limits) and `ForceRestoreRefused` (`NoRecord`,
-`Moved`, `ObjectsMissing`, `Policy`, `Archived`).
+`Moved`, `ObjectsMissing`, `Policy`, `Archived`, `Deleted`).
 
 **Archived repos.** Nothing is forced or restored on either side, the forge's
 included: a force, its preview, a restore of an overwrite or of a deletion and
@@ -1021,9 +1022,18 @@ and what is left is no failure. Only a write already on its way still lands. A
 config that can't be read stops the writes too. The first sync after
 unarchiving carries on from there.
 
+**Deleted repos.** `archived::allow_writes` and the checks of forces and
+restores refuse a soft-deleted repo the same way, by uid and past the read
+cache, before each write to the forge: refs, moved tags, deletions, merge
+requests, comments, releases and assets. A sweep skips it and records nothing;
+a sync already under way stops, and a "sync now", "publish now", force or
+restore that was waiting for its turn is refused. Approved deletions stay
+approved. Restoring the repo resumes its mirrors with the next sync; a purge
+deletes them, and a new repo that takes the name has none of them.
+
 **Checks**, the same in the preview and the apply, before anything is
 written: the ref in `branch_patterns`/`tag_patterns`; the mirror's direction
-writes the overwritten side; the repo not archived; not a protected branch or
+writes the overwritten side; the repo not archived nor deleted; not a protected branch or
 tag
 (`RepoConfig::protected_branches`/`protected_tags`), in either direction; at
 most `MAX_FORCES_PER_WINDOW` (10) forces of the mirror in `FORCE_CAP_WINDOW`

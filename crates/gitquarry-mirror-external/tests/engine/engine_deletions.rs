@@ -9,6 +9,7 @@
 
 use crate::force_repack_race::{DIES_BEFORE_ANSWERING, GOES_AWAY_BEFORE_ANSWERING, Twist, Twisted};
 use gitquarry_core::app::{AppContext, ResolvedRepo};
+use gitquarry_core::domain::repo as core_repo;
 use gitquarry_core::storage::Backend;
 use gitquarry_core::storage::audit::AuditEntry;
 use gitquarry_core::storage::entities::RepoConfig;
@@ -23,7 +24,7 @@ use gitquarry_mirror_external::domain;
 use gitquarry_mirror_external::engine::{SyncReport, SyncTrigger, sync_mirror_once, sync_repo_mirrors};
 use gitquarry_mirror_external::force::{ForcedOverwrite, list_forced};
 use gitquarry_mirror_external::notice::SyncNotice;
-use gitquarry_test_support::interrupted::archived_meanwhile;
+use gitquarry_test_support::interrupted::{archived_meanwhile, deleted_meanwhile};
 use gitquarry_test_support::{Work, ctx, git, set_archived};
 use s3db::{CacheConfig, CachedBackend, Collection, SpooledBackend};
 use std::path::PathBuf;
@@ -993,6 +994,96 @@ async fn a_repo_archived_during_a_sync_has_no_further_ref_deleted() {
     assert_eq!(applied[0].ref_name, NEW_ONE);
 
     set_archived(&f.ctx, &f.repo, false).await;
+    f.sync().await;
+    assert_eq!(f.remote(NEW_TWO).await, None);
+}
+
+/// The same for a deleted repo, whoever asks: its remote stays as it was until
+/// the repo is restored, which picks up everything that waited.
+#[tokio::test]
+async fn a_deleted_repo_syncs_no_ref_until_it_is_restored() {
+    let h = history().await;
+    let mut case = Case::new(&h, RefDeletionMode::Auto)
+        .with(DELETED_HERE, &h.b, None, Some(&h.b))
+        .with(DELETED_THERE, &h.b, Some(&h.b), None);
+    case.local.push((NEW_ONE, &h.c));
+    case.max_deletions_per_run = Some(5);
+    let f = Fixture::new(&h, case).await;
+    let statuses = f.stored().await.ref_status;
+    core_repo::delete(&f.ctx, &f.repo, REPO).await.unwrap();
+
+    for trigger in [SyncTrigger::PreServe, SyncTrigger::Sweep, SyncTrigger::Manual] {
+        let report = f.sync_as(trigger).await;
+
+        assert_eq!((report.pushed, report.pulled), (0, 0), "{trigger:?}");
+        assert!(report.errors.is_empty() && report.deletions_applied.is_empty());
+        let told = report.failure_summary().unwrap_or_default();
+        assert!(told.contains("repo is deleted"), "{told}");
+        assert_eq!(f.remote(NEW_ONE).await, None, "{trigger:?}");
+        assert_eq!(f.remote(DELETED_HERE).await, Some(h.b.clone()), "{trigger:?}");
+        assert_eq!(f.local(DELETED_THERE).await, Some(h.b.clone()), "{trigger:?}");
+        assert_eq!(f.stored().await.ref_status, statuses, "{trigger:?}");
+    }
+
+    core_repo::restore(&f.ctx, &f.repo).await.unwrap();
+    let report = f.sync().await;
+    assert_eq!(report.failure_summary(), None, "{report:?}");
+    assert_eq!(f.remote(NEW_ONE).await, Some(h.c.clone()));
+    assert_eq!(f.remote(DELETED_HERE).await, None);
+    assert_eq!(f.local(DELETED_THERE).await, None);
+}
+
+/// Syncs `f` on a server that finds the repo deleted once `when` holds.
+async fn deleted_during(f: &Fixture, when: impl Fn() -> bool + Send + Sync + 'static) -> SyncReport {
+    let scratch = tempfile::tempdir().unwrap();
+    let (server, repo, deleting) = deleted_meanwhile(&f.ctx, &f.repo.uid, scratch.path(), when);
+    let mut mirror = f.stored().await;
+    mirror.remote_url = f.target.to_string_lossy().to_string();
+    let report = sync_mirror_once(&server, &repo, &mirror, SyncTrigger::Sweep)
+        .await
+        .unwrap();
+    assert!(deleting.happened().await);
+    report
+}
+
+#[tokio::test]
+async fn a_repo_deleted_during_a_sync_gets_no_further_push() {
+    let h = history().await;
+    let mut case = Case::new(&h, RefDeletionMode::Off);
+    case.local.extend([(NEW_ONE, h.b.as_str()), (NEW_TWO, h.c.as_str())]);
+    let f = Fixture::new(&h, case).await;
+    let first = f.target.join(NEW_ONE);
+
+    let report = deleted_during(&f, move || first.exists()).await;
+
+    assert_eq!((report.pushed, report.errors.len()), (1, 0), "{report:?}");
+    assert_eq!(f.remote(NEW_ONE).await, Some(h.b.clone()));
+    assert_eq!(f.remote(NEW_TWO).await, None);
+    assert_eq!(f.state(NEW_TWO).await, (None, None));
+
+    core_repo::restore(&f.ctx, &f.repo).await.unwrap();
+    f.sync().await;
+    assert_eq!(f.remote(NEW_TWO).await, Some(h.c.clone()));
+}
+
+#[tokio::test]
+async fn a_repo_deleted_during_a_sync_has_no_further_ref_deleted_on_the_forge() {
+    let h = history().await;
+    let mut case = Case::new(&h, RefDeletionMode::Auto)
+        .with(NEW_ONE, &h.b, None, Some(&h.b))
+        .with(NEW_TWO, &h.c, None, Some(&h.c));
+    case.max_deletions_per_run = Some(5);
+    let f = Fixture::new(&h, case).await;
+    let first = f.target.join(NEW_ONE);
+
+    let report = deleted_during(&f, move || !first.exists()).await;
+
+    assert_eq!(report.deletions_applied, [NEW_ONE], "{report:?}");
+    assert_eq!(report.errors, []);
+    assert_eq!(f.remote(NEW_TWO).await, Some(h.c.clone()));
+    assert_eq!(f.applied().await.len(), 1, "the deletion that waits left a record");
+
+    core_repo::restore(&f.ctx, &f.repo).await.unwrap();
     f.sync().await;
     assert_eq!(f.remote(NEW_TWO).await, None);
 }

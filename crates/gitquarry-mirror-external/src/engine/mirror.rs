@@ -6,7 +6,7 @@ use super::prefetch::{MAX_FETCH_REFS_PER_SWEEP, needs_remote_objects, prefetch_r
 use super::report::{SyncReport, record_error, record_outcome};
 use super::{SyncTrigger, redacted};
 use crate::access::{self, RefStatusReason, RefSyncStatus};
-use crate::archived::{WritesRefused, allow_writes};
+use crate::archived::allow_writes;
 use crate::pulled_refs::{Persisted, PulledRef, persist_pulled_refs};
 use crate::ref_state::{CutSafe, RefChanges};
 use crate::unsaved::take_back_unsaved_refs;
@@ -89,8 +89,9 @@ async fn apply_pulls(
 /// for mirrors themselves.
 ///
 /// On an archived repo it only purges what expired and reports
-/// [`SyncReport::archived`]; one archived meanwhile ends the sweep there, before
-/// its next write to the remote.
+/// [`SyncReport::archived`]; on a deleted one it does nothing and reports
+/// [`SyncReport::repo_deleted`]. One that becomes either meanwhile ends the
+/// sweep there, before its next write to the remote.
 ///
 /// Moving a tag (`move_tags`), propagating a deletion (`deletions`) and
 /// resolving a divergence by the mirror's conflict level (`on_diverge`) are
@@ -118,16 +119,15 @@ pub async fn sync_mirror_once(
 ) -> Result<SyncReport> {
     debug!(repo = %resolved.uid, mirror = %mirror.id, ?trigger, "mirror ref sync");
     let mut report = SyncReport::default();
-    match allow_writes(resolved).await {
-        Ok(()) => {}
-        Err(WritesRefused::Archived) => {
-            if trigger.may_change_history_or_delete() {
-                purge_expired(ctx, resolved, &mirror.id).await;
-            }
-            report.archived = true;
-            return Ok(report);
+    if let Err(refused) = allow_writes(resolved).await {
+        if !report.wait_for(&refused) {
+            return Err(refused.into());
         }
-        Err(unread) => return Err(unread.into()),
+        // A deleted repo is left whole for its restore.
+        if report.archived && trigger.may_change_history_or_delete() {
+            purge_expired(ctx, resolved, &mirror.id).await;
+        }
+        return Ok(report);
     }
     // The sync edge of the instance's host allowlist. `domain::create`/
     // `update` already refuse a host that isn't listed, but this is what
@@ -260,7 +260,9 @@ pub async fn sync_mirror_once(
                 report.deletions_pending = run.pending;
                 report.deletions_blocked = run.blocked;
                 report.deletions_notice = run.notice;
-                report.archived = run.archived;
+                if let Some(refused) = run.refused {
+                    report.wait_for(&refused);
+                }
                 deletion_reasons = run.reasons;
             }
             Err(e) => {
@@ -279,7 +281,7 @@ pub async fn sync_mirror_once(
     let mut pulls = Vec::new();
     let mut moved_tags = BTreeSet::new();
     for ref_name in ref_names {
-        if report.archived {
+        if report.waits() {
             break;
         }
         if settled.contains(&ref_name) {
@@ -362,11 +364,8 @@ pub async fn sync_mirror_once(
         if let Some(RefAction::Push(_) | RefAction::MoveRemote { .. }) = &action
             && let Err(refused) = allow_writes(resolved).await
         {
-            match refused {
-                WritesRefused::Archived => report.archived = true,
-                unread @ WritesRefused::Unread(_) => {
-                    record_error(&mut changes, &ref_name, unread.to_string(), &mut report);
-                }
+            if !report.wait_for(&refused) {
+                record_error(&mut changes, &ref_name, refused.to_string(), &mut report);
             }
             continue;
         }
@@ -491,8 +490,8 @@ pub async fn sync_mirror_once(
 
         record_outcome(&mut changes, &ref_name, outcome, &mut report);
     }
-    if report.archived {
-        // Neither would be written: an archived repo takes no change from a
+    if report.waits() {
+        // Neither would be written: an archived or deleted repo takes no change from a
         // mirror, and is overwritten on neither side.
         pulls.clear();
         to_resolve.clear();

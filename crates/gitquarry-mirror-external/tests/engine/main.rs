@@ -1,6 +1,7 @@
 //! The sync engine.
 
 mod conflict_policy;
+mod deleted_repo;
 mod deletion_pending;
 mod deletion_plan;
 mod deletion_preview;

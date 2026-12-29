@@ -49,6 +49,8 @@ pub enum ForceRestoreRefused {
     Policy(String),
     /// The repo is archived: neither side is restored, the forge's included.
     Archived,
+    /// The repo is deleted: neither side is restored, the forge's included.
+    Deleted,
 }
 
 impl std::fmt::Display for ForceRestoreRefused {
@@ -67,6 +69,7 @@ impl std::fmt::Display for ForceRestoreRefused {
             Self::ObjectsMissing => f.write_str("the overwritten sha's objects are no longer in this repo"),
             Self::Policy(reason) => write!(f, "refused by this repo's own policy: {reason}"),
             Self::Archived => f.write_str("the repo is archived and read-only: unarchive it first"),
+            Self::Deleted => f.write_str("the repo is deleted: restore it first"),
         }
     }
 }
@@ -164,7 +167,11 @@ async fn restore_unredacted(
         }
     }
     // Asked after the slow reads, so the answer is as fresh as the writes below.
-    if resolved.remote.get_repo_config_uncached().await?.archived {
+    let config = resolved.remote.get_repo_config_uncached().await?;
+    if config.deleted_at.is_some() {
+        return Err(ForceRestoreRefused::Deleted.into());
+    }
+    if config.archived {
         return Err(ForceRestoreRefused::Archived.into());
     }
     if !already_there {

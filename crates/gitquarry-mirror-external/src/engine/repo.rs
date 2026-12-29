@@ -2,10 +2,11 @@
 
 use super::deletions::allow_deletions_from_now_on;
 use super::mirror::sync_mirror_once;
+use super::report::SyncReport;
 use super::sweep::sweep_lock_key;
 use super::{SyncTrigger, redacted};
 use crate::access::{self};
-use crate::archived::{WritesRefused, allow_writes, paused};
+use crate::archived::{WritesRefused, allow_writes};
 use crate::notice::SyncNotice;
 use crate::rate_limit::limited_until;
 use crate::sweep_lease;
@@ -133,8 +134,9 @@ async fn stored_now(ctx: &AppContext, uid: &Uid, mirror_id: &str) -> Result<Opti
 /// One phase's failure doesn't hold back the next: a branch that stays
 /// diverged would otherwise keep a release from ever syncing. The forge's rate
 /// limit in the MR phase does hold back the releases, whatever `trigger`: both
-/// ask the same API with the same token. An archived repo holds back every
-/// phase ([`crate::archived`]), and one archived meanwhile whatever is left.
+/// ask the same API with the same token. An archived or
+/// deleted repo holds back every phase ([`crate::archived`]), and one that
+/// becomes so meanwhile whatever is left.
 async fn sync_phases(
     ctx: &AppContext,
     resolved: &ResolvedRepo,
@@ -142,8 +144,8 @@ async fn sync_phases(
     trigger: SyncTrigger,
 ) -> Option<String> {
     let refs = sync_mirror_once(ctx, resolved, mirror, trigger).await;
-    let archived = refs.as_ref().is_ok_and(|report| report.archived);
-    let refs_synced = refs.is_ok() && !archived;
+    let waits = refs.as_ref().is_ok_and(SyncReport::waits);
+    let refs_synced = refs.is_ok() && !waits;
     // The text for `last_error`, and the notice when it is no failure.
     let (mut failure, deletions_spent) = match refs {
         // A per-ref failure never makes this an `Err` — see
@@ -165,14 +167,14 @@ async fn sync_phases(
     let mut rate_limited = false;
     let syncs_releases = mirror.sync_releases && trigger.may_change_history_or_delete();
     // Asked again: what comes next also writes merge requests and releases
-    // here, which an archived repo takes no more than its remote does.
-    let mut runs = !archived;
+    // here, which an archived or deleted repo takes no more than its remote does.
+    let mut runs = !waits;
     if runs
         && (mirror.sync_merge_requests || syncs_releases)
         && let Err(refused) = allow_writes(resolved).await
     {
         runs = false;
-        failure.get_or_insert(waiting(&refused));
+        failure.get_or_insert(refused.outcome());
     }
     if runs
         && mirror.sync_merge_requests
@@ -183,7 +185,7 @@ async fn sync_phases(
         // this one rather than a second, separate problem.
         if let Some(refused) = WritesRefused::of(&e) {
             runs = false;
-            failure.get_or_insert(waiting(refused));
+            failure.get_or_insert(refused.outcome());
         } else {
             let limit = limited_until(&e);
             rate_limited = limit.is_some();
@@ -218,14 +220,6 @@ async fn sync_phases(
     };
     record_sync_outcome(ctx, &resolved.uid, &mirror.id, failure.clone(), notice).await;
     failure
-}
-
-/// The outcome of a mirror that waits because of `refused`.
-fn waiting(refused: &WritesRefused) -> (String, Option<SyncNotice>) {
-    match refused {
-        WritesRefused::Archived => paused(),
-        WritesRefused::Unread(_) => (refused.to_string(), None),
-    }
 }
 
 /// The order [`sync_repo_mirrors`] syncs one repo's mirrors in: highest
@@ -269,7 +263,8 @@ async fn record_sync_outcome(
 ///
 /// # Errors
 ///
-/// The mirror is gone, its sync failed as a whole or for some ref, or another
+/// The mirror is gone, its repo is archived or deleted by the time it is this
+/// sync's turn, its sync failed as a whole or for some ref, or another
 /// server on the same bucket kept this repo's mirrors to itself
 /// ([`sweep_lease`]).
 pub async fn sync_one_mirror_now(

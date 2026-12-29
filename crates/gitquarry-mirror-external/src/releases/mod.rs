@@ -32,7 +32,7 @@ pub use reason::{AssetReason, ReleaseReason};
 pub use resolve::{AUDIT_RELEASE_FORCE, RELEASE_DATE_TOLERANCE};
 
 use crate::access::{self, ExternalMirror, ExternalMirrorProvider, RefDeletionMode};
-use crate::archived::{self, WhileUnarchived, WritesRefused};
+use crate::archived::{WhileWritable, WritesRefused};
 use crate::deletion::{PendingDeletion, ReleaseDeletion};
 use crate::engine::SyncTrigger;
 use crate::notice::SyncNotice;
@@ -77,6 +77,8 @@ pub struct ReleaseReport {
     /// The repo was archived while the pass ran, which stopped it before its
     /// next write to the forge; the rest waits until it is unarchived.
     pub archived: bool,
+    /// The same for a repo deleted meanwhile, until it is restored.
+    pub repo_deleted: bool,
     /// The mirror's provider has no release sync, so nothing was tried.
     pub unsupported: Option<String>,
     /// `(tag, asset, side written)` for each asset uploaded or downloaded,
@@ -95,18 +97,22 @@ pub struct ReleaseReport {
 
 impl ReleaseReport {
     /// Records why `e` stops the pass, if it does: neither the forge's rate
-    /// limit nor an archived repo is a failure of the release it happened to.
+    /// limit nor an archived or deleted repo is a failure of the release it happened to.
     fn stopped_by(&mut self, e: &anyhow::Error) -> bool {
         if let Some(until) = rate_limit::limited_until(e) {
             self.postponed = Some(until);
-        } else if let Some(WritesRefused::Archived) = WritesRefused::of(e) {
-            self.archived = true;
+        } else {
+            match WritesRefused::of(e) {
+                Some(WritesRefused::Archived) => self.archived = true,
+                Some(WritesRefused::Deleted) => self.repo_deleted = true,
+                Some(WritesRefused::Unread(_)) | None => {}
+            }
         }
         self.stopped()
     }
 
     fn stopped(&self) -> bool {
-        self.postponed.is_some() || self.archived
+        self.postponed.is_some() || self.archived || self.repo_deleted
     }
 
     /// One line naming what did not sync, or `None`. Conflicts count, like
@@ -120,8 +126,11 @@ impl ReleaseReport {
         if let Some(unsupported) = &self.unsupported {
             return Some((unsupported.clone(), None));
         }
+        if self.repo_deleted {
+            return Some(WritesRefused::Deleted.outcome());
+        }
         if self.archived {
-            return Some(archived::paused());
+            return Some(WritesRefused::Archived.outcome());
         }
         if let Some((tag, error)) = self.errors.first() {
             let more = match self.errors.len() {
@@ -226,7 +235,7 @@ pub async fn sync_releases_once(
             ..ReleaseReport::default()
         });
     }
-    let Some(api) = release_api(ctx, &stored)?.map(|api| WhileUnarchived { resolved, api }) else {
+    let Some(api) = release_api(ctx, &stored)?.map(|api| WhileWritable { resolved, api }) else {
         return Ok(ReleaseReport {
             unsupported: Some("releases are not supported by this provider".to_string()),
             ..ReleaseReport::default()

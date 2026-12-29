@@ -842,3 +842,31 @@ async fn an_archived_repo_gets_no_overwrite_of_the_forge_put_back() {
     assert_eq!(f.remote_main().await, f.local);
     assert_eq!(f.records().await[0].status, ForcedStatus::Applied);
 }
+
+#[tokio::test]
+async fn a_repo_deleted_while_a_force_uploads_is_not_written_to() {
+    for direction in [ForceDirection::LocalWins, ForceDirection::RemoteWins] {
+        let f = Fixture::new().await;
+        let forced = forced_during(&f, direction, |elsewhere| {
+            elsewhere.change_config(|config| config.deleted_at = Some(1))
+        })
+        .await;
+        assert_eq!(force_refused(forced), ForceRefused::Deleted, "{direction:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_deleted_repo_gets_no_overwrite_of_the_forge_put_back() {
+    let f = Fixture::new().await;
+    f.apply(ForceDirection::LocalWins).await.unwrap();
+    f.change_config(|config| config.deleted_at = Some(1)).await;
+
+    let refused = f.restore(Side::Remote, &f.remote).await.expect_err("refused");
+
+    assert_eq!(
+        refused.downcast_ref::<ForceRestoreRefused>(),
+        Some(&ForceRestoreRefused::Deleted)
+    );
+    assert_eq!(f.remote_main().await, f.local);
+    assert_eq!(f.records().await[0].status, ForcedStatus::Applied);
+}

@@ -205,7 +205,9 @@ unchanged. What differs:
   sweep skips it and records nothing; "publish now" and `gitquarry
   publish-mirror publish` are refused. One archived while a run is under way is
   noticed right before the push, and that run is recorded as failed. The bump
-  stays confirmed, and its force push happens after unarchiving.
+  stays confirmed, and its force push happens after unarchiving. The same goes
+  for a deleted repo until it is restored, also when it is deleted while
+  "publish now" waits for its turn.
 
 ## 5. Gates before anything leaves
 

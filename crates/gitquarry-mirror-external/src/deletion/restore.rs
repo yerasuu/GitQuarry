@@ -66,6 +66,8 @@ pub enum RestoreRefused {
     Policy(String),
     /// The repo is archived: neither side is restored, the forge's included.
     Archived,
+    /// The repo is deleted: neither side is restored, the forge's included.
+    Deleted,
 }
 
 impl std::fmt::Display for RestoreRefused {
@@ -85,6 +87,7 @@ impl std::fmt::Display for RestoreRefused {
             RestoreRefused::ObjectsMissing => f.write_str("the deleted ref's objects are no longer in this repo"),
             RestoreRefused::Policy(reason) => write!(f, "refused by this repo's own policy: {reason}"),
             RestoreRefused::Archived => f.write_str("the repo is archived and read-only: unarchive it first"),
+            RestoreRefused::Deleted => f.write_str("the repo is deleted: restore it first"),
         }
     }
 }
@@ -238,7 +241,11 @@ async fn prepare(
         return Err(RestoreRefused::ObjectsMissing.into());
     }
     // Asked after the slow reads, so the answer is as fresh as the write.
-    if resolved.remote.get_repo_config_uncached().await?.archived {
+    let config = resolved.remote.get_repo_config_uncached().await?;
+    if config.deleted_at.is_some() {
+        return Err(RestoreRefused::Deleted.into());
+    }
+    if config.archived {
         return Err(RestoreRefused::Archived.into());
     }
     if !already_there && record.side == DeletionSide::Local {

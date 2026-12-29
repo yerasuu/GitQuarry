@@ -103,6 +103,32 @@ pub fn archived_meanwhile(
     scratch: &Path,
     when: impl Fn() -> bool + Send + Sync + 'static,
 ) -> (AppContext, ResolvedRepo, Arc<Interrupted>) {
+    changed_meanwhile(ctx, uid, scratch, when, |ctx, repo| async move {
+        crate::set_archived(&ctx, &repo, true).await;
+    })
+}
+
+/// [`archived_meanwhile`], but the other process deletes the repo.
+pub fn deleted_meanwhile(
+    ctx: &AppContext,
+    uid: &Uid,
+    scratch: &Path,
+    when: impl Fn() -> bool + Send + Sync + 'static,
+) -> (AppContext, ResolvedRepo, Arc<Interrupted>) {
+    changed_meanwhile(ctx, uid, scratch, when, |ctx, repo| async move {
+        gitquarry_core::domain::repo::delete(&ctx, &repo, "")
+            .await
+            .expect("deleting the repo");
+    })
+}
+
+fn changed_meanwhile<C: Future<Output = ()> + Send + 'static>(
+    ctx: &AppContext,
+    uid: &Uid,
+    scratch: &Path,
+    when: impl Fn() -> bool + Send + Sync + 'static,
+    change: impl FnOnce(AppContext, ResolvedRepo) -> C,
+) -> (AppContext, ResolvedRepo, Arc<Interrupted>) {
     let resolved = |ctx: &AppContext| ResolvedRepo {
         remote: ctx.remote_for_uid(uid),
         uid: uid.clone(),
@@ -114,16 +140,16 @@ pub fn archived_meanwhile(
     };
     let elsewhere = instance(Arc::clone(&ctx.backend), "elsewhere");
     let there = resolved(&elsewhere);
-    let archiving = Interrupted::new(
+    let changing = Interrupted::new(
         Arc::clone(&ctx.backend),
         Before::Download,
         format!("{REPOS_PREFIX}/{uid}/.conf/config.json"),
-        async move { crate::set_archived(&elsewhere, &there, true).await },
+        change(elsewhere, there),
     );
-    let archiving = Arc::new(archiving.when(when));
-    let server = instance(Arc::clone(&archiving) as Arc<dyn Backend>, "server");
+    let changing = Arc::new(changing.when(when));
+    let server = instance(Arc::clone(&changing) as Arc<dyn Backend>, "server");
     let repo = resolved(&server);
-    (server, repo, archiving)
+    (server, repo, changing)
 }
 
 impl std::fmt::Debug for Interrupted {

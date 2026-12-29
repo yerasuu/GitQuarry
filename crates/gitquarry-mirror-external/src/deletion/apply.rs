@@ -12,6 +12,7 @@ use super::pending::{
 };
 use super::plan::{DeletionBlock, DeletionCandidate, DeletionDecision, DeletionSide, ProtectedRefs, plan_deletions};
 use crate::access::{self, ExternalMirror, RefStatusReason};
+use crate::archived::WritesRefused;
 use crate::notice::{HeldRef, SyncNotice};
 use anyhow::{Context, Result};
 use gitquarry_core::app::{AppContext, ResolvedRepo};
@@ -43,9 +44,9 @@ pub(crate) struct DeletionRun {
     /// `(ref, error)` for a deletion that was refused or failed; already
     /// redacted. The ref loop records them as errors and leaves them.
     pub(crate) failed: Vec<(String, String)>,
-    /// The repo was archived while the phase ran: the deletions left wait,
-    /// approvals included.
-    pub(crate) archived: bool,
+    /// The repo was archived or deleted while the phase ran: the deletions left
+    /// wait, approvals included.
+    pub(crate) refused: Option<WritesRefused>,
 }
 
 /// Why one deletion wasn't applied.
@@ -63,9 +64,9 @@ enum Failure {
     /// landed or still land. Its record stays; a forge gets no further push
     /// this run, as in [`Self::Transport`].
     Unknown(String),
-    /// The repo is archived by now. Nothing changed, and nothing else is
-    /// deleted this run on either side.
-    Archived,
+    /// The repo is archived or deleted by now. Nothing changed, and nothing
+    /// else is deleted this run on either side.
+    Refused(WritesRefused),
 }
 
 impl Failure {
@@ -75,7 +76,7 @@ impl Failure {
             Self::Conflict(error) | Self::Failed(error) | Self::Transport(error) | Self::Unknown(error) => {
                 Self::Unknown(error)
             }
-            Self::Archived => Self::Archived,
+            Self::Refused(refused) => Self::Refused(refused),
         }
     }
 }
@@ -227,8 +228,8 @@ pub(crate) async fn run_deletions(
                 warn!(repo = %resolved.uid, mirror = %mirror.id, ref_name, %error, "deletion lost its lease, not applied");
                 run.reasons.insert(ref_name.clone(), RefStatusReason::DeleteConflict);
             }
-            Err(Failure::Archived) => {
-                run.archived = true;
+            Err(Failure::Refused(refused)) => {
+                run.refused = Some(refused);
                 break;
             }
             Err(Failure::Failed(error)) => run.failed.push((ref_name.clone(), error)),
@@ -317,8 +318,8 @@ impl Applier<'_> {
         // served mirror that another process's push may not have reached.
         let remote = &self.resolved.remote;
         let config = remote.get_repo_config_uncached().await.map_err(bucket_failure)?;
-        if config.archived {
-            return Err(Failure::Archived);
+        if let Some(refused) = WritesRefused::by(&config) {
+            return Err(Failure::Refused(refused));
         }
         let (manifest, _etag) = remote.get_latest_manifest().await.map_err(bucket_failure)?;
         if manifest.refs.contains_key(ref_name) {
@@ -380,8 +381,8 @@ impl Applier<'_> {
         }
         let remote = &self.resolved.remote;
         let config = remote.get_repo_config_uncached().await.map_err(bucket_failure)?;
-        if config.archived {
-            return Err(Failure::Archived);
+        if let Some(refused) = WritesRefused::by(&config) {
+            return Err(Failure::Refused(refused));
         }
         // Decision #278 (#275): a tag can't go while its release exists, or
         // the release is left without a tag and a later tag of that name

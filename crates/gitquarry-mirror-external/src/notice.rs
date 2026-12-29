@@ -89,6 +89,8 @@ pub enum SyncNotice {
     },
     /// The repo is archived: the mirror waits, refs, releases and merge requests.
     Archived,
+    /// The repo is deleted: the mirror waits for its restore.
+    Deleted,
     #[serde(other)]
     Unknown,
 }
@@ -110,6 +112,7 @@ impl SyncNotice {
             SyncNotice::AssetConflicts { .. } => "asset_conflicts",
             SyncNotice::RateLimited { .. } => "rate_limited",
             SyncNotice::Archived => "archived",
+            SyncNotice::Deleted => "deleted",
             SyncNotice::Unknown => "unknown",
         }
     }
