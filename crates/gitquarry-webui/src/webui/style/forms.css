@@ -61,7 +61,9 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--accent); }
 .composer-toolbar[hidden] { display: none; }
 /* Sized so the 16 tools and the language list fit in one row of a 34rem field
    (`#content form textarea`); narrower screens still wrap. */
-.composer-toolbar .composer-tool { min-width: 26px; padding-inline: 2px; font-size: var(--fs-sm); cursor: pointer; }
+.composer-toolbar .composer-tool { min-width: 26px; padding-inline: 2px; font-size: var(--fs-sm); cursor: pointer;
+                                   display: inline-flex; align-items: center; justify-content: center; }
+.composer-toolbar .composer-tool .icon { width: 1.25em; height: 1.25em; }
 /* styler gives every `select` the whole row. */
 .composer-toolbar .composer-language { width: 6rem; padding-inline: 2px; }
 .composer { position: relative; }

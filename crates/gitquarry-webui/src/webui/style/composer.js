@@ -22,27 +22,41 @@
   // `key` is a `KeyboardEvent.code`, so a shortcut stays on the same physical
   // key whatever the layout prints there; `hint` is what the tooltip shows.
   const TOOLS = [
-    { id: "h1", heading: 1, glyph: "H1" },
-    { id: "h2", heading: 2, glyph: "H2" },
-    { id: "h3", heading: 3, glyph: "H3" },
-    { id: "bold", before: "**", after: "**", glyph: "B", key: "KeyB", hint: "B" },
-    { id: "italic", before: "_", after: "_", glyph: "I", key: "KeyI", hint: "I" },
-    { id: "strike", before: "~~", after: "~~", glyph: "S" },
-    { id: "code", before: "`", after: "`", glyph: "<>", key: "KeyE", hint: "E" },
-    { id: "link", before: "[", after: "](https://)", glyph: "\u{1F517}", key: "KeyK", hint: "K" },
-    { id: "image", before: "![", after: "](https://)", glyph: "\u{1F5BC}" },
-    { id: "list", prefix: "- ", glyph: "\u2022", key: "Digit8", shift: true, hint: "8" },
-    { id: "numbered", numbered: true, glyph: "1.", key: "Digit7", shift: true, hint: "7" },
-    { id: "task", prefix: "- [ ] ", glyph: "\u2611" },
-    { id: "quote", prefix: "> ", glyph: "\u201C", key: "Digit9", shift: true, hint: "9" },
-    { id: "codeblock", fence: true, glyph: "{ }" },
-    { id: "table", table: true, glyph: "\u25A6" },
-    { id: "details", details: true, glyph: "\u25B8" },
+    { id: "h1", heading: 1, icon: "M2 3v10M7.5 3v10M2 8h5.5M10.5 8.5l2-1.5v6" },
+    { id: "h2", heading: 2, icon: "M2 3v10M7.5 3v10M2 8h5.5M10 8.5c.3-2 3.8-2 3.8 0 0 1.5-3.8 3-3.8 4.5h4" },
+    { id: "h3", heading: 3, icon: "M2 3v10M7.5 3v10M2 8h5.5M10 7h3.8l-2 2.5c3 0 2.8 3.5.3 3.5-1 0-1.7-.4-2.1-1" },
+    { id: "bold", before: "**", after: "**", icon: "M4.5 3H9a2.5 2.5 0 0 1 0 5H4.5zM4.5 8h5a2.5 2.5 0 0 1 0 5h-5z", key: "KeyB", hint: "B" },
+    { id: "italic", before: "_", after: "_", icon: "M7 3h5M4 13h5M9.5 3l-3 10", key: "KeyI", hint: "I" },
+    { id: "strike", before: "~~", after: "~~", icon: "M2 8h12M11 4.5C10.5 3.5 9.4 3 8 3 6.2 3 5 3.9 5 5.2M5 11.3c.5 1.1 1.7 1.7 3.1 1.7 1.8 0 3-.9 3-2.3" },
+    { id: "code", before: "`", after: "`", icon: "M5 4 1.5 8 5 12M11 4l3.5 4-3.5 4", key: "KeyE", hint: "E" },
+    { id: "link", before: "[", after: "](https://)", icon: "M6.5 9.5l3-3M7.5 4.5 9 3a2.8 2.8 0 0 1 4 4l-1.5 1.5M8.5 11.5 7 13a2.8 2.8 0 0 1-4-4l1.5-1.5", key: "KeyK", hint: "K" },
+    { id: "image", before: "![", after: "](https://)", icon: "M2 3h12v10H2zM2.5 12 6 8.5l3 3 2-2 3 3M10.5 6h.01" },
+    { id: "list", prefix: "- ", icon: "M6 4h8M6 8h8M6 12h8M2.5 4h.01M2.5 8h.01M2.5 12h.01", key: "Digit8", shift: true, hint: "8" },
+    { id: "numbered", numbered: true, icon: "M7 4h7M7 8h7M7 12h7M2 3l1.2-.8V6M2 10c.3-1 2.2-.9 2.2.2C4.2 11.1 2 12.3 2 13.2h2.4", key: "Digit7", shift: true, hint: "7" },
+    { id: "task", prefix: "- [ ] ", icon: "M2 2.5h4.5V7H2zM2 9.5h4.5V14H2zM3 4.7l1 1 1.6-2M9 4.7h5M9 11.7h5" },
+    { id: "quote", prefix: "> ", icon: "M2.5 4h4v4h-4zM6.5 8c0 2.2-1 3.5-3 4M9.5 4h4v4h-4zM13.5 8c0 2.2-1 3.5-3 4", key: "Digit9", shift: true, hint: "9" },
+    { id: "codeblock", fence: true, icon: "M6 2.5c-3 0-.5 5.5-3.5 5.5C5.5 8 3 13.5 6 13.5M10 2.5c3 0 .5 5.5 3.5 5.5-3 0-.5 5.5-3.5 5.5" },
+    { id: "table", table: true, icon: "M2 3h12v10H2zM2 6.5h12M2 10h12M8 6.5V13" },
+    { id: "details", details: true, icon: "M2 2.5 6.5 5 2 7.5zM9 5h5M6 9.5h8M6 13h8" },
   ];
 
   // What highlight.js calls them; the first is a block with no language.
   const LANGUAGES = ["", "bash", "c", "cpp", "css", "diff", "go", "html", "java", "javascript", "json",
     "python", "rust", "sql", "toml", "typescript", "yaml"];
+
+  const SVG = "http://www.w3.org/2000/svg";
+
+  // Decoration only: the button around it carries the name.
+  function icon(path) {
+    const node = document.createElementNS(SVG, "svg");
+    const attrs = { viewBox: "0 0 16 16", class: "icon", fill: "none", stroke: "currentColor", "stroke-width": "1.4",
+      "stroke-linecap": "round", "stroke-linejoin": "round", "aria-hidden": "true", focusable: "false" };
+    Object.keys(attrs).forEach(function (key) { node.setAttribute(key, attrs[key]); });
+    const shape = document.createElementNS(SVG, "path");
+    shape.setAttribute("d", path);
+    node.append(shape);
+    return node;
+  }
 
   function el(tag, attrs, text) {
     const node = document.createElement(tag);
@@ -577,7 +591,8 @@
     });
     TOOLS.forEach(function (tool) {
       const button = el("button", { type: "button", class: "composer-tool", id: id + "-tool-" + tool.id,
-        title: label(tool.id) + hint(tool), "aria-label": label(tool.id) }, tool.glyph);
+        title: label(tool.id) + hint(tool), "aria-label": label(tool.id) });
+      button.append(icon(tool.icon));
       button.addEventListener("click", function () {
         applyTool(area, tool, label, language.value);
       });

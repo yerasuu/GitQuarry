@@ -134,3 +134,47 @@ async fn the_toolbar_language_choice_is_only_as_wide_as_its_names() {
 
     assert!(css.contains(".composer-toolbar .composer-language { width: 6rem;"));
 }
+
+/// Every tool is drawn, each with its own shape, and still named for those who
+/// do not see it.
+#[tokio::test]
+async fn the_toolbar_tools_are_icons_with_a_name_and_a_tooltip() {
+    let (_f, app, _session) = logged_in().await;
+    let script = Session::get_as(&app, "/_assets/composer.js", None).await.body;
+
+    let tools = [
+        "h1",
+        "h2",
+        "h3",
+        "bold",
+        "italic",
+        "strike",
+        "code",
+        "link",
+        "image",
+        "list",
+        "numbered",
+        "task",
+        "quote",
+        "codeblock",
+        "table",
+        "details",
+    ];
+    let shapes: std::collections::HashSet<&str> = tools
+        .iter()
+        .map(|tool| {
+            let (_, entry) = script
+                .split_once(&format!("{{ id: \"{tool}\","))
+                .unwrap_or_else(|| panic!("no tool {tool}"));
+            let entry = entry.lines().next().unwrap_or_default();
+            let (_, shape) = entry
+                .split_once("icon: \"")
+                .unwrap_or_else(|| panic!("{tool} has no icon: {entry}"));
+            shape.split('"').next().unwrap_or_default()
+        })
+        .collect();
+
+    assert_eq!(shapes.len(), tools.len());
+    assert!(script.contains(r#"title: label(tool.id) + hint(tool), "aria-label": label(tool.id)"#));
+    assert!(script.contains(r#"stroke: "currentColor""#));
+}
