@@ -429,6 +429,34 @@ async fn no_kind_of_account_restores_a_repo_unconfirmed() {
     assert!(!deleted().await);
 }
 
+#[tokio::test]
+async fn no_kind_of_account_deletes_or_purges_a_repo_unconfirmed() {
+    let env = admins().await;
+    let _ = gitquarry_core::domain::repo::create(&env.ctx, "acme/site", None, None, None, Visibility::Public)
+        .await
+        .unwrap()
+        .unwrap();
+    let repo = env.ctx.resolve_repo("acme/site").await.unwrap().unwrap();
+    let deleted = async || repo.remote.get_repo_config().await.unwrap().0.deleted_at.is_some();
+    let act = |action| [("conf_action", action), ("confirm_name", "acme/site")];
+    let recent = json!({ "how": "oidc", "at": unix_secs() });
+    for action in ["delete_repo", "purge_repo"] {
+        let before = deleted().await;
+        for name in ["pass", "code", "key", "oidc", "nothing"] {
+            let session = env.session(name, None).await;
+            let html = submit(&env, &session, "/acme/site", &act(action), "").await;
+            assert!(html.contains("flash-err"), "{name} {action}: {html}");
+            assert_eq!(deleted().await, before, "{name} {action}");
+        }
+        let oidc = env.session("oidc", Some(recent.clone())).await;
+        submit(&env, &oidc, "/acme/site", &act(action), "").await;
+        if action == "delete_repo" {
+            assert!(deleted().await);
+        }
+    }
+    assert!(env.ctx.resolve_repo("acme/site").await.unwrap().is_none());
+}
+
 /// Whoever picks the provider picks who it says is signing in.
 #[tokio::test]
 async fn the_provider_changes_only_once_confirmed() {

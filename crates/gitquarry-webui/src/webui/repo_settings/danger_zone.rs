@@ -1,12 +1,112 @@
-//! Deleting the repo outright — and, while it's still within its grace
-//! window (`domain::repo::DELETE_GRACE_SECS`), restoring it.
+//! Deleting the repo — and, while it's still within its grace window
+//! (`domain::repo::DELETE_GRACE_SECS`), restoring it or purging it at once.
+//!
+//! Each takes confirming who does it, last of all, since that spends a 2FA
+//! code. What it writes goes over the config read before asking, so it only
+//! happens to the repo as it was then.
 
 use super::{FlashOutcome, FormChrome, RepoConfForm};
 use crate::auth::web::reauth;
 use crate::webui::{AppError, PreEscaped, repo_link};
 use axum::http::HeaderMap;
 use gitquarry_core::storage::Cas;
+use gitquarry_wire::without_contents;
 use maud::{Html, html};
+
+/// `None` once `form` names the repo in full; otherwise the refusal.
+fn misnamed(form: &RepoConfForm, name: &str, locale: gitquarry_i18n::Locale) -> Option<FlashOutcome> {
+    (form.confirm_name.trim() != name).then(|| {
+        FlashOutcome::Invalid(gitquarry_i18n::shared::repo::type_name_to_confirm_deletion(
+            locale, name,
+        ))
+    })
+}
+
+/// Deletes the repo, once whoever does it types its name and confirms who they
+/// are. `Ok(Err(_))` is a refusal, which leaves the repo as it was.
+pub(super) async fn delete_repo(
+    ctx: &gitquarry_core::app::AppContext,
+    headers: &HeaderMap,
+    resolved: &gitquarry_core::app::ResolvedRepo,
+    name: &str,
+    form: &RepoConfForm,
+    actor: &str,
+    locale: gitquarry_i18n::Locale,
+) -> Result<Result<(), FlashOutcome>, AppError> {
+    if let Some(refused) = misnamed(form, name, locale) {
+        return Ok(Err(refused));
+    }
+    let (current, etag) = resolved.remote.get_repo_config().await?;
+    if current.deleted_at.is_some() {
+        return Ok(Err(FlashOutcome::Invalid(
+            gitquarry_i18n::shared::repo::repo_is_deleted(locale, name),
+        )));
+    }
+    let Some(etag) = etag else {
+        return Ok(Err(FlashOutcome::Conflict));
+    };
+    if let Err(message) = reauth::confirm_access_change(ctx, headers, &form.reauth, locale).await {
+        return Ok(Err(FlashOutcome::Invalid(message)));
+    }
+    match gitquarry_core::domain::repo::delete_over(ctx, resolved, current, &etag).await? {
+        Cas::Conflict => return Ok(Err(FlashOutcome::Conflict)),
+        Cas::Ok => {}
+    }
+    gitquarry_core::storage::audit::record(ctx.backend().as_ref(), &ctx.cipher, actor, "repo.delete", name, None).await;
+    Ok(Ok(()))
+}
+
+/// Wipes a deleted repo for good, under the same terms as [`delete_repo`].
+///
+/// Audited before the wipe too, as `gitquarry repos purge` does: a wipe that
+/// fails half-way or a process killed during one still leaves a record that it
+/// began. A refusal leaves none, except for a repo that changed while it was
+/// being confirmed.
+pub(super) async fn purge_repo(
+    ctx: &gitquarry_core::app::AppContext,
+    headers: &HeaderMap,
+    resolved: &gitquarry_core::app::ResolvedRepo,
+    name: &str,
+    form: &RepoConfForm,
+    actor: &str,
+    locale: gitquarry_i18n::Locale,
+) -> Result<Result<(), FlashOutcome>, AppError> {
+    if let Some(refused) = misnamed(form, name, locale) {
+        return Ok(Err(refused));
+    }
+    let (current, etag) = resolved.remote.get_repo_config().await?;
+    if current.deleted_at.is_none() {
+        return Ok(Err(FlashOutcome::Invalid(
+            gitquarry_i18n::shared::repo::repo_not_deleted(locale, name),
+        )));
+    }
+    let Some(etag) = etag else {
+        return Ok(Err(FlashOutcome::Conflict));
+    };
+    if let Err(message) = reauth::confirm_access_change(ctx, headers, &form.reauth, locale).await {
+        return Ok(Err(FlashOutcome::Invalid(message)));
+    }
+    let backend = ctx.backend();
+    let audit = |action: &'static str, detail: String| {
+        gitquarry_core::storage::audit::record(backend.as_ref(), &ctx.cipher, actor, action, name, Some(detail))
+    };
+    let plan = format!("uid={}", resolved.uid);
+    audit("repo.purge.start", plan.clone()).await;
+    match gitquarry_core::domain::repo::purge_over(ctx, resolved, name, &etag).await {
+        Ok(Cas::Ok) => {
+            audit("repo.purge", plan).await;
+            Ok(Ok(()))
+        }
+        Ok(Cas::Conflict) => {
+            audit("repo.purge.failed", format!("{plan} error=the repo changed meanwhile")).await;
+            Ok(Err(FlashOutcome::Conflict))
+        }
+        Err(e) => {
+            audit("repo.purge.failed", format!("{plan} error={}", without_contents(&e))).await;
+            Err(e.into())
+        }
+    }
+}
 
 /// Restores the repo, once whoever does it confirms who they are: the mirrors
 /// and webhooks it had resume, and a public one can be read by anyone again.
@@ -20,8 +120,6 @@ pub(super) async fn restore_repo(
     actor: &str,
     locale: gitquarry_i18n::Locale,
 ) -> Result<Result<(), FlashOutcome>, AppError> {
-    // Written over this same read, so what was confirmed doesn't undo a later
-    // deletion.
     let (current, etag) = resolved.remote.get_repo_config().await?;
     if let Err(message) = reauth::confirm_access_change(ctx, headers, &form.reauth, locale).await {
         return Ok(Err(FlashOutcome::Invalid(message)));
@@ -44,9 +142,9 @@ pub(super) async fn restore_repo(
 /// makes sense, `domain::repo::delete` rejects it anyway).
 ///
 /// `retry_delete`/`retry_purge`: `Some(&form)` only when that specific
-/// action just got rejected for a mismatched `confirm_name` — without this,
+/// action just got rejected — without this,
 /// the failed submit re-renders the page with the modal back to its default
-/// `hidden` state and the mistyped name gone, so the user has to reopen the
+/// `hidden` state and the typed name gone, so the user has to reopen the
 /// modal AND retype the name from scratch just to see what they got wrong.
 pub(super) fn render_delete_repo_form(
     repo_name: &str,
@@ -57,31 +155,25 @@ pub(super) fn render_delete_repo_form(
 ) -> Html {
     match deleted_at {
         Some(deleted_at) => render_restore_repo_form(repo_name, deleted_at, retry_purge, forms),
-        None => render_delete_form(repo_name, forms.csrf, retry_delete, forms.locale),
+        None => render_delete_form(repo_name, retry_delete, forms),
     }
 }
 
-/// Irreversible: `handler_repo_conf_post` refuses `delete_repo` unless
-/// `confirm_name` matches `repo_name` exactly, so the only way this fires
-/// is typing the full name out. Not actually irreversible anymore in
+/// Irreversible: [`delete_repo`] refuses unless `confirm_name` matches
+/// `repo_name` exactly, so the only way this fires is typing the full name out. Not actually irreversible anymore in
 /// itself (see [`render_restore_repo_form`]) — the wording still calls it
 /// that because from here it looks that way, and the grace window is a
 /// safety net, not a feature to advertise as an escape hatch.
 ///
 /// Sits inside a `styler` modal (`#delete-repo-modal`) now — the form
-/// itself, the CSRF field, and the name-confirmation input are all
-/// unchanged from before; the modal is a second, independent layer on top
+/// itself and what it asks for work without it; the modal is a second, independent layer on top
 /// (can't even see the confirm field without a deliberate click first),
 /// not a replacement for the first one. `data-modal-open`/`data-modal-close`
 /// need no glue JS — `styler`'s `modal.js` is markup/attribute-driven and
 /// never touches `form`/`submit` at all, confirmed by reading it in full.
-fn render_delete_form(
-    repo_name: &str,
-    csrf: &str,
-    retry: Option<&RepoConfForm>,
-    locale: gitquarry_i18n::Locale,
-) -> Html {
+fn render_delete_form(repo_name: &str, retry: Option<&RepoConfForm>, forms: FormChrome<'_>) -> Html {
     use gitquarry_i18n::web::repo_settings as t;
+    let FormChrome { csrf, confirm, locale } = forms;
     let confirm_name = retry.map_or("", |f| f.confirm_name.as_str());
     html! {
         section class="card card-pad settings-section" {
@@ -104,6 +196,7 @@ fn render_delete_form(
                     (PreEscaped(csrf))
                     input type="hidden" name="conf_action" value="delete_repo";
                     input name="confirm_name" value=(confirm_name) required size="40" placeholder=(repo_name);
+                    (confirm.field("delete-reauth", locale))
                     div class="modal-footer" {
                         button type="button" class="secondary" data-modal-close { (gitquarry_i18n::shared::cancel_button(locale)) }
                         button type="submit" class="danger" { (t::delete_repo_label(locale)) }
@@ -161,6 +254,7 @@ fn render_restore_repo_form(
                     (PreEscaped(csrf))
                     input type="hidden" name="conf_action" value="purge_repo";
                     input name="confirm_name" value=(confirm_name) required size="40" placeholder=(repo_name);
+                    (confirm.field("purge-reauth", locale))
                     div class="modal-footer" {
                         button type="button" class="secondary" data-modal-close { (gitquarry_i18n::shared::cancel_button(locale)) }
                         button type="submit" class="danger" { (t::force_purge_label(locale)) }

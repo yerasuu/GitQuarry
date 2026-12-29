@@ -333,6 +333,14 @@ msg!(
 );
 
 msg!(
+    /// A restore or a purge of a repo that somebody restored meanwhile.
+    repo_not_deleted(repo: &str) {
+        Locale::Es => "el repo '{repo}' no está borrado",
+        Locale::En => "repo '{repo}' isn't deleted",
+    }
+);
+
+msg!(
     /// `webui::repo_settings::require_repo_authority`: the actor has some
     /// permission on this repo but not enough for the action attempted
     /// (below `Maintainer` for settings, below `Owner` for delete/transfer/

@@ -431,7 +431,11 @@ async fn an_admin_still_purges_a_deleted_repo() {
     let gq = Instance::new().await;
     gq.delete().await;
     let root = Session::login(&gq.app, "root").await;
-    let purge = [("conf_action", "purge_repo"), ("confirm_name", "alice/proj")];
+    let purge = [
+        ("conf_action", "purge_repo"),
+        ("confirm_name", "alice/proj"),
+        ("reauth", PASSWORD),
+    ];
     let page = root.post(&gq.app, "/alice/proj", &purge).await;
     assert_eq!(page.status, StatusCode::SEE_OTHER, "{}", page.body);
     assert!(gq.ctx.resolve_repo("alice/proj").await.unwrap().is_none());

@@ -287,6 +287,79 @@ async fn a_repo_deleted_again_during_a_restore_stays_deleted() {
     assert!(gq.config().await.deleted_at.is_some());
 }
 
+/// The typed name keeps the form open, which is where the confirmation goes.
+#[tokio::test]
+async fn a_repo_is_deleted_only_once_confirmed() {
+    let gq = Instance::new().await;
+    for name in ["alice", "root"] {
+        let session = gq.login(name).await;
+        let delete = [("conf_action", "delete_repo"), ("confirm_name", REPO)];
+        let kept = [r#"value="alice/proj""#, r#"id="delete-repo-modal">"#];
+        only_once_confirmed(&gq, &session, &delete, &kept).await;
+        assert!(gq.config().await.deleted_at.is_some(), "{name}");
+        repo::restore(&gq.ctx, &gq.resolved().await).await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn a_deleted_repo_is_purged_only_once_confirmed() {
+    let gq = Instance::new().await;
+    let root = gq.login("root").await;
+    repo::delete(&gq.ctx, &gq.resolved().await, REPO).await.unwrap();
+    let before = state(&gq).await;
+    let purge = [("conf_action", "purge_repo"), ("confirm_name", REPO)];
+    for attempt in ["", "not the password"] {
+        let page = gq.save(&root, &[&purge[..], &[("reauth", attempt)]].concat()).await;
+        for kept in ["flash-err", r#"value="alice/proj""#, r#"id="purge-repo-modal">"#] {
+            assert!(page.body.contains(kept), "{kept}: {}", page.body);
+        }
+        assert!(!page.body.contains("not the password"), "{}", page.body);
+        assert_eq!(state(&gq).await, before);
+    }
+    gq.save(&root, &[&purge[..], &[("reauth", PASSWORD)]].concat()).await;
+    assert!(gq.ctx.resolve_repo(REPO).await.unwrap().is_none());
+}
+
+/// What was confirmed was deleting the repo as it was then.
+#[tokio::test]
+async fn a_repo_changed_during_its_deletion_is_not_deleted() {
+    let mut gq = Instance::new().await;
+    let alice = gq.login("alice").await;
+    let archiving = gq
+        .before_the_next_save(|ctx, repo| async move { gitquarry_test_support::set_archived(&ctx, &repo, true).await })
+        .await;
+    let delete = [
+        ("conf_action", "delete_repo"),
+        ("confirm_name", REPO),
+        ("reauth", PASSWORD),
+    ];
+    let page = gq.save(&alice, &delete).await;
+    assert!(archiving.happened().await);
+    assert!(page.body.contains("flash-err"), "{}", page.body);
+    let config = gq.config().await;
+    assert!(config.archived);
+    assert_eq!(config.deleted_at, None);
+}
+
+#[tokio::test]
+async fn a_repo_restored_during_its_purge_is_not_wiped() {
+    let mut gq = Instance::new().await;
+    let root = gq.login("root").await;
+    repo::delete(&gq.ctx, &gq.resolved().await, REPO).await.unwrap();
+    let restoring = gq
+        .before_the_next_save(|ctx, resolved| async move { repo::restore(&ctx, &resolved).await.unwrap() })
+        .await;
+    let purge = [
+        ("conf_action", "purge_repo"),
+        ("confirm_name", REPO),
+        ("reauth", PASSWORD),
+    ];
+    let page = gq.save(&root, &purge).await;
+    assert!(restoring.happened().await);
+    assert!(page.body.contains("flash-err"), "{}", page.body);
+    assert_eq!(gq.config().await.deleted_at, None);
+}
+
 #[tokio::test]
 async fn a_repo_is_moved_only_once_confirmed() {
     let gq = Instance::new().await;

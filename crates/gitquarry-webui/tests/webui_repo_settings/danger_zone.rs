@@ -2,6 +2,11 @@ use crate::support::*;
 use axum::http::StatusCode;
 use gitquarry_test_support::PASSWORD;
 
+const DELETE: (&str, &str) = ("conf_action", "delete_repo");
+const PURGE: (&str, &str) = ("conf_action", "purge_repo");
+const NAMED: (&str, &str) = ("confirm_name", REPO);
+const CONFIRMED: (&str, &str) = ("reauth", PASSWORD);
+
 #[tokio::test]
 async fn delete_repo_form_placeholders_the_full_name() {
     let gq = Instance::new().await;
@@ -28,9 +33,7 @@ async fn a_delete_without_the_matching_name_is_refused() {
 async fn a_deleted_repo_shows_restore_and_purge_instead() {
     let gq = Instance::new().await;
     let root = gq.login("root").await;
-    let deleted = gq
-        .save(&root, &[("conf_action", "delete_repo"), ("confirm_name", REPO)])
-        .await;
+    let deleted = gq.save(&root, &[DELETE, NAMED, CONFIRMED]).await;
     assert_eq!(deleted.status, StatusCode::SEE_OTHER);
     assert_eq!(deleted.location(), "/");
 
@@ -52,9 +55,7 @@ async fn an_archived_repo_can_be_unarchived_and_deleted() {
         assert_eq!(saved.status, StatusCode::OK, "{}", saved.body);
         assert_eq!(gq.config().await.archived, archived == "1");
     }
-    let deleted = gq
-        .save(&alice, &[("conf_action", "delete_repo"), ("confirm_name", REPO)])
-        .await;
+    let deleted = gq.save(&alice, &[DELETE, NAMED, CONFIRMED]).await;
     assert_eq!(deleted.status, StatusCode::SEE_OTHER, "{}", deleted.body);
     assert!(gq.config().await.deleted_at.is_some());
 }
@@ -73,11 +74,8 @@ async fn purge_actions(gq: &Instance) -> Vec<String> {
 async fn a_force_purge_audits_its_start_and_its_success() {
     let gq = Instance::new().await;
     let root = gq.login("root").await;
-    gq.save(&root, &[("conf_action", "delete_repo"), ("confirm_name", REPO)])
-        .await;
-    let purged = gq
-        .save(&root, &[("conf_action", "purge_repo"), ("confirm_name", REPO)])
-        .await;
+    gq.save(&root, &[DELETE, NAMED, CONFIRMED]).await;
+    let purged = gq.save(&root, &[PURGE, NAMED, CONFIRMED]).await;
     assert_eq!(purged.status, StatusCode::SEE_OTHER, "{}", purged.body);
 
     let mut actions = purge_actions(&gq).await;
@@ -85,16 +83,27 @@ async fn a_force_purge_audits_its_start_and_its_success() {
     assert_eq!(actions, ["repo.purge", "repo.purge.start"]);
 }
 
-/// A repo that was never soft-deleted can't be purged: the refusal still
-/// leaves the start entry and a failed one carrying the error.
+/// A repo that was never deleted, or that somebody restored meanwhile.
 #[tokio::test]
-async fn a_refused_force_purge_audits_the_failure() {
+async fn a_repo_that_is_not_deleted_is_not_purged() {
     let gq = Instance::new().await;
     let root = gq.login("root").await;
-    let purged = gq
-        .save(&root, &[("conf_action", "purge_repo"), ("confirm_name", REPO)])
-        .await;
-    assert_ne!(purged.status, StatusCode::SEE_OTHER, "{}", purged.body);
+    let refused = gq.save(&root, &[PURGE, NAMED, CONFIRMED]).await;
+    assert!(refused.body.contains("isn't deleted"), "{}", refused.body);
+    assert!(gq.ctx.resolve_repo(REPO).await.unwrap().is_some());
+    assert!(purge_actions(&gq).await.is_empty());
+}
+
+/// A wipe that fails half-way leaves the start entry and a failed one carrying
+/// the error.
+#[tokio::test]
+async fn a_failed_force_purge_audits_the_failure() {
+    let mut gq = Instance::new().await;
+    let root = gq.login("root").await;
+    gq.save(&root, &[DELETE, NAMED, CONFIRMED]).await;
+    gq.refuse_deletes(&format!("repos/{}/", gq.resolved().await.uid));
+    let purged = gq.save(&root, &[PURGE, NAMED, CONFIRMED]).await;
+    assert_eq!(purged.status, StatusCode::INTERNAL_SERVER_ERROR, "{}", purged.body);
 
     let mut actions = purge_actions(&gq).await;
     actions.sort();
@@ -106,5 +115,5 @@ async fn a_refused_force_purge_audits_the_failure() {
         .find(|e| e.action == "repo.purge.failed")
         .and_then(|e| e.detail)
         .unwrap();
-    assert!(failed.contains("error=repo isn't deleted"), "{failed}");
+    assert!(failed.contains(" error="), "{failed}");
 }

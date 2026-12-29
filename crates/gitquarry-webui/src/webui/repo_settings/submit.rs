@@ -18,7 +18,6 @@ use axum::response::{IntoResponse, Redirect, Response};
 use gitquarry_core::auth::access;
 use gitquarry_core::domain::issue_fields::IssueField;
 use gitquarry_core::validate;
-use gitquarry_wire::without_contents;
 
 /// Who may still send `form` when its action writes refs or a release for
 /// whoever sent it, `None` for any other. A sync of a mirror writes them as
@@ -86,46 +85,17 @@ pub(crate) async fn handler_repo_conf_post(
     let mut shown_secret = None;
     let outcome = match form.action.as_str() {
         _ if refused_by_deletion => FlashOutcome::Invalid(gitquarry_i18n::shared::repo::repo_is_deleted(locale, &name)),
-        "delete_repo" if form.confirm_name.trim() != name => FlashOutcome::Invalid(
-            gitquarry_i18n::shared::repo::type_name_to_confirm_deletion(locale, &name),
-        ),
         "delete_repo" => {
-            gitquarry_core::domain::repo::delete(&ctx, &resolved, &name).await?;
-            gitquarry_core::storage::audit::record(
-                ctx.backend().as_ref(),
-                &ctx.cipher,
-                actor,
-                "repo.delete",
-                &name,
-                None,
-            )
-            .await;
-            return Ok(Redirect::to("/").into_response());
-        }
-        "purge_repo" if form.confirm_name.trim() != name => FlashOutcome::Invalid(
-            gitquarry_i18n::shared::repo::type_name_to_confirm_deletion(locale, &name),
-        ),
-        "purge_repo" => {
-            // Audited before the wipe too, as `gitquarry repos purge` does: a wipe that fails half-way
-            // or a process killed during one still leaves a record that it began.
-            let backend = ctx.backend();
-            let audit = |action: &'static str, detail: Option<String>| {
-                gitquarry_core::storage::audit::record(backend.as_ref(), &ctx.cipher, actor, action, &name, detail)
-            };
-            let plan = format!("uid={}", resolved.uid);
-            audit("repo.purge.start", Some(plan.clone())).await;
-            match gitquarry_core::domain::repo::purge(&ctx, &resolved, &name).await {
-                Ok(()) => audit("repo.purge", Some(plan)).await,
-                Err(e) => {
-                    audit(
-                        "repo.purge.failed",
-                        Some(format!("{plan} error={}", without_contents(&e))),
-                    )
-                    .await;
-                    return Err(e.into());
-                }
+            match super::danger_zone::delete_repo(&ctx, &headers, &resolved, &name, &form, actor, locale).await? {
+                Err(refused) => refused,
+                Ok(()) => return Ok(Redirect::to("/").into_response()),
             }
-            return Ok(Redirect::to("/").into_response());
+        }
+        "purge_repo" => {
+            match super::danger_zone::purge_repo(&ctx, &headers, &resolved, &name, &form, actor, locale).await? {
+                Err(refused) => refused,
+                Ok(()) => return Ok(Redirect::to("/").into_response()),
+            }
         }
         "restore_repo" => {
             match super::danger_zone::restore_repo(&ctx, &headers, &resolved, &name, &form, actor, locale).await? {

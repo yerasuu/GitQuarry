@@ -242,11 +242,25 @@ async fn only_an_admin_can_purge() {
     let gq = Instance::new().await;
     let alice = gq.login("alice").await;
     let deleted = gq
-        .save(&alice, &[("conf_action", "delete_repo"), ("confirm_name", REPO)])
+        .save(
+            &alice,
+            &[
+                ("conf_action", "delete_repo"),
+                ("confirm_name", REPO),
+                ("reauth", PASSWORD),
+            ],
+        )
         .await;
     assert_eq!(deleted.status, StatusCode::SEE_OTHER, "{}", deleted.body);
     let purge = gq
-        .save(&alice, &[("conf_action", "purge_repo"), ("confirm_name", REPO)])
+        .save(
+            &alice,
+            &[
+                ("conf_action", "purge_repo"),
+                ("confirm_name", REPO),
+                ("reauth", PASSWORD),
+            ],
+        )
         .await;
     assert_eq!(purge.status, StatusCode::FORBIDDEN);
     assert!(gq.ctx.resolve_repo(REPO).await.unwrap().is_some());
