@@ -35,6 +35,7 @@ pub(crate) use moderation::{handler_lock_post, handler_pin_post};
 pub(crate) use preview::handler_preview_post;
 pub(crate) use related::handler_related_post;
 pub(crate) use relations::handler_relations_post;
+pub(in crate::webui::repo) use relations::parse_issue_numbers;
 pub(crate) use status::{handler_close_post, handler_reopen_post, handler_transition_post};
 pub(crate) use subtasks::{handler_subtask_add_post, handler_subtask_create_post};
 pub(crate) use suggest::{handler_issues_suggest, handler_users_suggest};

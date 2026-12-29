@@ -237,6 +237,10 @@ fn tracker_routes(router: Router<Arc<AppContext>>, ctx: &Arc<AppContext>) -> Rou
             axum::routing::post(repo::issues::handler_relations_post),
         )
         .route(
+            "/_merges/issues/{*repo}",
+            get(repo::merges::handler_mutation_get).post(repo::merges::handler_linked_issues_post),
+        )
+        .route(
             "/_issues/related",
             axum::routing::post(repo::issues::handler_related_post),
         )

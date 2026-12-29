@@ -1166,6 +1166,7 @@ async fn a_merge_request_page_loads_with_the_tracker_down() {
     let session = login(&f.app, "alice").await;
     let html = detail(&f, Some(&format!("{}; locale=en", session.cookie))).await;
     assert!(html.contains("tracker data is unavailable"), "{html}");
+    assert!(html.contains("merging closes no task"), "{html}");
     assert!(html.contains("/_merges/edit_metadata/team/proj"), "{html}");
     assert!(
         html.contains(r#"<input type="hidden" name="milestone" value="3">"#),

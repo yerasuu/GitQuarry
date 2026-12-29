@@ -1,6 +1,8 @@
 use super::fields::{FieldChoices, IssueField};
 use super::subtasks::Subtasks;
-use super::{can_manage, can_moderate_comments, sidebar, state_label, status_label, timeline, tracker_unavailable};
+use super::{
+    can_manage, can_moderate_comments, linked_merges, sidebar, state_label, status_label, timeline, tracker_unavailable,
+};
 use crate::auth::web::login;
 use crate::webui::PreEscaped;
 use crate::webui::markdown::{self, TaskBoxes, ThreadMarkdown};
@@ -381,6 +383,8 @@ pub async fn render_issue_detail(
     let (tasks_done, tasks_total) = markdown::task_counts(&issue.body);
     let comment_htmls: Vec<String> = comments.iter().map(|c| thread.render(&c.body)).collect();
 
+    let merges = linked_merges::render(ctx, tracker, target, &issue, repo_name, locale).await;
+
     Ok(html! {
         div class="issue-layout" {
         div class="issue-main" {
@@ -424,6 +428,7 @@ pub async fn render_issue_detail(
             locale,
         }
         .render())
+        (merges)
 
         @if can_manage {
             h3 class="subhead" { (t::edit_heading(locale)) }

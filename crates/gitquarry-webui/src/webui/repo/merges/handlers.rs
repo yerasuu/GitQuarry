@@ -19,7 +19,9 @@ use gitquarry_core::auth::entities::{Permission, User};
 use gitquarry_core::domain;
 use gitquarry_core::storage::Cas;
 use gitquarry_core::storage::entities::RepoConfig;
-use gitquarry_core::storage::merge_requests::{CommentAnchor, DiffSide, MergeStrategy, ReviewVerdict};
+use gitquarry_core::storage::merge_requests::{
+    CommentAnchor, DiffSide, MergeRequestMeta, MergeStrategy, ReviewVerdict,
+};
 use gitquarry_core::validate;
 use gitquarry_i18n::Locale;
 
@@ -71,7 +73,7 @@ async fn resolve_repo_by_name(
 ///
 /// Refuses an archived repo too: it is the target whose merge requests change,
 /// while the source of a new one may be archived.
-async fn resolve_target(
+pub(super) async fn resolve_target(
     ctx: &AppContext,
     headers: &HeaderMap,
     repo: &str,
@@ -89,18 +91,18 @@ async fn resolve_target(
     Ok((resolved, name))
 }
 
-/// `Err` if `number` doesn't exist, or `me` is neither its author nor
+/// Merge request `number`; `Err` if it doesn't exist, or `me` is neither its author nor
 /// `Developer`+ on `repo_name` — the actual state-transition rules
 /// (`domain::merge_request::transition`) are checked again regardless, this
 /// only gates *who* may attempt the transition at all.
-async fn require_manage_permission(
+pub(super) async fn require_manage_permission(
     ctx: &AppContext,
     me: &User,
     target: &ResolvedRepo,
     repo_name: &str,
     number: u64,
     locale: Locale,
-) -> Result<(), AppError> {
+) -> Result<MergeRequestMeta, AppError> {
     let Some(mr) = domain::merge_request::get(ctx, target, number).await? else {
         return Err(AppError::not_found(anyhow::anyhow!(
             "{}",
@@ -108,7 +110,7 @@ async fn require_manage_permission(
         )));
     };
     if mr.author == me.username {
-        return Ok(());
+        return Ok(mr);
     }
     let perm =
         gitquarry_core::auth::access::effective_permission_for_user(ctx.backend().as_ref(), &ctx.cipher, me, repo_name)
@@ -119,7 +121,7 @@ async fn require_manage_permission(
             gitquarry_i18n::shared::repo::write_permission_required(locale)
         )));
     }
-    Ok(())
+    Ok(mr)
 }
 
 #[derive(serde::Deserialize)]
@@ -154,7 +156,7 @@ pub(crate) struct NewMergeForm {
 /// The async path keeps the plain 400: those requests come from `app.js`
 /// expecting a fragment or a status, and follow a redirect into the wrong
 /// place entirely.
-fn mr_error(headers: &HeaderMap, name: &str, number: u64) -> impl Fn(anyhow::Error) -> AppError {
+pub(super) fn mr_error(headers: &HeaderMap, name: &str, number: u64) -> impl Fn(anyhow::Error) -> AppError {
     let back = repo_link(name, "merge", "").number(number).to_string();
     let is_async = headers.contains_key(ASYNC_HEADER);
     let headers = headers.clone();

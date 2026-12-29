@@ -153,8 +153,8 @@ msg!(
     }
 );
 msg!(tracker_unavailable_notice() {
-    Locale::Es => "los datos del tracker no estan disponibles: faltan el nombre del milestone y los issues que mencionan este merge request",
-    Locale::En => "tracker data is unavailable: the milestone's name and the issues that mention this merge request are missing",
+    Locale::Es => "los datos del tracker no estan disponibles: faltan el nombre del milestone, las tareas enlazadas y los issues que mencionan este merge request",
+    Locale::En => "tracker data is unavailable: the milestone's name, the linked tasks and the issues that mention this merge request are missing",
 });
 msg!(
     /// `count` stored records are damaged and missing from the page.
@@ -163,3 +163,47 @@ msg!(
         Locale::En => "some merge requests are missing from this page: {count} can't be read because the stored record is damaged; the server log says which",
     }
 );
+
+msg!(tracker_unavailable_merge_notice() {
+    Locale::Es => "mientras el tracker no responda, fusionar no cierra ninguna tarea",
+    Locale::En => "while the tracker doesn't answer, merging closes no task",
+});
+msg!(linked_issues_heading() { Locale::Es => "tareas", Locale::En => "tasks" });
+msg!(linked_issue_column() { Locale::Es => "tarea", Locale::En => "task" });
+msg!(linked_issue_origin_column() { Locale::Es => "origen", Locale::En => "origin" });
+msg!(linked_issue_closes_column() { Locale::Es => "cerrar al fusionar", Locale::En => "close on merge" });
+msg!(linked_issue_closes_label(number: u64) {
+    Locale::Es => "cerrar la tarea #{number} al fusionar",
+    Locale::En => "close task #{number} on merge",
+});
+msg!(linked_issue_by_link() { Locale::Es => "enlace", Locale::En => "link" });
+msg!(linked_issue_by_text(number: u64) {
+    Locale::Es => "\"closes #{number}\" (texto)",
+    Locale::En => "\"closes #{number}\" (text)",
+});
+msg!(linked_issue_yes() { Locale::Es => "sí", Locale::En => "yes" });
+msg!(linked_issue_no() { Locale::Es => "no", Locale::En => "no" });
+msg!(linked_issue_open_subtasks(count: usize) {
+    Locale::Es => "subtareas abiertas: {count}",
+    Locale::En => "open subtasks: {count}",
+});
+msg!(link_issue_label() { Locale::Es => "enlazar tarea", Locale::En => "link a task" });
+msg!(unlink_issue_button() { Locale::Es => "quitar enlace", Locale::En => "unlink" });
+msg!(unlink_issue_label(number: u64) {
+    Locale::Es => "quitar el enlace con la tarea #{number}",
+    Locale::En => "unlink task #{number}",
+});
+msg!(will_close_prefix() { Locale::Es => "Al fusionar en", Locale::En => "Merging into" });
+msg!(will_close_suffix() { Locale::Es => "se cerrarán:", Locale::En => "will close:" });
+msg!(closes_nothing_suffix() { Locale::Es => "no se cierra ninguna tarea.", Locale::En => "closes no task." });
+msg!(
+    /// The repo closes issues only on merges into its default branch.
+    closes_nothing_here() {
+        Locale::Es => "Al fusionar en esta rama no se cierra ninguna tarea (solo en la rama por defecto).",
+        Locale::En => "Merging into this branch closes no task (only merging into the default branch does).",
+    }
+);
+msg!(will_close_with_notice() {
+    Locale::Es => "Alguna de esas tareas está bloqueada o tiene subtareas abiertas: se cerrará igualmente.",
+    Locale::En => "Some of those tasks are blocked or have open subtasks: they will be closed anyway.",
+});

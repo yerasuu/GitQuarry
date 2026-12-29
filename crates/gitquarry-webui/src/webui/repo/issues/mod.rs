@@ -29,6 +29,7 @@ use templates::NewIssueTemplates;
 
 mod detail;
 mod fields;
+mod linked_merges;
 mod list;
 mod saved_filters;
 mod shortcuts;
@@ -211,6 +212,7 @@ async fn render_body(ctx: &AppContext, target: &ResolvedRepo, repo_name: &str, b
 mod handlers;
 pub(super) mod templates;
 
+pub(in crate::webui::repo) use handlers::parse_issue_numbers;
 pub(crate) use handlers::{
     handler_bulk_post, handler_close_post, handler_comment_delete_post, handler_comment_edit_post,
     handler_comment_post, handler_create_post, handler_edit_post, handler_field_post, handler_filter_delete_post,

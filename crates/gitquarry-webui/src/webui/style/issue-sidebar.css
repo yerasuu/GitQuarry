@@ -27,6 +27,10 @@
 .subtask-form { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem; margin: 0.4rem 0; }
 .subtask-form input[name="title"] { flex: 1 1 14rem; min-width: 0; }
 
+/* Tasks on the merge request page (`repo::merges::linked_issues`). */
+table.linked-issues td { overflow-wrap: anywhere; vertical-align: middle; }
+table.linked-issues td.linked-issue-closes { white-space: nowrap; }
+
 /* Issue list: labels wrap under a long title instead of widening the table,
    and the filter row stacks on a phone. */
 table.list td .decoration { white-space: nowrap; }

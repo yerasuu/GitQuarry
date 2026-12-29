@@ -3,6 +3,8 @@
 mod webui_diff_view;
 mod webui_fork_namespace;
 mod webui_lfs_abandoned;
+#[cfg(feature = "tracker")]
+mod webui_merge_linked_issues;
 mod webui_raw_link;
 mod webui_repo;
 mod webui_repo_archived_refs;

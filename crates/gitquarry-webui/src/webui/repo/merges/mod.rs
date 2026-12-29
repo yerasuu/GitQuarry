@@ -25,7 +25,7 @@ use gitquarry_i18n::web::repo::merges as t;
 use gitquarry_wire::without_contents;
 use maud::{Html, html};
 
-fn status_label(status: MrStatus, locale: Locale) -> String {
+pub(in crate::webui::repo) fn status_label(status: MrStatus, locale: Locale) -> String {
     match status {
         MrStatus::Open => t::open_status(locale),
         MrStatus::Closed => t::closed_status(locale),
@@ -37,7 +37,7 @@ fn status_label(status: MrStatus, locale: Locale) -> String {
 /// `.badge.ok`, merged is `.badge.info` (`--info` is already aliased to
 /// this project's own `--link` blue, see `light.css`/`dark.css`), closed
 /// stays the neutral bare `.badge`.
-fn status_badge_class(status: MrStatus) -> &'static str {
+pub(in crate::webui::repo) fn status_badge_class(status: MrStatus) -> &'static str {
     match status {
         MrStatus::Open => "badge ok",
         MrStatus::Closed => "badge",
@@ -851,6 +851,22 @@ pub(super) async fn render_merge_detail(
     };
     #[cfg(not(feature = "tracker"))]
     let mentioned_in = html! {};
+    #[cfg(feature = "tracker")]
+    let linked_issues = match &ctx.tracker {
+        Some(tracker) => match linked_issues::load(tracker, target, &mr).await {
+            Ok(section) => {
+                section.map(|section| section.render(repo_name, repo_uid.as_str(), can_manage, headers, locale))
+            }
+            Err(e) => {
+                tracing::warn!(target: "gitquarry_webui::merges", repo = %target.uid, error = %without_contents(&e), "couldn't read the issues linked to a merge request");
+                tracker_down = true;
+                None
+            }
+        },
+        None => None,
+    };
+    #[cfg(not(feature = "tracker"))]
+    let linked_issues: Option<Html> = None;
     let thread_htmls: Vec<String> = thread_indexes
         .iter()
         .map(|&index| comment_bodies[index].clone())
@@ -869,12 +885,16 @@ pub(super) async fn render_merge_detail(
         div class=(if has_meta { "mr-top" } else { "mr-top no-side" }) {
             div class="mr-top-main" {
             @if tracker_down {
-                p class="alert alert-warn" role="status" { (t::tracker_unavailable_notice(locale)) }
+                p class="alert alert-warn" role="status" {
+                    (t::tracker_unavailable_notice(locale))
+                    @if mr.status == MrStatus::Open { ". " (t::tracker_unavailable_merge_notice(locale)) }
+                }
             }
             @if !mr.description.is_empty() {
                 div class="readme plain" { (PreEscaped(&description_html)) }
             }
             (mentioned_in)
+            @if let Some(section) = &linked_issues { (section) }
             @if let Some(paths) = &conflicts {
                 (render_conflict_notice(repo_name, &mr, paths, locale))
             }
@@ -1019,6 +1039,11 @@ pub(super) async fn render_merge_detail(
 
 mod annotated_diff;
 mod handlers;
+#[cfg(feature = "tracker")]
+mod linked_issues;
+
+#[cfg(feature = "tracker")]
+pub(crate) use linked_issues::handler_linked_issues_post;
 
 pub(crate) use handlers::{
     handler_bulk_post, handler_close_post, handler_comment_delete_post, handler_comment_edit_post,
