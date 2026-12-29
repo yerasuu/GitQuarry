@@ -46,7 +46,7 @@ pub(super) fn render_new_remote_merge(
         input type="hidden" name="repo" value=(repo_name);
         p class="muted wide" { (t::new_merge_branches_hint(locale)) }
     };
-    new_merge_form("/_remote_pulls/create", &hidden, &[], values, headers, locale)
+    new_merge_form("/_remote_pulls/create", None, &hidden, &[], values, headers, locale)
 }
 
 #[derive(Deserialize)]

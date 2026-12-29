@@ -1,29 +1,43 @@
-//! The body textarea every issue form shares, marked up for `composer.js`.
+//! The Markdown textarea the issue and merge request forms share, marked up
+//! for `composer.js`.
 
 use gitquarry_i18n::Locale;
+#[cfg(feature = "tracker")]
 use gitquarry_i18n::web::repo::issues as t;
 use maud::{Html, html};
 
-/// Upper bound on what `POST /_markdown/preview` renders. Far above any
-/// real issue body; it exists so the preview can't be used to make the
-/// server parse arbitrarily large input.
-pub(crate) const MAX_PREVIEW_BYTES: usize = 64 * 1024;
-
-/// The `name="body"` textarea with the hooks `composer.js` upgrades. Without
-/// that script it stays the plain field it always was. `id` must be unique
-/// on the page: the script derives its own element ids from it.
+/// The textarea, submitted as `name`, with the hooks `composer.js` upgrades.
+/// Without that script it stays a plain field. `id` must be unique on the
+/// page: the script derives its own element ids from it and keys the draft on
+/// it. The form around it needs the `csrf` field and, for an accessible name, a
+/// `label` for `id`.
 ///
 /// The HTML parser drops a newline right after the start tag, so one is
 /// written ahead of `content` for it to drop instead of one of `content`'s.
-pub(crate) fn composer_textarea(id: &str, repo_name: &str, content: &str, locale: Locale) -> Html {
+pub(crate) fn composer_textarea(id: &str, name: &str, repo_name: &str, content: &str) -> Html {
     html! {
-        textarea name="body" id=(id) rows="4" cols="60" data-composer="" data-repo=(repo_name)
+        textarea name=(name) id=(id) rows="4" cols="60" data-composer="" data-repo=(repo_name)
             data-preview-url="/_markdown/preview" data-issues-suggest-url="/_issues/suggest"
-            data-users-suggest-url="/_users/suggest" data-labels=(labels(locale)) { "\n" (content) }
+            data-users-suggest-url="/_users/suggest" { "\n" (content) }
+    }
+}
+
+/// The `<script>` for [`composer_textarea`]s; once per page. Empty without the
+/// `tracker` feature, which is what serves the preview and the suggestions.
+pub(crate) fn composer_script(locale: Locale) -> Html {
+    #[cfg(feature = "tracker")]
+    {
+        html! { script src=(crate::webui::composer_js_url()) data-labels=(labels(locale)) defer {} }
+    }
+    #[cfg(not(feature = "tracker"))]
+    {
+        let _ = locale;
+        html! {}
     }
 }
 
 /// What `composer.js` calls its controls, as the JSON it reads.
+#[cfg(feature = "tracker")]
 fn labels(locale: Locale) -> String {
     serde_json::json!({
         "write": t::composer_write(locale),
@@ -66,9 +80,4 @@ fn labels(locale: Locale) -> String {
         "sample-details": t::composer_sample_details(locale),
     })
     .to_string()
-}
-
-/// The `<script>` for [`composer_textarea`]s; once per page, after the last.
-pub(crate) fn composer_script() -> Html {
-    html! { script src=(crate::webui::composer_js_url()) defer {} }
 }

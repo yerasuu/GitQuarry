@@ -748,7 +748,8 @@ pub(crate) fn comment_edit_delete_controls(
                     input type="hidden" name="repo_uid" value=(repo_uid);
                     input type="hidden" name="number" value=(number);
                     input type="hidden" name="comment_id" value=(comment_id);
-                    textarea name="body" rows="4" cols="60" { "\n" (body) }
+                    label class="sr-only" for=(format!("mr-comment-edit-{comment_id}")) { (t::edit_comment_button(locale)) }
+                    (super::composer::composer_textarea(&format!("mr-comment-edit-{comment_id}"), "body", repo_name, body))
                     p { button type="submit" { (t::save_comment_button(locale)) } }
                 }
             }

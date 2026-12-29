@@ -9,6 +9,7 @@
 //! instead of a path segment).
 
 use super::components::{commit_table, side_by_side_diff};
+use super::composer;
 use crate::auth::web::login;
 use crate::webui::PreEscaped;
 use crate::webui::{
@@ -305,7 +306,8 @@ fn render_reviews(
                         }
                     }
                 }
-                textarea name="body" rows="3" cols="60" {}
+                label class="sr-only" for="mr-review-body" { (t::comments_heading(locale)) }
+                (composer::composer_textarea("mr-review-body", "body", repo_name, ""))
                 p { button type="submit" { (t::submit_review_button(locale)) } }
             }
         }
@@ -516,6 +518,7 @@ pub(super) fn render_new_merge_form(
     let hidden = html! { input type="hidden" name="repo_uid" value=(repo_uid); };
     new_merge_form(
         &mutation_url("create", repo_name),
+        Some(repo_name),
         &hidden,
         ref_names,
         &NewMergeFormValues { description, ..values },
@@ -529,6 +532,7 @@ pub(super) fn render_new_merge_form(
 /// which repo it is for.
 pub(crate) fn new_merge_form(
     action: &str,
+    repo_name: Option<&str>,
     hidden: &Html,
     ref_names: &[&str],
     values: &NewMergeFormValues<'_>,
@@ -561,8 +565,13 @@ pub(crate) fn new_merge_form(
                 input name="title" size="40" value=(values.title);
             }
             div class="field wide" {
-                label { (t::description_label(locale)) }
-                textarea name="description" rows="6" cols="60" { "\n" (values.description) }
+                label for="mr-description" { (t::description_label(locale)) }
+                @match repo_name {
+                    Some(repo_name) => {
+                        (composer::composer_textarea("mr-description", "description", repo_name, values.description))
+                    }
+                    None => textarea name="description" id="mr-description" rows="6" cols="60" { "\n" (values.description) },
+                }
             }
             datalist id="merge-refs" {
                 @for name in ref_names {
@@ -571,6 +580,9 @@ pub(crate) fn new_merge_form(
             }
             p class="wide" { button type="submit" { (t::create_merge_button(locale)) } }
         }
+        }
+        @if repo_name.is_some() {
+            (composer::composer_script(locale))
         }
     }
 }
@@ -892,9 +904,8 @@ pub(super) async fn render_merge_detail(
                         input name="title" size="40" value=(mr.title);
                     }
                     div class="field wide" {
-                        label { (t::description_label(locale)) }
-                        // The parser drops one newline after the tag; see `composer_textarea`.
-                        textarea name="description" rows="4" cols="60" { "\n" (mr.description) }
+                        label for="mr-edit-description" { (t::description_label(locale)) }
+                        (composer::composer_textarea("mr-edit-description", "description", repo_name, &mr.description))
                     }
                     div class="field" {
                         label { (t::labels_label(locale)) }
@@ -996,10 +1007,12 @@ pub(super) async fn render_merge_detail(
                 (PreEscaped(csrf_field(headers)))
                 input type="hidden" name="number" value=(mr.number);
                             input type="hidden" name="repo_uid" value=(repo_uid);
-                textarea name="body" rows="4" cols="60" {}
+                label class="sr-only" for="mr-comment-body" { (t::comments_heading(locale)) }
+                (composer::composer_textarea("mr-comment-body", "body", repo_name, ""))
                 p { button type="submit" { (t::comment_button(locale)) } }
             }
         }
+        (composer::composer_script(locale))
     }
     .into_string())
 }

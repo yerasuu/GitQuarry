@@ -26,6 +26,7 @@ mod bulk;
 pub(crate) mod commit;
 mod compare;
 pub(crate) mod components;
+mod composer;
 mod diff;
 mod home;
 #[cfg(feature = "tracker")]

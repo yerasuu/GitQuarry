@@ -1561,3 +1561,27 @@ async fn an_archived_fork_can_still_be_the_source_of_a_merge_request() {
     let page = carol.post(&f.app, "/_merges/create/team/proj", &fields).await;
     assert_eq!(page.status, StatusCode::SEE_OTHER, "{}", page.body);
 }
+
+#[cfg(feature = "tracker")]
+#[tokio::test]
+async fn the_merge_request_texts_use_the_markdown_editor() {
+    let f = fixture().await;
+    open_mr(&f).await;
+    add_user(&f.ctx, "alice", Some(Permission::Developer)).await;
+    merge_request::add_comment(&f.ctx, &f.repo, 1, "alice", "note", Locale::En)
+        .await
+        .unwrap();
+    let alice = login(&f.app, "alice").await;
+
+    let html = detail(&f, Some(&alice.cookie)).await;
+
+    for id in [
+        "mr-edit-description",
+        "mr-comment-body",
+        "mr-review-body",
+        "mr-comment-edit-",
+    ] {
+        assert!(html.contains(&format!(r#"id="{id}"#)), "{id}: {html}");
+    }
+    assert!(html.contains("/_assets/composer.js"), "{html}");
+}

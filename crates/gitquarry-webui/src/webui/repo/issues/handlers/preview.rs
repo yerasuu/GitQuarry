@@ -1,11 +1,15 @@
 use super::resolve_target;
 use crate::auth::web::login;
-use crate::webui::repo::issues::composer::MAX_PREVIEW_BYTES;
 use crate::webui::{AppError, State_, effective_locale, require_csrf};
 use axum::extract::{Form, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use gitquarry_i18n::web::repo::issues as t;
+
+/// Upper bound on what `POST /_markdown/preview` renders. Far above any
+/// real issue body; it exists so the preview can't be used to make the
+/// server parse arbitrarily large input.
+const MAX_PREVIEW_BYTES: usize = 64 * 1024;
 
 #[derive(serde::Deserialize)]
 pub(crate) struct PreviewForm {

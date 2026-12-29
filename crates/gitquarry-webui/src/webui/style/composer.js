@@ -1,19 +1,22 @@
-// Write/Preview tabs, side-by-side and full-screen views, a markdown toolbar, keyboard shortcuts and list
-// continuation over a textarea, progressive enhancement only: without this
-// file the textarea is a plain field that submits as before. Unsent text is
-// kept as a draft in `localStorage`; `app.js` drops the drafts on sign out,
-// so the `gq-draft:` prefix is shared with it.
+// Write/Preview tabs, side-by-side and full-screen views, a markdown toolbar,
+// keyboard shortcuts and list continuation over a textarea, progressive
+// enhancement only: without this file the textarea is a plain field that
+// submits as before. Unsent text is kept as a draft in `localStorage`;
+// `app.js` drops the drafts on sign out, so the `gq-draft:` prefix is shared
+// with it.
 //
-// Reads what `repo::issues::composer` renders: `textarea[data-composer]`
-// carrying `data-preview-url`, `data-repo` and the localized labels as
-// `data-labels` as JSON; the CSRF token is the one the surrounding form already has.
-// The preview is the server's own sanitized rendering (`POST
+// Reads what `repo::composer` renders: `textarea[data-composer]` carrying
+// `data-preview-url` and `data-repo`, and the localized names as JSON in this
+// script tag's `data-labels`; the CSRF token is the one the surrounding form
+// already has. The preview is the server's own sanitized rendering (`POST
 // /_markdown/preview`), so it is inserted as HTML; nothing is rendered here.
 // `#` and `@` completion reads `data-issues-suggest-url` and
 // `data-users-suggest-url`; suggestions are only ever set as text content.
 (function () {
   "use strict";
 
+  // `currentScript` is only set while the script first runs.
+  const LABELS = JSON.parse((document.currentScript && document.currentScript.dataset.labels) || "{}");
   const mac = /Mac|iP(ad|hone|od)/.test(navigator.platform);
 
   // `key` is a `KeyboardEvent.code`, so a shortcut stays on the same physical
@@ -436,8 +439,14 @@
   function draftKey(area) {
     const profile = document.querySelector('#topbar a[href^="/_profile/"]');
     const query = new URLSearchParams(location.search);
+    // A comment on a diff line is told apart from the next by its anchor.
+    const anchor = ["anchor_path", "anchor_side", "anchor_line"].map(function (name) {
+      const field = area.form.elements.namedItem(name);
+      return field ? field.value : "";
+    });
     return DRAFT_PREFIX + [profile ? profile.getAttribute("href") : "", area.dataset.repo, location.pathname,
-      query.get("view"), query.get("number"), area.id].join("|");
+      query.get("view"), query.get("number"), area.id]
+      .concat(anchor).join("|");
   }
 
   // Saves the text while it differs from what the server sent, puts it back on
@@ -532,8 +541,7 @@
     const form = area.form;
     const csrf = form && form.querySelector('input[name="csrf"]');
     if (!id || !csrf || !area.dataset.previewUrl) return;
-    const labels = JSON.parse(area.dataset.labels || "{}");
-    const label = function (name) { return labels[name] || name; };
+    const label = function (name) { return LABELS[name] || name; };
 
     const root = el("div", { class: "composer", id: id + "-composer" });
     const tabs = el("div", { class: "composer-tabs", role: "tablist" });

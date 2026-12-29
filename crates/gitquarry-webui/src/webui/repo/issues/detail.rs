@@ -1,11 +1,10 @@
 use super::fields::{FieldChoices, IssueField};
-use super::{
-    can_manage, can_moderate_comments, composer, sidebar, state_label, status_label, timeline, tracker_unavailable,
-};
+use super::{can_manage, can_moderate_comments, sidebar, state_label, status_label, timeline, tracker_unavailable};
 use crate::auth::web::login;
 use crate::webui::PreEscaped;
 use crate::webui::markdown::{self, TaskBoxes, ThreadMarkdown};
 use crate::webui::repo::components::{resolve_number_mentions, unreadable_notice};
+use crate::webui::repo::composer;
 use crate::webui::{AppError, csrf_field, repo_link, tracker_client};
 use axum::http::HeaderMap;
 use gitquarry_core::app::{AppContext, ResolvedRepo};
@@ -398,7 +397,7 @@ pub async fn render_issue_detail(
                 }
                 div class="field" {
                     label for="issue-edit-body" { (t::body_label(locale)) }
-                    (composer::composer_textarea("issue-edit-body", repo_name, &issue.body, locale))
+                    (composer::composer_textarea("issue-edit-body", "body", repo_name, &issue.body))
                 }
                 div class="field" {
                     label for="issue-edit-labels" { (t::labels_label(locale)) }
@@ -459,7 +458,7 @@ pub async fn render_issue_detail(
                                 input type="hidden" name="version" value=(version);
                             }
                             label class="sr-only" for=(format!("comment-edit-body-{}", comment.id)) { (t::comment_body_label(locale)) }
-                            (composer::composer_textarea(&format!("comment-edit-body-{}", comment.id), repo_name, &comment.body, locale))
+                            (composer::composer_textarea(&format!("comment-edit-body-{}", comment.id), "body", repo_name, &comment.body))
                             p { button type="submit" { (t::save_button(locale)) } }
                         }
                     }
@@ -485,12 +484,12 @@ pub async fn render_issue_detail(
                 input type="hidden" name="repo" value=(repo_name);
                 input type="hidden" name="number" value=(issue.number);
                 label class="sr-only" for="comment-body" { (t::comment_body_label(locale)) }
-                (composer::composer_textarea("comment-body", repo_name, "", locale))
+                (composer::composer_textarea("comment-body", "body", repo_name, ""))
                 p { button type="submit" { (t::comment_button(locale)) } }
             }
         }
         (super::shortcuts::help_panel(repo_name, super::shortcuts::Shortcuts { new: logged_in, search: false, edit: can_manage }, locale))
-        (composer::composer_script())
+        (composer::composer_script(locale))
         }
         (sidebar::Sidebar {
             issue: &issue,

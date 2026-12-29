@@ -220,7 +220,8 @@ fn form_row(
                     input type="hidden" name="anchor_path" value=(anchor.path);
                     input type="hidden" name="anchor_side" value=(side_param(anchor.side));
                     input type="hidden" name="anchor_line" value=(anchor.line);
-                    textarea name="body" rows="3" cols="60" {}
+                    label class="sr-only" for="mr-line-comment-body" { (t::comment_button(locale)) }
+                    (crate::webui::repo::composer::composer_textarea("mr-line-comment-body", "body", repo_name, ""))
                     p { button type="submit" { (t::comment_button(locale)) } }
                 }
             }
