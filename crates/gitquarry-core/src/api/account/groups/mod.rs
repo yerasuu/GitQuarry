@@ -14,7 +14,7 @@ pub(in crate::api) use members::{add_member, remove_member, update_member};
 pub(in crate::api) use write::{create_group, delete_group, update_group};
 
 use super::{PathUids, require_any};
-use crate::api::auth::{ApiPrincipal, Level};
+use crate::api::auth::ApiPrincipal;
 use crate::api::cursor::{self, Page, PageRequest, PartialPage};
 use crate::api::error::{ApiError, ErrorCode};
 use crate::api::resource::{Id, Resource, Stamps};
@@ -22,6 +22,7 @@ use crate::app::AppContext;
 use crate::auth::access;
 use crate::auth::domain::group as domain;
 use crate::auth::entities::{Group, Permission};
+use crate::auth::token_permissions::{Level, Subject};
 use crate::storage::uid::Uid;
 use crate::validate;
 use axum::Json;
@@ -143,8 +144,8 @@ impl Found {
     /// Whether the request may run the group: an `owner` in its chain with
     /// `account:write`, or an instance admin with `admin:write`.
     fn manageable(&self, principal: &ApiPrincipal) -> bool {
-        principal.instance_admin(Level::Write)
-            || (principal.account(Level::Write) && access::owns_group(&principal.user().uid, &self.chain))
+        principal.may(Subject::AdminGroups, Level::Write)
+            || (principal.may(Subject::Groups, Level::Write) && access::owns_group(&principal.user().uid, &self.chain))
     }
 }
 
@@ -154,8 +155,8 @@ fn no_such_group() -> ApiError {
 }
 
 fn sees(principal: &ApiPrincipal, chain: &[Group]) -> bool {
-    principal.instance_admin(Level::Read)
-        || (principal.account(Level::Read) && access::is_group_member(&principal.user().uid, chain))
+    principal.may(Subject::AdminGroups, Level::Read)
+        || (principal.may(Subject::Groups, Level::Read) && access::is_group_member(&principal.user().uid, chain))
 }
 
 /// The group `name`, if the request may see it.
@@ -227,7 +228,7 @@ pub(in crate::api) async fn list_groups(
     headers: HeaderMap,
     uri: Uri,
 ) -> Result<Response, ApiError> {
-    require_any(&principal, Level::Read)?;
+    require_any(&principal, Subject::Groups, Subject::AdminGroups, Level::Read)?;
     let mut names = Names::default();
     if let Some(name) = name_filter(uri.query())? {
         let mut items = Vec::with_capacity(1);
@@ -254,9 +255,9 @@ pub(in crate::api) async fn list_groups(
         })
         .into_response());
     }
-    let groups = if principal.instance_admin(Level::Read) {
+    let groups = if principal.may(Subject::AdminGroups, Level::Read) {
         access::list_all_groups(&ctx.backend(), &ctx.cipher).await
-    } else if principal.account(Level::Read) {
+    } else if principal.may(Subject::Groups, Level::Read) {
         let member_of = domain::member_groups(&ctx, &principal.user().uid).await;
         member_of.map(|items| PartialListing { items, unreadable: 0 })
     } else {
@@ -304,7 +305,7 @@ pub(in crate::api) async fn view_group(
     uids: PathUids,
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
-    require_any(&principal, Level::Read)?;
+    require_any(&principal, Subject::Groups, Subject::AdminGroups, Level::Read)?;
     let found = lookup(&ctx, &principal, &uids).await?;
     found.resource(&ctx, &headers, &principal).await?.tagged(StatusCode::OK)
 }

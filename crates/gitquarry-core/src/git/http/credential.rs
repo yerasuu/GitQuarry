@@ -63,7 +63,7 @@ impl Proof {
 pub(super) fn git_ceiling(token: &PersonalAccessToken, repo_uid: &Uid) -> Option<Permission> {
     match token.api {
         Some(_) => None,
-        None => token.scopes.get(repo_uid).copied(),
+        None => token.ceiling_on(repo_uid),
     }
 }
 

@@ -5,7 +5,7 @@
 
 use super::{PathUids, edit_conflict, forbidden, invalid, nullable, require_any};
 use crate::api::audit;
-use crate::api::auth::{ApiPrincipal, Level};
+use crate::api::auth::ApiPrincipal;
 use crate::api::cursor::{self, Page, PageRequest};
 use crate::api::error::{ApiError, ErrorCode};
 use crate::api::repos::parse_uid;
@@ -16,6 +16,7 @@ use crate::app::AppContext;
 use crate::auth::access;
 use crate::auth::domain::pat::{self, Edit, EditError, EditOutcome, Lifetime, Renewal, RenewalError, Widening};
 use crate::auth::entities::{ApiScope, Permission, PersonalAccessToken};
+use crate::auth::token_permissions::{Level, Subject};
 use crate::storage::uid::Uid;
 use axum::Json;
 use axum::extract::State;
@@ -84,7 +85,8 @@ fn no_such_token() -> ApiError {
 /// Whether the request may act on `token` at `level`: its own owner's with
 /// `account:<level>`, anyone's as an instance admin with `admin:<level>`.
 fn may(principal: &ApiPrincipal, token: &PersonalAccessToken, level: Level) -> bool {
-    (token.owner_uid == principal.user().uid && principal.account(level)) || principal.instance_admin(level)
+    (token.owner_uid == principal.user().uid && principal.may(Subject::Tokens, level))
+        || principal.may(Subject::AdminTokens, level)
 }
 
 /// The token the path names, if the request may see it; anything else is
@@ -145,7 +147,7 @@ pub(in crate::api) async fn list_tokens(
     page: PageRequest,
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
-    if !principal.account(Level::Read) {
+    if !principal.may(Subject::Tokens, Level::Read) {
         return Err(forbidden(
             "listing your tokens needs the `account:read` scope",
             "use a token with `account:read`",
@@ -167,10 +169,10 @@ pub(in crate::api) async fn list_user_tokens(
     page: PageRequest,
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
-    require_any(&principal, Level::Read)?;
+    require_any(&principal, Subject::Tokens, Subject::AdminTokens, Level::Read)?;
     let user = super::users::lookup(&ctx, &uids).await?;
-    let own = user.uid == principal.user().uid && principal.account(Level::Read);
-    if !own && !principal.instance_admin(Level::Read) {
+    let own = user.uid == principal.user().uid && principal.may(Subject::Tokens, Level::Read);
+    if !own && !principal.may(Subject::AdminTokens, Level::Read) {
         return Err(forbidden(
             "another user's tokens are for instance admins",
             "use an admin's token with `admin:read`",
@@ -187,7 +189,7 @@ pub(in crate::api) async fn view_token(
     uids: PathUids,
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
-    require_any(&principal, Level::Read)?;
+    require_any(&principal, Subject::Tokens, Subject::AdminTokens, Level::Read)?;
     let token = visible_token(&ctx, &principal, &uids).await?;
     token_resource(&headers, &principal, &token).tagged(StatusCode::OK)
 }
@@ -208,7 +210,7 @@ pub(in crate::api) async fn revoke_token(
     headers: HeaderMap,
     write: WriteRequest,
 ) -> Result<Response, ApiError> {
-    require_any(&principal, Level::Write)?;
+    require_any(&principal, Subject::Tokens, Subject::AdminTokens, Level::Write)?;
     let token = visible_token(&ctx, &principal, &uids).await?;
     if !may(&principal, &token, Level::Write) {
         return Err(forbidden(
@@ -288,9 +290,9 @@ pub(in crate::api) async fn renew_token(
     uids: PathUids,
     write: WriteRequest,
 ) -> Result<Response, ApiError> {
-    require_any(&principal, Level::Write)?;
+    require_any(&principal, Subject::Tokens, Subject::AdminTokens, Level::Write)?;
     let token = visible_token(&ctx, &principal, &uids).await?;
-    if token.owner_uid != principal.user().uid || !principal.account(Level::Write) {
+    if token.owner_uid != principal.user().uid || !principal.may(Subject::Tokens, Level::Write) {
         return Err(forbidden(
             "renewing a token needs `account:write`, and only reaches your own",
             "the token's owner renews it",
@@ -427,7 +429,7 @@ pub(in crate::api) async fn edit_token(
     headers: HeaderMap,
     write: WriteRequest,
 ) -> Result<Response, ApiError> {
-    require_any(&principal, Level::Write)?;
+    require_any(&principal, Subject::Tokens, Subject::AdminTokens, Level::Write)?;
     let token = visible_token(&ctx, &principal, &uids).await?;
     if !may(&principal, &token, Level::Write) {
         return Err(forbidden(

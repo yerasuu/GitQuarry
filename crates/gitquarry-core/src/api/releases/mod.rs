@@ -59,7 +59,7 @@ impl Gate {
         uid: RepoUid,
         op: Operation,
     ) -> Result<Gate, ApiError> {
-        let (mut target, permission) = repo(ctx, principal, Area::Repo, uid, op).await?;
+        let (mut target, permission) = repo(ctx, principal, Area::Releases, uid, op).await?;
         principal.require_path(&target.resolved.uid, "").map_err(|_| {
             ApiError::new(
                 ErrorCode::Forbidden,
@@ -68,7 +68,7 @@ impl Gate {
             .with_hint("use a token without a path list for this repo")
         })?;
         if !matches!(op, Operation::Read) {
-            target.resolved = principal.guarded(ctx, &target.resolved, Area::Repo, vec![String::new()]);
+            target.resolved = principal.guarded(ctx, &target.resolved, Area::Releases, vec![String::new()]);
         }
         Ok(Gate { target, permission })
     }

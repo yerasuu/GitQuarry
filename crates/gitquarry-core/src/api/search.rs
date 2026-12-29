@@ -65,11 +65,29 @@ impl Scan {
     fn spans_tree(self) -> bool {
         self != Scan::Repos
     }
+
+    /// What a token needs read on for its hits.
+    fn area(self) -> Area {
+        match self {
+            Scan::Repos => Area::Repo,
+            Scan::Merges => Area::MergeRequests,
+            Scan::Commits => Area::Contents,
+        }
+    }
 }
 
 enum Type {
     Code,
     Scan(Scan),
+}
+
+impl Type {
+    fn area(&self) -> Area {
+        match self {
+            Type::Code => Area::Contents,
+            Type::Scan(scan) => scan.area(),
+        }
+    }
 }
 
 /// The query string, checked at the edge; empty and absent are the same.
@@ -244,7 +262,7 @@ pub(super) async fn search(
     uri: Uri,
 ) -> Result<Response, ApiError> {
     let query = query(&uri)?;
-    if principal.scope_ceiling(Area::Repo).is_none() {
+    if principal.scope_ceiling(query.kind.area()).is_none() {
         return Err(ApiError::new(ErrorCode::Forbidden, "this needs the `repo:read` scope")
             .with_hint("use a token with `repo:read` over the repos to search"));
     }
@@ -277,7 +295,7 @@ pub(super) async fn search(
     let mut budget_exhausted = false;
     let mut unreadable = 0;
     if let Some(raw) = query.repo.as_deref() {
-        let (target, permission) = repo(&ctx, &principal, Area::Repo, RepoUid::parse(raw), Operation::Read).await?;
+        let (target, permission) = repo(&ctx, &principal, scan.area(), RepoUid::parse(raw), Operation::Read).await?;
         if scan.spans_tree() {
             principal.require_path(&target.resolved.uid, "").map_err(|_| {
                 ApiError::new(
@@ -367,7 +385,7 @@ async fn readable_hits(
     let (target, permission) = match repo(
         ctx,
         principal,
-        Area::Repo,
+        scan.area(),
         RepoUid::parse(uid.as_str()),
         Operation::Read,
     )

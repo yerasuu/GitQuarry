@@ -5,7 +5,7 @@
 
 use super::{PathUids, edit_conflict, forbidden, invalid, nullable, require_any};
 use crate::api::audit;
-use crate::api::auth::{ApiPrincipal, Level};
+use crate::api::auth::ApiPrincipal;
 use crate::api::cursor::{self, Page, PageRequest, PartialPage};
 use crate::api::error::{ApiError, ErrorCode};
 use crate::api::limits;
@@ -16,6 +16,7 @@ use crate::auth::access;
 use crate::auth::domain::token_revocations;
 use crate::auth::domain::user::{self, NewUser, Preference};
 use crate::auth::entities::User;
+use crate::auth::token_permissions::{Level, Subject};
 use crate::auth::username_lookups::Lookup;
 use crate::storage::Cas;
 use crate::storage::settings;
@@ -67,7 +68,8 @@ fn pick(value: &str) -> Option<String> {
 }
 
 fn sees_account(principal: &ApiPrincipal, user: &User) -> bool {
-    (user.uid == principal.user().uid && principal.account(Level::Read)) || principal.instance_admin(Level::Read)
+    (user.uid == principal.user().uid && principal.may(Subject::Profile, Level::Read))
+        || principal.may(Subject::AdminUsers, Level::Read)
 }
 
 /// `user` as the request may see it; `uid` is `None` only for a dry run of
@@ -150,11 +152,11 @@ pub(in crate::api) async fn list_users(
     headers: HeaderMap,
     uri: Uri,
 ) -> Result<Response, ApiError> {
-    require_any(&principal, Level::Read)?;
+    require_any(&principal, Subject::Profile, Subject::AdminUsers, Level::Read)?;
     let backend = ctx.backend();
     if let Some(username) = username_filter(uri.query())? {
         let lookup = async { Ok(access::get_user(backend.as_ref(), &ctx.cipher, &username).await?.0) };
-        let user = if principal.instance_admin(Level::Read) {
+        let user = if principal.may(Subject::AdminUsers, Level::Read) {
             lookup.await.map_err(|e| ApiError::internal(&e))?
         } else {
             match ctx.username_lookups.find(&principal.user().username, lookup).await {
@@ -177,7 +179,7 @@ pub(in crate::api) async fn list_users(
         })
         .into_response());
     }
-    if !principal.instance_admin(Level::Read) {
+    if !principal.may(Subject::AdminUsers, Level::Read) {
         return Err(forbidden(
             "listing every user is for instance admins",
             "look one user up with `?username=`, or use an admin's token with `admin:read`",
@@ -220,7 +222,7 @@ pub(in crate::api) async fn view_user(
     uids: PathUids,
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
-    require_any(&principal, Level::Read)?;
+    require_any(&principal, Subject::Profile, Subject::AdminUsers, Level::Read)?;
     let user = lookup(&ctx, &uids).await?;
     user_resource(&headers, &principal, &user, Some(&user.uid)).tagged(StatusCode::OK)
 }
@@ -271,10 +273,10 @@ pub(in crate::api) async fn update_user(
     headers: HeaderMap,
     write: WriteRequest,
 ) -> Result<Response, ApiError> {
-    require_any(&principal, Level::Write)?;
+    require_any(&principal, Subject::Profile, Subject::AdminUsers, Level::Write)?;
     let target = lookup(&ctx, &uids).await?;
-    let own = target.uid == principal.user().uid && principal.account(Level::Write);
-    let admin = principal.instance_admin(Level::Write);
+    let own = target.uid == principal.user().uid && principal.may(Subject::Profile, Level::Write);
+    let admin = principal.may(Subject::AdminUsers, Level::Write);
     if !own && !admin {
         return Err(forbidden(
             "another user's account is for instance admins",
@@ -386,7 +388,7 @@ pub(in crate::api) async fn create_user(
     headers: HeaderMap,
     write: WriteRequest,
 ) -> Result<Response, ApiError> {
-    if !principal.instance_admin(Level::Write) {
+    if !principal.may(Subject::AdminUsers, Level::Write) {
         return Err(forbidden(
             "creating a user is for instance admins",
             "use an admin's token with `admin:write`",
@@ -504,9 +506,9 @@ pub(in crate::api) async fn delete_user(
     headers: HeaderMap,
     write: WriteRequest,
 ) -> Result<Response, ApiError> {
-    require_any(&principal, Level::Write)?;
+    require_any(&principal, Subject::Profile, Subject::AdminUsers, Level::Write)?;
     let target = lookup(&ctx, &uids).await?;
-    if !principal.instance_admin(Level::Write) {
+    if !principal.may(Subject::AdminUsers, Level::Write) {
         return Err(forbidden(
             "deleting a user is for instance admins",
             "use an admin's token with `admin:write`",

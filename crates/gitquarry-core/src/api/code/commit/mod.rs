@@ -141,7 +141,7 @@ pub(in crate::api) async fn commit(
     headers: HeaderMap,
     write: WriteRequest,
 ) -> Result<Response, ApiError> {
-    let (target, permission) = repo(&ctx, &principal, Area::Repo, uid, Operation::Write).await?;
+    let (target, permission) = repo(&ctx, &principal, Area::Contents, uid, Operation::Write).await?;
     // To its end even if the client leaves: cut after the ref has landed, it
     // would skip the audit entry and the push event.
     let shutdown = ctx.shutdown.clone();
@@ -248,7 +248,7 @@ async fn run_commit(
             };
             let paths = request.paths().map(str::to_string).collect();
             let push = PushTarget {
-                remote: principal.guarded(ctx, &latest, Area::Repo, paths).remote,
+                remote: principal.guarded(ctx, &latest, Area::Contents, paths).remote,
                 backend,
                 cipher: Arc::clone(&ctx.cipher),
             };

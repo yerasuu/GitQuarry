@@ -6,7 +6,7 @@
 //! an existing repo still takes its owner, in the web UI, to grant it.
 
 use super::audit;
-use super::auth::{ApiPrincipal, Area};
+use super::auth::ApiPrincipal;
 use super::error::{ApiError, ErrorCode};
 use super::repos::{no_such_repo, parse_uid};
 use super::write::{Mode, WriteRequest, parse};
@@ -164,7 +164,7 @@ pub(super) async fn add_repos(
     principal: ApiPrincipal,
     write: WriteRequest,
 ) -> Result<Response, ApiError> {
-    if principal.scope_ceiling(Area::Repo) < Some(Permission::Owner) {
+    if !principal.adds_created() {
         return Err(ApiError::new(
             ErrorCode::Forbidden,
             "adding repos to a token needs the `repo:admin` scope",

@@ -359,6 +359,15 @@ pub struct PersonalAccessToken {
     pub api: Option<ApiGrant>,
 }
 
+impl PersonalAccessToken {
+    /// The most the token's selection gives on the repo `repo_uid`, for git
+    /// and API tokens alike; `None` for a repo it doesn't name. An API token's
+    /// permissions and the owner's own access cap it further.
+    pub fn ceiling_on(&self, repo_uid: &Uid) -> Option<Permission> {
+        self.scopes.get(repo_uid).copied()
+    }
+}
+
 /// What an API [`PersonalAccessToken`] may do beyond naming its repos
 /// (decision #144). Both caps apply on top of the per-repo ceiling in
 /// [`PersonalAccessToken::scopes`] and the owner's live permission, so

@@ -1,9 +1,10 @@
-use super::auth::{ApiPrincipal, Area, Level};
+use super::auth::{ApiPrincipal, Area};
 use super::cursor::{self, Page, PageRequest};
 use super::error::ApiError;
 use crate::app::AppContext;
 use crate::auth::access;
 use crate::auth::entities::{ApiScope, Permission};
+use crate::auth::token_permissions::{Level, Subject};
 use crate::storage::entities::RepoConfig;
 use crate::storage::settings;
 use crate::storage::uid::Uid;
@@ -59,7 +60,7 @@ struct ScopeInfo<'a> {
 /// to, and the repo may have been renamed since. An unlisted repo needs a
 /// grant too, because its name is the only thing that keeps it from strangers.
 async fn may_name(ctx: &AppContext, principal: &ApiPrincipal, config: &RepoConfig) -> anyhow::Result<bool> {
-    if config.visibility.is_listed() || principal.instance_admin(Level::Read) {
+    if config.visibility.is_listed() || principal.may(Subject::AdminTokens, Level::Read) {
         return Ok(true);
     }
     let owner =

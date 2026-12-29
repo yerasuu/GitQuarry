@@ -187,7 +187,8 @@ fn require_whole_repo(principal: &ApiPrincipal, uid: &Uid) -> Result<(), ApiErro
 /// Whether a request that may read `uid` in some other area may read its
 /// merge requests too, as [`Gate::open`] decides it for [`Access::Read`].
 pub(super) fn may_read(principal: &ApiPrincipal, uid: &Uid) -> bool {
-    principal.ceiling(Area::Repo, uid) >= Some(Operation::Read.needs()) && require_whole_repo(principal, uid).is_ok()
+    principal.ceiling(Area::MergeRequests, uid) >= Some(Operation::Read.needs())
+        && require_whole_repo(principal, uid).is_ok()
 }
 
 /// A repo the request may act on, and the permission it acts with: the
@@ -207,13 +208,13 @@ impl Gate {
         uid: RepoUid,
         access: Access,
     ) -> Result<Gate, ApiError> {
-        let (mut target, permission) = repo(ctx, principal, Area::Repo, uid, Operation::Read).await?;
+        let (mut target, permission) = repo(ctx, principal, Area::MergeRequests, uid, Operation::Read).await?;
         let uid = &target.resolved.uid;
         require_whole_repo(principal, uid)?;
         let (area, message, hint) = match access {
             Access::Read => return Ok(Gate { target, permission }),
             Access::Write => (
-                Area::Repo,
+                Area::MergeRequests,
                 "this needs the `repo:write` scope on this repo",
                 "use a token with `repo:write` whose ceiling on the repo is developer or higher",
             ),

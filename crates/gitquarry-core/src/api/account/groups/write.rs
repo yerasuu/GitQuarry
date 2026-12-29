@@ -1,7 +1,7 @@
 use super::{Found, Names, by_name, by_uid, group_resource, lookup, not_manager, path};
 use crate::api::account::{PathUids, edit_conflict, forbidden, invalid, nullable, require_any};
 use crate::api::audit;
-use crate::api::auth::{ApiPrincipal, Level};
+use crate::api::auth::ApiPrincipal;
 use crate::api::error::{ApiError, ErrorCode};
 use crate::api::repos::parse_uid;
 use crate::api::resource::IfMatch;
@@ -10,6 +10,7 @@ use crate::app::AppContext;
 use crate::auth::access;
 use crate::auth::domain::group as domain;
 use crate::auth::entities::{Group, Permission};
+use crate::auth::token_permissions::{Level, Subject};
 use crate::storage::{Cas, settings};
 use crate::validate;
 use axum::Json;
@@ -54,7 +55,7 @@ pub(in crate::api) async fn create_group(
     headers: HeaderMap,
     write: WriteRequest,
 ) -> Result<Response, ApiError> {
-    require_any(&principal, Level::Write)?;
+    require_any(&principal, Subject::Groups, Subject::AdminGroups, Level::Write)?;
     let (ctx, principal, headers) = (&ctx, &principal, &headers);
     let response = write
         .run(ctx, principal, |mode, body| async move {
@@ -67,7 +68,7 @@ pub(in crate::api) async fn create_group(
                     }
                     Some(parent)
                 }
-                None if principal.instance_admin(Level::Write) => None,
+                None if principal.may(Subject::AdminGroups, Level::Write) => None,
                 None => {
                     return Err(forbidden(
                         "creating a top-level group is for instance admins",
@@ -193,7 +194,7 @@ pub(in crate::api) async fn update_group(
     headers: HeaderMap,
     write: WriteRequest,
 ) -> Result<Response, ApiError> {
-    require_any(&principal, Level::Write)?;
+    require_any(&principal, Subject::Groups, Subject::AdminGroups, Level::Write)?;
     let found = lookup(&ctx, &principal, &uids).await?;
     if !found.manageable(&principal) {
         return Err(not_manager());
@@ -202,7 +203,7 @@ pub(in crate::api) async fn update_group(
     let response = write
         .run(ctx, principal, |mode, body| async move {
             let body: UpdateBody = parse(&body)?;
-            if body.storage_quota_bytes.is_some() && !principal.instance_admin(Level::Write) {
+            if body.storage_quota_bytes.is_some() && !principal.may(Subject::AdminGroups, Level::Write) {
                 return Err(forbidden(
                     "a group's storage quota is set by instance admins",
                     "use an admin's token with `admin:write`",
@@ -252,9 +253,9 @@ pub(in crate::api) async fn delete_group(
     headers: HeaderMap,
     write: WriteRequest,
 ) -> Result<Response, ApiError> {
-    require_any(&principal, Level::Write)?;
+    require_any(&principal, Subject::Groups, Subject::AdminGroups, Level::Write)?;
     let found = lookup(&ctx, &principal, &uids).await?;
-    if !principal.instance_admin(Level::Write) {
+    if !principal.may(Subject::AdminGroups, Level::Write) {
         return Err(forbidden(
             "deleting a group is for instance admins",
             "use an admin's token with `admin:write`",

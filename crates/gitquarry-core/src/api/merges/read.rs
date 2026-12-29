@@ -355,7 +355,7 @@ pub(super) async fn view_resource(
     .await
     .map_err(internal)?;
 
-    let can_write = principal.ceiling(Area::Repo, &target.uid) >= Some(Permission::Developer);
+    let can_write = principal.ceiling(Area::MergeRequests, &target.uid) >= Some(Permission::Developer);
     let archived = gate.target.config.archived;
     let can_manage =
         !archived && can_write && mrs::may_manage(&mr.author, &principal.user().username, Some(gate.permission));

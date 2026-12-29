@@ -106,7 +106,8 @@ pub(in crate::api) async fn create(
             let source_uid = match body.source_repo.as_deref() {
                 None | Some("") => resolved.uid.clone(),
                 Some(raw) => {
-                    let (source, _) = repo(ctx, principal, Area::Repo, RepoUid::parse(raw), Operation::Read).await?;
+                    let (source, _) =
+                        repo(ctx, principal, Area::Contents, RepoUid::parse(raw), Operation::Read).await?;
                     require_whole_repo(principal, &source.resolved.uid)?;
                     source.resolved.uid
                 }

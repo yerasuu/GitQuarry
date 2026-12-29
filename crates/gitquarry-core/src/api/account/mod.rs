@@ -1,7 +1,7 @@
 //! `/_api/v1/users…`, `/_api/v1/groups…` and `/_api/v1/tokens…` (kb #439):
 //! the owner's own account through `account:*` scopes, and instance
 //! administration through `admin:*` scopes held by an instance admin
-//! (`ApiPrincipal::instance_admin`). Every rule about who may do what is the
+//! (`ApiPrincipal::may`). Every rule about who may do what is the
 //! web UI's own (`auth::domain`, `auth::access`); this module only maps a
 //! token's scopes onto it.
 //!
@@ -21,9 +21,10 @@ pub(super) use groups::{
 pub(super) use tokens::{edit_token, list_tokens, list_user_tokens, renew_token, revoke_token, view_token};
 pub(super) use users::{create_user, delete_user, list_users, update_user, view_user};
 
-use super::auth::{ApiPrincipal, Level};
+use super::auth::ApiPrincipal;
 use super::error::{ApiError, ErrorCode};
 use super::repos::parse_uid;
+use crate::auth::token_permissions::{Level, Subject};
 use crate::storage::uid::Uid;
 use axum::extract::{FromRequestParts, RawPathParams};
 use axum::http::request::Parts;
@@ -64,10 +65,10 @@ fn nullable<'de, D: Deserializer<'de>, T: Deserialize<'de>>(deserializer: D) -> 
     Option::<T>::deserialize(deserializer).map(Some)
 }
 
-/// Refuses a request whose token holds neither `account:<level>` nor, for
-/// an instance admin, `admin:<level>`, before anything is looked up.
-fn require_any(principal: &ApiPrincipal, level: Level) -> Result<(), ApiError> {
-    if principal.account(level) || principal.instance_admin(level) {
+/// Refuses a request whose token holds neither `own`, over the owner's own,
+/// nor `everyones`, over anybody's, at `level`, before anything is looked up.
+fn require_any(principal: &ApiPrincipal, own: Subject, everyones: Subject, level: Level) -> Result<(), ApiError> {
+    if principal.may(own, level) || principal.may(everyones, level) {
         return Ok(());
     }
     let scope = match level {

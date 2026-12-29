@@ -8,6 +8,7 @@ use crate::api::write::{Mode, WriteRequest, parse};
 use crate::app::{AppContext, REQUEST_BACKEND, ResolvedRepo};
 use crate::auth::access::{self, CreatedRepo};
 use crate::auth::entities::Permission;
+use crate::auth::token_permissions::{CreateIn, Level, Subject};
 use crate::copy_slots::TooManyCopies;
 use crate::domain;
 use crate::owner_quota::OverQuota;
@@ -122,12 +123,12 @@ pub(in crate::api) async fn create(
     headers: HeaderMap,
     write: WriteRequest,
 ) -> Result<Response, ApiError> {
-    if principal.scope_ceiling(Area::Repo) < Some(Permission::Owner) {
+    let Some(CreateIn::Instance) = principal.create_in() else {
         return Err(
             ApiError::new(ErrorCode::Forbidden, "creating a repo needs the `repo:admin` scope")
                 .with_hint("use a token with `repo:admin`, or fork an existing repo with `repo:write`"),
         );
-    }
+    };
     if !principal.user().is_admin {
         return Err(
             ApiError::new(ErrorCode::Forbidden, "creating a repo is for instance admins")
@@ -214,9 +215,9 @@ pub(in crate::api) async fn fork(
     headers: HeaderMap,
     write: WriteRequest,
 ) -> Result<Response, ApiError> {
-    let (source, _) = repo(&ctx, &principal, Area::Repo, uid, Operation::Read).await?;
+    let (source, _) = repo(&ctx, &principal, Area::Contents, uid, Operation::Read).await?;
     require_whole_repo(&principal, &source.resolved.uid, "a fork")?;
-    if principal.scope_ceiling(Area::Repo) < Some(Permission::Developer) {
+    if !principal.may(Subject::Fork, Level::Write) {
         return Err(
             ApiError::new(ErrorCode::Forbidden, "forking a repo needs the `repo:write` scope")
                 .with_hint("use a token with `repo:write` or `repo:admin`"),
@@ -245,10 +246,9 @@ fn fork_guard(
         REQUEST_BACKEND.scope(ctx.latest_backend(), async move {
             let (principal, source, namespace, owner) = asked.as_ref();
             let (principal, _) = principal
-                .check_repo(&ctx, Area::Repo, source, &[String::new()], Permission::Reporter)
+                .check_repo(&ctx, Area::Contents, source, &[String::new()], Permission::Reporter)
                 .await?;
-            let may_write = principal.scope_ceiling(Area::Repo) >= Some(Permission::Developer);
-            if !may_write
+            if !principal.may(Subject::Fork, Level::Write)
                 || domain::repo::fork_owner(&ctx, principal.user(), namespace)
                     .await?
                     .as_ref()

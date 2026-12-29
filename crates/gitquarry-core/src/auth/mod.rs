@@ -12,6 +12,8 @@
 //!   call into `gitquarry-federation`'s loopback API, kept separate from
 //!   `webui::federation_client`'s browse-page lookups since it's needed by
 //!   git-serving itself, not presentation.
+//! - [`token_permissions`]: what an API token may do, and how the scope names
+//!   it is stored with are read as that.
 //!
 //! OIDC client construction, password hashing/verification, and TOTP
 //! generation/verification live in the standalone `gitquarry-auth-crypto`
@@ -31,4 +33,5 @@ pub mod entities;
 pub mod federation_token;
 pub mod password;
 mod revoked_tokens;
+pub mod token_permissions;
 pub mod username_lookups;

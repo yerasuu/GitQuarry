@@ -7,7 +7,7 @@ use super::write::unchanged;
 use super::{Found, lookup, not_manager};
 use crate::api::account::{PathUids, invalid, require_any, users};
 use crate::api::audit;
-use crate::api::auth::{ApiPrincipal, Level};
+use crate::api::auth::ApiPrincipal;
 use crate::api::error::{ApiError, ErrorCode};
 use crate::api::resource::IfMatch;
 use crate::api::tokens::permission_name;
@@ -15,6 +15,7 @@ use crate::api::write::{Mode, WriteRequest, parse};
 use crate::app::AppContext;
 use crate::auth::domain::group as domain;
 use crate::auth::entities::{Group, Permission, User};
+use crate::auth::token_permissions::{Level, Subject};
 use crate::storage::uid::Uid;
 use axum::extract::State;
 use axum::http::HeaderMap;
@@ -47,7 +48,7 @@ fn keeps_an_owner(group: &Group, user_uid: &Uid, role: Option<Permission>) -> Re
 
 /// The group, if the request runs it.
 async fn managed(ctx: &AppContext, principal: &ApiPrincipal, uids: &PathUids) -> Result<Found, ApiError> {
-    require_any(principal, Level::Write)?;
+    require_any(principal, Subject::Groups, Subject::AdminGroups, Level::Write)?;
     let found = lookup(ctx, principal, uids).await?;
     if found.manageable(principal) {
         Ok(found)

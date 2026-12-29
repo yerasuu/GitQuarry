@@ -17,7 +17,8 @@ use super::{idempotency, limits};
 use crate::app::{AppContext, REQUEST_BACKEND, ResolvedRepo};
 use crate::auth::access;
 use crate::auth::domain::pat::path_covers;
-use crate::auth::entities::{ApiScope, Permission, PersonalAccessToken, User};
+use crate::auth::entities::{Permission, PersonalAccessToken, User};
+use crate::auth::token_permissions::{CreateIn, Level, Place, Reach, Subject};
 use crate::storage::entities::RepoConfig;
 use crate::storage::remote::{AccessLost, WriteGuard};
 use crate::storage::uid::Uid;
@@ -26,7 +27,6 @@ use anyhow::Result;
 use axum::extract::FromRequestParts;
 use axum::http::request::Parts;
 use axum::http::{Method, header};
-use std::collections::BTreeSet;
 use std::sync::Arc;
 
 /// `gqpat_` and 40 lowercase hex, as `access::generate_secret` mints them.
@@ -61,82 +61,87 @@ fn invalid_token() -> ApiError {
         .with_hint("check that it is an API token, not a git one, copied whole and not expired or revoked")
 }
 
-/// Which half of the API a permission is asked for: repo scopes and tracker
-/// scopes cap independently, so a `tracker:write` token can file issues on
-/// a repo it can't push to.
+/// Which part of a repo a permission is asked for. Each is capped by its own
+/// permissions, so a token that files issues need not push.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Area {
+    /// The repo itself: that it is there, what it is called and its settings.
     Repo,
-    /// Landing a merge request. Apart from [`Self::Repo`], where
-    /// `repo:write` reaches the tier merging asks for.
+    Contents,
+    MergeRequests,
+    /// Landing a merge request. Apart from [`Self::MergeRequests`], where
+    /// writing reaches the tier merging asks for.
     Merge,
+    Releases,
     Tracker,
 }
 
-/// The highest tier `scopes` allow in `area`; a higher scope implies the
-/// lower ones. `repo:admin` is `Owner` so that it is the per-repo ceiling in
-/// [`PersonalAccessToken::scopes`], not the scope, that decides between
-/// settings and delete/transfer.
-fn scope_ceiling(scopes: &BTreeSet<ApiScope>, area: Area) -> Option<Permission> {
-    let tiers: &[(ApiScope, Permission)] = match area {
-        Area::Repo => &[
-            (ApiScope::RepoAdmin, Permission::Owner),
-            (ApiScope::RepoWrite, Permission::Developer),
-            (ApiScope::RepoMerge, Permission::Reporter),
-            (ApiScope::RepoRead, Permission::Reporter),
-        ],
-        Area::Merge => &[
-            (ApiScope::RepoAdmin, Permission::Owner),
-            (ApiScope::RepoMerge, Permission::Developer),
-        ],
-        Area::Tracker => &[
-            (ApiScope::TrackerWrite, Permission::Developer),
-            (ApiScope::TrackerRead, Permission::Reporter),
-        ],
-    };
-    highest_tier(scopes, tiers)
+/// The highest tier `reach` allows in `area`. Whoever may change a repo's
+/// settings writes to it as `Owner`, not `Developer`, so that it is the
+/// token's ceiling on the repo ([`PersonalAccessToken::scopes`]) that decides
+/// there, as in what a protected branch asks for. The tracker has no such
+/// tier.
+fn tier(reach: &Reach, area: Area) -> Option<Permission> {
+    let runs = reach.holds(Subject::Settings, Level::Write);
+    let writer = if runs { Permission::Owner } else { Permission::Developer };
+    match area {
+        Area::Repo if runs => Some(Permission::Owner),
+        Area::Repo | Area::Contents => read_or(reach, Subject::Contents, writer),
+        Area::MergeRequests => read_or(reach, Subject::MergeRequests, writer),
+        Area::Merge => reach.holds(Subject::Merge, Level::Write).then_some(writer),
+        Area::Releases => read_or(reach, Subject::Releases, writer),
+        Area::Tracker => read_or(reach, Subject::Issues, Permission::Developer),
+    }
 }
 
-/// `packages:write` is what pushing to the namespace's repos needs and
-/// `packages:read` what cloning them needs, the tiers `gitquarry-artifacts`
-/// asks core for when it publishes and downloads.
-const PACKAGE_TIERS: &[(ApiScope, Permission)] = &[
-    (ApiScope::PackagesWrite, Permission::Developer),
-    (ApiScope::PackagesRead, Permission::Reporter),
-];
-
-/// The tier of the first scope in `tiers` (highest first) that `scopes`
-/// holds.
-fn highest_tier(scopes: &BTreeSet<ApiScope>, tiers: &[(ApiScope, Permission)]) -> Option<Permission> {
-    tiers
-        .iter()
-        .find(|(scope, _)| scopes.contains(scope))
-        .map(|&(_, tier)| tier)
-}
-
-/// Which half of a read/write scope pair a request needs.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Level {
-    Read,
-    Write,
+/// `writer` with write on `subject`, `Reporter` with read alone.
+fn read_or(reach: &Reach, subject: Subject, writer: Permission) -> Option<Permission> {
+    if reach.holds(subject, Level::Write) {
+        Some(writer)
+    } else {
+        reach.holds(subject, Level::Read).then_some(Permission::Reporter)
+    }
 }
 
 /// Who a `/_api/v1` request acts as: a live API token and its live owner.
 /// Never carries the secret, and nothing here logs it.
 ///
 /// Nothing here applies the owner's global-admin bypass: a token is held by
-/// an agent, and an admin's token gets only what its scopes and repos say.
-/// Its `admin:*` scopes reach users, groups and tokens
-/// ([`Self::instance_admin`]), never a repo.
+/// an agent, and an admin's token gets only what its permissions and repos
+/// say. The instance administration ones reach users, groups and tokens
+/// ([`Self::may`]), never a repo.
 #[derive(Debug, Clone)]
 pub struct ApiPrincipal {
     user: User,
     /// Shared with the principal of each read of a batch it runs.
     token: Arc<PersonalAccessToken>,
+    /// What `token` holds. Always read from it, by [`Self::new`].
+    reach: Arc<Reach>,
     request_id: Option<String>,
 }
 
 impl ApiPrincipal {
+    /// `None` for a git token.
+    fn new(user: User, token: PersonalAccessToken, request_id: Option<String>) -> Option<Self> {
+        let reach = Reach::from(token.api.as_ref()?);
+        Some(ApiPrincipal {
+            user,
+            token: Arc::new(token),
+            reach: Arc::new(reach),
+            request_id,
+        })
+    }
+
+    /// This principal for another request of the same batch.
+    fn without_request_id(&self) -> Self {
+        ApiPrincipal {
+            user: self.user.clone(),
+            token: Arc::clone(&self.token),
+            reach: Arc::clone(&self.reach),
+            request_id: None,
+        }
+    }
+
     pub fn user(&self) -> &User {
         &self.user
     }
@@ -153,30 +158,31 @@ impl ApiPrincipal {
     }
 
     /// The most this token allows in `area` on `repo_uid` by itself,
-    /// ignoring what its owner can do: the lower of its per-repo ceiling and
-    /// what its scopes allow there. `None` if the token does not name the
-    /// repo or holds no scope in `area`.
+    /// ignoring what its owner can do: the lower of its ceiling on the repo
+    /// and what its permissions allow there. `None` if the token does not
+    /// name the repo or holds no permission in `area`.
     pub fn ceiling(&self, area: Area, repo_uid: &Uid) -> Option<Permission> {
-        let repo = self.token.scopes.get(repo_uid).copied()?;
-        let scopes = &self.token.api.as_ref()?.scopes;
-        scope_ceiling(scopes, area).map(|scope| scope.min(repo))
+        let repo = self.token.ceiling_on(repo_uid)?;
+        tier(&self.reach, area).map(|tier| tier.min(repo))
     }
 
-    /// The most this token's scopes allow in `area` on any repo, before a
-    /// per-repo ceiling applies; `None` without a scope in `area`. For a
-    /// write that makes a repo the token can't name yet (create, fork), and
-    /// so never enough by itself to act on an existing one.
+    /// The most this token's permissions allow in `area` on any repo, before
+    /// its ceiling on one applies; `None` without one in `area`. Never enough
+    /// by itself to act on a repo.
     pub fn scope_ceiling(&self, area: Area) -> Option<Permission> {
-        scope_ceiling(&self.token.api.as_ref()?.scopes, area)
+        tier(&self.reach, area)
     }
 
-    /// The most this token allows over any package namespace by itself
-    /// (`packages:*` scopes, see kb #197); `None` without a `packages:*` scope. Not tied to the
-    /// repos the token names: a package belongs to a user or group. The
-    /// caller still needs the owner's own permission over the namespace,
-    /// and acts on the lower of the two.
+    /// The most this token allows over any package namespace by itself;
+    /// `None` without a `packages` permission. Not tied to the repos the
+    /// token names: a package belongs to a user or group. The caller still
+    /// needs the owner's own permission over the namespace, and acts on the
+    /// lower of the two.
     pub fn packages_ceiling(&self) -> Option<Permission> {
-        highest_tier(&self.token.api.as_ref()?.scopes, PACKAGE_TIERS)
+        // What pushing to the namespace's repos takes and what cloning them
+        // does, the tiers `gitquarry-artifacts` asks core for when it
+        // publishes and downloads.
+        read_or(&self.reach, Subject::Packages, Permission::Developer)
     }
 
     /// What this request may do in `area` on the repo: the owner's current
@@ -263,36 +269,29 @@ impl ApiPrincipal {
         }
     }
 
-    /// Whether the token holds `write`, or `read` when `level` is
-    /// [`Level::Read`]: the write scope of a pair implies the read one.
-    fn holds(&self, read: ApiScope, write: ApiScope, level: Level) -> bool {
-        self.token.api.as_ref().is_some_and(|grant| {
-            grant.scopes.contains(&write) || (level == Level::Read && grant.scopes.contains(&read))
-        })
+    /// Whether the token holds `subject` at `level`. One of the instance's
+    /// counts only while the token's owner is an instance admin, right now.
+    ///
+    /// Says nothing of where: on a repo, ask [`Self::permission_on`], and on
+    /// a group, whether the owner runs it.
+    pub fn may(&self, subject: Subject, level: Level) -> bool {
+        self.reach.holds(subject, level) && (subject.place() != Place::Instance || self.user.is_admin)
     }
 
-    /// Whether the token may act on its owner's own account at `level`
-    /// (`account:read`, or `account:write`): the owner's profile and
-    /// tokens, and the groups the owner sees or runs as a member.
-    pub fn account(&self, level: Level) -> bool {
-        self.holds(ApiScope::AccountRead, ApiScope::AccountWrite, level)
+    /// Where the token makes repos, `None` for nowhere. Whether its owner may
+    /// make them there is still to be asked.
+    pub fn create_in(&self) -> Option<CreateIn> {
+        self.reach.create_in()
     }
 
-    /// Whether this request acts as an instance admin at `level`: the owner
-    /// is one right now and the token holds `admin:read`, or `admin:write`.
-    /// Only the user, group and token endpoints ask; nothing about a repo
-    /// does, so these scopes never reach a repo the token doesn't name.
-    pub fn instance_admin(&self, level: Level) -> bool {
-        self.user.is_admin && self.holds(ApiScope::AdminRead, ApiScope::AdminWrite, level)
+    /// Whether the token may name, by itself, the repos it made.
+    pub fn adds_created(&self) -> bool {
+        self.reach.adds_created()
     }
 
     /// This principal, for [`super::batch`] to hand each of its reads.
     pub(super) fn delegate(&self) -> Delegated {
-        Delegated(Arc::new(ApiPrincipal {
-            user: self.user.clone(),
-            token: Arc::clone(&self.token),
-            request_id: None,
-        }))
+        Delegated(Arc::new(self.without_request_id()))
     }
 
     /// This principal by the token and the account stored now, past every
@@ -318,14 +317,9 @@ impl ApiPrincipal {
         let token = access::reread_pat(backend.as_ref(), &ctx.cipher, &self.token.uid, &self.token.token_hash).await?;
         let (user, _etag) = access::get_user(backend.as_ref(), &ctx.cipher, &self.user.username).await?;
         Ok(token
-            .filter(|token| token.api.is_some())
             // Not whoever has taken the name since.
             .zip(user.filter(|user| user.uid == self.user.uid))
-            .map(|(token, user)| ApiPrincipal {
-                user,
-                token: Arc::new(token),
-                request_id: self.request_id.clone(),
-            }))
+            .and_then(|(token, user)| ApiPrincipal::new(user, token, self.request_id.clone())))
     }
 
     /// `resolved` for a write of this request that lands in `area` and touches
@@ -446,11 +440,7 @@ async fn authenticate(parts: &Parts, ctx: &AppContext) -> Result<ApiPrincipal, A
         .headers
         .get(idempotency::HEADER)
         .and_then(|value| idempotency::parse_key(value).ok());
-    Ok(ApiPrincipal {
-        user,
-        token: Arc::new(token),
-        request_id,
-    })
+    ApiPrincipal::new(user, token, request_id).ok_or_else(invalid_token)
 }
 
 const TOO_MANY_FAILURES: &str = "too many requests without a valid token from this address";
@@ -470,12 +460,7 @@ impl FromRequestParts<Arc<AppContext>> for ApiPrincipal {
             if parts.method != Method::GET {
                 return Err(ApiError::new(ErrorCode::MethodNotAllowed, "a batch only reads"));
             }
-            let principal = ApiPrincipal {
-                user: principal.user.clone(),
-                token: Arc::clone(&principal.token),
-                request_id: None,
-            };
-            return admit(ctx, parts, principal);
+            return admit(ctx, parts, principal.without_request_id());
         }
         if let Some(Admitted(principal)) = parts.extensions.get::<Admitted>().cloned() {
             return principal.as_stored_now(ctx).await;
