@@ -133,6 +133,7 @@ mod cookies;
 mod csrf;
 mod density_pref;
 mod diff_view;
+mod draft_receipt;
 mod error;
 pub(crate) mod escaping;
 pub(crate) mod federation_client;
@@ -713,6 +714,7 @@ fn page_routes(ctx: &Arc<AppContext>) -> Router<Arc<AppContext>> {
         "/_remote_pulls/create",
         axum::routing::post(remote_new_merge::handler_create_post),
     )
+    .layer(axum::middleware::from_fn(draft_receipt::middleware))
     .layer(axum::middleware::from_fn(settle_host))
 }
 

@@ -419,23 +419,30 @@
     return text.length + "-" + (hash >>> 0).toString(16);
   }
 
-  // One per account, page and box, so that nobody is offered another's text.
-  function draftKey(area) {
-    const query = new URLSearchParams(location.search);
+  // One per account, form and box, so that nobody is offered another's text.
+  // From the form rather than the page's address: a refused submit may show the
+  // form again at the address it was sent to, and that is still the same draft.
+  function draftKey(area, action) {
     // A comment on a diff line is told apart from the next by its anchor.
-    const anchor = ["anchor_path", "anchor_side", "anchor_line"].map(function (name) {
+    const fields = ["number", "anchor_path", "anchor_side", "anchor_line"].map(function (name) {
       const field = area.form.elements.namedItem(name);
       return field ? field.value : "";
     });
-    return window.gqDrafts.prefix + [window.gqDrafts.account || "", area.dataset.repo, location.pathname,
-      query.get("view"), query.get("number"), area.id]
-      .concat(anchor).join("|");
+    return window.gqDrafts.prefix + [window.gqDrafts.account || "", area.dataset.repo, action, area.id]
+      .concat(fields).join("|");
+  }
+
+  // Not `crypto.randomUUID`, which plain HTTP does not have.
+  function submitId() {
+    return Array.from(crypto.getRandomValues(new Uint32Array(3)), function (n) { return n.toString(36); }).join("");
   }
 
   // Saves the text while it differs from what the server sent, puts it back on
-  // the next visit and forgets it once the form is sent.
+  // the next visit and forgets it once the server took it.
   function drafts(area, form, root, label) {
-    const key = draftKey(area);
+    // Not `form.action`, which a field of that name would shadow.
+    const action = form.getAttribute("action");
+    const key = draftKey(area, action);
     const baseHash = hashText(area.defaultValue);
     const status = el("span", { role: "status" });
     const restore = el("button", { type: "button", class: "composer-view" }, label("draft-restore"));
@@ -515,8 +522,17 @@
     window.addEventListener("submit", function (event) {
       if (event.target !== form || event.defaultPrevented) return;
       stopTimer();
+      if (window.gqDrafts.signedOut()) return;
       sent = true;
-      writeDraft(key, null);
+      const changed = area.value !== area.defaultValue;
+      // Nothing of the reader's own to lose; an older draft still waits for
+      // their decision.
+      if (!changed && (offered || !window.gqDrafts.read(key))) return;
+      // Kept until `app.js` finds the server's receipt for this id: the session
+      // may have expired, or someone else changed the text first.
+      const id = submitId();
+      writeDraft(key, { text: area.value, baseHash: baseHash, at: Date.now(), sent: id });
+      form.setAttribute("action", action + "?draft=" + id);
     });
     restore.addEventListener("click", function () {
       const text = offered.text;

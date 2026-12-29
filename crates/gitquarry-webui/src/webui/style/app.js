@@ -24,8 +24,8 @@
 //
 // CSRF: the token already sits in a `data-async` form's own hidden `csrf`
 // input (`FormData(form)` picks it up like a normal submit would) -- this
-// file never reads `document.cookie` (the session cookie is `HttpOnly`, it
-// couldn't anyway). `data-live-search` never needs one -- listing repos
+// file never takes it from `document.cookie` (the session cookie is
+// `HttpOnly`, it couldn't anyway). `data-live-search` never needs one -- listing repos
 // has no side effect to protect.
 //
 // A third, unrelated shape: `[data-copy]` (see `page_chrome::copy_button`)
@@ -225,6 +225,30 @@ function pruneDrafts() {
   }
 }
 
+// A submitted text stays until the server says it took it, see
+// `draft_receipt.rs`: its answer to an accepted submit sets a cookie named after
+// the id `composer.js` gave that submit.
+function dropAcceptedDrafts() {
+  const receipts = document.cookie
+    .split("; ")
+    .map((cookie) => cookie.split("=")[0])
+    .filter((name) => name.startsWith("gq_draft_"));
+  if (receipts.length === 0) {
+    return;
+  }
+  try {
+    draftKeys()
+      .filter((key) => receipts.includes(`gq_draft_${(readDraft(key) || {}).sent}`))
+      .forEach((key) => localStorage.removeItem(key));
+  } catch (err) {
+    console.warn("gitquarry: accepted drafts not removed", err);
+  }
+  receipts.forEach((name) => {
+    document.cookie = `${name}=; Path=/; SameSite=Lax; Max-Age=0`;
+  });
+}
+
+dropAcceptedDrafts();
 pruneDrafts();
 
 // What `composer.js`, loaded after this file, keeps drafts with.

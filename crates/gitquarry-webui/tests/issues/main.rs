@@ -1,6 +1,7 @@
 //! Issue pages.
 
 mod webui_composer_suggest;
+mod webui_draft_receipt;
 mod webui_markdown_preview;
 mod webui_repo_issue_templates;
 mod webui_repo_issues;

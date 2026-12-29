@@ -73,6 +73,14 @@ pub(crate) fn error_cookie(headers: &axum::http::HeaderMap, message: &str) -> St
     cookie
 }
 
+/// Whether `set_cookie`, a whole `Set-Cookie` value, is one [`error_cookie`] or
+/// a failed [`redirect`] made.
+pub(crate) fn is_error_cookie(set_cookie: &str) -> bool {
+    set_cookie
+        .strip_prefix(FLASH_COOKIE)
+        .is_some_and(|rest| rest.starts_with("=e"))
+}
+
 /// A redirect to `to` that shows `message` there once, as an ok or an error
 /// flash: for a mutation whose outcome is worth reporting even when it
 /// didn't fail outright, such as a bulk action that worked on some items.

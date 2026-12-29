@@ -48,10 +48,31 @@ pub(crate) fn set_cookie(
     value: &str,
     max_age_secs: i64,
 ) -> (axum::http::HeaderName, String) {
+    build(headers, name, value, "; HttpOnly", max_age_secs)
+}
+
+/// [`set_cookie`] without `HttpOnly`, for a value this app's own scripts read.
+/// Never for anything secret.
+pub(crate) fn script_cookie(
+    headers: &HeaderMap,
+    name: &str,
+    value: &str,
+    max_age_secs: i64,
+) -> (axum::http::HeaderName, String) {
+    build(headers, name, value, "", max_age_secs)
+}
+
+fn build(
+    headers: &HeaderMap,
+    name: &str,
+    value: &str,
+    http_only: &str,
+    max_age_secs: i64,
+) -> (axum::http::HeaderName, String) {
     let secure = if is_https(headers) { "; Secure" } else { "" };
     (
         axum::http::header::SET_COOKIE,
-        format!("{name}={value}; Path=/; HttpOnly; SameSite=Lax{secure}; Max-Age={max_age_secs}"),
+        format!("{name}={value}; Path=/{http_only}; SameSite=Lax{secure}; Max-Age={max_age_secs}"),
     )
 }
 
