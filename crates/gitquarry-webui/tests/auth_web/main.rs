@@ -14,3 +14,4 @@ mod auth_web_profile_cost;
 mod auth_web_security;
 mod auth_web_unconditional_endpoint;
 mod auth_web_users;
+mod auth_web_users_abandoned;
