@@ -87,7 +87,7 @@ pub enum Command {
     Release(release::Command),
     /// Search across the token's repos: repos, merge requests, commits, or one repo's code
     Search(search::Args),
-    /// Tokens: list and view yours, add the repos this one created, read its audit trail, renew or revoke
+    /// Tokens: list and view yours, add the repos this one created, read its audit trail, narrow, renew or revoke
     #[command(subcommand)]
     Token(token::Command),
     /// Users: look one up, your preferences, and for instance admins create, edit and delete

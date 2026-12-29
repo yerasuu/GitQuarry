@@ -83,6 +83,15 @@ async fn user_and_group_writes_say_what_they_would_do() {
         .account_token("alice", &[ApiScope::AccountWrite, ApiScope::AdminWrite])
         .await;
 
+    let listed = server.gq_as(&admin, &["token", "list", "--json"]).await;
+    let uid = listed.ok().json()["items"][0]["uid"].as_str().unwrap().to_string();
+    says(
+        &server,
+        &admin,
+        &["token", "edit", &uid, "--label", "ci"],
+        "Would leave token ",
+    )
+    .await;
     says(&server, &admin, &["user", "create", "carol"], "Would create user carol").await;
     says(
         &server,

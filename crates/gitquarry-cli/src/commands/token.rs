@@ -6,6 +6,7 @@ use crate::{output, paging};
 use clap::{Subcommand, ValueEnum};
 use reqwest::Method;
 use serde_json::{Map, Value, json};
+use std::collections::BTreeMap;
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
 pub enum Tier {
@@ -91,6 +92,42 @@ Examples:
         #[command(flatten)]
         page: PageArgs,
     },
+    /// Give a token of yours another label, less access or less time; its secret stays (account:write)
+    #[command(after_help = "\
+Changes what is given and leaves the rest. Any --repo, or any --scope, takes
+the place of all the token has; --path takes the place of one repo's paths.
+Only less than the token has now: a new scope or repo, a higher tier, a path
+outside its own or a later expiry is refused, whatever this token holds.
+To give a token more, open /_account/pat, which asks who you are; to extend
+it, `gq token renew`. A git token has no scopes or paths, and an expired token
+can't be edited. `gq token view UID` shows what it has. An instance admin with
+admin:write takes access or time from anyone's token, and leaves its label.
+
+Examples:
+  gq token edit <uid> --label ci
+  gq token edit <uid> --scope repo:read --expires-days 7 --dry-run
+  gq token edit <uid> --repo team/web:reporter --path team/web:docs")]
+    Edit {
+        /// The token's uid, as `gq token list` shows it
+        uid: String,
+        /// Its new label
+        #[arg(long, value_name = "TEXT")]
+        label: Option<String>,
+        /// A scope it keeps, such as repo:read; repeat for each one
+        #[arg(long = "scope", value_name = "SCOPE")]
+        scopes: Vec<String>,
+        /// A repo it keeps, by uid or namespace/name, and the most it may do there; repeat for each one
+        #[arg(long = "repo", value_name = "REPO:TIER", value_parser = parse_repo_tier)]
+        repos: Vec<(String, Tier)>,
+        /// A path it keeps in a repo, by uid or namespace/name; repeat for each one
+        #[arg(long = "path", value_name = "REPO:PATH", value_parser = parse_repo_path)]
+        paths: Vec<(String, String)>,
+        /// Days from now the token expires, no later than it would
+        #[arg(long, value_name = "N")]
+        expires_days: Option<u32>,
+        #[command(flatten)]
+        write: WriteArgs,
+    },
     /// Push a token's expiry to N days from now (default 90, or the server's maximum if lower)
     #[command(after_help = "\
 Sets the expiry, it doesn't add to it: fewer days than the token has left
@@ -136,6 +173,57 @@ Examples:
         #[command(flatten)]
         write: WriteArgs,
     },
+}
+
+fn parse_repo_tier(raw: &str) -> std::result::Result<(String, Tier), String> {
+    let (repo, tier) = raw
+        .rsplit_once(':')
+        .ok_or_else(|| format!("`{raw}` is not REPO:TIER"))?;
+    Ok((repo.to_string(), Tier::from_str(tier, false)?))
+}
+
+/// Split at the first `:`, which neither a uid nor a repo's name holds and a
+/// path may.
+fn parse_repo_path(raw: &str) -> std::result::Result<(String, String), String> {
+    raw.split_once(':')
+        .map(|(repo, path)| (repo.to_string(), path.to_string()))
+        .ok_or_else(|| format!("`{raw}` is not REPO:PATH"))
+}
+
+/// The `repos` of an edit of the token `uid`: those of `tiers`, or every one
+/// it names now when only paths are given, since the API takes the whole list.
+async fn edited_repos(
+    client: &Client,
+    uid: &str,
+    tiers: &[(String, Tier)],
+    paths: &[(String, String)],
+) -> Result<Vec<Value>> {
+    let mut ceilings = BTreeMap::new();
+    for (repo, tier) in tiers {
+        ceilings.insert(repo_uid(client, repo).await?, json!(tier.as_str()));
+    }
+    if tiers.is_empty() {
+        let token = client.get(client.url(&["tokens", uid])?).await?;
+        for repo in token["repos"].as_array().into_iter().flatten() {
+            ceilings.insert(output::field(repo, "repo_uid"), repo["ceiling"].clone());
+        }
+    }
+    let mut lists = BTreeMap::<String, Vec<&str>>::new();
+    for (repo, path) in paths {
+        let repo_uid = repo_uid(client, repo).await?;
+        if !ceilings.contains_key(&repo_uid) {
+            return Err(Error::usage(format!("--path names {repo}, which the token would not")));
+        }
+        lists.entry(repo_uid).or_default().push(path);
+    }
+    let repos = ceilings.into_iter().map(|(repo_uid, ceiling)| {
+        let mut repo = json!({ "repo_uid": repo_uid, "ceiling": ceiling });
+        if let Some(paths) = lists.get(&repo_uid) {
+            repo["paths"] = json!(paths);
+        }
+        repo
+    });
+    Ok(repos.collect())
 }
 
 pub async fn run(command: Command, ctx: &Ctx) -> Result<()> {
@@ -211,6 +299,50 @@ pub async fn run(command: Command, ctx: &Ctx) -> Result<()> {
                 output::table(&["AT", "ACTION", "REPO", "REQUEST"], &rows)
             });
             ctx.out.more(&body);
+        }
+        Command::Edit {
+            uid,
+            label,
+            scopes,
+            repos,
+            paths,
+            expires_days,
+            write,
+        } => {
+            let mut fields = Map::new();
+            if let Some(label) = label {
+                fields.insert("label".into(), json!(label));
+            }
+            if !scopes.is_empty() {
+                fields.insert("scopes".into(), json!(scopes));
+            }
+            if !repos.is_empty() || !paths.is_empty() {
+                let repos = edited_repos(&client, &uid, &repos, &paths).await?;
+                fields.insert("repos".into(), json!(repos));
+            }
+            if let Some(days) = expires_days {
+                fields.insert("expires_days".into(), json!(days));
+            }
+            if fields.is_empty() {
+                return Err(Error::usage(
+                    "nothing to change: give --label, --scope, --repo, --path or --expires-days",
+                ));
+            }
+            let url = client.url(&["tokens", &uid])?;
+            let body = client
+                .write(Method::PATCH, url, Some(&Value::Object(fields)), &write)
+                .await?;
+            ctx.out.show(&body, |body| {
+                format!(
+                    "{}\n\n{}",
+                    outcome(
+                        &write,
+                        &format!("Edited token {uid}"),
+                        &format!("Would leave token {uid} as:")
+                    ),
+                    describe(body)
+                )
+            });
         }
         Command::Renew { uid, days, write } => {
             let mut fields = Map::new();

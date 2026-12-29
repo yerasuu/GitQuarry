@@ -28,6 +28,7 @@ gq auth status
 | `gq code commit --branch B -m MSG --put PATH=FILE --delete PATH --move FROM=TO [--base SHA] [--create-branch]` | Commit local files to a branch that is neither the default nor protected; without `--base`, the branch's head now |
 | `gq token add-repo UID... [--ceiling TIER]` | Name repos this token created or forked in its own scope, by the uid `gq repo create` or `fork` printed (`repo:admin`; 32 per call, 256 per token; a repeat changes nothing) |
 | `gq token audit [--since TIME] [--action ACTION]` | What this token did (`GET /_api/v1/tokens/self/audit`), newest first |
+| `gq token edit UID [--label TEXT] [--scope SCOPE]... [--repo REPO:TIER]... [--path REPO:PATH]... [--expires-days N]` | Give a token of yours another label, less access or less time, keeping its secret (`account:write`; an admin's `admin:write` does it to anyone's, but for the label); giving it more is done on `/_account/pat` |
 | `gq token renew [UID] [--days N]` / `revoke [UID] [--yes]` | Push a token's expiry to N days from now (default 90), or revoke it (asks first); this token unless a uid is given |
 | `gq token list [--user NAME]` / `view UID` | Your tokens (`account:read`), or a user's for an admin (`admin:read`) |
 | `gq user list [--username NAME]` / `view [NAME]` / `edit [NAME]` | Look users up; your own preferences (`--theme`, `--text-size`, `--density`, `--locale`); an admin's `--admin`, `--storage-quota BYTES\|none` |

@@ -250,3 +250,43 @@ async fn list_view_and_revoke_tokens_by_uid() {
     server.gq(&["repo", "view", REPO]).await.exits(3);
     server.gq_as(&reader, &["token", "view", uid]).await.exits(4);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn edit_narrows_a_token_and_never_widens_it() {
+    use gitquarry_core::auth::entities::ApiScope;
+    let server = Server::start().await;
+    let writer = server.account_token("alice", &[ApiScope::AccountWrite]).await;
+    let listed = server.gq_as(&writer, &["token", "list", "--json"]).await;
+    let items = listed.ok().json()["items"].as_array().unwrap().clone();
+    let other = items.iter().find(|t| t["current"] == false).unwrap();
+    let uid = other["uid"].as_str().unwrap();
+    let repo = other["repos"][0]["repo_uid"].as_str().unwrap();
+    let edit = async |rest: &[&str]| {
+        let mut args = vec!["token", "edit", uid, "--json"];
+        args.extend_from_slice(rest);
+        server.gq_as(&writer, &args).await
+    };
+
+    let dry = edit(&["--label", "ci", "--dry-run"]).await;
+    assert_eq!(dry.ok().json()["label"], "ci");
+    let path = format!("{repo}:docs");
+    let edited = edit(&["--label", "ci", "--scope", "repo:read", "--path", &path]).await;
+    let body = edited.ok().json();
+    assert_eq!(body["label"], "ci");
+    assert_eq!(body["scopes"], serde_json::json!(["repo:read"]));
+    assert_eq!(body["repos"][0]["ceiling"], other["repos"][0]["ceiling"]);
+    assert_eq!(body["repos"][0]["paths"], serde_json::json!(["docs"]));
+
+    // A repo given again without paths keeps those it had.
+    let tier = format!("{repo}:reporter");
+    let edited = edit(&["--repo", &tier]).await;
+    assert_eq!(edited.ok().json()["repos"][0]["paths"], serde_json::json!(["docs"]));
+
+    let wider = edit(&["--scope", "repo:write"]).await;
+    wider.exits(3);
+    let hint = wider.json()["error"]["hint"].as_str().unwrap().to_string();
+    assert!(hint.contains("/_account/pat"), "{hint}");
+    edit(&[]).await.exits(2);
+    let human = server.gq_as(&writer, &["token", "edit", uid, "--label", "x"]).await;
+    assert!(human.ok().stdout.starts_with("Edited token "), "{}", human.stdout);
+}
