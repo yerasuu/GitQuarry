@@ -48,7 +48,7 @@ use gitquarry_core::validate;
 use gitquarry_i18n::Locale;
 use gitquarry_i18n::web::{federation_peers, remote_pulls};
 use gitquarry_wire::AuditNote;
-use gitquarry_wire::ipc::SignedRequestBuilderExt;
+use gitquarry_wire::ipc::{SignedRequestBuilderExt, json_error};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -513,10 +513,12 @@ pub(crate) async fn proxy_public(State(ctx): State_, req: Request) -> Response {
         Err(resp) => return *resp,
     };
     let method = reqwest::Method::from_bytes(method.as_str().as_bytes()).unwrap_or(reqwest::Method::GET);
-    if ends_sister {
-        return end_by_sister(Arc::clone(&ctx), url, headers, body).await;
-    }
-    send(federation, method, url, &headers, body).await
+    let answer = if ends_sister {
+        end_by_sister(Arc::clone(&ctx), url, headers, body).await
+    } else {
+        send(federation, method, url, &headers, body).await
+    };
+    explained_to_a_program(answer)
 }
 
 /// `/_peers`: admin-or-`is_federation_moderator`-gated
@@ -814,6 +816,17 @@ async fn explained(ctx: &AppContext, headers: &HeaderMap, answer: Response) -> R
     let message = federation_peers::module_of_another_release(locale);
     let page = axum::response::Html(render_flash(Some(Flash::Err(&message)), locale));
     (StatusCode::SERVICE_UNAVAILABLE, page).into_response()
+}
+
+/// [`explained`] for `/_api/*` and `/_federation/*`, whose callers are other
+/// instances and scripts: what the module says of its release is meant for this
+/// server. None of these routes answers a 409 itself either.
+fn explained_to_a_program(answer: Response) -> Response {
+    if answer.status() != StatusCode::CONFLICT {
+        return answer;
+    }
+    let message = federation_peers::module_of_another_release(Locale::En);
+    json_error(StatusCode::SERVICE_UNAVAILABLE, &message)
 }
 
 /// Federation's own pages are only their content: it knows nothing of the

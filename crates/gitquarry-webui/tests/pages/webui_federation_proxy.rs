@@ -769,6 +769,25 @@ async fn a_module_of_the_last_release_is_refused_with_the_reason() {
         }
         assert!(!page.body.contains("its page"), "{}", page.body);
     }
+    for (method, path) in [
+        ("GET", "/_api/repos"),
+        ("GET", "/_api/repos/acme/site"),
+        ("POST", "/_api/pulls/comment"),
+        ("GET", "/_federation/gossip/peers"),
+        ("POST", "/_federation/sister/end"),
+    ] {
+        let request = Request::builder().method(method).uri(path).body(Body::empty()).unwrap();
+        let answer = send(&app, request).await;
+        assert_eq!(
+            answer.status,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "{path}: {}",
+            answer.body
+        );
+        let body: serde_json::Value = serde_json::from_str(&answer.body).unwrap();
+        let error = body["error"].as_str().unwrap();
+        assert!(error.contains("of different releases"), "{path}: {error}");
+    }
     assert!(audited(&ctx).await.is_empty(), "nothing was done");
 }
 
