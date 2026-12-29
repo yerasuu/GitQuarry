@@ -80,9 +80,16 @@ details.dropdown.issue-more summary::after { content: none; }
 /* Subtasks on the issue page (`repo::issues::subtasks`). */
 .subtasks { list-style: none; margin: 0 0 0.6rem; padding: 0; }
 .subtask { padding: 0.3rem 0; border-bottom: 1px solid var(--border); overflow-wrap: anywhere; }
-.subtask-form { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem; margin: 0.4rem 0; }
-.subtask-form input[name="title"] { flex: 1 1 14rem; min-width: 0; }
-.subtask-form input, .subtask-form select { max-width: 100%; box-sizing: border-box; }
+/* The vendored sheet makes selects and text inputs full width, which would
+   give each control a row of its own. */
+.subtask-form { display: flex; align-items: center; gap: 0.4rem; margin: 0.4rem 0; }
+.subtask-form input, .subtask-form select { width: auto; max-width: 100%; box-sizing: border-box; }
+.subtask-form select, .subtask-form button, .subtask-form label { flex: 0 0 auto; }
+#content .subtask-form input[name="title"] { flex: 1 1 0; min-width: 0; max-width: none; }
+@media (max-width: 640px) {
+  .subtask-form { flex-wrap: wrap; }
+  #content .subtask-form input[name="title"] { flex: 1 1 100%; }
+}
 
 /* Tasks on the merge request page (`repo::merges::linked_issues`). */
 table.linked-issues td { overflow-wrap: anywhere; vertical-align: middle; }

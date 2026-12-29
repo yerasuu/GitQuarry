@@ -129,7 +129,7 @@ impl Subtasks<'_> {
             "/_issues/subtasks",
             html! {
                 (self.choices.select_under(self.issue.kind.as_deref(), locale))
-                input name="title" size="40" value=[kept("title")] required aria-label=(t::subtask_title_label(locale)) placeholder=(t::subtask_title_label(locale));
+                input type="text" name="title" size="40" value=[kept("title")] required aria-label=(t::subtask_title_label(locale)) placeholder=(t::subtask_title_label(locale));
                 button type="submit" { (t::subtask_create_button(locale)) }
             },
         )
@@ -141,7 +141,7 @@ impl Subtasks<'_> {
             "/_issues/subtasks/add",
             html! {
                 label for="subtask-existing" { (t::subtask_existing_label(locale)) }
-                input id="subtask-existing" name="child" size="8" value=[kept("child")] required placeholder="#";
+                input type="text" id="subtask-existing" name="child" size="8" value=[kept("child")] required placeholder="#";
                 button type="submit" { (t::subtask_add_button(locale)) }
             },
         )
