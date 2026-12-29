@@ -102,6 +102,25 @@ async fn a_ref_pattern_aimed_at_merge_requests_is_refused_with_a_flash() {
 }
 
 #[tokio::test]
+async fn a_refused_url_carrying_a_credential_is_not_shown_again() {
+    let gq = Instance::new().await;
+    let alice = gq.login("alice").await;
+    let fields = [
+        ("conf_action", "add_publish_mirror"),
+        ("reauth", PASSWORD),
+        (
+            "remote_url",
+            "https://x-access-token:ghp_typed@github.com/acme/public.git",
+        ),
+        ("label", "typed label"),
+    ];
+    let page = gq.save(&alice, &fields).await;
+    assert!(page.body.contains("flash-err"), "{}", page.body);
+    assert!(page.body.contains(r#"value="typed label""#), "{}", page.body);
+    assert!(!page.body.contains("ghp_typed"), "{}", page.body);
+}
+
+#[tokio::test]
 async fn preview_renders_paths_gates_and_the_public_head_escaped() {
     let gq = Instance::new().await;
     let mirror = seed(&gq).await;

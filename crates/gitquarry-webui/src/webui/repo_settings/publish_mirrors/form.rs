@@ -3,7 +3,7 @@
 
 use crate::webui::PreEscaped;
 use crate::webui::repo_link;
-use crate::webui::repo_settings::{FormChrome, RepoConfForm, checkbox};
+use crate::webui::repo_settings::{FormChrome, RepoConfForm, checkbox, typed_remote};
 use gitquarry_i18n::Locale;
 use gitquarry_i18n::web::publish_mirrors as t;
 use gitquarry_mirror_external::publish::{
@@ -127,11 +127,11 @@ impl FormValues {
     }
 
     /// The raw fields as submitted, so a value the validation refused is
-    /// still there to correct.
-    fn of_form(form: &RepoConfForm) -> Self {
+    /// still there to correct. `mirror` is the one the form edits.
+    fn of_form(form: &RepoConfForm, mirror: &PublishMirror) -> Self {
         Self {
             label: form.label.clone(),
-            remote_url: form.remote_url.clone(),
+            remote_url: typed_remote(form, &mirror.remote_url).to_string(),
             enabled: form.mirror_enabled == "1",
             history_mode: form.publish_run_mode == "history",
             publisher_name: form.publish_publisher_name.clone(),
@@ -168,7 +168,10 @@ pub(super) fn render_form(
     let default = PublishMirror::default();
     let (mirror, stored_etag) = existing.unwrap_or((&default, ""));
     let etag = retry.map_or(stored_etag, |f| f.publish_mirror_etag.as_str());
-    let v = retry.map_or_else(|| FormValues::of_mirror(mirror), FormValues::of_form);
+    let v = retry.map_or_else(
+        || FormValues::of_mirror(mirror),
+        |form| FormValues::of_form(form, mirror),
+    );
     html! {
         form method="post" action=(&action_url) {
             (PreEscaped(csrf))
