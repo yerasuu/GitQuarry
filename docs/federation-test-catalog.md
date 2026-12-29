@@ -142,7 +142,7 @@ GITQUARRY_CONFIG=$LAB/a/gitquarry.toml gitquarry --web-bind 127.0.0.1:18081 --ss
 GITQUARRY_FEDERATION_CONFIG=$LAB/a/gitquarry-federation.toml gitquarry-federation
 ```
 
-First run of core starts the setup wizard (`setup.rs`, prints a tokenised URL). Create an admin user per instance there. UNVERIFIED: the exact non-interactive way to seed users; use the wizard, then create ordinary users `alice`, `bob`, `mod` from the admin UI.
+First run of core starts the setup wizard (`setup.rs`, logs the path of a file with its one-time link). Create an admin user per instance there. UNVERIFIED: the exact non-interactive way to seed users; use the wizard, then create ordinary users `alice`, `bob`, `mod` from the admin UI.
 
 ### 1.6 Fixtures
 
@@ -944,7 +944,7 @@ up() {
   for n in a b; do
     GITQUARRY_CONFIG="$LAB/$n/gitquarry.toml" "$BIN_DIR/gitquarry" config check || true
   done
-  # first run: complete the setup wizard per instance (URL with token is printed in $LAB/core-L.log), create admin, mod, alice, bob
+  # first run: complete the setup wizard per instance ($LAB/core-L.log names the file with its link), create admin, mod, alice, bob
   start core-a GITQUARRY_CONFIG="$LAB/a/gitquarry.toml" nice -n 10 "$BIN_DIR/gitquarry" --web-bind 127.0.0.1:18081 --ssh-bind 127.0.0.1:18022 --mirrors-dir "$LAB/a/mirrors"
   start core-b GITQUARRY_CONFIG="$LAB/b/gitquarry.toml" nice -n 10 "$BIN_DIR/gitquarry" --web-bind 127.0.0.1:28081 --ssh-bind 127.0.0.1:28022 --mirrors-dir "$LAB/b/mirrors"
   start fed-a  GITQUARRY_FEDERATION_CONFIG="$LAB/a/gitquarry-federation.toml" nice -n 10 "$BIN_DIR/gitquarry-federation"

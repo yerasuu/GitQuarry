@@ -72,6 +72,27 @@ The image runs as an unprivileged user, uid/gid `10001`, never as root:
   wizard: before the first `up`, run `init` and `admin create NAME` with
   `docker compose -f deploy/docker-compose.yml run --rm gitquarry`.
 
+### First run
+
+While the bucket has no user, the server only serves the setup wizard, and its
+log names the file with the one-time link that opens it. Read it from inside
+the container, whose default user owns it:
+
+```bash
+docker compose -f deploy/docker-compose.yml logs gitquarry      # names the file
+docker compose -f deploy/docker-compose.yml exec gitquarry \
+  cat /var/cache/gitquarry/gitquarry/setup-link-8080
+```
+
+Open it with `0.0.0.0:8080` replaced by the address you reach the server at,
+such as `localhost:8080` on the host itself. The file is in the
+`gitquarry-mirrors` volume with mode 0600, and is deleted once the wizard
+finishes. Where `exec` isn't available, `GITQUARRY_PRINT_SETUP_TOKEN=1` in the
+service's `environment` puts the link in the log instead; remove it once the
+admin exists. More in [Operations](operations.md#first-run-setup-wizard).
+
+### Restarts and shutdown
+
 Recreating the container without the spool volume loses queued writes that
 have not reached S3 yet. Never `docker compose down -v` a real deployment.
 Lose only the mirrors volume and the cost is re-downloading mirrors.

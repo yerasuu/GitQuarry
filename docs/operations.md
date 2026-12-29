@@ -676,10 +676,35 @@ covered, and remove who shouldn't be there.
 With no config file anywhere in the resolution order, the first run serves a
 setup wizard at `/_setup` on `--web-bind`: pick a driver, enter credentials, and it
 verifies them against the bucket, writes the config, and creates the admin
-account — no restart needed. The wizard only opens through the link the
-server logs at startup (`/_setup?token=…`); the token is new on every start.
-Keep the first boot off the public network anyway, or bind `--web-bind` to
-loopback until the admin exists.
+account — no restart needed. The wizard only opens through a one-time link
+(`/_setup?token=…`), new on every start. Keep the first boot off the public
+network anyway, or bind `--web-bind` to loopback until the admin exists.
+
+The link never goes to the log, which only names the file that holds it. Only
+the user the server runs as (or root) can read it:
+
+```bash
+cat ~/.cache/gitquarry/setup-link-8080     # the port of --web-bind
+```
+
+The directory is `$XDG_CACHE_HOME/gitquarry` when that variable is set; in the
+container see [Docker](docker.md#first-run). The link carries the address of
+`--web-bind`: replace `0.0.0.0:8080` with the one you reach the server at. The
+file is deleted when the wizard finishes or stops. One left by a killed server
+holds a dead token, and the next wizard on that port replaces it. The wizard
+doesn't start if there is anything else at that path, a symlink included, or if
+it can't write there.
+
+Where you can't read the server's files, start it with
+`GITQUARRY_PRINT_SETUP_TOKEN=1`: the log then carries the link itself, and no
+file is written. Whoever reads that log can take over the instance until the
+admin exists, so remove the variable afterwards.
+
+A server whose users all lack a password, and with no OIDC, keeps its admin
+pages closed. Its link (`/_bootstrap?token=…`) works the same way, in
+`.bootstrap-link` inside the mirrors directory: the log names it, the variable
+above prints it, and the file goes within seconds of a user getting a password.
+If it can't be written the server starts all the same and logs a warning.
 
 The wizard also opens, filled in, when the config exists but its bucket has no
 user yet. It never writes to a file that exists: what is changed on the page

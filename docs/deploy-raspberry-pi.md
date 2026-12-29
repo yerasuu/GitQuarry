@@ -77,6 +77,17 @@ docker compose -f docker-compose.hub.yml pull gitquarry
 docker compose -f docker-compose.hub.yml up -d gitquarry
 ```
 
+On a bucket with no user yet this opens the setup wizard, reachable only
+through a one-time link kept in a file inside the container:
+
+```sh
+docker compose -f docker-compose.hub.yml exec gitquarry cat /var/cache/gitquarry/gitquarry/setup-link-8080
+```
+
+Port 8080 is published on the Pi's loopback only, so open it through a tunnel
+(`ssh -L 8080:127.0.0.1:8080 <pi>`) with `localhost:8080` in place of
+`0.0.0.0:8080`. More in [Docker](docker.md#first-run).
+
 `GITQUARRY_VERSION` is required: there is no implicit `latest` for a server
 that owns data. `GITQUARRY_VERSION=0.7.0@sha256:<digest>` pins the exact image
 too (the digest from [Verify what you pulled](#verify-what-you-pulled)).

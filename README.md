@@ -75,7 +75,7 @@ Needs Rust 1.98+, network access to crates.io (or a release's vendor archive, se
 cargo build --release -p gitquarry && ./target/release/gitquarry --bucket mybucket
 ```
 
-With no config file anywhere in the resolution order, the first run serves a setup wizard at `/_setup`, reachable only through the link (with a fresh token) that the server logs at startup. Keep that first boot off the public network.
+With no config file anywhere in the resolution order, the first run serves a setup wizard at `/_setup`, reachable only through a one-time link that changes at every start. The server writes it to a file only its own user can read, and the log says where; see [First run](docs/operations.md#first-run-setup-wizard). Keep that first boot off the public network.
 
 The web UI is optional. To serve only git, the API and the optional modules, write the config yourself with `[web] enabled = false`, then:
 

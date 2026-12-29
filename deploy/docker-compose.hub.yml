@@ -69,6 +69,11 @@ services:
       # An explicit `resilience.local_dir` or `--mirrors-dir` overrides these.
       - XDG_DATA_HOME=/var/lib/gitquarry
       - XDG_CACHE_HOME=/var/cache/gitquarry
+      # The first run's one-time setup link is in a file the log names, read
+      # with `exec gitquarry cat FILE` (docs/docker.md, First run). Where exec
+      # isn't available, this puts it in the log instead, for anyone who reads
+      # the log; remove it once the admin exists.
+      # - GITQUARRY_PRINT_SETUP_TOKEN=1
     volumes:
       # Read-only: the file holds the passphrase, and only the first-run setup
       # wizard (no file yet) writes one. The image runs as uid/gid 10001, so
