@@ -113,6 +113,10 @@ async fn an_existing_issue_is_hung_moved_and_taken_off_keeping_its_other_relatio
     let first = file(&state, &target, Some("epic"), None).await.unwrap().number;
     let second = file(&state, &target, Some("epic"), None).await.unwrap().number;
     let child = file(&state, &target, Some("task"), None).await.unwrap().number;
+    // Before the edit: one that finds no index starts its rebuild, which its
+    // own write can make fail, and another isn't started for a minute.
+    assert!(children(&state, &target, first).await.is_empty());
+    wait_until_indexed(&state, &target).await;
     let edit = RelationsEdit {
         actor: "alice",
         is_moderator: true,
@@ -122,8 +126,6 @@ async fn an_existing_issue_is_hung_moved_and_taken_off_keeping_its_other_relatio
         estimate: Some(3),
     };
     let _ = edit_relations(&state, &target, child, edit, Locale::En).await.unwrap();
-    assert!(children(&state, &target, first).await.is_empty());
-    wait_until_indexed(&state, &target).await;
 
     assert_eq!(reparent(&state, &target, child, Some(first)).await.unwrap(), Cas::Ok);
     assert_eq!(children(&state, &target, first).await, [child]);
