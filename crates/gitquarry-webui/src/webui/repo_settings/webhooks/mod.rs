@@ -72,7 +72,7 @@ pub(super) async fn save_webhook(
                 Ok((FlashOutcome::Ok(t::created(locale)), shown(issued)))
             }
             Err(e) => {
-                confirmed.give_back(ctx).await;
+                confirmed.give_back_if(ctx, wrote_nothing(&e)).await;
                 refused(e, locale)
             }
         };
@@ -94,7 +94,7 @@ pub(super) async fn save_webhook(
                     Ok((FlashOutcome::Ok(t::updated(locale)), None))
                 }
                 Err(e) => {
-                    confirmed.give_back(ctx).await;
+                    confirmed.give_back_if(ctx, wrote_nothing(&e)).await;
                     refused(e, locale)
                 }
             }
@@ -109,7 +109,7 @@ pub(super) async fn save_webhook(
                 Ok(copy_kept(t::rotated_copy_left(locale), &error))
             }
             Err(e) => {
-                confirmed.give_back(ctx).await;
+                confirmed.give_back_if(ctx, wrote_nothing(&e)).await;
                 refused(e, locale)
             }
         },
@@ -130,6 +130,19 @@ pub(super) async fn save_webhook(
             Ok((FlashOutcome::Invalid(message), None))
         }
     }
+}
+
+/// Whether `e` is a refusal: a bucket that failed may have stored the change.
+fn wrote_nothing(e: &WebhookError) -> bool {
+    matches!(
+        e,
+        WebhookError::Destination(_)
+            | WebhookError::NoEvents
+            | WebhookError::Secret(_)
+            | WebhookError::TooMany
+            | WebhookError::NotFound
+            | WebhookError::Conflict
+    )
 }
 
 fn copy_kept(message: String, error: &anyhow::Error) -> (FlashOutcome, Option<ShownSecret>) {

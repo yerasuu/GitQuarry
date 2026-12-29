@@ -13,6 +13,7 @@ use gitquarry_core::app::Attempt;
 use gitquarry_core::auth::domain;
 use gitquarry_core::auth::domain::pat::EditedBy;
 use gitquarry_core::auth::entities::User;
+use gitquarry_core::storage::Cas;
 use gitquarry_i18n::Locale;
 use gitquarry_i18n::web::auth::{pat, security};
 use gitquarry_wire::without_contents;
@@ -22,9 +23,11 @@ use std::borrow::Cow;
 /// What a confirmation cost: a 2FA code, which counts only once, or nothing.
 ///
 /// The code stays spent unless the caller gives it back, which it does when the
-/// change it was typed for wrote nothing: the next one is up to half a minute
-/// away. Never when something was written, or may have been outside the bucket:
-/// the code would confirm a second change.
+/// change it was typed for is certain to have written nothing, having lost to
+/// another or been refused first: the next one is up to half a minute away.
+/// Never when something was written or may have been, which includes a bucket
+/// that failed, as the answer to a write can be lost: the code would confirm a
+/// second change.
 #[derive(Default)]
 #[must_use = "the code stays spent unless it is given back"]
 pub(crate) struct Confirmed(Option<SpentCode>);
@@ -46,11 +49,17 @@ impl Confirmed {
         }
     }
 
-    /// [`Self::give_back`] unless the change was `made`.
-    pub(crate) async fn give_back_unless(self, ctx: &AppContext, made: bool) {
-        if !made {
+    /// [`Self::give_back`] if the change is certain to have written nothing.
+    pub(crate) async fn give_back_if(self, ctx: &AppContext, unwritten: bool) {
+        if unwritten {
             self.give_back(ctx).await;
         }
+    }
+
+    /// [`Self::give_back`] if the one write of the change lost to another. An
+    /// error doesn't say that it wrote nothing.
+    pub(crate) async fn give_back_on_conflict<E>(self, ctx: &AppContext, written: &Result<Cas, E>) {
+        self.give_back_if(ctx, matches!(written, Ok(Cas::Conflict))).await;
     }
 }
 
@@ -117,7 +126,7 @@ async fn require_reauth_throttled(
 /// Where such an account gets its first credential is a sign-in through its
 /// provider, or an administrator.
 ///
-/// A caller whose change then writes nothing gives back what it cost
+/// A caller whose change is then certain to have written nothing gives back what it cost
 /// ([`Confirmed::give_back`]).
 ///
 /// # Errors

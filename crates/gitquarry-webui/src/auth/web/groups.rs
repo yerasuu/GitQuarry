@@ -35,6 +35,7 @@ use gitquarry_core::auth::domain;
 use gitquarry_core::auth::entities::{Group, Permission, User};
 use gitquarry_core::storage::uid::Uid;
 use gitquarry_core::storage::{Cas, settings};
+use gitquarry_core::unwritten::Unwritten;
 use gitquarry_core::validate::validate_repo_description;
 use maud::{Html, html};
 use std::collections::HashMap;
@@ -387,9 +388,8 @@ async fn apply_groups_action(
                 Ok(confirmed) => confirmed,
                 Err(message) => return Ok(Err(message)),
             };
-            // One that fails leaves the group as it was.
             if let Err(e) = domain::group::delete(ctx, &form.name, locale).await {
-                confirmed.give_back(ctx).await;
+                confirmed.give_back_if(ctx, e.is::<Unwritten>()).await;
                 return Ok(Err(e.to_string()));
             }
             Ok(Ok(Cas::Ok))
@@ -443,6 +443,7 @@ async fn apply_groups_action(
             let member = match apply_group_action(ctx, headers, me, &mut group, form, &mut confirmed, locale).await {
                 Ok(member) => member,
                 Err(msg) => {
+                    // Only reads can fail before the group is saved below.
                     confirmed.give_back(ctx).await;
                     return Ok(Err(msg));
                 }
@@ -452,7 +453,7 @@ async fn apply_groups_action(
                 Some(member) => domain::group::put_member_change(ctx, &group, etag, &member).await,
                 None => access::put_group(ctx.backend().as_ref(), &ctx.cipher, &group, etag).await,
             };
-            confirmed.give_back_unless(ctx, matches!(saved, Ok(Cas::Ok))).await;
+            confirmed.give_back_on_conflict(ctx, &saved).await;
             Ok(Ok(saved?))
         }
         other => Ok(Err(gitquarry_i18n::shared::unknown_action(locale, other))),

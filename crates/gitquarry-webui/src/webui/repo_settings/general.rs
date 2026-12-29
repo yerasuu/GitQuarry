@@ -71,7 +71,9 @@ pub(super) async fn save_conf(
         is_template,
     };
     let saved = domain::repo::set_conf_over(ctx, resolved, current, etag.as_deref(), patch).await;
-    confirmed.give_back_unless(ctx, matches!(saved, Ok((Cas::Ok, _)))).await;
+    confirmed
+        .give_back_if(ctx, matches!(saved, Ok((Cas::Conflict, _))))
+        .await;
     Ok(match saved? {
         (Cas::Ok, detail) => {
             if let Some(detail) = detail {

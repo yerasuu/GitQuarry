@@ -131,8 +131,8 @@ struct UserRequest {
     /// What the actions of this page may be called in the audit trail, so that
     /// a module can't write an entry about anything else.
     audited_as: &'static [&'static str],
-    /// What it cost the user to confirm it, given back if federation did
-    /// nothing.
+    /// What it cost the user to confirm it, given back if federation never
+    /// took the request.
     confirmed: reauth::Confirmed,
 }
 
@@ -211,17 +211,23 @@ async fn send_for_user(ctx: &Arc<AppContext>, request: UserRequest) -> anyhow::R
                 acts.then_some(ACTION_TIMEOUT),
             )
             .await;
+            // Without a connection federation never got the request, and a 409 is
+            // its door turning away another release ([`explained`]). An answer
+            // without a note doesn't say as much: a link whose write failed may
+            // have been stored.
+            let untaken = match &answer {
+                Ok((response, _note)) => response.status() == StatusCode::CONFLICT,
+                Err(e) => e.is_connect(),
+            };
             let (response, note) = match answer {
                 Ok(answer) => answer,
                 Err(e) => {
-                    // Without a connection federation never got the request.
-                    let note = (acts && !e.is_connect()).then(|| request.unconfirmed());
+                    let note = (acts && !untaken).then(|| request.unconfirmed());
                     (unanswered(e), note)
                 }
             };
-            // Everything federation does comes with a note of it.
+            request.confirmed.give_back_if(&ctx, untaken).await;
             let Some(note) = note else {
-                request.confirmed.give_back(&ctx).await;
                 return response;
             };
             if !acts || !request.audited_as.iter().any(|area| note.action.starts_with(area)) {

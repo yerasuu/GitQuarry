@@ -186,9 +186,14 @@ pub(super) async fn save_force(
                 None,
             ),
             Err(e) => {
-                // Any other error may come after the overwrite.
-                let made = !(e.is::<ForceRefused>() || e.is::<DivergenceRefused>());
-                confirmed.give_back_unless(ctx, made).await;
+                // Any other error may come after the overwrite, and so may the one
+                // of a side that moved: a push may have landed before it did.
+                let refused = match e.downcast_ref::<DivergenceRefused>() {
+                    Some(DivergenceRefused::Moved(_)) => false,
+                    Some(_) => true,
+                    None => e.is::<ForceRefused>(),
+                };
+                confirmed.give_back_if(ctx, refused).await;
                 (FlashOutcome::Invalid(refused_text(&e, locale)), None)
             }
         },

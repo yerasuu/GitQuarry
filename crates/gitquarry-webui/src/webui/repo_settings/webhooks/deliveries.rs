@@ -88,7 +88,12 @@ pub(in super::super) async fn redeliver(
         Err(message) => return FlashOutcome::Invalid(message),
     };
     let queued = delivery::redeliver(ctx, &resolved.uid, &webhook_id, &delivery_id).await;
-    confirmed.give_back_unless(ctx, queued.is_ok()).await;
+    // The other refusals may come once the webhook was marked as redelivered.
+    let refused = matches!(
+        queued,
+        Err(RedeliverError::RateLimited { .. } | RedeliverError::WebhookNotFound)
+    );
+    confirmed.give_back_if(ctx, refused).await;
     let message = match queued {
         Ok(_) => {
             gitquarry_core::storage::audit::record(

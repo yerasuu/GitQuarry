@@ -50,7 +50,7 @@ pub(super) async fn delete_repo(
         Err(message) => return Ok(Err(FlashOutcome::Invalid(message))),
     };
     let deleted = gitquarry_core::domain::repo::delete_over(ctx, resolved, current, &etag).await;
-    confirmed.give_back_unless(ctx, matches!(deleted, Ok(Cas::Ok))).await;
+    confirmed.give_back_on_conflict(ctx, &deleted).await;
     match deleted? {
         Cas::Conflict => return Ok(Err(FlashOutcome::Conflict)),
         Cas::Ok => {}
@@ -144,7 +144,7 @@ pub(super) async fn restore_repo(
         Err(message) => return Ok(Err(FlashOutcome::Invalid(message))),
     };
     let restored = gitquarry_core::domain::repo::restore_over(ctx, resolved, current, &etag).await;
-    confirmed.give_back_unless(ctx, matches!(restored, Ok(Cas::Ok))).await;
+    confirmed.give_back_on_conflict(ctx, &restored).await;
     match restored? {
         Cas::Conflict => return Ok(Err(FlashOutcome::Conflict)),
         Cas::Ok => {}

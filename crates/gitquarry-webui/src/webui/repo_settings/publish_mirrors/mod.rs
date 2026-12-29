@@ -16,6 +16,7 @@ use form::{mirror_from_form, render_form};
 use gitquarry_core::app::AppContext;
 use gitquarry_core::storage::Cas;
 use gitquarry_core::storage::uid::Uid;
+use gitquarry_core::unwritten::Unwritten;
 use gitquarry_i18n::Locale;
 use gitquarry_i18n::web::publish_mirrors as t;
 use gitquarry_mirror_external::domain::HostChangedTokenRequired;
@@ -103,7 +104,8 @@ pub(super) async fn save_publish_mirror(
                 Err(message) => return Ok((FlashOutcome::Invalid(message), None)),
             };
             let created = publish::create(ctx, &resolved.uid, mirror).await;
-            confirmed.give_back_unless(ctx, created.is_ok()).await;
+            let refused = created.as_ref().is_err_and(|e| e.is::<Unwritten>());
+            confirmed.give_back_if(ctx, refused).await;
             match created {
                 Ok(created) => {
                     audit("publish_mirror.add", created.display_name()).await;
@@ -132,7 +134,11 @@ pub(super) async fn save_publish_mirror(
             // landed in between is a conflict rather than silently lost.
             let bumped = mirror.filter_epoch != existing_epoch;
             let updated = publish::update(ctx, &resolved.uid, &mirror, &form.publish_mirror_etag).await;
-            confirmed.give_back_unless(ctx, matches!(updated, Ok(Cas::Ok))).await;
+            let unwritten = match &updated {
+                Ok(cas) => *cas == Cas::Conflict,
+                Err(e) => e.is::<Unwritten>() || e.is::<HostChangedTokenRequired>() || e.is::<EpochBumpRequired>(),
+            };
+            confirmed.give_back_if(ctx, unwritten).await;
             match updated {
                 Ok(Cas::Ok) if bumped => {
                     audit(

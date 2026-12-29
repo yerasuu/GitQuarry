@@ -39,6 +39,7 @@ use gitquarry_core::storage::Backend;
 use gitquarry_core::storage::history::forget_deleted_history;
 use gitquarry_core::storage::uid::Uid;
 use gitquarry_core::storage::{Cas, REPOS_PREFIX};
+use gitquarry_core::unwritten::Unwritten;
 use s3db::Collection;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -312,7 +313,7 @@ pub async fn can_delete(ctx: &AppContext, uid: &Uid, mirror_id: &str) -> Result<
 /// Creates a new publish mirror, minting its id: whatever `mirror.id` held
 /// is overwritten, so this can never overwrite an existing one.
 pub async fn create(ctx: &AppContext, uid: &Uid, mut mirror: PublishMirror) -> Result<PublishMirror> {
-    validate_publish_mirror(&mirror)?;
+    validate_publish_mirror(&mirror).map_err(Unwritten::from_check)?;
     check_host_allowed(ctx, &mirror.remote_url).await?;
     mirror.id = crate::access::generate_mirror_id();
     mirror.filter_epoch = 0;
@@ -339,7 +340,7 @@ pub async fn create(ctx: &AppContext, uid: &Uid, mut mirror: PublishMirror) -> R
 /// host or port that keeps either stored token; any validation or host-gate
 /// refusal; a bucket error.
 pub async fn update(ctx: &AppContext, uid: &Uid, mirror: &PublishMirror, expected_etag: &str) -> Result<Cas> {
-    validate_publish_mirror(mirror)?;
+    validate_publish_mirror(mirror).map_err(Unwritten::from_check)?;
     check_host_allowed(ctx, &mirror.remote_url).await?;
     let Some((stored, _etag)) = get(ctx, uid, &mirror.id).await? else {
         bail!("no such publish mirror");
@@ -500,7 +501,7 @@ pub async fn delete(ctx: &AppContext, uid: &Uid, mirror_id: &str) -> Result<()> 
 /// The host gate (`docs/publish-mirror-concept.md` §5): the same instance
 /// allowlist and the same rule as an external mirror.
 async fn check_host_allowed(ctx: &AppContext, remote_url: &str) -> Result<()> {
-    crate::validate::check_host_allowed(remote_url, &allowed_hosts(ctx).await?)
+    crate::validate::check_host_allowed(remote_url, &allowed_hosts(ctx).await?).map_err(Unwritten::from_check)
 }
 
 async fn allowed_hosts(ctx: &AppContext) -> Result<Vec<String>> {

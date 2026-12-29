@@ -24,7 +24,7 @@ use axum::response::{IntoResponse, Response};
 use gitquarry_core::auth::access;
 use gitquarry_core::auth::domain;
 use gitquarry_core::auth::domain::token_revocations;
-use gitquarry_core::auth::domain::user::{AlreadyClaimed, ArchivedCredentialsKept, AvatarImageKept, StoredUnsettled};
+use gitquarry_core::auth::domain::user::{AlreadyClaimed, ArchivedCredentialsKept, AvatarImageKept};
 use gitquarry_core::auth::entities::{Permission, User};
 use gitquarry_core::storage::Cas;
 use gitquarry_core::storage::settings;
@@ -271,13 +271,10 @@ pub(crate) async fn handler_users_post(
     let applied = match confirmed {
         Err(message) => Ok(Err(message)),
         Ok(confirmed) => {
-            let mut stored = false;
-            let applied = apply_users_action(&ctx, &form, locale, &mut stored, &mut revocations).await;
-            // A deletion that fails may have been left half-way, and a creation
-            // may have ended tokens before it was refused.
-            let made =
-                stored || matches!(applied, Ok(Ok(Cas::Ok))) || form.action == "delete_user" || !revocations.is_empty();
-            confirmed.give_back_unless(&ctx, made).await;
+            let mut unwritten = false;
+            let applied = apply_users_action(&ctx, &form, locale, &mut unwritten, &mut revocations).await;
+            let unwritten = unwritten || matches!(applied, Ok(Ok(Cas::Conflict)));
+            confirmed.give_back_if(&ctx, unwritten).await;
             applied
         }
     };
@@ -483,15 +480,16 @@ async fn taken_refusal(
 /// exceptional errors (backend/storage via bare `?`) — this whole route is
 /// already admin-gated by the caller, so there's no separate authorization
 /// class to keep apart here the way `groups::apply_groups_action` does.
-/// Sets `stored` if the change it rejects was stored all the same. Adds to
-/// `revocations` what a user creation or deletion did to federation
+/// Sets `unwritten` if the change it rejects is certain to have written nothing,
+/// which a name that is taken doesn't say: the account may have been created and
+/// removed again to find out. Adds to `revocations` what a user creation or deletion did to federation
 /// tokens, also when it fails, for the caller to audit: a rejected creation
 /// comes back as its message alone.
 pub(crate) async fn apply_users_action(
     ctx: &gitquarry_core::app::AppContext,
     form: &UsersForm,
     locale: gitquarry_i18n::Locale,
-    stored: &mut bool,
+    unwritten: &mut bool,
     revocations: &mut Vec<token_revocations::Entry>,
 ) -> Result<Result<Cas, String>, AppError> {
     Ok(match form.action.as_str() {
@@ -518,7 +516,7 @@ pub(crate) async fn apply_users_action(
             let cas = match created {
                 Ok(cas) => cas,
                 Err(e) => {
-                    *stored = e.is::<StoredUnsettled>();
+                    *unwritten = domain::user::refused_unwritten(&e);
                     return Ok(Err(refusal(&e, locale)));
                 }
             };
@@ -541,7 +539,7 @@ pub(crate) async fn apply_users_action(
         }
         "set_email" => domain::user::set_email(ctx, &form.username, non_empty(form.email.clone()).as_deref(), locale)
             .await
-            .inspect_err(|e| *stored = e.is::<StoredUnsettled>())
+            .inspect_err(|e| *unwritten = domain::user::refused_unwritten(e))
             .map_err(|e| refusal(&e, locale)),
         "set_storage_quota" => {
             let raw = form.storage_quota.trim();
@@ -571,7 +569,7 @@ pub(crate) async fn apply_users_action(
             .map_err(|e| e.to_string()),
         "add_pubkey" => domain::user::add_pubkey(ctx, &form.username, form.pubkey.trim(), locale)
             .await
-            .inspect_err(|e| *stored = e.is::<StoredUnsettled>())
+            .inspect_err(|e| *unwritten = domain::user::refused_unwritten(e))
             .map_err(|e| refusal(&e, locale)),
         "remove_pubkey" => domain::user::remove_pubkey(ctx, &form.username, &form.fingerprint, locale)
             .await
@@ -591,6 +589,7 @@ pub(crate) async fn apply_users_action(
             };
             domain::user::set_repo_perm(ctx, &form.username, repo, Some(perm), locale)
                 .await
+                .inspect_err(|e| *unwritten = domain::user::refused_unwritten(e))
                 .map_err(|e| e.to_string())
         }
         "remove_repo_perm" => domain::user::set_repo_perm(ctx, &form.username, form.repo.trim(), None, locale)

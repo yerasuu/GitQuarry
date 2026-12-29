@@ -16,6 +16,7 @@ use axum::http::HeaderMap;
 use gitquarry_core::app::AppContext;
 use gitquarry_core::storage::Cas;
 use gitquarry_core::storage::uid::Uid;
+use gitquarry_core::unwritten::Unwritten;
 use gitquarry_mirror_external::access::{
     self, ConflictPolicy, ExternalMirror, ExternalMirrorProvider, ExternalPrLink, OnDiverge, RefDeletionMode,
     RefSyncStatus, SyncDirection, SyncPriority,
@@ -163,7 +164,8 @@ pub(super) async fn save_mirror(
                 Err(message) => return Ok(FlashOutcome::Invalid(message)),
             };
             let created = domain::create(ctx, &resolved.uid, mirror).await;
-            confirmed.give_back_unless(ctx, created.is_ok()).await;
+            let refused = created.as_ref().is_err_and(|e| e.is::<Unwritten>());
+            confirmed.give_back_if(ctx, refused).await;
             let created = match created {
                 Ok(created) => created,
                 Err(e) => return Ok(FlashOutcome::Invalid(e.to_string())),
@@ -205,7 +207,11 @@ pub(super) async fn save_mirror(
                 Err(message) => return Ok(FlashOutcome::Invalid(message)),
             };
             let updated = domain::update(ctx, &resolved.uid, &mirror, &form.mirror_etag).await;
-            confirmed.give_back_unless(ctx, matches!(updated, Ok(Cas::Ok))).await;
+            let unwritten = match &updated {
+                Ok(cas) => *cas == Cas::Conflict,
+                Err(e) => e.is::<Unwritten>() || e.is::<domain::HostChangedTokenRequired>(),
+            };
+            confirmed.give_back_if(ctx, unwritten).await;
             let cas = match updated {
                 Ok(cas) => cas,
                 Err(e) if e.downcast_ref::<domain::HostChangedTokenRequired>().is_some() => {

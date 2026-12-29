@@ -232,7 +232,7 @@ pub(crate) async fn handler_security_post(
             };
             let password = non_empty(form.password.clone());
             let set = domain::user::set_password(&ctx, &me.username, password.as_deref(), locale).await;
-            confirmed.give_back_unless(&ctx, matches!(set, Ok(Cas::Ok))).await;
+            confirmed.give_back_on_conflict(&ctx, &set).await;
             match set {
                 Ok(cas) => cas,
                 Err(e) => fail!(e.to_string()),
@@ -245,7 +245,7 @@ pub(crate) async fn handler_security_post(
             };
             let enabled = domain::user::enable_totp(&ctx, &me.username, locale).await;
             confirmed
-                .give_back_unless(&ctx, matches!(enabled, Ok((Cas::Ok, _))))
+                .give_back_if(&ctx, matches!(enabled, Ok((Cas::Conflict, _))))
                 .await;
             match enabled {
                 Ok((cas, secret)) => {
@@ -276,7 +276,7 @@ pub(crate) async fn handler_security_post(
                 Err(e) => fail!(e),
             };
             let disabled = domain::user::disable_totp(&ctx, &me.username, locale).await;
-            confirmed.give_back_unless(&ctx, matches!(disabled, Ok(Cas::Ok))).await;
+            confirmed.give_back_on_conflict(&ctx, &disabled).await;
             match disabled {
                 Ok(cas) => cas,
                 Err(e) => fail!(e.to_string()),
@@ -290,7 +290,7 @@ pub(crate) async fn handler_security_post(
             };
             let regenerated = domain::user::regenerate_recovery_codes(&ctx, &me.username, locale).await;
             confirmed
-                .give_back_unless(&ctx, matches!(regenerated, Ok((Cas::Ok, _))))
+                .give_back_if(&ctx, matches!(regenerated, Ok((Cas::Conflict, _))))
                 .await;
             match regenerated {
                 Ok((cas, codes)) => {

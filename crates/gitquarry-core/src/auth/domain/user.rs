@@ -17,6 +17,7 @@ use crate::storage::remote::unique_avatar_object;
 use crate::storage::settings;
 use crate::storage::uid::Uid;
 use crate::storage::{Backend, Cas, is_stored};
+use crate::unwritten::Unwritten;
 use anyhow::{Context, Result, anyhow, bail};
 use gitquarry_auth_crypto::{password, totp};
 use gitquarry_wire::without_contents;
@@ -120,7 +121,7 @@ pub async fn create(ctx: &AppContext, new_user: NewUser<'_>, revoked: &mut Vec<U
         repos_field,
         locale,
     } = new_user;
-    access::validate_username(username)?;
+    access::validate_username(username).map_err(Unwritten::from_check)?;
     if settings::repo_name_claim(ctx.backend().as_ref(), &ctx.cipher, username)
         .await?
         .is_some()
@@ -145,7 +146,10 @@ pub async fn create(ctx: &AppContext, new_user: NewUser<'_>, revoked: &mut Vec<U
         },
     )?];
 
-    let fingerprint = pubkey.map(access::key_fingerprint).transpose()?;
+    let fingerprint = pubkey
+        .map(access::key_fingerprint)
+        .transpose()
+        .map_err(Unwritten::from_check)?;
     let pubkeys = match (pubkey, &fingerprint) {
         (Some(pk), Some(fingerprint)) => {
             ops.push(TxnOp::create(
@@ -434,13 +438,19 @@ impl std::fmt::Display for StoredUnsettled {
     }
 }
 
-/// Whether a change of an account that ended in `result` was stored, for one
-/// made with a function of this module.
-pub fn was_stored(result: &Result<Cas>) -> bool {
+/// Whether a change of an account that ended in `result`, made with a function
+/// of this module, is certain to have written nothing. A bucket that failed may
+/// have stored it and lost the answer.
+pub fn wrote_nothing(result: &Result<Cas>) -> bool {
     match result {
-        Ok(cas) => *cas == Cas::Ok,
-        Err(e) => e.is::<StoredUnsettled>(),
+        Ok(cas) => *cas == Cas::Conflict,
+        Err(e) => refused_unwritten(e),
     }
+}
+
+/// [`wrote_nothing`] of a change that ended in `error`.
+pub fn refused_unwritten(error: &anyhow::Error) -> bool {
+    error.is::<Unwritten>() || (error.is::<AlreadyClaimed>() && !error.is::<TakenBack>())
 }
 
 /// The refusal of an address or a key that is already claimed. It reads as
@@ -463,6 +473,23 @@ impl std::fmt::Display for AlreadyClaimed {
 }
 
 impl std::error::Error for AlreadyClaimed {}
+
+/// Context of an [`AlreadyClaimed`], which it reads as, found out once the
+/// value was stored: it had to be taken off the account again.
+#[derive(Debug, Clone, Copy)]
+struct TakenBack(AlreadyClaimed);
+
+impl TakenBack {
+    fn error(claimed: AlreadyClaimed) -> anyhow::Error {
+        anyhow::Error::new(claimed).context(TakenBack(claimed))
+    }
+}
+
+impl std::fmt::Display for TakenBack {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
 
 /// `Err` if `email` is already claimed as somebody's *secondary* address.
 ///
@@ -491,7 +518,7 @@ async fn reject_if_claimed_as_secondary(
     match access::resolve_by_secondary_email(ctx.backend().as_ref(), &ctx.cipher, email).await? {
         None => Ok(()),
         Some(holder) if holder.username == username => {
-            bail!("{}", gitquarry_i18n::shared::auth::email_claimed_as_secondary(locale))
+            Err(Unwritten::new(gitquarry_i18n::shared::auth::email_claimed_as_secondary(locale)).into())
         }
         Some(_) => Err(AlreadyClaimed::Email(locale).into()),
     }
@@ -525,7 +552,10 @@ pub async fn set_email(
     email: Option<&str>,
     locale: gitquarry_i18n::Locale,
 ) -> Result<Cas> {
-    let email = email.map(crate::validate::validate_secondary_email).transpose()?;
+    let email = email
+        .map(crate::validate::validate_secondary_email)
+        .transpose()
+        .map_err(Unwritten::from_check)?;
     let (user, etag) = require_user(ctx, username, locale).await?;
     if user.email == email {
         return Ok(Cas::Ok);
@@ -564,7 +594,7 @@ pub async fn set_email(
             .context(StoredUnsettled(
                 "another account took the address meanwhile, and it couldn't be taken off this one: clear it",
             ))?;
-        return Err(AlreadyClaimed::Email(locale).into());
+        return Err(TakenBack::error(AlreadyClaimed::Email(locale)));
     }
     if let Some(previous) = &previous {
         access::release_email(backend, cipher, previous, username).await;
@@ -628,10 +658,7 @@ pub async fn set_own_email(
     locale: gitquarry_i18n::Locale,
 ) -> Result<Cas> {
     if ctx.oidc.is_some() {
-        bail!(
-            "{}",
-            gitquarry_i18n::shared::auth::primary_email_is_admin_managed(locale)
-        );
+        return Err(Unwritten::new(gitquarry_i18n::shared::auth::primary_email_is_admin_managed(locale)).into());
     }
     set_email(ctx, username, email, locale).await
 }
@@ -738,7 +765,7 @@ pub async fn toggle_federation_moderator(
 /// first: `username` is left without it then. A claim that couldn't be
 /// confirmed is an error too, with the key stored.
 pub async fn add_pubkey(ctx: &AppContext, username: &str, pubkey: &str, locale: gitquarry_i18n::Locale) -> Result<Cas> {
-    let fingerprint = access::key_fingerprint(pubkey)?;
+    let fingerprint = access::key_fingerprint(pubkey).map_err(Unwritten::from_check)?;
     if !access::claim_pubkey(ctx.backend().as_ref(), &ctx.cipher, &fingerprint, username).await? {
         return Err(AlreadyClaimed::Key(locale).into());
     }
@@ -771,7 +798,7 @@ pub async fn add_pubkey(ctx: &AppContext, username: &str, pubkey: &str, locale: 
         .context(StoredUnsettled(
             "another account took the key meanwhile, and it couldn't be taken off this one: remove it",
         ))?;
-        return Err(AlreadyClaimed::Key(locale).into());
+        return Err(TakenBack::error(AlreadyClaimed::Key(locale)));
     }
     Ok(Cas::Ok)
 }
@@ -973,17 +1000,14 @@ pub async fn add_gpg_key(
 ) -> Result<Cas> {
     let fingerprint = gitquarry_gpg::fingerprint(armored_key).await.map_err(|e| {
         if e.is::<gitquarry_gpg::NotAPublicKey>() {
-            anyhow::anyhow!("{}", gitquarry_i18n::shared::auth::not_a_public_gpg_key(locale))
+            Unwritten::new(gitquarry_i18n::shared::auth::not_a_public_gpg_key(locale)).into()
         } else {
             e
         }
     })?;
     let (mut user, etag) = require_user(ctx, username, locale).await?;
     if user.gpg_keys.iter().any(|held| held.fingerprint == fingerprint) {
-        bail!(
-            "{}",
-            gitquarry_i18n::shared::auth::gpg_key_already_held(locale, &fingerprint)
-        );
+        return Err(Unwritten::new(gitquarry_i18n::shared::auth::gpg_key_already_held(locale, &fingerprint)).into());
     }
     user.gpg_keys.push(crate::auth::entities::GpgKeyEntry {
         armored: armored_key.to_string(),
@@ -1078,7 +1102,7 @@ pub async fn set_repo_perm(
         // repo's own grid lists grantees from it, and a grant missing there
         // is live but can't be seen or revoked from the repo.
         (Some(repo_uid), perm) => crate::domain::repo::set_permission(ctx, &repo_uid, username, perm, locale).await,
-        (None, Some(_)) => bail!("{}", gitquarry_i18n::shared::repo::repo_not_found(locale, repo)),
+        (None, Some(_)) => Err(Unwritten::new(gitquarry_i18n::shared::repo::repo_not_found(locale, repo)).into()),
         // No existence check to clear: if the repo was since renamed/deleted
         // there's no uid left to look up by name, but that's harmless — an
         // orphaned uid in `repos` never matches anyone's request (uids are
@@ -1304,7 +1328,7 @@ pub async fn add_secondary_email(
         ))?;
         access::release_secondary_email(backend.as_ref(), &ctx.cipher, &email, username).await;
         invalidate_cached_signatures(ctx).await;
-        return Err(AlreadyClaimed::Email(locale).into());
+        return Err(TakenBack::error(AlreadyClaimed::Email(locale)));
     }
     Ok(Cas::Ok)
 }
@@ -1445,7 +1469,7 @@ async fn parse_repos_field(
         }
         let (repo, perm) = entry
             .split_once(':')
-            .with_context(|| gitquarry_i18n::shared::auth::invalid_entry(locale, entry))?;
+            .ok_or_else(|| Unwritten::new(gitquarry_i18n::shared::auth::invalid_entry(locale, entry)))?;
         let repo = repo.trim();
         let perm = match perm.trim() {
             "guest" => Permission::Guest,
@@ -1453,7 +1477,9 @@ async fn parse_repos_field(
             "developer" => Permission::Developer,
             "maintainer" => Permission::Maintainer,
             "owner" => Permission::Owner,
-            other => bail!("{}", gitquarry_i18n::shared::auth::invalid_permission(locale, other)),
+            other => {
+                return Err(Unwritten::new(gitquarry_i18n::shared::auth::invalid_permission(locale, other)).into());
+            }
         };
         if repo == "*" {
             default_permission = Some(perm);
@@ -1461,7 +1487,7 @@ async fn parse_repos_field(
         }
         let uid = crate::storage::settings::resolve_repo_name(ctx.backend().as_ref(), &ctx.cipher, repo)
             .await?
-            .with_context(|| gitquarry_i18n::shared::repo::repo_not_found(locale, repo))?;
+            .ok_or_else(|| Unwritten::new(gitquarry_i18n::shared::repo::repo_not_found(locale, repo)))?;
         repos.insert(uid, perm);
     }
     Ok((repos, default_permission))

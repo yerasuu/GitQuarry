@@ -15,6 +15,7 @@ use crate::auth::access;
 use crate::auth::entities::{Group, GroupIndexes, Permission, User};
 use crate::storage::uid::Uid;
 use crate::storage::{Cas, cas_retry_backoff, is_stored, settings};
+use crate::unwritten::Unwritten;
 use anyhow::{Context, Result, bail};
 use gitquarry_wire::PartialListing;
 use s3db::Entity;
@@ -211,7 +212,7 @@ pub async fn delete(ctx: &AppContext, name: &str, locale: gitquarry_i18n::Locale
     refuse_with_subgroups(ctx, &group, locale).await?;
     while access::delete_group_object(backend, name, &etag).await? == Cas::Conflict {
         if attempt == MAX_ATTEMPTS {
-            bail!("{}", gitquarry_i18n::shared::cas_conflict(locale));
+            return Err(Unwritten::new(gitquarry_i18n::shared::cas_conflict(locale)).into());
         }
         cas_retry_backoff(attempt).await;
         attempt += 1;
@@ -248,10 +249,8 @@ pub async fn delete(ctx: &AppContext, name: &str, locale: gitquarry_i18n::Locale
 async fn refuse_with_subgroups(ctx: &AppContext, group: &Group, locale: gitquarry_i18n::Locale) -> Result<()> {
     let children = access::list_child_groups(ctx.backend().as_ref(), &ctx.cipher, &group.uid).await?;
     if !children.is_empty() {
-        bail!(
-            "{}",
-            gitquarry_i18n::shared::auth::group_still_has_subgroups(locale, children.len())
-        );
+        let refusal = gitquarry_i18n::shared::auth::group_still_has_subgroups(locale, children.len());
+        return Err(Unwritten::new(refusal).into());
     }
     Ok(())
 }

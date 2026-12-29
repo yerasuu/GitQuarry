@@ -6,6 +6,7 @@ use crate::owner_quota::{self, HeldRoom, OverQuota};
 use crate::storage::entities::{OwnerRef, RepoConfig};
 use crate::storage::uid::Uid;
 use crate::storage::{self, Backend, Cas};
+use crate::unwritten::Unwritten;
 use anyhow::{Result, bail};
 use gitquarry_wire::without_contents;
 
@@ -45,12 +46,12 @@ pub async fn rename(
     )
     .await
     .map_err(|e| match MoveOverQuota::of(&e) {
-        Some(refused) => anyhow::anyhow!(refused.message(locale)),
+        Some(refused) => Unwritten::new(refused.message(locale)).into(),
         None => e,
     })? {
         None => Ok(None),
         Some(Cas::Ok) => Ok(Some(new_full_name.to_string())),
-        Some(Cas::Conflict) => bail!("{}", gitquarry_i18n::shared::cas_conflict(locale)),
+        Some(Cas::Conflict) => Err(Unwritten::new(gitquarry_i18n::shared::cas_conflict(locale)).into()),
     }
 }
 

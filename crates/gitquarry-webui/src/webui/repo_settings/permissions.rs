@@ -66,7 +66,7 @@ pub(super) async fn save_perm(
         Err(message) => return Ok(FlashOutcome::Invalid(message)),
     };
     let set = domain::repo::set_permission(ctx, &resolved.uid, &form.username, perm, locale).await;
-    confirmed.give_back_unless(ctx, matches!(set, Ok(Cas::Ok))).await;
+    confirmed.give_back_on_conflict(ctx, &set).await;
     let cas = match set {
         Ok(cas) => cas,
         Err(e) => return Ok(FlashOutcome::Invalid(e.to_string())),

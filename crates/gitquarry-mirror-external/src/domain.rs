@@ -9,6 +9,7 @@ use gitquarry_core::app::AppContext;
 use gitquarry_core::crypto::Cipher;
 use gitquarry_core::storage::uncached::Uncached;
 use gitquarry_core::storage::{Backend, Cas, REPOS_PREFIX, list_all_keys, uid::Uid};
+use gitquarry_core::unwritten::Unwritten;
 use std::collections::BTreeSet;
 
 /// Creates a brand-new mirror, minting its id — whatever `mirror.id`
@@ -378,6 +379,7 @@ async fn check_host_allowed(ctx: &AppContext, remote_url: &str) -> Result<()> {
     let (settings, _etag) =
         gitquarry_core::storage::settings::get_settings(ctx.backend().as_ref(), &ctx.cipher).await?;
     crate::validate::check_host_allowed(remote_url, &crate::validate::effective_allowed_hosts(&settings))
+        .map_err(Unwritten::from_check)
 }
 
 /// Re-derives `.conf/index/mirrors-enabled/<uid>` from this repo's *actual*

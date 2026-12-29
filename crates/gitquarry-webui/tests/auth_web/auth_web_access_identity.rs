@@ -686,11 +686,27 @@ async fn assert_unspent(env: &Env, step: u64, after: &str) {
     assert!(env.user("code").await.totp_last_step < step, "spent by {after}");
 }
 
-/// The next one is up to half a minute away, for a change the bucket didn't
-/// take or that was refused once confirmed.
-#[tokio::test]
-async fn a_code_counts_again_when_its_change_wrote_nothing() {
-    let env = admins().await;
+/// Lets `code` type the current code whatever was spent before, and answers
+/// it with its step.
+async fn fresh_code(env: &Env, secret: &str) -> (String, u64) {
+    let backend = env.ctx.backend();
+    let (user, etag) = access::get_user(backend.as_ref(), &env.ctx.cipher, "code")
+        .await
+        .unwrap();
+    let user = User {
+        totp_last_step: 0,
+        ..user.unwrap()
+    };
+    let _ = access::put_user(backend.as_ref(), &env.ctx.cipher, &user, etag.as_deref())
+        .await
+        .unwrap();
+    let code = live_code(secret);
+    let step = gitquarry_auth_crypto::totp::matching_step(secret, &code).unwrap();
+    (code, step)
+}
+
+/// The group `acme` with the repo `acme/site`, whose config is at the answer.
+async fn acme_site(env: &Env) -> String {
     let owner = env.user("code").await.uid;
     let _ = domain::group::create(&env.ctx, "acme", None, owner, None, En)
         .await
@@ -700,72 +716,126 @@ async fn a_code_counts_again_when_its_change_wrote_nothing() {
         .await
         .unwrap()
         .unwrap();
-    let config = format!("repos/{}/.conf/config.json", repo.uid);
+    format!("repos/{}", repo.uid)
+}
+
+/// The server over the bucket as `broken` leaves it.
+fn over(env: &Env, broken: Arc<dyn Backend>) -> (axum::Router, tempfile::TempDir) {
+    let scratch = tempfile::tempdir().unwrap();
+    let app = gitquarry_webui::webui::router(Arc::new(AppContext {
+        backend: broken,
+        cipher: Arc::clone(&env.ctx.cipher),
+        ..ctx(scratch.path())
+    }));
+    (app, scratch)
+}
+
+type Submission = (&'static str, &'static [(&'static str, &'static str)]);
+
+/// Changes that take one write each. The repo is gone after the last.
+const CHANGES: [Submission; 7] = [
+    (
+        USERS,
+        &[("user_action", "toggle_federation_moderator"), ("username", "other")],
+    ),
+    (
+        "/_groups",
+        &[
+            ("group_action", "set_member"),
+            ("name", "acme"),
+            ("username", "other"),
+            ("perm", "guest"),
+        ],
+    ),
+    ("/_settings/backup", &[("keep", "3")]),
+    (
+        "/_settings/oidc",
+        &[
+            ("oidc_issuer_url", "https://idp.example.com"),
+            ("oidc_client_id", "gitquarry"),
+            ("oidc_client_secret", "of the client"),
+            ("oidc_redirect_base_url", "https://git.example.com"),
+        ],
+    ),
+    ("/acme/site", &[("visibility", "public")]),
+    (
+        "/acme/site",
+        &[("conf_action", "set_perm"), ("username", "other"), ("perm", "guest")],
+    ),
+    (
+        "/acme/site",
+        &[("conf_action", "delete_repo"), ("confirm_name", "acme/site")],
+    ),
+];
+
+/// The next one is up to half a minute away, for a change that lost to another
+/// or that was refused once confirmed.
+#[tokio::test]
+async fn a_code_counts_again_when_its_change_wrote_nothing() {
+    let env = admins().await;
+    let repo = acme_site(&env).await;
     let secret = env.set_totp("code", true).await;
-    let code = live_code(&secret);
-    let step = gitquarry_auth_crypto::totp::matching_step(&secret, &code).unwrap();
+    let (code, step) = fresh_code(&env, &secret).await;
     let session = env.session("code", None).await;
 
-    let refusals = [
-        (
-            USERS,
-            &[("user_action", "toggle_federation_moderator"), ("username", "other")][..],
-        ),
-        (
-            "/_groups",
-            &[
-                ("group_action", "set_member"),
-                ("name", "acme"),
-                ("username", "other"),
-                ("perm", "guest"),
-            ],
-        ),
-        ("/_settings/backup", &[("backup_dest", "/srv/copies"), ("keep", "3")]),
-        (
-            "/_settings/oidc",
-            &[("oidc_redirect_base_url", "https://git.example.com")],
-        ),
-        ("/acme/site", &[("visibility", "public")]),
-        (
-            "/acme/site",
-            &[("conf_action", "delete_repo"), ("confirm_name", "acme/site")],
-        ),
-        (
-            "/acme/site",
-            &[("conf_action", "set_perm"), ("username", "other"), ("perm", "guest")],
-        ),
-    ];
-    let broken = [Undeletable::contested, Undeletable::failing];
-    for (at, broken) in broken.into_iter().enumerate() {
-        let mut backend = Arc::clone(&env.ctx.backend);
-        for prefix in [".conf/users/other.json", ".conf/groups/", ".conf/global.json", &config] {
-            backend = broken(backend, prefix);
-        }
-        let scratch = tempfile::tempdir().unwrap();
-        let app = gitquarry_webui::webui::router(Arc::new(AppContext {
-            backend: backend as Arc<dyn Backend>,
-            cipher: Arc::clone(&env.ctx.cipher),
-            ..ctx(scratch.path())
-        }));
-        for (path, fields) in &refusals {
-            let fields = [fields, &[("reauth", code.as_str())][..]].concat();
-            let page = session.post(&app, path, &fields).await;
-            let refused = page.body.contains("flash-err") || !page.status.is_success();
-            assert!(refused, "{at} {fields:?}: {}", page.body);
-            assert!(
-                !page.body.contains("already been used"),
-                "{at} {fields:?}: {}",
-                page.body
-            );
-            assert_unspent(&env, step, &format!("{at} {fields:?}")).await;
-        }
+    let mut contested = Arc::clone(&env.ctx.backend);
+    let config = format!("{repo}/.conf/config.json");
+    for prefix in [".conf/users/other.json", ".conf/groups/", ".conf/global.json", &config] {
+        contested = Undeletable::contested(contested, prefix);
+    }
+    let (app, _scratch) = over(&env, contested);
+    for (path, fields) in CHANGES {
+        let fields = [fields, &[("reauth", code.as_str())][..]].concat();
+        let page = session.post(&app, path, &fields).await;
+        let refused = page.body.contains("flash-err") || !page.status.is_success();
+        assert!(refused, "{fields:?}: {}", page.body);
+        assert!(!page.body.contains("already been used"), "{fields:?}: {}", page.body);
+        assert_unspent(&env, step, &format!("{fields:?}")).await;
     }
 
-    // Refused by what is already there, with nothing wrong with the bucket.
-    let taken = [("keys_action", "add_pubkey"), ("pubkey", OTHERS_KEY)];
-    let html = submit(&env, &session, "/_account/keys", &taken, &code).await;
-    assert!(html.contains("flash-err"), "{html}");
-    assert_unspent(&env, step, "a key of somebody else").await;
+    // Refused by what was typed or is already there, with nothing wrong with
+    // the bucket.
+    let acme = access::get_group(env.ctx.backend().as_ref(), &env.ctx.cipher, "acme")
+        .await
+        .unwrap()
+        .0;
+    let owner = env.user("code").await.uid;
+    let _ = domain::group::create(&env.ctx, "web", None, owner, acme.as_ref(), En)
+        .await
+        .unwrap()
+        .unwrap();
+    let refusals: [Submission; 6] = [
+        (
+            "/_account/keys",
+            &[("keys_action", "add_pubkey"), ("pubkey", OTHERS_KEY)],
+        ),
+        (
+            USERS,
+            &[
+                ("user_action", "add_user"),
+                ("username", "newcomer"),
+                ("repos", "no colon"),
+            ],
+        ),
+        (
+            USERS,
+            &[("user_action", "set_email"), ("username", "other"), ("email", "nope")],
+        ),
+        ("/_groups", &[("group_action", "delete_group"), ("name", "acme")]),
+        (
+            "/acme/site",
+            &[
+                ("conf_action", "add_mirror"),
+                ("remote_url", "https://forge.example/acme/site.git"),
+            ],
+        ),
+        ("/acme/site", &[("conf_action", "add_webhook"), ("webhook_url", "nope")]),
+    ];
+    for (path, fields) in refusals {
+        let html = submit(&env, &session, path, fields, &code).await;
+        assert!(html.contains("flash-err"), "{fields:?}: {html}");
+        assert_unspent(&env, step, &format!("{fields:?}: {html}")).await;
+    }
 
     let toggle = [("user_action", "toggle_federation_moderator"), ("username", "other")];
     submit(&env, &session, USERS, &toggle, &code).await;
@@ -773,6 +843,65 @@ async fn a_code_counts_again_when_its_change_wrote_nothing() {
     let html = submit(&env, &session, USERS, &toggle, &code).await;
     assert!(html.contains("already been used"), "{html}");
     assert!(env.user("other").await.is_federation_moderator, "a code spent twice");
+}
+
+/// A write that fails may have been stored with only its answer lost, and then
+/// the code would confirm a second change.
+#[tokio::test]
+async fn a_code_stays_spent_when_the_bucket_failed() {
+    const WITH_MORE_WRITES: [Submission; 2] = [
+        (
+            "/acme/site",
+            &[
+                ("conf_action", "add_mirror"),
+                ("remote_url", "https://github.com/acme/site.git"),
+            ],
+        ),
+        (
+            "/acme/site",
+            &[
+                ("conf_action", "add_webhook"),
+                ("webhook_url", "https://93.184.216.34/hook"),
+                ("webhook_push", "1"),
+            ],
+        ),
+    ];
+    let env = admins().await;
+    let repo = acme_site(&env).await;
+    let secret = env.set_totp("code", true).await;
+    let session = env.session("code", None).await;
+
+    for (at, broken) in [Undeletable::failing, Undeletable::unanswered].into_iter().enumerate() {
+        let mut backend = Arc::clone(&env.ctx.backend);
+        for prefix in [
+            ".conf/users/other.json",
+            ".conf/groups/",
+            ".conf/global.json",
+            ".conf/index/mirrors-enabled/",
+            &format!("{repo}/.conf/config.json"),
+            &format!("{repo}/webhooks/"),
+        ] {
+            backend = broken(backend, prefix);
+        }
+        let (app, _scratch) = over(&env, backend);
+        for (path, fields) in WITH_MORE_WRITES.into_iter().chain(CHANGES) {
+            let (code, step) = fresh_code(&env, &secret).await;
+            let typed = [fields, &[("reauth", code.as_str())][..]].concat();
+            let page = session.post(&app, path, &typed).await;
+            let refused = page.body.contains("flash-err") || !page.status.is_success();
+            assert!(refused, "{at} {fields:?}: {}", page.body);
+            assert_eq!(
+                env.user("code").await.totp_last_step,
+                step,
+                "{at} {fields:?}: {}",
+                page.body
+            );
+        }
+    }
+    assert!(
+        env.user("other").await.is_federation_moderator,
+        "the write was lost too"
+    );
 }
 
 /// The address is stored by the time its claim turns out not to be: the code
@@ -794,12 +923,7 @@ async fn a_code_stays_spent_when_its_change_was_stored_and_not_settled() {
         ".conf/users/nothing.json",
         async move { breaks.store(true, Ordering::SeqCst) },
     ));
-    let scratch = tempfile::tempdir().unwrap();
-    let app = gitquarry_webui::webui::router(Arc::new(AppContext {
-        backend: Arc::clone(&breaking) as Arc<dyn Backend>,
-        cipher: Arc::clone(&env.ctx.cipher),
-        ..ctx(scratch.path())
-    }));
+    let (app, _scratch) = over(&env, Arc::clone(&breaking) as Arc<dyn Backend>);
 
     let fields = [
         ("user_action", "set_email"),

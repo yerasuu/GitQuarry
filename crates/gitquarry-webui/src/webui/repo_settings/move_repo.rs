@@ -10,6 +10,7 @@ use gitquarry_core::domain;
 use gitquarry_core::domain::repo_batch::{self, BatchAction, ItemOutcome};
 use gitquarry_core::domain::repo_select::Selector;
 use gitquarry_core::storage::audit;
+use gitquarry_core::unwritten::Unwritten;
 use gitquarry_core::validate;
 use gitquarry_wire::without_contents;
 use maud::{Html, html};
@@ -136,8 +137,10 @@ pub(super) async fn move_repo(
         Ok(renamed) => renamed.clone(),
         Err(e) => domain::repo::MoveUnsettled::of(e).map(|moved| format!("{new_name}{}", moved.audit_note())),
     };
-    // Nothing to audit is a repo that wasn't moved.
-    confirmed.give_back_unless(ctx, audited.is_some()).await;
+    // A name that is taken doesn't count: the repo may have been moved there and
+    // back to find out.
+    let unwritten = renamed.as_ref().is_err_and(|e| e.is::<Unwritten>());
+    confirmed.give_back_if(ctx, unwritten).await;
     let actor = me.map_or("", |me| me.username.as_str());
     if let Some(detail) = audited {
         audit::record(

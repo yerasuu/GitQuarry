@@ -232,7 +232,8 @@ fn is_async(headers: &HeaderMap) -> bool {
 /// with the names of the fields that differ from `before`, as `gitquarry
 /// settings` does. Returns the settings to show, which are the refused ones when
 /// it was refused so the form keeps what was typed, and the text of why nothing
-/// was saved. What `confirmed` cost is given back if nothing was.
+/// was saved. What `confirmed` cost is given back if they lost to
+/// another change.
 async fn save(
     ctx: &AppContext,
     headers: &HeaderMap,
@@ -247,7 +248,7 @@ async fn save(
         Err(refused) => return Ok((*refused.unsaved, Err(refused.error.text(locale)))),
     };
     let stored = storage::settings::put_settings(ctx.backend().as_ref(), &settings, etag, &ctx.cipher).await;
-    confirmed.give_back_unless(ctx, matches!(stored, Ok(Cas::Ok))).await;
+    confirmed.give_back_on_conflict(ctx, &stored).await;
     let saved = match stored? {
         Cas::Ok => {
             let fields = server_settings::changed_fields(before, &settings)?;

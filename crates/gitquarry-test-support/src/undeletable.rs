@@ -20,6 +20,8 @@ pub struct Undeletable {
     contested: Option<String>,
     /// A conditional write under this prefix fails while the flag is up.
     failing: Option<(String, Arc<AtomicBool>)>,
+    /// A conditional write under this prefix is stored and its answer lost.
+    unanswered: Option<String>,
 }
 
 impl Undeletable {
@@ -29,6 +31,7 @@ impl Undeletable {
             prefix: prefix.to_string(),
             contested: None,
             failing: None,
+            unanswered: None,
         })
     }
 
@@ -40,6 +43,7 @@ impl Undeletable {
             prefix: "no key starts like this".to_string(),
             contested: Some(prefix.to_string()),
             failing: None,
+            unanswered: None,
         })
     }
 
@@ -55,6 +59,20 @@ impl Undeletable {
             prefix: "no key starts like this".to_string(),
             contested: None,
             failing: Some((prefix.to_string(), down)),
+            unanswered: None,
+        })
+    }
+
+    /// The bucket it wraps, except that every write under `prefix` is stored
+    /// and then reported as failed, as when the connection drops before the
+    /// answer.
+    pub fn unanswered(inner: Arc<dyn Backend>, prefix: &str) -> Arc<dyn Backend> {
+        Arc::new(Undeletable {
+            inner,
+            prefix: "no key starts like this".to_string(),
+            contested: None,
+            failing: None,
+            unanswered: Some(prefix.to_string()),
         })
     }
 
@@ -97,7 +115,11 @@ impl Backend for Undeletable {
         {
             anyhow::bail!("write of {key} refused");
         }
-        self.inner.put_cas(key, body, expected_etag).await
+        let written = self.inner.put_cas(key, body, expected_etag).await;
+        if self.unanswered.as_ref().is_some_and(|prefix| key.starts_with(prefix)) {
+            anyhow::bail!("no answer to the write of {key}: {written:?}");
+        }
+        written
     }
 
     async fn delete(&self, key: &str) -> anyhow::Result<DeleteOutcome> {

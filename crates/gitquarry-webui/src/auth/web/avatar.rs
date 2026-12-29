@@ -252,7 +252,7 @@ pub(crate) async fn handler_emails_post(
             };
             let email = crate::webui::non_empty(form.email.clone());
             let set = domain::user::set_own_email(&ctx, &me.username, email.as_deref(), locale).await;
-            confirmed.give_back_unless(&ctx, domain::user::was_stored(&set)).await;
+            confirmed.give_back_if(&ctx, domain::user::wrote_nothing(&set)).await;
             match set {
                 Ok(cas) => cas,
                 Err(e) => fail!(e.to_string()),

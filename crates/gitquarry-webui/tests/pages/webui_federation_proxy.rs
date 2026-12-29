@@ -1642,10 +1642,10 @@ async fn no_other_report_reaches_the_audit_trail_or_the_client() {
     }
 }
 
-/// A link federation refuses leaves the code good for the corrected form. Once
-/// something was done, or may have been, it is spent.
+/// Only a request federation never took leaves the code good. An answer that
+/// tells of no change may be of one whose write was stored and reported lost.
 #[tokio::test]
-async fn a_code_counts_again_only_when_federation_did_nothing() {
+async fn a_code_counts_again_only_when_federation_took_no_request() {
     use tokio::io::AsyncReadExt;
 
     let hangs_up = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1659,14 +1659,17 @@ async fn a_code_counts_again_only_when_federation_did_nothing() {
     let at = |name: &str| dir.path().join(name);
     let unreachable = Arc::new(federated(&at("unreachable"), "http://127.0.0.1:1".to_string()));
     let unanswered = Arc::new(federated(&at("unanswered"), silent));
+    let other_release = gitquarry_test_support::module_process::peer_at_another_wire_version().await;
+    let other_release = Arc::new(federated(&at("other release"), other_release));
     let router = |ctx: &Arc<AppContext>| gitquarry_webui::webui::router(Arc::clone(ctx));
     for (ctx, app, spent) in [
         (Arc::clone(&unreachable), router(&unreachable), false),
         (Arc::clone(&unanswered), router(&unanswered), true),
+        (Arc::clone(&other_release), router(&other_release), false),
     ]
     .into_iter()
     .chain([
-        with_spent(reporting(&at("refused"), &[]).await, false),
+        with_spent(reporting(&at("nothing told"), &[]).await, true),
         with_spent(reporting(&at("done"), &["action=peer.add&target=acme"]).await, true),
     ]) {
         user(&ctx, "alice", true).await;

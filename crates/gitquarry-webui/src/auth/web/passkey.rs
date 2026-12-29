@@ -429,12 +429,12 @@ pub(crate) async fn handler_remove(
     if !is_passkey_key(&form.key) {
         return Err(not_found());
     }
-    let confirmed = reauth::confirm_credential_change(&ctx, &headers, &me, &form.reauth, locale)
+    // The code stays spent however it ends: the sessions end before the passkey
+    // turns out to be gone.
+    let _ = reauth::confirm_credential_change(&ctx, &headers, &me, &form.reauth, locale)
         .await
         .map_err(fail)?;
-    let removed = domain::passkey::remove(&ctx, &me, &form.key, locale).await;
-    confirmed.give_back_unless(&ctx, matches!(removed, Ok(true))).await;
-    if !removed? {
+    if !domain::passkey::remove(&ctx, &me, &form.key, locale).await? {
         return Err(not_found());
     }
     gitquarry_core::storage::audit::record(
