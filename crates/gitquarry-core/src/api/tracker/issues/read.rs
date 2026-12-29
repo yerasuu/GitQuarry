@@ -1,3 +1,4 @@
+use super::preview::config;
 use super::{IssueNumber, answer};
 use crate::api::auth::ApiPrincipal;
 use crate::api::cursor::{self, Page, PageRequest, PartialPage};
@@ -15,6 +16,7 @@ use gitquarry_wire::tracker::{
     AssigneeFilter, IssueQuery, IssueStatus, IssueValueFilter, IssueViewRequest, IssueViewSort, MilestoneFilter,
     MilestoneSummaryDto, QuerySort, StateFilter,
 };
+use serde::Serialize;
 use std::sync::Arc;
 
 /// `?q=` and `?status=` of a list, read at the edge.
@@ -201,4 +203,41 @@ pub(in crate::api) async fn view(
     let mut issue = gate.existing(number.get()?).await?;
     let version = issue.version.take();
     answer(StatusCode::OK, &gate.issue(&headers, issue), version.as_deref())
+}
+
+/// One of the repo's issue kinds. `level` is its place in the hierarchy, 1 the
+/// highest, `None` for a kind that nests freely.
+#[derive(Debug, Serialize)]
+struct KindBody {
+    id: String,
+    name: String,
+    level: Option<u8>,
+}
+
+/// The answer of `GET /repos/{uid}/issues/kinds`.
+#[derive(Debug, Serialize)]
+pub(in crate::api) struct KindsBody {
+    kinds: Vec<KindBody>,
+}
+
+/// `GET /_api/v1/repos/{uid}/issues/kinds`: the kinds an issue of the repo may
+/// have, in the order the web UI offers them, the defaults for a repo that
+/// never edited its own.
+pub(in crate::api) async fn kinds(
+    State(ctx): State<Arc<AppContext>>,
+    principal: ApiPrincipal,
+    uid: RepoUid,
+) -> Result<Json<KindsBody>, ApiError> {
+    let gate = Gate::open(&ctx, &principal, uid, Operation::Read).await?;
+    let kinds = config(&gate)
+        .await?
+        .effective_issue_kinds()
+        .iter()
+        .map(|kind| KindBody {
+            id: kind.id.clone(),
+            name: kind.name.clone(),
+            level: kind.level,
+        })
+        .collect();
+    Ok(Json(KindsBody { kinds }))
 }

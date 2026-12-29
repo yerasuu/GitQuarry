@@ -14,7 +14,9 @@ use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use gitquarry_i18n::Locale;
-use gitquarry_wire::tracker::{CloseReasonDto, CreateIssueRequest, EditIssueRequest, IssueStatus, IssueSummary};
+use gitquarry_wire::tracker::{
+    CloseReasonDto, CreateIssueRequest, EditIssueRequest, IssueStatus, IssueSummary, ParentChange,
+};
 use serde::Deserialize;
 use std::sync::Arc;
 
@@ -156,6 +158,9 @@ pub(super) struct EditInput {
     priority: Option<Option<String>>,
     #[serde(default, deserialize_with = "present")]
     kind: Option<Option<String>>,
+    /// `null` takes the issue out from under its parent.
+    #[serde(default, deserialize_with = "present")]
+    parent: Option<Option<u64>>,
 }
 
 /// `PATCH /_api/v1/repos/{uid}/issues/{number}`: the fields given, the
@@ -233,6 +238,16 @@ pub(super) async fn edit_issue(
     if let Some(kind) = input.kind {
         issue.kind = choice("kind", kind)?;
     }
+    if let Some(parent) = input.parent {
+        if parent == Some(0) {
+            return Err(ApiError::new(
+                ErrorCode::InvalidParameter,
+                "`parent` must be an issue's number, from 1",
+            )
+            .with_hint("`null` clears it"));
+        }
+        issue.parent = parent;
+    }
     if mode == Mode::DryRun {
         issue.labels = split(&labels_csv);
         issue.assignees = split(&assignees_csv);
@@ -249,7 +264,9 @@ pub(super) async fn edit_issue(
         milestone: issue.milestone,
         priority: issue.priority,
         kind: issue.kind,
-        parent: None,
+        parent: input
+            .parent
+            .map(|parent| parent.map_or(ParentChange::Clear, ParentChange::Set)),
         expected_version: sent.or(read),
     };
     let written = tracker_client::edit_issue(gate.link, &gate.target.resolved.uid, number, &req)

@@ -71,6 +71,11 @@ pub(super) fn tracker() -> Vec<(&'static str, Value)> {
                 "maxLength": 64,
                 "description": "One of the repo's kind ids; `null` clears it. One whose level isn't deeper than the parent's, or isn't above every child's, is refused.",
             },
+            "parent": {
+                "type": ["integer", "null"],
+                "minimum": 1,
+                "description": "The issue of this repo to put it under; `null` takes it out. One that already sits under it, or whose kind's level isn't above its own, is refused.",
+            },
         }),
     );
     let comment = input(
@@ -115,6 +120,19 @@ pub(super) fn tracker() -> Vec<(&'static str, Value)> {
         ),
         ("Issue", issue),
         ("IssuePage", partial_page(reference("Issue"))),
+        (
+            "IssueKinds",
+            object(json!({
+                "kinds": {
+                    "type": "array",
+                    "items": object(json!({
+                        "id": { "type": "string", "description": "What an issue's `kind` takes and answers." },
+                        "name": text(),
+                        "level": { "type": ["integer", "null"], "minimum": 1, "description": "Its place in the hierarchy, 1 the highest; `null` nests anywhere." },
+                    })),
+                },
+            })),
+        ),
         ("IssueCreate", create.clone()),
         ("IssueUpdate", update.clone()),
         (

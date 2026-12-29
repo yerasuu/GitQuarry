@@ -81,6 +81,35 @@ msg!(
 );
 
 msg!(
+    /// As [`kind_level_refused`], and so are the three after it.
+    relation_to_itself() {
+        Locale::Es => "un issue no puede ser su propio padre ni depender de si mismo",
+        Locale::En => "an issue can't be its own parent or depend on itself",
+    }
+);
+
+msg!(
+    relation_unknown_issue(number: u64) {
+        Locale::Es => "no existe el issue #{number} en este repo",
+        Locale::En => "no issue #{number} on this repo",
+    }
+);
+
+msg!(
+    parent_cycle(number: u64) {
+        Locale::Es => "#{number} ya cuelga de este issue; hacerlo su padre crearia un ciclo",
+        Locale::En => "#{number} already sits under this issue; making it the parent would form a loop",
+    }
+);
+
+msg!(
+    parent_chain_too_deep(max: usize) {
+        Locale::Es => "la jerarquia por encima de ese padre pasa de {max} niveles",
+        Locale::En => "the hierarchy above that parent is deeper than {max} levels",
+    }
+);
+
+msg!(
     milestone_closed_to_merge_requests(number: u64) {
         Locale::Es => "el milestone #{number} esta cerrado: reabrelo para asignarle merge requests",
         Locale::En => "milestone #{number} is closed: reopen it to assign merge requests to it",

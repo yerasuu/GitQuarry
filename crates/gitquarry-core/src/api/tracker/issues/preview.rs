@@ -11,14 +11,16 @@ use crate::storage::entities::RepoConfig;
 use crate::tracker_client;
 use gitquarry_i18n::{Locale, shared};
 use gitquarry_wire::tracker::{
-    IssueRefDto, IssueSummary, MAX_ISSUE_ASSIGNEES, MAX_ISSUE_LABELS, MilestoneStatus, kind_nests_under,
+    IssueRefDto, IssueRelationsDto, IssueSummary, MAX_ISSUE_ASSIGNEES, MAX_ISSUE_LABELS, MAX_ISSUE_PARENT_DEPTH,
+    MilestoneStatus, kind_nests_under,
 };
+use std::collections::BTreeMap;
 
 fn refused(message: String) -> ApiError {
     ApiError::new(ErrorCode::InvalidParameter, message)
 }
 
-async fn config(gate: &Gate<'_>) -> Result<RepoConfig, ApiError> {
+pub(super) async fn config(gate: &Gate<'_>) -> Result<RepoConfig, ApiError> {
     let (config, _etag) = gate
         .target
         .resolved
@@ -60,30 +62,79 @@ pub(super) async fn check_choices(
     Ok(())
 }
 
-/// Refuses a new kind of `issue` whose level doesn't fit under its parent's or
-/// over one of its children's, with the kinds that `earlier` leaves them. The
-/// tracker lists the first 100 children only, so one after those is refused by
-/// the write alone.
+/// Refuses a new parent of `issue` that the repo doesn't have, or that would
+/// form a loop or too deep a chain, with the parents that `earlier` leaves.
 ///
 /// # Errors
 ///
-/// `invalid_parameter` for such a kind; a failed read of the repo's config or
-/// of the issue's relations.
+/// `invalid_parameter` for such a parent; a failed read of an issue above it.
+async fn check_parent(
+    gate: &Gate<'_>,
+    issue: &IssueSummary,
+    current: &IssueSummary,
+    earlier: &Previewed,
+) -> Result<(), ApiError> {
+    let Some(parent) = issue.parent.filter(|_| issue.parent != current.parent) else {
+        return Ok(());
+    };
+    if parent == issue.number {
+        return Err(refused(shared::tracker::relation_to_itself(Locale::En)));
+    }
+    let mut next = parent;
+    for _ in 0..MAX_ISSUE_PARENT_DEPTH {
+        if next == issue.number {
+            return Err(refused(shared::tracker::parent_cycle(Locale::En, parent)));
+        }
+        let above = match earlier.issue(gate, next, None).await {
+            Ok(found) => found.parent,
+            Err(e) if e.code() == ErrorCode::NotFound => {
+                if next == parent {
+                    return Err(refused(shared::tracker::relation_unknown_issue(Locale::En, parent)));
+                }
+                None
+            }
+            Err(e) => return Err(e),
+        };
+        let Some(above) = above else {
+            return Ok(());
+        };
+        next = above;
+    }
+    Err(refused(shared::tracker::parent_chain_too_deep(
+        Locale::En,
+        MAX_ISSUE_PARENT_DEPTH,
+    )))
+}
+
+/// Refuses a new kind or parent of `issue` that breaks the levels: its kind has
+/// to fit under its parent's and, when it is the kind that changes, over every
+/// child's, with the kinds and parents that `earlier` leaves them. The tracker
+/// lists the first 100 children only, so one after those is refused by the
+/// write alone.
+///
+/// # Errors
+///
+/// `invalid_parameter` for such a kind or parent; a failed read of the repo's
+/// config, of the parent or of the issue's relations.
 async fn check_levels(
     gate: &Gate<'_>,
     issue: &IssueSummary,
     current: &IssueSummary,
     earlier: &Previewed,
 ) -> Result<(), ApiError> {
-    if issue.kind.is_none() || issue.kind == current.kind {
+    let new_kind = issue.kind != current.kind;
+    let new_parent = issue.parent != current.parent;
+    if issue.kind.is_none() || !(new_kind || new_parent) {
         return Ok(());
     }
-    let relations = tracker_client::issue_relations(gate.link, &gate.target.resolved.uid, issue.number)
-        .await
-        .map_err(|e| tracker_error(&e))?
-        .unwrap_or_default();
-    let config = config(gate).await?;
-    let kinds = config.effective_issue_kinds();
+    let relations = if new_kind {
+        tracker_client::issue_relations(gate.link, &gate.target.resolved.uid, issue.number)
+            .await
+            .map_err(|e| tracker_error(&e))?
+            .unwrap_or_default()
+    } else {
+        IssueRelationsDto::default()
+    };
     let placed = |other: &IssueRefDto| {
         let kind = earlier
             .0
@@ -91,14 +142,42 @@ async fn check_levels(
             .map_or(&other.kind, |previewed| &previewed.kind);
         (other.number, kind.clone())
     };
+    let parent = match issue.parent {
+        // The stored relations don't tell of a parent that isn't stored.
+        Some(number) if new_parent || earlier.0.contains_key(&issue.number) => {
+            match earlier.issue(gate, number, None).await {
+                Ok(parent) => Some((number, parent.kind)),
+                // An issue may keep a parent that is gone, as in the tracker.
+                Err(e) if e.code() == ErrorCode::NotFound => None,
+                Err(e) => return Err(e),
+            }
+        }
+        Some(number) => relations
+            .ancestors
+            .last()
+            .filter(|parent| parent.number == number)
+            .map(placed),
+        None => None,
+    };
+    let mut children = BTreeMap::new();
+    if new_kind {
+        children.extend(relations.children.issues.iter().map(placed));
+        for (number, previewed) in &earlier.0 {
+            if previewed.parent == Some(issue.number) {
+                children.insert(*number, previewed.kind.clone());
+            } else {
+                children.remove(number);
+            }
+        }
+    }
     let own = || (issue.number, issue.kind.clone());
-    let parent = relations
-        .ancestors
-        .last()
-        .filter(|parent| issue.parent == Some(parent.number))
-        .map(|parent| (own(), placed(parent)));
-    let children = relations.children.issues.iter().map(|child| (placed(child), own()));
-    for ((child, child_kind), (parent, parent_kind)) in parent.into_iter().chain(children) {
+    let pairs = parent
+        .map(|parent| (own(), parent))
+        .into_iter()
+        .chain(children.into_iter().map(|child| (child, own())));
+    let config = config(gate).await?;
+    let kinds = config.effective_issue_kinds();
+    for ((child, child_kind), (parent, parent_kind)) in pairs {
         if !kind_nests_under(&kinds, child_kind.as_deref(), parent_kind.as_deref()) {
             return Err(refused(shared::tracker::kind_level_refused(
                 Locale::En,
@@ -114,13 +193,13 @@ async fn check_levels(
 
 /// Refuses what the tracker would of an edit that takes `current` to
 /// `issue`: a label, assignee, milestone, priority or kind the repo doesn't
-/// have, too many of them, or a kind that doesn't fit the issue's place in the
-/// hierarchy once the operations in `earlier` are done.
+/// have, too many of them, a parent it can't have, or a kind that doesn't fit
+/// the issue's place in the hierarchy once the operations in `earlier` are done.
 ///
 /// # Errors
 ///
 /// `invalid_parameter` for the first one found; a failed read of the repo's
-/// config, an account, the milestone or the issue's relations.
+/// config, an account, the milestone, an issue above or the issue's relations.
 pub(super) async fn check_edit(
     ctx: &AppContext,
     gate: &Gate<'_>,
@@ -168,6 +247,7 @@ pub(super) async fn check_edit(
             milestone.number,
         )));
     }
+    check_parent(gate, issue, current, earlier).await?;
     check_choices(gate, issue, current).await?;
     check_levels(gate, issue, current, earlier).await
 }

@@ -71,6 +71,21 @@ pub(super) fn tracker_routes() -> Vec<Route> {
             ],
         ),
         Route::new(
+            "/repos/{uid}/issues/kinds",
+            "issue.kinds",
+            vec![
+                Op::get("list_issue_kinds", tracker::kinds, Answer::json("IssueKinds"))
+                    .doc(
+                        "List the repo's issue kinds",
+                        "The kinds an issue may have, each with the level that decides what it may be the parent \
+                         of: a child's kind needs a deeper level (a higher number) than its parent's, and levels \
+                         may be skipped. An issue with no kind, or with one whose `level` is `null`, nests \
+                         anywhere. The list is short, so it is one answer, not pages.",
+                    )
+                    .needs(read),
+            ],
+        ),
+        Route::new(
             "/repos/{uid}/issues/batch",
             "issue.batch",
             vec![

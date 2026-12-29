@@ -19,7 +19,7 @@ mod write;
 
 pub(in crate::api) use batch::{MAX_OPERATIONS, batch};
 pub(in crate::api) use comments::{add_comment, delete_comment, edit_comment, list_comments};
-pub(in crate::api) use read::{list, view};
+pub(in crate::api) use read::{kinds, list, view};
 pub(in crate::api) use timeline::timeline;
 pub(in crate::api) use write::{close, create, edit, reopen};
 

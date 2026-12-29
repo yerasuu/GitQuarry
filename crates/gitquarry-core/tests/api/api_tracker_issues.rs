@@ -528,6 +528,138 @@ async fn a_kind_that_does_not_fit_the_hierarchy_is_refused_by_the_write_and_its_
     }
 }
 
+/// Files one issue per kind, `None` for one without, and answers their numbers.
+async fn of_kinds(fx: &Fixture, bearer: &str, kinds: &[Option<&str>]) -> Vec<u64> {
+    let mut numbers = Vec::with_capacity(kinds.len());
+    for kind in kinds {
+        let page = fx
+            .post("/issues", bearer, json!({ "title": "one", "kind": kind }))
+            .await;
+        assert_eq!(page.status, StatusCode::CREATED, "{}", page.body);
+        numbers.push(json(&page)["number"].as_u64().unwrap());
+    }
+    numbers
+}
+
+#[tokio::test]
+async fn a_parent_is_set_moved_and_cleared_as_its_dry_run_says() {
+    let fx = fixture(true).await;
+    let alice = fx.token("alice", &[ApiScope::TrackerWrite]).await;
+    let kinds = [Some("epic"), Some("feature"), Some("task"), Some("task"), None];
+    let numbers = of_kinds(&fx, &alice, &kinds).await;
+    let [epic, feature, task, other, plain] = numbers[..] else {
+        panic!("{numbers:?}")
+    };
+
+    let (ok, bad) = (StatusCode::OK, StatusCode::BAD_REQUEST);
+    for (number, input, status) in [
+        (feature, json!({ "parent": epic }), ok),
+        (task, json!({ "parent": feature }), ok),
+        (task, json!({ "parent": other }), bad),
+        (task, json!({ "parent": task }), bad),
+        (task, json!({ "parent": 99 }), bad),
+        (task, json!({ "parent": 0 }), bad),
+        (task, json!({ "parent": "1" }), bad),
+        (epic, json!({ "parent": task }), bad),
+        (epic, json!({ "parent": task, "kind": null }), bad),
+        (task, json!({ "title": "keeps its parent" }), ok),
+        (task, json!({ "parent": other, "kind": "subtask" }), ok),
+        (other, json!({ "kind": "subtask" }), bad),
+        (task, json!({ "kind": "epic" }), bad),
+        (task, json!({ "kind": "epic", "parent": null }), ok),
+        (plain, json!({ "parent": other }), ok),
+        (other, json!({ "parent": plain }), bad),
+        (plain, json!({ "parent": null }), ok),
+    ] {
+        let path = format!("/issues/{number}");
+        let before = json(&fx.get(&path, &alice).await)["parent"].clone();
+        let dry = fx
+            .patch(&format!("{path}?dry_run=true"), &alice, input.clone(), None)
+            .await;
+        assert_eq!(json(&fx.get(&path, &alice).await)["parent"], before, "{input}");
+        let written = fx.patch(&path, &alice, input.clone(), None).await;
+        assert_eq!(written.status, status, "#{number} {input}: {}", written.body);
+        assert_eq!(dry.status, status, "#{number} {input}: {}", dry.body);
+        let (dry, written) = (json(&dry), json(&written));
+        for field in ["code", "message", "parent", "kind"] {
+            assert_eq!(dry[field], written[field], "#{number} {input}: {field}");
+        }
+        if status == ok {
+            let expected = input.get("parent").unwrap_or(&before);
+            assert_eq!(&written["parent"], expected, "#{number} {input}");
+        }
+    }
+    let timeline = json(&fx.get(&format!("/issues/{plain}/timeline"), &alice).await);
+    let moves: Vec<&Value> = timeline["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|entry| entry["type"] == "parent_changed")
+        .collect();
+    assert_eq!(moves.len(), 2, "{timeline}");
+    assert_eq!(moves[0]["actor"], "alice");
+}
+
+#[tokio::test]
+async fn setting_a_parent_needs_write_and_holds_to_the_version_named() {
+    let fx = fixture(true).await;
+    let alice = fx.token("alice", &[ApiScope::TrackerWrite]).await;
+    let numbers = of_kinds(&fx, &alice, &[None, None]).await;
+    let path = format!("/issues/{}", numbers[1]);
+    let input = json!({ "parent": numbers[0] });
+
+    let reader = fx.token("alice", &[ApiScope::TrackerRead]).await;
+    let reporter = fx.token("bob", &[ApiScope::TrackerWrite]).await;
+    for bearer in [&reader, &reporter] {
+        let page = fx.patch(&path, bearer, input.clone(), None).await;
+        assert_eq!(page.status, StatusCode::FORBIDDEN, "{}", page.body);
+    }
+    let stale = etag(&fx.get(&path, &alice).await);
+    let page = fx.patch(&path, &alice, json!({ "title": "moved on" }), None).await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    let page = fx.patch(&path, &alice, input, Some(&stale)).await;
+    assert_eq!(page.status, StatusCode::CONFLICT, "{}", page.body);
+    assert_eq!(json(&fx.get(&path, &alice).await)["parent"], Value::Null);
+}
+
+#[tokio::test]
+async fn the_kinds_are_listed_with_their_levels_to_who_reads_the_issues() {
+    let fx = fixture(true).await;
+    let bob = fx.token("bob", &[ApiScope::TrackerRead]).await;
+    let page = fx.get("/issues/kinds", &bob).await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    let listed = json(&page);
+    assert_eq!(listed["kinds"][0], json!({ "id": "epic", "name": "Epic", "level": 1 }));
+    assert_eq!(listed["kinds"].as_array().unwrap().len(), 6);
+
+    let resolved = fx.ctx.resolve_repo("alice/proj").await.unwrap().unwrap();
+    let _ = gitquarry_core::domain::issue_fields::set_choices(
+        &fx.ctx,
+        &resolved,
+        gitquarry_core::domain::issue_fields::IssueField::Kind,
+        "story | Story | 2\nchore | Chore",
+        &BTreeSet::new(),
+        Locale::En,
+    )
+    .await
+    .unwrap();
+    let listed = json(&fx.get("/issues/kinds", &bob).await);
+    assert_eq!(
+        listed["kinds"],
+        json!([
+            { "id": "story", "name": "Story", "level": 2 },
+            { "id": "chore", "name": "Chore", "level": null },
+        ])
+    );
+
+    let code_only = fx.token("alice", &[ApiScope::RepoWrite]).await;
+    let page = fx.get("/issues/kinds", &code_only).await;
+    assert_eq!(page.status, StatusCode::FORBIDDEN, "{}", page.body);
+    let stranger = fx.token("eve", &[ApiScope::TrackerRead]).await;
+    let page = fx.get("/issues/kinds", &stranger).await;
+    assert_eq!(page.status, StatusCode::NOT_FOUND, "{}", page.body);
+}
+
 /// What an issue already holds is no reason to refuse editing the rest of it.
 #[tokio::test]
 async fn a_dry_run_keeps_what_the_repo_has_since_dropped_as_the_write_does() {

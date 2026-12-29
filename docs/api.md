@@ -224,7 +224,8 @@ request field can name another one.
 | --- | --- |
 | `GET /_api/v1/repos/{uid}/tracker` | Whether the tracker answers, and the token's `permission` and `can` (`read`, `write`) there (`tracker:read`) |
 | `GET`, `POST /_api/v1/repos/{uid}/issues` | List issues (`?q=`, `?status=`), file one `{title, body, priority, kind}` |
-| `GET`, `PATCH /_api/v1/repos/{uid}/issues/{number}` | One issue; edit its title, body, labels, assignees, milestone, priority, kind (a kind whose level doesn't fit between the parent's and the children's is refused) |
+| `GET`, `PATCH /_api/v1/repos/{uid}/issues/{number}` | One issue; edit its title, body, labels, assignees, milestone, priority, kind and parent (below) |
+| `GET /_api/v1/repos/{uid}/issues/kinds` | The repo's issue kinds, `{"kinds": [{id, name, level}]}` (`tracker:read`) |
 | `POST /_api/v1/repos/{uid}/issues/{number}/{close,reopen}` | Close or reopen it |
 | `GET`, `POST /_api/v1/repos/{uid}/issues/{number}/comments` | List its comments, oldest first, with `unreadable` (see the lists below); comment `{body}` |
 | `PATCH`, `DELETE /_api/v1/repos/{uid}/issues/{number}/comments/{comment_id}` | Edit your own comment `{body}`; delete yours, or anyone's |
@@ -297,6 +298,15 @@ curl -fsS -X PATCH -H "Authorization: Bearer $GQ_TOKEN" -H "If-Match: $etag" \
   -H 'Content-Type: application/json' -d '{"labels": ["bug"], "milestone": null}' \
   https://git.example.com/_api/v1/repos/$UID/issues/12
 ```
+
+`parent` in the `PATCH` is the number of another issue of the repo, or `null`
+to take the issue out from under the one it has. The levels of
+`GET .../issues/kinds` decide which fit, as in the web UI: a child's kind needs
+a deeper level (a higher number) than its parent's, and levels may be skipped; a
+kind whose `level` is `null`, or no kind, nests anywhere. A `parent` or a `kind`
+that breaks this with the issue's parent or children is `invalid_parameter`, as
+are a parent that doesn't exist and one that already sits under the issue. Both
+fields can change in one request, and are checked together.
 
 A body field the endpoint doesn't document, `author` or `actor` among them,
 is `invalid_parameter`: the tracker records the token's owner as who filed,

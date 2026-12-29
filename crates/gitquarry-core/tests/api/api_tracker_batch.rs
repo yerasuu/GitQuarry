@@ -472,3 +472,36 @@ async fn an_idempotency_key_replays_the_whole_answer() {
     let list = json(&fx.get("/issues?status=all", &alice).await);
     assert_eq!(list["items"].as_array().unwrap().len(), 1, "{list}");
 }
+
+/// The hierarchy a batch leaves is the one its later operations are held to, in
+/// a dry run too.
+#[tokio::test]
+async fn a_dry_run_follows_the_parents_and_kinds_its_earlier_operations_set() {
+    let fx = fixture(true).await;
+    let alice = fx.token("alice", &[ApiScope::TrackerWrite]).await;
+    let one = fx.file(&alice, "one").await;
+    let two = fx.file(&alice, "two").await;
+    let three = fx.file(&alice, "three").await;
+    let ops = json!({ "operations": [
+        { "op": "edit", "number": one, "kind": "feature" },
+        { "op": "edit", "number": two, "kind": "task", "parent": one },
+        { "op": "edit", "number": one, "kind": "task" },
+        { "op": "edit", "number": two, "kind": "epic" },
+        { "op": "edit", "number": one, "parent": two },
+        { "op": "edit", "number": three, "kind": "bug", "parent": two },
+        { "op": "edit", "number": three, "kind": "subtask", "parent": two },
+        { "op": "edit", "number": two, "parent": null },
+        { "op": "edit", "number": one, "kind": "subtask" },
+        { "op": "edit", "number": two, "kind": "subtask" },
+    ] });
+    let run = async |path| outcomes(&fx.call(Method::POST, path, Some(&alice), Some(ops.clone()), None).await);
+
+    let preview = run("/issues/batch?dry_run=true").await;
+    let written = run("/issues/batch").await;
+    assert_eq!(statuses(&written), [200, 200, 400, 400, 400, 400, 200, 200, 200, 400]);
+    for (preview, written) in preview.iter().zip(&written) {
+        for field in ["code", "message", "kind", "parent"] {
+            assert_eq!(preview["body"][field], written["body"][field], "{field}: {preview}");
+        }
+    }
+}
