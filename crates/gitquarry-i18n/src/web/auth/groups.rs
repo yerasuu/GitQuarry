@@ -57,6 +57,10 @@ msg!(groups_remove_member_confirm(name: &str) {
     Locale::Es => "¿quitar a '{name}'?",
     Locale::En => "remove '{name}'?",
 });
+msg!(groups_remove_deleted_member_confirm() {
+    Locale::Es => "¿quitar la entrada de este usuario eliminado?",
+    Locale::En => "remove this deleted user's entry?",
+});
 
 msg!(
     /// Shown on a group whose stored record still carries pre-`members`

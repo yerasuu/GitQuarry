@@ -6,13 +6,13 @@ use gitquarry_core::auth::access;
 use gitquarry_core::auth::entities::{Permission, Team};
 use gitquarry_core::auth::username_lookups::MISSES_PER_MINUTE;
 use gitquarry_core::crypto::CompressionStrategy;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
 use gitquarry_core::app::AppContext;
 use gitquarry_core::auth::domain;
-use gitquarry_test_support::{Session, ctx, send, user};
+use gitquarry_test_support::{PASSWORD, Session, ctx, send, user};
 use std::sync::Arc;
 
 /// The page at `uri` for `session`, which has to render.
@@ -475,4 +475,94 @@ async fn a_record_that_cannot_be_decrypted_fails_the_groups_page() {
 
         assert_eq!(page.status, StatusCode::INTERNAL_SERVER_ERROR, "{key}");
     }
+}
+
+/// The entry `username` leaves in `acme` once their account is deleted.
+async fn left_by_a_deleted(ctx: &AppContext, username: &str) -> String {
+    let uid = uid_of(ctx, username).await;
+    domain::user::delete(ctx, username).await.unwrap();
+    assert!(acme_members(ctx).await.contains_key(&uid), "{username}");
+    uid.to_string()
+}
+
+async fn acme_members(ctx: &AppContext) -> BTreeMap<gitquarry_core::storage::uid::Uid, Permission> {
+    access::get_group(ctx.backend().as_ref(), &ctx.cipher, "acme")
+        .await
+        .unwrap()
+        .0
+        .unwrap()
+        .members
+}
+
+/// Whatever the role: above developer, no other form takes it away.
+#[tokio::test]
+async fn an_owner_removes_what_a_deleted_user_left_only_once_confirmed() {
+    let dir = tempfile::tempdir().unwrap();
+    let (ctx, app) = setup(dir.path()).await;
+    acme(&ctx).await;
+    for (name, role) in [("dora", "maintainer"), ("erin", "owner")] {
+        user(&ctx, name, false).await;
+        add_member(&ctx, "acme", name, role).await;
+    }
+    let left = [
+        left_by_a_deleted(&ctx, "dora").await,
+        left_by_a_deleted(&ctx, "erin").await,
+    ];
+    let alice = Session::login(&app, "alice").await;
+    let bob = Session::login(&app, "bob").await;
+
+    for uid in &left {
+        let field = format!(r#"name="member_uid" value="{uid}""#);
+        let html = page(&app, "/_groups", &alice).await;
+        let (_, form) = html.split_once(&field).unwrap_or_else(|| panic!("no {uid} in {html}"));
+        let form = form.split("</form>").next().unwrap();
+        assert!(form.contains(r#"name="reauth""#), "{form}");
+        assert!(!page(&app, "/_groups", &bob).await.contains(&field));
+
+        let before = acme_members(&ctx).await;
+        let remove = [
+            ("group_action", "remove_member"),
+            ("name", "acme"),
+            ("member_uid", uid.as_str()),
+        ];
+        let forbidden = bob
+            .post(&app, "/_groups", &[&remove[..], &[("reauth", PASSWORD)]].concat())
+            .await;
+        assert_eq!(forbidden.status, StatusCode::FORBIDDEN);
+        for attempt in ["", "not the password"] {
+            let refused = alice
+                .post(&app, "/_groups", &[&remove[..], &[("reauth", attempt)]].concat())
+                .await;
+            assert!(refused.body.contains("flash-err"), "{}", refused.body);
+            assert_eq!(acme_members(&ctx).await, before);
+        }
+        alice
+            .post(&app, "/_groups", &[&remove[..], &[("reauth", PASSWORD)]].concat())
+            .await;
+        let after = acme_members(&ctx).await;
+        assert!(after.keys().all(|member| member.as_str() != uid), "{after:?}");
+        assert_eq!(after.len(), before.len() - 1);
+    }
+
+    let audited: Vec<_> = gitquarry_core::storage::audit::list_recent(&ctx.backend(), &ctx.cipher)
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|e| e.action == "group.remove_member")
+        .filter_map(|e| e.detail)
+        .collect();
+    assert_eq!(audited, [left[1].clone(), left[0].clone()]);
+}
+
+/// Their role is still theirs, though the page can't name them.
+#[tokio::test]
+async fn a_member_who_cannot_be_read_is_not_offered_as_a_deleted_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let (ctx, app) = setup(dir.path()).await;
+    acme(&ctx).await;
+    let alice = Session::login(&app, "alice").await;
+    damage(&ctx, ".conf/users/bob.json").await;
+    let html = page(&app, "/_groups", &alice).await;
+    assert!(html.contains("(deleted user)"), "{html}");
+    assert!(!html.contains(r#"name="member_uid""#), "{html}");
 }

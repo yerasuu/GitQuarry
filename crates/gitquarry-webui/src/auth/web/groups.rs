@@ -72,6 +72,7 @@ pub(crate) async fn handler_groups_get(
                 csrf: &csrf_field(&headers),
                 confirm: &reauth::Control::of(&ctx, &headers, &me, GROUPS_URL).await,
                 typed: None,
+                nameless_deleted: unreadable_users == 0,
                 locale,
             },
             message: None,
@@ -130,6 +131,10 @@ pub(crate) struct GroupsForm {
     /// For `set_member`/`remove_member`.
     #[serde(default)]
     username: String,
+    /// For `remove_member`, in place of `username`: the entry a deleted user
+    /// left in the group, which no name leads to any more.
+    #[serde(default)]
+    member_uid: String,
     /// One of the five `Permission` tier names — only read by `set_member`,
     /// which both adds a new member and changes an existing one's tier.
     #[serde(default)]
@@ -166,6 +171,7 @@ pub(crate) async fn handler_groups_post(
     let locale = effective_locale(&ctx, &headers).await;
     let audit_detail = match form.action.as_str() {
         "set_member" => Some(format!("{}: {}", form.username, form.perm)),
+        "remove_member" if !form.member_uid.is_empty() => Some(form.member_uid.clone()),
         "remove_member" => Some(form.username.clone()),
         _ => None,
     };
@@ -249,6 +255,7 @@ pub(crate) async fn handler_groups_post(
         csrf: &csrf,
         confirm: &confirm,
         typed: (!matches!(action_result, Ok(Cas::Ok))).then_some(&form),
+        nameless_deleted: unreadable_users == 0,
         locale,
     };
     // `action_result` is `Ok` on the async path past this point (both error
@@ -470,6 +477,14 @@ async fn apply_group_action(
                 .await
                 .map_err(|e| e.to_string())?;
         }
+        "remove_member" if !form.member_uid.is_empty() => {
+            let members = group.effective_members();
+            let Some(uid) = members.keys().find(|uid| uid.as_str() == form.member_uid) else {
+                return Err(gitquarry_i18n::shared::cas_conflict(locale));
+            };
+            reauth::confirm_credential_change(ctx, headers, me, &form.reauth, locale).await?;
+            domain::group::remove_member_uid(ctx, group, uid).await;
+        }
         "remove_member" => {
             reauth::confirm_credential_change(ctx, headers, me, &form.reauth, locale).await?;
             domain::group::remove_member(ctx, group, &form.username)
@@ -488,6 +503,9 @@ struct Forms<'a> {
     confirm: &'a reauth::Control,
     /// The form just refused, to be shown as it was filled in.
     typed: Option<&'a GroupsForm>,
+    /// Whether a member without a name is one whose user was deleted, and not
+    /// one whose record can't be read, who still has their role.
+    nameless_deleted: bool,
     locale: gitquarry_i18n::Locale,
 }
 
@@ -622,10 +640,8 @@ fn full_group_path(parent: &str, segment: &str) -> String {
 
 /// A uid-keyed [`Group::members`] entry resolved through `names` for display
 /// — `None` means the uid no longer resolves (its user was deleted), which
-/// gets a plain "(user deleted)" label and no removal form, since there's no
-/// username left to resolve back to a uid on submit (see
-/// `domain::group::remove_member`'s own comment — the orphaned entry is
-/// harmless to leave, just not cleanable from here).
+/// gets a plain "(user deleted)" label and a removal form that names the uid,
+/// since there's no username left to resolve back to one.
 fn resolve_name<'a>(names: &'a HashMap<Uid, String>, uid: &Uid) -> Option<&'a str> {
     names.get(uid).map(String::as_str)
 }
@@ -722,11 +738,7 @@ fn render_group(group: &Group, viewer: &Uid, is_admin: bool, names: &HashMap<Uid
                 @for (uid, perm) in &members {
                     @match resolve_name(names, uid) {
                         Some(username) => (member_row(&group.name, username, *perm, can_manage, forms)),
-                        None => tr {
-                            td { em { (gitquarry_i18n::shared::auth::user_deleted(locale)) } }
-                            td { span class=(crate::webui::permission_badge_class(*perm)) { (crate::webui::permission_label(*perm, locale)) } }
-                            td {}
-                        },
+                        None => (deleted_member_row(&group.name, uid, *perm, can_manage, forms)),
                     }
                 }
             }
@@ -829,6 +841,33 @@ fn member_row(group_name: &str, username: &str, perm: Permission, can_manage: bo
                         input type="hidden" name="group_action" value="remove_member";
                         input type="hidden" name="name" value=(group_name);
                         input type="hidden" name="username" value=(username);
+                        (confirm.inline(locale))
+                        button type="submit" { (gitquarry_i18n::web::auth::groups::groups_remove_button(locale)) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The row of an entry whose user is gone: nothing left to change its role for,
+/// only to remove it.
+fn deleted_member_row(group_name: &str, uid: &Uid, perm: Permission, can_manage: bool, forms: Forms<'_>) -> Html {
+    let Forms {
+        csrf, confirm, locale, ..
+    } = forms;
+    let label = gitquarry_i18n::shared::auth::user_deleted(locale);
+    html! {
+        tr {
+            td { em { (label) } }
+            td { span class=(crate::webui::permission_badge_class(perm)) { (crate::webui::permission_label(perm, locale)) } }
+            td {
+                @if can_manage && forms.nameless_deleted {
+                    form method="post" action="/_groups" class="inline-form" data-async data-async-target="#groups-list" data-confirm=(gitquarry_i18n::web::auth::groups::groups_remove_deleted_member_confirm(locale)) {
+                        (PreEscaped(csrf))
+                        input type="hidden" name="group_action" value="remove_member";
+                        input type="hidden" name="name" value=(group_name);
+                        input type="hidden" name="member_uid" value=(uid);
                         (confirm.inline(locale))
                         button type="submit" { (gitquarry_i18n::web::auth::groups::groups_remove_button(locale)) }
                     }
