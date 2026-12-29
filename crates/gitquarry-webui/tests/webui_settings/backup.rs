@@ -2,10 +2,15 @@
 
 use crate::support::*;
 use axum::http::StatusCode;
+use gitquarry_core::app::AppContext;
 use gitquarry_core::backup::inventory::Class;
 use gitquarry_core::backup::replica_mark;
 use gitquarry_core::backup::report::{self, BackupRun, Trigger};
 use gitquarry_core::storage::entities::ServerSettings;
+use gitquarry_core::storage::settings::{get_settings, put_settings};
+use gitquarry_core::storage::{Backend, Cas};
+use gitquarry_test_support::interrupted::{Before, Interrupted};
+use std::sync::Arc;
 
 async fn backup_page(settings: &ServerSettings, runs: &[BackupRun]) -> String {
     let gq = Instance::new().await;
@@ -167,6 +172,44 @@ async fn a_refused_submit_keeps_what_was_typed() {
     ] {
         assert!(page.body.contains(kept), "{kept}: {}", page.body);
     }
+}
+
+/// Valid values, refused only because someone else saved the settings first.
+#[tokio::test]
+async fn a_submit_that_lost_a_race_keeps_what_was_typed() {
+    let dir = tempfile::tempdir().unwrap();
+    let seeded = gitquarry_test_support::ctx(dir.path());
+    gitquarry_test_support::user(&seeded, "root", true).await;
+    let (backend, cipher) = (Arc::clone(&seeded.backend), Arc::clone(&seeded.cipher));
+    let racing = Arc::new(Interrupted::new(
+        Arc::clone(&seeded.backend),
+        Before::Put,
+        ".conf/global.json",
+        async move {
+            let (current, etag) = get_settings(backend.as_ref(), &cipher).await.unwrap();
+            let theirs = ServerSettings {
+                backup_keep: Some(3),
+                ..current
+            };
+            let put = put_settings(backend.as_ref(), &theirs, etag.as_deref(), &cipher).await;
+            assert_eq!(put.unwrap(), Cas::Ok);
+        },
+    ));
+    let ctx = Arc::new(AppContext {
+        backend: Arc::clone(&racing) as Arc<dyn Backend>,
+        ..seeded
+    });
+    let app = gitquarry_webui::webui::router(Arc::clone(&ctx));
+    let root = Session::login(&app, "root").await;
+    assert!(!racing.happened().await);
+
+    let page = root.post(&app, "/_settings/backup", &[("keep", "7")]).await;
+
+    assert!(racing.happened().await);
+    assert_eq!(page.status, StatusCode::OK);
+    assert!(page.body.contains(r#"name="keep" value="7""#), "{}", page.body);
+    let (stored, _etag) = get_settings(ctx.backend().as_ref(), &ctx.cipher).await.unwrap();
+    assert_eq!(stored.backup_keep, Some(3));
 }
 
 #[tokio::test]

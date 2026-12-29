@@ -406,11 +406,10 @@ pub(crate) async fn handler_settings_backup_post(
     )
     .await?;
     let notice = gitquarry_i18n::shared::saved_to_bucket(locale);
-    let flash = saved.as_ref().map_or_else(|e| Flash::Err(e), |()| Flash::Ok(&notice));
     let runs = report::list_recent(ctx.backend().as_ref(), &ctx.cipher, report::LIST_LIMIT).await?;
-    let shown = match &saved {
-        Ok(()) => BackupForm::stored(&settings),
-        Err(_) => form,
+    let (shown, flash) = match &saved {
+        Ok(()) => (BackupForm::stored(&settings), Flash::Ok(&notice)),
+        Err(refused) => (form, Flash::Err(refused)),
     };
     let content = render_backup_page(&shown, &runs, on_replica, &csrf_field(&headers), Some(flash), locale);
     if is_async(&headers) {
