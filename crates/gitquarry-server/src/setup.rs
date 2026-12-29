@@ -931,6 +931,8 @@ bucket itself.</p>"#
         ""
     };
     let passphrase_attrs = if prefilled { keep_hint } else { " required" };
+    // Only the configured driver has a stored secret to keep.
+    let secret_hint = |driver: &str| if v.driver == driver { keep_hint } else { "" };
     // Left out when empty so a fresh form has no `value` on the admin fields.
     let typed = |value: &str| {
         if value.is_empty() {
@@ -966,7 +968,7 @@ shared between sections.</p>
 <tr><td>region</td><td><input name="s3_region" size="40" value="{s3_region}" placeholder="us-east-1"></td></tr>
 <tr><td>endpoint url</td><td><input name="s3_endpoint_url" size="40" value="{s3_endpoint_url}" placeholder="(empty = AWS S3; for MinIO/etc)"></td></tr>
 <tr><td>access key id</td><td><input name="s3_access_key_id" size="40" value="{s3_access_key_id}"></td></tr>
-<tr><td>secret access key</td><td><input type="password" name="s3_secret_access_key" size="40"{keep_hint}></td></tr>
+<tr><td>secret access key</td><td><input type="password" name="s3_secret_access_key" size="40"{s3_hint}></td></tr>
 <tr><td>path-style</td><td><label><input type="checkbox" name="s3_path_style" value="1" {s3_path_style_checked}> needed for some S3-compatible providers</label></td></tr>
 </table>
 
@@ -975,7 +977,7 @@ shared between sections.</p>
 <tr><td>bucket</td><td><input name="r2_bucket" size="40" value="{r2_bucket}"></td></tr>
 <tr><td>account id</td><td><input name="r2_account_id" size="40" value="{r2_account_id}"></td></tr>
 <tr><td>access key id</td><td><input name="r2_access_key_id" size="40" value="{r2_access_key_id}"></td></tr>
-<tr><td>secret access key</td><td><input type="password" name="r2_secret_access_key" size="40"{keep_hint}></td></tr>
+<tr><td>secret access key</td><td><input type="password" name="r2_secret_access_key" size="40"{r2_hint}></td></tr>
 </table>
 
 <h4>driver: local</h4>
@@ -1001,6 +1003,8 @@ shared between sections.</p>
         s3_sel = selected("s3"),
         r2_sel = selected("r2"),
         local_sel = selected("local"),
+        s3_hint = secret_hint("s3"),
+        r2_hint = secret_hint("r2"),
         s3_bucket = val(&v.s3_bucket),
         s3_region = val(&v.s3_region),
         s3_endpoint_url = val(&v.s3_endpoint_url),

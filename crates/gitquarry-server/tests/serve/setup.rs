@@ -303,6 +303,22 @@ async fn prefilled_form_carries_the_existing_config_but_never_a_secret_or_an_adm
     assert!(!html.contains(r#"name="admin_username" size="30" required value"#));
 }
 
+#[tokio::test]
+async fn a_prefilled_local_bucket_claims_no_stored_secret_for_other_drivers() {
+    let dir = tempfile::tempdir().unwrap();
+    let bucket = dir.path().join("bucket");
+    let wizard = start(&dir.path().join("gitquarry.toml"), Some(local_prefill(&bucket))).await;
+    let html = wizard.get().await;
+    for driver in ["s3", "r2"] {
+        let field = format!(r#"name="{driver}_secret_access_key" size="40">"#);
+        assert!(html.contains(&field), "{driver}: {html}");
+    }
+    assert!(
+        html.contains(r#"name="passphrase" size="40" placeholder="(stored"#),
+        "{html}"
+    );
+}
+
 /// Leaving a secret blank keeps the stored one only while it would go to the
 /// same place: pointing the form at another endpoint with the secret left
 /// blank must not hand the stored secret to that endpoint.
