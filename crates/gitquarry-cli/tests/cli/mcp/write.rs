@@ -10,12 +10,13 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use tokio::sync::Notify;
 
-const WRITE_TOOLS: [&str; 5] = [
+const WRITE_TOOLS: [&str; 6] = [
     "create_commit",
     "create_merge_request",
     "comment_merge_request",
     "create_issue",
     "comment_issue",
+    "set_issue_parent",
 ];
 
 /// What a [`Proxy`] does with the server's answer to a `POST`.
@@ -182,7 +183,8 @@ async fn the_writing_tools_need_the_flag_and_the_scope() {
             assert_eq!(hints["readOnlyHint"], !writes, "{tool}");
             assert_eq!(hints["openWorldHint"], true, "{tool}");
             if writes {
-                assert_eq!(hints["destructiveHint"], name == "create_commit", "{tool}");
+                let replaces = ["create_commit", "set_issue_parent"].contains(&name);
+                assert_eq!(hints["destructiveHint"], replaces, "{tool}");
                 assert_eq!(hints["idempotentHint"], false, "{tool}");
                 assert_eq!(tool["inputSchema"]["additionalProperties"], false, "{tool}");
             }
@@ -423,6 +425,44 @@ async fn issues_are_filed_and_commented_with_tracker_write_alone() {
     comment["number"] = json!(7);
     let missing = session.fails("comment_issue", comment).await;
     assert_eq!(missing["code"], "not_found");
+    session.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_issue_is_put_under_another_as_far_as_their_kinds_allow() {
+    let server = Server::start_tracker().await;
+    for kind in ["feature", "task"] {
+        server
+            .gq(&["issue", "create", "-R", REPO, "--title", kind, "--kind", kind])
+            .await
+            .ok();
+    }
+    let token = server.token_with(&[REPO], &[ApiScope::TrackerWrite], &[]).await;
+    let mut session = Session::spawn(&server, &token, &["--allow-write"]);
+    let kinds = session.ok("list_issue_kinds", json!({"repo": REPO})).await;
+    assert_eq!(kinds["kinds"][0], json!({"id": "epic", "name": "Epic", "level": 1}));
+
+    let mut under = json!({"repo": REPO, "number": 2, "parent": 1, "dry_run": true});
+    let dry = session.ok("set_issue_parent", under.clone()).await;
+    assert_eq!((&dry["parent"], &dry["dry_run"]), (&json!(1), &json!(true)));
+    let read = json!({"repo": REPO, "number": 2});
+    assert_eq!(session.ok("get_issue", read.clone()).await["parent"], Value::Null);
+    under["dry_run"] = json!(false);
+    let set = session.ok("set_issue_parent", under).await;
+    assert_eq!((&set["parent"], &set["title"]), (&json!(1), &json!("task")));
+
+    let refused = session
+        .fails("set_issue_parent", json!({"repo": REPO, "number": 1, "parent": 2}))
+        .await;
+    assert_eq!(refused["code"], "invalid_parameter");
+    let vague = session
+        .fails("set_issue_parent", json!({"repo": REPO, "number": 2}))
+        .await;
+    assert_eq!(vague["code"], "usage");
+    session
+        .ok("set_issue_parent", json!({"repo": REPO, "number": 2, "parent": 0}))
+        .await;
+    assert_eq!(session.ok("get_issue", read).await["parent"], Value::Null);
     session.close().await;
 }
 

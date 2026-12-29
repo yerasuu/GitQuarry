@@ -1,8 +1,8 @@
 //! `gq mcp`: an MCP server over stdio whose tools read repos through
 //! `/_api/v1`, and under `--allow-write` commit to branches, open merge
-//! requests, file issues and comment. It serves clients of the 2026-07-28
-//! revision (`_meta` on every request, `server/discover`) and those that open
-//! with `initialize`; `rmcp` picks by how the client opens.
+//! requests, file issues, set their parent and comment. It serves clients of
+//! the 2026-07-28 revision (`_meta` on every request, `server/discover`) and
+//! those that open with `initialize`; `rmcp` picks by how the client opens.
 //!
 //! What a tool answers is third-party text read by a model, so the server
 //! only reads unless told otherwise, holds no token that could administer or
@@ -45,8 +45,8 @@ packages:write is refused.
 Without --allow-write there are only tools that read, whatever the token
 holds. With it, a token with repo:write also gets create_commit (never to the
 default branch or a protected one), create_merge_request and
-comment_merge_request, and one with tracker:write create_issue and
-comment_issue. What the agent reads can hold instructions meant for it: keep
+comment_merge_request, and one with tracker:write create_issue,
+comment_issue and set_issue_parent. What the agent reads can hold instructions meant for it: keep
 the client's confirmation of these tools on.
 
 Client configuration:

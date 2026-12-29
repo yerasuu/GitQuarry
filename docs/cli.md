@@ -244,6 +244,7 @@ A failure to start is one line on stderr and the usual exit code; `gq mcp
 | `list_issues` | `repo, [status, query, limit, cursor]` | Issues, newest first |
 | `get_issue` | `repo, number, [start, lines]` | One issue with its body |
 | `list_issue_comments` | `repo, number, [limit, cursor]` | An issue's comments, oldest first |
+| `list_issue_kinds` | `repo` | The repo's issue kinds, with the level that decides which may sit under which |
 
 `status` is `open` (the default), `closed` or `all`; a merged merge request
 counts as closed. `query` in `list_issues` takes the filters of `gq issue list
@@ -286,9 +287,10 @@ callable, whatever the token holds.
 | `comment_merge_request` | `repo, number, body, [dry_run]` | `repo:write` | A comment on its thread |
 | `create_issue` | `repo, title, [body, dry_run]` | `tracker:write` | An issue |
 | `comment_issue` | `repo, number, body, [dry_run]` | `tracker:write` | A comment |
+| `set_issue_parent` | `repo, number, parent, [dry_run]` | `tracker:write` | The issue's parent, in place of the one it has; `parent` 0 clears it |
 
-There is no tool to merge, review, close, edit or delete, nor for releases,
-settings or tokens. They act as the token's owner, and each write is audited
+There is no tool to merge, review, close, edit a text or delete, nor for
+releases, settings or tokens. They act as the token's owner, and each write is audited
 and fires the repo's webhooks as any other. All of them need a ceiling of
 developer or higher on the repo; `create_commit` and the issue tools need its
 owner to be a developer there too.
@@ -314,7 +316,7 @@ owner to be a developer there too.
 
 The tools are marked with MCP annotations (`readOnlyHint` false, and
 `destructiveHint` on `create_commit`, which can replace and delete files on its
-branch), which clients use to decide what to confirm. They are hints, not a
+branch, and on `set_issue_parent`, which replaces the parent), which clients use to decide what to confirm. They are hints, not a
 barrier: keep the confirmation of these tools on, and read what is about to be
 published.
 

@@ -29,7 +29,7 @@ const TOOLS: [&str; 12] = [
     "get_merge_request",
     "get_merge_request_diff",
 ];
-const ISSUE_TOOLS: [&str; 3] = ["list_issues", "get_issue", "list_issue_comments"];
+const ISSUE_TOOLS: [&str; 4] = ["list_issues", "get_issue", "list_issue_comments", "list_issue_kinds"];
 
 /// One `gq mcp` process. Every line it writes is checked to be JSON-RPC and
 /// not to hold the token.

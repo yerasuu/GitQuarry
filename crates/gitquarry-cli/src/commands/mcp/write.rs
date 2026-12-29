@@ -42,6 +42,7 @@ pub enum WriteTool {
     CommentMergeRequest,
     CreateIssue,
     CommentIssue,
+    SetIssueParent,
 }
 
 #[derive(Debug, Clone, Copy, Deserialize, Serialize, JsonSchema)]
@@ -139,14 +140,30 @@ struct CommentArgs {
     dry_run: Option<bool>,
 }
 
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct SetIssueParentArgs {
+    /// The repo, as namespace/name
+    repo: String,
+    /// The number of the issue to move
+    #[schemars(range(min = 1))]
+    number: u64,
+    /// The number of the issue to put it under, in the same repo; 0 takes it
+    /// out from under the one it has
+    parent: u64,
+    /// Check the call and answer what it would do, writing nothing (default false)
+    dry_run: Option<bool>,
+}
+
 impl WriteTool {
     /// In the order `tools/list` answers them, after the reading ones.
-    pub const ALL: [WriteTool; 5] = [
+    pub const ALL: [WriteTool; 6] = [
         WriteTool::CreateCommit,
         WriteTool::CreateMergeRequest,
         WriteTool::CommentMergeRequest,
         WriteTool::CreateIssue,
         WriteTool::CommentIssue,
+        WriteTool::SetIssueParent,
     ];
 
     pub fn name(self) -> &'static str {
@@ -156,6 +173,7 @@ impl WriteTool {
             WriteTool::CommentMergeRequest => "comment_merge_request",
             WriteTool::CreateIssue => "create_issue",
             WriteTool::CommentIssue => "comment_issue",
+            WriteTool::SetIssueParent => "set_issue_parent",
         }
     }
 
@@ -163,7 +181,7 @@ impl WriteTool {
     pub fn is_usable(self, writes: Areas) -> bool {
         match self {
             WriteTool::CreateCommit | WriteTool::CreateMergeRequest | WriteTool::CommentMergeRequest => writes.repos,
-            WriteTool::CreateIssue | WriteTool::CommentIssue => writes.tracker,
+            WriteTool::CreateIssue | WriteTool::CommentIssue | WriteTool::SetIssueParent => writes.tracker,
         }
     }
 
@@ -183,15 +201,19 @@ impl WriteTool {
             )
             .with_input_schema::<CommentArgs>(),
             WriteTool::CreateIssue => tool(
-                "File an issue in a repo, as the token's owner. Everyone who can read the repo sees it, and no tool here can edit, close or delete it: look for an existing one with list_issues first.",
+                "File an issue in a repo, as the token's owner. Everyone who can read the repo sees it, and no tool here can edit its text, close or delete it: look for an existing one with list_issues first.",
             )
             .with_input_schema::<CreateIssueArgs>(),
             WriteTool::CommentIssue => tool(
                 "Comment on an issue, as the token's owner. Everyone who can read the repo sees the comment, and no tool here can edit or delete it.",
             )
             .with_input_schema::<CommentArgs>(),
+            WriteTool::SetIssueParent => tool(
+                "Put an issue under another one of the same repo, in place of the parent it has, as the token's owner; nothing else of it changes. The parent's kind needs a higher level than the issue's: see list_issue_kinds, and `kind` and `parent` in get_issue.",
+            )
+            .with_input_schema::<SetIssueParentArgs>(),
         };
-        let replaces = matches!(self, WriteTool::CreateCommit);
+        let replaces = matches!(self, WriteTool::CreateCommit | WriteTool::SetIssueParent);
         tool.with_annotations(
             ToolAnnotations::new()
                 .read_only(false)
@@ -219,6 +241,14 @@ impl WriteTool {
     ) -> Result<Value> {
         // A write must not land in the repo that had the name a moment ago.
         repos.forget(&args);
+        let method = match self {
+            WriteTool::SetIssueParent => Method::PATCH,
+            WriteTool::CreateCommit
+            | WriteTool::CreateMergeRequest
+            | WriteTool::CommentMergeRequest
+            | WriteTool::CreateIssue
+            | WriteTool::CommentIssue => Method::POST,
+        };
         let (url, body, dry_run) = match self {
             WriteTool::CreateCommit => {
                 let args: CreateCommitArgs = parse(args)?;
@@ -264,8 +294,20 @@ impl WriteTool {
                     .await?;
                 (url, json!({ "body": args.body }), args.dry_run)
             }
+            WriteTool::SetIssueParent => {
+                let args: SetIssueParentArgs = parse(args)?;
+                let url = repos
+                    .issues_url(client, &args.repo, &[&args.number.to_string()])
+                    .await?;
+                let parent = (args.parent != 0).then_some(args.parent);
+                (url, json!({ "parent": parent }), args.dry_run)
+            }
         };
-        send(client, keys, id, url, &body, dry_run.unwrap_or_default()).await
+        let write = WriteArgs {
+            dry_run: dry_run.unwrap_or_default(),
+            idempotency_key: None,
+        };
+        send(client, keys, id, (method, url), &body, write).await
     }
 }
 
@@ -331,7 +373,15 @@ impl Keys {
     }
 }
 
-async fn send(client: &Client, keys: &Keys, id: &RequestId, url: Url, body: &Value, dry_run: bool) -> Result<Value> {
+/// Makes the write under the key [`Keys`] has for it, whatever `write` names.
+async fn send(
+    client: &Client,
+    keys: &Keys,
+    id: &RequestId,
+    (method, url): (Method, Url),
+    body: &Value,
+    write: WriteArgs,
+) -> Result<Value> {
     let request = keys.hasher.hash_one((url.as_str(), body.to_string()));
     let key = keys
         .state()
@@ -340,22 +390,22 @@ async fn send(client: &Client, keys: &Keys, id: &RequestId, url: Url, body: &Val
         .or_insert_with(|| format!("gq-mcp-{:032x}", rand::random::<u128>()))
         .clone();
     let write = WriteArgs {
-        dry_run,
         idempotency_key: Some(key),
+        ..write
     };
     let uid = url
         .path_segments()
         .and_then(|path| path.skip_while(|segment| *segment != "repos").nth(1))
         .unwrap_or_default();
     let mut answer = client
-        .write_retried(Method::POST, &url, body, &write)
+        .write_retried(method, &url, body, &write)
         .await
         .map_err(|e| explained(e, uid))?;
-    if !dry_run {
+    if !write.dry_run {
         keys.answered(id, request);
     }
     cut::fields(&mut answer);
-    answer["dry_run"] = json!(dry_run);
+    answer["dry_run"] = json!(write.dry_run);
     Ok(answer)
 }
 

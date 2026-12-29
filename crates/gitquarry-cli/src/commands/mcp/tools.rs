@@ -36,6 +36,7 @@ pub enum Tool {
     ListIssues,
     GetIssue,
     ListIssueComments,
+    ListIssueKinds,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -316,6 +317,13 @@ struct ListIssueCommentsArgs {
     cursor: Option<String>,
 }
 
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct ListIssueKindsArgs {
+    /// The repo, as namespace/name
+    repo: String,
+}
+
 /// The areas a token's scopes let it read, or write.
 #[derive(Debug, Clone, Copy)]
 pub struct Areas {
@@ -326,7 +334,7 @@ pub struct Areas {
 impl Tool {
     /// In the order `tools/list` answers, which must stay the same between
     /// calls: clients cache the list and models are prompted with it.
-    pub const ALL: [Tool; 15] = [
+    pub const ALL: [Tool; 16] = [
         Tool::Whoami,
         Tool::ListRepos,
         Tool::GetRepo,
@@ -342,6 +350,7 @@ impl Tool {
         Tool::ListIssues,
         Tool::GetIssue,
         Tool::ListIssueComments,
+        Tool::ListIssueKinds,
     ];
 
     pub fn name(self) -> &'static str {
@@ -361,6 +370,7 @@ impl Tool {
             Tool::ListIssues => "list_issues",
             Tool::GetIssue => "get_issue",
             Tool::ListIssueComments => "list_issue_comments",
+            Tool::ListIssueKinds => "list_issue_kinds",
         }
     }
 
@@ -369,7 +379,7 @@ impl Tool {
     pub fn is_usable(self, reads: Areas) -> bool {
         match self {
             Tool::Whoami => true,
-            Tool::ListIssues | Tool::GetIssue | Tool::ListIssueComments => reads.tracker,
+            Tool::ListIssues | Tool::GetIssue | Tool::ListIssueComments | Tool::ListIssueKinds => reads.tracker,
             Tool::ListRepos
             | Tool::GetRepo
             | Tool::GetTree
@@ -438,6 +448,10 @@ impl Tool {
                 "List an issue's comments, oldest first. `truncated` means some were cut to fit: a smaller `limit` shows more of each.",
             )
             .with_input_schema::<ListIssueCommentsArgs>(),
+            Tool::ListIssueKinds => tool(
+                "List the kinds a repo's issues may have, each with its `level`, 1 the highest: an issue may only sit under one whose kind has a lower `level` number. A null `level`, or no kind, nests anywhere.",
+            )
+            .with_input_schema::<ListIssueKindsArgs>(),
         };
         tool.with_annotations(ToolAnnotations::new().read_only(true).open_world(true))
     }
@@ -594,6 +608,13 @@ impl Tool {
                     .await?;
                 let mut body = whole_page(client, url, args.limit, args.cursor).await?;
                 cut::comments(&mut body);
+                Ok(body)
+            }
+            Tool::ListIssueKinds => {
+                let args: ListIssueKindsArgs = parse(args)?;
+                let url = repos.issues_url(client, &args.repo, &["kinds"]).await?;
+                let mut body = client.get(url).await?;
+                cut::fields(&mut body);
                 Ok(body)
             }
         }
