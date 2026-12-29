@@ -246,17 +246,14 @@ pub(crate) async fn handler_emails_post(
 
     let cas = match form.action.as_str() {
         "set_email" => {
-            if let Err(e) = reauth::confirm_credential_change(&ctx, &headers, &me, &form.reauth, locale).await {
-                fail!(e);
-            }
-            match domain::user::set_own_email(
-                &ctx,
-                &me.username,
-                crate::webui::non_empty(form.email.clone()).as_deref(),
-                locale,
-            )
-            .await
-            {
+            let confirmed = match reauth::confirm_credential_change(&ctx, &headers, &me, &form.reauth, locale).await {
+                Ok(confirmed) => confirmed,
+                Err(e) => fail!(e),
+            };
+            let email = crate::webui::non_empty(form.email.clone());
+            let set = domain::user::set_own_email(&ctx, &me.username, email.as_deref(), locale).await;
+            confirmed.give_back_unless(&ctx, domain::user::was_stored(&set)).await;
+            match set {
                 Ok(cas) => cas,
                 Err(e) => fail!(e.to_string()),
             }

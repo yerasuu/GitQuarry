@@ -177,6 +177,27 @@ async fn record_totp_step_spends_a_step_exactly_once() {
 }
 
 #[tokio::test]
+async fn a_returned_step_counts_once_more_and_brings_no_other_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = gitquarry_test_support::ctx(dir.path());
+    account(&ctx, "alice", None).await;
+    for step in [41, 42] {
+        assert!(user::record_totp_step(&ctx, "alice", step).await.unwrap());
+    }
+
+    assert!(user::return_totp_step(&ctx, "alice", 42).await.unwrap());
+    assert!(!user::record_totp_step(&ctx, "alice", 41).await.unwrap());
+    assert!(user::record_totp_step(&ctx, "alice", 42).await.unwrap());
+    assert!(!user::record_totp_step(&ctx, "alice", 42).await.unwrap());
+
+    // Once a later one is spent, the return comes too late.
+    assert!(user::record_totp_step(&ctx, "alice", 43).await.unwrap());
+    assert!(!user::return_totp_step(&ctx, "alice", 42).await.unwrap());
+    assert!(!user::record_totp_step(&ctx, "alice", 42).await.unwrap());
+    assert!(!user::return_totp_step(&ctx, "nobody", 42).await.unwrap());
+}
+
+#[tokio::test]
 async fn the_code_that_turns_2fa_on_is_spent() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = gitquarry_test_support::ctx(dir.path());

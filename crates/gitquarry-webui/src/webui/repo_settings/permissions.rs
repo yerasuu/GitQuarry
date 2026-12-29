@@ -61,10 +61,13 @@ pub(super) async fn save_perm(
             )));
         }
     }
-    if let Err(message) = reauth::confirm_access_change(ctx, headers, &form.reauth, locale).await {
-        return Ok(FlashOutcome::Invalid(message));
-    }
-    let cas = match domain::repo::set_permission(ctx, &resolved.uid, &form.username, perm, locale).await {
+    let confirmed = match reauth::confirm_access_change(ctx, headers, &form.reauth, locale).await {
+        Ok(confirmed) => confirmed,
+        Err(message) => return Ok(FlashOutcome::Invalid(message)),
+    };
+    let set = domain::repo::set_permission(ctx, &resolved.uid, &form.username, perm, locale).await;
+    confirmed.give_back_unless(ctx, matches!(set, Ok(Cas::Ok))).await;
+    let cas = match set {
         Ok(cas) => cas,
         Err(e) => return Ok(FlashOutcome::Invalid(e.to_string())),
     };

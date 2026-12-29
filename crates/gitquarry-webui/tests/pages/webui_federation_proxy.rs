@@ -13,6 +13,7 @@ use axum::extract::{ConnectInfo, State};
 use axum::http::{HeaderMap, Request, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use gitquarry_core::app::{AppContext, FederationLink};
+use gitquarry_core::auth::access;
 use gitquarry_test_support::{PASSWORD, Page, Session, ctx, user};
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -1639,4 +1640,65 @@ async fn no_other_report_reaches_the_audit_trail_or_the_client() {
         );
         assert!(audited(&ctx).await.is_empty(), "{path} {reports:?}");
     }
+}
+
+/// A link federation refuses leaves the code good for the corrected form. Once
+/// something was done, or may have been, it is spent.
+#[tokio::test]
+async fn a_code_counts_again_only_when_federation_did_nothing() {
+    use tokio::io::AsyncReadExt;
+
+    let hangs_up = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let silent = format!("http://{}", hangs_up.local_addr().unwrap());
+    tokio::spawn(async move {
+        while let Ok((mut stream, _)) = hangs_up.accept().await {
+            let _ = stream.read(&mut [0; 64 * 1024]).await;
+        }
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let at = |name: &str| dir.path().join(name);
+    let unreachable = Arc::new(federated(&at("unreachable"), "http://127.0.0.1:1".to_string()));
+    let unanswered = Arc::new(federated(&at("unanswered"), silent));
+    let router = |ctx: &Arc<AppContext>| gitquarry_webui::webui::router(Arc::clone(ctx));
+    for (ctx, app, spent) in [
+        (Arc::clone(&unreachable), router(&unreachable), false),
+        (Arc::clone(&unanswered), router(&unanswered), true),
+    ]
+    .into_iter()
+    .chain([
+        with_spent(reporting(&at("refused"), &[]).await, false),
+        with_spent(reporting(&at("done"), &["action=peer.add&target=acme"]).await, true),
+    ]) {
+        user(&ctx, "alice", true).await;
+        let alice = Session::login(&app, "alice").await;
+        let (stored, etag) = access::get_user(ctx.backend().as_ref(), &ctx.cipher, "alice")
+            .await
+            .unwrap();
+        let mut stored = stored.unwrap();
+        let secret = gitquarry_auth_crypto::totp::generate_secret();
+        stored.totp_secret = Some(secret.clone());
+        stored.totp_enabled = true;
+        let _ = access::put_user(ctx.backend().as_ref(), &ctx.cipher, &stored, etag.as_deref())
+            .await
+            .unwrap();
+        let code = gitquarry_test_support::authenticator::live_code(&secret);
+        let step = gitquarry_auth_crypto::totp::matching_step(&secret, &code).unwrap();
+
+        let add = [("action", "add_peer"), ("name", "acme"), ("reauth", code.as_str())];
+        alice.post(&app, "/_peers", &add).await;
+
+        let (stored, _etag) = access::get_user(ctx.latest_backend().as_ref(), &ctx.cipher, "alice")
+            .await
+            .unwrap();
+        assert_eq!(
+            stored.unwrap().totp_last_step >= step,
+            spent,
+            "{:?}",
+            audited(&ctx).await
+        );
+    }
+}
+
+fn with_spent((ctx, app): (Arc<AppContext>, axum::Router), spent: bool) -> (Arc<AppContext>, axum::Router, bool) {
+    (ctx, app, spent)
 }

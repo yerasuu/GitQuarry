@@ -167,11 +167,14 @@ pub(super) async fn save_force(
             Err(e) => (FlashOutcome::Invalid(refused_text(&e, locale)), None),
         });
     }
-    if let Err(message) = reauth::confirm_access_change(ctx, headers, &form.reauth, locale).await {
-        // The refs may have moved, and then there is nothing left to confirm.
-        let preview = preview_force(ctx, resolved, &mirror, &force).await.ok();
-        return Ok((FlashOutcome::Invalid(message), preview.map(shown)));
-    }
+    let confirmed = match reauth::confirm_access_change(ctx, headers, &form.reauth, locale).await {
+        Ok(confirmed) => confirmed,
+        Err(message) => {
+            // The refs may have moved, and then there is nothing left to confirm.
+            let preview = preview_force(ctx, resolved, &mirror, &force).await.ok();
+            return Ok((FlashOutcome::Invalid(message), preview.map(shown)));
+        }
+    };
     let confirmation = ForceConfirmation {
         typed_ref_name: &form.force_confirm_ref,
         confirm_head: form.force_confirm_head == "1",
@@ -182,7 +185,12 @@ pub(super) async fn save_force(
                 FlashOutcome::Ok(t::forced_flash(locale, request.ref_name.as_str())),
                 None,
             ),
-            Err(e) => (FlashOutcome::Invalid(refused_text(&e, locale)), None),
+            Err(e) => {
+                // Any other error may come after the overwrite.
+                let made = !(e.is::<ForceRefused>() || e.is::<DivergenceRefused>());
+                confirmed.give_back_unless(ctx, made).await;
+                (FlashOutcome::Invalid(refused_text(&e, locale)), None)
+            }
         },
     )
 }

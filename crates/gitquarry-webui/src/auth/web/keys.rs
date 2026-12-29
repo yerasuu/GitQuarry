@@ -148,10 +148,13 @@ pub(crate) async fn handler_keys_post(
                 Ok(valid) => fingerprint = Some(valid),
                 Err(e) => fail!(e.to_string()),
             }
-            if let Err(e) = reauth::confirm_credential_change(&ctx, &headers, &me, &form.reauth, locale).await {
-                fail!(e);
-            }
-            match domain::user::add_pubkey(&ctx, &me.username, pubkey, locale).await {
+            let confirmed = match reauth::confirm_credential_change(&ctx, &headers, &me, &form.reauth, locale).await {
+                Ok(confirmed) => confirmed,
+                Err(e) => fail!(e),
+            };
+            let added = domain::user::add_pubkey(&ctx, &me.username, pubkey, locale).await;
+            confirmed.give_back_unless(&ctx, domain::user::was_stored(&added)).await;
+            match added {
                 Ok(cas) => cas,
                 Err(e) => fail!(e.to_string()),
             }
@@ -164,10 +167,13 @@ pub(crate) async fn handler_keys_post(
             }
         }
         "add_gpg_key" => {
-            if let Err(e) = reauth::confirm_credential_change(&ctx, &headers, &me, &form.reauth, locale).await {
-                fail!(e);
-            }
-            match domain::user::add_gpg_key(&ctx, &me.username, &gpg_key, locale).await {
+            let confirmed = match reauth::confirm_credential_change(&ctx, &headers, &me, &form.reauth, locale).await {
+                Ok(confirmed) => confirmed,
+                Err(e) => fail!(e),
+            };
+            let added = domain::user::add_gpg_key(&ctx, &me.username, &gpg_key, locale).await;
+            confirmed.give_back_unless(&ctx, domain::user::was_stored(&added)).await;
+            match added {
                 Ok(cas) => cas,
                 Err(e) => fail!(e.to_string()),
             }

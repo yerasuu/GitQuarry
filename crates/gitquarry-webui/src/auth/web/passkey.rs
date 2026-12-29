@@ -281,11 +281,13 @@ pub(crate) async fn handler_register_begin(
     };
     let form: RegisterBegin = parse_json(&body, locale)?;
     require_csrf(&headers, &form.csrf)?;
-    reauth::confirm_credential_change(&ctx, &headers, &me, &form.reauth, locale)
+    // Before the confirmation, whose code a failed read would spend for nothing.
+    let existing = domain::passkey::list(&ctx, &me.uid).await?;
+    // The code stays spent: what it confirms is the ceremony that starts here.
+    let _ = reauth::confirm_credential_change(&ctx, &headers, &me, &form.reauth, locale)
         .await
         .map_err(|e| AppError::bad_request(anyhow!(e)))?;
 
-    let existing = domain::passkey::list(&ctx, &me.uid).await?;
     let (challenge, cookie) = plant_challenge(&ctx, &headers, Purpose::Register, Some(&me.username))?;
     let mut selection = serde_json::json!({ "residentKey": "required", "userVerification": "required" });
     let mut options = serde_json::json!({
@@ -427,10 +429,12 @@ pub(crate) async fn handler_remove(
     if !is_passkey_key(&form.key) {
         return Err(not_found());
     }
-    reauth::confirm_credential_change(&ctx, &headers, &me, &form.reauth, locale)
+    let confirmed = reauth::confirm_credential_change(&ctx, &headers, &me, &form.reauth, locale)
         .await
         .map_err(fail)?;
-    if !domain::passkey::remove(&ctx, &me, &form.key, locale).await? {
+    let removed = domain::passkey::remove(&ctx, &me, &form.key, locale).await;
+    confirmed.give_back_unless(&ctx, matches!(removed, Ok(true))).await;
+    if !removed? {
         return Err(not_found());
     }
     gitquarry_core::storage::audit::record(

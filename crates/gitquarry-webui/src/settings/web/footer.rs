@@ -1,6 +1,7 @@
 //! `/_settings/footer`.
 
 use super::{Applies, field, is_async, render_page, require_admin, save, saved_in_bucket_prose};
+use crate::auth::web::reauth::Confirmed;
 use crate::webui::PreEscaped;
 use crate::webui::{
     AppError, Flash, State_, csrf_field, effective_locale, non_empty, render_flash, require_csrf, settings_section,
@@ -75,9 +76,9 @@ pub(crate) async fn handler_settings_footer_post(
         &ctx,
         &headers,
         "footer",
-        &current,
+        (&current, etag.as_deref()),
         Ok(settings),
-        etag.as_deref(),
+        Confirmed::default(),
         locale,
     )
     .await?;

@@ -131,6 +131,9 @@ struct UserRequest {
     /// What the actions of this page may be called in the audit trail, so that
     /// a module can't write an entry about anything else.
     audited_as: &'static [&'static str],
+    /// What it cost the user to confirm it, given back if federation did
+    /// nothing.
+    confirmed: reauth::Confirmed,
 }
 
 impl UserRequest {
@@ -195,6 +198,7 @@ async fn send_for_user(ctx: &Arc<AppContext>, request: UserRequest) -> anyhow::R
     shutdown
         .run_to_end(async move {
             let Some(federation) = &ctx.federation else {
+                request.confirmed.give_back(&ctx).await;
                 return federation_unavailable();
             };
             let acts = request.method == reqwest::Method::POST;
@@ -215,7 +219,9 @@ async fn send_for_user(ctx: &Arc<AppContext>, request: UserRequest) -> anyhow::R
                     (unanswered(e), note)
                 }
             };
+            // Everything federation does comes with a note of it.
             let Some(note) = note else {
+                request.confirmed.give_back(&ctx).await;
                 return response;
             };
             if !acts || !request.audited_as.iter().any(|area| note.action.starts_with(area)) {
@@ -553,17 +559,21 @@ async fn peers_page(State(ctx): State_, req: Request) -> Result<Response, AppErr
         Ok(url) => url,
         Err(e) => return Ok(e.into_response()),
     };
+    let mut confirmed = reauth::Confirmed::default();
     if let Some(action) = needs_confirmation(&body) {
         let locale = effective_locale(&ctx, &headers).await;
         let (attempt, rest) = split_reauth(&body);
-        if let Err(message) = reauth::confirm_access_change(&ctx, &headers, &attempt, locale).await {
-            let form = redisplay(&rest, &[("of", &action)], &PEER_FIELDS);
-            let Some(answer) = shown_again(federation, url, &extra, form).await else {
-                return Err(AppError::flash_back(&headers, PEERS_URL, anyhow::anyhow!(message)));
-            };
-            let error = render_flash(Some(Flash::Err(&message)), locale);
-            return Ok(refused(peers_frame(&ctx, &headers, answer, &error).await));
-        }
+        confirmed = match reauth::confirm_access_change(&ctx, &headers, &attempt, locale).await {
+            Ok(confirmed) => confirmed,
+            Err(message) => {
+                let form = redisplay(&rest, &[("of", &action)], &PEER_FIELDS);
+                let Some(answer) = shown_again(federation, url, &extra, form).await else {
+                    return Err(AppError::flash_back(&headers, PEERS_URL, anyhow::anyhow!(message)));
+                };
+                let error = render_flash(Some(Flash::Err(&message)), locale);
+                return Ok(refused(peers_frame(&ctx, &headers, answer, &error).await));
+            }
+        };
         body = rest;
     }
     let request = UserRequest {
@@ -573,6 +583,7 @@ async fn peers_page(State(ctx): State_, req: Request) -> Result<Response, AppErr
         headers: extra,
         body,
         audited_as: &["peer."],
+        confirmed,
     };
     let answer = send_for_user(&ctx, request).await?;
     Ok(peers_frame(&ctx, &headers, answer, "").await)
@@ -663,17 +674,21 @@ async fn tokens_page(State(ctx): State_, req: Request) -> Result<Response, AppEr
         Ok(url) => url,
         Err(e) => return Ok(e.into_response()),
     };
+    let mut confirmed = reauth::Confirmed::default();
     if creates_token(&body) {
         let locale = effective_locale(&ctx, &headers).await;
         let (attempt, rest) = split_reauth(&body);
-        if let Err(message) = reauth::confirm_credential_change(&ctx, &headers, &user, &attempt, locale).await {
-            let form = redisplay(&rest, &[], &TOKEN_FIELDS);
-            let Some(answer) = shown_again(federation, url, &extra, form).await else {
-                return Err(AppError::flash_back(&headers, TOKENS_URL, anyhow::anyhow!(message)));
-            };
-            let error = render_flash(Some(Flash::Err(&message)), locale);
-            return Ok(refused(tokens_frame(&ctx, &headers, &user, answer, &error).await));
-        }
+        confirmed = match reauth::confirm_credential_change(&ctx, &headers, &user, &attempt, locale).await {
+            Ok(confirmed) => confirmed,
+            Err(message) => {
+                let form = redisplay(&rest, &[], &TOKEN_FIELDS);
+                let Some(answer) = shown_again(federation, url, &extra, form).await else {
+                    return Err(AppError::flash_back(&headers, TOKENS_URL, anyhow::anyhow!(message)));
+                };
+                let error = render_flash(Some(Flash::Err(&message)), locale);
+                return Ok(refused(tokens_frame(&ctx, &headers, &user, answer, &error).await));
+            }
+        };
         body = rest;
     }
     let request = UserRequest {
@@ -683,6 +698,7 @@ async fn tokens_page(State(ctx): State_, req: Request) -> Result<Response, AppEr
         headers: extra,
         body,
         audited_as: &["federation_token.", "peer_credential."],
+        confirmed,
     };
     let answer = send_for_user(&ctx, request).await?;
     Ok(tokens_frame(&ctx, &headers, &user, answer, "").await)

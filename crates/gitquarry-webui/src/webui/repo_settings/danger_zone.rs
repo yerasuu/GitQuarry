@@ -45,10 +45,13 @@ pub(super) async fn delete_repo(
     let Some(etag) = etag else {
         return Ok(Err(FlashOutcome::Conflict));
     };
-    if let Err(message) = reauth::confirm_access_change(ctx, headers, &form.reauth, locale).await {
-        return Ok(Err(FlashOutcome::Invalid(message)));
-    }
-    match gitquarry_core::domain::repo::delete_over(ctx, resolved, current, &etag).await? {
+    let confirmed = match reauth::confirm_access_change(ctx, headers, &form.reauth, locale).await {
+        Ok(confirmed) => confirmed,
+        Err(message) => return Ok(Err(FlashOutcome::Invalid(message))),
+    };
+    let deleted = gitquarry_core::domain::repo::delete_over(ctx, resolved, current, &etag).await;
+    confirmed.give_back_unless(ctx, matches!(deleted, Ok(Cas::Ok))).await;
+    match deleted? {
         Cas::Conflict => return Ok(Err(FlashOutcome::Conflict)),
         Cas::Ok => {}
     }
@@ -83,9 +86,10 @@ pub(super) async fn purge_repo(
     let Some(etag) = etag else {
         return Ok(Err(FlashOutcome::Conflict));
     };
-    if let Err(message) = reauth::confirm_access_change(ctx, headers, &form.reauth, locale).await {
-        return Ok(Err(FlashOutcome::Invalid(message)));
-    }
+    let confirmed = match reauth::confirm_access_change(ctx, headers, &form.reauth, locale).await {
+        Ok(confirmed) => confirmed,
+        Err(message) => return Ok(Err(FlashOutcome::Invalid(message))),
+    };
     let backend = ctx.backend();
     let audit = |action: &'static str, detail: String| {
         gitquarry_core::storage::audit::record(backend.as_ref(), &ctx.cipher, actor, action, name, Some(detail))
@@ -98,6 +102,7 @@ pub(super) async fn purge_repo(
             Ok(Ok(()))
         }
         Ok(Cas::Conflict) => {
+            confirmed.give_back(ctx).await;
             audit("repo.purge.failed", format!("{plan} error=the repo changed meanwhile")).await;
             Ok(Err(FlashOutcome::Conflict))
         }
@@ -134,10 +139,13 @@ pub(super) async fn restore_repo(
     let Some(etag) = etag else {
         return Ok(Err(FlashOutcome::Conflict));
     };
-    if let Err(message) = reauth::confirm_access_change(ctx, headers, &form.reauth, locale).await {
-        return Ok(Err(FlashOutcome::Invalid(message)));
-    }
-    match gitquarry_core::domain::repo::restore_over(ctx, resolved, current, &etag).await? {
+    let confirmed = match reauth::confirm_access_change(ctx, headers, &form.reauth, locale).await {
+        Ok(confirmed) => confirmed,
+        Err(message) => return Ok(Err(FlashOutcome::Invalid(message))),
+    };
+    let restored = gitquarry_core::domain::repo::restore_over(ctx, resolved, current, &etag).await;
+    confirmed.give_back_unless(ctx, matches!(restored, Ok(Cas::Ok))).await;
+    match restored? {
         Cas::Conflict => return Ok(Err(FlashOutcome::Conflict)),
         Cas::Ok => {}
     }

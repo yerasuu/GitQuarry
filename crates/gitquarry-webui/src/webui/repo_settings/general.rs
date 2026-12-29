@@ -55,11 +55,14 @@ pub(super) async fn save_conf(
     // since isn't put back unconfirmed.
     let (current, etag) = resolved.remote.get_repo_config().await?;
     let unarchives = current.archived && !archived;
-    if (visibility != current.visibility || unarchives)
-        && let Err(message) = reauth::confirm_access_change(ctx, headers, &form.reauth, locale).await
-    {
-        return Ok(FlashOutcome::Invalid(message));
-    }
+    let confirmed = if visibility != current.visibility || unarchives {
+        match reauth::confirm_access_change(ctx, headers, &form.reauth, locale).await {
+            Ok(confirmed) => confirmed,
+            Err(message) => return Ok(FlashOutcome::Invalid(message)),
+        }
+    } else {
+        reauth::Confirmed::default()
+    };
     let patch = domain::repo::ConfPatch {
         description,
         owner: new_owner,
@@ -67,8 +70,9 @@ pub(super) async fn save_conf(
         archived,
         is_template,
     };
-    let saved = domain::repo::set_conf_over(ctx, resolved, current, etag.as_deref(), patch).await?;
-    Ok(match saved {
+    let saved = domain::repo::set_conf_over(ctx, resolved, current, etag.as_deref(), patch).await;
+    confirmed.give_back_unless(ctx, matches!(saved, Ok((Cas::Ok, _)))).await;
+    Ok(match saved? {
         (Cas::Ok, detail) => {
             if let Some(detail) = detail {
                 gitquarry_core::storage::audit::record(

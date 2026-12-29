@@ -51,11 +51,14 @@ pub(super) async fn save_webhook(
     locale: Locale,
 ) -> Result<(FlashOutcome, Option<ShownSecret>), AppError> {
     let uid = &resolved.uid;
-    if form.action != "delete_webhook"
-        && let Err(message) = reauth::confirm_access_change(ctx, headers, &form.reauth, locale).await
-    {
-        return Ok((FlashOutcome::Invalid(message), None));
-    }
+    let confirmed = if form.action == "delete_webhook" {
+        reauth::Confirmed::default()
+    } else {
+        match reauth::confirm_access_change(ctx, headers, &form.reauth, locale).await {
+            Ok(confirmed) => confirmed,
+            Err(message) => return Ok((FlashOutcome::Invalid(message), None)),
+        }
+    };
     if form.action == "add_webhook" {
         let new = NewWebhook {
             url: form.webhook_url.trim(),
@@ -68,10 +71,14 @@ pub(super) async fn save_webhook(
                 audit(ctx, actor, "webhook.create", name, &issued.webhook).await;
                 Ok((FlashOutcome::Ok(t::created(locale)), shown(issued)))
             }
-            Err(e) => refused(e, locale),
+            Err(e) => {
+                confirmed.give_back(ctx).await;
+                refused(e, locale)
+            }
         };
     }
     let Ok(id) = form.webhook_id.parse::<WebhookId>() else {
+        confirmed.give_back(ctx).await;
         return Ok((FlashOutcome::Invalid(t::unknown_webhook(locale)), None));
     };
     match form.action.as_str() {
@@ -86,7 +93,10 @@ pub(super) async fn save_webhook(
                     audit(ctx, actor, "webhook.update", name, &hook).await;
                     Ok((FlashOutcome::Ok(t::updated(locale)), None))
                 }
-                Err(e) => refused(e, locale),
+                Err(e) => {
+                    confirmed.give_back(ctx).await;
+                    refused(e, locale)
+                }
             }
         }
         "rotate_webhook_secret" => match webhook::rotate_secret(ctx, uid, &id, SecretChoice::Generate).await {
@@ -98,7 +108,10 @@ pub(super) async fn save_webhook(
                 audit(ctx, actor, "webhook.rotate_secret", name, &webhook).await;
                 Ok(copy_kept(t::rotated_copy_left(locale), &error))
             }
-            Err(e) => refused(e, locale),
+            Err(e) => {
+                confirmed.give_back(ctx).await;
+                refused(e, locale)
+            }
         },
         "delete_webhook" => match webhook::delete(ctx, uid, &id).await {
             Ok(hook) => {
@@ -111,10 +124,11 @@ pub(super) async fn save_webhook(
             }
             Err(e) => refused(e, locale),
         },
-        other => Ok((
-            FlashOutcome::Invalid(gitquarry_i18n::shared::unknown_action(locale, other)),
-            None,
-        )),
+        other => {
+            confirmed.give_back(ctx).await;
+            let message = gitquarry_i18n::shared::unknown_action(locale, other);
+            Ok((FlashOutcome::Invalid(message), None))
+        }
     }
 }
 

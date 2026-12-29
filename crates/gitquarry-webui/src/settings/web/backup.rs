@@ -394,26 +394,28 @@ pub(crate) async fn handler_settings_backup_post(
     let (current, etag) = storage::settings::get_settings(ctx.backend().as_ref(), &ctx.cipher).await?;
     let on_replica = replica_mark::is_replica_cached(ctx.backend().as_ref()).await?;
 
-    let mut changed = build_backup_settings(&ctx, form.clone(), current.clone(), locale);
+    let changed = build_backup_settings(&ctx, form.clone(), current.clone(), locale);
     // Saved over this same read, so what changes after it isn't put back
     // unasked. Compared as the form shows them: the first save also writes down
     // the defaults, which changes nothing.
-    if changed
-        .as_ref()
-        .is_ok_and(|changed| BackupForm::stored(changed) != BackupForm::stored(&current))
-        && let Err(message) = reauth::confirm_access_change(&ctx, &headers, &form.reauth, locale).await
-    {
-        changed = Err(message);
-    }
-    let (settings, saved) = match changed {
-        Ok(settings) => {
+    let confirmed = match changed {
+        Ok(changed) if BackupForm::stored(&changed) != BackupForm::stored(&current) => {
+            reauth::confirm_access_change(&ctx, &headers, &form.reauth, locale)
+                .await
+                .map(|confirmed| (changed, confirmed))
+        }
+        Ok(changed) => Ok((changed, reauth::Confirmed::default())),
+        Err(refused) => Err(refused),
+    };
+    let (settings, saved) = match confirmed {
+        Ok((settings, confirmed)) => {
             save(
                 &ctx,
                 &headers,
                 "backup",
-                &current,
+                (&current, etag.as_deref()),
                 Ok(settings),
-                etag.as_deref(),
+                confirmed,
                 locale,
             )
             .await?
@@ -492,7 +494,9 @@ pub(crate) async fn handler_settings_backup_run_post(
     }
     require_csrf(&headers, &form.csrf)?;
     let locale = effective_locale(&ctx, &headers).await;
-    let confirmed = reauth::confirm_access_change(&ctx, &headers, &form.reauth, locale).await;
+    let confirmed = reauth::confirm_access_change(&ctx, &headers, &form.reauth, locale)
+        .await
+        .map(drop);
     if confirmed.is_ok() {
         let detached = Arc::clone(&ctx);
         tokio::spawn(async move {

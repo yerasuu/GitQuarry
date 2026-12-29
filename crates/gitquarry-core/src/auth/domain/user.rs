@@ -237,30 +237,39 @@ pub async fn create(ctx: &AppContext, new_user: NewUser<'_>, revoked: &mut Vec<U
     if let Some(fingerprint) = &fingerprint
         && !access::confirm_pubkey(ctx.backend().as_ref(), &ctx.cipher, fingerprint, username)
             .await
-            .context("user created, but the claim on their key couldn't be confirmed: add the key again")?
+            .context(StoredUnsettled(
+                "user created, but the claim on their key couldn't be confirmed: add the key again",
+            ))?
     {
-        undo_create(ctx, username, revoked)
-            .await
-            .context("another account took the key meanwhile, and the user just created couldn't be removed")?;
+        undo_create(ctx, username, revoked).await.context(StoredUnsettled(
+            "another account took the key meanwhile, and the user just created couldn't be removed",
+        ))?;
         return Ok(None);
     }
     if let Some(email) = &user.email
         && !access::confirm_email(ctx.backend().as_ref(), &ctx.cipher, email, username)
             .await
-            .context("user created, but the claim on their email couldn't be confirmed: clear it and set it again")?
+            .context(StoredUnsettled(
+                "user created, but the claim on their email couldn't be confirmed: clear it and set it again",
+            ))?
     {
-        undo_create(ctx, username, revoked)
-            .await
-            .context("another account took the email meanwhile, and the user just created couldn't be removed")?;
+        undo_create(ctx, username, revoked).await.context(StoredUnsettled(
+            "another account took the email meanwhile, and the user just created couldn't be removed",
+        ))?;
         return Ok(None);
     }
     // One created since the check above; `AppContext::create_repo` looks for
     // this account's reservation the same way, and of the two it is the repo
     // that gives up.
-    if settings::repo_name_kept_since(ctx.backend().as_ref(), username).await? {
-        undo_create(ctx, username, revoked)
-            .await
-            .context("a repo took the name meanwhile, and the user just created couldn't be removed")?;
+    if settings::repo_name_kept_since(ctx.backend().as_ref(), username)
+        .await
+        .context(StoredUnsettled(
+            "user created, but a repo may have taken the name meanwhile",
+        ))?
+    {
+        undo_create(ctx, username, revoked).await.context(StoredUnsettled(
+            "a repo took the name meanwhile, and the user just created couldn't be removed",
+        ))?;
         return Ok(None);
     }
     Ok(Some(cas))
@@ -414,6 +423,26 @@ async fn invalidate_cached_signatures(ctx: &AppContext) {
     crate::storage::commit_sig::bump_signing_epoch(ctx.backend().as_ref(), &ctx.cipher).await;
 }
 
+/// Context of an error that came once the change was stored, which a caller
+/// tells by downcasting to it: any other means that nothing was.
+#[derive(Debug, Clone, Copy)]
+pub struct StoredUnsettled(&'static str);
+
+impl std::fmt::Display for StoredUnsettled {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0)
+    }
+}
+
+/// Whether a change of an account that ended in `result` was stored, for one
+/// made with a function of this module.
+pub fn was_stored(result: &Result<Cas>) -> bool {
+    match result {
+        Ok(cas) => *cas == Cas::Ok,
+        Err(e) => e.is::<StoredUnsettled>(),
+    }
+}
+
 /// The refusal of an address or a key that is already claimed. It reads as
 /// told to the account's own owner; a caller acting for someone else downcasts
 /// to it and words its own.
@@ -526,11 +555,15 @@ pub async fn set_email(
     if let Some(email) = &email
         && !access::confirm_email(backend, cipher, email, username)
             .await
-            .context("address stored, but its claim couldn't be confirmed: clear it and set it again")?
+            .context(StoredUnsettled(
+                "address stored, but its claim couldn't be confirmed: clear it and set it again",
+            ))?
     {
         restore_email(ctx, username, email, previous.as_deref())
             .await
-            .context("another account took the address meanwhile, and it couldn't be taken off this one: clear it")?;
+            .context(StoredUnsettled(
+                "another account took the address meanwhile, and it couldn't be taken off this one: clear it",
+            ))?;
         return Err(AlreadyClaimed::Email(locale).into());
     }
     if let Some(previous) = &previous {
@@ -726,14 +759,18 @@ pub async fn add_pubkey(ctx: &AppContext, username: &str, pubkey: &str, locale: 
     }
     let confirmed = access::confirm_pubkey(backend.as_ref(), &ctx.cipher, &fingerprint, username)
         .await
-        .context("key stored, but its claim couldn't be confirmed: add it again")?;
+        .context(StoredUnsettled(
+            "key stored, but its claim couldn't be confirmed: add it again",
+        ))?;
     if !confirmed {
         withdraw(ctx, username, |user| {
             user.pubkeys
                 .retain(|k| access::key_fingerprint(k).map_or(true, |fp| fp != fingerprint));
         })
         .await
-        .context("another account took the key meanwhile, and it couldn't be taken off this one: remove it")?;
+        .context(StoredUnsettled(
+            "another account took the key meanwhile, and it couldn't be taken off this one: remove it",
+        ))?;
         return Err(AlreadyClaimed::Key(locale).into());
     }
     Ok(Cas::Ok)
@@ -1193,6 +1230,23 @@ pub async fn record_totp_step(ctx: &AppContext, username: &str, step: u64) -> Re
     Ok(access::put_user(ctx.backend().as_ref(), &ctx.cipher, &user, etag.as_deref()).await? == Cas::Ok)
 }
 
+/// Takes back a [`record_totp_step`] of `step`, for a caller whose change
+/// wrote nothing after all. Only the code of `step` counts again: those before
+/// it stay spent, and nothing happens if a later one has been spent since.
+/// `Ok(false)` if the code is still spent.
+pub async fn return_totp_step(ctx: &AppContext, username: &str, step: u64) -> Result<bool> {
+    // Past the caches: what the change lost to may have been a write of this
+    // very account.
+    let (Some(mut user), etag) = access::get_user(ctx.latest_backend().as_ref(), &ctx.cipher, username).await? else {
+        return Ok(false);
+    };
+    if user.totp_last_step != step {
+        return Ok(false);
+    }
+    user.totp_last_step = step.saturating_sub(1);
+    Ok(access::put_user(ctx.backend().as_ref(), &ctx.cipher, &user, etag.as_deref()).await? == Cas::Ok)
+}
+
 /// Disables 2FA and clears the secret plus every recovery code. No re-auth
 /// check happens here — that's the caller's job: `auth::web::security`'s
 /// self-service action checks the account password or a live code before
@@ -1237,13 +1291,17 @@ pub async fn add_secondary_email(
     invalidate_cached_signatures(ctx).await;
     let confirmed = access::confirm_secondary_email(backend.as_ref(), &ctx.cipher, &email, username)
         .await
-        .context("address stored, but its claim couldn't be confirmed: add it again")?;
+        .context(StoredUnsettled(
+            "address stored, but its claim couldn't be confirmed: add it again",
+        ))?;
     if !confirmed {
         withdraw(ctx, username, |user| {
             user.secondary_emails.remove(&email);
         })
         .await
-        .context("another account took the address meanwhile, and it couldn't be taken off this one: remove it")?;
+        .context(StoredUnsettled(
+            "another account took the address meanwhile, and it couldn't be taken off this one: remove it",
+        ))?;
         access::release_secondary_email(backend.as_ref(), &ctx.cipher, &email, username).await;
         invalidate_cached_signatures(ctx).await;
         return Err(AlreadyClaimed::Email(locale).into());

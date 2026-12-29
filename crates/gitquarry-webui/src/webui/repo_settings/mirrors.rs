@@ -158,10 +158,13 @@ pub(super) async fn save_mirror(
             if let Err(message) = apply_numbers(&mut mirror, form, locale) {
                 return Ok(FlashOutcome::Invalid(message));
             }
-            if let Err(message) = reauth::confirm_access_change(ctx, headers, &form.reauth, locale).await {
-                return Ok(FlashOutcome::Invalid(message));
-            }
-            let created = match domain::create(ctx, &resolved.uid, mirror).await {
+            let confirmed = match reauth::confirm_access_change(ctx, headers, &form.reauth, locale).await {
+                Ok(confirmed) => confirmed,
+                Err(message) => return Ok(FlashOutcome::Invalid(message)),
+            };
+            let created = domain::create(ctx, &resolved.uid, mirror).await;
+            confirmed.give_back_unless(ctx, created.is_ok()).await;
+            let created = match created {
                 Ok(created) => created,
                 Err(e) => return Ok(FlashOutcome::Invalid(e.to_string())),
             };
@@ -197,10 +200,13 @@ pub(super) async fn save_mirror(
             if let Err(message) = apply_numbers(&mut mirror, form, locale) {
                 return Ok(FlashOutcome::Invalid(message));
             }
-            if let Err(message) = reauth::confirm_access_change(ctx, headers, &form.reauth, locale).await {
-                return Ok(FlashOutcome::Invalid(message));
-            }
-            let cas = match domain::update(ctx, &resolved.uid, &mirror, &form.mirror_etag).await {
+            let confirmed = match reauth::confirm_access_change(ctx, headers, &form.reauth, locale).await {
+                Ok(confirmed) => confirmed,
+                Err(message) => return Ok(FlashOutcome::Invalid(message)),
+            };
+            let updated = domain::update(ctx, &resolved.uid, &mirror, &form.mirror_etag).await;
+            confirmed.give_back_unless(ctx, matches!(updated, Ok(Cas::Ok))).await;
+            let cas = match updated {
                 Ok(cas) => cas,
                 Err(e) if e.downcast_ref::<domain::HostChangedTokenRequired>().is_some() => {
                     return Ok(FlashOutcome::Invalid(
@@ -253,6 +259,8 @@ pub(super) async fn save_mirror(
                 return Err(AppError::not_found(anyhow::anyhow!("no such mirror")));
             };
             gitquarry_core::domain::release::require_unarchived(resolved, locale).await?;
+            // The code stays spent however it ends: a run that fails may have
+            // written to the remote already.
             if let Err(message) = reauth::confirm_access_change(ctx, headers, &form.reauth, locale).await {
                 return Ok(FlashOutcome::Invalid(message));
             }

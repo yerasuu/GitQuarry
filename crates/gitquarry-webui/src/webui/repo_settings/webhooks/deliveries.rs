@@ -83,10 +83,13 @@ pub(in super::super) async fn redeliver(
     let Ok(delivery_id) = form.delivery_id.parse::<DeliveryId>() else {
         return FlashOutcome::Invalid(t::unknown_delivery(locale));
     };
-    if let Err(message) = reauth::confirm_access_change(ctx, headers, &form.reauth, locale).await {
-        return FlashOutcome::Invalid(message);
-    }
-    let message = match delivery::redeliver(ctx, &resolved.uid, &webhook_id, &delivery_id).await {
+    let confirmed = match reauth::confirm_access_change(ctx, headers, &form.reauth, locale).await {
+        Ok(confirmed) => confirmed,
+        Err(message) => return FlashOutcome::Invalid(message),
+    };
+    let queued = delivery::redeliver(ctx, &resolved.uid, &webhook_id, &delivery_id).await;
+    confirmed.give_back_unless(ctx, queued.is_ok()).await;
+    let message = match queued {
         Ok(_) => {
             gitquarry_core::storage::audit::record(
                 ctx.backend().as_ref(),

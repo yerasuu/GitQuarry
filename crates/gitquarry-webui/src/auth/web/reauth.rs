@@ -19,6 +19,41 @@ use gitquarry_wire::without_contents;
 use maud::{Html, html};
 use std::borrow::Cow;
 
+/// What a confirmation cost: a 2FA code, which counts only once, or nothing.
+///
+/// The code stays spent unless the caller gives it back, which it does when the
+/// change it was typed for wrote nothing: the next one is up to half a minute
+/// away. Never when something was written, or may have been outside the bucket:
+/// the code would confirm a second change.
+#[derive(Default)]
+#[must_use = "the code stays spent unless it is given back"]
+pub(crate) struct Confirmed(Option<SpentCode>);
+
+struct SpentCode {
+    username: String,
+    step: u64,
+}
+
+impl Confirmed {
+    /// Lets the code be used again, as far as the bucket lets it: one that can't
+    /// be given back stays spent.
+    pub(crate) async fn give_back(self, ctx: &AppContext) {
+        let Some(SpentCode { username, step }) = self.0 else {
+            return;
+        };
+        if let Err(e) = domain::user::return_totp_step(ctx, &username, step).await {
+            tracing::warn!(target: "webui::reauth", error = %without_contents(&e), "couldn't give a 2FA code back");
+        }
+    }
+
+    /// [`Self::give_back`] unless the change was `made`.
+    pub(crate) async fn give_back_unless(self, ctx: &AppContext, made: bool) {
+        if !made {
+            self.give_back(ctx).await;
+        }
+    }
+}
+
 /// The account password or a live code of a finished 2FA enrolment, whichever
 /// the user has handy. A pending enrolment's secret proves nothing: whoever
 /// started it has read it. A code is spent by this, as it is by a sign-in.
@@ -27,19 +62,22 @@ async fn require_reauth(
     me: &User,
     attempt: &str,
     locale: Locale,
-) -> Result<EditedBy<'static>, String> {
+) -> Result<(EditedBy<'static>, Confirmed), String> {
     if let Some(hash) = me.password_hash.as_deref()
         && !attempt.is_empty()
         && gitquarry_core::auth::password::verify_password(attempt, hash).await
     {
-        return Ok(EditedBy::Password);
+        return Ok((EditedBy::Password, Confirmed::default()));
     }
     let secret = me.totp_secret.as_deref().filter(|_| me.totp_enabled);
     let Some(step) = secret.and_then(|s| totp::matching_step(s, attempt)) else {
         return Err(gitquarry_i18n::shared::auth::wrong_password_or_code(locale));
     };
     match domain::user::record_totp_step(ctx, &me.username, step).await {
-        Ok(true) => Ok(EditedBy::SecondFactor),
+        Ok(true) => {
+            let username = me.username.clone();
+            Ok((EditedBy::SecondFactor, Confirmed(Some(SpentCode { username, step }))))
+        }
         Ok(false) => Err(gitquarry_i18n::shared::auth::code_already_used(locale)),
         Err(e) => {
             tracing::error!(target: "webui::reauth", error = %without_contents(&e), "couldn't spend a 2FA code");
@@ -60,16 +98,16 @@ async fn require_reauth_throttled(
     me: &User,
     attempt: &str,
     locale: Locale,
-) -> Result<EditedBy<'static>, String> {
+) -> Result<(EditedBy<'static>, Confirmed), String> {
     // No per-client limit: the caller is already an authenticated session,
     // so the account's own bucket is the one that matters.
     match ctx.login_attempts.begin(None, &me.username) {
         Attempt::After(wait) => tokio::time::sleep(wait).await,
         Attempt::Refused => return Err(gitquarry_i18n::shared::auth::too_many_failed_attempts(locale)),
     }
-    let by = require_reauth(ctx, me, attempt, locale).await?;
+    let confirmed = require_reauth(ctx, me, attempt, locale).await?;
     ctx.login_attempts.succeeded(None, &me.username);
-    Ok(by)
+    Ok(confirmed)
 }
 
 /// [`confirm_identity`] in front of a change to what the account is known by: a
@@ -78,6 +116,9 @@ async fn require_reauth_throttled(
 /// with nothing to confirm with is refused as well rather than let through.
 /// Where such an account gets its first credential is a sign-in through its
 /// provider, or an administrator.
+///
+/// A caller whose change then writes nothing gives back what it cost
+/// ([`Confirmed::give_back`]).
 ///
 /// # Errors
 ///
@@ -88,11 +129,11 @@ pub(crate) async fn confirm_credential_change(
     me: &User,
     attempt: &str,
     locale: Locale,
-) -> Result<(), String> {
+) -> Result<Confirmed, String> {
     let means = Means::of(ctx, me).await;
-    confirm_identity(ctx, headers, me, means, attempt.trim(), locale)
+    confirm_at_a_cost(ctx, headers, me, means, attempt.trim(), locale)
         .await
-        .map(drop)
+        .map(|(_by, confirmed)| confirmed)
         .map_err(|why| why.message(means, security::reauth_asks, locale))
 }
 
@@ -111,9 +152,9 @@ pub(crate) async fn confirm_access_change(
     headers: &HeaderMap,
     attempt: &str,
     locale: Locale,
-) -> Result<(), String> {
+) -> Result<Confirmed, String> {
     if bootstrapping(ctx, headers).await {
-        return Ok(());
+        return Ok(Confirmed::default());
     }
     let Some(me) = login::current_user(ctx, headers).await else {
         return Err(gitquarry_i18n::shared::auth::account_no_longer_exists(locale));
@@ -198,6 +239,20 @@ pub(super) async fn confirm_identity(
     attempt: &str,
     locale: Locale,
 ) -> Result<EditedBy<'static>, Unconfirmed> {
+    confirm_at_a_cost(ctx, headers, me, means, attempt, locale)
+        .await
+        .map(|(by, _spent)| by)
+}
+
+/// [`confirm_identity`], with what it cost.
+async fn confirm_at_a_cost(
+    ctx: &AppContext,
+    headers: &HeaderMap,
+    me: &User,
+    means: Means,
+    attempt: &str,
+    locale: Locale,
+) -> Result<(EditedBy<'static>, Confirmed), Unconfirmed> {
     if means.secret {
         // Not a wrong answer, so it doesn't count towards the lockout.
         if attempt.is_empty() {
@@ -208,13 +263,13 @@ pub(super) async fn confirm_identity(
             .map_err(Unconfirmed::Refused);
     }
     if means.oidc && login::recently_signed_in_by_oidc(ctx, headers) {
-        return Ok(EditedBy::Oidc);
+        return Ok((EditedBy::Oidc, Confirmed::default()));
     }
     if !means.passkey || attempt.is_empty() {
         return Err(Unconfirmed::Asks);
     }
     if passkey::spend_proof(ctx, headers, me, attempt) {
-        Ok(EditedBy::Passkey)
+        Ok((EditedBy::Passkey, Confirmed::default()))
     } else {
         Err(Unconfirmed::Refused(
             gitquarry_i18n::shared::auth::no_passkey_ceremony_in_progress(locale),

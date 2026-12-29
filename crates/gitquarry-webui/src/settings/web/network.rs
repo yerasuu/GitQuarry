@@ -1,6 +1,7 @@
 //! `/_settings/network`.
 
 use super::{Applies, field, is_async, render_page, require_admin, save, saved_in_bucket_prose};
+use crate::auth::web::reauth::Confirmed;
 use crate::webui::PreEscaped;
 use crate::webui::{
     AppError, Flash, State_, csrf_field, effective_locale, non_empty, render_flash, require_csrf, settings_section,
@@ -87,7 +88,16 @@ pub(crate) async fn handler_settings_network_post(
         public_url: non_empty(form.public_url),
     };
     let changed = change.apply(current.clone());
-    let (settings, saved) = save(&ctx, &headers, "network", &current, changed, etag.as_deref(), locale).await?;
+    let (settings, saved) = save(
+        &ctx,
+        &headers,
+        "network",
+        (&current, etag.as_deref()),
+        changed,
+        Confirmed::default(),
+        locale,
+    )
+    .await?;
     let notice = gitquarry_i18n::web::settings::settings_saved_restart(locale);
     let flash = saved.as_ref().map_or_else(|e| Flash::Err(e), |()| Flash::Ok(&notice));
     let content = render_network_page(&settings, &csrf_field(&headers), Some(flash), locale);

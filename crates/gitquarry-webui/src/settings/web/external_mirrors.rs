@@ -1,6 +1,7 @@
 //! `/_settings/external-mirrors`.
 
 use super::{Applies, is_async, render_page, require_admin, save, saved_in_bucket_prose};
+use crate::auth::web::reauth::Confirmed;
 use crate::webui::PreEscaped;
 use crate::webui::{
     AppError, Flash, State_, csrf_field, effective_locale, render_flash, require_csrf, settings_section,
@@ -85,9 +86,9 @@ pub(crate) async fn handler_settings_external_mirrors_post(
         &ctx,
         &headers,
         "external_mirrors",
-        &current,
+        (&current, etag.as_deref()),
         changed,
-        etag.as_deref(),
+        Confirmed::default(),
         locale,
     )
     .await?;

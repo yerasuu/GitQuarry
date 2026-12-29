@@ -98,10 +98,13 @@ pub(super) async fn save_publish_mirror(
                 Ok(mirror) => mirror,
                 Err(msg) => return Ok((FlashOutcome::Invalid(msg), None)),
             };
-            if let Err(message) = reauth::confirm_access_change(ctx, headers, &form.reauth, locale).await {
-                return Ok((FlashOutcome::Invalid(message), None));
-            }
-            match publish::create(ctx, &resolved.uid, mirror).await {
+            let confirmed = match reauth::confirm_access_change(ctx, headers, &form.reauth, locale).await {
+                Ok(confirmed) => confirmed,
+                Err(message) => return Ok((FlashOutcome::Invalid(message), None)),
+            };
+            let created = publish::create(ctx, &resolved.uid, mirror).await;
+            confirmed.give_back_unless(ctx, created.is_ok()).await;
+            match created {
                 Ok(created) => {
                     audit("publish_mirror.add", created.display_name()).await;
                     Ok((FlashOutcome::Ok(t::added(locale)), None))
@@ -121,13 +124,16 @@ pub(super) async fn save_publish_mirror(
                 Ok(mirror) => mirror,
                 Err(msg) => return Ok((FlashOutcome::Invalid(msg), None)),
             };
-            if let Err(message) = reauth::confirm_access_change(ctx, headers, &form.reauth, locale).await {
-                return Ok((FlashOutcome::Invalid(message), None));
-            }
+            let confirmed = match reauth::confirm_access_change(ctx, headers, &form.reauth, locale).await {
+                Ok(confirmed) => confirmed,
+                Err(message) => return Ok((FlashOutcome::Invalid(message), None)),
+            };
             // The etag the browser loaded the form with, so an edit that
             // landed in between is a conflict rather than silently lost.
             let bumped = mirror.filter_epoch != existing_epoch;
-            match publish::update(ctx, &resolved.uid, &mirror, &form.publish_mirror_etag).await {
+            let updated = publish::update(ctx, &resolved.uid, &mirror, &form.publish_mirror_etag).await;
+            confirmed.give_back_unless(ctx, matches!(updated, Ok(Cas::Ok))).await;
+            match updated {
                 Ok(Cas::Ok) if bumped => {
                     audit(
                         "publish_mirror.epoch_bump",
@@ -175,6 +181,8 @@ pub(super) async fn save_publish_mirror(
                 return Err(AppError::not_found(anyhow::anyhow!("no such publish mirror")));
             };
             gitquarry_core::domain::release::require_unarchived(resolved, locale).await?;
+            // The code stays spent however it ends: a run that fails may have
+            // written to the remote already.
             if let Err(message) = reauth::confirm_access_change(ctx, headers, &form.reauth, locale).await {
                 return Ok((FlashOutcome::Invalid(message), None));
             }

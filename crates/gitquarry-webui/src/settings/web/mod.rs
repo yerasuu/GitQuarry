@@ -16,6 +16,7 @@ mod network;
 mod oidc;
 
 use crate::auth::web::login;
+use crate::auth::web::reauth::Confirmed;
 use crate::webui::{AppError, admin_header, effective_locale, federation_ui_active, layout_for_viewer};
 use axum::http::HeaderMap;
 use axum::response::{IntoResponse, Redirect, Response};
@@ -227,24 +228,27 @@ fn is_async(headers: &HeaderMap) -> bool {
     headers.contains_key(crate::webui::ASYNC_HEADER)
 }
 
-/// Stores a changed `section` and records it with the names of the fields that
-/// differ from `before`, as `gitquarry settings` does. Returns the settings to
-/// show, which are the refused ones when it was refused so the form keeps what
-/// was typed, and the text of why nothing was saved.
+/// Stores a changed `section` over the settings read at `etag` and records it
+/// with the names of the fields that differ from `before`, as `gitquarry
+/// settings` does. Returns the settings to show, which are the refused ones when
+/// it was refused so the form keeps what was typed, and the text of why nothing
+/// was saved. What `confirmed` cost is given back if nothing was.
 async fn save(
     ctx: &AppContext,
     headers: &HeaderMap,
     section: &str,
-    before: &ServerSettings,
+    (before, etag): (&ServerSettings, Option<&str>),
     changed: Result<ServerSettings, server_settings::Refused>,
-    etag: Option<&str>,
+    confirmed: Confirmed,
     locale: gitquarry_i18n::Locale,
 ) -> Result<(ServerSettings, Result<(), String>), AppError> {
     let settings = match changed {
         Ok(settings) => settings,
         Err(refused) => return Ok((*refused.unsaved, Err(refused.error.text(locale)))),
     };
-    let saved = match storage::settings::put_settings(ctx.backend().as_ref(), &settings, etag, &ctx.cipher).await? {
+    let stored = storage::settings::put_settings(ctx.backend().as_ref(), &settings, etag, &ctx.cipher).await;
+    confirmed.give_back_unless(ctx, matches!(stored, Ok(Cas::Ok))).await;
+    let saved = match stored? {
         Cas::Ok => {
             let fields = server_settings::changed_fields(before, &settings)?;
             if !fields.is_empty() {

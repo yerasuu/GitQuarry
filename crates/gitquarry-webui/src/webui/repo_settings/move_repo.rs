@@ -118,9 +118,10 @@ pub(super) async fn move_repo(
             .map_err(anyhow::Error::new)?;
     }
 
-    if let Err(message) = reauth::confirm_access_change(ctx, headers, &form.reauth, locale).await {
-        return Ok(Err(message));
-    }
+    let confirmed = match reauth::confirm_access_change(ctx, headers, &form.reauth, locale).await {
+        Ok(confirmed) => confirmed,
+        Err(message) => return Ok(Err(message)),
+    };
     let renamed = domain::repo::rename(
         ctx,
         resolved,
@@ -135,6 +136,8 @@ pub(super) async fn move_repo(
         Ok(renamed) => renamed.clone(),
         Err(e) => domain::repo::MoveUnsettled::of(e).map(|moved| format!("{new_name}{}", moved.audit_note())),
     };
+    // Nothing to audit is a repo that wasn't moved.
+    confirmed.give_back_unless(ctx, audited.is_some()).await;
     let actor = me.map_or("", |me| me.username.as_str());
     if let Some(detail) = audited {
         audit::record(

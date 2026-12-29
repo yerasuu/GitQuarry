@@ -479,3 +479,34 @@ async fn a_form_core_refuses_comes_back_as_typed_and_changes_nothing() {
     assert_eq!(acme.access_level, Peer::default().access_level);
     assert_eq!(acme.rate_limit_override, None);
 }
+
+/// Refused by federation itself, once core let it through.
+#[tokio::test]
+async fn a_link_that_fails_keeps_what_was_typed() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = federation_state(dir.path(), "http://127.0.0.1:1");
+    put_peer(&state, "acme").await;
+
+    for (web, kept) in [
+        ("https%3A%2F%2Fnew.example", r#"value="https://new.example""#),
+        ("ftp%3A%2F%2Fnew.example", r#"value="ftp://new.example""#),
+    ] {
+        let typed = format!("action=add_peer&name=acme&web_base_url={web}&git_base_url=ssh%3A%2F%2Fgit%40new.example");
+        let html = post(&state, &typed).await;
+        assert!(html.contains("flash-warn"), "{html}");
+        let add = forms(&html, "add_peer")[0];
+        for value in [r#"value="acme""#, kept, r#"value="ssh://git@new.example""#] {
+            assert!(add.contains(value), "{value}: {add}");
+        }
+    }
+
+    let secret = "action=add_peer&name=acme&web_base_url=https%3A%2F%2Fme%3As3cr3t%40new.example\
+                  &git_base_url=https%3A%2F%2Fnew.example";
+    assert!(!post(&state, secret).await.contains("s3cr3t"));
+
+    let html = post(&state, "action=set_rate_limit&name=acme&rate_limit=lots").await;
+    assert!(forms(&html, "set_rate_limit")[0].contains(r#"value="lots""#), "{html}");
+    let html = post(&state, "action=set_rate_limit&name=acme&rate_limit=90").await;
+    assert!(!html.contains("flash-warn"), "{html}");
+    assert!(!forms(&html, "add_peer")[0].contains(r#"value="acme""#), "{html}");
+}

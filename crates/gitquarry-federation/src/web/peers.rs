@@ -133,6 +133,16 @@ pub(crate) struct PeersForm {
     of: String,
 }
 
+impl PeersForm {
+    /// The action whose form this one is shown again in.
+    fn refused_action(&self) -> &str {
+        match self.action.as_str() {
+            "redisplay" => &self.of,
+            refused => refused,
+        }
+    }
+}
+
 pub(crate) async fn handler_peers_post(
     State(state): State_,
     headers: HeaderMap,
@@ -293,7 +303,8 @@ pub(crate) async fn handler_peers_post(
     };
     // Whatever became of it: one that failed half-way may have changed a peer.
     state.forget_peers().await;
-    let page = peers_page(&state, &headers, message, None, &t::change_saved(locale)).await;
+    let refused = message.is_some().then_some(&form);
+    let page = peers_page(&state, &headers, message, refused, &t::change_saved(locale)).await;
     match &done {
         Some(note) => with_audit(page, note),
         None => page,
@@ -524,7 +535,7 @@ fn render_page(
     locale: Locale,
 ) -> String {
     let csrf = escape_html(csrf);
-    let refused = |action: &str| refused.filter(|form| form.of == action);
+    let refused = |action: &str| refused.filter(|form| form.refused_action() == action);
     let adding = refused("add_peer");
     let typed = |field: fn(&PeersForm) -> &String| adding.map_or_else(String::new, |form| escape_html(field(form)));
     // One with a credential in it is refused too, and nothing secret comes back.

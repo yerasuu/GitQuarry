@@ -116,19 +116,28 @@ pub(crate) async fn handler_settings_oidc_post(
         redirect_base_url: non_empty(form.oidc_redirect_base_url),
     };
     let changed = change.apply(current.clone());
-    let unconfirmed = if changed.is_ok() {
-        reauth::confirm_access_change(&ctx, &headers, &form.reauth, locale)
-            .await
-            .err()
+    let confirmed = if changed.is_ok() {
+        reauth::confirm_access_change(&ctx, &headers, &form.reauth, locale).await
     } else {
-        None
+        Ok(reauth::Confirmed::default())
     };
-    let (settings, saved) = match (unconfirmed, changed) {
+    let (settings, saved) = match (confirmed, changed) {
         // The page can't give a typed secret back, so an async form is left as
         // it is: saved again without it, the secret would stay the former one.
-        (Some(message), _) if is_async(&headers) => return Err(AppError::bad_request(anyhow::anyhow!(message))),
-        (Some(message), Ok(typed)) => (typed, Err(message)),
-        (_, changed) => save(&ctx, &headers, "oidc", &current, changed, etag.as_deref(), locale).await?,
+        (Err(message), _) if is_async(&headers) => return Err(AppError::bad_request(anyhow::anyhow!(message))),
+        (Err(message), typed) => (typed.unwrap_or_else(|refused| *refused.unsaved), Err(message)),
+        (Ok(confirmed), changed) => {
+            save(
+                &ctx,
+                &headers,
+                "oidc",
+                (&current, etag.as_deref()),
+                changed,
+                confirmed,
+                locale,
+            )
+            .await?
+        }
     };
     let notice = gitquarry_i18n::web::settings::settings_saved_restart(locale);
     let flash = saved.as_ref().map_or_else(|e| Flash::Err(e), |()| Flash::Ok(&notice));

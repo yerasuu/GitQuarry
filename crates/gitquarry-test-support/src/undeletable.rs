@@ -1,11 +1,12 @@
 //! A bucket that behaves like S3 where a local one doesn't: it can refuse a
-//! delete, and it has no native transactions.
+//! delete or a write, and it has no native transactions.
 
 use gitquarry_core::app::AppContext;
 use gitquarry_core::storage::{Backend, Cas};
 use s3db::{CacheConfig, CachedBackend, DeleteOutcome};
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// The bucket it wraps, except that a key starting with the given prefix is
 /// never deleted: the delete answers as the S3 driver does when the bucket
@@ -17,6 +18,8 @@ pub struct Undeletable {
     prefix: String,
     /// A conditional write under this prefix always loses its race.
     contested: Option<String>,
+    /// A conditional write under this prefix fails while the flag is up.
+    failing: Option<(String, Arc<AtomicBool>)>,
 }
 
 impl Undeletable {
@@ -25,6 +28,7 @@ impl Undeletable {
             inner,
             prefix: prefix.to_string(),
             contested: None,
+            failing: None,
         })
     }
 
@@ -35,6 +39,22 @@ impl Undeletable {
             inner,
             prefix: "no key starts like this".to_string(),
             contested: Some(prefix.to_string()),
+            failing: None,
+        })
+    }
+
+    /// The bucket it wraps, except that every write under `prefix` fails.
+    pub fn failing(inner: Arc<dyn Backend>, prefix: &str) -> Arc<dyn Backend> {
+        Self::failing_while(inner, prefix, Arc::new(AtomicBool::new(true)))
+    }
+
+    /// [`Self::failing`], only while `down` is set.
+    pub fn failing_while(inner: Arc<dyn Backend>, prefix: &str, down: Arc<AtomicBool>) -> Arc<dyn Backend> {
+        Arc::new(Undeletable {
+            inner,
+            prefix: "no key starts like this".to_string(),
+            contested: None,
+            failing: Some((prefix.to_string(), down)),
         })
     }
 
@@ -70,6 +90,12 @@ impl Backend for Undeletable {
     async fn put_cas(&self, key: &str, body: Vec<u8>, expected_etag: Option<&str>) -> anyhow::Result<Cas> {
         if self.contested.as_ref().is_some_and(|prefix| key.starts_with(prefix)) {
             return Ok(Cas::Conflict);
+        }
+        if let Some((prefix, down)) = &self.failing
+            && key.starts_with(prefix)
+            && down.load(Ordering::SeqCst)
+        {
+            anyhow::bail!("write of {key} refused");
         }
         self.inner.put_cas(key, body, expected_etag).await
     }

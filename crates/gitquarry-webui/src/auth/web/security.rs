@@ -226,21 +226,28 @@ pub(crate) async fn handler_security_post(
             if form.password != form.password_confirm {
                 fail!(gitquarry_i18n::web::auth::security::password_mismatch(locale));
             }
-            if let Err(e) = reauth::confirm_credential_change(&ctx, &headers, &me, &form.reauth, locale).await {
-                fail!(e);
-            }
-            match domain::user::set_password(&ctx, &me.username, non_empty(form.password.clone()).as_deref(), locale)
-                .await
-            {
+            let confirmed = match reauth::confirm_credential_change(&ctx, &headers, &me, &form.reauth, locale).await {
+                Ok(confirmed) => confirmed,
+                Err(e) => fail!(e),
+            };
+            let password = non_empty(form.password.clone());
+            let set = domain::user::set_password(&ctx, &me.username, password.as_deref(), locale).await;
+            confirmed.give_back_unless(&ctx, matches!(set, Ok(Cas::Ok))).await;
+            match set {
                 Ok(cas) => cas,
                 Err(e) => fail!(e.to_string()),
             }
         }
         "enable_totp" => {
-            if let Err(e) = reauth::confirm_credential_change(&ctx, &headers, &me, &form.reauth, locale).await {
-                fail!(e);
-            }
-            match domain::user::enable_totp(&ctx, &me.username, locale).await {
+            let confirmed = match reauth::confirm_credential_change(&ctx, &headers, &me, &form.reauth, locale).await {
+                Ok(confirmed) => confirmed,
+                Err(e) => fail!(e),
+            };
+            let enabled = domain::user::enable_totp(&ctx, &me.username, locale).await;
+            confirmed
+                .give_back_unless(&ctx, matches!(enabled, Ok((Cas::Ok, _))))
+                .await;
+            match enabled {
                 Ok((cas, secret)) => {
                     if cas == Cas::Ok {
                         pending = Some(Pending::start(&ctx, &headers, &me, secret)?);
@@ -263,19 +270,29 @@ pub(crate) async fn handler_security_post(
             }
         }
         "disable_totp" => {
-            if let Err(e) = reauth::confirm_credential_change(&ctx, &headers, &me, &form.totp_code, locale).await {
-                fail!(e);
-            }
-            match domain::user::disable_totp(&ctx, &me.username, locale).await {
+            let confirmed = match reauth::confirm_credential_change(&ctx, &headers, &me, &form.totp_code, locale).await
+            {
+                Ok(confirmed) => confirmed,
+                Err(e) => fail!(e),
+            };
+            let disabled = domain::user::disable_totp(&ctx, &me.username, locale).await;
+            confirmed.give_back_unless(&ctx, matches!(disabled, Ok(Cas::Ok))).await;
+            match disabled {
                 Ok(cas) => cas,
                 Err(e) => fail!(e.to_string()),
             }
         }
         "regenerate_recovery_codes" => {
-            if let Err(e) = reauth::confirm_credential_change(&ctx, &headers, &me, &form.totp_code, locale).await {
-                fail!(e);
-            }
-            match domain::user::regenerate_recovery_codes(&ctx, &me.username, locale).await {
+            let confirmed = match reauth::confirm_credential_change(&ctx, &headers, &me, &form.totp_code, locale).await
+            {
+                Ok(confirmed) => confirmed,
+                Err(e) => fail!(e),
+            };
+            let regenerated = domain::user::regenerate_recovery_codes(&ctx, &me.username, locale).await;
+            confirmed
+                .give_back_unless(&ctx, matches!(regenerated, Ok((Cas::Ok, _))))
+                .await;
+            match regenerated {
                 Ok((cas, codes)) => {
                     revealed_recovery_codes = Some(codes);
                     cas

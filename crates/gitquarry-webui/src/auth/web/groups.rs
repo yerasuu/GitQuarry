@@ -383,10 +383,13 @@ async fn apply_groups_action(
                     gitquarry_i18n::shared::auth::only_admin_deletes_groups(locale)
                 )));
             }
-            if let Err(message) = reauth::confirm_credential_change(ctx, headers, me, &form.reauth, locale).await {
-                return Ok(Err(message));
-            }
+            let confirmed = match reauth::confirm_credential_change(ctx, headers, me, &form.reauth, locale).await {
+                Ok(confirmed) => confirmed,
+                Err(message) => return Ok(Err(message)),
+            };
+            // One that fails leaves the group as it was.
             if let Err(e) = domain::group::delete(ctx, &form.name, locale).await {
+                confirmed.give_back(ctx).await;
                 return Ok(Err(e.to_string()));
             }
             Ok(Ok(Cas::Ok))
@@ -436,15 +439,21 @@ async fn apply_groups_action(
             let Some(mut group) = group else {
                 return Ok(Err(gitquarry_i18n::shared::auth::group_not_found(locale, &form.name)));
             };
-            let member = match apply_group_action(ctx, headers, me, &mut group, form, locale).await {
+            let mut confirmed = reauth::Confirmed::default();
+            let member = match apply_group_action(ctx, headers, me, &mut group, form, &mut confirmed, locale).await {
                 Ok(member) => member,
-                Err(msg) => return Ok(Err(msg)),
+                Err(msg) => {
+                    confirmed.give_back(ctx).await;
+                    return Ok(Err(msg));
+                }
             };
             let etag = etag.as_deref();
-            Ok(Ok(match member {
-                Some(member) => domain::group::put_member_change(ctx, &group, etag, &member).await?,
-                None => access::put_group(ctx.backend().as_ref(), &ctx.cipher, &group, etag).await?,
-            }))
+            let saved = match member {
+                Some(member) => domain::group::put_member_change(ctx, &group, etag, &member).await,
+                None => access::put_group(ctx.backend().as_ref(), &ctx.cipher, &group, etag).await,
+            };
+            confirmed.give_back_unless(ctx, matches!(saved, Ok(Cas::Ok))).await;
+            Ok(Ok(saved?))
         }
         other => Ok(Err(gitquarry_i18n::shared::unknown_action(locale, other))),
     }
@@ -453,13 +462,16 @@ async fn apply_groups_action(
 /// The three actions [`apply_groups_action`] already confirmed `me` may run
 /// on this group (`Owner` member or global admin) — split out so that
 /// permission check has exactly one call site to get right, not one per
-/// action arm. Answers the member whose tier changed, if anyone's did.
+/// action arm. Answers the member whose tier changed, if anyone's did, and
+/// leaves in `confirmed` what the confirmation cost, also when it is refused
+/// afterwards.
 async fn apply_group_action(
     ctx: &gitquarry_core::app::AppContext,
     headers: &HeaderMap,
     me: &User,
     group: &mut Group,
     form: &GroupsForm,
+    confirmed: &mut reauth::Confirmed,
     locale: gitquarry_i18n::Locale,
 ) -> Result<Option<Uid>, String> {
     match form.action.as_str() {
@@ -472,7 +484,7 @@ async fn apply_group_action(
             domain::user::check_named_user(ctx, me, &form.username, locale)
                 .await
                 .map_err(|e| e.to_string())?;
-            reauth::confirm_credential_change(ctx, headers, me, &form.reauth, locale).await?;
+            *confirmed = reauth::confirm_credential_change(ctx, headers, me, &form.reauth, locale).await?;
             domain::group::set_member(ctx, group, &form.username, &form.perm, locale)
                 .await
                 .map(Some)
@@ -483,12 +495,12 @@ async fn apply_group_action(
             let Some(uid) = members.keys().find(|uid| uid.as_str() == form.member_uid) else {
                 return Err(gitquarry_i18n::shared::cas_conflict(locale));
             };
-            reauth::confirm_credential_change(ctx, headers, me, &form.reauth, locale).await?;
+            *confirmed = reauth::confirm_credential_change(ctx, headers, me, &form.reauth, locale).await?;
             domain::group::drop_member(group, uid);
             Ok(Some(uid.clone()))
         }
         "remove_member" => {
-            reauth::confirm_credential_change(ctx, headers, me, &form.reauth, locale).await?;
+            *confirmed = reauth::confirm_credential_change(ctx, headers, me, &form.reauth, locale).await?;
             domain::group::remove_member(ctx, group, &form.username)
                 .await
                 .map_err(|e| e.to_string())

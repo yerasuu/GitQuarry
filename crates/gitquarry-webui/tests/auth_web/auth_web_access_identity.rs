@@ -5,15 +5,21 @@
 use super::auth_web_pat_identity::{Env, email, sign_in_link};
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
-use gitquarry_core::auth::entities::Permission;
+use gitquarry_core::app::AppContext;
+use gitquarry_core::auth::entities::{Permission, User, UserIndexes};
 use gitquarry_core::auth::{access, domain};
+use gitquarry_core::storage::Backend;
 use gitquarry_core::storage::entities::{ServerSettings, Visibility};
 use gitquarry_core::storage::settings;
 use gitquarry_i18n::Locale::En;
 use gitquarry_test_support::authenticator::live_code;
-use gitquarry_test_support::{PASSWORD, Session, send};
+use gitquarry_test_support::interrupted::{Before, Interrupted};
+use gitquarry_test_support::undeletable::Undeletable;
+use gitquarry_test_support::{PASSWORD, Session, ctx, send};
 use gitquarry_wire::time::unix_secs;
 use serde_json::{Value, json};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 const USERS: &str = "/_users";
 const PUBKEY: &str = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIK787z0ABFAXS4w2j6x8H+c/+hhOEFYZwauXxV9nstMy alice@laptop";
@@ -672,4 +678,139 @@ async fn no_kind_of_admin_moves_the_backups_unconfirmed() {
     let oidc = env.session("oidc", Some(recent)).await;
     submit(&env, &oidc, "/_settings/backup", &nowhere, "").await;
     assert_eq!(dest().await, None);
+}
+
+/// The code of `code` still counts, which the bucket says and a page wouldn't
+/// until it is typed again.
+async fn assert_unspent(env: &Env, step: u64, after: &str) {
+    assert!(env.user("code").await.totp_last_step < step, "spent by {after}");
+}
+
+/// The next one is up to half a minute away, for a change the bucket didn't
+/// take or that was refused once confirmed.
+#[tokio::test]
+async fn a_code_counts_again_when_its_change_wrote_nothing() {
+    let env = admins().await;
+    let owner = env.user("code").await.uid;
+    let _ = domain::group::create(&env.ctx, "acme", None, owner, None, En)
+        .await
+        .unwrap()
+        .unwrap();
+    let repo = gitquarry_core::domain::repo::create(&env.ctx, "acme/site", None, None, None, Visibility::Private)
+        .await
+        .unwrap()
+        .unwrap();
+    let config = format!("repos/{}/.conf/config.json", repo.uid);
+    let secret = env.set_totp("code", true).await;
+    let code = live_code(&secret);
+    let step = gitquarry_auth_crypto::totp::matching_step(&secret, &code).unwrap();
+    let session = env.session("code", None).await;
+
+    let refusals = [
+        (
+            USERS,
+            &[("user_action", "toggle_federation_moderator"), ("username", "other")][..],
+        ),
+        (
+            "/_groups",
+            &[
+                ("group_action", "set_member"),
+                ("name", "acme"),
+                ("username", "other"),
+                ("perm", "guest"),
+            ],
+        ),
+        ("/_settings/backup", &[("backup_dest", "/srv/copies"), ("keep", "3")]),
+        (
+            "/_settings/oidc",
+            &[("oidc_redirect_base_url", "https://git.example.com")],
+        ),
+        ("/acme/site", &[("visibility", "public")]),
+        (
+            "/acme/site",
+            &[("conf_action", "delete_repo"), ("confirm_name", "acme/site")],
+        ),
+        (
+            "/acme/site",
+            &[("conf_action", "set_perm"), ("username", "other"), ("perm", "guest")],
+        ),
+    ];
+    let broken = [Undeletable::contested, Undeletable::failing];
+    for (at, broken) in broken.into_iter().enumerate() {
+        let mut backend = Arc::clone(&env.ctx.backend);
+        for prefix in [".conf/users/other.json", ".conf/groups/", ".conf/global.json", &config] {
+            backend = broken(backend, prefix);
+        }
+        let scratch = tempfile::tempdir().unwrap();
+        let app = gitquarry_webui::webui::router(Arc::new(AppContext {
+            backend: backend as Arc<dyn Backend>,
+            cipher: Arc::clone(&env.ctx.cipher),
+            ..ctx(scratch.path())
+        }));
+        for (path, fields) in &refusals {
+            let fields = [fields, &[("reauth", code.as_str())][..]].concat();
+            let page = session.post(&app, path, &fields).await;
+            let refused = page.body.contains("flash-err") || !page.status.is_success();
+            assert!(refused, "{at} {fields:?}: {}", page.body);
+            assert!(
+                !page.body.contains("already been used"),
+                "{at} {fields:?}: {}",
+                page.body
+            );
+            assert_unspent(&env, step, &format!("{at} {fields:?}")).await;
+        }
+    }
+
+    // Refused by what is already there, with nothing wrong with the bucket.
+    let taken = [("keys_action", "add_pubkey"), ("pubkey", OTHERS_KEY)];
+    let html = submit(&env, &session, "/_account/keys", &taken, &code).await;
+    assert!(html.contains("flash-err"), "{html}");
+    assert_unspent(&env, step, "a key of somebody else").await;
+
+    let toggle = [("user_action", "toggle_federation_moderator"), ("username", "other")];
+    submit(&env, &session, USERS, &toggle, &code).await;
+    assert!(env.user("other").await.is_federation_moderator);
+    let html = submit(&env, &session, USERS, &toggle, &code).await;
+    assert!(html.contains("already been used"), "{html}");
+    assert!(env.user("other").await.is_federation_moderator, "a code spent twice");
+}
+
+/// The address is stored by the time its claim turns out not to be: the code
+/// would confirm a second change.
+#[tokio::test]
+async fn a_code_stays_spent_when_its_change_was_stored_and_not_settled() {
+    let env = admins().await;
+    let secret = env.set_totp("code", true).await;
+    let code = live_code(&secret);
+    let step = gitquarry_auth_crypto::totp::matching_step(&secret, &code).unwrap();
+    let session = env.session("code", None).await;
+    // The claim is made before the account is written, and confirmed after it.
+    let claim = User::EMAIL_INDEX.key("new@example.com").unwrap();
+    let down = Arc::new(AtomicBool::new(false));
+    let breaks = Arc::clone(&down);
+    let breaking = Arc::new(Interrupted::new(
+        Undeletable::failing_while(Arc::clone(&env.ctx.backend), &claim, down),
+        Before::Put,
+        ".conf/users/nothing.json",
+        async move { breaks.store(true, Ordering::SeqCst) },
+    ));
+    let scratch = tempfile::tempdir().unwrap();
+    let app = gitquarry_webui::webui::router(Arc::new(AppContext {
+        backend: Arc::clone(&breaking) as Arc<dyn Backend>,
+        cipher: Arc::clone(&env.ctx.cipher),
+        ..ctx(scratch.path())
+    }));
+
+    let fields = [
+        ("user_action", "set_email"),
+        ("username", "nothing"),
+        ("email", "new@example.com"),
+        ("reauth", code.as_str()),
+    ];
+    let page = session.post(&app, USERS, &fields).await;
+
+    assert!(breaking.happened().await);
+    assert!(page.body.contains("its claim couldn"), "{}", page.body);
+    assert_eq!(env.user("nothing").await.email.as_deref(), Some("new@example.com"));
+    assert_eq!(env.user("code").await.totp_last_step, step);
 }
