@@ -224,6 +224,9 @@ async fn the_comment_actions_are_icons_that_keep_their_names() {
     for name in ["edit", "delete"] {
         let control = &html[at(&html, &format!(r#"title="{name}"><svg"#))..];
         let label = format!(r#"<span class="sr-only">{name}</span>"#);
-        assert!(at(control, &label) < at(control, "</svg>") + "</svg>".len() + label.len(), "{html}");
+        assert!(
+            at(control, &label) < at(control, "</svg>") + "</svg>".len() + label.len(),
+            "{html}"
+        );
     }
 }
