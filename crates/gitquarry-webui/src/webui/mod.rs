@@ -236,6 +236,14 @@ fn tracker_routes(router: Router<Arc<AppContext>>, ctx: &Arc<AppContext>) -> Rou
             "/_issues/relations",
             axum::routing::post(repo::issues::handler_relations_post),
         )
+        .route(
+            "/_issues/subtasks",
+            axum::routing::post(repo::issues::handler_subtask_create_post),
+        )
+        .route(
+            "/_issues/subtasks/add",
+            axum::routing::post(repo::issues::handler_subtask_add_post),
+        )
         .route("/_issues/close", axum::routing::post(repo::issues::handler_close_post))
         .route(
             "/_issues/transition",

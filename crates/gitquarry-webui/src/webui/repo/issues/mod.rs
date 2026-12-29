@@ -24,6 +24,7 @@ use gitquarry_i18n::Locale;
 use gitquarry_i18n::web::repo::issues as t;
 use gitquarry_wire::tracker::{IssueStatus, IssueSummary};
 use maud::{Html, html};
+use subtasks::open_children;
 use templates::NewIssueTemplates;
 
 mod detail;
@@ -32,6 +33,7 @@ mod list;
 mod saved_filters;
 mod shortcuts;
 mod sidebar;
+mod subtasks;
 mod timeline;
 
 pub use detail::render_issue_detail;
@@ -213,5 +215,6 @@ pub(crate) use handlers::{
     handler_bulk_post, handler_close_post, handler_comment_delete_post, handler_comment_edit_post,
     handler_comment_post, handler_create_post, handler_edit_post, handler_field_post, handler_filter_delete_post,
     handler_filter_save_post, handler_issues_suggest, handler_lock_post, handler_pin_post, handler_preview_post,
-    handler_relations_post, handler_reopen_post, handler_task_post, handler_transition_post, handler_users_suggest,
+    handler_relations_post, handler_reopen_post, handler_subtask_add_post, handler_subtask_create_post,
+    handler_task_post, handler_transition_post, handler_users_suggest,
 };

@@ -16,6 +16,7 @@ mod webui_repo_issues_pin_lock;
 mod webui_repo_issues_relations;
 mod webui_repo_issues_saved_filters;
 mod webui_repo_issues_shortcuts;
+mod webui_repo_issues_subtasks;
 mod webui_repo_issues_tasks;
 mod webui_repo_issues_timeline;
 mod webui_repo_issues_workflow;

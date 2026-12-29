@@ -27,7 +27,7 @@ pub(crate) struct IssueRelationsForm {
     csrf: String,
 }
 
-fn parse_issue_number(raw: &str, locale: Locale) -> Result<u64, AppError> {
+pub(super) fn parse_issue_number(raw: &str, locale: Locale) -> Result<u64, AppError> {
     let trimmed = raw.trim();
     trimmed
         .strip_prefix('#')

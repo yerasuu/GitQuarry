@@ -120,7 +120,28 @@ msg!(level_mismatch_banner() {
 msg!(blocked_banner() { Locale::Es => "bloqueado por", Locale::En => "blocked by" });
 msg!(blocked_by_label() { Locale::Es => "bloqueado por", Locale::En => "blocked by" });
 msg!(blocks_label() { Locale::Es => "bloquea a", Locale::En => "blocks" });
-msg!(children_label() { Locale::Es => "issues hijos", Locale::En => "child issues" });
+msg!(subtasks_heading() { Locale::Es => "subtareas", Locale::En => "subtasks" });
+msg!(subtasks_progress(closed: usize, total: usize) {
+    Locale::Es => "{closed}/{total} cerradas",
+    Locale::En => "{closed}/{total} closed",
+});
+msg!(subtasks_points(closed: u64, total: u64) {
+    Locale::Es => "{closed}/{total} puntos",
+    Locale::En => "{closed}/{total} points",
+});
+msg!(subtask_blocked_badge() { Locale::Es => "bloqueada", Locale::En => "blocked" });
+msg!(subtask_title_label() { Locale::Es => "título de la subtarea", Locale::En => "subtask title" });
+msg!(subtask_create_button() { Locale::Es => "crear subtarea", Locale::En => "create subtask" });
+msg!(subtask_existing_label() { Locale::Es => "añadir una existente", Locale::En => "add an existing one" });
+msg!(subtask_add_button() { Locale::Es => "añadir", Locale::En => "add" });
+msg!(open_subtasks_notice(count: &str) {
+    Locale::Es => "subtareas abiertas: {count}. Cerrar esta tarea no las cierra.",
+    Locale::En => "open subtasks: {count}. Closing this task does not close them.",
+});
+msg!(close_open_subtasks_confirm(count: &str) {
+    Locale::Es => "subtareas abiertas: {count}. ¿cerrar esta tarea de todos modos?",
+    Locale::En => "open subtasks: {count}. close this task anyway?",
+});
 msg!(estimate_label() { Locale::Es => "estimacion", Locale::En => "estimate" });
 msg!(estimate_points(points: u32) { Locale::Es => "{points} puntos", Locale::En => "{points} points" });
 msg!(relations_heading() { Locale::Es => "jerarquia y dependencias", Locale::En => "hierarchy and dependencies" });

@@ -71,7 +71,7 @@ async fn the_page_shows_the_breadcrumb_children_and_estimate() {
     let html = detail(&f, n[1]).await;
     assert!(html.contains(r#"<ol class="breadcrumb">"#), "{html}");
     assert!(html.contains(&format!("#{} Epic</a>", n[0])), "{html}");
-    assert!(html.contains("child issues: "), "{html}");
+    assert!(html.contains(r#"id="issue-subtasks""#), "{html}");
     assert!(html.contains(&format!("#{} Task</a> (open)", n[2])), "{html}");
     assert!(html.contains("estimate: 8 points"), "{html}");
 }

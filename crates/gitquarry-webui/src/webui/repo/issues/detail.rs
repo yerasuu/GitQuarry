@@ -1,4 +1,5 @@
 use super::fields::{FieldChoices, IssueField};
+use super::subtasks::Subtasks;
 use super::{can_manage, can_moderate_comments, sidebar, state_label, status_label, timeline, tracker_unavailable};
 use crate::auth::web::login;
 use crate::webui::PreEscaped;
@@ -23,10 +24,14 @@ use maud::{Html, html};
 /// state refreshes just this block instead of the whole page. The selector
 /// only appears once the repo has its own workflow: on the default pair it
 /// would just repeat the close/reopen button.
+///
+/// `open_children` is [`super::open_children`]'s: closing over them is
+/// allowed, after a notice and a confirmation.
 pub(super) fn render_issue_actions(
     issue: &IssueSummary,
     config: &RepoConfig,
     can_manage: bool,
+    open_children: Option<&str>,
     repo_name: &str,
     csrf_html: &str,
     locale: Locale,
@@ -50,7 +55,11 @@ pub(super) fn render_issue_actions(
             @if can_manage {
                 @match issue.status {
                     IssueStatus::Open => {
-                        form method="post" action="/_issues/close" class="inline-form" data-async data-async-target="#issue-actions" {
+                        @if let Some(count) = open_children {
+                            p class="alert alert-warn" id="issue-open-subtasks" { (t::open_subtasks_notice(locale, count)) }
+                        }
+                        form method="post" action="/_issues/close" class="inline-form" data-async data-async-target="#issue-actions"
+                            data-confirm=[open_children.map(|count| t::close_open_subtasks_confirm(locale, count))] {
                             (PreEscaped(csrf_html))
                             input type="hidden" name="repo" value=(repo_name);
                             input type="hidden" name="number" value=(issue.number);
@@ -185,7 +194,7 @@ fn render_level_mismatch(
 }
 
 /// The banner naming the blockers still open, the estimate, and the
-/// dependency and child lists. The banner follows each blocker's state at
+/// dependency lists. The banner follows each blocker's state at
 /// render time, so closing a blocker clears it with no write to the
 /// blocked issue.
 fn render_relations(issue: &IssueSummary, relations: &IssueRelationsDto, repo_name: &str, locale: Locale) -> Html {
@@ -209,12 +218,6 @@ fn render_relations(issue: &IssueSummary, relations: &IssueRelationsDto, repo_na
         }
         @if !relations.blocks.is_empty() {
             p class="muted" { (t::blocks_label(locale)) ": " (issue_ref_links(&relations.blocks, repo_name, locale)) }
-        }
-        @if !relations.children.issues.is_empty() {
-            p class="muted" {
-                (t::children_label(locale)) ": " (issue_ref_links(&relations.children.issues, repo_name, locale))
-                @if relations.children.partial { " " (t::list_partial_hint(locale)) }
-            }
         }
         (render_mentioned_in(&relations.mentioned_in, repo_name, locale))
     }
@@ -377,10 +380,20 @@ pub async fn render_issue_detail(
         @if tasks_total > 0 {
             p class="muted" id="issue-task-progress" { (t::task_progress(locale, tasks_done, tasks_total)) }
         }
-        (render_issue_actions(&issue, &config, can_manage, repo_name, &csrf_html, locale))
+        (render_issue_actions(&issue, &config, can_manage, super::open_children(&relations).as_deref(), repo_name, &csrf_html, locale))
         @if can_moderate_comments {
             (render_moderation(&issue, repo_name, &csrf_html, locale))
         }
+        (Subtasks {
+            issue: &issue,
+            relations: &relations,
+            choices: &choices,
+            can_manage,
+            repo_name,
+            csrf_html: &csrf_html,
+            locale,
+        }
+        .render())
 
         @if can_manage {
             h3 class="subhead" { (t::edit_heading(locale)) }

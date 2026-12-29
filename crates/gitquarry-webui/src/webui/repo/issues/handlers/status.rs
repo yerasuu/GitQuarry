@@ -8,6 +8,7 @@ use axum::http::HeaderMap;
 use axum::response::{Html, IntoResponse, Redirect, Response};
 use gitquarry_core::app::{AppContext, ResolvedRepo};
 use gitquarry_i18n::Locale;
+use gitquarry_wire::tracker::IssueStatus;
 
 /// Async (`data-async`/`data-async-target="#issue-actions"`, see
 /// `ASYNC_HEADER`'s own doc comment) response for close/reopen: the
@@ -33,10 +34,23 @@ async fn async_issue_actions_response(
     };
     let can_manage = super::can_manage(ctx, headers, repo_name, &issue.author).await?;
     let (config, _etag) = resolved.remote.get_repo_config().await?;
-    Ok(Html(
-        super::render_issue_actions(&issue, &config, can_manage, repo_name, &csrf_field(headers), locale).into_string(),
-    )
-    .into_response())
+    let open_children = if can_manage && issue.status == IssueStatus::Open {
+        tracker_client::issue_relations(tracker, &resolved.uid, number)
+            .await?
+            .and_then(|relations| super::open_children(&relations))
+    } else {
+        None
+    };
+    let actions = super::render_issue_actions(
+        &issue,
+        &config,
+        can_manage,
+        open_children.as_deref(),
+        repo_name,
+        &csrf_field(headers),
+        locale,
+    );
+    Ok(Html(actions.into_string()).into_response())
 }
 
 #[derive(serde::Deserialize)]

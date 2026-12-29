@@ -20,6 +20,7 @@ mod moderation;
 mod preview;
 mod relations;
 mod status;
+mod subtasks;
 mod suggest;
 mod task;
 
@@ -33,10 +34,11 @@ pub(crate) use moderation::{handler_lock_post, handler_pin_post};
 pub(crate) use preview::handler_preview_post;
 pub(crate) use relations::handler_relations_post;
 pub(crate) use status::{handler_close_post, handler_reopen_post, handler_transition_post};
+pub(crate) use subtasks::{handler_subtask_add_post, handler_subtask_create_post};
 pub(crate) use suggest::{handler_issues_suggest, handler_users_suggest};
 pub(crate) use task::handler_task_post;
 
-use super::{NewIssueDraft, can_manage, fields, render_issue_actions, render_new_issue_form};
+use super::{NewIssueDraft, can_manage, fields, open_children, render_issue_actions, render_new_issue_form};
 
 fn tracker_unavailable(locale: Locale) -> AppError {
     AppError::service_unavailable(anyhow::anyhow!(

@@ -21,6 +21,12 @@
   .issue-sidebar { flex-basis: auto; width: 100%; }
 }
 
+/* Subtasks on the issue page (`repo::issues::subtasks`). */
+.subtasks { list-style: none; margin: 0 0 0.6rem; padding: 0; }
+.subtask { padding: 0.3rem 0; border-bottom: 1px solid var(--border); overflow-wrap: anywhere; }
+.subtask-form { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem; margin: 0.4rem 0; }
+.subtask-form input[name="title"] { flex: 1 1 14rem; min-width: 0; }
+
 /* Issue list: labels wrap under a long title instead of widening the table,
    and the filter row stacks on a phone. */
 table.list td .decoration { white-space: nowrap; }
