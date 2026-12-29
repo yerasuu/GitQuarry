@@ -183,8 +183,55 @@ function storedSignOut() {
 
 const signOutAtLoad = storedSignOut();
 
-// What `composer.js`, loaded after this file, asks before it saves.
+const DRAFT_PREFIX = "gq-draft:";
+const DRAFT_LIFE_MS = 7 * 24 * 60 * 60 * 1000;
+
+function draftKeys() {
+  return Object.keys(localStorage).filter((key) => key.startsWith(DRAFT_PREFIX));
+}
+
+// `null` for anything that is not a draft `composer.js` wrote and still
+// honours.
+function readDraft(key) {
+  try {
+    const draft = JSON.parse(localStorage.getItem(key));
+    const known = draft && typeof draft.text === "string" && typeof draft.baseHash === "string";
+    return known && Date.now() - draft.at < DRAFT_LIFE_MS ? draft : null;
+  } catch (err) {
+    // Storage turned off, or a value something else left there.
+    console.warn("gitquarry: draft not read", err);
+    return null;
+  }
+}
+
+// What tells accounts apart in a draft's key; `null` on a signed-out page.
+function draftAccount() {
+  const profile = document.querySelector('#topbar a[href^="/_profile/"]');
+  return profile && profile.getAttribute("href");
+}
+
+// On every page, not only those with an editor, so that a text does not outlive
+// its term or stay for the next account to use this browser. A signed-out page
+// removes no unexpired draft: its session may just have expired, and the text is
+// what its author comes back for.
+function pruneDrafts() {
+  const account = draftAccount();
+  try {
+    draftKeys()
+      .filter((key) => !readDraft(key) || (account && !key.startsWith(`${DRAFT_PREFIX}${account}|`)))
+      .forEach((key) => localStorage.removeItem(key));
+  } catch (err) {
+    console.warn("gitquarry: drafts not pruned", err);
+  }
+}
+
+pruneDrafts();
+
+// What `composer.js`, loaded after this file, keeps drafts with.
 window.gqDrafts = {
+  prefix: DRAFT_PREFIX,
+  account: draftAccount(),
+  read: readDraft,
   signedOut: () => {
     const stored = storedSignOut();
     // Absent once the reader clears the site's data, which is not a sign-out.
@@ -202,9 +249,7 @@ function forgetDraftsOnSignOut() {
     console.warn("gitquarry: sign-out mark not written", err);
   }
   try {
-    Object.keys(localStorage)
-      .filter((key) => key.startsWith("gq-draft:"))
-      .forEach((key) => localStorage.removeItem(key));
+    draftKeys().forEach((key) => localStorage.removeItem(key));
   } catch (err) {
     console.warn("gitquarry: drafts not removed", err);
   }
@@ -224,7 +269,11 @@ document.addEventListener("submit", (event) => {
     event.preventDefault();
     return;
   }
-  if (form.getAttribute("action") === "/_logout") {
+  // Signing out here or, in the account's security page, everywhere.
+  if (
+    form.getAttribute("action") === "/_logout" ||
+    form.querySelector('input[name="security_action"][value="revoke_sessions"]')
+  ) {
     forgetDraftsOnSignOut();
   }
   if (form.hasAttribute("data-live-search")) {

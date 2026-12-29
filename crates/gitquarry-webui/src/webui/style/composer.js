@@ -2,8 +2,8 @@
 // keyboard shortcuts and list continuation over a textarea, progressive
 // enhancement only: without this file the textarea is a plain field that
 // submits as before. Unsent text is kept as a draft in `localStorage`;
-// `app.js` drops the drafts on sign out, so the `gq-draft:` prefix is shared
-// with it.
+// `app.js`, which every page has, decides which drafts are still honoured and
+// drops the rest (`window.gqDrafts`).
 //
 // Reads what `repo::composer` renders: `textarea[data-composer]` carrying
 // `data-preview-url` and `data-repo`, and the localized names as JSON in this
@@ -213,9 +213,7 @@
 
   // Long enough that typing does not send a request per word.
   const LIVE_PREVIEW_DELAY_MS = 700;
-  const DRAFT_PREFIX = "gq-draft:";
   const DRAFT_DELAY_MS = 500;
-  const DRAFT_LIFE_MS = 7 * 24 * 60 * 60 * 1000;
   const SUGGEST_DELAY_MS = 150;
   // A trigger counts only at the start of a word, so `a@b.c` and `x#1` in the
   // middle of a token are left alone.
@@ -401,18 +399,6 @@
     };
   }
 
-  // `null` for anything that is not a draft this script wrote and still honours.
-  function readDraft(key) {
-    try {
-      const draft = JSON.parse(localStorage.getItem(key));
-      return draft && typeof draft.text === "string" && typeof draft.baseHash === "string" && Date.now() - draft.at < DRAFT_LIFE_MS ? draft : null;
-    } catch (error) {
-      // Storage turned off, or a value something else left there.
-      console.warn("composer: draft not read", error);
-      return null;
-    }
-  }
-
   // `null` removes it. `false` if the browser refused.
   function writeDraft(key, draft) {
     try {
@@ -422,16 +408,6 @@
     } catch (error) {
       console.warn("composer: draft not written", error);
       return false;
-    }
-  }
-
-  function pruneDrafts() {
-    try {
-      Object.keys(localStorage).forEach(function (key) {
-        if (key.startsWith(DRAFT_PREFIX) && !readDraft(key)) localStorage.removeItem(key);
-      });
-    } catch (error) {
-      console.warn("composer: drafts not pruned", error);
     }
   }
 
@@ -445,14 +421,13 @@
 
   // One per account, page and box, so that nobody is offered another's text.
   function draftKey(area) {
-    const profile = document.querySelector('#topbar a[href^="/_profile/"]');
     const query = new URLSearchParams(location.search);
     // A comment on a diff line is told apart from the next by its anchor.
     const anchor = ["anchor_path", "anchor_side", "anchor_line"].map(function (name) {
       const field = area.form.elements.namedItem(name);
       return field ? field.value : "";
     });
-    return DRAFT_PREFIX + [profile ? profile.getAttribute("href") : "", area.dataset.repo, location.pathname,
+    return window.gqDrafts.prefix + [window.gqDrafts.account || "", area.dataset.repo, location.pathname,
       query.get("view"), query.get("number"), area.id]
       .concat(anchor).join("|");
   }
@@ -511,7 +486,7 @@
     }
 
     say("");
-    const draft = readDraft(key);
+    const draft = window.gqDrafts.read(key);
     if (draft && draft.text !== area.value) {
       // Put back by itself only over the text it was written on, so an edit
       // made by someone else meanwhile is not silently undone.
@@ -692,6 +667,5 @@
     });
   }
 
-  pruneDrafts();
   document.querySelectorAll("textarea[data-composer]").forEach(enhance);
 })();
