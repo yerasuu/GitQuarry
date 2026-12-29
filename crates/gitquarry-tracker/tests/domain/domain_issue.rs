@@ -601,6 +601,31 @@ async fn close_referenced_by_merge_request_ignores_a_bare_hash_mention() {
     assert_eq!(untouched.status, IssueStatus::Open);
 }
 
+/// The parse walks the text byte by byte, so a multibyte character before,
+/// around or instead of a keyword must neither panic nor hide the reference.
+#[tokio::test]
+async fn close_referenced_by_merge_request_reads_text_that_is_not_ascii() {
+    let dir = tempfile::tempdir().unwrap();
+    let (state, _fake) = test_state(dir.path()).await;
+    let target = test_target();
+    let issue = create(&state, &target, "Bug", "b", "alice").await.unwrap();
+
+    close_referenced_by_merge_request(
+        &state,
+        &target,
+        5,
+        "Primera versión 🚀",
+        &format!("Revisión de la interacción — closes #{} ñ", issue.number),
+        "alice",
+        gitquarry_i18n::Locale::En,
+    )
+    .await
+    .unwrap();
+
+    let closed = get(&state, &target, issue.number).await.unwrap().unwrap();
+    assert_eq!(closed.status, IssueStatus::Closed);
+}
+
 /// A racing edit holds a stale etag for the auto-close: the merged MR's
 /// "Closes #N" must survive it — one bounded CAS retry re-reads and
 /// closes anyway, instead of the `let _ =` silently leaving the issue open.

@@ -31,7 +31,7 @@ pub(super) fn closing_issue_numbers(text: &str) -> Vec<u64> {
     let mut i = 0;
     while i < bytes.len() {
         let starts_word = i == 0 || !bytes[i - 1].is_ascii_alphanumeric();
-        if starts_word && let Some(keyword) = CLOSING_KEYWORDS.iter().find(|k| lower[i..].starts_with(**k)) {
+        if starts_word && let Some(keyword) = CLOSING_KEYWORDS.iter().find(|k| bytes[i..].starts_with(k.as_bytes())) {
             let after_keyword = i + keyword.len();
             if bytes.get(after_keyword).is_none_or(|b| !b.is_ascii_alphanumeric()) {
                 let mut j = after_keyword;
