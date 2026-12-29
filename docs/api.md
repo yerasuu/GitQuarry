@@ -9,8 +9,10 @@ Personal access tokens, the `/_api/v1` resources, search, committing, discovery,
 `/_account/pat`, or `gitquarry token create` on the server, mints two kinds of token, each refused where the other
 works: git tokens clone and push over HTTPS, API tokens work on `/_api/v1`
 and `/_packages/*`. An API token carries scopes, a ceiling per repo and
-optional paths; the read-only scopes (`repo:read`, `tracker:read`,
-`packages:read`, `account:read`, `admin:read`) are how a token is kept to
+optional paths. The page starts from a use (clone and push, read-only CI, `gq`,
+publishing packages), lists the repos you hold a permission on, and says what the
+token will be able to do before you create it. The read-only scopes
+(`repo:read`, `tracker:read`, `packages:read`, `account:read`, `admin:read`) are how a token is kept to
 reading. `repo:write` never merges (see [Merging](#merging) below).
 `account:*` reaches the owner's own account, tokens and groups;
 `admin:*` every user, group and token, and only while the owner is an
