@@ -201,6 +201,11 @@ unchanged. What differs:
   bump.
 - Direction is `PushOnly`, structurally. There is no pull: a public commit
   has no private counterpart, and inventing one is §7.
+- **An archived repo publishes nothing**, a confirmed epoch bump included. The
+  sweep skips it and records nothing; "publish now" and `gitquarry
+  publish-mirror publish` are refused. One archived while a run is under way is
+  noticed right before the push, and that run is recorded as failed. The bump
+  stays confirmed, and its force push happens after unarchiving.
 
 ## 5. Gates before anything leaves
 

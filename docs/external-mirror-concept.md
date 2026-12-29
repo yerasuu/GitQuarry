@@ -62,7 +62,7 @@ that follows Track A on mirrors with `sync_releases` on (`releases/`, §9 and
 | `ref_status` | ref name to `InSync` / `Diverged` / `Error(text)`, UI-facing, kept apart from `last_synced` so a failing ref never loses its last good sha |
 | `ref_status_reasons` | ref name to why its status is what it is (`TagMoved`, `NotACommit`, ...), written in the same write as the status (`set_ref_status_with_reason`) |
 | `last_error` | what the last sync didn't do: a failure (credential rejected, host unreachable) or something it held back on purpose; `None` when it recovered |
-| `last_notice` | set when `last_error` is no failure: its kind (diverged, deletions held back by a breaker, synced refs a full record has no room for, release conflicts, rate limit, an archived repo whose releases and merge requests wait, ...) and names, which the mirrors tab words in the reader's language and `gitquarry mirror list|show` prints as a code |
+| `last_notice` | set when `last_error` is no failure: its kind (diverged, deletions held back by a breaker, synced refs a full record has no room for, release conflicts, rate limit, an archived repo whose mirror waits, ...) and names, which the mirrors tab words in the reader's language and `gitquarry mirror list|show` prints as a code |
 | `sync_merge_requests`, `mr_export_failures`, `mr_discovery_cursor` | Track B state (§2.7) |
 | `rate_limited_until` | Unix time the forge's rate limit ends; the MR and release syncs of a sweep or a pre-serve run send it nothing before (`rate_limit.rs`, §9.4) |
 
@@ -1003,6 +1003,23 @@ since the preview, fetch limits) and `ForceRestoreRefused` (`NoRecord`,
 included: a force, its preview, a restore of an overwrite or of a deletion and
 the conflict levels of a sync all refuse. The web answers 403 and shows none of
 those buttons.
+
+Nothing else is written to a remote either:
+
+| Path | While the repo is archived |
+|---|---|
+| Periodic sweep, and the short sync before a clone, fetch or push is served | does nothing in either direction (refs, moved tags, deletions, merge requests, releases); `last_notice` says why, and no ref is marked |
+| "Sync now", `gitquarry mirror sync` | refused (403 on the web, whose button is hidden) |
+| Approving a queued deletion, of a ref or a release | refused; cancelling one is allowed |
+| A deletion approved before archiving | stays approved, applied after unarchiving |
+| Deletion preview | says that nothing is deleted, without asking the forge |
+| Publish mirrors | [publish-mirror-concept.md](publish-mirror-concept.md) §4 |
+
+A repo archived while a sync runs is noticed before each write to the forge,
+past the read cache: the run stops there, what it had already written stands,
+and what is left is no failure. Only a write already on its way still lands. A
+config that can't be read stops the writes too. The first sync after
+unarchiving carries on from there.
 
 **Checks**, the same in the preview and the apply, before anything is
 written: the ref in `branch_patterns`/`tag_patterns`; the mirror's direction

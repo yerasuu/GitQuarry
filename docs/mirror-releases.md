@@ -23,6 +23,11 @@ back the releases of the others, in the sweep or on "sync now", which reports
 the first failure. A release that fails is retried with a growing back-off (10 minutes
 first, 24 hours at most); "sync now" retries at once.
 
+While the repo is archived no release is synced in either direction, and no
+queued deletion can be approved. A repo archived during a sync gets nothing
+further written to the forge. The first sync after unarchiving carries on, an
+asset whose replacement was cut halfway included.
+
 ## What syncs, per provider
 
 | Provider | Releases | Assets | Draft | Prerelease |
