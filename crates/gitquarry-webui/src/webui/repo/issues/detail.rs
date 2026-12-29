@@ -155,6 +155,36 @@ fn render_ancestors(issue: &IssueSummary, relations: &IssueRelationsDto, repo_na
     }
 }
 
+/// Names the parent and children that the levels of the kinds don't allow.
+/// Tracker refuses making such a pair but keeps the ones stored before the
+/// levels, or that two edits at once made.
+fn render_level_mismatch(
+    issue: &IssueSummary,
+    relations: &IssueRelationsDto,
+    choices: &FieldChoices<'_>,
+    repo_name: &str,
+    locale: Locale,
+) -> Html {
+    let own = issue.kind.as_deref();
+    let parent = relations
+        .ancestors
+        .last()
+        .filter(|parent| issue.parent == Some(parent.number) && !choices.nests_under(own, parent.kind.as_deref()));
+    let children = relations
+        .children
+        .issues
+        .iter()
+        .filter(|child| !choices.nests_under(child.kind.as_deref(), own));
+    let misplaced: Vec<&IssueRefDto> = parent.into_iter().chain(children).collect();
+    html! {
+        @if !misplaced.is_empty() {
+            div class="alert alert-warn" id="issue-level-mismatch" {
+                span class="alert-body" { (t::level_mismatch_banner(locale)) " " (issue_ref_links(misplaced, repo_name, locale)) }
+            }
+        }
+    }
+}
+
 /// The banner naming the blockers still open, the estimate, and the
 /// dependency and child lists. The banner follows each blocker's state at
 /// render time, so closing a blocker clears it with no write to the
@@ -328,6 +358,7 @@ pub async fn render_issue_detail(
             @if issue.locked { " " span class="badge warn" id="issue-locked-badge" { (t::locked_badge(locale)) } }
             @if issue.pinned { " " span class="badge accent" id="issue-pinned-badge" { (t::pinned_badge(locale)) } }
         }
+        (render_level_mismatch(&issue, &relations, &choices, repo_name, locale))
         (render_relations(&issue, &relations, repo_name, locale))
         p class="muted" { (t::opened_by_prefix(locale)) (issue.author) (t::opened_by_middle(locale)) (issue.created_at) }
         @if issue.status == IssueStatus::Closed {

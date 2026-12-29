@@ -294,3 +294,51 @@ async fn a_merge_request_page_lists_the_issues_that_mention_its_number() {
     assert!(page.body.contains(r#"id="mentioned-in""#), "{}", page.body);
     assert!(page.body.contains("#5 Waiting on the merge</a>"), "{}", page.body);
 }
+
+/// Stored before the kinds had levels, as a repo that upgrades has it.
+#[tokio::test]
+async fn a_stored_parent_the_levels_no_longer_allow_is_kept_and_warned_about() {
+    let f = tracker_fixture(&[]).await;
+    let n = issues(&f, &["Above", "Below", "Fine"]).await;
+    let set_kinds = |raw: &'static str| {
+        let (ctx, repo) = (&f.ctx, &f.repo);
+        async move {
+            let in_use = std::collections::BTreeSet::new();
+            let field = gitquarry_core::domain::issue_fields::IssueField::Kind;
+            let _ = gitquarry_core::domain::issue_fields::set_choices(ctx, repo, field, raw, &in_use, Locale::En)
+                .await
+                .unwrap();
+        }
+    };
+    set_kinds("task | Task\nbug | Bug").await;
+    for number in [n[0], n[1]] {
+        let task = issue::IssueChange::SetKind(Some("task"));
+        let _ = issue::change(&f.tracker, &f.target, number, "alice", task, Locale::En)
+            .await
+            .unwrap();
+    }
+    for number in [n[1], n[2]] {
+        let edit = RelationsEdit {
+            actor: "alice",
+            parent: Some(n[0]),
+            blocks: &[],
+            blocked_by: &[],
+            estimate: None,
+            is_moderator: true,
+        };
+        relate(&f, number, edit).await;
+    }
+    let warning = r#"id="issue-level-mismatch""#;
+    assert!(!detail(&f, n[1]).await.contains(warning));
+
+    set_kinds("").await;
+    for (page, named, unnamed) in [(n[0], n[1], n[2]), (n[1], n[0], n[2])] {
+        let html = detail(&f, page).await;
+        let (_, rest) = html.split_once(warning).unwrap_or_else(|| panic!("{html}"));
+        let (banner, _) = rest.split_once("</div>").unwrap();
+        assert!(banner.contains(&format!(">#{named} ")), "{banner}");
+        assert!(!banner.contains(&format!(">#{unnamed} ")), "{banner}");
+    }
+    assert!(!detail(&f, n[2]).await.contains(warning));
+    assert_eq!(stored(&f, n[1]).await.parent, Some(n[0]));
+}

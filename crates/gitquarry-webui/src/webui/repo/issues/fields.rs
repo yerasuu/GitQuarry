@@ -4,7 +4,7 @@
 use gitquarry_core::storage::entities::{IssueChoice, RepoConfig};
 use gitquarry_i18n::Locale;
 use gitquarry_i18n::web::repo::issues as t;
-use gitquarry_wire::tracker::IssueSummary;
+use gitquarry_wire::tracker::{IssueSummary, kind_nests_under};
 use maud::{Html, html};
 use std::borrow::Cow;
 
@@ -32,9 +32,12 @@ fn default_name(id: &str, locale: Locale) -> Option<String> {
         "high" => t::priority_high(locale),
         "medium" => t::priority_medium(locale),
         "low" => t::priority_low(locale),
-        "bug" => t::kind_bug(locale),
+        "epic" => t::kind_epic(locale),
         "feature" => t::kind_feature(locale),
         "task" => t::kind_task(locale),
+        "issue" => t::kind_issue(locale),
+        "bug" => t::kind_bug(locale),
+        "subtask" => t::kind_subtask(locale),
         _ => return None,
     })
 }
@@ -54,6 +57,11 @@ impl<'a> FieldChoices<'a> {
             IssueField::Priority => &self.priorities,
             IssueField::Kind => &self.kinds,
         }
+    }
+
+    /// [`kind_nests_under`] for this repo's kinds.
+    pub(super) fn nests_under(&self, child: Option<&str>, parent: Option<&str>) -> bool {
+        kind_nests_under(&self.kinds, child, parent)
     }
 
     /// The entry's name, or the bare id of one removed from the list since

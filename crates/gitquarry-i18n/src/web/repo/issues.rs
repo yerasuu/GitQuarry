@@ -106,10 +106,17 @@ msg!(priority_urgent() { Locale::Es => "Urgente", Locale::En => "Urgent" });
 msg!(priority_high() { Locale::Es => "Alta", Locale::En => "High" });
 msg!(priority_medium() { Locale::Es => "Media", Locale::En => "Medium" });
 msg!(priority_low() { Locale::Es => "Baja", Locale::En => "Low" });
+msg!(kind_epic() { Locale::Es => "Épica", Locale::En => "Epic" });
+msg!(kind_issue() { Locale::Es => "Incidencia", Locale::En => "Issue" });
+msg!(kind_subtask() { Locale::Es => "Subtarea", Locale::En => "Subtask" });
 msg!(kind_bug() { Locale::Es => "Error", Locale::En => "Bug" });
 msg!(kind_feature() { Locale::Es => "Funcionalidad", Locale::En => "Feature" });
 msg!(kind_task() { Locale::Es => "Tarea", Locale::En => "Task" });
 msg!(hierarchy_nav_label() { Locale::Es => "jerarquia del issue", Locale::En => "issue hierarchy" });
+msg!(level_mismatch_banner() {
+    Locale::Es => "los niveles de los tipos no permiten esta jerarquia con",
+    Locale::En => "the levels of the kinds don't allow this hierarchy with",
+});
 msg!(blocked_banner() { Locale::Es => "bloqueado por", Locale::En => "blocked by" });
 msg!(blocked_by_label() { Locale::Es => "bloqueado por", Locale::En => "blocked by" });
 msg!(blocks_label() { Locale::Es => "bloquea a", Locale::En => "blocks" });
