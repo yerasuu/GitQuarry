@@ -692,7 +692,7 @@ async fn the_preview_leaves_out_what_a_run_would_not_delete() {
 
 #[tokio::test]
 async fn an_approved_release_deletion_waits_while_the_repo_is_archived() {
-    let w = world(None).await;
+    let w = world(Some(5)).await;
     w.synced(&["v1", "v2"]).await;
     for tag in ["v1", "v2"] {
         w.repo.remote.delete_release(tag).await.unwrap();

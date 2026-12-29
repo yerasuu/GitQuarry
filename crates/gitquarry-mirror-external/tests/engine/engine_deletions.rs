@@ -833,7 +833,9 @@ async fn an_archived_repo_syncs_no_ref_until_it_is_unarchived() {
         .with(DELETED_THERE, &h.b, Some(&h.b), None);
     case.local.push((NEW_ONE, &h.c));
     case.archived = true;
+    case.max_deletions_per_run = Some(5);
     let f = Fixture::new(&h, case).await;
+    let statuses = f.stored().await.ref_status;
 
     for trigger in [SyncTrigger::PreServe, SyncTrigger::Sweep, SyncTrigger::Manual] {
         let report = f.sync_as(trigger).await;
@@ -846,7 +848,7 @@ async fn an_archived_repo_syncs_no_ref_until_it_is_unarchived() {
         assert_eq!(f.remote(NEW_ONE).await, None, "{trigger:?}");
         assert_eq!(f.remote(DELETED_HERE).await, Some(h.b.clone()), "{trigger:?}");
         assert_eq!(f.local(DELETED_THERE).await, Some(h.b.clone()), "{trigger:?}");
-        assert!(f.stored().await.ref_status.is_empty(), "{trigger:?}");
+        assert_eq!(f.stored().await.ref_status, statuses, "{trigger:?}");
         assert!(f.applied().await.is_empty(), "{trigger:?}");
     }
 
@@ -891,9 +893,10 @@ async fn a_sync_of_an_archived_repo_does_not_make_the_mirror_ready_to_delete() {
 #[tokio::test]
 async fn an_approved_deletion_waits_while_the_repo_is_archived() {
     let h = history().await;
-    let case = Case::new(&h, RefDeletionMode::Confirm)
+    let mut case = Case::new(&h, RefDeletionMode::Confirm)
         .with(DELETED_HERE, &h.b, None, Some(&h.b))
         .with(TAG, &h.c, None, Some(&h.c));
+    case.max_deletions_per_run = Some(5);
     let f = Fixture::new(&h, case).await;
     f.sync().await;
     let branch = PendingRef {
@@ -972,9 +975,10 @@ async fn a_repo_archived_during_a_sync_gets_no_further_push() {
 #[tokio::test]
 async fn a_repo_archived_during_a_sync_has_no_further_ref_deleted() {
     let h = history().await;
-    let case = Case::new(&h, RefDeletionMode::Auto)
+    let mut case = Case::new(&h, RefDeletionMode::Auto)
         .with(NEW_ONE, &h.b, None, Some(&h.b))
         .with(NEW_TWO, &h.c, None, Some(&h.c));
+    case.max_deletions_per_run = Some(5);
     let f = Fixture::new(&h, case).await;
     let first = f.target.join(NEW_ONE);
 
