@@ -84,9 +84,9 @@ msg!(
 msg!(
     /// `settings::web::require_admin`/`repo_settings::require_repo_authority`
     /// during the first-boot window, for a request carrying no bootstrap
-    /// grant: the admin pages need the token the process printed at startup.
+    /// grant: the admin pages need the link the process handed out at startup.
     bootstrap_grant_required() {
-        Locale::Es => "esta instancia todavía no tiene login configurado: abrí /_bootstrap con el token que el proceso imprimió al arrancar",
-        Locale::En => "this instance has no login configured yet: open /_bootstrap with the token the process printed at startup",
+        Locale::Es => "esta instancia todavía no tiene login configurado: abre el enlace de un solo uso que el registro del servidor indica al arrancar",
+        Locale::En => "this instance has no login configured yet: open the one-time link that the server's log points to at startup",
     }
 );

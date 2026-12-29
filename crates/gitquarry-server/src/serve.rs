@@ -784,13 +784,22 @@ pub async fn run(rest: &[String]) -> Result<()> {
 
     // Before either server accepts a connection: an instance with no login
     // method yet keeps its admin pages closed, and this is the only place
-    // the token that opens them is ever shown.
-    if ctx.web_enabled {
-        gitquarry_webui::webui::bootstrap::print_hint(&ctx, &web_bind).await;
-    }
+    // the link that opens them is ever handed out. In the mirrors dir, which
+    // this instance has locked for itself.
+    let bootstrap_link = if ctx.web_enabled {
+        let output = link_output(args.print_startup_link, ctx.mirrors_root.join(".bootstrap-link"));
+        webui::bootstrap::offer_link(&ctx, &web_bind, output).await
+    } else {
+        None
+    };
 
     // From here on a signal drains instead of ending the process at once.
     let mut signals = exit_on_signal.release().await?;
+
+    if let Some(link) = bootstrap_link {
+        ctx.shutdown
+            .spawn_periodic(webui::bootstrap::hold_link(Arc::clone(&ctx), link));
+    }
 
     // Detached too: it reads every mirror on disk, and a push that comes first
     // keeps those of its own repo.

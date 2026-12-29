@@ -5,8 +5,12 @@
 use axum::http::{StatusCode, header};
 use base64::Engine;
 use gitquarry_test_support::{Page, Session, post_form};
+use gitquarry_webui::webui::bootstrap::{hold_link, offer_link};
+use gitquarry_webui::webui::startup_link::{LinkFile, LinkOutput};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc::Sender;
+use std::time::Duration;
 
 /// `webui::bootstrap::BOOTSTRAP_COOKIE`, private to the crate.
 const BOOTSTRAP_COOKIE: &str = "bootstrap-grant";
@@ -47,35 +51,49 @@ impl std::io::Write for Capture {
     }
 }
 
-/// Everything `print_hint` logs, read the way an operator reads it off the
-/// console at startup.
-async fn startup_log(ctx: &gitquarry_core::app::AppContext) -> String {
+fn link_path(ctx: &gitquarry_core::app::AppContext) -> PathBuf {
+    ctx.mirrors_root.join(".bootstrap-link")
+}
+
+/// Everything `offer_link` logs with its link stored in a file, as at startup,
+/// and that file.
+async fn startup(ctx: &gitquarry_core::app::AppContext) -> (String, Option<LinkFile>) {
+    startup_with(ctx, LinkOutput::File(link_path(ctx))).await
+}
+
+async fn startup_with(ctx: &gitquarry_core::app::AppContext, output: LinkOutput) -> (String, Option<LinkFile>) {
     let (tx, rx) = std::sync::mpsc::channel();
     let subscriber = tracing_subscriber::fmt()
+        .with_ansi(false)
         .with_writer(move || Capture(tx.clone()))
         .finish();
     // Thread-scoped, which covers every await below only because
     // `#[tokio::test]`'s runtime is current-thread.
     let guard = tracing::subscriber::set_default(subscriber);
-    gitquarry_webui::webui::bootstrap::print_hint(ctx, "127.0.0.1:8080").await;
+    let file = offer_link(ctx, "127.0.0.1:8080", output).await;
     drop(guard);
-    String::from_utf8(rx.try_iter().flatten().collect()).unwrap()
+    (String::from_utf8(rx.try_iter().flatten().collect()).unwrap(), file)
 }
 
-/// The token out of the printed `/_bootstrap?token=…` URL.
-async fn printed_token(ctx: &gitquarry_core::app::AppContext) -> String {
-    let log = startup_log(ctx).await;
+/// The token of the `/_bootstrap?token=…` link in `text`.
+fn token_in(text: &str) -> String {
     let marker = "http://127.0.0.1:8080/_bootstrap?token=";
-    let start = log
-        .find(marker)
-        .unwrap_or_else(|| panic!("no bootstrap URL in {log:?}"))
-        + marker.len();
-    log[start..].split_whitespace().next().unwrap().to_string()
+    let (_, rest) = text
+        .split_once(marker)
+        .unwrap_or_else(|| panic!("no bootstrap link in {text:?}"));
+    rest.split_whitespace().next().unwrap().to_string()
+}
+
+/// The token of the stored link, read as the operator would.
+async fn stored_token(ctx: &gitquarry_core::app::AppContext) -> String {
+    let (log, file) = startup(ctx).await;
+    let file = file.unwrap_or_else(|| panic!("no bootstrap link stored: {log}"));
+    token_in(&std::fs::read_to_string(file.path()).unwrap())
 }
 
 /// The `name=value` half of the grant `/_bootstrap` hands out.
 async fn exchange_token(ctx: &Arc<gitquarry_core::app::AppContext>) -> String {
-    let token = printed_token(ctx).await;
+    let token = stored_token(ctx).await;
     let response = get(ctx, &format!("/_bootstrap?token={token}"), None).await;
     assert_eq!(response.status, StatusCode::SEE_OTHER);
     assert_eq!(response.location(), "/_users");
@@ -126,7 +144,7 @@ async fn an_expired_grant_is_no_grant() {
 }
 
 #[tokio::test]
-async fn the_printed_token_buys_a_grant_that_opens_the_admin_pages() {
+async fn the_startup_token_buys_a_grant_that_opens_the_admin_pages() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = Arc::new(gitquarry_test_support::ctx(dir.path()));
     let cookie = exchange_token(&ctx).await;
@@ -150,11 +168,13 @@ async fn a_wrong_token_buys_nothing() {
 async fn a_configured_login_closes_the_bootstrap_window() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = Arc::new(gitquarry_test_support::ctx(dir.path()));
-    let token = printed_token(&ctx).await;
+    let token = stored_token(&ctx).await;
     let cookie = exchange_token(&ctx).await;
     gitquarry_test_support::user(&ctx, "alice", true).await;
 
-    assert_eq!(startup_log(&ctx).await, "", "print_hint still advertises the token");
+    let (log, file) = startup(&ctx).await;
+    assert_eq!(log, "", "still advertises the link");
+    assert!(file.is_none());
 
     let response = get(&ctx, &format!("/_bootstrap?token={token}"), None).await;
     assert_eq!(response.status, StatusCode::FORBIDDEN);
@@ -166,7 +186,7 @@ async fn a_configured_login_closes_the_bootstrap_window() {
 }
 
 /// A password-login counter that drifted to zero doesn't make a configured
-/// instance a fresh one again: no bootstrap URL, and admins still get in.
+/// instance a fresh one again: no bootstrap link, and admins still get in.
 #[tokio::test]
 async fn a_counter_drifted_to_zero_keeps_the_window_closed() {
     let dir = tempfile::tempdir().unwrap();
@@ -174,7 +194,7 @@ async fn a_counter_drifted_to_zero_keeps_the_window_closed() {
     gitquarry_test_support::user(&ctx, "alice", true).await;
     gitquarry_core::auth::access::bump_password_login_count(ctx.backend().as_ref(), &ctx.cipher, -1).await;
 
-    assert_eq!(startup_log(&ctx).await, "", "print_hint advertises the token");
+    assert_eq!(startup(&ctx).await.0, "", "advertises the link");
     let response = get(&ctx, "/_users", None).await;
     assert_eq!(response.status, StatusCode::SEE_OTHER);
     assert!(response.location().starts_with("/_login"), "{}", response.location());
@@ -187,7 +207,7 @@ async fn a_counter_drifted_to_zero_keeps_the_window_closed() {
 /// The last password user was deleted but the counter never heard of it: the
 /// next start finds nobody has a password and offers the way in again.
 #[tokio::test]
-async fn a_counter_left_high_doesnt_hide_the_bootstrap_url() {
+async fn a_counter_left_high_doesnt_hide_the_bootstrap_link() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = Arc::new(gitquarry_test_support::ctx(dir.path()));
     gitquarry_test_support::user(&ctx, "alice", true).await;
@@ -213,9 +233,10 @@ async fn an_unreadable_user_record_keeps_a_high_counter() {
         .await
         .unwrap();
 
-    let log = startup_log(&ctx).await;
+    let (log, file) = startup(&ctx).await;
 
-    assert!(!log.contains("/_bootstrap"), "{log}");
+    assert!(!log.contains("bootstrap-link"), "{log}");
+    assert!(file.is_none());
     let count = gitquarry_core::auth::access::password_login_count(ctx.backend().as_ref(), &ctx.cipher).await;
     assert_eq!(count.unwrap(), Some(1));
 }
@@ -247,7 +268,7 @@ async fn an_unreadable_user_record_closes_the_window() {
 async fn the_token_is_long_random_hex() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = gitquarry_test_support::ctx(dir.path());
-    let token = printed_token(&ctx).await;
+    let token = stored_token(&ctx).await;
     assert_eq!(token.len(), 48, "{token}");
     assert!(token.chars().all(|c| matches!(c, '0'..='9' | 'a'..='f')), "{token}");
 }
@@ -276,4 +297,83 @@ async fn the_grant_can_create_the_first_admin() {
         response.body
     );
     Session::login(&app, "root").await;
+}
+
+#[tokio::test]
+async fn the_log_names_the_file_and_never_the_token() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = gitquarry_test_support::ctx(dir.path());
+    let (log, file) = startup(&ctx).await;
+    let path = file.as_ref().unwrap().path();
+    let token = token_in(&std::fs::read_to_string(path).unwrap());
+    assert!(log.contains(&*path.to_string_lossy()), "{log}");
+    assert!(!log.contains(&token) && !log.contains("token="), "{log}");
+}
+
+#[tokio::test]
+async fn asked_to_print_it_logs_the_link_and_writes_no_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = gitquarry_test_support::ctx(dir.path());
+    let (log, file) = startup_with(&ctx, LinkOutput::Log).await;
+    assert_eq!(token_in(&log).len(), 48, "{log}");
+    assert!(file.is_none());
+    assert!(!link_path(&ctx).exists());
+}
+
+#[tokio::test]
+async fn a_link_that_cant_be_stored_is_not_logged_either() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = gitquarry_test_support::ctx(dir.path());
+    std::fs::create_dir_all(&ctx.mirrors_root).unwrap();
+    std::fs::write(link_path(&ctx), "someone's notes").unwrap();
+    let (log, file) = startup(&ctx).await;
+    assert!(file.is_none());
+    assert!(log.contains("GITQUARRY_PRINT_SETUP_TOKEN"), "{log}");
+    assert!(!log.contains("token="), "{log}");
+    assert_eq!(std::fs::read_to_string(link_path(&ctx)).unwrap(), "someone's notes");
+}
+
+#[tokio::test]
+async fn a_configured_instance_deletes_the_link_of_a_killed_start() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = gitquarry_test_support::ctx(dir.path());
+    gitquarry_test_support::user(&ctx, "alice", true).await;
+    std::fs::create_dir_all(&ctx.mirrors_root).unwrap();
+    std::fs::write(link_path(&ctx), "http://127.0.0.1:8080/_bootstrap?token=00ff\n").unwrap();
+    startup(&ctx).await;
+    assert!(!link_path(&ctx).exists());
+}
+
+#[tokio::test]
+async fn the_file_goes_once_somebody_has_a_password() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = Arc::new(gitquarry_test_support::ctx(dir.path()));
+    let (_, file) = startup(&ctx).await;
+    let held = tokio::spawn(hold_link(Arc::clone(&ctx), file.unwrap()));
+
+    // A user without a password leaves the window open.
+    gitquarry_test_support::account(&ctx, "bob", None).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(!held.is_finished() && link_path(&ctx).exists());
+
+    gitquarry_test_support::user(&ctx, "alice", true).await;
+    tokio::time::timeout(Duration::from_secs(60), held)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!link_path(&ctx).exists());
+}
+
+#[tokio::test]
+async fn the_file_goes_when_the_server_drains() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = Arc::new(gitquarry_test_support::ctx(dir.path()));
+    let (_, file) = startup(&ctx).await;
+    let held = tokio::spawn(hold_link(Arc::clone(&ctx), file.unwrap()));
+    ctx.shutdown.begin_drain();
+    tokio::time::timeout(Duration::from_secs(60), held)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!link_path(&ctx).exists());
 }

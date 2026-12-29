@@ -68,8 +68,7 @@ tracker = ["gitquarry-core/tracker"]
 
 [dev-dependencies]
 gitquarry-test-support = { workspace = true }
-# Captures `webui::bootstrap::print_hint`'s log line, the only public way to
-# learn the bootstrap token.
+# Captures what `webui::bootstrap::offer_link` logs.
 tracing-subscriber = { workspace = true, features = ["fmt"] }
 # Seeds tracker data straight through `gitquarry_tracker::domain::*` in the
 # issues/board/milestones tests; never a production dependency (see

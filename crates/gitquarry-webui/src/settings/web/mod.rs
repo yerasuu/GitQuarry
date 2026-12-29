@@ -47,7 +47,7 @@ pub(crate) async fn require_admin(ctx: &AppContext, headers: &HeaderMap, return_
     let login_configured = login::login_enforced(ctx).await;
     if !login_configured {
         // First boot: no session can exist yet, so the only thing that can
-        // stand in for one is the token this process printed at startup,
+        // stand in for one is the token this process handed out at startup,
         // already exchanged for a grant cookie at `/_bootstrap`.
         if crate::webui::bootstrap::holds_grant(ctx, headers) {
             return None;

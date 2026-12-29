@@ -4,15 +4,16 @@
 //! and it used to leave `/_settings`, `/_users`, `/_audit`, `/_new` and
 //! every repo's settings tab open to anyone who could reach the port.
 //!
-//! Now that window needs [`TOKEN`]: a per-process secret printed to stderr
-//! at startup (see [`print_hint`]), exchanged once at `/_bootstrap?token=…`
+//! Now that window needs [`TOKEN`]: a per-process secret handed to the
+//! operator at startup (see [`offer_link`]), exchanged at `/_bootstrap?token=…`
 //! for a short-lived sealed cookie that the two gates accept in place of an
-//! admin session. Deliberately not a config value: nothing to leave lying
-//! in a file, and a restart invalidates it. Once the first password user
+//! admin session. Deliberately not a config value: a restart invalidates it,
+//! so the file it is handed over in is worth nothing afterwards. Once the first password user
 //! exists, `login_enforced` is true and none of this is consulted again.
 
 use super::cookies::{get_cookie, set_cookie};
 use super::error::AppError;
+use super::startup_link::{LinkFile, LinkOutput, PRINT_VAR};
 use anyhow::Context;
 use axum::extract::{Query, State};
 use axum::http::HeaderMap;
@@ -24,7 +25,8 @@ use gitquarry_wire::time::unix_secs;
 use gitquarry_wire::without_contents;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
+use std::time::Duration;
 use tracing::{info, warn};
 
 pub(crate) const BOOTSTRAP_COOKIE: &str = "bootstrap-grant";
@@ -33,6 +35,9 @@ pub(crate) const BOOTSTRAP_COOKIE: &str = "bootstrap-grant";
 /// the first admin account without racing a clock, short enough that a
 /// forgotten browser tab isn't a standing key to the instance.
 const GRANT_TTL_SECS: i64 = 3600;
+
+/// How often [`hold_link`] looks for the first password.
+const CLOSED_CHECK_EVERY: Duration = Duration::from_secs(10);
 
 /// This process's bootstrap secret — 192 bits of CSPRNG, hex. Generated on
 /// first read rather than at startup so a fully bootstrapped instance never
@@ -74,12 +79,12 @@ pub(crate) fn holds_grant(ctx: &AppContext, headers: &HeaderMap) -> bool {
     grant.exp >= unix_secs()
 }
 
-/// `GET /_bootstrap?token=…`: trades the printed token for the grant cookie
+/// `GET /_bootstrap?token=…`: trades the startup token for the grant cookie
 /// the two admin gates accept. Refuses outright once a login method exists,
 /// so a token that leaked into a shell history can't reopen a bootstrapped
 /// instance.
 pub(crate) async fn handler_bootstrap_get(
-    State(ctx): State<std::sync::Arc<AppContext>>,
+    State(ctx): State<Arc<AppContext>>,
     Query(params): Query<HashMap<String, String>>,
     headers: HeaderMap,
 ) -> Result<Response, AppError> {
@@ -117,14 +122,18 @@ pub(crate) async fn handler_bootstrap_get(
     Ok(resp)
 }
 
-/// Prints the one-time bootstrap URL when — and only when — the instance
+/// Offers the one-time bootstrap link when — and only when — the instance
 /// still has no login method configured. Called once from
-/// `gitquarry-server`'s startup, after settings/OIDC are resolved.
+/// `gitquarry-server`'s startup, after settings/OIDC are resolved. The caller
+/// keeps the returned file, which goes when dropped, until [`hold_link`] takes it.
+///
+/// A link that can't be stored is a warning and not an error: git, the API and
+/// everything else serve without the admin pages.
 ///
 /// Checks a counter that claims password users against their records first:
 /// left too high, it would hide the only way into an instance where nobody
 /// can log in.
-pub async fn print_hint(ctx: &AppContext, web_bind: &str) {
+pub async fn offer_link(ctx: &AppContext, web_bind: &str, output: LinkOutput) -> Option<LinkFile> {
     if ctx.oidc.is_none()
         && let Err(error) =
             gitquarry_core::auth::access::settle_password_login_count(ctx.backend().as_ref(), &ctx.cipher).await
@@ -135,12 +144,55 @@ pub async fn print_hint(ctx: &AppContext, web_bind: &str) {
         );
     }
     if crate::auth::web::login::login_enforced(ctx).await {
-        return;
+        if let LinkOutput::File(path) = output
+            && let Err(error) = LinkFile::remove_stale(&path)
+        {
+            warn!(error = %format_args!("{error:#}"), "couldn't delete an earlier bootstrap link");
+        }
+        return None;
     }
-    info!(
-        "no login method configured yet — the admin pages are closed until you visit \
-         http://{web_bind}/_bootstrap?token={} to create the first admin account; \
-         this token dies with the process",
-        *TOKEN
-    );
+    let link = format!("http://{web_bind}/_bootstrap?token={}", *TOKEN);
+    match output {
+        LinkOutput::File(path) => match LinkFile::create(&path, &link) {
+            Ok(file) => {
+                info!(
+                    "no login method configured yet — the admin pages are closed until you open the link in {} \
+                     to create the first admin account; it dies with the process",
+                    file.path().display()
+                );
+                Some(file)
+            }
+            Err(error) => {
+                warn!(
+                    error = %format_args!("{error:#}"),
+                    "no login method configured yet, and the link that opens the admin pages couldn't be stored: they \
+                     stay closed (with {PRINT_VAR}=1 it goes to this log instead)"
+                );
+                None
+            }
+        },
+        LinkOutput::Log => {
+            info!(
+                "no login method configured yet — the admin pages are closed until you visit {link} to create the \
+                 first admin account; it dies with the process"
+            );
+            None
+        }
+    }
+}
+
+/// Keeps `file` until somebody has a password, which closes `/_bootstrap`, or
+/// until a drain starts. It asks the bucket, since a command run beside the
+/// server can set that password too.
+pub async fn hold_link(ctx: Arc<AppContext>, file: LinkFile) {
+    let mut ticker = tokio::time::interval(CLOSED_CHECK_EVERY);
+    while ctx.shutdown.next_tick(&mut ticker).await {
+        // Only the counter: `login_enforced` reads every user record while it is
+        // at zero, and takes a failed read for a configured login.
+        let count = gitquarry_core::auth::access::password_login_count(ctx.backend().as_ref(), &ctx.cipher).await;
+        if count.is_ok_and(|count| count.is_some_and(|count| count > 0)) {
+            break;
+        }
+    }
+    drop(file);
 }
