@@ -1,7 +1,7 @@
 //! What `gq issue`, `gq milestone` and `gq board` share: the argument
 //! groups they repeat and the small pieces of the request and the report.
 
-use crate::cli::{IfMatchArgs, RepoArg, WriteArgs};
+use crate::cli::{IfMatchArgs, RepoArg};
 use crate::error::Error;
 use clap::{Args, ValueEnum};
 
@@ -50,15 +50,6 @@ pub fn version(args: &IfMatchArgs) -> Option<String> {
 /// would have made one.
 pub fn nothing_to_change(flags: &str) -> Error {
     Error::usage("nothing to change").with_hint(format!("pass {flags}"))
-}
-
-/// The line a write's report starts with.
-pub fn outcome(write: &WriteArgs, done: &str, would: &str) -> String {
-    if write.dry_run {
-        format!("Dry run, nothing changed. {would}")
-    } else {
-        done.to_string()
-    }
 }
 
 /// `none` clears a field an edit sets to `null`; anything else sets it.

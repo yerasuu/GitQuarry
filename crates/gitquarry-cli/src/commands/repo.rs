@@ -1,5 +1,5 @@
 use super::Ctx;
-use crate::cli::{PageArgs, WriteArgs};
+use crate::cli::{PageArgs, WriteArgs, outcome};
 use crate::client::RepoName;
 use crate::error::{Error, Result};
 use crate::output;
@@ -150,7 +150,8 @@ pub async fn run(command: Command, ctx: &Ctx) -> Result<()> {
             let body = client
                 .write(Method::POST, url, Some(&Value::Object(fields)), &write)
                 .await?;
-            ctx.out.show(&body, |body| written(body, &write, "Created"));
+            ctx.out
+                .show(&body, |body| written(body, &write, ("Created", "Would create")));
             not_granted(ctx, &body, &write);
         }
         Command::Fork {
@@ -166,7 +167,8 @@ pub async fn run(command: Command, ctx: &Ctx) -> Result<()> {
             let body = client
                 .write(Method::POST, url, Some(&Value::Object(fields)), &write)
                 .await?;
-            ctx.out.show(&body, |body| written(body, &write, "Forked into"));
+            ctx.out
+                .show(&body, |body| written(body, &write, ("Forked into", "Would fork into")));
             not_granted(ctx, &body, &write);
         }
         Command::Edit {
@@ -189,7 +191,8 @@ pub async fn run(command: Command, ctx: &Ctx) -> Result<()> {
             let body = client
                 .write(Method::PATCH, url, Some(&Value::Object(fields)), &write)
                 .await?;
-            ctx.out.show(&body, |body| written(body, &write, "Updated"));
+            ctx.out
+                .show(&body, |body| written(body, &write, ("Updated", "Would update")));
         }
     }
     Ok(())
@@ -212,10 +215,10 @@ fn not_granted(ctx: &Ctx, body: &Value, write: &WriteArgs) {
     }
 }
 
-fn written(body: &Value, write: &WriteArgs, verb: &str) -> String {
-    let prefix = if write.dry_run { "Would be: " } else { "" };
+fn written(body: &Value, write: &WriteArgs, (done, would): (&str, &str)) -> String {
     format!(
-        "{prefix}{verb} {}\n\n{}",
+        "{} {}\n\n{}",
+        outcome(write, done, would),
         output::field(body, "full_name"),
         describe(body)
     )

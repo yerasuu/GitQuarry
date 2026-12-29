@@ -1,5 +1,5 @@
 use super::Ctx;
-use crate::cli::{ConfirmArgs, PageArgs, WriteArgs};
+use crate::cli::{ConfirmArgs, PageArgs, WriteArgs, outcome};
 use crate::client::{Client, RepoName, append_query};
 use crate::error::{Error, Result};
 use crate::{output, paging};
@@ -226,11 +226,12 @@ pub async fn run(command: Command, ctx: &Ctx) -> Result<()> {
                     Value::Null => "never".to_string(),
                     _ => output::field(body, "previous_expires_at"),
                 };
-                format!(
-                    "{}Token {} expires at {} (was {previous})",
-                    prefix(&write),
-                    output::field(body, "token_uid"),
-                    output::field(body, "expires_at")
+                let token_uid = output::field(body, "token_uid");
+                let expires = output::field(body, "expires_at");
+                outcome(
+                    &write,
+                    &format!("Token {token_uid} expires at {expires} (was {previous})"),
+                    &format!("Would set token {token_uid} to expire at {expires} (now {previous})"),
                 )
             });
         }
@@ -250,10 +251,11 @@ pub async fn run(command: Command, ctx: &Ctx) -> Result<()> {
                     Some(_) => output::field(body, "token_uid"),
                     None => output::field(body, "uid"),
                 };
-                format!(
-                    "{}Revoked token {token_uid} ({})",
-                    prefix(&write),
-                    output::field(body, "label")
+                let label = output::field(body, "label");
+                outcome(
+                    &write,
+                    &format!("Revoked token {token_uid} ({label})"),
+                    &format!("Would revoke token {token_uid} ({label})"),
                 )
             });
         }
@@ -280,21 +282,16 @@ async fn repo_uid(client: &Client, raw: &str) -> Result<String> {
     })
 }
 
-fn prefix(write: &WriteArgs) -> &'static str {
-    if write.dry_run { "Would be: " } else { "" }
-}
-
 fn added(body: &Value, write: &WriteArgs) -> String {
-    let prefix = prefix(write);
     let rows: Vec<Vec<String>> = body["repos"]
         .as_array()
         .map_or(&[][..], Vec::as_slice)
         .iter()
         .map(|repo| {
-            let state = if repo["added"].as_bool() == Some(true) {
-                "added"
-            } else {
-                "already named"
+            let state = match repo["added"].as_bool() {
+                Some(true) if write.dry_run => "would add",
+                Some(true) => "added",
+                _ => "already named",
             };
             vec![
                 output::field(repo, "repo"),
@@ -303,10 +300,15 @@ fn added(body: &Value, write: &WriteArgs) -> String {
             ]
         })
         .collect();
+    let named = output::field(body, "named");
+    let max = output::field(body, "max_named");
     format!(
-        "{prefix}{} of {} repos named by the token\n\n{}",
-        output::field(body, "named"),
-        output::field(body, "max_named"),
+        "{}\n\n{}",
+        outcome(
+            write,
+            &format!("{named} of {max} repos named by the token"),
+            &format!("Would leave the token naming {named} of {max} repos"),
+        ),
         output::table(&["REPO", "CEILING", "STATE"], &rows)
     )
 }

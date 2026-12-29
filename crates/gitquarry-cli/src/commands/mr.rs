@@ -1,5 +1,5 @@
 use super::{Ctx, insert, names, read_body};
-use crate::cli::{BodyArgs, ConfirmArgs, PageArgs, RepoArg, WriteArgs};
+use crate::cli::{BodyArgs, ConfirmArgs, PageArgs, RepoArg, WriteArgs, outcome};
 use crate::client::{Client, RepoName, append_query};
 use crate::error::{Error, Result};
 use crate::output;
@@ -303,7 +303,7 @@ pub async fn run(command: Command, ctx: &Ctx) -> Result<()> {
             let answer = client
                 .write(Method::POST, url, Some(&Value::Object(fields)), &write)
                 .await?;
-            ctx.out.show(&answer, |mr| done(&write, "Opened", mr));
+            ctx.out.show(&answer, |mr| done(&write, "Opened", "Would open", mr));
         }
         Command::Comment {
             target,
@@ -410,12 +410,12 @@ pub async fn run(command: Command, ctx: &Ctx) -> Result<()> {
                     &write,
                 )
                 .await?;
-            ctx.out.show(&answer, |mr| done(&write, "Updated", mr));
+            ctx.out.show(&answer, |mr| done(&write, "Updated", "Would update", mr));
         }
-        Command::Close(args) => change(ctx, &client, "close", "Closed", args).await?,
-        Command::Reopen(args) => change(ctx, &client, "reopen", "Reopened", args).await?,
-        Command::Ready(args) => change(ctx, &client, "ready", "Marked ready", args).await?,
-        Command::Draft(args) => change(ctx, &client, "draft", "Marked draft", args).await?,
+        Command::Close(args) => change(ctx, &client, "close", ("Closed", "Would close"), args).await?,
+        Command::Reopen(args) => change(ctx, &client, "reopen", ("Reopened", "Would reopen"), args).await?,
+        Command::Ready(args) => change(ctx, &client, "ready", ("Marked ready", "Would mark ready"), args).await?,
+        Command::Draft(args) => change(ctx, &client, "draft", ("Marked draft", "Would mark draft"), args).await?,
         Command::Merge {
             target,
             strategy,
@@ -472,7 +472,7 @@ pub async fn run(command: Command, ctx: &Ctx) -> Result<()> {
     Ok(())
 }
 
-async fn change(ctx: &Ctx, client: &Client, op: &str, verb: &str, args: StateArgs) -> Result<()> {
+async fn change(ctx: &Ctx, client: &Client, op: &str, verbs: (&str, &str), args: StateArgs) -> Result<()> {
     let answer = client
         .write(
             Method::POST,
@@ -481,7 +481,7 @@ async fn change(ctx: &Ctx, client: &Client, op: &str, verb: &str, args: StateArg
             &args.write,
         )
         .await?;
-    ctx.out.show(&answer, |mr| done(&args.write, verb, mr));
+    ctx.out.show(&answer, |mr| done(&args.write, verbs.0, verbs.1, mr));
     Ok(())
 }
 
@@ -506,13 +506,8 @@ fn headline(mr: &Value) -> String {
     )
 }
 
-fn done(write: &WriteArgs, verb: &str, mr: &Value) -> String {
-    let prefix = if write.dry_run {
-        "Dry run, nothing changed. "
-    } else {
-        ""
-    };
-    format!("{prefix}{verb}:\n{}", headline(mr))
+fn done(write: &WriteArgs, done: &str, would: &str, mr: &Value) -> String {
+    format!("{}:\n{}", outcome(write, done, would), headline(mr))
 }
 
 fn describe(mr: &Value) -> String {

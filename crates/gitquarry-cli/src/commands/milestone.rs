@@ -1,6 +1,6 @@
-use super::tracker::{Numbered, Status, clearable, nothing_to_change, outcome, version};
+use super::tracker::{Numbered, Status, clearable, nothing_to_change, version};
 use super::{Ctx, insert, read_body};
-use crate::cli::{BodyArgs, IfMatchArgs, PageArgs, RepoArg, WriteArgs};
+use crate::cli::{BodyArgs, IfMatchArgs, PageArgs, RepoArg, WriteArgs, outcome};
 use crate::client::Client;
 use crate::error::Result;
 use crate::output;

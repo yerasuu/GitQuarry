@@ -1,5 +1,5 @@
 use super::Ctx;
-use crate::cli::{ConfirmArgs, PageArgs, WriteArgs};
+use crate::cli::{ConfirmArgs, PageArgs, WriteArgs, outcome};
 use crate::client::Client;
 use crate::error::{Error, Result};
 use crate::{output, paging};
@@ -196,7 +196,8 @@ pub async fn run(command: Command, ctx: &Ctx) -> Result<()> {
             let body = client
                 .write(Method::POST, url, Some(&Value::Object(fields)), &write)
                 .await?;
-            ctx.out.show(&body, |body| written(body, &write, "Created"));
+            ctx.out
+                .show(&body, |body| written(body, &write, ("Created", "Would create")));
         }
         Command::Edit {
             username,
@@ -227,7 +228,8 @@ pub async fn run(command: Command, ctx: &Ctx) -> Result<()> {
             let body = client
                 .write(Method::PATCH, url, Some(&Value::Object(fields)), &write)
                 .await?;
-            ctx.out.show(&body, |body| written(body, &write, "Updated"));
+            ctx.out
+                .show(&body, |body| written(body, &write, ("Updated", "Would update")));
         }
         Command::Delete {
             username,
@@ -240,7 +242,8 @@ pub async fn run(command: Command, ctx: &Ctx) -> Result<()> {
             }
             let url = client.url(&["users", &uid])?;
             let body = client.write(Method::DELETE, url, None, &write).await?;
-            ctx.out.show(&body, |body| written(body, &write, "Deleted"));
+            ctx.out
+                .show(&body, |body| written(body, &write, ("Deleted", "Would delete")));
         }
     }
     Ok(())
@@ -312,10 +315,10 @@ fn insert(fields: &mut Map<String, Value>, key: &str, value: Option<Value>) {
     }
 }
 
-fn written(body: &Value, write: &WriteArgs, verb: &str) -> String {
-    let prefix = if write.dry_run { "Would be: " } else { "" };
+fn written(body: &Value, write: &WriteArgs, (done, would): (&str, &str)) -> String {
     format!(
-        "{prefix}{verb} user {}\n\n{}",
+        "{} user {}\n\n{}",
+        outcome(write, done, would),
         output::field(body, "username"),
         describe(body)
     )

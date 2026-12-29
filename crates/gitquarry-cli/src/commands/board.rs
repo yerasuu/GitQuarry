@@ -1,6 +1,5 @@
 use super::Ctx;
-use super::tracker::outcome;
-use crate::cli::{ConfirmArgs, RepoArg, WriteArgs};
+use crate::cli::{ConfirmArgs, RepoArg, WriteArgs, outcome};
 use crate::client::Client;
 use crate::error::Result;
 use crate::output;

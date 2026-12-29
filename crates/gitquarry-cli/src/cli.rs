@@ -143,6 +143,15 @@ pub struct WriteArgs {
     pub idempotency_key: Option<String>,
 }
 
+/// The line a write's report starts with.
+pub fn outcome(write: &WriteArgs, done: &str, would: &str) -> String {
+    if write.dry_run {
+        format!("Dry run, nothing changed. {would}")
+    } else {
+        done.to_string()
+    }
+}
+
 /// The version an edit is held to.
 #[derive(Debug, Args)]
 pub struct IfMatchArgs {

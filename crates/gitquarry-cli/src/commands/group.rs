@@ -1,6 +1,6 @@
 use super::Ctx;
 use super::user::{quota, user_uid};
-use crate::cli::{ConfirmArgs, PageArgs, WriteArgs};
+use crate::cli::{ConfirmArgs, PageArgs, WriteArgs, outcome};
 use crate::client::Client;
 use crate::error::{Error, Result};
 use crate::{output, paging};
@@ -201,7 +201,8 @@ pub async fn run(command: Command, ctx: &Ctx) -> Result<()> {
             let body = client
                 .write(Method::POST, url, Some(&Value::Object(fields)), &write)
                 .await?;
-            ctx.out.show(&body, |body| written(body, &write, "Created"));
+            ctx.out
+                .show(&body, |body| written(body, &write, ("Created", "Would create")));
         }
         Command::Edit {
             group,
@@ -224,7 +225,8 @@ pub async fn run(command: Command, ctx: &Ctx) -> Result<()> {
             let body = client
                 .write(Method::PATCH, url, Some(&Value::Object(fields)), &write)
                 .await?;
-            ctx.out.show(&body, |body| written(body, &write, "Updated"));
+            ctx.out
+                .show(&body, |body| written(body, &write, ("Updated", "Would update")));
         }
         Command::Delete { group, confirm, write } => {
             let uid = group_uid(&client, &group).await?;
@@ -233,7 +235,8 @@ pub async fn run(command: Command, ctx: &Ctx) -> Result<()> {
             }
             let url = client.url(&["groups", &uid])?;
             let body = client.write(Method::DELETE, url, None, &write).await?;
-            ctx.out.show(&body, |body| written(body, &write, "Deleted"));
+            ctx.out
+                .show(&body, |body| written(body, &write, ("Deleted", "Would delete")));
         }
         Command::Member(command) => member(command, &client, ctx).await?,
     }
@@ -253,7 +256,8 @@ async fn member(command: MemberCommand, client: &Client, ctx: &Ctx) -> Result<()
             let url = client.url(&["groups", &group_uid, "members"])?;
             let fields = json!({ "user": user, "role": role.as_str() });
             let body = client.write(Method::POST, url, Some(&fields), &write).await?;
-            ctx.out.show(&body, |body| written(body, &write, "Updated"));
+            ctx.out
+                .show(&body, |body| written(body, &write, ("Updated", "Would update")));
         }
         MemberCommand::Edit {
             group,
@@ -266,7 +270,8 @@ async fn member(command: MemberCommand, client: &Client, ctx: &Ctx) -> Result<()
             let url = client.url(&["groups", &group_uid, "members", &user])?;
             let fields = json!({ "role": role.as_str() });
             let body = client.write(Method::PATCH, url, Some(&fields), &write).await?;
-            ctx.out.show(&body, |body| written(body, &write, "Updated"));
+            ctx.out
+                .show(&body, |body| written(body, &write, ("Updated", "Would update")));
         }
         MemberCommand::Remove {
             group,
@@ -281,7 +286,8 @@ async fn member(command: MemberCommand, client: &Client, ctx: &Ctx) -> Result<()
             }
             let url = client.url(&["groups", &group_uid, "members", &user])?;
             let body = client.write(Method::DELETE, url, None, &write).await?;
-            ctx.out.show(&body, |body| written(body, &write, "Updated"));
+            ctx.out
+                .show(&body, |body| written(body, &write, ("Updated", "Would update")));
         }
     }
     Ok(())
@@ -297,10 +303,10 @@ async fn group_uid(client: &Client, path: &str) -> Result<String> {
     })
 }
 
-fn written(body: &Value, write: &WriteArgs, verb: &str) -> String {
-    let prefix = if write.dry_run { "Would be: " } else { "" };
+fn written(body: &Value, write: &WriteArgs, (done, would): (&str, &str)) -> String {
     format!(
-        "{prefix}{verb} group {}\n\n{}",
+        "{} group {}\n\n{}",
+        outcome(write, done, would),
         output::field(body, "name"),
         describe(body)
     )

@@ -5,6 +5,7 @@
 mod auth;
 mod board;
 mod code;
+mod dry_run;
 mod errors;
 mod group;
 mod issue;

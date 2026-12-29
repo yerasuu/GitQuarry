@@ -1,7 +1,7 @@
 mod asset;
 
 use super::{Ctx, read_text};
-use crate::cli::{ConfirmArgs, PageArgs, RepoArg, WriteArgs};
+use crate::cli::{ConfirmArgs, PageArgs, RepoArg, WriteArgs, outcome};
 use crate::client::Client;
 use crate::error::{Error, Result};
 use crate::output;
@@ -181,12 +181,16 @@ pub async fn run(command: Command, ctx: &Ctx) -> Result<()> {
                 .write(Method::POST, url, Some(&Value::Object(fields)), &write)
                 .await?;
             ctx.out.show(&body, |release| {
-                let tag_note = if release["tag_created"].as_bool() == Some(true) {
-                    " (tag created)"
-                } else {
-                    ""
+                let tag_note = match release["tag_created"].as_bool() {
+                    Some(true) if write.dry_run => " (with its tag)",
+                    Some(true) => " (tag created)",
+                    _ => "",
                 };
-                format!("{}{tag_note}\n\n{}", verb(&write, "Created"), describe(release))
+                format!(
+                    "{}{tag_note}\n\n{}",
+                    outcome(&write, "Created", "Would create"),
+                    describe(release)
+                )
             });
         }
         Command::Edit {
@@ -220,7 +224,11 @@ pub async fn run(command: Command, ctx: &Ctx) -> Result<()> {
                 .write(Method::PATCH, url, Some(&Value::Object(fields)), &write)
                 .await?;
             ctx.out.show(&body, |release| {
-                format!("{}\n\n{}", verb(&write, "Updated"), describe(release))
+                format!(
+                    "{}\n\n{}",
+                    outcome(&write, "Updated", "Would update"),
+                    describe(release)
+                )
             });
         }
         Command::Delete {
@@ -235,20 +243,16 @@ pub async fn run(command: Command, ctx: &Ctx) -> Result<()> {
             let url = release_url(&client, &repo, &tag).await?;
             let body = client.write(Method::DELETE, url, None, &write).await?;
             ctx.out.show(&body, |release| {
-                format!("{} release {}", verb(&write, "Deleted"), output::field(release, "tag"))
+                format!(
+                    "{} release {}",
+                    outcome(&write, "Deleted", "Would delete"),
+                    output::field(release, "tag")
+                )
             });
         }
         Command::Asset(command) => asset::run(command, ctx, &client).await?,
     }
     Ok(())
-}
-
-fn verb(write: &WriteArgs, verb: &str) -> String {
-    if write.dry_run {
-        format!("Dry run, nothing changed. Would be: {verb}")
-    } else {
-        verb.to_string()
-    }
 }
 
 fn flags(release: &Value) -> String {
