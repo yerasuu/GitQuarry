@@ -44,7 +44,10 @@ use axum::response::{IntoResponse, Response};
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+// The same clock as `std`'s in a running server; a test can pause tokio's, so
+// that a window doesn't end under it however slow the machine is.
+use tokio::time::Instant;
 
 pub const REQUESTS_PER_MINUTE_CEILING: u32 = 1200;
 pub const FAILED_AUTH_PER_MINUTE_CEILING: u32 = 300;

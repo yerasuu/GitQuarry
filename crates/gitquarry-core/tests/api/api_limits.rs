@@ -366,6 +366,8 @@ async fn a_full_failure_table_refuses_new_failures_but_not_a_valid_token() {
         request
     };
 
+    // A window that ended while the table was filling would free its slots.
+    tokio::time::pause();
     // A malformed secret is refused before any lookup, so filling the table
     // costs no storage read.
     for n in 0..MAX_KEYS {
