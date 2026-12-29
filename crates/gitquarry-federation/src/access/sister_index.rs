@@ -49,12 +49,21 @@ pub(crate) async fn forget_sister_secret(backend: &dyn Backend, secret: &str) ->
 /// The names banned here on `sister_name`'s word, one empty entry each, so
 /// that counting them is one listing. A crash between an entry and its ban
 /// leaves the count off until [`align_sister_bans`] next runs.
-fn sister_bans(sister_name: &str) -> Collection {
-    Collection::new_owned(format!("{INDEX_PREFIX}/sister-bans/{sister_name}")).without_history()
+///
+/// Where the store hides nested keys, as MinIO does, `s3db` refuses to create
+/// anything under a directory ending in `.json`, so it gets a `+` there.
+async fn sister_bans(backend: &dyn Backend, sister_name: &str) -> Result<Collection> {
+    let is_refused = sister_name.ends_with(".json") && backend.hides_nested_keys().await?;
+    let mark = if is_refused { "+" } else { "" };
+    Ok(Collection::new_owned(format!("{INDEX_PREFIX}/sister-bans/{sister_name}{mark}")).without_history())
 }
 
 pub(crate) async fn count_sister_bans(backend: &dyn Backend, sister_name: &str) -> Result<usize> {
-    Ok(sister_bans(sister_name).list_names(backend).await?.len())
+    Ok(sister_bans(backend, sister_name)
+        .await?
+        .list_names(backend)
+        .await?
+        .len())
 }
 
 /// To be called before the ban is stored: a ban that is counted and missing
@@ -66,7 +75,8 @@ pub(crate) async fn add_sister_ban(
     peer_name: &str,
 ) -> Result<()> {
     // A conflict is the entry being there already.
-    let _ = sister_bans(sister_name)
+    let _ = sister_bans(backend, sister_name)
+        .await?
         .put(backend, cipher, peer_name, &(), None)
         .await?;
     Ok(())
@@ -81,7 +91,8 @@ pub(crate) async fn remove_sister_ban(backend: &dyn Backend, sister_name: &str, 
 
 /// Straight on the bucket: `Collection::delete` would archive the empty entry.
 async fn delete_entry(backend: &dyn Backend, sister_name: &str, peer_name: &str) -> Result<()> {
-    let deleted = backend.delete(&sister_bans(sister_name).key(peer_name)?).await?;
+    let key = sister_bans(backend, sister_name).await?.key(peer_name)?;
+    let deleted = backend.delete(&key).await?;
     anyhow::ensure!(deleted.confirmed == deleted.attempted, "the bucket kept the entry");
     Ok(())
 }
@@ -94,7 +105,8 @@ pub(crate) async fn align_sister_bans(
     sister_name: &str,
     peers: &[Peer],
 ) -> Result<()> {
-    let counted: HashSet<String> = sister_bans(sister_name)
+    let counted: HashSet<String> = sister_bans(backend, sister_name)
+        .await?
         .list_names(backend)
         .await?
         .into_iter()
