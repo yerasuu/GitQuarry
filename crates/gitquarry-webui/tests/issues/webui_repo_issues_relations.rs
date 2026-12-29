@@ -188,7 +188,7 @@ async fn the_author_saves_the_relations_form_and_sees_it_prefilled() {
 }
 
 #[tokio::test]
-async fn a_bad_number_or_a_tracker_refusal_is_a_400_and_writes_nothing() {
+async fn a_bad_number_or_a_tracker_refusal_goes_back_and_writes_nothing() {
     let f = tracker_fixture(&[]).await;
     let n = issues(&f, &["Mine"]).await;
     let (app, alice) = login(&f, "alice").await;
@@ -207,7 +207,14 @@ async fn a_bad_number_or_a_tracker_refusal_is_a_400_and_writes_nothing() {
                 &[("repo", "team/proj"), ("number", &number), (field, value)],
             )
             .await;
-        assert_eq!(page.status, StatusCode::BAD_REQUEST, "{field}={value}: {}", page.body);
+        assert_eq!(page.status, StatusCode::SEE_OTHER, "{field}={value}: {}", page.body);
+        let cookies = format!("{}; {}", alice.cookie, page.cookie("gq_kept"));
+        let back = Session::get_as(&app, page.location(), Some(&cookies)).await;
+        assert!(
+            back.body.contains(&format!(r#"value="{value}""#)),
+            "{field}: {}",
+            back.body
+        );
     }
     let mine = stored(&f, n[0]).await;
     assert_eq!((mine.parent, mine.blocks.len(), mine.estimate), (None, 0, None));
@@ -386,7 +393,8 @@ async fn the_related_form_saves_only_what_its_reader_changed() {
     let page = save(n[0].to_string(), String::new()).await;
     assert_eq!(page.status, StatusCode::SEE_OTHER, "{}", page.body);
     let page = save("two".to_string(), String::new()).await;
-    assert_eq!(page.status, StatusCode::BAD_REQUEST, "{}", page.body);
+    assert_eq!(page.status, StatusCode::SEE_OTHER, "{}", page.body);
+    assert!(page.cookie("gq_kept").contains("related=two"));
     assert_eq!(related(&f, n[0]).await, [n[2], n[3]]);
 }
 

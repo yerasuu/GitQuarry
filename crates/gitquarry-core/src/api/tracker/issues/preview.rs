@@ -79,7 +79,7 @@ async fn check_parent(
     let mut next = parent;
     for _ in 0..MAX_ISSUE_PARENT_DEPTH {
         if next == issue.number {
-            return Err(refused(shared::tracker::parent_cycle(Locale::En, parent)));
+            return Err(refused(shared::tracker::parent_cycle(Locale::En, parent, issue.number)));
         }
         let above = match earlier.issue(gate, next, None).await {
             Ok(found) => found.parent,

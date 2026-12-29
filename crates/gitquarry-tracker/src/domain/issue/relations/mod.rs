@@ -71,7 +71,7 @@ fn check_parent(number: u64, parent: u64, by_number: &HashMap<u64, IssueMeta>, l
     let mut current = parent;
     for _ in 0..MAX_ISSUE_PARENT_DEPTH {
         if current == number {
-            bail!(DomainError::Invalid(i18n::parent_cycle(locale, parent)));
+            bail!(DomainError::Invalid(i18n::parent_cycle(locale, parent, number)));
         }
         match by_number.get(&current).and_then(|issue| issue.parent) {
             Some(next) => current = next,

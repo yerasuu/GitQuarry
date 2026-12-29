@@ -104,9 +104,9 @@ msg!(
 );
 
 msg!(
-    parent_cycle(number: u64) {
-        Locale::Es => "#{number} ya cuelga de este issue; hacerlo su padre crearia un ciclo",
-        Locale::En => "#{number} already sits under this issue; making it the parent would form a loop",
+    parent_cycle(parent: u64, child: u64) {
+        Locale::Es => "#{parent} ya cuelga de #{child}; hacerlo padre de #{child} crearía un ciclo",
+        Locale::En => "#{parent} already sits under #{child}; making it the parent of #{child} would form a loop",
     }
 );
 

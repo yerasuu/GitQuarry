@@ -5,6 +5,7 @@ use super::{
 };
 use crate::auth::web::login;
 use crate::webui::PreEscaped;
+use crate::webui::flash::kept;
 use crate::webui::markdown::{self, TaskBoxes, ThreadMarkdown};
 use crate::webui::repo::components::{resolve_number_mentions, unreadable_notice};
 use crate::webui::repo::composer;
@@ -263,19 +264,19 @@ fn render_relations_form(
             input type="hidden" name="number" value=(issue.number);
             div class="field" {
                 label for="issue-parent" { (t::parent_label(locale)) }
-                input id="issue-parent" name="parent" size="10" value=(issue.parent.map(|n| n.to_string()).unwrap_or_default()) placeholder=(t::parent_placeholder(locale));
+                input id="issue-parent" name="parent" size="10" value=(kept("parent").unwrap_or_else(|| issue.parent.map(|n| n.to_string()).unwrap_or_default())) placeholder=(t::parent_placeholder(locale));
             }
             div class="field" {
                 label for="issue-blocked-by" { (t::blocked_by_label(locale)) }
-                input id="issue-blocked-by" name="blocked_by" size="40" value=(number_list(&relations.blocked_by, &issue.blocked_by, relations.unreadable)) placeholder=(t::issue_numbers_placeholder(locale));
+                input id="issue-blocked-by" name="blocked_by" size="40" value=(kept("blocked_by").unwrap_or_else(|| number_list(&relations.blocked_by, &issue.blocked_by, relations.unreadable))) placeholder=(t::issue_numbers_placeholder(locale));
             }
             div class="field" {
                 label for="issue-blocks" { (t::blocks_label(locale)) }
-                input id="issue-blocks" name="blocks" size="40" value=(number_list(&relations.blocks, &issue.blocks, relations.unreadable)) placeholder=(t::issue_numbers_placeholder(locale));
+                input id="issue-blocks" name="blocks" size="40" value=(kept("blocks").unwrap_or_else(|| number_list(&relations.blocks, &issue.blocks, relations.unreadable))) placeholder=(t::issue_numbers_placeholder(locale));
             }
             div class="field" {
                 label for="issue-estimate" { (t::estimate_label(locale)) }
-                input id="issue-estimate" name="estimate" type="number" min="0" max="1000" value=(issue.estimate.map(|n| n.to_string()).unwrap_or_default()) placeholder=(t::estimate_placeholder(locale));
+                input id="issue-estimate" name="estimate" type="number" min="0" max="1000" value=(kept("estimate").unwrap_or_else(|| issue.estimate.map(|n| n.to_string()).unwrap_or_default())) placeholder=(t::estimate_placeholder(locale));
             }
             p { button type="submit" { (t::save_button(locale)) } }
         }
@@ -302,7 +303,7 @@ fn render_related_form(
             input type="hidden" name="was" value=(related);
             div class="field" {
                 label for="issue-related-numbers" { (t::related_label(locale)) }
-                input id="issue-related-numbers" name="related" size="40" value=(related) placeholder=(t::issue_numbers_placeholder(locale));
+                input id="issue-related-numbers" name="related" size="40" value=(kept("related").unwrap_or_else(|| related.clone())) placeholder=(t::issue_numbers_placeholder(locale));
             }
             p { button type="submit" { (t::save_button(locale)) } }
         }

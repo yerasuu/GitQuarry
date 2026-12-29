@@ -50,6 +50,49 @@ pub(crate) fn render_flash(flash: Option<Flash>, locale: gitquarry_i18n::Locale)
 /// this instance's own alert styling.
 pub(crate) const FLASH_COOKIE: &str = "gq_flash";
 
+/// What was typed in a form whose submit is being sent back to its page, so
+/// that the form shows it again. A cookie for the reason [`FLASH_COOKIE`] is
+/// one.
+pub(crate) const KEPT_COOKIE: &str = "gq_kept";
+
+/// A field longer than this is cut, to stay within what a cookie holds.
+const MAX_KEPT: usize = 256;
+
+tokio::task_local! {
+    /// This request's [`KEPT_COOKIE`] fields, scoped like [`CURRENT_FLASH`].
+    pub(crate) static CURRENT_KEPT: Vec<(String, String)>;
+}
+
+/// The `Set-Cookie` value holding `fields` for the page a refusal goes back to.
+pub(crate) fn kept_cookie(headers: &axum::http::HeaderMap, fields: &[(&str, &str)]) -> String {
+    let mut encoded = form_urlencoded::Serializer::new(String::new());
+    for (name, value) in fields {
+        let cut: String = value.chars().take(MAX_KEPT).collect();
+        encoded.append_pair(name, &cut);
+    }
+    let (_, cookie) = super::cookies::set_cookie(headers, KEPT_COOKIE, &encoded.finish(), 30);
+    cookie
+}
+
+pub(crate) fn kept_from_cookie(headers: &axum::http::HeaderMap) -> Vec<(String, String)> {
+    super::cookies::get_cookie(headers, KEPT_COOKIE)
+        .map(|raw| form_urlencoded::parse(raw.as_bytes()).into_owned().collect())
+        .unwrap_or_default()
+}
+
+/// What was typed as `name` in the submit this page answers, if it was refused.
+pub(crate) fn kept(name: &str) -> Option<String> {
+    CURRENT_KEPT
+        .try_with(|fields| {
+            fields
+                .iter()
+                .find(|(field, _)| field == name)
+                .map(|(_, value)| value.clone())
+        })
+        .ok()
+        .flatten()
+}
+
 /// A message longer than this is truncated rather than dropped. Cookies cap
 /// around 4KB in every browser, and a raw error chain (git's stderr, an S3
 /// key) can run longer than that; the operator-facing detail is in the log

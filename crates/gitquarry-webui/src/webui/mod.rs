@@ -924,14 +924,19 @@ async fn request_cache_middleware(
 /// reader opened).
 async fn flash_middleware(req: axum::extract::Request, next: axum::middleware::Next) -> Response {
     let incoming = flash::from_cookie(req.headers());
-    let clear = incoming
-        .is_some()
-        .then(|| cookies::set_cookie(req.headers(), flash::FLASH_COOKIE, "", 0));
-    let mut response = flash::CURRENT_FLASH.scope(incoming, next.run(req)).await;
-    if let Some((name, cookie)) = clear
-        && let Ok(cookie) = axum::http::HeaderValue::from_str(&cookie)
-    {
-        response.headers_mut().append(name, cookie);
+    let kept = flash::kept_from_cookie(req.headers());
+    let clear = [
+        (flash::FLASH_COOKIE, incoming.is_some()),
+        (flash::KEPT_COOKIE, !kept.is_empty()),
+    ]
+    .map(|(cookie, set)| set.then(|| cookies::set_cookie(req.headers(), cookie, "", 0)));
+    let mut response = flash::CURRENT_FLASH
+        .scope(incoming, flash::CURRENT_KEPT.scope(kept, next.run(req)))
+        .await;
+    for (name, cookie) in clear.into_iter().flatten() {
+        if let Ok(cookie) = axum::http::HeaderValue::from_str(&cookie) {
+            response.headers_mut().append(name, cookie);
+        }
     }
     response
 }

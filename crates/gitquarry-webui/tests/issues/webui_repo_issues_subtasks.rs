@@ -160,14 +160,56 @@ async fn a_refused_subtask_goes_back_to_the_page_and_writes_nothing() {
     assert_eq!(stored(&f, epic).await.unwrap().parent, None);
     assert!(stored(&f, epic + 1).await.is_none());
 
-    let bad = alice
+    for typed in ["x", "99"] {
+        let refused = alice
+            .post(
+                &app,
+                "/_issues/subtasks/add",
+                &[base, [("child", typed), ("title", "")]].concat(),
+            )
+            .await;
+        assert_eq!(refused.status, StatusCode::SEE_OTHER, "{typed}: {}", refused.body);
+        let back = after(&app, &alice, &refused).await;
+        assert!(back.contains("flash-err"), "{back}");
+        assert!(
+            back.contains(&format!(r#"name="child" size="8" value="{typed}""#)),
+            "{back}"
+        );
+    }
+}
+
+/// The page a refusal goes back to, fetched with the cookies it set.
+async fn after(app: &axum::Router, session: &Session, refused: &gitquarry_test_support::Page) -> String {
+    let cookies = format!(
+        "{}; {}; {}",
+        session.cookie,
+        refused.cookie("gq_flash"),
+        refused.cookie("gq_kept")
+    );
+    let page = Session::get_as(app, refused.location(), Some(&cookies)).await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    page.body
+}
+
+#[tokio::test]
+async fn a_loop_refusal_names_both_issues() {
+    let f = tracker_fixture(&[]).await;
+    let (app, alice) = login(&f, "alice").await;
+    let epic = file(&f, "Epic", "alice", Some("epic"), None).await;
+    let under = file(&f, "Under", "alice", Some("feature"), Some(epic)).await;
+
+    let (number, child) = (under.to_string(), epic.to_string());
+    let refused = alice
         .post(
             &app,
             "/_issues/subtasks/add",
-            &[base, [("child", "x"), ("title", "")]].concat(),
+            &[("repo", "team/proj"), ("number", &number), ("child", &child)],
         )
         .await;
-    assert_eq!(bad.status, StatusCode::BAD_REQUEST, "{}", bad.body);
+
+    assert_eq!(refused.status, StatusCode::SEE_OTHER, "{}", refused.body);
+    let back = after(&app, &alice, &refused).await;
+    assert!(back.contains(&format!("#{under} already sits under #{epic}")), "{back}");
 }
 
 #[tokio::test]

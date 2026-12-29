@@ -41,7 +41,9 @@ pub(crate) async fn handler_related_post(
         return Err(tracker_unavailable(locale));
     };
     let page = repo_link(&name, "issue", "").number(form.number).to_string();
-    let mut add = parse_issue_numbers(&form.related, locale)?;
+    let typed = [("related", form.related.as_str())];
+    let back = |e: AppError| e.sent_back(&headers, &page).keeping(&headers, &typed);
+    let mut add = parse_issue_numbers(&form.related, locale).map_err(back)?;
     let mut remove = parse_issue_numbers(&form.was, locale)?;
     let kept: Vec<u64> = add.iter().copied().filter(|n| remove.contains(n)).collect();
     add.retain(|n| !kept.contains(n));
@@ -59,7 +61,7 @@ pub(crate) async fn handler_related_post(
     };
     tracker_client::edit_related_issues(tracker, &resolved.uid, form.number, &request)
         .await
-        .map_err(|e| refused(&headers, &page, e))?;
+        .map_err(|e| refused(&headers, &page, e).keeping(&headers, &typed))?;
 
     gitquarry_core::storage::audit::record(
         ctx.backend().as_ref(),

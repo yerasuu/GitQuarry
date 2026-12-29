@@ -1,4 +1,4 @@
-use super::{is_developer, require_manage_permission, resolve_target, tracker_unavailable};
+use super::{is_developer, refused, require_manage_permission, resolve_target, tracker_unavailable};
 use crate::webui::{
     AppError, State_, effective_locale, repo_link, require_csrf, require_login, tracker_client, url_encode,
 };
@@ -92,11 +92,19 @@ pub(crate) async fn handler_relations_post(
         return Err(tracker_unavailable(locale));
     };
     let is_moderator = is_developer(&ctx, &me, &name).await?;
-    let request = relations_request(&form, &me.username, is_moderator, locale)?;
+    let page = repo_link(&name, "issue", "").number(form.number).to_string();
+    let typed = [
+        ("parent", form.parent.as_str()),
+        ("blocks", &form.blocks),
+        ("blocked_by", &form.blocked_by),
+        ("estimate", &form.estimate),
+    ];
+    let request = relations_request(&form, &me.username, is_moderator, locale)
+        .map_err(|e| e.sent_back(&headers, &page).keeping(&headers, &typed))?;
 
     let ok = tracker_client::edit_issue_relations(tracker, &resolved.uid, form.number, &request)
         .await
-        .map_err(tracker_client::app_error)?;
+        .map_err(|e| refused(&headers, &page, e).keeping(&headers, &typed))?;
     if !ok {
         return Err(AppError::bad_request(anyhow::anyhow!(
             "{}",
@@ -113,5 +121,5 @@ pub(crate) async fn handler_relations_post(
         None,
     )
     .await;
-    Ok(Redirect::to(&repo_link(&name, "issue", "").number(form.number).to_string()).into_response())
+    Ok(Redirect::to(&page).into_response())
 }

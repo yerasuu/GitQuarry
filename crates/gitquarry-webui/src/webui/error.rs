@@ -50,6 +50,8 @@ struct ErrorPage {
 struct Redirected {
     location: String,
     cookie: String,
+    /// See [`AppError::keeping`].
+    kept: Option<String>,
 }
 
 impl AppError {
@@ -136,9 +138,31 @@ impl AppError {
             redirect: Some(Redirected {
                 location: to.to_string(),
                 cookie,
+                kept: None,
             }),
             archived: false,
         }
+    }
+
+    /// A refusal of what the form held, a 400 or a 404, as one that goes back
+    /// to `to` ([`Self::flash_back`]); any other is left as it is. Only for a
+    /// 404 about a value typed in, never about the page `to` or its repo.
+    pub(crate) fn sent_back(self, headers: &axum::http::HeaderMap, to: &str) -> Self {
+        match self.status {
+            StatusCode::BAD_REQUEST | StatusCode::NOT_FOUND if self.redirect.is_none() => {
+                AppError::flash_back(headers, to, self.error)
+            }
+            _ => self,
+        }
+    }
+
+    /// Has the page this goes back to show `fields` as they were typed (see
+    /// `flash::kept`). Nothing for an answer that goes nowhere.
+    pub(crate) fn keeping(mut self, headers: &axum::http::HeaderMap, fields: &[(&str, &str)]) -> Self {
+        if let Some(redirect) = &mut self.redirect {
+            redirect.kept = Some(super::flash::kept_cookie(headers, fields));
+        }
+        self
     }
 
     pub(crate) fn not_found(error: anyhow::Error) -> Self {
@@ -251,6 +275,9 @@ impl IntoResponse for AppError {
             ) {
                 response.headers_mut().insert(header::LOCATION, location);
                 response.headers_mut().append(header::SET_COOKIE, cookie);
+                if let Some(Ok(kept)) = redirect.kept.as_deref().map(axum::http::HeaderValue::from_str) {
+                    response.headers_mut().append(header::SET_COOKIE, kept);
+                }
                 return response;
             }
         }

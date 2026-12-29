@@ -3,6 +3,7 @@
 
 use super::fields::{FieldChoices, IssueField};
 use super::status_label;
+use crate::webui::flash::kept;
 use crate::webui::{PreEscaped, repo_link};
 use gitquarry_i18n::Locale;
 use gitquarry_i18n::web::repo::issues as t;
@@ -128,7 +129,7 @@ impl Subtasks<'_> {
             "/_issues/subtasks",
             html! {
                 (self.choices.select_under(self.issue.kind.as_deref(), locale))
-                input name="title" size="40" required aria-label=(t::subtask_title_label(locale)) placeholder=(t::subtask_title_label(locale));
+                input name="title" size="40" value=[kept("title")] required aria-label=(t::subtask_title_label(locale)) placeholder=(t::subtask_title_label(locale));
                 button type="submit" { (t::subtask_create_button(locale)) }
             },
         )
@@ -140,7 +141,7 @@ impl Subtasks<'_> {
             "/_issues/subtasks/add",
             html! {
                 label for="subtask-existing" { (t::subtask_existing_label(locale)) }
-                input id="subtask-existing" name="child" size="8" required placeholder="#";
+                input id="subtask-existing" name="child" size="8" value=[kept("child")] required placeholder="#";
                 button type="submit" { (t::subtask_add_button(locale)) }
             },
         )

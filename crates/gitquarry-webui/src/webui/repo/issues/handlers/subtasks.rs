@@ -67,7 +67,7 @@ pub(crate) async fn handler_subtask_create_post(
     };
     let issue = tracker_client::create_issue(tracker, &resolved.uid, &request)
         .await
-        .map_err(|e| refused(&headers, &page, e))?;
+        .map_err(|e| refused(&headers, &page, e).keeping(&headers, &[("title", &request.title)]))?;
 
     gitquarry_core::storage::audit::record(
         ctx.backend().as_ref(),
@@ -96,12 +96,18 @@ pub(crate) async fn handler_subtask_add_post(
     let locale = effective_locale(&ctx, &headers).await;
     let (resolved, name) = resolve_target(&ctx, &headers, &form.repo, locale).await?;
     require_manage_permission(&ctx, &me, &resolved, &name, form.number, locale).await?;
-    let child = parse_issue_number(&form.child, locale)?;
-    require_manage_permission(&ctx, &me, &resolved, &name, child, locale).await?;
+    let page = repo_link(&name, "issue", "").number(form.number).to_string();
+    let back = |e: AppError| {
+        e.sent_back(&headers, &page)
+            .keeping(&headers, &[("child", &form.child)])
+    };
+    let child = parse_issue_number(&form.child, locale).map_err(back)?;
+    require_manage_permission(&ctx, &me, &resolved, &name, child, locale)
+        .await
+        .map_err(back)?;
     let Some(tracker) = &ctx.tracker else {
         return Err(tracker_unavailable(locale));
     };
-    let page = repo_link(&name, "issue", "").number(form.number).to_string();
 
     let change = IssueChangeRequest {
         actor: me.username,
@@ -109,7 +115,7 @@ pub(crate) async fn handler_subtask_add_post(
     };
     let ok = tracker_client::change_issue(tracker, &resolved.uid, child, &change)
         .await
-        .map_err(|e| refused(&headers, &page, e))?;
+        .map_err(|e| refused(&headers, &page, e).keeping(&headers, &[("child", &form.child)]))?;
     if !ok {
         return Err(AppError::bad_request(anyhow::anyhow!(
             "{}",
